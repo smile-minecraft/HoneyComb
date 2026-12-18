@@ -165,7 +165,12 @@ func (s *Shell) handlePaletteKey(event KeyEvent) (KeyResult, bool, error) {
 	if event.HasCommandModifier() || event.Modifiers&ModAlt != 0 {
 		return KeyResult{}, false, nil
 	}
-	key := strings.ToLower(strings.TrimSpace(event.Key))
+	rawKey := event.Key
+	if rawKey == " " || strings.EqualFold(strings.TrimSpace(rawKey), "space") {
+		s.palette.AppendQuery(" ")
+		return KeyResult{Handled: true, Action: "palette.type", Query: s.palette.Query()}, true, nil
+	}
+	key := strings.ToLower(strings.TrimSpace(rawKey))
 	switch key {
 	case "":
 		return KeyResult{}, false, nil

@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -694,5 +698,81 @@ func testBadgeState() protocol.NotificationBadgeState {
 		ByChannel:   map[string]int64{sidebar.ChannelTaskBoardID: 2},
 		HasAlert:    false,
 		UpdatedAt:   fixedClock(),
+	}
+}
+
+func TestPaletteHandlesSpaceKeys(t *testing.T) {
+	shell, err := NewShell(testShellOptions(t))
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	if _, err := shell.HandleKey(KeyEvent{Key: "k", Modifiers: ModCmd}); err != nil {
+		t.Fatalf("open palette: %v", err)
+	}
+	for _, key := range []string{"o", "p", " ", "d", "space", "f"} {
+		res, err := shell.HandleKey(KeyEvent{Key: key})
+		if err != nil || !res.Handled {
+			t.Fatalf("HandleKey(%q) = (%+v, %v), want handled", key, res, err)
+		}
+	}
+	if got := shell.Palette().Query(); got != "op d f" {
+		t.Fatalf("palette query = %q, want %q", got, "op d f")
+	}
+}
+
+func TestShellConnectsToLocalDaemonUDS(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "hc-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req rpcRequest
+			if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+				http.Error(w, decErr.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(rpcResponse{
+				JSONRPC: DaemonRPCVersion,
+				ID:      req.ID,
+				Result:  json.RawMessage(`{"ok":true}`),
+			})
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	})
+
+	connector, err := NewConnector(Endpoint{SocketPath: sock}, nil)
+	if err != nil {
+		t.Fatalf("NewConnector failed: %v", err)
+	}
+	opts := testShellOptions(t)
+	opts.Daemon = connector
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	if err := shell.ConnectDaemon(context.Background()); err != nil {
+		t.Fatalf("ConnectDaemon failed: %v", err)
+	}
+	status := shell.Status()
+	if !status.DaemonConnected || status.DaemonEndpoint != "unix://"+sock {
+		t.Fatalf("status daemon fields = (%v, %q), want (true, %q)", status.DaemonConnected, status.DaemonEndpoint, "unix://"+sock)
+	}
+	if err := shell.Shutdown(); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+	if shell.Status().DaemonConnected {
+		t.Fatal("DaemonConnected = true after Shutdown, want false")
 	}
 }

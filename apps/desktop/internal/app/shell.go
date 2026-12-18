@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -41,6 +43,8 @@ type Options struct {
 	Platform Platform
 	// Now injects the clock used by the notification center.
 	Now func() time.Time
+	// Daemon wires the local honeycombd RPC client into the shell.
+	Daemon DaemonClient
 }
 
 // Layout is the resolved pane geometry of one frame.
@@ -91,9 +95,11 @@ type Shell struct {
 	tokenRules      []protocol.TokenColorRule
 	themeGeneration uint64
 
-	settingsOpen  bool
-	activeBees    int
-	pendingReview int
+	settingsOpen    bool
+	activeBees      int
+	pendingReview   int
+	daemon          DaemonClient
+	daemonConnected bool
 }
 
 // NewShell assembles the four column Studio shell.
@@ -134,6 +140,7 @@ func NewShell(opts Options) (*Shell, error) {
 		notifications: NewNotificationCenter(now),
 		keymap:        DefaultKeymap(),
 		platform:      platform,
+		daemon:        opts.Daemon,
 	}
 	if err := shell.buildPanes(opts); err != nil {
 		return nil, err
@@ -419,7 +426,37 @@ func (s *Shell) persist() error {
 }
 
 // Shutdown persists the final state of the window.
-func (s *Shell) Shutdown() error { return s.persist() }
+// Daemon returns the configured honeycombd client, or nil when running offline.
+func (s *Shell) Daemon() DaemonClient { return s.daemon }
+
+// ConnectDaemon checks local honeycombd health (auto-launching it when the
+// client is a Connector with a Launcher) and records the connection state.
+func (s *Shell) ConnectDaemon(ctx context.Context) error {
+	if s.daemon == nil {
+		s.daemonConnected = false
+		return ErrDaemonUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.daemon.Call(ctx, MethodHealth, nil); err != nil {
+		s.daemonConnected = false
+		return err
+	}
+	s.daemonConnected = true
+	return nil
+}
+
+// Shutdown persists layout and settings and closes any daemon client.
+func (s *Shell) Shutdown() error {
+	persistErr := s.persist()
+	var closeErr error
+	if s.daemon != nil {
+		closeErr = s.daemon.Close()
+		s.daemonConnected = false
+	}
+	return errors.Join(persistErr, closeErr)
+}
 
 // SelectProject activates a rail project and synchronises the sidebar mode and
 // the stage view with it.
@@ -782,6 +819,8 @@ type Status struct {
 	Plugins             []PluginView                     `json:"plugins"`
 	Commands            int                              `json:"commands"`
 	Menu                SystemMenuModel                  `json:"menu"`
+	DaemonConnected     bool                             `json:"daemonConnected"`
+	DaemonEndpoint      string                           `json:"daemonEndpoint,omitempty"`
 	ConfigPath          string                           `json:"configPath,omitempty"`
 }
 
@@ -813,7 +852,11 @@ func (s *Shell) Status() Status {
 		Plugins:             s.settings.Plugins(),
 		Commands:            s.index.Len(),
 		Menu:                s.Menu(),
+		DaemonConnected:     s.daemonConnected,
 		ConfigPath:          s.cfgPath,
+	}
+	if s.daemon != nil {
+		status.DaemonEndpoint = s.daemon.Endpoint()
 	}
 	if hasBadges {
 		state := cloneBadgeState(badges)

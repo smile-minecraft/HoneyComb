@@ -108,9 +108,20 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 	if platform == "" {
 		platform = PlatformLinux
 	}
+	bees := state.ActiveBees
+	if bees < 0 {
+		bees = 0
+	}
+	pending := state.PendingReview
+	if pending < 0 {
+		pending = 0
+	}
 	badge := ""
-	if state.Unread > 0 {
+	switch {
+	case state.Unread > 0:
 		badge = fmt.Sprintf("%d", state.Unread)
+	case pending > 0:
+		badge = fmt.Sprintf("%d", pending)
 	}
 	notificationsTitle := "Notification center"
 	if state.Unread > 0 {
@@ -165,14 +176,6 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 			},
 		},
 	}
-	bees := state.ActiveBees
-	if bees < 0 {
-		bees = 0
-	}
-	pending := state.PendingReview
-	if pending < 0 {
-		pending = 0
-	}
 	tooltip := fmt.Sprintf("HoneyComb Studio - %d active bees, %d pending review", bees, pending)
 	if state.Unread > 0 {
 		tooltip = fmt.Sprintf("%s, %d unread", tooltip, state.Unread)
@@ -196,7 +199,7 @@ func BuildSystemMenu(state MenuState) SystemMenuModel {
 			Tooltip:       tooltip,
 			ActiveBees:    bees,
 			PendingReview: pending,
-			HasAlert:      state.HasAlert || state.Unread > 0,
+			HasAlert:      state.HasAlert || state.Unread > 0 || pending > 0,
 			Badge:         badge,
 			Items:         trayItems,
 		},

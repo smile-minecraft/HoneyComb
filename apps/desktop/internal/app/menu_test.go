@@ -176,3 +176,19 @@ func TestShellMenuFollowsLiveState(t *testing.T) {
 		t.Fatalf("the theme row = %+v, want %q", theme, shell.Settings().ActiveTheme().Name)
 	}
 }
+
+func TestBuildSystemMenuRaisesAlertForPendingReviewOnly(t *testing.T) {
+	model := BuildSystemMenu(MenuState{
+		Platform:      PlatformMacOS,
+		ActiveBees:    2,
+		PendingReview: 3,
+		Unread:        0,
+		HasAlert:      false,
+	})
+	if !model.Tray.HasAlert {
+		t.Fatal("tray HasAlert = false, want true when pending reviews exist")
+	}
+	if model.Tray.Badge != "3" {
+		t.Fatalf("tray badge = %q, want 3", model.Tray.Badge)
+	}
+}

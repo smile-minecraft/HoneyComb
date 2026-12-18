@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -33,11 +34,12 @@ const (
 
 // options are the parsed command line flags.
 type options struct {
-	headless bool
-	check    bool
-	socket   string
-	config   string
-	version  bool
+	headless  bool
+	check     bool
+	socket    string
+	daemonBin string
+	config    string
+	version   bool
 }
 
 // versionDocument is the JSON document printed by --version.
@@ -105,11 +107,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, goos stri
 	if parsed.socket != "" {
 		endpoint = app.Endpoint{SocketPath: parsed.socket}
 	}
+	var daemonClient app.DaemonClient
+	if !parsed.check && endpoint.Validate() == nil {
+		var launcher app.Launcher
+		if parsed.daemonBin != "" {
+			launcher = &app.ProcessLauncher{
+				Binary:     parsed.daemonBin,
+				SocketPath: endpoint.SocketPath,
+			}
+		}
+		if connector, connErr := app.NewConnector(endpoint, launcher); connErr == nil {
+			daemonClient = connector
+		}
+	}
 	shell, err := app.NewShell(app.Options{
 		ConfigPath: parsed.config,
 		Platform:   app.DetectPlatform(goos),
+		Daemon:     daemonClient,
 	})
 	if err != nil {
+		if daemonClient != nil {
+			_ = daemonClient.Close()
+		}
 		fmt.Fprintf(stderr, "honeycomb-desktop: %v\n", err)
 		if parsed.check {
 			return writeJSON(stdout, stderr, checkReport{
@@ -130,6 +149,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, goos stri
 		}
 		return code
 	}
+	if daemonClient != nil {
+		timeout := 500 * time.Millisecond
+		if parsed.daemonBin != "" {
+			timeout = app.DefaultRequestTimeout
+		}
+		connectCtx, cancel := context.WithTimeout(ctx, timeout)
+		if err := shell.ConnectDaemon(connectCtx); err != nil {
+			fmt.Fprintf(stderr, "honeycomb-desktop: daemon unavailable (%s): %v\n", endpoint.String(), err)
+		}
+		cancel()
+	}
 	document := statusDocument{
 		Name:     "honeycomb-desktop",
 		Version:  Version,
@@ -139,9 +169,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, goos stri
 		Status:   shell.Status(),
 	}
 	if code := writeJSON(stdout, stderr, document); code != exitOK {
+		_ = shell.Shutdown()
 		return code
 	}
 	if !parsed.headless {
+		_ = shell.Shutdown()
 		return exitOK
 	}
 	<-ctx.Done()
@@ -162,10 +194,11 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	set.BoolVar(&parsed.headless, "headless", false, "assemble the shell and stay alive until a termination signal arrives")
 	set.BoolVar(&parsed.check, "check", false, "validate the configuration, theme, plugins, icons and daemon endpoint, then exit")
 	set.StringVar(&parsed.socket, "socket", "", "unix socket path of the local honeycombd")
+	set.StringVar(&parsed.daemonBin, "daemon-bin", os.Getenv("HONEYCOMB_DAEMON_BIN"), "optional honeycombd executable path for auto-start")
 	set.StringVar(&parsed.config, "config", "", "path to the Studio JSON configuration file")
 	set.BoolVar(&parsed.version, "version", false, "print the build version and exit")
 	set.Usage = func() {
-		fmt.Fprintln(stderr, "usage: honeycomb-desktop [--headless] [--check] [--socket PATH] [--config PATH] [--version]")
+		fmt.Fprintln(stderr, "usage: honeycomb-desktop [--headless] [--check] [--socket PATH] [--daemon-bin PATH] [--config PATH] [--version]")
 		set.PrintDefaults()
 	}
 	if err := set.Parse(args); err != nil {
