@@ -1,0 +1,572 @@
+package worktree
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+const (
+	// defaultStandbySize is the number of standby worktrees Warm keeps ready.
+	defaultStandbySize = 2
+	// defaultBaseRef is the revision a lease starts from when none is given.
+	defaultBaseRef = "HEAD"
+	// poolStateDirName holds local-only state inside a repository.
+	poolStateDirName = ".workbee"
+	// poolWorktreeDirName is the directory below poolStateDirName that holds
+	// standby worktrees.
+	poolWorktreeDirName = "worktrees"
+	// standbyDirPrefix names standby worktree directories.
+	standbyDirPrefix = "standby-"
+	// maxStandbySlots bounds the standby directory search.
+	maxStandbySlots = 1024
+)
+
+var (
+	// ErrPoolClosed is returned once Close has released the pooled worktrees.
+	ErrPoolClosed = errors.New("worktree: pool is closed")
+	// ErrInvalidConfig reports an unusable PoolConfig.
+	ErrInvalidConfig = errors.New("worktree: invalid pool config")
+)
+
+// PoolConfig configures a Pool. RepoRoot is mandatory; every other field falls
+// back to its documented default.
+type PoolConfig struct {
+	// RepoRoot is the git repository that owns the pool.
+	RepoRoot string
+	// PoolDir holds the standby linked worktrees. It defaults to
+	// <RepoRoot>/.workbee/worktrees.
+	PoolDir string
+	// StandbySize is the number of standby worktrees Warm keeps ready. It
+	// defaults to 2.
+	StandbySize int
+	// ReuseLinkedWorktree lets Acquire adopt a linked worktree that the caller
+	// passes in AcquireRequest.ExistingWorktree. A nil value keeps the
+	// documented default of enabled.
+	ReuseLinkedWorktree *bool
+	// BaseRef is the revision new leases start from. It defaults to HEAD.
+	BaseRef string
+	// Git overrides the git CLI runner. Nil means CLIGit.
+	Git GitRunner
+}
+
+// DefaultPoolConfig returns a PoolConfig with the documented defaults applied
+// explicitly.
+func DefaultPoolConfig(repoRoot string) PoolConfig {
+	reuse := true
+	return PoolConfig{
+		RepoRoot:            repoRoot,
+		PoolDir:             filepath.Join(repoRoot, poolStateDirName, poolWorktreeDirName),
+		StandbySize:         defaultStandbySize,
+		ReuseLinkedWorktree: &reuse,
+		BaseRef:             defaultBaseRef,
+	}
+}
+
+// normalize fills in defaults and rejects unusable configurations.
+func (c PoolConfig) normalize() (PoolConfig, error) {
+	root := strings.TrimSpace(c.RepoRoot)
+	if root == "" {
+		return PoolConfig{}, fmt.Errorf("%w: RepoRoot is required", ErrInvalidConfig)
+	}
+	absoluteRoot, err := filepath.Abs(root)
+	if err != nil {
+		return PoolConfig{}, fmt.Errorf("%w: resolve RepoRoot: %v", ErrInvalidConfig, err)
+	}
+	c.RepoRoot = absoluteRoot
+
+	if strings.TrimSpace(c.PoolDir) == "" {
+		c.PoolDir = filepath.Join(absoluteRoot, poolStateDirName, poolWorktreeDirName)
+	} else {
+		absolutePool, poolErr := filepath.Abs(c.PoolDir)
+		if poolErr != nil {
+			return PoolConfig{}, fmt.Errorf("%w: resolve PoolDir: %v", ErrInvalidConfig, poolErr)
+		}
+		c.PoolDir = absolutePool
+	}
+
+	if c.StandbySize < 0 {
+		return PoolConfig{}, fmt.Errorf("%w: StandbySize must not be negative", ErrInvalidConfig)
+	}
+	if c.StandbySize == 0 {
+		c.StandbySize = defaultStandbySize
+	}
+	if strings.TrimSpace(c.BaseRef) == "" {
+		c.BaseRef = defaultBaseRef
+	}
+	c.Git = gitOrCLI(c.Git)
+	return c, nil
+}
+
+// reuseLinkedWorktree reports whether externally supplied linked worktrees may
+// be adopted.
+func (c PoolConfig) reuseLinkedWorktree() bool {
+	if c.ReuseLinkedWorktree == nil {
+		return true
+	}
+	return *c.ReuseLinkedWorktree
+}
+
+// Lease is one checked-out worktree handed to a caller.
+type Lease struct {
+	// Path is the absolute path of the worktree.
+	Path string
+	// Branch is the branch checked out in the lease.
+	Branch string
+	// BaseCommit is the commit the lease started from.
+	BaseCommit string
+	// Reused reports that a warm standby worktree was recycled instead of a new
+	// one being created.
+	Reused bool
+	// External reports that the lease wraps a caller-provided linked worktree
+	// that the pool does not own.
+	External bool
+}
+
+// AcquireRequest describes the worktree a caller needs.
+type AcquireRequest struct {
+	// Branch is the branch that must be checked out in the lease.
+	Branch string
+	// BaseRef overrides PoolConfig.BaseRef for this lease.
+	BaseRef string
+	// ExistingWorktree reuses an already existing linked worktree when
+	// PoolConfig.ReuseLinkedWorktree allows it.
+	ExistingWorktree string
+}
+
+// ReleaseOptions controls what happens to a released worktree.
+type ReleaseOptions struct {
+	// Keep leaves the worktree on disk untouched and only drops pool tracking.
+	Keep bool
+}
+
+// Pool hands out git linked worktrees from a warm standby set. Every exported
+// method is safe for concurrent use.
+type Pool struct {
+	cfg       PoolConfig
+	git       GitRunner
+	commonDir string
+
+	mu      sync.Mutex
+	standby []string
+	leases  map[string]Lease
+	closed  bool
+}
+
+// NewPool validates cfg and prepares a pool. No worktree is created until Warm
+// or Acquire runs.
+func NewPool(cfg PoolConfig) (*Pool, error) {
+	normalized, err := cfg.normalize()
+	if err != nil {
+		return nil, err
+	}
+	pool := &Pool{cfg: normalized, git: normalized.Git, leases: map[string]Lease{}}
+	commonDir, err := pool.resolveGitPath(context.Background(), normalized.RepoRoot, "--git-common-dir")
+	if err != nil {
+		return nil, fmt.Errorf("worktree: %s is not a git repository: %w", normalized.RepoRoot, err)
+	}
+	pool.commonDir = canonicalPath(commonDir)
+	return pool, nil
+}
+
+// PoolDir reports the directory that holds standby worktrees.
+func (p *Pool) PoolDir() string { return p.cfg.PoolDir }
+
+// StandbyCount reports how many standby worktrees are ready for reuse.
+func (p *Pool) StandbyCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.standby)
+}
+
+// LeaseCount reports how many leases are currently outstanding.
+func (p *Pool) LeaseCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.leases)
+}
+
+// StandbyPaths returns a copy of the standby worktree paths in reuse order.
+func (p *Pool) StandbyPaths() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.standby...)
+}
+
+// Warm fills the standby set up to PoolConfig.StandbySize. Warm is idempotent:
+// calling it again only tops up missing standby worktrees.
+func (p *Pool) Warm(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return ErrPoolClosed
+	}
+	if err := os.MkdirAll(p.cfg.PoolDir, 0o750); err != nil {
+		return fmt.Errorf("worktree: create pool dir: %w", err)
+	}
+	baseCommit, err := p.baseCommit(ctx, p.cfg.BaseRef)
+	if err != nil {
+		return err
+	}
+	p.prune(ctx)
+	p.dropMissingStandby()
+	for len(p.standby) < p.cfg.StandbySize {
+		path, pathErr := p.nextStandbyPath()
+		if pathErr != nil {
+			return pathErr
+		}
+		if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "add", "--detach", path, baseCommit); err != nil {
+			return fmt.Errorf("worktree: add standby worktree at %s: %w", path, err)
+		}
+		p.standby = append(p.standby, path)
+	}
+	return nil
+}
+
+// Acquire returns a worktree checked out on the requested branch. It prefers an
+// externally supplied linked worktree, then a warm standby worktree, and only
+// creates a new worktree when the pool is empty.
+func (p *Pool) Acquire(ctx context.Context, req AcquireRequest) (*Lease, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" {
+		return nil, errors.New("worktree: acquire requires a branch name")
+	}
+	if err := p.validateBranchName(ctx, branch); err != nil {
+		return nil, err
+	}
+	baseCommit, err := p.baseCommit(ctx, req.BaseRef)
+	if err != nil {
+		return nil, err
+	}
+	if p.cfg.reuseLinkedWorktree() && strings.TrimSpace(req.ExistingWorktree) != "" {
+		return p.acquireExternal(ctx, req.ExistingWorktree, branch, baseCommit)
+	}
+	if lease, ok := p.takeStandby(ctx, branch, baseCommit); ok {
+		return p.track(lease), nil
+	}
+	return p.createFresh(ctx, branch, baseCommit)
+}
+
+// acquireExternal adopts a caller-provided linked worktree without touching it.
+func (p *Pool) acquireExternal(ctx context.Context, raw, branch, baseCommit string) (*Lease, error) {
+	path, err := p.adoptLinkedWorktree(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	currentBranch, err := p.currentBranch(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if currentBranch == "" {
+		currentBranch = branch
+	}
+	return p.track(Lease{
+		Path:       path,
+		Branch:     currentBranch,
+		BaseCommit: baseCommit,
+		External:   true,
+	}), nil
+}
+
+// takeStandby recycles a warm standby worktree onto branch.
+func (p *Pool) takeStandby(ctx context.Context, branch, baseCommit string) (Lease, bool) {
+	for len(p.standby) > 0 {
+		path := p.standby[len(p.standby)-1]
+		p.standby = p.standby[:len(p.standby)-1]
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if _, err := p.git.Run(ctx, path, "checkout", "-B", branch, baseCommit); err != nil {
+			// A standby that cannot be checked out is unusable: drop it and
+			// keep looking for a healthy one.
+			p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path)
+			p.prune(ctx)
+			continue
+		}
+		return Lease{Path: path, Branch: branch, BaseCommit: baseCommit, Reused: true}, true
+	}
+	return Lease{}, false
+}
+
+// createFresh adds a brand new worktree when no standby worktree is available.
+func (p *Pool) createFresh(ctx context.Context, branch, baseCommit string) (*Lease, error) {
+	if err := os.MkdirAll(p.cfg.PoolDir, 0o750); err != nil {
+		return nil, fmt.Errorf("worktree: create pool dir: %w", err)
+	}
+	path, err := p.nextStandbyPath()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "add", "-B", branch, path, baseCommit); err != nil {
+		return nil, fmt.Errorf("worktree: add worktree for %s: %w", branch, err)
+	}
+	return p.track(Lease{Path: path, Branch: branch, BaseCommit: baseCommit}), nil
+}
+
+// Release returns a lease to the pool. External leases are only dropped from
+// pool bookkeeping: the pool never touches a caller-provided worktree. With
+// ReleaseOptions.Keep the worktree stays on disk as-is. Otherwise the worktree
+// is cleaned, reset to the base commit and returned to the standby set, or
+// removed when the standby set is already full.
+func (p *Pool) Release(ctx context.Context, lease *Lease, opts ReleaseOptions) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if lease == nil {
+		return errors.New("worktree: release requires a lease")
+	}
+	path := lease.Path
+	if _, tracked := p.leases[path]; !tracked {
+		return nil
+	}
+	delete(p.leases, path)
+	if lease.External || opts.Keep {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			p.dropStandby(path)
+			p.prune(ctx)
+			return nil
+		}
+		return fmt.Errorf("worktree: inspect %s: %w", path, err)
+	}
+	baseCommit, err := p.baseCommit(ctx, p.cfg.BaseRef)
+	if err != nil {
+		return err
+	}
+	if _, err := p.git.Run(ctx, path, "checkout", "--detach", baseCommit); err != nil {
+		return fmt.Errorf("worktree: detach %s: %w", path, err)
+	}
+	if _, err := p.git.Run(ctx, path, "reset", "--hard", baseCommit); err != nil {
+		return fmt.Errorf("worktree: reset %s: %w", path, err)
+	}
+	if _, err := p.git.Run(ctx, path, "clean", "-fdx"); err != nil {
+		return fmt.Errorf("worktree: clean %s: %w", path, err)
+	}
+	if len(p.standby) >= p.cfg.StandbySize {
+		return p.removeWorktree(ctx, path)
+	}
+	if !p.inStandby(path) {
+		p.standby = append(p.standby, path)
+	}
+	return nil
+}
+
+// Close removes every worktree the pool owns and releases its bookkeeping.
+// Caller-provided external worktrees are left untouched. Close is idempotent.
+func (p *Pool) Close(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	owned := make([]string, 0, len(p.standby)+len(p.leases))
+	owned = append(owned, p.standby...)
+	for path, lease := range p.leases {
+		if lease.External {
+			continue
+		}
+		owned = append(owned, path)
+	}
+	var firstErr error
+	for _, path := range owned {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("worktree: remove %s: %w", path, err)
+		}
+	}
+	p.prune(ctx)
+	p.standby = nil
+	p.leases = map[string]Lease{}
+	return firstErr
+}
+
+// track records a lease and returns a copy the caller owns.
+func (p *Pool) track(lease Lease) *Lease {
+	p.leases[lease.Path] = lease
+	out := lease
+	return &out
+}
+
+// removeWorktree deletes a pooled worktree and forgets it.
+func (p *Pool) removeWorktree(ctx context.Context, path string) error {
+	if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "remove", "--force", "--force", path); err != nil {
+		return fmt.Errorf("worktree: remove %s: %w", path, err)
+	}
+	p.dropStandby(path)
+	p.prune(ctx)
+	return nil
+}
+
+// adoptLinkedWorktree verifies that raw is a linked worktree of this repository
+// and returns its absolute path.
+func (p *Pool) adoptLinkedWorktree(ctx context.Context, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("worktree: existing worktree path is empty")
+	}
+	path, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("worktree: resolve existing worktree %q: %w", raw, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("worktree: existing worktree %q is not usable: %w", raw, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("worktree: existing worktree %q is not a directory", raw)
+	}
+	if _, busy := p.leases[path]; busy {
+		return "", fmt.Errorf("worktree: existing worktree %q is already leased", raw)
+	}
+	toplevel, err := p.resolveGitPath(ctx, path, "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("worktree: %q is not a git worktree: %w", raw, err)
+	}
+	if canonicalPath(toplevel) != canonicalPath(path) {
+		return "", fmt.Errorf("worktree: %q is not a worktree root (root is %s)", raw, toplevel)
+	}
+	gitDir, err := p.resolveGitPath(ctx, path, "--git-dir")
+	if err != nil {
+		return "", fmt.Errorf("worktree: %q is not a git worktree: %w", raw, err)
+	}
+	commonDir, err := p.resolveGitPath(ctx, path, "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("worktree: %q is not a git worktree: %w", raw, err)
+	}
+	if canonicalPath(commonDir) != p.commonDir {
+		return "", fmt.Errorf("worktree: %q belongs to a different repository", raw)
+	}
+	if canonicalPath(gitDir) == p.commonDir {
+		return "", fmt.Errorf("worktree: %q is the main worktree, not a linked worktree", raw)
+	}
+	return path, nil
+}
+
+// baseCommit resolves baseRef, falling back to the configured base ref, to a
+// commit id.
+func (p *Pool) baseCommit(ctx context.Context, baseRef string) (string, error) {
+	ref := strings.TrimSpace(baseRef)
+	if ref == "" {
+		ref = p.cfg.BaseRef
+	}
+	res, err := p.git.Run(ctx, p.cfg.RepoRoot, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("worktree: resolve base ref %q: %w", ref, err)
+	}
+	commit := strings.TrimSpace(res.Stdout)
+	if commit == "" {
+		return "", fmt.Errorf("worktree: resolve base ref %q: empty commit id", ref)
+	}
+	return commit, nil
+}
+
+// resolveGitPath runs a rev-parse path query and returns an absolute path.
+func (p *Pool) resolveGitPath(ctx context.Context, dir, arg string) (string, error) {
+	res, err := p.git.Run(ctx, dir, "rev-parse", arg)
+	if err != nil {
+		return "", err
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if out == "" {
+		return "", fmt.Errorf("git rev-parse %s returned no path", arg)
+	}
+	if !filepath.IsAbs(out) {
+		out = filepath.Join(dir, out)
+	}
+	return filepath.Clean(out), nil
+}
+
+// validateBranchName rejects branch names git would refuse.
+func (p *Pool) validateBranchName(ctx context.Context, branch string) error {
+	if _, err := p.git.Run(ctx, p.cfg.RepoRoot, "check-ref-format", "--branch", branch); err != nil {
+		return fmt.Errorf("worktree: invalid branch name %q: %w", branch, err)
+	}
+	return nil
+}
+
+// currentBranch reports the checked-out branch of a worktree, or an empty
+// string when HEAD is detached.
+func (p *Pool) currentBranch(ctx context.Context, path string) (string, error) {
+	res, err := p.git.Run(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("worktree: read current branch of %s: %w", path, err)
+	}
+	name := strings.TrimSpace(res.Stdout)
+	if name == "HEAD" {
+		return "", nil
+	}
+	return name, nil
+}
+
+// nextStandbyPath allocates a free standby directory name.
+func (p *Pool) nextStandbyPath() (string, error) {
+	for slot := 0; slot < maxStandbySlots; slot++ {
+		candidate := filepath.Join(p.cfg.PoolDir, standbyDirPrefix+strconv.Itoa(slot))
+		if p.inStandby(candidate) {
+			continue
+		}
+		if _, leased := p.leases[candidate]; leased {
+			continue
+		}
+		_, err := os.Stat(candidate)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("worktree: inspect %s: %w", candidate, err)
+		}
+		return candidate, nil
+	}
+	return "", errors.New("worktree: unable to allocate a standby directory")
+}
+
+// inStandby reports whether path is already part of the standby set.
+func (p *Pool) inStandby(path string) bool {
+	for _, existing := range p.standby {
+		if existing == path {
+			return true
+		}
+	}
+	return false
+}
+
+// dropStandby forgets a standby entry.
+func (p *Pool) dropStandby(path string) {
+	kept := p.standby[:0]
+	for _, existing := range p.standby {
+		if existing != path {
+			kept = append(kept, existing)
+		}
+	}
+	p.standby = kept
+}
+
+// dropMissingStandby forgets standby entries whose directory disappeared.
+func (p *Pool) dropMissingStandby() {
+	kept := p.standby[:0]
+	for _, existing := range p.standby {
+		if _, err := os.Stat(existing); err == nil {
+			kept = append(kept, existing)
+		}
+	}
+	p.standby = kept
+}
+
+// prune drops repository bookkeeping for worktrees that no longer exist.
+func (p *Pool) prune(ctx context.Context) {
+	p.git.Run(ctx, p.cfg.RepoRoot, "worktree", "prune")
+}
