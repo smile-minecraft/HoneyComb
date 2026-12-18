@@ -1,0 +1,214 @@
+// Package assets exposes HoneyComb Studio's embedded zero-emoji vector assets:
+// the WorkBee character SVG variants and the monochrome line-icon set.
+//
+// Every asset is a hand-authored SVG with no dependence on system emoji fonts.
+// Icons follow a 24px grid with a 1.5px round stroke; WorkBee variants keep the
+// original character geometry and differ only in their palette.
+package assets
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+	"sort"
+	"strings"
+	"sync"
+)
+
+//go:embed svg
+var svgFS embed.FS
+
+// WorkBeeVariant selects one of the WorkBee character renderings.
+type WorkBeeVariant string
+
+// WorkBee character variants. All three share identical geometry.
+const (
+	// WorkBeeWorker is the amber implementation bee.
+	WorkBeeWorker WorkBeeVariant = "worker"
+	// WorkBeeReviewer is the cool blue review bee.
+	WorkBeeReviewer WorkBeeVariant = "reviewer"
+	// WorkBeeHalted is the desaturated paused bee shown after a circuit breaker.
+	WorkBeeHalted WorkBeeVariant = "halted"
+)
+
+// iconDir is the embedded directory holding the monochrome line icons.
+const iconDir = "svg/icons"
+
+// workBeeVariants lists every supported WorkBee variant in stable order.
+var workBeeVariants = []WorkBeeVariant{WorkBeeWorker, WorkBeeReviewer, WorkBeeHalted}
+
+var (
+	iconOnce sync.Once
+	iconList []string
+	iconErr  error
+)
+
+// WorkBeeSVG returns the raw SVG bytes for one WorkBee variant.
+func WorkBeeSVG(variant WorkBeeVariant) ([]byte, error) {
+	for _, known := range workBeeVariants {
+		if variant != known {
+			continue
+		}
+		name := "svg/workbee-" + string(variant) + ".svg"
+		data, err := svgFS.ReadFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("assets: read workbee variant %q: %w", string(variant), err)
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("assets: unknown workbee variant %q", string(variant))
+}
+
+// ListWorkBeeVariants returns every supported WorkBee variant in stable order.
+func ListWorkBeeVariants() []WorkBeeVariant {
+	out := make([]WorkBeeVariant, len(workBeeVariants))
+	copy(out, workBeeVariants)
+	return out
+}
+
+// IconSVG returns the raw SVG bytes for a named line icon.
+//
+// Only names present in the embedded icon set are accepted, so callers cannot
+// escape the embedded directory with crafted paths.
+func IconSVG(name string) ([]byte, error) {
+	names, err := loadIcons()
+	if err != nil {
+		return nil, err
+	}
+	for _, known := range names {
+		if name != known {
+			continue
+		}
+		data, err := svgFS.ReadFile(iconDir + "/" + known + ".svg")
+		if err != nil {
+			return nil, fmt.Errorf("assets: read icon %q: %w", name, err)
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("assets: unknown icon %q", name)
+}
+
+// ListIcons returns every embedded icon name in lexicographic order.
+func ListIcons() []string {
+	names, err := loadIcons()
+	if err != nil {
+		return nil
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
+}
+
+func loadIcons() ([]string, error) {
+	iconOnce.Do(func() {
+		entries, err := svgFS.ReadDir(iconDir)
+		if err != nil {
+			iconErr = fmt.Errorf("assets: read icon directory: %w", err)
+			return
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".svg") {
+				continue
+			}
+			names = append(names, strings.TrimSuffix(entry.Name(), ".svg"))
+		}
+		sort.Strings(names)
+		iconList = names
+	})
+	return iconList, iconErr
+}
+
+// forbiddenEmojiRanges lists the code point ranges reserved for system emoji,
+// regional indicators, flag tags and shape symbols that must never appear in
+// UI assets or UI sources.
+var forbiddenEmojiRanges = [][2]rune{
+	{0x1F000, 0x1FAFF},
+	{0x2600, 0x27BF},
+	{0x231A, 0x23FA},
+	{0x25AA, 0x25AB},
+	{0x25FB, 0x25FE},
+	{0x2934, 0x2935},
+	{0x2B05, 0x2B07},
+	{0x2B1B, 0x2B1C},
+	{0xE0020, 0xE007F},
+}
+
+// forbiddenEmojiRunes lists isolated code points that are also off limits.
+var forbiddenEmojiRunes = map[rune]struct{}{
+	0x20E3: {},
+	0x2328: {},
+	0x23CF: {},
+	0x24C2: {},
+	0x25B6: {},
+	0x25C0: {},
+	0x2B50: {},
+	0x2B55: {},
+	0x3030: {},
+	0x303D: {},
+	0x3297: {},
+	0x3299: {},
+	0xFE0F: {},
+}
+
+// IsEmojiRune reports whether r is a forbidden system emoji code point.
+func IsEmojiRune(r rune) bool {
+	if _, ok := forbiddenEmojiRunes[r]; ok {
+		return true
+	}
+	for _, span := range forbiddenEmojiRanges {
+		if r >= span[0] && r <= span[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateZeroEmojiIn reports the first forbidden code point found in src.
+// label identifies the offending asset in the returned error.
+func ValidateZeroEmojiIn(label string, src []byte) error {
+	for offset, r := range string(src) {
+		if IsEmojiRune(r) {
+			return fmt.Errorf("assets: %s contains forbidden emoji U+%04X at offset %d", label, r, offset)
+		}
+	}
+	return nil
+}
+
+// ValidateZeroEmoji verifies that every embedded asset is free of system emoji.
+func ValidateZeroEmoji() error {
+	paths, err := embeddedPaths()
+	if err != nil {
+		return err
+	}
+	for _, name := range paths {
+		data, err := svgFS.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("assets: read %s: %w", name, err)
+		}
+		if err := ValidateZeroEmojiIn(name, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// embeddedPaths returns every embedded asset path in lexicographic order.
+func embeddedPaths() ([]string, error) {
+	var paths []string
+	err := fs.WalkDir(svgFS, "svg", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		paths = append(paths, name)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("assets: walk embedded svg tree: %w", err)
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
