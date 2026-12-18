@@ -131,7 +131,7 @@ func validPlanHexMapSnapshot() PlanHexMapSnapshot {
 	return PlanHexMapSnapshot{
 		ProjectID:  "prj_honeycomb",
 		PlanID:     "wrk_plan",
-		PlanTitle:  "M0 protocol contracts",
+		PlanTitle:  "Core protocol contracts",
 		Tiles:      []HexTile{validHexTile(), second},
 		ActiveBees: []WorkBeeInstance{validWorkBeeInstance()},
 		UpdatedAt:  refTime(),
