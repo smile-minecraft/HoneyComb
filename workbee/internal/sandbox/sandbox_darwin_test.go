@@ -52,6 +52,8 @@ func TestBuildSeatbeltProfileReadOnly(t *testing.T) {
 				"(deny default)",
 				"(deny network*)",
 				"(deny file-write*)",
+				`(allow file-write-data (literal "/dev/null"))`,
+				"(allow file-write* (subpath \"" + canonicalSpill + "\"))",
 				"(allow process-exec)",
 				"(allow file-read*)",
 				"(allow sysctl-read)",
@@ -60,14 +62,8 @@ func TestBuildSeatbeltProfileReadOnly(t *testing.T) {
 					t.Fatalf("profile missing %q:\n%s", want, profile)
 				}
 			}
-			if strings.Contains(profile, "(allow file-write") {
-				t.Fatalf("read-only profile must not allow file writes:\n%s", profile)
-			}
-			if strings.Contains(profile, `(subpath "`) {
-				t.Fatalf("read-only profile must not contain write subpaths:\n%s", profile)
-			}
-			if strings.Contains(profile, canonicalRoot) || strings.Contains(profile, canonicalSpill) {
-				t.Fatalf("read-only profile must not reference worktree or spill paths:\n%s", profile)
+			if strings.Contains(profile, canonicalRoot) {
+				t.Fatalf("read-only profile must not allow writes to worktree root:\n%s", profile)
 			}
 		})
 	}

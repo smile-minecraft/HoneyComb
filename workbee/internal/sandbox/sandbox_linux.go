@@ -47,12 +47,13 @@ const (
 )
 
 type linuxHelperConfig struct {
-	ReadOnly       bool   `json:"readOnly"`
-	WorktreeRoot   string `json:"worktreeRoot"`
-	SpillDir       string `json:"spillDir"`
-	MaxMemoryBytes int64  `json:"maxMemoryBytes"`
-	CPUSeconds     uint64 `json:"cpuSeconds"`
-	NoFile         uint64 `json:"noFile"`
+	ReadOnly        bool   `json:"readOnly"`
+	WorktreeRoot    string `json:"worktreeRoot"`
+	SpillDir        string `json:"spillDir"`
+	MaxMemoryBytes  int64  `json:"maxMemoryBytes"`
+	CPUSeconds      uint64 `json:"cpuSeconds"`
+	NoFile          uint64 `json:"noFile"`
+	AllowUnisolated bool   `json:"allowUnisolated"`
 }
 
 func init() {
@@ -148,12 +149,18 @@ func applyLandlock(cfg linuxHelperConfig) error {
 	abi, err := landlockABI()
 	if err != nil {
 		if errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EINVAL) {
-			return nil
+			if cfg.AllowUnisolated {
+				return nil
+			}
+			return fmt.Errorf("%w: %v", ErrIsolationUnavailable, err)
 		}
 		return fmt.Errorf("probe landlock: %w", err)
 	}
 	if abi < 1 {
-		return nil
+		if cfg.AllowUnisolated {
+			return nil
+		}
+		return fmt.Errorf("%w: landlock ABI %d is unsupported", ErrIsolationUnavailable, abi)
 	}
 
 	accessFS := uint64((1 << 13) - 1)
@@ -195,12 +202,8 @@ func applyLandlock(cfg linuxHelperConfig) error {
 	if err := addLandlockRule(rulesetFD, "/dev/null", devNullAccess); err != nil {
 		return err
 	}
-	if cfg.SpillDir != "" {
-		spillAccess := accessFS
-		if cfg.ReadOnly {
-			spillAccess = readAccess
-		}
-		if err := addLandlockRule(rulesetFD, cfg.SpillDir, spillAccess); err != nil {
+	if cfg.SpillDir != "" && (!cfg.ReadOnly || !isInsideDir(cfg.SpillDir, cfg.WorktreeRoot)) {
+		if err := addLandlockRule(rulesetFD, cfg.SpillDir, accessFS); err != nil {
 			return err
 		}
 	}
@@ -265,6 +268,11 @@ type linuxIsolation struct {
 }
 
 func newPlatformIsolation(p Policy, program string, argv []string) (platformIsolation, error) {
+	if !p.AllowUnisolated {
+		if err := Probe(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrIsolationUnavailable, err)
+		}
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: locate helper executable: %w", err)
@@ -275,12 +283,13 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 	}
 	cpuSeconds := uint64(math.Ceil(p.DefaultTimeout.Seconds())) + 1
 	config := linuxHelperConfig{
-		ReadOnly:       p.IsReadOnly(),
-		WorktreeRoot:   p.WorktreeRoot,
-		SpillDir:       p.SpillDir,
-		MaxMemoryBytes: p.MaxMemoryBytes,
-		CPUSeconds:     cpuSeconds,
-		NoFile:         1024,
+		ReadOnly:        p.IsReadOnly(),
+		WorktreeRoot:    p.WorktreeRoot,
+		SpillDir:        p.SpillDir,
+		MaxMemoryBytes:  p.MaxMemoryBytes,
+		CPUSeconds:      cpuSeconds,
+		NoFile:          1024,
+		AllowUnisolated: p.AllowUnisolated,
 	}
 	data, err := json.Marshal(config)
 	if err != nil {

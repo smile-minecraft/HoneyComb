@@ -18,13 +18,14 @@ const (
 )
 
 var (
-	ErrPathOutsideRoot   = errors.New("sandbox: path escapes worktree root")
-	ErrPathDenied        = errors.New("sandbox: path matches denied pattern")
-	ErrReadOnly          = errors.New("sandbox: policy is read-only")
-	ErrScopeViolation    = errors.New("sandbox: path is outside scope paths")
-	ErrCommandNotAllowed = errors.New("sandbox: command is not in allowed presets")
-	ErrDangerousCommand  = errors.New("sandbox: dangerous command denied")
-	ErrInvalidPolicy     = errors.New("sandbox: invalid policy")
+	ErrPathOutsideRoot      = errors.New("sandbox: path escapes worktree root")
+	ErrPathDenied           = errors.New("sandbox: path matches denied pattern")
+	ErrReadOnly             = errors.New("sandbox: policy is read-only")
+	ErrScopeViolation       = errors.New("sandbox: path is outside scope paths")
+	ErrCommandNotAllowed    = errors.New("sandbox: command is not in allowed presets")
+	ErrDangerousCommand     = errors.New("sandbox: dangerous command denied")
+	ErrInvalidPolicy        = errors.New("sandbox: invalid policy")
+	ErrIsolationUnavailable = errors.New("sandbox: OS isolation is unavailable")
 )
 
 // Role selects the capability level of a sandboxed agent. A reviewer is always read-only.
@@ -42,16 +43,17 @@ func (r Role) Valid() bool {
 
 // Policy describes filesystem, command, and resource limits for sandboxed execution.
 type Policy struct {
-	Role           Role
-	WorktreeRoot   string
-	ScopePaths     []string
-	ReadOnly       bool
-	AllowedPresets []string
-	DeniedPatterns []string
-	MaxOutputBytes int
-	SpillDir       string
-	DefaultTimeout time.Duration
-	MaxMemoryBytes int64
+	Role            Role
+	WorktreeRoot    string
+	ScopePaths      []string
+	ReadOnly        bool
+	AllowedPresets  []string
+	DeniedPatterns  []string
+	MaxOutputBytes  int
+	SpillDir        string
+	DefaultTimeout  time.Duration
+	MaxMemoryBytes  int64
+	AllowUnisolated bool
 }
 
 // IsReadOnly reports whether the policy denies writes. Reviewers are always read-only.

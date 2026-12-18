@@ -569,3 +569,24 @@ func TestExecuteOutputSpill(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveProgramIgnoresUntrustedPathOverride(t *testing.T) {
+	h := newTestHarness(t, func(p *Policy) {
+		p.AllowedPresets = append(p.AllowedPresets, "echo")
+	})
+	fakeEcho := filepath.Join(h.root, "echo")
+	mustWriteFile(t, fakeEcho, "#!/bin/sh\necho HIJACKED\n")
+	if err := os.Chmod(fakeEcho, 0o755); err != nil {
+		t.Fatalf("chmod fake echo: %v", err)
+	}
+	res, err := h.runner.Execute(context.Background(), []string{"echo", "safe"}, map[string]string{"PATH": h.root}, "")
+	if err != nil {
+		t.Fatalf("Execute error: %v", err)
+	}
+	if strings.Contains(res.Stdout, "HIJACKED") {
+		t.Fatalf("PATH override hijacked allowlisted command: stdout=%q", res.Stdout)
+	}
+	if strings.TrimSpace(res.Stdout) != "safe" {
+		t.Fatalf("Stdout = %q, want %q", res.Stdout, "safe")
+	}
+}

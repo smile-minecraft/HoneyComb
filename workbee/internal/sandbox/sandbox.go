@@ -152,7 +152,7 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 		return result, fmt.Errorf("sandbox: working directory %q is not a directory", workDir)
 	}
 
-	program, err := resolveProgram(args[0], env)
+	program, err := resolveProgram(args[0], r.policy)
 	if err != nil {
 		return result, err
 	}
@@ -242,7 +242,6 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 			}
 		}
 	}
-	isolation.terminate(cmd)
 
 	drainDone := make(chan struct{})
 	go func() {
@@ -348,6 +347,9 @@ func (r *Runner) buildEnv(overrides map[string]string) []string {
 		if key == "" || strings.ContainsAny(key, "=\x00") {
 			continue
 		}
+		if strings.EqualFold(key, "PATH") {
+			continue
+		}
 		values[key] = value
 	}
 	keys := make([]string, 0, len(values))
@@ -362,7 +364,7 @@ func (r *Runner) buildEnv(overrides map[string]string) []string {
 	return env
 }
 
-func resolveProgram(name string, overrides map[string]string) (string, error) {
+func resolveProgram(name string, policy Policy) (string, error) {
 	if strings.TrimSpace(name) == "" {
 		return "", fmt.Errorf("%w: executable name is empty", ErrCommandNotAllowed)
 	}
@@ -376,15 +378,15 @@ func resolveProgram(name string, overrides map[string]string) (string, error) {
 		}
 		return abs, nil
 	}
+	// Resolve bare command names strictly from the trusted host PATH and never
+	// from caller-supplied overrides or directories inside the worktree/spill dir.
 	pathValue := os.Getenv("PATH")
-	if overrides != nil {
-		if value, ok := overrides["PATH"]; ok {
-			pathValue = value
-		}
-	}
 	for _, dir := range filepath.SplitList(pathValue) {
-		if dir == "" {
-			dir = "."
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if isInsideDir(dir, policy.WorktreeRoot) || isInsideDir(dir, policy.SpillDir) {
+			continue
 		}
 		candidates := []string{name}
 		if runtime.GOOS == "windows" && filepath.Ext(name) == "" {
@@ -392,17 +394,37 @@ func resolveProgram(name string, overrides map[string]string) (string, error) {
 		}
 		for _, candidate := range candidates {
 			full := filepath.Join(dir, candidate)
-			if !filepath.IsAbs(full) {
-				if abs, err := filepath.Abs(full); err == nil {
-					full = abs
-				}
-			}
 			if checkExecutable(full) == nil {
 				return full, nil
 			}
 		}
 	}
 	return "", fmt.Errorf("sandbox: executable %q not found", name)
+}
+
+func isInsideDir(path, root string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	cleanPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	cleanRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if resolved, err := resolvePath(cleanPath, 0); err == nil {
+		cleanPath = resolved
+	}
+	if resolved, err := resolvePath(cleanRoot, 0); err == nil {
+		cleanRoot = resolved
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanPath)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
 func checkExecutable(path string) error {

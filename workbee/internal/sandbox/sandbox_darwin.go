@@ -92,6 +92,22 @@ func BuildSeatbeltProfile(p Policy) (string, error) {
 	profile.WriteString("(deny network*)\n")
 	if p.IsReadOnly() {
 		profile.WriteString("(deny file-write*)\n")
+		profile.WriteString("(allow file-write-data (literal \"/dev/null\"))\n")
+		if p.SpillDir != "" {
+			spillPath, err := profilePath(p.SpillDir)
+			if err != nil {
+				return "", err
+			}
+			if !isInsideDir(spillPath, p.WorktreeRoot) {
+				spillLit, err := seatbeltLiteral(spillPath)
+				if err != nil {
+					return "", fmt.Errorf("sandbox: invalid spill path: %w", err)
+				}
+				profile.WriteString("(allow file-write* (subpath \"")
+				profile.WriteString(spillLit)
+				profile.WriteString("\"))\n")
+			}
+		}
 	} else {
 		profile.WriteString("(allow file-write-data (literal \"/dev/null\"))\n")
 		profile.WriteString("(allow file-write*")
@@ -143,14 +159,18 @@ type darwinIsolation struct {
 
 func newPlatformIsolation(p Policy, program string, argv []string) (platformIsolation, error) {
 	iso := &darwinIsolation{}
-	if err := Probe(); err == nil {
-		profile, err := BuildSeatbeltProfile(p)
-		if err != nil {
-			return nil, err
+	if err := Probe(); err != nil {
+		if !p.AllowUnisolated {
+			return nil, fmt.Errorf("%w: %v", ErrIsolationUnavailable, err)
 		}
-		iso.profile = profile
-		iso.useSeatbelt = true
+		return iso, nil
 	}
+	profile, err := BuildSeatbeltProfile(p)
+	if err != nil {
+		return nil, err
+	}
+	iso.profile = profile
+	iso.useSeatbelt = true
 	return iso, nil
 }
 
