@@ -262,6 +262,34 @@ func TestRepeatedCompactionPreservesPriorSummary(t *testing.T) {
 	}
 }
 
+func TestRepeatedCompactionDeduplicatesVerificationAndKeepsAllPriorFindings(t *testing.T) {
+	t.Parallel()
+	prior := Summary{
+		Goal:          "ship fix",
+		ModifiedFiles: []string{"src/a.go"},
+		Findings: []string{
+			"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+		},
+		VerificationSteps: []string{
+			describeVerificationStep("go test ./...", 1),
+		},
+	}
+	dropped := []llm.Message{
+		llm.TextMessage(llm.RoleUser, prior.Render()),
+		{Role: llm.RoleAssistant, Blocks: []llm.ContentBlock{
+			llm.ToolCallBlock(llm.ToolCall{ID: "p1", Name: ToolRunPreset, Arguments: json.RawMessage(`{"args":["go","test","./..."]}`)}),
+		}},
+		llm.ToolResultMessage(llm.ToolResult{CallID: "p1", Content: "command: go test ./...\nexit code: 0\n"}),
+	}
+	got := summarize("ship fix", dropped)
+	if len(got.Findings) != 8 {
+		t.Fatalf("findings count = %d (%v), want all 8 carried forward", len(got.Findings), got.Findings)
+	}
+	if len(got.VerificationSteps) != 1 || !strings.Contains(got.VerificationSteps[0], "exited 0") {
+		t.Fatalf("verification steps = %v, want single updated exited 0 entry", got.VerificationSteps)
+	}
+}
+
 func TestLoopPrunesAt65PercentAndEmitsAnEvent(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

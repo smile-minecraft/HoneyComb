@@ -308,6 +308,28 @@ func TestHTTPTransportRedactsURLParseAndTransportErrors(t *testing.T) {
 	if strings.Contains(err.Error(), "SUPERSECRET") {
 		t.Fatalf("transport error %q leaks query token", err.Error())
 	}
+
+	deadlineClient, err := New(Options{
+		Spec: protocol.MCPServerSpec{
+			Name: "deadline",
+			URL:  "http://127.0.0.1:1/mcp?token=SUPERSECRET",
+		},
+		RoundTripper: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = deadlineClient.Close() })
+
+	_, err = deadlineClient.ListTools(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("transport error = %v, want context.DeadlineExceeded", err)
+	}
+	if strings.Contains(err.Error(), "SUPERSECRET") {
+		t.Fatalf("deadline error %q leaks query token", err.Error())
+	}
 }
 
 func TestHTTPTransportRejectsOversizedResponse(t *testing.T) {

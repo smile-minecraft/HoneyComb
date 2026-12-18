@@ -161,9 +161,9 @@ func (t *streamableHTTPTransport) post(ctx context.Context, payload []byte) ([]r
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
-			return nil, fmt.Errorf("mcpclient: %s %s: %v", urlErr.Op, redactURL(urlErr.URL), urlErr.Err)
+			return nil, fmt.Errorf("mcpclient: %s %s: %w", urlErr.Op, redactURL(urlErr.URL), urlErr.Err)
 		}
-		return nil, fmt.Errorf("mcpclient: post to %s: %v", redactURL(t.endpoint), err)
+		return nil, fmt.Errorf("mcpclient: post to %s: %w", redactURL(t.endpoint), err)
 	}
 	defer func() { _ = response.Body.Close() }()
 

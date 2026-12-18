@@ -145,10 +145,11 @@ func summarize(goal string, dropped []llm.Message) Summary {
 	summary := Summary{Goal: strings.TrimSpace(goal)}
 	calls := make(map[string]llm.ToolCall)
 	var (
-		statements []string
-		failures   []string
-		steps      []string
-		stepIndex  = make(map[string]int)
+		carriedFindings []string
+		statements      []string
+		failures        []string
+		steps           []string
+		stepIndex       = make(map[string]int)
 	)
 
 	for _, msg := range dropped {
@@ -167,12 +168,23 @@ func summarize(goal string, dropped []llm.Message) Summary {
 						for _, file := range prior.ModifiedFiles {
 							summary.ModifiedFiles = appendUnique(summary.ModifiedFiles, file)
 						}
-						statements = append(statements, prior.Findings...)
+						for _, finding := range prior.Findings {
+							carriedFindings = appendUnique(carriedFindings, finding)
+						}
 						for _, step := range prior.VerificationSteps {
 							if step == defaultVerificationStep {
 								continue
 							}
-							steps = appendUnique(steps, step)
+							if cmd, ok := parseVerificationStepCommand(step); ok {
+								if index, seen := stepIndex[cmd]; seen {
+									steps[index] = step
+								} else {
+									stepIndex[cmd] = len(steps)
+									steps = append(steps, step)
+								}
+							} else {
+								steps = appendUnique(steps, step)
+							}
 						}
 					}
 					continue
@@ -217,7 +229,10 @@ func summarize(goal string, dropped []llm.Message) Summary {
 		}
 	}
 
-	// The newest statements and failures are the most useful findings.
+	// Preserve prior summary findings, then append the newest statements and failures.
+	for _, finding := range carriedFindings {
+		summary.Findings = appendUnique(summary.Findings, finding)
+	}
 	for _, finding := range lastItems(statements, summaryFindingLimit) {
 		summary.Findings = appendUnique(summary.Findings, finding)
 	}
@@ -231,6 +246,22 @@ func summarize(goal string, dropped []llm.Message) Summary {
 		}
 	}
 	return summary
+}
+
+// parseVerificationStepCommand extracts the command key from a line produced
+// by describeVerificationStep so re-running the same command overwrites its
+// previous outcome across compactions.
+func parseVerificationStepCommand(step string) (string, bool) {
+	first := strings.IndexByte(step, '`')
+	last := strings.LastIndexByte(step, '`')
+	if first < 0 || last <= first {
+		return "", false
+	}
+	cmd := strings.TrimSpace(step[first+1 : last])
+	if cmd == "" {
+		return "", false
+	}
+	return cmd, true
 }
 
 // describeVerificationStep renders one verification command with its outcome.
