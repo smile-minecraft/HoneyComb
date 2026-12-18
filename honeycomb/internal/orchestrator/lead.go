@@ -536,6 +536,11 @@ func (l *lead) startWorker(ctx context.Context, work hive.Work) error {
 	}
 	model := l.sup.workerModel(task.attempt)
 	instance := fmt.Sprintf("%s@%s#worker-%d", model, task.workID, task.attempt)
+	if claimed, err := l.claimWork(ctx, work, instance, task.worktreePath, task.branchName); err != nil {
+		return err
+	} else if claimed.Version > 0 {
+		task.version = claimed.Version
+	}
 	spec := SubagentSpec{
 		RunID:        l.sup.nextRunID("worker", task.workID, task.attempt),
 		ProjectID:    l.projectID,
@@ -699,16 +704,10 @@ func (l *lead) handleReviewer(ctx context.Context, task *taskState, outcome suba
 func (l *lead) recordApprove(ctx context.Context, task *taskState, result SubagentResult) {
 	review, err := l.reviewWork(ctx, task, result, "approve")
 	if err != nil {
-		l.sup.alert(ctx, Alert{
-			Kind:      EventReviewRejected,
-			Severity:  SeverityWarning,
-			DomainID:  l.domainID,
-			ProjectID: l.projectID,
-			WorkID:    task.workID,
-			Actor:     task.reviewInst,
-			Message:   fmt.Sprintf("HiveWork refused the approval of %s: %v", task.workID, err),
-			Detail:    map[string]any{"workId": task.workID, "error": err.Error()},
-		})
+		l.pause(ctx, task, "review_record_failed", SeverityCritical,
+			fmt.Sprintf("HiveWork refused the approval of %s: %v", task.workID, err),
+			map[string]any{"workId": task.workID, "error": err.Error(), "worktreePath": task.worktreePath})
+		return
 	}
 	task.reviewed = true
 	task.version = review.Version
@@ -766,12 +765,64 @@ func (l *lead) recordReject(ctx context.Context, task *taskState, result Subagen
 	l.release(task)
 }
 
-// reviewWork records one verdict in HiveWork against the current version of the
-// work item and reports the version the engine left behind.
+// claimWork moves an open or blocked work item into in_progress so subsequent
+// review transitions satisfy HiveWork's state machine.
+func (l *lead) claimWork(ctx context.Context, work hive.Work, actor, worktreePath, branchName string) (hive.Work, error) {
+	if work.Status == "in_progress" || work.Status == "review" {
+		return work, nil
+	}
+	if work.Status != "open" && work.Status != "blocked" {
+		return work, nil
+	}
+	status := "in_progress"
+	in := hive.UpdateWorkInput{
+		WorkID:          work.WorkID,
+		ExpectedVersion: work.Version,
+		Actor:           actor,
+		Status:          &status,
+		Owner:           &actor,
+	}
+	if worktreePath != "" {
+		wt := worktreePath
+		in.WorktreePath = &wt
+	}
+	if branchName != "" {
+		br := branchName
+		in.BranchName = &br
+	}
+	return l.sup.cfg.Work.UpdateWork(ctx, in)
+}
+
+// reviewWork advances the work item to review when needed and records one
+// verdict in HiveWork against its current version.
 func (l *lead) reviewWork(ctx context.Context, task *taskState, result SubagentResult, verdict string) (hive.Work, error) {
 	version := task.version
+	status := ""
+	workerActor := firstNonEmpty(task.workerInst, l.sup.actorName())
 	if detail, err := l.sup.cfg.Work.GetWork(ctx, task.workID); err == nil {
 		version = detail.Work.Version
+		status = detail.Work.Status
+		if status == "open" || status == "blocked" {
+			claimed, err := l.claimWork(ctx, detail.Work, workerActor, task.worktreePath, task.branchName)
+			if err != nil {
+				return hive.Work{WorkID: task.workID, Version: version}, err
+			}
+			version = claimed.Version
+			status = claimed.Status
+		}
+		if status == "in_progress" {
+			reviewStatus := "review"
+			updated, err := l.sup.cfg.Work.UpdateWork(ctx, hive.UpdateWorkInput{
+				WorkID:          task.workID,
+				ExpectedVersion: version,
+				Actor:           workerActor,
+				Status:          &reviewStatus,
+			})
+			if err != nil {
+				return hive.Work{WorkID: task.workID, Version: version}, err
+			}
+			version = updated.Version
+		}
 	}
 	reviewed, err := l.sup.cfg.Work.ReviewWork(ctx, hive.ReviewWorkInput{
 		WorkID:          task.workID,

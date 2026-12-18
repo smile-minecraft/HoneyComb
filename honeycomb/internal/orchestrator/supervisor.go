@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -359,11 +360,11 @@ func (s *Supervisor) Bots() []string {
 // not created before the first message needs it, so an idle project costs no
 // goroutine.
 func (s *Supervisor) ProjectLead(projectID, domainID string) (*Lead, error) {
-	if err := s.closedErr(); err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
 	if handle, ok := s.leads[projectID]; ok {
 		return handle, nil
 	}
@@ -788,12 +789,14 @@ func (s *Supervisor) nextRunID(kind, workID string, attempt int) string {
 // holds no model that differs from the author model the review is refused instead
 // of silently running on the author model.
 func (s *Supervisor) heterogeneousReviewer(projectID string, task *taskState, worker SubagentResult) (SubagentSpec, error) {
-	for _, candidate := range s.cfg.ReviewerModels {
-		if candidate == worker.Model {
+	workerModel := normalizeIdentity(worker.Model)
+	for _, rawCandidate := range s.cfg.ReviewerModels {
+		candidate := strings.TrimSpace(rawCandidate)
+		if candidate == "" || normalizeIdentity(candidate) == workerModel {
 			continue
 		}
 		instance := fmt.Sprintf("%s@%s#review-%d", candidate, task.workID, task.attempt)
-		if instance == worker.Instance {
+		if normalizeIdentity(instance) == normalizeIdentity(worker.Instance) {
 			continue
 		}
 		spec := SubagentSpec{
@@ -817,13 +820,23 @@ func (s *Supervisor) heterogeneousReviewer(projectID string, task *taskState, wo
 	return SubagentSpec{}, fmt.Errorf("%w: no reviewer model differs from the worker model %q", ErrSameModelReviewer, worker.Model)
 }
 
+// normalizeIdentity trims whitespace and lowercases model/instance identifiers
+// so whitespace padding or casing cannot bypass heterogeneity checks.
+func normalizeIdentity(value string) string {
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
 // requireHeterogeneous refuses a reviewer that would run on the author model or
 // in the author instance.
 func requireHeterogeneous(worker SubagentResult, reviewer SubagentSpec) error {
-	if reviewer.Model == "" || reviewer.Model == worker.Model {
+	reviewerModel := normalizeIdentity(reviewer.Model)
+	workerModel := normalizeIdentity(worker.Model)
+	if reviewerModel == "" || reviewerModel == workerModel {
 		return fmt.Errorf("%w: reviewer model %q equals the author model %q", ErrSameModelReviewer, reviewer.Model, worker.Model)
 	}
-	if reviewer.Instance != "" && reviewer.Instance == worker.Instance {
+	reviewerInst := normalizeIdentity(reviewer.Instance)
+	workerInst := normalizeIdentity(worker.Instance)
+	if reviewerInst != "" && reviewerInst == workerInst {
 		return fmt.Errorf("%w: reviewer instance %q equals the author instance", ErrSameModelReviewer, reviewer.Instance)
 	}
 	return nil

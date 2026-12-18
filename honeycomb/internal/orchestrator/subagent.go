@@ -25,6 +25,7 @@ type subagent struct {
 
 	startedAt    time.Time
 	quotaStopped bool
+	cancelGrace  time.Duration
 }
 
 // execute runs the actor from launch to terminal outcome.
@@ -57,8 +58,8 @@ func (a *subagent) execute(ctx context.Context) SubagentResult {
 			a.settle(result)
 			return result
 		case <-ctx.Done():
-			a.cancelRun(run)
-			result := a.collect(run, true)
+			finished := a.cancelRun(run)
+			result := a.collect(run, finished)
 			a.settle(result)
 			if a.quotaStopped {
 				result.QuotaExceeded = true
@@ -75,8 +76,8 @@ func (a *subagent) execute(ctx context.Context) SubagentResult {
 			}
 			a.quotaStopped = true
 			a.sup.alertQuota(ctx, bucket, dimension, a.spec)
-			a.cancelRun(run)
-			result := a.collect(run, true)
+			finished := a.cancelRun(run)
+			result := a.collect(run, finished)
 			result.QuotaExceeded = true
 			a.settle(result)
 			return result
@@ -101,9 +102,13 @@ func (a *subagent) measure(ctx context.Context, run SubagentRun) (*QuotaBucket, 
 // run leaves behind is no longer being written by anything. The run is canceled
 // with a context that is not itself canceled: a canceled caller must still stop
 // its run.
-func (a *subagent) cancelRun(run SubagentRun) {
+func (a *subagent) cancelRun(run SubagentRun) bool {
 	_ = run.Cancel(context.Background())
-	awaitDone(run, defaultCancelGrace)
+	grace := a.cancelGrace
+	if grace <= 0 {
+		grace = defaultCancelGrace
+	}
+	return awaitDone(run, grace)
 }
 
 // awaitDone waits for a run to reach a terminal state, at most for grace.

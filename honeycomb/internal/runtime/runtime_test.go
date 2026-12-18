@@ -626,6 +626,78 @@ func TestCloseStopsTheTreeBrokerAndSinksInOrder(t *testing.T) {
 	}
 }
 
+type closeTrackingEngine struct {
+	engine.Engine
+	closed chan struct{}
+}
+
+func (e *closeTrackingEngine) Close() error {
+	select {
+	case <-e.closed:
+	default:
+		close(e.closed)
+	}
+	return e.Engine.Close()
+}
+
+func TestRuntimeCloseDuringOpenCleansUpAndReportsClosed(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), "hivework.db")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	engineClosed := make(chan struct{})
+	broker := &stubBroker{}
+
+	rt, err := New(Config{
+		DBPath: dbPath,
+		EngineOpener: func(ctx context.Context, path string, opts ...engine.Option) (engine.Engine, error) {
+			close(entered)
+			<-release
+			base, err := engine.Open(ctx, path, opts...)
+			if err != nil {
+				return nil, err
+			}
+			return &closeTrackingEngine{Engine: base, closed: engineClosed}, nil
+		},
+		BrokerBuilder: func(cfg swarm.Config) (swarm.Broker, error) {
+			broker.cfg = cfg
+			return broker, nil
+		},
+		Supervisor: SupervisorConfig{DefaultProjectID: "proj-1"},
+	})
+	if err != nil {
+		t.Fatalf("New() = %v", err)
+	}
+
+	openErr := make(chan error, 1)
+	go func() { openErr <- rt.Open(ctx) }()
+
+	<-entered
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- rt.Close(context.Background()) }()
+
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+
+	if err := <-openErr; !errors.Is(err, ErrClosed) {
+		t.Fatalf("Open() during Close() = %v, want %v", err, ErrClosed)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close() during Open() = %v", err)
+	}
+	select {
+	case <-engineClosed:
+	default:
+		t.Fatal("engine was not closed when Close raced with Open")
+	}
+	broker.mu.Lock()
+	closed := broker.closed
+	broker.mu.Unlock()
+	if closed != 1 {
+		t.Fatalf("broker closed %d times, want 1", closed)
+	}
+}
+
 // mustOpenEngine opens a HiveWork store for the tests and closes it when the
 // test ends.
 func mustOpenEngine(t *testing.T, ctx context.Context, path string, opts ...engine.Option) engine.Engine {

@@ -1,11 +1,15 @@
 package orchestrator
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	hive "github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -422,5 +426,217 @@ func TestLeadStaysAwakeWhileARunIsInFlight(t *testing.T) {
 	}
 	if status.FrozenAt != nil {
 		t.Errorf("FrozenAt = %v, want no freeze while a run is in flight", status.FrozenAt)
+	}
+}
+
+func TestLeadRefusesWhitespacePaddedAuthorModel(t *testing.T) {
+	env := newTestEnv(t, func(c *Config) {
+		c.ReviewerModels = []string{"  " + DefaultWorkerModel + "  ", strings.ToUpper(DefaultWorkerModel)}
+	})
+	ctx := testContext(t)
+	env.readyWork("work-1")
+	lead := env.lead()
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() = %v", err)
+	}
+
+	worker := env.launcher.awaitRun(t, 0)
+	worker.complete(SubagentResult{State: RunCompleted, FinalMessage: "patch attempt"})
+
+	status := env.awaitLead(ctx, lead, func(s LeadStatus) bool {
+		return s.Paused["work-1"] == ReasonReviewerHeterogeneity
+	})
+	if status.Escalated != 1 || status.Completed != 0 {
+		t.Errorf("status = %+v, want one escalation and no completion", status)
+	}
+	if runs := env.launcher.runCount(); runs != 1 {
+		t.Errorf("launched %d runs, want padded/cased author model refused", runs)
+	}
+}
+
+type stubGitInspector struct{}
+
+func (stubGitInspector) UpstreamBase(context.Context, string) (string, error) {
+	return "1111111111111111111111111111111111111111", nil
+}
+func (stubGitInspector) Fingerprint(context.Context, string) (string, error) {
+	return "fp-clean", nil
+}
+func (stubGitInspector) Diff(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (stubGitInspector) IsAncestor(context.Context, string, string, string) (bool, error) {
+	return true, nil
+}
+
+func TestLeadAdvancesRealEngineWorkItemAndPausesOnRefusedApproval(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), "hivework.db")
+	eng, err := hive.Open(ctx, dbPath, hive.WithGitInspector(stubGitInspector{}))
+	if err != nil {
+		t.Fatalf("hive.Open() = %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+
+	if _, err := eng.EnsureDomain(ctx, hive.EnsureDomainInput{DomainID: "work", Slug: "work", Name: "Work"}); err != nil {
+		t.Fatalf("EnsureDomain() = %v", err)
+	}
+	repoDir := t.TempDir()
+	if _, err := eng.RegisterProject(ctx, hive.RegisterProjectInput{
+		ProjectID: "proj-1", DomainID: "work", Name: "Project 1", CommonDir: repoDir, RootPath: repoDir,
+	}); err != nil {
+		t.Fatalf("RegisterProject() = %v", err)
+	}
+	created, err := eng.CreateWork(ctx, hive.CreateWorkInput{
+		ProjectID: "proj-1", Kind: "task", Title: "Real engine item", Risk: "low", Actor: "lead",
+		BaseCommit: "1111111111111111111111111111111111111111",
+	})
+	if err != nil {
+		t.Fatalf("CreateWork() = %v", err)
+	}
+
+	launcher := newFakeLauncher()
+	sup, err := NewSupervisor(ctx, Config{
+		Work:             eng,
+		Launcher:         launcher,
+		DefaultProjectID: "proj-1",
+		WorktreeRoot:     t.TempDir(),
+		WorkerModels:     []string{DefaultWorkerModel},
+		ReviewerModels:   []string{DefaultReviewerModel},
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor() = %v", err)
+	}
+	t.Cleanup(func() { _ = sup.Close(context.Background()) })
+
+	lead, err := sup.ProjectLead("proj-1", "work")
+	if err != nil {
+		t.Fatalf("ProjectLead() = %v", err)
+	}
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() = %v", err)
+	}
+
+	worker := launcher.awaitRun(t, 0)
+	mid, err := eng.GetWork(ctx, created.WorkID)
+	if err != nil {
+		t.Fatalf("GetWork(mid) = %v", err)
+	}
+	if mid.Work.Status != "in_progress" {
+		t.Fatalf("status after dispatch = %q, want in_progress", mid.Work.Status)
+	}
+	worker.complete(SubagentResult{State: RunCompleted, FinalMessage: "implemented"})
+
+	reviewer := launcher.awaitRun(t, 1)
+	reviewer.complete(SubagentResult{State: RunCompleted, Verdict: VerdictApprove, FinalMessage: "looks good"})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		status, err := lead.Status(ctx)
+		if err != nil {
+			t.Fatalf("Status() = %v", err)
+		}
+		if status.Completed == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	after, err := eng.GetWork(ctx, created.WorkID)
+	if err != nil {
+		t.Fatalf("GetWork(after) = %v", err)
+	}
+	if after.Work.Status != "review" || after.Work.ReviewVerdict != "approved" {
+		st, _ := lead.Status(ctx)
+		t.Fatalf("real engine work = (status=%q, verdict=%q), lead=%+v, alerts=%+v", after.Work.Status, after.Work.ReviewVerdict, st, sup.Alerts())
+	}
+
+	// Refused approval must pause instead of incrementing Completed and re-dispatching.
+	env := newTestEnv(t, nil)
+	env.work.reviewErr = errors.New("state transition refused")
+	env.readyWork("work-refused")
+	fakeLead := env.lead()
+	if _, err := fakeLead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch(refused) = %v", err)
+	}
+	env.launcher.awaitRun(t, 0).complete(SubagentResult{State: RunCompleted, FinalMessage: "done"})
+	env.launcher.awaitRun(t, 1).complete(SubagentResult{State: RunCompleted, Verdict: VerdictApprove, FinalMessage: "ok"})
+	pausedStatus := env.awaitLead(ctx, fakeLead, func(s LeadStatus) bool {
+		return s.Paused["work-refused"] == "review_record_failed"
+	})
+	if pausedStatus.Completed != 0 || pausedStatus.Escalated != 1 {
+		t.Fatalf("paused status = %+v, want Completed=0 Escalated=1", pausedStatus)
+	}
+}
+
+func TestSupervisorProjectLeadAndCloseHaveNoWaitGroupRace(t *testing.T) {
+	for i := 0; i < 40; i++ {
+		env := newTestEnv(t, nil)
+		var wg sync.WaitGroup
+		for g := 0; g < 6; g++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				_, _ = env.sup.ProjectLead("proj-race-"+string(rune('a'+idx)), "work")
+			}(g)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = env.sup.Close(context.Background())
+		}()
+		wg.Wait()
+	}
+}
+
+type hangingResultRun struct {
+	done chan struct{}
+}
+
+func (r *hangingResultRun) RunID() string                { return "run-hang" }
+func (r *hangingResultRun) Done() <-chan struct{}        { return r.done }
+func (r *hangingResultRun) Cancel(context.Context) error { return nil }
+func (r *hangingResultRun) Progress(context.Context) SubagentProgress {
+	return SubagentProgress{}
+}
+func (r *hangingResultRun) Result() SubagentResult {
+	panic("Result must not be read before Done is closed")
+}
+
+type hangingLauncher struct{ run *hangingResultRun }
+
+func (l hangingLauncher) Launch(context.Context, SubagentSpec) (SubagentRun, error) {
+	return l.run, nil
+}
+
+func TestSubagentCancelGraceTimeoutDoesNotReadRunningResult(t *testing.T) {
+	hanging := &hangingResultRun{done: make(chan struct{})}
+	sup, err := NewSupervisor(testContext(t), Config{
+		Work:     newFakeWork(),
+		Launcher: hangingLauncher{run: hanging},
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor() = %v", err)
+	}
+	t.Cleanup(func() { _ = sup.Close(context.Background()) })
+
+	actor := &subagent{
+		sup: sup,
+		spec: SubagentSpec{
+			RunID: "run-hang", ProjectID: "proj-1", WorkID: "work-1",
+			Role: protocol.RoleWorker, Model: DefaultWorkerModel, Instance: "inst-1",
+		},
+		cancelGrace: 10 * time.Millisecond,
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		cancel()
+	}()
+	result := actor.execute(runCtx)
+	if result.State != RunCanceled {
+		t.Fatalf("result.State = %q, want %q", result.State, RunCanceled)
+	}
+	if !strings.Contains(result.StopDetail, "grace period") {
+		t.Fatalf("result.StopDetail = %q, want grace period message", result.StopDetail)
 	}
 }

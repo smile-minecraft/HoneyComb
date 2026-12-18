@@ -140,9 +140,11 @@ type Runtime struct {
 	cfg Config
 	now func() time.Time
 
-	mu     sync.Mutex
-	opened bool
-	closed bool
+	mu       sync.Mutex
+	opening  bool
+	openDone chan struct{}
+	opened   bool
+	closed   bool
 
 	engine     hive.Engine
 	broker     bee.Broker
@@ -187,6 +189,16 @@ func (r *Runtime) Open(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	r.mu.Lock()
+	for r.opening {
+		done := r.openDone
+		r.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		r.mu.Lock()
+	}
 	if r.closed {
 		r.mu.Unlock()
 		return ErrClosed
@@ -195,10 +207,22 @@ func (r *Runtime) Open(ctx context.Context) error {
 		r.mu.Unlock()
 		return nil
 	}
+	r.opening = true
+	openDone := make(chan struct{})
+	r.openDone = openDone
 	r.mu.Unlock()
+
+	finishOpen := func() {
+		r.mu.Lock()
+		r.opening = false
+		r.openDone = nil
+		close(openDone)
+		r.mu.Unlock()
+	}
 
 	engine, err := r.cfg.EngineOpener(ctx, r.cfg.DBPath, r.engineOptions()...)
 	if err != nil {
+		finishOpen()
 		return fmt.Errorf("runtime: open HiveWork: %w", err)
 	}
 	telemetry := newEngineTelemetrySink(engine, r.now)
@@ -214,6 +238,7 @@ func (r *Runtime) Open(ctx context.Context) error {
 	})
 	if err != nil {
 		_ = engine.Close()
+		finishOpen()
 		return fmt.Errorf("runtime: build swarm broker: %w", err)
 	}
 
@@ -245,10 +270,22 @@ func (r *Runtime) Open(ctx context.Context) error {
 		baseCancel()
 		_ = broker.Close(ctx)
 		_ = engine.Close()
+		finishOpen()
 		return fmt.Errorf("runtime: start supervision tree: %w", err)
 	}
 
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		baseCancel()
+		_ = sup.Close(ctx)
+		_ = broker.Close(ctx)
+		telemetry.close()
+		events.close()
+		_ = engine.Close()
+		finishOpen()
+		return ErrClosed
+	}
 	r.engine = engine
 	r.broker = broker
 	r.telemetry = telemetry
@@ -257,6 +294,9 @@ func (r *Runtime) Open(ctx context.Context) error {
 	r.baseCtx = baseCtx
 	r.baseCancel = baseCancel
 	r.opened = true
+	r.opening = false
+	r.openDone = nil
+	close(openDone)
 	r.mu.Unlock()
 	return nil
 }
@@ -291,15 +331,32 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	if r.closed {
+		openDone := r.openDone
 		r.mu.Unlock()
+		if openDone != nil {
+			select {
+			case <-openDone:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		return nil
 	}
 	r.closed = true
+	openDone := r.openDone
 	opened := r.opened
 	r.opened = false
 	sup, broker, engine := r.sup, r.broker, r.engine
 	telemetry, events, cancel := r.telemetry, r.events, r.baseCancel
 	r.mu.Unlock()
+
+	if openDone != nil {
+		select {
+		case <-openDone:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 
 	if cancel != nil {
 		cancel()
