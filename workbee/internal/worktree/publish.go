@@ -364,8 +364,14 @@ func parsePorcelainZ(output string) []string {
 		status := record[:2]
 		paths = append(paths, record[3:])
 		if strings.ContainsAny(status, "RC") {
-			// Renames and copies record the original path next.
-			index++
+			// Renames and copies record the original path next; check both
+			// paths so moving a file into scope cannot bypass guardrails.
+			if index+1 < len(records) {
+				index++
+				if records[index] != "" {
+					paths = append(paths, records[index])
+				}
+			}
 		}
 	}
 	return paths

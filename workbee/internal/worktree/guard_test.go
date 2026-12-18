@@ -376,7 +376,7 @@ func TestPathInScope(t *testing.T) {
 func TestParsePorcelainZ(t *testing.T) {
 	output := " M workbee/pool.go\x00?? workbee/new.go\x00R  workbee/renamed.go\x00workbee/old.go\x00"
 	got := parsePorcelainZ(output)
-	want := []string{"workbee/pool.go", "workbee/new.go", "workbee/renamed.go"}
+	want := []string{"workbee/pool.go", "workbee/new.go", "workbee/renamed.go", "workbee/old.go"}
 	if len(got) != len(want) {
 		t.Fatalf("parsePorcelainZ = %v, want %v", got, want)
 	}
