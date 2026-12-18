@@ -1,0 +1,233 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+
+# HoneyComb is a Go multi-module workspace: every module carries its own go.mod
+# and ships its own standalone binary. Each build below points GoReleaser at the
+# module directory that owns the entry point, so a single tag releases every
+# artifact while the modules keep independent version cadences. Releases resolve
+# the local pkg/protocol module through the workspace go.work file at the
+# repository root, which the go command discovers from each module directory.
+version: 2
+
+project_name: honeycomb
+
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"
+
+builds:
+  - id: hivework
+    dir: hivework
+    main: ./cmd/hivework
+    binary: hivework
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: workbee
+    dir: workbee
+    main: ./cmd/workbee
+    binary: workbee
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: honeycombd
+    dir: honeycomb
+    main: ./cmd/honeycombd
+    binary: honeycombd
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: hc
+    dir: honeycomb
+    main: ./cmd/hc
+    binary: hc
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: honeycomb-desktop
+    dir: apps/desktop
+    main: ./cmd/honeycomb-desktop
+    binary: honeycomb-desktop
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: honeycomb-mobile
+    dir: apps/mobile
+    main: ./cmd/honeycomb-mobile
+    binary: honeycomb-mobile
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: hivework
+    ids:
+      - hivework
+    name_template: "hivework_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+  - id: workbee
+    ids:
+      - workbee
+    name_template: "workbee_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+  - id: honeycombd
+    ids:
+      - honeycombd
+    name_template: "honeycombd_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+  - id: hc
+    ids:
+      - hc
+    name_template: "hc_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+  - id: honeycomb-desktop
+    ids:
+      - honeycomb-desktop
+    name_template: "honeycomb-desktop_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+  - id: honeycomb-mobile
+    ids:
+      - honeycomb-mobile
+    name_template: "honeycomb-mobile_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
+checksums:
+  name_template: "honeycomb_{{ .Version }}_checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^chore:"
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+
+release:
+  draft: true
+  prerelease: auto
+  name_template: "HoneyComb {{ .Version }}"
+
+# The companion client and the desktop shell are pure Go and statically linked,
+# so every artifact in a release archive runs without a C toolchain.
