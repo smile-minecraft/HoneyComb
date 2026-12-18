@@ -356,16 +356,16 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 	if err != nil {
 		return VerifyResult{}, err
 	}
-	changedPaths := []string{}
-	changedKnown := false
-	if strings.TrimSpace(work.BaseCommit) != "" {
-		diff, diffErr := s.git.Diff(ctx, worktreePath, work.BaseCommit)
-		if diffErr != nil {
-			return VerifyResult{}, diffErr
-		}
-		changedPaths = ChangedPaths(diff)
-		changedKnown = true
+	upstreamBase, err := s.git.UpstreamBase(ctx, worktreePath)
+	if err != nil {
+		return VerifyResult{}, err
 	}
+	diff, diffErr := s.git.Diff(ctx, worktreePath, upstreamBase)
+	if diffErr != nil {
+		return VerifyResult{}, diffErr
+	}
+	changedPaths := ChangedPaths(diff)
+	changedKnown := true
 
 	selected, err := selectVerifyContracts(contracts, changedPaths, changedKnown, in.Contracts)
 	if err != nil {
@@ -535,9 +535,13 @@ func isVerificationEvidence(item Evidence) bool {
 	return item.Kind == EvidenceVerify || item.Kind == EvidenceRepro
 }
 
-// hasPassingVerification reports whether evidence holds a passing server issued
-// verification recorded for the given worktree fingerprint.
-func hasPassingVerification(evidence []Evidence, fingerprint string) bool {
+// hasPassingVerification reports whether evidence holds passing server issued
+// verification recorded for the given worktree fingerprint covering every
+// required contract ID. When requiredContracts is empty, any passing server
+// issued verification at fingerprint qualifies.
+func hasPassingVerification(evidence []Evidence, fingerprint string, requiredContracts []string) bool {
+	covered := make(map[string]bool, len(requiredContracts))
+	anyPassed := false
 	for _, item := range evidence {
 		if !item.ServerIssued || !isVerificationEvidence(item) {
 			continue
@@ -548,9 +552,41 @@ func hasPassingVerification(evidence []Evidence, fingerprint string) bool {
 		if item.WorktreeHash != fingerprint {
 			continue
 		}
-		return true
+		anyPassed = true
+		for _, id := range evidenceContractIDs(item) {
+			covered[id] = true
+		}
 	}
-	return false
+	if !anyPassed {
+		return false
+	}
+	for _, req := range requiredContracts {
+		if !covered[req] {
+			return false
+		}
+	}
+	return true
+}
+
+func evidenceContractIDs(item Evidence) []string {
+	raw, ok := item.Details["contract_ids"]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch ids := raw.(type) {
+	case []string:
+		return ids
+	case []any:
+		out := make([]string, 0, len(ids))
+		for _, v := range ids {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 // hasReproChain reports whether evidence holds a reproduce-then-fix chain: a
@@ -616,7 +652,6 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 		return err
 	}
 	baseCommit := strings.TrimSpace(w.BaseCommit)
-	diffBase := baseCommit
 	if baseCommit != upstreamBase {
 		behind := true
 		if baseCommit != "" {
@@ -633,19 +668,11 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 				"upstream_base": upstreamBase,
 			})
 		}
-		// If base_commit is strictly ahead of the upstream merge-base, diff
-		// against upstreamBase so pre-existing commits between upstreamBase
-		// and base_commit cannot escape hygiene and scope scanning.
-		ahead, aheadErr := s.git.IsAncestor(ctx, worktreePath, upstreamBase, baseCommit)
-		if aheadErr != nil {
-			return aheadErr
-		}
-		if ahead {
-			diffBase = upstreamBase
-		}
 	}
 
-	diff, err := s.git.Diff(ctx, worktreePath, diffBase)
+	// Always diff against the server-computed upstream merge-base so a caller-
+	// supplied ahead or divergent base_commit cannot conceal unreviewed edits.
+	diff, err := s.git.Diff(ctx, worktreePath, upstreamBase)
 	if err != nil {
 		return err
 	}
@@ -677,13 +704,14 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 		return err
 	}
 	hitsContract := len(selected) > 0
+	required := contractIDs(selected)
 	if riskRequiresVerification(w.Risk) || hitsContract {
-		if !hasPassingVerification(evidence, fingerprint) && !hasRuling(evidence, TopicContractOverride) {
+		if !hasPassingVerification(evidence, fingerprint, required) && !hasRuling(evidence, TopicContractOverride) {
 			return newError(CodeContractVerificationRequired, "a passing server issued verification is required at the current worktree fingerprint", map[string]any{
 				"work_id":       w.WorkID,
 				"risk":          w.Risk,
 				"worktree_hash": fingerprint,
-				"contract_ids":  contractIDs(selected),
+				"contract_ids":  required,
 			})
 		}
 	}

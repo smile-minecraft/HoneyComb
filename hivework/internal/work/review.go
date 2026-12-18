@@ -287,7 +287,7 @@ func (s *Service) CompleteWork(ctx context.Context, in CompleteInput) (Work, err
 		if err != nil {
 			return err
 		}
-		if !hasPassingVerification(evidence, fingerprint) && !hasRuling(evidence, TopicContractOverride) {
+		if !hasPassingVerification(evidence, fingerprint, nil) && !hasRuling(evidence, TopicContractOverride) {
 			return newError(CodeContractVerificationRequired, "a passing server issued verification is required at the current worktree fingerprint", map[string]any{
 				"work_id":       w.WorkID,
 				"worktree_hash": fingerprint,

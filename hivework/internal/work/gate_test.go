@@ -478,3 +478,40 @@ func TestReviewGateScansUpstreamBaseWhenBaseCommitIsAhead(t *testing.T) {
 		t.Fatalf("diff calls = %v, want last call against upstream base %s", f.git.diffCalls, testBase1)
 	}
 }
+
+func TestReviewGateScansUpstreamBaseWhenBaseCommitIsDivergent(t *testing.T) {
+	f := newFixture(t)
+	orphanBase := strings.Repeat("c", 40)
+	created := f.create(CreateInput{
+		Title:      "divergent base commit",
+		ScopePaths: []string{"hivework/internal/work/**"},
+		BaseCommit: orphanBase,
+	})
+	claimed := f.claimWithContracts(created, "divergent-base")
+
+	f.git.setUpstream(testBase1)
+	// Neither commit is an ancestor of the other (orphan/divergent base).
+	f.git.setDiff(diffFor("unrelated/secret.go", "package secret"))
+
+	_, err := f.tryReview(claimed)
+	expectCode(t, err, CodeScopeViolation)
+
+	if len(f.git.diffCalls) == 0 || f.git.diffCalls[len(f.git.diffCalls)-1] != testBase1 {
+		t.Fatalf("review diff calls = %v, want last call against upstream base %s", f.git.diffCalls, testBase1)
+	}
+
+	// VerifyRun must also diff against upstreamBase rather than the orphan base.
+	f.git.diffCalls = nil
+	f.runner.set(unitContractCommand, CommandResult{ExitCode: 0, Stdout: "ok"})
+	f.git.setDiff(diffFor("hivework/internal/work/a.go", "package work"))
+	if _, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+	}); err != nil {
+		t.Fatalf("VerifyRun() error = %v", err)
+	}
+	if len(f.git.diffCalls) == 0 || f.git.diffCalls[len(f.git.diffCalls)-1] != testBase1 {
+		t.Fatalf("verify diff calls = %v, want last call against upstream base %s", f.git.diffCalls, testBase1)
+	}
+}
