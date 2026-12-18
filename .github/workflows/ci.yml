@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check (gofmt, vet, module rules, hygiene, UI guard)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          # No go.sum is tracked yet, so there is nothing to key a module cache on.
+          cache: false
+      - name: Run repository guard rails
+        run: bash scripts/check.sh
+
+  test:
+    name: Test (race, all modules)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Run race-enabled tests
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race \
+            ./pkg/protocol/... \
+            ./hivework/... \
+            ./workbee/... \
+            ./honeycomb/... \
+            ./apps/desktop/... \
+            ./apps/mobile/...
+
+  standalone-isolation:
+    name: Standalone isolation (GOWORK=off)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Verify hivework and workbee build and test with GOWORK=off
+        run: bash scripts/verify.sh isolation
+
+  cross-build:
+    name: Cross-build (${{ matrix.goos }}/${{ matrix.goarch }}, CGO_ENABLED=0)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+          - goos: linux
+            goarch: amd64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Build every module without cgo
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go build \
+            ./pkg/protocol/... \
+            ./hivework/... \
+            ./workbee/... \
+            ./honeycomb/... \
+            ./apps/desktop/... \
+            ./apps/mobile/...
