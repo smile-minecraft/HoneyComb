@@ -1,0 +1,797 @@
+package swarm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/agent"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
+)
+
+// Broker is the WorkBee 2.0 execution engine. It spawns worker and reviewer
+// bees, reports their status, cancels them, lists the active bees and publishes
+// its resource metrics. HoneyComb embeds it in process; the standalone CLI, ACP
+// server and MCP server drive the same interface over stdio.
+type Broker interface {
+	// Spawn starts one bee and returns its handle without waiting for it.
+	Spawn(ctx context.Context, spec RunSpec) (RunHandle, error)
+	// Status reports the state of one run.
+	Status(ctx context.Context, runID string) (RunStatus, error)
+	// Cancel stops one active run. Unknown run ids report ErrRunNotFound.
+	Cancel(ctx context.Context, runID string) error
+	// ListActive lists the runs that are queued or running.
+	ListActive(ctx context.Context) ([]RunStatus, error)
+	// Metrics reports the broker wide resource counters.
+	Metrics() BrokerMetrics
+	// Close cancels every active run, waits for them and releases the sinks.
+	Close(ctx context.Context) error
+}
+
+// LLMFactory builds the model client of one bee.
+type LLMFactory func(ctx context.Context, spec RunSpec) (llm.Client, error)
+
+// RunnerFactory builds the sandbox runner of one bee. The runner enforces the
+// path scope, the command presets and the read-only reviewer policy.
+type RunnerFactory func(ctx context.Context, spec RunSpec) (*sandbox.Runner, error)
+
+// MCPFactory connects and initializes one MCP server of a bee.
+type MCPFactory func(ctx context.Context, spec protocol.MCPServerSpec) (*mcpclient.Client, error)
+
+// Config configures a broker. Every zero value selects a documented default.
+type Config struct {
+	// MaxConcurrentBees is how many bees may execute at once. Zero selects
+	// MaxConcurrentBees.
+	MaxConcurrentBees int
+	// MaxHeavyExec is how many heavy commands may execute at once. Zero selects
+	// MaxHeavyExec.
+	MaxHeavyExec int
+	// DataDir enables the standalone file sinks: telemetry is appended to
+	// <DataDir>/telemetry.jsonl and transcripts to <DataDir>/transcripts. Empty
+	// disables them and records go to TelemetrySink and EventSink instead.
+	DataDir string
+	// TelemetrySink and EventSink are the default sinks of a run whose RunSpec
+	// carries none. When they are nil and DataDir is set, the file sinks of
+	// DataDir are used; when both are nil the records are dropped.
+	TelemetrySink protocol.TelemetrySink
+	EventSink     protocol.EventSink
+	// MemoryProbe reports the free host memory. Nil selects DefaultMemoryProbe.
+	MemoryProbe MemoryProbe
+	// RAMLowWatermarkBytes is the free memory below which new bees are held
+	// back. Zero selects DefaultRAMLowWatermarkBytes. A probe that reports an
+	// error disables throttling instead of stalling the bee.
+	RAMLowWatermarkBytes uint64
+	// RAMPollInterval is how often the probe is re-read while a bee is held
+	// back. Zero selects DefaultRAMPollInterval.
+	RAMPollInterval time.Duration
+	// LLMFactory builds the model client of a bee. Nil selects the environment
+	// driven provider factory.
+	LLMFactory LLMFactory
+	// RunnerFactory builds the sandbox runner of a bee. Nil selects the default
+	// sandbox policy factory.
+	RunnerFactory RunnerFactory
+	// MCPFactory connects an MCP server of a bee. Nil selects the stdio and HTTP
+	// client of the mcpclient package.
+	MCPFactory MCPFactory
+	// Now returns the current time. Nil selects time.Now.
+	Now func() time.Time
+}
+
+// normalized applies the documented defaults.
+func (c Config) normalized() Config {
+	out := c
+	if out.MaxConcurrentBees <= 0 {
+		out.MaxConcurrentBees = MaxConcurrentBees
+	}
+	if out.MaxHeavyExec <= 0 {
+		out.MaxHeavyExec = MaxHeavyExec
+	}
+	if out.MemoryProbe == nil {
+		out.MemoryProbe = DefaultMemoryProbe()
+	}
+	if out.RAMLowWatermarkBytes == 0 {
+		out.RAMLowWatermarkBytes = DefaultRAMLowWatermarkBytes
+	}
+	if out.RAMPollInterval <= 0 {
+		out.RAMPollInterval = DefaultRAMPollInterval
+	}
+	if out.LLMFactory == nil {
+		out.LLMFactory = defaultLLMFactory
+	}
+	if out.RunnerFactory == nil {
+		out.RunnerFactory = defaultRunnerFactory
+	}
+	if out.MCPFactory == nil {
+		out.MCPFactory = defaultMCPFactory
+	}
+	if out.Now == nil {
+		out.Now = time.Now
+	}
+	out.DataDir = strings.TrimSpace(out.DataDir)
+	return out
+}
+
+// HeavyExecRequest describes one heavy command routed through the broker exec
+// semaphore.
+type HeavyExecRequest struct {
+	// Runner executes the command under its sandbox policy. It is required.
+	Runner *sandbox.Runner
+	// Args is the command and its arguments.
+	Args []string
+	// Env holds extra environment variables of the command.
+	Env map[string]string
+	// Dir is the working directory inside the sandbox worktree.
+	Dir string
+}
+
+// LocalBroker is the in-process Broker implementation. It runs every bee in its
+// own goroutine, bounds the concurrent bees by a slot semaphore, bounds the
+// concurrent heavy commands by an ExecGate and holds new bees back while the
+// free memory sits below the low watermark.
+//
+// LocalBroker is safe for concurrent use.
+type LocalBroker struct {
+	cfg Config
+	now func() time.Time
+
+	baseCtx   context.Context
+	cancelAll context.CancelFunc
+
+	beeSlots chan struct{}
+	exec     *ExecGate
+
+	telemetrySink protocol.TelemetrySink
+	eventSink     protocol.EventSink
+	ownedSinks    *FileSinks
+
+	mu     sync.Mutex
+	runs   map[string]*runState
+	closed bool
+
+	wg sync.WaitGroup
+
+	startedAt time.Time
+
+	activeBees     atomic.Int64
+	queuedBees     atomic.Int64
+	ramThrottleNs  atomic.Int64
+	spawnedTotal   atomic.Int64
+	completedTotal atomic.Int64
+	failedTotal    atomic.Int64
+
+	canceledTotal atomic.Int64
+}
+
+// NewBroker builds a broker from cfg.
+func NewBroker(cfg Config) (*LocalBroker, error) {
+	normalized := cfg.normalized()
+	baseCtx, cancel := context.WithCancel(context.Background())
+
+	local := &LocalBroker{
+		cfg:           normalized,
+		now:           normalized.Now,
+		baseCtx:       baseCtx,
+		cancelAll:     cancel,
+		beeSlots:      make(chan struct{}, normalized.MaxConcurrentBees),
+		exec:          NewExecGate(normalized.MaxHeavyExec),
+		telemetrySink: normalized.TelemetrySink,
+		eventSink:     normalized.EventSink,
+		runs:          make(map[string]*runState),
+		startedAt:     normalized.Now(),
+	}
+
+	if normalized.DataDir != "" && (local.telemetrySink == nil || local.eventSink == nil) {
+		sinks, err := NewFileSinks(normalized.DataDir)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		local.ownedSinks = sinks
+		if local.telemetrySink == nil {
+			local.telemetrySink = sinks
+		}
+		if local.eventSink == nil {
+			local.eventSink = sinks
+		}
+	}
+	return local, nil
+}
+
+// DataDir reports the standalone data directory of the broker.
+func (b *LocalBroker) DataDir() string { return b.cfg.DataDir }
+
+// HeavyExec reports the heavy exec gate of the broker.
+func (b *LocalBroker) HeavyExec() *ExecGate { return b.exec }
+
+// MaxConcurrentBees reports the configured bee concurrency cap.
+func (b *LocalBroker) MaxConcurrentBees() int { return b.cfg.MaxConcurrentBees }
+
+// Spawn implements Broker. The bee runs asynchronously; use the returned handle
+// to wait for it.
+func (b *LocalBroker) Spawn(ctx context.Context, spec RunSpec) (RunHandle, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return RunHandle{}, err
+		}
+	}
+	normalized, err := spec.normalized()
+	if err != nil {
+		return RunHandle{}, err
+	}
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return RunHandle{}, ErrBrokerClosed
+	}
+	if _, exists := b.runs[normalized.RunID]; exists {
+		b.mu.Unlock()
+		return RunHandle{}, fmt.Errorf("%w: %s", ErrDuplicateRun, normalized.RunID)
+	}
+	started := b.now()
+	run := &runState{
+		spec: normalized,
+		done: make(chan struct{}),
+		status: RunStatus{
+			RunID:        normalized.RunID,
+			ProjectID:    normalized.ProjectID,
+			WorkID:       normalized.WorkID,
+			Role:         normalized.Role,
+			Model:        normalized.Model,
+			State:        StateQueued,
+			WorktreePath: normalized.WorktreePath,
+			BranchName:   normalized.BranchName,
+			StartedAt:    started,
+		},
+	}
+	runCtx, cancel := context.WithCancel(b.baseCtx)
+	run.cancel = cancel
+	b.runs[normalized.RunID] = run
+	b.spawnedTotal.Add(1)
+	b.wg.Add(1)
+	b.mu.Unlock()
+
+	go b.execute(runCtx, run)
+
+	return RunHandle{
+		RunID:     normalized.RunID,
+		State:     StateQueued,
+		StartedAt: started,
+		done:      run.done,
+		broker:    b,
+	}, nil
+}
+
+// Status implements Broker.
+func (b *LocalBroker) Status(ctx context.Context, runID string) (RunStatus, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return RunStatus{}, err
+		}
+	}
+	run, err := b.lookup(runID)
+	if err != nil {
+		return RunStatus{}, err
+	}
+	return run.snapshot(), nil
+}
+
+// Cancel implements Broker. Canceling a finished run is a no-op.
+func (b *LocalBroker) Cancel(ctx context.Context, runID string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	run, err := b.lookup(runID)
+	if err != nil {
+		return err
+	}
+	run.mu.Lock()
+	terminal := run.status.State.Terminal()
+	cancel := run.cancel
+	run.mu.Unlock()
+	if terminal || cancel == nil {
+		return nil
+	}
+	cancel()
+	return nil
+}
+
+// ListActive implements Broker. The runs are ordered by start time and run id.
+func (b *LocalBroker) ListActive(ctx context.Context) ([]RunStatus, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	b.mu.Lock()
+	runs := make([]*runState, 0, len(b.runs))
+	for _, run := range b.runs {
+		runs = append(runs, run)
+	}
+	b.mu.Unlock()
+
+	active := make([]RunStatus, 0, len(runs))
+	for _, run := range runs {
+		status := run.snapshot()
+		if status.State.Terminal() {
+			continue
+		}
+		active = append(active, status)
+	}
+	sort.Slice(active, func(i, j int) bool {
+		if active[i].StartedAt.Equal(active[j].StartedAt) {
+			return active[i].RunID < active[j].RunID
+		}
+		return active[i].StartedAt.Before(active[j].StartedAt)
+	})
+	return active, nil
+}
+
+// Metrics implements Broker.
+func (b *LocalBroker) Metrics() BrokerMetrics {
+	gate := b.exec.Snapshot()
+	return BrokerMetrics{
+		ActiveBees:               int(b.activeBees.Load()),
+		QueuedBees:               int(b.queuedBees.Load()),
+		MaxConcurrentBees:        b.cfg.MaxConcurrentBees,
+		ExecSemaphoreInUse:       gate.InUse,
+		ExecSemaphoreCapacity:    gate.Capacity,
+		ExecSemaphoreQueued:      gate.Queued,
+		ExecSemaphoreUtilization: gate.Utilization,
+		ExecSemaphorePeak:        gate.Peak,
+		ExecAcquires:             gate.Acquires,
+		ExecQueueWaitMs:          gate.QueueWaitMs,
+		ExecMaxQueueWaitMs:       gate.MaxQueueWaitMs,
+		RAMThrottleMs:            b.ramThrottleNs.Load() / int64(time.Millisecond),
+		RAMLowWatermark:          b.cfg.RAMLowWatermarkBytes,
+		SpawnedTotal:             b.spawnedTotal.Load(),
+		CompletedTotal:           b.completedTotal.Load(),
+		FailedTotal:              b.failedTotal.Load(),
+		CanceledTotal:            b.canceledTotal.Load(),
+		UptimeMs:                 b.now().Sub(b.startedAt).Milliseconds(),
+	}
+}
+
+// Close implements Broker. It cancels every active bee, waits for them until
+// ctx is done and releases the file sinks. It is idempotent.
+func (b *LocalBroker) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	b.mu.Unlock()
+
+	b.cancelAll()
+
+	done := make(chan struct{})
+	go func() {
+		b.wg.Wait()
+		close(done)
+	}()
+
+	var waitErr error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	}
+
+	if b.ownedSinks != nil {
+		if err := b.ownedSinks.Close(); err != nil && waitErr == nil {
+			waitErr = err
+		}
+	}
+	return waitErr
+}
+
+// ExecuteHeavy runs one heavy command under the shared exec semaphore. The
+// queue wait is attributed to runID and counted in the broker metrics.
+func (b *LocalBroker) ExecuteHeavy(ctx context.Context, runID string, req HeavyExecRequest) (sandbox.CommandResult, error) {
+	if req.Runner == nil {
+		return sandbox.CommandResult{}, fmt.Errorf("%w: runner is required", ErrInvalidSpec)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	permit, waited, err := b.exec.Acquire(ctx)
+	if err != nil {
+		return sandbox.CommandResult{}, err
+	}
+	defer permit.Release()
+	b.recordExecWait(runID, waited)
+	return req.Runner.Execute(ctx, req.Args, req.Env, req.Dir)
+}
+
+// recordExecWait attributes one permit queue wait to a run.
+func (b *LocalBroker) recordExecWait(runID string, waited time.Duration) {
+	if waited <= 0 {
+		return
+	}
+	run, err := b.lookup(runID)
+	if err != nil {
+		return
+	}
+	run.execWaitNs.Add(waited.Nanoseconds())
+}
+
+// lookup resolves one run by id.
+func (b *LocalBroker) lookup(runID string) (*runState, error) {
+	trimmed := strings.TrimSpace(runID)
+	if trimmed == "" {
+		return nil, ErrRunNotFound
+	}
+	b.mu.Lock()
+	run, ok := b.runs[trimmed]
+	b.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrRunNotFound, trimmed)
+	}
+	return run, nil
+}
+
+// execute is the goroutine of one bee.
+func (b *LocalBroker) execute(ctx context.Context, run *runState) {
+	defer b.wg.Done()
+	defer close(run.done)
+	defer func() {
+		if cancel := run.cancel; cancel != nil {
+			cancel()
+		}
+	}()
+
+	outcome, runErr := b.runBee(ctx, run)
+	status := b.applyOutcome(run, outcome, runErr)
+	switch status.State {
+	case StateCanceled:
+		b.canceledTotal.Add(1)
+	case StateFailed:
+		b.failedTotal.Add(1)
+	default:
+		b.completedTotal.Add(1)
+	}
+}
+
+// runBee holds one bee until it finished or ctx is done.
+func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome, error) {
+	if err := b.acquireBeeSlot(ctx, run); err != nil {
+		return nil, err
+	}
+	defer b.releaseBeeSlot()
+
+	if err := b.awaitMemory(ctx, run); err != nil {
+		return nil, err
+	}
+
+	spec := run.spec
+	run.setState(StateRunning)
+
+	client, err := b.cfg.LLMFactory(ctx, spec)
+	if err != nil {
+		return nil, fmt.Errorf("swarm: build model client: %w", err)
+	}
+	runner, err := b.cfg.RunnerFactory(ctx, spec)
+	if err != nil {
+		return nil, fmt.Errorf("swarm: build sandbox runner: %w", err)
+	}
+	mcpClients, err := b.connectMCP(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	defer closeMCPClients(mcpClients)
+
+	config := agent.Config{
+		Role:           spec.Role,
+		Model:          spec.Model,
+		LLM:            client,
+		Sandbox:        runner,
+		RunID:          spec.RunID,
+		SessionID:      spec.RunID,
+		ProjectID:      spec.ProjectID,
+		WorkID:         spec.WorkID,
+		Harness:        Name,
+		HarnessVersion: Version,
+		WorktreePath:   spec.WorktreePath,
+		HeadBranch:     spec.BranchName,
+		ScopePaths:     append([]string(nil), spec.ScopePaths...),
+		Goal:           goalOf(spec.Prompt),
+		Instructions:   spec.Prompt,
+		Limits: agent.Limits{
+			MaxSteps:       spec.Budget.MaxSteps,
+			TimeLimit:      spec.Budget.TimeLimit,
+			MaxTotalTokens: spec.Budget.MaxTotalTokens,
+			MaxCostUSD:     spec.Budget.MaxCostUSD,
+		},
+		Telemetry: &runTelemetrySink{broker: b, run: run, next: b.telemetryFor(spec)},
+		Events:    b.eventsFor(spec),
+		MCP:       mcpClients,
+		Now:       b.cfg.Now,
+	}
+
+	session, err := agent.NewSession(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("swarm: start bee session: %w", err)
+	}
+	outcome, err := session.Run(ctx)
+	if err != nil {
+		return outcome, fmt.Errorf("swarm: bee run failed: %w", err)
+	}
+	return outcome, nil
+}
+
+// acquireBeeSlot waits for a free bee slot and marks the run as running.
+func (b *LocalBroker) acquireBeeSlot(ctx context.Context, run *runState) error {
+	select {
+	case b.beeSlots <- struct{}{}:
+		b.activeBees.Add(1)
+		return nil
+	default:
+	}
+
+	b.queuedBees.Add(1)
+	defer b.queuedBees.Add(-1)
+
+	select {
+	case b.beeSlots <- struct{}{}:
+		b.activeBees.Add(1)
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// releaseBeeSlot returns the bee slot of a finished run.
+func (b *LocalBroker) releaseBeeSlot() {
+	<-b.beeSlots
+	b.activeBees.Add(-1)
+}
+
+// awaitMemory holds the bee back while the free memory sits below the low
+// watermark. Every millisecond spent waiting is counted as ram throttle time.
+func (b *LocalBroker) awaitMemory(ctx context.Context, run *runState) error {
+	watermark := b.cfg.RAMLowWatermarkBytes
+	if watermark == 0 || b.cfg.MemoryProbe == nil {
+		return nil
+	}
+	for {
+		available, err := b.cfg.MemoryProbe()
+		if err != nil {
+			// A probe that cannot report disables throttling instead of
+			// stalling the bee.
+			return nil
+		}
+		if available >= watermark {
+			return nil
+		}
+		started := time.Now()
+		select {
+		case <-ctx.Done():
+			b.recordRAMThrottle(run, started)
+			return ctx.Err()
+		case <-time.After(b.cfg.RAMPollInterval):
+		}
+		b.recordRAMThrottle(run, started)
+	}
+}
+
+// recordRAMThrottle adds the elapsed throttle time to the run and the broker.
+func (b *LocalBroker) recordRAMThrottle(run *runState, started time.Time) {
+	if started.IsZero() {
+		return
+	}
+	waited := time.Since(started)
+	if waited <= 0 {
+		return
+	}
+	b.ramThrottleNs.Add(waited.Nanoseconds())
+	if run != nil {
+		run.ramThrottleNs.Add(waited.Nanoseconds())
+	}
+}
+
+// applyOutcome folds the agent outcome into the run status.
+func (b *LocalBroker) applyOutcome(run *runState, outcome *agent.Outcome, runErr error) RunStatus {
+	status := run.snapshot()
+	ended := b.now()
+	status.EndedAt = &ended
+	status.DurationMs = ended.Sub(status.StartedAt).Milliseconds()
+	if status.DurationMs < 0 {
+		status.DurationMs = 0
+	}
+	if outcome != nil {
+		status.StopReason = outcome.StopReason
+		status.StopDetail = outcome.StopDetail
+		status.Steps = outcome.Steps
+		status.FinalMessage = outcome.FinalMessage
+		status.ModifiedFiles = append([]string(nil), outcome.ModifiedFiles...)
+		status.InputTokens = outcome.Telemetry.InputTokens
+		status.OutputTokens = outcome.Telemetry.OutputTokens
+		status.EstimatedCostUSD = outcome.Telemetry.EstimatedCostUSD
+	}
+
+	switch {
+	case runErr != nil && errors.Is(runErr, context.Canceled):
+		status.State = StateCanceled
+		status.Error = runErr.Error()
+	case runErr != nil:
+		status.State = StateFailed
+		status.Error = runErr.Error()
+	case outcome != nil && outcome.StopReason == agent.StopCanceled:
+		status.State = StateCanceled
+	case outcome != nil && outcome.StopReason == agent.StopError:
+		status.State = StateFailed
+		if status.Error == "" {
+			status.Error = outcome.StopDetail
+		}
+	default:
+		status.State = StateCompleted
+	}
+
+	run.finish(status)
+	return status
+}
+
+// telemetryFor resolves the telemetry sink of one run.
+func (b *LocalBroker) telemetryFor(spec RunSpec) protocol.TelemetrySink {
+	if spec.TelemetrySink != nil {
+		return spec.TelemetrySink
+	}
+	return b.telemetrySink
+}
+
+// eventsFor resolves the event sink of one run.
+func (b *LocalBroker) eventsFor(spec RunSpec) protocol.EventSink {
+	if spec.EventSink != nil {
+		return spec.EventSink
+	}
+	return b.eventSink
+}
+
+// connectMCP connects every MCP server the bee may call.
+func (b *LocalBroker) connectMCP(ctx context.Context, spec RunSpec) ([]*mcpclient.Client, error) {
+	if len(spec.MCPServers) == 0 {
+		return nil, nil
+	}
+	clients := make([]*mcpclient.Client, 0, len(spec.MCPServers))
+	for _, serverSpec := range spec.MCPServers {
+		client, err := b.cfg.MCPFactory(ctx, serverSpec)
+		if err != nil {
+			closeMCPClients(clients)
+			return nil, fmt.Errorf("swarm: connect MCP server %q: %w", serverSpec.Name, err)
+		}
+		clients = append(clients, client)
+	}
+	return clients, nil
+}
+
+// closeMCPClients releases every connected MCP client.
+func closeMCPClients(clients []*mcpclient.Client) {
+	for _, client := range clients {
+		if client != nil {
+			_ = client.Close()
+		}
+	}
+}
+
+// goalOf reduces a prompt to the short task statement kept in compaction
+// summaries.
+func goalOf(prompt string) string {
+	const maxGoalBytes = 200
+	firstLine := strings.TrimSpace(prompt)
+	if index := strings.IndexAny(firstLine, "\r\n"); index >= 0 {
+		firstLine = strings.TrimSpace(firstLine[:index])
+	}
+	if len(firstLine) > maxGoalBytes {
+		return firstLine[:maxGoalBytes]
+	}
+	return firstLine
+}
+
+// runState is the mutable state of one bee.
+type runState struct {
+	spec RunSpec
+
+	mu     sync.Mutex
+	status RunStatus
+	cancel context.CancelFunc
+
+	done chan struct{}
+
+	execWaitNs    atomic.Int64
+	ramThrottleNs atomic.Int64
+	telemetry     *protocol.RunTelemetry
+}
+
+// snapshot returns the current status with the live broker counters applied.
+func (r *runState) snapshot() RunStatus {
+	r.mu.Lock()
+	status := r.status
+	if status.ModifiedFiles != nil {
+		status.ModifiedFiles = append([]string(nil), status.ModifiedFiles...)
+	}
+	r.mu.Unlock()
+	status.ExecQueueWaitMs = r.execWaitMs()
+	status.RAMThrottleMs = r.ramThrottleMs()
+	return status
+}
+
+// setState moves the run to a new lifecycle state.
+func (r *runState) setState(state RunState) {
+	r.mu.Lock()
+	if !r.status.State.Terminal() {
+		r.status.State = state
+	}
+	r.mu.Unlock()
+}
+
+// finish stores the terminal status of the run.
+func (r *runState) finish(status RunStatus) {
+	r.mu.Lock()
+	status.ExecQueueWaitMs = r.execWaitNs.Load() / int64(time.Millisecond)
+	status.RAMThrottleMs = r.ramThrottleNs.Load() / int64(time.Millisecond)
+	r.status = status
+	r.mu.Unlock()
+}
+
+// setTelemetry stores the final run record once.
+func (r *runState) setTelemetry(rec protocol.RunTelemetry) {
+	copied := rec
+	r.mu.Lock()
+	if r.telemetry == nil {
+		r.telemetry = &copied
+	}
+	r.mu.Unlock()
+}
+
+// Telemetry reports the final run record, when one was recorded.
+func (r *runState) Telemetry() *protocol.RunTelemetry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.telemetry == nil {
+		return nil
+	}
+	copied := *r.telemetry
+	return &copied
+}
+
+// execWaitMs reports the heavy exec queue wait of the run in milliseconds.
+func (r *runState) execWaitMs() int64 { return r.execWaitNs.Load() / int64(time.Millisecond) }
+
+// ramThrottleMs reports the memory throttle wait of the run in milliseconds.
+func (r *runState) ramThrottleMs() int64 { return r.ramThrottleNs.Load() / int64(time.Millisecond) }
+
+// runTelemetrySink merges the broker side counters of a run into the record the
+// agent produced and forwards it to the configured sink.
+type runTelemetrySink struct {
+	broker *LocalBroker
+	run    *runState
+	next   protocol.TelemetrySink
+}
+
+// RecordTelemetry implements protocol.TelemetrySink.
+func (s *runTelemetrySink) RecordTelemetry(ctx context.Context, rec protocol.RunTelemetry) error {
+	rec.ExecQueueWaitMs += s.run.execWaitMs()
+	rec.RAMThrottleMs += s.run.ramThrottleMs()
+	if s.next != nil {
+		if err := s.next.RecordTelemetry(ctx, rec); err != nil {
+			return err
+		}
+	}
+	s.run.setTelemetry(rec)
+	return nil
+}
