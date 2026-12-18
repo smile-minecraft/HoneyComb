@@ -47,9 +47,12 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 			s.builder.warn("%s: row %d has no knowledge id", table, index+1)
 			continue
 		}
-		if _, mapped, err := s.lookupMapping(ctx, table, knowledgeID); err != nil {
+		if target, mapped, err := s.lookupMapping(ctx, table, knowledgeID); err != nil {
 			return err
 		} else if mapped {
+			if err := s.rememberExistingEntryRowID(ctx, record, target.targetID); err != nil {
+				return err
+			}
 			report.Skipped++
 			continue
 		}
@@ -59,6 +62,9 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 		}
 		if present {
 			if err := s.recordMapping(ctx, table, knowledgeID, knowledgeTableName, knowledgeID); err != nil {
+				return err
+			}
+			if err := s.rememberExistingEntryRowID(ctx, record, knowledgeID); err != nil {
 				return err
 			}
 			report.Skipped++
@@ -126,7 +132,8 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 				rowID = last
 			}
 		}
-		if sourceRowID := strings.TrimSpace(record.text("id")); sourceRowID != "" && rowID != 0 {
+		sourceRowID := strings.TrimSpace(record.text("id"))
+		if sourceRowID != "" && (rowID != 0 || s.dryRun) {
 			s.sourceEntryIDs[sourceRowID] = rowID
 		}
 		// A dry run allocates no row id, so the entry is remembered with id 0
@@ -134,6 +141,7 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 		s.newEntryIDs[knowledgeID] = rowID
 		s.importedEntries = append(s.importedEntries, importedEntry{
 			knowledgeID:    knowledgeID,
+			sourceRowID:    sourceRowID,
 			rowID:          rowID,
 			currentVersion: version,
 			title:          title,
@@ -157,6 +165,27 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 		}
 		report.Migrated++
 	}
+	return nil
+}
+
+// rememberExistingEntryRowID records the destination row id for an entry
+// skipped during replay so numeric entry_id references in knowledge_revisions
+// and knowledge_vectors still resolve to the existing target row.
+func (s *session) rememberExistingEntryRowID(ctx context.Context, record row, targetKnowledgeID string) error {
+	sourceRowID := strings.TrimSpace(record.text("id"))
+	if sourceRowID == "" {
+		return nil
+	}
+	var rowID int64
+	err := s.queryRow(ctx, `SELECT id FROM knowledge_entries WHERE knowledge_id = ?`, targetKnowledgeID).Scan(&rowID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("migrate: lookup knowledge entry %q: %w", targetKnowledgeID, err)
+	}
+	s.sourceEntryIDs[sourceRowID] = rowID
+	s.newEntryIDs[targetKnowledgeID] = rowID
 	return nil
 }
 
@@ -229,7 +258,17 @@ func (s *session) importKnowledgeRevisions(ctx context.Context) error {
 		}
 		if entryRowID == 0 {
 			// A dry run cannot allocate row ids, so the snapshot is counted but
-			// not written.
+			// not written; record coverage so ensureRevisionCoverage does not
+			// double-count a synthetic baseline snapshot.
+			if s.plannedRevisions == nil {
+				s.plannedRevisions = map[string]bool{}
+			}
+			if sourceEntryRowID := strings.TrimSpace(record.text("entry_id", "entryId")); sourceEntryRowID != "" {
+				s.plannedRevisions["row:"+sourceEntryRowID] = true
+			}
+			if knowledgeID := strings.TrimSpace(record.text("knowledge_id", "knowledgeId")); knowledgeID != "" {
+				s.plannedRevisions["kn:"+knowledgeID] = true
+			}
 			report.Migrated++
 			continue
 		}
@@ -373,6 +412,10 @@ func (s *session) ensureRevisionCoverage(ctx context.Context) error {
 	report := s.builder.table(s.knowledgeTable, revisionsTableName)
 	for _, entry := range s.importedEntries {
 		if entry.rowID == 0 {
+			if s.plannedRevisions["kn:"+entry.knowledgeID] ||
+				(entry.sourceRowID != "" && s.plannedRevisions["row:"+entry.sourceRowID]) {
+				continue
+			}
 			report.Migrated++
 			continue
 		}

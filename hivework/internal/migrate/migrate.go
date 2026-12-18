@@ -204,11 +204,15 @@ type session struct {
 	// importedEntries records the memory entries this run wrote, so a missing
 	// version snapshot can be filled in.
 	importedEntries []importedEntry
+	// plannedRevisions tracks entries that already have a planned revision in
+	// a dry run (keyed by "row:<sourceRowID>" or "kn:<knowledgeID>").
+	plannedRevisions map[string]bool
 }
 
 // importedEntry is one memory entry written by this run.
 type importedEntry struct {
 	knowledgeID    string
+	sourceRowID    string
 	rowID          int64
 	currentVersion int64
 	title          string
@@ -362,7 +366,7 @@ func openTargetReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 		}
 		return nil, fmt.Errorf("migrate: stat target %s: %w", path, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", sqliteReadOnlyURI(path))
 	if err != nil {
 		return nil, fmt.Errorf("migrate: open target: %w", err)
 	}

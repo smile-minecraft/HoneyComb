@@ -127,7 +127,7 @@ var workTypeValues = []string{"feature", "bugfix", "refactor", "docs", "chore"}
 var riskValues = []string{"low", "medium", "high", "critical"}
 
 // priorityValues lists every priority.
-var priorityValues = []string{"low", "normal", "high", "urgent"}
+var priorityValues = []string{"low", "normal", "high"}
 
 // knowledgeLayerValues lists every memory layer.
 var knowledgeLayerValues = []string{"global", "domain", "project"}

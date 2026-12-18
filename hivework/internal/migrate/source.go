@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,10 +25,33 @@ type sourceDB struct {
 	columns map[string]map[string]string
 }
 
+// sqliteReadOnlyURI builds a percent-encoded file: URI with mode=ro so paths
+// containing '#', '?', '%', or spaces open the exact file instead of being
+// truncated as URI delimiters.
+func sqliteReadOnlyURI(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slash,
+		RawQuery: "mode=ro",
+	}
+	return u.String()
+}
+
 // openSource opens path read-only. The mode=ro DSN guarantees the migrator can
 // never modify the legacy database.
 func openSource(ctx context.Context, path string) (*sourceDB, error) {
-	dsn := "file:" + path + "?mode=ro"
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("migrate: stat source %s: %w", path, err)
+	}
+	dsn := sqliteReadOnlyURI(path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("migrate: open source: %w", err)

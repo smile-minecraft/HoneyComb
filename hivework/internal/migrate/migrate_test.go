@@ -3,6 +3,7 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -196,7 +197,7 @@ func legacyFixture() []string {
 // countRows counts the rows of a table in the target database.
 func countRows(t *testing.T, path, table string) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", sqliteReadOnlyURI(path))
 	if err != nil {
 		t.Fatalf("open target: %v", err)
 	}
@@ -211,7 +212,7 @@ func countRows(t *testing.T, path, table string) int {
 // targetValue reads one text column from the target database.
 func targetValue(t *testing.T, path, query string, args ...any) string {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := sql.Open("sqlite", sqliteReadOnlyURI(path))
 	if err != nil {
 		t.Fatalf("open target: %v", err)
 	}
@@ -415,5 +416,154 @@ func TestMigrateRejectsBadOptions(t *testing.T) {
 	}
 	if _, err := Migrate(ctx, Options{SourcePath: filepath.Join(t.TempDir(), "missing.db"), TargetPath: filepath.Join(t.TempDir(), "b.db")}); err == nil {
 		t.Fatal("Migrate from a missing source must fail")
+	}
+}
+
+func TestMigrateSpecialCharacterPaths(t *testing.T) {
+	dir := t.TempDir()
+	rawSource := legacyDB(t, legacyFixture()...)
+	data, err := os.ReadFile(rawSource)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	source := filepath.Join(dir, "legacy#v1?copy%201.db")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		t.Fatalf("write special source: %v", err)
+	}
+	target := filepath.Join(dir, "target#v1?copy%201.db")
+
+	dry, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("Migrate(dry run) = %v", err)
+	}
+	if dry.Failed != 0 || dry.Migrated == 0 {
+		t.Fatalf("dry run report = %+v, warnings=%v", dry, dry.Warnings)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run created target %q (err=%v)", target, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("dry run left unexpected files in %s: %v", dir, names)
+	}
+
+	first, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil || first.Failed != 0 || first.Migrated == 0 {
+		t.Fatalf("first Migrate = (%+v, %v), warnings=%v", first, err, first.Warnings)
+	}
+	second, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil || second.Failed != 0 || second.Migrated != 0 || second.Skipped == 0 {
+		t.Fatalf("second Migrate = (%+v, %v), warnings=%v", second, err, second.Warnings)
+	}
+}
+
+func TestMigrateReplayAndDryRunWithNumericEntryIDs(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "numeric-legacy.db")
+	db, err := sql.Open("sqlite", source)
+	if err != nil {
+		t.Fatalf("open source: %v", err)
+	}
+	stmts := []string{
+		`CREATE TABLE knowledge_entries (
+			id INTEGER PRIMARY KEY,
+			knowledge_id TEXT NOT NULL,
+			layer TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			type TEXT NOT NULL,
+			title TEXT NOT NULL,
+			description TEXT NOT NULL,
+			body TEXT NOT NULL,
+			status TEXT NOT NULL,
+			current_version INTEGER NOT NULL,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE knowledge_revisions (
+			entry_id INTEGER NOT NULL,
+			version INTEGER NOT NULL,
+			title TEXT NOT NULL,
+			description TEXT NOT NULL,
+			body TEXT NOT NULL,
+			updated_by TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE knowledge_vectors (
+			entry_id INTEGER PRIMARY KEY,
+			embed_model TEXT NOT NULL,
+			dims INTEGER NOT NULL,
+			vector_blob BLOB NOT NULL
+		)`,
+		`INSERT INTO knowledge_entries VALUES (7, 'kn-num-7', 'global', 'memory', 'lesson', 'Numeric id', 'desc', 'body', 'active', 2, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO knowledge_revisions VALUES (7, 1, 'Numeric id', 'desc', 'body v1', 'lead', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO knowledge_revisions VALUES (7, 2, 'Numeric id', 'desc', 'body v2', 'lead', '2026-01-02T03:04:05Z')`,
+		// 2-dim little-endian float32 vector: [1.0, 0.0]
+		`INSERT INTO knowledge_vectors VALUES (7, 'embed-test', 2, X'0000803F00000000')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	_ = db.Close()
+
+	target := filepath.Join(dir, "hivework.db")
+	dry, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+		DryRun:     true,
+	})
+	if err != nil || dry.Failed != 0 || dry.Migrated != 4 {
+		t.Fatalf("dry run = (%+v, %v), warnings=%v; want 4 planned and 0 failed", dry, err, dry.Warnings)
+	}
+
+	first, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil || first.Failed != 0 || first.Migrated != 4 {
+		t.Fatalf("first Migrate = (%+v, %v), warnings=%v; want 4 migrated and 0 failed", first, err, first.Warnings)
+	}
+
+	second, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil || second.Failed != 0 || second.Migrated != 0 || second.Skipped != 4 {
+		t.Fatalf("second Migrate = (%+v, %v), warnings=%v; want 4 skipped and 0 failed", second, err, second.Warnings)
+	}
+
+	replayDry, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+		DryRun:     true,
+	})
+	if err != nil || replayDry.Failed != 0 || replayDry.Migrated != 0 || replayDry.Skipped != 4 {
+		t.Fatalf("replay dry run = (%+v, %v), warnings=%v; want 4 skipped and 0 failed", replayDry, err, replayDry.Warnings)
 	}
 }
