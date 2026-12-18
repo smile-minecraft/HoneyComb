@@ -1,0 +1,123 @@
+# Contributing to HoneyComb
+
+HoneyComb is a pure-Go, cross-platform **Agentic Development Environment (ADE)** organized as a Go multi-module workspace (`go.work`). This document is the binding implementation standard for every module in this repository. Automated guard rails (`scripts/check.sh` and CI) enforce the mechanical rules, and reviewers reject any change that breaks the policy rules below.
+
+## 1. Pure Go and Multi-Module Architecture
+
+### Zero cgo
+
+- Every module must build with `CGO_ENABLED=0`. No cgo packages, no C toolchain dependency, no platform-specific native linking in shipped binaries.
+- Every module must cross-compile for `darwin/arm64`, `linux/amd64`, and `windows/amd64` from a single developer machine.
+- The race detector is a test-time tool only: `go test -race` needs cgo while it runs, which never relaxes the `CGO_ENABLED=0` release requirement.
+
+### Modules
+
+| Module | Path | Responsibility |
+| --- | --- | --- |
+| Protocol | `pkg/protocol` | Shared wire and domain contracts used by every other module |
+| HiveWork | `hivework` | Task, memory, and scoring governance engine; runs standalone or embedded |
+| WorkBee | `workbee` | Worker and independent-reviewer execution engine; runs standalone or embedded |
+| HoneyComb | `honeycomb` | `honeycombd` daemon and `hc` CLI that assemble HiveWork and WorkBee |
+| Desktop app | `apps/desktop` | Native desktop ADE client |
+| Mobile app | `apps/mobile` | Mobile companion client |
+
+### Dependency direction (enforced)
+
+Dependencies flow in one direction only. The table below is the complete allow-list; anything outside it is a defect.
+
+| Module | May depend on | Must never depend on |
+| --- | --- | --- |
+| `pkg/protocol` | Go standard library | `hivework`, `workbee`, `honeycomb`, `apps/*` |
+| `hivework` | `pkg/protocol` | `workbee`, `honeycomb`, `apps/*` |
+| `workbee` | `pkg/protocol` | `hivework`, `honeycomb`, `apps/*` |
+| `honeycomb` | `pkg/protocol`, `hivework`, `workbee` | `apps/*` |
+| `apps/desktop` | `pkg/protocol`, `honeycomb` client contracts | any `*/internal` package, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
+| `apps/mobile` | `pkg/protocol`, `honeycomb` client contracts | any `*/internal` package, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
+
+Additional rules:
+
+- `pkg/protocol` carries contracts only: no business logic, no storage, no orchestration, and no dependency on any other HoneyComb module.
+- `hivework` and `workbee` are peers. Neither may import the other, directly or transitively. Embedding one inside the other is always an architecture bug.
+- `honeycomb` is the only module allowed to wire `hivework` and `workbee` together in one process.
+- `apps/*` are thin clients. They talk to `honeycombd` over the protocol contract and never open the SQLite store, never read another module's `internal` package, and never spawn worker subagents themselves.
+- `scripts/check.sh` verifies both the resolved import graph (`go list -deps`) and every `require`/`replace` directive in each `go.mod`, locally and in CI. A change that slips past review still fails the build.
+
+### Standalone submodule release guarantee
+
+`hivework` and `workbee` are published as independent modules and are also embedded in `honeycomb`. They must therefore keep building and testing with the workspace disabled:
+
+```sh
+cd hivework && GOWORK=off go build ./... && GOWORK=off go test ./...
+cd workbee  && GOWORK=off go build ./... && GOWORK=off go test ./...
+```
+
+- Do not add a permanent `replace` directive to a module's `go.mod` to make a local build work. `scripts/verify.sh isolation` (and the CI `standalone-isolation` job) link `pkg/protocol` through a temporary `-modfile`, so the standalone check stays honest.
+- A new dependency of `hivework` or `workbee` must still resolve when only `pkg/protocol` is available; anything else belongs in `honeycomb`.
+- Never let a module reach into a sibling module's source tree by relative path.
+
+## 2. Coding and Testing Standards
+
+- **Formatting**: `gofmt` clean, no exceptions. `scripts/check.sh` fails on any unformatted file.
+- **Static analysis**: `go vet` must be clean for every module. Do not silence findings; fix them.
+- **Tests**: behavior changes ship with tests. Prefer table-driven tests with named subtests (`t.Run`) so failures identify the exact case.
+- **Race safety**: concurrency-heavy packages must pass `go test -race`. Flaky timing tests are defects, not tolerated noise.
+- **Test isolation**: every test writes only inside `t.TempDir()`. Tests must never read or write the real home directory, a developer's config directory, a shared database, another module's checkout, or the network. Shipped tests must pass on a clean CI runner with no fixtures on disk.
+- **Determinism**: inject clocks, randomness, and environment lookups instead of reaching for globals; avoid `time.Sleep` as a synchronization primitive.
+- **Errors**: wrap with context (`fmt.Errorf("doing x: %w", err)`), return errors upward, and never `panic` in library code.
+- **No bypass markers**: linter suppression directives (`//nolint`) and skipped tests (`t.Skip`) are not allowed as a way to get a red check green. If an exception is genuinely unavoidable, explain it in the pull request description and get an explicit reviewer decision first. `scripts/check.sh` fails on any `//nolint` in non-test Go files.
+- **Never weaken tests**: do not relax or delete an existing assertion to make new code pass. Fix the root cause.
+- **Language**: source code, identifiers, comments, commit messages, and public documentation are written in English.
+- **Scope discipline**: keep diffs minimal and on-topic. Do not reformat, rename, or delete unrelated files in the same change.
+
+## 3. UI and Extension Standards
+
+These apply to `apps/desktop` and `apps/mobile` and to anything they render.
+
+- **Zero system emoji**: no emoji characters anywhere in UI sources. The ranges `U+1F300`–`U+1FAFF` and `U+2600`–`U+27BF` are blocked by `scripts/check.sh`. Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
+- **No hard-coded colors**: never write raw hex, rgb(), or named color literals in UI code. Use semantic tokens that map onto VS Code theme colors so light, dark, and high-contrast themes stay legible.
+- **Extension and plugin safety**: the MCP/Skill plugin system runs with least privilege by default. Every capability (filesystem, network, process launch, agent spawn) is requested explicitly, granted per session, and revocable.
+- **Workspace trust**: plugins and workspace-scoped configuration may only execute after the user has granted trust for that workspace. Untrusted workspaces must degrade gracefully rather than auto-run extensions.
+- **No hidden side effects**: UI code never opens the SQLite store directly, never launches subagents itself, and never bypasses the `honeycombd` contract.
+
+## 4. Security and Git Hygiene
+
+- **Local-only listener**: `honeycombd` binds to a Unix domain socket, a Windows named pipe, or `127.0.0.1` by default. Binding any other interface requires explicit user opt-in, authentication, documentation, and security review.
+- **Secrets**: never commit `.env`, tokens, private keys, cookies, or credentials. `.env.example` is the only credential-adjacent file that may be tracked.
+- **Local data stays local**: databases (`*.db`, `*.sqlite*`), caches, logs, and build output are gitignored and additionally blocked by `scripts/check.sh`.
+- **Internal documents stay out of Git**: design drafts, specifications, and internal notes live outside the tracked tree and are never pushed. `scripts/check.sh` rejects tracked internal-document directories and local-only files.
+- **No internal identifiers**: work item IDs, session IDs, and planning numbers never appear in files, comments, branch names, commit messages, or pull request text.
+- **Branching**: `main` is protected. Every change happens on a feature branch in its own isolated worktree, named with a `feat/`, `fix/`, `refactor/`, `docs/`, or `chore/` prefix, and lands through a pull request.
+- **Commits and PRs**: English, Conventional Commits style, imperative and scoped (for example `feat(hivework): add task scorecard`). No AI attribution, tool signatures, or generated-by trailers.
+- **Review**: a change requires an independent review from someone other than its author plus a fully green CI run before merge. Authors never review or merge their own work. Reviewers verify the dependency rules, test isolation, UI standards, and hygiene rules above rather than trusting the description.
+
+## 5. Verification Commands
+
+Run the same gates locally that CI runs:
+
+```sh
+bash scripts/check.sh    # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
+bash scripts/test.sh     # CGO_ENABLED=0 unit tests across all six modules
+bash scripts/verify.sh   # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
+```
+
+`scripts/verify.sh` is the full release gate. Pass stage names when iterating on a single area:
+
+| Stage | What it verifies |
+| --- | --- |
+| `check` | `scripts/check.sh` |
+| `race` | `go test -race` across all six modules |
+| `isolation` | `pkg/protocol`, `hivework`, and `workbee` build and test with `GOWORK=off` |
+| `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
+
+For quick inner-loop feedback while developing a single module:
+
+```sh
+go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
+go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
+```
+
+CI (`.github/workflows/ci.yml`) runs the same stages as separate jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
+
+## 6. Changing This Document
+
+These standards are part of the product contract. Changes go through the same feature-branch, review, and green-CI path as code, and must keep `scripts/check.sh` and `.github/workflows/ci.yml` aligned with the rules written here.
