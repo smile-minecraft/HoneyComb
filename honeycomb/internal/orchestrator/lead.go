@@ -555,6 +555,11 @@ func (l *lead) startWorker(ctx context.Context, work hive.Work) error {
 		Budget:       l.sup.cfg.TaskBudget,
 	}
 	if err := l.sup.startSubagent(l.childCtx, spec, l.report); err != nil {
+		// Release the claim we just took so a retryable launch failure does not
+		// strand the work item in in_progress.
+		if work.Status == "open" || work.Status == "blocked" {
+			l.reopenWork(ctx, task)
+		}
 		return err
 	}
 	task.runID = spec.RunID
@@ -607,7 +612,7 @@ func (l *lead) handleWorker(ctx context.Context, task *taskState, outcome subage
 	result := outcome.result
 	switch {
 	case outcome.err != nil:
-		l.release(task)
+		l.reopenWork(ctx, task)
 		l.sup.alert(ctx, Alert{
 			Kind:      EventRunFailed,
 			Severity:  SeverityWarning,
@@ -627,7 +632,7 @@ func (l *lead) handleWorker(ctx context.Context, task *taskState, outcome subage
 			fmt.Sprintf("worker run of %s tripped its loop breaker (%s); the work item was paused", task.workID, result.StopDetail),
 			map[string]any{"workId": task.workID, "runId": result.RunID, "stopReason": result.StopReason, "worktreePath": result.WorktreePath})
 	case result.State != RunCompleted:
-		l.release(task)
+		l.reopenWork(ctx, task)
 		l.sup.alert(ctx, Alert{
 			Kind:      EventRunFailed,
 			Severity:  SeverityWarning,
@@ -676,7 +681,7 @@ func (l *lead) handleReviewer(ctx context.Context, task *taskState, outcome suba
 	result := outcome.result
 	switch {
 	case outcome.err != nil:
-		l.release(task)
+		l.reopenWork(ctx, task)
 		l.sup.alert(ctx, Alert{
 			Kind:      EventRunFailed,
 			Severity:  SeverityWarning,
@@ -718,21 +723,15 @@ func (l *lead) recordApprove(ctx context.Context, task *taskState, result Subage
 	delete(l.paused, task.workID)
 }
 
-// recordReject records a rejection, stops the work item, and hands it to the
-// human and the owning bot once the consecutive count reaches the limit.
+// recordReject records a rejection, reopens the work item for rework, and hands
+// it to the human and the owning bot once the consecutive count reaches the limit.
 func (l *lead) recordReject(ctx context.Context, task *taskState, result SubagentResult, limit int) {
 	review, err := l.reviewWork(ctx, task, result, "reject")
 	if err != nil {
-		l.sup.alert(ctx, Alert{
-			Kind:      EventReviewRejected,
-			Severity:  SeverityWarning,
-			DomainID:  l.domainID,
-			ProjectID: l.projectID,
-			WorkID:    task.workID,
-			Actor:     task.reviewInst,
-			Message:   fmt.Sprintf("HiveWork refused the rejection of %s: %v", task.workID, err),
-			Detail:    map[string]any{"workId": task.workID, "error": err.Error()},
-		})
+		l.pause(ctx, task, "review_record_failed", SeverityCritical,
+			fmt.Sprintf("HiveWork refused the rejection of %s: %v", task.workID, err),
+			map[string]any{"workId": task.workID, "error": err.Error(), "worktreePath": task.worktreePath})
+		return
 	}
 	task.version = review.Version
 	streak := l.streaks[task.workID] + 1
@@ -762,6 +761,57 @@ func (l *lead) recordReject(ctx context.Context, task *taskState, result Subagen
 			})
 		return
 	}
+	l.reopenWork(ctx, task)
+}
+
+// reopenWork moves an in_progress or review work item back to open so HiveWork's
+// ReadyWork will return it on the next dispatch pass. If HiveWork refuses the
+// transition, the task is paused with a critical alert instead of being dropped.
+func (l *lead) reopenWork(ctx context.Context, task *taskState) {
+	workerActor := firstNonEmpty(task.workerInst, l.sup.actorName())
+	detail, err := l.sup.cfg.Work.GetWork(ctx, task.workID)
+	if err != nil {
+		l.pause(ctx, task, "reopen_failed", SeverityCritical,
+			fmt.Sprintf("could not load %s to reopen it for retry: %v", task.workID, err),
+			map[string]any{"workId": task.workID, "error": err.Error(), "worktreePath": task.worktreePath})
+		return
+	}
+	version := detail.Work.Version
+	status := detail.Work.Status
+	if status == "review" {
+		inProgress := "in_progress"
+		updated, err := l.sup.cfg.Work.UpdateWork(ctx, hive.UpdateWorkInput{
+			WorkID:          task.workID,
+			ExpectedVersion: version,
+			Actor:           workerActor,
+			Status:          &inProgress,
+		})
+		if err != nil {
+			l.pause(ctx, task, "reopen_failed", SeverityCritical,
+				fmt.Sprintf("HiveWork refused to move %s from review to in_progress: %v", task.workID, err),
+				map[string]any{"workId": task.workID, "error": err.Error(), "worktreePath": task.worktreePath})
+			return
+		}
+		version = updated.Version
+		status = updated.Status
+	}
+	if status == "in_progress" {
+		openStatus := "open"
+		updated, err := l.sup.cfg.Work.UpdateWork(ctx, hive.UpdateWorkInput{
+			WorkID:          task.workID,
+			ExpectedVersion: version,
+			Actor:           workerActor,
+			Status:          &openStatus,
+		})
+		if err != nil {
+			l.pause(ctx, task, "reopen_failed", SeverityCritical,
+				fmt.Sprintf("HiveWork refused to reopen %s for retry: %v", task.workID, err),
+				map[string]any{"workId": task.workID, "error": err.Error(), "worktreePath": task.worktreePath})
+			return
+		}
+		version = updated.Version
+	}
+	task.version = version
 	l.release(task)
 }
 

@@ -640,3 +640,107 @@ func TestSubagentCancelGraceTimeoutDoesNotReadRunningResult(t *testing.T) {
 		t.Fatalf("result.StopDetail = %q, want grace period message", result.StopDetail)
 	}
 }
+
+func TestLeadRealEngineReopensOnRejectAndFailure(t *testing.T) {
+	ctx := testContext(t)
+	dbPath := filepath.Join(t.TempDir(), "hivework.db")
+	eng, err := hive.Open(ctx, dbPath, hive.WithGitInspector(stubGitInspector{}))
+	if err != nil {
+		t.Fatalf("hive.Open() = %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+
+	if _, err := eng.EnsureDomain(ctx, hive.EnsureDomainInput{DomainID: "work", Slug: "work", Name: "Work"}); err != nil {
+		t.Fatalf("EnsureDomain() = %v", err)
+	}
+	repoDir := t.TempDir()
+	if _, err := eng.RegisterProject(ctx, hive.RegisterProjectInput{
+		ProjectID: "proj-1", DomainID: "work", Name: "Project 1", CommonDir: repoDir, RootPath: repoDir,
+	}); err != nil {
+		t.Fatalf("RegisterProject() = %v", err)
+	}
+	created, err := eng.CreateWork(ctx, hive.CreateWorkInput{
+		ProjectID: "proj-1", Kind: "task", Title: "Retryable item", Risk: "low", Actor: "lead",
+		BaseCommit: "1111111111111111111111111111111111111111",
+	})
+	if err != nil {
+		t.Fatalf("CreateWork() = %v", err)
+	}
+
+	launcher := newFakeLauncher()
+	sup, err := NewSupervisor(ctx, Config{
+		Work:             eng,
+		Launcher:         launcher,
+		DefaultProjectID: "proj-1",
+		WorktreeRoot:     t.TempDir(),
+		WorkerModels:     []string{DefaultWorkerModel},
+		ReviewerModels:   []string{DefaultReviewerModel},
+		MaxReviewRejects: 3,
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor() = %v", err)
+	}
+	t.Cleanup(func() { _ = sup.Close(context.Background()) })
+
+	lead, err := sup.ProjectLead("proj-1", "work")
+	if err != nil {
+		t.Fatalf("ProjectLead() = %v", err)
+	}
+	waitIdle := func(want func(LeadStatus) bool) LeadStatus {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := lead.Status(ctx)
+			if err != nil {
+				t.Fatalf("Status() = %v", err)
+			}
+			if want(st) {
+				return st
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		st, _ := lead.Status(ctx)
+		t.Fatalf("timed out waiting for lead state, got %+v", st)
+		return LeadStatus{}
+	}
+
+	// Worker failure reopens the item so the next Dispatch re-launches it.
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch(0) = %v", err)
+	}
+	launcher.awaitRun(t, 0).complete(SubagentResult{State: RunFailed, Error: "transient crash"})
+	waitIdle(func(s LeadStatus) bool { return s.ActiveRuns == 0 && len(s.Tasks) == 0 })
+	afterFail, err := eng.GetWork(ctx, created.WorkID)
+	if err != nil {
+		t.Fatalf("GetWork(afterFail) = %v", err)
+	}
+	if afterFail.Work.Status != "open" {
+		t.Fatalf("status after worker failure = %q, want open", afterFail.Work.Status)
+	}
+
+	// Three consecutive rejections reopen between attempts 1 and 2, then pause on 3.
+	runIdx := 1
+	for attempt := 1; attempt <= 3; attempt++ {
+		if _, err := lead.Dispatch(ctx); err != nil {
+			t.Fatalf("Dispatch(%d) = %v", attempt, err)
+		}
+		launcher.awaitRun(t, runIdx).complete(SubagentResult{State: RunCompleted, FinalMessage: "patch"})
+		runIdx++
+		launcher.awaitRun(t, runIdx).complete(SubagentResult{State: RunCompleted, Verdict: VerdictReject, FinalMessage: "needs rework"})
+		runIdx++
+		wantRejected := attempt
+		waitIdle(func(s LeadStatus) bool { return s.Rejected == wantRejected && s.ActiveRuns == 0 })
+		after, err := eng.GetWork(ctx, created.WorkID)
+		if err != nil {
+			t.Fatalf("GetWork(attempt %d) = %v", attempt, err)
+		}
+		if attempt < 3 && after.Work.Status != "open" {
+			t.Fatalf("status after reject %d = %q, want open", attempt, after.Work.Status)
+		}
+	}
+	final := waitIdle(func(s LeadStatus) bool {
+		return s.Paused[created.WorkID] == ReasonReviewRejects
+	})
+	if final.Rejected != 3 || final.Escalated != 1 {
+		t.Fatalf("final status = %+v, want Rejected=3 Escalated=1", final)
+	}
+}
