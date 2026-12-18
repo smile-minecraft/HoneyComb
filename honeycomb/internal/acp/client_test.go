@@ -121,11 +121,11 @@ func TestClientInitializeSessionPromptLifecycle(t *testing.T) {
 	if promptResult.StopReason != "end_turn" {
 		t.Fatalf("StopReason = %q, want end_turn", promptResult.StopReason)
 	}
-	done := waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool {
-		return event.Kind == protocol.StreamEventText && strings.Contains(event.Text, "done: run the checks")
+	completed := waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool {
+		return event.Kind == protocol.StreamEventStatus && strings.Contains(event.Text, "completed")
 	})
-	if done.SessionID != sessionID {
-		t.Fatalf("event session = %q, want %q", done.SessionID, sessionID)
+	if completed.SessionID != sessionID {
+		t.Fatalf("event session = %q, want %q", completed.SessionID, sessionID)
 	}
 
 	kinds := collector.kinds()
