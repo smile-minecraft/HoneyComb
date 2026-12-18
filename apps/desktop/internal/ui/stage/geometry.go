@@ -1,0 +1,228 @@
+package stage
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// Point is a position on the stage canvas in device-independent pixels.
+type Point struct {
+	X float64
+	Y float64
+}
+
+// Add returns the point translated by dx and dy.
+func (p Point) Add(dx, dy float64) Point {
+	return Point{X: p.X + dx, Y: p.Y + dy}
+}
+
+// Distance returns the Euclidean distance between p and o.
+func (p Point) Distance(o Point) float64 {
+	return math.Hypot(p.X-o.X, p.Y-o.Y)
+}
+
+// Rect is an axis-aligned rectangle on the stage canvas.
+type Rect struct {
+	X      float64
+	Y      float64
+	Width  float64
+	Height float64
+}
+
+// Right returns the x coordinate of the right edge.
+func (r Rect) Right() float64 { return r.X + r.Width }
+
+// Bottom returns the y coordinate of the bottom edge.
+func (r Rect) Bottom() float64 { return r.Y + r.Height }
+
+// Center returns the center point of the rectangle.
+func (r Rect) Center() Point {
+	return Point{X: r.X + r.Width/2, Y: r.Y + r.Height/2}
+}
+
+// Contains reports whether p lies inside r, edges included.
+func (r Rect) Contains(p Point) bool {
+	return p.X >= r.X && p.X <= r.Right() && p.Y >= r.Y && p.Y <= r.Bottom()
+}
+
+// Inset shrinks r by d on every side, clamping at zero size.
+func (r Rect) Inset(d float64) Rect {
+	if d < 0 {
+		d = 0
+	}
+	return Rect{
+		X:      r.X + d,
+		Y:      r.Y + d,
+		Width:  math.Max(0, r.Width-2*d),
+		Height: math.Max(0, r.Height-2*d),
+	}
+}
+
+// Translate moves r by dx and dy without resizing it.
+func (r Rect) Translate(dx, dy float64) Rect {
+	return Rect{X: r.X + dx, Y: r.Y + dy, Width: r.Width, Height: r.Height}
+}
+
+// clampInto moves r so that it lies inside bounds, shrinking it when it is
+// larger than bounds on either axis.
+func (r Rect) clampInto(bounds Rect) Rect {
+	if r.Width > bounds.Width {
+		r.Width = bounds.Width
+	}
+	if r.Height > bounds.Height {
+		r.Height = bounds.Height
+	}
+	if r.X < bounds.X {
+		r.X = bounds.X
+	}
+	if r.X+r.Width > bounds.Right() {
+		r.X = bounds.Right() - r.Width
+	}
+	if r.Y < bounds.Y {
+		r.Y = bounds.Y
+	}
+	if r.Y+r.Height > bounds.Bottom() {
+		r.Y = bounds.Bottom() - r.Height
+	}
+	return r
+}
+
+// normalizeRect turns any rectangle into one with non-negative extents.
+func normalizeRect(r Rect) Rect {
+	if r.Width < 0 {
+		r.Width = 0
+	}
+	if r.Height < 0 {
+		r.Height = 0
+	}
+	return r
+}
+
+// midpoint returns the midpoint between a and b.
+func midpoint(a, b float64) float64 { return (a + b) / 2 }
+
+// FormatDuration renders a millisecond duration as the compact label used by
+// the WorkBee info card and the collapsed work group capsule, for example
+// "45s", "9m 40s", or "1h 2m".
+func FormatDuration(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	total := ms / 1000
+	hours := total / 3600
+	minutes := (total % 3600) / 60
+	seconds := total % 60
+	switch {
+	case hours > 0 && minutes > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	case hours > 0:
+		return fmt.Sprintf("%dh", hours)
+	case minutes > 0 && seconds > 0:
+		return fmt.Sprintf("%dm %ds", minutes, seconds)
+	case minutes > 0:
+		return fmt.Sprintf("%dm", minutes)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
+}
+
+// FormatClock renders the wall-clock portion of a transcript timestamp.
+func FormatClock(ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	return ts.Format("15:04")
+}
+
+// runeLen returns the number of runes in s.
+func runeLen(s string) int { return len([]rune(s)) }
+
+// charAdvance approximates the advance width of one rune at fontSize.
+func charAdvance(fontSize float64) float64 {
+	if fontSize <= 0 {
+		return 7
+	}
+	return fontSize * 0.56
+}
+
+// wrapText greedily wraps text into lines that fit maxWidth at fontSize. It
+// honours explicit newlines and hard-splits words that are longer than a line.
+func wrapText(text string, maxWidth, fontSize float64) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	maxChars := int(maxWidth / charAdvance(fontSize))
+	if maxChars < 1 {
+		maxChars = 1
+	}
+	lines := make([]string, 0, 4)
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	for _, paragraph := range strings.Split(normalized, "\n") {
+		words := strings.Fields(paragraph)
+		if len(words) == 0 {
+			lines = append(lines, "")
+			continue
+		}
+		current := words[0]
+		for _, word := range words[1:] {
+			if runeLen(current)+1+runeLen(word) <= maxChars {
+				current += " " + word
+				continue
+			}
+			lines = append(lines, current)
+			current = word
+		}
+		lines = append(lines, current)
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, splitLongLine(line, maxChars)...)
+	}
+	return out
+}
+
+// splitLongLine hard-splits line into chunks of at most maxChars runes.
+func splitLongLine(line string, maxChars int) []string {
+	runes := []rune(line)
+	if len(runes) <= maxChars {
+		return []string{line}
+	}
+	out := make([]string, 0, len(runes)/maxChars+1)
+	for len(runes) > maxChars {
+		out = append(out, string(runes[:maxChars]))
+		runes = runes[maxChars:]
+	}
+	if len(runes) > 0 {
+		out = append(out, string(runes))
+	}
+	return out
+}
+
+// truncateText shortens s to at most maxRunes runes, marking the cut with
+// three dots so labels never overflow their allocated slot.
+func truncateText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
+}
+
+// firstNonEmpty returns the first trimmed non-empty value.
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
