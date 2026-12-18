@@ -7,6 +7,9 @@
 .workbee/
 .honeycomb/
 
+# Generated Go workspace checksum file (per-module go.sum files are tracked)
+go.work.sum
+
 # Local databases, caches, logs, and secrets
 *.db
 *.db-wal
