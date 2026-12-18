@@ -1,0 +1,419 @@
+package migrate
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+// legacyDB builds a synthetic legacy database in a temporary directory and
+// returns its path.
+func legacyDB(t *testing.T, statements ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	return path
+}
+
+// legacySchema creates the legacy tables the importer reads.
+func legacySchema() []string {
+	return []string{
+		`CREATE TABLE projects (
+			project_id TEXT PRIMARY KEY,
+			domain_id TEXT,
+			common_dir TEXT,
+			root_path TEXT,
+			name TEXT,
+			lead_profile TEXT,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE project_worktrees (
+			worktree_id TEXT PRIMARY KEY,
+			project_id TEXT,
+			worktree_path TEXT,
+			branch_name TEXT,
+			base_commit TEXT,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE work_items (
+			work_id TEXT PRIMARY KEY,
+			project_id TEXT,
+			title TEXT,
+			work_type TEXT,
+			objective TEXT,
+			status TEXT,
+			owner TEXT,
+			risk TEXT,
+			scope_paths TEXT,
+			acceptance_criteria TEXT,
+			base_commit TEXT,
+			branch_name TEXT,
+			worktree_path TEXT,
+			lease_expires_at TEXT,
+			version INTEGER,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE work_dependencies (
+			work_id TEXT,
+			depends_on_work_id TEXT,
+			created_at TEXT
+		)`,
+		`CREATE TABLE evidence (
+			evidence_id TEXT PRIMARY KEY,
+			work_id TEXT,
+			kind TEXT,
+			summary TEXT,
+			payload TEXT,
+			created_at TEXT
+		)`,
+		`CREATE TABLE knowledge_entries (
+			knowledge_id TEXT PRIMARY KEY,
+			layer TEXT,
+			domain_id TEXT,
+			project_id TEXT,
+			kind TEXT,
+			type TEXT,
+			title TEXT,
+			description TEXT,
+			body TEXT,
+			status TEXT,
+			pinned INTEGER,
+			tags TEXT,
+			scope_paths TEXT,
+			created_by TEXT,
+			updated_by TEXT,
+			current_version INTEGER,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE knowledge_revisions (
+			knowledge_id TEXT,
+			version INTEGER,
+			title TEXT,
+			description TEXT,
+			body TEXT,
+			change_note TEXT,
+			author TEXT,
+			created_at TEXT
+		)`,
+		`CREATE TABLE signals (
+			id TEXT PRIMARY KEY,
+			scope TEXT,
+			domain_id TEXT,
+			project_id TEXT,
+			kind TEXT,
+			severity TEXT,
+			status TEXT,
+			content TEXT,
+			actor TEXT,
+			work_id TEXT,
+			created_at TEXT,
+			updated_at TEXT
+		)`,
+		`CREATE TABLE run_telemetry (
+			run_id TEXT PRIMARY KEY,
+			session_id TEXT,
+			project_id TEXT,
+			work_id TEXT,
+			harness TEXT,
+			model TEXT,
+			role TEXT,
+			started_at TEXT,
+			ended_at TEXT,
+			duration_ms INTEGER,
+			stop_reason TEXT,
+			steps INTEGER,
+			input_tokens INTEGER,
+			cache_read_tokens INTEGER,
+			cache_write_tokens INTEGER,
+			output_tokens INTEGER,
+			estimated_cost_usd REAL,
+			raw_json TEXT
+		)`,
+		`CREATE TABLE transcripts (
+			transcript_id TEXT,
+			chunk_seq INTEGER,
+			session_id TEXT,
+			project_id TEXT,
+			source TEXT,
+			role TEXT,
+			content TEXT,
+			created_at TEXT
+		)`,
+	}
+}
+
+// legacyFixture returns the rows of a synthetic legacy database.
+func legacyFixture() []string {
+	return append(legacySchema(),
+		`INSERT INTO projects (project_id, domain_id, common_dir, root_path, name, lead_profile, created_at, updated_at)
+		VALUES ('proj-legacy', 'dom-work', '/tmp/repo/.git', '/tmp/repo', 'legacy project', 'lead', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO project_worktrees (worktree_id, project_id, worktree_path, branch_name, base_commit, created_at, updated_at)
+		VALUES ('wt-1', 'proj-legacy', '/tmp/worktree', 'feat/legacy', '1111111111111111111111111111111111111111', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO work_items (work_id, project_id, title, work_type, objective, status, owner, risk, scope_paths, acceptance_criteria, base_commit, version, created_at, updated_at)
+		VALUES ('work-legacy-1', 'proj-legacy', 'First legacy work', 'feature', 'ship the first item', 'open', '', 'medium',
+			'["hivework/**"]', '["tests pass"]', '1111111111111111111111111111111111111111', 1, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO work_items (work_id, project_id, title, work_type, objective, status, owner, risk, scope_paths, acceptance_criteria, base_commit, version, created_at, updated_at)
+		VALUES ('work-legacy-2', 'proj-legacy', 'Second legacy work', 'bugfix', 'fix the second item', 'in_progress', 'worker-1', 'low',
+			'["hivework/pkg/**"]', '["tests pass"]', '2222222222222222222222222222222222222222', 2, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO work_dependencies (work_id, depends_on_work_id, created_at)
+		VALUES ('work-legacy-2', 'work-legacy-1', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO evidence (evidence_id, work_id, kind, summary, payload, created_at)
+		VALUES ('ev-legacy-1', 'work-legacy-1', 'verification', 'unit suite passed', '{"passed":true}', '2026-01-02T03:04:05Z')`,
+
+		`INSERT INTO knowledge_entries (knowledge_id, layer, domain_id, project_id, kind, type, title, description, body, status, pinned, tags, scope_paths, created_by, updated_by, current_version, created_at, updated_at)
+		VALUES ('kn-legacy-1', 'domain', 'dom-work', NULL, 'memory', 'decision', 'Legacy decision', 'why the legacy decision exists',
+			'The legacy decision body.', 'active', 0, '["legacy"]', '["hivework/**"]', 'lead', 'lead', 1,
+			'2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO knowledge_revisions (knowledge_id, version, title, description, body, change_note, author, created_at)
+		VALUES ('kn-legacy-1', 1, 'Legacy decision', 'why the legacy decision exists', 'The legacy decision body.', 'initial', 'lead', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO signals (id, scope, domain_id, project_id, kind, severity, status, content, actor, work_id, created_at, updated_at)
+		VALUES ('sig-legacy-1', 'domain', 'dom-work', NULL, 'lesson', 'info', 'open', 'Legacy lesson learned.', 'worker-1', 'work-legacy-1', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO run_telemetry (run_id, session_id, project_id, work_id, harness, model, role, started_at, duration_ms, steps, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, estimated_cost_usd, raw_json)
+		VALUES ('run-legacy-1', 'sess-legacy', 'proj-legacy', 'work-legacy-1', 'legacy', 'model-alpha', 'worker',
+			'2026-01-02T03:04:05Z', 90000, 12, 1200, 800, 100, 900, 0.42, '{"note":"legacy"}')`,
+		`INSERT INTO transcripts (transcript_id, chunk_seq, session_id, project_id, source, role, content, created_at)
+		VALUES ('tx-legacy-1', 0, 'sess-legacy', 'proj-legacy', 'legacy', 'assistant', 'Legacy transcript chunk about sqlite migrations.', '2026-01-02T03:04:05Z')`,
+	)
+}
+
+// countRows counts the rows of a table in the target database.
+func countRows(t *testing.T, path, table string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open target: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	return count
+}
+
+// targetValue reads one text column from the target database.
+func targetValue(t *testing.T, path, query string, args ...any) string {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatalf("open target: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var value sql.NullString
+	if err := db.QueryRow(query, args...).Scan(&value); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return value.String
+}
+
+func TestMigrateImportsLegacyRows(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+
+	report, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil {
+		t.Fatalf("Migrate() = %v", err)
+	}
+	if report.DryRun {
+		t.Fatal("Migrate() reported a dry run")
+	}
+	if report.Failed != 0 {
+		t.Fatalf("Migrate() failed rows = %d, warnings = %v", report.Failed, report.Warnings)
+	}
+	if report.Migrated == 0 {
+		t.Fatalf("Migrate() migrated %d rows, want more than zero", report.Migrated)
+	}
+
+	if got := countRows(t, target, "projects"); got != 1 {
+		t.Fatalf("projects rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "work_items"); got != 2 {
+		t.Fatalf("work_items rows = %d, want 2", got)
+	}
+	if got := countRows(t, target, "work_dependencies"); got != 1 {
+		t.Fatalf("work_dependencies rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "evidence"); got != 1 {
+		t.Fatalf("evidence rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "knowledge_entries"); got != 1 {
+		t.Fatalf("knowledge_entries rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "knowledge_revisions"); got < 1 {
+		t.Fatalf("knowledge_revisions rows = %d, want at least 1", got)
+	}
+	if got := countRows(t, target, "signals"); got != 1 {
+		t.Fatalf("signals rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "run_telemetry"); got != 1 {
+		t.Fatalf("run_telemetry rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "transcripts"); got != 1 {
+		t.Fatalf("transcripts rows = %d, want 1", got)
+	}
+	if got := countRows(t, target, "id_mappings"); got < 5 {
+		t.Fatalf("id_mappings rows = %d, want one per migrated row", got)
+	}
+
+	title := targetValue(t, target, "SELECT title FROM work_items WHERE work_id = ?", "work-legacy-1")
+	if title != "First legacy work" {
+		t.Fatalf("migrated work title = %q, want %q", title, "First legacy work")
+	}
+	domainID := targetValue(t, target, "SELECT domain_id FROM projects WHERE project_id = ?", "proj-legacy")
+	if domainID != "dom-work" {
+		t.Fatalf("migrated project domain = %q, want dom-work", domainID)
+	}
+	mapped := targetValue(t, target,
+		"SELECT target_id FROM id_mappings WHERE source_table = ? AND source_id = ?",
+		"work_items", "work-legacy-1")
+	if mapped != "work-legacy-1" {
+		t.Fatalf("id_mappings target for work-legacy-1 = %q, want work-legacy-1", mapped)
+	}
+}
+
+func TestMigrateIsIdempotent(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+	opts := Options{SourcePath: source, TargetPath: target, DomainSlug: "work"}
+
+	first, err := Migrate(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Migrate(first) = %v", err)
+	}
+	counts := map[string]int{
+		"projects":          countRows(t, target, "projects"),
+		"work_items":        countRows(t, target, "work_items"),
+		"evidence":          countRows(t, target, "evidence"),
+		"knowledge_entries": countRows(t, target, "knowledge_entries"),
+		"signals":           countRows(t, target, "signals"),
+		"run_telemetry":     countRows(t, target, "run_telemetry"),
+		"transcripts":       countRows(t, target, "transcripts"),
+		"id_mappings":       countRows(t, target, "id_mappings"),
+		"event_log":         countRows(t, target, "event_log"),
+	}
+
+	second, err := Migrate(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Migrate(second) = %v", err)
+	}
+	if second.Migrated != 0 {
+		t.Fatalf("second run migrated %d rows, want 0", second.Migrated)
+	}
+	if second.Skipped == 0 {
+		t.Fatal("second run reported no skipped rows")
+	}
+	if first.Migrated != second.Skipped+second.Failed {
+		t.Fatalf("second run skipped %d and failed %d rows, want %d",
+			second.Skipped, second.Failed, first.Migrated)
+	}
+	for table, want := range counts {
+		if got := countRows(t, target, table); got != want {
+			t.Fatalf("%s rows after the second run = %d, want %d", table, got, want)
+		}
+	}
+}
+
+func TestMigrateDryRunWritesNothing(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "hivework.db")
+
+	report, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+		DryRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("Migrate(dry run) = %v", err)
+	}
+	if !report.DryRun {
+		t.Fatal("Migrate(dry run) did not report a dry run")
+	}
+	if report.Migrated == 0 {
+		t.Fatal("Migrate(dry run) reported nothing to migrate")
+	}
+	if report.Failed != 0 {
+		t.Fatalf("Migrate(dry run) failed rows = %d, warnings = %v", report.Failed, report.Warnings)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("Migrate(dry run) created the target database: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the target directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("Migrate(dry run) wrote %d files into the target directory", len(entries))
+	}
+}
+
+func TestMigrateDryRunLeavesAnExistingTargetUntouched(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+	opts := Options{SourcePath: source, TargetPath: target, DomainSlug: "work"}
+
+	if _, err := Migrate(context.Background(), opts); err != nil {
+		t.Fatalf("Migrate(first) = %v", err)
+	}
+	before, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+
+	dry := opts
+	dry.DryRun = true
+	report, err := Migrate(context.Background(), dry)
+	if err != nil {
+		t.Fatalf("Migrate(dry run) = %v", err)
+	}
+	if report.Migrated != 0 || report.Skipped == 0 {
+		t.Fatalf("dry run over an imported target = %+v, want everything skipped", report)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("a dry run modified the existing target database")
+	}
+}
+
+func TestMigrateRejectsBadOptions(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	ctx := context.Background()
+
+	if _, err := Migrate(ctx, Options{TargetPath: filepath.Join(t.TempDir(), "a.db")}); err == nil {
+		t.Fatal("Migrate without a source must fail")
+	}
+	if _, err := Migrate(ctx, Options{SourcePath: source}); err == nil {
+		t.Fatal("Migrate without a target must fail")
+	}
+	if _, err := Migrate(ctx, Options{SourcePath: source, TargetPath: source}); err == nil {
+		t.Fatal("Migrate onto the source must fail")
+	}
+	if _, err := Migrate(ctx, Options{SourcePath: filepath.Join(t.TempDir(), "missing.db"), TargetPath: filepath.Join(t.TempDir(), "b.db")}); err == nil {
+		t.Fatal("Migrate from a missing source must fail")
+	}
+}
