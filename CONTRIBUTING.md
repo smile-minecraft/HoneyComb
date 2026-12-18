@@ -27,20 +27,20 @@ Dependencies flow in one direction only. The table below is the complete allow-l
 
 | Module | May depend on | Must never depend on |
 | --- | --- | --- |
-| `pkg/protocol` | Go standard library | `hivework`, `workbee`, `honeycomb`, `apps/*` |
+| `pkg/protocol` | Go standard library only | `hivework`, `workbee`, `honeycomb`, `apps/*`, or any third-party module |
 | `hivework` | `pkg/protocol` | `workbee`, `honeycomb`, `apps/*` |
 | `workbee` | `pkg/protocol` | `hivework`, `honeycomb`, `apps/*` |
 | `honeycomb` | `pkg/protocol`, `hivework`, `workbee` | `apps/*` |
-| `apps/desktop` | `pkg/protocol`, `honeycomb` client contracts | any `*/internal` package, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
-| `apps/mobile` | `pkg/protocol`, `honeycomb` client contracts | any `*/internal` package, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
+| `apps/desktop` | `pkg/protocol`, `honeycomb/pkg/...` client contracts | `hivework`, `workbee`, `honeycomb/internal`, `honeycomb/cmd`, `apps/mobile`, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
+| `apps/mobile` | `pkg/protocol`, `honeycomb/pkg/...` client contracts | `hivework`, `workbee`, `honeycomb/internal`, `honeycomb/cmd`, `apps/desktop`, SQLite drivers (`modernc.org/sqlite` or others), direct subagent execution |
 
 Additional rules:
 
-- `pkg/protocol` carries contracts only: no business logic, no storage, no orchestration, and no dependency on any other HoneyComb module.
-- `hivework` and `workbee` are peers. Neither may import the other, directly or transitively. Embedding one inside the other is always an architecture bug.
+- `pkg/protocol` carries contracts only: no business logic, no storage, no orchestration, and no external or workspace module dependencies (`pkg/protocol/go.mod` must have zero `require` and `replace` directives).
+- `hivework` and `workbee` are peers. Neither may import the other, directly or transitively, in production or test code. Embedding one inside the other is always an architecture bug.
 - `honeycomb` is the only module allowed to wire `hivework` and `workbee` together in one process.
-- `apps/*` are thin clients. They talk to `honeycombd` over the protocol contract and never open the SQLite store, never read another module's `internal` package, and never spawn worker subagents themselves.
-- `scripts/check.sh` verifies both the resolved import graph (`go list -deps`) and every `require`/`replace` directive in each `go.mod`, locally and in CI. A change that slips past review still fails the build.
+- `apps/*` are thin clients. They talk to `honeycombd` over the `pkg/protocol` and `honeycomb/pkg/...` client contracts and never import `hivework`, `workbee`, any `*/internal` package, or SQLite drivers, and never spawn worker subagents themselves.
+- `scripts/check.sh` verifies both the resolved production and test import graph (`go list -test -deps`) and every `require`/`replace` directive in each `go.mod`, locally and in CI. A change that slips past review still fails the build.
 
 ### Standalone submodule release guarantee
 
@@ -73,7 +73,7 @@ cd workbee  && GOWORK=off go build ./... && GOWORK=off go test ./...
 
 These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 
-- **Zero system emoji**: no emoji characters anywhere in UI sources. The ranges `U+1F300`–`U+1FAFF` and `U+2600`–`U+27BF` are blocked by `scripts/check.sh`. Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
+- **Zero system emoji**: no system emoji characters anywhere in UI sources under `apps/desktop/**` and `apps/mobile/**`. `scripts/check.sh` blocks all Unicode emoji presentation code points, regional indicator flags (`U+1F000`–`U+1FAFF`), BMP symbol/dingbat/control/shape/star emoji code points (`U+2600`–`U+27BF`, `U+231A`–`U+23FA`, `U+25B6`/`U+25C0`, `U+2B50`/`U+2B55`, and related blocks), emoji variation selector-16 (`U+FE0F`), and keycap sequences (`U+20E3`). Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
 - **No hard-coded colors**: never write raw hex, rgb(), or named color literals in UI code. Use semantic tokens that map onto VS Code theme colors so light, dark, and high-contrast themes stay legible.
 - **Extension and plugin safety**: the MCP/Skill plugin system runs with least privilege by default. Every capability (filesystem, network, process launch, agent spawn) is requested explicitly, granted per session, and revocable.
 - **Workspace trust**: plugins and workspace-scoped configuration may only execute after the user has granted trust for that workspace. Untrusted workspaces must degrade gracefully rather than auto-run extensions.
