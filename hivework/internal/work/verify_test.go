@@ -1,0 +1,330 @@
+package work
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// unitContractsJSON declares one contract governing every hivework path, which
+// is the shape the repository uses.
+const unitContractsJSON = `{
+  "version": 1,
+  "contracts": [
+    {"id": "unit", "name": "unit suite", "paths": ["hivework/**"], "command": ["go", "test", "./..."]}
+  ]
+}`
+
+// unitContractCommand is the command line the contract above runs.
+const unitContractCommand = "go test ./..."
+
+// cleanDiff is a diff that only adds a harmless line inside the work scope.
+func cleanDiff() string {
+	return diffFor("hivework/internal/work/x.go", "func helper() {}")
+}
+
+// failingOutput is a verification failure whose only volatile difference from
+// failingOutputAgain is the timing token.
+const (
+	failingOutput      = "FAIL\thivework/internal/work\t0.12s\n--- FAIL: TestClaim (0.12s)"
+	failingOutputAgain = "FAIL\thivework/internal/work\t9.98s\n--- FAIL: TestClaim (9.98s)"
+	otherFailingOutput = "panic: runtime error: index out of range [3] with length 2"
+)
+
+func TestDefaultErrorSignatureStability(t *testing.T) {
+	tests := []struct {
+		name       string
+		left       string
+		right      string
+		wantEquals bool
+	}{
+		{name: "same failure with different timings", left: failingOutput, right: failingOutputAgain, wantEquals: true},
+		{name: "different failures differ", left: failingOutput, right: otherFailingOutput, wantEquals: false},
+		{name: "identical output", left: failingOutput, right: failingOutput, wantEquals: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			left := defaultErrorSignature(test.left)
+			right := defaultErrorSignature(test.right)
+			if len(left) != 16 {
+				t.Fatalf("signature = %q, want 16 hex characters", left)
+			}
+			if (left == right) != test.wantEquals {
+				t.Fatalf("signatures %q and %q equal = %v, want %v", left, right, left == right, test.wantEquals)
+			}
+		})
+	}
+	if got := defaultErrorSignature("$ go test ./...\nall good\n"); got == "" {
+		t.Error("signature of a clean output = empty, want a stable fallback signature")
+	}
+}
+
+// verifyWith runs one verification pass with a canned command result.
+func (f *fixture) verifyWith(work Work, result CommandResult, input VerifyInput) VerifyResult {
+	f.t.Helper()
+	f.runner.set(unitContractCommand, result)
+	input.WorkID = work.WorkID
+	input.ExpectedVersion = work.Version
+	if input.Actor == "" {
+		input.Actor = testActor
+	}
+	verified, err := f.svc.VerifyRun(f.ctx, input)
+	if err != nil {
+		f.t.Fatalf("VerifyRun() error = %v", err)
+	}
+	return verified
+}
+
+func TestVerifyRunRecordsServerIssuedEvidence(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "verify me", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	claimed := f.claimWithContracts(created, "verify")
+	f.git.setDiff(cleanDiff())
+
+	result := f.verifyWith(claimed, CommandResult{ExitCode: 0, Stdout: "ok  hivework/internal/work  0.01s", Duration: 500 * time.Millisecond}, VerifyInput{})
+
+	if !result.Passed {
+		t.Fatalf("passed = false, want true")
+	}
+	if result.ExitCode != 0 {
+		t.Errorf("exit_code = %d, want 0", result.ExitCode)
+	}
+	if result.WorktreeHash != "hash-1" {
+		t.Errorf("worktree_hash = %q, want the current fingerprint", result.WorktreeHash)
+	}
+	if got := strings.Join(result.ContractIDs, ","); got != "unit" {
+		t.Errorf("contract ids = %q, want unit", got)
+	}
+	if !result.Evidence.ServerIssued {
+		t.Error("evidence server_issued = false, want true")
+	}
+	if result.Evidence.Command != unitContractCommand {
+		t.Errorf("evidence command = %q, want %q", result.Evidence.Command, unitContractCommand)
+	}
+	if result.Evidence.DurationMS == nil || *result.Evidence.DurationMS != 500 {
+		t.Errorf("evidence duration_ms = %v, want 500", result.Evidence.DurationMS)
+	}
+	if result.Work.VerifyAttempts != 1 {
+		t.Errorf("verify_attempts = %d, want 1", result.Work.VerifyAttempts)
+	}
+	if result.Work.SameErrorStreak != 0 {
+		t.Errorf("same_error_streak = %d, want 0 after a pass", result.Work.SameErrorStreak)
+	}
+	if got := f.countEvents(created.WorkID, EventWorkVerifyCompleted); got != 1 {
+		t.Errorf("work.verify_completed events = %d, want 1", got)
+	}
+	rows := f.evidenceRows(created.WorkID)
+	if len(rows) != 1 {
+		t.Fatalf("evidence rows = %d, want 1", len(rows))
+	}
+	if !rows[0].ServerIssued || rows[0].WorktreeHash != "hash-1" {
+		t.Errorf("stored evidence = %+v, want a server issued row for hash-1", rows[0])
+	}
+	if rows[0].ExitCode == nil || *rows[0].ExitCode != 0 {
+		t.Errorf("stored exit_code = %v, want 0", rows[0].ExitCode)
+	}
+	if got := f.runner.callList(); len(got) != 1 || got[0] != unitContractCommand {
+		t.Errorf("runner calls = %v, want [%s]", got, unitContractCommand)
+	}
+}
+
+// claimWithContracts claims a work item on a worktree that declares the unit
+// contract, which is what the verification flows need.
+func (f *fixture) claimWithContracts(work Work, name string) Work {
+	f.t.Helper()
+	worktree := f.worktree(name)
+	f.writeContracts(worktree, unitContractsJSON)
+	return f.claim(work, name)
+}
+
+func TestVerifyRunRejectsUnknownContract(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "unknown contract", ScopePaths: []string{"hivework/**"}})
+	claimed := f.claimWithContracts(created, "unknown")
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+		Contracts:       []string{"does-not-exist"},
+	})
+	expectCode(t, err, CodeInvalidArgument)
+	if got := f.countRows("evidence"); got != 0 {
+		t.Errorf("evidence rows = %d, want 0 after a rejected verify", got)
+	}
+}
+
+func TestVerifyRunRequiresWorktreeAndActor(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "no worktree", ScopePaths: []string{"hivework/**"}})
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          created.WorkID,
+		ExpectedVersion: created.Version,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeInvalidArgument)
+
+	claimed := f.claimWithContracts(created, "no-actor")
+	_, err = f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+	})
+	expectCode(t, err, CodeInvalidArgument)
+}
+
+func TestVerifyRunRejectsStaleVersion(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "stale verify", ScopePaths: []string{"hivework/**"}})
+	claimed := f.claimWithContracts(created, "stale")
+	f.git.setDiff(cleanDiff())
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version - 1,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeVersionConflict)
+}
+
+func TestVerifyRunLoopBreakerOnRepeatedFailure(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "loop breaker", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	claimed := f.claimWithContracts(created, "loop-breaker")
+	f.git.setDiff(cleanDiff())
+
+	work := claimed
+	for attempt := 1; attempt <= loopBreakerStreak; attempt++ {
+		result := f.verifyWith(work, CommandResult{ExitCode: 1, Stdout: failingOutput, Stderr: "exit status 1"}, VerifyInput{})
+		work = result.Work
+		if result.Passed {
+			t.Fatalf("attempt %d passed = true, want a failure", attempt)
+		}
+		if result.Work.VerifyAttempts != attempt {
+			t.Errorf("attempt %d verify_attempts = %d, want %d", attempt, result.Work.VerifyAttempts, attempt)
+		}
+		if result.Work.SameErrorStreak != attempt {
+			t.Errorf("attempt %d same_error_streak = %d, want %d", attempt, result.Work.SameErrorStreak, attempt)
+		}
+		wantTripped := attempt == loopBreakerStreak
+		if result.LoopBreakerTripped != wantTripped {
+			t.Errorf("attempt %d loop_breaker_tripped = %v, want %v", attempt, result.LoopBreakerTripped, wantTripped)
+		}
+		if wantTripped && result.Work.Status != StatusBlocked {
+			t.Errorf("attempt %d status = %q, want blocked", attempt, result.Work.Status)
+		}
+		if !wantTripped && result.Work.Status != StatusInProgress {
+			t.Errorf("attempt %d status = %q, want in_progress", attempt, result.Work.Status)
+		}
+	}
+
+	if got := f.countEvents(created.WorkID, EventWorkLoopBreakerTripped); got != 1 {
+		t.Errorf("work.loop_breaker_tripped events = %d, want 1", got)
+	}
+	if got := f.reload(created.WorkID); got.Status != StatusBlocked || got.SameErrorStreak != loopBreakerStreak {
+		t.Errorf("stored work = %+v, want a blocked item with streak %d", got.Status, loopBreakerStreak)
+	}
+	tripped := f.events(created.WorkID)
+	last := tripped[len(tripped)-1]
+	if last.Kind != EventWorkLoopBreakerTripped {
+		t.Fatalf("last event = %q, want %q", last.Kind, EventWorkLoopBreakerTripped)
+	}
+	if !strings.Contains(last.Payload, "same-error-streak") {
+		t.Errorf("payload = %s, want the trip reason", last.Payload)
+	}
+}
+
+func TestVerifyRunLoopBreakerOnMaxAttempts(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{
+		Title:             "attempt ceiling",
+		ScopePaths:        []string{"hivework/**"},
+		BaseCommit:        testBase1,
+		MaxVerifyAttempts: intPtr(2),
+	})
+	claimed := f.claimWithContracts(created, "ceiling")
+	f.git.setDiff(cleanDiff())
+
+	first := f.verifyWith(claimed, CommandResult{ExitCode: 1, Stdout: failingOutput}, VerifyInput{})
+	if first.LoopBreakerTripped {
+		t.Fatal("first attempt tripped the loop breaker, want it to wait for the ceiling")
+	}
+	second := f.verifyWith(first.Work, CommandResult{ExitCode: 1, Stdout: otherFailingOutput}, VerifyInput{})
+	if !second.LoopBreakerTripped {
+		t.Fatal("second attempt did not trip the loop breaker at the attempt ceiling")
+	}
+	if second.Work.SameErrorStreak != 1 {
+		t.Errorf("same_error_streak = %d, want 1 because the failure changed", second.Work.SameErrorStreak)
+	}
+	if second.Work.Status != StatusBlocked {
+		t.Errorf("status = %q, want blocked", second.Work.Status)
+	}
+	payload := f.events(created.WorkID)
+	last := payload[len(payload)-1]
+	if !strings.Contains(last.Payload, "max-verify-attempts") {
+		t.Errorf("payload = %s, want the max-verify-attempts reason", last.Payload)
+	}
+}
+
+func TestVerifyRunClearsStreakOnSuccess(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "recover", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	claimed := f.claimWithContracts(created, "recover")
+	f.git.setDiff(cleanDiff())
+
+	failed := f.verifyWith(claimed, CommandResult{ExitCode: 1, Stdout: failingOutput}, VerifyInput{})
+	if failed.Work.SameErrorStreak != 1 {
+		t.Fatalf("same_error_streak = %d, want 1", failed.Work.SameErrorStreak)
+	}
+	passed := f.verifyWith(failed.Work, CommandResult{ExitCode: 0, Stdout: "ok  hivework/internal/work  0.02s"}, VerifyInput{})
+	if !passed.Passed {
+		t.Fatal("passed = false, want true")
+	}
+	if passed.Work.SameErrorStreak != 0 || passed.Work.LastErrorSig != "" {
+		t.Errorf("streak = %d, signature = %q, want both cleared", passed.Work.SameErrorStreak, passed.Work.LastErrorSig)
+	}
+	if passed.Work.VerifyAttempts != 2 {
+		t.Errorf("verify_attempts = %d, want 2 because attempts are cumulative", passed.Work.VerifyAttempts)
+	}
+	if got := f.countEvents(created.WorkID, EventWorkLoopBreakerTripped); got != 0 {
+		t.Errorf("work.loop_breaker_tripped events = %d, want 0", got)
+	}
+}
+
+func TestVerifyRunExplicitContractSelection(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "explicit contracts", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	claimed := f.claimWithContracts(created, "explicit")
+	// No diff at all: the automatic selection finds nothing, so the caller has
+	// to name the contract it wants to run.
+	f.git.setDiff("")
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeVerificationUnavailable)
+
+	result := f.verifyWith(claimed, CommandResult{ExitCode: 0, Stdout: "ok"}, VerifyInput{Contracts: []string{"unit"}})
+	if !result.Passed {
+		t.Error("explicit selection passed = false, want true")
+	}
+}
+
+func TestVerifyRunRejectsMalformedContractsFile(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "malformed contracts", ScopePaths: []string{"hivework/**"}})
+	worktree := f.worktree("malformed")
+	f.writeContracts(worktree, "{not json")
+	claimed := f.claim(created, "malformed")
+	if claimed.WorktreePath != worktree {
+		t.Fatalf("worktree_path = %q, want %q", claimed.WorktreePath, worktree)
+	}
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeVerificationUnavailable)
+}
