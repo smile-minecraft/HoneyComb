@@ -182,9 +182,9 @@ func (i *Ingester) IngestJSONLFile(ctx context.Context, path string) (BatchRepor
 //
 // Older generations are read first so that the runs keep their chronological
 // order, and the generations form a contiguous run: reading stops at the first
-// generation that does not exist. A generations value of zero or less reads
-// only path. The missing generations are not an error, because a log that has
-// not rotated yet has none; a missing path is an error.
+// generation that does not exist. A generations value of zero reads only path;
+// a negative value returns an error. The missing generations are not an error,
+// because a log that has not rotated yet has none; a missing path is an error.
 func (i *Ingester) IngestRotated(ctx context.Context, path string, generations int) (BatchReport, error) {
 	if strings.TrimSpace(path) == "" {
 		return BatchReport{}, fmt.Errorf("%w: path is required", ErrInvalidArgument)

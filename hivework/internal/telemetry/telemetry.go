@@ -126,6 +126,7 @@ const (
 // MaxSteps of 0 is stored as-is, which the protocol defines as a run without a
 // step limit.
 func (i *Ingester) IngestTelemetry(ctx context.Context, rec protocol.RunTelemetry) (IngestSummary, error) {
+	ingestedAtOmitted := rec.IngestedAt.IsZero()
 	normalized, err := normalizeTelemetry(rec)
 	if err != nil {
 		return IngestSummary{}, err
@@ -133,7 +134,7 @@ func (i *Ingester) IngestTelemetry(ctx context.Context, rec protocol.RunTelemetr
 
 	summary := IngestSummary{RunID: normalized.RunID}
 	err = i.store.WithTx(ctx, func(tx *sql.Tx) error {
-		action, err := i.ingestTx(ctx, tx, normalized)
+		action, err := i.ingestTx(ctx, tx, normalized, ingestedAtOmitted)
 		if err != nil {
 			return err
 		}
@@ -154,7 +155,9 @@ func (i *Ingester) IngestTelemetry(ctx context.Context, rec protocol.RunTelemetr
 }
 
 // ingestTx writes one normalised record inside tx and appends its event.
-func (i *Ingester) ingestTx(ctx context.Context, tx *sql.Tx, rec protocol.RunTelemetry) (writeAction, error) {
+// When the caller omitted IngestedAt and a row already exists, the stored
+// timestamp is preserved before comparison so replays stay idempotent.
+func (i *Ingester) ingestTx(ctx context.Context, tx *sql.Tx, rec protocol.RunTelemetry, ingestedAtOmitted bool) (writeAction, error) {
 	existing, err := getTelemetryTx(ctx, tx, rec.RunID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -166,6 +169,9 @@ func (i *Ingester) ingestTx(ctx context.Context, tx *sql.Tx, rec protocol.RunTel
 		return writeUnchanged, err
 	}
 
+	if ingestedAtOmitted {
+		rec.IngestedAt = existing.IngestedAt
+	}
 	same, err := sameTelemetry(existing, rec)
 	if err != nil {
 		return writeUnchanged, err

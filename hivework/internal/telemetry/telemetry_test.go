@@ -175,6 +175,80 @@ func TestIngestTelemetryIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestIngestTelemetryZeroIngestedAtIsIdempotent(t *testing.T) {
+	tests := []struct {
+		name           string
+		secondMutate   func(*protocol.RunTelemetry)
+		wantUpdated    bool
+		wantUnchanged  bool
+		wantEventCount int
+	}{
+		{
+			name:           "identical replay stays unchanged",
+			secondMutate:   func(rec *protocol.RunTelemetry) {},
+			wantUnchanged:  true,
+			wantEventCount: 1,
+		},
+		{
+			name: "changed content still updates",
+			secondMutate: func(rec *protocol.RunTelemetry) {
+				rec.StopReason = "completed"
+				rec.Steps = rec.Steps + 1
+			},
+			wantUpdated:    true,
+			wantEventCount: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ingester, s := testIngester(t)
+			ctx := testContext(t)
+
+			first := testTelemetry("run-zero")
+			first.IngestedAt = time.Time{}
+			first.StopReason = ""
+			created, err := ingester.IngestTelemetry(ctx, first)
+			if err != nil {
+				t.Fatalf("first IngestTelemetry() = %v", err)
+			}
+			if !created.Created {
+				t.Fatalf("first summary = %+v, want created", created)
+			}
+
+			storedBefore, err := ingester.ListTelemetry(ctx, TelemetryFilter{RunID: first.RunID})
+			if err != nil || len(storedBefore) != 1 {
+				t.Fatalf("ListTelemetry() = (%d, %v), want 1 record", len(storedBefore), err)
+			}
+
+			// Ensure wall clock advances past microsecond resolution before replay.
+			time.Sleep(2 * time.Millisecond)
+
+			second := first
+			second.IngestedAt = time.Time{}
+			tt.secondMutate(&second)
+			got, err := ingester.IngestTelemetry(ctx, second)
+			if err != nil {
+				t.Fatalf("second IngestTelemetry() = %v", err)
+			}
+			if got.Updated != tt.wantUpdated || got.Unchanged != tt.wantUnchanged || got.Created {
+				t.Fatalf("second summary = %+v, want updated=%v unchanged=%v", got, tt.wantUpdated, tt.wantUnchanged)
+			}
+			if events := countEvents(t, s, EventTelemetryIngested); events != tt.wantEventCount {
+				t.Fatalf("events = %d, want %d", events, tt.wantEventCount)
+			}
+
+			storedAfter, err := ingester.ListTelemetry(ctx, TelemetryFilter{RunID: first.RunID})
+			if err != nil || len(storedAfter) != 1 {
+				t.Fatalf("ListTelemetry() after replay = (%d, %v), want 1 record", len(storedAfter), err)
+			}
+			if !storedAfter[0].IngestedAt.Equal(storedBefore[0].IngestedAt) {
+				t.Fatalf("ingestedAt drifted from %v to %v", storedBefore[0].IngestedAt, storedAfter[0].IngestedAt)
+			}
+		})
+	}
+}
+
 func TestIngestTelemetryUpdatesChangedRun(t *testing.T) {
 	ingester, s := testIngester(t)
 	ctx := testContext(t)
