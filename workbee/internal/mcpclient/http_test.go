@@ -277,6 +277,39 @@ func TestHTTPTransportErrorDoesNotLeakSecrets(t *testing.T) {
 	}
 }
 
+func TestHTTPTransportRedactsURLParseAndTransportErrors(t *testing.T) {
+	t.Parallel()
+	_, err := newHTTPTransport("://bad?token=PARSEESECRET", nil, nil, 0)
+	if err == nil {
+		t.Fatal("newHTTPTransport error = nil, want parse error")
+	}
+	if strings.Contains(err.Error(), "PARSEESECRET") {
+		t.Fatalf("parse error %q leaks query token", err.Error())
+	}
+
+	client, err := New(Options{
+		Spec: protocol.MCPServerSpec{
+			Name: "failing",
+			URL:  "http://127.0.0.1:1/mcp?token=SUPERSECRET",
+		},
+		RoundTripper: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		}),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	_, err = client.ListTools(context.Background())
+	if err == nil {
+		t.Fatal("ListTools error = nil, want transport error")
+	}
+	if strings.Contains(err.Error(), "SUPERSECRET") {
+		t.Fatalf("transport error %q leaks query token", err.Error())
+	}
+}
+
 func TestHTTPTransportRejectsOversizedResponse(t *testing.T) {
 	t.Parallel()
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {

@@ -21,6 +21,9 @@ const (
 	StopCompleted = "completed"
 	// StopReviewSubmitted reports that the reviewer submitted its verdict.
 	StopReviewSubmitted = "review_submitted"
+	// StopReviewMissing reports that a reviewer ended its turn without calling
+	// submitReview.
+	StopReviewMissing = "review_missing"
 	// StopMaxSteps reports that the configured step limit was reached.
 	StopMaxSteps = "max_steps"
 	// StopTimeLimit reports that the wall clock limit was reached.
@@ -151,8 +154,13 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 			break
 		}
 		if result.completed {
-			stopReason = StopCompleted
-			stopDetail = "the model ended its turn"
+			if s.cfg.Role == protocol.RoleReviewer && s.Review() == nil {
+				stopReason = StopReviewMissing
+				stopDetail = "the reviewer ended its turn without submitting a structured review"
+			} else {
+				stopReason = StopCompleted
+				stopDetail = "the model ended its turn"
+			}
 			break
 		}
 		if result.stalled {

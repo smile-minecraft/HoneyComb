@@ -33,10 +33,20 @@ type Summary struct {
 	VerificationSteps []string
 }
 
+const (
+	// summaryHeader marks a rendered compaction summary so subsequent
+	// compactions can carry its state forward.
+	summaryHeader = "[context compaction summary: the older transcript was replaced by this summary]"
+	// defaultVerificationStep is emitted when no preset verification command
+	// has been recorded yet.
+	defaultVerificationStep = "re-run the scope verification commands, then re-read every changed file"
+)
+
 // Render renders s as a stable text block that replaces the dropped transcript.
 func (s Summary) Render() string {
 	var out strings.Builder
-	out.WriteString("[context compaction summary: the older transcript was replaced by this summary]\n\n")
+	out.WriteString(summaryHeader)
+	out.WriteString("\n\n")
 	out.WriteString("Goal:\n")
 	if goal := strings.TrimSpace(s.Goal); goal != "" {
 		out.WriteString(goal)
@@ -51,6 +61,68 @@ func (s Summary) Render() string {
 	out.WriteString("\nRemaining verification steps:\n")
 	writeSummaryBullets(&out, s.VerificationSteps)
 	return out.String()
+}
+
+// parseSummary reads back a rendered Summary block so repeated compactions
+// retain modified files, findings, and verification steps from earlier drops.
+func parseSummary(text string) (Summary, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, summaryHeader) {
+		return Summary{}, false
+	}
+	var (
+		parsed  Summary
+		section string
+	)
+	for _, rawLine := range strings.Split(trimmed[len(summaryHeader):], "\n") {
+		line := strings.TrimSpace(rawLine)
+		switch line {
+		case "":
+			continue
+		case "Goal:":
+			section = "goal"
+			continue
+		case "Modified files:":
+			section = "files"
+			continue
+		case "Key findings:":
+			section = "findings"
+			continue
+		case "Remaining verification steps:":
+			section = "steps"
+			continue
+		}
+		switch section {
+		case "goal":
+			if line != "(not recorded)" && parsed.Goal == "" {
+				parsed.Goal = line
+			}
+		case "files":
+			if item, ok := parseSummaryBullet(line); ok {
+				parsed.ModifiedFiles = appendUnique(parsed.ModifiedFiles, item)
+			}
+		case "findings":
+			if item, ok := parseSummaryBullet(line); ok {
+				parsed.Findings = appendUnique(parsed.Findings, item)
+			}
+		case "steps":
+			if item, ok := parseSummaryBullet(line); ok {
+				parsed.VerificationSteps = appendUnique(parsed.VerificationSteps, item)
+			}
+		}
+	}
+	return parsed, true
+}
+
+func parseSummaryBullet(line string) (string, bool) {
+	if !strings.HasPrefix(line, "- ") {
+		return "", false
+	}
+	item := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+	if item == "" || item == "(none)" {
+		return "", false
+	}
+	return item, true
 }
 
 // writeSummaryBullets writes list items, or an explicit empty marker.
@@ -87,6 +159,24 @@ func summarize(goal string, dropped []llm.Message) Summary {
 					calls[block.ToolCall.ID] = *block.ToolCall
 				}
 			case llm.BlockText:
+				if msg.Role == llm.RoleUser {
+					if prior, ok := parseSummary(block.Text); ok {
+						if summary.Goal == "" {
+							summary.Goal = prior.Goal
+						}
+						for _, file := range prior.ModifiedFiles {
+							summary.ModifiedFiles = appendUnique(summary.ModifiedFiles, file)
+						}
+						statements = append(statements, prior.Findings...)
+						for _, step := range prior.VerificationSteps {
+							if step == defaultVerificationStep {
+								continue
+							}
+							steps = appendUnique(steps, step)
+						}
+					}
+					continue
+				}
 				if msg.Role != llm.RoleAssistant {
 					continue
 				}
@@ -137,7 +227,7 @@ func summarize(goal string, dropped []llm.Message) Summary {
 	summary.VerificationSteps = lastItems(steps, summaryStepLimit)
 	if len(summary.VerificationSteps) == 0 {
 		summary.VerificationSteps = []string{
-			"re-run the scope verification commands, then re-read every changed file",
+			defaultVerificationStep,
 		}
 	}
 	return summary

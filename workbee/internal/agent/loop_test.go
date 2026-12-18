@@ -797,3 +797,23 @@ func TestReviewerRunPresetRejectsMutatingCommands(t *testing.T) {
 		t.Fatalf("read-only reviewer command result = %+v", results[1])
 	}
 }
+
+func TestReviewerWithoutSubmitReviewStopsAsReviewMissing(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	client := newScriptedClient(
+		scriptedTurn{text: "looks fine to me", stopReason: "end_turn"},
+	)
+	session := newSession(t, env.config(t, protocol.RoleReviewer, client))
+
+	outcome, err := session.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if outcome.StopReason != StopReviewMissing {
+		t.Fatalf("StopReason = %q, want %q", outcome.StopReason, StopReviewMissing)
+	}
+	if outcome.Review != nil {
+		t.Fatalf("Review = %+v, want nil", outcome.Review)
+	}
+}

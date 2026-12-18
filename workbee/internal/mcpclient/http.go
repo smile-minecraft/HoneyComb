@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,7 +41,7 @@ func newHTTPTransport(endpoint string, headers map[string]string, roundTripper h
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse mcp server url: %v", ErrInvalidConfig, err)
+		return nil, fmt.Errorf("%w: parse mcp server url %q", ErrInvalidConfig, redactURL(trimmed))
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return nil, fmt.Errorf("%w: mcp server url %q must use http or https", ErrInvalidConfig, redactURL(trimmed))
@@ -132,7 +133,7 @@ func (t *streamableHTTPTransport) setProtocolVersion(version string) {
 func (t *streamableHTTPTransport) post(ctx context.Context, payload []byte) ([]rpcMessage, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("%w: build request: %v", ErrInvalidConfig, err)
+		return nil, fmt.Errorf("%w: build request for %q", ErrInvalidConfig, redactURL(t.endpoint))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
@@ -158,8 +159,11 @@ func (t *streamableHTTPTransport) post(ctx context.Context, payload []byte) ([]r
 
 	response, err := t.client.Do(request)
 	if err != nil {
-		// net/http errors carry the URL but never request header values.
-		return nil, fmt.Errorf("mcpclient: post to %s: %w", redactURL(t.endpoint), err)
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return nil, fmt.Errorf("mcpclient: %s %s: %v", urlErr.Op, redactURL(urlErr.URL), urlErr.Err)
+		}
+		return nil, fmt.Errorf("mcpclient: post to %s: %v", redactURL(t.endpoint), err)
 	}
 	defer func() { _ = response.Body.Close() }()
 

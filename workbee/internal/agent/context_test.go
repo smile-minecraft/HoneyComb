@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -222,6 +223,42 @@ func TestCompactRefusesATranscriptWithoutAnOlderHead(t *testing.T) {
 	}
 	if _, _, applied := g.compact("goal", nil); applied {
 		t.Fatal("compaction was applied to an empty transcript")
+	}
+}
+
+func TestRepeatedCompactionPreservesPriorSummary(t *testing.T) {
+	t.Parallel()
+	g := testGovernance(4000, 80, 100)
+	firstRun := []llm.Message{
+		llm.TextMessage(llm.RoleUser, "implement feature"),
+		{Role: llm.RoleAssistant, Blocks: []llm.ContentBlock{
+			llm.TextBlock("updated feature implementation"),
+			llm.ToolCallBlock(llm.ToolCall{ID: "w1", Name: ToolWrite, Arguments: json.RawMessage(`{"path":"src/feature.go"}`)}),
+		}},
+		llm.ToolResultMessage(llm.ToolResult{CallID: "w1", Content: "wrote src/feature.go"}),
+		{Role: llm.RoleAssistant, Blocks: []llm.ContentBlock{llm.TextBlock("first tail " + strings.Repeat("x", 400))}},
+	}
+	compacted1, stats1, applied := g.compact("implement feature", firstRun)
+	if !applied {
+		t.Fatal("first compaction was not applied")
+	}
+	if !strings.Contains(strings.Join(stats1.Summary.ModifiedFiles, ","), "src/feature.go") {
+		t.Fatalf("first summary missing src/feature.go: %+v", stats1.Summary)
+	}
+
+	secondRun := append(compacted1,
+		llm.Message{Role: llm.RoleAssistant, Blocks: []llm.ContentBlock{llm.TextBlock("checked formatting " + strings.Repeat("y", 400))}},
+		llm.Message{Role: llm.RoleAssistant, Blocks: []llm.ContentBlock{llm.TextBlock("final tail " + strings.Repeat("z", 400))}},
+	)
+	_, stats2, applied := g.compact("implement feature", secondRun)
+	if !applied {
+		t.Fatal("second compaction was not applied")
+	}
+	if !strings.Contains(strings.Join(stats2.Summary.ModifiedFiles, ","), "src/feature.go") {
+		t.Fatalf("second summary dropped src/feature.go: %+v", stats2.Summary)
+	}
+	if !strings.Contains(strings.Join(stats2.Summary.Findings, " | "), "updated feature implementation") {
+		t.Fatalf("second summary dropped prior findings: %+v", stats2.Summary)
 	}
 }
 
