@@ -36,7 +36,7 @@ func TestReviewGateRequiresVerificationForHighRisk(t *testing.T) {
 		Title:      "high risk",
 		Risk:       RiskHigh,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "high-risk")
 
@@ -69,7 +69,7 @@ func TestReviewGateInvalidatesEvidenceAfterEdit(t *testing.T) {
 		Title:      "fingerprint bound",
 		Risk:       RiskMedium,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claimWithContracts(created, "fingerprint")
 	f.git.setDiff(cleanDiff())
@@ -98,7 +98,7 @@ func TestReviewGateContractOverrideRuling(t *testing.T) {
 		Title:      "override",
 		Risk:       RiskCritical,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "override")
 
@@ -124,7 +124,7 @@ func TestReviewGateReproChainRequiresAFailureFirst(t *testing.T) {
 		Title:      "bugfix needs a repro",
 		WorkType:   WorkTypeBugfix,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	if !created.RequireRepro {
 		t.Fatal("require_repro = false, want true for a bugfix")
@@ -147,7 +147,7 @@ func TestReviewGateReproChainAcceptsReproduceThenFix(t *testing.T) {
 		Title:      "bugfix with a repro",
 		WorkType:   WorkTypeBugfix,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claimWithContracts(created, "repro-chain")
 	f.git.setDiff(cleanDiff())
@@ -177,7 +177,7 @@ func TestReviewGateReproChainNeedsDifferentTree(t *testing.T) {
 		Title:      "repro on the same tree proves nothing",
 		WorkType:   WorkTypeBugfix,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claimWithContracts(created, "same-tree")
 	f.git.setDiff(cleanDiff())
@@ -197,7 +197,7 @@ func TestReviewGateReproOverrideRuling(t *testing.T) {
 		Title:      "repro waived",
 		WorkType:   WorkTypeBugfix,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claimWithContracts(created, "repro-override")
 	f.git.setDiff(cleanDiff())
@@ -221,19 +221,19 @@ func TestReviewGateBaseBehindUpstream(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "stale base",
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "stale-base")
 
-	f.git.setUpstream("base-2")
-	f.git.markAncestor("base-1", "base-2")
+	f.git.setUpstream(testBase2)
+	f.git.markAncestor(testBase1, testBase2)
 	_, err := f.tryReview(claimed)
 	structured := expectCode(t, err, CodeBaseBehindUpstream)
-	if structured.Details["upstream_base"] != "base-2" {
-		t.Errorf("details upstream_base = %v, want base-2", structured.Details["upstream_base"])
+	if structured.Details["upstream_base"] != testBase2 {
+		t.Errorf("details upstream_base = %v, want %s", structured.Details["upstream_base"], testBase2)
 	}
-	if structured.Details["base_commit"] != "base-1" {
-		t.Errorf("details base_commit = %v, want base-1", structured.Details["base_commit"])
+	if structured.Details["base_commit"] != testBase1 {
+		t.Errorf("details base_commit = %v, want %s", structured.Details["base_commit"], testBase1)
 	}
 
 	refreshed, err := f.svc.RefreshBaseCommit(f.ctx, RefreshBaseInput{
@@ -255,11 +255,11 @@ func TestReviewGateRewrittenBaseIsNotBehind(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "divergent base",
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "divergent")
-	f.git.setUpstream("base-2")
-	// base-1 is not an ancestor of base-2, so the branch was rewritten rather
+	f.git.setUpstream(testBase2)
+	// testBase1 is not an ancestor of testBase2, so the branch was rewritten rather
 	// than left behind and the gate allows it.
 	reviewed := f.toReview(claimed)
 	if reviewed.Status != StatusReview {
@@ -271,7 +271,7 @@ func TestReviewGateMissingBaseCommitIsTreatedAsBehind(t *testing.T) {
 	f := newFixture(t)
 	created := f.create(CreateInput{Title: "no base recorded", ScopePaths: []string{"hivework/**"}})
 	claimed := f.claim(created, "no-base")
-	f.git.setUpstream("base-9")
+	f.git.setUpstream(testBase9)
 
 	_, err := f.tryReview(claimed)
 	expectCode(t, err, CodeBaseBehindUpstream)
@@ -282,7 +282,7 @@ func TestReviewGateHygieneViolationRequiresRuling(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "bypass directive",
 		ScopePaths: []string{"hivework/internal/work/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "hygiene")
 	f.git.setDiff(diffFor("hivework/internal/work/service_test.go", "	//nolint:errcheck"))
@@ -315,7 +315,7 @@ func TestReviewGateScopeViolationRequiresRuling(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "out of scope change",
 		ScopePaths: []string{"hivework/internal/work/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "scope")
 	f.git.setDiff(diffFor("hivework/go.mod", "// module bump"))
@@ -365,7 +365,7 @@ func TestReviewGateRulingTopicNormalisation(t *testing.T) {
 		Title:      "topic spellings",
 		Risk:       RiskHigh,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "topics")
 
@@ -386,7 +386,7 @@ func TestReviewGateRulingTopicNormalisation(t *testing.T) {
 		Title:      "unrelated ruling",
 		Risk:       RiskHigh,
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	otherClaimed := f.claim(other, "unrelated")
 	_, err = f.tryReview(otherClaimed, EvidenceInput{
@@ -402,7 +402,7 @@ func TestHygieneScanRejectsAddedGolangSkip(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "skipped test",
 		ScopePaths: []string{"hivework/internal/work/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	claimed := f.claim(created, "skip")
 	f.git.setDiff(diffFor("hivework/internal/work/service_test.go", `t.Skip("later")`))
@@ -415,5 +415,66 @@ func TestHygieneScanRejectsAddedGolangSkip(t *testing.T) {
 	}
 	if !strings.Contains(violations[0].Text, "t.Skip") {
 		t.Errorf("violation text = %q, want the added line", violations[0].Text)
+	}
+}
+
+func TestCreateWorkValidatesBaseCommitSHA(t *testing.T) {
+	f := newFixture(t)
+	tests := []struct {
+		name      string
+		base      string
+		wantError bool
+	}{
+		{name: "empty allowed", base: ""},
+		{name: "sha1 hex allowed", base: testBase1},
+		{name: "sha1 uppercase normalized", base: strings.Repeat("A", 40)},
+		{name: "sha256 hex allowed", base: strings.Repeat("b", 64)},
+		{name: "symbolic HEAD rejected", base: "HEAD", wantError: true},
+		{name: "branch ref rejected", base: "main", wantError: true},
+		{name: "revision expression rejected", base: "HEAD~1", wantError: true},
+		{name: "flag injection rejected", base: "--output=/tmp/x", wantError: true},
+		{name: "short sha rejected", base: "deadbeef", wantError: true},
+		{name: "non-hex rejected", base: "base-1", wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			created, err := f.svc.CreateWork(f.ctx, CreateInput{
+				ProjectID:  f.project,
+				Title:      "base-" + tt.name,
+				Actor:      testActor,
+				BaseCommit: tt.base,
+			})
+			if tt.wantError {
+				expectCode(t, err, CodeInvalidArgument)
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateWork(%q) error = %v", tt.base, err)
+			}
+			if created.BaseCommit != strings.ToLower(strings.TrimSpace(tt.base)) {
+				t.Errorf("BaseCommit = %q, want %q", created.BaseCommit, strings.ToLower(strings.TrimSpace(tt.base)))
+			}
+		})
+	}
+}
+
+func TestReviewGateScansUpstreamBaseWhenBaseCommitIsAhead(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{
+		Title:      "ahead base commit",
+		ScopePaths: []string{"hivework/internal/work/**"},
+		BaseCommit: testBase2,
+	})
+	claimed := f.claim(created, "ahead-base")
+
+	f.git.setUpstream(testBase1)
+	f.git.markAncestor(testBase1, testBase2)
+	f.git.setDiff(diffFor("unrelated/secret.go", "package secret"))
+
+	_, err := f.tryReview(claimed)
+	expectCode(t, err, CodeScopeViolation)
+
+	if len(f.git.diffCalls) == 0 || f.git.diffCalls[len(f.git.diffCalls)-1] != testBase1 {
+		t.Fatalf("diff calls = %v, want last call against upstream base %s", f.git.diffCalls, testBase1)
 	}
 }

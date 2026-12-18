@@ -606,6 +606,11 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 		requireRepro = true
 	}
 
+	baseCommit, err := validateBaseCommit(in.BaseCommit)
+	if err != nil {
+		return Work{}, err
+	}
+
 	now := s.now()
 	work := &Work{
 		WorkID:            workID,
@@ -623,7 +628,7 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 		Acceptance:        uniquePreservingOrder(in.Acceptance),
 		Risk:              risk,
 		RequireRepro:      requireRepro,
-		BaseCommit:        strings.TrimSpace(in.BaseCommit),
+		BaseCommit:        baseCommit,
 		MaxVerifyAttempts: in.MaxVerifyAttempts,
 		Version:           1,
 		CreatedAt:         now,
@@ -633,7 +638,7 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 		DependsOn:         []string{},
 	}
 
-	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		var projectMarker int
 		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM projects WHERE project_id = ?", in.ProjectID).Scan(&projectMarker); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -662,6 +667,28 @@ func (s *Service) CreateWork(ctx context.Context, in CreateInput) (Work, error) 
 		return Work{}, err
 	}
 	return *work, nil
+}
+
+// validateBaseCommit accepts an empty value or a full lowercase/uppercase
+// hex commit object ID (40 chars for SHA-1, 64 chars for SHA-256). Symbolic
+// refs such as HEAD, revision expressions, and flag-like values are rejected
+// so callers cannot pin base_commit to a moving or unverified target.
+func validateBaseCommit(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) != 40 && len(trimmed) != 64 {
+		return "", newError(CodeInvalidArgument, "base_commit must be a full 40- or 64-character hex commit SHA", map[string]any{"base_commit": trimmed})
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "", newError(CodeInvalidArgument, "base_commit must be a full 40- or 64-character hex commit SHA", map[string]any{"base_commit": trimmed})
+		}
+	}
+	return strings.ToLower(trimmed), nil
 }
 
 // GetWork returns a work item with its dependency edges and evidence.

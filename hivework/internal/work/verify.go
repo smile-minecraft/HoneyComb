@@ -616,6 +616,7 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 		return err
 	}
 	baseCommit := strings.TrimSpace(w.BaseCommit)
+	diffBase := baseCommit
 	if baseCommit != upstreamBase {
 		behind := true
 		if baseCommit != "" {
@@ -632,9 +633,19 @@ func (s *Service) reviewGate(ctx context.Context, w *Work, actor string, now tim
 				"upstream_base": upstreamBase,
 			})
 		}
+		// If base_commit is strictly ahead of the upstream merge-base, diff
+		// against upstreamBase so pre-existing commits between upstreamBase
+		// and base_commit cannot escape hygiene and scope scanning.
+		ahead, aheadErr := s.git.IsAncestor(ctx, worktreePath, upstreamBase, baseCommit)
+		if aheadErr != nil {
+			return aheadErr
+		}
+		if ahead {
+			diffBase = upstreamBase
+		}
 	}
 
-	diff, err := s.git.Diff(ctx, worktreePath, baseCommit)
+	diff, err := s.git.Diff(ctx, worktreePath, diffBase)
 	if err != nil {
 		return err
 	}

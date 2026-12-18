@@ -77,7 +77,7 @@ func (f *fixture) verifyWith(work Work, result CommandResult, input VerifyInput)
 
 func TestVerifyRunRecordsServerIssuedEvidence(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "verify me", ScopePaths: []string{"hivework/**"}, BaseCommit: "base-1"})
+	created := f.create(CreateInput{Title: "verify me", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
 	claimed := f.claimWithContracts(created, "verify")
 	f.git.setDiff(cleanDiff())
 
@@ -189,7 +189,7 @@ func TestVerifyRunRejectsStaleVersion(t *testing.T) {
 
 func TestVerifyRunLoopBreakerOnRepeatedFailure(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "loop breaker", ScopePaths: []string{"hivework/**"}, BaseCommit: "base-1"})
+	created := f.create(CreateInput{Title: "loop breaker", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
 	claimed := f.claimWithContracts(created, "loop-breaker")
 	f.git.setDiff(cleanDiff())
 
@@ -239,7 +239,7 @@ func TestVerifyRunLoopBreakerOnMaxAttempts(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:             "attempt ceiling",
 		ScopePaths:        []string{"hivework/**"},
-		BaseCommit:        "base-1",
+		BaseCommit:        testBase1,
 		MaxVerifyAttempts: intPtr(2),
 	})
 	claimed := f.claimWithContracts(created, "ceiling")
@@ -268,7 +268,7 @@ func TestVerifyRunLoopBreakerOnMaxAttempts(t *testing.T) {
 
 func TestVerifyRunClearsStreakOnSuccess(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "recover", ScopePaths: []string{"hivework/**"}, BaseCommit: "base-1"})
+	created := f.create(CreateInput{Title: "recover", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
 	claimed := f.claimWithContracts(created, "recover")
 	f.git.setDiff(cleanDiff())
 
@@ -293,7 +293,7 @@ func TestVerifyRunClearsStreakOnSuccess(t *testing.T) {
 
 func TestVerifyRunExplicitContractSelection(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "explicit contracts", ScopePaths: []string{"hivework/**"}, BaseCommit: "base-1"})
+	created := f.create(CreateInput{Title: "explicit contracts", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
 	claimed := f.claimWithContracts(created, "explicit")
 	// No diff at all: the automatic selection finds nothing, so the caller has
 	// to name the contract it wants to run.

@@ -15,7 +15,7 @@ func (f *fixture) reviewable(name string, in CreateInput) Work {
 		in.ScopePaths = []string{"hivework/**"}
 	}
 	if in.BaseCommit == "" {
-		in.BaseCommit = "base-1"
+		in.BaseCommit = testBase1
 	}
 	created := f.create(in)
 	claimed := f.claimWithContracts(created, name)
@@ -145,7 +145,7 @@ func TestReviewWorkEscalatesAfterThreeRejections(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "repeatedly rejected",
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	work := f.claim(created, "escalate")
 	work = f.toReview(work)
@@ -195,7 +195,7 @@ func TestReviewWorkApprovalResetsRejectStreak(t *testing.T) {
 	created := f.create(CreateInput{
 		Title:      "rejection then approval",
 		ScopePaths: []string{"hivework/**"},
-		BaseCommit: "base-1",
+		BaseCommit: testBase1,
 	})
 	work := f.toReview(f.claim(created, "reset"))
 

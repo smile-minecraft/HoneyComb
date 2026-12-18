@@ -38,7 +38,6 @@ type UpdateInput struct {
 	WorktreePath      *string
 	BranchName        *string
 	WorkerSessionID   *string
-	BaseCommit        *string
 	LeaseTTL          *time.Duration
 
 	Takeover          bool
@@ -261,9 +260,6 @@ func applyFieldPatches(w *Work, in UpdateInput) error {
 	}
 	if in.WorkerSessionID != nil {
 		w.WorkerSessionID = strings.TrimSpace(*in.WorkerSessionID)
-	}
-	if in.BaseCommit != nil {
-		w.BaseCommit = strings.TrimSpace(*in.BaseCommit)
 	}
 	return nil
 }

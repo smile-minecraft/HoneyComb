@@ -191,7 +191,7 @@ func TestUpdateWorkRejectsMissingExpectedVersion(t *testing.T) {
 
 func TestUpdateWorkRollsBackGateFailure(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "atomic gates", Risk: RiskHigh, BaseCommit: "base-1"})
+	created := f.create(CreateInput{Title: "atomic gates", Risk: RiskHigh, BaseCommit: testBase1})
 	claimed := f.claim(created, "atomic")
 
 	eventsBefore := len(f.events(created.WorkID))
@@ -382,13 +382,13 @@ func TestAddDependencyAndCycleGuard(t *testing.T) {
 
 func TestRefreshBaseCommit(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "base refresh", BaseCommit: "base-0"})
+	created := f.create(CreateInput{Title: "base refresh", BaseCommit: testBase0})
 	claimed := f.claim(created, "base")
-	if claimed.BaseCommit != "base-0" {
-		t.Fatalf("base_commit = %q, want base-0", claimed.BaseCommit)
+	if claimed.BaseCommit != testBase0 {
+		t.Fatalf("base_commit = %q, want %s", claimed.BaseCommit, testBase0)
 	}
 
-	f.git.setUpstream("base-2")
+	f.git.setUpstream(testBase2)
 	refreshed, err := f.svc.RefreshBaseCommit(f.ctx, RefreshBaseInput{
 		WorkID:          claimed.WorkID,
 		ExpectedVersion: claimed.Version,
@@ -397,8 +397,8 @@ func TestRefreshBaseCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshBaseCommit() error = %v", err)
 	}
-	if refreshed.BaseCommit != "base-2" {
-		t.Errorf("base_commit = %q, want base-2", refreshed.BaseCommit)
+	if refreshed.BaseCommit != testBase2 {
+		t.Errorf("base_commit = %q, want %s", refreshed.BaseCommit, testBase2)
 	}
 	if got := f.countEvents(claimed.WorkID, EventWorkBaseRefreshed); got != 1 {
 		t.Errorf("work.base_refreshed events = %d, want 1", got)
@@ -409,7 +409,7 @@ func TestRefreshBaseCommit(t *testing.T) {
 			refreshedEvent = record.Payload
 		}
 	}
-	if !strings.Contains(refreshedEvent, "base-2") {
+	if !strings.Contains(refreshedEvent, testBase2) {
 		t.Errorf("base refresh payload = %s, want the new base commit", refreshedEvent)
 	}
 
@@ -422,8 +422,8 @@ func TestRefreshBaseCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshBaseCommit(repeat) error = %v", err)
 	}
-	if again.BaseCommit != "base-2" {
-		t.Errorf("base_commit = %q, want base-2", again.BaseCommit)
+	if again.BaseCommit != testBase2 {
+		t.Errorf("base_commit = %q, want %s", again.BaseCommit, testBase2)
 	}
 	if got := f.countEvents(claimed.WorkID, EventWorkBaseRefreshed); got != 1 {
 		t.Errorf("work.base_refreshed events = %d, want 1 after an unchanged refresh", got)
@@ -432,7 +432,7 @@ func TestRefreshBaseCommit(t *testing.T) {
 
 func TestRefreshBaseCommitWithoutWorktreeIsANoop(t *testing.T) {
 	f := newFixture(t)
-	created := f.create(CreateInput{Title: "no worktree", BaseCommit: "base-0"})
+	created := f.create(CreateInput{Title: "no worktree", BaseCommit: testBase0})
 	f.git.setUpstreamErr(newError(CodeFingerprintUnavailable, "no upstream ref found for worktree", nil))
 	refreshed, err := f.svc.RefreshBaseCommit(f.ctx, RefreshBaseInput{
 		WorkID:          created.WorkID,
@@ -442,7 +442,7 @@ func TestRefreshBaseCommitWithoutWorktreeIsANoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshBaseCommit() error = %v, want a no-op", err)
 	}
-	if refreshed.BaseCommit != "base-0" {
+	if refreshed.BaseCommit != testBase0 {
 		t.Errorf("base_commit = %q, want the untouched value", refreshed.BaseCommit)
 	}
 	if got := f.countEvents(created.WorkID, EventWorkBaseRefreshed); got != 0 {

@@ -50,9 +50,16 @@ type fakeGit struct {
 	diffCalls      []string
 }
 
+const (
+	testBase0 = "0000000000000000000000000000000000000000"
+	testBase1 = "1111111111111111111111111111111111111111"
+	testBase2 = "2222222222222222222222222222222222222222"
+	testBase9 = "9999999999999999999999999999999999999999"
+)
+
 func newFakeGit() *fakeGit {
 	return &fakeGit{
-		upstreamBase:  "base-1",
+		upstreamBase:  testBase1,
 		fingerprint:   "hash-1",
 		ancestorPairs: map[string]bool{},
 	}
