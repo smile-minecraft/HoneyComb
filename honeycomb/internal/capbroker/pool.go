@@ -1,0 +1,524 @@
+package capbroker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// Errors reported by the connection pool.
+var (
+	// ErrUnknownServer is returned for a server name the pool does not manage.
+	ErrUnknownServer = errors.New("capbroker: unknown mcp server")
+	// ErrPoolClosed is returned once Close has been called.
+	ErrPoolClosed = errors.New("capbroker: pool closed")
+	// ErrUpstreamDown is returned when an upstream cannot be reached or relaunched.
+	ErrUpstreamDown = errors.New("capbroker: upstream unavailable")
+	// ErrNoLauncher is returned when a spec must be launched but no Launcher is set.
+	ErrNoLauncher = errors.New("capbroker: no upstream launcher configured")
+)
+
+// ToolAnnotations mirrors the MCP tool hints that drive the capability firewall.
+type ToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+}
+
+// ToolDescriptor describes one tool exposed by an upstream MCP server.
+// BindContext is a HoneyComb extension: when set, the broker overwrites the
+// actor, project_id, and work_id arguments with the session identity before
+// dispatching the call.
+type ToolDescriptor struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Annotations ToolAnnotations `json:"annotations,omitempty"`
+	BindContext bool            `json:"bindContext,omitempty"`
+}
+
+// ToolContent is one content block of a tool result.
+type ToolContent struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+}
+
+// ToolResult is the outcome of an upstream or broker-owned tool call.
+type ToolResult struct {
+	Content []ToolContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+// TextResult builds a result with a single text content block.
+func TextResult(text string) ToolResult {
+	return ToolResult{Content: []ToolContent{{Type: "text", Text: text}}}
+}
+
+// ErrorResult builds a tool-level failure that is reported to the caller
+// without marking the upstream connection as unhealthy.
+func ErrorResult(text string) ToolResult {
+	return ToolResult{Content: []ToolContent{{Type: "text", Text: text}}, IsError: true}
+}
+
+// Upstream is one live connection to an MCP server.
+//
+// CallTool must return an error only for transport or protocol failures. A tool
+// that ran and failed reports the failure through ToolResult.IsError so that
+// the pool never drops a healthy connection because of a tool-level error.
+type Upstream interface {
+	ListTools(ctx context.Context) ([]ToolDescriptor, error)
+	CallTool(ctx context.Context, name string, args map[string]any) (ToolResult, error)
+	Ping(ctx context.Context) error
+	Close() error
+}
+
+// Launcher opens a new upstream connection for a server spec. Tests inject a
+// mock launcher so no external Node or Python process is ever started.
+type Launcher func(ctx context.Context, spec protocol.MCPServerSpec) (Upstream, error)
+
+// Pool tuning defaults.
+const (
+	defaultBaseBackoff  = 50 * time.Millisecond
+	defaultMaxBackoff   = 2 * time.Second
+	defaultMaxAttempts  = 3
+	defaultToolCacheTTL = 30 * time.Second
+)
+
+// PoolOption customizes a Pool.
+type PoolOption func(*Pool)
+
+// WithBaseBackoff sets the first reconnect delay.
+func WithBaseBackoff(d time.Duration) PoolOption {
+	return func(p *Pool) { p.baseBackoff = d }
+}
+
+// WithMaxBackoff caps the exponential reconnect delay.
+func WithMaxBackoff(d time.Duration) PoolOption {
+	return func(p *Pool) { p.maxBackoff = d }
+}
+
+// WithMaxAttempts sets how many launches are tried per acquisition.
+func WithMaxAttempts(n int) PoolOption {
+	return func(p *Pool) { p.maxAttempts = n }
+}
+
+// WithToolCacheTTL sets how long a tools/list response is reused. A value of
+// zero or less disables caching.
+func WithToolCacheTTL(d time.Duration) PoolOption {
+	return func(p *Pool) { p.toolCacheTTL = d }
+}
+
+// WithPoolClock overrides the clock used for tool cache expiry.
+func WithPoolClock(now func() time.Time) PoolOption {
+	return func(p *Pool) {
+		if now != nil {
+			p.now = now
+		}
+	}
+}
+
+// Pool keeps at most one shared connection per configured MCP server and
+// multiplexes every session onto it.
+type Pool struct {
+	launcher     Launcher
+	baseBackoff  time.Duration
+	maxBackoff   time.Duration
+	maxAttempts  int
+	toolCacheTTL time.Duration
+	now          func() time.Time
+
+	mu      sync.Mutex
+	closed  bool
+	entries map[string]*poolEntry
+	order   []string
+}
+
+// poolEntry owns the connection state of exactly one server.
+type poolEntry struct {
+	name string
+	spec protocol.MCPServerSpec
+
+	mu         sync.Mutex
+	conn       Upstream
+	launches   int
+	reconnects int
+	failures   int
+	dropped    bool
+	healthy    bool
+	lastErr    error
+	tools      []ToolDescriptor
+	toolsAt    time.Time
+}
+
+// HealthStatus reports the state of one pooled server.
+type HealthStatus struct {
+	Name        string `json:"name"`
+	Healthy     bool   `json:"healthy"`
+	Reconnected bool   `json:"reconnected,omitempty"`
+	Launches    int    `json:"launches"`
+	Reconnects  int    `json:"reconnects"`
+	Failures    int    `json:"failures"`
+	Error       string `json:"error,omitempty"`
+}
+
+// NewPool builds a pool over the given specs. Specs are validated and must not
+// repeat a server name.
+func NewPool(launcher Launcher, specs []protocol.MCPServerSpec, opts ...PoolOption) (*Pool, error) {
+	p := &Pool{
+		launcher:     launcher,
+		baseBackoff:  defaultBaseBackoff,
+		maxBackoff:   defaultMaxBackoff,
+		maxAttempts:  defaultMaxAttempts,
+		toolCacheTTL: defaultToolCacheTTL,
+		now:          time.Now,
+		entries:      make(map[string]*poolEntry, len(specs)),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	if p.baseBackoff <= 0 {
+		p.baseBackoff = defaultBaseBackoff
+	}
+	if p.maxBackoff < p.baseBackoff {
+		p.maxBackoff = p.baseBackoff
+	}
+	if p.maxAttempts < 1 {
+		p.maxAttempts = 1
+	}
+	for _, spec := range specs {
+		if err := spec.Validate(); err != nil {
+			return nil, fmt.Errorf("capbroker: pool spec %q: %w", spec.Name, err)
+		}
+		for _, scope := range spec.Scopes {
+			if err := validateScope(scope); err != nil {
+				return nil, fmt.Errorf("capbroker: pool spec %q: scope %q: %w", spec.Name, scope, err)
+			}
+		}
+		if _, dup := p.entries[spec.Name]; dup {
+			return nil, fmt.Errorf("capbroker: duplicate mcp server %q", spec.Name)
+		}
+		p.entries[spec.Name] = &poolEntry{name: spec.Name, spec: spec, healthy: true}
+		p.order = append(p.order, spec.Name)
+	}
+	return p, nil
+}
+
+// Names returns the pooled server names in declaration order.
+func (p *Pool) Names() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.order...)
+}
+
+// Spec returns the spec of a pooled server.
+func (p *Pool) Spec(name string) (protocol.MCPServerSpec, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry, ok := p.entries[name]
+	if !ok {
+		return protocol.MCPServerSpec{}, false
+	}
+	return entry.spec, true
+}
+
+func (p *Pool) entry(name string) (*poolEntry, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
+	entry, ok := p.entries[name]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownServer, name)
+	}
+	return entry, nil
+}
+
+// Acquire returns the shared upstream connection for a server, launching it on
+// first use. Ten concurrent sessions share the single returned instance.
+func (p *Pool) Acquire(ctx context.Context, name string) (Upstream, error) {
+	entry, err := p.entry(name)
+	if err != nil {
+		return nil, err
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.conn != nil {
+		return entry.conn, nil
+	}
+	return p.launchLocked(ctx, entry)
+}
+
+// ListTools returns the tools of one server, served from cache while the entry
+// is fresh.
+func (p *Pool) ListTools(ctx context.Context, name string) ([]ToolDescriptor, error) {
+	entry, err := p.entry(name)
+	if err != nil {
+		return nil, err
+	}
+	entry.mu.Lock()
+	cached, ok := entry.cachedToolsLocked(p.toolCacheTTL, p.now())
+	conn := entry.conn
+	entry.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+	if conn == nil {
+		conn, err = p.Acquire(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	tools, err := conn.ListTools(ctx)
+	if err != nil {
+		p.drop(entry, conn, err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrUpstreamDown, name, err)
+	}
+	entry.mu.Lock()
+	if entry.conn == conn {
+		entry.tools = tools
+		entry.toolsAt = p.now()
+		entry.healthy = true
+		entry.lastErr = nil
+	}
+	entry.mu.Unlock()
+	return tools, nil
+}
+
+// CallTool invokes a tool on a pooled server. A transport failure drops the
+// connection and retries once on a freshly launched upstream.
+func (p *Pool) CallTool(ctx context.Context, server, tool string, args map[string]any) (ToolResult, error) {
+	entry, err := p.entry(server)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return ToolResult{}, err
+		}
+		conn, err := p.Acquire(ctx, server)
+		if err != nil {
+			return ToolResult{}, err
+		}
+		result, err := conn.CallTool(ctx, tool, args)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+		p.drop(entry, conn, err)
+	}
+	return ToolResult{}, fmt.Errorf("%w: %s: %v", ErrUpstreamDown, server, lastErr)
+}
+
+// HealthCheck pings every pooled server, relaunching any that fails, and
+// returns one status per server in declaration order.
+func (p *Pool) HealthCheck(ctx context.Context) []HealthStatus {
+	names := p.Names()
+	statuses := make([]HealthStatus, 0, len(names))
+	for _, name := range names {
+		entry, err := p.entry(name)
+		if err != nil {
+			statuses = append(statuses, HealthStatus{Name: name, Healthy: false, Error: err.Error()})
+			continue
+		}
+		statuses = append(statuses, p.checkOne(ctx, entry))
+	}
+	return statuses
+}
+
+func (p *Pool) checkOne(ctx context.Context, entry *poolEntry) HealthStatus {
+	reconnected := false
+	conn, err := p.Acquire(ctx, entry.name)
+	if err == nil {
+		if err = conn.Ping(ctx); err != nil {
+			p.drop(entry, conn, err)
+			reconnected = true
+			conn, err = p.Acquire(ctx, entry.name)
+			if err == nil {
+				err = conn.Ping(ctx)
+				if err != nil {
+					p.drop(entry, conn, err)
+				}
+			}
+		}
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	status := HealthStatus{
+		Name:        entry.name,
+		Healthy:     err == nil,
+		Reconnected: reconnected && err == nil,
+		Launches:    entry.launches,
+		Reconnects:  entry.reconnects,
+		Failures:    entry.failures,
+	}
+	if err != nil {
+		status.Error = err.Error()
+	}
+	return status
+}
+
+// Snapshot reports the current per-server counters without touching upstreams.
+func (p *Pool) Snapshot() []HealthStatus {
+	names := p.Names()
+	statuses := make([]HealthStatus, 0, len(names))
+	for _, name := range names {
+		entry, err := p.entry(name)
+		if err != nil {
+			statuses = append(statuses, HealthStatus{Name: name, Error: err.Error()})
+			continue
+		}
+		entry.mu.Lock()
+		status := HealthStatus{
+			Name:       entry.name,
+			Healthy:    entry.healthy,
+			Launches:   entry.launches,
+			Reconnects: entry.reconnects,
+			Failures:   entry.failures,
+		}
+		if entry.lastErr != nil {
+			status.Error = entry.lastErr.Error()
+		}
+		entry.mu.Unlock()
+		statuses = append(statuses, status)
+	}
+	return statuses
+}
+
+// Close closes every upstream connection and rejects further acquisitions.
+// Calling Close more than once is safe.
+func (p *Pool) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	entries := make([]*poolEntry, 0, len(p.order))
+	for _, name := range p.order {
+		entries = append(entries, p.entries[name])
+	}
+	p.mu.Unlock()
+
+	var errs []error
+	for _, entry := range entries {
+		entry.mu.Lock()
+		conn := entry.conn
+		entry.conn = nil
+		entry.tools = nil
+		entry.toolsAt = time.Time{}
+		entry.mu.Unlock()
+		if conn == nil {
+			continue
+		}
+		if err := conn.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", entry.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// launchLocked launches a connection with exponential backoff. The caller holds
+// entry.mu.
+func (p *Pool) launchLocked(ctx context.Context, entry *poolEntry) (Upstream, error) {
+	if p.launcher == nil {
+		return nil, fmt.Errorf("%w: %s", ErrNoLauncher, entry.name)
+	}
+	backoff := p.baseBackoff
+	var lastErr error
+	for attempt := 1; attempt <= p.maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := p.launcher(ctx, entry.spec)
+		if err == nil && conn == nil {
+			err = errors.New("launcher returned no upstream")
+		}
+		if err == nil {
+			entry.conn = conn
+			entry.launches++
+			if entry.dropped {
+				entry.reconnects++
+				entry.dropped = false
+			}
+			entry.healthy = true
+			entry.lastErr = nil
+			entry.tools = nil
+			entry.toolsAt = time.Time{}
+			return conn, nil
+		}
+		lastErr = err
+		entry.failures++
+		entry.lastErr = err
+		entry.healthy = false
+		if attempt == p.maxAttempts {
+			break
+		}
+		if sleepErr := sleepCtx(ctx, backoff); sleepErr != nil {
+			return nil, fmt.Errorf("%w: %s: %v (%v)", ErrUpstreamDown, entry.name, lastErr, sleepErr)
+		}
+		backoff = nextBackoff(backoff, p.maxBackoff)
+	}
+	return nil, fmt.Errorf("%w: %s: %v", ErrUpstreamDown, entry.name, lastErr)
+}
+
+// drop discards a broken connection so the next acquisition relaunches it.
+func (p *Pool) drop(entry *poolEntry, conn Upstream, cause error) {
+	entry.mu.Lock()
+	if entry.conn == conn {
+		entry.conn = nil
+		entry.dropped = true
+	}
+	entry.healthy = false
+	entry.failures++
+	entry.lastErr = cause
+	entry.tools = nil
+	entry.toolsAt = time.Time{}
+	entry.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+func (e *poolEntry) cachedToolsLocked(ttl time.Duration, now time.Time) ([]ToolDescriptor, bool) {
+	if ttl <= 0 || e.tools == nil || e.toolsAt.IsZero() {
+		return nil, false
+	}
+	if now.Sub(e.toolsAt) >= ttl {
+		return nil, false
+	}
+	return e.tools, true
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func nextBackoff(current, max time.Duration) time.Duration {
+	if current <= 0 {
+		current = defaultBaseBackoff
+	}
+	next := current * 2
+	if next > max {
+		return max
+	}
+	return next
+}
