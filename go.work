@@ -8,3 +8,9 @@ use (
 	./apps/desktop
 	./apps/mobile
 )
+
+replace (
+	github.com/smile-minecraft/HoneyComb/hivework v0.0.0 => ./hivework
+	github.com/smile-minecraft/HoneyComb/pkg/protocol v0.0.0 => ./pkg/protocol
+	github.com/smile-minecraft/HoneyComb/workbee v0.0.0 => ./workbee
+)
