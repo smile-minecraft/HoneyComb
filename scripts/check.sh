@@ -4,9 +4,12 @@
 # Five independent checks, all of which must stay green:
 #   1. gofmt formatting of every workspace Go file
 #   2. go vet across all six workspace modules
-#   3. strict module dependency direction (go list -test -deps plus every go.mod)
+#   3. strict module dependency direction:
+#        a) build-tag-independent Go AST import audit (all .go files, incl. tests)
+#        b) transitive dependency graph across darwin/arm64, linux/amd64, windows/amd64
+#        c) go.mod require/replace directive audit via go mod edit -json
 #   4. repository hygiene (forbidden tracked files, //nolint bypasses, leaked ids)
-#   5. UI zero-emoji guard for the apps/* modules
+#   5. UI zero-emoji guard across all text sources under apps/desktop and apps/mobile
 #
 # Runs on macOS (bash 3.2) and Linux with only bash, git, go, awk, sed, grep and
 # python3 (required in CI) for the UI emoji scan.
@@ -28,6 +31,12 @@ ALL_PACKAGES=(
   ./apps/mobile/...
 )
 
+CROSS_TARGETS=(
+  darwin/arm64
+  linux/amd64
+  windows/amd64
+)
+
 # SQLite drivers forbidden from apps/* (both direct and transitive imports).
 SQLITE_DRIVERS=(
   modernc.org/sqlite
@@ -36,7 +45,16 @@ SQLITE_DRIVERS=(
   zombiezen.com/go/sqlite
   crawshaw.io/sqlite
   github.com/glebarez/go-sqlite
+  github.com/glebarez/sqlite
 )
+
+CHECK_TMP=""
+cleanup() {
+  if [ -n "$CHECK_TMP" ] && [ -d "$CHECK_TMP" ]; then
+    rm -rf "$CHECK_TMP"
+  fi
+}
+trap cleanup EXIT
 
 FAILURES=0
 
@@ -79,10 +97,10 @@ fi
 # ---------------------------------------------------------------------------
 phase "1/5" "gofmt formatting"
 
+workspace_go=()
 if [ "$IN_GIT_REPO" -ne 1 ]; then
   fail "unable to list workspace Go files (run this script inside a git checkout)"
 else
-  workspace_go=()
   while IFS= read -r -d '' f; do
     if [ -f "$f" ]; then
       workspace_go+=("$f")
@@ -91,7 +109,7 @@ else
 
   if [ "${#workspace_go[@]}" -eq 0 ]; then
     note "no Go files yet"
-  elif ! unformatted="$(printf '%s\0' "${workspace_go[@]}" | xargs -0 gofmt -l)"; then
+  elif ! unformatted="$(printf '%s\0' "${workspace_go[@]}" | xargs -0 gofmt -l --)"; then
     fail "gofmt itself failed to run"
   elif [ -n "$unformatted" ]; then
     printf '%s\n' "$unformatted" | indent
@@ -117,122 +135,291 @@ fi
 # ---------------------------------------------------------------------------
 phase "3/5" "module dependency direction"
 
-# Transitive, non-standard dependencies of a package pattern, including test
-# and external _test package dependencies.
-deps_of() {
-  CGO_ENABLED=0 go list -test -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' "$1" \
-    | sed 's/ \[.*$//' \
-    | sed '/^$/d' \
-    | sort -u
-}
+CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-check.XXXXXX")"
 
-# check_stdlib_only <label> <package-pattern> <self-module-prefix>
-# Fails if any non-standard dependency (production or test) is outside self.
-check_stdlib_only() {
-  local label="$1"
-  local pattern="$2"
-  local self="$3"
-  local deps bad
-
-  if ! deps="$(deps_of "$pattern")"; then
-    fail "$label: unable to load packages for $pattern"
-    return 0
-  fi
-
-  bad="$(printf '%s\n' "$deps" | awk -v s="$self" '
-    /^$/ { next }
-    $0 == s || index($0, s "/") == 1 || $0 == s ".test" || $0 == s "_test" { next }
-    { print $0 }
-  ' | sort -u)"
-
-  if [ -n "$bad" ]; then
-    printf '%s\n' "$bad" | indent
-    fail "$label must depend only on the Go standard library"
+# 3a. Build-tag-independent AST import audit across every workspace .go file.
+# Catches forbidden imports behind //go:build windows, //go:build darwin,
+# //go:build tools, //go:build ignore, custom tags, and *_test.go files, as
+# well as any cgo import "C".
+if [ "$IN_GIT_REPO" -ne 1 ]; then
+  fail "AST import audit skipped: not inside a git checkout"
+elif [ "${#workspace_go[@]}" -eq 0 ]; then
+  note "no Go files for AST import audit"
+else
+  if ! CGO_ENABLED=0 go list std > "$CHECK_TMP/std-host.txt"; then
+    fail "unable to list Go standard library packages"
   else
-    pass "$label depends only on the Go standard library"
-  fi
+    cat <<'GOEOF' > "$CHECK_TMP/astcheck.go"
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+func matchPrefix(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
-# check_allowed_workspace_imports <label> <package-pattern> <allowed-prefix>...
-# Enforces an allow-list for all HoneyComb workspace imports (prod and test).
-check_allowed_workspace_imports() {
-  local label="$1"
-  local pattern="$2"
-  shift 2
-  local deps allowed_csv bad
+func moduleOf(rel string) string {
+	rel = filepath.ToSlash(rel)
+	for _, m := range []string{"pkg/protocol", "hivework", "workbee", "honeycomb", "apps/desktop", "apps/mobile"} {
+		if strings.HasPrefix(rel, m+"/") {
+			return m
+		}
+	}
+	return ""
+}
 
-  if ! deps="$(deps_of "$pattern")"; then
-    fail "$label: unable to load packages for $pattern"
+func main() {
+	if len(os.Args) < 4 {
+		fmt.Fprintln(os.Stderr, "usage: astcheck <module-prefix> <std-list-file> <sqlite-csv>")
+		os.Exit(2)
+	}
+	root := os.Args[1]
+	stdFile := os.Args[2]
+	sqliteCSV := os.Args[3]
+
+	stdSet := make(map[string]bool)
+	sf, err := os.Open(stdFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cannot open std list: %v\n", err)
+		os.Exit(2)
+	}
+	sc := bufio.NewScanner(sf)
+	for sc.Scan() {
+		if t := strings.TrimSpace(sc.Text()); t != "" {
+			stdSet[t] = true
+		}
+	}
+	sf.Close()
+
+	var sqliteDrivers []string
+	for _, s := range strings.Split(sqliteCSV, ",") {
+		if s != "" {
+			sqliteDrivers = append(sqliteDrivers, s)
+		}
+	}
+
+	allowedWorkspace := map[string][]string{
+		"hivework":     {root + "/hivework", root + "/pkg/protocol"},
+		"workbee":      {root + "/workbee", root + "/pkg/protocol"},
+		"honeycomb":    {root + "/honeycomb", root + "/pkg/protocol", root + "/hivework", root + "/workbee"},
+		"apps/desktop": {root + "/apps/desktop", root + "/pkg/protocol", root + "/honeycomb/pkg"},
+		"apps/mobile":  {root + "/apps/mobile", root + "/pkg/protocol", root + "/honeycomb/pkg"},
+	}
+
+	raw, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "cannot read file list: %v\n", err)
+		os.Exit(2)
+	}
+
+	fset := token.NewFileSet()
+	violations := 0
+	for _, part := range bytes.Split(raw, []byte{0}) {
+		if len(part) == 0 {
+			continue
+		}
+		rel := string(part)
+		mod := moduleOf(rel)
+		if mod == "" {
+			continue
+		}
+		f, err := parser.ParseFile(fset, rel, nil, parser.ImportsOnly)
+		if err != nil {
+			fmt.Printf("%s: failed to parse Go imports: %v\n", rel, err)
+			violations++
+			continue
+		}
+		for _, spec := range f.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				fmt.Printf("%s: invalid import literal %s\n", rel, spec.Path.Value)
+				violations++
+				continue
+			}
+			pos := fset.Position(spec.Pos())
+			if imp == "C" {
+				fmt.Printf("%s:%d: forbidden cgo import \"C\" (%s)\n", rel, pos.Line, mod)
+				violations++
+				continue
+			}
+			if mod == "pkg/protocol" {
+				if !stdSet[imp] && !matchPrefix(imp, root+"/pkg/protocol") {
+					fmt.Printf("%s:%d: pkg/protocol must depend only on Go stdlib (found %s)\n", rel, pos.Line, imp)
+					violations++
+				}
+				continue
+			}
+			if matchPrefix(imp, root) {
+				ok := false
+				for _, a := range allowedWorkspace[mod] {
+					if matchPrefix(imp, a) {
+						ok = true
+						break
+					}
+				}
+				if !ok {
+					fmt.Printf("%s:%d: %s imports workspace package outside allow-list: %s\n", rel, pos.Line, mod, imp)
+					violations++
+				}
+			}
+			if mod == "apps/desktop" || mod == "apps/mobile" {
+				for _, drv := range sqliteDrivers {
+					if matchPrefix(imp, drv) {
+						fmt.Printf("%s:%d: %s must not import SQLite driver %s\n", rel, pos.Line, mod, imp)
+						violations++
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if violations > 0 {
+		os.Exit(1)
+	}
+}
+GOEOF
+    sqlite_csv=""
+    for drv in "${SQLITE_DRIVERS[@]}"; do
+      if [ -n "$sqlite_csv" ]; then
+        sqlite_csv="${sqlite_csv},${drv}"
+      else
+        sqlite_csv="$drv"
+      fi
+    done
+
+    if ast_out="$(printf '%s\0' "${workspace_go[@]}" | GOWORK=off CGO_ENABLED=0 go run "$CHECK_TMP/astcheck.go" "$MODULE_PREFIX" "$CHECK_TMP/std-host.txt" "$sqlite_csv" 2>&1)"; then
+      pass "build-tag-independent AST import audit is clean across all Go files"
+    else
+      if [ -n "$ast_out" ]; then
+        printf '%s\n' "$ast_out" | indent
+      fi
+      fail "build-tag-independent AST import audit found forbidden imports"
+    fi
+  fi
+fi
+
+# 3b. Transitive dependency graph across all three release platforms
+# (darwin/arm64, linux/amd64, windows/amd64), including test dependencies.
+check_transitive_platform() {
+  local target="$1"
+  local goos="${target%%/*}"
+  local goarch="${target##*/}"
+  local std_file="$CHECK_TMP/std-${goos}-${goarch}.txt"
+  local deps_file="$CHECK_TMP/deps-${goos}-${goarch}.txt"
+  local violations
+
+  if ! GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go list std > "$std_file"; then
+    fail "transitive audit ($target): unable to list stdlib packages"
     return 0
   fi
 
-  allowed_csv=""
-  local p
-  for p in "$@"; do
-    if [ -n "$allowed_csv" ]; then
-      allowed_csv="${allowed_csv}|${p}"
+  if ! GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go list -test \
+      -f '{{.ImportPath}}{{range .Deps}}{{"\t"}}{{.}}{{end}}' \
+      "${ALL_PACKAGES[@]}" > "$deps_file"; then
+    fail "transitive audit ($target): unable to load workspace packages"
+    return 0
+  fi
+
+  local sqlite_pipe="" drv
+  for drv in "${SQLITE_DRIVERS[@]}"; do
+    if [ -n "$sqlite_pipe" ]; then
+      sqlite_pipe="${sqlite_pipe}|${drv}"
     else
-      allowed_csv="$p"
+      sqlite_pipe="$drv"
     fi
   done
 
-  bad="$(printf '%s\n' "$deps" | awk -v root="$MODULE_PREFIX" -v allow="$allowed_csv" '
-    BEGIN { n = split(allow, allowed, "|") }
-    /^$/ { next }
-    !($0 == root || index($0, root "/") == 1) { next }
+  violations="$(awk -F '\t' -v root="$MODULE_PREFIX" -v sqlite_list="$sqlite_pipe" -v target="$target" '
+    function match_pkg(path, prefix) {
+      return (path == prefix || index(path, prefix "/") == 1 || path == prefix ".test" || path == prefix "_test")
+    }
+    function owner_of(pkg) {
+      if (match_pkg(pkg, root "/pkg/protocol")) return "pkg/protocol"
+      if (match_pkg(pkg, root "/hivework")) return "hivework"
+      if (match_pkg(pkg, root "/workbee")) return "workbee"
+      if (match_pkg(pkg, root "/honeycomb")) return "honeycomb"
+      if (match_pkg(pkg, root "/apps/desktop")) return "apps/desktop"
+      if (match_pkg(pkg, root "/apps/mobile")) return "apps/mobile"
+      return ""
+    }
+    function workspace_allowed(owner, dep) {
+      if (owner == "pkg/protocol") return match_pkg(dep, root "/pkg/protocol")
+      if (owner == "hivework") return (match_pkg(dep, root "/hivework") || match_pkg(dep, root "/pkg/protocol"))
+      if (owner == "workbee") return (match_pkg(dep, root "/workbee") || match_pkg(dep, root "/pkg/protocol"))
+      if (owner == "honeycomb") return (match_pkg(dep, root "/honeycomb") || match_pkg(dep, root "/pkg/protocol") || match_pkg(dep, root "/hivework") || match_pkg(dep, root "/workbee"))
+      if (owner == "apps/desktop") return (match_pkg(dep, root "/apps/desktop") || match_pkg(dep, root "/pkg/protocol") || match_pkg(dep, root "/honeycomb/pkg"))
+      if (owner == "apps/mobile") return (match_pkg(dep, root "/apps/mobile") || match_pkg(dep, root "/pkg/protocol") || match_pkg(dep, root "/honeycomb/pkg"))
+      return 0
+    }
+    BEGIN {
+      nsqlite = split(sqlite_list, sqlite_arr, "|")
+    }
+    NR == FNR {
+      if ($0 != "") std[$0] = 1
+      next
+    }
     {
-      ok = 0
-      for (i = 1; i <= n; i++) {
-        a = allowed[i]
-        if ($0 == a || index($0, a "/") == 1 || $0 == a ".test" || $0 == a "_test") {
-          ok = 1
-          break
+      pkg = $1
+      sub(/ \[.*$/, "", pkg)
+      owner = owner_of(pkg)
+      if (owner == "") next
+      for (i = 2; i <= NF; i++) {
+        dep = $i
+        sub(/ \[.*$/, "", dep)
+        if (dep == "") continue
+        if (dep == "C") {
+          print "[" target "] " owner " (" pkg ") depends on cgo \"C\""
+          continue
+        }
+        if (owner == "pkg/protocol") {
+          if (!(dep in std) && !match_pkg(dep, root "/pkg/protocol")) {
+            print "[" target "] pkg/protocol (" pkg ") must depend only on stdlib (found " dep ")"
+          }
+          continue
+        }
+        if (match_pkg(dep, root)) {
+          if (!workspace_allowed(owner, dep)) {
+            print "[" target "] " owner " (" pkg ") transitively depends on disallowed workspace package: " dep
+          }
+        }
+        if (owner == "apps/desktop" || owner == "apps/mobile") {
+          for (j = 1; j <= nsqlite; j++) {
+            s = sqlite_arr[j]
+            if (s != "" && (dep == s || index(dep, s "/") == 1)) {
+              print "[" target "] " owner " (" pkg ") must not depend on SQLite driver: " dep
+              break
+            }
+          }
         }
       }
-      if (!ok) print $0
     }
-  ' | sort -u)"
+  ' "$std_file" "$deps_file" | sort -u)"
 
-  if [ -n "$bad" ]; then
-    printf '%s\n' "$bad" | indent
-    fail "$label imports workspace packages outside its allow-list"
+  if [ -n "$violations" ]; then
+    printf '%s\n' "$violations" | indent
+    fail "transitive dependency direction failed for $target"
   else
-    pass "$label workspace import direction is clean"
+    pass "transitive dependency graph ($target, prod + test) is clean"
   fi
 }
 
-# forbid_external_imports <label> <package-pattern> <forbidden-prefix>...
-# Blocks specific external dependency prefixes (production and test).
-forbid_external_imports() {
-  local label="$1"
-  local pattern="$2"
-  shift 2
-  local deps prefix matches violation=0
+for target in "${CROSS_TARGETS[@]}"; do
+  check_transitive_platform "$target"
+done
 
-  if ! deps="$(deps_of "$pattern")"; then
-    fail "$label: unable to load packages for $pattern"
-    return 0
-  fi
-
-  for prefix in "$@"; do
-    matches="$(printf '%s\n' "$deps" | awk -v p="$prefix" '
-      index($0, p) == 1 && ($0 == p || substr($0, length(p) + 1, 1) == "/") { print $0 }
-    ' | sort -u)"
-
-    if [ -n "$matches" ]; then
-      printf '%s\n' "$matches" | indent
-      fail "$label must not depend on $prefix"
-      violation=1
-    fi
-  done
-
-  if [ "$violation" -eq 0 ]; then
-    pass "$label has no forbidden external dependencies"
-  fi
-}
-
-# parse_gomod_directives <go.mod> prints "require <path>" and "replace <path>"
-# lines using Go's own go.mod JSON parser.
+# 3c. go.mod require/replace directive audit via Go's own parser.
 parse_gomod_directives() {
   go mod edit -json "$1" | awk '
     /^\t"Require": \[/ && !/\[\]/ { sec = "require"; next }
@@ -328,15 +515,15 @@ check_gomod() {
   fi
 
   if [ "$mode" = "app" ]; then
-    local sqlite_csv="" drv
+    local sqlite_pipe="" drv
     for drv in "${SQLITE_DRIVERS[@]}"; do
-      if [ -n "$sqlite_csv" ]; then
-        sqlite_csv="${sqlite_csv}|${drv}"
+      if [ -n "$sqlite_pipe" ]; then
+        sqlite_pipe="${sqlite_pipe}|${drv}"
       else
-        sqlite_csv="$drv"
+        sqlite_pipe="$drv"
       fi
     done
-    bad_sqlite="$(printf '%s\n' "$requires" | awk -v list="$sqlite_csv" '
+    bad_sqlite="$(printf '%s\n' "$requires" | awk -v list="$sqlite_pipe" '
       BEGIN { n = split(list, blocked, "|") }
       /^$/ { next }
       {
@@ -362,22 +549,6 @@ check_gomod() {
 }
 
 P="$MODULE_PREFIX"
-
-check_stdlib_only "pkg/protocol" ./pkg/protocol/... "$P/pkg/protocol"
-check_allowed_workspace_imports "hivework" ./hivework/... \
-  "$P/hivework" "$P/pkg/protocol"
-check_allowed_workspace_imports "workbee" ./workbee/... \
-  "$P/workbee" "$P/pkg/protocol"
-check_allowed_workspace_imports "honeycomb" ./honeycomb/... \
-  "$P/honeycomb" "$P/pkg/protocol" "$P/hivework" "$P/workbee"
-check_allowed_workspace_imports "apps/desktop" ./apps/desktop/... \
-  "$P/apps/desktop" "$P/pkg/protocol" "$P/honeycomb/pkg"
-check_allowed_workspace_imports "apps/mobile" ./apps/mobile/... \
-  "$P/apps/mobile" "$P/pkg/protocol" "$P/honeycomb/pkg"
-
-forbid_external_imports "apps/desktop" ./apps/desktop/... "${SQLITE_DRIVERS[@]}"
-forbid_external_imports "apps/mobile" ./apps/mobile/... "${SQLITE_DRIVERS[@]}"
-
 check_gomod "pkg/protocol" pkg/protocol/go.mod stdlib-only
 check_gomod "hivework" hivework/go.mod workspace "$P/pkg/protocol"
 check_gomod "workbee" workbee/go.mod workspace "$P/pkg/protocol"
@@ -449,7 +620,7 @@ else
 
   if [ "${#workspace_files[@]}" -eq 0 ]; then
     pass "no internal tracking identifiers in workspace files"
-  elif ! leaked_ids="$(grep_files_safe "-HnEI" 'work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|sess_[0-9A-Z]{26}' "${workspace_files[@]}")"; then
+  elif ! leaked_ids="$(grep_files_safe "-HnEIi" 'work-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|sess_[0-9a-z]{26}' "${workspace_files[@]}")"; then
     fail "failed to scan workspace files for leaked tracking identifiers"
   elif [ -n "$leaked_ids" ]; then
     printf '%s\n' "$leaked_ids" | indent
@@ -470,15 +641,13 @@ if [ "$IN_GIT_REPO" -eq 1 ]; then
     if [ -f "$ui_path" ]; then
       ui_files+=("$ui_path")
     fi
-  done < <(git ls-files -z --cached --others --exclude-standard -- \
-    'apps/desktop/*.go' 'apps/mobile/*.go' \
-    'apps/desktop/*.svg' 'apps/mobile/*.svg')
+  done < <(git ls-files -z --cached --others --exclude-standard -- apps/desktop apps/mobile)
 fi
 
 if [ "$IN_GIT_REPO" -ne 1 ]; then
   fail "unable to list UI source files (run this script inside a git checkout)"
 elif [ "${#ui_files[@]}" -eq 0 ]; then
-  note "no Go or SVG UI sources under apps/* yet; emoji guard skipped"
+  note "no UI sources under apps/* yet; emoji guard skipped"
 elif ! command -v python3 >/dev/null 2>&1; then
   if [ "${CI:-}" = "true" ]; then
     fail "python3 is required in CI for the UI zero-emoji guard"
@@ -486,8 +655,19 @@ elif ! command -v python3 >/dev/null 2>&1; then
     note "python3 not available; emoji guard skipped"
   fi
 elif emoji_out="$(python3 - "${ui_files[@]}" <<'PY'
+import os
 import sys
 import unicodedata
+
+# Binary asset extensions skipped; all other non-NUL text/source files under
+# apps/desktop and apps/mobile (.go, .svg, .html, .css, .ts, .tsx, .js,
+# .swift, .kt, .json, .md, etc.) are scanned strictly.
+BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".icns",
+    ".ttf", ".otf", ".woff", ".woff2", ".eot",
+    ".pdf", ".zip", ".gz", ".tar", ".tgz", ".7z", ".wasm",
+    ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".bin",
+}
 
 # Covers all Unicode Emoji_Presentation=Yes code points, Regional Indicator
 # flags (U+1F1E6..U+1F1FF), BMP symbol/control/shape/star emoji code points,
@@ -534,14 +714,25 @@ def is_forbidden_emoji(cp):
 hits = 0
 
 for path in sys.argv[1:]:
+    ext = os.path.splitext(path)[1].lower()
+    if ext in BINARY_EXTS:
+        continue
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            lines = handle.readlines()
+        with open(path, "rb") as handle:
+            raw = handle.read()
     except OSError as exc:
         print("cannot read %s: %s" % (path, exc))
         hits += 1
         continue
-    for lineno, line in enumerate(lines, 1):
+    if b"\x00" in raw:
+        continue
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print("cannot decode UTF-8 text file %s: %s" % (path, exc))
+        hits += 1
+        continue
+    for lineno, line in enumerate(text.splitlines(), 1):
         for col, char in enumerate(line, 1):
             codepoint = ord(char)
             if is_forbidden_emoji(codepoint):
@@ -554,7 +745,7 @@ for path in sys.argv[1:]:
 sys.exit(1 if hits else 0)
 PY
 )"; then
-  pass "apps/* UI sources contain no system emoji characters"
+  pass "apps/* UI text sources contain no system emoji characters"
 else
   if [ -n "$emoji_out" ]; then
     printf '%s\n' "$emoji_out" | indent

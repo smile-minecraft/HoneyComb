@@ -40,7 +40,7 @@ Additional rules:
 - `hivework` and `workbee` are peers. Neither may import the other, directly or transitively, in production or test code. Embedding one inside the other is always an architecture bug.
 - `honeycomb` is the only module allowed to wire `hivework` and `workbee` together in one process.
 - `apps/*` are thin clients. They talk to `honeycombd` over the `pkg/protocol` and `honeycomb/pkg/...` client contracts and never import `hivework`, `workbee`, any `*/internal` package, or SQLite drivers, and never spawn worker subagents themselves.
-- `scripts/check.sh` verifies both the resolved production and test import graph (`go list -test -deps`) and every `require`/`replace` directive in each `go.mod`, locally and in CI. A change that slips past review still fails the build.
+- `scripts/check.sh` enforces these rules at three layers — build-tag-independent AST import inspection across every `.go` file (including `//go:build windows`, `//go:build darwin`, `//go:build tools`, `//go:build ignore`, and `*_test.go`), transitive `go list -test` graphs across `darwin/arm64`, `linux/amd64`, and `windows/amd64`, and every `require`/`replace` directive in each `go.mod` — locally and in CI. A change that slips past review still fails the build.
 
 ### Standalone submodule release guarantee
 
@@ -73,7 +73,7 @@ cd workbee  && GOWORK=off go build ./... && GOWORK=off go test ./...
 
 These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 
-- **Zero system emoji**: no system emoji characters anywhere in UI sources under `apps/desktop/**` and `apps/mobile/**`. `scripts/check.sh` blocks all Unicode emoji presentation code points, regional indicator flags (`U+1F000`–`U+1FAFF`), BMP symbol/dingbat/control/shape/star emoji code points (`U+2600`–`U+27BF`, `U+231A`–`U+23FA`, `U+25B6`/`U+25C0`, `U+2B50`/`U+2B55`, and related blocks), emoji variation selector-16 (`U+FE0F`), and keycap sequences (`U+20E3`). Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
+- **Zero system emoji**: no system emoji characters anywhere in text/source files under `apps/desktop/**` and `apps/mobile/**` (Go, SVG, HTML, CSS, JS/TS, Swift, Kotlin, JSON, Markdown, etc.). `scripts/check.sh` blocks all Unicode emoji presentation code points, regional indicator flags (`U+1F000`–`U+1FAFF`), BMP symbol/dingbat/control/shape/star emoji code points (`U+2600`–`U+27BF`, `U+231A`–`U+23FA`, `U+25B6`/`U+25C0`, `U+2B50`/`U+2B55`, and related blocks), emoji variation selector-16 (`U+FE0F`), and keycap sequences (`U+20E3`). Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
 - **No hard-coded colors**: never write raw hex, rgb(), or named color literals in UI code. Use semantic tokens that map onto VS Code theme colors so light, dark, and high-contrast themes stay legible.
 - **Extension and plugin safety**: the MCP/Skill plugin system runs with least privilege by default. Every capability (filesystem, network, process launch, agent spawn) is requested explicitly, granted per session, and revocable.
 - **Workspace trust**: plugins and workspace-scoped configuration may only execute after the user has granted trust for that workspace. Untrusted workspaces must degrade gracefully rather than auto-run extensions.
