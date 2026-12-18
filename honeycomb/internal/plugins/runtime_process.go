@@ -412,7 +412,9 @@ func (p *processRuntime) Start(ctx context.Context) error {
 }
 
 // startLocked spawns the child and performs the handshake. Callers must hold
-// p.mu.
+// p.mu on entry and still hold p.mu on return; p.mu is temporarily released
+// while waiting for the handshake so handleProcessExit can fail pending
+// requests immediately if the child crashes during startup.
 func (p *processRuntime) startLocked(ctx context.Context) error {
 	proc, err := p.spawn(ctx)
 	if err != nil {
@@ -431,11 +433,26 @@ func (p *processRuntime) startLocked(ctx context.Context) error {
 		Permissions:     p.manifest.Permissions,
 	}
 	var result handshakeResult
-	if err := p.request(handshakeCtx, proc, rpcMethodHandshake, params, &result); err != nil {
-		p.state = processFailed
-		p.detach(proc)
+	p.mu.Unlock()
+	err = p.request(handshakeCtx, proc, rpcMethodHandshake, params, &result)
+	p.mu.Lock()
+	if err != nil {
+		if !p.closed {
+			p.state = processFailed
+		}
+		if p.proc == proc {
+			p.detach(proc)
+		}
+		p.mu.Unlock()
 		proc.stop(p.limits.RestartBackoff)
-		return fmt.Errorf("plugins: %s handshake failed: %w", p.pluginID, err)
+		p.mu.Lock()
+		return fmt.Errorf("%w: %s handshake failed: %v", ErrRuntimeUnavailable, p.pluginID, err)
+	}
+	if p.closed || p.proc != proc {
+		p.mu.Unlock()
+		proc.stop(p.limits.RestartBackoff)
+		p.mu.Lock()
+		return fmt.Errorf("%w: plugin %s stopped during handshake", ErrRuntimeUnavailable, p.pluginID)
 	}
 	p.handshake = &result
 	return nil
@@ -545,23 +562,32 @@ func (p *processRuntime) spawnUDS(ctx context.Context) (*pluginProcess, error) {
 		accepted <- acceptResult{conn: conn, err: acceptErr}
 	}()
 
+	cleanup := func(drainAccepted bool) {
+		_ = listener.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		if drainAccepted {
+			res := <-accepted
+			if res.conn != nil {
+				_ = res.conn.Close()
+			}
+		}
+		_ = os.RemoveAll(socketDir)
+	}
+
 	var conn net.Conn
 	select {
 	case <-ctx.Done():
-		_ = listener.Close()
-		_ = cmd.Process.Kill()
-		_ = os.RemoveAll(socketDir)
+		cleanup(true)
 		return nil, ctx.Err()
 	case <-time.After(p.limits.HandshakeTimeout):
-		_ = listener.Close()
-		_ = cmd.Process.Kill()
-		_ = os.RemoveAll(socketDir)
+		cleanup(true)
 		return nil, fmt.Errorf("%w: %s did not connect within %s", ErrRuntimeTimeout, p.pluginID, p.limits.HandshakeTimeout)
 	case result := <-accepted:
 		if result.err != nil {
-			_ = listener.Close()
-			_ = cmd.Process.Kill()
-			_ = os.RemoveAll(socketDir)
+			cleanup(false)
 			return nil, fmt.Errorf("plugins: accepting %s connection: %w", p.pluginID, result.err)
 		}
 		conn = result.conn
@@ -831,6 +857,9 @@ func (p *processRuntime) acquire(ctx context.Context) (*pluginProcess, error) {
 	}
 	if err := p.startLocked(ctx); err != nil {
 		return nil, err
+	}
+	if p.proc == nil {
+		return nil, fmt.Errorf("%w: plugin %s failed to stay running", ErrRuntimeUnavailable, p.pluginID)
 	}
 	return p.proc, nil
 }

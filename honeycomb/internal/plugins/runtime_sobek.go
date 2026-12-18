@@ -62,6 +62,10 @@ type HostCallFunc func(ctx context.Context, call HostCall) (any, error)
 
 // SandboxLimits bounds one embedded sobek invocation. Every field has a default
 // that WithDefaults fills in, so a zero value is not a way to lift a limit.
+//
+// sobek does not expose native instruction-step counters or per-VM heap caps,
+// so isolation relies on wall-clock Timeout (via Runtime.Interrupt),
+// MaxCallStack, MaxHostCalls, MaxOutputBytes, MaxSourceBytes, and MaxLogEntries.
 type SandboxLimits struct {
 	// Timeout bounds the wall clock of a single invocation.
 	Timeout time.Duration
@@ -384,6 +388,9 @@ func (r *sobekRuntime) Invoke(ctx context.Context, invocation Invocation) (json.
 	if err != nil {
 		return nil, r.classify(ctx, err, guard, bridge.errors)
 	}
+	if hostErr := bridge.errors.get(); hostErr != nil {
+		return nil, hostErr
+	}
 
 	objects := make([]*sobek.Object, 0, 3)
 	if registered := handlers.get(); registered != nil {
@@ -412,6 +419,9 @@ func (r *sobekRuntime) Invoke(ctx context.Context, invocation Invocation) (json.
 	out, err := callable(sobek.Undefined(), args...)
 	if err != nil {
 		return nil, r.classify(ctx, err, guard, bridge.errors)
+	}
+	if hostErr := bridge.errors.get(); hostErr != nil {
+		return nil, hostErr
 	}
 	if out == nil || sobek.IsUndefined(out) || sobek.IsNull(out) {
 		return nil, nil
@@ -456,6 +466,11 @@ func (r *sobekRuntime) resolveInvocation(vm *sobek.Runtime, invocation Invocatio
 // classify turns a VM error into a host error, preserving the reason an
 // invocation was interrupted and the identity of a refused host call.
 func (r *sobekRuntime) classify(ctx context.Context, err error, guard *interruptGuard, recorded *hostError) error {
+	if recorded != nil {
+		if hostErr := recorded.get(); hostErr != nil {
+			return hostErr
+		}
+	}
 	if cause := guard.cause(); cause != nil {
 		if r.auditor != nil {
 			_ = r.auditor.Emit(ctx, EventPluginRuntimeTimeout, map[string]string{
@@ -464,11 +479,6 @@ func (r *sobekRuntime) classify(ctx context.Context, err error, guard *interrupt
 			})
 		}
 		return cause
-	}
-	if recorded != nil {
-		if hostErr := recorded.get(); hostErr != nil {
-			return hostErr
-		}
 	}
 	var interrupted *sobek.InterruptedError
 	if errors.As(err, &interrupted) {
@@ -612,11 +622,9 @@ func (b *sandboxBridge) value(result any) (sobek.Value, error) {
 	return b.vm.ToValue(decoded), nil
 }
 
-// fail records a bridge failure and aborts the running script, so a plugin can
-// never continue past a refused capability. The panic carries a sobek value,
-// which the interpreter converts into a JavaScript exception and returns from
-// the call; it never unwinds past the sandbox boundary.
+// fail records a bridge failure and interrupts the running VM so a plugin
+// cannot continue past or catch a refused capability.
 func (b *sandboxBridge) fail(err error) {
 	b.errors.set(err)
-	panic(b.vm.NewGoError(err))
+	b.guard.fire(err)
 }

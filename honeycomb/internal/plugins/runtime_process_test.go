@@ -369,14 +369,38 @@ func TestProcessRuntimeReportsStartFailure(t *testing.T) {
 		t.Fatalf("newProcessRuntime() error = %v", err)
 	}
 	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
+	started := time.Now()
 	if err := runtime.Start(context.Background()); err == nil {
 		t.Fatal("Start() = nil error, want the startup failure")
+	}
+	if elapsed := time.Since(started); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("Start() took %s to report immediate exit, want prompt failure before handshake timeout", elapsed)
 	}
 	if _, err := runtime.Invoke(context.Background(), Invocation{Kind: InvocationCommand, Name: "proc.echo"}); !errors.Is(err, ErrRuntimeUnavailable) {
 		t.Fatalf("Invoke() error = %v, want ErrRuntimeUnavailable", err)
 	}
 	if got := startCounter(t, counter); got != 1 {
 		t.Fatalf("launches = %d, want 1: a dead startup is not restarted", got)
+	}
+}
+
+// TestProcessRuntimeUDSStartFailureReapsChild proves a UDS plugin that fails
+// to connect before the handshake deadline is reaped instead of left defunct.
+func TestProcessRuntimeUDSStartFailureReapsChild(t *testing.T) {
+	fixture := writeProcessPlugin(t, "com.example.proc", processBehavior{Mode: "crash-on-start"})
+	limits := fastProcessLimits(ProcessTransportUDS)
+	limits.HandshakeTimeout = 150 * time.Millisecond
+	runtime, err := newProcessRuntime("com.example.proc", fixture.Dir, fixture.Entry, fixture.Manifest, limits, nil)
+	if err != nil {
+		t.Fatalf("newProcessRuntime() error = %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
+	started := time.Now()
+	if err := runtime.Start(context.Background()); err == nil {
+		t.Fatal("Start() = nil error, want UDS startup failure")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("UDS Start() took %s, want prompt cleanup after handshake timeout", elapsed)
 	}
 }
 

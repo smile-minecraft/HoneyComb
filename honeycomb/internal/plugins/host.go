@@ -195,7 +195,7 @@ func (h *Host) LoadAll(ctx context.Context) (LoadReport, error) {
 				Reason: reason,
 				Err:    ErrWorkspaceNotTrusted,
 			})
-			h.recordBlocked(candidate, reason)
+			h.recordBlocked(candidate, StateUntrusted, reason)
 			_ = h.auditor.Emit(ctx, EventPluginTrustDenied, hostAuditPayload{
 				PluginID:    candidate.ID,
 				Source:      string(candidate.Source),
@@ -220,8 +220,9 @@ func (h *Host) LoadAll(ctx context.Context) (LoadReport, error) {
 	return report, nil
 }
 
-// recordBlocked remembers a plugin the host refused, so Plugins can report it.
-func (h *Host) recordBlocked(candidate Candidate, reason string) {
+// recordBlocked remembers a plugin the host refused or failed to prepare, so
+// Plugins can report it with the right lifecycle state.
+func (h *Host) recordBlocked(candidate Candidate, state PluginState, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, exists := h.plugins[candidate.ID]; exists {
@@ -229,7 +230,7 @@ func (h *Host) recordBlocked(candidate Candidate, reason string) {
 	}
 	h.plugins[candidate.ID] = &pluginEntry{
 		candidate: candidate,
-		state:     StateUntrusted,
+		state:     state,
 		reason:    reason,
 	}
 	h.order = append(h.order, candidate.ID)
@@ -239,7 +240,7 @@ func (h *Host) recordBlocked(candidate Candidate, reason string) {
 func (h *Host) load(ctx context.Context, candidate Candidate) error {
 	runtime, err := h.prepareRuntime(candidate)
 	if err != nil {
-		h.recordBlocked(candidate, err.Error())
+		h.recordBlocked(candidate, StateFailed, err.Error())
 		return err
 	}
 	h.mu.Lock()
