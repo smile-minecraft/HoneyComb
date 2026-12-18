@@ -100,11 +100,14 @@ func IsReadOnlyRole(role string) bool {
 // --- session registry ----------------------------------------------------
 
 type sessionRecord struct {
-	ctx      SessionContext
-	issuedAt time.Time
+	tokenHash string
+	ctx       SessionContext
+	issuedAt  time.Time
 }
 
 // SessionRegistry issues, validates, and revokes short-lived session tokens.
+// Tokens are indexed strictly by their SHA-256 hex digest so revoked entries
+// never retain plaintext tokens and expired entries are pruned automatically.
 type SessionRegistry struct {
 	mu       sync.RWMutex
 	sessions map[string]*sessionRecord
@@ -176,6 +179,7 @@ func (r *SessionRegistry) Issue(sess SessionContext) (SessionContext, error) {
 	defer r.mu.Unlock()
 
 	now := r.now()
+	r.pruneLocked(now)
 	out := sess
 	if out.Token == "" {
 		token, err := r.newTokenLocked()
@@ -183,8 +187,13 @@ func (r *SessionRegistry) Issue(sess SessionContext) (SessionContext, error) {
 			return SessionContext{}, err
 		}
 		out.Token = token
-	} else if _, dup := r.sessions[out.Token]; dup {
+	}
+	digest := digestToken(out.Token)
+	if _, dup := r.sessions[digest]; dup {
 		return SessionContext{}, errors.New("capbroker: session token already issued")
+	}
+	if _, rev := r.revoked[digest]; rev {
+		return SessionContext{}, errors.New("capbroker: session token was revoked")
 	}
 	if out.ExpiresAt.IsZero() {
 		out.ExpiresAt = now.Add(r.ttl)
@@ -193,75 +202,100 @@ func (r *SessionRegistry) Issue(sess SessionContext) (SessionContext, error) {
 		return SessionContext{}, errors.New("capbroker: session expiry must be in the future")
 	}
 	out.ScopePaths = append([]string(nil), sess.ScopePaths...)
-	r.sessions[out.Token] = &sessionRecord{ctx: out, issuedAt: now}
+	r.sessions[digest] = &sessionRecord{tokenHash: digest, ctx: out, issuedAt: now}
 	return out, nil
 }
 
-// Validate resolves a token to its session context. Every comparison is done
-// with crypto/subtle so a probe cannot learn a token prefix from timing.
+// Validate resolves a token to its session context in O(1) via its SHA-256
+// digest, comparing the stored digest with crypto/subtle.
 func (r *SessionRegistry) Validate(token string) (SessionContext, error) {
 	if token == "" {
 		return SessionContext{}, ErrTokenInvalid
 	}
+	digest := digestToken(token)
+	given := []byte(digest)
+
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	given := []byte(token)
-	var match *sessionRecord
-	for candidate, rec := range r.sessions {
-		if subtle.ConstantTimeCompare([]byte(candidate), given) == 1 {
-			match = rec
-		}
-	}
-	if match == nil {
-		if r.isRevokedLocked(given) {
-			return SessionContext{}, ErrTokenRevoked
-		}
-		return SessionContext{}, ErrTokenInvalid
-	}
-	if r.isRevokedLocked(given) {
+	now := r.now()
+	if exp, ok := r.revoked[digest]; ok && now.Before(exp) {
 		return SessionContext{}, ErrTokenRevoked
 	}
-	if !r.now().Before(match.ctx.ExpiresAt) {
+	rec, ok := r.sessions[digest]
+	if !ok {
+		return SessionContext{}, ErrTokenInvalid
+	}
+	if subtle.ConstantTimeCompare([]byte(rec.tokenHash), given) != 1 {
+		return SessionContext{}, ErrTokenInvalid
+	}
+	if !now.Before(rec.ctx.ExpiresAt) {
 		return SessionContext{}, ErrTokenExpired
 	}
-	out := match.ctx
-	out.ScopePaths = append([]string(nil), match.ctx.ScopePaths...)
+	out := rec.ctx
+	out.ScopePaths = append([]string(nil), rec.ctx.ScopePaths...)
 	return out, nil
 }
 
-// Revoke invalidates a token immediately. Revoking twice is not an error.
+// Revoke invalidates a token immediately without retaining the plaintext token.
+// Revoking twice is not an error.
 func (r *SessionRegistry) Revoke(token string) error {
 	if token == "" {
 		return ErrTokenInvalid
 	}
+	digest := digestToken(token)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.sessions[token]; ok {
-		delete(r.sessions, token)
-		r.revoked[token] = r.now()
+	now := r.now()
+	r.pruneLocked(now)
+	if rec, ok := r.sessions[digest]; ok {
+		delete(r.sessions, digest)
+		r.revoked[digest] = rec.ctx.ExpiresAt
 		return nil
 	}
-	if _, ok := r.revoked[token]; ok {
+	if exp, ok := r.revoked[digest]; ok && now.Before(exp) {
 		return nil
 	}
 	return ErrTokenInvalid
 }
 
-// Len reports how many live sessions the registry holds.
+// Len reports how many unexpired sessions the registry currently holds.
 func (r *SessionRegistry) Len() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return len(r.sessions)
-}
-
-func (r *SessionRegistry) isRevokedLocked(given []byte) bool {
-	for token := range r.revoked {
-		if subtle.ConstantTimeCompare([]byte(token), given) == 1 {
-			return true
+	now := r.now()
+	live := 0
+	for _, rec := range r.sessions {
+		if now.Before(rec.ctx.ExpiresAt) {
+			live++
 		}
 	}
-	return false
+	return live
+}
+
+// Prune drops expired session and revocation records immediately.
+func (r *SessionRegistry) Prune() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruneLocked(r.now())
+}
+
+func (r *SessionRegistry) pruneLocked(now time.Time) {
+	for digest, rec := range r.sessions {
+		if !now.Before(rec.ctx.ExpiresAt) {
+			delete(r.sessions, digest)
+		}
+	}
+	for digest, exp := range r.revoked {
+		if !now.Before(exp) {
+			delete(r.revoked, digest)
+		}
+	}
+}
+
+func digestToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 func (r *SessionRegistry) newTokenLocked() (string, error) {
@@ -839,9 +873,9 @@ func specVisible(spec protocol.MCPServerSpec, sess SessionContext) bool {
 	return true
 }
 
-// classifyReadOnly decides whether a tool may write. Explicit upstream hints
-// win; without hints the answer is fail-closed and only names built from a
-// read verb are treated as read-only.
+// classifyReadOnly decides whether a tool may write. Only explicit upstream
+// annotations or an operator-declared read-only server spec allow a tool for
+// read-only roles; tool-name heuristics are never trusted to grant access.
 func classifyReadOnly(spec protocol.MCPServerSpec, tool ToolDescriptor) bool {
 	if tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint {
 		return false
@@ -849,36 +883,7 @@ func classifyReadOnly(spec protocol.MCPServerSpec, tool ToolDescriptor) bool {
 	if tool.Annotations.ReadOnlyHint != nil {
 		return *tool.Annotations.ReadOnlyHint
 	}
-	if spec.ReadOnly {
-		return true
-	}
-	return isReadOnlyToolName(tool.Name)
-}
-
-var readOnlyToolPrefixes = []string{
-	"get_", "list_", "search_", "read_", "query_", "fetch_", "find_",
-	"describe_", "show_", "view_", "count_", "stat_", "status_", "info_",
-}
-
-var readOnlyToolSuffixes = []string{"_get", "_list", "_search", "_status", "_info", "_describe"}
-
-func isReadOnlyToolName(name string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(name))
-	normalized = strings.ReplaceAll(normalized, "-", "_")
-	if normalized == "" {
-		return false
-	}
-	for _, prefix := range readOnlyToolPrefixes {
-		if strings.HasPrefix(normalized, prefix) {
-			return true
-		}
-	}
-	for _, suffix := range readOnlyToolSuffixes {
-		if strings.HasSuffix(normalized, suffix) {
-			return true
-		}
-	}
-	return false
+	return spec.ReadOnly
 }
 
 func exposedName(server, tool string) string {

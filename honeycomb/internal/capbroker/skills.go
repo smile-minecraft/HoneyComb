@@ -212,6 +212,10 @@ func (c *SkillCompiler) scanLocked() ScanResult {
 				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: %v", path, err))
 				return nil
 			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: symlinks are not allowed", path))
+				return nil
+			}
 			if entry.IsDir() {
 				if path != rootAbs && strings.HasPrefix(entry.Name(), ".") {
 					return filepath.SkipDir
@@ -269,6 +273,9 @@ func skillDefaultName(path string) (string, bool) {
 }
 
 func compileSkillFile(root, path, defaultName string, layer protocol.KnowledgeLayer, estimate func(string) int64) (*compiledSkill, string) {
+	if err := ensureInsideRoot(root, path); err != nil {
+		return nil, err.Error()
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err.Error()

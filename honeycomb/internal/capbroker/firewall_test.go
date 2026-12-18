@@ -563,6 +563,7 @@ func TestFirewallReadOnlyClassificationIsFailClosed(t *testing.T) {
 			{Name: "get_issue"},
 			{Name: "list_labels"},
 			{Name: "issue_list"},
+			{Name: "search_and_replace"},
 			{Name: "create_issue"},
 			{Name: "merge_pull_request"},
 			{Name: "mystery_endpoint"},
@@ -580,9 +581,10 @@ func TestFirewallReadOnlyClassificationIsFailClosed(t *testing.T) {
 		tool     string
 		readOnly bool
 	}{
-		{name: "get verb", server: "github", tool: "get_issue", readOnly: true},
-		{name: "list verb", server: "github", tool: "list_labels", readOnly: true},
-		{name: "list suffix", server: "github", tool: "issue_list", readOnly: true},
+		{name: "unannotated get verb fails closed", server: "github", tool: "get_issue", readOnly: false},
+		{name: "unannotated list verb fails closed", server: "github", tool: "list_labels", readOnly: false},
+		{name: "unannotated list suffix fails closed", server: "github", tool: "issue_list", readOnly: false},
+		{name: "search_and_replace fails closed", server: "github", tool: "search_and_replace", readOnly: false},
 		{name: "create verb", server: "github", tool: "create_issue", readOnly: false},
 		{name: "merge verb", server: "github", tool: "merge_pull_request", readOnly: false},
 		{name: "unknown verb", server: "github", tool: "mystery_endpoint", readOnly: false},

@@ -437,11 +437,14 @@ func TestSkillCompilerRejectsSymlinkEscape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if result.Indexed != 2 {
-		t.Fatalf("indexed = %d, want 2 (skipped: %v)", result.Indexed, result.Skipped)
+	if result.Indexed != 1 {
+		t.Fatalf("indexed = %d, want 1 (skipped: %v)", result.Indexed, result.Skipped)
 	}
-	if _, err := compiler.LoadSkill("leaked", ""); !errors.Is(err, ErrSkillPathEscape) {
-		t.Fatalf("LoadSkill(leaked) = %v, want ErrSkillPathEscape", err)
+	if len(result.Skipped) != 1 || !strings.Contains(result.Skipped[0], "symlink") {
+		t.Fatalf("skipped = %v, want symlink rejection", result.Skipped)
+	}
+	if _, err := compiler.LoadSkill("leaked", ""); !errors.Is(err, ErrSkillNotFound) {
+		t.Fatalf("LoadSkill(leaked) = %v, want ErrSkillNotFound", err)
 	}
 	if body, err := compiler.LoadSkill("go-testing", ""); err != nil || !strings.Contains(body, "Table driven") {
 		t.Fatalf("LoadSkill(go-testing) = %q, %v", body, err)
