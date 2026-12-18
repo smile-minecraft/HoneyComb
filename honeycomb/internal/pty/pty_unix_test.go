@@ -101,6 +101,9 @@ func TestUnixPTYWriteAndTitle(t *testing.T) {
 	if s.Title() != "term-title" {
 		t.Fatalf("Title() = %q", s.Title())
 	}
+	if waitCode, err := s.Wait(); err != nil || waitCode != 0 {
+		t.Fatalf("Wait = %d, %v; want 0, nil", waitCode, err)
+	}
 	if _, err := s.Write([]byte("x")); err == nil {
 		t.Fatalf("Write after exit = nil error, want ErrClosed")
 	}
