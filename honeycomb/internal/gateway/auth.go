@@ -201,7 +201,9 @@ func (m *PairingManager) Authenticate(token string) (Device, error) {
 	return *dev, nil
 }
 
-// Revoke immediately invalidates every credential of the given device.
+// Revoke immediately invalidates every credential of the given device. The
+// token hash remains indexed so Authenticate classifies revoked tokens as
+// ErrRevokedToken rather than ErrInvalidToken.
 func (m *PairingManager) Revoke(deviceID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,7 +212,6 @@ func (m *PairingManager) Revoke(deviceID string) error {
 		return ErrDeviceNotFound
 	}
 	dev.Revoked = true
-	delete(m.byHash, dev.tokenHash)
 	return nil
 }
 

@@ -52,7 +52,7 @@ func testPlan() protocol.PlanHexMapSnapshot {
 	return protocol.PlanHexMapSnapshot{
 		ProjectID:  "prj_honeycomb",
 		PlanID:     "wrk_plan",
-		PlanTitle:  "M3 gateway",
+		PlanTitle:  "gateway",
 		Tiles:      []protocol.HexTile{tile},
 		ActiveBees: []protocol.WorkBeeInstance{bee},
 		UpdatedAt:  time.Now().UTC(),

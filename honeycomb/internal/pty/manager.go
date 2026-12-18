@@ -125,6 +125,15 @@ func (s *Session) Wait() (int, error) {
 	return s.exitCode, s.waitErr
 }
 
+func (s *Session) emit(ev Event) {
+	// Never block the reader/wait loop on a slow or detached consumer;
+	// otherwise done never closes and Wait/Close hang indefinitely.
+	select {
+	case s.events <- ev:
+	default:
+	}
+}
+
 func (s *Session) run(waitFn func() (int, error)) {
 	buf := make([]byte, 4096)
 readLoop:
@@ -136,12 +145,12 @@ readLoop:
 				s.mu.Lock()
 				s.title = t
 				s.mu.Unlock()
-				s.events <- Event{Kind: EventTitle, Title: t}
+				s.emit(Event{Kind: EventTitle, Title: t})
 			}
 			if len(out) > 0 {
 				cp := make([]byte, len(out))
 				copy(cp, out)
-				s.events <- Event{Kind: EventOutput, Data: cp}
+				s.emit(Event{Kind: EventOutput, Data: cp})
 			}
 		}
 		if err != nil {
@@ -153,7 +162,7 @@ readLoop:
 	s.exitCode = code
 	s.waitErr = werr
 	s.mu.Unlock()
-	s.events <- Event{Kind: EventExit, ExitCode: code, Err: werr}
+	s.emit(Event{Kind: EventExit, ExitCode: code, Err: werr})
 	close(s.events)
 	close(s.done)
 }

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -56,4 +57,8 @@ func TestListenLocalLoopbackAndUnix(t *testing.T) {
 		t.Fatalf("listen unix: %v", err)
 	}
 	_ = ul.Close()
+
+	if _, err := ListenLocal(ListenConfig{Addr: "pipe://honeycomb"}); !errors.Is(err, ErrPipeUnsupported) {
+		t.Fatalf("ListenLocal(pipe://) err = %v, want ErrPipeUnsupported", err)
+	}
 }

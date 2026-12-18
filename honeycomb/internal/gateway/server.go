@@ -597,21 +597,30 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 	// Session -> client: binary output frames, text title/exit frames.
 	go func() {
 		defer func() { done <- struct{}{} }()
-		for ev := range session.Events() {
-			switch ev.Kind {
-			case hpty.EventOutput:
-				if werr := conn.Write(ctx, websocket.MessageBinary, ev.Data); werr != nil {
-					return
-				}
-			case hpty.EventTitle:
-				raw, _ := json.Marshal(map[string]string{"type": "title", "title": ev.Title})
-				if werr := conn.Write(ctx, websocket.MessageText, raw); werr != nil {
-					return
-				}
-			case hpty.EventExit:
-				raw, _ := json.Marshal(map[string]any{"type": "exit", "exitCode": ev.ExitCode})
-				_ = conn.Write(ctx, websocket.MessageText, raw)
+		events := session.Events()
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				switch ev.Kind {
+				case hpty.EventOutput:
+					if werr := conn.Write(ctx, websocket.MessageBinary, ev.Data); werr != nil {
+						return
+					}
+				case hpty.EventTitle:
+					raw, _ := json.Marshal(map[string]string{"type": "title", "title": ev.Title})
+					if werr := conn.Write(ctx, websocket.MessageText, raw); werr != nil {
+						return
+					}
+				case hpty.EventExit:
+					raw, _ := json.Marshal(map[string]any{"type": "exit", "exitCode": ev.ExitCode})
+					_ = conn.Write(ctx, websocket.MessageText, raw)
+					return
+				}
 			}
 		}
 	}()

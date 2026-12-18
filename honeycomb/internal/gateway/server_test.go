@@ -132,7 +132,7 @@ func TestGatewayReadModelRPC(t *testing.T) {
 		t.Fatalf("usage rpc = %+v result=%s", env.Error, env.Result)
 	}
 	_, env = postRPC(t, ts.URL+"/rpc", "gateway.planHexMap", map[string]any{"planId": "wrk_plan"}, nil)
-	if env.Error != nil || !strings.Contains(string(env.Result), "\"planTitle\":\"M3 gateway\"") {
+	if env.Error != nil || !strings.Contains(string(env.Result), "\"planTitle\":\"gateway\"") {
 		t.Fatalf("plan rpc = %+v result=%s", env.Error, env.Result)
 	}
 }

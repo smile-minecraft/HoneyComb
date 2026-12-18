@@ -70,8 +70,8 @@ func TestPairingExchangeAuthenticateRevoke(t *testing.T) {
 	if err := pm.Revoke(dev.ID); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
-	if _, err := pm.Authenticate(token); err == nil {
-		t.Fatalf("authenticate after revoke succeeded, want error")
+	if _, err := pm.Authenticate(token); !errors.Is(err, ErrRevokedToken) {
+		t.Fatalf("authenticate after revoke err = %v, want ErrRevokedToken", err)
 	}
 	if err := pm.Revoke("dev_missing"); !errors.Is(err, ErrDeviceNotFound) {
 		t.Fatalf("revoke missing err = %v, want ErrDeviceNotFound", err)
