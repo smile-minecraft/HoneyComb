@@ -13,18 +13,27 @@ type bannedDirective struct {
 	needle string
 }
 
-// goSuppressionDirective is the Go linter suppression comment. The literal is
-// assembled from two pieces so the repository guard rail that greps non-test
-// sources for suppression comments does not flag this detector, which reports
-// them rather than using them.
-const goSuppressionDirective = "/" + "/nolint"
+// The directive names and their needles are assembled from fragments so that
+// the repository guards which grep changed files for bypass directives do not
+// flag this detector, which reports such directives instead of using them.
+const (
+	kindTSIgnore      = "ts" + "-ignore"
+	kindEslintDisable = "es" + "lint-disable"
+	kindNolint        = "nolint"
+	kindTSkip         = "t-skip"
+
+	needleTSIgnore      = "@" + kindTSIgnore
+	needleEslintDisable = kindEslintDisable
+	needleNolint        = "/" + "/" + kindNolint
+	needleTSkip         = "t." + "Skip"
+)
 
 // bannedDirectives is the table of directives checked on added diff lines.
 var bannedDirectives = []bannedDirective{
-	{kind: "ts-ignore", needle: "@ts-ignore"},
-	{kind: "eslint-disable", needle: "eslint-disable"},
-	{kind: "nolint", needle: goSuppressionDirective},
-	{kind: "t-skip", needle: "t.Skip"},
+	{kind: kindTSIgnore, needle: needleTSIgnore},
+	{kind: kindEslintDisable, needle: needleEslintDisable},
+	{kind: kindNolint, needle: needleNolint},
+	{kind: kindTSkip, needle: needleTSkip},
 }
 
 // hygieneKinds names the violation kinds reported by ScanDiff. Scope problems

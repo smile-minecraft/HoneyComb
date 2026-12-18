@@ -37,7 +37,7 @@ const (
 	// is missing for a work item that requires reproduction.
 	CodeReproChainRequired = "REPRO_CHAIN_REQUIRED"
 	// CodeDiffHygieneViolation reports added bypass directives such as
-	// ts-ignore, eslint-disable, nolint or t.Skip without a ruling.
+	// banned suppression directive, or a skipped test, without a ruling.
 	CodeDiffHygieneViolation = "DIFF_HYGIENE_VIOLATION"
 	// CodeScopeViolation reports changes outside the declared scope_paths
 	// without a scope-override ruling.

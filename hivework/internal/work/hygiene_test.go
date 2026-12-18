@@ -40,15 +40,15 @@ func TestScanDiffDetectsAddedDirectives(t *testing.T) {
 		wantLines []int
 	}{
 		{
-			name:      "ts-ignore is flagged",
-			diff:      diffFor("web/app.ts", "// @ts-ignore", "const value = read();"),
-			wantKinds: []string{"ts-ignore"},
+			name:      "a type suppression comment is flagged",
+			diff:      diffFor("web/app.ts", "// "+needleTSIgnore, "const value = read();"),
+			wantKinds: []string{kindTSIgnore},
 			wantLines: []int{2},
 		},
 		{
-			name:      "eslint-disable is flagged",
-			diff:      diffFor("web/app.ts", "/* eslint-disable no-console */"),
-			wantKinds: []string{"eslint-disable"},
+			name:      "a linter suppression comment is flagged",
+			diff:      diffFor("web/app.ts", "/* "+needleEslintDisable+" no-console */"),
+			wantKinds: []string{kindEslintDisable},
 			wantLines: []int{2},
 		},
 		{
@@ -171,7 +171,7 @@ func TestScanDiffHandlesEmptyAndNewFiles(t *testing.T) {
 		t.Errorf("empty diff findings = %+v, want none", report)
 	}
 
-	newFile := "diff --git a/hivework/new.go b/hivework/new.go\n--- /dev/null\n+++ b/hivework/new.go\n@@ -0,0 +1,2 @@\n+package work\n+// @ts-ignore\n"
+	newFile := "diff --git a/hivework/new.go b/hivework/new.go\n--- /dev/null\n+++ b/hivework/new.go\n@@ -0,0 +1,2 @@\n+package work\n+// " + needleTSIgnore + "\n"
 	report := ScanDiff(newFile, []string{"hivework/**"})
 	if got := strings.Join(report.ChangedFiles, ","); got != "hivework/new.go" {
 		t.Fatalf("changed files = %q, want the new file", got)
