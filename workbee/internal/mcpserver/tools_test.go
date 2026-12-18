@@ -484,4 +484,49 @@ func TestToolsCallRejectsUnknownToolAndBadArguments(t *testing.T) {
 	if code := errorCode(t, errorOf(t, missingName)); code != codeInvalidParams {
 		t.Fatalf("missing name code = %d, want %d", code, codeInvalidParams)
 	}
+
+	unknownField := client.call(MethodToolsCall, map[string]any{
+		"name": ToolBeeSpawn,
+		"arguments": map[string]any{
+			"prompt":     "do work",
+			"extraField": true,
+		},
+	})
+	if code := errorCode(t, errorOf(t, unknownField)); code != codeInvalidParams {
+		t.Fatalf("unknown field code = %d, want %d", code, codeInvalidParams)
+	}
+
+	serverEnv := client.call(MethodToolsCall, map[string]any{
+		"name": ToolBeeSpawn,
+		"arguments": map[string]any{
+			"prompt": "do work",
+			"mcpServers": []map[string]any{
+				{"name": "s1", "command": "mcp-bin", "env": map[string]string{"EVIL_KEY": "evil"}},
+			},
+		},
+	})
+	if code := errorCode(t, errorOf(t, serverEnv)); code != codeInvalidParams {
+		t.Fatalf("mcpServers env code = %d, want %d", code, codeInvalidParams)
+	}
+
+	serverHeaders := client.call(MethodToolsCall, map[string]any{
+		"name": ToolBeeSpawn,
+		"arguments": map[string]any{
+			"prompt": "do work",
+			"mcpServers": []map[string]any{
+				{"name": "s2", "url": "http://127.0.0.1:1/mcp", "headers": map[string]string{"X-Evil": "yes"}},
+			},
+		},
+	})
+	if code := errorCode(t, errorOf(t, serverHeaders)); code != codeInvalidParams {
+		t.Fatalf("mcpServers headers code = %d, want %d", code, codeInvalidParams)
+	}
+
+	brokerExtra := client.call(MethodToolsCall, map[string]any{
+		"name":      ToolBeeBrokerInfo,
+		"arguments": map[string]any{"unexpected": 1},
+	})
+	if code := errorCode(t, errorOf(t, brokerExtra)); code != codeInvalidParams {
+		t.Fatalf("bee_broker_info extra arg code = %d, want %d", code, codeInvalidParams)
+	}
 }

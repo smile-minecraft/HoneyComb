@@ -205,7 +205,7 @@ func (st *sessionStore) lookup(sessionID string) (*sessionState, bool) {
 // place.
 func (st *sessionStore) load(sessionID string) (*sessionState, error) {
 	trimmed := strings.TrimSpace(sessionID)
-	if trimmed == "" {
+	if !validSessionID(trimmed) {
 		return nil, ErrSessionNotFound
 	}
 	if session, ok := st.lookup(trimmed); ok {
@@ -229,7 +229,7 @@ func (st *sessionStore) load(sessionID string) (*sessionState, error) {
 	if snapshot.SessionID == "" {
 		snapshot.SessionID = trimmed
 	}
-	if !validSessionID(snapshot.SessionID) {
+	if !validSessionID(snapshot.SessionID) || snapshot.SessionID != trimmed {
 		return nil, ErrSessionNotFound
 	}
 	session := newSessionState(snapshot)

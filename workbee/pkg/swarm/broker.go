@@ -256,10 +256,10 @@ func (b *LocalBroker) Spawn(ctx context.Context, spec RunSpec) (RunHandle, error
 	runCtx, cancel := context.WithCancel(b.baseCtx)
 	run.cancel = cancel
 	b.runs[normalized.RunID] = run
-	b.mu.Unlock()
-
 	b.spawnedTotal.Add(1)
 	b.wg.Add(1)
+	b.mu.Unlock()
+
 	go b.execute(runCtx, run)
 
 	return RunHandle{
@@ -750,9 +750,6 @@ func (r *runState) finish(status RunStatus) {
 
 // setTelemetry stores the final run record once.
 func (r *runState) setTelemetry(rec protocol.RunTelemetry) {
-	if r.telemetry != nil {
-		return
-	}
 	copied := rec
 	r.mu.Lock()
 	if r.telemetry == nil {

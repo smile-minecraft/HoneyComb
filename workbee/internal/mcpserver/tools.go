@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -62,22 +63,33 @@ type contentItem struct {
 	Text string `json:"text,omitempty"`
 }
 
+// mcpServerInput mirrors the public bee_spawn mcpServers schema and excludes
+// env and headers so credentials cannot be injected over MCP tool arguments.
+type mcpServerInput struct {
+	Name     string   `json:"name"`
+	Command  string   `json:"command,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
+	ReadOnly bool     `json:"readOnly,omitempty"`
+}
+
 // spawnArguments is the argument document of bee_spawn.
 type spawnArguments struct {
-	Prompt           string                   `json:"prompt"`
-	Role             string                   `json:"role,omitempty"`
-	Model            string                   `json:"model,omitempty"`
-	WorktreePath     string                   `json:"worktreePath,omitempty"`
-	BranchName       string                   `json:"branchName,omitempty"`
-	ScopePaths       []string                 `json:"scopePaths,omitempty"`
-	AllowedPresets   []string                 `json:"allowedPresets,omitempty"`
-	WorkID           string                   `json:"workId,omitempty"`
-	ProjectID        string                   `json:"projectId,omitempty"`
-	MaxSteps         int64                    `json:"maxSteps,omitempty"`
-	TimeLimitSeconds int64                    `json:"timeLimitSeconds,omitempty"`
-	MaxTotalTokens   int64                    `json:"maxTotalTokens,omitempty"`
-	MaxCostUSD       float64                  `json:"maxCostUsd,omitempty"`
-	MCPServers       []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
+	Prompt           string           `json:"prompt"`
+	Role             string           `json:"role,omitempty"`
+	Model            string           `json:"model,omitempty"`
+	WorktreePath     string           `json:"worktreePath,omitempty"`
+	BranchName       string           `json:"branchName,omitempty"`
+	ScopePaths       []string         `json:"scopePaths,omitempty"`
+	AllowedPresets   []string         `json:"allowedPresets,omitempty"`
+	WorkID           string           `json:"workId,omitempty"`
+	ProjectID        string           `json:"projectId,omitempty"`
+	MaxSteps         int64            `json:"maxSteps,omitempty"`
+	TimeLimitSeconds int64            `json:"timeLimitSeconds,omitempty"`
+	MaxTotalTokens   int64            `json:"maxTotalTokens,omitempty"`
+	MaxCostUSD       float64          `json:"maxCostUsd,omitempty"`
+	MCPServers       []mcpServerInput `json:"mcpServers,omitempty"`
 }
 
 // statusArguments is the argument document of bee_status.
@@ -121,7 +133,8 @@ var (
           "scopes": {"type": "array", "items": {"type": "string"}},
           "readOnly": {"type": "boolean"}
         },
-        "required": ["name"]
+        "required": ["name"],
+        "additionalProperties": false
       }
     }
   },
@@ -217,7 +230,7 @@ func (s *Server) buildTools() map[string]*toolDefinition {
 // handleBeeSpawn starts one bee and reports its run id.
 func (s *Server) handleBeeSpawn(ctx context.Context, arguments json.RawMessage) (any, *rpcError) {
 	var args spawnArguments
-	if rpcErr := decodeArguments(arguments, &args); rpcErr != nil {
+	if rpcErr := decodeStrictArguments(arguments, &args); rpcErr != nil {
 		return nil, rpcErr
 	}
 	cleaned, tracking := swarm.ParsePrompt(args.Prompt)
@@ -236,7 +249,7 @@ func (s *Server) handleBeeSpawn(ctx context.Context, arguments json.RawMessage) 
 		ScopePaths:     orDefaultStrings(args.ScopePaths, s.cfg.Defaults.ScopePaths),
 		AllowedPresets: orDefaultStrings(args.AllowedPresets, s.cfg.Defaults.AllowedPresets),
 		Budget:         s.budgetFrom(args),
-		MCPServers:     orDefaultServers(args.MCPServers, s.cfg.Defaults.MCPServers),
+		MCPServers:     orDefaultServers(toMCPServerSpecs(args.MCPServers), s.cfg.Defaults.MCPServers),
 		EventSink:      s.cfg.Defaults.EventSink,
 		TelemetrySink:  s.cfg.Defaults.TelemetrySink,
 	}
@@ -266,7 +279,7 @@ func (s *Server) handleBeeSpawn(ctx context.Context, arguments json.RawMessage) 
 // handleBeeStatus reports one run or the active runs of the broker.
 func (s *Server) handleBeeStatus(ctx context.Context, arguments json.RawMessage) (any, *rpcError) {
 	var args statusArguments
-	if rpcErr := decodeArguments(arguments, &args); rpcErr != nil {
+	if rpcErr := decodeStrictArguments(arguments, &args); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if runID := strings.TrimSpace(args.RunID); runID != "" {
@@ -292,7 +305,7 @@ func (s *Server) handleBeeStatus(ctx context.Context, arguments json.RawMessage)
 // handleBeeCancel cancels one run.
 func (s *Server) handleBeeCancel(ctx context.Context, arguments json.RawMessage) (any, *rpcError) {
 	var args cancelArguments
-	if rpcErr := decodeArguments(arguments, &args); rpcErr != nil {
+	if rpcErr := decodeStrictArguments(arguments, &args); rpcErr != nil {
 		return nil, rpcErr
 	}
 	runID := strings.TrimSpace(args.RunID)
@@ -308,7 +321,7 @@ func (s *Server) handleBeeCancel(ctx context.Context, arguments json.RawMessage)
 // handleBeeBrokerInfo reports the broker metrics.
 func (s *Server) handleBeeBrokerInfo(ctx context.Context, arguments json.RawMessage) (any, *rpcError) {
 	var args struct{}
-	if rpcErr := decodeArguments(arguments, &args); rpcErr != nil {
+	if rpcErr := decodeStrictArguments(arguments, &args); rpcErr != nil {
 		return nil, rpcErr
 	}
 	return toolSuccess(s.broker.Metrics()), nil
@@ -379,7 +392,28 @@ func toolFailure(tool string, err error) callToolResult {
 	}
 }
 
-// decodeArguments decodes optional tool arguments into target.
+// toMCPServerSpecs converts sanitized MCP server tool arguments into protocol
+// server specs without environment variables or HTTP headers.
+func toMCPServerSpecs(inputs []mcpServerInput) []protocol.MCPServerSpec {
+	if len(inputs) == 0 {
+		return nil
+	}
+	specs := make([]protocol.MCPServerSpec, len(inputs))
+	for i, in := range inputs {
+		specs[i] = protocol.MCPServerSpec{
+			Name:     in.Name,
+			Command:  in.Command,
+			Args:     append([]string(nil), in.Args...),
+			URL:      in.URL,
+			Scopes:   append([]string(nil), in.Scopes...),
+			ReadOnly: in.ReadOnly,
+		}
+	}
+	return specs
+}
+
+// decodeArguments decodes optional JSON-RPC protocol params into target while
+// tolerating forward-compatible envelope fields.
 func decodeArguments(arguments json.RawMessage, target any) *rpcError {
 	trimmed := strings.TrimSpace(string(arguments))
 	if trimmed == "" || trimmed == "null" {
@@ -387,6 +421,25 @@ func decodeArguments(arguments json.RawMessage, target any) *rpcError {
 	}
 	if err := json.Unmarshal([]byte(trimmed), target); err != nil {
 		return newError(codeInvalidParams, "invalid arguments: "+err.Error(), nil)
+	}
+	return nil
+}
+
+// decodeStrictArguments decodes optional tool arguments into target with unknown
+// fields and trailing tokens rejected to match inputSchema additionalProperties: false.
+func decodeStrictArguments(arguments json.RawMessage, target any) *rpcError {
+	trimmed := strings.TrimSpace(string(arguments))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return newError(codeInvalidParams, "invalid arguments: "+err.Error(), nil)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return newError(codeInvalidParams, "invalid arguments: unexpected trailing data", nil)
 	}
 	return nil
 }

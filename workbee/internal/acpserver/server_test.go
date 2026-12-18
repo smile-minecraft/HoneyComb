@@ -286,6 +286,18 @@ func TestSessionLoadRejectsUnsafeSessionID(t *testing.T) {
 	if validSessionID("../../etc/passwd") {
 		t.Fatal("validSessionID accepted a path traversal session id")
 	}
+
+	// Write a valid snapshot file one directory above the sessions folder and
+	// verify session/load refuses to traverse to it.
+	escapePath := filepath.Join(dataDir, "escape.json")
+	escapeBody := `{"sessionId":"session-escape","cwd":"` + filepath.ToSlash(dataDir) + `"}`
+	if err := os.WriteFile(escapePath, []byte(escapeBody), 0o600); err != nil {
+		t.Fatalf("write escape snapshot: %v", err)
+	}
+	rpcErr = errorOf(t, client.call(MethodSessionLoad, map[string]any{"sessionId": "../escape"}))
+	if code := errorCode(t, rpcErr); code != codeSessionMissing {
+		t.Fatalf("session/load traversal error code = %d, want %d", code, codeSessionMissing)
+	}
 }
 
 func TestSessionPromptUnknownSessionReportsError(t *testing.T) {
