@@ -1,0 +1,90 @@
+package work
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Clock supplies the current time. Tests inject a deterministic clock so that
+// lease expiry and evidence ordering are reproducible.
+type Clock interface {
+	Now() time.Time
+}
+
+// systemClock is the default Clock, always reporting UTC.
+type systemClock struct{}
+
+// Now returns the current UTC time.
+func (systemClock) Now() time.Time { return time.Now().UTC() }
+
+// CommandResult is the outcome of one command execution.
+type CommandResult struct {
+	// ExitCode is the process exit status, or -1 when the process could not
+	// be started.
+	ExitCode int
+	// Stdout and Stderr hold the captured streams.
+	Stdout string
+	Stderr string
+	// Duration is the wall clock time the command took.
+	Duration time.Duration
+}
+
+// Combined returns stdout and stderr joined by a newline marker, which is what
+// error signature derivation and evidence output inspect.
+func (r CommandResult) Combined() string {
+	stdout := strings.TrimRight(r.Stdout, "\n")
+	stderr := strings.TrimRight(r.Stderr, "\n")
+	switch {
+	case stdout == "":
+		return stderr
+	case stderr == "":
+		return stdout
+	default:
+		return stdout + "\n" + stderr
+	}
+}
+
+// CommandRunner executes one command. A non-zero exit status is reported as a
+// CommandResult with the exit code and a nil error; the error return is
+// reserved for failures to start or await the process, such as a missing
+// executable or a cancelled context.
+type CommandRunner interface {
+	Run(ctx context.Context, name string, args []string, dir string) (CommandResult, error)
+}
+
+// execRunner is the production CommandRunner built on exec.CommandContext.
+type execRunner struct{}
+
+// Run executes the command in dir and captures both streams.
+func (execRunner) Run(ctx context.Context, name string, args []string, dir string) (CommandResult, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	started := time.Now()
+	err := cmd.Run()
+	result := CommandResult{
+		Stdout:   stdout.String(),
+		Stderr:   stderr.String(),
+		Duration: time.Since(started),
+	}
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			result.ExitCode = exitErr.ExitCode()
+			return result, nil
+		}
+		result.ExitCode = -1
+		return result, fmt.Errorf("work: run %s: %w", name, err)
+	}
+	return result, nil
+}
