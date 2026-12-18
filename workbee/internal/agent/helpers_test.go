@@ -307,7 +307,7 @@ func (e *testEnv) runner(t *testing.T, role protocol.SubagentRole, presets, scop
 		MaxOutputBytes:  1 << 20,
 		SpillDir:        e.spill,
 		DefaultTimeout:  20 * time.Second,
-		MaxMemoryBytes:  1 << 30,
+		MaxMemoryBytes:  0,
 		AllowUnisolated: true,
 	}
 	runner, err := sandbox.NewRunner(sandbox.Config{Policy: policy})
