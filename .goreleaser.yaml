@@ -272,6 +272,53 @@ release:
   draft: true
   prerelease: auto
   name_template: "HoneyComb {{ .Version }}"
+  header: |
+    ## HoneyComb v0.1.0
+
+    HoneyComb is a local-first multi-agent workbench written in pure Go. Every
+    artifact is statically linked (CGO_ENABLED=0) and talks to one local daemon,
+    so a terminal session, a desktop window and a phone companion share the same
+    work queue without any cloud dependency.
+
+    ### What ships in v0.1.0
+
+    - HiveWork: the durable task engine that owns the work queue, the scope paths
+      and the review trail.
+    - WorkBee: the worker runtime that claims work and drives coding agents inside
+      a sandboxed workspace.
+    - honeycombd and hc: the local daemon and the CLI that drives it over the
+      local socket.
+    - HoneyComb Studio: the interactive desktop client for that daemon.
+    - HoneyComb Companion: the mobile companion client for the same daemon.
+  footer: |
+    ### Installation
+
+    Download the archives for your platform from this release page and unpack
+    them. Each of the seven binaries ships in its own archive named
+    `<binary>_<version>_<os>_<arch>.tar.gz`, wrapping a single static binary:
+
+    - macOS (Apple silicon): `*_darwin_arm64.tar.gz`
+    - Linux (x86-64): `*_linux_amd64.tar.gz`
+    - Windows (x86-64): `*_windows_amd64.tar.gz`
+
+    Verify every download against
+    `honeycomb_<version>_checksums.txt` before running anything, for example:
+
+        sha256sum --ignore-missing -c honeycomb_<version>_checksums.txt
+
+    ### Known limitations in v0.1.0
+
+    - The interactive desktop experience is verified on macOS arm64 only. The
+      Linux and Windows binaries are cross-compiled and covered by a CLI host
+      smoke test in CI; their graphical shells have not been run on real hardware
+      yet.
+    - Mobile app packaging for iOS and Android is out of scope for this release;
+      HoneyComb Companion ships here as a headless Go binary.
+    - The Discord and Telegram connectors run against local protocol stand-ins
+      only; no live service was exercised.
+    - The ACP smoke test passes for a single opencode prompt.
+    - Releases are created by a tag-triggered workflow as a draft, so a maintainer
+      reviews and publishes each one manually.
 
 # The companion client and the desktop shell are pure Go and statically linked,
 # so every artifact in a release archive runs without a C toolchain.
