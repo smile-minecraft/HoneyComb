@@ -377,8 +377,19 @@ func TestMalformedEventKeepsStreamRunning(t *testing.T) {
 	if got := c.ctl.Approvals().Pending(); got != 1 {
 		t.Fatalf("pending = %d, want the valid card only", got)
 	}
-	if got := c.session.Stats().LastSeq; got < 2 {
-		t.Fatalf("last seq = %d, want the stream to move past the malformed event", got)
+	// The reconnector records the applied sequence only after the handler
+	// returns, so the stream can trail the OnApplied notification that
+	// reported the malformed event. Wait for the sequence to catch up.
+	deadline := time.Now().Add(waitLimit)
+	for {
+		lastSeq := c.session.Stats().LastSeq
+		if lastSeq >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("last seq = %d, want the stream to move past the malformed event", lastSeq)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
