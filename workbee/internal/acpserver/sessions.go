@@ -108,11 +108,17 @@ func (s *sessionState) ActiveRun() string {
 	return s.activeRunID
 }
 
-// setActiveRun records the run a prompt is waiting for.
-func (s *sessionState) setActiveRun(runID string) {
+// beginRun reserves runID as the active run of the session. It returns the run
+// that is already active and false when the session is busy, so looking for an
+// active run and claiming it happen in one critical section.
+func (s *sessionState) beginRun(runID string) (string, bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeRunID != "" {
+		return s.activeRunID, false
+	}
 	s.activeRunID = runID
-	s.mu.Unlock()
+	return "", true
 }
 
 // clearActiveRun drops the active run when it matches runID.

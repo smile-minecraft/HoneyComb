@@ -150,6 +150,45 @@ func newTestBroker(t *testing.T, client llm.Client) *swarm.LocalBroker {
 	return broker
 }
 
+// spawnBarrierBroker wraps a broker and holds one Spawn call in the window
+// between the accepted run and the handle that reaches the server: the inner
+// Spawn already registered the run, while the caller still has no handle.
+type spawnBarrierBroker struct {
+	swarm.Broker
+	registered  chan struct{}
+	release     chan struct{}
+	registerOne sync.Once
+	releaseOnce sync.Once
+}
+
+// newSpawnBarrierBroker wraps broker and pauses its first Spawn call.
+func newSpawnBarrierBroker(broker swarm.Broker) *spawnBarrierBroker {
+	return &spawnBarrierBroker{
+		Broker:     broker,
+		registered: make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+}
+
+// Spawn starts the run through the inner broker and, for the first call, waits
+// until the test released the barrier.
+func (b *spawnBarrierBroker) Spawn(ctx context.Context, spec swarm.RunSpec) (swarm.RunHandle, error) {
+	handle, err := b.Broker.Spawn(ctx, spec)
+	if err != nil {
+		return handle, err
+	}
+	b.registerOne.Do(func() {
+		close(b.registered)
+		<-b.release
+	})
+	return handle, nil
+}
+
+// releaseSpawn lets the paused Spawn call return. Repeated calls are safe.
+func (b *spawnBarrierBroker) releaseSpawn() {
+	b.releaseOnce.Do(func() { close(b.release) })
+}
+
 // testClient drives an in-process server over pipes.
 type testClient struct {
 	t        *testing.T
@@ -268,6 +307,17 @@ func (c *testClient) sendNotification(method string, params any) {
 // waitFor polls the received messages until match reports a value.
 func (c *testClient) waitFor(timeout time.Duration, match func([]map[string]any) (map[string]any, bool)) map[string]any {
 	c.t.Helper()
+	found, ok := c.waitForWithin(timeout, match)
+	if !ok {
+		c.t.Fatal("timed out waiting for a server message")
+	}
+	return found
+}
+
+// waitForWithin polls the received messages until match reports a value or the
+// timeout elapses, and reports whether a match was found.
+func (c *testClient) waitForWithin(timeout time.Duration, match func([]map[string]any) (map[string]any, bool)) (map[string]any, bool) {
+	c.t.Helper()
 	deadline := time.After(timeout)
 	for {
 		c.mu.Lock()
@@ -276,7 +326,7 @@ func (c *testClient) waitFor(timeout time.Duration, match func([]map[string]any)
 		readErr := c.readErr
 		c.mu.Unlock()
 		if ok {
-			return found
+			return found, true
 		}
 		if readErr != nil {
 			c.t.Fatalf("read server output: %v", readErr)
@@ -284,10 +334,19 @@ func (c *testClient) waitFor(timeout time.Duration, match func([]map[string]any)
 		select {
 		case <-wake:
 		case <-deadline:
-			c.t.Fatal("timed out waiting for a server message")
-			return nil
+			return nil, false
 		}
 	}
+}
+
+// responseMessage finds the response of one request inside a message list.
+func responseMessage(messages []map[string]any, id float64) (map[string]any, bool) {
+	for _, message := range messages {
+		if value, ok := message["id"].(float64); ok && value == id {
+			return message, true
+		}
+	}
+	return nil, false
 }
 
 // response waits for the response of one request.
