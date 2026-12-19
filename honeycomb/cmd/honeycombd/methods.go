@@ -101,7 +101,13 @@ func (d *Daemon) registerMethods() error {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
-	return d.registerStudioMethods()
+	if err := d.registerStudioMethods(); err != nil {
+		return err
+	}
+	if err := d.registerACPMethods(); err != nil {
+		return err
+	}
+	return d.registerSubscriptionMethods()
 }
 
 // handleHealth answers system.health.

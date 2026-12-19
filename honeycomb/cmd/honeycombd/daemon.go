@@ -123,6 +123,14 @@ type Daemon struct {
 	plugins       *plugins.Host
 	rt            *runtime.Runtime
 	bots          *bot.Gateway
+	acp           *acpState
+
+	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
+	// test installs its own probe and never depends on the host toolchain.
+	lookPath func(string) (string, error)
+	// httpClient performs subscription model discovery. Nil uses a bounded
+	// default client, so a test injects its own transport.
+	httpClient *http.Client
 
 	local  *gateway.Server
 	remote *gateway.Server
@@ -168,6 +176,10 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build plugin host: %w", err)
 	}
+	acpState, err := newACPState(settings.CustomAgents())
+	if err != nil {
+		return nil, err
+	}
 
 	d := &Daemon{
 		cfg:           normalized,
@@ -182,6 +194,7 @@ func New(cfg Config) (*Daemon, error) {
 		}),
 		pty:     hpty.NewManager(),
 		plugins: host,
+		acp:     acpState,
 		errs:    make(chan error, 8),
 		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
 	}

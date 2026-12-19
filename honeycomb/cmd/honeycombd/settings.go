@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -69,6 +71,14 @@ type settingsState struct {
 	Theme string                           `json:"theme,omitempty"`
 	Badge *protocol.NotificationBadgeState `json:"badge,omitempty"`
 	Bot   botSettings                      `json:"bot,omitempty"`
+	// CustomAgents are the ACP agents the user registered. Every start replays
+	// them into the provider matrix and the agent catalog.
+	CustomAgents []acp.CustomAgentSpec `json:"customAgents,omitempty"`
+	// Subscriptions are the stored token plans and Magpie gateways.
+	Subscriptions []storedSubscriptionPlan `json:"subscriptions,omitempty"`
+	// WorkBeeModel is the subscription model WorkBee runs with. Empty means no
+	// selection.
+	WorkBeeModel string `json:"workbeeModel,omitempty"`
 }
 
 // settingsStore owns settings.json. Every write goes through a temporary file
@@ -181,6 +191,75 @@ func (s *settingsStore) Bot() botSettings {
 	return out
 }
 
+// CustomAgents reports the custom ACP agents of the data directory.
+func (s *settingsStore) CustomAgents() []acp.CustomAgentSpec {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneCustomAgents(s.state.CustomAgents)
+}
+
+// SetCustomAgents replaces the stored custom ACP agents.
+func (s *settingsStore) SetCustomAgents(specs []acp.CustomAgentSpec) error {
+	return s.applySettings(func(state *settingsState) {
+		state.CustomAgents = cloneCustomAgents(specs)
+	})
+}
+
+// Subscriptions reports the stored subscription plans, credentials included.
+// It exists for the daemon internals only: a read model never leaves the
+// process with a raw credential.
+func (s *settingsStore) Subscriptions() []storedSubscriptionPlan {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneStoredPlans(s.state.Subscriptions)
+}
+
+// SetSubscriptions replaces the stored subscription plans.
+func (s *settingsStore) SetSubscriptions(plans []storedSubscriptionPlan) error {
+	return s.applySettings(func(state *settingsState) {
+		state.Subscriptions = cloneStoredPlans(plans)
+	})
+}
+
+// SetSubscriptionsAndModel replaces the stored subscription plans and the
+// WorkBee model selection in one atomic write, which is what a delete needs
+// when it also clears the selection.
+func (s *settingsStore) SetSubscriptionsAndModel(plans []storedSubscriptionPlan, model string) error {
+	return s.applySettings(func(state *settingsState) {
+		state.Subscriptions = cloneStoredPlans(plans)
+		state.WorkBeeModel = strings.TrimSpace(model)
+	})
+}
+
+// WorkBeeModel reports the selected WorkBee model, empty when none is set.
+func (s *settingsStore) WorkBeeModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.TrimSpace(s.state.WorkBeeModel)
+}
+
+// SetWorkBeeModel records the WorkBee model selection.
+func (s *settingsStore) SetWorkBeeModel(model string) error {
+	return s.applySettings(func(state *settingsState) {
+		state.WorkBeeModel = strings.TrimSpace(model)
+	})
+}
+
+// applySettings mutates the state under the lock and persists it atomically. A
+// failed write restores the previous state, so a caller never observes a change
+// the file does not hold.
+func (s *settingsStore) applySettings(mutate func(*settingsState)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := cloneSettingsState(s.state)
+	mutate(&s.state)
+	if err := s.persistLocked(); err != nil {
+		s.state = previous
+		return err
+	}
+	return nil
+}
+
 // persistLocked writes the state atomically. Callers must hold s.mu.
 func (s *settingsStore) persistLocked() error {
 	if dir := filepath.Dir(s.path); dir != "" {
@@ -202,6 +281,58 @@ func (s *settingsStore) persistLocked() error {
 		return fmt.Errorf("honeycombd: replace settings: %w", err)
 	}
 	return nil
+}
+
+// cloneSettingsState copies the whole stored state, so a failed write can put
+// the previous one back.
+func cloneSettingsState(in settingsState) settingsState {
+	out := in
+	if in.Badge != nil {
+		badge := cloneBadge(*in.Badge)
+		out.Badge = &badge
+	}
+	out.Bot.Discord = cloneDiscordSettings(in.Bot.Discord)
+	out.Bot.Telegram = cloneTelegramSettings(in.Bot.Telegram)
+	out.CustomAgents = cloneCustomAgents(in.CustomAgents)
+	out.Subscriptions = cloneStoredPlans(in.Subscriptions)
+	return out
+}
+
+// cloneDiscordSettings copies the Discord settings, including their maps.
+func cloneDiscordSettings(in discordSettings) discordSettings {
+	out := in
+	out.Channels = copyStringMap(in.Channels)
+	out.AllowUsers = append([]string(nil), in.AllowUsers...)
+	return out
+}
+
+// cloneTelegramSettings copies the Telegram settings, including their maps.
+func cloneTelegramSettings(in telegramSettings) telegramSettings {
+	out := in
+	out.Topics = copyIntMap(in.Topics)
+	out.AllowUsers = append([]string(nil), in.AllowUsers...)
+	return out
+}
+
+// cloneCustomAgents copies custom ACP agent specs, including their arguments and
+// environment.
+func cloneCustomAgents(in []acp.CustomAgentSpec) []acp.CustomAgentSpec {
+	if in == nil {
+		return nil
+	}
+	out := make([]acp.CustomAgentSpec, len(in))
+	for i, spec := range in {
+		out[i] = spec
+		out[i].Args = append([]string(nil), spec.Args...)
+		if spec.Env != nil {
+			env := make(map[string]string, len(spec.Env))
+			for key, value := range spec.Env {
+				env[key] = value
+			}
+			out[i].Env = env
+		}
+	}
+	return out
 }
 
 // cloneBadge copies the badge projection, including its counter maps.
