@@ -127,16 +127,32 @@ func (s CustomAgentSpec) ProviderCapabilities() ProviderCapabilities {
 	}
 }
 
+// normalized returns a deep copy with trimmed identity and command fields.
+func (s CustomAgentSpec) normalized() CustomAgentSpec {
+	out := s.clone()
+	out.ID = strings.TrimSpace(out.ID)
+	out.DisplayName = strings.TrimSpace(out.DisplayName)
+	out.Command = strings.TrimSpace(out.Command)
+	if out.DisplayName == "" {
+		out.DisplayName = out.ID
+	}
+	return out
+}
+
 // Profile builds the session profile that starts the agent in workingDir with
 // the spec environment applied.
 func (s CustomAgentSpec) Profile(workingDir string) (AgentProfile, error) {
+	if err := s.Validate(); err != nil {
+		return AgentProfile{}, err
+	}
+	norm := s.normalized()
 	profile := AgentProfile{
-		ProviderID: strings.TrimSpace(s.ID),
+		ProviderID: norm.ID,
 		WorkingDir: workingDir,
 	}
-	if len(s.Env) > 0 {
-		profile.Env = make(map[string]string, len(s.Env))
-		for key, value := range s.Env {
+	if len(norm.Env) > 0 {
+		profile.Env = make(map[string]string, len(norm.Env))
+		for key, value := range norm.Env {
 			profile.Env[key] = value
 		}
 	}
@@ -211,19 +227,30 @@ func (e RegistryEntry) clone() RegistryEntry {
 	return out
 }
 
+// normalized returns a deep copy with trimmed identity and command fields.
+func (e RegistryEntry) normalized() RegistryEntry {
+	out := e.clone()
+	out.ID = strings.TrimSpace(out.ID)
+	out.DisplayName = strings.TrimSpace(out.DisplayName)
+	if out.DisplayName == "" {
+		out.DisplayName = out.ID
+	}
+	out.Command = strings.TrimSpace(out.Command)
+	out.Category = strings.TrimSpace(out.Category)
+	out.Source = strings.TrimSpace(out.Source)
+	return out
+}
+
 // CustomSpec converts the entry into a CustomAgentSpec so a catalog entry can
 // be registered in a Matrix or Registry.
 func (e RegistryEntry) CustomSpec() CustomAgentSpec {
-	display := strings.TrimSpace(e.DisplayName)
-	if display == "" {
-		display = strings.TrimSpace(e.ID)
-	}
+	norm := e.normalized()
 	return CustomAgentSpec{
-		ID:          strings.TrimSpace(e.ID),
-		DisplayName: display,
-		Description: e.Description,
-		Command:     strings.TrimSpace(e.Command),
-		Args:        append([]string(nil), e.Args...),
+		ID:          norm.ID,
+		DisplayName: norm.DisplayName,
+		Description: norm.Description,
+		Command:     norm.Command,
+		Args:        append([]string(nil), norm.Args...),
 	}
 }
 
@@ -268,10 +295,11 @@ func NewRegistry(entries ...RegistryEntry) *Registry {
 		if entry.Validate() != nil {
 			continue
 		}
-		if entry.Source == "" {
-			entry.Source = RegistrySourceBuiltin
+		norm := entry.normalized()
+		if norm.Source == "" {
+			norm.Source = RegistrySourceBuiltin
 		}
-		registry.entries[entry.ID] = entry.clone()
+		registry.entries[norm.ID] = norm
 	}
 	return registry
 }
@@ -288,20 +316,22 @@ func (r *Registry) Register(entry RegistryEntry) error {
 	if err := entry.Validate(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(entry.Source) == "" {
-		entry.Source = RegistrySourceBuiltin
+	norm := entry.normalized()
+	if norm.Source == "" {
+		norm.Source = RegistrySourceBuiltin
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.entries[entry.ID] = entry.clone()
+	r.entries[norm.ID] = norm
 	return nil
 }
 
 // Lookup returns the catalog entry stored under id, wrapped in
 // ErrUnknownRegistryEntry when id is unknown.
 func (r *Registry) Lookup(id string) (RegistryEntry, error) {
+	key := strings.TrimSpace(id)
 	r.mu.RLock()
-	entry, ok := r.entries[id]
+	entry, ok := r.entries[key]
 	r.mu.RUnlock()
 	if !ok {
 		return RegistryEntry{}, fmt.Errorf("%w: %q", ErrUnknownRegistryEntry, id)
@@ -525,11 +555,20 @@ func (r *Registry) FetchRemote(ctx context.Context, endpoint string, httpClient 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, entry := range entries {
-		merged := entry.clone()
-		if strings.TrimSpace(merged.Source) == "" {
-			merged.Source = RegistrySourceRemote
+		merged := entry.normalized()
+		// Remote registries are untrusted for local installation state and source.
+		merged.Source = RegistrySourceRemote
+		merged.Installed = false
+		if customRec, isCustom := r.custom[merged.ID]; isCustom {
+			if customRec.hasPrevious && customRec.previous.Command == merged.Command && customRec.previous.Installed {
+				merged.Installed = true
+			}
+			customRec.previous = merged
+			customRec.hasPrevious = true
+			r.custom[merged.ID] = customRec
+			continue
 		}
-		if existing, ok := r.entries[merged.ID]; ok && existing.Installed {
+		if existing, ok := r.entries[merged.ID]; ok && existing.Command == merged.Command && existing.Installed {
 			merged.Installed = true
 		}
 		r.entries[merged.ID] = merged
@@ -600,12 +639,7 @@ func (r *Registry) RegisterCustom(spec CustomAgentSpec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
-	spec = spec.clone()
-	spec.ID = strings.TrimSpace(spec.ID)
-	spec.Command = strings.TrimSpace(spec.Command)
-	if strings.TrimSpace(spec.DisplayName) == "" {
-		spec.DisplayName = spec.ID
-	}
+	spec = spec.normalized()
 	entry := RegistryEntry{
 		ID:          spec.ID,
 		DisplayName: spec.DisplayName,
@@ -634,18 +668,19 @@ func (r *Registry) RegisterCustom(spec CustomAgentSpec) error {
 // catalog entry it replaced, if any. It wraps ErrUnknownCustomAgent when id is
 // not a registered custom agent.
 func (r *Registry) RemoveCustom(id string) error {
+	key := strings.TrimSpace(id)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	record, ok := r.custom[id]
+	record, ok := r.custom[key]
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrUnknownCustomAgent, id)
 	}
-	delete(r.custom, id)
+	delete(r.custom, key)
 	if record.hasPrevious {
-		r.entries[id] = record.previous.clone()
+		r.entries[key] = record.previous.clone()
 		return nil
 	}
-	delete(r.entries, id)
+	delete(r.entries, key)
 	return nil
 }
 

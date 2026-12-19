@@ -202,13 +202,14 @@ func (m *Matrix) RegisterCustom(spec CustomAgentSpec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
-	caps := spec.ProviderCapabilities()
+	norm := spec.normalized()
+	caps := norm.ProviderCapabilities()
 	if err := caps.Validate(); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	record := customProvider{spec: spec.clone()}
+	record := customProvider{spec: norm}
 	if prior, ok := m.custom[caps.ID]; ok {
 		record.previous, record.hasPrevious = prior.previous, prior.hasPrevious
 	} else if existing, ok := m.providers[caps.ID]; ok {
@@ -223,18 +224,19 @@ func (m *Matrix) RegisterCustom(spec CustomAgentSpec) error {
 // whatever declaration it replaced, if any. It wraps ErrUnknownCustomAgent when
 // id is not a registered custom agent.
 func (m *Matrix) RemoveCustom(id string) error {
+	key := strings.TrimSpace(id)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	record, ok := m.custom[id]
+	record, ok := m.custom[key]
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrUnknownCustomAgent, id)
 	}
-	delete(m.custom, id)
+	delete(m.custom, key)
 	if record.hasPrevious {
-		m.providers[id] = record.previous.clone()
+		m.providers[key] = record.previous.clone()
 		return nil
 	}
-	delete(m.providers, id)
+	delete(m.providers, key)
 	return nil
 }
 

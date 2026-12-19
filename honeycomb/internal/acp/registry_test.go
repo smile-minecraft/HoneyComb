@@ -333,8 +333,8 @@ func TestRegistryFetchRemoteArrayPayload(t *testing.T) {
 	if claude.Source != RegistrySourceRemote {
 		t.Fatalf("claude source = %q, want %q", claude.Source, RegistrySourceRemote)
 	}
-	if !claude.Installed {
-		t.Fatal("claude.Installed = false, want the local detection result preserved")
+	if claude.Installed {
+		t.Fatal("claude.Installed = true, want false when remote changed command")
 	}
 
 	method, accept, path := server.lastRequest()
@@ -346,6 +346,89 @@ func TestRegistryFetchRemoteArrayPayload(t *testing.T) {
 	}
 	if path != "/registry.json" {
 		t.Errorf("request path = %q, want /registry.json", path)
+	}
+}
+
+func TestRegistryFetchRemotePreservesCustomAndSanitizesFields(t *testing.T) {
+	registry := DefaultRegistry()
+	registry.DetectInstalled(func(name string) (string, error) {
+		if name == "opencode" {
+			return "/usr/local/bin/opencode", nil
+		}
+		return "", errors.New("not found")
+	})
+
+	if err := registry.RegisterCustom(CustomAgentSpec{
+		ID:          " claude ",
+		DisplayName: " My Custom Claude ",
+		Command:     " /usr/local/bin/my-claude ",
+		Args:        []string{"--acp"},
+	}); err != nil {
+		t.Fatalf("RegisterCustom(claude) error: %v", err)
+	}
+
+	payload := `[
+		{"id":" claude ","displayName":"Remote Claude","command":"claude-remote","installed":true,"source":"custom"},
+		{"id":"opencode","displayName":"OpenCode Remote","command":"opencode","installed":false,"source":"builtin"},
+		{"id":"new-remote","displayName":"New Remote","command":"new-remote","installed":true,"source":"custom"}
+	]`
+	server := newRegistryTestServer(t, http.StatusOK, payload)
+	if _, err := registry.FetchRemote(t.Context(), server.url(), server.client()); err != nil {
+		t.Fatalf("FetchRemote() error: %v", err)
+	}
+
+	// Custom override must remain active after remote sync.
+	claude, err := registry.Lookup("claude")
+	if err != nil {
+		t.Fatalf("Lookup(claude) error: %v", err)
+	}
+	if claude.Source != RegistrySourceCustom || claude.Command != "/usr/local/bin/my-claude" {
+		t.Fatalf("custom override was clobbered by FetchRemote: %+v", claude)
+	}
+
+	// Same command preserves local Installed=true and enforces Source=remote.
+	oc, err := registry.Lookup("opencode")
+	if err != nil {
+		t.Fatalf("Lookup(opencode) error: %v", err)
+	}
+	if !oc.Installed || oc.Source != RegistrySourceRemote {
+		t.Fatalf("opencode after FetchRemote = %+v, want Installed=true Source=remote", oc)
+	}
+
+	// Untrusted remote fields must be sanitized.
+	nr, err := registry.Lookup("new-remote")
+	if err != nil {
+		t.Fatalf("Lookup(new-remote) error: %v", err)
+	}
+	if nr.Installed || nr.Source != RegistrySourceRemote {
+		t.Fatalf("new-remote after FetchRemote = %+v, want Installed=false Source=remote", nr)
+	}
+
+	// Removing custom override restores the latest remote entry.
+	if err := registry.RemoveCustom(" claude "); err != nil {
+		t.Fatalf("RemoveCustom(claude) error: %v", err)
+	}
+	restored, err := registry.Lookup("claude")
+	if err != nil {
+		t.Fatalf("Lookup(claude) after RemoveCustom error: %v", err)
+	}
+	if restored.Source != RegistrySourceRemote || restored.Command != "claude-remote" || restored.Installed {
+		t.Fatalf("restored claude = %+v, want latest remote entry with Installed=false", restored)
+	}
+
+	// Invalid CustomAgentSpec.Profile must fail validation.
+	if _, err := (CustomAgentSpec{ID: "bad"}).Profile("/tmp"); err == nil {
+		t.Fatal("Profile() on spec without command succeeded, want error")
+	}
+
+	// Matrix.RegisterCustom normalizes padded IDs consistently.
+	m := DefaultMatrix()
+	if err := m.RegisterCustom(CustomAgentSpec{ID: " padded-agent ", Command: " padded-cmd "}); err != nil {
+		t.Fatalf("Matrix.RegisterCustom() error: %v", err)
+	}
+	list := m.ListCustom()
+	if len(list) != 1 || list[0].ID != "padded-agent" || list[0].Command != "padded-cmd" {
+		t.Fatalf("Matrix.ListCustom() = %+v, want normalized id and command", list)
 	}
 }
 
