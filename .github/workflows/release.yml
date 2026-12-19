@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Every job starts read-only; only the release job is allowed to write, so it can
+# create the draft GitHub Release with its artifacts.
+permissions:
+  contents: read
+
+# A release run is never cancelled by a later tag push: two release runs sharing
+# the same group would otherwise race on the same GitHub Release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: GoReleaser draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # GoReleaser needs the full history to build the changelog.
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          # No go.sum is tracked yet, so there is nothing to key a module cache on.
+          cache: false
+      - name: Install GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          install-only: true
+      - name: Run full verification
+        run: bash scripts/verify.sh
+      - name: Verify GoReleaser snapshot
+        run: bash scripts/release-snapshot.sh
+      - name: Create draft GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: goreleaser release --clean
