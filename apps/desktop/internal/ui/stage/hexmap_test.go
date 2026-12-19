@@ -11,6 +11,44 @@ func almostEqual(a, b, tolerance float64) bool {
 	return math.Abs(a-b) <= tolerance
 }
 
+func TestHexMapEmptyStateCard(t *testing.T) {
+	bounds := Rect{X: 20, Y: 40, Width: 900, Height: 600}
+	view := NewHexMapView()
+	view.SetBounds(bounds)
+	commands := view.Render(0)
+	assertCommandsUseTokens(t, commands)
+	assertCommandGeometry(t, commands, bounds)
+	for _, tag := range []string{"hex.empty", "hex.empty.title", "hex.empty.body", "hex.empty.hint", "hex.empty.badge", "hex.empty.badge.core"} {
+		if got := len(commandsWithTag(commands, tag)); got != 1 {
+			t.Fatalf("%s rendered %d times, want 1", tag, got)
+		}
+	}
+	if got := len(commandsWithTag(commands, "hex.ambient")); got != 0 {
+		t.Fatalf("an unplanned map rendered %d ambient tiles, want the empty state only", got)
+	}
+	card := commandsWithTag(commands, "hex.empty")[0].Rect
+	if !almostEqual(card.Center().X, bounds.Center().X, 1) || !almostEqual(card.Center().Y, bounds.Center().Y, 1) {
+		t.Fatalf("empty state card %+v is not centered on the map %+v", card, bounds)
+	}
+	for _, command := range commandsWithTag(commands, "hex.empty.body") {
+		if measured := textWidth(command.Text, command.FontSize); measured > command.Rect.Width+kanbanGeometryEpsilon {
+			t.Fatalf("empty state body measures %v, wider than its slot %v", measured, command.Rect.Width)
+		}
+	}
+
+	tiny := NewHexMapView()
+	tinyBounds := Rect{Width: 180, Height: 120}
+	tiny.SetBounds(tinyBounds)
+	tinyCommands := tiny.Render(0)
+	assertCommandsUseTokens(t, tinyCommands)
+	assertCommandGeometry(t, tinyCommands, tinyBounds)
+
+	unbounded := NewHexMapView()
+	if got := unbounded.Render(0); len(got) != 0 {
+		t.Fatalf("a map without bounds rendered %d commands, want none", len(got))
+	}
+}
+
 func TestHexLayoutCenterAndVertices(t *testing.T) {
 	layout := HexLayout{Radius: 60, Origin: Point{X: 300, Y: 200}}
 	tests := []struct {

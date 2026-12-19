@@ -110,6 +110,22 @@ func circleCmd(tag string, center Point, radius float64, fill Token, fillOpacity
 	}
 }
 
+// finalizeStageCommands drops primitives that carry no area, so a renderer
+// never receives a zero-sized rectangle from a collapsed layout slot.
+func finalizeStageCommands(commands []DrawCommand) []DrawCommand {
+	out := make([]DrawCommand, 0, len(commands))
+	for _, command := range commands {
+		switch command.Kind {
+		case DrawRoundRect, DrawText:
+			if command.Rect.Width <= 0 || command.Rect.Height <= 0 {
+				continue
+			}
+		}
+		out = append(out, command)
+	}
+	return out
+}
+
 // textCmd builds a text primitive inside r. A non-positive fontSize falls back
 // to the body size.
 func textCmd(tag, value string, r Rect, token Token, fontSize float64, align TextAlign, layer int) DrawCommand {

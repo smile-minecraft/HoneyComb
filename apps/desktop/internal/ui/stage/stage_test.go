@@ -2,6 +2,8 @@ package stage
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -363,5 +365,101 @@ func TestControllerRenderUsesTokensForEveryView(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestControllerSwitcherKeepsInsideNarrowCanvas(t *testing.T) {
+	views := ViewValues()
+	tests := []struct {
+		name   string
+		bounds Rect
+	}{
+		{name: "narrow", bounds: Rect{Width: 300, Height: 420}},
+		{name: "standard", bounds: Rect{Width: 680, Height: 640}},
+		{name: "wide", bounds: Rect{Width: 1440, Height: 900}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctrl := NewController(test.bounds)
+			previousRight := math.Inf(-1)
+			for i := range views {
+				rect := ctrl.switcherTabRect(i)
+				if rect.Width <= 0 || rect.Height <= 0 {
+					t.Fatalf("tab %d rect = %+v, want a positive extent", i, rect)
+				}
+				assertRectInside(t, fmt.Sprintf("tab %d", i), rect, ctrl.Bounds())
+				if rect.X < previousRight {
+					t.Fatalf("tab %d starts at %v, overlapping the previous tab ending at %v", i, rect.X, previousRight)
+				}
+				previousRight = rect.Right()
+				view, ok := ctrl.switcherViewAt(rect.Center())
+				if !ok || view != views[i] {
+					t.Fatalf("switcherViewAt(tab %d center) = %q, %v, want %q", i, view, ok, views[i])
+				}
+			}
+			commands := ctrl.Render(0)
+			assertCommandsUseTokens(t, commands)
+			assertCommandGeometry(t, commands, ctrl.Bounds())
+			labels := commandsWithTag(commands, "stage.view.tab.label")
+			if len(labels) != len(views) {
+				t.Fatalf("rendered %d tab labels, want %d", len(labels), len(views))
+			}
+			for i, label := range labels {
+				if measured := textWidth(label.Text, label.FontSize); measured > label.Rect.Width+kanbanGeometryEpsilon {
+					t.Fatalf("tab label %q measures %v, wider than its slot %v", label.Text, measured, label.Rect.Width)
+				}
+				if !strings.HasPrefix(viewLabel(views[i]), strings.TrimSuffix(label.Text, "...")) {
+					t.Fatalf("tab label %q is not a prefix of %q", label.Text, viewLabel(views[i]))
+				}
+			}
+		})
+	}
+}
+
+func TestControllerKanbanBoardStaysInsideNarrowCanvas(t *testing.T) {
+	bounds := Rect{Width: 680, Height: 640}
+	ctrl := NewController(bounds)
+	if err := ctrl.SetView(ViewKanban); err != nil {
+		t.Fatalf("SetView(ViewKanban) = %v", err)
+	}
+	ctrl.ApplyWorkItems(kanbanStressItems())
+	board := ctrl.Kanban()
+	if board.MaxScrollX() <= 0 {
+		t.Fatalf("the board reports MaxScrollX = %v at %v wide, want horizontal scrolling", board.MaxScrollX(), bounds.Width)
+	}
+	commands := ctrl.Render(0)
+	assertCommandsUseTokens(t, commands)
+	assertCommandGeometry(t, commands, bounds)
+
+	if !board.ScrollHorizontal(120) {
+		t.Fatalf("scrollBy(120) must move the board")
+	}
+	if !board.ScrollColumn(protocol.WorkStatusInProgress, 160) {
+		t.Fatalf("scrollColumn(160) must move the in progress column")
+	}
+	scrolled := ctrl.Render(0)
+	assertCommandsUseTokens(t, scrolled)
+	assertCommandGeometry(t, scrolled, bounds)
+	if got := len(commandsWithTag(scrolled, "kanban.scrollbar")); got != 1 {
+		t.Fatalf("scrolled board rendered %d board scrollbars, want 1", got)
+	}
+}
+
+func TestControllerKanbanEmptyBoardRendersGuidance(t *testing.T) {
+	ctrl := NewController(Rect{Width: 1000, Height: 760})
+	if err := ctrl.SetView(ViewKanban); err != nil {
+		t.Fatalf("SetView(ViewKanban) = %v", err)
+	}
+	commands := ctrl.Render(0)
+	assertCommandsUseTokens(t, commands)
+	assertCommandGeometry(t, commands, ctrl.Bounds())
+	for _, tag := range []string{"kanban.empty", "kanban.empty.title", "kanban.empty.body"} {
+		if got := len(commandsWithTag(commands, tag)); got != 1 {
+			t.Fatalf("%s rendered %d times, want 1", tag, got)
+		}
+	}
+	// The empty state must not swallow clicks meant for other chrome.
+	if out := ctrl.Click(Point{X: 500, Y: 400}); out.Handled {
+		t.Fatalf("clicking an empty board = %+v, want an unhandled miss", out)
 	}
 }
