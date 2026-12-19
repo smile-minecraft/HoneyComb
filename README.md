@@ -158,6 +158,9 @@ bash scripts/test.sh
 
 # 3. Full release gate (or pass individual stage names: check | race | isolation | cross-build)
 bash scripts/verify.sh
+
+# 4. Build and run version/status smoke checks for all 7 release CLIs on the current host (CGO_ENABLED=0)
+bash scripts/release-smoke.sh
 ```
 
 Stages in [`scripts/verify.sh`](./scripts/verify.sh):
@@ -168,6 +171,8 @@ Stages in [`scripts/verify.sh`](./scripts/verify.sh):
 | `race` | `CGO_ENABLED=1 go test -race` across all six modules |
 | `isolation` | `GOWORK=off CGO_ENABLED=0` build and test for `pkg/protocol`, `hivework`, and `workbee` (linking local `pkg/protocol` via a temporary `-modfile` so tracked `go.mod` stays clean) |
 | `cross-build` | `CGO_ENABLED=0 go build` across `darwin/arm64`, `linux/amd64`, and `windows/amd64` |
+
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs six CI jobs on pushes and pull requests to `main`: `check`, `test`, `standalone-isolation`, `cross-build`, `release-snapshot`, and `host-smoke` (a three-runner matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` executing `bash scripts/release-smoke.sh`).
 
 ### Environment-Gated Real Provider ACP Smoke Tests
 
@@ -190,30 +195,41 @@ HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/intern
 
 ---
 
-## Release Flow (Snapshot Only)
+## Release Flow
 
 [`.goreleaser.yaml`](./.goreleaser.yaml) defines `CGO_ENABLED=0` builds for 7 binaries (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`) across 3 platforms (`darwin/arm64`, `linux/amd64`, `windows/amd64`), producing 21 `.tar.gz` archives and `honeycomb_<version>_checksums.txt` (`sha256`).
 
-Validate the GoReleaser configuration and snapshot build locally without tagging or publishing:
+Validate the release build and host binaries locally without tagging or publishing:
 
 ```sh
+# Validate .goreleaser.yaml, 21 snapshot archives, checksums, and host binaries
 bash scripts/release-snapshot.sh
+
+# Build all 7 release CLIs with CGO_ENABLED=0 on the current host and run version/status smoke checks
+bash scripts/release-smoke.sh
 ```
 
-[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) runs `goreleaser check`, builds a snapshot via `goreleaser release --snapshot --clean --skip=publish` into an isolated temporary directory, verifies all 21 binaries/archives/SHA-256 checksums, and runs non-interactive smoke checks on the 7 host binaries when the host matches a release platform. CI runs the same script in the `release-snapshot` job.
+[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) runs `goreleaser check`, builds a snapshot via `goreleaser release --snapshot --clean --skip=publish` into an isolated temporary directory, verifies all 21 binaries/archives/SHA-256 checksums, and runs non-interactive smoke checks on the 7 host binaries when the host matches a release platform. `scripts/release-smoke.sh` builds all 7 release CLIs with `CGO_ENABLED=0` into a temporary directory and verifies their version/status commands on the current host. CI runs `release-snapshot` alongside the three-runner `host-smoke` matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+
+**Draft release automation** (`.github/workflows/release.yml`):
+
+1. Triggered **only** when a root `v*` tag is pushed (independent submodule tags `hivework/v*`, `workbee/v*`, and `honeycomb/v*` do **not** trigger this workflow).
+2. Runs `bash scripts/verify.sh` and `bash scripts/release-snapshot.sh` as mandatory gates.
+3. Runs `goreleaser release --clean` (with `contents: write` scoped strictly to the release job) to upload all 21 `.tar.gz` archives and `honeycomb_<version>_checksums.txt` to a **draft** GitHub Release.
+4. Requires manual review of the draft release artifacts, checksums, and release notes before publishing.
 
 **Tagging convention** (documented in [`.goreleaser.yaml`](./.goreleaser.yaml)):
 
-- Root monorepo release tag: `v*` (builds all 7 binaries and drafts a GitHub Release when pushed).
-- Independent Go submodule tags: `hivework/v*`, `workbee/v*`, and `honeycomb/v*`.
+- Root monorepo release tag: `v*` (triggers `.github/workflows/release.yml` to build all 7 binaries and create a draft GitHub Release).
+- Independent Go submodule tags: `hivework/v*`, `workbee/v*`, and `honeycomb/v*` (do not trigger `.github/workflows/release.yml`).
 
-> **Current Release Status**: Only local and CI GoReleaser **snapshot** verification has been executed. **No git tag has been pushed, no GitHub Release has been created, and no artifacts have been published or deployed.**
+> **Current Release Status**: Release automation (`.github/workflows/release.yml`), host smoke CI, and [v0.1.0 release notes](./CHANGELOG.md) are prepared, and snapshot/host-smoke verification covers the build pipeline. However, **no `v0.1.0` git tag has been pushed, no GitHub Release has been created or published, and no artifacts have been published or deployed.** See [`CHANGELOG.md`](./CHANGELOG.md) for the `v0.1.0` summary and limitations.
 
 ---
 
 ## Known Limitations
 
-- **Verified host platform**: End-to-end local verification was performed on **macOS `arm64`**. Linux, Windows, iOS, and Android targets have **not** been tested on physical devices, VMs, iOS Simulators, or Android Emulators; coverage for those platforms consists of `CGO_ENABLED=0` cross-compilation, unit tests, and MyGo headless `ui.NewTester` / `-render` checks.
+- **Verified host platform**: Interactive end-to-end desktop verification was performed on **macOS `arm64`** only. In CI, the `host-smoke` matrix runs `bash scripts/release-smoke.sh` across `ubuntu-latest`, `macos-latest`, and `windows-latest` to build and execute version/status checks for all 7 CLI binaries. However, **Linux and Windows GUI runtime behavior, as well as iOS and Android phone packaging**, have **not** been tested on physical devices, VMs, iOS Simulators, or Android Emulators; coverage for those GUI/mobile targets consists of `CGO_ENABLED=0` cross-compilation, unit tests, and MyGo headless `ui.NewTester` / `-render` checks.
 - **Bot gateway testing**: Discord and Telegram adapters are tested against local HTTP/WebSocket protocol stand-ins (including message sends, forum topics, approval-card button callbacks, and configurable local Bot API URLs via `HONEYCOMB_TELEGRAM_API_URL`) rather than live Discord/Telegram cloud credentials.
 - **Real provider ACP smoke coverage**: `TestRealProviderCLISmoke` is environment-gated; locally only `opencode` passed a single prompt probe, while running the full suite hit the 15-second per-provider timeout or skipped where the remaining CLIs (`claude`, `pi`, `codex`, `antigravity`) were absent or timed out.
 - **Mobile companion write-back & credential storage**: Approve, reject, and kill-switch actions currently update the local controller and host hooks without a command write-back channel to `honeycombd`; pairing secrets stay in memory only (not stored in Keychain/Keystore); and the Bots tab relies on host-supplied bot state.
@@ -222,6 +238,7 @@ bash scripts/release-snapshot.sh
 
 ## Contributing & Documentation
 
+- [Release Changelog (CHANGELOG.md)](./CHANGELOG.md)
 - [Contributing Guide & Architecture Standards](./CONTRIBUTING.md)
 - [Mobile Companion Host README](./apps/mobile/cmd/honeycomb-companion/README.md)
 - [License (MIT)](./LICENSE)
