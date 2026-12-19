@@ -404,6 +404,16 @@ func (v *KanbanView) relayout() {
 		v.maxScrollY = make(map[protocol.WorkStatus]float64)
 	}
 	statuses := v.visibleStatuses()
+	visibleSet := make(map[protocol.WorkStatus]bool, len(statuses))
+	for _, st := range statuses {
+		visibleSet[st] = true
+	}
+	for st := range v.scrollY {
+		if !visibleSet[st] {
+			delete(v.scrollY, st)
+			delete(v.maxScrollY, st)
+		}
+	}
 	v.columns = make([]KanbanColumn, 0, len(statuses))
 	if len(statuses) == 0 {
 		v.scrollX = 0
@@ -433,8 +443,8 @@ func (v *KanbanView) relayout() {
 		contentWidth += expandedWidth
 	}
 	v.maxScrollX = math.Max(0, contentWidth-v.bounds.Width)
-	if v.bounds.Width <= 0 || v.bounds.Height <= 0 {
-		// A canvas without area has nothing to scroll.
+	if v.bounds.Width <= 0 || v.bounds.Height <= 0 || len(v.items) == 0 {
+		// A canvas without area or an empty board has nothing to scroll.
 		v.maxScrollX = 0
 	}
 	v.scrollX = clampRange(v.scrollX, 0, v.maxScrollX)
@@ -632,10 +642,16 @@ func (v *KanbanView) Key(key string) Outcome {
 			return Outcome{Handled: true, Changed: true, Action: ActionClearFilter}
 		}
 	case "left":
+		if v.isEmptyBoard() {
+			return Outcome{}
+		}
 		if v.ScrollHorizontal(-kanbanScrollStep) {
 			return Outcome{Handled: true, Changed: true}
 		}
 	case "right":
+		if v.isEmptyBoard() {
+			return Outcome{}
+		}
 		if v.ScrollHorizontal(kanbanScrollStep) {
 			return Outcome{Handled: true, Changed: true}
 		}
@@ -669,9 +685,9 @@ func kanbanColumnCommands(column KanbanColumn) []DrawCommand {
 		roundRectCmd("kanban.column", column.Rect, kanbanColumnCorner, column.Style.Surface, 1, column.Style.Border, 1, LayerSurface),
 	}
 	if column.Collapsed {
-		return append(commands, kanbanCollapsedColumnCommands(column)...)
+		return append(commands, clipKanbanCommands(kanbanCollapsedColumnCommands(column), column.Rect)...)
 	}
-	commands = append(commands, kanbanColumnHeaderCommands(column)...)
+	commands = append(commands, clipKanbanCommands(kanbanColumnHeaderCommands(column), column.Rect)...)
 	if column.Count == 0 {
 		commands = append(commands, kanbanColumnEmptyCommands(column)...)
 	}
@@ -854,6 +870,9 @@ func (v *KanbanView) horizontalScrollbarCommands() []DrawCommand {
 	if v.maxScrollX <= 0 {
 		return nil
 	}
+	if v.bounds.Height < 2*kanbanPadding+kanbanScrollbarThickness {
+		return nil
+	}
 	trackWidth := v.bounds.Width - 2*kanbanPadding
 	if trackWidth <= kanbanScrollbarMinThumb {
 		return nil
@@ -863,6 +882,9 @@ func (v *KanbanView) horizontalScrollbarCommands() []DrawCommand {
 		Y:      v.bounds.Bottom() - kanbanPadding - kanbanScrollbarThickness,
 		Width:  trackWidth,
 		Height: kanbanScrollbarThickness,
+	}
+	if track.Y < v.bounds.Y {
+		return nil
 	}
 	thumbWidth := trackWidth * (v.bounds.Width / (v.bounds.Width + v.maxScrollX))
 	thumbWidth = clampRange(thumbWidth, kanbanScrollbarMinThumb, trackWidth)
@@ -895,10 +917,18 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 	commands := []DrawCommand{
 		roundRectCmd("kanban.empty", rect, kanbanColumnCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
 	}
+	emptyTitle := "No work items yet"
+	emptyBody := "Create a work item to track it from Open to Done."
+	emptyHint := "Items appear here as soon as a plan starts."
+	if len(v.items) > 0 && len(v.columns) == 0 {
+		emptyTitle = "No matching columns"
+		emptyBody = "Clear the active status filter to show board columns."
+		emptyHint = "Press Esc to reset filters."
+	}
 	rows := []kanbanEmptyRow{
-		{"kanban.empty.title", "No work items yet", TokenTextPrimary, FontSizeTitle, 22},
-		{"kanban.empty.body", "Create a work item to track it from Open to Done.", TokenTextSecondary, FontSizeBody, 18},
-		{"kanban.empty.hint", "Items appear here as soon as a plan starts.", TokenTextMuted, FontSizeMeta, 16},
+		{"kanban.empty.title", emptyTitle, TokenTextPrimary, FontSizeTitle, 22},
+		{"kanban.empty.body", emptyBody, TokenTextSecondary, FontSizeBody, 18},
+		{"kanban.empty.hint", emptyHint, TokenTextMuted, FontSizeMeta, 16},
 	}
 	badge := kanbanEmptyBadgeHeight
 	included := rows
@@ -973,10 +1003,9 @@ func kanbanCardViewCommands(card KanbanCard, column KanbanColumn) []DrawCommand 
 }
 
 // clipKanbanCommands trims the primitives of one group to clip. Rounded rects
-// and text are intersected with the clip and dropped once nothing is left;
-// circles survive only while they lie wholly inside it. Clipping is what keeps
-// scrolled cards, columns, and scroll indicators from painting outside the
-// viewport they belong to.
+// are intersected with the clip and dropped once nothing is left; text and
+// circles survive only while they lie wholly inside clip so hosts never re-align
+// a partially clipped label or bleed glyphs across viewport edges.
 func clipKanbanCommands(commands []DrawCommand, clip Rect) []DrawCommand {
 	if clip.Width <= 0 || clip.Height <= 0 {
 		return nil
@@ -984,12 +1013,20 @@ func clipKanbanCommands(commands []DrawCommand, clip Rect) []DrawCommand {
 	out := make([]DrawCommand, 0, len(commands))
 	for _, command := range commands {
 		switch command.Kind {
-		case DrawRoundRect, DrawText:
+		case DrawRoundRect:
 			clipped, ok := intersectRect(command.Rect, clip)
 			if !ok {
 				continue
 			}
 			command.Rect = clipped
+			out = append(out, command)
+		case DrawText:
+			if command.Rect.Width <= 0 || command.Rect.Height <= 0 {
+				continue
+			}
+			if command.Rect.X < clip.X || command.Rect.Y < clip.Y || command.Rect.Right() > clip.Right() || command.Rect.Bottom() > clip.Bottom() {
+				continue
+			}
 			out = append(out, command)
 		case DrawCircle:
 			box := Rect{

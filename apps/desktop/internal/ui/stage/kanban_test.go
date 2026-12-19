@@ -1093,3 +1093,58 @@ func TestKanbanRenderWithoutBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestKanbanReviewRegressions(t *testing.T) {
+	// 1. Empty board never accumulates horizontal scroll or handles arrow scroll keys.
+	empty := NewKanbanView()
+	empty.SetBounds(Rect{Width: 680, Height: 640})
+	if empty.MaxScrollX() != 0 {
+		t.Fatalf("empty board MaxScrollX = %v, want 0", empty.MaxScrollX())
+	}
+	if out := empty.Key("right"); out.Handled || out.Changed {
+		t.Fatalf("empty board Key(right) = %+v, want unhandled", out)
+	}
+	if empty.ScrollX() != 0 {
+		t.Fatalf("empty board ScrollX = %v, want 0", empty.ScrollX())
+	}
+
+	// 2. Partially clipped text commands are dropped rather than shrunk and re-aligned.
+	scrolled := NewKanbanView()
+	scrolled.SetBounds(Rect{Width: 680, Height: 640})
+	scrolled.Apply(kanbanDeepColumnItems(protocol.WorkStatusOpen, 12))
+	scrolled.ScrollHorizontal(100)
+	scrolled.ScrollColumn(protocol.WorkStatusOpen, 25)
+	cmds := scrolled.Render(0)
+	assertCommandGeometry(t, cmds, Rect{Width: 680, Height: 640})
+	for _, cmd := range cmds {
+		if cmd.Kind != DrawText {
+			continue
+		}
+		if cmd.Rect.Height < cmd.FontSize {
+			t.Fatalf("text command %q (%q) has clipped height %v < fontSize %v", cmd.Tag, cmd.Text, cmd.Rect.Height, cmd.FontSize)
+		}
+	}
+
+	// 3. Very short canvases never emit negative-Y scrollbars or out-of-column chrome.
+	for _, h := range []float64{10, 40, 70} {
+		shortBounds := Rect{Width: 680, Height: h}
+		shortView := NewKanbanView()
+		shortView.SetBounds(shortBounds)
+		shortView.Apply(testWorkItems())
+		shortCmds := shortView.Render(0)
+		assertCommandGeometry(t, shortCmds, shortBounds)
+	}
+
+	// 4. Hiding a scrolled column clears its residual scroll state.
+	filtered := NewKanbanView()
+	filtered.SetBounds(Rect{Width: 680, Height: 640})
+	filtered.Apply(kanbanDeepColumnItems(protocol.WorkStatusInProgress, 16))
+	if !filtered.ScrollColumn(protocol.WorkStatusInProgress, 100) {
+		t.Fatal("expected in_progress column to scroll")
+	}
+	filtered.ToggleStatusFilter(protocol.WorkStatusOpen)
+	if filtered.ScrollY(protocol.WorkStatusInProgress) != 0 || filtered.MaxScrollY(protocol.WorkStatusInProgress) != 0 {
+		t.Fatalf("hidden column retained scroll state: scrollY=%v maxScrollY=%v",
+			filtered.ScrollY(protocol.WorkStatusInProgress), filtered.MaxScrollY(protocol.WorkStatusInProgress))
+	}
+}
