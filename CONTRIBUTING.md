@@ -99,6 +99,7 @@ bash scripts/check.sh             # gofmt, go vet, module dependency direction, 
 bash scripts/test.sh              # CGO_ENABLED=0 unit tests across all six modules
 bash scripts/verify.sh            # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
 bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build + checksum + host smoke check
+bash scripts/release-smoke.sh     # CGO_ENABLED=0 build and version/status smoke check for all 7 release CLIs
 ```
 
 `scripts/verify.sh` is the full release gate. Pass stage names when iterating on a single area:
@@ -111,6 +112,8 @@ bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build
 | `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
 
 `scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 21 binaries/archives and SHA-256 checksums, and runs host smoke checks on the 7 host binaries when the host matches a release platform, without creating tags or publishing a release.
+
+`scripts/release-smoke.sh` builds all 7 release CLIs (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`) with `CGO_ENABLED=0` in an isolated temporary directory and executes their version/status commands on the current host.
 
 Optional environment-gated real provider CLI ACP smoke probes (`honeycomb/internal/acp`):
 
@@ -131,8 +134,23 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `standalone-isolation`, `cross-build`, and `release-snapshot` jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
+CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `standalone-isolation`, `cross-build`, `release-snapshot`, and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
 
-## 6. Changing This Document
+## 6. Release Process
+
+- **Tag-triggered draft workflow (`.github/workflows/release.yml`)**: triggers **only** when a root `v*` tag is pushed. Independent Go submodule tags (`hivework/v*`, `workbee/v*`, `honeycomb/v*`) do not trigger this workflow.
+- **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release job.
+- **Mandatory release gates**: `.github/workflows/release.yml` runs `bash scripts/verify.sh` and `bash scripts/release-snapshot.sh` before executing `goreleaser release --clean`.
+- **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 21 `.tar.gz` archives (7 binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
+
+### `v0.1.0` Pre-Release Checklist
+
+1. `main` CI is green across every job, including the `host-smoke` matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+2. `bash scripts/verify.sh` passes locally (`check`, `race`, `isolation`, `cross-build`).
+3. `bash scripts/release-snapshot.sh` passes locally.
+4. `CHANGELOG.md`, `README.md`, and `README.zh-TW.md` are up to date and aligned with current verification scope and known limitations.
+5. After pushing the approved root `v0.1.0` tag, inspect the generated **draft** GitHub Release to verify all 21 `.tar.gz` archives, `honeycomb_<version>_checksums.txt`, and rendered release notes before publishing.
+
+## 7. Changing This Document
 
 These standards are part of the product contract. Changes go through the same feature-branch, review, and green-CI path as code, and must keep `scripts/check.sh` and `.github/workflows/ci.yml` aligned with the rules written here.

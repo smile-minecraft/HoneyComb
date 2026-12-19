@@ -158,6 +158,9 @@ bash scripts/test.sh
 
 # 3. 完整驗證閘門（亦可指定單一階段：check | race | isolation | cross-build）
 bash scripts/verify.sh
+
+# 4. 於目前平台以 CGO_ENABLED=0 建置 7 支發版 CLI 並執行版本／狀態 smoke 驗證
+bash scripts/release-smoke.sh
 ```
 
 [`scripts/verify.sh`](./scripts/verify.sh) 各階段說明：
@@ -168,6 +171,8 @@ bash scripts/verify.sh
 | `race` | 對全六個模組執行 `CGO_ENABLED=1 go test -race` |
 | `isolation` | 以 `GOWORK=off CGO_ENABLED=0` 建置並測試 `pkg/protocol`、`hivework` 與 `workbee`（透過暫存 `-modfile` 連結本機 `pkg/protocol`，不污染追蹤中的 `go.mod`） |
 | `cross-build` | 以 `CGO_ENABLED=0` 交叉編譯 `darwin/arm64`、`linux/amd64` 與 `windows/amd64` |
+
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) 在每次推送或 PR 至 `main` 時執行六個工作：`check`、`test`、`standalone-isolation`、`cross-build`、`release-snapshot`，以及涵蓋三個 runner（`ubuntu-latest`、`macos-latest`、`windows-latest`）執行 `bash scripts/release-smoke.sh` 的 `host-smoke` 矩陣。
 
 ### 環境變數控制的真實 CLI ACP Smoke 測試
 
@@ -190,30 +195,41 @@ HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/intern
 
 ---
 
-## 發版流程（目前僅本地 Snapshot 驗證）
+## 發版流程
 
 [`.goreleaser.yaml`](./.goreleaser.yaml) 定義了以 `CGO_ENABLED=0` 建置 7 支執行檔（`hivework`、`workbee`、`honeycombd`、`hc`、`honeycomb-desktop`、`honeycomb-studio`、`honeycomb-mobile`）跨 3 個平台（`darwin/arm64`、`linux/amd64`、`windows/amd64`）的產出矩陣，共 21 份 `.tar.gz` 壓縮檔與 `honeycomb_<version>_checksums.txt`（`sha256`）。
 
-執行本機發版預檢（不建立 tag、不發佈）：
+執行本機發版預檢與主機 smoke 驗證（不建立 tag、不發佈）：
 
 ```sh
+# 驗證 .goreleaser.yaml、21 份 snapshot 壓縮檔、SHA-256 校驗碼與本機執行檔
 bash scripts/release-snapshot.sh
+
+# 於目前平台以 CGO_ENABLED=0 建置 7 支發版 CLI 並執行版本／狀態 smoke 驗證
+bash scripts/release-smoke.sh
 ```
 
-[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) 會執行 `goreleaser check`、於隔離暫存目錄執行 `goreleaser release --snapshot --clean --skip=publish`、逐一檢查 21 份執行檔／壓縮檔／SHA-256 校驗碼，並在本機對應平台上對 7 支執行檔執行非互動式 smoke 檢查；CI 亦於 `release-snapshot` job 執行相同流程。
+[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) 會執行 `goreleaser check`、於隔離暫存目錄執行 `goreleaser release --snapshot --clean --skip=publish`、逐一檢查 21 份執行檔／壓縮檔／SHA-256 校驗碼，並在本機對應平台上對 7 支執行檔執行非互動式 smoke 檢查；`scripts/release-smoke.sh` 則在暫存目錄以 `CGO_ENABLED=0` 建置 7 支發版 CLI 並於目前主機執行版本／狀態指令驗證。CI 會同時執行 `release-snapshot` 與三平台 `host-smoke` 矩陣（`ubuntu-latest`、`macos-latest`、`windows-latest`）。
+
+**Draft Release 自動化流程**（`.github/workflows/release.yml`）：
+
+1. **僅在推送根目錄 `v*` tag 時觸發**（獨立 Go 子模組 tag 如 `hivework/v*`、`workbee/v*`、`honeycomb/v*` **不會**觸發此 workflow）。
+2. 先執行 `bash scripts/verify.sh` 與 `bash scripts/release-snapshot.sh` 通過完整發版前驗證。
+3. 執行 `goreleaser release --clean`（預設僅具讀取權限，僅 release job 取得 `contents: write`）建立 **draft** GitHub Release，附上 21 份 `.tar.gz` 壓縮檔與 `honeycomb_<version>_checksums.txt`。
+4. 須經人工審核 draft release 的封存檔、校驗碼與發版說明後才可正式發佈。
 
 **Tag 命名規範**（詳見 [`.goreleaser.yaml`](./.goreleaser.yaml)）：
 
-- 根專案發版 tag：`v*`（由 GoReleaser 建置全部 7 支執行檔並建立 GitHub Release 草稿）。
-- 獨立 Go 子模組 tag：`hivework/v*`、`workbee/v*`、`honeycomb/v*`。
+- 根專案發版 tag：`v*`（觸發 `.github/workflows/release.yml` 建置全部 7 支執行檔並建立 GitHub Release 草稿）。
+- 獨立 Go 子模組 tag：`hivework/v*`、`workbee/v*`、`honeycomb/v*`（不會觸發 `.github/workflows/release.yml`）。
 
-> **目前發版狀態**：現階段僅完成本地與 CI 的 GoReleaser **snapshot** 驗證；**尚未推送任何 git tag、尚未建立 GitHub Release，也未對外發佈或部署上線。**
+> **目前發版狀態**：發版自動化（`.github/workflows/release.yml`）、三平台 CLI host smoke CI 與 [v0.1.0 發版說明](./CHANGELOG.md) 皆已就緒並完成建置鏈路驗證；但**尚未推送 `v0.1.0` git tag、尚未建立或發佈 GitHub Release，也未對外發佈或部署上線。** 完整條目與限制請參閱 [`CHANGELOG.md`](./CHANGELOG.md)。
 
 ---
 
 ## 已知限制
 
-- **實證平台與裝置驗證**：目前所有本機實機驗證皆於 **macOS `arm64`** 執行。**Linux、Windows、iOS 與 Android 均未進行實機、VM、模擬器（Simulator／Emulator）驗證**，僅以 `CGO_ENABLED=0` 交叉編譯、單元測試與 MyGo `ui.NewTester`／`-render` 無視窗畫面測試覆蓋。
+- **實證平台與裝置驗證**：互動式桌面端實機驗證僅於 **macOS `arm64`** 執行。CI 的 `host-smoke` 矩陣會在 `ubuntu-latest`、`macos-latest` 與 `windows-latest` runner 上實際執行 `bash scripts/release-smoke.sh`，驗證 7 支 CLI 執行檔的建置與版本／狀態指令；但 **Linux 與 Windows GUI 執行行為，以及 iOS 與 Android 手機端打包仍未進行實機、VM 或模擬器（Simulator／Emulator）驗證**，僅以 `CGO_ENABLED=0` 交叉編譯、單元測試與 MyGo `ui.NewTester`／`-render` 無視窗畫面測試覆蓋。
 - **Bot 閘道測試範圍**：Discord 與 Telegram 適配器目前僅以**本機 HTTP／WebSocket 協議替身**（涵蓋訊息發送、Forum Topic、審批卡片按鈕回呼，以及透過 `HONEYCOMB_TELEGRAM_API_URL` 指定本機 Bot API 伺服器）進行整合驗證，尚未以真實憑證連線外部 Discord／Telegram 線上服務。
 - **ACP Smoke 探測範圍**：`TestRealProviderCLISmoke` 受環境變數 gate 控制；本機實測僅 `opencode` 單跑 prompt 通過，完整多代理測試會觸及 15 秒逾時上限，其餘 CLI（`claude`、`pi`、`codex`、`antigravity`）因本機未安裝或逾時而略過。
 - **行動伴侶端狀態回寫與儲存**：依 [`apps/mobile/cmd/honeycomb-companion/README.md`](./apps/mobile/cmd/honeycomb-companion/README.md) 所記，目前同意／駁回／Kill Switch 操作會寫入本機控制器並觸發宿主 hook（僅記錄 log），尚未建立回傳指令至 `honeycombd` 的回寫通道；配對密鑰僅存於記憶體（未實作 Keychain／Keystore 持久化）；`bots` 頁籤需由宿主透過 `BotsState.ApplyBots` 注入資料。
@@ -222,6 +238,7 @@ bash scripts/release-snapshot.sh
 
 ## 貢獻與文件導覽
 
+- [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)
 - [行動伴侶端宿主說明（honeycomb-companion README）](./apps/mobile/cmd/honeycomb-companion/README.md)
 - [授權條款（MIT）](./LICENSE)
