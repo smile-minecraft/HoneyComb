@@ -416,3 +416,18 @@ func (c *Controller) bellSlot(rect Rect) Slot {
 	}
 	return slot
 }
+
+// SetProjects replaces the project slots, as when honeycombd registers or
+// removes a project. The active project stays active while it still exists;
+// otherwise the first slot becomes active.
+func (c *Controller) SetProjects(projects []ProjectSlot) error {
+	next, err := NewController(projects)
+	if err != nil {
+		return err
+	}
+	c.projects = next.projects
+	if !c.hasProject(c.activeProjectID) {
+		c.activeProjectID = next.activeProjectID
+	}
+	return nil
+}

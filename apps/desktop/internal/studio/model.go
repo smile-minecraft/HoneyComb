@@ -17,6 +17,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
 
 // Default window geometry of the Studio window in DIPs.
@@ -50,6 +51,23 @@ type Model struct {
 	files *deckBuffers
 	// onAppearance tells the host window whether the active theme is dark.
 	onAppearance func(dark bool)
+
+	// mode says whether a daemon drives the window or the demo workspace.
+	mode DataMode
+	// live is the daemon link and the last snapshot it delivered.
+	live *liveState
+	// post runs a function on the main thread; it is set once the view mounts.
+	post func(func())
+	// prRunner runs gh for the pull request panel.
+	prRunner workspaceRunner
+	// ws is the real project data behind the deck.
+	ws *workspaceState
+	// term is the deck's native terminal, made when its tab first opens.
+	term *terminalSession
+	// pluginSurfaces holds the rendered plugin surfaces of the deck.
+	pluginSurfaces map[string]*pluginSurface
+	// themeImport mirrors the theme import path field of the settings panel.
+	themeImport *ui.Signal[string]
 }
 
 // NewModel wraps a shell and the demo workspace it was loaded with.
@@ -69,6 +87,12 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		paletteOpen:  ui.NewSignal(false),
 		paletteQuery: ui.NewSignal(""),
 		botQuery:     ui.NewSignal(""),
+		mode:         ModeDemo,
+		live:         &liveState{},
+		ws:           &workspaceState{},
+		themeImport:  ui.NewSignal(""),
+
+		pluginSurfaces: map[string]*pluginSurface{},
 	}
 	pal, err := m.resolvePalette()
 	if err != nil {
@@ -108,11 +132,16 @@ func (m *Model) resolvePalette() (*Palette, error) {
 // act runs one shell action, records its error and refreshes every binding
 // that reads the shell. It is the only way views change shell state.
 func (m *Model) act(action func() error) {
+	theme := m.shell.Themes().Active().ID
 	err := action()
 	if err != nil {
 		m.status.Set(err.Error())
 	} else {
 		m.status.Set("")
+	}
+	m.syncSelection()
+	if m.shell.Themes().Active().ID != theme {
+		m.syncThemeToDaemon()
 	}
 	m.refresh()
 }
@@ -140,7 +169,7 @@ func (m *Model) read() *app.Shell {
 // shell's palette index: picking a session or a bot, and switching projects.
 func (m *Model) registerStudioCommands() {
 	index := m.shell.Index()
-	for _, session := range m.demo.Sessions {
+	for _, session := range m.shell.Sessions() {
 		id := session.ID
 		_ = index.Register(app.Command{
 			ID: "studio.session." + id, Title: "Open Session: " + session.Title, Category: "Sessions",
@@ -150,7 +179,7 @@ func (m *Model) registerStudioCommands() {
 			},
 		})
 	}
-	for _, bot := range m.demo.Bots {
+	for _, bot := range m.shell.Bots() {
 		id := bot.ID
 		_ = index.Register(app.Command{
 			ID: "studio.bot." + id, Title: "Message Bot: " + bot.Title, Category: "Bots",
@@ -165,7 +194,7 @@ func (m *Model) registerStudioCommands() {
 			},
 		})
 	}
-	for _, project := range m.demo.Projects {
+	for _, project := range m.shell.Rail().Projects() {
 		id := project.ID
 		_ = index.Register(app.Command{
 			ID: "studio.project." + id, Title: "Switch Project: " + project.Name, Category: "Projects",
@@ -202,3 +231,6 @@ func initials(name string) string {
 	}
 	return strings.ToUpper(string(out))
 }
+
+// workspaceRunner runs one command for the deck's pull request panel.
+type workspaceRunner = workspace.Runner

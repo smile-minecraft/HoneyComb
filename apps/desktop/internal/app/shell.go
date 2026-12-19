@@ -100,6 +100,10 @@ type Shell struct {
 	pendingReview   int
 	daemon          DaemonClient
 	daemonConnected bool
+	imported        []ImportedTheme
+	sessions        []sidebar.Session
+	bots            []sidebar.BotDM
+	livePlugins     []protocol.PluginManifest
 }
 
 // NewShell assembles the four column Studio shell.
@@ -113,15 +117,23 @@ func NewShell(opts Options) (*Shell, error) {
 		return nil, err
 	}
 	registry := opts.Registry
+	importEntries, imported := importedEntries(cfg.Settings.ImportedThemes)
 	if registry == nil {
+		entries := append(append([]theme.ThemeEntry(nil), opts.ThemeEntries...), importEntries...)
+		initial := cfg.Settings.ThemeID
+		if !themeListed(initial, entries) {
+			initial = ""
+		}
 		registry, err = theme.NewRegistry(theme.RegistryOptions{
-			Entries:             opts.ThemeEntries,
-			InitialThemeID:      cfg.Settings.ThemeID,
+			Entries:             entries,
+			InitialThemeID:      initial,
 			PreserveHoneyAccent: cfg.Settings.PreserveHoneyAccent,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("app: build theme registry: %w", err)
 		}
+	} else {
+		imported = nil
 	}
 	settings, err := NewSettingsController(registry, opts.Plugins, cfg.Settings, now)
 	if err != nil {
@@ -141,6 +153,9 @@ func NewShell(opts Options) (*Shell, error) {
 		keymap:        DefaultKeymap(),
 		platform:      platform,
 		daemon:        opts.Daemon,
+		imported:      imported,
+		sessions:      append([]sidebar.Session(nil), opts.Sessions...),
+		bots:          append([]sidebar.BotDM(nil), opts.Bots...),
 	}
 	if err := shell.buildPanes(opts); err != nil {
 		return nil, err
@@ -418,6 +433,7 @@ func (s *Shell) persist() error {
 	s.cfg.Layout.UsageExpanded = s.usage.Expanded()
 	s.cfg.Layout.StageView = string(s.stage.View())
 	s.cfg.Settings = s.settings.Settings()
+	s.cfg.Settings.ImportedThemes = append([]ImportedTheme(nil), s.imported...)
 	s.cfg = s.cfg.normalize()
 	if strings.TrimSpace(s.cfgPath) == "" {
 		return nil

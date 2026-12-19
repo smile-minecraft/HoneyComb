@@ -415,3 +415,23 @@ func (f *FilesState) toggleDir(node *FileNode) FileAction {
 	f.expanded[node.Path] = true
 	return FileAction{Kind: FileActionToggleDir, Path: node.Path, Expanded: true}
 }
+
+// Reload replaces the file tree like Load, but keeps every expanded directory
+// and the selection that still exist, so a refresh after the files changed on
+// disk does not collapse what the user opened.
+func (f *FilesState) Reload(entries []FileEntry) error {
+	expanded, selected, preview := f.expanded, f.selected, f.preview
+	if err := f.Load(entries); err != nil {
+		return err
+	}
+	for path, open := range expanded {
+		if node, ok := f.index[path]; ok && open && node.IsDir {
+			f.expanded[path] = true
+		}
+	}
+	if _, ok := f.index[selected]; ok {
+		f.selected = selected
+		f.preview = preview
+	}
+	return nil
+}

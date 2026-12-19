@@ -1,0 +1,557 @@
+package studio
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// DataMode says where the window's data comes from.
+type DataMode string
+
+const (
+	// ModeLive is a window driven by a connected honeycombd.
+	ModeLive DataMode = "live"
+	// ModeDemo is the built-in sample workspace, used while no daemon runs.
+	ModeDemo DataMode = "demo"
+)
+
+// Options open a Studio window over a daemon or over the demo workspace.
+type Options struct {
+	// Now is the clock; nil selects time.Now.
+	Now func() time.Time
+	// Platform selects the menu flavour.
+	Platform app.Platform
+	// Link is the connected daemon; nil opens the demo workspace.
+	Link *daemonlink.Link
+	// Snapshot is a snapshot already read over Link; nil reads one.
+	Snapshot *daemonlink.Snapshot
+	// DemoReason tells the demo banner why no daemon is connected.
+	DemoReason string
+	// Root is the project root the deck shows in demo mode; empty keeps the
+	// demo files. In live mode the active project's root wins.
+	Root string
+	// ConfigPath persists the layout and settings; empty keeps them in memory.
+	ConfigPath string
+	// PRRunner runs gh for the pull request panel; nil runs the local gh.
+	PRRunner workspace.Runner
+}
+
+// liveState is what a window keeps about its daemon.
+type liveState struct {
+	mu       sync.Mutex
+	link     *daemonlink.Link
+	snapshot daemonlink.Snapshot
+	lastSeq  int64
+	cancel   context.CancelFunc
+	started  bool
+	reason   string
+	project  string
+	session  string
+	reloads  int
+}
+
+// themeAliases maps the daemon's theme catalog onto Studio themes.
+var themeAliases = map[string]string{
+	"honeycomb-dark":     theme.PresetMidnightPlumDarkID,
+	"honeycomb-light":    theme.PresetDaylightHoneycombID,
+	"honeycomb-contrast": theme.PresetHoneycombContrastID,
+}
+
+// daemonThemeFor maps a Studio theme back to the daemon catalog.
+func daemonThemeFor(studioID string) (string, bool) {
+	for daemonID, id := range themeAliases {
+		if id == studioID {
+			return daemonID, true
+		}
+	}
+	return "", false
+}
+
+// Open builds a window model. With a link it loads the daemon's read models
+// and becomes a live window; without one it opens the demo workspace and says
+// so on screen.
+func Open(ctx context.Context, opts Options) (*Model, error) {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Link == nil {
+		model, err := NewDemoModel(opts.Now, opts.Platform)
+		if err != nil {
+			return nil, err
+		}
+		model.live.reason = opts.DemoReason
+		if model.live.reason == "" {
+			model.live.reason = "honeycombd is not connected"
+		}
+		model.prRunner = opts.PRRunner
+		if opts.Root != "" {
+			model.setRoot(opts.Root)
+		}
+		return model, nil
+	}
+	snap := daemonlink.Snapshot{}
+	if opts.Snapshot != nil {
+		snap = *opts.Snapshot
+	} else {
+		loaded, err := opts.Link.Load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		snap = loaded
+	}
+	last, err := opts.Link.LastSeq(ctx)
+	if err != nil && !daemonlink.IsMethodNotFound(err) {
+		return nil, err
+	}
+	cfg := app.DefaultConfig()
+	cfg.Layout.WindowWidth = DefaultWindowWidth
+	cfg.Layout.WindowHeight = DefaultWindowHeight
+	if id, ok := themeAliases[snap.Theme.ID]; ok {
+		cfg.Settings.ThemeID = id
+	}
+	ws := snap.Workspace()
+	shell, err := app.NewShell(app.Options{
+		Config: cfg, ConfigPath: opts.ConfigPath, Projects: ws.Projects, Sessions: ws.Sessions, Bots: ws.Bots,
+		Platform: opts.Platform, Now: opts.Now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("studio: assemble live shell: %w", err)
+	}
+	model, err := NewModel(shell, Demo{}, opts.Now)
+	if err != nil {
+		return nil, err
+	}
+	model.mode = ModeLive
+	model.prRunner = opts.PRRunner
+	model.live.link = opts.Link
+	model.live.lastSeq = last
+	if err := model.applySnapshot(snap); err != nil {
+		return nil, err
+	}
+	model.loadActiveSession()
+	return model, nil
+}
+
+// Mode reports where the window's data comes from.
+func (m *Model) Mode() DataMode { return m.mode }
+
+// ModeDetail describes the data source: the daemon endpoint, or why the
+// window runs on the demo workspace.
+func (m *Model) ModeDetail() string {
+	if m.mode == ModeLive && m.live.link != nil {
+		return "honeycombd " + m.live.snapshot.Health.Version + " at " + m.live.link.Endpoint()
+	}
+	return m.live.reason
+}
+
+// Snapshot reports the last daemon snapshot the window applied.
+func (m *Model) Snapshot() daemonlink.Snapshot {
+	m.live.mu.Lock()
+	defer m.live.mu.Unlock()
+	return m.live.snapshot
+}
+
+// LiveReloads reports how many event-driven reloads the window applied.
+func (m *Model) LiveReloads() int {
+	m.live.mu.Lock()
+	defer m.live.mu.Unlock()
+	return m.live.reloads
+}
+
+// applySnapshot feeds one daemon snapshot into the shell. It keeps every
+// selection, so an update arriving while the user works changes only data.
+func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
+	m.live.mu.Lock()
+	m.live.snapshot = snap
+	m.live.mu.Unlock()
+	if err := m.shell.ReplaceWorkspace(snap.Workspace()); err != nil {
+		return err
+	}
+	if m.shell.Rail().ActiveProjectID() == "" && len(snap.Projects) > 0 {
+		if _, err := m.shell.SelectProject(snap.Projects[0].ID); err != nil {
+			return err
+		}
+	}
+	m.applyProjectData()
+	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
+		return err
+	}
+	m.registerStudioCommands()
+	return nil
+}
+
+// validBadge stamps a zero badge so it validates.
+func validBadge(state protocol.NotificationBadgeState, now time.Time) protocol.NotificationBadgeState {
+	if state.UpdatedAt.IsZero() {
+		state.UpdatedAt = now.UTC()
+	}
+	return state
+}
+
+// applyProjectData shows the active project's work items, hex map and file
+// tree.
+func (m *Model) applyProjectData() {
+	if m.mode != ModeLive {
+		return
+	}
+	snap := m.Snapshot()
+	project := m.shell.Rail().ActiveProjectID()
+	m.shell.ApplyWorkItems(daemonlink.WorkItems(snap.Work, project))
+	if hex, ok := daemonlink.HexMap(snap.Work, project, m.now()); ok {
+		m.shell.ApplyHexMapSnapshot(hex)
+	} else {
+		m.shell.ApplyHexMapSnapshot(protocol.PlanHexMapSnapshot{ProjectID: project})
+	}
+	if project != m.live.project {
+		m.live.project = project
+		if root := snap.ProjectRoot(project); root != "" {
+			m.setRoot(root)
+		}
+	}
+}
+
+// syncSelection follows a project or session the user picked: a new project
+// shows its work and files, a new session loads its own transcript.
+func (m *Model) syncSelection() {
+	if m.mode == ModeLive && m.shell.Rail().ActiveProjectID() != m.live.project {
+		m.applyProjectData()
+	}
+	selected := m.shell.Sidebar().SelectedID()
+	if selected != m.live.session {
+		m.loadActiveSession()
+	}
+}
+
+// selectedSession reports the selected sidebar session, if one is.
+func (m *Model) selectedSession() (sidebar.Session, bool) {
+	id := m.shell.Sidebar().SelectedID()
+	for _, session := range m.shell.Sessions() {
+		if session.ID == id {
+			return session, true
+		}
+	}
+	return sidebar.Session{}, false
+}
+
+// loadActiveSession shows the transcript of the selected session: the
+// daemon's messages in live mode, the demo messages of that session in demo
+// mode. Another session's messages never leak into it.
+func (m *Model) loadActiveSession() {
+	id := m.shell.Sidebar().SelectedID()
+	m.live.session = id
+	conversation := m.shell.Stage().Conversation()
+	if m.mode != ModeLive {
+		if len(m.demo.Sessions) == 0 {
+			return
+		}
+		show := id
+		if !m.isSession(show) {
+			show = m.demo.Sessions[0].ID
+		}
+		conversation.Clear()
+		for _, message := range m.demo.Messages {
+			if message.SessionID == show {
+				conversation.AppendMessage(message)
+			}
+		}
+		for _, group := range m.demo.WorkGroups {
+			if group.SessionID == show {
+				m.shell.Stage().UpsertWorkGroup(group)
+			}
+		}
+		return
+	}
+	conversation.Clear()
+	if _, ok := m.selectedSession(); !ok {
+		return
+	}
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		messages, err := link.Messages(ctx, id)
+		usage, hasUsage, usageErr := link.Usage(ctx, id)
+		return func() {
+			if m.live.session != id {
+				return
+			}
+			if err != nil {
+				m.status.Set("Could not load the session: " + err.Error())
+				return
+			}
+			conversation := m.shell.Stage().Conversation()
+			conversation.Clear()
+			for _, message := range daemonlink.Messages(messages) {
+				conversation.AppendMessage(message)
+			}
+			if usageErr == nil && hasUsage {
+				_ = m.shell.ApplyUsageSnapshot(usage)
+			}
+			m.refresh()
+		}
+	})
+}
+
+// isSession reports whether id names a sidebar session.
+func (m *Model) isSession(id string) bool {
+	for _, session := range m.shell.Sessions() {
+		if session.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// sendMessage delivers what the composer sent. A live window posts it to the
+// selected session on the daemon, which stores and broadcasts it; the demo
+// window shows it locally.
+func (m *Model) sendMessage(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if m.mode != ModeLive {
+		conversation := m.shell.Stage().Conversation()
+		conversation.AppendMessage(stage.BotMessage{
+			ID:        fmt.Sprintf("local-%d", len(conversation.Entries())+1),
+			SessionID: m.shell.Sidebar().SelectedID(),
+			Author:    "You",
+			Badge:     stage.BadgeApp,
+			Timestamp: m.now(),
+			Text:      text,
+		})
+		return
+	}
+	session, ok := m.selectedSession()
+	if !ok {
+		m.status.Set("Pick an agent session in the sidebar to send a message.")
+		return
+	}
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		message, err := link.Send(ctx, session.ID, text)
+		return func() {
+			if err != nil {
+				m.status.Set("Message not sent: " + err.Error())
+				m.refresh()
+				return
+			}
+			conversation := m.shell.Stage().Conversation()
+			if m.live.session == session.ID && !conversation.HasMessage(message.ID) {
+				conversation.AppendMessage(daemonlink.Message(message))
+			}
+			m.refresh()
+		}
+	})
+}
+
+// async runs work off the main thread and applies the function it returns on
+// the main thread. Without a mounted window, as in a headless render, it runs
+// inline.
+func (m *Model) async(work func() func()) {
+	post := m.post
+	if post == nil {
+		if apply := work(); apply != nil {
+			apply()
+		}
+		return
+	}
+	go func() {
+		apply := work()
+		if apply != nil {
+			post(apply)
+		}
+	}()
+}
+
+// startLive follows the daemon event stream once the window is mounted.
+// Events are coalesced: a burst of them reloads the read models once.
+func (m *Model) startLive(c *ui.Context) {
+	if m.mode != ModeLive || m.live.started || m.live.link == nil {
+		return
+	}
+	m.live.started = true
+	ctx, cancel := context.WithCancel(context.Background())
+	m.live.cancel = cancel
+	link := m.live.link
+	events := link.Subscribe(ctx, m.live.lastSeq)
+	go func() {
+		for {
+			var batch []daemonlink.Event
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-events:
+				if !ok {
+					return
+				}
+				batch = append(batch, ev)
+			}
+			timer := time.NewTimer(40 * time.Millisecond)
+		collect:
+			for {
+				select {
+				case ev, ok := <-events:
+					if !ok {
+						break collect
+					}
+					batch = append(batch, ev)
+				case <-timer.C:
+					break collect
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				}
+			}
+			timer.Stop()
+			loadCtx, loadCancel := context.WithTimeout(ctx, daemonlink.DefaultTimeout)
+			snap, err := link.Load(loadCtx)
+			loadCancel()
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+			c.Post(func() { m.applyEvents(batch, snap, err) })
+		}
+	}()
+}
+
+// applyEvents applies one coalesced batch of daemon events on the main thread.
+func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, err error) {
+	if err != nil {
+		m.status.Set("honeycombd update failed: " + err.Error())
+		return
+	}
+	m.live.mu.Lock()
+	m.live.reloads++
+	for _, ev := range batch {
+		if ev.Seq > m.live.lastSeq {
+			m.live.lastSeq = ev.Seq
+		}
+	}
+	m.live.mu.Unlock()
+	if err := m.applySnapshot(snap); err != nil {
+		m.status.Set(err.Error())
+	}
+	for _, ev := range batch {
+		switch ev.Type {
+		case "session.message":
+			m.appendLiveMessage(ev)
+		case "usage.reported":
+			if m.live.session != "" {
+				m.loadUsage(m.live.session)
+			}
+		case "theme.changed":
+			if id, ok := themeAliases[snap.Theme.ID]; ok && id != m.shell.Themes().Active().ID {
+				_, _ = m.shell.SelectTheme(id)
+			}
+		case "work.changed", "plugin.changed":
+			m.invalidateWorkspace()
+		}
+	}
+	m.refresh()
+}
+
+// appendLiveMessage appends a broadcast message to the open transcript.
+func (m *Model) appendLiveMessage(ev daemonlink.Event) {
+	var message daemonlink.SessionMessage
+	if err := decodeJSON(ev.Payload, &message); err != nil {
+		return
+	}
+	conversation := m.shell.Stage().Conversation()
+	if message.SessionID == m.live.session && !conversation.HasMessage(message.ID) {
+		conversation.AppendMessage(daemonlink.Message(message))
+	}
+}
+
+// loadUsage reads the usage snapshot of a session.
+func (m *Model) loadUsage(sessionID string) {
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		usage, ok, err := link.Usage(ctx, sessionID)
+		return func() {
+			if err == nil && ok {
+				_ = m.shell.ApplyUsageSnapshot(usage)
+				m.refresh()
+			}
+		}
+	})
+}
+
+// syncThemeToDaemon records a theme the user picked on the daemon, when the
+// daemon's catalog knows it.
+func (m *Model) syncThemeToDaemon() {
+	if m.mode != ModeLive || m.live.link == nil {
+		return
+	}
+	id, ok := daemonThemeFor(m.shell.Themes().Active().ID)
+	if !ok || id == m.Snapshot().Theme.ID {
+		return
+	}
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		_ = link.SetTheme(ctx, id)
+		return nil
+	})
+}
+
+// Close stops following the daemon and closes the terminal.
+func (m *Model) Close() {
+	if m.live.cancel != nil {
+		m.live.cancel()
+	}
+	m.closeTerminal()
+	if m.live.link != nil {
+		_ = m.live.link.Close()
+	}
+}
+
+// ShowView opens a stage view and selects the sidebar row that stands for
+// it, so a view picked on the command line and the sidebar agree.
+func (m *Model) ShowView(view stage.View) error {
+	switch view {
+	case stage.ViewHexMap:
+		if _, err := m.shell.SelectChannel(sidebar.ChannelHexMapID); err != nil {
+			return err
+		}
+	case stage.ViewKanban:
+		if _, err := m.shell.SelectChannel(sidebar.ChannelTaskBoardID); err != nil {
+			return err
+		}
+	case stage.ViewConversation:
+		if m.shell.Rail().Mode() != rail.ModeProject {
+			break
+		}
+		if sessions := m.shell.Sessions(); len(sessions) > 0 {
+			if _, err := m.shell.SelectChannel(sessions[0].ID); err != nil {
+				return err
+			}
+		}
+	}
+	if err := m.shell.SetStageView(view); err != nil {
+		return err
+	}
+	m.syncSelection()
+	m.refresh()
+	return nil
+}

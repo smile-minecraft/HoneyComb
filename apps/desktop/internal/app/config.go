@@ -48,6 +48,9 @@ type SettingsConfig struct {
 	PreserveHoneyAccent bool     `json:"preserveHoneyAccent"`
 	DisabledPlugins     []string `json:"disabledPlugins,omitempty"`
 	TrustedPlugins      []string `json:"trustedPlugins,omitempty"`
+	// ImportedThemes are the VS Code theme files imported from the settings
+	// panel; they are registered again on the next start.
+	ImportedThemes []ImportedTheme `json:"importedThemes,omitempty"`
 }
 
 // Config is the complete persisted shell configuration.

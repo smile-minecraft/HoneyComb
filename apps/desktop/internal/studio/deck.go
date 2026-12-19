@@ -9,14 +9,35 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
 
-// deckBuffers holds the texts the deck editor and diff viewer show.
+// deckBuffers holds the texts the deck editor and diff viewer show: the demo
+// texts, or files read from the project root on first use.
 type deckBuffers struct {
+	root     string
 	contents map[string]string
 	diffPath string
 	diffOld  string
 	diffNew  string
+	diffGen  uint64
+}
+
+// text reports the contents of one file, reading it from the project root
+// the first time it is shown.
+func (b *deckBuffers) text(path string) string {
+	if text, ok := b.contents[path]; ok {
+		return text
+	}
+	if b.root == "" {
+		return ""
+	}
+	text, err := workspace.ReadText(b.root, path)
+	if err != nil {
+		text = "// " + path + ": " + err.Error() + "\n"
+	}
+	b.contents[path] = text
+	return text
 }
 
 func newDeckBuffers(demo Demo) *deckBuffers {
@@ -29,7 +50,7 @@ func newDeckBuffers(demo Demo) *deckBuffers {
 
 // codeState makes a read-only editor over one file.
 func (b *deckBuffers) codeState(path string, theme *editor.Theme) *editor.State {
-	buf := editor.NewBuffer(b.contents[path])
+	buf := editor.NewBuffer(b.text(path))
 	buf.SetLanguage(editor.LanguageFor(path))
 	return &editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: path}
 }
@@ -377,19 +398,6 @@ func (m *Model) browserPane() {
 				}).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			})
 		})
-	})
-}
-
-// terminalPane draws the terminal surface's scrollback.
-func (m *Model) terminalPane() {
-	ui.ScrollView().Label("Terminal").Style(s.Grow(1), s.MinHeight(0), s.Padding(12), s.Background(m.tok("bgSurface"))).Children(func() {
-		ui.Text(func() string {
-			out := string(m.read().Deck().Terminal().Output())
-			if strings.TrimSpace(out) == "" {
-				return "workbee@honeycomb:~$ "
-			}
-			return out
-		}).Style(monoText, s.NoWrap(false), s.TextColor(m.tok("textPrimary")))
 	})
 }
 
