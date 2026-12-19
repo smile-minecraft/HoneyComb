@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -557,5 +558,45 @@ func TestSubscriptionMethodsStayOffTheAuthenticatedListener(t *testing.T) {
 		if remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is missing on the authenticated listener", method)
 		}
+	}
+}
+
+func TestConcurrentSubscriptionUpsertHasNoLostUpdates(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			id := fmt.Sprintf("plan-%02d", idx)
+			_, err := started.client.UpsertSubscription(testContext(t), client.SubscriptionUpsertParams{
+				ID:     id,
+				Name:   "Plan " + id,
+				Kind:   "openai",
+				APIKey: fmt.Sprintf("sk-test-concurrent-key-%02d", idx),
+				Models: []client.ModelInfo{{ID: "gpt-4o"}},
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent UpsertSubscription error: %v", err)
+	}
+	raw, err := started.client.Call(testContext(t), client.MethodSubscriptionsList, nil)
+	if err != nil {
+		t.Fatalf("subscriptions.list error: %v", err)
+	}
+	var plans []client.SubscriptionPlanInfo
+	if err := json.Unmarshal(raw, &plans); err != nil {
+		t.Fatalf("decode subscriptions.list: %v", err)
+	}
+	if len(plans) != workers {
+		t.Fatalf("stored %d plans after %d concurrent upserts, want %d (lost update detected)", len(plans), workers, workers)
 	}
 }

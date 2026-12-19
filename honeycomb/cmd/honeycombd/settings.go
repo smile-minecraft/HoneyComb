@@ -249,10 +249,24 @@ func (s *settingsStore) SetWorkBeeModel(model string) error {
 // failed write restores the previous state, so a caller never observes a change
 // the file does not hold.
 func (s *settingsStore) applySettings(mutate func(*settingsState)) error {
+	return s.Update(func(state *settingsState) error {
+		mutate(state)
+		return nil
+	})
+}
+
+// Update runs mutate against a fresh clone of the persisted state under s.mu
+// and atomically writes the result when mutate returns nil. Concurrent RPC
+// handlers use Update so read-modify-write sequences never suffer lost updates.
+func (s *settingsStore) Update(mutate func(*settingsState) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := cloneSettingsState(s.state)
-	mutate(&s.state)
+	next := cloneSettingsState(s.state)
+	if err := mutate(&next); err != nil {
+		return err
+	}
+	s.state = next
 	if err := s.persistLocked(); err != nil {
 		s.state = previous
 		return err

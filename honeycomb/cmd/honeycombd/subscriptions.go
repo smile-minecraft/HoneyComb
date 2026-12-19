@@ -294,7 +294,7 @@ func maskCredential(credential string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if len(trimmed) <= 8 {
+	if len(trimmed) <= 12 {
 		return "configured"
 	}
 	return trimmed[:3] + "..." + trimmed[len(trimmed)-4:]
@@ -506,15 +506,24 @@ func (d *Daemon) handleSubscriptionUpsert(_ context.Context, params json.RawMess
 	if id == "" {
 		return nil, invalidParams("id is required")
 	}
-	plans := d.settings.Subscriptions()
-	plan, err := subscriptionPlanFromUpsert(plans, id, p)
-	if err != nil {
-		return nil, invalidParams("%v", err)
-	}
-	if err := d.settings.SetSubscriptions(replaceStoredPlan(plans, plan)); err != nil {
+	var updated storedSubscriptionPlan
+	var rpcErr error
+	if err := d.settings.Update(func(state *settingsState) error {
+		plan, err := subscriptionPlanFromUpsert(state.Subscriptions, id, p)
+		if err != nil {
+			rpcErr = invalidParams("%v", err)
+			return rpcErr
+		}
+		state.Subscriptions = replaceStoredPlan(state.Subscriptions, plan)
+		updated = plan
+		return nil
+	}); err != nil {
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 		return nil, internalError(err)
 	}
-	info := subscriptionPlanInfo(plan)
+	info := subscriptionPlanInfo(updated)
 	d.publish(eventSubscriptionsChanged, info)
 	return info, nil
 }
@@ -543,11 +552,18 @@ func subscriptionPlanFromUpsert(plans []storedSubscriptionPlan, id string, p cli
 	if value := strings.TrimSpace(p.BaseURL); value != "" {
 		plan.BaseURL = value
 	}
-	if value := strings.TrimSpace(p.APIKey); value != "" {
-		plan.APIKey = value
-	}
-	if value := strings.TrimSpace(p.AccessToken); value != "" {
-		plan.AccessToken = value
+	newAPIKey := strings.TrimSpace(p.APIKey)
+	newAccessToken := strings.TrimSpace(p.AccessToken)
+	switch {
+	case newAPIKey != "" && newAccessToken != "":
+		plan.APIKey = newAPIKey
+		plan.AccessToken = newAccessToken
+	case newAPIKey != "":
+		plan.APIKey = newAPIKey
+		plan.AccessToken = ""
+	case newAccessToken != "":
+		plan.AccessToken = newAccessToken
+		plan.APIKey = ""
 	}
 	if len(p.ExtraHeaders) > 0 {
 		plan.ExtraHeaders = copyStringMap(p.ExtraHeaders)
@@ -612,14 +628,18 @@ func (d *Daemon) handleSubscriptionImport(_ context.Context, params json.RawMess
 		}
 		normalized = append(normalized, checked)
 	}
-	plans := d.settings.Subscriptions()
-	for _, plan := range normalized {
-		plans = replaceStoredPlan(plans, plan)
-	}
-	if err := d.settings.SetSubscriptions(plans); err != nil {
+	var out []client.SubscriptionPlanInfo
+	if err := d.settings.Update(func(state *settingsState) error {
+		plans := state.Subscriptions
+		for _, plan := range normalized {
+			plans = replaceStoredPlan(plans, plan)
+		}
+		state.Subscriptions = plans
+		out = subscriptionPlanInfos(plans)
+		return nil
+	}); err != nil {
 		return nil, internalError(err)
 	}
-	out := subscriptionPlanInfos(plans)
 	d.publish(eventSubscriptionsChanged, out)
 	return out, nil
 }
@@ -637,27 +657,40 @@ func (d *Daemon) handleSubscriptionDelete(_ context.Context, params json.RawMess
 	if id == "" {
 		return nil, invalidParams("id is required")
 	}
-	plans := d.settings.Subscriptions()
-	index, ok := findStoredPlan(plans, id)
-	if !ok {
-		return nil, notFound("subscription %q is not stored", id)
-	}
-	remaining := append(cloneStoredPlans(plans[:index]), cloneStoredPlans(plans[index+1:])...)
-	selection := d.settings.WorkBeeModel()
-	next := selection
-	state := workBeeModelState(remaining, selection)
-	if selection != "" && state.PlanID == "" {
-		next = ""
-		state = client.WorkBeeModelState{}
-	}
-	if err := d.settings.SetSubscriptionsAndModel(remaining, next); err != nil {
+	var (
+		prevSelection string
+		nextSelection string
+		modelState    client.WorkBeeModelState
+		rpcErr        error
+	)
+	if err := d.settings.Update(func(state *settingsState) error {
+		index, ok := findStoredPlan(state.Subscriptions, id)
+		if !ok {
+			rpcErr = notFound("subscription %q is not stored", id)
+			return rpcErr
+		}
+		remaining := append(cloneStoredPlans(state.Subscriptions[:index]), cloneStoredPlans(state.Subscriptions[index+1:])...)
+		prevSelection = strings.TrimSpace(state.WorkBeeModel)
+		nextSelection = prevSelection
+		modelState = workBeeModelState(remaining, prevSelection)
+		if prevSelection != "" && modelState.PlanID == "" {
+			nextSelection = ""
+			modelState = client.WorkBeeModelState{}
+		}
+		state.Subscriptions = remaining
+		state.WorkBeeModel = nextSelection
+		return nil
+	}); err != nil {
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 		return nil, internalError(err)
 	}
 	d.publish(eventSubscriptionsChanged, map[string]any{"deleted": id})
-	if next != selection {
-		d.publish(eventWorkBeeModelChanged, state)
+	if nextSelection != prevSelection {
+		d.publish(eventWorkBeeModelChanged, modelState)
 	}
-	return client.SubscriptionDeleteResult{OK: true, ID: id, WorkBeeModel: next}, nil
+	return client.SubscriptionDeleteResult{OK: true, ID: id, WorkBeeModel: nextSelection}, nil
 }
 
 // handleSubscriptionDiscover answers subscriptions.discover: it asks the
@@ -684,12 +717,27 @@ func (d *Daemon) handleSubscriptionDiscover(ctx context.Context, params json.Raw
 	if err != nil {
 		return nil, internalError(err)
 	}
-	plan.Models = mergeDiscoveredModels(plan, discovered)
-	if err := d.settings.SetSubscriptions(replaceStoredPlan(plans, plan)); err != nil {
+	var mergedPlan storedSubscriptionPlan
+	var rpcErr error
+	if err := d.settings.Update(func(state *settingsState) error {
+		idx, exists := findStoredPlan(state.Subscriptions, planID)
+		if !exists {
+			rpcErr = notFound("subscription %q is not stored", planID)
+			return rpcErr
+		}
+		fresh := state.Subscriptions[idx].clone()
+		fresh.Models = mergeDiscoveredModels(fresh, discovered)
+		state.Subscriptions = replaceStoredPlan(state.Subscriptions, fresh)
+		mergedPlan = fresh
+		return nil
+	}); err != nil {
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 		return nil, internalError(err)
 	}
-	d.publish(eventSubscriptionsChanged, subscriptionPlanInfo(plan))
-	return planModelInfos(plan), nil
+	d.publish(eventSubscriptionsChanged, subscriptionPlanInfo(mergedPlan))
+	return planModelInfos(mergedPlan), nil
 }
 
 // handleSubscriptionModels answers subscriptions.models with every model of the
@@ -714,25 +762,32 @@ func (d *Daemon) handleWorkBeeModelSet(_ context.Context, params json.RawMessage
 		return nil, err
 	}
 	selection := strings.TrimSpace(p.Model)
-	plans := d.settings.Subscriptions()
-	if selection == "" {
-		if err := d.settings.SetWorkBeeModel(""); err != nil {
-			return nil, internalError(err)
+	var (
+		modelState client.WorkBeeModelState
+		rpcErr     error
+	)
+	if err := d.settings.Update(func(state *settingsState) error {
+		if selection == "" {
+			state.WorkBeeModel = ""
+			modelState = client.WorkBeeModelState{}
+			return nil
 		}
-		state := client.WorkBeeModelState{}
-		d.publish(eventWorkBeeModelChanged, state)
-		return state, nil
-	}
-	plan, _, ok := resolveSubscriptionModel(plans, selection)
-	if !ok {
-		return nil, invalidParams("model %q is not offered by an enabled subscription", selection)
-	}
-	if err := d.settings.SetWorkBeeModel(selection); err != nil {
+		plan, _, ok := resolveSubscriptionModel(state.Subscriptions, selection)
+		if !ok {
+			rpcErr = invalidParams("model %q is not offered by an enabled subscription", selection)
+			return rpcErr
+		}
+		state.WorkBeeModel = selection
+		modelState = client.WorkBeeModelState{Model: selection, PlanID: plan.ID}
+		return nil
+	}); err != nil {
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 		return nil, internalError(err)
 	}
-	state := client.WorkBeeModelState{Model: selection, PlanID: plan.ID}
-	d.publish(eventWorkBeeModelChanged, state)
-	return state, nil
+	d.publish(eventWorkBeeModelChanged, modelState)
+	return modelState, nil
 }
 
 // discoverSubscriptionModels asks the provider of plan for its model list. A

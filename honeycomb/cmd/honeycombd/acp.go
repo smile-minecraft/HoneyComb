@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
@@ -26,6 +27,7 @@ const (
 // acpState is the ACP view of one daemon: the provider capability matrix, the
 // agent catalog and the ids the built-in provider declarations cover.
 type acpState struct {
+	mu       sync.Mutex
 	matrix   *acp.Matrix
 	registry *acp.Registry
 	standard map[string]struct{}
@@ -151,21 +153,27 @@ func (d *Daemon) handleACPRegister(_ context.Context, params json.RawMessage) (a
 		return nil, err
 	}
 	id := strings.TrimSpace(spec.ID)
+	state.mu.Lock()
 	previous, hadPrevious := findCustomAgentSpec(state.registry.ListCustom(), id)
 	if err := state.matrix.RegisterCustom(spec); err != nil {
+		state.mu.Unlock()
 		return nil, invalidParams("%v", err)
 	}
 	if err := state.registry.RegisterCustom(spec); err != nil {
 		restoreErr := restoreCustomAgent(state, id, previous, hadPrevious)
+		state.mu.Unlock()
 		if restoreErr != nil {
 			return nil, invalidParams("%v (restoring the previous agent failed: %v)", err, restoreErr)
 		}
 		return nil, invalidParams("%v", err)
 	}
 	if err := d.settings.SetCustomAgents(state.registry.ListCustom()); err != nil {
-		return nil, internalError(errors.Join(err, restoreCustomAgent(state, id, previous, hadPrevious)))
+		restoreErr := restoreCustomAgent(state, id, previous, hadPrevious)
+		state.mu.Unlock()
+		return nil, internalError(errors.Join(err, restoreErr))
 	}
 	entry, err := state.registry.Lookup(id)
+	state.mu.Unlock()
 	if err != nil {
 		return nil, internalError(err)
 	}
@@ -192,20 +200,26 @@ func (d *Daemon) handleACPRemove(_ context.Context, params json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	state.mu.Lock()
 	previous, ok := findCustomAgentSpec(state.registry.ListCustom(), id)
 	if !ok {
+		state.mu.Unlock()
 		return nil, notFound("custom ACP agent %q is not registered", id)
 	}
 	if err := state.matrix.RemoveCustom(id); err != nil && !errors.Is(err, acp.ErrUnknownCustomAgent) {
+		state.mu.Unlock()
 		return nil, internalError(err)
 	}
 	if err := state.registry.RemoveCustom(id); err != nil {
+		state.mu.Unlock()
 		return nil, internalError(err)
 	}
 	if err := d.settings.SetCustomAgents(state.registry.ListCustom()); err != nil {
 		restoreErr := restoreCustomAgent(state, id, previous, true)
+		state.mu.Unlock()
 		return nil, internalError(errors.Join(err, restoreErr))
 	}
+	state.mu.Unlock()
 	d.publish(eventACPChanged, acpChangeEvent{Action: acpActionRemoved, ID: id})
 	return client.ACPRemoveResult{OK: true, ID: id}, nil
 }
