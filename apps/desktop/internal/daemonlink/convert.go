@@ -1,0 +1,343 @@
+package daemonlink
+
+import (
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// projectAccents alternate the rail accent of consecutive projects.
+var projectAccents = []string{"accentHoney", "accentBot", "statusReview", "statusSuccess"}
+
+// Workspace converts the structural read models into the shell workspace.
+func (s Snapshot) Workspace() app.Workspace {
+	return app.Workspace{
+		Projects: ProjectSlots(s.Projects),
+		Sessions: SidebarSessions(s.Sessions, s.Badge),
+		Bots:     SidebarBots(s.Bots, s.Badge),
+		Plugins:  PluginManifests(s.Plugins),
+	}
+}
+
+// ProjectSlots converts registered projects into rail slots.
+func ProjectSlots(projects []Project) []rail.ProjectSlot {
+	out := make([]rail.ProjectSlot, 0, len(projects))
+	for i, project := range projects {
+		name := strings.TrimSpace(project.Name)
+		if name == "" {
+			name = project.ID
+		}
+		out = append(out, rail.ProjectSlot{
+			ID: project.ID, Name: name, Icon: "hexagon", Accent: projectAccents[i%len(projectAccents)],
+		})
+	}
+	return out
+}
+
+// SidebarSessions converts daemon sessions into sidebar rows. A session's
+// unread count is its channel bucket of the badge projection.
+func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) []sidebar.Session {
+	out := make([]sidebar.Session, 0, len(sessions))
+	for _, session := range sessions {
+		tier := protocol.AgentTier(session.Tier)
+		if tier.Validate() != nil {
+			tier = protocol.TierLead
+		}
+		title := strings.TrimSpace(session.Title)
+		if title == "" {
+			title = session.ID
+		}
+		out = append(out, sidebar.Session{
+			ID: session.ID, Title: title, Tier: tier, Running: session.Running,
+			Unread: badge.ByChannel[session.ID], Icon: sidebar.IconSession,
+		})
+	}
+	return out
+}
+
+// SidebarBots converts the domain bots into bot direct message rows.
+func SidebarBots(bots []Bot, badge protocol.NotificationBadgeState) []sidebar.BotDM {
+	out := make([]sidebar.BotDM, 0, len(bots))
+	for _, bot := range bots {
+		detail := "No adapter configured"
+		if len(bot.Adapters) > 0 {
+			detail = "via " + strings.Join(bot.Adapters, ", ")
+		}
+		out = append(out, sidebar.BotDM{
+			ID: bot.ID, Title: bot.Title, Detail: detail, Online: bot.Online, Unread: badge.ByDomain[bot.Domain],
+		})
+	}
+	return out
+}
+
+// PluginManifests converts the enabled plugins into manifests whose
+// contributions the panes mount. Asset paths are dropped from icons, since
+// the panes draw icons from their own atlas and fall back to the plugin icon.
+func PluginManifests(plugins []Plugin) []protocol.PluginManifest {
+	out := make([]protocol.PluginManifest, 0, len(plugins))
+	for _, plugin := range plugins {
+		if !plugin.Enabled() {
+			continue
+		}
+		contributes := protocol.PluginContributes{}
+		for _, c := range plugin.Contributes.Channels {
+			c.Icon = atlasIcon(c.Icon)
+			contributes.Channels = append(contributes.Channels, c)
+		}
+		for _, c := range plugin.Contributes.Surfaces {
+			c.Icon = atlasIcon(c.Icon)
+			c.WebviewPreview = ""
+			contributes.Surfaces = append(contributes.Surfaces, c)
+		}
+		for _, c := range plugin.Contributes.UsageActions {
+			c.Icon = atlasIcon(c.Icon)
+			contributes.UsageActions = append(contributes.UsageActions, c)
+		}
+		contributes.Commands = append(contributes.Commands, plugin.Contributes.Commands...)
+		out = append(out, protocol.PluginManifest{
+			ID: plugin.ID, Name: plugin.Name, Version: plugin.Version,
+			Runtime: protocol.PluginRuntime(plugin.Runtime), Contributes: contributes,
+		})
+	}
+	return out
+}
+
+// atlasIcon keeps an icon only when it is an atlas key rather than a path.
+func atlasIcon(icon string) string {
+	if strings.ContainsAny(icon, "/\\.") {
+		return ""
+	}
+	return icon
+}
+
+// WorkItems converts HiveWork items of one project into stage work items. A
+// task whose parent is a plan carries that plan as its plan id.
+func WorkItems(works []Work, projectID string) []protocol.WorkItem {
+	plans := map[string]bool{}
+	for _, work := range works {
+		if work.Kind == string(protocol.WorkKindPlan) {
+			plans[work.WorkID] = true
+		}
+	}
+	out := make([]protocol.WorkItem, 0, len(works))
+	for _, work := range works {
+		if projectID != "" && work.ProjectID != projectID {
+			continue
+		}
+		if work.Kind == string(protocol.WorkKindPlan) {
+			continue
+		}
+		item := protocol.WorkItem{
+			ID: work.WorkID, ProjectID: work.ProjectID, Kind: protocol.WorkKind(work.Kind),
+			WorkType: protocol.WorkType(work.WorkType), Title: work.Title, Status: protocol.WorkStatus(work.Status),
+			Owner: work.Owner, Priority: protocol.Priority(work.Priority), Objective: work.Objective,
+			Acceptance: append([]string(nil), work.Acceptance...), ScopePaths: append([]string(nil), work.ScopePaths...),
+			Risk: protocol.RiskLevel(work.Risk), WorktreePath: work.WorktreePath, BranchName: work.BranchName,
+		}
+		if item.Priority == "" {
+			item.Priority = protocol.PriorityNormal
+		}
+		if plans[work.ParentID] {
+			item.PlanID = work.ParentID
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// hexDirections are the six axial neighbour steps, in ring walking order.
+var hexDirections = []protocol.AxialCoord{{Q: 1, R: 0}, {Q: 1, R: -1}, {Q: 0, R: -1}, {Q: -1, R: 0}, {Q: -1, R: 1}, {Q: 0, R: 1}}
+
+// spiral returns the first n axial coordinates of a hex spiral around the
+// origin, ring by ring, so tiles pack tightly as the map grows.
+func spiral(n int) []protocol.AxialCoord {
+	out := make([]protocol.AxialCoord, 0, n)
+	if n <= 0 {
+		return out
+	}
+	out = append(out, protocol.AxialCoord{})
+	for ring := 1; len(out) < n; ring++ {
+		hex := protocol.AxialCoord{Q: -ring, R: ring}
+		for _, dir := range hexDirections {
+			for step := 0; step < ring && len(out) < n; step++ {
+				out = append(out, hex)
+				hex = protocol.AxialCoord{Q: hex.Q + dir.Q, R: hex.R + dir.R}
+			}
+		}
+	}
+	return out
+}
+
+// HexMap lays the tasks of one project's active plan out as a hex map. The
+// active plan is the most recently updated plan that is not done; a project
+// without plans maps its whole backlog. Tasks in progress, in review or
+// blocked carry a bee for their owner.
+func HexMap(works []Work, projectID string, now time.Time) (protocol.PlanHexMapSnapshot, bool) {
+	var plans []Work
+	for _, work := range works {
+		if work.ProjectID == projectID && work.Kind == string(protocol.WorkKindPlan) {
+			plans = append(plans, work)
+		}
+	}
+	sort.SliceStable(plans, func(i, j int) bool {
+		doneI, doneJ := plans[i].Status == string(protocol.WorkStatusDone), plans[j].Status == string(protocol.WorkStatusDone)
+		if doneI != doneJ {
+			return !doneI
+		}
+		return plans[i].UpdatedAt.After(plans[j].UpdatedAt)
+	})
+	planID, planTitle := projectID+"-backlog", "Project backlog"
+	if len(plans) > 0 {
+		planID, planTitle = plans[0].WorkID, plans[0].Title
+	}
+	var tasks []Work
+	for _, work := range works {
+		if work.ProjectID != projectID || work.Kind == string(protocol.WorkKindPlan) || work.Status == string(protocol.WorkStatusCancelled) {
+			continue
+		}
+		if len(plans) > 0 && work.ParentID != planID {
+			continue
+		}
+		tasks = append(tasks, work)
+	}
+	if len(tasks) == 0 && len(plans) == 0 {
+		return protocol.PlanHexMapSnapshot{}, false
+	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].CreatedAt.Before(tasks[j].CreatedAt) })
+	coords := spiral(len(tasks))
+	snap := protocol.PlanHexMapSnapshot{ProjectID: projectID, PlanID: planID, PlanTitle: planTitle, UpdatedAt: now.UTC()}
+	for i, task := range tasks {
+		state := tileState(task.Status)
+		tile := protocol.HexTile{Coord: coords[i], WorkID: task.WorkID, ShortTitle: shortTitle(task.Title), State: state}
+		tile.Bee = beeFor(task, state, now)
+		snap.Tiles = append(snap.Tiles, tile)
+	}
+	return snap, true
+}
+
+// tileState maps a HiveWork status onto a hex tile state.
+func tileState(status string) protocol.HexTileState {
+	switch protocol.WorkStatus(status) {
+	case protocol.WorkStatusInProgress:
+		return protocol.HexTileInProgress
+	case protocol.WorkStatusReview:
+		return protocol.HexTileReview
+	case protocol.WorkStatusBlocked:
+		return protocol.HexTileBlocked
+	case protocol.WorkStatusDone:
+		return protocol.HexTileDone
+	default:
+		return protocol.HexTileOpen
+	}
+}
+
+// beeFor builds the bee that works a tile, or nil when nobody does.
+func beeFor(task Work, state protocol.HexTileState, now time.Time) *protocol.WorkBeeInstance {
+	owner := strings.TrimSpace(task.Owner)
+	if owner == "" {
+		return nil
+	}
+	bee := &protocol.WorkBeeInstance{
+		RunID: "run-" + task.WorkID, Name: owner, TaskID: task.WorkID, BranchName: task.BranchName,
+		ElapsedMs: maxInt64(0, now.Sub(task.UpdatedAt).Milliseconds()),
+	}
+	switch state {
+	case protocol.HexTileInProgress:
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleWorker, protocol.BeeVisualWorkerAmber, protocol.WorkBeeStatusRunning, "Working on "+task.Title
+	case protocol.HexTileReview:
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleReviewer, protocol.BeeVisualReviewerBlue, protocol.WorkBeeStatusReviewing, "Waiting for review"
+	case protocol.HexTileBlocked:
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleWorker, protocol.BeeVisualHaltedGray, protocol.WorkBeeStatusBlocked, "Blocked"
+	default:
+		return nil
+	}
+	return bee
+}
+
+// shortTitle trims a title to what fits on a hex tile.
+func shortTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "Untitled"
+	}
+	const limit = 22
+	if utf8.RuneCountInString(title) <= limit {
+		return title
+	}
+	runes := []rune(title)
+	return strings.TrimSpace(string(runes[:limit-1])) + "..."
+}
+
+// Notifications converts the daemon feed into drawer notifications.
+func Notifications(items []Notification) []app.Notification {
+	out := make([]app.Notification, 0, len(items))
+	for _, item := range items {
+		severity := app.SeverityInfo
+		switch {
+		case item.Alert || item.Level == "error":
+			severity = app.SeverityAlert
+		case item.Level == "warning":
+			severity = app.SeverityWarning
+		}
+		out = append(out, app.Notification{
+			ID: item.ID, ProjectID: item.ProjectID, ChannelID: item.ChannelID, Domain: item.Domain,
+			Title: item.Title, Body: item.Body, Severity: severity, CreatedAt: item.CreatedAt,
+		})
+	}
+	return out
+}
+
+// Messages converts a session transcript into conversation messages.
+func Messages(messages []SessionMessage) []stage.BotMessage {
+	out := make([]stage.BotMessage, 0, len(messages))
+	for _, message := range messages {
+		out = append(out, Message(message))
+	}
+	return out
+}
+
+// Message converts one transcript entry.
+func Message(message SessionMessage) stage.BotMessage {
+	badge := stage.BadgeBot
+	author := strings.TrimSpace(message.Author)
+	switch message.Role {
+	case "user":
+		badge = stage.BadgeApp
+		if author == "" {
+			author = "You"
+		}
+	case "agent", "system":
+		badge = stage.BadgeApp
+	}
+	if author == "" {
+		author = "HoneyComb"
+	}
+	return stage.BotMessage{
+		ID: message.ID, SessionID: message.SessionID, TurnID: message.ID, Author: author,
+		Badge: badge, Timestamp: message.CreatedAt, Text: message.Text,
+	}
+}
+
+// ProjectRoot reports the root path of a project, or "" when unknown.
+func (s Snapshot) ProjectRoot(projectID string) string {
+	for _, project := range s.Projects {
+		if project.ID == projectID {
+			return project.RootPath
+		}
+	}
+	return ""
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}

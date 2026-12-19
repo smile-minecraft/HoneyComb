@@ -5,8 +5,13 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
 )
 
 func TestVersionFlag(t *testing.T) {
@@ -59,5 +64,61 @@ func TestRenderWritesTheWindowFrame(t *testing.T) {
 	}
 	if b := img.Bounds(); b.Dx() != 1200 || b.Dy() != 760 {
 		t.Fatalf("render size = %v, want 1200x760", b)
+	}
+}
+
+func TestDemoFlagAndMissingSocketFallback(t *testing.T) {
+	for _, extra := range [][]string{
+		{"-demo"},
+		{"-socket", filepath.Join(t.TempDir(), "missing.sock")},
+	} {
+		out := filepath.Join(t.TempDir(), "studio.png")
+		var stdout, stderr bytes.Buffer
+		args := append(extra, "-render", out, "-width", "1200", "-height", "760", "-scale", "1")
+		if code := run(args, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%v) = %d (stderr %q)", args, code, stderr.String())
+		}
+		if _, err := os.Stat(out); err != nil {
+			t.Fatalf("render output missing for %v: %v", args, err)
+		}
+	}
+}
+
+func TestLiveDaemonRenderViaSocketFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket test requires POSIX")
+	}
+	daemon := daemontest.Start(t)
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: daemon.Socket}, 0)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer link.Close()
+
+	var project daemonlink.Project
+	if err := link.Call(daemontest.Context(t), daemonlink.MethodProjectRegister, map[string]string{
+		"name":     "Studio Live Render",
+		"rootPath": t.TempDir(),
+	}, &project); err != nil {
+		t.Fatalf("project.register: %v", err)
+	}
+
+	out := filepath.Join(t.TempDir(), "live.png")
+	var stdout, stderr bytes.Buffer
+	args := []string{"-socket", daemon.Socket, "-deck", "diff", "-render", out, "-width", "1200", "-height", "760", "-scale", "1"}
+	if code := run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(-socket) = %d (stderr %q)", code, stderr.String())
+	}
+	file, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	img, err := png.Decode(file)
+	if err != nil {
+		t.Fatalf("decode live render: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 1200 || b.Dy() != 760 {
+		t.Fatalf("live render size = %v, want 1200x760", b)
 	}
 }

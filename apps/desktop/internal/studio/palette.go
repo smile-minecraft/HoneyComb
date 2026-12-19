@@ -49,6 +49,7 @@ type Palette struct {
 
 	tokens map[string]s.Color
 	proto  protocol.ThemePalette
+	ansi   [16]s.Color
 }
 
 // newPalette resolves a theme palette into MyGo colours. Unparseable or
@@ -118,7 +119,26 @@ func newPalette(src *theme.Palette, entry theme.ThemeEntry, generation uint64) (
 	p.Review = pick("statusReview")
 	p.TrackBg = pick("trackBg")
 	p.TrackFill = pick("trackFill")
+	a := src.ANSI
+	for i, value := range []string{
+		a.Black, a.Red, a.Green, a.Yellow, a.Blue, a.Magenta, a.Cyan, a.White,
+		a.BrightBlack, a.BrightRed, a.BrightGreen, a.BrightYellow, a.BrightBlue, a.BrightMagenta, a.BrightCyan, a.BrightWhite,
+	} {
+		if color, ok := parseColor(value); ok {
+			p.ansi[i] = color
+		} else {
+			p.ansi[i] = p.Text
+		}
+	}
 	return p, nil
+}
+
+// ANSI reports one of the sixteen terminal colours of the theme.
+func (p *Palette) ANSI(index int) s.Color {
+	if index < 0 || index >= len(p.ansi) {
+		return p.Text
+	}
+	return p.ansi[index]
 }
 
 // Token resolves a semantic token name emitted by the headless controllers

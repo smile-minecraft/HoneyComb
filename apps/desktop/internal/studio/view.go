@@ -24,6 +24,8 @@ var (
 // command palette above them.
 func (m *Model) View() {
 	c := ui.Current()
+	m.post = c.Post
+	m.startLive(c)
 	ui.Watch(m.pal.Get, func(p, _ *Palette) {
 		if p == nil {
 			return

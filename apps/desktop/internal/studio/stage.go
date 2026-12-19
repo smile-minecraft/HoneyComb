@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"sync"
@@ -106,22 +105,13 @@ const (
 	composerFieldHeight = 36
 )
 
-// echoSent appends a message the composer sent to the transcript. Until the
-// daemon link lands there is no agent to answer, so the window shows the
-// user's own message the way the transcript will.
+// echoSent delivers a message the composer sent: to the selected session on
+// the daemon in a live window, or into the local transcript in the demo.
 func (m *Model) echoSent(outcome stage.Outcome) {
 	if outcome.Action != stage.ActionSendMessage || outcome.Text == "" {
 		return
 	}
-	conversation := m.shell.Stage().Conversation()
-	conversation.AppendMessage(stage.BotMessage{
-		ID:        fmt.Sprintf("local-%d", len(conversation.Entries())+1),
-		SessionID: m.shell.Sidebar().SelectedID(),
-		Author:    "You",
-		Badge:     stage.BadgeApp,
-		Timestamp: m.now(),
-		Text:      outcome.Text,
-	})
+	m.sendMessage(outcome.Text)
 }
 
 // stageKey routes the keys the focused stage owns through the shell's

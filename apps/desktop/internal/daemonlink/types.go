@@ -1,0 +1,187 @@
+// Package daemonlink connects the Studio window to a local honeycombd: it
+// reads the read models over the unix socket JSON-RPC endpoint, follows the
+// gateway event stream, and streams pseudo-terminals over /pty/{id}.
+//
+// The desktop module talks to the daemon only through this wire contract; it
+// never imports the daemon, the HiveWork engine or a database driver. The
+// types below mirror the JSON the daemon answers with.
+package daemonlink
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// JSON-RPC methods of the Studio read models.
+const (
+	MethodHealth              = "system.health"
+	MethodCapabilities        = "system.capabilities"
+	MethodBadgeState          = "notifications.badge_state"
+	MethodMarkRead            = "notifications.mark_read"
+	MethodNotificationsList   = "notifications.list"
+	MethodNotificationsPush   = "notifications.push"
+	MethodWorkList            = "work.list"
+	MethodWorkCreate          = "work.create"
+	MethodWorkUpdate          = "work.update"
+	MethodProjectList         = "project.list"
+	MethodProjectRegister     = "project.register"
+	MethodSessionList         = "session.list"
+	MethodSessionCreate       = "session.create"
+	MethodSessionMessages     = "session.messages"
+	MethodSessionSend         = "session.send"
+	MethodBotList             = "bot.list"
+	MethodUsageGet            = "usage.get"
+	MethodUsageReport         = "usage.report"
+	MethodPluginList          = "plugin.list"
+	MethodPluginContributions = "plugin.contributions"
+	MethodPluginRender        = "plugin.render"
+	MethodPluginCommand       = "plugin.command"
+	MethodThemeGet            = "theme.get"
+	MethodThemeSet            = "theme.set"
+	MethodPTYStart            = "pty.start"
+	MethodPTYClose            = "pty.close"
+	MethodListEvents          = "gateway.listEvents"
+)
+
+// JSON-RPC error codes the link reacts to.
+const (
+	CodeMethodNotFound = -32601
+	CodeNotFound       = -32004
+)
+
+// Health is the answer of system.health.
+type Health struct {
+	Status          string     `json:"status"`
+	OK              bool       `json:"ok"`
+	ProtocolVersion string     `json:"protocolVersion"`
+	Version         string     `json:"version"`
+	UptimeSeconds   float64    `json:"uptimeSeconds"`
+	StartedAt       *time.Time `json:"startedAt,omitempty"`
+	ListenAddr      string     `json:"listenAddr,omitempty"`
+}
+
+// Project is one registered project of project.list.
+type Project struct {
+	ID        string    `json:"id"`
+	DomainID  string    `json:"domainId"`
+	RootPath  string    `json:"rootPath"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Work is one HiveWork item of work.list.
+type Work struct {
+	WorkID       string    `json:"workId"`
+	ProjectID    string    `json:"projectId"`
+	Kind         string    `json:"kind"`
+	WorkType     string    `json:"workType"`
+	Title        string    `json:"title"`
+	Status       string    `json:"status"`
+	Owner        string    `json:"owner,omitempty"`
+	Priority     string    `json:"priority"`
+	ParentID     string    `json:"parentId,omitempty"`
+	Objective    string    `json:"objective,omitempty"`
+	Acceptance   []string  `json:"acceptance"`
+	ScopePaths   []string  `json:"scopePaths"`
+	Risk         string    `json:"risk,omitempty"`
+	WorktreePath string    `json:"worktreePath,omitempty"`
+	BranchName   string    `json:"branchName,omitempty"`
+	DependsOn    []string  `json:"dependsOn"`
+	Version      int       `json:"version"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// Session is one agent session of session.list.
+type Session struct {
+	ID           string    `json:"id"`
+	ProjectID    string    `json:"projectId"`
+	Title        string    `json:"title"`
+	Tier         string    `json:"tier"`
+	Running      bool      `json:"running"`
+	MessageCount int       `json:"messageCount"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// SessionMessage is one transcript entry of session.messages.
+type SessionMessage struct {
+	ID        string    `json:"id"`
+	SessionID string    `json:"sessionId"`
+	Role      string    `json:"role"`
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Bot is one domain bot of bot.list.
+type Bot struct {
+	ID       string   `json:"id"`
+	Domain   string   `json:"domain"`
+	Title    string   `json:"title"`
+	Adapters []string `json:"adapters"`
+	Online   bool     `json:"online"`
+}
+
+// Notification is one entry of notifications.list.
+type Notification struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body,omitempty"`
+	Level     string    `json:"level"`
+	ProjectID string    `json:"projectId,omitempty"`
+	ChannelID string    `json:"channelId,omitempty"`
+	Domain    string    `json:"domain,omitempty"`
+	Alert     bool      `json:"alert,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Plugin is one plugin of plugin.contributions.
+type Plugin struct {
+	ID          string                     `json:"id"`
+	Name        string                     `json:"name"`
+	Version     string                     `json:"version"`
+	Runtime     string                     `json:"runtime"`
+	State       string                     `json:"state"`
+	Trusted     bool                       `json:"trusted"`
+	Reason      string                     `json:"reason,omitempty"`
+	Contributes protocol.PluginContributes `json:"contributes"`
+}
+
+// Enabled reports whether the plugin runtime is serving its contributions.
+func (p Plugin) Enabled() bool { return p.State == "enabled" }
+
+// ThemeState is the answer of theme.get.
+type ThemeState struct {
+	ID        string   `json:"id"`
+	Available []string `json:"available,omitempty"`
+}
+
+// PTYSession is the answer of pty.start.
+type PTYSession struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// PTYStart is the payload of pty.start.
+type PTYStart struct {
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Dir     string            `json:"dir,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Cols    uint16            `json:"cols,omitempty"`
+	Rows    uint16            `json:"rows,omitempty"`
+}
+
+// Event is one entry of the gateway event stream.
+type Event struct {
+	Seq       int64           `json:"seq"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Timestamp time.Time       `json:"timestamp"`
+}

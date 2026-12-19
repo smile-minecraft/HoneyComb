@@ -61,8 +61,14 @@ func TestPresetTokenNamesAreUnique(t *testing.T) {
 
 func TestBuiltinPresetsMetadata(t *testing.T) {
 	presets := BuiltinPresets()
-	if len(presets) != 2 {
-		t.Fatalf("BuiltinPresets returned %d presets, want 2", len(presets))
+	if len(presets) != 4 {
+		t.Fatalf("BuiltinPresets returned %d presets, want 4", len(presets))
+	}
+	if presets[2].Entry.ID != PresetHoneycombContrastID || !presets[2].Entry.Kind.IsDark() {
+		t.Errorf("unexpected third preset: %+v", presets[2].Entry)
+	}
+	if presets[3].Entry.ID != PresetPaperHiveID || presets[3].Entry.Kind != KindLight {
+		t.Errorf("unexpected fourth preset: %+v", presets[3].Entry)
 	}
 	first, second := presets[0], presets[1]
 	if first.Entry.ID != PresetMidnightPlumDarkID || first.Entry.Name != "Midnight Plum Dark" {

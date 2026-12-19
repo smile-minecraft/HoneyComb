@@ -1,0 +1,343 @@
+package daemonlink
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+)
+
+// DefaultTimeout bounds one RPC round trip.
+const DefaultTimeout = 5 * time.Second
+
+// maxResponseBytes bounds one RPC answer.
+const maxResponseBytes = 16 << 20
+
+// ErrUnavailable reports that honeycombd could not be reached.
+var ErrUnavailable = errors.New("daemonlink: honeycombd is unavailable")
+
+// RPCError is a JSON-RPC error answer.
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// Error implements error.
+func (e *RPCError) Error() string { return fmt.Sprintf("honeycombd error %d: %s", e.Code, e.Message) }
+
+// IsMethodNotFound reports whether err is a method-not-found answer, which an
+// older daemon gives for a read model it does not serve yet.
+func IsMethodNotFound(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == CodeMethodNotFound
+}
+
+// IsNotFound reports whether err is a not-found answer.
+func IsNotFound(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == CodeNotFound
+}
+
+// Link is one connection to a local honeycombd over its unix socket or a
+// loopback address. It is safe for concurrent use.
+type Link struct {
+	endpoint app.Endpoint
+	base     string
+	http     *http.Client
+	stream   *http.Client
+	timeout  time.Duration
+	nextID   atomic.Uint64
+}
+
+// Dial builds a link to endpoint. It does not contact the daemon; Health does.
+func Dial(endpoint app.Endpoint, timeout time.Duration) (*Link, error) {
+	network, address, err := endpoint.Network()
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	transport := &http.Transport{MaxIdleConns: 4, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second}
+	base := "http://honeycombd"
+	if network == "unix" {
+		socket := address
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socket)
+		}
+	} else {
+		base = "http://" + address
+	}
+	return &Link{
+		endpoint: endpoint,
+		base:     base,
+		http:     &http.Client{Transport: transport, Timeout: timeout},
+		stream:   &http.Client{Transport: transport},
+		timeout:  timeout,
+	}, nil
+}
+
+// Endpoint describes where the link points.
+func (l *Link) Endpoint() string { return l.endpoint.String() }
+
+// Close releases idle connections.
+func (l *Link) Close() error {
+	l.http.CloseIdleConnections()
+	return nil
+}
+
+// Call sends one JSON-RPC request and decodes its result into out, which may
+// be nil to discard it.
+func (l *Link) Call(ctx context.Context, method string, params any, out any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	request := map[string]any{"jsonrpc": "2.0", "id": l.nextID.Add(1), "method": method}
+	if params != nil {
+		request["params"] = params
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return fmt.Errorf("daemonlink: encode %s: %w", method, err)
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, l.base+"/rpc", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("daemonlink: build %s: %w", method, err)
+	}
+	httpRequest.Header.Set("Content-Type", "application/json")
+	response, err := l.http.Do(httpRequest)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer response.Body.Close()
+	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	if err != nil {
+		return fmt.Errorf("daemonlink: read %s: %w", method, err)
+	}
+	var decoded struct {
+		Result json.RawMessage `json:"result"`
+		Error  *RPCError       `json:"error"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return fmt.Errorf("daemonlink: decode %s (HTTP %d): %w", method, response.StatusCode, err)
+	}
+	if decoded.Error != nil {
+		return decoded.Error
+	}
+	if out == nil {
+		return nil
+	}
+	if len(decoded.Result) == 0 || string(decoded.Result) == "null" {
+		return fmt.Errorf("daemonlink: %s answered an empty result", method)
+	}
+	if err := json.Unmarshal(decoded.Result, out); err != nil {
+		return fmt.Errorf("daemonlink: decode %s result: %w", method, err)
+	}
+	return nil
+}
+
+// Health reports the daemon health summary.
+func (l *Link) Health(ctx context.Context) (Health, error) {
+	var health Health
+	err := l.Call(ctx, MethodHealth, nil, &health)
+	return health, err
+}
+
+// websocketDial opens a websocket on path through the link's transport.
+func (l *Link) websocketDial(ctx context.Context, path string) (*websocket.Conn, error) {
+	target := strings.Replace(l.base, "http://", "ws://", 1) + path
+	conn, _, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: l.stream})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	conn.SetReadLimit(maxResponseBytes)
+	return conn, nil
+}
+
+// Subscribe follows the gateway event stream from afterSeq. The stream
+// reconnects with a growing back-off and resumes after the last delivered
+// sequence, so no event is lost or repeated across a daemon restart. The
+// channel closes when ctx ends.
+func (l *Link) Subscribe(ctx context.Context, afterSeq int64) <-chan Event {
+	out := make(chan Event, 64)
+	go func() {
+		defer close(out)
+		last := afterSeq
+		backoff := 100 * time.Millisecond
+		for ctx.Err() == nil {
+			conn, err := l.websocketDial(ctx, "/ws?last_seq="+strconv.FormatInt(last, 10))
+			if err == nil {
+				backoff = 100 * time.Millisecond
+				for {
+					_, data, rerr := conn.Read(ctx)
+					if rerr != nil {
+						break
+					}
+					var ev Event
+					if json.Unmarshal(data, &ev) != nil || ev.Seq <= last {
+						continue
+					}
+					last = ev.Seq
+					select {
+					case out <- ev:
+					case <-ctx.Done():
+						_ = conn.CloseNow()
+						return
+					}
+				}
+				_ = conn.CloseNow()
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 3*time.Second {
+				backoff *= 2
+			}
+		}
+	}()
+	return out
+}
+
+// LastSeq reports the newest event sequence the daemon holds.
+func (l *Link) LastSeq(ctx context.Context) (int64, error) {
+	var events []Event
+	if err := l.Call(ctx, MethodListEvents, map[string]int64{"lastSeq": 0}, &events); err != nil {
+		return 0, err
+	}
+	var last int64
+	for _, ev := range events {
+		if ev.Seq > last {
+			last = ev.Seq
+		}
+	}
+	return last, nil
+}
+
+// PTY is one pseudo-terminal streamed over the gateway /pty/{id} socket:
+// binary frames carry bytes both ways and text frames carry resize, title and
+// exit control messages.
+type PTY struct {
+	id   string
+	conn *websocket.Conn
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
+// PTYHandlers receive what the terminal streams back. They run on the PTY's
+// read goroutine.
+type PTYHandlers struct {
+	Output func([]byte)
+	Title  func(string)
+	Exit   func(code int)
+}
+
+// StartPTY asks the daemon for a new pseudo-terminal and attaches to it.
+func (l *Link) StartPTY(ctx context.Context, start PTYStart, handlers PTYHandlers) (*PTY, PTYSession, error) {
+	var session PTYSession
+	if err := l.Call(ctx, MethodPTYStart, start, &session); err != nil {
+		return nil, session, err
+	}
+	pty, err := l.AttachPTY(session.ID, handlers)
+	if err != nil {
+		_ = l.Call(ctx, MethodPTYClose, map[string]string{"id": session.ID}, nil)
+		return nil, session, err
+	}
+	return pty, session, nil
+}
+
+// AttachPTY attaches to an existing pseudo-terminal by id.
+func (l *Link) AttachPTY(id string, handlers PTYHandlers) (*PTY, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	dialCtx, dialCancel := context.WithTimeout(ctx, l.timeout)
+	defer dialCancel()
+	conn, err := l.websocketDial(dialCtx, "/pty/"+url.PathEscape(id))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	p := &PTY{id: id, conn: conn, ctx: ctx, stop: cancel}
+	go p.read(handlers)
+	return p, nil
+}
+
+// ID reports the daemon's id of the terminal.
+func (p *PTY) ID() string { return p.id }
+
+// read pumps frames from the daemon into the handlers until the socket ends.
+func (p *PTY) read(handlers PTYHandlers) {
+	defer p.stop()
+	for {
+		typ, data, err := p.conn.Read(p.ctx)
+		if err != nil {
+			return
+		}
+		if typ == websocket.MessageBinary {
+			if handlers.Output != nil {
+				handlers.Output(data)
+			}
+			continue
+		}
+		var control struct {
+			Type     string `json:"type"`
+			Title    string `json:"title"`
+			ExitCode int    `json:"exitCode"`
+		}
+		if json.Unmarshal(data, &control) != nil {
+			continue
+		}
+		switch control.Type {
+		case "title":
+			if handlers.Title != nil {
+				handlers.Title(control.Title)
+			}
+		case "exit":
+			if handlers.Exit != nil {
+				handlers.Exit(control.ExitCode)
+			}
+			return
+		}
+	}
+}
+
+// Write sends input bytes to the terminal.
+func (p *PTY) Write(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, DefaultTimeout)
+	defer cancel()
+	return p.conn.Write(ctx, websocket.MessageBinary, data)
+}
+
+// Resize tells the terminal its new size in cells.
+func (p *PTY) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 || cols > 1000 || rows > 1000 {
+		return fmt.Errorf("daemonlink: terminal size %dx%d is out of range", cols, rows)
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "resize", "cols": cols, "rows": rows})
+	ctx, cancel := context.WithTimeout(p.ctx, DefaultTimeout)
+	defer cancel()
+	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+// Close detaches from the terminal.
+func (p *PTY) Close() error {
+	p.stop()
+	return p.conn.Close(websocket.StatusNormalClosure, "")
+}

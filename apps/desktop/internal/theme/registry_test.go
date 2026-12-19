@@ -61,8 +61,8 @@ func TestRegistryStartsWithDefaultPreset(t *testing.T) {
 	if got := registry.Generation(); got != 1 {
 		t.Errorf("generation = %d, want 1", got)
 	}
-	if got := len(registry.List()); got != 2 {
-		t.Errorf("List returned %d entries, want the 2 presets", got)
+	if got := len(registry.List()); got != len(BuiltinPresets()) {
+		t.Errorf("List returned %d entries, want the %d presets", got, len(BuiltinPresets()))
 	}
 	if got := registry.subscriberCount(); got != 0 {
 		t.Errorf("subscriber count = %d, want 0", got)
@@ -271,8 +271,8 @@ func TestRegistryScannedThemeAndAccentPinning(t *testing.T) {
 		Root:   dir,
 	}
 	registry := newTestRegistry(t, RegistryOptions{Entries: []ThemeEntry{entry}})
-	if got := len(registry.List()); got != 3 {
-		t.Fatalf("catalog = %d entries, want 3", got)
+	if got := len(registry.List()); got != len(BuiltinPresets())+1 {
+		t.Fatalf("catalog = %d entries, want the presets plus one", got)
 	}
 	if err := registry.Apply(entry.ID); err != nil {
 		t.Fatalf("Apply(%q) returned error: %v", entry.ID, err)

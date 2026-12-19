@@ -226,6 +226,24 @@ func BuiltinPresets() []Preset {
 			},
 			Palette: DaylightHoneycomb(),
 		},
+		{
+			Entry: ThemeEntry{
+				ID:     PresetHoneycombContrastID,
+				Name:   "Honeycomb Contrast",
+				Kind:   KindHCDark,
+				Source: SourcePreset,
+			},
+			Palette: HoneycombContrast(),
+		},
+		{
+			Entry: ThemeEntry{
+				ID:     PresetPaperHiveID,
+				Name:   "Paper Hive Light",
+				Kind:   KindLight,
+				Source: SourcePreset,
+			},
+			Palette: PaperHive(),
+		},
 	}
 }
 
@@ -236,6 +254,10 @@ func BuiltinPalette(id string) (*Palette, bool) {
 		return MidnightPlumDark(), true
 	case PresetDaylightHoneycombID:
 		return DaylightHoneycomb(), true
+	case PresetHoneycombContrastID:
+		return HoneycombContrast(), true
+	case PresetPaperHiveID:
+		return PaperHive(), true
 	default:
 		return nil, false
 	}
