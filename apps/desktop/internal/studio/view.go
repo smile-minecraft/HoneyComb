@@ -1,0 +1,168 @@
+package studio
+
+import (
+	"sync"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+)
+
+// Shared style bundles. They hold layout only; colours are bound per element
+// from the active palette.
+var (
+	fillBox      = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	sectionLabel = s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true))
+	bodyText     = s.Of(s.FontSize(13), s.SingleLine(true))
+	metaText     = s.Of(s.FontSize(11), s.SingleLine(true))
+	monoText     = s.Of(s.Font("monospace"), s.FontSize(12), s.NoWrap(true))
+)
+
+// View is the Studio window content: the rail, the sidebar, the stage and the
+// deck side by side, with the notification drawer, the settings panel and the
+// command palette above them.
+func (m *Model) View() {
+	c := ui.Current()
+	ui.Watch(m.pal.Get, func(p, _ *Palette) {
+		if p == nil {
+			return
+		}
+		c.SetTheme(p.UITheme())
+		if m.onAppearance != nil {
+			m.onAppearance(p.Dark)
+		}
+	})
+	size := c.Size()
+	ui.Watch(size.Get, func(sz, _ ui.Size) {
+		if sz.Width <= 0 || sz.Height <= 0 {
+			return
+		}
+		m.act(func() error { return m.shell.ResizeWindow(float64(sz.Width), float64(sz.Height)) })
+	})
+	m.shortcuts()
+	ui.Box().Style(fillBox, s.Background(m.tok("bgCanvas")), s.TextColor(m.tok("textPrimary"))).Children(func() {
+		ui.Row().Style(fillBox, s.Align(s.Stretch)).Children(func() {
+			m.railView()
+			m.sidebarView()
+			m.stageView()
+			m.deckView()
+		})
+		m.notificationsView()
+		m.settingsView()
+	})
+	m.paletteView()
+}
+
+// shortcuts routes the window chords through the shell's keyboard matrix.
+func (m *Model) shortcuts() {
+	chord := func(mods ui.Modifiers, key ui.Key, name string, appMods app.Modifiers) {
+		ui.Shortcut(mods, key, func() { m.handleKey(app.KeyEvent{Key: name, Modifiers: appMods}) })
+	}
+	chord(ui.Cmd, ui.KeyK, "k", app.ModCmd)
+	chord(ui.Cmd, ui.KeyB, "b", app.ModCmd)
+	chord(ui.Cmd, ui.KeyJ, "j", app.ModCmd)
+	chord(ui.Cmd, ui.KeyComma, ",", app.ModCmd)
+	chord(ui.Cmd|ui.Shift, ui.KeyN, "n", app.ModCmd|app.ModShift)
+	chord(ui.Cmd|ui.Alt, ui.KeyBracketRight, "]", app.ModCmd|app.ModAlt)
+	chord(ui.Cmd|ui.Alt, ui.KeyBracketLeft, "[", app.ModCmd|app.ModAlt)
+}
+
+// handleKey sends one key through app.Shell.HandleKey and opens the palette
+// overlay when the shell opened its palette.
+func (m *Model) handleKey(event app.KeyEvent) {
+	m.act(func() error {
+		_, err := m.shell.HandleKey(event)
+		return err
+	})
+	m.syncPaletteOpen()
+}
+
+// tok binds a colour to a palette token: the attribute follows theme switches.
+func (m *Model) tok(name string) func() s.Color {
+	return func() s.Color { return m.pal.Get().Token(name) }
+}
+
+// hoverFill paints the palette hover wash over an element under the pointer.
+func (m *Model) hoverFill(el ui.Element, radius float32) ui.Element {
+	return el.Draw(func(p *ui.Painter, r ui.Rect) {
+		if p.Hovered() {
+			p.Fill(r, m.pal.Peek().Hover, radius)
+		}
+	})
+}
+
+// iconCache holds the parsed line icons, keyed by the controllers' icon keys.
+var iconCache sync.Map
+
+// iconSVG resolves an icon key to its parsed SVG, or nil when the key has no
+// asset.
+func iconSVG(key string) *ui.SVG {
+	if key == "" {
+		return nil
+	}
+	if cached, ok := iconCache.Load(key); ok {
+		svg, _ := cached.(*ui.SVG)
+		return svg
+	}
+	var svg *ui.SVG
+	if data, err := app.ResolveIconSVG(key); err == nil {
+		if parsed, err := ui.ParseSVG(data); err == nil {
+			svg = parsed
+		}
+	}
+	iconCache.Store(key, svg)
+	return svg
+}
+
+// iconView shows a line icon in a palette colour, when the key has an asset.
+func (m *Model) iconView(key string, size float32, color string) {
+	svg := iconSVG(key)
+	if svg == nil {
+		return
+	}
+	ui.Icon(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(m.tok(color)))
+}
+
+// badgeView draws a red unread badge, or a dot for a badge without a count.
+func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
+	if dot {
+		return ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(m.tok(bg)))
+	}
+	return ui.Row().Style(
+		s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(9), s.Justify(s.Center),
+		s.Background(m.tok(bg)), s.BorderWidth(2), s.BorderColor(m.tok("bgRail")),
+	).Children(func() {
+		ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
+	})
+}
+
+// pill draws a small rounded text button.
+func (m *Model) pill(label string, active func() bool, onClick func()) ui.Element {
+	el := ui.Row().Label(label).Style(
+		s.Height(26), s.Padding(0, 10), s.Radius(7), s.Gap(6), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if active() {
+				return m.pal.Get().Active
+			}
+			return s.Transparent
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if active() {
+				return m.pal.Get().Border
+			}
+			return m.pal.Get().Hairline
+		}),
+	).OnClick(onClick)
+	m.hoverFill(el, 7)
+	el.Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.NoWrap(true), s.TextColor(func() s.Color {
+			if active() {
+				return m.pal.Get().Text
+			}
+			return m.pal.Get().TextSecondary
+		}))
+	})
+	return el
+}
