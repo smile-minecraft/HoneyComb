@@ -87,7 +87,7 @@ go run ./apps/mobile/cmd/honeycomb-mobile -status
 CGO_ENABLED=0 go test ./apps/mobile/...
 ```
 
-For packaging iOS/Android shells via `mygo` (`mygo@v1.0.0-beta.14`, Xcode for iOS, Android SDK/NDK + JDK 17+ for Android), see [`apps/mobile/cmd/honeycomb-companion/README.md`](./apps/mobile/cmd/honeycomb-companion/README.md). Note that phone builds (`GOOS=ios` / `GOOS=android`) invoke cgo inside MyGo's native mobile toolchain, whereas all Go workspace builds and CI remain `CGO_ENABLED=0`.
+For packaging iOS/Android shells via `mygo` (`mygo@v1.0.0-beta.14`, Xcode for iOS, Android SDK/NDK + JDK 17+ for Android), see [`apps/mobile/cmd/honeycomb-companion/README.md`](./apps/mobile/cmd/honeycomb-companion/README.md). Note that phone builds (`GOOS=ios` / `GOOS=android`) invoke cgo inside MyGo's native mobile toolchain, whereas all other workspace builds, shipped binaries, and CI build jobs stay on `CGO_ENABLED=0` (only the race-detector test stage runs `CGO_ENABLED=1 go test -race`).
 
 ---
 
@@ -95,7 +95,7 @@ For packaging iOS/Android shells via `mygo` (`mygo@v1.0.0-beta.14`, Xcode for iO
 
 ### `hivework`
 
-`hivework` is a zero-`cgo`, stdlib-only governance engine and stdio MCP server (23 annotated MCP tools). It builds standalone with `GOWORK=off`.
+`hivework` is a zero-`cgo`, pure-Go governance engine (with pure-Go SQLite storage) and stdio MCP server (23 annotated MCP tools). It builds standalone with `GOWORK=off`.
 
 ```sh
 # Database resolution order: --db, $HIVEWORK_DB, then .hivework/hivework.db
@@ -200,7 +200,7 @@ Validate the GoReleaser configuration and snapshot build locally without tagging
 bash scripts/release-snapshot.sh
 ```
 
-[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) runs `goreleaser check`, builds a snapshot via `goreleaser release --snapshot --clean --skip=publish` into an isolated temporary directory, verifies all 21 binaries/archives/SHA-256 checksums, and runs non-interactive smoke checks on the 7 host binaries. CI runs the same script in the `release-snapshot` job.
+[`scripts/release-snapshot.sh`](./scripts/release-snapshot.sh) runs `goreleaser check`, builds a snapshot via `goreleaser release --snapshot --clean --skip=publish` into an isolated temporary directory, verifies all 21 binaries/archives/SHA-256 checksums, and runs non-interactive smoke checks on the 7 host binaries when the host matches a release platform. CI runs the same script in the `release-snapshot` job.
 
 **Tagging convention** (documented in [`.goreleaser.yaml`](./.goreleaser.yaml)):
 

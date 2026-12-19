@@ -110,7 +110,7 @@ bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build
 | `isolation` | `pkg/protocol`, `hivework`, and `workbee` build and test with `GOWORK=off` |
 | `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
 
-`scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 21 binaries/archives and SHA-256 checksums, and runs host smoke checks on the 7 host binaries without creating tags or publishing a release.
+`scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 21 binaries/archives and SHA-256 checksums, and runs host smoke checks on the 7 host binaries when the host matches a release platform, without creating tags or publishing a release.
 
 Optional environment-gated real provider CLI ACP smoke probes (`honeycomb/internal/acp`):
 

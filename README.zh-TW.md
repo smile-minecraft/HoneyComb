@@ -87,7 +87,7 @@ go run ./apps/mobile/cmd/honeycomb-mobile -status
 CGO_ENABLED=0 go test ./apps/mobile/...
 ```
 
-若需使用 `mygo` CLI（`mygo@v1.0.0-beta.14`，iOS 需 Xcode、Android 需 Android SDK／NDK 與 JDK 17+）封裝手機端殼層，請參閱 [`apps/mobile/cmd/honeycomb-companion/README.md`](./apps/mobile/cmd/honeycomb-companion/README.md)。手機建置目標（`GOOS=ios`／`GOOS=android`）會由 MyGo 工具鏈啟用 cgo 連結原生殼層；HoneyComb 自身的所有 Go workspace 建置與 CI 則一律維持 `CGO_ENABLED=0`。
+若需使用 `mygo` CLI（`mygo@v1.0.0-beta.14`，iOS 需 Xcode、Android 需 Android SDK／NDK 與 JDK 17+）封裝手機端殼層，請參閱 [`apps/mobile/cmd/honeycomb-companion/README.md`](./apps/mobile/cmd/honeycomb-companion/README.md)。手機建置目標（`GOOS=ios`／`GOOS=android`）會由 MyGo 工具鏈啟用 cgo 連結原生殼層；其餘 Go workspace 建置、發行產物與 CI 建置工作皆維持 `CGO_ENABLED=0`（僅 race detector 測試階段以 `CGO_ENABLED=1` 執行 `go test -race`）。
 
 ---
 
@@ -95,7 +95,7 @@ CGO_ENABLED=0 go test ./apps/mobile/...
 
 ### `hivework`
 
-`hivework` 為零 `cgo`、僅依賴 Go 標準庫的治理引擎與 stdio MCP 伺服器（提供 23 個帶 MCP 標註的工具），支援以 `GOWORK=off` 獨立編譯。
+`hivework` 為零 `cgo`、純 Go 的治理引擎（SQLite 儲存採純 Go 實作）與 stdio MCP 伺服器（提供 23 個帶 MCP 標註的工具），支援以 `GOWORK=off` 獨立編譯。
 
 ```sh
 # 資料庫路徑優先序：--db、$HIVEWORK_DB，預設為 .hivework/hivework.db
