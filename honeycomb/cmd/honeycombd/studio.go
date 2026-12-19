@@ -116,6 +116,11 @@ func internalError(err error) error {
 	return &gateway.RPCError{Code: codeInternalError, Message: err.Error()}
 }
 
+// notFound builds a not-found answer.
+func notFound(format string, args ...any) error {
+	return &gateway.RPCError{Code: codeNotFound, Message: fmt.Sprintf(format, args...)}
+}
+
 // engine reports the HiveWork engine of the open runtime.
 func (d *Daemon) engine() (engine.Engine, error) {
 	rt := d.Runtime()
@@ -140,9 +145,12 @@ type capabilitiesResult struct {
 // handleCapabilities answers system.capabilities.
 func (d *Daemon) handleCapabilities(_ context.Context, _ json.RawMessage) (any, error) {
 	return capabilitiesResult{
-		Version:  d.cfg.Version,
-		Features: []string{"projects", "work", "sessions", "bots", "notifications", "usage", "plugins", "pty", "events"},
-		PTY:      d.pty != nil,
+		Version: d.cfg.Version,
+		Features: []string{
+			"projects", "work", "sessions", "bots", "notifications", "usage", "plugins", "pty", "events",
+			"acp", "subscriptions", "workbee_model",
+		},
+		PTY: d.pty != nil,
 	}, nil
 }
 
@@ -361,8 +369,10 @@ func (d *Daemon) handleSessionSend(_ context.Context, params json.RawMessage) (a
 	return message, nil
 }
 
-// handleBotList answers bot.list: one domain bot per domain, online when an
-// adapter of the bot gateway serves that domain.
+// handleBotList answers bot.list: one bot per domain an adapter of the bot
+// gateway actually serves. A data directory without a configured adapter has no
+// bots at all, so a clean daemon answers an empty list instead of inventing
+// defaults nobody wired up.
 func (d *Daemon) handleBotList(_ context.Context, _ json.RawMessage) (any, error) {
 	served := map[bot.Domain][]string{}
 	if d.bots != nil {
@@ -372,18 +382,18 @@ func (d *Daemon) handleBotList(_ context.Context, _ json.RawMessage) (any, error
 			}
 		}
 	}
-	out := make([]client.BotInfo, 0, len(bot.Domains()))
+	out := make([]client.BotInfo, 0, len(served))
 	for _, domain := range bot.Domains() {
 		adapters := served[domain]
-		if adapters == nil {
-			adapters = []string{}
+		if len(adapters) == 0 {
+			continue
 		}
 		out = append(out, client.BotInfo{
 			ID:       "bot-" + string(domain),
 			Domain:   string(domain),
 			Title:    displayName(string(domain)) + " Bot",
 			Adapters: adapters,
-			Online:   len(adapters) > 0,
+			Online:   true,
 		})
 	}
 	return out, nil

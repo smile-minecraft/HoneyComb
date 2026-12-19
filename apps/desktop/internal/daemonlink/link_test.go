@@ -80,7 +80,7 @@ func TestLinkLoadsTheRealDaemonAndFollowsItsEvents(t *testing.T) {
 	if !snap.Health.OK || len(snap.Missing) != 0 {
 		t.Fatalf("health = %+v missing = %v", snap.Health, snap.Missing)
 	}
-	if len(snap.Projects) != 1 || len(snap.Work) != 4 || len(snap.Sessions) != 1 || len(snap.Bots) != 3 || len(snap.Notifications) != 1 {
+	if len(snap.Projects) != 1 || len(snap.Work) != 4 || len(snap.Sessions) != 1 || len(snap.Bots) != 0 || len(snap.Notifications) != 1 {
 		t.Fatalf("snapshot sizes: projects %d work %d sessions %d bots %d notifications %d",
 			len(snap.Projects), len(snap.Work), len(snap.Sessions), len(snap.Bots), len(snap.Notifications))
 	}

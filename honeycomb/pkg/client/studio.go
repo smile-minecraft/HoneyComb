@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
@@ -53,6 +54,31 @@ const (
 	MethodPTYStart = "pty.start"
 	// MethodPTYClose closes a pseudo-terminal.
 	MethodPTYClose = "pty.close"
+	// MethodACPList returns every ACP agent the daemon can drive.
+	MethodACPList = "acp.list"
+	// MethodACPRegistrySearch searches the ACP agent registry.
+	MethodACPRegistrySearch = "acp.registry.search"
+	// MethodACPRegister registers one custom ACP agent.
+	MethodACPRegister = "acp.register"
+	// MethodACPRemove removes one custom ACP agent.
+	MethodACPRemove = "acp.remove"
+	// MethodSubscriptionsList returns every stored subscription plan with its
+	// credential masked.
+	MethodSubscriptionsList = "subscriptions.list"
+	// MethodSubscriptionsUpsert stores or updates one subscription plan.
+	MethodSubscriptionsUpsert = "subscriptions.upsert"
+	// MethodSubscriptionsImport imports subscription plans from raw JSON.
+	MethodSubscriptionsImport = "subscriptions.import"
+	// MethodSubscriptionsDelete removes one subscription plan.
+	MethodSubscriptionsDelete = "subscriptions.delete"
+	// MethodSubscriptionsDiscover refreshes the model list of one plan.
+	MethodSubscriptionsDiscover = "subscriptions.discover"
+	// MethodSubscriptionsModels returns every model of the enabled plans.
+	MethodSubscriptionsModels = "subscriptions.models"
+	// MethodWorkBeeModelGet returns the selected WorkBee model.
+	MethodWorkBeeModelGet = "workbee.model.get"
+	// MethodWorkBeeModelSet selects the WorkBee model.
+	MethodWorkBeeModelSet = "workbee.model.set"
 )
 
 // Session roles of a SessionMessage.
@@ -176,6 +202,289 @@ type PTYSession struct {
 	Path string `json:"path"`
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+}
+
+// ACP agent sources reported by ACPAgentInfo.Source.
+const (
+	// ACPSourceBuiltin marks an agent from the bundled catalog.
+	ACPSourceBuiltin = "builtin"
+	// ACPSourceRemote marks an agent merged from a remote registry.
+	ACPSourceRemote = "remote"
+	// ACPSourceCustom marks an agent the user registered.
+	ACPSourceCustom = "custom"
+)
+
+// ACPAgentInfo is one ACP agent of acp.list and acp.registry.search.
+type ACPAgentInfo struct {
+	// ID is the stable provider identifier.
+	ID string `json:"id"`
+	// DisplayName is the human readable agent name.
+	DisplayName string `json:"displayName"`
+	// Description is a short human readable summary.
+	Description string `json:"description,omitempty"`
+	// Command is the executable that speaks ACP on stdio.
+	Command string `json:"command"`
+	// Args are the arguments that start the agent in ACP mode.
+	Args []string `json:"args,omitempty"`
+	// InstallHint describes how to install the agent CLI.
+	InstallHint string `json:"installHint,omitempty"`
+	// Homepage is the project URL.
+	Homepage string `json:"homepage,omitempty"`
+	// Tags are the keywords the agent matches in a registry search.
+	Tags []string `json:"tags,omitempty"`
+	// Category groups the agent, for example "core" or "custom".
+	Category string `json:"category,omitempty"`
+	// Featured marks catalog entries the host surfaces first.
+	Featured bool `json:"featured,omitempty"`
+	// Installed reports whether Command was found on the daemon host.
+	Installed bool `json:"installed"`
+	// Source records where the agent came from: builtin, remote or custom.
+	Source string `json:"source,omitempty"`
+	// Custom reports whether the agent was registered by the user.
+	Custom bool `json:"custom"`
+	// Standard reports whether the agent is one of the built-in providers the
+	// daemon declares out of the box.
+	Standard bool `json:"standard"`
+	// SupportsSessionLoad reports whether the agent accepts session/load.
+	SupportsSessionLoad bool `json:"supportsSessionLoad"`
+	// SupportsDynamicMCP reports whether mcpServers can be sent in session/new.
+	SupportsDynamicMCP bool `json:"supportsDynamicMCP"`
+	// SupportsModelSelection reports whether a model can be selected.
+	SupportsModelSelection bool `json:"supportsModelSelection"`
+	// SupportsThoughtLevel reports whether a reasoning effort can be selected.
+	SupportsThoughtLevel bool `json:"supportsThoughtLevel"`
+}
+
+// ACPCustomAgent is the payload of acp.register: an ACP executable the daemon
+// adds to its provider matrix and to its agent catalog.
+type ACPCustomAgent struct {
+	ID                     string            `json:"id"`
+	DisplayName            string            `json:"displayName,omitempty"`
+	Description            string            `json:"description,omitempty"`
+	Command                string            `json:"command"`
+	Args                   []string          `json:"args,omitempty"`
+	Env                    map[string]string `json:"env,omitempty"`
+	SupportsSessionLoad    bool              `json:"supportsSessionLoad,omitempty"`
+	SupportsDynamicMCP     bool              `json:"supportsDynamicMCP,omitempty"`
+	SupportsModelSelection bool              `json:"supportsModelSelection,omitempty"`
+	SupportsThoughtLevel   bool              `json:"supportsThoughtLevel,omitempty"`
+}
+
+// ACPRegistrySearchParams is the payload of acp.registry.search.
+type ACPRegistrySearchParams struct {
+	// Query matches the id, name, description, command, category and tags.
+	Query string `json:"query,omitempty"`
+	// Tags requires every listed tag.
+	Tags []string `json:"tags,omitempty"`
+	// Category limits the answer to one category.
+	Category string `json:"category,omitempty"`
+	// InstalledOnly limits the answer to agents found on the daemon host.
+	InstalledOnly bool `json:"installedOnly,omitempty"`
+	// Limit caps the number of results. Zero returns every match.
+	Limit int `json:"limit,omitempty"`
+}
+
+// ACPRemoveResult acknowledges acp.remove with the id it removed.
+type ACPRemoveResult struct {
+	OK bool   `json:"ok"`
+	ID string `json:"id"`
+}
+
+// Subscription plan kinds honeycombd understands.
+const (
+	SubscriptionKindMagpie     = "magpie"
+	SubscriptionKindOpenAI     = "openai"
+	SubscriptionKindAnthropic  = "anthropic"
+	SubscriptionKindGemini     = "gemini"
+	SubscriptionKindOpenRouter = "openrouter"
+	SubscriptionKindDeepSeek   = "deepseek"
+	SubscriptionKindCopilot    = "copilot"
+	SubscriptionKindCustom     = "custom"
+)
+
+// ModelInfo is one selectable model of a subscription plan.
+type ModelInfo struct {
+	// ID is the model identifier sent to the provider.
+	ID string `json:"id"`
+	// DisplayName is the human readable model name.
+	DisplayName string `json:"displayName"`
+	// PlanID and PlanName name the subscription that offers the model.
+	PlanID   string `json:"planId,omitempty"`
+	PlanName string `json:"planName,omitempty"`
+	// Kind and WireProtocol are the vendor and protocol of the plan.
+	Kind         string `json:"kind,omitempty"`
+	WireProtocol string `json:"wireProtocol,omitempty"`
+	// ContextWindow is the advertised context size in tokens. Zero means the
+	// provider advertised none.
+	ContextWindow int `json:"contextWindow,omitempty"`
+	// SupportsThinking reports whether the model accepts reasoning requests.
+	SupportsThinking bool `json:"supportsThinking,omitempty"`
+	// IsGroup marks a Magpie group/* model that fans out to several upstream
+	// models.
+	IsGroup bool `json:"isGroup"`
+}
+
+// UnmarshalJSON accepts either a plain model id string or a model object, so a
+// hand written plan document can list models as ["gpt-4o"].
+func (m *ModelInfo) UnmarshalJSON(raw []byte) error {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var id string
+		if err := json.Unmarshal(raw, &id); err != nil {
+			return err
+		}
+		*m = ModelInfo{ID: strings.TrimSpace(id)}
+		return nil
+	}
+	type modelInfoAlias ModelInfo
+	var decoded modelInfoAlias
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*m = ModelInfo(decoded)
+	return nil
+}
+
+// SubscriptionPlanInfo is one stored subscription plan. A read never carries
+// the raw credential: HasCredential reports that one is stored and
+// CredentialPreview shows a masked hint such as "sk-...abcd".
+type SubscriptionPlanInfo struct {
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	Kind          string      `json:"kind"`
+	WireProtocol  string      `json:"wireProtocol"`
+	BaseURL       string      `json:"baseUrl"`
+	Models        []ModelInfo `json:"models"`
+	Enabled       bool        `json:"enabled"`
+	DefaultModel  string      `json:"defaultModel,omitempty"`
+	HasCredential bool        `json:"hasCredential"`
+	// CredentialPreview is a masked hint of the stored credential, for example
+	// "sk-...abcd", never the credential itself.
+	CredentialPreview string `json:"credentialPreview,omitempty"`
+}
+
+// SubscriptionUpsertParams is the payload of subscriptions.upsert. Fields left
+// empty keep the value already stored for the plan; a new plan needs Kind and
+// either a credential or the custom kind.
+type SubscriptionUpsertParams struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name,omitempty"`
+	Kind         string            `json:"kind,omitempty"`
+	WireProtocol string            `json:"wireProtocol,omitempty"`
+	BaseURL      string            `json:"baseUrl,omitempty"`
+	APIKey       string            `json:"apiKey,omitempty"`
+	AccessToken  string            `json:"accessToken,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+	Models       []ModelInfo       `json:"models,omitempty"`
+	// Enabled defaults to true for a new plan and keeps the stored value for an
+	// existing one.
+	Enabled      *bool  `json:"enabled,omitempty"`
+	DefaultModel string `json:"defaultModel,omitempty"`
+}
+
+// SubscriptionDeleteResult acknowledges subscriptions.delete and reports the
+// WorkBee model selection that remains afterwards.
+type SubscriptionDeleteResult struct {
+	OK           bool   `json:"ok"`
+	ID           string `json:"id"`
+	WorkBeeModel string `json:"workbeeModel"`
+}
+
+// WorkBeeModelState is the WorkBee model selection of workbee.model.get and
+// workbee.model.set. An empty Model means the daemon uses no subscription
+// model.
+type WorkBeeModelState struct {
+	Model  string `json:"model"`
+	PlanID string `json:"planId"`
+}
+
+// ACPAgents returns every ACP agent the daemon can drive, with the agents
+// found on its host marked installed.
+func (b *rpcBase) ACPAgents(ctx context.Context) ([]ACPAgentInfo, error) {
+	var out []ACPAgentInfo
+	return out, b.callInto(ctx, MethodACPList, nil, &out)
+}
+
+// ACPRegistrySearch searches the ACP agent catalog.
+func (b *rpcBase) ACPRegistrySearch(ctx context.Context, params ACPRegistrySearchParams) ([]ACPAgentInfo, error) {
+	var out []ACPAgentInfo
+	return out, b.callInto(ctx, MethodACPRegistrySearch, params, &out)
+}
+
+// ACPRegister registers one custom ACP agent and returns its catalog entry.
+func (b *rpcBase) ACPRegister(ctx context.Context, spec ACPCustomAgent) (ACPAgentInfo, error) {
+	var out ACPAgentInfo
+	return out, b.callInto(ctx, MethodACPRegister, spec, &out)
+}
+
+// ACPRemove removes one custom ACP agent.
+func (b *rpcBase) ACPRemove(ctx context.Context, id string) (ACPRemoveResult, error) {
+	if strings.TrimSpace(id) == "" {
+		return ACPRemoveResult{}, fmt.Errorf("%w: agent id is required", ErrInvalidConfig)
+	}
+	var out ACPRemoveResult
+	return out, b.callInto(ctx, MethodACPRemove, map[string]string{"id": id}, &out)
+}
+
+// Subscriptions returns every stored subscription plan with its credential
+// masked.
+func (b *rpcBase) Subscriptions(ctx context.Context) ([]SubscriptionPlanInfo, error) {
+	var out []SubscriptionPlanInfo
+	return out, b.callInto(ctx, MethodSubscriptionsList, nil, &out)
+}
+
+// UpsertSubscription stores or updates one subscription plan.
+func (b *rpcBase) UpsertSubscription(ctx context.Context, params SubscriptionUpsertParams) (SubscriptionPlanInfo, error) {
+	var out SubscriptionPlanInfo
+	return out, b.callInto(ctx, MethodSubscriptionsUpsert, params, &out)
+}
+
+// ImportSubscriptions imports one or more subscription plans from raw JSON and
+// returns every stored plan with its credential masked.
+func (b *rpcBase) ImportSubscriptions(ctx context.Context, rawJSON string) ([]SubscriptionPlanInfo, error) {
+	var out []SubscriptionPlanInfo
+	return out, b.callInto(ctx, MethodSubscriptionsImport, map[string]string{"rawJson": rawJSON}, &out)
+}
+
+// DeleteSubscription removes one subscription plan.
+func (b *rpcBase) DeleteSubscription(ctx context.Context, id string) (SubscriptionDeleteResult, error) {
+	if strings.TrimSpace(id) == "" {
+		return SubscriptionDeleteResult{}, fmt.Errorf("%w: subscription id is required", ErrInvalidConfig)
+	}
+	var out SubscriptionDeleteResult
+	return out, b.callInto(ctx, MethodSubscriptionsDelete, map[string]string{"id": id}, &out)
+}
+
+// DiscoverSubscriptionModels refreshes the model list of one plan from its
+// provider and returns every model afterwards.
+func (b *rpcBase) DiscoverSubscriptionModels(ctx context.Context, planID string) ([]ModelInfo, error) {
+	if strings.TrimSpace(planID) == "" {
+		return nil, fmt.Errorf("%w: subscription id is required", ErrInvalidConfig)
+	}
+	var out []ModelInfo
+	return out, b.callInto(ctx, MethodSubscriptionsDiscover, map[string]string{"planId": planID}, &out)
+}
+
+// SubscriptionModels returns every model of the enabled subscription plans.
+func (b *rpcBase) SubscriptionModels(ctx context.Context) ([]ModelInfo, error) {
+	var out []ModelInfo
+	return out, b.callInto(ctx, MethodSubscriptionsModels, nil, &out)
+}
+
+// WorkBeeModel returns the selected WorkBee model.
+func (b *rpcBase) WorkBeeModel(ctx context.Context) (WorkBeeModelState, error) {
+	var out WorkBeeModelState
+	return out, b.callInto(ctx, MethodWorkBeeModelGet, nil, &out)
+}
+
+// SetWorkBeeModel selects the WorkBee model. An empty model resets the
+// selection.
+func (b *rpcBase) SetWorkBeeModel(ctx context.Context, model string) (WorkBeeModelState, error) {
+	var out WorkBeeModelState
+	return out, b.callInto(ctx, MethodWorkBeeModelSet, map[string]string{"model": model}, &out)
 }
 
 // Projects returns every registered project.
