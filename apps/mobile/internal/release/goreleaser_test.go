@@ -160,9 +160,9 @@ func parseBuild(t *testing.T, lines []string) buildTarget {
 	return build
 }
 
-// TestGoReleaserShipsSixIndependentBinaries asserts that every workspace module
-// still builds its own static artifact from its own module directory.
-func TestGoReleaserShipsSixIndependentBinaries(t *testing.T) {
+// TestGoReleaserShipsSevenIndependentBinaries asserts that every workspace
+// module still builds its own static artifact from its own module directory.
+func TestGoReleaserShipsSevenIndependentBinaries(t *testing.T) {
 	want := map[string]struct {
 		dir    string
 		main   string
@@ -173,6 +173,7 @@ func TestGoReleaserShipsSixIndependentBinaries(t *testing.T) {
 		"honeycombd":        {dir: "honeycomb", main: "./cmd/honeycombd", binary: "honeycombd"},
 		"hc":                {dir: "honeycomb", main: "./cmd/hc", binary: "hc"},
 		"honeycomb-desktop": {dir: "apps/desktop", main: "./cmd/honeycomb-desktop", binary: "honeycomb-desktop"},
+		"honeycomb-studio":  {dir: "apps/desktop", main: "./cmd/honeycomb-studio", binary: "honeycomb-studio"},
 		"honeycomb-mobile":  {dir: "apps/mobile", main: "./cmd/honeycomb-mobile", binary: "honeycomb-mobile"},
 	}
 
@@ -254,7 +255,7 @@ func archiveIDs(entry []string) []string {
 }
 
 // TestGoReleaserArchivesAndChecksums asserts that every build is archived under
-// its own id and that the release publishes a checksum manifest.
+// its own id and that the release publishes a sha256 checksum manifest.
 func TestGoReleaserArchivesAndChecksums(t *testing.T) {
 	lines := readConfig(t)
 	builds := make(map[string]bool)
@@ -267,8 +268,12 @@ func TestGoReleaserArchivesAndChecksums(t *testing.T) {
 	}
 	archived := make(map[string]bool, len(archives))
 	for _, entry := range archives {
-		if !strings.Contains(strings.Join(entry, "\n"), "name_template:") {
+		joined := strings.Join(entry, "\n")
+		if !strings.Contains(joined, "name_template:") {
 			t.Errorf("archive %q has no name template", entry[0])
+		}
+		if !strings.Contains(joined, "wrap_in_directory: true") {
+			t.Errorf("archive %q does not set wrap_in_directory: true", entry[0])
 		}
 		for _, id := range archiveIDs(entry) {
 			archived[id] = true
@@ -280,14 +285,23 @@ func TestGoReleaserArchivesAndChecksums(t *testing.T) {
 		}
 	}
 
+	if !slices.Contains(lines, "checksum:") {
+		t.Fatal(".goreleaser.yaml has no top-level checksum section")
+	}
+	if slices.Contains(lines, "checksums:") {
+		t.Error(".goreleaser.yaml uses invalid plural checksums section")
+	}
 	body := strings.Join(lines, "\n")
-	if !strings.Contains(body, "checksums:") {
-		t.Fatal(".goreleaser.yaml has no checksums section")
-	}
 	if !strings.Contains(body, "algorithm: sha256") {
-		t.Error("checksums do not use sha256")
+		t.Error("checksum does not use sha256")
 	}
-	if !strings.Contains(body, "version: 2") {
+	if !slices.Contains(lines, "version: 2") {
 		t.Error(".goreleaser.yaml is not pinned to GoReleaser config version 2")
+	}
+	if !slices.Contains(lines, "snapshot:") {
+		t.Error(".goreleaser.yaml has no snapshot section")
+	}
+	if !slices.Contains(lines, "release:") {
+		t.Error(".goreleaser.yaml has no release section")
 	}
 }

@@ -236,7 +236,10 @@ func (t *stdioTransport) writeLine(payload []byte) error {
 	return nil
 }
 
-// fail records the first transport failure and wakes every pending call.
+// fail records the first transport failure and wakes every pending call. It is
+// safe to call from the reader goroutine and from Close at the same time: the
+// closed transition, the pending hand-off and the done shutdown all happen once
+// under t.mu, so no caller can observe a half torn down state.
 func (t *stdioTransport) fail(err error) {
 	if err == nil {
 		err = ErrTransportClosed
@@ -245,18 +248,19 @@ func (t *stdioTransport) fail(err error) {
 	if t.err == nil {
 		t.err = err
 	}
+	first := !t.closed
 	t.closed = true
 	pending := t.pending
 	t.pending = make(map[int64]chan rpcMessage)
+	if first {
+		// Closing a channel never blocks, so the done shutdown belongs to the
+		// same locked state transition that flips t.closed.
+		close(t.done)
+	}
 	t.mu.Unlock()
 
 	for _, ch := range pending {
 		close(ch)
-	}
-	select {
-	case <-t.done:
-	default:
-		close(t.done)
 	}
 }
 
