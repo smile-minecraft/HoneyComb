@@ -740,7 +740,7 @@ func (s *session) importEvidence(ctx context.Context) error {
 			durationMS,
 			record.text("worktree_hash", "worktreeHash"),
 			boolToInt(record.boolean("server_issued", "serverIssued")),
-			record.jsonObject("details_json", "details", "detailsJson"),
+			record.jsonObject("details_json", "details", "detailsJson", "payload"),
 			s.sourceTime(record.text("created_at", "createdAt")),
 		); err != nil {
 			return fmt.Errorf("migrate: insert evidence %q: %w", evidenceID, err)

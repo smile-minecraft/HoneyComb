@@ -1,8 +1,10 @@
 // Command hc is the control plane CLI of HoneyComb. It starts honeycombd,
-// reports its status, mints and revokes device pairing codes, lists, enables and
-// disables plugins, and switches the active theme. Exit codes are 0 for success,
-// 1 for an execution failure and 2 for a usage error; with --json the command
-// prints one JSON document on stdout and nothing else.
+// reports its status, lists work items, reads and acknowledges notifications,
+// follows the daemon event stream, mints and revokes device pairing codes,
+// lists, enables and disables plugins, and switches the active theme. Exit
+// codes are 0 for success, 1 for an execution failure and 2 for a usage error;
+// with --json a list command prints one JSON document on stdout and nothing
+// else, while events --follow streams one JSON event per line.
 package main
 
 import (
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
@@ -59,6 +62,9 @@ type cli struct {
 	now func() time.Time
 	// timeout bounds one request.
 	timeout time.Duration
+	// signal builds the context of a follow command that runs until the user
+	// interrupts it. Nil follows the process interrupt signal.
+	signal func() (context.Context, context.CancelFunc)
 }
 
 // newCLI returns a CLI wired to the real filesystem, environment and daemon.
@@ -73,6 +79,9 @@ func newCLI(stdout, stderr io.Writer) *cli {
 		lookupEnv:  os.Getenv,
 		now:        time.Now,
 		timeout:    defaultTimeout,
+		signal: func() (context.Context, context.CancelFunc) {
+			return signal.NotifyContext(context.Background(), os.Interrupt)
+		},
 	}
 }
 
@@ -89,6 +98,16 @@ commands:
         serve honeycombd, or validate the configuration with --check
   status [--json]
         report the daemon health summary and unread count
+  work list [--project id] [--parent id] [--owner name] [--status name] [--limit n] [--json]
+        list the work items of the workspace
+  notify [--json]
+        report the unread notification badge
+  notify read [--id id] [--count n] [--domain name] [--project id] [--channel id] [--json]
+        acknowledge notifications as read
+  events [--after seq] [--limit n] [--json]
+        list the daemon event log after one sequence number
+  events --follow [--after seq] [--limit n] [--json]
+        stream daemon events until interrupted or --limit is reached
   pair [--name device] [--json]
         mint a one-time pairing code for a device
   revoke <device-id>
@@ -117,6 +136,12 @@ func (c *cli) run(args []string) int {
 		return c.cmdStart(args[1:])
 	case "status":
 		return c.cmdStatus(args[1:])
+	case "work":
+		return c.cmdWork(args[1:])
+	case "notify":
+		return c.cmdNotify(args[1:])
+	case "events":
+		return c.cmdEvents(args[1:])
 	case "pair":
 		return c.cmdPair(args[1:])
 	case "revoke":

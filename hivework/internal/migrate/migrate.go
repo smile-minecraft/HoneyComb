@@ -430,6 +430,9 @@ func (s *session) runAll(ctx context.Context) error {
 	if err := s.importEvidence(ctx); err != nil {
 		return err
 	}
+	if err := s.importEvents(ctx); err != nil {
+		return err
+	}
 	if err := s.importKnowledge(ctx); err != nil {
 		return err
 	}
