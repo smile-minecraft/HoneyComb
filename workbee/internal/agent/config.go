@@ -159,10 +159,16 @@ type Config struct {
 	// protocol.RoleWorker or protocol.RoleReviewer.
 	Role protocol.SubagentRole
 
-	// Model is the model identifier sent to the provider.
+	// Model is the model identifier sent to the provider. It may name any
+	// model an imported subscription declares.
 	Model string
-	// LLM streams model responses. It is required.
+	// LLM streams model responses. It is required unless Catalog is set, in
+	// which case Model is resolved through the catalog to build it.
 	LLM llm.Client
+	// Catalog holds the imported token plans and Magpie subscriptions. When
+	// LLM is nil, Config.Model is resolved through it, so a caller can offer
+	// free model selection without wiring a client by hand.
+	Catalog *llm.SubscriptionCatalog
 	// Sandbox enforces path scope, command allowlists and the read-only role.
 	// It is required for every role.
 	Sandbox *sandbox.Runner
@@ -241,6 +247,13 @@ func (c Config) normalized() (Config, error) {
 	}
 	if strings.TrimSpace(c.Model) == "" {
 		return Config{}, fmt.Errorf("%w: model is required", ErrInvalidConfig)
+	}
+	if c.LLM == nil && c.Catalog != nil {
+		client, _, err := c.Catalog.ClientForModel(c.Model, nil)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: resolve model %q from the subscription catalog: %w", ErrInvalidConfig, c.Model, err)
+		}
+		c.LLM = client
 	}
 	if c.LLM == nil {
 		return Config{}, fmt.Errorf("%w: an llm client is required", ErrInvalidConfig)
