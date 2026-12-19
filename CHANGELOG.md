@@ -22,7 +22,7 @@ Initial release baseline for HoneyComb. Pushing a root `v0.1.0` tag triggers `.g
   - Three-platform sandbox support (`darwin`, `linux`, `windows`), Sobek CodeMode execution, worktree path guards, and command-preset allowlists.
   - Stdio ACP server (`workbee acp`) and MCP broker server (`workbee mcp`) exposing `bee_spawn`, `bee_status`, `bee_cancel`, and `bee_broker_info`.
 - **Control Plane (`honeycombd` & `hc`)**:
-  - Unified daemon (`honeycombd`) wiring HiveWork and WorkBee in-process with a local Unix domain socket / Windows named pipe JSON-RPC server and optional authenticated loopback TCP listener (`--addr`).
+  - Unified daemon (`honeycombd`) wiring HiveWork and WorkBee in-process with a local Unix domain socket JSON-RPC server and optional authenticated loopback TCP listener (`--addr`).
   - Integrated ACP host, MCP/Skill capability broker, plugin host, PTY manager, and Discord/Telegram bot gateway.
   - Control-plane CLI (`hc`) supporting `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, and `version`.
 - **HoneyComb Studio (`apps/desktop`)**:
