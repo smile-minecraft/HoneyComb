@@ -464,3 +464,30 @@ func TestCloseStopsEverythingAndIsIdempotent(t *testing.T) {
 		t.Fatalf("Start() after Close error = %v, want %v", err, ErrDaemonClosed)
 	}
 }
+
+func TestDaemonCloseDoesNotRemoveAnotherDaemonsSocket(t *testing.T) {
+	ctx := testContext(t)
+	started := startTestDaemon(t, nil)
+	liveSocket := started.daemon.SocketPath()
+
+	rejected, err := New(Config{
+		DataDir:    t.TempDir(),
+		SocketPath: liveSocket,
+		Address:    "0.0.0.0:7727",
+	})
+	if err != nil {
+		t.Fatalf("New(rejected) error = %v", err)
+	}
+	if err := rejected.Start(ctx); err == nil {
+		_ = rejected.Close(ctx)
+		t.Fatal("Start(rejected) succeeded, want wildcard address refusal")
+	}
+
+	if _, err := os.Lstat(liveSocket); err != nil {
+		t.Fatalf("live socket %q vanished after rejected daemon closed: %v", liveSocket, err)
+	}
+	health, err := started.client.Health(ctx)
+	if err != nil || !health.Healthy() {
+		t.Fatalf("live daemon Health() = (%+v, %v), want healthy", health, err)
+	}
+}

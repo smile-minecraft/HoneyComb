@@ -127,11 +127,24 @@ func (s *eventStream) start(ctx context.Context, size int, pump func(ctx context
 	}
 	out := make(chan Event, size)
 	streamCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancel()
+		close(out)
+		return out
+	}
+	prevCancel, prevDone := s.cancel, s.done
 	s.cancel = cancel
-	s.done = make(chan struct{})
-	done := s.done
+	s.done = done
 	s.mu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+		if prevDone != nil {
+			<-prevDone
+		}
+	}
 	go func() {
 		defer close(done)
 		defer close(out)

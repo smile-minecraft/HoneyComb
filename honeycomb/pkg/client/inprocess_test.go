@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -197,4 +198,55 @@ func TestInProcessClientCloseStopsStream(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("second Close() error = %v, want nil", err)
 	}
+}
+
+func TestInProcessSubscribeCloseAndRestartDoNotLeakGoroutines(t *testing.T) {
+	ts := newTestServer(t)
+	events := ts.eventSource()
+	// Warm up runtime state before capturing baseline.
+	time.Sleep(10 * time.Millisecond)
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 10; i++ {
+		client, err := NewInProcessClient(InProcessConfig{Server: ts.server, Events: events})
+		if err != nil {
+			t.Fatalf("NewInProcessClient(%d) error = %v", i, err)
+		}
+		first, err := client.Subscribe(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("first Subscribe(%d) error = %v", i, err)
+		}
+		second, err := client.Subscribe(context.Background(), 0)
+		if err != nil {
+			t.Fatalf("second Subscribe(%d) error = %v", i, err)
+		}
+		select {
+		case _, ok := <-first:
+			if ok {
+				t.Fatalf("first stream %d remained open after replacement", i)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("first stream %d was not stopped on second Subscribe", i)
+		}
+		if err := client.Close(); err != nil {
+			t.Fatalf("Close(%d) error = %v", i, err)
+		}
+		select {
+		case _, ok := <-second:
+			if ok {
+				t.Fatalf("second stream %d delivered after Close", i)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("second stream %d was not closed by Close", i)
+		}
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before+1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("goroutines leaked: before=%d after=%d", before, runtime.NumGoroutine())
 }

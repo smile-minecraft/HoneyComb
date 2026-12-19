@@ -133,11 +133,12 @@ type Daemon struct {
 	bridgeCancel context.CancelFunc
 	errs         chan error
 
-	mu        sync.Mutex
-	started   bool
-	closed    bool
-	startedAt time.Time
-	badge     protocol.NotificationBadgeState
+	mu         sync.Mutex
+	started    bool
+	closed     bool
+	ownsSocket bool
+	startedAt  time.Time
+	badge      protocol.NotificationBadgeState
 }
 
 // New validates cfg and builds a daemon that is not serving yet. It creates the
@@ -308,7 +309,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err != nil {
 		return fail(fmt.Errorf("honeycombd: listen on %s: %w", d.cfg.SocketPath, err))
 	}
+	d.mu.Lock()
 	d.localLn = localLn
+	d.ownsSocket = true
+	d.mu.Unlock()
 	d.localHTTP = d.httpServer(d.local.Handler())
 	go d.serve("local", d.localHTTP, localLn)
 
@@ -406,7 +410,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 	d.closed = true
 	d.started = false
+	ownsSocket := d.ownsSocket
+	d.ownsSocket = false
 	rt, bots, bridgeCancel := d.rt, d.bots, d.bridgeCancel
+	d.rt = nil
+	d.startedAt = time.Time{}
 	d.mu.Unlock()
 
 	var firstErr error
@@ -438,9 +446,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if rt != nil {
 		record(rt.Close(ctx))
 	}
-	if path := d.cfg.SocketPath; path != "" {
-		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-			_ = os.Remove(path)
+	if ownsSocket {
+		if path := d.cfg.SocketPath; path != "" {
+			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+				_ = os.Remove(path)
+			}
 		}
 	}
 	return firstErr

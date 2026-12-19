@@ -113,11 +113,14 @@ func (c *InProcessClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan
 	advanceSeq(&c.lastSeq, afterSeq)
 	cursor := &atomic.Int64{}
 	cursor.Store(afterSeq)
-	source, err := c.events.Subscribe(ctx, afterSeq)
+	subCtx, subCancel := context.WithCancel(ctx)
+	source, err := c.events.Subscribe(subCtx, afterSeq)
 	if err != nil {
+		subCancel()
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	return c.stream.start(ctx, 64, func(streamCtx context.Context, out chan<- Event) {
+		defer subCancel()
 		for {
 			select {
 			case ev, ok := <-source:
