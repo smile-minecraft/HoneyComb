@@ -191,3 +191,19 @@ func TestShellOpensTheWizardOnACleanInstallAndRemembersCompletion(t *testing.T) 
 		t.Fatalf("the onboarding command must reopen the wizard from the first page, got %+v", rerun)
 	}
 }
+
+func TestOnboardingControllerDirectSkipPersistsImmediately(t *testing.T) {
+	shell := newTestShell(t)
+	if !shell.Onboarding().IsOpen() {
+		t.Fatal("fresh install must open onboarding")
+	}
+	// Calling Skip directly on OnboardingController must persist without needing Shutdown.
+	shell.Onboarding().Skip()
+	cfg, err := LoadConfig(shell.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig after direct Skip failed: %v", err)
+	}
+	if !cfg.Settings.OnboardingCompleted {
+		t.Fatal("direct Onboarding().Skip() did not persist onboardingCompleted to disk")
+	}
+}

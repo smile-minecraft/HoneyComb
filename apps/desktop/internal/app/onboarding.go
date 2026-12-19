@@ -220,15 +220,12 @@ func (o *OnboardingController) Completed() bool {
 
 // Reset clears the wizard state so a rerun starts from the first page.
 func (o *OnboardingController) Reset() OnboardingSnapshot {
-	return o.mutate(func() {
+	return o.mutateWithSettings(func() {
 		o.open = false
 		o.index = 0
 		o.skipped = false
 		o.completed = false
-		if o.settings != nil {
-			_, _ = o.settings.ResetOnboarding()
-		}
-	})
+	}, onboardingSyncReset)
 }
 
 // Snapshot returns the current wizard state without changing it.
@@ -238,15 +235,44 @@ func (o *OnboardingController) Snapshot() OnboardingSnapshot {
 	return o.snapshotLocked()
 }
 
-// mutate applies one state change under the write lock, then hands the new
-// snapshot to every listener outside the lock.
+type onboardingSyncMode int
+
+const (
+	onboardingSyncNone onboardingSyncMode = iota
+	onboardingSyncComplete
+	onboardingSyncReset
+)
+
+// mutate applies one state change under the write lock, then synchronizes
+// settings and notifies listeners outside o.mu so callbacks never deadlock.
 func (o *OnboardingController) mutate(apply func()) OnboardingSnapshot {
+	return o.mutateWithSettings(apply, onboardingSyncNone)
+}
+
+func (o *OnboardingController) mutateWithSettings(apply func(), syncMode onboardingSyncMode) OnboardingSnapshot {
 	o.mu.Lock()
+	wasCompleted := o.completed
 	apply()
+	if syncMode == onboardingSyncNone && !wasCompleted && o.completed {
+		syncMode = onboardingSyncComplete
+	}
+	settings := o.settings
+	o.mu.Unlock()
+
+	if settings != nil {
+		switch syncMode {
+		case onboardingSyncComplete:
+			_, _ = settings.CompleteOnboarding()
+		case onboardingSyncReset:
+			_, _ = settings.ResetOnboarding()
+		}
+	}
+
+	o.mu.RLock()
 	update := o.snapshotLocked()
 	listeners := make([]func(OnboardingSnapshot), len(o.listeners))
 	copy(listeners, o.listeners)
-	o.mu.Unlock()
+	o.mu.RUnlock()
 	for _, listener := range listeners {
 		listener(update)
 	}
@@ -262,13 +288,10 @@ func (o *OnboardingController) finish() {
 	o.markCompleted()
 }
 
-// markCompleted records the completion flag in both the local state and the
-// persisted settings. The caller holds the lock.
+// markCompleted records the completion flag in the local state; settings sync
+// runs outside o.mu in mutateWithSettings. The caller holds the lock.
 func (o *OnboardingController) markCompleted() {
 	o.completed = true
-	if o.settings != nil {
-		_, _ = o.settings.CompleteOnboarding()
-	}
 }
 
 // completedLocked resolves the completion flag. The caller holds the lock.

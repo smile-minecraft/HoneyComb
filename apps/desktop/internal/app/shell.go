@@ -164,6 +164,9 @@ func NewShell(opts Options) (*Shell, error) {
 	}
 	settings.Subscribe(shell.applyThemeUpdate)
 	shell.applyThemeUpdate(settings.CurrentUpdate())
+	shell.onboarding.Subscribe(func(OnboardingSnapshot) {
+		_ = shell.persist()
+	})
 	shell.registerCommands()
 	shell.palette = NewPaletteController(shell.index)
 	if !settings.OnboardingCompleted() {

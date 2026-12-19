@@ -125,3 +125,35 @@ func TestTrayIconSourceIsFreeOfEmoji(t *testing.T) {
 		t.Fatalf("the generated tray icon must stay free of system emoji: %v", err)
 	}
 }
+
+func TestWorkBeeTrayIconStripePositionsMatchSVG(t *testing.T) {
+	data, err := WorkBeeTrayIconPNG(MaxTrayIconSize)
+	if err != nil {
+		t.Fatalf("WorkBeeTrayIconPNG(128) failed: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode tray png: %v", err)
+	}
+	alphaAtSVG := func(svgX, svgY float64) uint8 {
+		px := int((svgX - workBeeOriginX) / workBeeExtent * float64(MaxTrayIconSize))
+		py := int((svgY - workBeeOriginY) / workBeeExtent * float64(MaxTrayIconSize))
+		_, _, _, a := img.At(px, py).RGBA()
+		return uint8(a >> 8)
+	}
+	// Face/mouth area (~x=340, y=552) must stay solid opaque (not cut by stripes).
+	if a := alphaAtSVG(340, 552); a < 200 {
+		t.Fatalf("face area at svg(340,552) alpha = %d, want opaque (>=200)", a)
+	}
+	// First curved stripe (~x=566, y=552) and second curved stripe (~x=682, y=552) must be transparent cutouts.
+	if a := alphaAtSVG(566, 552); a > 20 {
+		t.Fatalf("first stripe center at svg(566,552) alpha = %d, want transparent cutout (<=20)", a)
+	}
+	if a := alphaAtSVG(682, 552); a > 20 {
+		t.Fatalf("second stripe center at svg(682,552) alpha = %d, want transparent cutout (<=20)", a)
+	}
+	// Body between stripes (~x=624, y=552) must stay solid opaque.
+	if a := alphaAtSVG(624, 552); a < 200 {
+		t.Fatalf("body between stripes at svg(624,552) alpha = %d, want opaque (>=200)", a)
+	}
+}

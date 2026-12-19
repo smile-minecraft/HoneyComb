@@ -41,10 +41,26 @@ const (
 	workBeeBodyRadiusX = 268.0
 	workBeeBodyRadiusY = 226.0
 
-	workBeeStripeACenterX = 350.0
-	workBeeStripeAHalf    = 24.0
-	workBeeStripeBCenterX = 471.0
-	workBeeStripeBHalf    = 30.0
+	// Curved stripe arcs transcribed from svg/workbee-worker.svg: each dark
+	// stripe is the crescent inside the outer ellipse and outside the inner
+	// ellipse, placing the bands at x~537..595 and x~654..709 near y=552.
+	workBeeStripeAOuterX  = 360.0
+	workBeeStripeAOuterY  = 550.4
+	workBeeStripeAOuterRX = 234.8
+	workBeeStripeAOuterRY = 289.6
+	workBeeStripeAInnerX  = 339.5
+	workBeeStripeAInnerY  = 550.9
+	workBeeStripeAInnerRX = 197.8
+	workBeeStripeAInnerRY = 257.1
+
+	workBeeStripeBOuterX  = 489.0
+	workBeeStripeBOuterY  = 549.8
+	workBeeStripeBOuterRX = 219.8
+	workBeeStripeBOuterRY = 290.8
+	workBeeStripeBInnerX  = 453.4
+	workBeeStripeBInnerY  = 549.4
+	workBeeStripeBInnerRX = 200.8
+	workBeeStripeBInnerRY = 276.5
 
 	workBeeWingACenterX = 519.0
 	workBeeWingACenterY = 282.0
@@ -142,7 +158,7 @@ func WorkBeeTrayIconPNG(size int) ([]byte, error) {
 // separated from the body by a transparent moat.
 func workBeeCovered(x, y float64) bool {
 	if workBeeBody(x, y, 0) {
-		return !workBeeStripe(x)
+		return !workBeeStripe(x, y)
 	}
 	if workBeeStinger(x, y) {
 		return true
@@ -167,13 +183,17 @@ func workBeeBody(x, y, margin float64) bool {
 	return ellipseContains(x, y, workBeeBodyCenterX, workBeeBodyCenterY, workBeeBodyRadiusX+margin, workBeeBodyRadiusY+margin)
 }
 
-// workBeeStripe reports whether the point sits on one of the two dark body
-// bands, which become transparent cut outs in the template icon.
-func workBeeStripe(x float64) bool {
-	if math.Abs(x-workBeeStripeACenterX) <= workBeeStripeAHalf {
+// workBeeStripe reports whether the point sits on one of the two curved dark
+// body bands from svg/workbee-worker.svg, which become transparent cut outs in
+// the template icon.
+func workBeeStripe(x, y float64) bool {
+	inStripeA := ellipseContains(x, y, workBeeStripeAOuterX, workBeeStripeAOuterY, workBeeStripeAOuterRX, workBeeStripeAOuterRY) &&
+		!ellipseContains(x, y, workBeeStripeAInnerX, workBeeStripeAInnerY, workBeeStripeAInnerRX, workBeeStripeAInnerRY)
+	if inStripeA {
 		return true
 	}
-	return math.Abs(x-workBeeStripeBCenterX) <= workBeeStripeBHalf
+	return ellipseContains(x, y, workBeeStripeBOuterX, workBeeStripeBOuterY, workBeeStripeBOuterRX, workBeeStripeBOuterRY) &&
+		!ellipseContains(x, y, workBeeStripeBInnerX, workBeeStripeBInnerY, workBeeStripeBInnerRX, workBeeStripeBInnerRY)
 }
 
 // workBeeWingA reports whether a point falls inside the left wing, grown by
