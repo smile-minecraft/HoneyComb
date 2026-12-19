@@ -409,6 +409,65 @@ func TestSessionPromptRejectsConcurrentPromptOnSameSession(t *testing.T) {
 	waitForIdle(t, broker)
 }
 
+// TestSessionPromptReservesActiveRunBeforeSpawn pins the window between the run
+// the broker registered and the handle the server receives: a second
+// session/prompt of the same session must be refused at once, not answered
+// after a second run was started next to the first one.
+func TestSessionPromptReservesActiveRunBeforeSpawn(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	inner := newTestBroker(t, &stubClient{answer: "ok", gate: gate})
+	broker := newSpawnBarrierBroker(inner)
+	defer broker.releaseSpawn()
+	_, client := startServer(t, broker, nil)
+	sessionID := client.mustStartSession(map[string]any{"cwd": t.TempDir()})
+
+	promptID := client.promptCall(sessionID, "first prompt")
+	select {
+	case <-broker.registered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the broker never registered the first run")
+	}
+
+	// The first run is already active in the broker while its handle has not
+	// reached the prompt handler yet.
+	secondID := client.sendRequest(MethodSessionPrompt, map[string]any{
+		"sessionId": sessionID,
+		"prompt":    []map[string]any{{"type": "text", "text": "second prompt"}},
+	})
+	response, answered := client.waitForWithin(5*time.Second, func(messages []map[string]any) (map[string]any, bool) {
+		return responseMessage(messages, secondID)
+	})
+	if !answered {
+		t.Fatal("a second session/prompt was accepted while the first run was already active")
+	}
+	rpcErr := errorOf(t, response)
+	if code := errorCode(t, rpcErr); code != codeInvalidRequest {
+		t.Fatalf("concurrent prompt error code = %d, want %d", code, codeInvalidRequest)
+	}
+	data, _ := rpcErr["data"].(map[string]any)
+	if data["sessionId"] != sessionID {
+		t.Fatalf("concurrent prompt error data sessionId = %v, want %q", data["sessionId"], sessionID)
+	}
+	reservedRunID, _ := data["runId"].(string)
+	if reservedRunID == "" {
+		t.Fatalf("concurrent prompt error data = %v, want the reserved run id", data)
+	}
+	if active, err := inner.ListActive(context.Background()); err != nil {
+		t.Fatalf("ListActive: %v", err)
+	} else if len(active) != 1 {
+		t.Fatalf("active runs = %d, want the single run of the first prompt", len(active))
+	}
+
+	broker.releaseSpawn()
+	_ = client.call(MethodSessionCancel, map[string]any{"sessionId": sessionID})
+	result := resultOf(t, client.response(promptID))
+	if result["runId"] != reservedRunID {
+		t.Fatalf("first prompt runId = %v, want the refused prompt to report %q", result["runId"], reservedRunID)
+	}
+	waitForIdle(t, inner)
+}
+
 func TestCloseStopsInFlightPromptAndLeavesNoGoroutines(t *testing.T) {
 	gate := make(chan struct{})
 	defer close(gate)
