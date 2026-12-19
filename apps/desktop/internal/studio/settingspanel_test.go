@@ -106,6 +106,7 @@ func TestAgentPanelReportsAMissingDaemon(t *testing.T) {
 	if !tt.HasText("Claude Code") {
 		t.Fatalf("the agents page does not list the mainstream agents: %q", tt.Texts())
 	}
+	reveal(t, tt, "Settings body", "Search the ACP registry")
 	press(t, tt, "Search the ACP registry")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Fatalf("search notice = %q, want the not connected explanation", got)
