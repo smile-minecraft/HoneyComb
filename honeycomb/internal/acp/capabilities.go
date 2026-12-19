@@ -118,15 +118,28 @@ func lookupEventKind(table map[string]protocol.AgentStreamEventKind, key string)
 type Matrix struct {
 	mu        sync.RWMutex
 	providers map[string]ProviderCapabilities
+	custom    map[string]customProvider
+}
+
+// customProvider is the record kept for a user supplied ACP agent so that
+// ListCustom can describe it and RemoveCustom can undo it.
+type customProvider struct {
+	spec        CustomAgentSpec
+	previous    ProviderCapabilities
+	hasPrevious bool
 }
 
 // NewMatrix returns an empty capability matrix.
 func NewMatrix() *Matrix {
-	return &Matrix{providers: make(map[string]ProviderCapabilities)}
+	return &Matrix{
+		providers: make(map[string]ProviderCapabilities),
+		custom:    make(map[string]customProvider),
+	}
 }
 
 // DefaultMatrix returns a matrix preloaded with the standard HoneyComb provider
-// declarations: claude, antigravity, opencode, pi, codex, and workbee.
+// declarations: amp, antigravity, claude, codex, omp, openclaw, opencode, pi,
+// and workbee.
 func DefaultMatrix() *Matrix {
 	m := NewMatrix()
 	for _, caps := range standardProviders() {
@@ -179,6 +192,62 @@ func (m *Matrix) Len() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.providers)
+}
+
+// RegisterCustom validates spec and registers it as a provider, so any ACP
+// executable can be driven by the host client. Registering an id that is
+// already present overrides that declaration; RemoveCustom then restores the
+// declaration that was in place before the first custom registration.
+func (m *Matrix) RegisterCustom(spec CustomAgentSpec) error {
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	caps := spec.ProviderCapabilities()
+	if err := caps.Validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record := customProvider{spec: spec.clone()}
+	if prior, ok := m.custom[caps.ID]; ok {
+		record.previous, record.hasPrevious = prior.previous, prior.hasPrevious
+	} else if existing, ok := m.providers[caps.ID]; ok {
+		record.previous, record.hasPrevious = existing.clone(), true
+	}
+	m.providers[caps.ID] = caps.clone()
+	m.custom[caps.ID] = record
+	return nil
+}
+
+// RemoveCustom drops the custom declaration registered under id and restores
+// whatever declaration it replaced, if any. It wraps ErrUnknownCustomAgent when
+// id is not a registered custom agent.
+func (m *Matrix) RemoveCustom(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.custom[id]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownCustomAgent, id)
+	}
+	delete(m.custom, id)
+	if record.hasPrevious {
+		m.providers[id] = record.previous.clone()
+		return nil
+	}
+	delete(m.providers, id)
+	return nil
+}
+
+// ListCustom returns the registered custom agent specs in sorted id order.
+func (m *Matrix) ListCustom() []CustomAgentSpec {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	specs := make([]CustomAgentSpec, 0, len(m.custom))
+	for _, record := range m.custom {
+		specs = append(specs, record.spec.clone())
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].ID < specs[j].ID })
+	return specs
 }
 
 // AgentProfile is the per-agent configuration the host applies to a session.
@@ -277,6 +346,27 @@ func standardProviders() []ProviderCapabilities {
 			},
 		},
 		{
+			ID:                     "amp",
+			DisplayName:            "Amp",
+			Command:                "amp",
+			Args:                   []string{"acp"},
+			SupportsSessionLoad:    true,
+			SupportsDynamicMCP:     true,
+			SupportsModelSelection: true,
+			SupportsThoughtLevel:   true,
+			StreamingEventMap: map[string]protocol.AgentStreamEventKind{
+				"assistant_message": protocol.StreamEventText,
+				"assistant_thought": protocol.StreamEventThinking,
+				"tool_execution":    protocol.StreamEventToolCall,
+				"tool_output":       protocol.StreamEventToolResult,
+				"file_edit":         protocol.StreamEventFileChange,
+				"permission_prompt": protocol.StreamEventPermissionRequest,
+				"subagent_report":   protocol.StreamEventSubagentReport,
+				"run_status":        protocol.StreamEventStatus,
+				"run_error":         protocol.StreamEventError,
+			},
+		},
+		{
 			ID:                     "antigravity",
 			DisplayName:            "Antigravity",
 			Command:                "antigravity",
@@ -316,6 +406,48 @@ func standardProviders() []ProviderCapabilities {
 				"session.subagent":       protocol.StreamEventSubagentReport,
 				"session.status":         protocol.StreamEventStatus,
 				"session.error":          protocol.StreamEventError,
+			},
+		},
+		{
+			ID:                     "omp",
+			DisplayName:            "omp",
+			Command:                "omp",
+			Args:                   []string{"acp"},
+			SupportsSessionLoad:    true,
+			SupportsDynamicMCP:     true,
+			SupportsModelSelection: true,
+			SupportsThoughtLevel:   true,
+			StreamingEventMap: map[string]protocol.AgentStreamEventKind{
+				"assistant.delta":  protocol.StreamEventText,
+				"reasoning.delta":  protocol.StreamEventThinking,
+				"tool.invoke":      protocol.StreamEventToolCall,
+				"tool.complete":    protocol.StreamEventToolResult,
+				"workspace.patch":  protocol.StreamEventFileChange,
+				"approval.request": protocol.StreamEventPermissionRequest,
+				"delegate.report":  protocol.StreamEventSubagentReport,
+				"turn.status":      protocol.StreamEventStatus,
+				"turn.error":       protocol.StreamEventError,
+			},
+		},
+		{
+			ID:                     "openclaw",
+			DisplayName:            "OpenClaw",
+			Command:                "openclaw",
+			Args:                   []string{"acp"},
+			SupportsSessionLoad:    true,
+			SupportsDynamicMCP:     false,
+			SupportsModelSelection: true,
+			SupportsThoughtLevel:   false,
+			StreamingEventMap: map[string]protocol.AgentStreamEventKind{
+				"assistant_text":     protocol.StreamEventText,
+				"reasoning_text":     protocol.StreamEventThinking,
+				"tool_started":       protocol.StreamEventToolCall,
+				"tool_finished":      protocol.StreamEventToolResult,
+				"file_change":        protocol.StreamEventFileChange,
+				"permission_ask":     protocol.StreamEventPermissionRequest,
+				"child_agent_report": protocol.StreamEventSubagentReport,
+				"session_status":     protocol.StreamEventStatus,
+				"session_error":      protocol.StreamEventError,
 			},
 		},
 		{

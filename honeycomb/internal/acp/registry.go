@@ -1,0 +1,914 @@
+package acp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Sentinel errors returned by the ACP registry and custom agent API. Callers
+// compare with errors.Is.
+var (
+	// ErrInvalidCustomAgent reports a malformed CustomAgentSpec.
+	ErrInvalidCustomAgent = errors.New("acp: invalid custom agent")
+	// ErrUnknownCustomAgent reports a custom agent id that is not registered.
+	ErrUnknownCustomAgent = errors.New("acp: unknown custom agent")
+	// ErrInvalidRegistryEntry reports a malformed RegistryEntry.
+	ErrInvalidRegistryEntry = errors.New("acp: invalid registry entry")
+	// ErrUnknownRegistryEntry reports a registry id that is not in the catalog.
+	ErrUnknownRegistryEntry = errors.New("acp: unknown registry entry")
+	// ErrInvalidRegistryEndpoint reports a remote registry URL that cannot be
+	// fetched.
+	ErrInvalidRegistryEndpoint = errors.New("acp: invalid registry endpoint")
+	// ErrRegistryFetch reports a failed or malformed remote registry response.
+	ErrRegistryFetch = errors.New("acp: registry fetch failed")
+)
+
+// Registry entry sources.
+const (
+	// RegistrySourceBuiltin marks an entry from the bundled catalog snapshot.
+	RegistrySourceBuiltin = "builtin"
+	// RegistrySourceRemote marks an entry merged from a remote registry.
+	RegistrySourceRemote = "remote"
+	// RegistrySourceCustom marks an entry registered by the user.
+	RegistrySourceCustom = "custom"
+)
+
+// Registry entry categories.
+const (
+	RegistryCategoryCore      = "core"
+	RegistryCategoryCommunity = "community"
+	RegistryCategoryEditor    = "editor"
+	RegistryCategoryCustom    = "custom"
+)
+
+// maxRegistryResponseBytes bounds how much of a remote registry response is
+// read, so a hostile or broken endpoint cannot exhaust host memory.
+const maxRegistryResponseBytes = 4 << 20
+
+// defaultRegistryTimeout is used when FetchRemote is called without an
+// injected http.Client.
+const defaultRegistryTimeout = 15 * time.Second
+
+// CustomAgentSpec declares an arbitrary ACP executable the host should be able
+// to run. It is the user facing form of ProviderCapabilities: it carries no
+// streaming event map, so the provider independent default vocabulary is used.
+type CustomAgentSpec struct {
+	// ID is the stable provider identifier used by AgentProfile.ProviderID.
+	ID string `json:"id"`
+	// DisplayName is the human readable name shown in pickers. Defaults to ID.
+	DisplayName string `json:"displayName,omitempty"`
+	// Description is a short human readable summary of the agent.
+	Description string `json:"description,omitempty"`
+	// Command is the executable that speaks ACP on stdio.
+	Command string `json:"command"`
+	// Args are the arguments passed to Command to start ACP mode.
+	Args []string `json:"args,omitempty"`
+	// Env is applied to the session profile when the agent is started.
+	Env map[string]string `json:"env,omitempty"`
+	// SupportsSessionLoad reports whether the agent accepts session/load.
+	SupportsSessionLoad bool `json:"supportsSessionLoad"`
+	// SupportsDynamicMCP reports whether mcpServers can be sent in session/new.
+	SupportsDynamicMCP bool `json:"supportsDynamicMCP"`
+	// SupportsModelSelection reports whether a model can be selected per session.
+	SupportsModelSelection bool `json:"supportsModelSelection"`
+	// SupportsThoughtLevel reports whether a reasoning effort can be selected.
+	SupportsThoughtLevel bool `json:"supportsThoughtLevel"`
+}
+
+// Validate returns an error wrapping ErrInvalidCustomAgent when the spec cannot
+// be used to start an ACP agent.
+func (s CustomAgentSpec) Validate() error {
+	id := strings.TrimSpace(s.ID)
+	if id == "" {
+		return fmt.Errorf("%w: id is required", ErrInvalidCustomAgent)
+	}
+	if strings.ContainsAny(id, " \t\r\n") {
+		return fmt.Errorf("%w: id %q must not contain whitespace", ErrInvalidCustomAgent, s.ID)
+	}
+	if strings.TrimSpace(s.Command) == "" {
+		return fmt.Errorf("%w: custom agent %q requires a command", ErrInvalidCustomAgent, id)
+	}
+	for key := range s.Env {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("%w: custom agent %q declares an empty env key", ErrInvalidCustomAgent, id)
+		}
+	}
+	return nil
+}
+
+// ProviderCapabilities converts the spec into the declaration the host client
+// consumes. The result validates whenever Validate does.
+func (s CustomAgentSpec) ProviderCapabilities() ProviderCapabilities {
+	id := strings.TrimSpace(s.ID)
+	display := strings.TrimSpace(s.DisplayName)
+	if display == "" {
+		display = id
+	}
+	return ProviderCapabilities{
+		ID:                     id,
+		DisplayName:            display,
+		Command:                strings.TrimSpace(s.Command),
+		Args:                   append([]string(nil), s.Args...),
+		SupportsSessionLoad:    s.SupportsSessionLoad,
+		SupportsDynamicMCP:     s.SupportsDynamicMCP,
+		SupportsModelSelection: s.SupportsModelSelection,
+		SupportsThoughtLevel:   s.SupportsThoughtLevel,
+	}
+}
+
+// Profile builds the session profile that starts the agent in workingDir with
+// the spec environment applied.
+func (s CustomAgentSpec) Profile(workingDir string) (AgentProfile, error) {
+	profile := AgentProfile{
+		ProviderID: strings.TrimSpace(s.ID),
+		WorkingDir: workingDir,
+	}
+	if len(s.Env) > 0 {
+		profile.Env = make(map[string]string, len(s.Env))
+		for key, value := range s.Env {
+			profile.Env[key] = value
+		}
+	}
+	if err := profile.Validate(); err != nil {
+		return AgentProfile{}, err
+	}
+	return profile, nil
+}
+
+// clone returns a deep copy of the spec.
+func (s CustomAgentSpec) clone() CustomAgentSpec {
+	out := s
+	out.Args = append([]string(nil), s.Args...)
+	if s.Env != nil {
+		out.Env = make(map[string]string, len(s.Env))
+		for key, value := range s.Env {
+			out.Env[key] = value
+		}
+	}
+	return out
+}
+
+// RegistryEntry describes one ACP agent in the discovery catalog.
+type RegistryEntry struct {
+	// ID is the stable agent identifier, matching ProviderCapabilities.ID.
+	ID string `json:"id"`
+	// DisplayName is the human readable agent name.
+	DisplayName string `json:"displayName"`
+	// Description is a short human readable summary.
+	Description string `json:"description,omitempty"`
+	// Command is the executable that speaks ACP on stdio.
+	Command string `json:"command"`
+	// Args are the arguments passed to Command to start ACP mode.
+	Args []string `json:"args,omitempty"`
+	// InstallHint describes how a user installs the agent CLI.
+	InstallHint string `json:"installHint,omitempty"`
+	// Homepage is the project URL.
+	Homepage string `json:"homepage,omitempty"`
+	// Tags are free form keywords used by Search.
+	Tags []string `json:"tags,omitempty"`
+	// Category groups the entry, for example "core" or "community".
+	Category string `json:"category,omitempty"`
+	// Featured marks catalog entries the host should surface first.
+	Featured bool `json:"featured,omitempty"`
+	// Installed reports whether Command was found in the system PATH.
+	Installed bool `json:"installed,omitempty"`
+	// Source records where the entry came from: builtin, remote, or custom.
+	Source string `json:"source,omitempty"`
+}
+
+// Validate returns an error wrapping ErrInvalidRegistryEntry when the entry
+// cannot be discovered or launched.
+func (e RegistryEntry) Validate() error {
+	id := strings.TrimSpace(e.ID)
+	if id == "" {
+		return fmt.Errorf("%w: id is required", ErrInvalidRegistryEntry)
+	}
+	if strings.ContainsAny(id, " \t\r\n") {
+		return fmt.Errorf("%w: id %q must not contain whitespace", ErrInvalidRegistryEntry, e.ID)
+	}
+	if strings.TrimSpace(e.Command) == "" {
+		return fmt.Errorf("%w: entry %q requires a command", ErrInvalidRegistryEntry, id)
+	}
+	return nil
+}
+
+// clone returns a deep copy of the entry.
+func (e RegistryEntry) clone() RegistryEntry {
+	out := e
+	out.Args = append([]string(nil), e.Args...)
+	out.Tags = append([]string(nil), e.Tags...)
+	return out
+}
+
+// CustomSpec converts the entry into a CustomAgentSpec so a catalog entry can
+// be registered in a Matrix or Registry.
+func (e RegistryEntry) CustomSpec() CustomAgentSpec {
+	display := strings.TrimSpace(e.DisplayName)
+	if display == "" {
+		display = strings.TrimSpace(e.ID)
+	}
+	return CustomAgentSpec{
+		ID:          strings.TrimSpace(e.ID),
+		DisplayName: display,
+		Description: e.Description,
+		Command:     strings.TrimSpace(e.Command),
+		Args:        append([]string(nil), e.Args...),
+	}
+}
+
+// SearchOptions filters and orders a Registry.Search call. The zero value
+// searches the whole catalog.
+type SearchOptions struct {
+	// Tags requires every listed tag, matched case-insensitively.
+	Tags []string
+	// Category limits results to one category, matched case-insensitively.
+	Category string
+	// InstalledOnly limits results to agents found on this machine.
+	InstalledOnly bool
+	// Limit caps the number of returned entries. Zero means no limit.
+	Limit int
+}
+
+// Registry is a concurrency safe catalog of ACP agents: a bundled snapshot of
+// well known agents, optionally merged with a remote registry, plus the custom
+// agents a user registered.
+type Registry struct {
+	mu      sync.RWMutex
+	entries map[string]RegistryEntry
+	custom  map[string]customRegistryEntry
+}
+
+// customRegistryEntry is the record kept for a user registered agent so that
+// RemoveCustom can undo it.
+type customRegistryEntry struct {
+	spec        CustomAgentSpec
+	previous    RegistryEntry
+	hasPrevious bool
+}
+
+// NewRegistry returns a catalog holding entries. Entries that fail Validate are
+// skipped, which lets callers hand over a bundled snapshot directly.
+func NewRegistry(entries ...RegistryEntry) *Registry {
+	registry := &Registry{
+		entries: make(map[string]RegistryEntry, len(entries)),
+		custom:  make(map[string]customRegistryEntry),
+	}
+	for _, entry := range entries {
+		if entry.Validate() != nil {
+			continue
+		}
+		if entry.Source == "" {
+			entry.Source = RegistrySourceBuiltin
+		}
+		registry.entries[entry.ID] = entry.clone()
+	}
+	return registry
+}
+
+// DefaultRegistry returns a catalog preloaded with the bundled ACP agent
+// snapshot from DefaultRegistryEntries.
+func DefaultRegistry() *Registry {
+	return NewRegistry(DefaultRegistryEntries()...)
+}
+
+// Register validates and stores entry under its ID, replacing any previous
+// declaration with that ID.
+func (r *Registry) Register(entry RegistryEntry) error {
+	if err := entry.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(entry.Source) == "" {
+		entry.Source = RegistrySourceBuiltin
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries[entry.ID] = entry.clone()
+	return nil
+}
+
+// Lookup returns the catalog entry stored under id, wrapped in
+// ErrUnknownRegistryEntry when id is unknown.
+func (r *Registry) Lookup(id string) (RegistryEntry, error) {
+	r.mu.RLock()
+	entry, ok := r.entries[id]
+	r.mu.RUnlock()
+	if !ok {
+		return RegistryEntry{}, fmt.Errorf("%w: %q", ErrUnknownRegistryEntry, id)
+	}
+	return entry.clone(), nil
+}
+
+// Entries returns every catalog entry in sorted id order.
+func (r *Registry) Entries() []RegistryEntry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.snapshotLocked()
+}
+
+// Len returns the number of catalog entries.
+func (r *Registry) Len() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.entries)
+}
+
+// snapshotLocked returns the sorted catalog. The caller must hold r.mu.
+func (r *Registry) snapshotLocked() []RegistryEntry {
+	entries := make([]RegistryEntry, 0, len(r.entries))
+	for _, entry := range r.entries {
+		entries = append(entries, entry.clone())
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return entries
+}
+
+// Search returns the catalog entries matching query and opts, ordered by
+// relevance: an exact id match first, then id and display name prefixes,
+// featured entries, and installed entries, with the id as a stable tie break.
+// Every whitespace separated query token must appear in the id, display name,
+// description, command, category, or tags. An empty query matches everything.
+func (r *Registry) Search(query string, opts SearchOptions) []RegistryEntry {
+	needle := strings.ToLower(strings.TrimSpace(query))
+	tokens := strings.Fields(needle)
+
+	type scored struct {
+		entry RegistryEntry
+		score int
+	}
+	r.mu.RLock()
+	matches := make([]scored, 0, len(r.entries))
+	for _, entry := range r.entries {
+		if opts.InstalledOnly && !entry.Installed {
+			continue
+		}
+		if opts.Category != "" && !strings.EqualFold(entry.Category, strings.TrimSpace(opts.Category)) {
+			continue
+		}
+		if !hasEveryTag(entry, opts.Tags) {
+			continue
+		}
+		if !matchesEveryToken(entry, tokens) {
+			continue
+		}
+		matches = append(matches, scored{entry: entry.clone(), score: entryScore(entry, needle)})
+	}
+	r.mu.RUnlock()
+
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].entry.ID < matches[j].entry.ID
+	})
+	limit := len(matches)
+	if opts.Limit > 0 && opts.Limit < limit {
+		limit = opts.Limit
+	}
+	results := make([]RegistryEntry, 0, limit)
+	for i := 0; i < limit; i++ {
+		results = append(results, matches[i].entry)
+	}
+	return results
+}
+
+// hasEveryTag reports whether entry carries every requested tag.
+func hasEveryTag(entry RegistryEntry, tags []string) bool {
+	for _, want := range tags {
+		wanted := strings.ToLower(strings.TrimSpace(want))
+		if wanted == "" {
+			continue
+		}
+		found := false
+		for _, tag := range entry.Tags {
+			if strings.ToLower(strings.TrimSpace(tag)) == wanted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// matchesEveryToken reports whether every query token appears somewhere in the
+// searchable text of entry.
+func matchesEveryToken(entry RegistryEntry, tokens []string) bool {
+	if len(tokens) == 0 {
+		return true
+	}
+	haystack := strings.ToLower(strings.Join([]string{
+		entry.ID,
+		entry.DisplayName,
+		entry.Description,
+		entry.Command,
+		entry.Category,
+		strings.Join(entry.Tags, " "),
+	}, " \n"))
+	for _, token := range tokens {
+		if !strings.Contains(haystack, token) {
+			return false
+		}
+	}
+	return true
+}
+
+// entryScore ranks how well entry matches the lowered query. Featured and
+// installed entries win ties even when the query is empty.
+func entryScore(entry RegistryEntry, needle string) int {
+	score := 0
+	if entry.Featured {
+		score += 50
+	}
+	if entry.Installed {
+		score += 20
+	}
+	if needle == "" {
+		return score
+	}
+	id := strings.ToLower(entry.ID)
+	display := strings.ToLower(entry.DisplayName)
+	switch {
+	case id == needle:
+		score += 1000
+	case strings.HasPrefix(id, needle):
+		score += 500
+	case strings.Contains(id, needle):
+		score += 300
+	}
+	switch {
+	case display == needle:
+		score += 800
+	case strings.HasPrefix(display, needle):
+		score += 400
+	case strings.Contains(display, needle):
+		score += 200
+	}
+	if strings.Contains(strings.ToLower(entry.Description), needle) {
+		score += 100
+	}
+	if strings.Contains(strings.ToLower(entry.Command), needle) {
+		score += 80
+	}
+	for _, tag := range entry.Tags {
+		if strings.ToLower(strings.TrimSpace(tag)) == needle {
+			score += 60
+			break
+		}
+	}
+	return score
+}
+
+// FetchRemote downloads a remote ACP registry JSON document, merges it into the
+// local catalog, and returns the merged catalog in sorted id order. The
+// document is either a JSON array of entries or an object with an "entries"
+// array. A nil httpClient uses a client with a bounded timeout, and tests inject
+// their own client to stay off the network.
+func (r *Registry) FetchRemote(ctx context.Context, endpoint string, httpClient *http.Client) ([]RegistryEntry, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: context is required", ErrRegistryFetch)
+	}
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil, fmt.Errorf("%w: %q must be an absolute http(s) URL", ErrInvalidRegistryEndpoint, endpoint)
+	}
+	client := httpClient
+	if client == nil {
+		client = &http.Client{Timeout: defaultRegistryTimeout}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRegistryEndpoint, err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRegistryFetch, err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxRegistryResponseBytes))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: endpoint returned status %d", ErrRegistryFetch, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRegistryResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: reading response: %v", ErrRegistryFetch, err)
+	}
+	if len(body) > maxRegistryResponseBytes {
+		return nil, fmt.Errorf("%w: response exceeds %d bytes", ErrRegistryFetch, maxRegistryResponseBytes)
+	}
+	entries, err := decodeRegistryEntries(body)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		if err := entry.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: entry %d: %w", ErrRegistryFetch, i, err)
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, entry := range entries {
+		merged := entry.clone()
+		if strings.TrimSpace(merged.Source) == "" {
+			merged.Source = RegistrySourceRemote
+		}
+		if existing, ok := r.entries[merged.ID]; ok && existing.Installed {
+			merged.Installed = true
+		}
+		r.entries[merged.ID] = merged
+	}
+	return r.snapshotLocked(), nil
+}
+
+// decodeRegistryEntries parses either a bare array of entries or an object
+// carrying an "entries" array.
+func decodeRegistryEntries(body []byte) ([]RegistryEntry, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("%w: response body is empty", ErrRegistryFetch)
+	}
+	if trimmed[0] == '[' {
+		var entries []RegistryEntry
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil, fmt.Errorf("%w: decoding entries: %v", ErrRegistryFetch, err)
+		}
+		return entries, nil
+	}
+	var envelope struct {
+		Entries []RegistryEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(trimmed, &envelope); err != nil {
+		return nil, fmt.Errorf("%w: decoding registry document: %v", ErrRegistryFetch, err)
+	}
+	if envelope.Entries == nil {
+		return nil, fmt.Errorf("%w: registry document has no entries field", ErrRegistryFetch)
+	}
+	return envelope.Entries, nil
+}
+
+// DetectInstalled probes every catalog entry with lookPath, stores the result
+// on the cached entries, and returns the agents that were found in sorted id
+// order. A nil lookPath uses exec.LookPath.
+func (r *Registry) DetectInstalled(lookPath func(string) (string, error)) []RegistryEntry {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	probed := r.Entries()
+	found := make([]RegistryEntry, 0, len(probed))
+	for i := range probed {
+		_, err := lookPath(probed[i].Command)
+		probed[i].Installed = err == nil
+		if probed[i].Installed {
+			found = append(found, probed[i])
+		}
+	}
+
+	r.mu.Lock()
+	for _, entry := range probed {
+		current, ok := r.entries[entry.ID]
+		if !ok || current.Command != entry.Command {
+			// The catalog changed while probing, so the observation is stale.
+			continue
+		}
+		current.Installed = entry.Installed
+		r.entries[entry.ID] = current
+	}
+	r.mu.Unlock()
+	return found
+}
+
+// RegisterCustom validates spec and adds it to the catalog as a custom entry,
+// replacing any previous entry with the same id.
+func (r *Registry) RegisterCustom(spec CustomAgentSpec) error {
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	spec = spec.clone()
+	spec.ID = strings.TrimSpace(spec.ID)
+	spec.Command = strings.TrimSpace(spec.Command)
+	if strings.TrimSpace(spec.DisplayName) == "" {
+		spec.DisplayName = spec.ID
+	}
+	entry := RegistryEntry{
+		ID:          spec.ID,
+		DisplayName: spec.DisplayName,
+		Description: spec.Description,
+		Command:     spec.Command,
+		Args:        append([]string(nil), spec.Args...),
+		Tags:        []string{"custom", "acp"},
+		Category:    RegistryCategoryCustom,
+		Source:      RegistrySourceCustom,
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record := customRegistryEntry{spec: spec}
+	if prior, ok := r.custom[spec.ID]; ok {
+		record.previous, record.hasPrevious = prior.previous, prior.hasPrevious
+	} else if existing, ok := r.entries[spec.ID]; ok {
+		record.previous, record.hasPrevious = existing.clone(), true
+	}
+	r.entries[spec.ID] = entry
+	r.custom[spec.ID] = record
+	return nil
+}
+
+// RemoveCustom drops the custom agent registered under id and restores the
+// catalog entry it replaced, if any. It wraps ErrUnknownCustomAgent when id is
+// not a registered custom agent.
+func (r *Registry) RemoveCustom(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	record, ok := r.custom[id]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownCustomAgent, id)
+	}
+	delete(r.custom, id)
+	if record.hasPrevious {
+		r.entries[id] = record.previous.clone()
+		return nil
+	}
+	delete(r.entries, id)
+	return nil
+}
+
+// ListCustom returns the registered custom agent specs in sorted id order.
+func (r *Registry) ListCustom() []CustomAgentSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	specs := make([]CustomAgentSpec, 0, len(r.custom))
+	for _, record := range r.custom {
+		specs = append(specs, record.spec.clone())
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].ID < specs[j].ID })
+	return specs
+}
+
+// DefaultRegistryEntries returns the bundled ACP agent snapshot. The slice is
+// rebuilt on every call so callers can never share mutable state. It covers the
+// nine standard HoneyComb providers plus well known community ACP agents.
+func DefaultRegistryEntries() []RegistryEntry {
+	return []RegistryEntry{
+		{
+			ID:          "amp",
+			DisplayName: "Amp",
+			Description: "Sourcegraph Amp agent with ACP mode for tool calling and file edits.",
+			Command:     "amp",
+			Args:        []string{"acp"},
+			InstallHint: "See https://ampcode.com for installation instructions",
+			Homepage:    "https://ampcode.com",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCore,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "antigravity",
+			DisplayName: "Antigravity",
+			Description: "Google Antigravity agent reachable through its ACP subcommand.",
+			Command:     "antigravity",
+			Args:        []string{"acp"},
+			InstallHint: "Install Antigravity from its official download page",
+			Homepage:    "https://antigravity.google",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCore,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "claude",
+			DisplayName: "Claude Code",
+			Description: "Anthropic Claude Code exposed over ACP by the Zed bridge adapter.",
+			Command:     "claude-code-acp",
+			InstallHint: "npm install -g @zed-industries/claude-code-acp",
+			Homepage:    "https://github.com/zed-industries/claude-code-acp",
+			Tags:        []string{"acp", "coding", "anthropic", "cli"},
+			Category:    RegistryCategoryCore,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "codex",
+			DisplayName: "Codex",
+			Description: "OpenAI Codex CLI exposed over ACP by the Zed bridge adapter.",
+			Command:     "codex-acp",
+			InstallHint: "npm install -g @zed-industries/codex-acp",
+			Homepage:    "https://github.com/zed-industries/codex-acp",
+			Tags:        []string{"acp", "coding", "openai", "cli"},
+			Category:    RegistryCategoryCore,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "omp",
+			DisplayName: "omp",
+			Description: "omp terminal coding agent speaking ACP.",
+			Command:     "omp",
+			Args:        []string{"acp"},
+			InstallHint: "See the omp repository for installation instructions",
+			Homepage:    "https://github.com/oh-my-pi/omp",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCore,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "openclaw",
+			DisplayName: "OpenClaw",
+			Description: "OpenClaw agent runtime exposed over ACP.",
+			Command:     "openclaw",
+			Args:        []string{"acp"},
+			InstallHint: "See the OpenClaw repository for installation instructions",
+			Homepage:    "https://github.com/openclaw/openclaw",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCore,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "opencode",
+			DisplayName: "OpenCode",
+			Description: "OpenCode terminal agent with a built-in ACP server.",
+			Command:     "opencode",
+			Args:        []string{"acp"},
+			InstallHint: "curl -fsSL https://opencode.ai/install | bash",
+			Homepage:    "https://opencode.ai",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCore,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "pi",
+			DisplayName: "Pi",
+			Description: "Pi coding agent with an ACP entry point.",
+			Command:     "pi",
+			Args:        []string{"acp"},
+			InstallHint: "See the Pi repository for installation instructions",
+			Homepage:    "https://github.com/badlogic/pi-mono",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCore,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "workbee",
+			DisplayName: "WorkBee",
+			Description: "WorkBee worker agent speaking ACP, the HoneyComb reference agent.",
+			Command:     "workbee",
+			Args:        []string{"acp"},
+			InstallHint: "Build workbee from the HoneyComb repository",
+			Homepage:    "https://github.com/smile-minecraft/HoneyComb",
+			Tags:        []string{"acp", "coding", "honeycomb", "cli"},
+			Category:    RegistryCategoryCore,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "aider",
+			DisplayName: "Aider",
+			Description: "Aider pair programming agent in the terminal.",
+			Command:     "aider",
+			Args:        []string{"--acp"},
+			InstallHint: "python3 -m pip install aider-chat",
+			Homepage:    "https://aider.chat",
+			Tags:        []string{"acp", "coding", "cli", "open-source", "python"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "cline",
+			DisplayName: "Cline",
+			Description: "Cline autonomous coding agent with an ACP mode.",
+			Command:     "cline",
+			Args:        []string{"--acp"},
+			InstallHint: "npm install -g cline",
+			Homepage:    "https://cline.bot",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "cursor-agent",
+			DisplayName: "Cursor Agent",
+			Description: "Cursor command line agent exposed over ACP.",
+			Command:     "cursor-agent",
+			Args:        []string{"acp"},
+			InstallHint: "curl https://cursor.com/install -fsS | bash",
+			Homepage:    "https://cursor.com/cli",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "gemini",
+			DisplayName: "Gemini CLI",
+			Description: "Google Gemini CLI in experimental ACP mode.",
+			Command:     "gemini",
+			Args:        []string{"--experimental-acp"},
+			InstallHint: "npm install -g @google/gemini-cli",
+			Homepage:    "https://github.com/google-gemini/gemini-cli",
+			Tags:        []string{"acp", "coding", "google", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Featured:    true,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "goose",
+			DisplayName: "Goose",
+			Description: "Block Goose local agent with ACP support.",
+			Command:     "goose",
+			Args:        []string{"acp"},
+			InstallHint: "brew install block-goose-cli",
+			Homepage:    "https://block.github.io/goose",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "iflow",
+			DisplayName: "iFlow CLI",
+			Description: "iFlow CLI agent in experimental ACP mode.",
+			Command:     "iflow",
+			Args:        []string{"--experimental-acp"},
+			InstallHint: "npm install -g @iflow-ai/iflow-cli",
+			Homepage:    "https://github.com/iflow-ai/iflow-cli",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "kimi",
+			DisplayName: "Kimi CLI",
+			Description: "Moonshot Kimi command line agent with ACP mode.",
+			Command:     "kimi",
+			Args:        []string{"acp"},
+			InstallHint: "uv tool install kimi-cli",
+			Homepage:    "https://github.com/MoonshotAI/kimi-cli",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "kiro",
+			DisplayName: "Kiro",
+			Description: "Kiro agentic IDE agent reachable through ACP.",
+			Command:     "kiro",
+			Args:        []string{"acp"},
+			InstallHint: "Install the Kiro CLI from its download page",
+			Homepage:    "https://kiro.dev",
+			Tags:        []string{"acp", "coding", "cli"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "qwen",
+			DisplayName: "Qwen Code",
+			Description: "Qwen Code CLI agent in experimental ACP mode.",
+			Command:     "qwen",
+			Args:        []string{"--experimental-acp"},
+			InstallHint: "npm install -g @qwen-code/qwen-code",
+			Homepage:    "https://github.com/QwenLM/qwen-code",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "roo",
+			DisplayName: "Roo Code",
+			Description: "Roo Code autonomous coding agent with an ACP mode.",
+			Command:     "roo",
+			Args:        []string{"--acp"},
+			InstallHint: "npm install -g @roocode/cli",
+			Homepage:    "https://roocode.com",
+			Tags:        []string{"acp", "coding", "cli", "open-source"},
+			Category:    RegistryCategoryCommunity,
+			Source:      RegistrySourceBuiltin,
+		},
+		{
+			ID:          "zed",
+			DisplayName: "Zed",
+			Description: "Zed editor agent panel exposed over ACP.",
+			Command:     "zed",
+			Args:        []string{"acp"},
+			InstallHint: "Install Zed from https://zed.dev/download",
+			Homepage:    "https://zed.dev",
+			Tags:        []string{"acp", "editor", "coding"},
+			Category:    RegistryCategoryEditor,
+			Source:      RegistrySourceBuiltin,
+		},
+	}
+}
