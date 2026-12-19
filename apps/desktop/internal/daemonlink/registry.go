@@ -126,8 +126,8 @@ func (l *Link) ACPRegisterCustom(ctx context.Context, spec ACPCustomAgent) (ACPA
 	return decodeObject[ACPAgent](raw, "agent", "entry")
 }
 
-// ACPRemoveCustom removes a custom ACP agent. Removing an agent twice is not an
-// error on the daemon, so the call only reports transport failures.
+// ACPRemoveCustom removes a custom ACP agent on the daemon. Removing an agent
+// that is not registered as custom returns the daemon's not-found error.
 func (l *Link) ACPRemoveCustom(ctx context.Context, id string) error {
 	_, err := l.roundTrip(ctx, MethodACPRemove, map[string]string{"id": id})
 	return err
@@ -137,17 +137,19 @@ func (l *Link) ACPRemoveCustom(ctx context.Context, id string) error {
 // configuration. It mirrors the daemon's plan: a plan is active only when
 // Enabled is true.
 type SubscriptionPlan struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name,omitempty"`
-	Kind         string              `json:"kind"`
-	WireProtocol string              `json:"wireProtocol,omitempty"`
-	BaseURL      string              `json:"baseUrl,omitempty"`
-	APIKey       string              `json:"apiKey,omitempty"`
-	AccessToken  string              `json:"accessToken,omitempty"`
-	ExtraHeaders map[string][]string `json:"extraHeaders,omitempty"`
-	Models       []SubscriptionModel `json:"models,omitempty"`
-	Enabled      bool                `json:"enabled"`
-	DefaultModel string              `json:"defaultModel,omitempty"`
+	ID                string              `json:"id"`
+	Name              string              `json:"name,omitempty"`
+	Kind              string              `json:"kind"`
+	WireProtocol      string              `json:"wireProtocol,omitempty"`
+	BaseURL           string              `json:"baseUrl,omitempty"`
+	APIKey            string              `json:"apiKey,omitempty"`
+	AccessToken       string              `json:"accessToken,omitempty"`
+	ExtraHeaders      map[string]string   `json:"extraHeaders,omitempty"`
+	Models            []SubscriptionModel `json:"models,omitempty"`
+	Enabled           bool                `json:"enabled"`
+	DefaultModel      string              `json:"defaultModel,omitempty"`
+	HasCredential     bool                `json:"hasCredential,omitempty"`
+	CredentialPreview string              `json:"credentialPreview,omitempty"`
 }
 
 // SubscriptionModel describes one selectable model of a subscription plan.
@@ -202,7 +204,7 @@ func (l *Link) SubscriptionsUpsert(ctx context.Context, plan SubscriptionPlan) (
 // SubscriptionsImport imports a subscription document, such as a Magpie export
 // the user pasted, and returns the plans the daemon stored.
 func (l *Link) SubscriptionsImport(ctx context.Context, rawJSON string) ([]SubscriptionPlan, error) {
-	raw, err := l.roundTrip(ctx, MethodSubscriptionsImport, map[string]string{"raw": rawJSON})
+	raw, err := l.roundTrip(ctx, MethodSubscriptionsImport, map[string]string{"rawJson": rawJSON})
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +393,8 @@ var canonicalSubscriptionKeys = map[string]string{
 	"id": "id", "name": "name", "kind": "kind", "wireprotocol": "wireprotocol",
 	"baseurl": "baseurl", "apikey": "apikey", "accesstoken": "accesstoken",
 	"extraheaders": "extraheaders", "models": "models", "enabled": "enabled",
-	"defaultmodel": "defaultmodel",
+	"defaultmodel": "defaultmodel", "hascredential": "hascredential",
+	"credentialpreview": "credentialpreview",
 }
 
 // UnmarshalJSON reads a plan from any of the key spellings a daemon may send:

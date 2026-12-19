@@ -461,7 +461,7 @@ var featuredAgents = []struct {
 	{ID: "pi", Title: "Pi", Summary: "Pi coding agent"},
 	{ID: "codex", Title: "Codex", Summary: "OpenAI Codex agent"},
 	{ID: "antigravity", Title: "Antigravity", Summary: "Antigravity agent server"},
-	{ID: "claude-code", Title: "Claude Code", Summary: "Anthropic Claude Code agent"},
+	{ID: "claude", Title: "Claude Code", Summary: "Anthropic Claude Code agent"},
 }
 
 // agentInventory joins the agents a daemon reports with the mainstream agents

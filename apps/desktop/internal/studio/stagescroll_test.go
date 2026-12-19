@@ -90,7 +90,7 @@ func TestBoardWheelScrollsSideways(t *testing.T) {
 	model, tt := boardWindow(t)
 	kanban := model.Shell().Stage().Kanban()
 	if kanban.MaxScrollX() <= 0 {
-		t.Skip("the board fits the window, so there is nothing to pan")
+		t.Fatalf("expected kanban MaxScrollX > 0 at %dx%d, got %v", DefaultWindowWidth, DefaultWindowHeight, kanban.MaxScrollX())
 	}
 	box, _ := tt.Find("Stage")
 	point := ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}
@@ -123,7 +123,7 @@ func TestBoardArrowKeysScroll(t *testing.T) {
 		t.Fatal("the up arrow did not reach the board")
 	}
 	if kanban.MaxScrollX() <= 0 {
-		t.Skip("the board fits the window, so there is nothing to pan with the arrow keys")
+		t.Fatalf("expected kanban MaxScrollX > 0 at %dx%d, got %v", DefaultWindowWidth, DefaultWindowHeight, kanban.MaxScrollX())
 	}
 	if !model.stageKey(ui.KeyEvent{Key: ui.KeyRight}) {
 		t.Fatal("the right arrow did not reach the board")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
 )
 
 // fakeRPC is one JSON-RPC request a fake daemon received.
@@ -288,4 +289,54 @@ func daemontestContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// TestRegistryAndSubscriptionsAgainstRealDaemon proves the desktop client
+// matches the real honeycombd wire contract for ACP agents, subscription JSON
+// import (rawJson), and WorkBee model selection.
+func TestRegistryAndSubscriptionsAgainstRealDaemon(t *testing.T) {
+	daemon := daemontest.Start(t)
+	link := dial(t, daemon.Socket)
+	ctx := daemontest.Context(t)
+
+	agents, err := link.ACPList(ctx)
+	if err != nil {
+		t.Fatalf("ACPList: %v", err)
+	}
+	foundClaude := false
+	for _, a := range agents {
+		if a.ID == "claude" {
+			foundClaude = true
+		}
+	}
+	if !foundClaude {
+		t.Fatalf("ACPList missing standard claude agent: %+v", agents)
+	}
+
+	imported, err := link.SubscriptionsImport(ctx, `{"baseUrl":"https://magpie.example/v1","apiKey":"sk-magpie-integration-test","models":["group/workbee"]}`)
+	if err != nil {
+		t.Fatalf("SubscriptionsImport against real daemon: %v", err)
+	}
+	if len(imported) != 1 || !imported[0].HasCredential {
+		t.Fatalf("imported plans = %+v, want 1 plan with HasCredential=true", imported)
+	}
+
+	models, err := link.SubscriptionsModels(ctx)
+	if err != nil {
+		t.Fatalf("SubscriptionsModels: %v", err)
+	}
+	if len(models) != 1 || models[0].ID != "group/workbee" {
+		t.Fatalf("models = %+v, want group/workbee", models)
+	}
+
+	if err := link.WorkBeeModelSet(ctx, "group/workbee"); err != nil {
+		t.Fatalf("WorkBeeModelSet: %v", err)
+	}
+	selected, err := link.WorkBeeModelGet(ctx)
+	if err != nil {
+		t.Fatalf("WorkBeeModelGet: %v", err)
+	}
+	if selected.Model != "group/workbee" {
+		t.Fatalf("WorkBeeModelGet = %+v, want group/workbee", selected)
+	}
 }
