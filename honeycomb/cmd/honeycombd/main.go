@@ -1,12 +1,121 @@
+// Command honeycombd is the HoneyComb background daemon. It assembles the
+// runtime, the JSON-RPC gateway, the PTY manager, the plugin host and the
+// optional bot gateway, serves them over a local unix socket (plus an optional
+// authenticated loopback listener), and shuts down in order on SIGINT/SIGTERM.
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
 
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
+// version is the build version reported by system.health. It is replaced at
+// build time through -ldflags "-X main.version=...".
+var version = "dev"
+
+// shutdownTimeout bounds a graceful close after a termination signal.
+const shutdownTimeout = 10 * time.Second
+
+// Environment variables that override the data directory and the unix socket.
+// The socket variable is shared with the hc CLI, so a shell can point both
+// binaries at the same daemon.
+const (
+	dataDirEnv = "HONEYCOMB_DATA_DIR"
+	socketEnv  = "HONEYCOMB_SOCKET"
 )
 
 func main() {
-	s := runtime.Inspect()
-	fmt.Printf("honeycombd ready (protocol=%s, hivework=%s, workbee=%s)\n", s.Protocol, s.HiveWork, s.WorkBee)
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run parses the command line and serves the daemon until a signal or a
+// listener failure. It returns the process exit code: 0 on a clean shutdown, 1
+// on a runtime failure and 2 on a usage error.
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("honeycombd", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", defaultDataDir(), "data directory holding settings.json, the database and the unix socket")
+	socketPath := fs.String("socket", socketDefault(), "unix socket to serve (default $HONEYCOMB_SOCKET or <data-dir>/honeycombd.sock)")
+	dbPath := fs.String("db", "", "HiveWork database file (default <data-dir>/honeycomb.db)")
+	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
+	showVersion := fs.Bool("version", false, "print the build version and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "honeycombd %s\n", version)
+		return 0
+	}
+
+	daemon, err := New(Config{
+		DataDir:    *dataDir,
+		SocketPath: *socketPath,
+		DBPath:     *dbPath,
+		Address:    *addr,
+		Version:    version,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "honeycombd: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := daemon.Start(ctx); err != nil {
+		fmt.Fprintf(stderr, "honeycombd: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "honeycombd %s listening on unix://%s\n", version, daemon.SocketPath())
+	if addr := daemon.Address(); addr != "" {
+		fmt.Fprintf(stdout, "honeycombd serving an authenticated listener on %s\n", addr)
+	}
+
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(stderr, "honeycombd: shutting down")
+	case err := <-daemon.Errors():
+		if err != nil {
+			fmt.Fprintf(stderr, "honeycombd: %v\n", err)
+			exitCode = 1
+		}
+	}
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := daemon.Close(closeCtx); err != nil {
+		fmt.Fprintf(stderr, "honeycombd: close: %v\n", err)
+		if exitCode == 0 && !errors.Is(err, context.Canceled) {
+			exitCode = 1
+		}
+	}
+	return exitCode
+}
+
+// socketDefault reports the socket flag default: the environment variable when
+// it is set, so hc and honeycombd agree on the socket without a flag.
+func socketDefault() string {
+	return strings.TrimSpace(os.Getenv(socketEnv))
+}
+
+// defaultDataDir is the data directory used when -data-dir is not given.
+func defaultDataDir() string {
+	if fromEnv := os.Getenv(dataDirEnv); fromEnv != "" {
+		return fromEnv
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".honeycomb"
+	}
+	return filepath.Join(home, ".honeycomb")
 }

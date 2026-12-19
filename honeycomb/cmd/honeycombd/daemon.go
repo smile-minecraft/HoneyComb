@@ -1,0 +1,535 @@
+// Package main assembles and serves one honeycombd daemon: the HiveWork-backed
+// runtime, the JSON-RPC gateway, the PTY manager, the plugin host and the
+// optional bot gateway, all reachable over a local unix socket.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
+	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// Errors the daemon reports.
+var (
+	// ErrDaemonClosed reports a call on a daemon that was already closed.
+	ErrDaemonClosed = errors.New("honeycombd: daemon is closed")
+	// ErrAlreadyRunning reports a second Start of the same daemon.
+	ErrAlreadyRunning = errors.New("honeycombd: daemon is already serving")
+)
+
+// Config configures one honeycombd daemon. Every zero value selects a
+// documented default inside the data directory.
+type Config struct {
+	// DataDir holds settings.json, the HiveWork database, the plugin root and
+	// the default unix socket. Required.
+	DataDir string
+	// SocketPath is the unix socket to listen on. Empty selects
+	// DataDir/honeycombd.sock.
+	SocketPath string
+	// Address opts into a second, authenticated loopback TCP listener.
+	// Wildcard and public addresses are refused by gateway.ValidateListenAddr.
+	Address string
+	// DBPath is the HiveWork database file. Empty selects DataDir/honeycomb.db.
+	DBPath string
+	// Version is the build version system.health reports.
+	Version string
+	// Now reports the current time. Nil selects time.Now.
+	Now func() time.Time
+	// Bot is the optional bot gateway. Nil keeps the daemon bot-free, which is
+	// the default: a daemon without bot tokens starts fully offline.
+	Bot *bot.Gateway
+	// EventBuffer sizes the runtime event subscription. Zero selects 256.
+	EventBuffer int
+}
+
+// defaultEventBuffer is how many runtime events the daemon buffers before the
+// sink starts counting drops.
+const defaultEventBuffer = 256
+
+// requestHeaderTimeout bounds how long a client may take to send its headers.
+const requestHeaderTimeout = 10 * time.Second
+
+// normalized fills the defaults of cfg and rejects a config without a data
+// directory.
+func (c Config) normalized() (Config, error) {
+	if strings.TrimSpace(c.DataDir) == "" {
+		return Config{}, errors.New("honeycombd: a data directory is required")
+	}
+	dataDir, err := filepath.Abs(c.DataDir)
+	if err != nil {
+		return Config{}, fmt.Errorf("honeycombd: resolve data directory: %w", err)
+	}
+	c.DataDir = dataDir
+	if strings.TrimSpace(c.SocketPath) == "" {
+		c.SocketPath = filepath.Join(dataDir, socketFileName)
+	} else {
+		socketPath, err := filepath.Abs(c.SocketPath)
+		if err != nil {
+			return Config{}, fmt.Errorf("honeycombd: resolve socket path: %w", err)
+		}
+		c.SocketPath = socketPath
+	}
+	if strings.TrimSpace(c.DBPath) == "" {
+		c.DBPath = filepath.Join(dataDir, databaseFileName)
+	} else {
+		dbPath, err := filepath.Abs(c.DBPath)
+		if err != nil {
+			return Config{}, fmt.Errorf("honeycombd: resolve database path: %w", err)
+		}
+		c.DBPath = dbPath
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if strings.TrimSpace(c.Version) == "" {
+		c.Version = "dev"
+	}
+	if c.EventBuffer <= 0 {
+		c.EventBuffer = defaultEventBuffer
+	}
+	return c, nil
+}
+
+// Daemon is one honeycombd process. The two gateway servers share the event
+// log, the read model store and the pairing manager, and differ only in who may
+// call what: the unix socket is the trusted local control plane, while the
+// optional TCP listener demands a device token and serves the read-only subset.
+type Daemon struct {
+	cfg Config
+	now func() time.Time
+
+	settings   *settingsStore
+	events     *gateway.MemoryEventSource
+	readModels *gateway.ReadModelStore
+	pairing    *gateway.PairingManager
+	pty        *hpty.Manager
+	plugins    *plugins.Host
+	rt         *runtime.Runtime
+	bots       *bot.Gateway
+
+	local  *gateway.Server
+	remote *gateway.Server
+
+	localHTTP  *http.Server
+	remoteHTTP *http.Server
+	localLn    net.Listener
+	remoteLn   net.Listener
+
+	bridgeCancel context.CancelFunc
+	errs         chan error
+
+	mu        sync.Mutex
+	started   bool
+	closed    bool
+	startedAt time.Time
+	badge     protocol.NotificationBadgeState
+}
+
+// New validates cfg and builds a daemon that is not serving yet. It creates the
+// data directory, loads the persisted settings, and wires the gateway, the PTY
+// manager and the plugin host; the runtime itself opens in Start.
+func New(cfg Config) (*Daemon, error) {
+	normalized, err := cfg.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
+		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
+	}
+	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), normalized.Now)
+	if err != nil {
+		return nil, err
+	}
+	host, err := plugins.NewHost(plugins.Options{
+		UserRoot: filepath.Join(normalized.DataDir, pluginsDirName),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build plugin host: %w", err)
+	}
+
+	d := &Daemon{
+		cfg:        normalized,
+		now:        normalized.Now,
+		settings:   settings,
+		events:     gateway.NewMemoryEventSource(),
+		readModels: gateway.NewReadModelStore(),
+		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
+			Now: normalized.Now,
+		}),
+		pty:     hpty.NewManager(),
+		plugins: host,
+		errs:    make(chan error, 8),
+		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
+	}
+
+	// A data directory that names a bot token gets a bot gateway; one that does
+	// not stays bot-free, which is the offline default. An injected gateway wins,
+	// so a test can drive adapters with offline transports.
+	d.bots = normalized.Bot
+	if d.bots == nil {
+		built, err := buildBotGateway(settings.Bot(), bot.NewAuditLog(0), d.decisionRecorder())
+		if err != nil {
+			return nil, err
+		}
+		d.bots = built
+	}
+
+	local, err := gateway.NewServer(gateway.ServerConfig{
+		Events:     d.events,
+		Pairing:    d.pairing,
+		ReadModels: d.readModels,
+		PTY:        d.pty,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build local gateway: %w", err)
+	}
+	remote, err := gateway.NewServer(gateway.ServerConfig{
+		Events:      d.events,
+		Pairing:     d.pairing,
+		ReadModels:  d.readModels,
+		PTY:         d.pty,
+		RequireAuth: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build authenticated gateway: %w", err)
+	}
+	d.local = local
+	d.remote = remote
+	if err := d.registerMethods(); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// SocketPath reports the unix socket the daemon serves on.
+func (d *Daemon) SocketPath() string { return d.cfg.SocketPath }
+
+// Address reports the optional loopback TCP address the daemon serves on.
+func (d *Daemon) Address() string {
+	if d.remoteLn != nil {
+		return d.remoteLn.Addr().String()
+	}
+	return d.cfg.Address
+}
+
+// Errors reports the serving failures of the gateway listeners. A listener
+// that stops while the daemon still runs sends one error.
+func (d *Daemon) Errors() <-chan error { return d.errs }
+
+// Start opens the runtime, seeds the read models, starts the bot gateway when
+// one is configured, and begins serving the local unix socket plus the optional
+// authenticated TCP listener. A failure closes everything already started.
+func (d *Daemon) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrDaemonClosed
+	}
+	if d.started {
+		d.mu.Unlock()
+		return ErrAlreadyRunning
+	}
+	d.started = true
+	d.startedAt = d.now().UTC()
+	d.mu.Unlock()
+
+	fail := func(err error) error {
+		if closeErr := d.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
+		return err
+	}
+
+	// The persisted badge is the projection the desktop shell reads first, so it
+	// is seeded before anything can serve it.
+	badge := d.settings.Badge()
+	if err := badge.Validate(); err != nil {
+		badge = protocol.NotificationBadgeState{UpdatedAt: d.now().UTC()}
+	}
+	if err := d.readModels.SetNotificationBadge(badge); err != nil {
+		return fail(fmt.Errorf("honeycombd: seed the notification badge: %w", err))
+	}
+	d.setBadge(badge)
+
+	if _, err := d.plugins.LoadAll(ctx); err != nil {
+		return fail(fmt.Errorf("honeycombd: discover plugins: %w", err))
+	}
+
+	brokerDir := filepath.Join(d.cfg.DataDir, brokerDirName)
+	if err := os.MkdirAll(brokerDir, 0o750); err != nil {
+		return fail(fmt.Errorf("honeycombd: create the broker directory: %w", err))
+	}
+	rt, err := runtime.Open(ctx, runtime.Config{
+		DBPath:  d.cfg.DBPath,
+		DataDir: brokerDir,
+		Now:     d.now,
+	})
+	if err != nil {
+		return fail(fmt.Errorf("honeycombd: open the runtime: %w", err))
+	}
+	d.rt = rt
+	if err := d.startEventBridge(rt); err != nil {
+		return fail(err)
+	}
+
+	if d.bots != nil {
+		if err := d.bots.Start(ctx); err != nil {
+			return fail(fmt.Errorf("honeycombd: start the bot gateway: %w", err))
+		}
+	}
+
+	// A bad TCP address is refused before the unix socket exists, so a rejected
+	// config never leaves a half-served daemon behind.
+	if addr := strings.TrimSpace(d.cfg.Address); addr != "" {
+		if err := gateway.ValidateListenAddr(gateway.ListenConfig{Addr: addr}); err != nil {
+			return fail(fmt.Errorf("honeycombd: %w", err))
+		}
+	}
+
+	localLn, err := gateway.ListenLocal(gateway.ListenConfig{Addr: "unix://" + d.cfg.SocketPath})
+	if err != nil {
+		return fail(fmt.Errorf("honeycombd: listen on %s: %w", d.cfg.SocketPath, err))
+	}
+	d.localLn = localLn
+	d.localHTTP = d.httpServer(d.local.Handler())
+	go d.serve("local", d.localHTTP, localLn)
+
+	if addr := strings.TrimSpace(d.cfg.Address); addr != "" {
+		remoteLn, err := gateway.ListenLocal(gateway.ListenConfig{Addr: addr, AuthEnabled: true})
+		if err != nil {
+			return fail(fmt.Errorf("honeycombd: listen on %s: %w", addr, err))
+		}
+		d.remoteLn = remoteLn
+		d.remoteHTTP = d.httpServer(d.remote.Handler())
+		go d.serve("remote", d.remoteHTTP, remoteLn)
+	}
+	return nil
+}
+
+// httpServer wraps one gateway handler. The gateway itself serves through
+// http.Serve, which cannot shut down gracefully; owning the server keeps the
+// shutdown of Close orderly.
+func (d *Daemon) httpServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: requestHeaderTimeout,
+	}
+}
+
+// serve runs one listener and reports an unexpected stop on Errors.
+func (d *Daemon) serve(name string, srv *http.Server, ln net.Listener) {
+	err := srv.Serve(ln)
+	if err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return
+	}
+	select {
+	case d.errs <- fmt.Errorf("honeycombd: %s gateway stopped: %w", name, err):
+	default:
+	}
+}
+
+// startEventBridge forwards the runtime event stream into the gateway event
+// log, so a client subscribing with last_seq sees work, supervision and
+// telemetry events as they happen.
+func (d *Daemon) startEventBridge(rt *runtime.Runtime) error {
+	source, cancelSource, err := rt.SubscribeEvents(d.cfg.EventBuffer)
+	if err != nil {
+		return fmt.Errorf("honeycombd: subscribe runtime events: %w", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d.bridgeCancel = func() {
+		cancel()
+		cancelSource()
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-source:
+				if !ok {
+					return
+				}
+				payload, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				kind := strings.TrimSpace(ev.Kind)
+				if kind == "" {
+					kind = "runtime.event"
+				}
+				stamp := ev.CreatedAt
+				if stamp.IsZero() {
+					stamp = d.now().UTC()
+				}
+				d.events.Append(gateway.GatewayEvent{
+					Type:      kind,
+					Payload:   payload,
+					Timestamp: stamp,
+				})
+			}
+		}
+	}()
+	return nil
+}
+
+// Close stops the daemon in the order that keeps every in-flight run
+// observable and every resource released: the supervision tree, the swarm
+// broker, the bot gateway, the gateway listeners, the PTY sessions, the plugin
+// host and finally the HiveWork store. It is idempotent.
+func (d *Daemon) Close(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	d.closed = true
+	d.started = false
+	rt, bots, bridgeCancel := d.rt, d.bots, d.bridgeCancel
+	d.mu.Unlock()
+
+	var firstErr error
+	record := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	if rt != nil {
+		if sup := rt.Supervisor(); sup != nil {
+			record(sup.Close(ctx))
+		}
+		if broker := rt.Broker(); broker != nil {
+			record(broker.Close(ctx))
+		}
+	}
+	if bots != nil {
+		record(bots.Stop(ctx))
+	}
+	if bridgeCancel != nil {
+		bridgeCancel()
+	}
+	record(d.closeGateway(ctx))
+	d.pty.CloseAll()
+	if d.plugins != nil {
+		record(d.plugins.Close(ctx))
+	}
+	if rt != nil {
+		record(rt.Close(ctx))
+	}
+	if path := d.cfg.SocketPath; path != "" {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+			_ = os.Remove(path)
+		}
+	}
+	return firstErr
+}
+
+// closeGateway shuts both HTTP servers down and closes their listeners.
+func (d *Daemon) closeGateway(ctx context.Context) error {
+	var firstErr error
+	for _, pair := range []struct {
+		srv *http.Server
+		ln  net.Listener
+	}{
+		{d.localHTTP, d.localLn},
+		{d.remoteHTTP, d.remoteLn},
+	} {
+		if pair.srv != nil {
+			if err := pair.srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				_ = pair.srv.Close()
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if pair.ln != nil {
+			_ = pair.ln.Close()
+		}
+	}
+	return firstErr
+}
+
+// LocalHandler reports the HTTP handler of the trusted local control plane,
+// which is what the unix socket serves.
+func (d *Daemon) LocalHandler() http.Handler { return d.local.Handler() }
+
+// RemoteHandler reports the HTTP handler of the authenticated listener, which
+// only serves the read-only subset of methods.
+func (d *Daemon) RemoteHandler() http.Handler { return d.remote.Handler() }
+
+// ReadModels exposes the read model store of the daemon.
+func (d *Daemon) ReadModels() *gateway.ReadModelStore { return d.readModels }
+
+// Events exposes the gateway event log of the daemon.
+func (d *Daemon) Events() *gateway.MemoryEventSource { return d.events }
+
+// Pairing exposes the pairing manager of the daemon.
+func (d *Daemon) Pairing() *gateway.PairingManager { return d.pairing }
+
+// PluginHost exposes the plugin host of the daemon.
+func (d *Daemon) PluginHost() *plugins.Host { return d.plugins }
+
+// Runtime reports the opened runtime, or nil before Start or after Close.
+func (d *Daemon) Runtime() *runtime.Runtime {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.rt
+}
+
+// StartedAt reports when the daemon started serving, or the zero time before
+// Start and after Close.
+func (d *Daemon) StartedAt() time.Time {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.startedAt
+}
+
+// Uptime reports how long the daemon has been serving in seconds. A daemon that
+// is not serving reports zero.
+func (d *Daemon) Uptime() float64 {
+	started := d.StartedAt()
+	if started.IsZero() {
+		return 0
+	}
+	uptime := d.now().Sub(started).Seconds()
+	if uptime < 0 {
+		return 0
+	}
+	return uptime
+}
+
+// setBadge records the current badge projection.
+func (d *Daemon) setBadge(state protocol.NotificationBadgeState) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.badge = state
+}
+
+// currentBadge reports the current badge projection.
+func (d *Daemon) currentBadge() protocol.NotificationBadgeState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return cloneBadge(d.badge)
+}
