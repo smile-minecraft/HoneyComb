@@ -491,11 +491,11 @@ type PromptResult struct {
 
 // sessionParams is the payload of session/new and session/load.
 type sessionParams struct {
-	SessionID    string                   `json:"sessionId,omitempty"`
-	Cwd          string                   `json:"cwd"`
-	MCPServers   []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
-	Model        string                   `json:"model,omitempty"`
-	ThoughtLevel string                   `json:"thoughtLevel,omitempty"`
+	SessionID    string                    `json:"sessionId,omitempty"`
+	Cwd          string                    `json:"cwd"`
+	MCPServers   *[]protocol.MCPServerSpec `json:"mcpServers,omitempty"`
+	Model        string                    `json:"model,omitempty"`
+	ThoughtLevel string                    `json:"thoughtLevel,omitempty"`
 }
 
 // sessionResult is the payload returned by session/new and session/load.
@@ -631,7 +631,11 @@ func (c *Client) sessionParams(sessionID string) sessionParams {
 		Cwd:       c.profile.WorkingDir,
 	}
 	if c.caps.SupportsDynamicMCP {
-		params.MCPServers = cloneMCPServerSpecs(c.profile.MCPServers)
+		servers := cloneMCPServerSpecs(c.profile.MCPServers)
+		if servers == nil {
+			servers = []protocol.MCPServerSpec{}
+		}
+		params.MCPServers = &servers
 	}
 	if c.caps.SupportsModelSelection {
 		params.Model = c.profile.Model

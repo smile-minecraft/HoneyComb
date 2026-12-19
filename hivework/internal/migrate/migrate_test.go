@@ -157,6 +157,17 @@ func legacySchema() []string {
 			content TEXT,
 			created_at TEXT
 		)`,
+		`CREATE TABLE events (
+			event_id TEXT PRIMARY KEY,
+			domain_id TEXT,
+			project_id TEXT,
+			work_id TEXT,
+			session_id TEXT,
+			kind TEXT,
+			actor TEXT,
+			payload TEXT,
+			created_at TEXT
+		)`,
 	}
 }
 
@@ -191,6 +202,12 @@ func legacyFixture() []string {
 			'2026-01-02T03:04:05Z', 90000, 12, 1200, 800, 100, 900, 0.42, '{"note":"legacy"}')`,
 		`INSERT INTO transcripts (transcript_id, chunk_seq, session_id, project_id, source, role, content, created_at)
 		VALUES ('tx-legacy-1', 0, 'sess-legacy', 'proj-legacy', 'legacy', 'assistant', 'Legacy transcript chunk about sqlite migrations.', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO events (event_id, domain_id, project_id, work_id, session_id, kind, actor, payload, created_at)
+		VALUES ('evt-legacy-1', 'dom-work', 'proj-legacy', 'work-legacy-1', 'sess-legacy', 'work.created', 'lead',
+			'{"workId":"work-legacy-1","status":"open"}', '2026-01-02T03:04:06Z')`,
+		`INSERT INTO events (event_id, domain_id, project_id, work_id, session_id, kind, actor, payload, created_at)
+		VALUES ('evt-legacy-2', 'dom-work', 'proj-legacy', 'work-legacy-2', 'sess-legacy-2', 'work.updated', 'worker-1',
+			'{"from":"open","to":"in_progress","nested":{"attempt":2}}', '2026-01-02T03:04:07Z')`,
 	)
 }
 
@@ -273,6 +290,9 @@ func TestMigrateImportsLegacyRows(t *testing.T) {
 	if got := countRows(t, target, "transcripts"); got != 1 {
 		t.Fatalf("transcripts rows = %d, want 1", got)
 	}
+	if got := countRows(t, target, "event_log"); got < 3 {
+		t.Fatalf("event_log rows = %d, want the 2 legacy events plus migration events", got)
+	}
 	if got := countRows(t, target, "id_mappings"); got < 5 {
 		t.Fatalf("id_mappings rows = %d, want one per migrated row", got)
 	}
@@ -290,6 +310,84 @@ func TestMigrateImportsLegacyRows(t *testing.T) {
 		"work_items", "work-legacy-1")
 	if mapped != "work-legacy-1" {
 		t.Fatalf("id_mappings target for work-legacy-1 = %q, want work-legacy-1", mapped)
+	}
+}
+
+func TestMigratePreservesLegacyExportLosslessly(t *testing.T) {
+	source := legacyDB(t, legacyFixture()...)
+	target := filepath.Join(t.TempDir(), "hivework.db")
+
+	report, err := Migrate(context.Background(), Options{
+		SourcePath: source,
+		TargetPath: target,
+		DomainSlug: "work",
+	})
+	if err != nil {
+		t.Fatalf("Migrate() = %v", err)
+	}
+	if report.Failed != 0 {
+		t.Fatalf("Migrate() failed rows = %d, warnings = %v", report.Failed, report.Warnings)
+	}
+	for table, want := range map[string]int{
+		"projects":          1,
+		"project_worktrees": 1,
+		"work_items":        2,
+		"work_dependencies": 1,
+		"evidence":          1,
+		"knowledge_entries": 1,
+		"signals":           1,
+		"run_telemetry":     1,
+		"transcripts":       1,
+	} {
+		if got := countRows(t, target, table); got != want {
+			t.Fatalf("%s rows = %d, want %d", table, got, want)
+		}
+	}
+	if got := countRows(t, target, "knowledge_revisions"); got < 1 {
+		t.Fatalf("knowledge_revisions rows = %d, want at least 1", got)
+	}
+
+	checks := []struct {
+		name  string
+		query string
+		args  []any
+		want  string
+	}{
+		{"project name", "SELECT name FROM projects WHERE project_id = ?", []any{"proj-legacy"}, "legacy project"},
+		{"work objective", "SELECT objective FROM work_items WHERE work_id = ?", []any{"work-legacy-2"}, "fix the second item"},
+		{"work acceptance", "SELECT acceptance FROM work_items WHERE work_id = ?", []any{"work-legacy-1"}, `["tests pass"]`},
+		{"event kind", "SELECT kind FROM event_log WHERE event_id = ?", []any{"evt-legacy-1"}, "work.created"},
+		{"event actor", "SELECT actor FROM event_log WHERE event_id = ?", []any{"evt-legacy-2"}, "worker-1"},
+		{"event work", "SELECT work_id FROM event_log WHERE event_id = ?", []any{"evt-legacy-2"}, "work-legacy-2"},
+		{"event session", "SELECT session_id FROM event_log WHERE event_id = ?", []any{"evt-legacy-1"}, "sess-legacy"},
+		{"event payload", "SELECT payload FROM event_log WHERE event_id = ?", []any{"evt-legacy-2"},
+			`{"from":"open","nested":{"attempt":2},"to":"in_progress"}`},
+		{"event timestamp", "SELECT created_at FROM event_log WHERE event_id = ?", []any{"evt-legacy-1"},
+			"2026-01-02T03:04:06.000000Z"},
+		{"evidence summary", "SELECT summary FROM evidence WHERE evidence_id = ?", []any{"ev-legacy-1"}, "unit suite passed"},
+		{"evidence payload", "SELECT details_json FROM evidence WHERE evidence_id = ?", []any{"ev-legacy-1"}, `{"passed":true}`},
+		{"knowledge title", "SELECT title FROM knowledge_entries WHERE knowledge_id = ?", []any{"kn-legacy-1"}, "Legacy decision"},
+		{"knowledge body", "SELECT body FROM knowledge_entries WHERE knowledge_id = ?", []any{"kn-legacy-1"}, "The legacy decision body."},
+		{"transcript content", "SELECT content FROM transcripts WHERE transcript_id = ?", []any{"tx-legacy-1"},
+			"Legacy transcript chunk about sqlite migrations."},
+	}
+	for _, check := range checks {
+		if got := targetValue(t, target, check.query, check.args...); got != check.want {
+			t.Errorf("%s = %q, want %q", check.name, got, check.want)
+		}
+	}
+
+	if got := countRows(t, target, "event_log"); got < 3 {
+		t.Fatalf("event_log rows = %d, want the 2 legacy events plus migration events", got)
+	}
+	if got := targetValue(t, target,
+		"SELECT target_id FROM id_mappings WHERE source_table = ? AND source_id = ?",
+		"events", "evt-legacy-1"); got != "evt-legacy-1" {
+		t.Fatalf("id_mappings target for evt-legacy-1 = %q, want evt-legacy-1", got)
+	}
+	if got := targetValue(t, target,
+		"SELECT COUNT(*) FROM event_log WHERE event_id IN ('evt-legacy-1','evt-legacy-2')"); got != "2" {
+		t.Fatalf("legacy event rows in event_log = %q, want 2", got)
 	}
 }
 

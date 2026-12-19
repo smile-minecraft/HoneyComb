@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -353,6 +358,368 @@ func (c *cli) cmdTheme(args []string) int {
 		fmt.Fprintf(c.stdout, "available %s\n", strings.Join(answer.Available, ", "))
 	}
 	return exitOK
+}
+
+// stringListFlag collects a repeatable flag whose values may also be comma
+// separated.
+type stringListFlag []string
+
+// String renders the collected values for flag help.
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+// Set appends every comma separated non-empty value.
+func (f *stringListFlag) Set(value string) error {
+	for _, part := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			*f = append(*f, trimmed)
+		}
+	}
+	return nil
+}
+
+// cmdWork implements hc work list.
+func (c *cli) cmdWork(args []string) int {
+	if len(args) == 0 {
+		return c.usagef("work needs a subcommand: list")
+	}
+	action := args[0]
+	if action != "list" {
+		return c.usagef("unknown work subcommand %q", action)
+	}
+	fs := flag.NewFlagSet("hc work list", flag.ContinueOnError)
+	socket := fs.String("socket", "", "daemon unix socket path")
+	project := fs.String("project", "", "restrict to one project id")
+	parent := fs.String("parent", "", "restrict to the children of one work item")
+	owner := fs.String("owner", "", "restrict to one owner")
+	limit := fs.Int("limit", 0, "maximum number of work items")
+	asJSON := fs.Bool("json", false, "print the answer as JSON")
+	var statuses stringListFlag
+	fs.Var(&statuses, "status", "restrict to a status; repeat or comma separate")
+	if code, ok := c.parseFlags(fs, args[1:]); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		return c.usagef("work list takes no positional argument")
+	}
+	if *limit < 0 {
+		return c.usagef("work list needs a non-negative limit")
+	}
+
+	ctx, cancel := c.requestContext()
+	defer cancel()
+	path := c.resolveSocket(*socket)
+	daemon, err := c.connect(path)
+	if err != nil {
+		c.errorf("connect to %s: %v", path, err)
+		return exitError
+	}
+	defer func() { _ = daemon.Close() }()
+
+	items, err := daemon.WorkList(ctx, client.WorkFilter{
+		ProjectID: strings.TrimSpace(*project),
+		ParentID:  strings.TrimSpace(*parent),
+		Owner:     strings.TrimSpace(*owner),
+		Statuses:  statuses,
+		Limit:     *limit,
+	})
+	if err != nil {
+		c.errorf("list work: %v", err)
+		return exitError
+	}
+	if items == nil {
+		items = []engine.Work{}
+	}
+	if *asJSON {
+		if err := c.printJSON(items); err != nil {
+			c.errorf("%v", err)
+			return exitError
+		}
+		return exitOK
+	}
+	if len(items) == 0 {
+		fmt.Fprintln(c.stdout, "no work items")
+		return exitOK
+	}
+	writer := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "ID\tKIND\tSTATUS\tRISK\tOWNER\tTITLE")
+	for _, item := range items {
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			item.WorkID, item.Kind, item.Status, item.Risk, item.Owner, item.Title)
+	}
+	if err := writer.Flush(); err != nil {
+		c.errorf("write the work table: %v", err)
+		return exitError
+	}
+	return exitOK
+}
+
+// cmdNotify implements hc notify and hc notify read.
+func (c *cli) cmdNotify(args []string) int {
+	if len(args) > 0 && args[0] == "read" {
+		return c.cmdNotifyRead(args[1:])
+	}
+	fs := flag.NewFlagSet("hc notify", flag.ContinueOnError)
+	socket := fs.String("socket", "", "daemon unix socket path")
+	asJSON := fs.Bool("json", false, "print the answer as JSON")
+	if code, ok := c.parseFlags(fs, args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		return c.usagef("notify takes no positional argument")
+	}
+
+	ctx, cancel := c.requestContext()
+	defer cancel()
+	path := c.resolveSocket(*socket)
+	daemon, err := c.connect(path)
+	if err != nil {
+		c.errorf("connect to %s: %v", path, err)
+		return exitError
+	}
+	defer func() { _ = daemon.Close() }()
+
+	badge, err := daemon.NotificationBadge(ctx)
+	if err != nil {
+		c.errorf("read the notification badge: %v", err)
+		return exitError
+	}
+	return c.printBadge(badge, *asJSON, "")
+}
+
+// cmdNotifyRead implements hc notify read.
+func (c *cli) cmdNotifyRead(args []string) int {
+	fs := flag.NewFlagSet("hc notify read", flag.ContinueOnError)
+	socket := fs.String("socket", "", "daemon unix socket path")
+	count := fs.Int64("count", 0, "number of notifications to acknowledge")
+	domain := fs.String("domain", "", "restrict the acknowledgement to one domain")
+	project := fs.String("project", "", "restrict the acknowledgement to one project")
+	channel := fs.String("channel", "", "restrict the acknowledgement to one channel")
+	asJSON := fs.Bool("json", false, "print the answer as JSON")
+	var ids stringListFlag
+	fs.Var(&ids, "id", "notification id to acknowledge; repeat for several")
+	if code, ok := c.parseFlags(fs, args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		return c.usagef("notify read takes no positional argument")
+	}
+	if *count < 0 {
+		return c.usagef("notify read needs a non-negative count")
+	}
+
+	ctx, cancel := c.requestContext()
+	defer cancel()
+	path := c.resolveSocket(*socket)
+	daemon, err := c.connect(path)
+	if err != nil {
+		c.errorf("connect to %s: %v", path, err)
+		return exitError
+	}
+	defer func() { _ = daemon.Close() }()
+
+	ack := client.ReadAck{
+		IDs:       []string(ids),
+		Count:     *count,
+		ProjectID: strings.TrimSpace(*project),
+		ChannelID: strings.TrimSpace(*channel),
+		Domain:    strings.TrimSpace(*domain),
+	}
+	if err := daemon.MarkRead(ctx, ack); err != nil {
+		c.errorf("mark notifications read: %v", err)
+		return exitError
+	}
+	badge, err := daemon.NotificationBadge(ctx)
+	if err != nil {
+		c.errorf("read the notification badge: %v", err)
+		return exitError
+	}
+	return c.printBadge(badge, *asJSON, "marked read")
+}
+
+// printBadge writes a notification badge as text or JSON.
+func (c *cli) printBadge(badge protocol.NotificationBadgeState, asJSON bool, lead string) int {
+	if asJSON {
+		if err := c.printJSON(badge); err != nil {
+			c.errorf("%v", err)
+			return exitError
+		}
+		return exitOK
+	}
+	if lead != "" {
+		fmt.Fprintln(c.stdout, lead)
+	}
+	fmt.Fprintf(c.stdout, "unread  %d\n", badge.TotalUnread)
+	fmt.Fprintf(c.stdout, "bot dm  %d\n", badge.BotDMUnread)
+	if badge.HasAlert {
+		fmt.Fprintln(c.stdout, "alert   true")
+	}
+	printCounts := func(label string, counts map[string]int64) {
+		if len(counts) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(counts))
+		for key := range counts {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			fmt.Fprintf(c.stdout, "%s %s %d\n", label, key, counts[key])
+		}
+	}
+	printCounts("domain ", badge.ByDomain)
+	printCounts("project", badge.ByProject)
+	printCounts("channel", badge.ByChannel)
+	if !badge.UpdatedAt.IsZero() {
+		fmt.Fprintf(c.stdout, "updated %s\n", badge.UpdatedAt.UTC().Format(time.RFC3339))
+	}
+	return exitOK
+}
+
+// cmdEvents implements hc events and hc events --follow.
+func (c *cli) cmdEvents(args []string) int {
+	fs := flag.NewFlagSet("hc events", flag.ContinueOnError)
+	socket := fs.String("socket", "", "daemon unix socket path")
+	after := fs.Int64("after", 0, "only report events with a sequence greater than this")
+	follow := fs.Bool("follow", false, "stream events until interrupted or the limit is reached")
+	limit := fs.Int("limit", 0, "stop after this many events")
+	asJSON := fs.Bool("json", false, "print events as JSON")
+	if code, ok := c.parseFlags(fs, args); !ok {
+		return code
+	}
+	if fs.NArg() != 0 {
+		return c.usagef("events takes no positional argument")
+	}
+	if *after < 0 {
+		return c.usagef("events needs a non-negative --after sequence")
+	}
+	if *limit < 0 {
+		return c.usagef("events needs a non-negative --limit")
+	}
+
+	path := c.resolveSocket(*socket)
+	if *follow {
+		return c.followEvents(path, *after, *limit, *asJSON)
+	}
+
+	ctx, cancel := c.requestContext()
+	defer cancel()
+	daemon, err := c.connect(path)
+	if err != nil {
+		c.errorf("connect to %s: %v", path, err)
+		return exitError
+	}
+	defer func() { _ = daemon.Close() }()
+
+	events, err := daemon.ListEvents(ctx, *after)
+	if err != nil {
+		c.errorf("list events: %v", err)
+		return exitError
+	}
+	if *limit > 0 && len(events) > *limit {
+		events = events[:*limit]
+	}
+	if *asJSON {
+		if events == nil {
+			events = []client.Event{}
+		}
+		if err := c.printJSON(events); err != nil {
+			c.errorf("%v", err)
+			return exitError
+		}
+		return exitOK
+	}
+	if len(events) == 0 {
+		fmt.Fprintln(c.stdout, "no events")
+		return exitOK
+	}
+	for _, event := range events {
+		if err := c.writeEventLine(event, false); err != nil {
+			c.errorf("%v", err)
+			return exitError
+		}
+	}
+	return exitOK
+}
+
+// followEvents subscribes to the daemon event stream and writes each event as
+// it arrives. With --limit it stops once that many events were delivered.
+func (c *cli) followEvents(path string, after int64, limit int, asJSON bool) int {
+	ctx, cancel := c.followContext()
+	defer cancel()
+	daemon, err := c.connect(path)
+	if err != nil {
+		c.errorf("connect to %s: %v", path, err)
+		return exitError
+	}
+	defer func() { _ = daemon.Close() }()
+
+	stream, err := daemon.Subscribe(ctx, after)
+	if err != nil {
+		c.errorf("follow events: %v", err)
+		return exitError
+	}
+	if stream == nil {
+		c.errorf("follow events: the daemon returned no stream")
+		return exitError
+	}
+	seen := 0
+	for limit == 0 || seen < limit {
+		select {
+		case <-ctx.Done():
+			return exitOK
+		case event, ok := <-stream:
+			if !ok {
+				return exitOK
+			}
+			if err := c.writeEventLine(event, asJSON); err != nil {
+				c.errorf("%v", err)
+				return exitError
+			}
+			seen++
+		}
+	}
+	return exitOK
+}
+
+// followContext builds the context of an event follow command.
+func (c *cli) followContext() (context.Context, context.CancelFunc) {
+	if c.signal != nil {
+		return c.signal()
+	}
+	return context.WithCancel(context.Background())
+}
+
+// writeEventLine writes one event as a single line. With asJSON the line is a
+// JSON event document; otherwise it is tab separated text.
+func (c *cli) writeEventLine(event client.Event, asJSON bool) error {
+	if asJSON {
+		raw, err := json.Marshal(event)
+		if err != nil {
+			return fmt.Errorf("encode event: %w", err)
+		}
+		if _, err := fmt.Fprintf(c.stdout, "%s\n", raw); err != nil {
+			return fmt.Errorf("write event: %w", err)
+		}
+		return nil
+	}
+	payload := compactEventPayload(event.Payload)
+	stamp := event.Timestamp.UTC().Format(time.RFC3339Nano)
+	if _, err := fmt.Fprintf(c.stdout, "%d\t%s\t%s\t%s\n", event.Seq, stamp, event.Type, payload); err != nil {
+		return fmt.Errorf("write event: %w", err)
+	}
+	return nil
+}
+
+// compactEventPayload renders an event payload on one line.
+func compactEventPayload(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return "{}"
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return string(raw)
+	}
+	return buf.String()
 }
 
 // cmdVersion prints the CLI and protocol versions. It never talks to a daemon.
