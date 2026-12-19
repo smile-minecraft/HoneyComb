@@ -25,8 +25,11 @@ func TestDefaultMatrixProviders(t *testing.T) {
 		expectedKind   protocol.AgentStreamEventKind
 	}{
 		{"claude", "Claude Code", "claude-code-acp", true, true, true, true, "tool_use", protocol.StreamEventToolCall},
+		{"amp", "Amp", "amp", true, true, true, true, "tool_execution", protocol.StreamEventToolCall},
 		{"antigravity", "Antigravity", "antigravity", true, false, true, false, "delegate", protocol.StreamEventSubagentReport},
 		{"opencode", "OpenCode", "opencode", true, true, true, false, "file.patch", protocol.StreamEventFileChange},
+		{"omp", "omp", "omp", true, true, true, true, "workspace.patch", protocol.StreamEventFileChange},
+		{"openclaw", "OpenClaw", "openclaw", true, false, true, false, "child_agent_report", protocol.StreamEventSubagentReport},
 		{"pi", "Pi", "pi", false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
 		{"codex", "Codex", "codex-acp", false, false, true, true, "apply_patch", protocol.StreamEventFileChange},
 		{"workbee", "WorkBee", "workbee", true, true, true, true, "subagent.report", protocol.StreamEventSubagentReport},
@@ -69,7 +72,7 @@ func TestDefaultMatrixProviders(t *testing.T) {
 
 func TestMatrixIDsSorted(t *testing.T) {
 	got := DefaultMatrix().IDs()
-	want := []string{"antigravity", "claude", "codex", "opencode", "pi", "workbee"}
+	want := []string{"amp", "antigravity", "claude", "codex", "omp", "openclaw", "opencode", "pi", "workbee"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("IDs() = %v, want %v", got, want)
 	}
@@ -107,8 +110,8 @@ func TestMatrixRegisterCustomProvider(t *testing.T) {
 	if !reflect.DeepEqual(got, custom) {
 		t.Fatalf("Lookup() = %+v, want %+v", got, custom)
 	}
-	if matrix.Len() != 7 {
-		t.Fatalf("Len() = %d, want 7", matrix.Len())
+	if matrix.Len() != 10 {
+		t.Fatalf("Len() = %d, want 10", matrix.Len())
 	}
 
 	// Registering the same id replaces the previous declaration.
@@ -124,8 +127,8 @@ func TestMatrixRegisterCustomProvider(t *testing.T) {
 	if got.Command != override.Command {
 		t.Fatalf("Command = %q, want %q", got.Command, override.Command)
 	}
-	if matrix.Len() != 7 {
-		t.Fatalf("Len() after override = %d, want 7", matrix.Len())
+	if matrix.Len() != 10 {
+		t.Fatalf("Len() after override = %d, want 10", matrix.Len())
 	}
 }
 
