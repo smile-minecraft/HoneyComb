@@ -143,7 +143,13 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	if err := model.applySnapshot(snap); err != nil {
 		return nil, err
 	}
+	if model.shell.Sidebar().SelectedID() == "" && len(snap.Projects) > 0 {
+		_, _ = model.shell.SelectChannel(sidebar.ChannelHexMapID)
+	}
 	model.loadActiveSession()
+	if _, ok := model.selectedSession(); !ok && len(snap.Sessions) > 0 {
+		model.loadUsage(snap.Sessions[0].ID)
+	}
 	return model, nil
 }
 
@@ -461,7 +467,10 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, 
 			if id, ok := themeAliases[snap.Theme.ID]; ok && id != m.shell.Themes().Active().ID {
 				_, _ = m.shell.SelectTheme(id)
 			}
-		case "work.changed", "plugin.changed":
+		case "work.changed":
+			m.invalidateWorkspace()
+		case "plugin.changed":
+			m.invalidatePluginSurfaces()
 			m.invalidateWorkspace()
 		}
 	}

@@ -46,15 +46,15 @@ const studioActor = "studio"
 // execution stay on the trusted unix socket.
 func (d *Daemon) registerStudioMethods() error {
 	reads := map[string]gateway.RPCHandlerFunc{
-		client.MethodProjectList:          d.handleProjectList,
-		client.MethodSessionList:          d.handleSessionList,
-		client.MethodSessionMessages:      d.handleSessionMessages,
-		client.MethodBotList:              d.handleBotList,
-		client.MethodNotificationsList:    d.handleNotificationsList,
-		client.MethodUsageGet:             d.handleUsageGet,
-		client.MethodPluginContributions:  d.handlePluginContributions,
-		client.MethodSystemCapabilities:   d.handleCapabilities,
-		client.MethodWorkGet:              d.handleWorkGet,
+		client.MethodProjectList:         d.handleProjectList,
+		client.MethodSessionList:         d.handleSessionList,
+		client.MethodSessionMessages:     d.handleSessionMessages,
+		client.MethodBotList:             d.handleBotList,
+		client.MethodNotificationsList:   d.handleNotificationsList,
+		client.MethodUsageGet:            d.handleUsageGet,
+		client.MethodPluginContributions: d.handlePluginContributions,
+		client.MethodSystemCapabilities:  d.handleCapabilities,
+		client.MethodWorkGet:             d.handleWorkGet,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectRegister:   d.handleProjectRegister,

@@ -28,12 +28,35 @@ func (m *Model) sidebarView() {
 		).Children(func() {
 			ui.Text(func() string { return m.sidebarTitle() }).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 			ui.Text(func() string {
+				if m.mode == ModeLive {
+					return "LIVE"
+				}
+				return "DEMO"
+			}).Style(
+				metaText, s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(4),
+				s.Background(m.tok("bgElevated")),
+				s.TextColor(func() s.Color {
+					if m.mode == ModeLive {
+						return m.pal.Get().Success
+					}
+					return m.pal.Get().Honey
+				}),
+			)
+			ui.Text(func() string {
 				if m.read().Rail().Mode() == rail.ModeBotDM {
 					return "BOT"
 				}
 				return "PROJECT"
 			}).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok("textMuted")))
 		})
+		if m.mode == ModeDemo {
+			ui.Row().Label("Demo mode banner").Style(
+				s.NoShrink(true), s.Padding(6, 14), s.Gap(6),
+				s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+			).Children(func() {
+				ui.Text("Demo mode: "+m.ModeDetail()).Style(metaText, s.SingleLine(false), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			})
+		}
 		ui.Box().Hidden(func() bool { return m.read().Rail().Mode() != rail.ModeBotDM }).Style(s.Padding(10, 10, 4, 10)).Children(func() {
 			ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill))
 		})
@@ -95,6 +118,9 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 	).OnClick(func() {
 		m.act(func() error {
 			_, err := m.shell.SelectChannel(id)
+			if err == nil && row.Kind == sidebar.RowKindPlugin {
+				m.openPluginChannelSurface(id)
+			}
 			return err
 		})
 	})
@@ -222,8 +248,18 @@ func (m *Model) usageRow(row usage.Row) {
 			return
 		}
 		m.act(func() error {
-			_, err := m.shell.ActivateUsageRow(id)
-			return err
+			actions, err := m.shell.ActivateUsageRow(id)
+			if err != nil {
+				return err
+			}
+			for _, action := range actions {
+				if action.Kind == usage.ActionPluginCommand && action.Command != "" {
+					if cmdErr := m.runPluginCommand(action.Command); cmdErr != nil {
+						return cmdErr
+					}
+				}
+			}
+			return nil
 		})
 	})
 	m.hoverFill(el, 6)

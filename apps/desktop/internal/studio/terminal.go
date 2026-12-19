@@ -59,12 +59,13 @@ type terminalSession struct {
 	scroll      int
 	pending     atomic.Bool
 	rev         *atomic.Uint64
+	statusRev   *ui.Signal[uint64]
 	sentResizes int
 }
 
 // newTerminal builds an idle terminal over an 80 by 24 screen.
 func newTerminal(m *Model) *terminalSession {
-	t := &terminalSession{m: m, status: termIdle, cols: 80, rows: 24, rev: &atomic.Uint64{}}
+	t := &terminalSession{m: m, status: termIdle, cols: 80, rows: 24, rev: &atomic.Uint64{}, statusRev: ui.NewSignal(uint64(0))}
 	t.screen = workspace.NewScreen(80, 24, func(answer []byte) { t.write(answer) })
 	return t
 }
@@ -125,6 +126,9 @@ func (t *terminalSession) start() {
 				_, _ = t.screen.Write(data)
 				t.changed()
 			},
+			Title: func(_ string) {
+				t.changed()
+			},
 			Exit: func(code int) {
 				t.mu.Lock()
 				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("Process exited with code %d", code)
@@ -166,6 +170,7 @@ func (t *terminalSession) changed() {
 	}
 	post(func() {
 		t.pending.Store(false)
+		t.statusRev.Set(t.statusRev.Peek() + 1)
 		t.el.Repaint()
 	})
 }
@@ -233,6 +238,9 @@ func (t *terminalSession) fit(r ui.Rect) {
 	if pty != nil {
 		t.sentResizes++
 		go func() { _ = pty.Resize(cols, rows) }()
+	}
+	if post := t.m.post; post != nil {
+		post(func() { t.statusRev.Set(t.statusRev.Peek() + 1) })
 	}
 }
 
@@ -453,6 +461,7 @@ func (m *Model) terminalPane() {
 	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Text(func() string {
 			m.rev.Get()
+			term.statusRev.Get()
 			status, detail := term.Status()
 			title := term.screen.Title()
 			if title != "" && status == termRunning {
@@ -465,6 +474,7 @@ func (m *Model) terminalPane() {
 		}).Label("Terminal status").Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		ui.Text(func() string {
 			m.rev.Get()
+			term.statusRev.Get()
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
 		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
@@ -475,7 +485,7 @@ func (m *Model) terminalPane() {
 			m.refresh()
 		}).Label("Restart terminal")
 	})
-	el := ui.Box().Label("Terminal").Role(ui.RoleTextField).Style(
+	el := ui.Box().Label("Terminal screen").Focusable().Role(ui.RoleTextField).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Cursor(s.CursorText), s.Background(m.tok("bgSurface")),
 	)
 	term.el = el

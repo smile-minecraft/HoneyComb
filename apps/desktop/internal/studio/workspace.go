@@ -23,6 +23,7 @@ type workspaceState struct {
 	diffErr  string
 	preview  workspace.Preview
 	prevErr  string
+	prevGen  uint64
 	loading  bool
 	prs      []workspace.PullRequest
 	prErr    error
@@ -97,6 +98,27 @@ func (m *Model) scanTree(first bool) {
 		if len(m.ws.changed) > 0 {
 			m.selectDiff(m.ws.changed[0].Path)
 		}
+		if m.shell.Deck().Editor().Path() == "" {
+			initial := ""
+			if len(m.ws.changed) > 0 {
+				initial = m.ws.changed[0].Path
+			} else {
+				for _, entry := range tree.Entries {
+					if strings.EqualFold(entry.Path, "README.md") {
+						initial = entry.Path
+						break
+					}
+				}
+				if initial == "" && len(tree.Entries) > 0 {
+					initial = tree.Entries[0].Path
+				}
+			}
+			if initial != "" {
+				text := m.files.text(initial)
+				m.shell.Deck().SetFileContent(initial, text)
+				m.shell.Deck().Editor().SetContent(initial, text)
+			}
+		}
 	} else if m.files.diffPath != "" {
 		m.selectDiff(m.files.diffPath)
 	}
@@ -131,11 +153,15 @@ func (m *Model) ChangedFiles() []deck.FileEntry {
 	return append([]deck.FileEntry(nil), m.ws.changed...)
 }
 
-// openFileInEditor opens a project file in the editor tab; a changed file
-// also becomes the diff viewer's file.
+// openFileInEditor loads a project file into the deck cache and editor, and
+// selects its diff when the file has uncommitted changes.
 func (m *Model) openFileInEditor(path string) {
-	if m.ws.root == "" {
+	if path == "" {
 		return
+	}
+	if m.ws.root != "" {
+		text := m.files.text(path)
+		m.shell.Deck().SetFileContent(path, text)
 	}
 	for _, entry := range m.ws.changed {
 		if entry.Path == path {
@@ -143,6 +169,25 @@ func (m *Model) openFileInEditor(path string) {
 			break
 		}
 	}
+}
+
+// previewDocFiles lists up to six Markdown or HTML files in the active project
+// (or demo files) for one-click document preview in the Browser surface.
+func (m *Model) previewDocFiles() []string {
+	entries := m.ws.tree.Entries
+	if len(entries) == 0 && m.ws.root == "" {
+		entries = m.demo.Files
+	}
+	var docs []string
+	for _, entry := range entries {
+		if workspace.PreviewKindFor(entry.Path, "") != workspace.PreviewText {
+			docs = append(docs, entry.Path)
+			if len(docs) >= 6 {
+				break
+			}
+		}
+	}
+	return docs
 }
 
 // navigatePreview loads the preview address: a loopback page, a project file
@@ -153,9 +198,21 @@ func (m *Model) navigatePreview(address string) {
 		return
 	}
 	root := m.ws.root
-	if !strings.Contains(address, "://") && root != "" {
+	if !strings.Contains(address, "://") {
 		path := strings.TrimPrefix(address, "/")
+		if root == "" {
+			if text, ok := m.demo.Contents[path]; ok {
+				preview := workspace.RenderPreview(text, path, workspace.PreviewKindFor(path, ""))
+				preview.Fetched = m.now()
+				m.applyPreview(preview, nil)
+				return
+			}
+			m.applyPreview(workspace.Preview{}, errors.New("open a project root or pick a demo file such as README.md"))
+			return
+		}
 		m.ws.loading = true
+		m.ws.prevGen++
+		m.refresh()
 		m.async(func() func() {
 			preview, err := workspace.PreviewFile(root, path)
 			return func() { m.applyPreview(preview, err) }
@@ -164,10 +221,13 @@ func (m *Model) navigatePreview(address string) {
 	}
 	if err := m.shell.Deck().Browser().Navigate(address); err != nil {
 		m.ws.prevErr = err.Error()
+		m.ws.prevGen++
 		m.refresh()
 		return
 	}
 	m.ws.loading = true
+	m.ws.prevGen++
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -179,6 +239,7 @@ func (m *Model) navigatePreview(address string) {
 // applyPreview shows a loaded preview, or why it could not load.
 func (m *Model) applyPreview(preview workspace.Preview, err error) {
 	m.ws.loading = false
+	m.ws.prevGen++
 	if err != nil {
 		m.ws.prevErr = err.Error()
 	} else {

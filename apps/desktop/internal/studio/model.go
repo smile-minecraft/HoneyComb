@@ -45,6 +45,8 @@ type Model struct {
 	paletteOpen *ui.Signal[bool]
 	// paletteQuery mirrors the command palette query field.
 	paletteQuery *ui.Signal[string]
+	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
+	surfaceMenuOpen *ui.Signal[bool]
 	// botQuery mirrors the bot search field of the sidebar.
 	botQuery *ui.Signal[string]
 	// files caches the editor and diff buffers of the deck.
@@ -79,18 +81,19 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		now = time.Now
 	}
 	m := &Model{
-		shell:        shell,
-		demo:         demo,
-		now:          now,
-		rev:          ui.NewSignal(uint64(0)),
-		status:       ui.NewSignal(""),
-		paletteOpen:  ui.NewSignal(false),
-		paletteQuery: ui.NewSignal(""),
-		botQuery:     ui.NewSignal(""),
-		mode:         ModeDemo,
-		live:         &liveState{},
-		ws:           &workspaceState{},
-		themeImport:  ui.NewSignal(""),
+		shell:           shell,
+		demo:            demo,
+		now:             now,
+		rev:             ui.NewSignal(uint64(0)),
+		status:          ui.NewSignal(""),
+		paletteOpen:     ui.NewSignal(false),
+		paletteQuery:    ui.NewSignal(""),
+		surfaceMenuOpen: ui.NewSignal(false),
+		botQuery:        ui.NewSignal(""),
+		mode:            ModeDemo,
+		live:            &liveState{},
+		ws:              &workspaceState{},
+		themeImport:     ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},
 	}
@@ -132,6 +135,9 @@ func (m *Model) resolvePalette() (*Palette, error) {
 // act runs one shell action, records its error and refreshes every binding
 // that reads the shell. It is the only way views change shell state.
 func (m *Model) act(action func() error) {
+	if m.surfaceMenuOpen != nil && m.surfaceMenuOpen.Peek() {
+		m.surfaceMenuOpen.Set(false)
+	}
 	theme := m.shell.Themes().Active().ID
 	err := action()
 	if err != nil {
@@ -203,6 +209,33 @@ func (m *Model) registerStudioCommands() {
 				return err
 			},
 		})
+	}
+	_ = index.Register(app.Command{
+		ID: "studio.theme.import", Title: "Import VS Code Theme (JSON/JSONC)", Category: "Appearance",
+		Run: func() error {
+			m.shell.OpenSettings()
+			return nil
+		},
+	})
+	for _, manifest := range m.shell.LivePlugins() {
+		category := manifest.Name
+		for _, contributed := range manifest.Contributes.Commands {
+			cmdID := contributed.ID
+			cat := strings.TrimSpace(contributed.Category)
+			if cat == "" {
+				cat = category
+			}
+			_ = index.Register(app.Command{
+				ID:         "plugin:" + manifest.ID + ":" + cmdID,
+				Title:      contributed.Title,
+				Category:   cat,
+				Keybinding: contributed.Keybinding,
+				PluginID:   manifest.ID,
+				Run: func() error {
+					return m.runPluginCommand(cmdID)
+				},
+			})
+		}
 	}
 }
 
