@@ -1,0 +1,473 @@
+package studio
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// Demo is the built-in sample workspace the first Studio build shows while it
+// runs without a honeycombd daemon: two projects, live agent sessions, domain
+// bots, a plan of tasks across every lifecycle state, a transcript with
+// collapsible work groups, a small worktree with file contents and a diff,
+// and the usage meters of the active session.
+type Demo struct {
+	Projects      []rail.ProjectSlot
+	Sessions      []sidebar.Session
+	Bots          []sidebar.BotDM
+	Scripts       []usage.ProjectScript
+	Plugins       []protocol.PluginManifest
+	HexMap        protocol.PlanHexMapSnapshot
+	WorkItems     []protocol.WorkItem
+	Messages      []stage.BotMessage
+	WorkGroups    []protocol.TurnWorkGroup
+	Usage         protocol.UsageAndContextSnapshot
+	Notifications []app.Notification
+	Files         []deck.FileEntry
+	Contents      map[string]string
+	DiffPath      string
+	DiffOld       string
+	DiffNew       string
+	PreviewURL    string
+}
+
+// demoProjectID is the project the demo workspace opens on.
+const demoProjectID = "honeycomb"
+
+// NewDemo builds the sample workspace with timestamps relative to now.
+func NewDemo(now time.Time) Demo {
+	started := now.Add(-9*time.Minute - 40*time.Second)
+	ended := now.Add(-2 * time.Minute)
+	return Demo{
+		Projects: []rail.ProjectSlot{
+			{ID: demoProjectID, Name: "HoneyComb", Icon: "hexagon", Accent: "accentHoney"},
+			{ID: "workbee", Name: "WorkBee", Icon: "hexagon", Accent: "accentBot"},
+		},
+		Sessions: []sidebar.Session{
+			{ID: "studio-native", Title: "studio-native-app", Tier: protocol.TierLead, Running: true, Icon: sidebar.IconSession, Unread: 2},
+			{ID: "hivework-events", Title: "hivework-events", Tier: protocol.TierLead, Icon: sidebar.IconSession},
+			{ID: "workbee-release", Title: "workbee-release", Tier: protocol.TierSubagent, Running: true, Icon: sidebar.IconSession},
+			{ID: "theme-engine", Title: "theme-engine-review", Tier: protocol.TierSubagent, Icon: sidebar.IconSession, Unread: 1},
+		},
+		Bots: []sidebar.BotDM{
+			{ID: "bot-dorothy", Title: "Dorothy", Detail: "Daily planning bot", Online: true, Unread: 3},
+			{ID: "bot-openkodo", Title: "OpenKodo", Detail: "Code review bot", Online: true},
+			{ID: "bot-life", Title: "Life Desk", Detail: "Personal errands", Unread: 1},
+			{ID: "bot-study", Title: "Study Room", Detail: "Learning companion"},
+		},
+		Scripts: []usage.ProjectScript{
+			{ID: "check", Name: "Check", Command: "scripts/check.sh"},
+			{ID: "verify", Name: "Verify", Command: "scripts/verify.sh"},
+		},
+		Plugins:       demoPlugins(),
+		HexMap:        demoHexMap(now),
+		WorkItems:     demoWorkItems(),
+		Messages:      demoMessages(started),
+		WorkGroups:    demoWorkGroups(started, ended),
+		Usage:         demoUsage(now),
+		Notifications: demoNotifications(now),
+		Files:         demoFiles(),
+		Contents:      demoContents(),
+		DiffPath:      "apps/desktop/internal/studio/view.go",
+		DiffOld:       demoDiffOld,
+		DiffNew:       demoDiffNew,
+		PreviewURL:    "http://localhost:5173/",
+	}
+}
+
+// Options returns the shell options of the demo workspace.
+func (d Demo) Options(now func() time.Time, platform app.Platform) app.Options {
+	cfg := app.DefaultConfig()
+	cfg.Layout.WindowWidth = DefaultWindowWidth
+	cfg.Layout.WindowHeight = DefaultWindowHeight
+	return app.Options{
+		Config:   cfg,
+		Projects: d.Projects,
+		Sessions: d.Sessions,
+		Bots:     d.Bots,
+		Scripts:  d.Scripts,
+		Plugins:  d.Plugins,
+		Platform: platform,
+		Now:      now,
+	}
+}
+
+// NewDemoShell assembles an in-memory shell loaded with the demo workspace.
+// Nothing is persisted: the shell has no config path and no daemon.
+func NewDemoShell(now func() time.Time, platform app.Platform) (*app.Shell, Demo, error) {
+	if now == nil {
+		now = time.Now
+	}
+	demo := NewDemo(now())
+	shell, err := app.NewShell(demo.Options(now, platform))
+	if err != nil {
+		return nil, Demo{}, fmt.Errorf("studio: assemble demo shell: %w", err)
+	}
+	if err := demo.Load(shell); err != nil {
+		return nil, Demo{}, err
+	}
+	return shell, demo, nil
+}
+
+// Load feeds the demo snapshots into a shell through its public API, the same
+// path the daemon client takes.
+func (d Demo) Load(shell *app.Shell) error {
+	if _, err := shell.SelectProject(demoProjectID); err != nil {
+		return fmt.Errorf("studio: select demo project: %w", err)
+	}
+	shell.ApplyHexMapSnapshot(d.HexMap)
+	shell.ApplyWorkItems(d.WorkItems)
+	conversation := shell.Stage().Conversation()
+	for _, message := range d.Messages {
+		conversation.AppendMessage(message)
+	}
+	for _, group := range d.WorkGroups {
+		shell.Stage().UpsertWorkGroup(group)
+	}
+	if err := shell.ApplyUsageSnapshot(d.Usage); err != nil {
+		return fmt.Errorf("studio: apply demo usage: %w", err)
+	}
+	for _, notification := range d.Notifications {
+		if err := shell.PushNotification(notification); err != nil {
+			return fmt.Errorf("studio: push demo notification: %w", err)
+		}
+	}
+	files := shell.Deck().Files()
+	if err := files.Load(d.Files); err != nil {
+		return fmt.Errorf("studio: load demo files: %w", err)
+	}
+	for path, content := range d.Contents {
+		shell.Deck().SetFileContent(path, content)
+	}
+	for _, dir := range d.expandedDirs() {
+		if _, err := files.Expand(dir); err != nil {
+			return fmt.Errorf("studio: expand demo dir %s: %w", dir, err)
+		}
+	}
+	shell.Deck().Editor().LoadUnifiedDiff(d.DiffPath, d.unifiedDiff())
+	if err := shell.Deck().Browser().Navigate(d.PreviewURL); err != nil {
+		return fmt.Errorf("studio: open demo preview: %w", err)
+	}
+	if _, err := shell.Deck().FileClick("apps/desktop/internal/studio/view.go"); err != nil {
+		return fmt.Errorf("studio: preview demo file: %w", err)
+	}
+	return nil
+}
+
+// expandedDirs lists the directories open in the files tree at start, parents
+// first, so every opened directory is visible.
+func (d Demo) expandedDirs() []string {
+	seen := map[string]bool{}
+	var dirs []string
+	for _, entry := range d.Files {
+		if !strings.HasPrefix(entry.Path, "apps/desktop/internal/studio/") {
+			continue
+		}
+		segments := strings.Split(entry.Path, "/")
+		for i := 1; i < len(segments); i++ {
+			dir := strings.Join(segments[:i], "/")
+			if !seen[dir] {
+				seen[dir] = true
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	sort.SliceStable(dirs, func(i, j int) bool {
+		return strings.Count(dirs[i], "/") < strings.Count(dirs[j], "/")
+	})
+	return dirs
+}
+
+// unifiedDiff renders the demo change as a unified diff for the deck model.
+func (d Demo) unifiedDiff() string {
+	return "--- a/" + d.DiffPath + "\n+++ b/" + d.DiffPath + "\n" + demoUnifiedHunk
+}
+
+func demoPlugins() []protocol.PluginManifest {
+	return []protocol.PluginManifest{{
+		ID:          "scorecard",
+		Name:        "Scorecard",
+		Version:     "0.3.0",
+		Description: "Adds a project scorecard channel and a review notes surface.",
+		Runtime:     protocol.PluginRuntimeSobek,
+		Entry:       "scorecard/index.js",
+		Permissions: protocol.PluginPermissions{UI: []string{"panel", "badge"}},
+		Contributes: protocol.PluginContributes{
+			Channels: []protocol.PluginChannelContribution{
+				{ID: "scorecard", Section: "overview", Title: "Scorecard", Icon: "plugin"},
+				{ID: "docs-hub", Section: "plugin-channels", Title: "docs-hub", Icon: "plugin"},
+			},
+			Surfaces: []protocol.PluginSurfaceContribution{
+				{ID: "review-notes", Title: "Review notes", Shortcut: "N"},
+			},
+			UsageActions: []protocol.PluginUsageActionContribution{
+				{ID: "scorecard-open", Section: "meters", Title: "Open scorecard", Command: "scorecard.open"},
+			},
+			Commands: []protocol.PluginCommandContribution{
+				{ID: "scorecard.open", Title: "Open Scorecard", Category: "Scorecard"},
+			},
+		},
+	}}
+}
+
+func demoHexMap(now time.Time) protocol.PlanHexMapSnapshot {
+	tile := func(q, r int, id, title string, state protocol.HexTileState, bee *protocol.WorkBeeInstance) protocol.HexTile {
+		return protocol.HexTile{Coord: protocol.AxialCoord{Q: q, R: r}, WorkID: id, ShortTitle: title, State: state, Bee: bee}
+	}
+	worker := func(run, name, task, step string, elapsed time.Duration) *protocol.WorkBeeInstance {
+		return &protocol.WorkBeeInstance{
+			RunID: run, Name: name, Role: "implementer", Variant: protocol.BeeVisualWorkerAmber,
+			Model: "group/workbee", TaskID: task, CurrentStep: step, Status: protocol.WorkBeeStatusRunning,
+			ElapsedMs: elapsed.Milliseconds(), BranchName: "feat/" + task,
+		}
+	}
+	reviewer := &protocol.WorkBeeInstance{
+		RunID: "run-review", Name: "Reviewer Bee", Role: "reviewer", Variant: protocol.BeeVisualReviewerBlue,
+		TaskID: "theme-switch", CurrentStep: "Re-running scripts/verify.sh", Status: protocol.WorkBeeStatusReviewing,
+		ElapsedMs: (4 * time.Minute).Milliseconds(),
+	}
+	halted := &protocol.WorkBeeInstance{
+		RunID: "run-halted", Name: "Halted Bee", Role: "implementer", Variant: protocol.BeeVisualHaltedGray,
+		TaskID: "daemon-link", CurrentStep: "Waiting for the socket path", Status: protocol.WorkBeeStatusBlocked,
+		ElapsedMs: (12 * time.Minute).Milliseconds(),
+	}
+	return protocol.PlanHexMapSnapshot{
+		ProjectID: demoProjectID,
+		PlanID:    "studio-m5",
+		PlanTitle: "Studio native app",
+		Tiles: []protocol.HexTile{
+			tile(0, 0, "native-window", "Native window", protocol.HexTileInProgress, worker("run-window", "Window Bee", "native-window", "Wiring the MyGo window", 6*time.Minute)),
+			tile(1, 0, "theme-switch", "Theme switch", protocol.HexTileReview, reviewer),
+			tile(1, -1, "rail-view", "Rail view", protocol.HexTileDone, nil),
+			tile(0, -1, "sidebar-view", "Sidebar view", protocol.HexTileDone, nil),
+			tile(-1, 0, "stage-canvas", "Stage canvas", protocol.HexTileInProgress, worker("run-stage", "Canvas Bee", "stage-canvas", "Painting draw commands", 3*time.Minute)),
+			tile(-1, 1, "deck-editor", "Deck editor", protocol.HexTileOpen, nil),
+			tile(0, 1, "daemon-link", "Daemon link", protocol.HexTileBlocked, halted),
+			tile(2, -1, "palette", "Cmd+K palette", protocol.HexTileDone, nil),
+			tile(2, -2, "usage-drawer", "Usage drawer", protocol.HexTileReview, nil),
+			tile(1, 1, "headless-tests", "Headless tests", protocol.HexTileOpen, nil),
+			tile(-2, 1, "plugin-ui", "Plugin UI", protocol.HexTileOpen, nil),
+			tile(-1, -1, "icon-atlas", "Icon atlas", protocol.HexTileDone, nil),
+		},
+		UpdatedAt: now,
+	}
+}
+
+func demoWorkItems() []protocol.WorkItem {
+	item := func(id, title string, status protocol.WorkStatus, priority protocol.Priority, owner string, acceptance ...string) protocol.WorkItem {
+		return protocol.WorkItem{
+			ID: id, ProjectID: demoProjectID, Kind: protocol.WorkKindTask, WorkType: protocol.WorkTypeFeature,
+			Title: title, Status: status, Priority: priority, Owner: owner, PlanID: "studio-m5",
+			Risk: protocol.RiskMedium, Acceptance: acceptance,
+		}
+	}
+	return []protocol.WorkItem{
+		item("native-window", "Open the native Studio window", protocol.WorkStatusInProgress, protocol.PriorityHigh, "window-bee",
+			"go run opens a native window", "Closing the window exits the app"),
+		item("stage-canvas", "Paint the stage draw commands", protocol.WorkStatusInProgress, protocol.PriorityNormal, "canvas-bee",
+			"Hex map, board and transcript paint from stage.Render"),
+		item("theme-switch", "Hot switch VS Code themes", protocol.WorkStatusReview, protocol.PriorityNormal, "reviewer-bee",
+			"Every pane repaints from the active palette"),
+		item("usage-drawer", "Expand the usage drawer", protocol.WorkStatusReview, protocol.PriorityLow, "lead"),
+		item("daemon-link", "Link the honeycombd socket", protocol.WorkStatusBlocked, protocol.PriorityHigh, "halted-bee",
+			"Studio reconnects after the daemon restarts"),
+		item("deck-editor", "Highlight files in the deck editor", protocol.WorkStatusOpen, protocol.PriorityNormal, ""),
+		item("headless-tests", "Cover the window with headless tests", protocol.WorkStatusOpen, protocol.PriorityNormal, ""),
+		item("plugin-ui", "Render declarative plugin panels", protocol.WorkStatusOpen, protocol.PriorityLow, ""),
+		item("rail-view", "Draw the project rail", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
+		item("sidebar-view", "Draw the channel sidebar", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
+		item("palette", "Command palette overlay", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
+		item("icon-atlas", "Zero-emoji icon atlas", protocol.WorkStatusDone, protocol.PriorityLow, "lead"),
+	}
+}
+
+func demoMessages(started time.Time) []stage.BotMessage {
+	return []stage.BotMessage{
+		{
+			ID: "msg-1", SessionID: "studio-native", TurnID: "turn-1", Author: "Dorothy", Badge: stage.BadgeBot,
+			Timestamp: started.Add(-3 * time.Minute),
+			Text:      "Morning. The Studio milestone has five tasks left; the native window is the one blocking the demo.",
+		},
+		{
+			ID: "msg-2", SessionID: "studio-native", TurnID: "turn-1", Author: "HoneyComb", Badge: stage.BadgeApp,
+			Timestamp: started.Add(-1 * time.Minute),
+			Text:      "Picking it up. I will wire the shell into a MyGo window, keep every colour on the theme palette and cover the views with headless tests.",
+		},
+		{
+			ID: "msg-3", SessionID: "studio-native", TurnID: "turn-2", Author: "OpenKodo", Badge: stage.BadgeBot,
+			Timestamp: started.Add(10 * time.Minute),
+			Text:      "Review is green on the theme switch. One note: keep the deck width inside 420 to 560 when the window shrinks.",
+		},
+	}
+}
+
+func demoWorkGroups(started, ended time.Time) []protocol.TurnWorkGroup {
+	step := func(id, kind, label, detail string, ms int64, status protocol.TurnWorkGroupStatus, path string) protocol.TurnWorkStep {
+		return protocol.TurnWorkStep{ID: id, Kind: kind, Label: label, Detail: detail, DurationMs: ms, Status: status, FilePath: path}
+	}
+	return []protocol.TurnWorkGroup{
+		{
+			ID: "group-1", SessionID: "studio-native", TurnID: "turn-1", Title: "Wire the Studio window",
+			Status: protocol.TurnStatusCompleted, StartedAt: started, EndedAt: &ended,
+			DurationMs: ended.Sub(started).Milliseconds(), Collapsed: false,
+			Steps: []protocol.TurnWorkStep{
+				step("s1", "read", "Read the shell controllers", "apps/desktop/internal/app", 42000, protocol.TurnStatusCompleted, ""),
+				step("s2", "edit", "Add the native view package", "", 318000, protocol.TurnStatusCompleted, "apps/desktop/internal/studio/view.go"),
+				step("s3", "run", "Run scripts/verify.sh", "race, isolation, cross-build", 151000, protocol.TurnStatusCompleted, ""),
+			},
+			SubagentResults: []protocol.SubagentResultCard{{
+				RunID: "run-review", WorkID: "theme-switch", Role: "reviewer", Model: "group/workbee",
+				Title: "Theme hot switch review", Verdict: protocol.VerdictApprove,
+				Summary: "Palette swaps repaint every pane; no colour literals in the views.", DurationMs: 240000,
+			}},
+		},
+		{
+			ID: "group-2", SessionID: "studio-native", TurnID: "turn-2", Title: "Polish the deck editor",
+			Status: protocol.TurnStatusRunning, StartedAt: ended, DurationMs: 95000, Collapsed: true,
+			Steps: []protocol.TurnWorkStep{
+				step("s4", "edit", "Map token colours onto the editor", "", 60000, protocol.TurnStatusCompleted, "apps/desktop/internal/studio/palette.go"),
+				step("s5", "run", "Render the window headlessly", "", 35000, protocol.TurnStatusRunning, ""),
+			},
+		},
+	}
+}
+
+func demoUsage(now time.Time) protocol.UsageAndContextSnapshot {
+	return protocol.UsageAndContextSnapshot{
+		SessionID: "studio-native",
+		ProjectID: demoProjectID,
+		Context: protocol.ContextThreshold{
+			UsedTokens: 88000, MaxTokens: 200000, Percent: 44,
+			PruneThresholdPercent: 65, CompactThresholdPercent: 80,
+		},
+		Quotas: []protocol.QuotaBucket{
+			{Provider: "claude", Label: "5h window", Window: protocol.QuotaWindowFiveHour, Used: 31, Limit: 100, Percent: 31, PaceMarkerPercent: 40},
+			{Provider: "workbee", Label: "Weekly", Window: protocol.QuotaWindowWeekly, Used: 58, Limit: 100, Percent: 58, PaceMarkerPercent: 52},
+		},
+		Git: &protocol.GitStatusSummary{
+			Branch: "feat/studio-native-mac-app", WorktreePath: "~/HoneyComb",
+			UncommittedFiles: 6, Additions: 412, Deletions: 37,
+		},
+		UpdatedAt: now,
+	}
+}
+
+func demoNotifications(now time.Time) []app.Notification {
+	return []app.Notification{
+		{ID: "n-review", ProjectID: demoProjectID, Title: "Theme switch is waiting for review", Severity: app.SeverityWarning, CreatedAt: now.Add(-6 * time.Minute)},
+		{ID: "n-blocked", ProjectID: demoProjectID, Title: "Daemon link hit the circuit breaker", Body: "Three identical verify failures.", Severity: app.SeverityAlert, CreatedAt: now.Add(-3 * time.Minute)},
+		{ID: "n-release", ProjectID: "workbee", Title: "WorkBee release notes drafted", Severity: app.SeverityInfo, CreatedAt: now.Add(-1 * time.Minute)},
+	}
+}
+
+func demoFiles() []deck.FileEntry {
+	return []deck.FileEntry{
+		{Path: "apps/desktop/cmd/honeycomb-studio/main.go", Status: deck.FileStatusAdded},
+		{Path: "apps/desktop/cmd/honeycomb-studio/mygo.json", Status: deck.FileStatusAdded},
+		{Path: "apps/desktop/internal/studio/view.go", Status: deck.FileStatusModified},
+		{Path: "apps/desktop/internal/studio/palette.go", Status: deck.FileStatusAdded},
+		{Path: "apps/desktop/internal/studio/demo.go", Status: deck.FileStatusAdded},
+		{Path: "apps/desktop/internal/app/shell.go"},
+		{Path: "apps/desktop/go.mod", Status: deck.FileStatusModified},
+		{Path: "go.work", Status: deck.FileStatusModified},
+		{Path: "README.md"},
+	}
+}
+
+func demoContents() map[string]string {
+	return map[string]string{
+		"apps/desktop/internal/studio/view.go":        demoDiffNew,
+		"apps/desktop/internal/studio/palette.go":     demoPaletteSource,
+		"apps/desktop/internal/studio/demo.go":        "package studio\n\n// Demo is the built-in sample workspace.\ntype Demo struct {\n\tProjects []string\n}\n",
+		"apps/desktop/cmd/honeycomb-studio/main.go":   demoMainSource,
+		"apps/desktop/cmd/honeycomb-studio/mygo.json": "{\n  \"name\": \"HoneyComb Studio\",\n  \"version\": \"0.1.0\"\n}\n",
+		"apps/desktop/internal/app/shell.go":          "package app\n\n// Shell is the assembled Studio window.\ntype Shell struct{}\n",
+		"apps/desktop/go.mod":                         "module github.com/smile-minecraft/HoneyComb/apps/desktop\n\ngo 1.27.3\n\nrequire github.com/egoist/mygo v1.0.0-beta.14\n",
+		"go.work":                                     "go 1.27.3\n\nuse (\n\t./pkg/protocol\n\t./apps/desktop\n)\n",
+		"README.md":                                   "# HoneyComb\n\nA multi-agent studio for planning, running and reviewing work.\n",
+	}
+}
+
+const demoDiffOld = `package studio
+
+// Root is the Studio window view.
+func Root(m *Model) {
+	column(m)
+}
+
+func column(m *Model) {
+	rail(m)
+	sidebar(m)
+}
+`
+
+const demoDiffNew = `package studio
+
+// Root is the Studio window view: the rail, the sidebar, the stage and the
+// deck side by side, with the command palette above them.
+func Root(m *Model) {
+	columns(m)
+	palette(m)
+}
+
+func columns(m *Model) {
+	rail(m)
+	sidebar(m)
+	stage(m)
+	deck(m)
+}
+`
+
+const demoUnifiedHunk = `@@ -1,10 +1,15 @@
+ package studio
+
+-// Root is the Studio window view.
++// Root is the Studio window view: the rail, the sidebar, the stage and the
++// deck side by side, with the command palette above them.
+ func Root(m *Model) {
+-	column(m)
++	columns(m)
++	palette(m)
+ }
+
+-func column(m *Model) {
++func columns(m *Model) {
+ 	rail(m)
+ 	sidebar(m)
++	stage(m)
++	deck(m)
+ }
+`
+
+const demoPaletteSource = `package studio
+
+import "strings"
+
+// parseColor reads #rrggbb and rgba() theme colours.
+func parseColor(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", false // nothing to paint
+	}
+	return value, true
+}
+`
+
+const demoMainSource = `package main
+
+import "github.com/egoist/mygo"
+
+func main() {
+	mygo.App.WhenReady(openStudio)
+	_ = mygo.App.Run()
+}
+`
