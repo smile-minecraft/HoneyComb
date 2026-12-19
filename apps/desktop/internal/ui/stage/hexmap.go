@@ -30,6 +30,15 @@ const (
 	infoCardCorner       = 12.0
 )
 
+// Hex map empty-state metrics.
+const (
+	hexEmptyCardWidth  = 360.0
+	hexEmptyCardHeight = 184.0
+	hexEmptyBadge      = 22.0
+	hexEmptyBadgeCore  = 9.0
+	hexEmptyBadgeSpan  = 56.0
+)
+
 // Bee animation parameters per visual variant.
 const (
 	beeWorkerFloatAmplitude   = 3.2
@@ -788,8 +797,12 @@ func (v *HexMapView) buildCard(geo hexTileState) InfoCard {
 	return card
 }
 
-// Render emits the declarative draw commands of the hex map at timeMs.
+// Render emits the declarative draw commands of the hex map at timeMs. A plan
+// without tiles renders the centered empty-state card instead of a bare canvas.
 func (v *HexMapView) Render(timeMs int64) []DrawCommand {
+	if len(v.tiles) == 0 {
+		return v.emptyCommands()
+	}
 	commands := make([]DrawCommand, 0, len(v.ambient)+len(v.tiles)*8+4)
 	for _, tile := range v.ambient {
 		commands = append(commands, polygonCmd(
@@ -851,6 +864,72 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 		commands = append(commands, cardCommands(*v.card)...)
 	}
 	return commands
+}
+
+// emptyCommands builds the centered empty-state card shown while the active
+// plan has no tiles.
+func (v *HexMapView) emptyCommands() []DrawCommand {
+	if v.bounds.Width <= 0 || v.bounds.Height <= 0 {
+		return nil
+	}
+	width := math.Min(hexEmptyCardWidth, math.Max(0, v.bounds.Width-2*hexMapPadding))
+	height := math.Min(hexEmptyCardHeight, math.Max(0, v.bounds.Height-2*hexMapPadding))
+	if width < 96 || height < 72 {
+		return nil
+	}
+	rect := Rect{
+		X:      v.bounds.X + (v.bounds.Width-width)/2,
+		Y:      v.bounds.Y + (v.bounds.Height-height)/2,
+		Width:  width,
+		Height: height,
+	}
+	commands := []DrawCommand{
+		roundRectCmd("hex.empty", rect, infoCardCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
+	}
+	rows := []kanbanEmptyRow{
+		{"hex.empty.title", "No plan tiles yet", TokenTextPrimary, FontSizeTitle, 22},
+		{"hex.empty.body", "Start a plan to watch WorkBee tasks light up the hex map.", TokenTextSecondary, FontSizeBody, 18},
+		{"hex.empty.hint", "Tiles appear here as soon as a plan is built.", TokenTextMuted, FontSizeMeta, 16},
+	}
+	badge := hexEmptyBadgeSpan
+	included := rows
+	for len(included) > 0 {
+		if badge+kanbanEmptyRowsHeight(included) <= height {
+			break
+		}
+		if len(included) > 1 {
+			included = included[:len(included)-1]
+			continue
+		}
+		if badge > 0 {
+			badge = 0
+			continue
+		}
+		included = nil
+	}
+	y := rect.Y + (height-(badge+kanbanEmptyRowsHeight(included)))/2
+	if badge > 0 {
+		center := Point{X: rect.Center().X, Y: y + hexEmptyBadge}
+		layout := HexLayout{Radius: hexEmptyBadge}
+		commands = append(commands,
+			polygonCmd("hex.empty.badge", layout.Vertices(center), TokenHoney, 0.14, TokenHoney, 1.5, LayerContent),
+			polygonCmd("hex.empty.badge.core", HexLayout{Radius: hexEmptyBadgeCore}.Vertices(center), TokenHoney, 0.28, TokenNone, 0, LayerContent),
+		)
+		y += badge
+	}
+	for _, row := range included {
+		commands = append(commands, textCmd(
+			row.tag,
+			truncateTextWidth(row.text, rect.Width-2*kanbanPadding, row.size),
+			Rect{X: rect.X + kanbanPadding, Y: y, Width: rect.Width - 2*kanbanPadding, Height: row.height},
+			row.token,
+			row.size,
+			AlignCenter,
+			LayerContent,
+		))
+		y += row.height
+	}
+	return finalizeStageCommands(commands)
 }
 
 // beeCommands builds the draw commands of one WorkBee marker at timeMs.

@@ -28,6 +28,8 @@ type KeyResult struct {
 	CommandID string     `json:"commandId,omitempty"`
 	Tab       deck.TabID `json:"tab,omitempty"`
 	View      string     `json:"view,omitempty"`
+	// Scale is the interface zoom factor after a zoom action.
+	Scale float64 `json:"scale,omitempty"`
 }
 
 // registerCommands fills the palette index with the built-in navigation, the
@@ -104,6 +106,34 @@ func (s *Shell) registerCommands() {
 		ID: "settings.open", Title: "Open Settings", Category: "Navigate", Keybinding: "Cmd/Ctrl+,",
 		Run: func() error {
 			s.OpenSettings()
+			return nil
+		},
+	})
+	register(Command{
+		ID: "view.zoomIn", Title: "Zoom In", Category: "View", Keybinding: "Cmd/Ctrl+=",
+		Run: func() error {
+			_, err := s.ZoomIn()
+			return err
+		},
+	})
+	register(Command{
+		ID: "view.zoomOut", Title: "Zoom Out", Category: "View", Keybinding: "Cmd/Ctrl+-",
+		Run: func() error {
+			_, err := s.ZoomOut()
+			return err
+		},
+	})
+	register(Command{
+		ID: "view.zoomReset", Title: "Reset Zoom", Category: "View", Keybinding: "Cmd/Ctrl+0",
+		Run: func() error {
+			_, err := s.ZoomReset()
+			return err
+		},
+	})
+	register(Command{
+		ID: "app.onboarding", Title: "Open Welcome Wizard", Category: "Appearance", Keybinding: "Cmd/Ctrl+Shift+O",
+		Run: func() error {
+			s.OpenOnboarding()
 			return nil
 		},
 	})
@@ -229,6 +259,18 @@ func (s *Shell) dispatchAction(action string) (KeyResult, error) {
 		return KeyResult{Handled: true, Action: action}, err
 	case ActionOpenSettings:
 		s.OpenSettings()
+		return KeyResult{Handled: true, Action: action}, nil
+	case ActionZoomIn:
+		update, err := s.ZoomIn()
+		return KeyResult{Handled: true, Action: action, Scale: update.UIScale}, err
+	case ActionZoomOut:
+		update, err := s.ZoomOut()
+		return KeyResult{Handled: true, Action: action, Scale: update.UIScale}, err
+	case ActionZoomReset:
+		update, err := s.ZoomReset()
+		return KeyResult{Handled: true, Action: action, Scale: update.UIScale}, err
+	case ActionOpenOnboarding:
+		s.OpenOnboarding()
 		return KeyResult{Handled: true, Action: action}, nil
 	case ActionToggleNotifications:
 		s.ToggleNotifications()

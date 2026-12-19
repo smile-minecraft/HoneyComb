@@ -13,6 +13,7 @@ package stage
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -254,11 +255,20 @@ func (c *Controller) UpsertWorkGroup(group protocol.TurnWorkGroup) {
 	c.conversation.UpsertWorkGroup(group)
 }
 
-// switcherTabRect returns the rectangle of the switcher tab at index.
+// switcherTabRect returns the rectangle of the switcher tab at index. Tabs keep
+// their design width on wide canvases and shrink together, down to zero, so the
+// switcher never paints past the right edge of a narrow canvas.
 func (c *Controller) switcherTabRect(index int) Rect {
-	x := c.bounds.X + switcherPadding + float64(index)*(switcherTabWidth+switcherTabGap)
+	tabs := float64(len(stageViews))
+	gaps := switcherTabGap * (tabs - 1)
+	available := c.bounds.Width - 2*switcherPadding - gaps
+	if available < 0 {
+		available = 0
+	}
+	width := math.Min(switcherTabWidth, available/tabs)
+	x := c.bounds.X + switcherPadding + float64(index)*(width+switcherTabGap)
 	y := c.bounds.Y + (switcherHeight-switcherTabHigh)/2
-	return Rect{X: x, Y: y, Width: switcherTabWidth, Height: switcherTabHigh}
+	return Rect{X: x, Y: y, Width: width, Height: switcherTabHigh}
 }
 
 // switcherViewAt returns the view whose switcher tab contains p.
@@ -350,7 +360,9 @@ func (c *Controller) LocateInHexMap(workID string) Outcome {
 // the canvas background and the three-tab view switcher.
 func (c *Controller) Render(timeMs int64) []DrawCommand {
 	commands := make([]DrawCommand, 0, 8)
-	commands = append(commands, roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground))
+	if c.bounds.Width > 0 && c.bounds.Height > 0 {
+		commands = append(commands, roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground))
+	}
 	commands = append(commands, c.switcherCommands()...)
 	switch c.view {
 	case ViewHexMap:
@@ -376,8 +388,16 @@ func (c *Controller) switcherCommands() []DrawCommand {
 		}
 		commands = append(commands,
 			roundRectCmd("stage.view.tab", rect, 8, fill, 1, TokenHairline, 1, LayerChrome),
-			textCmd("stage.view.tab.label", viewLabel(view), rect, textToken, FontSizeButton, AlignCenter, LayerChrome),
+			textCmd(
+				"stage.view.tab.label",
+				truncateTextWidth(viewLabel(view), math.Max(0, rect.Width-12), FontSizeButton),
+				rect,
+				textToken,
+				FontSizeButton,
+				AlignCenter,
+				LayerChrome,
+			),
 		)
 	}
-	return commands
+	return finalizeStageCommands(commands)
 }

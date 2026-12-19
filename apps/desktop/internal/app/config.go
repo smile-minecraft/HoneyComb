@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,46 @@ const (
 // configVersion is the schema version written into persisted settings.
 const configVersion = 1
 
+// Interface zoom and typography defaults. The zoom factor moves in 0.10 steps
+// between the two bounds, and each of the three text roles has its own size
+// range because code and terminal text stay legible at sizes that would make
+// the interface chrome oversized.
+const (
+	// DefaultUIScale is the zoom factor of a fresh install.
+	DefaultUIScale = 1.0
+	// MinUIScale and MaxUIScale bound the interface zoom factor.
+	MinUIScale = 0.75
+	MaxUIScale = 1.75
+	// UIScaleStep is the increment of the zoom in and zoom out commands.
+	UIScaleStep = 0.10
+
+	// DefaultUIFontFamily, DefaultCodeFontFamily and DefaultTerminalFontFamily
+	// are the font families a fresh install starts from.
+	DefaultUIFontFamily       = "system-ui"
+	DefaultCodeFontFamily     = "JetBrains Mono"
+	DefaultTerminalFontFamily = "JetBrains Mono"
+
+	// DefaultUIFontSize is the interface font size in points.
+	DefaultUIFontSize = 13
+	// MinUIFontSize and MaxUIFontSize bound the interface font size.
+	MinUIFontSize = 11
+	MaxUIFontSize = 20
+	// DefaultCodeFontSize is the editor font size in points.
+	DefaultCodeFontSize = 12
+	// MinCodeFontSize and MaxCodeFontSize bound the editor font size.
+	MinCodeFontSize = 10
+	MaxCodeFontSize = 24
+	// DefaultTerminalFontSize is the terminal font size in points.
+	DefaultTerminalFontSize = 12
+	// MinTerminalFontSize and MaxTerminalFontSize bound the terminal font size.
+	MinTerminalFontSize = 10
+	MaxTerminalFontSize = 24
+
+	// DefaultBackgroundRun keeps the window resident in the menu bar after it
+	// closes, so the agents keep working without a visible window.
+	DefaultBackgroundRun = true
+)
+
 // LayoutConfig is the persisted window geometry.
 type LayoutConfig struct {
 	WindowWidth      float64 `json:"windowWidth"`
@@ -43,6 +84,10 @@ type LayoutConfig struct {
 }
 
 // SettingsConfig is the persisted settings window state.
+//
+// Every field added after the first release carries a zero value that
+// normalizes to its documented default, so a settings file written by an older
+// build still loads without a migration step.
 type SettingsConfig struct {
 	ThemeID             string   `json:"themeId"`
 	PreserveHoneyAccent bool     `json:"preserveHoneyAccent"`
@@ -51,6 +96,115 @@ type SettingsConfig struct {
 	// ImportedThemes are the VS Code theme files imported from the settings
 	// panel; they are registered again on the next start.
 	ImportedThemes []ImportedTheme `json:"importedThemes,omitempty"`
+	// UIScale is the interface zoom factor between MinUIScale and MaxUIScale.
+	UIScale float64 `json:"uiScale"`
+	// UIFontFamily is the interface font, while CodeFontFamily and
+	// TerminalFontFamily are the editor and terminal fonts.
+	UIFontFamily       string `json:"uiFontFamily"`
+	CodeFontFamily     string `json:"codeFontFamily"`
+	TerminalFontFamily string `json:"terminalFontFamily"`
+	// UIFontSize, CodeFontSize and TerminalFontSize are font sizes in points.
+	UIFontSize       int `json:"uiFontSize"`
+	CodeFontSize     int `json:"codeFontSize"`
+	TerminalFontSize int `json:"terminalFontSize"`
+	// BackgroundRun keeps the app resident in the menu bar when the window
+	// closes. A nil pointer means the field was never written and normalizes to
+	// DefaultBackgroundRun.
+	BackgroundRun *bool `json:"backgroundRun"`
+	// OnboardingCompleted records that the first run wizard was finished or
+	// skipped, so a fresh install opens the wizard and later runs do not.
+	OnboardingCompleted bool `json:"onboardingCompleted"`
+}
+
+// BackgroundRunEnabled reports the persisted background running flag, treating
+// an unset field as the shipped default of running in the menu bar.
+func (s SettingsConfig) BackgroundRunEnabled() bool {
+	if s.BackgroundRun == nil {
+		return DefaultBackgroundRun
+	}
+	return *s.BackgroundRun
+}
+
+// normalize folds every settings field into its supported range so a
+// hand-edited, truncated or legacy settings file always yields usable values.
+func (s SettingsConfig) normalize() SettingsConfig {
+	s.ThemeID = strings.TrimSpace(s.ThemeID)
+	s.DisabledPlugins = uniqueSorted(s.DisabledPlugins)
+	s.TrustedPlugins = uniqueSorted(s.TrustedPlugins)
+	s.UIScale = normalizeUIScale(s.UIScale)
+	s.UIFontFamily = normalizeFontFamily(s.UIFontFamily, DefaultUIFontFamily)
+	s.CodeFontFamily = normalizeFontFamily(s.CodeFontFamily, DefaultCodeFontFamily)
+	s.TerminalFontFamily = normalizeFontFamily(s.TerminalFontFamily, DefaultTerminalFontFamily)
+	s.UIFontSize = clampFontSize(s.UIFontSize, MinUIFontSize, MaxUIFontSize, DefaultUIFontSize)
+	s.CodeFontSize = clampFontSize(s.CodeFontSize, MinCodeFontSize, MaxCodeFontSize, DefaultCodeFontSize)
+	s.TerminalFontSize = clampFontSize(s.TerminalFontSize, MinTerminalFontSize, MaxTerminalFontSize, DefaultTerminalFontSize)
+	s.BackgroundRun = normalizeBackgroundRun(s.BackgroundRun)
+	return s
+}
+
+// normalizeUIScale clamps a zoom factor into the supported range, snaps it to
+// the 0.05 grid so arithmetic like 1.0 plus 0.10 never writes float noise into
+// the config file, and treats an unset value as the shipped default.
+func normalizeUIScale(scale float64) float64 {
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale <= 0 {
+		return DefaultUIScale
+	}
+	if scale < MinUIScale {
+		scale = MinUIScale
+	}
+	if scale > MaxUIScale {
+		scale = MaxUIScale
+	}
+	return math.Round(scale*20) / 20
+}
+
+// normalizeFontFamily trims a font family and falls back to the default when it
+// is empty.
+func normalizeFontFamily(family, fallback string) string {
+	if trimmed := strings.TrimSpace(family); trimmed != "" {
+		return trimmed
+	}
+	return fallback
+}
+
+// clampFontSize folds a font size into its range, treating zero as unset.
+func clampFontSize(size, min, max, fallback int) int {
+	switch {
+	case size == 0:
+		return fallback
+	case size < min:
+		return min
+	case size > max:
+		return max
+	default:
+		return size
+	}
+}
+
+// normalizeBackgroundRun returns an owned pointer to the background running
+// flag, defaulting an unset field to the shipped behaviour.
+func normalizeBackgroundRun(value *bool) *bool {
+	enabled := DefaultBackgroundRun
+	if value != nil {
+		enabled = *value
+	}
+	return &enabled
+}
+
+// defaultSettingsConfig is the settings block a fresh install starts from.
+func defaultSettingsConfig() SettingsConfig {
+	background := DefaultBackgroundRun
+	return SettingsConfig{
+		UIScale:             DefaultUIScale,
+		UIFontFamily:        DefaultUIFontFamily,
+		CodeFontFamily:      DefaultCodeFontFamily,
+		TerminalFontFamily:  DefaultTerminalFontFamily,
+		UIFontSize:          DefaultUIFontSize,
+		CodeFontSize:        DefaultCodeFontSize,
+		TerminalFontSize:    DefaultTerminalFontSize,
+		BackgroundRun:       &background,
+		OnboardingCompleted: false,
+	}
 }
 
 // Config is the complete persisted shell configuration.
@@ -71,7 +225,7 @@ func DefaultConfig() Config {
 			SidebarCollapsed: false,
 			StageView:        string(stage.ViewHexMap),
 		},
-		Settings: SettingsConfig{},
+		Settings: defaultSettingsConfig(),
 	}
 }
 
@@ -93,9 +247,7 @@ func (c Config) normalize() Config {
 	default:
 		c.Layout.StageView = string(stage.ViewHexMap)
 	}
-	c.Settings.ThemeID = strings.TrimSpace(c.Settings.ThemeID)
-	c.Settings.DisabledPlugins = uniqueSorted(c.Settings.DisabledPlugins)
-	c.Settings.TrustedPlugins = uniqueSorted(c.Settings.TrustedPlugins)
+	c.Settings = c.Settings.normalize()
 	return c
 }
 

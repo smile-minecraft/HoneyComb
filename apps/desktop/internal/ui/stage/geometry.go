@@ -200,6 +200,116 @@ func splitLongLine(line string, maxChars int) []string {
 	return out
 }
 
+// wideRuneRanges lists the Unicode blocks whose glyphs advance twice as far
+// as Latin text: CJK ideographs, kana, Hangul, fullwidth forms, and the
+// pictographic blocks. Text measurement uses them so CJK titles truncate at
+// the same visual width as Latin ones.
+var wideRuneRanges = [][2]rune{
+	{0x1100, 0x115f},
+	{0x2e80, 0x303e},
+	{0x3041, 0x33ff},
+	{0x3400, 0x4dbf},
+	{0x4e00, 0x9fff},
+	{0xa000, 0xa4cf},
+	{0xac00, 0xd7a3},
+	{0xf900, 0xfaff},
+	{0xfe30, 0xfe4f},
+	{0xff00, 0xff60},
+	{0xffe0, 0xffe6},
+	{0x1f300, 0x1f9ff},
+	{0x20000, 0x3fffd},
+}
+
+// isWideRune reports whether r advances at double width.
+func isWideRune(r rune) bool {
+	for _, span := range wideRuneRanges {
+		if r >= span[0] && r <= span[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// runeAdvance approximates the advance width of r at fontSize.
+func runeAdvance(r rune, fontSize float64) float64 {
+	if isWideRune(r) {
+		return charAdvance(fontSize) * 2
+	}
+	return charAdvance(fontSize)
+}
+
+// textWidth estimates the rendered width of value at fontSize, honouring the
+// double-width advance of CJK runes. Layout code measures every label before
+// placing it so text never overflows or overlaps a neighbouring slot.
+func textWidth(value string, fontSize float64) float64 {
+	width := 0.0
+	for _, r := range value {
+		width += runeAdvance(r, fontSize)
+	}
+	return width
+}
+
+// truncateTextWidth shortens text so it fits maxWidth at fontSize, marking the
+// cut with three dots. It returns an empty string when not even the marker
+// fits, so callers never draw a label wider than its slot.
+func truncateTextWidth(text string, maxWidth, fontSize float64) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || maxWidth <= 0 {
+		return ""
+	}
+	if textWidth(trimmed, fontSize) <= maxWidth {
+		return trimmed
+	}
+	const ellipsis = "..."
+	ellipsisWidth := textWidth(ellipsis, fontSize)
+	if maxWidth <= ellipsisWidth {
+		return ""
+	}
+	budget := maxWidth - ellipsisWidth
+	var kept strings.Builder
+	used := 0.0
+	for _, r := range trimmed {
+		advance := runeAdvance(r, fontSize)
+		if used+advance > budget {
+			break
+		}
+		kept.WriteRune(r)
+		used += advance
+	}
+	clipped := strings.TrimRight(kept.String(), " ")
+	if clipped == "" {
+		return ""
+	}
+	return clipped + ellipsis
+}
+
+// intersectRect returns the overlap of a and b and reports whether it has a
+// positive area. Layout code clips scrolled content with it.
+func intersectRect(a, b Rect) (Rect, bool) {
+	x1 := math.Max(a.X, b.X)
+	y1 := math.Max(a.Y, b.Y)
+	x2 := math.Min(a.Right(), b.Right())
+	y2 := math.Min(a.Bottom(), b.Bottom())
+	if x2 <= x1 || y2 <= y1 {
+		return Rect{}, false
+	}
+	return Rect{X: x1, Y: y1, Width: x2 - x1, Height: y2 - y1}, true
+}
+
+// clampRange constrains value to the closed interval [low, high].
+func clampRange(value, low, high float64) float64 {
+	if high < low {
+		high = low
+	}
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
 // truncateText shortens s to at most maxRunes runes, marking the cut with
 // three dots so labels never overflow their allocated slot.
 func truncateText(s string, maxRunes int) string {
