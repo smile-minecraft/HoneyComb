@@ -398,12 +398,20 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 	if !ok {
 		return nil, sessionMissingError(sessionID)
 	}
-	if active := session.ActiveRun(); active != "" {
+	// Reserve the run before spawning it: the broker lists a run as active as
+	// soon as Spawn accepted it, so a second prompt of the same session has to
+	// be refused from the moment the run is reserved rather than after the
+	// handle came back.
+	runID := newRunID()
+	if existing, reserved := session.beginRun(runID); !reserved {
 		return nil, newError(codeInvalidRequest, "session/prompt: the session already has an active prompt", map[string]any{
 			"sessionId": sessionID,
-			"runId":     active,
+			"runId":     existing,
 		})
 	}
+	// Every path below either fails before the run starts or returns after the
+	// run settled, so the reservation is dropped when the prompt handler ends.
+	defer session.clearActiveRun(runID)
 
 	promptText := joinPromptBlocks(request)
 	cleaned, tracking := swarm.ParsePrompt(promptText)
@@ -415,14 +423,11 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 	}
 
 	snapshot := session.Snapshot()
-	runID := newRunID()
 	spec := s.buildRunSpec(snapshot, cleaned, runID, sessionID)
 	handle, spawnErr := s.broker.Spawn(s.ctx, spec)
 	if spawnErr != nil {
 		return nil, newError(codeInternalError, "session/prompt: "+spawnErr.Error(), map[string]any{"runId": runID})
 	}
-	session.setActiveRun(runID)
-	defer session.clearActiveRun(runID)
 
 	startedAt := s.now()
 	status, waitErr := handle.Wait(s.ctx)
