@@ -299,9 +299,17 @@ func TestStreamDrivesControllerAndView(t *testing.T) {
 			t.Fatalf("applied event %d has seq %d", i, e.Seq)
 		}
 	}
+	// The reconnector records the applied sequence only after the handler
+	// returns, so the stream can trail the OnApplied notification that
+	// reported the last event. Wait for the stats to catch up.
 	stats := c.session.Stats()
-	if stats.LastSeq != 5 || stats.Duplicates < 1 || stats.Reconnects < 1 {
-		t.Fatalf("stream stats = %+v", stats)
+	deadline := time.Now().Add(waitLimit)
+	for stats.LastSeq != 5 || stats.Duplicates < 1 || stats.Reconnects < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("stream stats = %+v", stats)
+		}
+		time.Sleep(5 * time.Millisecond)
+		stats = c.session.Stats()
 	}
 	b.mu.Lock()
 	lastSeqs := append([]string(nil), b.lastSeqs...)
