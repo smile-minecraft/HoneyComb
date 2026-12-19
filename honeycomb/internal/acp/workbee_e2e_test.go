@@ -161,6 +161,17 @@ func TestClientRealWorkbeeACPProcessLifecycle(t *testing.T) {
 		t.Fatalf("note.txt = %q, want %q", content, "hello from workbee")
 	}
 
+	// WithEventHandler delivers normalized events from a dedicated goroutine,
+	// so Prompt returning does not mean the handler already saw every event of
+	// this turn. Wait for the write tool call and the final assistant text to
+	// arrive before inspecting the collected events.
+	waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool {
+		return event.Kind == protocol.StreamEventToolCall && event.ToolName == "write"
+	})
+	waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool {
+		return event.Kind == protocol.StreamEventText && strings.Contains(event.Text, "note written")
+	})
+
 	events := collector.snapshot()
 	var sawText, sawToolCall bool
 	for _, event := range events {
