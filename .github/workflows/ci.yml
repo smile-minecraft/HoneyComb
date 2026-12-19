@@ -122,3 +122,25 @@ jobs:
           install-only: true
       - name: Verify GoReleaser configuration and snapshot artifacts
         run: bash scripts/release-snapshot.sh
+
+  host-smoke:
+    name: Host smoke (${{ matrix.os }}, release CLIs)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Build and smoke test the seven release CLIs
+        shell: bash
+        run: bash scripts/release-smoke.sh
