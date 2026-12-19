@@ -21,8 +21,8 @@ const (
 	terminalPadding  = 10
 )
 
-// terminalStyle is the monospace style of terminal cells.
-var terminalStyle = s.Of(s.Font("monospace"), s.FontSize(terminalFontSize), s.SingleLine(true))
+// terminalText is the style of one terminal cell at the base size; the model
+// resolves it through typography.go so it follows the terminal font settings.
 
 // Terminal statuses the pane shows.
 const (
@@ -55,6 +55,7 @@ type terminalSession struct {
 	origin      ui.Point
 	cellW       float32
 	cellH       float32
+	measureKey  string
 	cols, rows  int
 	scroll      int
 	pending     atomic.Bool
@@ -206,10 +207,12 @@ func (m *Model) closeTerminal() {
 
 // measure reads the monospace cell size once per theme or font change.
 func (t *terminalSession) measure(p *ui.Painter) {
-	if t.cellW > 0 {
+	key := t.m.terminalMeasureKey()
+	if t.cellW > 0 && t.measureKey == key {
 		return
 	}
-	layout := p.ShapeText("0123456789", terminalStyle, 0)
+	t.measureKey = key
+	layout := p.ShapeText("0123456789", t.m.terminalConstText(terminalFontSize), 0)
 	t.cellW = layout.Width / 10
 	t.cellH = float32(math.Ceil(float64(layout.Height) * 1.15))
 	if t.cellW <= 0 {
@@ -265,9 +268,9 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 			if text == "" {
 				continue
 			}
-			st := terminalStyle
+			st := t.m.terminalConstText(terminalFontSize)
 			if span.Bold {
-				st = s.Of(terminalStyle, s.FontWeight(s.Bold))
+				st = t.m.terminalConstText(terminalFontSize, s.FontWeight(s.Bold))
 			}
 			p.Text(p.ShapeText(text, st, 0), x, top+1, fg)
 		}
@@ -280,7 +283,7 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 		if composing != "" {
 			width := float32(workspace.ColumnOf(composing, len([]rune(composing)))) * t.cellW
 			p.Fill(ui.Rect{X: x, Y: top, W: width, H: t.cellH}, pal.Token("bgElevated"), 2)
-			p.Text(p.ShapeText(composing, terminalStyle, 0), x, top+1, pal.Token("textPrimary"))
+			p.Text(p.ShapeText(composing, t.m.terminalConstText(terminalFontSize), 0), x, top+1, pal.Token("textPrimary"))
 			p.Fill(ui.Rect{X: x, Y: top + t.cellH - 2, W: width, H: 1.5}, pal.Token("accentHoney"), 0)
 		} else {
 			p.Fill(ui.Rect{X: x, Y: top, W: t.cellW, H: t.cellH}, pal.Token("accentHoney"), 1)
@@ -471,7 +474,7 @@ func (m *Model) terminalPane() {
 				return status
 			}
 			return detail
-		}).Label("Terminal status").Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		}).Label("Terminal status").Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		ui.Text(func() string {
 			m.rev.Get()
 			term.statusRev.Get()
@@ -509,6 +512,7 @@ func (m *Model) terminalPane() {
 	})
 	ui.Effect(func() {
 		m.pal.Get()
+		m.appearance()
 		term.cellW = 0
 		el.Repaint()
 	})

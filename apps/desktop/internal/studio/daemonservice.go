@@ -1,0 +1,183 @@
+package studio
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+)
+
+// daemonStartTimeout bounds one start attempt and the connection that follows
+// it: honeycombd answers its health probe within a few seconds of starting.
+const daemonStartTimeout = 8 * time.Second
+
+// The service states the Services page and the tray menu report.
+const (
+	serviceConnected = "Connected"
+	serviceStarting  = "Starting"
+	serviceOffline   = "Offline"
+)
+
+// daemonState records what the Services page reports about the local
+// honeycombd, and how that page starts one.
+type daemonState struct {
+	// DataDir is the honeycombd data directory.
+	DataDir string
+	// Binary is the honeycombd executable found on this machine, empty when
+	// none was found.
+	Binary string
+	// Start runs honeycombd and returns a link to it; nil hides the retry
+	// button.
+	Start func(ctx context.Context) (*daemonlink.Link, error)
+	// busy reports whether a start attempt is running.
+	busy *ui.Signal[bool]
+}
+
+// newDaemonState seeds the daemon state.
+func newDaemonState() daemonState {
+	return daemonState{busy: ui.NewSignal(false)}
+}
+
+// ServiceState names the daemon state the tray menu and the wizard show:
+// Connected while the window is live, Starting during a start attempt and
+// Offline when no daemon answers.
+func (m *Model) ServiceState() string {
+	if m.Mode() == ModeLive {
+		return serviceConnected
+	}
+	if m.daemon.busy != nil && m.daemon.busy.Get() {
+		return serviceStarting
+	}
+	return serviceOffline
+}
+
+// ServiceStateValue names the daemon state for a menu built outside the
+// render loop, so a tray item can read it on the main thread.
+func (m *Model) ServiceStateValue() string { return m.ServiceState() }
+
+// ServiceDetail says where honeycombd runs and which executable starts it.
+func (m *Model) ServiceDetail() string {
+	if m.Mode() == ModeLive {
+		return m.ModeDetail()
+	}
+	detail := m.live.reason
+	if detail == "" {
+		detail = "honeycombd is not running"
+	}
+	return detail
+}
+
+// DataDir reports the honeycombd data directory the window knows.
+func (m *Model) DataDir() string { return m.daemon.DataDir }
+
+// DaemonBinary reports the honeycombd executable the window found.
+func (m *Model) DaemonBinary() string { return m.daemon.Binary }
+
+// CanStartDaemon reports whether the Services page can start honeycombd.
+func (m *Model) CanStartDaemon() bool {
+	return m.daemon.Start != nil && m.Mode() != ModeLive
+}
+
+// newStandaloneModel builds a clean workspace: an empty shell with no
+// projects, sessions or bots, so a first run shows a real empty state instead
+// of invented content.
+func newStandaloneModel(opts Options) (*Model, error) {
+	cfg := app.DefaultConfig()
+	cfg.Layout.WindowWidth = DefaultWindowWidth
+	cfg.Layout.WindowHeight = DefaultWindowHeight
+	shell, err := app.NewShell(app.Options{
+		Config: cfg, ConfigPath: opts.ConfigPath, Platform: opts.Platform, Now: opts.Now,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("studio: assemble standalone shell: %w", err)
+	}
+	model, err := NewModel(shell, Demo{}, opts.Now)
+	if err != nil {
+		return nil, err
+	}
+	model.mode = ModeStandalone
+	return model, nil
+}
+
+// AttachLink connects a window that started without a daemon to one that has
+// just come up: it reads the first snapshot, switches the window to live data
+// and lets the event stream take over. The window keeps its settings and its
+// selection.
+func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
+	if link == nil {
+		return errors.New("studio: no daemon link to attach")
+	}
+	if m.Mode() == ModeLive && m.live.link != nil {
+		return nil
+	}
+	snap, err := link.Load(ctx)
+	if err != nil {
+		return err
+	}
+	last, err := link.LastSeq(ctx)
+	if err != nil && !daemonlink.IsMethodNotFound(err) {
+		return err
+	}
+	m.live.mu.Lock()
+	m.live.link = link
+	m.live.lastSeq = last
+	m.live.reason = ""
+	m.live.started = false
+	m.live.mu.Unlock()
+	m.mode = ModeLive
+	if err := m.applySnapshot(snap); err != nil {
+		return err
+	}
+	if m.shell.Sidebar().SelectedID() == "" && len(snap.Projects) > 0 {
+		_, _ = m.shell.SelectChannel(sidebar.ChannelHexMapID)
+	}
+	m.loadActiveSession()
+	if _, ok := m.selectedSession(); !ok && len(snap.Sessions) > 0 {
+		m.loadUsage(snap.Sessions[0].ID)
+	}
+	m.refreshRegistry()
+	m.refresh()
+	return nil
+}
+
+// retryDaemon runs the Services page retry button and the tray retry item: it
+// starts honeycombd in the background and connects the window to it, reporting
+// what happened.
+func (m *Model) retryDaemon() {
+	if m.daemon.Start == nil {
+		m.status.Set("honeycombd cannot be started from here. Start it by hand, then reopen Studio.")
+		return
+	}
+	if m.daemon.busy.Get() {
+		return
+	}
+	m.daemon.busy.Set(true)
+	m.status.Set("Starting honeycombd...")
+	start := m.daemon.Start
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonStartTimeout)
+		defer cancel()
+		link, err := start(ctx)
+		return func() {
+			m.daemon.busy.Set(false)
+			if err != nil {
+				m.status.Set("honeycombd did not start: " + err.Error())
+				return
+			}
+			attachCtx, attachCancel := context.WithTimeout(context.Background(), daemonStartTimeout)
+			defer attachCancel()
+			if attachErr := m.AttachLink(attachCtx, link); attachErr != nil {
+				_ = link.Close()
+				m.status.Set("honeycombd started but Studio could not connect: " + attachErr.Error())
+				return
+			}
+			m.status.Set("Connected to honeycombd " + link.Endpoint())
+		}
+	})
+}

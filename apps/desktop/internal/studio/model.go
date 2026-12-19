@@ -70,6 +70,24 @@ type Model struct {
 	pluginSurfaces map[string]*pluginSurface
 	// themeImport mirrors the theme import path field of the settings panel.
 	themeImport *ui.Signal[string]
+	// stagePointer is the last pointer position inside the stage canvas, in
+	// canvas coordinates, so a wheel scroll or an arrow key knows which board
+	// column it means.
+	stagePointer ui.Point
+	// stagePointerSet reports whether stagePointer holds a position.
+	stagePointerSet bool
+	// settingsTab names the open page of the settings panel.
+	settingsTab *ui.Signal[string]
+	// registry holds the editing state of the subscription, model and agent
+	// panels the settings window and the setup wizard both draw.
+	registry registryState
+	// fonts holds the custom family fields of the three text roles.
+	fonts typographyState
+	// daemon records the local honeycombd the Services page reports.
+	daemon daemonState
+	// wizardOpen mirrors the onboarding controller, so the setup wizard can be
+	// a modal dialog.
+	wizardOpen *ui.Signal[bool]
 }
 
 // NewModel wraps a shell and the demo workspace it was loaded with.
@@ -94,6 +112,11 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		live:            &liveState{},
 		ws:              &workspaceState{},
 		themeImport:     ui.NewSignal(""),
+		settingsTab:     ui.NewSignal(settingsTabAppearance),
+		registry:        newRegistryState(),
+		fonts:           newTypographyState(),
+		daemon:          newDaemonState(),
+		wizardOpen:      ui.NewSignal(false),
 
 		pluginSurfaces: map[string]*pluginSurface{},
 	}
@@ -104,6 +127,14 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 	m.pal = ui.NewSignal(pal)
 	m.files = newDeckBuffers(demo)
 	m.registerStudioCommands()
+	// app.NewShell opens the setup wizard on a clean install so a plain shell
+	// never starts without offering it. A window model starts with the wizard
+	// closed instead: the entry point opens it once the window is on screen,
+	// so a headless model keeps the whole window usable and the wizard never
+	// covers the work a caller drove before the window appeared.
+	if shell.Onboarding().IsOpen() {
+		shell.Onboarding().Close()
+	}
 	return m, nil
 }
 
@@ -155,6 +186,9 @@ func (m *Model) act(action func() error) {
 // refresh re-resolves the palette after a theme switch and bumps the shell
 // revision.
 func (m *Model) refresh() {
+	if open := m.shell.Onboarding().IsOpen(); m.wizardOpen.Peek() != open {
+		m.wizardOpen.Set(open)
+	}
 	if current := m.pal.Peek(); current == nil || current.Generation != m.shell.ThemeGeneration() || current.ThemeID != m.shell.Themes().Active().ID {
 		if pal, err := m.resolvePalette(); err == nil {
 			m.pal.Set(pal)

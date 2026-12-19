@@ -1,0 +1,164 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// executableIn writes an executable file named name into dir and returns its
+// path, so the discovery tests run against a directory they own.
+func executableIn(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	return path
+}
+
+// TestResolveDataDirPrefersFlagThenEnv proves the data directory the daemon is
+// started with comes from the flag, then HONEYCOMB_DATA_DIR, then the home
+// directory of the user.
+func TestResolveDataDirPrefersFlagThenEnv(t *testing.T) {
+	flagDir := filepath.Join(t.TempDir(), "from-flag")
+	envDir := filepath.Join(t.TempDir(), "from-env")
+	t.Setenv(envDataDir, envDir)
+	if got := resolveDataDir(flagDir); got != flagDir {
+		t.Errorf("resolveDataDir(flag) = %q, want %q", got, flagDir)
+	}
+	if got := resolveDataDir("  "); got != envDir {
+		t.Errorf("resolveDataDir(empty) = %q, want the %s value %q", got, envDataDir, envDir)
+	}
+	t.Setenv(envDataDir, "")
+	got := resolveDataDir("")
+	if base := filepath.Base(got); base != ".honeycomb" {
+		t.Errorf("resolveDataDir(fallback) = %q, want a .honeycomb directory", got)
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" && !strings.HasPrefix(got, home) {
+		t.Errorf("resolveDataDir(fallback) = %q, want it under the home directory %q", got, home)
+	}
+}
+
+// TestFindHoneycombdPrefersThisExecutablesDirectory proves the search order:
+// the directory Studio runs from (which covers a macOS app bundle), then
+// HONEYCOMBD_BIN, then PATH.
+func TestFindHoneycombdPrefersThisExecutablesDirectory(t *testing.T) {
+	name := daemonBinaryName()
+	bundle := t.TempDir()
+	beside := executableIn(t, bundle, name, "#!/bin/sh\nexit 0\n")
+	configured := executableIn(t, t.TempDir(), name, "#!/bin/sh\nexit 0\n")
+	onPath := filepath.Join(t.TempDir(), name)
+	getenv := func(key string) string {
+		if key == envDaemonBin {
+			return configured
+		}
+		return ""
+	}
+	lookPath := func(string) (string, error) { return onPath, nil }
+
+	if got := findHoneycombdIn(bundle, getenv, lookPath); got != beside {
+		t.Errorf("beside Studio = %q, want %q", got, beside)
+	}
+	if got := findHoneycombdIn(t.TempDir(), getenv, lookPath); got != configured {
+		t.Errorf("with no daemon beside Studio = %q, want the %s value %q", got, envDaemonBin, configured)
+	}
+	empty := func(string) string { return "" }
+	if got := findHoneycombdIn(t.TempDir(), empty, lookPath); got != onPath {
+		t.Errorf("with no bundle and no %s = %q, want the PATH hit %q", envDaemonBin, got, onPath)
+	}
+	missing := func(string) (string, error) { return "", os.ErrNotExist }
+	if got := findHoneycombdIn(t.TempDir(), empty, missing); got != "" {
+		t.Errorf("with no daemon anywhere = %q, want an empty path", got)
+	}
+}
+
+// TestFindHoneycombdSkipsANonExecutableFile proves a file named honeycombd that
+// cannot be executed is not mistaken for the daemon.
+func TestFindHoneycombdSkipsANonExecutableFile(t *testing.T) {
+	dir := t.TempDir()
+	plain := filepath.Join(dir, daemonBinaryName())
+	if err := os.WriteFile(plain, []byte("not executable"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", plain, err)
+	}
+	if isExecutableFile(plain) {
+		t.Errorf("%s is not executable, so it must not count as the daemon", plain)
+	}
+	if isExecutableFile(dir) {
+		t.Error("a directory must not count as the daemon")
+	}
+	if got := findHoneycombdIn(dir, func(string) string { return "" }, nil); got != "" {
+		t.Errorf("findHoneycombdIn found %q, want nothing", got)
+	}
+}
+
+// TestStartDaemonAppendsItsOutputToTheDataDirLog proves an auto-started daemon
+// is launched with the data directory flag, in its own session, with its output
+// captured in the data directory so a failed start can be read back.
+func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake daemon is a shell script")
+	}
+	dataDir := filepath.Join(t.TempDir(), "data")
+	binary := executableIn(t, t.TempDir(), daemonBinaryName(), "#!/bin/sh\necho \"honeycombd started with $*\"\n")
+	if err := startDaemon(binary, dataDir); err != nil {
+		t.Fatalf("startDaemon: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		data, err := os.ReadFile(daemonLogPath(dataDir))
+		if err == nil && strings.Contains(string(data), "honeycombd started with -data-dir "+dataDir) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon log %s never showed the start (err %v, content %q)", daemonLogPath(dataDir), err, string(data))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestStartDaemonRejectsAMissingBinary proves the start reports what is wrong
+// instead of launching nothing.
+func TestStartDaemonRejectsAMissingBinary(t *testing.T) {
+	if err := startDaemon("  ", t.TempDir()); err == nil {
+		t.Error("startDaemon with no binary = nil, want an error")
+	}
+	missing := filepath.Join(t.TempDir(), daemonBinaryName())
+	if err := startDaemon(missing, t.TempDir()); err == nil {
+		t.Error("startDaemon with a missing binary = nil, want an error")
+	}
+}
+
+// TestStartDaemonAndWaitReportsWhenNoDaemonCanBeFound proves a machine without
+// honeycombd gets a reason it can show the user, and that the wait does not
+// spend its whole timeout when there is nothing to start.
+func TestStartDaemonAndWaitReportsWhenNoDaemonCanBeFound(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv(envDataDir, dataDir)
+	t.Setenv("HONEYCOMB_SOCKET", "")
+	t.Setenv(envDaemonBin, "")
+	t.Setenv("PATH", t.TempDir())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	link, err := startDaemonAndWait(ctx, dataDir)
+	if link != nil {
+		_ = link.Close()
+		t.Fatal("a daemon answered although none was installed")
+	}
+	if err == nil {
+		t.Fatal("startDaemonAndWait = nil, want a reason the daemon is missing")
+	}
+	if !strings.Contains(err.Error(), "honeycombd") {
+		t.Errorf("error = %q, want it to name honeycombd", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("the search took %s, want it to fail fast when nothing can be started", elapsed)
+	}
+}

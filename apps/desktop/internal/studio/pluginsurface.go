@@ -315,7 +315,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 	).Children(func() {
 		ui.Text(tab.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 		if m.mode == ModeDemo {
-			ui.Text("DEMO").Style(metaText, s.TextColor(m.tok("accentHoney")))
+			ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 		}
 		m.pill("Reload", func() bool { return false }, func() {
 			m.loadPluginSurface(tab.SurfaceID, nil)
@@ -329,7 +329,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 			m.pal.Get()
 			m.ensurePluginSurfaceTheme(sf)
 			if sf.loading && sf.view == nil {
-				ui.Text("Loading plugin surface...").Style(metaText, s.TextColor(m.tok("textMuted")))
+				ui.Text("Loading plugin surface...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			if sf.err != "" {
@@ -338,14 +338,14 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 					s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 				).Children(func() {
 					ui.Text("Plugin UI error").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
-					ui.Text(sf.err).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+					ui.Text(sf.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 				})
 			}
 			if sf.view != nil {
 				m.renderPluginNode(tab.SurfaceID, sf, sf.view.Root())
 			}
 			if sf.lastEvent != "" {
-				ui.Text("Last event: "+sf.lastEvent).Style(metaText, s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
+				ui.Text("Last event: "+sf.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})
@@ -416,7 +416,7 @@ func (m *Model) renderPluginNode(surfaceID string, sf *pluginSurface, node *plug
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 			if node.Text != "" {
-				ui.Text(node.Text).Style(sectionLabel, s.TextColor(m.tok("textMuted")))
+				ui.Text(node.Text).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
 			}
 			for i := range node.Children {
 				m.renderPluginNode(surfaceID, sf, &node.Children[i])
@@ -434,7 +434,7 @@ func (m *Model) renderPluginNode(surfaceID string, sf *pluginSurface, node *plug
 			).Children(func() {
 				for _, col := range node.Props.Columns {
 					ui.Text(col.Title).Style(
-						metaText, s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0), s.MinWidth(0),
+						m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0), s.MinWidth(0),
 						s.TextAlign(pluginTextAlign(col.Align)), s.TextColor(m.tok("textPrimary")),
 					)
 				}
@@ -478,7 +478,7 @@ func (m *Model) renderPluginNode(surfaceID string, sf *pluginSurface, node *plug
 			s.Width(s.Fill), s.Height(h), s.Radius(8), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: node.ID}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: node.ID, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
 
 	case protocol.UINodeBadge:
@@ -490,7 +490,7 @@ func (m *Model) renderPluginNode(surfaceID string, sf *pluginSurface, node *plug
 			s.Padding(4, 10), s.Radius(99), s.Background(m.tok("bgElevated")),
 			s.BorderWidth(1), s.BorderColor(m.tok(token)),
 		).Children(func() {
-			ui.Text(node.Text).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok(token)))
+			ui.Text(node.Text).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(token)))
 		})
 
 	case protocol.UINodeButton:
@@ -591,7 +591,7 @@ func (m *Model) renderPluginForm(surfaceID string, sf *pluginSurface, node *plug
 				ui.Checkbox(formSig.check[f.Name], label)
 			case pluginui.FieldSelect:
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(label).Style(metaText, s.TextColor(m.tok("textSecondary")))
+					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 					opts := make([]string, len(f.Options))
 					for i, opt := range f.Options {
 						opts[i] = opt.Value
@@ -600,7 +600,7 @@ func (m *Model) renderPluginForm(surfaceID string, sf *pluginSurface, node *plug
 				})
 			default:
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(label).Style(metaText, s.TextColor(m.tok("textSecondary")))
+					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 					ui.TextInput(formSig.text[f.Name]).Placeholder(f.Placeholder).Label("Field " + f.Name).Style(s.Width(s.Fill))
 				})
 			}
@@ -666,7 +666,7 @@ func (m *Model) renderPluginHexCanvas(node *pluginui.Node) {
 			}
 			p.StrokePath(&path, 1.5, stroke)
 			if tile.Label != "" {
-				layout := p.ShapeText(tile.Label, metaText, hexR*1.6)
+				layout := p.ShapeText(tile.Label, m.uiConstText(11, s.SingleLine(true)), hexR*1.6)
 				p.Text(layout, px-layout.Width/2, py-layout.Height/2, pal.Text)
 			}
 		}

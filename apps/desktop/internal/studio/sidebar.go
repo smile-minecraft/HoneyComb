@@ -33,7 +33,7 @@ func (m *Model) sidebarView() {
 				}
 				return "DEMO"
 			}).Style(
-				metaText, s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(4),
+				m.metaText(), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(4),
 				s.Background(m.tok("bgElevated")),
 				s.TextColor(func() s.Color {
 					if m.mode == ModeLive {
@@ -47,14 +47,14 @@ func (m *Model) sidebarView() {
 					return "BOT"
 				}
 				return "PROJECT"
-			}).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok("textMuted")))
+			}).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("textMuted")))
 		})
 		if m.mode == ModeDemo {
 			ui.Row().Label("Demo mode banner").Style(
 				s.NoShrink(true), s.Padding(6, 14), s.Gap(6),
 				s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 			).Children(func() {
-				ui.Text("Demo mode: "+m.ModeDetail()).Style(metaText, s.SingleLine(false), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				ui.Text("Demo mode: "+m.ModeDetail()).Style(m.metaText(), s.SingleLine(false), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			})
 		}
 		ui.Box().Hidden(func() bool { return m.read().Rail().Mode() != rail.ModeBotDM }).Style(s.Padding(10, 10, 4, 10)).Children(func() {
@@ -96,7 +96,7 @@ func (m *Model) sidebarTitle() string {
 // sidebarSection draws one section header and its rows.
 func (m *Model) sidebarSection(section sidebar.SectionView) {
 	ui.Column().Style(s.Gap(2), s.Padding(4, 8, 10, 8)).Children(func() {
-		ui.Text(strings.ToUpper(section.Title)).Style(sectionLabel, s.Padding(6, 8), s.TextColor(m.tok("textMuted")))
+		ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(6, 8), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.sidebarRow(row)
 		}
@@ -136,14 +136,14 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		}
 		m.iconView(icon, 16, accent)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(row.Title).Style(bodyText, s.TextColor(m.tok(row.Foreground)), s.FontWeight(func() s.Weight {
+			ui.Text(row.Title).Style(m.bodyText(), s.TextColor(m.tok(row.Foreground)), s.FontWeight(func() s.Weight {
 				if row.Selected || row.Unread > 0 {
 					return s.Semibold
 				}
 				return s.Regular
 			}()))
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
-				ui.Text(row.Detail).Style(metaText, s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
+				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
 		})
 		if row.Running || row.Online {
@@ -204,7 +204,7 @@ func (m *Model) usageBar() {
 		ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(s.FontSize(11), s.NoWrap(true), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(5), s.Justify(s.End)).Children(func() {
 			m.iconView("git-branch", 13, "textMuted")
-			ui.Text(func() string { return m.read().Usage().Bar().Branch }).Style(metaText, s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.read().Usage().Bar().Branch }).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 		})
 		ui.Dynamic(func() {
 			icon := "chevron-down"
@@ -219,7 +219,7 @@ func (m *Model) usageBar() {
 // usageSection draws one drawer section.
 func (m *Model) usageSection(section usage.SectionView) {
 	ui.Column().Style(s.Gap(2), s.Padding(2, 8, 8, 8)).Children(func() {
-		ui.Text(strings.ToUpper(section.Title)).Style(sectionLabel, s.Padding(4, 6), s.TextColor(m.tok("textMuted")))
+		ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(4, 6), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.usageRow(row)
 		}
@@ -266,9 +266,9 @@ func (m *Model) usageRow(row usage.Row) {
 	el.Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			m.iconView(row.Icon, 14, firstToken(row.Foreground, "textSecondary"))
-			ui.Text(row.Title).Style(bodyText, s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))))
+			ui.Text(row.Title).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))))
 			if row.Detail != "" {
-				ui.Text(row.Detail).Style(metaText, s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
+				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
 		})
 		if row.Meter != nil {

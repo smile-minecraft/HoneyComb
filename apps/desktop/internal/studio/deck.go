@@ -84,6 +84,18 @@ type deckKey struct {
 	root     string
 	gen      uint64
 	theme    string
+	// font is the editor font the code and diff views draw with, carried in
+	// the key so a zoom or font change remakes them instead of the pane
+	// reading the settings in its own body.
+	font editor.Font
+}
+
+// inlinePreviewKey is what remakes the inline preview of the files pane: the
+// previewed file, the theme and the editor font.
+type inlinePreviewKey struct {
+	path  string
+	theme string
+	font  editor.Font
 }
 
 // deckView draws the right-hand deck from deck.Deck: the tab strip with the
@@ -133,7 +145,7 @@ func (m *Model) deckView() {
 func (m *Model) deckContentKey() deckKey {
 	shell := m.read()
 	pal := m.pal.Get()
-	key := deckKey{tab: shell.Deck().Active(), root: m.ws.root, gen: pal.Generation, theme: pal.ThemeID}
+	key := deckKey{tab: shell.Deck().Active(), root: m.ws.root, gen: pal.Generation, theme: pal.ThemeID, font: m.editorFont()}
 	if key.tab == deck.TabEditor {
 		key.path = shell.Deck().Editor().Path()
 		key.mode = shell.Deck().Editor().Mode()
@@ -177,7 +189,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.35)}),
 	).Children(func() {
-		ui.Text("OPEN A SURFACE").Style(sectionLabel, s.Padding(6, 8), s.TextColor(m.tok("textMuted")))
+		ui.Text("OPEN A SURFACE").Style(m.sectionLabel(), s.Padding(6, 8), s.TextColor(m.tok("textMuted")))
 		for _, entry := range m.shell.Deck().Surfaces().Entries() {
 			id := entry.ID
 			row := ui.Row().Label(entry.Title).Style(s.Height(30), s.Padding(0, 8), s.Gap(10), s.Radius(6), s.Cursor(s.CursorPointer)).
@@ -191,7 +203,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 			m.hoverFill(row, 6)
 			row.Children(func() {
 				m.iconView(string(entry.Icon), 15, "textSecondary")
-				ui.Text(entry.Title).Style(bodyText, s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(entry.Title).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				if entry.Shortcut != "" {
 					ui.Text(entry.Shortcut).Style(
 						s.Font("monospace"), s.FontSize(11), s.Padding(1, 6), s.Radius(4),
@@ -239,12 +251,12 @@ func (m *Model) filesPane() {
 		ui.Dynamic(func() {
 			shell := m.read()
 			if m.ws.treeErr != "" {
-				ui.Text("Could not scan project files: "+m.ws.treeErr).Style(metaText, s.SingleLine(false), s.Padding(8), s.TextColor(m.tok("signalRed")))
+				ui.Text("Could not scan project files: "+m.ws.treeErr).Style(m.metaText(), s.SingleLine(false), s.Padding(8), s.TextColor(m.tok("signalRed")))
 			}
 			selected := shell.Deck().Files().Selected()
 			rows := shell.Deck().Files().Rows()
 			if len(rows) == 0 && m.ws.treeErr == "" {
-				ui.Text("No files in this workspace.").Style(metaText, s.Padding(10), s.TextColor(m.tok("textMuted")))
+				ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			for _, row := range rows {
@@ -253,21 +265,22 @@ func (m *Model) filesPane() {
 		})
 	})
 	ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() inlinePreviewKey {
 			shell := m.read()
+			theme := m.pal.Get().ThemeID
 			preview, ok := shell.Deck().InlinePreview()
 			if !ok {
-				return ""
+				return inlinePreviewKey{theme: theme, font: m.editorFont()}
 			}
-			return preview.Path + "\x00" + m.pal.Get().ThemeID
-		}, func(key string) {
-			path, _, _ := strings.Cut(key, "\x00")
+			return inlinePreviewKey{path: preview.Path, theme: theme, font: m.editorFont()}
+		}, func(key inlinePreviewKey) {
+			path := key.path
 			if path == "" {
-				ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(metaText, s.Padding(14), s.TextColor(m.tok("textMuted")))
+				ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			ui.Row().Style(s.Height(30), s.Padding(0, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Text(path).Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+				ui.Text(path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 				if workspace.PreviewKindFor(path, "") != workspace.PreviewText {
 					m.pill("Preview", func() bool { return false }, func() {
 						m.act(func() error {
@@ -288,7 +301,9 @@ func (m *Model) filesPane() {
 				})
 			})
 			pal := m.pal.Peek()
-			editor.View(m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))).Style(s.Grow(1), s.Width(s.Fill))
+			state := m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))
+			state.Font = key.font
+			editor.View(state).Style(s.Grow(1), s.Width(s.Fill))
 		})
 	})
 }
@@ -340,7 +355,7 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 		if row.Status != deck.FileStatusUnchanged && row.Token != "" {
 			color = string(row.Token)
 		}
-		ui.Text(row.Name).Style(bodyText, s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		ui.Text(row.Name).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
 		if row.Badge != "" {
 			ui.Text(row.Badge).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(m.tok(string(row.Token))))
 		}
@@ -361,7 +376,7 @@ func (m *Model) editorPane(key deckKey) {
 		} else if title == "" {
 			title = "No file selected"
 		}
-		ui.Text(title).Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Text(title).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		m.pill("Code", func() bool { return key.mode == deck.EditorModeCode }, func() {
 			m.act(func() error { return m.shell.Deck().Editor().SetMode(deck.EditorModeCode) })
 		})
@@ -400,30 +415,33 @@ func (m *Model) editorPane(key deckKey) {
 			})
 		}
 		if m.ws.diffErr != "" {
-			ui.Text("Could not load diff: "+m.ws.diffErr).Style(metaText, s.SingleLine(false), s.Padding(12), s.TextColor(m.tok("signalRed")))
+			ui.Text("Could not load diff: "+m.ws.diffErr).Style(m.metaText(), s.SingleLine(false), s.Padding(12), s.TextColor(m.tok("signalRed")))
 			return
 		}
 		if m.files.diffPath == "" {
 			ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("No uncommitted changes in this workspace.").Style(metaText, s.TextColor(m.tok("textMuted")))
+				ui.Text("No uncommitted changes in this workspace.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 			return
 		}
 		diff := m.files.diffState(key.layout, theme)
+		diff.Font = key.font
 		ui.Text(func() string {
 			added, deleted := diff.Stats()
 			return fmt.Sprintf("+%d  -%d", added, deleted)
-		}).Style(metaText, s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
+		}).Style(m.metaText(), s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
 		editor.DiffView(diff).Label("Diff viewer").Style(s.Grow(1), s.Width(s.Fill))
 		return
 	}
 	if key.path == "" {
 		ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Text("Select a file from the Files tab to open it here.").Style(metaText, s.TextColor(m.tok("textMuted")))
+			ui.Text("Select a file from the Files tab to open it here.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		return
 	}
-	editor.View(m.files.codeState(key.path, theme)).Label("Code editor").Style(s.Grow(1), s.Width(s.Fill))
+	state := m.files.codeState(key.path, theme)
+	state.Font = key.font
+	editor.View(state).Label("Code editor").Style(s.Grow(1), s.Width(s.Fill))
 }
 
 // browserPane draws the preview surface: the address bar, reload, quick project
@@ -461,7 +479,7 @@ func (m *Model) browserPane() {
 			s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			ui.Text("Docs:").Style(metaText, s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.Text("Docs:").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			ui.ScrollView().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				ui.Row().Style(s.Gap(6)).Children(func() {
 					for _, doc := range docs {
@@ -503,14 +521,14 @@ func (m *Model) browserPane() {
 						return m.ws.preview.Source
 					}
 					return m.shell.Deck().Browser().URL()
-				}).Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			})
 			ui.ScrollView().Label("Preview document").Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
 				ui.Dynamic(func() {
 					m.read()
 					m.pal.Get()
 					if m.ws.loading {
-						ui.Text("Loading preview...").Style(metaText, s.TextColor(m.tok("textMuted")))
+						ui.Text("Loading preview...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 						return
 					}
 					if m.ws.prevErr != "" {
@@ -519,7 +537,7 @@ func (m *Model) browserPane() {
 							s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 						).Children(func() {
 							ui.Text("Preview unavailable").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
-							ui.Text(m.ws.prevErr).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+							ui.Text(m.ws.prevErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						})
 						return
 					}
@@ -529,11 +547,11 @@ func (m *Model) browserPane() {
 								ui.Text(m.ws.preview.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 							}
 							ui.Text(strings.ToUpper(string(m.ws.preview.Kind))).Style(
-								metaText, s.Padding(2, 6), s.Radius(4),
+								m.metaText(), s.Padding(2, 6), s.Radius(4),
 								s.Background(m.tok("bgElevated")), s.TextColor(m.tok("accentHoney")),
 							)
 							if m.ws.preview.Status > 0 {
-								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(metaText, s.TextColor(m.tok("textMuted")))
+								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 							}
 						})
 						m.markdownView(m.ws.preview.Markdown)
@@ -543,7 +561,7 @@ func (m *Model) browserPane() {
 						ui.Text("HoneyComb").Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
 						ui.Text("Native Markdown and HTML preview for loopback dev servers and project files.").Style(s.FontSize(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						ui.Text(fmt.Sprintf("Enter a loopback URL (http://localhost:...) or a project file path (such as README.md). Reloaded %d times.", m.shell.Deck().Browser().Reloads())).
-							Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				})
 			})
@@ -571,7 +589,7 @@ func (m *Model) pullRequestPane() {
 		ui.Dynamic(func() {
 			shell := m.read()
 			if m.ws.prBusy {
-				ui.Text("Loading pull requests via gh...").Style(metaText, s.Padding(8), s.TextColor(m.tok("textMuted")))
+				ui.Text("Loading pull requests via gh...").Style(m.metaText(), s.Padding(8), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			if m.ws.prErr != nil {
@@ -580,12 +598,12 @@ func (m *Model) pullRequestPane() {
 					s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 				).Children(func() {
 					ui.Text("Pull requests unavailable").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
-					ui.Text(m.ws.prErr.Error()).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.ws.prErr.Error()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 				})
 				return
 			}
 			if len(m.ws.prs) == 0 {
-				ui.Text("No open pull requests in this repository.").Style(metaText, s.Padding(8), s.TextColor(m.tok("textMuted")))
+				ui.Text("No open pull requests in this repository.").Style(m.metaText(), s.Padding(8), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			selectedNum := shell.Deck().PullRequests().Number()
@@ -615,23 +633,23 @@ func (m *Model) pullRequestPane() {
 					})
 					card.Children(func() {
 						ui.Row().Style(s.Gap(8)).Children(func() {
-							ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(metaText, s.Font("monospace"), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
+							ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(m.metaText(), s.Font("monospace"), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
 							ui.Text(pr.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 							ui.Text(workspace.PRStatusLabel(pr)).Style(
-								metaText, s.Padding(2, 6), s.Radius(4),
+								m.metaText(), s.Padding(2, 6), s.Radius(4),
 								s.Background(m.tok("bgSurface")), s.TextColor(m.tok("statusReview")),
 							)
 						})
 						ui.Row().Style(s.Gap(10)).Children(func() {
-							ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(metaText, s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+							ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 							if pr.Author.Login != "" {
-								ui.Text("@"+pr.Author.Login).Style(metaText, s.TextColor(m.tok("textSecondary")))
+								ui.Text("@"+pr.Author.Login).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 							}
-							ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(metaText, s.Font("monospace"), s.TextColor(m.tok("textMuted")))
+							ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("textMuted")))
 						})
 						if selected {
 							ui.Row().Style(s.Gap(6), s.Padding(4, 0, 0, 0)).Children(func() {
-								ui.Text("Local review: "+string(shell.Deck().PullRequests().Status())).Style(metaText, s.Grow(1), s.TextColor(m.tok("textSecondary")))
+								ui.Text("Local review: "+string(shell.Deck().PullRequests().Status())).Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("textSecondary")))
 								m.pill("Approve", func() bool { return shell.Deck().PullRequests().Status() == deck.PullRequestApproved }, func() {
 									m.act(func() error { return m.shell.Deck().PullRequests().Approve() })
 								})
@@ -639,7 +657,7 @@ func (m *Model) pullRequestPane() {
 									m.act(func() error { return m.shell.Deck().PullRequests().RequestChanges() })
 								})
 								if pr.URL != "" && ui.SafeToOpen(pr.URL) {
-									ui.Link("Open", pr.URL).Style(metaText, s.TextColor(m.tok("accentHoney")))
+									ui.Link("Open", pr.URL).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 								}
 							})
 						}
@@ -670,7 +688,7 @@ func (m *Model) linkedItemsPane() {
 				}
 			}
 			if len(items) == 0 {
-				ui.Text("No work items in the active project.").Style(metaText, s.Padding(8), s.TextColor(m.tok("textMuted")))
+				ui.Text("No work items in the active project.").Style(m.metaText(), s.Padding(8), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			ui.Column().Style(s.Gap(6)).Children(func() {
@@ -687,10 +705,10 @@ func (m *Model) linkedItemsPane() {
 					})
 					m.hoverFill(row, 7)
 					row.Children(func() {
-						ui.Text(string(item.Status)).Style(metaText, s.Font("monospace"), s.TextColor(m.tok("accentHoney")))
+						ui.Text(string(item.Status)).Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("accentHoney")))
 						ui.Text(item.Title).Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 						if item.Owner != "" {
-							ui.Text(item.Owner).Style(metaText, s.TextColor(m.tok("textMuted")))
+							ui.Text(item.Owner).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 						}
 					})
 				}
@@ -711,9 +729,9 @@ func (m *Model) devicePane() {
 				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 			).Children(func() {
 				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), strings.ToUpper(string(dev.Platform())))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
-				ui.Text("Phase: "+string(dev.Phase())).Style(metaText, s.TextColor(m.tok("accentHoney")))
+				ui.Text("Phase: "+string(dev.Phase())).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 				if dev.AppID() != "" {
-					ui.Text("Running app: "+dev.AppID()).Style(metaText, s.TextColor(m.tok("textSecondary")))
+					ui.Text("Running app: "+dev.AppID()).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 				}
 			})
 		})
@@ -755,7 +773,7 @@ func (m *Model) sideChatPane() {
 		ui.Dynamic(func() {
 			messages := m.read().Stage().Conversation().Messages()
 			if len(messages) == 0 {
-				ui.Text("Select a session in the sidebar to view and send messages.").Style(metaText, s.TextColor(m.tok("textMuted")))
+				ui.Text("Select a session in the sidebar to view and send messages.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			ui.Column().Style(s.Gap(8)).Children(func() {
@@ -764,7 +782,7 @@ func (m *Model) sideChatPane() {
 						s.Padding(8, 10), s.Gap(3), s.Radius(8),
 						s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 					).Children(func() {
-						ui.Text(msg.Author).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
+						ui.Text(msg.Author).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
 						ui.Text(msg.Text).Style(s.FontSize(12), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 					})
 				}

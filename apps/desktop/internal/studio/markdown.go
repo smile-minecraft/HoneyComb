@@ -278,7 +278,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 			s.Width(s.Fill), s.Height(height), s.Radius(8), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
 	case mdListItem:
 		indent := float32(b.level*14 + 4)
@@ -287,7 +287,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 			if marker == "-" {
 				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Margin(7, 0, 0, 0), s.NoShrink(true), s.Background(m.tok("accentHoney")))
 			} else {
-				ui.Text(marker).Style(metaText, s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
+				ui.Text(marker).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				m.richMarkdownText(b.text, "textSecondary")

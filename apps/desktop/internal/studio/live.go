@@ -26,8 +26,12 @@ type DataMode string
 const (
 	// ModeLive is a window driven by a connected honeycombd.
 	ModeLive DataMode = "live"
-	// ModeDemo is the built-in sample workspace, used while no daemon runs.
+	// ModeDemo is the built-in sample workspace the -demo flag asks for.
 	ModeDemo DataMode = "demo"
+	// ModeStandalone is a clean workspace with no daemon behind it: no bots, no
+	// projects and no sample data, so a first run starts empty and offers to
+	// start honeycombd instead of inventing content.
+	ModeStandalone DataMode = "standalone"
 )
 
 // Options open a Studio window over a daemon or over the demo workspace.
@@ -49,6 +53,17 @@ type Options struct {
 	ConfigPath string
 	// PRRunner runs gh for the pull request panel; nil runs the local gh.
 	PRRunner workspace.Runner
+	// Standalone opens a clean empty workspace instead of the demo workspace
+	// while Link is nil. It is how a first run looks before honeycombd starts.
+	Standalone bool
+	// DataDir is the honeycombd data directory the Services page reports.
+	DataDir string
+	// DaemonBinary is the honeycombd executable found on this machine, empty
+	// when none was found.
+	DaemonBinary string
+	// StartDaemon starts honeycombd and returns a link to it; nil hides the
+	// retry button of the Services page.
+	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
 }
 
 // liveState is what a window keeps about its daemon.
@@ -90,15 +105,28 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		opts.Now = time.Now
 	}
 	if opts.Link == nil {
-		model, err := NewDemoModel(opts.Now, opts.Platform)
-		if err != nil {
-			return nil, err
+		var model *Model
+		if opts.Standalone {
+			clean, err := newStandaloneModel(opts)
+			if err != nil {
+				return nil, err
+			}
+			model = clean
+		} else {
+			demo, err := NewDemoModel(opts.Now, opts.Platform)
+			if err != nil {
+				return nil, err
+			}
+			model = demo
 		}
 		model.live.reason = opts.DemoReason
 		if model.live.reason == "" {
 			model.live.reason = "honeycombd is not connected"
 		}
 		model.prRunner = opts.PRRunner
+		model.daemon.DataDir = opts.DataDir
+		model.daemon.Binary = opts.DaemonBinary
+		model.daemon.Start = opts.StartDaemon
 		if opts.Root != "" {
 			model.setRoot(opts.Root)
 		}
@@ -138,6 +166,9 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	}
 	model.mode = ModeLive
 	model.prRunner = opts.PRRunner
+	model.daemon.DataDir = opts.DataDir
+	model.daemon.Binary = opts.DaemonBinary
+	model.daemon.Start = opts.StartDaemon
 	model.live.link = opts.Link
 	model.live.lastSeq = last
 	if err := model.applySnapshot(snap); err != nil {

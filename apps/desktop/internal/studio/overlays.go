@@ -98,7 +98,7 @@ func (m *Model) paletteView() {
 				matches := shell.Palette().Matches()
 				cursor := shell.Palette().Cursor()
 				if len(matches) == 0 {
-					ui.Text("No matching commands").Style(metaText, s.Padding(12), s.TextColor(m.tok("textMuted")))
+					ui.Text("No matching commands").Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				for i, match := range matches {
@@ -108,7 +108,7 @@ func (m *Model) paletteView() {
 		})
 		ui.Row().Style(s.Padding(4, 8), s.Gap(14)).Children(func() {
 			for _, hint := range []string{"Up/Down to move", "Enter to run", "Esc to close"} {
-				ui.Text(hint).Style(metaText, s.TextColor(m.tok("textMuted")))
+				ui.Text(hint).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})
@@ -131,9 +131,9 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		if active {
 			color = "textPrimary"
 		}
-		ui.Text(command.Title).Style(bodyText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		ui.Text(command.Title).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
 		if command.Category != "" {
-			ui.Text(command.Category).Style(metaText, s.TextColor(m.tok("textMuted")))
+			ui.Text(command.Category).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 		if command.Keybinding != "" {
 			ui.Text(command.Keybinding).Style(
@@ -177,7 +177,7 @@ func (m *Model) notificationsView() {
 				ui.Dynamic(func() {
 					items := m.read().Notifications().Items()
 					if len(items) == 0 {
-						ui.Text("Nothing new.").Style(metaText, s.Padding(10), s.TextColor(m.tok("textMuted")))
+						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10), s.TextColor(m.tok("textMuted")))
 					}
 					for _, item := range items {
 						m.notificationRow(item)
@@ -221,9 +221,9 @@ func (m *Model) notificationRow(item app.Notification) {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(item.Title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
 			if item.Body != "" {
-				ui.Text(item.Body).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+				ui.Text(item.Body).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
-			ui.Text(item.CreatedAt.Format("15:04")).Style(metaText, s.TextColor(m.tok("textMuted")))
+			ui.Text(item.CreatedAt.Format("15:04")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 	})
 }
@@ -242,94 +242,6 @@ func (m *Model) markReadOnDaemon(ack app.AckResult) {
 	})
 }
 
-// settingsView draws the settings panel the rail gear opens: the theme list
-// that hot switches the palette, VS Code theme JSON/JSONC import, the amber
-// accent lock, and the plugins.
-func (m *Model) settingsView() {
-	importTheme := func() {
-		m.act(func() error {
-			_, err := m.shell.ImportTheme(m.themeImport.Peek())
-			if err == nil {
-				m.themeImport.Set("")
-				m.registerStudioCommands()
-			}
-			return err
-		})
-	}
-	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
-		ui.Column().Label("Settings").Style(
-			s.Position(s.Absolute), s.Left(app.RailWidth+10), s.Bottom(64), s.Width(400), s.MaxHeight(560),
-			s.Padding(14), s.Gap(10), s.Radius(12),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
-		).Children(func() {
-			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Text("Settings").Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-				m.pill("Close", func() bool { return false }, func() {
-					m.act(func() error {
-						m.shell.CloseSettings()
-						return nil
-					})
-				}).Label("Close settings")
-			})
-			ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Gap(10)).Children(func() {
-					ui.Text("COLOR THEME").Style(sectionLabel, s.TextColor(m.tok("textMuted")))
-					ui.Dynamic(func() {
-						for _, option := range m.read().Settings().Themes() {
-							m.themeRow(option)
-						}
-					})
-					ui.Text("IMPORT VS CODE THEME (JSON / JSONC)").Style(sectionLabel, s.TextColor(m.tok("textMuted")))
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.TextInput(m.themeImport).Placeholder("Path to *-color-theme.json or .jsonc").
-							OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-						m.pill("Import", func() bool { return false }, importTheme).Label("Import theme")
-					})
-					ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-						metaText, s.SingleLine(false), s.Padding(6, 8), s.Radius(6),
-						s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed")),
-					)
-					ui.Row().Style(s.Gap(10), s.Padding(4, 0)).Children(func() {
-						ui.Text("Keep the amber accent on every theme").Style(s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textSecondary")))
-						m.pill("Toggle accent lock", func() bool { return m.read().Settings().PreserveHoneyAccent() }, func() {
-							m.act(func() error {
-								_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
-								return err
-							})
-						})
-					})
-					ui.Text("PLUGINS").Style(sectionLabel, s.TextColor(m.tok("textMuted")))
-					ui.Dynamic(func() {
-						m.read()
-						if m.mode == ModeLive {
-							livePlugins := m.Snapshot().Plugins
-							if len(livePlugins) == 0 {
-								ui.Text("No plugins installed on honeycombd.").Style(metaText, s.TextColor(m.tok("textMuted")))
-								return
-							}
-							for _, plugin := range livePlugins {
-								m.livePluginRow(plugin)
-							}
-							return
-						}
-						plugins := m.shell.Settings().Plugins()
-						if len(plugins) == 0 {
-							ui.Text("No plugins installed.").Style(metaText, s.TextColor(m.tok("textMuted")))
-							return
-						}
-						for _, plugin := range plugins {
-							m.localPluginRow(plugin)
-						}
-					})
-					ui.Text("DATA SOURCE").Style(sectionLabel, s.TextColor(m.tok("textMuted")))
-					ui.Text(m.ModeDetail()).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
-				})
-			})
-		})
-	})
-}
-
 func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 	ui.Column().Style(s.Padding(8), s.Gap(4), s.Radius(8), s.Background(m.tok("bgSurface"))).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
@@ -338,13 +250,13 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			if plugin.Enabled() {
 				stateColor = "statusSuccess"
 			}
-			ui.Text(strings.ToUpper(plugin.State)).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok(stateColor)))
+			ui.Text(strings.ToUpper(plugin.State)).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(stateColor)))
 		})
 		summary := fmt.Sprintf("%s runtime  ·  %d channels  ·  %d surfaces  ·  %d commands",
 			plugin.Runtime, len(plugin.Contributes.Channels), len(plugin.Contributes.Surfaces), len(plugin.Contributes.Commands))
-		ui.Text(summary).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		ui.Text(summary).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		if plugin.Reason != "" {
-			ui.Text(plugin.Reason).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			ui.Text(plugin.Reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		}
 		if plugin.Enabled() && len(plugin.Contributes.Surfaces) > 0 {
 			ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
@@ -376,14 +288,14 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 				state = "ENABLED"
 				color = "statusSuccess"
 			}
-			ui.Text(state).Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok(color)))
+			ui.Text(state).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(color)))
 		})
 		if plugin.Description != "" {
-			ui.Text(plugin.Description).Style(metaText, s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(plugin.Description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 		summary := fmt.Sprintf("%s  ·  %d channels  ·  %d surfaces  ·  %d commands",
 			plugin.Runtime, plugin.Channels, plugin.Surfaces, plugin.Commands)
-		ui.Text(summary).Style(metaText, s.TextColor(m.tok("textMuted")))
+		ui.Text(summary).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 			label := "Enable"
 			if plugin.Enabled {
@@ -426,10 +338,10 @@ func (m *Model) themeRow(option app.ThemeOption) {
 	})
 	m.hoverFill(row, 8)
 	row.Children(func() {
-		ui.Text(option.Name).Style(bodyText, s.Grow(1), s.TextColor(m.tok("textPrimary")))
-		ui.Text(strings.ToUpper(string(option.Kind))).Style(metaText, s.TextColor(m.tok("textMuted")))
+		ui.Text(option.Name).Style(m.bodyText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+		ui.Text(strings.ToUpper(string(option.Kind))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		if option.Active {
-			ui.Text("Active").Style(metaText, s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
+			ui.Text("Active").Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
 		}
 	})
 }

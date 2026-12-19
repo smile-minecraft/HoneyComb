@@ -103,6 +103,26 @@ func (l *Link) Close() error {
 // Call sends one JSON-RPC request and decodes its result into out, which may
 // be nil to discard it.
 func (l *Link) Call(ctx context.Context, method string, params any, out any) error {
+	result, err := l.roundTrip(ctx, method, params)
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if len(result) == 0 || string(result) == "null" {
+		return fmt.Errorf("daemonlink: %s answered an empty result", method)
+	}
+	if err := json.Unmarshal(result, out); err != nil {
+		return fmt.Errorf("daemonlink: decode %s result: %w", method, err)
+	}
+	return nil
+}
+
+// roundTrip sends one JSON-RPC request and returns the raw result, which is
+// empty when the daemon answered null. Callers that tolerate a wrapped or
+// absent result read it directly instead of going through Call.
+func (l *Link) roundTrip(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -112,42 +132,33 @@ func (l *Link) Call(ctx context.Context, method string, params any, out any) err
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
-		return fmt.Errorf("daemonlink: encode %s: %w", method, err)
+		return nil, fmt.Errorf("daemonlink: encode %s: %w", method, err)
 	}
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, l.base+"/rpc", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("daemonlink: build %s: %w", method, err)
+		return nil, fmt.Errorf("daemonlink: build %s: %w", method, err)
 	}
 	httpRequest.Header.Set("Content-Type", "application/json")
 	response, err := l.http.Do(httpRequest)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("daemonlink: read %s: %w", method, err)
+		return nil, fmt.Errorf("daemonlink: read %s: %w", method, err)
 	}
 	var decoded struct {
 		Result json.RawMessage `json:"result"`
 		Error  *RPCError       `json:"error"`
 	}
 	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return fmt.Errorf("daemonlink: decode %s (HTTP %d): %w", method, response.StatusCode, err)
+		return nil, fmt.Errorf("daemonlink: decode %s (HTTP %d): %w", method, response.StatusCode, err)
 	}
 	if decoded.Error != nil {
-		return decoded.Error
+		return nil, decoded.Error
 	}
-	if out == nil {
-		return nil
-	}
-	if len(decoded.Result) == 0 || string(decoded.Result) == "null" {
-		return fmt.Errorf("daemonlink: %s answered an empty result", method)
-	}
-	if err := json.Unmarshal(decoded.Result, out); err != nil {
-		return fmt.Errorf("daemonlink: decode %s result: %w", method, err)
-	}
-	return nil
+	return decoded.Result, nil
 }
 
 // Health reports the daemon health summary.
