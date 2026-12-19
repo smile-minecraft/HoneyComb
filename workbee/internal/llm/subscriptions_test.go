@@ -1,0 +1,1077 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// requireInvalidSubscription fails the test unless err wraps
+// ErrInvalidSubscription and mentions want.
+func requireInvalidSubscription(t *testing.T, err error, want string) {
+	t.Helper()
+	if !errors.Is(err, ErrInvalidSubscription) {
+		t.Fatalf("error = %v, want ErrInvalidSubscription", err)
+	}
+	if want != "" && !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to mention %q", err, want)
+	}
+}
+
+func TestSubscriptionPlanValidate(t *testing.T) {
+	t.Parallel()
+
+	valid := []SubscriptionPlan{
+		{ID: "openai-main", Kind: SubscriptionOpenAI, APIKey: "sk-test"},
+		{ID: "anthropic-main", Kind: SubscriptionAnthropic, APIKey: "sk-ant", Models: []ModelDescriptor{{ID: "claude-sonnet-4-5"}}},
+		{ID: "gemini-main", Kind: SubscriptionGemini, APIKey: "gem", WireProtocol: ProviderOpenAI},
+		{ID: "openrouter-main", Kind: SubscriptionOpenRouter, AccessToken: "or"},
+		{ID: "deepseek-main", Kind: SubscriptionDeepSeek, APIKey: "ds"},
+		{ID: "copilot-main", Kind: SubscriptionCopilot, AccessToken: "gho"},
+		{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "magpie"},
+		{ID: "custom-local", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:8080/v1"},
+	}
+	for _, plan := range valid {
+		if err := plan.Validate(); err != nil {
+			t.Errorf("plan %q Validate() = %v, want nil", plan.ID, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		plan SubscriptionPlan
+		want string
+	}{
+		{
+			name: "missing plan id",
+			plan: SubscriptionPlan{Kind: SubscriptionOpenAI, APIKey: "sk-test"},
+			want: "plan id is required",
+		},
+		{
+			name: "missing kind",
+			plan: SubscriptionPlan{ID: "openai-main", APIKey: "sk-test"},
+			want: "kind is required",
+		},
+		{
+			name: "unsupported kind",
+			plan: SubscriptionPlan{ID: "bedrock-main", Kind: SubscriptionKind("bedrock"), APIKey: "aws"},
+			want: "unsupported kind",
+		},
+		{
+			name: "unsupported wire protocol",
+			plan: SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI, WireProtocol: Provider("grpc"), APIKey: "sk-test"},
+			want: "unsupported wire protocol",
+		},
+		{
+			name: "magpie without base url",
+			plan: SubscriptionPlan{ID: "magpie-main", Kind: SubscriptionMagpie, APIKey: "magpie"},
+			want: "base url is required",
+		},
+		{
+			name: "custom without base url",
+			plan: SubscriptionPlan{ID: "custom-local", Kind: SubscriptionCustom},
+			want: "base url is required",
+		},
+		{
+			name: "relative base url",
+			plan: SubscriptionPlan{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "magpie.example/v1", APIKey: "magpie"},
+			want: "absolute http(s) url",
+		},
+		{
+			name: "vendor kind without credential",
+			plan: SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI},
+			want: "apiKey or accessToken is required",
+		},
+		{
+			name: "duplicate model",
+			plan: SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI, APIKey: "sk-test", Models: []ModelDescriptor{{ID: "gpt-4o"}, {ID: " gpt-4o "}}},
+			want: "duplicate model",
+		},
+		{
+			name: "blank model id",
+			plan: SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI, APIKey: "sk-test", Models: []ModelDescriptor{{DisplayName: "GPT-4o"}}},
+			want: "model id is required",
+		},
+	}
+	for _, testCase := range invalid {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			requireInvalidSubscription(t, testCase.plan.Validate(), testCase.want)
+		})
+	}
+}
+
+func TestSubscriptionCatalogUpsertNormalizesPlan(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	err := catalog.Upsert(SubscriptionPlan{
+		ID:      " openai-main ",
+		Kind:    SubscriptionOpenAI,
+		APIKey:  " sk-test ",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: " gpt-4o "}, {ID: "group/workbee"}},
+	})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	plan, ok := catalog.Plan("openai-main")
+	if !ok {
+		t.Fatal("Plan(openai-main) not found after Upsert")
+	}
+	if plan.Name != "openai-main" {
+		t.Errorf("Name = %q, want the plan ID", plan.Name)
+	}
+	if plan.WireProtocol != ProviderOpenAI {
+		t.Errorf("WireProtocol = %q, want %q", plan.WireProtocol, ProviderOpenAI)
+	}
+	if plan.BaseURL != defaultOpenAIBaseURL {
+		t.Errorf("BaseURL = %q, want %q", plan.BaseURL, defaultOpenAIBaseURL)
+	}
+	if plan.APIKey != "sk-test" {
+		t.Errorf("APIKey = %q, want the trimmed key", plan.APIKey)
+	}
+	if len(plan.Models) != 2 {
+		t.Fatalf("models = %d, want 2", len(plan.Models))
+	}
+	first := plan.Models[0]
+	if first.ID != "gpt-4o" || first.DisplayName != "gpt-4o" {
+		t.Errorf("model 0 = %+v, want trimmed gpt-4o with its display name", first)
+	}
+	if first.PlanID != "openai-main" || first.PlanName != "openai-main" {
+		t.Errorf("model 0 plan = %q/%q, want the owning plan", first.PlanID, first.PlanName)
+	}
+	if first.Kind != SubscriptionOpenAI || first.WireProtocol != ProviderOpenAI {
+		t.Errorf("model 0 kind = %q/%q, want the owning plan vendor", first.Kind, first.WireProtocol)
+	}
+	if first.IsGroup {
+		t.Error("model 0 IsGroup = true, want false for a plain model ID")
+	}
+	if !plan.Models[1].IsGroup {
+		t.Error("model 1 IsGroup = false, want true for group/workbee")
+	}
+}
+
+func TestSubscriptionCatalogResolveModel(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	plans := []SubscriptionPlan{
+		{
+			ID:           "openai-main",
+			Name:         "OpenAI Token Plan",
+			Kind:         SubscriptionOpenAI,
+			APIKey:       "sk-openai",
+			Enabled:      true,
+			ExtraHeaders: http.Header{"X-Tenant": []string{"bee"}},
+			Models:       []ModelDescriptor{{ID: "gpt-4o"}},
+		},
+		{
+			ID:      "anthropic-main",
+			Kind:    SubscriptionAnthropic,
+			APIKey:  "sk-ant",
+			Enabled: true,
+			Models:  []ModelDescriptor{{ID: "claude-sonnet-4-5"}},
+		},
+		{
+			ID:      "deepseek-main",
+			Kind:    SubscriptionDeepSeek,
+			APIKey:  "sk-deepseek",
+			Enabled: true,
+			Models:  []ModelDescriptor{{ID: "deepseek-chat"}},
+		},
+		{
+			ID:          "copilot-main",
+			Kind:        SubscriptionCopilot,
+			AccessToken: "gho-token",
+			Enabled:     true,
+			Models:      []ModelDescriptor{{ID: "gpt-4.1"}},
+		},
+	}
+	for _, plan := range plans {
+		if err := catalog.Upsert(plan); err != nil {
+			t.Fatalf("Upsert(%s): %v", plan.ID, err)
+		}
+	}
+
+	cases := []struct {
+		modelID      string
+		wantPlanID   string
+		wantProvider Provider
+		wantBaseURL  string
+		wantAPIKey   string
+	}{
+		{"gpt-4o", "openai-main", ProviderOpenAI, defaultOpenAIBaseURL, "sk-openai"},
+		{"claude-sonnet-4-5", "anthropic-main", ProviderAnthropic, defaultAnthropicBaseURL, "sk-ant"},
+		{"deepseek-chat", "deepseek-main", ProviderOpenAI, defaultDeepSeekBaseURL, "sk-deepseek"},
+		{"gpt-4.1", "copilot-main", ProviderOpenAI, defaultCopilotBaseURL, "gho-token"},
+	}
+	for _, testCase := range cases {
+		model, opts, err := catalog.ResolveModel(testCase.modelID)
+		if err != nil {
+			t.Fatalf("ResolveModel(%q): %v", testCase.modelID, err)
+		}
+		if model.ID != testCase.modelID {
+			t.Errorf("ResolveModel(%q) model = %q, want the resolved model ID", testCase.modelID, model.ID)
+		}
+		if model.PlanID != testCase.wantPlanID {
+			t.Errorf("ResolveModel(%q) plan = %q, want %q", testCase.modelID, model.PlanID, testCase.wantPlanID)
+		}
+		if opts.Provider != testCase.wantProvider {
+			t.Errorf("ResolveModel(%q) provider = %q, want %q", testCase.modelID, opts.Provider, testCase.wantProvider)
+		}
+		if opts.BaseURL != testCase.wantBaseURL {
+			t.Errorf("ResolveModel(%q) baseURL = %q, want %q", testCase.modelID, opts.BaseURL, testCase.wantBaseURL)
+		}
+		if opts.APIKey != testCase.wantAPIKey {
+			t.Errorf("ResolveModel(%q) apiKey = %q, want %q", testCase.modelID, opts.APIKey, testCase.wantAPIKey)
+		}
+	}
+
+	_, opts, err := catalog.ResolveModel("gpt-4o")
+	if err != nil {
+		t.Fatalf("ResolveModel(gpt-4o): %v", err)
+	}
+	if got := opts.Headers.Get("X-Tenant"); got != "bee" {
+		t.Errorf("extra header X-Tenant = %q, want bee", got)
+	}
+	opts.Headers.Set("X-Tenant", "mutated")
+	_, again, err := catalog.ResolveModel("gpt-4o")
+	if err != nil {
+		t.Fatalf("ResolveModel(gpt-4o) second call: %v", err)
+	}
+	if got := again.Headers.Get("X-Tenant"); got != "bee" {
+		t.Errorf("extra header after mutating a previous copy = %q, want bee", got)
+	}
+}
+
+func TestSubscriptionCatalogResolveModelQualifiedID(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	for _, plan := range []SubscriptionPlan{
+		{
+			ID:      "aaa-first",
+			Kind:    SubscriptionCustom,
+			BaseURL: "http://127.0.0.1:9001/v1",
+			Enabled: true,
+			Models:  []ModelDescriptor{{ID: "shared-model"}},
+		},
+		{
+			ID:      "zzz-second",
+			Kind:    SubscriptionCustom,
+			BaseURL: "http://127.0.0.1:9002/v1",
+			Enabled: true,
+			Models:  []ModelDescriptor{{ID: "shared-model"}},
+		},
+	} {
+		if err := catalog.Upsert(plan); err != nil {
+			t.Fatalf("Upsert(%s): %v", plan.ID, err)
+		}
+	}
+
+	model, opts, err := catalog.ResolveModel("shared-model")
+	if err != nil {
+		t.Fatalf("ResolveModel(shared-model): %v", err)
+	}
+	if model.PlanID != "aaa-first" || opts.BaseURL != "http://127.0.0.1:9001/v1" {
+		t.Errorf("unqualified resolve = %q/%q, want the first enabled plan in ID order", model.PlanID, opts.BaseURL)
+	}
+
+	model, opts, err = catalog.ResolveModel("zzz-second/shared-model")
+	if err != nil {
+		t.Fatalf("ResolveModel(zzz-second/shared-model): %v", err)
+	}
+	if model.PlanID != "zzz-second" || opts.BaseURL != "http://127.0.0.1:9002/v1" {
+		t.Errorf("qualified resolve = %q/%q, want the named plan", model.PlanID, opts.BaseURL)
+	}
+
+	if _, _, err := catalog.ResolveModel("unknown-plan/shared-model"); !errors.Is(err, ErrUnknownModel) {
+		t.Errorf("ResolveModel(unknown-plan/shared-model) error = %v, want ErrUnknownModel", err)
+	}
+}
+
+func TestSubscriptionCatalogResolveModelErrors(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	for _, plan := range []SubscriptionPlan{
+		{ID: "disabled-plan", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:9003/v1", Enabled: false, Models: []ModelDescriptor{{ID: "disabled-model"}}},
+		{ID: "enabled-plan", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:9004/v1", Enabled: true, Models: []ModelDescriptor{{ID: "enabled-model"}}},
+	} {
+		if err := catalog.Upsert(plan); err != nil {
+			t.Fatalf("Upsert(%s): %v", plan.ID, err)
+		}
+	}
+
+	for _, modelID := range []string{"missing-model", "disabled-model", " ", "disabled-plan/disabled-model"} {
+		if _, _, err := catalog.ResolveModel(modelID); !errors.Is(err, ErrUnknownModel) {
+			t.Errorf("ResolveModel(%q) error = %v, want ErrUnknownModel", modelID, err)
+		}
+	}
+
+	var nilCatalog *SubscriptionCatalog
+	if _, _, err := nilCatalog.ResolveModel("enabled-model"); !errors.Is(err, ErrUnknownModel) {
+		t.Errorf("nil catalog ResolveModel error = %v, want ErrUnknownModel", err)
+	}
+}
+
+func TestSubscriptionCatalogPlansAndModels(t *testing.T) {
+	t.Parallel()
+
+	catalog := &SubscriptionCatalog{}
+	for _, plan := range []SubscriptionPlan{
+		{ID: "b-plan", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:9011/v1", Enabled: true, Models: []ModelDescriptor{{ID: "m1"}, {ID: "m2"}}},
+		{ID: "a-plan", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:9012/v1", Enabled: true, Models: []ModelDescriptor{{ID: "m1"}, {ID: "m3"}}},
+		{ID: "c-plan", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:9013/v1", Enabled: false, Models: []ModelDescriptor{{ID: "m9"}}},
+	} {
+		if err := catalog.Upsert(plan); err != nil {
+			t.Fatalf("Upsert(%s): %v", plan.ID, err)
+		}
+	}
+
+	plans := catalog.Plans()
+	if len(plans) != 3 {
+		t.Fatalf("Plans() = %d plans, want 3 including the disabled one", len(plans))
+	}
+	for index, want := range []string{"a-plan", "b-plan", "c-plan"} {
+		if plans[index].ID != want {
+			t.Errorf("Plans()[%d].ID = %q, want %q", index, plans[index].ID, want)
+		}
+	}
+	plans[0].Models[0].DisplayName = "mutated"
+	if plan, ok := catalog.Plan("a-plan"); ok {
+		if plan.Models[0].DisplayName == "mutated" {
+			t.Error("Plans() aliases the stored plan; mutating the copy changed the catalog")
+		}
+	} else {
+		t.Fatal("Plan(a-plan) missing after Plans()")
+	}
+
+	models := catalog.Models()
+	wantOrder := []struct {
+		id     string
+		planID string
+	}{
+		{"m1", "a-plan"},
+		{"m3", "a-plan"},
+		{"m2", "b-plan"},
+	}
+	if len(models) != len(wantOrder) {
+		t.Fatalf("Models() = %d models, want %d enabled models", len(models), len(wantOrder))
+	}
+	for index, want := range wantOrder {
+		if models[index].ID != want.id || models[index].PlanID != want.planID {
+			t.Errorf("Models()[%d] = %q/%q, want %q/%q", index, models[index].ID, models[index].PlanID, want.id, want.planID)
+		}
+	}
+}
+
+func TestSubscriptionCatalogRemove(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI, APIKey: "sk-test", Models: []ModelDescriptor{{ID: "gpt-4o"}}}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if err := catalog.Remove("openai-main"); err != nil {
+		t.Fatalf("Remove(openai-main): %v", err)
+	}
+	if len(catalog.Plans()) != 0 {
+		t.Errorf("Plans() = %d, want 0 after Remove", len(catalog.Plans()))
+	}
+	if err := catalog.Remove("openai-main"); !errors.Is(err, ErrUnknownSubscription) {
+		t.Errorf("Remove(missing) error = %v, want ErrUnknownSubscription", err)
+	}
+	var nilCatalog *SubscriptionCatalog
+	if err := nilCatalog.Remove("openai-main"); !errors.Is(err, ErrUnknownSubscription) {
+		t.Errorf("nil catalog Remove error = %v, want ErrUnknownSubscription", err)
+	}
+}
+
+func TestSubscriptionCatalogImportJSON(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		document string
+		check    func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan)
+	}{
+		{
+			name: "single plan object",
+			document: `{
+				"id": "openai-main",
+				"name": "OpenAI Token Plan",
+				"kind": "openai",
+				"apiKey": "sk-openai",
+				"models": ["gpt-4o", {"id": "o3", "displayName": "o3 mini", "contextWindow": 200000, "supportsThinking": true}]
+			}`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 1 {
+					t.Fatalf("imported = %d plans, want 1", len(imported))
+				}
+				plan := imported[0]
+				if !plan.Enabled {
+					t.Error("Enabled = false, want imported plans enabled by default")
+				}
+				if plan.Name != "OpenAI Token Plan" || plan.BaseURL != defaultOpenAIBaseURL {
+					t.Errorf("plan = %q/%q, want the imported name and the OpenAI default endpoint", plan.Name, plan.BaseURL)
+				}
+				if len(plan.Models) != 2 {
+					t.Fatalf("models = %d, want 2", len(plan.Models))
+				}
+				second := plan.Models[1]
+				if second.ID != "o3" || second.DisplayName != "o3 mini" || second.ContextWindow != 200000 || !second.SupportsThinking {
+					t.Errorf("model 1 = %+v, want o3 with its declared metadata", second)
+				}
+			},
+		},
+		{
+			name: "plan array with several vendors",
+			document: `[
+				{"id": "openai-main", "kind": "openai", "apiKey": "sk-openai", "models": ["gpt-4o"]},
+				{"id": "anthropic-main", "kind": "anthropic", "apiKey": "sk-ant", "models": ["claude-sonnet-4-5"]},
+				{"id": "gemini-main", "kind": "gemini", "apiKey": "gem", "models": ["gemini-2.5-pro"]}
+			]`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 3 {
+					t.Fatalf("imported = %d plans, want 3", len(imported))
+				}
+				for _, testCase := range []struct {
+					modelID    string
+					want       Provider
+					wantAPIKey string
+				}{
+					{"gpt-4o", ProviderOpenAI, "sk-openai"},
+					{"claude-sonnet-4-5", ProviderAnthropic, "sk-ant"},
+					{"gemini-2.5-pro", ProviderGemini, "gem"},
+				} {
+					_, opts, err := catalog.ResolveModel(testCase.modelID)
+					if err != nil {
+						t.Fatalf("ResolveModel(%q): %v", testCase.modelID, err)
+					}
+					if opts.Provider != testCase.want || opts.APIKey != testCase.wantAPIKey {
+						t.Errorf("ResolveModel(%q) = %q/%q, want %q/%q", testCase.modelID, opts.Provider, opts.APIKey, testCase.want, testCase.wantAPIKey)
+					}
+				}
+			},
+		},
+		{
+			name: "subscriptions wrapper",
+			document: `{"subscriptions": [
+				{"id": "openrouter-main", "kind": "openrouter", "apiKey": "or-key", "models": ["anthropic/claude-sonnet-4.5"]}
+			]}`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 1 {
+					t.Fatalf("imported = %d plans, want 1", len(imported))
+				}
+				_, opts, err := catalog.ResolveModel("anthropic/claude-sonnet-4.5")
+				if err != nil {
+					t.Fatalf("ResolveModel: %v", err)
+				}
+				if opts.BaseURL != defaultOpenRouterBaseURL || opts.APIKey != "or-key" {
+					t.Errorf("resolved options = %q/%q, want the OpenRouter default endpoint", opts.BaseURL, opts.APIKey)
+				}
+			},
+		},
+		{
+			name: "magpie gateway configuration",
+			document: `{
+				"baseUrl": "https://magpie.example/v1",
+				"apiKey": "magpie-key",
+				"models": ["group/workbee", {"id": "gpt-4o-mini", "contextWindow": 128000}]
+			}`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 1 {
+					t.Fatalf("imported = %d plans, want 1", len(imported))
+				}
+				plan := imported[0]
+				if plan.ID != "magpie-magpie.example" {
+					t.Errorf("ID = %q, want magpie-magpie.example", plan.ID)
+				}
+				if plan.Kind != SubscriptionMagpie || plan.WireProtocol != ProviderOpenAI {
+					t.Errorf("kind = %q/%q, want the Magpie gateway on the OpenAI protocol", plan.Kind, plan.WireProtocol)
+				}
+				if plan.BaseURL != "https://magpie.example/v1" || plan.APIKey != "magpie-key" {
+					t.Errorf("endpoint = %q/%q, want the configured gateway", plan.BaseURL, plan.APIKey)
+				}
+				model, opts, err := catalog.ResolveModel("group/workbee")
+				if err != nil {
+					t.Fatalf("ResolveModel(group/workbee): %v", err)
+				}
+				if !model.IsGroup || model.Kind != SubscriptionMagpie {
+					t.Errorf("group model = %+v, want a Magpie group descriptor", model)
+				}
+				if opts.BaseURL != "https://magpie.example/v1" || opts.APIKey != "magpie-key" {
+					t.Errorf("group model options = %+v, want the gateway endpoint and key", opts)
+				}
+				minimodel, _, err := catalog.ResolveModel("gpt-4o-mini")
+				if err != nil {
+					t.Fatalf("ResolveModel(gpt-4o-mini): %v", err)
+				}
+				if minimodel.ContextWindow != 128000 {
+					t.Errorf("gpt-4o-mini context window = %d, want 128000", minimodel.ContextWindow)
+				}
+			},
+		},
+		{
+			name: "snake case plan with header and keyed models",
+			document: `{
+				"id": "work-gateway",
+				"name": "Work Gateway",
+				"kind": "magpie",
+				"base_url": "https://gateway.example/v1/",
+				"api_key": "primary-key",
+				"token": "fallback-token",
+				"headers": {"X-Tenant": "bee"},
+				"models": {"group/workbee": {"displayName": "WorkBee"}, "gpt-4o": {}}
+			}`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 1 {
+					t.Fatalf("imported = %d plans, want 1", len(imported))
+				}
+				plan := imported[0]
+				if plan.BaseURL != "https://gateway.example/v1" {
+					t.Errorf("BaseURL = %q, want the trailing slash trimmed", plan.BaseURL)
+				}
+				if plan.APIKey != "primary-key" || plan.AccessToken != "fallback-token" {
+					t.Errorf("credentials = %q/%q, want the primary key with the token kept", plan.APIKey, plan.AccessToken)
+				}
+				if got := plan.ExtraHeaders.Get("X-Tenant"); got != "bee" {
+					t.Errorf("ExtraHeaders X-Tenant = %q, want bee", got)
+				}
+				if len(plan.Models) != 2 {
+					t.Fatalf("models = %d, want 2", len(plan.Models))
+				}
+				if plan.Models[0].ID != "gpt-4o" || plan.Models[1].ID != "group/workbee" {
+					t.Errorf("models = %q/%q, want the keyed models in sorted order", plan.Models[0].ID, plan.Models[1].ID)
+				}
+				if plan.Models[1].DisplayName != "WorkBee" || !plan.Models[1].IsGroup {
+					t.Errorf("group model = %+v, want the declared display name and the group marker", plan.Models[1])
+				}
+			},
+		},
+		{
+			name: "custom endpoint with token and disabled flag",
+			document: `[
+				{"id": "custom-local", "kind": "custom", "baseUrl": "http://127.0.0.1:8080/v1", "models": ["local-model"]},
+				{"id": "retired-plan", "kind": "openai", "apiKey": "sk-old", "enabled": false, "models": ["gpt-3.5-turbo"]}
+			]`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 2 {
+					t.Fatalf("imported = %d plans, want 2", len(imported))
+				}
+				if !imported[0].Enabled {
+					t.Error("custom-local Enabled = false, want true")
+				}
+				if imported[1].Enabled {
+					t.Error("retired-plan Enabled = true, want false")
+				}
+				model, opts, err := catalog.ResolveModel("local-model")
+				if err != nil {
+					t.Fatalf("ResolveModel(local-model): %v", err)
+				}
+				if opts.BaseURL != "http://127.0.0.1:8080/v1" || opts.APIKey != "" {
+					t.Errorf("custom options = %q/%q, want the local endpoint without a credential", opts.BaseURL, opts.APIKey)
+				}
+				if model.PlanID != "custom-local" {
+					t.Errorf("model plan = %q, want custom-local", model.PlanID)
+				}
+				if _, _, err := catalog.ResolveModel("gpt-3.5-turbo"); !errors.Is(err, ErrUnknownModel) {
+					t.Errorf("ResolveModel of a disabled plan model error = %v, want ErrUnknownModel", err)
+				}
+			},
+		},
+		{
+			name:     "vendor kind alias",
+			document: `{"id": "compat", "kind": "openai-compatible", "baseUrl": "http://127.0.0.1:9500/v1", "apiKey": "k", "models": ["local-model"]}`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 1 {
+					t.Fatalf("imported = %d plans, want 1", len(imported))
+				}
+				if imported[0].Kind != SubscriptionCustom || imported[0].WireProtocol != ProviderOpenAI {
+					t.Errorf("plan = %q/%q, want the openai-compatible alias read as an OpenAI protocol custom plan", imported[0].Kind, imported[0].WireProtocol)
+				}
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			catalog := NewSubscriptionCatalog()
+			imported, err := catalog.ImportJSON([]byte(testCase.document))
+			if err != nil {
+				t.Fatalf("ImportJSON: %v", err)
+			}
+			testCase.check(t, catalog, imported)
+		})
+	}
+}
+
+func TestSubscriptionCatalogImportJSONRejectsInvalidDocument(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		document string
+		want     string
+	}{
+		{name: "empty", document: "  ", want: "empty subscription document"},
+		{name: "scalar", document: `"openai-main"`, want: "json object or array"},
+		{name: "truncated object", document: `{"id":`, want: "decode json object"},
+		{name: "empty array", document: `[]`, want: "declares no subscriptions"},
+		{name: "unsupported kind", document: `[{"id": "bedrock-main", "kind": "bedrock", "apiKey": "aws"}]`, want: "unsupported kind"},
+		{name: "unsupported wire protocol", document: `{"id": "grpc-main", "kind": "custom", "wireProtocol": "grpc", "baseUrl": "http://127.0.0.1:8080/v1"}`, want: "unsupported wire protocol"},
+		{name: "models not a list", document: `{"id": "openai-main", "kind": "openai", "apiKey": "sk", "models": 7}`, want: "models must be an array or object"},
+		{name: "model entry not a string or object", document: `{"id": "openai-main", "kind": "openai", "apiKey": "sk", "models": [7]}`, want: "model entries must be strings or objects"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			catalog := NewSubscriptionCatalog()
+			if _, err := catalog.ImportJSON([]byte(testCase.document)); err == nil {
+				t.Fatal("ImportJSON error = nil, want a rejection")
+			} else if !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("ImportJSON error = %q, want it to mention %q", err, testCase.want)
+			}
+		})
+	}
+
+	t.Run("atomic validation", func(t *testing.T) {
+		t.Parallel()
+		catalog := NewSubscriptionCatalog()
+		document := `{"subscriptions": [
+			{"id": "openai-main", "kind": "openai", "apiKey": "sk", "models": ["gpt-4o"]},
+			{"id": "broken-plan", "kind": "magpie", "apiKey": "key"}
+		]}`
+		if _, err := catalog.ImportJSON([]byte(document)); !errors.Is(err, ErrInvalidSubscription) {
+			t.Fatalf("ImportJSON error = %v, want ErrInvalidSubscription", err)
+		}
+		if plans := catalog.Plans(); len(plans) != 0 {
+			t.Errorf("Plans() = %d, want an untouched catalog after a rejected document", len(plans))
+		}
+	})
+
+	t.Run("nil catalog", func(t *testing.T) {
+		t.Parallel()
+		var nilCatalog *SubscriptionCatalog
+		if _, err := nilCatalog.ImportJSON([]byte(`{"id": "openai-main", "kind": "openai", "apiKey": "sk"}`)); !errors.Is(err, ErrInvalidSubscription) {
+			t.Errorf("nil catalog ImportJSON error = %v, want ErrInvalidSubscription", err)
+		}
+	})
+}
+
+// modelListServer serves a model list at /v1/models and records every request.
+type modelListServer struct {
+	server  *httptest.Server
+	mu      sync.Mutex
+	paths   []string
+	headers []http.Header
+}
+
+// newModelListServer starts a server that answers path with status and body.
+func newModelListServer(t *testing.T, path string, status int, body string) *modelListServer {
+	t.Helper()
+	fake := &modelListServer{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		fake.paths = append(fake.paths, r.URL.Path)
+		fake.headers = append(fake.headers, r.Header.Clone())
+		fake.mu.Unlock()
+		if r.URL.Path != path {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+// requestedPaths returns the paths the server answered, in order.
+func (f *modelListServer) requestedPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.paths...)
+}
+
+// requestHeaders returns the headers of every answered request, in order.
+func (f *modelListServer) requestHeaders() []http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]http.Header(nil), f.headers...)
+}
+
+func TestSubscriptionCatalogDiscoverModels(t *testing.T) {
+	t.Parallel()
+
+	const modelsBody = `{"object":"list","data":[
+		{"id": "group/workbee", "object": "model"},
+		{"id": "gpt-4o-mini", "object": "model", "context_window": 128000, "thinking": true},
+		{"id": "gpt-4o-mini", "object": "model"}
+	]}`
+	fake := newModelListServer(t, "/v1/models", http.StatusOK, modelsBody)
+
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "magpie-main",
+		Kind:    SubscriptionMagpie,
+		BaseURL: fake.server.URL,
+		APIKey:  "magpie-key",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "declared-model"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	discovered, err := catalog.DiscoverModels(context.Background(), "magpie-main", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+
+	paths := fake.requestedPaths()
+	if len(paths) != 2 || paths[0] != "/models" || paths[1] != "/v1/models" {
+		t.Fatalf("requested paths = %v, want the /models probe followed by the /v1/models fallback", paths)
+	}
+	for _, header := range fake.requestHeaders() {
+		if got := header.Get("Authorization"); got != "Bearer magpie-key" {
+			t.Errorf("Authorization = %q, want the plan bearer token", got)
+		}
+		if got := header.Get("Accept"); got != "application/json" {
+			t.Errorf("Accept = %q, want application/json", got)
+		}
+	}
+
+	wantIDs := []string{"declared-model", "group/workbee", "gpt-4o-mini"}
+	if len(discovered) != len(wantIDs) {
+		t.Fatalf("discovered = %d models, want %d", len(discovered), len(wantIDs))
+	}
+	for index, want := range wantIDs {
+		if discovered[index].ID != want {
+			t.Fatalf("discovered[%d] = %q, want %q", index, discovered[index].ID, want)
+		}
+	}
+	group := discovered[1]
+	if !group.IsGroup {
+		t.Error("group/workbee IsGroup = false, want true")
+	}
+	if group.PlanID != "magpie-main" || group.PlanName != "magpie-main" || group.Kind != SubscriptionMagpie || group.WireProtocol != ProviderOpenAI {
+		t.Errorf("group descriptor = %+v, want it filled from the owning plan", group)
+	}
+	mini := discovered[2]
+	if mini.ContextWindow != 128000 || !mini.SupportsThinking {
+		t.Errorf("gpt-4o-mini = %+v, want the discovered context window and thinking support", mini)
+	}
+
+	catalogPlan, ok := catalog.Plan("magpie-main")
+	if !ok {
+		t.Fatal("Plan(magpie-main) missing after discovery")
+	}
+	if len(catalogPlan.Models) != len(wantIDs) {
+		t.Errorf("catalog models = %d, want the discovered list stored", len(catalogPlan.Models))
+	}
+	resolved, opts, err := catalog.ResolveModel("group/workbee")
+	if err != nil {
+		t.Fatalf("ResolveModel(group/workbee): %v", err)
+	}
+	if resolved.PlanID != "magpie-main" || opts.BaseURL != fake.server.URL || opts.APIKey != "magpie-key" {
+		t.Errorf("ResolveModel(group/workbee) = %+v/%+v, want the discovered Magpie model", resolved, opts)
+	}
+}
+
+func TestSubscriptionCatalogDiscoverModelsV1BaseURL(t *testing.T) {
+	t.Parallel()
+
+	fake := newModelListServer(t, "/v1/models", http.StatusOK, `{"models": ["group/workbee"]}`)
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "magpie-v1",
+		Kind:    SubscriptionMagpie,
+		BaseURL: fake.server.URL + "/v1",
+		APIKey:  "magpie-key",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	discovered, err := catalog.DiscoverModels(context.Background(), "magpie-v1", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].ID != "group/workbee" || !discovered[0].IsGroup {
+		t.Fatalf("discovered = %+v, want the single group/workbee model", discovered)
+	}
+	if paths := fake.requestedPaths(); len(paths) != 1 || paths[0] != "/v1/models" {
+		t.Errorf("requested paths = %v, want a single /v1/models request", paths)
+	}
+}
+
+func TestSubscriptionCatalogDiscoverModelsErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unknown plan", func(t *testing.T) {
+		t.Parallel()
+		catalog := NewSubscriptionCatalog()
+		if _, err := catalog.DiscoverModels(context.Background(), "missing-plan", nil); !errors.Is(err, ErrUnknownSubscription) {
+			t.Fatalf("DiscoverModels error = %v, want ErrUnknownSubscription", err)
+		}
+		if _, err := catalog.DiscoverModels(context.Background(), " ", nil); !errors.Is(err, ErrUnknownSubscription) {
+			t.Fatalf("DiscoverModels blank plan error = %v, want ErrUnknownSubscription", err)
+		}
+		var nilCatalog *SubscriptionCatalog
+		if _, err := nilCatalog.DiscoverModels(context.Background(), "magpie-main", nil); !errors.Is(err, ErrUnknownSubscription) {
+			t.Fatalf("nil catalog DiscoverModels error = %v, want ErrUnknownSubscription", err)
+		}
+	})
+
+	t.Run("server failure keeps the catalog", func(t *testing.T) {
+		t.Parallel()
+		fake := newModelListServer(t, "/v1/models", http.StatusUnauthorized, `{"error": {"message": "bad key", "type": "auth"}}`)
+		catalog := NewSubscriptionCatalog()
+		if err := catalog.Upsert(SubscriptionPlan{
+			ID:      "magpie-main",
+			Kind:    SubscriptionMagpie,
+			BaseURL: fake.server.URL,
+			APIKey:  "wrong-key",
+			Enabled: true,
+			Models:  []ModelDescriptor{{ID: "declared-model"}},
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+
+		if _, err := catalog.DiscoverModels(context.Background(), "magpie-main", fake.server.Client()); err == nil {
+			t.Fatal("DiscoverModels error = nil, want the server failure")
+		} else if !strings.Contains(err.Error(), "status 401") {
+			t.Fatalf("DiscoverModels error = %q, want it to mention status 401", err)
+		}
+		plan, ok := catalog.Plan("magpie-main")
+		if !ok || len(plan.Models) != 1 || plan.Models[0].ID != "declared-model" {
+			t.Errorf("plan models = %+v, want the declared model untouched after a failed discovery", plan.Models)
+		}
+	})
+
+	t.Run("malformed model list", func(t *testing.T) {
+		t.Parallel()
+		fake := newModelListServer(t, "/v1/models", http.StatusOK, `{"data": 7}`)
+		catalog := NewSubscriptionCatalog()
+		if err := catalog.Upsert(SubscriptionPlan{
+			ID:      "magpie-main",
+			Kind:    SubscriptionMagpie,
+			BaseURL: fake.server.URL,
+			APIKey:  "magpie-key",
+			Enabled: true,
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		if _, err := catalog.DiscoverModels(context.Background(), "magpie-main", fake.server.Client()); err == nil {
+			t.Fatal("DiscoverModels error = nil, want a decode failure")
+		}
+	})
+
+	t.Run("cancelled context", func(t *testing.T) {
+		t.Parallel()
+		fake := newModelListServer(t, "/v1/models", http.StatusOK, `{"data": []}`)
+		catalog := NewSubscriptionCatalog()
+		if err := catalog.Upsert(SubscriptionPlan{
+			ID:      "magpie-main",
+			Kind:    SubscriptionMagpie,
+			BaseURL: fake.server.URL,
+			APIKey:  "magpie-key",
+			Enabled: true,
+		}); err != nil {
+			t.Fatalf("Upsert: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := catalog.DiscoverModels(ctx, "magpie-main", fake.server.Client()); err == nil {
+			t.Fatal("DiscoverModels error = nil, want the cancellation error")
+		}
+	})
+}
+
+func TestSubscriptionCatalogClientForModel(t *testing.T) {
+	t.Parallel()
+
+	server, captured := captureServer(t, []string{
+		dataFrame(`{"choices":[{"index":0,"delta":{"content":"Hello"}}]}`),
+		dataFrame(`{"choices":[{"index":0,"delta":{"content":" from Magpie"},"finish_reason":"stop"}]}`),
+		dataFrame("[DONE]"),
+	})
+
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:           "magpie-main",
+		Kind:         SubscriptionMagpie,
+		BaseURL:      server.URL + "/v1",
+		APIKey:       "magpie-key",
+		ExtraHeaders: http.Header{"X-Tenant": []string{"bee"}},
+		Enabled:      true,
+		Models:       []ModelDescriptor{{ID: "group/workbee"}, {ID: "gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	client, model, err := catalog.ClientForModel("group/workbee", server.Client())
+	if err != nil {
+		t.Fatalf("ClientForModel: %v", err)
+	}
+	if model.ID != "group/workbee" || !model.IsGroup {
+		t.Errorf("model = %+v, want the group/workbee descriptor", model)
+	}
+	if client.Provider() != ProviderOpenAI {
+		t.Errorf("client provider = %q, want %q", client.Provider(), ProviderOpenAI)
+	}
+
+	events := streamEvents(t, client, StreamRequest{
+		Model:    model.ID,
+		Messages: []Message{TextMessage(RoleUser, "say hello")},
+	})
+	if got := textOf(events); got != "Hello from Magpie" {
+		t.Errorf("text = %q, want %q", got, "Hello from Magpie")
+	}
+
+	request := <-captured
+	if request.Path != "/v1/chat/completions" {
+		t.Errorf("path = %q, want /v1/chat/completions", request.Path)
+	}
+	if got := request.Headers.Get("Authorization"); got != "Bearer magpie-key" {
+		t.Errorf("Authorization = %q, want the plan bearer token", got)
+	}
+	if got := request.Headers.Get("X-Tenant"); got != "bee" {
+		t.Errorf("X-Tenant = %q, want the plan extra header", got)
+	}
+	var body openAIRequest
+	if err := json.Unmarshal(request.Body, &body); err != nil {
+		t.Fatalf("decode request body: %v", err)
+	}
+	if body.Model != "group/workbee" {
+		t.Errorf("request model = %q, want group/workbee", body.Model)
+	}
+
+	if _, _, err := catalog.ClientForModel("missing-model", server.Client()); !errors.Is(err, ErrUnknownModel) {
+		t.Errorf("ClientForModel(missing-model) error = %v, want ErrUnknownModel", err)
+	}
+}
+
+func TestSubscriptionCatalogConcurrentUse(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:           "openai-main",
+		Kind:         SubscriptionOpenAI,
+		APIKey:       "sk-openai",
+		ExtraHeaders: http.Header{"X-Seed": []string{"1"}},
+		Enabled:      true,
+		Models:       []ModelDescriptor{{ID: "gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for round := 0; round < 25; round++ {
+				if err := catalog.Upsert(SubscriptionPlan{
+					ID:           "openai-main",
+					Kind:         SubscriptionOpenAI,
+					APIKey:       "sk-openai",
+					ExtraHeaders: http.Header{"X-Seed": []string{"1"}},
+					Enabled:      true,
+					Models:       []ModelDescriptor{{ID: "gpt-4o"}},
+				}); err != nil {
+					t.Errorf("Upsert: %v", err)
+					return
+				}
+				_ = catalog.Plans()
+				_ = catalog.Models()
+				if _, _, err := catalog.ResolveModel("gpt-4o"); err != nil {
+					t.Errorf("ResolveModel: %v", err)
+					return
+				}
+				if plan, ok := catalog.Plan("openai-main"); ok {
+					plan.Models[0].DisplayName = "mutated"
+					plan.ExtraHeaders.Set("X-Race", "1")
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
+
+	for _, model := range catalog.Models() {
+		if model.DisplayName == "mutated" {
+			t.Errorf("model %q display name = %q, want the stored name; copies must not alias the catalog", model.ID, model.DisplayName)
+		}
+	}
+	if plan, ok := catalog.Plan("openai-main"); ok && plan.ExtraHeaders.Get("X-Race") != "" {
+		t.Error("extra headers leaked from a caller copy into the catalog")
+	}
+}
+
+func TestSubscriptionCatalogReviewRegressions(t *testing.T) {
+	t.Parallel()
+
+	// 1. Exact OpenRouter slash-ID match beats planID/modelID shorthand.
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openai",
+		Kind:    SubscriptionOpenAI,
+		APIKey:  "sk-openai",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert openai: %v", err)
+	}
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openrouter",
+		Kind:    SubscriptionOpenRouter,
+		APIKey:  "sk-openrouter",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "openai/gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert openrouter: %v", err)
+	}
+	resolved, opts, err := catalog.ResolveModel("openai/gpt-4o")
+	if err != nil {
+		t.Fatalf("ResolveModel(openai/gpt-4o): %v", err)
+	}
+	if resolved.PlanID != "openrouter" || opts.APIKey != "sk-openrouter" {
+		t.Fatalf("ResolveModel(openai/gpt-4o) routed to %+v / key=%q, want openrouter", resolved, opts.APIKey)
+	}
+
+	// 2. Gemini discovery strips "models/" prefix, maps inputTokenLimit, and preserves multi-value ExtraHeaders.
+	fake := newModelListServer(t, "/v1beta/models", http.StatusOK,
+		`{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1048576}]}`)
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:           "gemini-main",
+		Kind:         SubscriptionGemini,
+		BaseURL:      fake.server.URL + "/v1beta",
+		APIKey:       "gk-test",
+		ExtraHeaders: http.Header{"X-Tag": []string{"first", "second"}},
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("Upsert gemini: %v", err)
+	}
+	discovered, err := catalog.DiscoverModels(context.Background(), "gemini-main", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels(gemini-main): %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].ID != "gemini-2.5-pro" || discovered[0].ContextWindow != 1048576 {
+		t.Fatalf("gemini discovered = %+v, want ID=gemini-2.5-pro ContextWindow=1048576", discovered)
+	}
+	hdrs := fake.requestHeaders()
+	if len(hdrs) != 1 || len(hdrs[0].Values("X-Tag")) != 2 {
+		t.Fatalf("multi-value ExtraHeaders = %v, want both values preserved", hdrs)
+	}
+}
