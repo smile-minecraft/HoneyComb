@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -189,14 +190,46 @@ func TestStudioNotificationsCountIntoTheBadge(t *testing.T) {
 	}
 }
 
-// TestStudioBotsAndUsage pins bot.list offline and usage.report then get.
-func TestStudioBotsAndUsage(t *testing.T) {
+// TestStudioBotListIsEmptyOnACleanDataDirectory pins the zero default bots
+// rule: a data directory with no bot adapter configured serves no bot at all,
+// and the answer is an empty JSON array instead of null.
+func TestStudioBotListIsEmptyOnACleanDataDirectory(t *testing.T) {
 	started := startTestDaemon(t, nil)
+	raw, err := started.client.Call(testContext(t), client.MethodBotList, nil)
+	if err != nil {
+		t.Fatalf("bot.list error = %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "[]" {
+		t.Fatalf("bot.list = %s, want an empty array", got)
+	}
+}
+
+// TestStudioBotListReportsEveryServedDomain pins bot.list when an adapter is
+// mounted: the domain it serves is reported online with that adapter and no
+// other domain is invented.
+func TestStudioBotListReportsEveryServedDomain(t *testing.T) {
+	adapter := &fakeAdapter{name: bot.AdapterDiscord, domains: []bot.Domain{bot.DomainWork}}
+	botGateway, err := bot.NewGateway(bot.GatewayConfig{Adapters: []bot.BotAdapter{adapter}})
+	if err != nil {
+		t.Fatalf("bot.NewGateway() error = %v", err)
+	}
+	started := startTestDaemon(t, func(cfg *Config) { cfg.Bot = botGateway })
 	var bots []client.BotInfo
 	call(t, started, client.MethodBotList, nil, &bots)
-	if len(bots) != 3 || bots[0].Online || bots[0].Adapters == nil {
-		t.Fatalf("bot.list = %+v, want three offline domain bots", bots)
+	if len(bots) != 1 {
+		t.Fatalf("bot.list = %+v, want only the domain the adapter serves", bots)
 	}
+	if bots[0].Domain != string(bot.DomainWork) || !bots[0].Online {
+		t.Fatalf("bot.list = %+v, want the work bot online", bots[0])
+	}
+	if len(bots[0].Adapters) != 1 || bots[0].Adapters[0] != bot.AdapterDiscord {
+		t.Fatalf("bot.list adapters = %+v, want the mounted discord adapter", bots[0].Adapters)
+	}
+}
+
+// TestStudioBotsAndUsage pins bot.list and usage.report then get.
+func TestStudioBotsAndUsage(t *testing.T) {
+	started := startTestDaemon(t, nil)
 	if _, err := started.client.Call(testContext(t), client.MethodUsageGet, map[string]string{"sessionId": "s1"}); rpcCode(err) != codeNotFound {
 		t.Fatalf("usage.get before a report error = %v", err)
 	}
