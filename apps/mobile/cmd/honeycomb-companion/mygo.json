@@ -1,0 +1,17 @@
+{
+  "name": "HoneyComb",
+  "slug": "honeycomb-companion",
+  "identifier": "tw.smile-lab.honeycomb.companion",
+  "version": "0.1.0",
+  "out": "build",
+  "ios": {
+    "minimumSystemVersion": "17.0",
+    "orientations": ["portrait"],
+    "launchScreen": { "background": "#1A1726" }
+  },
+  "android": {
+    "minSdk": 26,
+    "splash": "#1A1726",
+    "splashDark": "#1A1726"
+  }
+}

@@ -113,14 +113,16 @@ type Daemon struct {
 	cfg Config
 	now func() time.Time
 
-	settings   *settingsStore
-	events     *gateway.MemoryEventSource
-	readModels *gateway.ReadModelStore
-	pairing    *gateway.PairingManager
-	pty        *hpty.Manager
-	plugins    *plugins.Host
-	rt         *runtime.Runtime
-	bots       *bot.Gateway
+	settings      *settingsStore
+	sessions      *sessionStore
+	notifications *notificationFeed
+	events        *gateway.MemoryEventSource
+	readModels    *gateway.ReadModelStore
+	pairing       *gateway.PairingManager
+	pty           *hpty.Manager
+	plugins       *plugins.Host
+	rt            *runtime.Runtime
+	bots          *bot.Gateway
 
 	local  *gateway.Server
 	remote *gateway.Server
@@ -156,6 +158,10 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	sessions, err := loadSessions(filepath.Join(normalized.DataDir, sessionsFileName), normalized.Now)
+	if err != nil {
+		return nil, err
+	}
 	host, err := plugins.NewHost(plugins.Options{
 		UserRoot: filepath.Join(normalized.DataDir, pluginsDirName),
 	})
@@ -164,11 +170,13 @@ func New(cfg Config) (*Daemon, error) {
 	}
 
 	d := &Daemon{
-		cfg:        normalized,
-		now:        normalized.Now,
-		settings:   settings,
-		events:     gateway.NewMemoryEventSource(),
-		readModels: gateway.NewReadModelStore(),
+		cfg:           normalized,
+		now:           normalized.Now,
+		settings:      settings,
+		sessions:      sessions,
+		notifications: newNotificationFeed(normalized.Now),
+		events:        gateway.NewMemoryEventSource(),
+		readModels:    gateway.NewReadModelStore(),
 		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
 			Now: normalized.Now,
 		}),

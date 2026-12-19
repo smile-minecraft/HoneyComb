@@ -503,3 +503,23 @@ func (c *Controller) SearchField() SearchField {
 	}
 	return field
 }
+
+// Reload replaces the sessions, bots and plugin channels, as when honeycombd
+// reports a new session or a plugin is enabled. The mode, the collapse state,
+// the search query and every selection that still exists survive the reload.
+func (c *Controller) Reload(cfg Config) error {
+	next, err := NewController(cfg)
+	if err != nil {
+		return err
+	}
+	c.overview = next.overview
+	c.plugins = next.plugins
+	c.sessions = next.sessions
+	c.bots = next.bots
+	for mode, id := range c.selection {
+		if _, ok := c.rowByIDInMode(id, mode); !ok {
+			delete(c.selection, mode)
+		}
+	}
+	return nil
+}

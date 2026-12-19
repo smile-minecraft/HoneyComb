@@ -1,0 +1,515 @@
+package studio
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
+)
+
+// Terminal geometry and style.
+const (
+	terminalFontSize = 12.5
+	terminalPadding  = 10
+)
+
+// terminalStyle is the monospace style of terminal cells.
+var terminalStyle = s.Of(s.Font("monospace"), s.FontSize(terminalFontSize), s.SingleLine(true))
+
+// Terminal statuses the pane shows.
+const (
+	termIdle        = "idle"
+	termConnecting  = "connecting"
+	termRunning     = "running"
+	termExited      = "exited"
+	termUnavailable = "unavailable"
+	termFailed      = "failed"
+)
+
+// terminalSession is the native terminal of the deck: a screen model fed by
+// a daemon pseudo-terminal, drawn cell by cell on a canvas, typed into
+// through the platform input methods so Chinese and other composed text
+// lands at the cursor.
+type terminalSession struct {
+	m      *Model
+	screen *workspace.Screen
+
+	mu       sync.Mutex
+	pty      *daemonlink.PTY
+	status   string
+	detail   string
+	exitCode int
+
+	// composing is the text an input method is composing at the cursor.
+	composing   string
+	composeAt   int
+	el          ui.Element
+	origin      ui.Point
+	cellW       float32
+	cellH       float32
+	cols, rows  int
+	scroll      int
+	pending     atomic.Bool
+	rev         *atomic.Uint64
+	statusRev   *ui.Signal[uint64]
+	sentResizes int
+}
+
+// newTerminal builds an idle terminal over an 80 by 24 screen.
+func newTerminal(m *Model) *terminalSession {
+	t := &terminalSession{m: m, status: termIdle, cols: 80, rows: 24, rev: &atomic.Uint64{}, statusRev: ui.NewSignal(uint64(0))}
+	t.screen = workspace.NewScreen(80, 24, func(answer []byte) { t.write(answer) })
+	return t
+}
+
+// Terminal reports the deck's terminal, creating it on first use.
+func (m *Model) Terminal() *terminalSession {
+	if m.term == nil {
+		m.term = newTerminal(m)
+	}
+	return m.term
+}
+
+// Screen reports the terminal's screen model.
+func (t *terminalSession) Screen() *workspace.Screen { return t.screen }
+
+// Status reports the terminal state and its detail.
+func (t *terminalSession) Status() (string, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status, t.detail
+}
+
+// Composing reports the text being composed at the cursor.
+func (t *terminalSession) Composing() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.composing
+}
+
+// setStatus records the terminal state.
+func (t *terminalSession) setStatus(status, detail string) {
+	t.mu.Lock()
+	t.status, t.detail = status, detail
+	t.mu.Unlock()
+}
+
+// start opens a shell on the daemon in the project root. A demo window has
+// no daemon and says so instead of faking a shell.
+func (t *terminalSession) start() {
+	status, _ := t.Status()
+	if status == termConnecting || status == termRunning {
+		return
+	}
+	m := t.m
+	if m.mode != ModeLive || m.live.link == nil {
+		t.setStatus(termUnavailable, "The native terminal runs shells through honeycombd. Start honeycombd and reopen Studio to get a live shell.")
+		return
+	}
+	t.setStatus(termConnecting, "Opening a shell through honeycombd")
+	link := m.live.link
+	root := m.ws.root
+	cols, rows := t.cols, t.rows
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{Dir: root, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+			Output: func(data []byte) {
+				_, _ = t.screen.Write(data)
+				t.changed()
+			},
+			Title: func(_ string) {
+				t.changed()
+			},
+			Exit: func(code int) {
+				t.mu.Lock()
+				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("Process exited with code %d", code)
+				t.pty = nil
+				t.mu.Unlock()
+				t.changed()
+			},
+		})
+		return func() {
+			if err != nil {
+				t.setStatus(termFailed, "Could not open a shell: "+err.Error())
+				m.refresh()
+				return
+			}
+			t.mu.Lock()
+			t.pty = pty
+			t.status, t.detail = termRunning, "Shell "+session.ID+" in "+displayRoot(root)
+			t.mu.Unlock()
+			m.refresh()
+		}
+	})
+}
+
+// displayRoot shortens a root for the status line.
+func displayRoot(root string) string {
+	if root == "" {
+		return "the daemon's directory"
+	}
+	return root
+}
+
+// changed asks the window to repaint the terminal, once per frame however
+// many output chunks arrive.
+func (t *terminalSession) changed() {
+	t.rev.Add(1)
+	post := t.m.post
+	if post == nil || !t.pending.CompareAndSwap(false, true) {
+		return
+	}
+	post(func() {
+		t.pending.Store(false)
+		t.statusRev.Set(t.statusRev.Peek() + 1)
+		t.el.Repaint()
+	})
+}
+
+// write sends bytes to the shell.
+func (t *terminalSession) write(data []byte) {
+	t.mu.Lock()
+	pty := t.pty
+	t.mu.Unlock()
+	if pty == nil || len(data) == 0 {
+		return
+	}
+	go func() { _ = pty.Write(data) }()
+}
+
+// close detaches from the shell.
+func (t *terminalSession) close() {
+	t.mu.Lock()
+	pty := t.pty
+	t.pty = nil
+	t.mu.Unlock()
+	if pty != nil {
+		_ = pty.Close()
+	}
+}
+
+// closeTerminal detaches the deck's terminal, if one was opened.
+func (m *Model) closeTerminal() {
+	if m.term != nil {
+		m.term.close()
+	}
+}
+
+// measure reads the monospace cell size once per theme or font change.
+func (t *terminalSession) measure(p *ui.Painter) {
+	if t.cellW > 0 {
+		return
+	}
+	layout := p.ShapeText("0123456789", terminalStyle, 0)
+	t.cellW = layout.Width / 10
+	t.cellH = float32(math.Ceil(float64(layout.Height) * 1.15))
+	if t.cellW <= 0 {
+		t.cellW, t.cellH = 7.5, 16
+	}
+}
+
+// fit resizes the screen and the shell to the pane, in cells.
+func (t *terminalSession) fit(r ui.Rect) {
+	if t.cellW <= 0 {
+		return
+	}
+	cols := int((r.W - 2*terminalPadding) / t.cellW)
+	rows := int((r.H - 2*terminalPadding) / t.cellH)
+	if cols < 10 || rows < 3 {
+		return
+	}
+	if cols == t.cols && rows == t.rows {
+		return
+	}
+	t.cols, t.rows = cols, rows
+	t.screen.Resize(cols, rows)
+	t.mu.Lock()
+	pty := t.pty
+	t.mu.Unlock()
+	if pty != nil {
+		t.sentResizes++
+		go func() { _ = pty.Resize(cols, rows) }()
+	}
+	if post := t.m.post; post != nil {
+		post(func() { t.statusRev.Set(t.statusRev.Peek() + 1) })
+	}
+}
+
+// paint draws the screen, the cursor and the composition.
+func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
+	pal := t.m.pal.Peek()
+	t.measure(p)
+	t.origin = ui.Point{X: r.X + terminalPadding, Y: r.Y + terminalPadding}
+	t.fit(r)
+	p.Fill(r, pal.Token("bgSurface"), 0)
+	rows := t.screen.View(t.scroll)
+	ox, oy := t.origin.X, t.origin.Y
+	for y, row := range rows {
+		top := oy + float32(y)*t.cellH
+		for _, span := range workspace.Spans(row) {
+			fg, bg := t.spanColors(pal, span)
+			x := ox + float32(span.Col)*t.cellW
+			if bg != nil {
+				p.Fill(ui.Rect{X: x, Y: top, W: float32(span.Width) * t.cellW, H: t.cellH}, *bg, 0)
+			}
+			text := strings.TrimRight(span.Text, " ")
+			if text == "" {
+				continue
+			}
+			st := terminalStyle
+			if span.Bold {
+				st = s.Of(terminalStyle, s.FontWeight(s.Bold))
+			}
+			p.Text(p.ShapeText(text, st, 0), x, top+1, fg)
+		}
+	}
+	cx, cy, visible := t.screen.Cursor()
+	composing := t.Composing()
+	if t.scroll == 0 && (visible || composing != "") {
+		x := ox + float32(cx)*t.cellW
+		top := oy + float32(cy)*t.cellH
+		if composing != "" {
+			width := float32(workspace.ColumnOf(composing, len([]rune(composing)))) * t.cellW
+			p.Fill(ui.Rect{X: x, Y: top, W: width, H: t.cellH}, pal.Token("bgElevated"), 2)
+			p.Text(p.ShapeText(composing, terminalStyle, 0), x, top+1, pal.Token("textPrimary"))
+			p.Fill(ui.Rect{X: x, Y: top + t.cellH - 2, W: width, H: 1.5}, pal.Token("accentHoney"), 0)
+		} else {
+			p.Fill(ui.Rect{X: x, Y: top, W: t.cellW, H: t.cellH}, pal.Token("accentHoney"), 1)
+		}
+	}
+}
+
+// spanColors resolves a span's colours on the active palette.
+func (t *terminalSession) spanColors(pal *Palette, span workspace.Span) (s.Color, *s.Color) {
+	fg := t.cellColor(pal, span.FG, "textPrimary")
+	var bg *s.Color
+	if span.BG != workspace.DefaultColor {
+		c := t.cellColor(pal, span.BG, "bgSurface")
+		bg = &c
+	}
+	if span.Inverse {
+		inverted := fg
+		background := pal.Token("bgSurface")
+		if bg != nil {
+			background = *bg
+		}
+		fg = background
+		bg = &inverted
+	}
+	return fg, bg
+}
+
+// cellColor maps a cell colour onto the palette: the sixteen ANSI colours
+// come from the theme, the 6x6x6 cube and grey ramp and true colours are
+// computed.
+func (t *terminalSession) cellColor(pal *Palette, value int32, fallback string) s.Color {
+	switch {
+	case value == workspace.DefaultColor:
+		return pal.Token(fallback)
+	case value&workspace.TrueColor != 0:
+		return s.RGBA(uint8(value>>16), uint8(value>>8), uint8(value), 1)
+	case value < 16:
+		return pal.ANSI(int(value))
+	case value < 232:
+		v := int(value) - 16
+		level := func(n int) uint8 {
+			if n == 0 {
+				return 0
+			}
+			return uint8(55 + n*40)
+		}
+		return s.RGBA(level(v/36), level((v/6)%6), level(v%6), 1)
+	default:
+		g := uint8(8 + (int(value)-232)*10)
+		return s.RGBA(g, g, g, 1)
+	}
+}
+
+// InsertText sends committed text, typed or composed, to the shell.
+func (t *terminalSession) InsertText(text string, _ bool, _, _ int) {
+	t.mu.Lock()
+	t.composing = ""
+	t.mu.Unlock()
+	t.scroll = 0
+	t.write([]byte(strings.ReplaceAll(text, "\n", "\r")))
+	t.el.Repaint()
+}
+
+// Compose shows what an input method composes at the cursor.
+func (t *terminalSession) Compose(text string, caret int, _ bool, _, _ int) {
+	t.mu.Lock()
+	t.composing, t.composeAt = text, caret
+	t.mu.Unlock()
+	t.el.Repaint()
+}
+
+// EndComposition drops the composition when the terminal loses the focus.
+func (t *terminalSession) EndComposition() {
+	t.mu.Lock()
+	t.composing = ""
+	t.mu.Unlock()
+	t.el.Repaint()
+}
+
+// TextInputState tells input methods where the cursor is, in the window, so
+// the candidate window opens at the terminal cursor.
+func (t *terminalSession) TextInputState() ui.TextInputState {
+	cx, cy, _ := t.screen.Cursor()
+	t.mu.Lock()
+	composing, at := t.composing, t.composeAt
+	t.mu.Unlock()
+	offset := 0
+	if composing != "" {
+		offset = workspace.ColumnOf(composing, at)
+	}
+	cellW, cellH := t.cellW, t.cellH
+	if cellW <= 0 {
+		cellW, cellH = 7.5, 16
+	}
+	caret := ui.Rect{X: t.origin.X + float32(cx+offset)*cellW, Y: t.origin.Y + float32(cy)*cellH, W: 1, H: cellH}
+	rows := t.screen.View(0)
+	line := ""
+	if cy < len(rows) {
+		line = workspace.RowText(rows[cy])
+	}
+	index := len([]rune(line))
+	return ui.TextInputState{Caret: caret, Text: line, Start: index, End: index}
+}
+
+// key sends the keys input methods do not type: Enter, arrows, editing keys
+// and control chords.
+func (t *terminalSession) key(k ui.KeyEvent) bool {
+	if t.Composing() != "" {
+		return false
+	}
+	name := ""
+	switch k.Key {
+	case ui.KeyEnter:
+		name = "enter"
+	case ui.KeyBackspace:
+		name = "backspace"
+	case ui.KeyTab:
+		name = "tab"
+	case ui.KeyEscape:
+		name = "escape"
+	case ui.KeyUp:
+		name = "up"
+	case ui.KeyDown:
+		name = "down"
+	case ui.KeyLeft:
+		name = "left"
+	case ui.KeyRight:
+		name = "right"
+	case ui.KeyHome:
+		name = "home"
+	case ui.KeyEnd:
+		name = "end"
+	case ui.KeyDelete:
+		name = "delete"
+	case ui.KeyPageUp:
+		if k.Mods&ui.Shift != 0 {
+			t.scrollBy(t.rows / 2)
+			return true
+		}
+		name = "pageup"
+	case ui.KeyPageDown:
+		if k.Mods&ui.Shift != 0 {
+			t.scrollBy(-t.rows / 2)
+			return true
+		}
+		name = "pagedown"
+	}
+	ctrl := k.Mods&ui.Ctrl != 0 && k.Mods&ui.Super == 0
+	if name == "" && ctrl && k.Key >= ui.KeyA && k.Key <= ui.KeyZ {
+		name = string(rune('a' + int(k.Key-ui.KeyA)))
+	}
+	data := workspace.KeyBytes(name, ctrl)
+	if data == nil {
+		return false
+	}
+	t.scroll = 0
+	t.write(data)
+	return true
+}
+
+// scrollBy moves the scrollback view.
+func (t *terminalSession) scrollBy(lines int) {
+	t.scroll += lines
+	if t.scroll < 0 {
+		t.scroll = 0
+	}
+	if max := t.screen.Scrollback(); t.scroll > max {
+		t.scroll = max
+	}
+	t.el.Repaint()
+}
+
+// terminalPane draws the native terminal: a status bar over a focusable
+// canvas that takes typed and composed text.
+func (m *Model) terminalPane() {
+	term := m.Terminal()
+	term.start()
+	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Text(func() string {
+			m.rev.Get()
+			term.statusRev.Get()
+			status, detail := term.Status()
+			title := term.screen.Title()
+			if title != "" && status == termRunning {
+				return title + "  " + detail
+			}
+			if detail == "" {
+				return status
+			}
+			return detail
+		}).Label("Terminal status").Style(metaText, s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Text(func() string {
+			m.rev.Get()
+			term.statusRev.Get()
+			cols, rows := term.screen.Size()
+			return fmt.Sprintf("%dx%d", cols, rows)
+		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
+		m.pill("Restart", func() bool { return false }, func() {
+			term.close()
+			term.setStatus(termIdle, "")
+			term.start()
+			m.refresh()
+		}).Label("Restart terminal")
+	})
+	el := ui.Box().Label("Terminal screen").Focusable().Role(ui.RoleTextField).Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Cursor(s.CursorText), s.Background(m.tok("bgSurface")),
+	)
+	term.el = el
+	el.TextClient(term).Draw(func(p *ui.Painter, r ui.Rect) {
+		term.rev.Load()
+		term.paint(p, r)
+	}).OnKey(term.key).OnPointer(func(e ui.PointerEvent) {
+		if e.Kind == ui.PointerPress {
+			el.Focus()
+		}
+	}).OnScroll(func(e ui.ScrollEvent) bool {
+		if term.cellH <= 0 {
+			return false
+		}
+		lines := int(e.DY / term.cellH)
+		if lines == 0 {
+			return true
+		}
+		term.scrollBy(lines)
+		return true
+	})
+	ui.Effect(func() {
+		m.pal.Get()
+		term.cellW = 0
+		el.Repaint()
+	})
+}

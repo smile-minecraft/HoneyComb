@@ -13,6 +13,9 @@ import (
 // ErrEmptyPayload reports an event whose payload is missing.
 var ErrEmptyPayload = errors.New("app: empty event payload")
 
+// ErrInvalidTheme reports a theme that was not built from a validated palette.
+var ErrInvalidTheme = errors.New("app: theme was not built by NewTheme")
+
 // Event kinds that the companion broker pushes to the mobile client.
 const (
 	// KindBadgeUpdated carries a protocol.NotificationBadgeState payload.
@@ -51,7 +54,24 @@ func NewController(theme Theme, now func() time.Time) *Controller {
 }
 
 // Theme returns the token resolver of the active theme.
-func (c *Controller) Theme() Theme { return c.theme }
+func (c *Controller) Theme() Theme {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.theme
+}
+
+// SetTheme switches the companion client to another validated theme, for
+// example after the operator picked a different VS Code theme on the desktop.
+// A zero Theme that was never built by NewTheme is rejected.
+func (c *Controller) SetTheme(theme Theme) error {
+	if theme.tokens == nil {
+		return ErrInvalidTheme
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.theme = theme
+	return nil
+}
 
 // ActiveTab returns the destination currently shown.
 func (c *Controller) ActiveTab() Tab {

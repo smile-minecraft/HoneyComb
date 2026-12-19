@@ -2,10 +2,22 @@
 
 # HoneyComb is a Go multi-module workspace: every module carries its own go.mod
 # and ships its own standalone binary. Each build below points GoReleaser at the
-# module directory that owns the entry point, so a single tag releases every
-# artifact while the modules keep independent version cadences. Releases resolve
-# the local pkg/protocol module through the workspace go.work file at the
-# repository root, which the go command discovers from each module directory.
+# module directory that owns the entry point, so a single root release tag (v*)
+# ships every artifact while independent Go submodules can also carry module-scoped
+# tags for standalone Go consumption:
+#   - hivework/v*   (standalone hivework module, builds with GOWORK=off)
+#   - workbee/v*    (standalone workbee module, builds with GOWORK=off)
+#   - honeycomb/v*  (honeycomb daemon, CLI, and client SDK module)
+#
+# Three-platform release flow (darwin/arm64, linux/amd64, windows/amd64, CGO_ENABLED=0):
+#   1. Local preflight: run `bash scripts/release-snapshot.sh` to run
+#      `goreleaser check`, build a snapshot into a temporary dist directory, and
+#      verify every binary, archive, and SHA-256 checksum without tagging or publishing.
+#   2. Release trigger: create and push an annotated tag only after explicit release
+#      approval; CI/GoReleaser drafts the GitHub Release with all 7 archives sets.
+#
+# Releases resolve the local pkg/protocol module through the workspace go.work
+# file at the repository root, which the go command discovers from each module dir.
 version: 2
 
 project_name: honeycomb
@@ -76,7 +88,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -102,7 +114,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -122,6 +134,32 @@ builds:
     dir: apps/desktop
     main: ./cmd/honeycomb-desktop
     binary: honeycomb-desktop
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
+  - id: honeycomb-studio
+    dir: apps/desktop
+    main: ./cmd/honeycomb-studio
+    binary: honeycomb-studio
     env:
       - CGO_ENABLED=0
     flags:
@@ -201,13 +239,19 @@ archives:
     name_template: "honeycomb-desktop_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     wrap_in_directory: true
 
+  - id: honeycomb-studio
+    ids:
+      - honeycomb-studio
+    name_template: "honeycomb-studio_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
   - id: honeycomb-mobile
     ids:
       - honeycomb-mobile
     name_template: "honeycomb-mobile_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     wrap_in_directory: true
 
-checksums:
+checksum:
   name_template: "honeycomb_{{ .Version }}_checksums.txt"
   algorithm: sha256
 

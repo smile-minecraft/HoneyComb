@@ -101,7 +101,7 @@ func (d *Daemon) registerMethods() error {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
-	return nil
+	return d.registerStudioMethods()
 }
 
 // handleHealth answers system.health.
@@ -156,6 +156,7 @@ func (d *Daemon) handleMarkRead(_ context.Context, params json.RawMessage) (any,
 		return nil, &gateway.RPCError{Code: codeInternalError, Message: err.Error()}
 	}
 	d.setBadge(next)
+	d.publish(eventNotificationsRead, next)
 	return markReadResult{OK: true, TotalUnread: next.TotalUnread}, nil
 }
 
@@ -265,6 +266,7 @@ func (d *Daemon) handlePluginEnable(ctx context.Context, params json.RawMessage)
 	if err := d.plugins.Enable(ctx, id); err != nil {
 		return nil, pluginError(err)
 	}
+	d.publish(eventPluginChanged, map[string]string{"id": id, "state": "enabled"})
 	return pluginListResult{OK: true, ID: id, Plugins: pluginStatuses(d.plugins)}, nil
 }
 
@@ -277,6 +279,7 @@ func (d *Daemon) handlePluginDisable(ctx context.Context, params json.RawMessage
 	if err := d.plugins.Disable(ctx, id); err != nil {
 		return nil, pluginError(err)
 	}
+	d.publish(eventPluginChanged, map[string]string{"id": id, "state": "disabled"})
 	return pluginListResult{OK: true, ID: id, Plugins: pluginStatuses(d.plugins)}, nil
 }
 
@@ -300,6 +303,7 @@ func (d *Daemon) handleThemeSet(_ context.Context, params json.RawMessage) (any,
 	if err := d.settings.SetTheme(id); err != nil {
 		return nil, &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
 	}
+	d.publish(eventThemeChanged, map[string]string{"id": id})
 	return themeResult{ID: id, Available: append([]string(nil), themeCatalog...)}, nil
 }
 

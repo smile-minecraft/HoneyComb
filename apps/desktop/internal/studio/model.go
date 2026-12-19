@@ -1,0 +1,269 @@
+// Package studio is the native HoneyComb Studio window: it draws the headless
+// app.Shell with the MyGo native UI toolkit.
+//
+// The shell stays the single source of truth. Every interaction calls an
+// existing shell or controller action, and the view re-reads the shell after
+// the action through one revision signal. Colours come from the shell's
+// active theme palette, rebuilt on every hot switch, so no view carries a
+// colour literal.
+package studio
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
+)
+
+// Default window geometry of the Studio window in DIPs.
+const (
+	DefaultWindowWidth  = 1512
+	DefaultWindowHeight = 982
+	MinWindowWidth      = app.LayoutMinWidth
+	MinWindowHeight     = app.LayoutMinHeight
+)
+
+// Model binds one app.Shell to the reactive graph of a Studio window.
+type Model struct {
+	shell *app.Shell
+	demo  Demo
+	now   func() time.Time
+
+	// rev counts shell mutations; every binding that reads shell state reads
+	// it first, so a bump re-reads exactly the bindings that show the shell.
+	rev *ui.Signal[uint64]
+	// pal is the resolved palette of the active theme.
+	pal *ui.Signal[*Palette]
+	// status is the last action error, shown in the stage footer.
+	status *ui.Signal[string]
+	// paletteOpen mirrors the shell palette's open state for the overlay.
+	paletteOpen *ui.Signal[bool]
+	// paletteQuery mirrors the command palette query field.
+	paletteQuery *ui.Signal[string]
+	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
+	surfaceMenuOpen *ui.Signal[bool]
+	// botQuery mirrors the bot search field of the sidebar.
+	botQuery *ui.Signal[string]
+	// files caches the editor and diff buffers of the deck.
+	files *deckBuffers
+	// onAppearance tells the host window whether the active theme is dark.
+	onAppearance func(dark bool)
+
+	// mode says whether a daemon drives the window or the demo workspace.
+	mode DataMode
+	// live is the daemon link and the last snapshot it delivered.
+	live *liveState
+	// post runs a function on the main thread; it is set once the view mounts.
+	post func(func())
+	// prRunner runs gh for the pull request panel.
+	prRunner workspaceRunner
+	// ws is the real project data behind the deck.
+	ws *workspaceState
+	// term is the deck's native terminal, made when its tab first opens.
+	term *terminalSession
+	// pluginSurfaces holds the rendered plugin surfaces of the deck.
+	pluginSurfaces map[string]*pluginSurface
+	// themeImport mirrors the theme import path field of the settings panel.
+	themeImport *ui.Signal[string]
+}
+
+// NewModel wraps a shell and the demo workspace it was loaded with.
+func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error) {
+	if shell == nil {
+		return nil, fmt.Errorf("studio: nil shell")
+	}
+	if now == nil {
+		now = time.Now
+	}
+	m := &Model{
+		shell:           shell,
+		demo:            demo,
+		now:             now,
+		rev:             ui.NewSignal(uint64(0)),
+		status:          ui.NewSignal(""),
+		paletteOpen:     ui.NewSignal(false),
+		paletteQuery:    ui.NewSignal(""),
+		surfaceMenuOpen: ui.NewSignal(false),
+		botQuery:        ui.NewSignal(""),
+		mode:            ModeDemo,
+		live:            &liveState{},
+		ws:              &workspaceState{},
+		themeImport:     ui.NewSignal(""),
+
+		pluginSurfaces: map[string]*pluginSurface{},
+	}
+	pal, err := m.resolvePalette()
+	if err != nil {
+		return nil, err
+	}
+	m.pal = ui.NewSignal(pal)
+	m.files = newDeckBuffers(demo)
+	m.registerStudioCommands()
+	return m, nil
+}
+
+// NewDemoModel builds a model over a fresh demo shell.
+func NewDemoModel(now func() time.Time, platform app.Platform) (*Model, error) {
+	shell, demo, err := NewDemoShell(now, platform)
+	if err != nil {
+		return nil, err
+	}
+	return NewModel(shell, demo, now)
+}
+
+// OnAppearance registers the host callback that follows the active theme's
+// light or dark kind, such as the native title bar appearance. It runs once
+// when the view mounts and after every theme switch.
+func (m *Model) OnAppearance(fn func(dark bool)) { m.onAppearance = fn }
+
+// Shell returns the wrapped shell.
+func (m *Model) Shell() *app.Shell { return m.shell }
+
+// Palette returns the palette currently shown, without tracking it.
+func (m *Model) Palette() *Palette { return m.pal.Peek() }
+
+// resolvePalette resolves the shell's active palette.
+func (m *Model) resolvePalette() (*Palette, error) {
+	return newPalette(m.shell.ActivePalette(), m.shell.Themes().Active(), m.shell.ThemeGeneration())
+}
+
+// act runs one shell action, records its error and refreshes every binding
+// that reads the shell. It is the only way views change shell state.
+func (m *Model) act(action func() error) {
+	if m.surfaceMenuOpen != nil && m.surfaceMenuOpen.Peek() {
+		m.surfaceMenuOpen.Set(false)
+	}
+	theme := m.shell.Themes().Active().ID
+	err := action()
+	if err != nil {
+		m.status.Set(err.Error())
+	} else {
+		m.status.Set("")
+	}
+	m.syncSelection()
+	if m.shell.Themes().Active().ID != theme {
+		m.syncThemeToDaemon()
+	}
+	m.refresh()
+}
+
+// refresh re-resolves the palette after a theme switch and bumps the shell
+// revision.
+func (m *Model) refresh() {
+	if current := m.pal.Peek(); current == nil || current.Generation != m.shell.ThemeGeneration() || current.ThemeID != m.shell.Themes().Active().ID {
+		if pal, err := m.resolvePalette(); err == nil {
+			m.pal.Set(pal)
+		} else {
+			m.status.Set(err.Error())
+		}
+	}
+	m.rev.Set(m.rev.Peek() + 1)
+}
+
+// read tracks the shell revision and returns the shell, for bindings.
+func (m *Model) read() *app.Shell {
+	m.rev.Get()
+	return m.shell
+}
+
+// registerStudioCommands adds the commands only the window can run to the
+// shell's palette index: picking a session or a bot, and switching projects.
+func (m *Model) registerStudioCommands() {
+	index := m.shell.Index()
+	for _, session := range m.shell.Sessions() {
+		id := session.ID
+		_ = index.Register(app.Command{
+			ID: "studio.session." + id, Title: "Open Session: " + session.Title, Category: "Sessions",
+			Run: func() error {
+				_, err := m.shell.SelectChannel(id)
+				return err
+			},
+		})
+	}
+	for _, bot := range m.shell.Bots() {
+		id := bot.ID
+		_ = index.Register(app.Command{
+			ID: "studio.bot." + id, Title: "Message Bot: " + bot.Title, Category: "Bots",
+			Run: func() error {
+				if m.shell.Rail().Mode() != rail.ModeBotDM {
+					if _, err := m.shell.ToggleBotDM(); err != nil {
+						return err
+					}
+				}
+				_, err := m.shell.SelectChannel(id)
+				return err
+			},
+		})
+	}
+	for _, project := range m.shell.Rail().Projects() {
+		id := project.ID
+		_ = index.Register(app.Command{
+			ID: "studio.project." + id, Title: "Switch Project: " + project.Name, Category: "Projects",
+			Run: func() error {
+				_, err := m.shell.SelectProject(id)
+				return err
+			},
+		})
+	}
+	_ = index.Register(app.Command{
+		ID: "studio.theme.import", Title: "Import VS Code Theme (JSON/JSONC)", Category: "Appearance",
+		Run: func() error {
+			m.shell.OpenSettings()
+			return nil
+		},
+	})
+	for _, manifest := range m.shell.LivePlugins() {
+		category := manifest.Name
+		for _, contributed := range manifest.Contributes.Commands {
+			cmdID := contributed.ID
+			cat := strings.TrimSpace(contributed.Category)
+			if cat == "" {
+				cat = category
+			}
+			_ = index.Register(app.Command{
+				ID:         "plugin:" + manifest.ID + ":" + cmdID,
+				Title:      contributed.Title,
+				Category:   cat,
+				Keybinding: contributed.Keybinding,
+				PluginID:   manifest.ID,
+				Run: func() error {
+					return m.runPluginCommand(cmdID)
+				},
+			})
+		}
+	}
+}
+
+// initials returns up to two letters naming a project slot.
+func initials(name string) string {
+	fields := strings.FieldsFunc(name, func(r rune) bool { return r == ' ' || r == '-' || r == '_' })
+	var out []rune
+	for _, field := range fields {
+		runes := []rune(field)
+		if len(runes) == 0 {
+			continue
+		}
+		out = append(out, runes[0])
+		if len(out) == 2 {
+			break
+		}
+	}
+	if len(out) == 1 {
+		runes := []rune(name)
+		for _, r := range runes[1:] {
+			if r >= 'A' && r <= 'Z' {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return strings.ToUpper(string(out))
+}
+
+// workspaceRunner runs one command for the deck's pull request panel.
+type workspaceRunner = workspace.Runner

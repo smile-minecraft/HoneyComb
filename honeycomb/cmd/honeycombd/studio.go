@@ -1,0 +1,639 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+
+	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
+	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// Gateway event types the Studio read models publish. A desktop shell that
+// follows the event stream refetches the matching read model when one of them
+// arrives, so every list stays live without polling.
+const (
+	eventProjectRegistered   = "project.registered"
+	eventWorkChanged         = "work.changed"
+	eventSessionCreated      = "session.created"
+	eventSessionMessage      = "session.message"
+	eventNotificationCreated = "notification.created"
+	eventNotificationsRead   = "notifications.read"
+	eventUsageReported       = "usage.reported"
+	eventPluginChanged       = "plugin.changed"
+	eventThemeChanged        = "theme.changed"
+)
+
+// studioDomainSlug is the HiveWork domain a project registered from the
+// Studio lands in when the caller names none.
+const studioDomainSlug = "work"
+
+// studioActor is the actor recorded on a work write that names none.
+const studioActor = "studio"
+
+// registerStudioMethods installs the Studio read models and their few write
+// methods. Reads are served on both listeners; writes, PTY control and plugin
+// execution stay on the trusted unix socket.
+func (d *Daemon) registerStudioMethods() error {
+	reads := map[string]gateway.RPCHandlerFunc{
+		client.MethodProjectList:         d.handleProjectList,
+		client.MethodSessionList:         d.handleSessionList,
+		client.MethodSessionMessages:     d.handleSessionMessages,
+		client.MethodBotList:             d.handleBotList,
+		client.MethodNotificationsList:   d.handleNotificationsList,
+		client.MethodUsageGet:            d.handleUsageGet,
+		client.MethodPluginContributions: d.handlePluginContributions,
+		client.MethodSystemCapabilities:  d.handleCapabilities,
+		client.MethodWorkGet:             d.handleWorkGet,
+	}
+	writes := map[string]gateway.RPCHandlerFunc{
+		client.MethodProjectRegister:   d.handleProjectRegister,
+		client.MethodWorkCreate:        d.handleWorkCreate,
+		client.MethodWorkUpdate:        d.handleWorkUpdate,
+		client.MethodSessionCreate:     d.handleSessionCreate,
+		client.MethodSessionSend:       d.handleSessionSend,
+		client.MethodNotificationsPush: d.handleNotificationsPush,
+		client.MethodUsageReport:       d.handleUsageReport,
+		client.MethodPluginRender:      d.handlePluginRender,
+		client.MethodPluginCommand:     d.handlePluginCommand,
+		client.MethodPTYStart:          d.handlePTYStart,
+		client.MethodPTYClose:          d.handlePTYClose,
+	}
+	for name, handler := range reads {
+		if err := d.local.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+		if err := d.remote.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+	}
+	for name, handler := range writes {
+		if err := d.local.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+	}
+	return nil
+}
+
+// publish appends one Studio event to the gateway log.
+func (d *Daemon) publish(kind string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	d.events.Append(gateway.GatewayEvent{Type: kind, Payload: raw, Timestamp: d.now().UTC()})
+}
+
+// decodeParams decodes the params of one call. Absent params decode to the
+// zero value; malformed params are an invalid-params answer.
+func decodeParams(params json.RawMessage, out any) error {
+	if len(params) == 0 || string(params) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(params, out); err != nil {
+		return &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
+	}
+	return nil
+}
+
+// invalidParams builds an invalid-params answer.
+func invalidParams(format string, args ...any) error {
+	return &gateway.RPCError{Code: codeInvalidParams, Message: fmt.Sprintf(format, args...)}
+}
+
+// internalError builds an internal-error answer.
+func internalError(err error) error {
+	return &gateway.RPCError{Code: codeInternalError, Message: err.Error()}
+}
+
+// engine reports the HiveWork engine of the open runtime.
+func (d *Daemon) engine() (engine.Engine, error) {
+	rt := d.Runtime()
+	if rt == nil {
+		return nil, &gateway.RPCError{Code: codeInternalError, Message: "the runtime is not open"}
+	}
+	hive := rt.Engine()
+	if hive == nil {
+		return nil, &gateway.RPCError{Code: codeInternalError, Message: "the runtime opened no engine"}
+	}
+	return hive, nil
+}
+
+// capabilitiesResult names the optional method groups this daemon serves, so
+// a shell can degrade feature by feature against an older daemon.
+type capabilitiesResult struct {
+	Version  string   `json:"version"`
+	Features []string `json:"features"`
+	PTY      bool     `json:"pty"`
+}
+
+// handleCapabilities answers system.capabilities.
+func (d *Daemon) handleCapabilities(_ context.Context, _ json.RawMessage) (any, error) {
+	return capabilitiesResult{
+		Version:  d.cfg.Version,
+		Features: []string{"projects", "work", "sessions", "bots", "notifications", "usage", "plugins", "pty", "events"},
+		PTY:      d.pty != nil,
+	}, nil
+}
+
+// handleProjectList answers project.list with every registered project.
+func (d *Daemon) handleProjectList(ctx context.Context, _ json.RawMessage) (any, error) {
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	projects, err := hive.ListProjects(ctx)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if projects == nil {
+		projects = []engine.Project{}
+	}
+	return projects, nil
+}
+
+// projectRegisterParams is the payload of project.register.
+type projectRegisterParams struct {
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name"`
+	RootPath string `json:"rootPath"`
+	Domain   string `json:"domain,omitempty"`
+}
+
+// handleProjectRegister answers project.register: it makes sure the domain
+// exists and registers the project root, which must be an existing directory.
+func (d *Daemon) handleProjectRegister(ctx context.Context, params json.RawMessage) (any, error) {
+	var p projectRegisterParams
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(p.Name)
+	root := strings.TrimSpace(p.RootPath)
+	if name == "" || root == "" {
+		return nil, invalidParams("name and rootPath are required")
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, invalidParams("rootPath: %v", err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		return nil, invalidParams("rootPath %q is not a directory", abs)
+	}
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	slug := strings.TrimSpace(p.Domain)
+	if slug == "" {
+		slug = studioDomainSlug
+	}
+	domain, err := hive.EnsureDomain(ctx, engine.EnsureDomainInput{Slug: slug, Name: displayName(slug)})
+	if err != nil {
+		return nil, internalError(err)
+	}
+	project, err := hive.RegisterProject(ctx, engine.RegisterProjectInput{
+		ProjectID: strings.TrimSpace(p.ID),
+		DomainID:  domain.ID,
+		RootPath:  abs,
+		CommonDir: abs,
+		Name:      name,
+	})
+	if err != nil {
+		return nil, internalError(err)
+	}
+	d.publish(eventProjectRegistered, map[string]string{"projectId": project.ID})
+	return project, nil
+}
+
+// displayName capitalises a slug for a display title.
+func displayName(slug string) string {
+	if slug == "" {
+		return slug
+	}
+	return strings.ToUpper(slug[:1]) + slug[1:]
+}
+
+// handleWorkGet answers work.get with one work item and its edges.
+func (d *Daemon) handleWorkGet(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		WorkID string `json:"workId"`
+		ID     string `json:"id"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.WorkID)
+	if id == "" {
+		id = strings.TrimSpace(p.ID)
+	}
+	if id == "" {
+		return nil, invalidParams("workId is required")
+	}
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	detail, err := hive.GetWork(ctx, id)
+	if err != nil {
+		return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+	}
+	return detail, nil
+}
+
+// handleWorkCreate answers work.create.
+func (d *Daemon) handleWorkCreate(ctx context.Context, params json.RawMessage) (any, error) {
+	var in engine.CreateWorkInput
+	if err := decodeParams(params, &in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.ProjectID) == "" || strings.TrimSpace(in.Title) == "" {
+		return nil, invalidParams("projectId and title are required")
+	}
+	if strings.TrimSpace(in.Actor) == "" {
+		in.Actor = studioActor
+	}
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	work, err := hive.CreateWork(ctx, in)
+	if err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	d.publish(eventWorkChanged, map[string]string{"workId": work.WorkID, "projectId": work.ProjectID, "status": work.Status})
+	return work, nil
+}
+
+// handleWorkUpdate answers work.update.
+func (d *Daemon) handleWorkUpdate(ctx context.Context, params json.RawMessage) (any, error) {
+	var in engine.UpdateWorkInput
+	if err := decodeParams(params, &in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.WorkID) == "" {
+		return nil, invalidParams("workId is required")
+	}
+	if strings.TrimSpace(in.Actor) == "" {
+		in.Actor = studioActor
+	}
+	hive, err := d.engine()
+	if err != nil {
+		return nil, err
+	}
+	work, err := hive.UpdateWork(ctx, in)
+	if err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	d.publish(eventWorkChanged, map[string]string{"workId": work.WorkID, "projectId": work.ProjectID, "status": work.Status})
+	return work, nil
+}
+
+// handleSessionList answers session.list.
+func (d *Daemon) handleSessionList(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		ProjectID string `json:"projectId"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	return d.sessions.List(strings.TrimSpace(p.ProjectID)), nil
+}
+
+// handleSessionCreate answers session.create.
+func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.SessionCreate
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	session, err := d.sessions.Create(p)
+	if err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	d.publish(eventSessionCreated, session)
+	return session, nil
+}
+
+// handleSessionMessages answers session.messages.
+func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Limit     int    `json:"limit"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	messages, err := d.sessions.Messages(strings.TrimSpace(p.SessionID), p.Limit)
+	if err != nil {
+		if errors.Is(err, errSessionNotFound) {
+			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+		}
+		return nil, invalidParams("%v", err)
+	}
+	return messages, nil
+}
+
+// handleSessionSend answers session.send: the message is stored on the
+// session and broadcast on the event stream.
+func (d *Daemon) handleSessionSend(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.SessionSend
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	message, err := d.sessions.Send(p)
+	if err != nil {
+		if errors.Is(err, errSessionNotFound) {
+			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+		}
+		return nil, invalidParams("%v", err)
+	}
+	d.publish(eventSessionMessage, message)
+	return message, nil
+}
+
+// handleBotList answers bot.list: one domain bot per domain, online when an
+// adapter of the bot gateway serves that domain.
+func (d *Daemon) handleBotList(_ context.Context, _ json.RawMessage) (any, error) {
+	served := map[bot.Domain][]string{}
+	if d.bots != nil {
+		for _, adapter := range d.bots.Adapters() {
+			for _, domain := range adapter.Domains() {
+				served[domain] = append(served[domain], adapter.Name())
+			}
+		}
+	}
+	out := make([]client.BotInfo, 0, len(bot.Domains()))
+	for _, domain := range bot.Domains() {
+		adapters := served[domain]
+		if adapters == nil {
+			adapters = []string{}
+		}
+		out = append(out, client.BotInfo{
+			ID:       "bot-" + string(domain),
+			Domain:   string(domain),
+			Title:    displayName(string(domain)) + " Bot",
+			Adapters: adapters,
+			Online:   len(adapters) > 0,
+		})
+	}
+	return out, nil
+}
+
+// handleNotificationsList answers notifications.list with the newest
+// notifications first.
+func (d *Daemon) handleNotificationsList(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		Limit int `json:"limit"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	return d.notifications.List(p.Limit), nil
+}
+
+// handleNotificationsPush answers notifications.push: the notification joins
+// the feed and the badge projection counts it as unread.
+func (d *Daemon) handleNotificationsPush(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.NotificationPush
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	item, err := d.notifications.Push(p)
+	if err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	next := countUnread(d.currentBadge(), item, d.now())
+	if err := d.settings.SetBadge(next); err != nil {
+		return nil, internalError(err)
+	}
+	if err := d.readModels.SetNotificationBadge(next); err != nil {
+		return nil, internalError(err)
+	}
+	d.setBadge(next)
+	d.publish(eventNotificationCreated, item)
+	return item, nil
+}
+
+// handleUsageGet answers usage.get with the last usage snapshot an agent
+// reported for a session.
+func (d *Daemon) handleUsageGet(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.SessionID)
+	if id == "" {
+		return nil, invalidParams("sessionId is required")
+	}
+	snap, ok := d.readModels.UsageSnapshot(id)
+	if !ok {
+		return nil, &gateway.RPCError{Code: codeNotFound, Message: "usage snapshot not found"}
+	}
+	return snap, nil
+}
+
+// handleUsageReport answers usage.report: an agent host records the usage and
+// context snapshot of one session.
+func (d *Daemon) handleUsageReport(_ context.Context, params json.RawMessage) (any, error) {
+	var snap protocol.UsageAndContextSnapshot
+	if err := decodeParams(params, &snap); err != nil {
+		return nil, err
+	}
+	if snap.UpdatedAt.IsZero() {
+		snap.UpdatedAt = d.now().UTC()
+	}
+	if err := snap.Validate(); err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	if err := d.readModels.SetUsageSnapshot(snap); err != nil {
+		return nil, internalError(err)
+	}
+	d.publish(eventUsageReported, map[string]string{"sessionId": snap.SessionID, "projectId": snap.ProjectID})
+	return map[string]any{"ok": true, "sessionId": snap.SessionID}, nil
+}
+
+// handlePluginContributions answers plugin.contributions: every plugin the
+// host knows with the contributions its enabled runtime registered.
+func (d *Daemon) handlePluginContributions(_ context.Context, _ json.RawMessage) (any, error) {
+	statuses := pluginStatuses(d.plugins)
+	byID := make(map[string]*client.PluginContributions, len(statuses))
+	out := make([]client.PluginContributions, 0, len(statuses))
+	for _, status := range statuses {
+		out = append(out, client.PluginContributions{
+			ID: status.ID, Name: status.Name, Version: status.Version, Runtime: status.Runtime,
+			State: string(status.State), Trusted: status.Trusted, Reason: status.Reason,
+			Contributes: protocol.PluginContributes{},
+		})
+	}
+	for i := range out {
+		byID[out[i].ID] = &out[i]
+	}
+	if d.plugins != nil {
+		registry := d.plugins.Registry()
+		for _, entry := range registry.Channels() {
+			if target, ok := byID[entry.PluginID]; ok {
+				target.Contributes.Channels = append(target.Contributes.Channels, entry.Contribution)
+			}
+		}
+		for _, entry := range registry.Surfaces() {
+			if target, ok := byID[entry.PluginID]; ok {
+				target.Contributes.Surfaces = append(target.Contributes.Surfaces, entry.Contribution)
+			}
+		}
+		for _, entry := range registry.UsageActions() {
+			if target, ok := byID[entry.PluginID]; ok {
+				target.Contributes.UsageActions = append(target.Contributes.UsageActions, entry.Contribution)
+			}
+		}
+		for _, entry := range registry.Commands() {
+			if target, ok := byID[entry.PluginID]; ok {
+				target.Contributes.Commands = append(target.Contributes.Commands, entry.Contribution)
+			}
+		}
+	}
+	return out, nil
+}
+
+// handlePluginRender answers plugin.render: the owning plugin renders one
+// surface into a validated declarative UI tree.
+func (d *Daemon) handlePluginRender(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		SurfaceID string          `json:"surfaceId"`
+		Payload   json.RawMessage `json:"payload,omitempty"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.SurfaceID) == "" {
+		return nil, invalidParams("surfaceId is required")
+	}
+	node, err := d.plugins.RenderSurface(ctx, p.SurfaceID, p.Payload)
+	if err != nil {
+		return nil, pluginCallError(err)
+	}
+	return node, nil
+}
+
+// handlePluginCommand answers plugin.command: the owning plugin runs one
+// registered command.
+func (d *Daemon) handlePluginCommand(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		CommandID string          `json:"commandId"`
+		Payload   json.RawMessage `json:"payload,omitempty"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.CommandID) == "" {
+		return nil, invalidParams("commandId is required")
+	}
+	result, err := d.plugins.InvokeCommand(ctx, p.CommandID, p.Payload)
+	if err != nil {
+		return nil, pluginCallError(err)
+	}
+	if len(result) == 0 {
+		result = json.RawMessage("null")
+	}
+	d.publish(eventPluginChanged, map[string]string{"commandId": p.CommandID})
+	return map[string]json.RawMessage{"result": result}, nil
+}
+
+// pluginCallError maps a plugin runtime failure onto an RPC answer.
+func pluginCallError(err error) error {
+	if errors.Is(err, plugins.ErrHandlerNotFound) {
+		return &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+	}
+	return internalError(err)
+}
+
+// ptyStartResult is the answer of pty.start.
+type ptyStartResult struct {
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// handlePTYStart answers pty.start: a login shell, or the named command, on a
+// new pseudo-terminal whose bytes stream over the gateway /pty/{id} socket.
+func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.PTYStart
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	command := strings.TrimSpace(p.Command)
+	if command == "" {
+		command = defaultShell()
+	}
+	dir := strings.TrimSpace(p.Dir)
+	if dir != "" {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			return nil, invalidParams("dir %q is not a directory", dir)
+		}
+	}
+	env := append(os.Environ(), "TERM=xterm-256color")
+	for key, value := range p.Env {
+		if strings.ContainsAny(key, "=\x00") {
+			return nil, invalidParams("env key %q is invalid", key)
+		}
+		env = append(env, key+"="+value)
+	}
+	session, err := d.pty.Start(hpty.StartRequest{
+		Command: command, Args: p.Args, Dir: dir, Env: env, Cols: p.Cols, Rows: p.Rows,
+	})
+	if err != nil {
+		return nil, internalError(err)
+	}
+	cols, rows := p.Cols, p.Rows
+	if cols == 0 {
+		cols = 80
+	}
+	if rows == 0 {
+		rows = 24
+	}
+	return ptyStartResult{ID: session.ID(), Path: "/pty/" + session.ID(), Cols: cols, Rows: rows}, nil
+}
+
+// handlePTYClose answers pty.close.
+func (d *Daemon) handlePTYClose(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.ID) == "" {
+		return nil, invalidParams("id is required")
+	}
+	if err := d.pty.Close(p.ID); err != nil {
+		return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+	}
+	return map[string]any{"ok": true, "id": p.ID}, nil
+}
+
+// defaultShell picks the interactive shell of pty.start.
+func defaultShell() string {
+	if goruntime.GOOS == "windows" {
+		if comspec := strings.TrimSpace(os.Getenv("ComSpec")); comspec != "" {
+			return comspec
+		}
+		return "cmd.exe"
+	}
+	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
+		return shell
+	}
+	return "/bin/sh"
+}

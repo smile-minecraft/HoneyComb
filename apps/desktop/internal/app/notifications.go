@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -330,4 +331,38 @@ func cloneCounters(in map[string]int64) map[string]int64 {
 		out[key] = value
 	}
 	return out
+}
+
+// Sync replaces the itemised list with the daemon's feed and adopts its badge
+// counters as the authoritative totals. The feed carries no read flag of its
+// own, so the newest TotalUnread entries are shown unread and the rest read.
+func (c *NotificationCenter) Sync(items []Notification, state protocol.NotificationBadgeState) error {
+	if err := state.Validate(); err != nil {
+		return fmt.Errorf("app: invalid badge state: %w", err)
+	}
+	next := make([]Notification, 0, len(items))
+	seen := map[string]bool{}
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			return err
+		}
+		if seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		item.CreatedAt = item.CreatedAt.UTC()
+		next = append(next, item)
+	}
+	sort.SliceStable(next, func(i, j int) bool { return next[i].CreatedAt.Before(next[j].CreatedAt) })
+	unread := state.TotalUnread
+	for i := len(next) - 1; i >= 0; i-- {
+		next[i].Read = unread <= 0
+		if unread > 0 {
+			unread--
+		}
+	}
+	c.items = next
+	c.counters = cloneBadgeState(state)
+	c.hasCounters = true
+	return nil
 }

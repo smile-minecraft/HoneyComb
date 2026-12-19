@@ -291,3 +291,30 @@ func TestApplyEventRejectsMalformedPayload(t *testing.T) {
 		t.Fatalf("hive tiles = %d after a rejected snapshot, want 0", got)
 	}
 }
+
+func TestSetThemeSwitchesTheActiveTheme(t *testing.T) {
+	controller := NewController(testTheme(t), nil)
+	palette := testPalette()
+	palette.ID = "honeycomb-test-light"
+	palette.Kind = protocol.ThemeKindLight
+	palette.BgCanvas = "handle-bg-canvas-light"
+	light, err := NewTheme(palette)
+	if err != nil {
+		t.Fatalf("NewTheme: %v", err)
+	}
+	if err := controller.SetTheme(light); err != nil {
+		t.Fatalf("SetTheme: %v", err)
+	}
+	if got := controller.Theme().Color(TokenBgCanvas); got != "handle-bg-canvas-light" {
+		t.Fatalf("canvas after SetTheme = %q", got)
+	}
+	if got := controller.Theme().Palette().ID; got != "honeycomb-test-light" {
+		t.Fatalf("palette id after SetTheme = %q", got)
+	}
+	if err := controller.SetTheme(Theme{}); !errors.Is(err, ErrInvalidTheme) {
+		t.Fatalf("SetTheme(zero) = %v, want ErrInvalidTheme", err)
+	}
+	if got := controller.Theme().Palette().ID; got != "honeycomb-test-light" {
+		t.Fatalf("a rejected theme replaced the active one: %q", got)
+	}
+}

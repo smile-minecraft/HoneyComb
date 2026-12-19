@@ -859,3 +859,25 @@ func (v *ConversationView) composerCommands() []DrawCommand {
 		textCmd("conversation.composer.send.label", composerSendLabel, button, sendText, FontSizeButton, AlignCenter, LayerContent),
 	}
 }
+
+// Clear empties the transcript, keeping the composer draft, so the view can
+// show another session's messages.
+func (v *ConversationView) Clear() {
+	v.entries = nil
+	v.seenEvents = make(map[string]struct{})
+	v.groupSeq = 0
+	v.relayout()
+}
+
+// HasMessage reports whether a message with id is in the transcript.
+func (v *ConversationView) HasMessage(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, entry := range v.entries {
+		if entry.kind == EntryBotMessage && entry.message.ID == id {
+			return true
+		}
+	}
+	return false
+}

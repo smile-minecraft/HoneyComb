@@ -1,0 +1,408 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// call sends one request and decodes its result.
+func call(t *testing.T, started *testDaemon, method string, params, out any) {
+	t.Helper()
+	raw, err := started.client.Call(testContext(t), method, params)
+	if err != nil {
+		t.Fatalf("%s error = %v", method, err)
+	}
+	if out == nil {
+		return
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		t.Fatalf("decode %s: %v (%s)", method, err, raw)
+	}
+}
+
+// eventTypes lists the gateway event types after seq.
+func eventTypes(t *testing.T, started *testDaemon, after int64) []string {
+	t.Helper()
+	events, err := started.client.ListEvents(testContext(t), after)
+	if err != nil {
+		t.Fatalf("ListEvents error = %v", err)
+	}
+	out := make([]string, 0, len(events))
+	for _, ev := range events {
+		out = append(out, ev.Type)
+	}
+	return out
+}
+
+func containsType(types []string, want string) bool {
+	for _, got := range types {
+		if got == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestStudioProjectsAndWorkFlowThroughTheSocket registers a project, creates
+// and moves a work item, and checks every step lands on the event stream.
+func TestStudioProjectsAndWorkFlowThroughTheSocket(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	root := t.TempDir()
+
+	var project engine.Project
+	call(t, started, client.MethodProjectRegister, map[string]string{"name": "Studio", "rootPath": root}, &project)
+	if project.ID == "" || project.Name != "Studio" {
+		t.Fatalf("project.register = %+v", project)
+	}
+	var projects []engine.Project
+	call(t, started, client.MethodProjectList, nil, &projects)
+	if len(projects) != 1 || projects[0].ID != project.ID {
+		t.Fatalf("project.list = %+v, want the registered project", projects)
+	}
+
+	var plan engine.Work
+	call(t, started, client.MethodWorkCreate, engine.CreateWorkInput{ProjectID: project.ID, Kind: "plan", Title: "Studio plan"}, &plan)
+	var task engine.Work
+	call(t, started, client.MethodWorkCreate, engine.CreateWorkInput{
+		ProjectID: project.ID, Title: "Draw the rail", ParentID: plan.WorkID, Acceptance: []string{"rail draws"},
+	}, &task)
+	status := "in_progress"
+	owner := "claude-code"
+	var moved engine.Work
+	call(t, started, client.MethodWorkUpdate, engine.UpdateWorkInput{
+		WorkID: task.WorkID, ExpectedVersion: task.Version, Actor: owner, Status: &status, Owner: &owner,
+	}, &moved)
+	if moved.Status != status {
+		t.Fatalf("work.update status = %q, want %q", moved.Status, status)
+	}
+	var items []engine.Work
+	call(t, started, client.MethodWorkList, map[string]string{"projectId": project.ID}, &items)
+	if len(items) != 2 {
+		t.Fatalf("work.list = %d items, want the plan and the task", len(items))
+	}
+	var detail engine.WorkDetail
+	call(t, started, client.MethodWorkGet, map[string]string{"workId": task.WorkID}, &detail)
+	if detail.Work.Title != "Draw the rail" {
+		t.Fatalf("work.get = %+v", detail.Work)
+	}
+
+	types := eventTypes(t, started, 0)
+	if !containsType(types, eventProjectRegistered) || !containsType(types, eventWorkChanged) {
+		t.Fatalf("events = %v, want project.registered and work.changed", types)
+	}
+
+	if _, err := started.client.Call(testContext(t), client.MethodProjectRegister, map[string]string{"name": "x", "rootPath": filepath.Join(root, "missing")}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("project.register of a missing root error = %v, want invalid params", err)
+	}
+}
+
+// TestStudioSessionsPersistAndBroadcastMessages pins the session transcript:
+// a sent message is stored, broadcast, and still there after a restart.
+func TestStudioSessionsPersistAndBroadcastMessages(t *testing.T) {
+	dir := t.TempDir()
+	socketDir := shortSocketDir(t)
+	start := func() *testDaemon {
+		return startTestDaemon(t, func(cfg *Config) {
+			cfg.DataDir = dir
+			cfg.SocketPath = filepath.Join(socketDir, testSocketName)
+		})
+	}
+	first := start()
+	var session client.Session
+	call(t, first, client.MethodSessionCreate, client.SessionCreate{ProjectID: "honeycomb", Title: "Studio native app"}, &session)
+	if session.ID == "" || session.Tier != defaultSessionTier {
+		t.Fatalf("session.create = %+v", session)
+	}
+	var other client.Session
+	call(t, first, client.MethodSessionCreate, client.SessionCreate{ProjectID: "honeycomb", Title: "Release notes"}, &other)
+
+	var message client.SessionMessage
+	call(t, first, client.MethodSessionSend, client.SessionSend{SessionID: session.ID, Text: "繁體中文訊息 hello"}, &message)
+	if message.Role != client.SessionRoleUser || message.Text != "繁體中文訊息 hello" {
+		t.Fatalf("session.send = %+v", message)
+	}
+	var otherMessages []client.SessionMessage
+	call(t, first, client.MethodSessionMessages, map[string]string{"sessionId": other.ID}, &otherMessages)
+	if len(otherMessages) != 0 {
+		t.Fatalf("the other session holds %d messages, want its own empty transcript", len(otherMessages))
+	}
+	if !containsType(eventTypes(t, first, 0), eventSessionMessage) {
+		t.Fatal("session.send published no session.message event")
+	}
+	if _, err := first.client.Call(testContext(t), client.MethodSessionSend, client.SessionSend{SessionID: "ghost", Text: "x"}); rpcCode(err) != codeNotFound {
+		t.Fatalf("session.send to an unknown session error = %v, want not found", err)
+	}
+	if err := first.daemon.Close(testContext(t)); err != nil {
+		t.Fatalf("Close error = %v", err)
+	}
+
+	second := start()
+	var sessions []client.Session
+	call(t, second, client.MethodSessionList, map[string]string{"projectId": "honeycomb"}, &sessions)
+	if len(sessions) != 2 || sessions[0].MessageCount != 1 {
+		t.Fatalf("session.list after restart = %+v", sessions)
+	}
+	var messages []client.SessionMessage
+	call(t, second, client.MethodSessionMessages, map[string]string{"sessionId": session.ID}, &messages)
+	if len(messages) != 1 || messages[0].Text != "繁體中文訊息 hello" {
+		t.Fatalf("session.messages after restart = %+v", messages)
+	}
+}
+
+// TestStudioNotificationsCountIntoTheBadge pins notifications.push and list.
+func TestStudioNotificationsCountIntoTheBadge(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	var item client.NotificationItem
+	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Review ready", ProjectID: "honeycomb", Level: "warning"}, &item)
+	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Build failed", Level: "error"}, nil)
+	var feed []client.NotificationItem
+	call(t, started, client.MethodNotificationsList, nil, &feed)
+	if len(feed) != 2 || feed[0].Title != "Build failed" || !feed[0].Alert {
+		t.Fatalf("notifications.list = %+v, want the newest first", feed)
+	}
+	var badge protocol.NotificationBadgeState
+	call(t, started, client.MethodNotificationBadgeState, nil, &badge)
+	if badge.TotalUnread != 2 || badge.ByProject["honeycomb"] != 1 || !badge.HasAlert {
+		t.Fatalf("badge = %+v", badge)
+	}
+	if !containsType(eventTypes(t, started, 0), eventNotificationCreated) {
+		t.Fatal("notifications.push published no notification.created event")
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodNotificationsPush, client.NotificationPush{}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("notifications.push without a title error = %v", err)
+	}
+}
+
+// TestStudioBotsAndUsage pins bot.list offline and usage.report then get.
+func TestStudioBotsAndUsage(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	var bots []client.BotInfo
+	call(t, started, client.MethodBotList, nil, &bots)
+	if len(bots) != 3 || bots[0].Online || bots[0].Adapters == nil {
+		t.Fatalf("bot.list = %+v, want three offline domain bots", bots)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodUsageGet, map[string]string{"sessionId": "s1"}); rpcCode(err) != codeNotFound {
+		t.Fatalf("usage.get before a report error = %v", err)
+	}
+	snap := protocol.UsageAndContextSnapshot{
+		SessionID: "s1", ProjectID: "honeycomb",
+		Context: protocol.ContextThreshold{UsedTokens: 40000, MaxTokens: 200000},
+	}
+	call(t, started, client.MethodUsageReport, snap, nil)
+	var got protocol.UsageAndContextSnapshot
+	call(t, started, client.MethodUsageGet, map[string]string{"sessionId": "s1"}, &got)
+	if got.Context.UsedTokens != 40000 || got.UpdatedAt.IsZero() {
+		t.Fatalf("usage.get = %+v", got)
+	}
+}
+
+// studioPluginManifest is a sobek plugin with a channel, a surface and a
+// command, the shape the Studio renders through pluginui.
+const studioPluginManifest = `id = "com.example.scorecard"
+name = "Scorecard"
+version = "0.3.0"
+runtime = "sobek"
+entry = "main.js"
+
+[permissions]
+ui = ["channel.register", "surface.register", "command.register", "ui.render"]
+
+[[contributes.channels]]
+id = "scorecard-channel"
+section = "plugins"
+title = "Scorecard"
+icon = "assets/icon.svg"
+
+[[contributes.surfaces]]
+id = "scorecard-surface"
+title = "Scorecard"
+
+[[contributes.commands]]
+id = "scorecard.refresh"
+title = "Refresh scorecard"
+`
+
+const studioPluginSource = `register({
+  onCommand: function (name, payload) { return { command: name, refreshed: true }; },
+  onRender: function (surfaceId, payload) {
+    return { id: "root", type: "stack", children: [
+      { id: "title", type: "badge", text: "Score " + (payload && payload.score ? payload.score : 0) },
+      { id: "refresh", type: "button", text: "Refresh", actionId: "scorecard.refresh" }
+    ] };
+  }
+});
+`
+
+// writeStudioPlugin installs the scorecard plugin into a data directory.
+func writeStudioPlugin(t *testing.T, dataDir string) {
+	t.Helper()
+	dir := filepath.Join(dataDir, pluginsDirName, "com.example.scorecard")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, plugins.ManifestFileName), []byte(studioPluginManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.js"), []byte(studioPluginSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	icon := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`
+	if err := os.WriteFile(filepath.Join(dir, "assets", "icon.svg"), []byte(icon), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStudioPluginContributionsRenderAndCommand enables a real sobek plugin
+// and drives its surface and command through the socket.
+func TestStudioPluginContributionsRenderAndCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeStudioPlugin(t, dir)
+	started := startTestDaemon(t, func(cfg *Config) { cfg.DataDir = dir })
+	call(t, started, client.MethodPluginEnable, map[string]string{"id": "com.example.scorecard"}, nil)
+
+	var listed []client.PluginContributions
+	call(t, started, client.MethodPluginContributions, nil, &listed)
+	if len(listed) != 1 || listed[0].State != string(plugins.StateEnabled) {
+		t.Fatalf("plugin.contributions = %+v", listed)
+	}
+	got := listed[0].Contributes
+	if len(got.Channels) != 1 || len(got.Surfaces) != 1 || len(got.Commands) != 1 || got.Surfaces[0].ID != "scorecard-surface" {
+		t.Fatalf("contributions = %+v", got)
+	}
+
+	var node protocol.DeclarativeUINode
+	call(t, started, client.MethodPluginRender, map[string]any{"surfaceId": "scorecard-surface", "payload": map[string]int{"score": 7}}, &node)
+	if node.ID != "root" || len(node.Children) != 2 || node.Children[0].Text != "Score 7" {
+		t.Fatalf("plugin.render = %+v", node)
+	}
+	var result struct {
+		Result map[string]any `json:"result"`
+	}
+	call(t, started, client.MethodPluginCommand, map[string]string{"commandId": "scorecard.refresh"}, &result)
+	if result.Result["refreshed"] != true {
+		t.Fatalf("plugin.command = %+v", result)
+	}
+	if !containsType(eventTypes(t, started, 0), eventPluginChanged) {
+		t.Fatal("plugin.enable published no plugin.changed event")
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodPluginRender, map[string]string{"surfaceId": "ghost"}); rpcCode(err) != codeNotFound {
+		t.Fatalf("plugin.render of an unknown surface error = %v", err)
+	}
+}
+
+// dialPTY opens the /pty/{id} websocket over the daemon's unix socket.
+func dialPTY(t *testing.T, socket, id string) *websocket.Conn {
+	t.Helper()
+	httpClient := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", socket)
+		},
+	}}
+	conn, _, err := websocket.Dial(testContext(t), "ws://honeycombd/pty/"+id, &websocket.DialOptions{HTTPClient: httpClient})
+	if err != nil {
+		t.Fatalf("dial /pty/%s: %v", id, err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+// TestStudioPTYStreamsInputOutputAndResize starts a real shell on a PTY and
+// drives it over the gateway websocket.
+func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the PTY round trip uses a POSIX shell")
+	}
+	started := startTestDaemon(t, nil)
+	var session client.PTYSession
+	call(t, started, client.MethodPTYStart, client.PTYStart{Command: "/bin/sh", Dir: t.TempDir(), Cols: 100, Rows: 30}, &session)
+	if session.ID == "" || session.Path != "/pty/"+session.ID || session.Cols != 100 {
+		t.Fatalf("pty.start = %+v", session)
+	}
+	conn := dialPTY(t, started.socket, session.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":120,"rows":40}`)); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, []byte("stty size; echo pty-round-trip\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	var output strings.Builder
+	for !strings.Contains(output.String(), "40 120") || !strings.Contains(output.String(), "pty-round-trip\r\n") {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read: %v (output %q)", err, output.String())
+		}
+		if typ == websocket.MessageBinary {
+			output.Write(data)
+		}
+	}
+	call(t, started, client.MethodPTYClose, map[string]string{"id": session.ID}, nil)
+	if _, err := started.client.Call(testContext(t), client.MethodPTYClose, map[string]string{"id": session.ID}); rpcCode(err) != codeNotFound {
+		t.Fatalf("second pty.close error = %v, want not found", err)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodPTYStart, client.PTYStart{Dir: filepath.Join(t.TempDir(), "missing")}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("pty.start in a missing dir error = %v", err)
+	}
+}
+
+// TestStudioWritesStayOffTheAuthenticatedListener proves the remote listener
+// serves the Studio reads but none of its writes.
+func TestStudioWritesStayOffTheAuthenticatedListener(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	handler := started.daemon.RemoteHandler()
+	for _, method := range []string{client.MethodSessionSend, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate} {
+		if !remoteMethodMissing(t, handler, started, method) {
+			t.Errorf("%s is served on the authenticated listener", method)
+		}
+	}
+	if remoteMethodMissing(t, handler, started, client.MethodProjectList) {
+		t.Error("project.list is missing on the authenticated listener")
+	}
+}
+
+// remoteMethodMissing reports whether the remote handler answers method not
+// found for a paired device.
+func remoteMethodMissing(t *testing.T, handler http.Handler, started *testDaemon, method string) bool {
+	t.Helper()
+	code, _, err := started.daemon.Pairing().CreatePairingCode("probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := started.daemon.Pairing().Exchange(code, "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":{}}`)
+	req, _ := http.NewRequest(http.MethodPost, "/rpc", body)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var resp struct {
+		Error *struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	return resp.Error != nil && resp.Error.Code == client.CodeMethodNotFound
+}
