@@ -84,6 +84,7 @@ type Shell struct {
 
 	registry      *theme.Registry
 	settings      *SettingsController
+	onboarding    *OnboardingController
 	notifications *NotificationCenter
 	palette       *PaletteController
 	index         *Palette
@@ -149,6 +150,7 @@ func NewShell(opts Options) (*Shell, error) {
 		now:           now,
 		registry:      registry,
 		settings:      settings,
+		onboarding:    NewOnboardingController(settings),
 		notifications: NewNotificationCenter(now),
 		keymap:        DefaultKeymap(),
 		platform:      platform,
@@ -164,6 +166,12 @@ func NewShell(opts Options) (*Shell, error) {
 	shell.applyThemeUpdate(settings.CurrentUpdate())
 	shell.registerCommands()
 	shell.palette = NewPaletteController(shell.index)
+	if !settings.OnboardingCompleted() {
+		// A clean install opens the welcome wizard once the shell is assembled,
+		// so the first launch walks through services, plans, agents and
+		// appearance before any work is scheduled.
+		shell.onboarding.Open()
+	}
 	if err := shell.persist(); err != nil {
 		return nil, err
 	}
@@ -775,6 +783,84 @@ func (s *Shell) SetPreserveHoneyAccent(enabled bool) (ThemeUpdate, error) {
 	update, err := s.settings.SetPreserveHoneyAccent(enabled)
 	if err != nil {
 		return ThemeUpdate{}, err
+	}
+	if err := s.persist(); err != nil {
+		return update, err
+	}
+	return update, nil
+}
+
+// Onboarding returns the first run wizard controller.
+func (s *Shell) Onboarding() *OnboardingController { return s.onboarding }
+
+// OpenOnboarding shows the welcome wizard from its first page. The app.onboarding
+// command calls it again whenever the user wants to rerun the tour.
+func (s *Shell) OpenOnboarding() OnboardingSnapshot { return s.onboarding.Open() }
+
+// CompleteOnboarding finishes the wizard and persists the completion flag.
+func (s *Shell) CompleteOnboarding() error {
+	s.onboarding.Complete()
+	return s.persist()
+}
+
+// SkipOnboarding dismisses the wizard and persists the completion flag.
+func (s *Shell) SkipOnboarding() error {
+	s.onboarding.Skip()
+	return s.persist()
+}
+
+// ResetOnboarding forgets the completion flag so the wizard opens again.
+func (s *Shell) ResetOnboarding() error {
+	s.onboarding.Reset()
+	return s.persist()
+}
+
+// Appearance snapshots the interface zoom, typography and background state.
+func (s *Shell) Appearance() AppearanceUpdate { return s.settings.Appearance() }
+
+// UIScale returns the interface zoom factor.
+func (s *Shell) UIScale() float64 { return s.settings.UIScale() }
+
+// BackgroundRun reports whether the app stays resident in the menu bar when the
+// window closes.
+func (s *Shell) BackgroundRun() bool { return s.settings.BackgroundRun() }
+
+// SetUIScale sets the interface zoom factor and persists it.
+func (s *Shell) SetUIScale(scale float64) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetUIScale(scale) })
+}
+
+// ZoomIn raises the interface zoom one step and persists it.
+func (s *Shell) ZoomIn() (AppearanceUpdate, error) {
+	return s.applyAppearance(s.settings.ZoomIn)
+}
+
+// ZoomOut lowers the interface zoom one step and persists it.
+func (s *Shell) ZoomOut() (AppearanceUpdate, error) {
+	return s.applyAppearance(s.settings.ZoomOut)
+}
+
+// ZoomReset restores the interface zoom to 100 percent and persists it.
+func (s *Shell) ZoomReset() (AppearanceUpdate, error) {
+	return s.applyAppearance(s.settings.ZoomReset)
+}
+
+// SetFonts replaces the interface, code and terminal fonts and persists them.
+func (s *Shell) SetFonts(fonts FontSettings) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetFonts(fonts) })
+}
+
+// SetBackgroundRun turns menu bar residency on or off and persists it.
+func (s *Shell) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetBackgroundRun(enabled) })
+}
+
+// applyAppearance runs one settings change and writes the config back, so an
+// accepted zoom or font change survives a restart.
+func (s *Shell) applyAppearance(change func() (AppearanceUpdate, error)) (AppearanceUpdate, error) {
+	update, err := change()
+	if err != nil {
+		return AppearanceUpdate{}, err
 	}
 	if err := s.persist(); err != nil {
 		return update, err

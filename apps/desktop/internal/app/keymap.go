@@ -37,6 +37,10 @@ const (
 	ActionStageHexMap         = "stage.hexMap"
 	ActionStageKanban         = "stage.kanban"
 	ActionStageConversation   = "stage.conversation"
+	ActionZoomIn              = "view.zoomIn"
+	ActionZoomOut             = "view.zoomOut"
+	ActionZoomReset           = "view.zoomReset"
+	ActionOpenOnboarding      = "app.onboarding"
 )
 
 // KeyEvent is one normalized keyboard event from the host window.
@@ -108,6 +112,11 @@ func DefaultKeymap() *Keymap {
 		{ID: "stage.hexMap", Chord: "1", Title: "Show the hex map", Category: "Stage", Action: ActionStageHexMap},
 		{ID: "stage.kanban", Chord: "2", Title: "Show the kanban board", Category: "Stage", Action: ActionStageKanban},
 		{ID: "stage.conversation", Chord: "3", Title: "Show the conversation", Category: "Stage", Action: ActionStageConversation},
+		{ID: "view.zoomIn", Chord: "mod+=", Title: "Zoom the interface in", Category: "View", Action: ActionZoomIn, AllowInTextInput: true},
+		{ID: "view.zoomInPlus", Chord: "mod++", Title: "Zoom the interface in", Category: "View", Action: ActionZoomIn, AllowInTextInput: true},
+		{ID: "view.zoomOut", Chord: "mod+-", Title: "Zoom the interface out", Category: "View", Action: ActionZoomOut, AllowInTextInput: true},
+		{ID: "view.zoomReset", Chord: "mod+0", Title: "Reset the interface zoom", Category: "View", Action: ActionZoomReset, AllowInTextInput: true},
+		{ID: "onboarding.open", Chord: "mod+shift+o", Title: "Open the welcome wizard", Category: "Navigate", Action: ActionOpenOnboarding, AllowInTextInput: true},
 	}
 	keymap := &Keymap{index: make(map[string]int, len(bindings))}
 	for _, binding := range bindings {

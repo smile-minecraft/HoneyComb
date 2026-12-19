@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,21 @@ var (
 	ErrPluginNotTrusted = errors.New("app: plugin needs a workspace trust confirmation")
 	// ErrUnknownTheme reports a theme id that is not in the catalog.
 	ErrUnknownTheme = errors.New("app: unknown theme")
+	// ErrUIScaleOutOfRange reports an interface zoom factor outside the
+	// supported range.
+	ErrUIScaleOutOfRange = errors.New("app: ui scale must be between 0.75 and 1.75")
+	// ErrFontSizeOutOfRange reports a font size outside the range of its role.
+	ErrFontSizeOutOfRange = errors.New("app: font size out of range")
+	// ErrFontFamilyRequired reports an empty font family.
+	ErrFontFamilyRequired = errors.New("app: font family is required")
+)
+
+// Text roles of the three custom font families. The interface, the code editor
+// and the terminal each pick a family and a size of their own.
+const (
+	FontRoleUI       = "ui"
+	FontRoleCode     = "code"
+	FontRoleTerminal = "terminal"
 )
 
 // Permission classes reported by the plugin manager.
@@ -94,20 +110,24 @@ type PluginRecord struct {
 }
 
 // SettingsController owns the settings window: the VS Code theme list with zero
-// restart hot switching, the amber accent lock, and the plugin manager with its
-// enable toggles, permission digest, workspace trust confirmation and uninstall
-// action.
+// restart hot switching, the amber accent lock, the interface zoom and the three
+// custom font families, the background running switch, the first run wizard
+// flag, and the plugin manager with its enable toggles, permission digest,
+// workspace trust confirmation and uninstall action.
 type SettingsController struct {
 	mu       sync.RWMutex
 	registry *theme.Registry
 	now      func() time.Time
 
-	listeners []func(ThemeUpdate)
+	listeners           []func(ThemeUpdate)
+	appearanceListeners []func(AppearanceUpdate)
 
 	plugins []*PluginRecord
 	index   map[string]int
 
 	preserveHoney bool
+
+	appearance appearanceState
 }
 
 // NewSettingsController builds the settings controller. Installed plugin
@@ -120,14 +140,26 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 	if now == nil {
 		now = time.Now
 	}
+	restored := cfg.normalize()
 	controller := &SettingsController{
 		registry:      registry,
 		now:           now,
 		index:         make(map[string]int, len(manifests)),
-		preserveHoney: cfg.PreserveHoneyAccent,
+		preserveHoney: restored.PreserveHoneyAccent,
+		appearance: appearanceState{
+			uiScale:             restored.UIScale,
+			uiFontFamily:        restored.UIFontFamily,
+			codeFontFamily:      restored.CodeFontFamily,
+			terminalFontFamily:  restored.TerminalFontFamily,
+			uiFontSize:          restored.UIFontSize,
+			codeFontSize:        restored.CodeFontSize,
+			terminalFontSize:    restored.TerminalFontSize,
+			backgroundRun:       restored.BackgroundRunEnabled(),
+			onboardingCompleted: restored.OnboardingCompleted,
+		},
 	}
-	disabled := stringSet(cfg.DisabledPlugins)
-	trusted := stringSet(cfg.TrustedPlugins)
+	disabled := stringSet(restored.DisabledPlugins)
+	trusted := stringSet(restored.TrustedPlugins)
 	for i, manifest := range manifests {
 		if err := manifest.Validate(); err != nil {
 			return nil, fmt.Errorf("app: plugin manifest: %w", err)
@@ -147,7 +179,7 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 	if err := registry.SetPreserveHoneyAccent(controller.preserveHoney); err != nil {
 		return nil, fmt.Errorf("app: restore accent lock: %w", err)
 	}
-	if id := strings.TrimSpace(cfg.ThemeID); id != "" {
+	if id := strings.TrimSpace(restored.ThemeID); id != "" {
 		if err := registry.Apply(id); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnknownTheme, err)
 		}
@@ -440,6 +472,15 @@ func (s *SettingsController) Settings() SettingsConfig {
 	cfg := SettingsConfig{
 		ThemeID:             s.registry.Active().ID,
 		PreserveHoneyAccent: s.preserveHoney,
+		UIScale:             s.appearance.uiScale,
+		UIFontFamily:        s.appearance.uiFontFamily,
+		CodeFontFamily:      s.appearance.codeFontFamily,
+		TerminalFontFamily:  s.appearance.terminalFontFamily,
+		UIFontSize:          s.appearance.uiFontSize,
+		CodeFontSize:        s.appearance.codeFontSize,
+		TerminalFontSize:    s.appearance.terminalFontSize,
+		BackgroundRun:       boolPointer(s.appearance.backgroundRun),
+		OnboardingCompleted: s.appearance.onboardingCompleted,
 	}
 	for _, record := range s.plugins {
 		if !record.Enabled {
@@ -452,4 +493,280 @@ func (s *SettingsController) Settings() SettingsConfig {
 	cfg.DisabledPlugins = uniqueSorted(cfg.DisabledPlugins)
 	cfg.TrustedPlugins = uniqueSorted(cfg.TrustedPlugins)
 	return cfg
+}
+
+// AppearanceUpdate is the interface zoom, typography and background running
+// state the settings window pushes to every pane after a change, so the rail,
+// sidebar, usage drawer, stage and deck repaint without a restart.
+type AppearanceUpdate struct {
+	UIScale             float64 `json:"uiScale"`
+	UIFontFamily        string  `json:"uiFontFamily"`
+	CodeFontFamily      string  `json:"codeFontFamily"`
+	TerminalFontFamily  string  `json:"terminalFontFamily"`
+	UIFontSize          int     `json:"uiFontSize"`
+	CodeFontSize        int     `json:"codeFontSize"`
+	TerminalFontSize    int     `json:"terminalFontSize"`
+	BackgroundRun       bool    `json:"backgroundRun"`
+	OnboardingCompleted bool    `json:"onboardingCompleted"`
+	Generation          uint64  `json:"generation"`
+}
+
+// FontSettings is the typography half of the appearance settings: the family
+// and the size of the interface, code editor and terminal text.
+type FontSettings struct {
+	UIFontFamily       string `json:"uiFontFamily"`
+	CodeFontFamily     string `json:"codeFontFamily"`
+	TerminalFontFamily string `json:"terminalFontFamily"`
+	UIFontSize         int    `json:"uiFontSize"`
+	CodeFontSize       int    `json:"codeFontSize"`
+	TerminalFontSize   int    `json:"terminalFontSize"`
+}
+
+// FontOption is one selectable font family of the appearance settings. Role is
+// FontRoleUI, FontRoleCode or FontRoleTerminal.
+type FontOption struct {
+	Role   string `json:"role"`
+	Family string `json:"family"`
+	Label  string `json:"label"`
+}
+
+// fontPresets lists the families the appearance settings offer for each of the
+// three text roles, with the shipped default first.
+var fontPresets = []FontOption{
+	{Role: FontRoleUI, Family: DefaultUIFontFamily, Label: "System UI"},
+	{Role: FontRoleUI, Family: "SF Pro Text", Label: "SF Pro Text"},
+	{Role: FontRoleUI, Family: "Inter", Label: "Inter"},
+	{Role: FontRoleUI, Family: "Helvetica Neue", Label: "Helvetica Neue"},
+	{Role: FontRoleUI, Family: "PingFang TC", Label: "PingFang TC"},
+	{Role: FontRoleCode, Family: DefaultCodeFontFamily, Label: "JetBrains Mono"},
+	{Role: FontRoleCode, Family: "SF Mono", Label: "SF Mono"},
+	{Role: FontRoleCode, Family: "Menlo", Label: "Menlo"},
+	{Role: FontRoleCode, Family: "Fira Code", Label: "Fira Code"},
+	{Role: FontRoleCode, Family: "Cascadia Code", Label: "Cascadia Code"},
+	{Role: FontRoleTerminal, Family: DefaultTerminalFontFamily, Label: "JetBrains Mono"},
+	{Role: FontRoleTerminal, Family: "SF Mono", Label: "SF Mono"},
+	{Role: FontRoleTerminal, Family: "Menlo", Label: "Menlo"},
+	{Role: FontRoleTerminal, Family: "Fira Code", Label: "Fira Code"},
+	{Role: FontRoleTerminal, Family: "Iosevka", Label: "Iosevka"},
+}
+
+// appearanceState is the live appearance state guarded by
+// SettingsController.mu. Generation counts published changes so a pane can
+// skip a repaint it has already applied.
+type appearanceState struct {
+	uiScale             float64
+	uiFontFamily        string
+	codeFontFamily      string
+	terminalFontFamily  string
+	uiFontSize          int
+	codeFontSize        int
+	terminalFontSize    int
+	backgroundRun       bool
+	onboardingCompleted bool
+	generation          uint64
+}
+
+// update projects the live state onto the published snapshot.
+func (a appearanceState) update() AppearanceUpdate {
+	return AppearanceUpdate{
+		UIScale:             a.uiScale,
+		UIFontFamily:        a.uiFontFamily,
+		CodeFontFamily:      a.codeFontFamily,
+		TerminalFontFamily:  a.terminalFontFamily,
+		UIFontSize:          a.uiFontSize,
+		CodeFontSize:        a.codeFontSize,
+		TerminalFontSize:    a.terminalFontSize,
+		BackgroundRun:       a.backgroundRun,
+		OnboardingCompleted: a.onboardingCompleted,
+		Generation:          a.generation,
+	}
+}
+
+// boolPointer returns an owned pointer to a persisted boolean, so callers can
+// never alias a controller field.
+func boolPointer(value bool) *bool { return &value }
+
+// FontPresets returns the selectable font families of the interface, the code
+// editor and the terminal.
+func (s *SettingsController) FontPresets() []FontOption {
+	return append([]FontOption(nil), fontPresets...)
+}
+
+// SubscribeAppearance registers a listener that receives every zoom, typography
+// and background running change. Listeners run synchronously on the changing
+// goroutine, so a repaint is complete before the setter returns.
+func (s *SettingsController) SubscribeAppearance(listener func(AppearanceUpdate)) {
+	if listener == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appearanceListeners = append(s.appearanceListeners, listener)
+}
+
+// Appearance snapshots the live zoom, typography and background state.
+func (s *SettingsController) Appearance() AppearanceUpdate {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.update()
+}
+
+// UIScale returns the interface zoom factor.
+func (s *SettingsController) UIScale() float64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.uiScale
+}
+
+// BackgroundRun reports whether the app stays resident in the menu bar after
+// the window closes.
+func (s *SettingsController) BackgroundRun() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.backgroundRun
+}
+
+// OnboardingCompleted reports whether the first run wizard has been finished or
+// skipped.
+func (s *SettingsController) OnboardingCompleted() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.onboardingCompleted
+}
+
+// SetUIScale sets the interface zoom factor. Values outside MinUIScale and
+// MaxUIScale are rejected instead of silently clamped, so a slider can never
+// disagree with the persisted value.
+func (s *SettingsController) SetUIScale(scale float64) (AppearanceUpdate, error) {
+	if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < MinUIScale || scale > MaxUIScale {
+		return AppearanceUpdate{}, fmt.Errorf("%w: %.2f", ErrUIScaleOutOfRange, scale)
+	}
+	snapped := normalizeUIScale(scale)
+	return s.updateAppearance(func(state *appearanceState) {
+		state.uiScale = snapped
+	}), nil
+}
+
+// ZoomIn raises the interface zoom by one UIScaleStep, stopping at MaxUIScale.
+func (s *SettingsController) ZoomIn() (AppearanceUpdate, error) {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.uiScale = normalizeUIScale(state.uiScale + UIScaleStep)
+	}), nil
+}
+
+// ZoomOut lowers the interface zoom by one UIScaleStep, stopping at MinUIScale.
+func (s *SettingsController) ZoomOut() (AppearanceUpdate, error) {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.uiScale = normalizeUIScale(state.uiScale - UIScaleStep)
+	}), nil
+}
+
+// ZoomReset restores the interface zoom to DefaultUIScale.
+func (s *SettingsController) ZoomReset() (AppearanceUpdate, error) {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.uiScale = DefaultUIScale
+	}), nil
+}
+
+// SetFonts replaces the family and size of the interface, code and terminal
+// text in one atomic change so the three panes never disagree mid-edit.
+func (s *SettingsController) SetFonts(fonts FontSettings) (AppearanceUpdate, error) {
+	validated, err := validateFonts(fonts)
+	if err != nil {
+		return AppearanceUpdate{}, err
+	}
+	return s.updateAppearance(func(state *appearanceState) {
+		state.uiFontFamily = validated.UIFontFamily
+		state.codeFontFamily = validated.CodeFontFamily
+		state.terminalFontFamily = validated.TerminalFontFamily
+		state.uiFontSize = validated.UIFontSize
+		state.codeFontSize = validated.CodeFontSize
+		state.terminalFontSize = validated.TerminalFontSize
+	}), nil
+}
+
+// SetBackgroundRun turns the menu bar residency on or off.
+func (s *SettingsController) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.backgroundRun = enabled
+	}), nil
+}
+
+// CompleteOnboarding records that the first run wizard was finished, so later
+// starts open the workspace directly.
+func (s *SettingsController) CompleteOnboarding() (AppearanceUpdate, error) {
+	return s.setOnboarding(true), nil
+}
+
+// ResetOnboarding clears the completion flag so the wizard opens again.
+func (s *SettingsController) ResetOnboarding() (AppearanceUpdate, error) {
+	return s.setOnboarding(false), nil
+}
+
+// setOnboarding writes the completion flag and publishes the update.
+func (s *SettingsController) setOnboarding(completed bool) AppearanceUpdate {
+	return s.updateAppearance(func(state *appearanceState) {
+		state.onboardingCompleted = completed
+	})
+}
+
+// updateAppearance applies one appearance change under the write lock, bumps
+// the generation and hands the snapshot to every listener.
+func (s *SettingsController) updateAppearance(apply func(state *appearanceState)) AppearanceUpdate {
+	s.mu.Lock()
+	apply(&s.appearance)
+	s.appearance.generation++
+	update := s.appearance.update()
+	listeners := make([]func(AppearanceUpdate), len(s.appearanceListeners))
+	copy(listeners, s.appearanceListeners)
+	s.mu.Unlock()
+	for _, listener := range listeners {
+		listener(update)
+	}
+	return update
+}
+
+// validateFonts folds a typography request into its supported ranges or reports
+// the first field that is out of bounds.
+func validateFonts(fonts FontSettings) (FontSettings, error) {
+	uiFamily := strings.TrimSpace(fonts.UIFontFamily)
+	if uiFamily == "" {
+		return FontSettings{}, fmt.Errorf("%w: %s", ErrFontFamilyRequired, FontRoleUI)
+	}
+	codeFamily := strings.TrimSpace(fonts.CodeFontFamily)
+	if codeFamily == "" {
+		return FontSettings{}, fmt.Errorf("%w: %s", ErrFontFamilyRequired, FontRoleCode)
+	}
+	terminalFamily := strings.TrimSpace(fonts.TerminalFontFamily)
+	if terminalFamily == "" {
+		return FontSettings{}, fmt.Errorf("%w: %s", ErrFontFamilyRequired, FontRoleTerminal)
+	}
+	uiSize, err := validateFontSize(FontRoleUI, fonts.UIFontSize, MinUIFontSize, MaxUIFontSize)
+	if err != nil {
+		return FontSettings{}, err
+	}
+	codeSize, err := validateFontSize(FontRoleCode, fonts.CodeFontSize, MinCodeFontSize, MaxCodeFontSize)
+	if err != nil {
+		return FontSettings{}, err
+	}
+	terminalSize, err := validateFontSize(FontRoleTerminal, fonts.TerminalFontSize, MinTerminalFontSize, MaxTerminalFontSize)
+	if err != nil {
+		return FontSettings{}, err
+	}
+	return FontSettings{
+		UIFontFamily:       uiFamily,
+		CodeFontFamily:     codeFamily,
+		TerminalFontFamily: terminalFamily,
+		UIFontSize:         uiSize,
+		CodeFontSize:       codeSize,
+		TerminalFontSize:   terminalSize,
+	}, nil
+}
+
+// validateFontSize checks one role's font size against its range.
+func validateFontSize(role string, size, min, max int) (int, error) {
+	if size < min || size > max {
+		return 0, fmt.Errorf("%w: %s font size %d must be between %d and %d", ErrFontSizeOutOfRange, role, size, min, max)
+	}
+	return size, nil
 }
