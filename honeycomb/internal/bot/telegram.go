@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,11 @@ type telegramTransport interface {
 
 var _ telegramTransport = (*tgbot.Bot)(nil)
 
+// TelegramServerURLEnv names the environment variable that overrides the Bot API
+// server URL for the Telegram adapter. It lets a deployment or a test drive the
+// real Telegram client against a local Bot API server without recompiling.
+const TelegramServerURLEnv = "HONEYCOMB_TELEGRAM_API_URL"
+
 // telegramPoller is the long polling loop of a live client. A test transport
 // does not implement it, so the adapter starts one goroutine only for a real
 // Telegram connection.
@@ -53,6 +59,9 @@ type TelegramConfig struct {
 	Now func() time.Time
 	// DefaultDomain is the domain a private chat starts in. Zero selects work.
 	DefaultDomain Domain
+	// ServerURL overrides the Bot API base URL when Transport is nil. Empty
+	// reads TelegramServerURLEnv, and an unset variable uses the Telegram cloud.
+	ServerURL string
 }
 
 // TelegramAdapter is the Telegram transport of the bot gateway. It maps the
@@ -145,7 +154,15 @@ func (a *TelegramAdapter) Start(ctx context.Context) error {
 		if strings.TrimSpace(a.cfg.Token) == "" {
 			return fmt.Errorf("%w: telegram needs a token or an injected transport", ErrNotConfigured)
 		}
-		client, err := tgbot.New(a.cfg.Token)
+		options := make([]tgbot.Option, 0, 1)
+		serverURL := strings.TrimSpace(a.cfg.ServerURL)
+		if serverURL == "" {
+			serverURL = strings.TrimSpace(os.Getenv(TelegramServerURLEnv))
+		}
+		if serverURL != "" {
+			options = append(options, tgbot.WithServerURL(strings.TrimRight(serverURL, "/")))
+		}
+		client, err := tgbot.New(a.cfg.Token, options...)
 		if err != nil {
 			return fmt.Errorf("bot: build telegram client: %w", err)
 		}
