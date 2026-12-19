@@ -1018,3 +1018,60 @@ func TestSubscriptionCatalogConcurrentUse(t *testing.T) {
 		t.Error("extra headers leaked from a caller copy into the catalog")
 	}
 }
+
+func TestSubscriptionCatalogReviewRegressions(t *testing.T) {
+	t.Parallel()
+
+	// 1. Exact OpenRouter slash-ID match beats planID/modelID shorthand.
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openai",
+		Kind:    SubscriptionOpenAI,
+		APIKey:  "sk-openai",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert openai: %v", err)
+	}
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openrouter",
+		Kind:    SubscriptionOpenRouter,
+		APIKey:  "sk-openrouter",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "openai/gpt-4o"}},
+	}); err != nil {
+		t.Fatalf("Upsert openrouter: %v", err)
+	}
+	resolved, opts, err := catalog.ResolveModel("openai/gpt-4o")
+	if err != nil {
+		t.Fatalf("ResolveModel(openai/gpt-4o): %v", err)
+	}
+	if resolved.PlanID != "openrouter" || opts.APIKey != "sk-openrouter" {
+		t.Fatalf("ResolveModel(openai/gpt-4o) routed to %+v / key=%q, want openrouter", resolved, opts.APIKey)
+	}
+
+	// 2. Gemini discovery strips "models/" prefix, maps inputTokenLimit, and preserves multi-value ExtraHeaders.
+	fake := newModelListServer(t, "/v1beta/models", http.StatusOK,
+		`{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","inputTokenLimit":1048576}]}`)
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:           "gemini-main",
+		Kind:         SubscriptionGemini,
+		BaseURL:      fake.server.URL + "/v1beta",
+		APIKey:       "gk-test",
+		ExtraHeaders: http.Header{"X-Tag": []string{"first", "second"}},
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("Upsert gemini: %v", err)
+	}
+	discovered, err := catalog.DiscoverModels(context.Background(), "gemini-main", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels(gemini-main): %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].ID != "gemini-2.5-pro" || discovered[0].ContextWindow != 1048576 {
+		t.Fatalf("gemini discovered = %+v, want ID=gemini-2.5-pro ContextWindow=1048576", discovered)
+	}
+	hdrs := fake.requestHeaders()
+	if len(hdrs) != 1 || len(hdrs[0].Values("X-Tag")) != 2 {
+		t.Fatalf("multi-value ExtraHeaders = %v, want both values preserved", hdrs)
+	}
+}

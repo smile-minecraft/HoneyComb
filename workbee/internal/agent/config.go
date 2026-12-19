@@ -249,11 +249,12 @@ func (c Config) normalized() (Config, error) {
 		return Config{}, fmt.Errorf("%w: model is required", ErrInvalidConfig)
 	}
 	if c.LLM == nil && c.Catalog != nil {
-		client, _, err := c.Catalog.ClientForModel(c.Model, nil)
+		client, model, err := c.Catalog.ClientForModel(c.Model, nil)
 		if err != nil {
 			return Config{}, fmt.Errorf("%w: resolve model %q from the subscription catalog: %w", ErrInvalidConfig, c.Model, err)
 		}
 		c.LLM = client
+		c.Model = model.ID
 	}
 	if c.LLM == nil {
 		return Config{}, fmt.Errorf("%w: an llm client is required", ErrInvalidConfig)

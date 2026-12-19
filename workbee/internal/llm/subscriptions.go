@@ -426,17 +426,9 @@ func (c *SubscriptionCatalog) ResolveModel(modelID string) (ModelDescriptor, Opt
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	if planID, rest, ok := strings.Cut(id, "/"); ok {
-		plan, exists := c.plans[planID]
-		if exists && plan.Enabled {
-			for _, model := range plan.Models {
-				if model.ID != rest && model.ID != id {
-					continue
-				}
-				return model, plan.options(), nil
-			}
-		}
-	}
+	// Prefer exact model ID matches across enabled plans before falling back to
+	// planID/modelID disambiguation so vendor-prefixed IDs such as OpenRouter's
+	// "openai/gpt-4o" never get hijacked by a plan named "openai".
 	for _, planID := range c.sortedPlanIDs() {
 		plan := c.plans[planID]
 		if !plan.Enabled {
@@ -447,6 +439,17 @@ func (c *SubscriptionCatalog) ResolveModel(modelID string) (ModelDescriptor, Opt
 				continue
 			}
 			return model, plan.options(), nil
+		}
+	}
+	if planID, rest, ok := strings.Cut(id, "/"); ok {
+		plan, exists := c.plans[planID]
+		if exists && plan.Enabled {
+			for _, model := range plan.Models {
+				if model.ID != rest {
+					continue
+				}
+				return model, plan.options(), nil
+			}
 		}
 	}
 	return ModelDescriptor{}, Options{}, fmt.Errorf("%w: %q", ErrUnknownModel, id)
@@ -664,8 +667,9 @@ func fetchModelListFrom(ctx context.Context, plan SubscriptionPlan, endpoint str
 	}
 	req.Header.Set("Accept", "application/json")
 	for key, values := range plan.ExtraHeaders {
+		req.Header.Del(key)
 		for _, value := range values {
-			req.Header.Set(key, value)
+			req.Header.Add(key, value)
 		}
 	}
 	applyPlanCredential(req.Header, plan)
@@ -965,12 +969,15 @@ func parseModelRef(raw json.RawMessage, fallbackID string) (ModelDescriptor, err
 	if id == "" {
 		id = strings.TrimSpace(fallbackID)
 	}
+	// Strip Gemini's resource prefix ("models/gemini-2.5-pro" -> "gemini-2.5-pro")
+	// so discovered IDs work directly with the streaming endpoint.
+	id = strings.TrimPrefix(id, "models/")
 	if id == "" {
 		return ModelDescriptor{}, fmt.Errorf("%w: model id is required", ErrInvalidSubscription)
 	}
 	displayName := fields.text("displayName", "title", "label")
 	if displayName == "" {
-		displayName = fields.text("name")
+		displayName = strings.TrimPrefix(fields.text("name"), "models/")
 	}
 	if displayName == "" {
 		displayName = id
@@ -978,7 +985,7 @@ func parseModelRef(raw json.RawMessage, fallbackID string) (ModelDescriptor, err
 	return ModelDescriptor{
 		ID:               id,
 		DisplayName:      displayName,
-		ContextWindow:    fields.integer("contextWindow", "contextLength", "context", "maxInputTokens"),
+		ContextWindow:    fields.integer("contextWindow", "contextLength", "context", "maxInputTokens", "inputTokenLimit"),
 		SupportsThinking: fields.boolean("supportsThinking", "thinking", "reasoning"),
 		IsGroup:          fields.boolean("isGroup") || IsGroupModelID(id),
 	}, nil

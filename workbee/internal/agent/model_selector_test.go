@@ -432,3 +432,44 @@ func TestModelSelectorConcurrentSelect(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestConfigNormalizedStripsPlanPrefixFromModelID(t *testing.T) {
+	t.Parallel()
+
+	srv := newFakeModelServer(t, "ok")
+	catalog := llm.NewSubscriptionCatalog()
+	if err := catalog.Upsert(llm.SubscriptionPlan{
+		ID:      "aaa-first",
+		Kind:    llm.SubscriptionOpenAI,
+		BaseURL: srv.server.URL + "/v1",
+		APIKey:  "sk-1",
+		Enabled: true,
+		Models:  []llm.ModelDescriptor{{ID: "shared-model"}},
+	}); err != nil {
+		t.Fatalf("Upsert first: %v", err)
+	}
+	if err := catalog.Upsert(llm.SubscriptionPlan{
+		ID:      "zzz-second",
+		Kind:    llm.SubscriptionOpenAI,
+		BaseURL: srv.server.URL + "/v1",
+		APIKey:  "sk-2",
+		Enabled: true,
+		Models:  []llm.ModelDescriptor{{ID: "shared-model"}},
+	}); err != nil {
+		t.Fatalf("Upsert second: %v", err)
+	}
+
+	env := newTestEnv(t)
+	cfg := env.config(t, protocol.RoleWorker, newScriptedClient())
+	cfg.LLM = nil
+	cfg.Catalog = catalog
+	cfg.Model = "zzz-second/shared-model"
+
+	norm, err := cfg.normalized()
+	if err != nil {
+		t.Fatalf("normalized() error: %v", err)
+	}
+	if norm.Model != "shared-model" {
+		t.Fatalf("normalized Model = %q, want stripped %q", norm.Model, "shared-model")
+	}
+}
