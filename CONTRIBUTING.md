@@ -95,9 +95,10 @@ These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 Run the same gates locally that CI runs:
 
 ```sh
-bash scripts/check.sh    # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
-bash scripts/test.sh     # CGO_ENABLED=0 unit tests across all six modules
-bash scripts/verify.sh   # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
+bash scripts/check.sh             # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
+bash scripts/test.sh              # CGO_ENABLED=0 unit tests across all six modules
+bash scripts/verify.sh            # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
+bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build + checksum + host smoke check
 ```
 
 `scripts/verify.sh` is the full release gate. Pass stage names when iterating on a single area:
@@ -109,6 +110,20 @@ bash scripts/verify.sh   # check.sh + go test -race + GOWORK=off isolation + thr
 | `isolation` | `pkg/protocol`, `hivework`, and `workbee` build and test with `GOWORK=off` |
 | `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
 
+`scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 21 binaries/archives and SHA-256 checksums, and runs host smoke checks on the 7 host binaries without creating tags or publishing a release.
+
+Optional environment-gated real provider CLI ACP smoke probes (`honeycomb/internal/acp`):
+
+```sh
+HONEYCOMB_ACP_SMOKE=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_PROMPT=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+```
+
+- `HONEYCOMB_ACP_SMOKE=1`: enables `TestRealProviderCLISmoke` (`Initialize` + `NewSession`, 15s timeout per installed provider CLI; missing binaries skip).
+- `HONEYCOMB_ACP_SMOKE_PROMPT=1`: also sends a short `Prompt` turn.
+- `HONEYCOMB_ACP_SMOKE_STRICT=1`: makes failures on installed CLIs fail (`t.Fatalf`) rather than skip.
+
 For quick inner-loop feedback while developing a single module:
 
 ```sh
@@ -116,7 +131,7 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same stages as separate jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
+CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `standalone-isolation`, `cross-build`, and `release-snapshot` jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
 
 ## 6. Changing This Document
 
