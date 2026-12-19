@@ -615,19 +615,26 @@ func TestHCAgainstRealHoneycombd(t *testing.T) {
 		if code != exitOK {
 			t.Fatalf("hc events exit = %d, want 0\nstdout: %s\nstderr: %s", code, stdout, stderr)
 		}
-		var initial []client.Event
-		if err := json.Unmarshal([]byte(stdout), &initial); err != nil {
+		var baseline []client.Event
+		if err := json.Unmarshal([]byte(stdout), &baseline); err != nil {
 			t.Fatalf("decode initial events: %v\nstdout: %s", err, stdout)
 		}
-		if len(initial) != 0 {
-			t.Fatalf("initial events = %+v, want none", initial)
+		// Earlier subtests made the daemon publish notifications.read,
+		// theme.changed and plugin.changed events, so the log is not empty.
+		// The streamed and logged checks below resume after the last one.
+		baseSeq := int64(0)
+		for _, event := range baseline {
+			if event.Seq <= baseSeq {
+				t.Fatalf("initial events are not ordered by sequence: %+v", baseline)
+			}
+			baseSeq = event.Seq
 		}
 
 		// Start the live event stream before the callback is pressed so the
 		// event has to arrive over the WebSocket subscription.
 		followCtx, followCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer followCancel()
-		follow := exec.CommandContext(followCtx, hcBin, "events", "--follow", "--json", "--limit", "1")
+		follow := exec.CommandContext(followCtx, hcBin, "events", "--follow", "--json", "--limit", "1", "--after", fmt.Sprintf("%d", baseSeq))
 		follow.Env = append(os.Environ(), "HONEYCOMB_SOCKET="+socketPath)
 		var followOut, followErr bytes.Buffer
 		follow.Stdout = &followOut
@@ -669,7 +676,7 @@ func TestHCAgainstRealHoneycombd(t *testing.T) {
 		}
 
 		// The event log reports the same event and honours --after.
-		stdout, stderr, code = runHC(t, hcBin, socketPath, "events", "--json")
+		stdout, stderr, code = runHC(t, hcBin, socketPath, "events", "--after", fmt.Sprintf("%d", baseSeq), "--json")
 		if code != exitOK {
 			t.Fatalf("hc events after callback exit = %d, want 0\nstderr: %s", code, stderr)
 		}
@@ -693,7 +700,7 @@ func TestHCAgainstRealHoneycombd(t *testing.T) {
 			t.Fatalf("events --after %d = %+v, want none", streamed.Seq, later)
 		}
 
-		stdout, stderr, code = runHC(t, hcBin, socketPath, "events", "--limit", "1")
+		stdout, stderr, code = runHC(t, hcBin, socketPath, "events", "--limit", "1", "--after", fmt.Sprintf("%d", baseSeq))
 		if code != exitOK {
 			t.Fatalf("hc events text exit = %d, want 0\nstderr: %s", code, stderr)
 		}
