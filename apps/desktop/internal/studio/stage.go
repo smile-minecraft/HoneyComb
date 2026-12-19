@@ -11,6 +11,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // stageFrameRate is the paint rate of the hex map while WorkBees float.
@@ -28,11 +29,14 @@ func (m *Model) stageView() {
 	).Draw(func(p *ui.Painter, r ui.Rect) {
 		m.paintStage(p, r)
 	}).OnPointer(func(e ui.PointerEvent) {
+		m.noteStagePointer(e)
 		if e.Kind != ui.PointerPress || e.Button != 0 {
 			return
 		}
 		canvas.Focus()
 		m.clickStage(e.X, e.Y)
+	}).OnScroll(func(e ui.ScrollEvent) bool {
+		return m.stageScroll(e)
 	}).OnKey(func(k ui.KeyEvent) bool {
 		return m.stageKey(k)
 	}).Children(func() {
@@ -48,7 +52,7 @@ func (m *Model) stageView() {
 		m.composerView()
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.Padding(6, 10), s.Radius(6),
-			metaText, s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
+			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
 	ui.Effect(func() {
@@ -134,10 +138,133 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 			_, err := m.shell.KeyStage(stage.KeyTab)
 			return err
 		})
+	case ui.KeyLeft:
+		m.stageKeyScroll("left")
+	case ui.KeyRight:
+		m.stageKeyScroll("right")
+	case ui.KeyUp:
+		if !m.stageColumnScroll(-stageScrollStep) {
+			return false
+		}
+	case ui.KeyDown:
+		if !m.stageColumnScroll(stageScrollStep) {
+			return false
+		}
 	default:
 		return false
 	}
 	return true
+}
+
+// stageScrollStep is how far one arrow key scrolls a board column.
+const stageScrollStep = 56
+
+// noteStagePointer remembers where the pointer last was inside the stage, so a
+// wheel scroll or an arrow key knows which board column it means.
+func (m *Model) noteStagePointer(e ui.PointerEvent) {
+	m.stagePointer = ui.Point{X: e.X, Y: e.Y}
+	m.stagePointerSet = true
+}
+
+// stageScroll scrolls the active stage view. On the work board a vertical
+// wheel scrolls the column under the pointer, a horizontal wheel or a wheel
+// with Shift held scrolls the board sideways, and a view without a column under
+// the pointer falls back to the board.
+func (m *Model) stageScroll(e ui.ScrollEvent) bool {
+	if m.read().Stage().View() != stage.ViewKanban {
+		return false
+	}
+	// A wheel comes with its own pointer position, so the column under it is
+	// known even when an overlay swallowed the move that led there.
+	m.noteStagePointer(ui.PointerEvent{X: e.X, Y: e.Y})
+	if e.Mods&ui.Shift != 0 {
+		delta := e.DY
+		if delta == 0 {
+			delta = e.DX
+		}
+		return m.scrollBoard(delta)
+	}
+	if e.DX != 0 && e.DY == 0 {
+		return m.scrollBoard(e.DX)
+	}
+	if e.DY == 0 {
+		return false
+	}
+	status, ok := m.stageColumn()
+	if !ok {
+		return m.scrollBoard(e.DY)
+	}
+	if !m.shell.Stage().Kanban().ScrollColumn(status, float64(e.DY)) {
+		return false
+	}
+	m.refresh()
+	return true
+}
+
+// scrollBoard scrolls the work board sideways by delta DIPs.
+func (m *Model) scrollBoard(delta float32) bool {
+	if delta == 0 || m.shell.Stage().View() != stage.ViewKanban {
+		return false
+	}
+	if !m.shell.Stage().Kanban().ScrollHorizontal(float64(delta)) {
+		return false
+	}
+	m.refresh()
+	return true
+}
+
+// stageColumnScroll scrolls the column the arrow keys mean by delta DIPs,
+// falling back to the first column while the pointer has not been over one.
+func (m *Model) stageColumnScroll(delta float64) bool {
+	if m.read().Stage().View() != stage.ViewKanban {
+		return false
+	}
+	kanban := m.shell.Stage().Kanban()
+	status, ok := m.stageColumn()
+	if !ok {
+		columns := kanban.Columns()
+		if len(columns) == 0 {
+			return false
+		}
+		// Without a column under the pointer, a key scrolls the first column
+		// that holds a card, so it never spends itself on an empty column.
+		status = columns[0].Status
+		for _, column := range columns {
+			if column.Count > 0 {
+				status = column.Status
+				break
+			}
+		}
+	}
+	if !kanban.ScrollColumn(status, delta) {
+		return false
+	}
+	m.refresh()
+	return true
+}
+
+// stageKeyScroll forwards a board scroll key through the shell's stage key
+// matrix, so the board handles it exactly as it does a click-driven key.
+func (m *Model) stageKeyScroll(key string) {
+	m.act(func() error {
+		_, err := m.shell.KeyStage(key)
+		return err
+	})
+}
+
+// stageColumn reports the board column under the remembered pointer.
+func (m *Model) stageColumn() (protocol.WorkStatus, bool) {
+	if !m.stagePointerSet {
+		return "", false
+	}
+	bounds := m.shell.Stage().Bounds()
+	point := stage.Point{X: bounds.X + float64(m.stagePointer.X), Y: bounds.Y + float64(m.stagePointer.Y)}
+	for _, column := range m.shell.Stage().Kanban().Columns() {
+		if column.Rect.Contains(point) {
+			return column.Status, true
+		}
+	}
+	return "", false
 }
 
 // paintStage paints the stage draw commands into the canvas box r.

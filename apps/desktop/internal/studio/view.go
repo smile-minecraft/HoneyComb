@@ -9,15 +9,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 )
 
-// Shared style bundles. They hold layout only; colours are bound per element
-// from the active palette.
-var (
-	fillBox      = s.Of(s.Width(s.Fill), s.Height(s.Fill))
-	sectionLabel = s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true))
-	bodyText     = s.Of(s.FontSize(13), s.SingleLine(true))
-	metaText     = s.Of(s.FontSize(11), s.SingleLine(true))
-	monoText     = s.Of(s.Font("monospace"), s.FontSize(12), s.NoWrap(true))
-)
+// fillBox stretches an element across its parent. Text styles are built per
+// model in typography.go, so they follow the interface zoom and the three font
+// roles the appearance settings hold.
+var fillBox = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 
 // View is the Studio window content: the rail, the sidebar, the stage and the
 // deck side by side, with the notification drawer, the settings panel and the
@@ -52,6 +47,7 @@ func (m *Model) View() {
 		})
 		m.notificationsView()
 		m.settingsView()
+		m.onboardingView()
 	})
 	m.paletteView()
 }
@@ -68,6 +64,13 @@ func (m *Model) shortcuts() {
 	chord(ui.Cmd|ui.Shift, ui.KeyN, "n", app.ModCmd|app.ModShift)
 	chord(ui.Cmd|ui.Alt, ui.KeyBracketRight, "]", app.ModCmd|app.ModAlt)
 	chord(ui.Cmd|ui.Alt, ui.KeyBracketLeft, "[", app.ModCmd|app.ModAlt)
+	// Interface zoom and the setup wizard: Cmd += zooms in, Cmd - zooms out,
+	// Cmd 0 resets the zoom and Cmd Shift O reopens the wizard.
+	chord(ui.Cmd, ui.KeyEqual, "=", app.ModCmd)
+	chord(ui.Cmd|ui.Shift, ui.KeyEqual, "+", app.ModCmd)
+	chord(ui.Cmd, ui.KeyMinus, "-", app.ModCmd)
+	chord(ui.Cmd, ui.Key0, "0", app.ModCmd)
+	chord(ui.Cmd|ui.Shift, ui.KeyO, "o", app.ModCmd|app.ModShift)
 }
 
 // handleKey sends one key through app.Shell.HandleKey and opens the palette

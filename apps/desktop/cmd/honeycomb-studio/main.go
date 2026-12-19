@@ -142,20 +142,29 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	return opts, nil
 }
 
-// newModel discovers a local honeycombd if available, opens the live or demo
-// studio model, and applies the start options.
+// newModel connects the window to a local honeycombd, starting one when none
+// answers, and opens the studio model. Without a daemon the window opens a
+// clean empty workspace; -demo is the only way to open the sample workspace.
 func newModel(opts options) (*studio.Model, error) {
-	link, demoReason := discoverDaemon(opts)
+	dataDir := resolveDataDir(opts.dataDir)
+	link, demoReason := prepareDaemon(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
 
-	model, err := studio.Open(ctx, studio.Options{
-		Platform:   hostPlatform(),
-		Link:       link,
-		DemoReason: demoReason,
-		Root:       opts.root,
-		ConfigPath: opts.config,
-	})
+	openOpts := studio.Options{
+		Platform:     hostPlatform(),
+		Link:         link,
+		DemoReason:   demoReason,
+		Root:         opts.root,
+		ConfigPath:   opts.config,
+		Standalone:   !opts.demo,
+		DataDir:      dataDir,
+		DaemonBinary: findHoneycombd(),
+		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
+			return startDaemonAndWait(ctx, dataDir)
+		},
+	}
+	model, err := studio.Open(ctx, openOpts)
 	if err != nil {
 		if link != nil {
 			_ = link.Close()
@@ -163,12 +172,9 @@ func newModel(opts options) (*studio.Model, error) {
 		if opts.socket != "" || opts.demo {
 			return nil, err
 		}
-		model, err = studio.Open(ctx, studio.Options{
-			Platform:   hostPlatform(),
-			DemoReason: fmt.Sprintf("honeycombd snapshot failed: %v", err),
-			Root:       opts.root,
-			ConfigPath: opts.config,
-		})
+		openOpts.Link = nil
+		openOpts.DemoReason = fmt.Sprintf("honeycombd snapshot failed: %v", err)
+		model, err = studio.Open(ctx, openOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -202,6 +208,29 @@ func newModel(opts options) (*studio.Model, error) {
 		return nil, err
 	}
 	return model, nil
+}
+
+// prepareDaemon connects the window to a honeycombd, starting one when none
+// answers. It returns the link and, when the window stays without a daemon, the
+// reason the Services page and the wizard show. A headless render never starts
+// a daemon, and an explicit -socket names the only daemon a window may use.
+func prepareDaemon(opts options, dataDir string) (*daemonlink.Link, string) {
+	if opts.demo {
+		return nil, "demo mode requested"
+	}
+	if link, reason := discoverDaemon(opts); link != nil {
+		return link, ""
+	} else if opts.render != "" || opts.socket != "" {
+		return nil, reason
+	}
+	if findHoneycombd() == "" {
+		return nil, "honeycombd was not found beside Studio, in " + envDaemonBin + " or on PATH"
+	}
+	link, err := startDaemonAndWait(context.Background(), dataDir)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return link, ""
 }
 
 // discoverDaemon probes candidate unix socket paths for a healthy honeycombd.
@@ -312,6 +341,7 @@ func openWindow(model *studio.Model, opts options) error {
 	}
 	appearance(model.Palette().Dark)
 	model.OnAppearance(appearance)
+	model.OpenOnboardingOnFirstRun()
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "HoneyComb Studio",
@@ -323,6 +353,10 @@ func openWindow(model *studio.Model, opts options) error {
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})
+		desk := newStudioWindow(model, window)
+		if err := desk.install(); err != nil {
+			fmt.Fprintf(os.Stderr, "honeycomb-studio: menu bar item unavailable: %v\n", err)
+		}
 		window.OnClosed(func() {
 			model.Close()
 			_ = model.Shell().Shutdown()
