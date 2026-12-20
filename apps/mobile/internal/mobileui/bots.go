@@ -7,19 +7,24 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 )
 
 // botsView lists the domain and custom bots with their unread counters. A tap
-// opens the conversation through BotsState.Select.
+// opens the conversation through BotsState.Select. The agent generated decision
+// cards that wait for a human are aggregated above the list, so a bot that asks
+// for a decision reaches the operator from the bot screen too.
 func (m *Model) botsView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
 		bots := m.ctl.Bots()
 		rows := bots.Rows()
+		decisions := m.ctl.DecisionCards(genui.MaxDecisionCards)
 		if label := bots.BadgeLabel(); label != "" {
 			ui.Text("Unread "+label).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		if len(rows) == 0 {
+		m.decisionCards(decisions)
+		if len(rows) == 0 && len(decisions) == 0 {
 			m.emptyState("No bots yet", "Domain and custom bots appear here once the broker lists them.")
 			return
 		}

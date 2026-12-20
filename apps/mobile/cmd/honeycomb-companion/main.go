@@ -197,6 +197,7 @@ func newCompanion(opts options, logger *log.Logger) (*companion, error) {
 	c := &companion{opts: opts, logf: logger.Printf, ctl: app.NewController(theme, nil)}
 	c.model, err = mobileui.NewModel(c.ctl, mobileui.Options{
 		Diffs:   c,
+		GenUI:   c,
 		Connect: c.connect,
 		Hooks: mobileui.Hooks{
 			OnDecision: func(d app.ApprovalDecision) { c.logf("decision %s on %s recorded", d.Action, d.CardID) },
@@ -230,6 +231,13 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 		},
 		OnApplyError: func(event protocol.Event, err error) {
 			c.model.SetNotice(fmt.Sprintf("Skipped %s update: %v", event.Kind, err))
+		},
+		OnSnapshot: func(snapshot protocol.GenUISnapshot) {
+			c.model.Changed()
+			c.logf("genui snapshot of boot %s at seq %d carries %d artifacts", snapshot.BootID, snapshot.LastSeq, len(snapshot.Artifacts))
+		},
+		OnSnapshotError: func(err error) {
+			c.model.SetNotice(fmt.Sprintf("Could not reload the decision cards: %v", err))
 		},
 	})
 	if err != nil {
@@ -272,6 +280,19 @@ func (c *companion) FetchDiff(ctx context.Context, rawURL string) (string, error
 		return "", errNotPaired
 	}
 	return s.FetchDiff(ctx, rawURL)
+}
+
+// DispatchGenUIAction sends one GenUI action through the current session. The
+// broker refuses actions from a device, so the refusal travels back to the view
+// as an error it explains and rolls back.
+func (c *companion) DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
+	c.mu.Lock()
+	s := c.current
+	c.mu.Unlock()
+	if s == nil {
+		return protocol.UIActionAck{}, errNotPaired
+	}
+	return s.DispatchGenUIAction(ctx, event)
 }
 
 // linkState names a connection state for the header.

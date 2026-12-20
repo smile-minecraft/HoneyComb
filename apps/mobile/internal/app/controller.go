@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -38,6 +39,7 @@ type Controller struct {
 	hive      *HiveState
 	approvals *ApprovalsState
 	usage     *UsageState
+	genui     *genui.Store
 }
 
 // NewController returns a companion client on the Bots tab. A nil clock falls
@@ -50,6 +52,7 @@ func NewController(theme Theme, now func() time.Time) *Controller {
 		hive:      NewHiveState(),
 		approvals: NewApprovalsState(),
 		usage:     NewUsageState(now),
+		genui:     genui.NewStore(),
 	}
 }
 
@@ -110,7 +113,7 @@ func (c *Controller) TabItems() []TabItem {
 	c.mu.RUnlock()
 	badges := map[Tab]int64{
 		TabBots:      c.bots.TotalUnread(),
-		TabApprovals: int64(c.approvals.Pending()),
+		TabApprovals: int64(c.approvals.Pending()) + int64(len(c.genui.DecisionCards(genui.MaxDecisionCards))),
 	}
 	items := make([]TabItem, 0, len(tabOrder))
 	for _, tab := range tabOrder {
@@ -155,6 +158,9 @@ func (c *Controller) ApplyEvent(event protocol.Event) error {
 		}
 		return c.usage.ApplySnapshot(snapshot)
 	default:
+		if isGenUIEventKind(event.Kind) {
+			return c.genui.ApplyEvent(event)
+		}
 		return nil
 	}
 }

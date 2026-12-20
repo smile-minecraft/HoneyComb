@@ -94,6 +94,10 @@ type Stats struct {
 	Rejected int64
 	// Reconnects counts backoff cycles entered after a dropped stream.
 	Reconnects int
+	// BootResets counts broker boot changes that rewound the cursor to zero.
+	BootResets int
+	// BootID is the broker boot the loop last observed.
+	BootID string
 	// State is the current connection state.
 	State ConnectionState
 }
@@ -110,6 +114,8 @@ type Reconnector struct {
 	handler   EventHandler
 	sleep     func(ctx context.Context, d time.Duration) error
 	observer  func(ConnectionState)
+	bootProbe BootProbe
+	bootReset BootResetFunc
 
 	mu         sync.Mutex
 	state      ConnectionState
@@ -118,6 +124,8 @@ type Reconnector struct {
 	duplicates int64
 	rejected   int64
 	reconnects int
+	bootID     string
+	bootResets int
 }
 
 // Option configures a Reconnector.
@@ -228,8 +236,12 @@ func (r *Reconnector) Run(ctx context.Context) error {
 	}
 }
 
-// session opens one stream and consumes it until it ends.
+// session opens one stream and consumes it until it ends. The broker boot is
+// probed first: sequence numbers restart on every boot, so a change rewinds the
+// cursor to zero and the caller refetches its snapshots before the stream is
+// opened again.
 func (r *Reconnector) session(ctx context.Context) error {
+	r.observeBoot(ctx)
 	stream, err := r.transport.Open(ctx, StreamRequest{
 		Endpoint: r.endpoint,
 		LastSeq:  r.LastSeq(),
@@ -302,6 +314,8 @@ func (r *Reconnector) Stats() Stats {
 		Duplicates: r.duplicates,
 		Rejected:   r.rejected,
 		Reconnects: r.reconnects,
+		BootResets: r.bootResets,
+		BootID:     r.bootID,
 		State:      r.state,
 	}
 }

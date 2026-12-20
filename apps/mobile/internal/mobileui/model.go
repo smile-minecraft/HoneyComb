@@ -50,6 +50,9 @@ type Options struct {
 	// Connect pairs the phone with a broker from the pairing sheet. Nil hides
 	// the pairing controls, as for a host that paired from its command line.
 	Connect func(PairRequest) error
+	// GenUI carries the GenUI actions of the decision cards to the broker. Nil
+	// releases the optimistic lock and says that no broker is paired.
+	GenUI GenUISender
 }
 
 // LinkState is what the header shows about the broker connection.
@@ -85,6 +88,9 @@ type Model struct {
 	now        func() time.Time
 	killMu     sync.Mutex
 	killExpiry func()
+
+	genuiMu    sync.Mutex
+	genuiForms map[string]*genuiForm
 }
 
 // NewModel binds a view to a controller.
