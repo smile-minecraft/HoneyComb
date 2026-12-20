@@ -87,7 +87,9 @@ func (s SessionContext) Validate() error {
 }
 
 // IsReadOnlyRole reports whether a role may never run a tool with write side
-// effects. L1 bots and L3 reviewers are read-only by construction.
+// effects. L1 bots and L3 reviewers are read-only by construction; the GenUI
+// presentation tools have no write side effect and are gated by the
+// presentation role matrix instead (see IsPresentationTool).
 func IsReadOnlyRole(role string) bool {
 	switch role {
 	case protocol.RunRoleBot, protocol.RunRoleReviewer:
@@ -687,28 +689,33 @@ func (f *Firewall) splitExposedName(name string) (server, tool string, ok bool) 
 
 // callTarget is the resolution of a requested tool name for one session.
 type callTarget struct {
-	server      string
-	tool        string
-	readOnly    bool
-	bindContext bool
-	builtin     bool
-	handler     BuiltinHandler
-	denyPolicy  bool
-	denyReason  string
+	server       string
+	tool         string
+	readOnly     bool
+	presentation bool
+	bindContext  bool
+	builtin      bool
+	handler      BuiltinHandler
+	denyPolicy   bool
+	denyReason   string
 }
 
 // lookup resolves a requested tool name, recording why a known tool is refused.
 func (f *Firewall) lookup(ctx context.Context, sess SessionContext, name string) (callTarget, bool) {
 	if tool, handler, ok := f.builtin(name); ok {
 		target := callTarget{
-			server:      BuiltinServer,
-			tool:        tool.Name,
-			readOnly:    tool.ReadOnly,
-			bindContext: tool.BindContext || strings.HasPrefix(tool.Name, "hivework_"),
-			builtin:     true,
-			handler:     handler,
+			server:       BuiltinServer,
+			tool:         tool.Name,
+			readOnly:     tool.ReadOnly,
+			presentation: IsPresentationTool(tool.Name),
+			bindContext:  tool.BindContext || strings.HasPrefix(tool.Name, "hivework_"),
+			builtin:      true,
+			handler:      handler,
 		}
-		if IsReadOnlyRole(sess.Role) && !tool.ReadOnly {
+		// Presentation tools never write product state, so the generic
+		// read-only gate does not block them; the role matrix in ui_tools.go
+		// decides what a bot or reviewer may actually present.
+		if IsReadOnlyRole(sess.Role) && !tool.ReadOnly && !target.presentation {
 			target.denyPolicy = true
 			target.denyReason = fmt.Sprintf("role %q is read-only and tool %q writes state", sess.Role, name)
 		}

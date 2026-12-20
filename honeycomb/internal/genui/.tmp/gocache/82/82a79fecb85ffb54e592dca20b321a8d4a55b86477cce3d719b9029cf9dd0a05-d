@@ -1,0 +1,11 @@
+./client.go
+./doc.go
+./endpoint.go
+./errors.go
+./inprocess.go
+./integrations.go
+./local.go
+./remote.go
+./stream.go
+./studio.go
+./transport.go

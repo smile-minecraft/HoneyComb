@@ -1,0 +1,17 @@
+./adapter.go
+./auth.go
+./callback.go
+./card.go
+./discord.go
+./doc.go
+./domain.go
+./errors.go
+./gateway.go
+./telegram.go
+./auth_test.go
+./discord_test.go
+./domain_test.go
+./gateway_test.go
+./helpers_test.go
+./protocol_standin_test.go
+./telegram_test.go

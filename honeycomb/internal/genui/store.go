@@ -1,0 +1,312 @@
+package genui
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// recordVersion is the schema version of a persisted SessionRecord.
+const recordVersion = 1
+
+// ArtifactRecord is one persisted artifact with the runtime bookkeeping that
+// must survive a restart: its expiry, its LRU stamp and the nodes already
+// decided.
+type ArtifactRecord struct {
+	Artifact        protocol.UIArtifact `json:"artifact"`
+	ExpiresAt       *time.Time          `json:"expiresAt,omitempty"`
+	UseSeq          int64               `json:"useSeq,omitempty"`
+	ResolvedNodeIDs []string            `json:"resolvedNodeIds,omitempty"`
+}
+
+// ProcessedRequest is the idempotency record of one handled UIActionEvent. The
+// ack is stored verbatim so a duplicate delivery returns the first outcome.
+type ProcessedRequest struct {
+	RequestID string               `json:"requestId"`
+	Ack       protocol.UIActionAck `json:"ack"`
+}
+
+// SessionRecord is the unit of GenUI persistence: one session id maps to one
+// document holding its artifacts and its processed requestIds. The runtime
+// never mixes artifacts of two sessions in one record.
+type SessionRecord struct {
+	Version   int                `json:"version"`
+	SessionID string             `json:"sessionId"`
+	Artifacts []ArtifactRecord   `json:"artifacts,omitempty"`
+	Processed []ProcessedRequest `json:"processed,omitempty"`
+}
+
+// ArtifactStore persists one SessionRecord per session id. LoadSession returns
+// a zero record and a nil error when the session has never been saved. The
+// store is deliberately session-keyed so no GenUI state ever has to enter the
+// hivework SQLite schema.
+type ArtifactStore interface {
+	// ListSessions returns every known session id in any order.
+	ListSessions(ctx context.Context) ([]string, error)
+	// LoadSession returns the stored record of one session, or an empty record
+	// when the session is unknown.
+	LoadSession(ctx context.Context, sessionID string) (SessionRecord, error)
+	// SaveSession atomically replaces the stored record of record.SessionID.
+	SaveSession(ctx context.Context, record SessionRecord) error
+}
+
+// FileStore is the default ArtifactStore: one JSON document per session in a
+// directory, written with a temp file plus rename so a crash never leaves a
+// half-written session behind.
+type FileStore struct {
+	dir string
+	mu  sync.Mutex
+}
+
+// NewFileStore opens (and creates) the session directory. The directory is
+// created with owner-only permissions because artifacts carry agent and work
+// context that is not meant to be world readable.
+func NewFileStore(dir string) (*FileStore, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, errors.New("genui: the artifact store directory is required")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("genui: creating artifact store directory: %w", err)
+	}
+	return &FileStore{dir: dir}, nil
+}
+
+// Dir returns the directory the store writes into.
+func (s *FileStore) Dir() string { return s.dir }
+
+// sessionFilePrefix and sessionFileSuffix frame the encoded session id.
+const (
+	sessionFilePrefix = "session-"
+	sessionFileSuffix = ".json"
+)
+
+// encodeSessionID maps a session id onto one filesystem-safe name. The id is
+// base64url encoded without padding, so separators, dots and whitespace can
+// never reach the path and the mapping is reversible.
+func encodeSessionID(sessionID string) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return "", errors.New("genui: the session id is required")
+	}
+	name := sessionFilePrefix + base64.RawURLEncoding.EncodeToString([]byte(sessionID)) + sessionFileSuffix
+	if name != filepath.Base(name) || strings.ContainsAny(name, "/\\:") {
+		return "", fmt.Errorf("genui: unsafe session file name %q", name)
+	}
+	return name, nil
+}
+
+// decodeSessionID reverses encodeSessionID and reports whether name belonged to
+// the store format.
+func decodeSessionID(name string) (string, bool) {
+	if !strings.HasPrefix(name, sessionFilePrefix) || !strings.HasSuffix(name, sessionFileSuffix) {
+		return "", false
+	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(name, sessionFilePrefix), sessionFileSuffix)
+	if raw == "" {
+		return "", false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || len(decoded) == 0 {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+// sessionPath is the file path of one session document.
+func (s *FileStore) sessionPath(sessionID string) (string, error) {
+	name, err := encodeSessionID(sessionID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(s.dir, name), nil
+}
+
+// ListSessions implements ArtifactStore.
+func (s *FileStore) ListSessions(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("genui: listing artifact store: %w", err)
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if id, ok := decodeSessionID(entry.Name()); ok {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// LoadSession implements ArtifactStore. A missing session is not an error: the
+// caller receives a zero record carrying only SessionID.
+func (s *FileStore) LoadSession(_ context.Context, sessionID string) (SessionRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	empty := SessionRecord{Version: recordVersion, SessionID: sessionID}
+	path, err := s.sessionPath(sessionID)
+	if err != nil {
+		return empty, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return empty, nil
+		}
+		return empty, fmt.Errorf("genui: reading session record: %w", err)
+	}
+	var record SessionRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return empty, fmt.Errorf("genui: session record is not valid JSON: %w", err)
+	}
+	if record.Version > recordVersion {
+		return empty, fmt.Errorf("genui: session record version %d is newer than %d", record.Version, recordVersion)
+	}
+	if record.SessionID != sessionID {
+		return empty, fmt.Errorf("genui: session record names %q, want %q", record.SessionID, sessionID)
+	}
+	record.Version = recordVersion
+	return record, nil
+}
+
+// SaveSession implements ArtifactStore. The record is validated, marshalled
+// and written to a temp file in the same directory, fsynced and renamed over
+// the previous document, so readers only ever observe a whole session.
+func (s *FileStore) SaveSession(_ context.Context, record SessionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path, err := s.sessionPath(record.SessionID)
+	if err != nil {
+		return err
+	}
+	for _, artifact := range record.Artifacts {
+		if err := artifact.Artifact.Validate(); err != nil {
+			return fmt.Errorf("%w: refusing to persist artifact %q: %w", ErrInvalidArtifact, artifact.Artifact.ID, err)
+		}
+	}
+	record.Version = recordVersion
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("genui: encoding session record: %w", err)
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("genui: creating artifact store directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(s.dir, sessionFilePrefix+"*.tmp")
+	if err != nil {
+		return fmt.Errorf("genui: creating session temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("genui: writing session temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("genui: syncing session temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("genui: closing session temp file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("genui: replacing session record: %w", err)
+	}
+	if dirHandle, err := os.Open(s.dir); err == nil {
+		_ = dirHandle.Sync()
+		_ = dirHandle.Close()
+	}
+	return nil
+}
+
+// MemoryStore is an in-memory ArtifactStore. It behaves exactly like the file
+// store (session-keyed, value-copied on every call) and is meant for tests and
+// embedders that do not need durability.
+type MemoryStore struct {
+	mu      sync.Mutex
+	records map[string]SessionRecord
+}
+
+// NewMemoryStore returns an empty MemoryStore.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{records: make(map[string]SessionRecord)}
+}
+
+// ListSessions implements ArtifactStore.
+func (s *MemoryStore) ListSessions(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.records))
+	for id := range s.records {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// LoadSession implements ArtifactStore.
+func (s *MemoryStore) LoadSession(_ context.Context, sessionID string) (SessionRecord, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return SessionRecord{}, errors.New("genui: the session id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.records[sessionID]
+	if !ok {
+		return SessionRecord{Version: recordVersion, SessionID: sessionID}, nil
+	}
+	return cloneSessionRecord(record), nil
+}
+
+// SaveSession implements ArtifactStore.
+func (s *MemoryStore) SaveSession(_ context.Context, record SessionRecord) error {
+	if strings.TrimSpace(record.SessionID) == "" {
+		return errors.New("genui: the session id is required")
+	}
+	for _, artifact := range record.Artifacts {
+		if err := artifact.Artifact.Validate(); err != nil {
+			return fmt.Errorf("%w: refusing to persist artifact %q: %w", ErrInvalidArtifact, artifact.Artifact.ID, err)
+		}
+	}
+	record.Version = recordVersion
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records[record.SessionID] = cloneSessionRecord(record)
+	return nil
+}
+
+// cloneSessionRecord deep-copies a record through its JSON shape, which is the
+// same shape the file store persists.
+func cloneSessionRecord(record SessionRecord) SessionRecord {
+	data, err := json.Marshal(record)
+	if err != nil {
+		return record
+	}
+	var out SessionRecord
+	if err := json.Unmarshal(data, &out); err != nil {
+		return record
+	}
+	return out
+}

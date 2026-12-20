@@ -1,0 +1,5 @@
+./capabilities.go
+./client.go
+./handoff.go
+./normalize.go
+./registry.go

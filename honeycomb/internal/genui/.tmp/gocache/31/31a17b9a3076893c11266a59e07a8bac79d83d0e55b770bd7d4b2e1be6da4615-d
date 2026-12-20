@@ -1,0 +1,10 @@
+./adapter.go
+./auth.go
+./callback.go
+./card.go
+./discord.go
+./doc.go
+./domain.go
+./errors.go
+./gateway.go
+./telegram.go

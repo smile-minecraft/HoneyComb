@@ -108,15 +108,84 @@ type SkillCompiler struct {
 	sources  []SkillSource
 	budget   int64
 	estimate func(string) int64
+	builtins []*compiledSkill
 	compiled []*compiledSkill
 	scanned  bool
 }
 
-// compiledSkill is one indexed skill file.
+// compiledSkill is one indexed skill: either a file on disk or a builtin whose
+// body is compiled into the broker binary.
 type compiledSkill struct {
 	manifest protocol.SkillManifest
 	root     string
 	filePath string
+	inline   string
+	builtin  bool
+}
+
+// BuiltinSkill is a skill compiled into the broker binary instead of living in
+// a skills directory. A builtin is indexed like a disk skill but always ranks
+// below the disk: any file with the same skill name replaces it, so an operator
+// can override a builtin without a code change.
+type BuiltinSkill struct {
+	Name        string
+	Description string
+	Layer       protocol.KnowledgeLayer
+	Triggers    []string
+	StackTags   []string
+	Roles       []string
+	Path        string
+	Content     string
+}
+
+// WithBuiltinSkills adds builtin skills to the compiled index. A skill that
+// fails manifest validation is skipped so one bad builtin can never empty the
+// catalog.
+func WithBuiltinSkills(skills ...BuiltinSkill) SkillOption {
+	return func(c *SkillCompiler) {
+		for _, spec := range skills {
+			compiled, ok := compileBuiltinSkill(spec, c.estimate)
+			if !ok {
+				continue
+			}
+			c.builtins = append(c.builtins, compiled)
+		}
+	}
+}
+
+// compileBuiltinSkill turns a BuiltinSkill into an indexed record.
+func compileBuiltinSkill(spec BuiltinSkill, estimate func(string) int64) (*compiledSkill, bool) {
+	name := strings.TrimSpace(spec.Name)
+	if err := validateSkillName(name); err != nil {
+		return nil, false
+	}
+	content := spec.Content
+	if strings.TrimSpace(content) == "" || len(content) > maxSkillFileBytes {
+		return nil, false
+	}
+	layer := spec.Layer
+	if !layer.IsValid() {
+		layer = protocol.KnowledgeLayerGlobal
+	}
+	path := strings.TrimSpace(spec.Path)
+	if path == "" {
+		path = "builtin/" + name + ".md"
+	}
+	manifest := protocol.SkillManifest{
+		Name:        name,
+		Description: strings.TrimSpace(spec.Description),
+		Triggers:    append([]string(nil), spec.Triggers...),
+		StackTags:   append([]string(nil), spec.StackTags...),
+		Roles:       append([]string(nil), spec.Roles...),
+		Path:        path,
+		Layer:       layer,
+		BodyTokens:  estimate(content),
+		LazyLoad:    true,
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, false
+	}
+	return &compiledSkill{manifest: manifest, inline: content, builtin: true}, true
 }
 
 // SkillOption customizes a SkillCompiler.
@@ -187,8 +256,9 @@ func (c *SkillCompiler) Scan() (ScanResult, error) {
 
 func (c *SkillCompiler) scanLocked() ScanResult {
 	result := ScanResult{}
-	compiled := make([]*compiledSkill, 0, len(c.compiled))
-	seen := make(map[string]bool, len(c.compiled))
+	compiled := make([]*compiledSkill, 0, len(c.compiled)+len(c.builtins))
+	seen := make(map[string]bool, len(c.compiled)+len(c.builtins))
+	diskNames := make(map[string]bool, len(c.compiled))
 	for _, source := range c.sources {
 		root := strings.TrimSpace(source.Root)
 		if root == "" {
@@ -236,6 +306,7 @@ func (c *SkillCompiler) scanLocked() ScanResult {
 				return nil
 			}
 			seen[compiledKey(skill.manifest)] = true
+			diskNames[skill.manifest.Name] = true
 			compiled = append(compiled, skill)
 			result.Indexed++
 			return nil
@@ -243,6 +314,16 @@ func (c *SkillCompiler) scanLocked() ScanResult {
 		if walkErr != nil {
 			result.Skipped = append(result.Skipped, fmt.Sprintf("%s: %v", rootAbs, walkErr))
 		}
+	}
+	// Builtins rank below every disk skill: a file with the same skill name wins
+	// even when it lives in a different layer.
+	for _, skill := range c.builtins {
+		if diskNames[skill.manifest.Name] || seen[compiledKey(skill.manifest)] {
+			continue
+		}
+		seen[compiledKey(skill.manifest)] = true
+		compiled = append(compiled, skill)
+		result.Indexed++
 	}
 	sort.SliceStable(compiled, func(i, j int) bool {
 		if compiled[i].manifest.Name != compiled[j].manifest.Name {
@@ -511,6 +592,9 @@ func (c *SkillCompiler) locate(name string, layer protocol.KnowledgeLayer) (*com
 // loadLocated re-verifies that a skill file stays inside its source root before
 // reading it.
 func (c *SkillCompiler) loadLocated(skill *compiledSkill) (string, error) {
+	if skill.builtin {
+		return skill.inline, nil
+	}
 	if err := ensureInsideRoot(skill.root, skill.filePath); err != nil {
 		return "", err
 	}
@@ -741,4 +825,73 @@ func parseYAMLList(value string) []string {
 		}
 	}
 	return out
+}
+
+// GenUIAuthoringSkillName is the name of the builtin GenUI authoring guide.
+const GenUIAuthoringSkillName = "genui-authoring"
+
+// genuiAuthoringSkillBody is the builtin guide. It stays short on purpose: the
+// index shows one line per skill and the body loads on demand. It carries no
+// emoji and no markup so it passes the same authoring rules it teaches.
+const genuiAuthoringSkillBody = `# GenUI authoring
+
+Use GenUI when a picture answers faster than prose: a comparison of two or more
+options, a decision a human must sign off, a diff preview before a change
+lands, or the progress of running work. When a sentence or a short list says it
+just as well, stay in plain text. Never render a card to decorate a reply.
+
+Surfaces:
+- inline: a short card inside the conversation
+- spot_widget: a compact widget pinned near the work
+- hex_popover: a detail popover for one work item
+- kanban_inspector: the inspector of the kanban board
+- ephemeral_surface: a temporary surface that expires, so set ttlSeconds
+- notification_action: a notification that carries one action
+
+Contract the host enforces on every render and patch:
+- Every clickable action id in the tree (a button or form actionId, and an
+  approval approveActionId and rejectActionId) must be listed in
+  resolvedActions with the target that handles it: agent_reply,
+  approval_decision or ui_navigate. An action id missing from resolvedActions
+  is rejected.
+- The host overwrites projectId, sessionId, workId, ownerActor and ownerTier
+  from the calling session. Naming another project, work item or session is
+  denied.
+- Roles bound what may be presented: bots present inline cards and spot
+  widgets, workers present hex popovers tied to their own work item, reviewers
+  present inline review summaries and approval cards, leads present any
+  surface.
+- You can never sign off an approval. A new approval card starts pending and
+  only a human decision handled by the host may move it to approved or rejected.
+  A render or patch that sets that status is rejected.
+- Keep trees small and literal: text belongs to the node that shows it, props
+  belong to the node that reads them, and no raw markup, scripts, inline styles
+  or emoji anywhere.
+
+Prefer patch over a full redraw. After the first render, send a nodeId
+addressed UIPatch with the baseRevision you were given so the client updates
+only what changed; a stale baseRevision is refused and nothing changes. Call
+render again only when the artifact is new or the whole presentation changes.
+`
+
+// GenUIAuthoringSkill returns the builtin skill that teaches an agent when a
+// GenUI artifact beats prose and which contract the presentation tools enforce.
+func GenUIAuthoringSkill() BuiltinSkill {
+	return BuiltinSkill{
+		Name:        GenUIAuthoringSkillName,
+		Description: "When and how to author GenUI artifacts: pick a surface, bind every clickable action in resolvedActions, prefer patch over a full redraw.",
+		Layer:       protocol.KnowledgeLayerGlobal,
+		Triggers:    []string{"genui", "ui", "render", "patch", "approval", "diff", "progress", "comparison"},
+		Roles: []string{
+			protocol.RunRoleBot, protocol.RunRoleLead,
+			protocol.RunRoleWorker, protocol.RunRoleReviewer,
+		},
+		Path:    "builtin/" + GenUIAuthoringSkillName + ".md",
+		Content: genuiAuthoringSkillBody,
+	}
+}
+
+// DefaultBuiltinSkills returns the builtin skills a broker indexes by default.
+func DefaultBuiltinSkills() []BuiltinSkill {
+	return []BuiltinSkill{GenUIAuthoringSkill()}
 }

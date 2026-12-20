@@ -1,0 +1,13 @@
+./capabilities.go
+./client.go
+./handoff.go
+./normalize.go
+./registry.go
+./capabilities_test.go
+./client_test.go
+./handoff_test.go
+./mockagent_test.go
+./normalize_test.go
+./real_cli_smoke_test.go
+./registry_test.go
+./workbee_e2e_test.go

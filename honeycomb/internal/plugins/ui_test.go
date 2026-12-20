@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,9 +68,9 @@ func TestValidateUINodeRejectsSchemaViolations(t *testing.T) {
 		return node
 	}
 	many := protocol.DeclarativeUINode{ID: "root", Type: protocol.UINodeStack, Text: "wide"}
-	for i := 0; i < maxUINodes+1; i++ {
+	for i := 0; i < protocol.MaxUITreeNodes+1; i++ {
 		many.Children = append(many.Children, protocol.DeclarativeUINode{
-			ID:   "child",
+			ID:   fmt.Sprintf("child-%d", i),
 			Type: protocol.UINodeBadge,
 		})
 	}
@@ -200,20 +201,20 @@ func TestValidateUINodeRejectsSchemaViolations(t *testing.T) {
 		},
 		{
 			name:     "text beyond the size limit",
-			node:     protocol.DeclarativeUINode{ID: "root", Type: protocol.UINodeCodeView, Text: strings.Repeat("x", maxUITextBytes+1)},
+			node:     protocol.DeclarativeUINode{ID: "root", Type: protocol.UINodeCodeView, Text: strings.Repeat("x", protocol.MaxUITextBytes+1)},
 			wantErr:  ErrUIContract,
 			wantText: "longer than",
 		},
 		{
 			name:     "icon that traverses out of the plugin",
 			node:     protocol.DeclarativeUINode{ID: "root", Type: protocol.UINodeStack, Props: json.RawMessage(`{"icon":"../../etc/passwd"}`)},
-			wantErr:  ErrUnsafePath,
+			wantErr:  ErrUIContract,
 			wantText: "icon",
 		},
 		{
 			name:     "icon that is an absolute path",
 			node:     protocol.DeclarativeUINode{ID: "root", Type: protocol.UINodeStack, Props: json.RawMessage(`{"iconPath":"/etc/passwd"}`)},
-			wantErr:  ErrUnsafePath,
+			wantErr:  ErrUIContract,
 			wantText: "iconPath",
 		},
 		{
@@ -290,7 +291,7 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 
 	t.Run("identical trees produce nothing", func(t *testing.T) {
 		clone := base
-		if patches := DiffUINode(&clone, &base); len(patches) != 0 {
+		if patches := DiffUINode(&clone, &base); patches.Len() != 0 {
 			t.Fatalf("patches = %+v, want none", patches)
 		}
 	})
@@ -299,7 +300,8 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next := base
 		next.Text = "goodbye"
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchSetText || patches[0].Path != "" || patches[0].Text != "goodbye" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpSetText || patches.Ops[0].NodeID != "root" ||
+			patches.Ops[0].Text == nil || *patches.Ops[0].Text != "goodbye" {
 			t.Fatalf("patches = %+v", patches)
 		}
 	})
@@ -309,7 +311,7 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children = append([]protocol.DeclarativeUINode(nil), base.Children...)
 		next.Children[0].Text = "two"
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchSetText || patches[0].Path != "children[0]" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpSetText || patches.Ops[0].NodeID != "badge" {
 			t.Fatalf("patches = %+v", patches)
 		}
 	})
@@ -318,18 +320,18 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next := base
 		next.Props = json.RawMessage(`{"gap":16}`)
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchSetProps || patches[0].Path != "" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpSetProps || patches.Ops[0].NodeID != "root" {
 			t.Fatalf("patches = %+v", patches)
 		}
-		if string(patches[0].Props) != `{"gap":16}` {
-			t.Fatalf("props = %s", patches[0].Props)
+		if string(patches.Ops[0].Props) != `{"gap":16}` {
+			t.Fatalf("props = %s", patches.Ops[0].Props)
 		}
 	})
 
 	t.Run("equal props with different formatting produce nothing", func(t *testing.T) {
 		next := base
 		next.Props = json.RawMessage(`{ "gap" : 8 }`)
-		if patches := DiffUINode(&base, &next); len(patches) != 0 {
+		if patches := DiffUINode(&base, &next); patches.Len() != 0 {
 			t.Fatalf("patches = %+v, want none", patches)
 		}
 	})
@@ -339,8 +341,8 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children = append([]protocol.DeclarativeUINode(nil), base.Children...)
 		next.Children[1].ActionID = "b"
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchSetAction || patches[0].Path != "children[1]" ||
-			patches[0].ActionID != "b" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpSetAction || patches.Ops[0].NodeID != "action" ||
+			patches.Ops[0].ActionID == nil || *patches.Ops[0].ActionID != "b" {
 			t.Fatalf("patches = %+v", patches)
 		}
 	})
@@ -350,11 +352,11 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children = append([]protocol.DeclarativeUINode(nil), base.Children...)
 		next.Children[0].Type = protocol.UINodeList
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchReplace || patches[0].Path != "children[0]" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace || patches.Ops[0].NodeID != "badge" {
 			t.Fatalf("patches = %+v", patches)
 		}
-		if patches[0].Node == nil || patches[0].Node.Type != protocol.UINodeList {
-			t.Fatalf("replacement node = %+v", patches[0].Node)
+		if patches.Ops[0].Node == nil || patches.Ops[0].Node.Type != protocol.UINodeList {
+			t.Fatalf("replacement node = %+v", patches.Ops[0].Node)
 		}
 	})
 
@@ -363,7 +365,9 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children = append([]protocol.DeclarativeUINode(nil), base.Children...)
 		next.Children[1].ID = "other"
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchReplace || patches[0].Path != "children[1]" {
+		if patches.Len() != 2 || patches.Ops[0].Op != protocol.UIPatchOpRemove || patches.Ops[0].NodeID != "action" ||
+			patches.Ops[1].Op != protocol.UIPatchOpInsert || patches.Ops[1].ParentID != "root" ||
+			patches.Ops[1].Node == nil || patches.Ops[1].Node.ID != "other" {
 			t.Fatalf("patches = %+v", patches)
 		}
 	})
@@ -373,11 +377,12 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children = append(append([]protocol.DeclarativeUINode(nil), base.Children...),
 			protocol.DeclarativeUINode{ID: "extra", Type: protocol.UINodeBadge, Text: "three"})
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchInsertChild || patches[0].Index != 2 || patches[0].Path != "" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpInsert || patches.Ops[0].ParentID != "root" ||
+			patches.Ops[0].Index == nil || *patches.Ops[0].Index != 2 {
 			t.Fatalf("patches = %+v", patches)
 		}
-		if patches[0].Node == nil || patches[0].Node.ID != "extra" {
-			t.Fatalf("inserted node = %+v", patches[0].Node)
+		if patches.Ops[0].Node == nil || patches.Ops[0].Node.ID != "extra" {
+			t.Fatalf("inserted node = %+v", patches.Ops[0].Node)
 		}
 	})
 
@@ -385,14 +390,35 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next := base
 		next.Children = base.Children[:1]
 		patches := DiffUINode(&base, &next)
-		if len(patches) != 1 || patches[0].Op != UIPatchRemoveChild || patches[0].Index != 1 {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpRemove || patches.Ops[0].NodeID != "action" {
 			t.Fatalf("patches = %+v", patches)
+		}
+	})
+
+	t.Run("reordered children remove and re-insert", func(t *testing.T) {
+		next := base
+		next.Children = []protocol.DeclarativeUINode{base.Children[1], base.Children[0]}
+		patches := DiffUINode(&base, &next)
+		if patches.Len() != 4 {
+			t.Fatalf("patches = %+v, want two removals and two inserts", patches)
+		}
+		for i, wantID := range []string{"badge", "action"} {
+			if op := patches.Ops[i]; op.Op != protocol.UIPatchOpRemove || op.NodeID != wantID {
+				t.Fatalf("patches.Ops[%d] = %+v, want a removal of %s", i, op, wantID)
+			}
+		}
+		for i, wantID := range []string{"action", "badge"} {
+			op := patches.Ops[2+i]
+			if op.Op != protocol.UIPatchOpInsert || op.ParentID != "root" || op.Index == nil || *op.Index != i ||
+				op.Node == nil || op.Node.ID != wantID {
+				t.Fatalf("patches.Ops[%d] = %+v, want an insert of %s at %d", 2+i, op, wantID, i)
+			}
 		}
 	})
 
 	t.Run("first render replaces the root", func(t *testing.T) {
 		patches := DiffUINode(nil, &base)
-		if len(patches) != 1 || patches[0].Op != UIPatchReplace || patches[0].Path != "" {
+		if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace || patches.Ops[0].NodeID != "root" {
 			t.Fatalf("patches = %+v", patches)
 		}
 	})
@@ -403,8 +429,8 @@ func TestDiffUINodeReportsIncrementalChanges(t *testing.T) {
 		next.Children[0].Text = "changed"
 		patches := DiffUINode(&base, &next)
 		next.Children[0].Text = "mutated later"
-		if patches[0].Text != "changed" {
-			t.Fatalf("patch = %+v, want an immutable copy", patches[0])
+		if patches.Ops[0].Text == nil || *patches.Ops[0].Text != "changed" {
+			t.Fatalf("patch = %+v, want an immutable copy", patches.Ops[0])
 		}
 	})
 }
@@ -420,7 +446,7 @@ func TestUIBridgePublishesPatchesOnTheEventStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 1 || patches[0].Op != UIPatchReplace {
+	if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace {
 		t.Fatalf("first patches = %+v, want one replace", patches)
 	}
 	if sink.Count(EventPluginUIPatched) != 1 {
@@ -432,7 +458,7 @@ func TestUIBridgePublishesPatchesOnTheEventStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 0 {
+	if patches.Len() != 0 {
 		t.Fatalf("patches = %+v, want none for an unchanged tree", patches)
 	}
 	if sink.Count(EventPluginUIPatched) != 1 {
@@ -445,7 +471,7 @@ func TestUIBridgePublishesPatchesOnTheEventStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 1 || patches[0].Op != UIPatchSetText || patches[0].Path != "children[4]" {
+	if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpSetText || patches.Ops[0].NodeID != "badge" {
 		t.Fatalf("patches = %+v", patches)
 	}
 	payloads := sink.Payloads(t, EventPluginUIPatched)
@@ -455,6 +481,18 @@ func TestUIBridgePublishesPatchesOnTheEventStream(t *testing.T) {
 	}
 	if count, ok := last["count"].(float64); !ok || count != 1 {
 		t.Fatalf("patch count = %v, want 1", last["count"])
+	}
+	patchesPayload, ok := last["patches"].(map[string]any)
+	if !ok {
+		t.Fatalf("patches payload = %+v, want a nodeID patch object", last["patches"])
+	}
+	ops, ok := patchesPayload["ops"].([]any)
+	if !ok || len(ops) != 1 {
+		t.Fatalf("patch ops = %+v, want one operation", patchesPayload["ops"])
+	}
+	op, ok := ops[0].(map[string]any)
+	if !ok || op["nodeId"] != "badge" {
+		t.Fatalf("patch op = %+v, want nodeId badge", ops[0])
 	}
 }
 
@@ -475,7 +513,7 @@ func TestUIBridgeRefusesAnInvalidTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 1 || patches[0].Op != UIPatchReplace {
+	if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace {
 		t.Fatalf("patches = %+v, want a full replace after a refused tree", patches)
 	}
 }
@@ -500,14 +538,14 @@ func TestUIBridgeResetForgetsOnePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 1 || patches[0].Op != UIPatchReplace {
+	if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace {
 		t.Fatalf("patches = %+v, want a fresh baseline after Reset", patches)
 	}
 	patches, err = bridge.Apply(ctx, "com.example.second", "surface", &tree, "")
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 0 {
+	if patches.Len() != 0 {
 		t.Fatalf("patches = %+v, want the second plugin's baseline to survive", patches)
 	}
 }
@@ -523,7 +561,7 @@ func TestUIBridgeApplyNilForgetsTheSurface(t *testing.T) {
 		t.Fatalf("Apply() error = %v", err)
 	}
 	patches, err := bridge.Apply(ctx, "com.example.first", "surface", nil, "")
-	if err != nil || len(patches) != 0 {
+	if err != nil || patches.Len() != 0 {
 		t.Fatalf("Apply(nil) = %+v, %v", patches, err)
 	}
 	if sink.Count(EventPluginUIPatched) != 1 {
@@ -534,7 +572,7 @@ func TestUIBridgeApplyNilForgetsTheSurface(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply() error = %v", err)
 	}
-	if len(patches) != 1 || patches[0].Op != UIPatchReplace {
+	if patches.Len() != 1 || patches.Ops[0].Op != protocol.UIPatchOpReplace {
 		t.Fatalf("patches = %+v, want a fresh baseline", patches)
 	}
 }
@@ -554,4 +592,94 @@ func TestDefaultSandboxLimitsAreNotEmpty(t *testing.T) {
 	if partial.Timeout != time.Second || partial.MaxHostCalls != limits.MaxHostCalls {
 		t.Fatalf("partial = %+v, want the set field kept and the rest defaulted", partial)
 	}
+}
+
+// TestDiffUINodeRoundTripsThroughApplyUIPatch proves every generated patch
+// turns the previous tree into the next one when a client applies it with the
+// nodeID operations of the protocol.
+func TestDiffUINodeRoundTripsThroughApplyUIPatch(t *testing.T) {
+	base := protocol.DeclarativeUINode{
+		ID:    "root",
+		Type:  protocol.UINodeStack,
+		Text:  "hello",
+		Props: json.RawMessage(`{"gap":8}`),
+		Children: []protocol.DeclarativeUINode{
+			{ID: "badge", Type: protocol.UINodeBadge, Text: "one"},
+			{ID: "action", Type: protocol.UINodeButton, Text: "Run", ActionID: "a"},
+			{ID: "tail", Type: protocol.UINodeBadge, Text: "tail"},
+		},
+	}
+	sibling := func(t *testing.T, mutate func(*protocol.DeclarativeUINode)) protocol.DeclarativeUINode {
+		t.Helper()
+		next := base.Clone()
+		mutate(&next)
+		return next
+	}
+	cases := map[string]func(*protocol.DeclarativeUINode){
+		"unchanged": func(*protocol.DeclarativeUINode) {},
+		"root text": func(n *protocol.DeclarativeUINode) { n.Text = "goodbye" },
+		"root props": func(n *protocol.DeclarativeUINode) {
+			n.Props = json.RawMessage(`{"gap":16}`)
+		},
+		"child text": func(n *protocol.DeclarativeUINode) { n.Children[0].Text = "two" },
+		"child action": func(n *protocol.DeclarativeUINode) {
+			n.Children[1].ActionID = "b"
+			n.Children[1].Text = "Go"
+		},
+		"appended child": func(n *protocol.DeclarativeUINode) {
+			n.Children = append(n.Children, protocol.DeclarativeUINode{ID: "extra", Type: protocol.UINodeBadge, Text: "three"})
+		},
+		"inserted child": func(n *protocol.DeclarativeUINode) {
+			n.Children = append([]protocol.DeclarativeUINode{{ID: "head", Type: protocol.UINodeBadge, Text: "head"}}, n.Children...)
+		},
+		"removed child": func(n *protocol.DeclarativeUINode) { n.Children = n.Children[:1] },
+		"reordered children": func(n *protocol.DeclarativeUINode) {
+			n.Children = []protocol.DeclarativeUINode{n.Children[2], n.Children[0], n.Children[1]}
+		},
+		"replaced type": func(n *protocol.DeclarativeUINode) { n.Children[0].Type = protocol.UINodeList },
+		"renamed child": func(n *protocol.DeclarativeUINode) { n.Children[1].ID = "renamed" },
+		"renamed root":  func(n *protocol.DeclarativeUINode) { n.ID = "other-root" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			next := sibling(t, mutate)
+			patch := DiffUINode(&base, &next)
+			if patch.Len() == 0 {
+				if name != "unchanged" {
+					t.Fatalf("DiffUINode() = %+v, want at least one operation", patch)
+				}
+				return
+			}
+			if err := patch.Validate(); err != nil {
+				t.Fatalf("patch.Validate() error = %v for patch %+v", err, patch)
+			}
+			applied, err := protocol.ApplyUIPatch(base.Clone(), patch)
+			if err != nil {
+				t.Fatalf("ApplyUIPatch() error = %v for patch %+v", err, patch)
+			}
+			if !jsonValueEqual(mustJSON(t, applied), mustJSON(t, next)) {
+				t.Fatalf("applied tree = %+v, want %+v", applied, next)
+			}
+		})
+	}
+
+	t.Run("nil previous renders the whole tree", func(t *testing.T) {
+		patch := DiffUINode(nil, &base)
+		if patch.Len() != 1 || patch.Ops[0].Op != protocol.UIPatchOpReplace || patch.Ops[0].NodeID != "root" {
+			t.Fatalf("patch = %+v, want one replace of the root", patch)
+		}
+		if patch.Ops[0].Node == nil || !jsonValueEqual(mustJSON(t, *patch.Ops[0].Node), mustJSON(t, base)) {
+			t.Fatalf("replacement node = %+v, want %+v", patch.Ops[0].Node, base)
+		}
+	})
+}
+
+// mustJSON encodes value as JSON for structural comparison in tests.
+func mustJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encoding %+v: %v", value, err)
+	}
+	return encoded
 }

@@ -1,0 +1,10 @@
+./client.go
+./commands.go
+./daemon.go
+./main.go
+./clock_test.go
+./commands_test.go
+./fake_test.go
+./real_daemon_e2e_test.go
+./socket_test.go
+./start_test.go
