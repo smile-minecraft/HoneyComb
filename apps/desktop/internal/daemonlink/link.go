@@ -194,6 +194,17 @@ func (l *Link) Subscribe(ctx context.Context, afterSeq int64) <-chan Event {
 // reports that the emitting boot differs from the one the cursor was built
 // against, so a restarted daemon never causes events to be skipped. A daemon
 // that omits bootId (older builds) keeps the cursor unchanged.
+//
+// Before every (re)connect the stream aligns its cursor with the boot the
+// daemon is running by asking for genui.snapshot, whose result carries the boot
+// id and the last sequence the host emitted. That catches a restart which
+// happened while the stream was down, before any event is read. A daemon that
+// does not serve genui.snapshot answers method-not-found, and the stream falls
+// back to learning about restarts from the bootId carried by events.
+//
+// OnCursorReset runs synchronously on the stream goroutine: the stream stops
+// reading until it returns, so a host must hand the reset off instead of doing
+// blocking work inside the callback.
 func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan Event {
 	out := make(chan Event, 64)
 	go func() {
@@ -201,7 +212,13 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 		last := opts.AfterSeq
 		bootID := ""
 		backoff := 100 * time.Millisecond
+		notify := func(reset EventCursorReset) {
+			if opts.OnCursorReset != nil {
+				opts.OnCursorReset(reset)
+			}
+		}
 		for ctx.Err() == nil {
+			l.alignCursor(ctx, &bootID, &last, notify)
 			conn, err := l.websocketDial(ctx, "/ws?last_seq="+strconv.FormatInt(last, 10))
 			if err == nil {
 				backoff = 100 * time.Millisecond
@@ -218,9 +235,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 						reset := EventCursorReset{PreviousBootID: bootID, BootID: ev.BootID}
 						bootID = ev.BootID
 						last = 0
-						if opts.OnCursorReset != nil {
-							opts.OnCursorReset(reset)
-						}
+						notify(reset)
 					} else if ev.BootID != "" {
 						bootID = ev.BootID
 					}
@@ -248,6 +263,39 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 		}
 	}()
 	return out
+}
+
+// alignCursor syncs the stream cursor with the boot the daemon is running,
+// before a socket is opened. The boot id genui.snapshot reports is the
+// authority: a boot the cursor was not built against rewinds the cursor to zero
+// and reports the reset, while the same boot leaves the cursor where the stream
+// left it, because advancing it here would skip the events the host emitted
+// while the stream was down. A cursor that reaches past the last sequence the
+// host has emitted is clamped back to it, so the stream resumes instead of
+// waiting for sequence numbers the current boot will never emit.
+//
+// A daemon that does not serve genui.snapshot (method not found) or answers
+// anything unusable leaves the cursor untouched, which is exactly the previous
+// behaviour: restarts are then noticed from the bootId carried by events.
+func (l *Link) alignCursor(ctx context.Context, bootID *string, last *int64, notify func(EventCursorReset)) {
+	probeCtx, cancel := context.WithTimeout(ctx, l.timeout)
+	defer cancel()
+	snapshot, err := l.GenUISnapshot(probeCtx, protocol.GenUISnapshotRequest{})
+	if err != nil {
+		return
+	}
+	if protocol.ShouldResetEventCursor(*bootID, snapshot.BootID) {
+		notify(EventCursorReset{PreviousBootID: *bootID, BootID: snapshot.BootID})
+		*bootID = snapshot.BootID
+		*last = 0
+		return
+	}
+	if snapshot.BootID != "" {
+		*bootID = snapshot.BootID
+	}
+	if snapshot.LastSeq < *last {
+		*last = snapshot.LastSeq
+	}
 }
 
 // LastSeq reports the newest event sequence the daemon holds.

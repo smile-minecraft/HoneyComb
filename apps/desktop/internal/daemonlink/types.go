@@ -205,7 +205,11 @@ type StreamOptions struct {
 	// AfterSeq is the sequence number to resume after; zero starts at the
 	// beginning of the host's retained events.
 	AfterSeq int64
-	// OnCursorReset is called on the stream goroutine whenever protocol
-	// ShouldResetEventCursor reports a daemon restart. It must not block.
+	// OnCursorReset is called whenever protocol ShouldResetEventCursor
+	// reports a daemon restart, either from the genui.snapshot probe before a
+	// socket is opened or from the bootId an event carries. It runs
+	// synchronously on the stream goroutine: the stream stops delivering
+	// events until it returns, so the host hands the reset off to its own
+	// loop (which pulls a fresh genui.snapshot) instead of blocking in it.
 	OnCursorReset func(EventCursorReset)
 }

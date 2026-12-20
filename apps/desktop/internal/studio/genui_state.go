@@ -54,6 +54,50 @@ func (s *GenUIStateStore) Forget(artifactID string) {
 	delete(s.artifacts, artifactID)
 }
 
+// Prune forgets the component state of every node a new revision of the
+// artifact no longer contains, so a patch that replaces a node with a new id
+// does not leave the old draft, tab selection or approval decision behind.
+// liveNodeIDs holds every node id of the new tree plus the approval id of every
+// approval node in it, which is what genuiTreeIDs collects.
+//
+// State of a node that is still live is untouched, which is what lets a form
+// keep what the user typed across a patch.
+func (s *GenUIStateStore) Prune(artifactID string, liveNodeIDs map[string]bool) {
+	s.mu.Lock()
+	state, ok := s.artifacts[artifactID]
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	state.prune(liveNodeIDs)
+}
+
+// genuiTreeIDs collects the ids a rendered tree still owns: every node id and
+// the approval id of every approval node. Prune keeps state keyed by those ids
+// and drops the rest.
+func genuiTreeIDs(root *pluginui.Node) map[string]bool {
+	ids := map[string]bool{}
+	var walk func(node *pluginui.Node)
+	walk = func(node *pluginui.Node) {
+		if node == nil {
+			return
+		}
+		if id := strings.TrimSpace(node.ID); id != "" {
+			ids[id] = true
+		}
+		if node.Type == protocol.UINodeApproval {
+			if approvalID := strings.TrimSpace(node.Props.ApprovalID); approvalID != "" {
+				ids[approvalID] = true
+			}
+		}
+		for i := range node.Children {
+			walk(&node.Children[i])
+		}
+	}
+	walk(root)
+	return ids
+}
+
 // Len reports how many artifacts currently hold component state.
 func (s *GenUIStateStore) Len() int {
 	s.mu.Lock()
@@ -83,7 +127,12 @@ func newGenUIArtifactState() *genuiArtifactState {
 
 // genuiFormState holds the input signals of one form node: one text signal per
 // field that accepts text and one boolean signal per checkbox.
+//
+// The field maps are read by the render pass and written by the first pass that
+// seeds a field, so they carry their own lock, held for the map access only: a
+// signal is safe to use once it has been handed out.
 type genuiFormState struct {
+	mu    sync.Mutex
 	text  map[string]*ui.Signal[string]
 	check map[string]*ui.Signal[bool]
 }
@@ -107,6 +156,8 @@ func (st *genuiArtifactState) Form(node *pluginui.Node) *genuiFormState {
 
 // Text returns the signal of one text field, seeded with fallback on first use.
 func (f *genuiFormState) Text(name, fallback string) *ui.Signal[string] {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if signal, ok := f.text[name]; ok {
 		return signal
 	}
@@ -118,6 +169,8 @@ func (f *genuiFormState) Text(name, fallback string) *ui.Signal[string] {
 // Check returns the signal of one checkbox field, seeded with fallback on first
 // use.
 func (f *genuiFormState) Check(name string, fallback bool) *ui.Signal[bool] {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if signal, ok := f.check[name]; ok {
 		return signal
 	}
@@ -130,6 +183,8 @@ func (f *genuiFormState) Check(name string, fallback bool) *ui.Signal[bool] {
 // declared default for a field that has not been touched yet.
 func (f *genuiFormState) Values(node *pluginui.Node) map[string]string {
 	values := make(map[string]string, len(node.Props.Fields))
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, field := range node.Props.Fields {
 		if field.Kind == pluginui.FieldCheckbox {
 			if signal, ok := f.check[field.Name]; ok {
@@ -216,6 +271,55 @@ func (st *genuiArtifactState) Decision(approvalID string) (protocol.ApprovalStat
 	defer st.mu.Unlock()
 	status, ok := st.decisions[approvalID]
 	return status, ok
+}
+
+// ClearDecision drops the local decision of one approval and frees its
+// in-flight lock. The host's status is the authority again, so the renderer
+// falls back to it and the buttons accept a retry. It is called when a new
+// revision reports a decided status and when a dispatch fails, which is what
+// keeps a failed click from freezing the card.
+func (st *genuiArtifactState) ClearDecision(approvalID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.decisions, approvalID)
+	delete(st.pending, genuiApprovalScope(approvalID))
+}
+
+// prune drops the state of every node the new revision no longer contains.
+func (st *genuiArtifactState) prune(live map[string]bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for id := range st.forms {
+		if !live[id] {
+			delete(st.forms, id)
+		}
+	}
+	for id := range st.tabs {
+		if !live[id] {
+			delete(st.tabs, id)
+		}
+	}
+	for id := range st.decisions {
+		if !live[id] {
+			delete(st.decisions, id)
+		}
+	}
+	for scope := range st.pending {
+		_, id, found := strings.Cut(scope, ":")
+		if !found || !live[id] {
+			delete(st.pending, scope)
+		}
+	}
+}
+
+// genuiClickScope is the optimistic lock scope of one button click.
+func genuiClickScope(nodeID string) string {
+	return "click:" + nodeID
+}
+
+// genuiFormScope is the optimistic lock scope of one form submission.
+func genuiFormScope(nodeID string) string {
+	return "form:" + nodeID
 }
 
 // genuiApprovalScope is the optimistic lock scope of one approval card.

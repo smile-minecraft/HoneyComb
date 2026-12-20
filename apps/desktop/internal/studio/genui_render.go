@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -165,13 +166,18 @@ func (g *genuiRender) node(node *pluginui.Node) {
 	case protocol.UINodeTabs:
 		g.tabsNode(node)
 	default:
-		g.degradedNode(node, fmt.Errorf("node type %q has no renderer", node.Type))
+		g.degradedNode(node, genuiProblem(genuiProblemUnsupported, "node type %q has no renderer", node.Type))
 	}
 }
 
 // degradedNode paints the fail-closed replacement of one broken node: a single
-// bordered row naming the node and the reason, with no emoji and no colour
-// literal outside the palette.
+// bordered row naming the node and the category of its problem, with no emoji
+// and no colour literal outside the palette.
+//
+// It deliberately shows neither the offending prop value nor the detailed
+// message: a message can quote a path or a tone the host sent, and a degraded
+// summary must never paint host-controlled text the rest of the tree filtered
+// out.
 func (g *genuiRender) degradedNode(node *pluginui.Node, problem error) {
 	m := g.m
 	ui.Column().Label("GenUI node unavailable").Style(
@@ -181,10 +187,50 @@ func (g *genuiRender) degradedNode(node *pluginui.Node, problem error) {
 		ui.Text(genuiNodeLabel(node) + " is unavailable").Style(
 			m.uiText(g.metrics.metaSize, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("signalRed"))),
 		)
-		ui.Text(problem.Error()).Style(
+		ui.Text(string(genuiProblemKindOf(problem))).Style(
 			m.uiText(g.metrics.metaSize, s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
 		)
 	})
+}
+
+// genuiProblemKind classifies a per-node render problem. The kind is the only
+// part of a problem the window shows, so it is a fixed, safe label.
+type genuiProblemKind string
+
+const (
+	// genuiProblemInvalidProps is a node whose own props are incomplete or
+	// outside their declared range.
+	genuiProblemInvalidProps genuiProblemKind = "invalid props"
+	// genuiProblemUnsupported is a node asking for something this renderer
+	// version does not implement.
+	genuiProblemUnsupported genuiProblemKind = "unsupported"
+)
+
+// genuiNodeProblemError is one per-node render problem: kind is the safe label
+// the degraded summary shows, message is the detailed reason that stays
+// internal.
+type genuiNodeProblemError struct {
+	kind    genuiProblemKind
+	message string
+}
+
+// Error implements error.
+func (e *genuiNodeProblemError) Error() string { return e.message }
+
+// genuiProblem builds a per-node render problem of one kind.
+func genuiProblem(kind genuiProblemKind, format string, args ...any) error {
+	return &genuiNodeProblemError{kind: kind, message: fmt.Sprintf(format, args...)}
+}
+
+// genuiProblemKindOf reduces a render problem to the category label the degraded
+// summary shows. An untagged problem is treated as invalid props, the
+// fail-closed reading of "this node cannot be rendered as asked".
+func genuiProblemKindOf(err error) genuiProblemKind {
+	var tagged *genuiNodeProblemError
+	if errors.As(err, &tagged) {
+		return tagged.kind
+	}
+	return genuiProblemInvalidProps
 }
 
 // genuiNodeLabel names a node in a degraded summary without inventing content.
@@ -343,7 +389,9 @@ func (g *genuiRender) badgeElement(label string, token string) {
 func (g *genuiRender) buttonNode(node *pluginui.Node) {
 	m := g.m
 	nodeID := node.ID
-	enabled := node.Props.Enabled
+	// A button whose click is still in flight stays disabled until the host
+	// answers, so the same action cannot be dispatched twice.
+	enabled := node.Props.Enabled && !g.pending(genuiClickScope(node.ID))
 	fg := "textPrimary"
 	bg := "bgElevated"
 	border := "borderDefault"
@@ -385,8 +433,8 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 func (g *genuiRender) formNode(node *pluginui.Node) {
 	m := g.m
 	form := g.state.Form(node)
-	scope := "form:" + node.ID
-	locked := g.state.Pending(scope)
+	scope := genuiFormScope(node.ID)
+	locked := g.pending(scope)
 	ui.Column().Style(
 		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(g.metrics.gap*0.75), s.Radius(g.metrics.radius),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
@@ -440,7 +488,7 @@ func (g *genuiRender) formNode(node *pluginui.Node) {
 			})
 		}).Label(submitLabel)
 		pill.Style(s.Opacity(func() float32 {
-			if g.state.Pending(scope) {
+			if g.pending(scope) {
 				return 0.5
 			}
 			return 1
@@ -653,14 +701,24 @@ func (g *genuiRender) approvalNode(node *pluginui.Node) {
 	m := g.m
 	props := node.Props
 	status := props.Status
-	if decided, ok := g.state.Decision(props.ApprovalID); ok {
-		status = decided
+	switch {
+	case props.Status == protocol.ApprovalStatusPending:
+		// A local decision only previews the outcome while the host still
+		// reports the approval pending.
+		if decided, ok := g.decision(props.ApprovalID); ok {
+			status = decided
+		}
+	case g.state != nil:
+		// The host decided: its status (approved, rejected, expired or
+		// cancelled) is the authority, so the local decision is dropped and the
+		// card reads from the host again.
+		g.state.ClearDecision(props.ApprovalID)
 	}
 	riskToken, riskLabel := genuiApprovalRisk(props.Risk)
 	statusToken, statusLabel := genuiApprovalStatusToken(status)
 	scope := genuiApprovalScope(props.ApprovalID)
 	decided := status != protocol.ApprovalStatusPending
-	locked := g.state.Pending(scope)
+	locked := g.pending(scope)
 	ui.Column().Label("Approval "+props.ApprovalID).Style(
 		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(g.metrics.gap*0.75), s.Radius(g.metrics.radius),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok(riskToken)),
@@ -707,6 +765,9 @@ func decideEnabled(decided, locked bool) bool {
 func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus, actionID string, scope string) {
 	props := node.Props
 	if props.Status != protocol.ApprovalStatusPending {
+		return
+	}
+	if g.state == nil {
 		return
 	}
 	if _, taken := g.state.Decision(props.ApprovalID); taken {
@@ -791,6 +852,21 @@ func (g *genuiRender) dispatchAction(action genuiAction) {
 	g.dispatch(action)
 }
 
+// pending reports whether one optimistic lock scope is in flight. A renderer
+// built without component state, as a read-only preview is, is never locked.
+func (g *genuiRender) pending(scope string) bool {
+	return g.state != nil && g.state.Pending(scope)
+}
+
+// decision returns the local decision of one approval, when the user already
+// took one.
+func (g *genuiRender) decision(approvalID string) (protocol.ApprovalStatus, bool) {
+	if g.state == nil {
+		return "", false
+	}
+	return g.state.Decision(approvalID)
+}
+
 // gapFor resolves the gap a container asks for, scaled by density and falling
 // back to the density default when the node does not set one.
 func (g *genuiRender) gapFor(requested int, fallback float32) float32 {
@@ -869,126 +945,126 @@ func genuiNodeProblem(node *pluginui.Node) error {
 		case "", "vertical", "horizontal":
 			return nil
 		default:
-			return fmt.Errorf("stack direction %q is not supported", node.Props.Direction)
+			return genuiProblem(genuiProblemUnsupported, "stack direction %q is not supported", node.Props.Direction)
 		}
 	case protocol.UINodeSplit:
 		switch node.Props.Orientation {
 		case "", "horizontal", "vertical":
 			return nil
 		default:
-			return fmt.Errorf("split orientation %q is not supported", node.Props.Orientation)
+			return genuiProblem(genuiProblemUnsupported, "split orientation %q is not supported", node.Props.Orientation)
 		}
 	case protocol.UINodeList:
 		return nil
 	case protocol.UINodeTable:
 		if len(props.Columns) == 0 {
-			return fmt.Errorf("a table needs at least one column")
+			return genuiProblem(genuiProblemInvalidProps, "a table needs at least one column")
 		}
 		return nil
 	case protocol.UINodeCodeView:
 		if len(props.Lines) == 0 {
-			return fmt.Errorf("a codeView needs at least one line")
+			return genuiProblem(genuiProblemInvalidProps, "a codeView needs at least one line")
 		}
 		return nil
 	case protocol.UINodeBadge:
 		if strings.TrimSpace(node.Text) == "" {
-			return fmt.Errorf("a badge needs text")
+			return genuiProblem(genuiProblemInvalidProps, "a badge needs text")
 		}
 		return nil
 	case protocol.UINodeButton:
 		if strings.TrimSpace(node.Text) == "" {
-			return fmt.Errorf("a button needs a label")
+			return genuiProblem(genuiProblemInvalidProps, "a button needs a label")
 		}
 		if strings.TrimSpace(node.ActionID) == "" {
-			return fmt.Errorf("a button needs an action id")
+			return genuiProblem(genuiProblemInvalidProps, "a button needs an action id")
 		}
 		return nil
 	case protocol.UINodeForm:
 		if len(props.Fields) == 0 {
-			return fmt.Errorf("a form needs at least one field")
+			return genuiProblem(genuiProblemInvalidProps, "a form needs at least one field")
 		}
 		return nil
 	case protocol.UINodeHexCanvas:
 		return nil
 	case protocol.UINodeMarkdown:
 		if strings.TrimSpace(props.Content) == "" {
-			return fmt.Errorf("markdown content is empty")
+			return genuiProblem(genuiProblemInvalidProps, "markdown content is empty")
 		}
 		return nil
 	case protocol.UINodeCallout:
 		if _, known := genuiKnownTone(props.Tone); !known {
-			return fmt.Errorf("callout tone %q is not a semantic tone", props.Tone)
+			return genuiProblem(genuiProblemUnsupported, "callout tone %q is not a semantic tone", props.Tone)
 		}
 		return nil
 	case protocol.UINodeMetric:
 		if strings.TrimSpace(props.Label) == "" || strings.TrimSpace(props.Value) == "" {
-			return fmt.Errorf("a metric needs a label and a value")
+			return genuiProblem(genuiProblemInvalidProps, "a metric needs a label and a value")
 		}
 		if props.Tone != "" {
 			if _, known := genuiKnownTone(props.Tone); !known {
-				return fmt.Errorf("metric tone %q is not a semantic tone", props.Tone)
+				return genuiProblem(genuiProblemUnsupported, "metric tone %q is not a semantic tone", props.Tone)
 			}
 		}
 		switch props.Trend {
 		case "", protocol.UIMetricTrendUp, protocol.UIMetricTrendDown, protocol.UIMetricTrendNeutral:
 			return nil
 		default:
-			return fmt.Errorf("metric trend %q is not supported", props.Trend)
+			return genuiProblem(genuiProblemUnsupported, "metric trend %q is not supported", props.Trend)
 		}
 	case protocol.UINodeProgress:
 		if props.Percent < 0 || props.Percent > 100 {
-			return fmt.Errorf("progress percent %v is outside 0..100", props.Percent)
+			return genuiProblem(genuiProblemInvalidProps, "progress percent %v is outside 0..100", props.Percent)
 		}
 		for _, marker := range props.Markers {
 			if marker < 0 || marker > 100 {
-				return fmt.Errorf("progress marker %v is outside 0..100", marker)
+				return genuiProblem(genuiProblemInvalidProps, "progress marker %v is outside 0..100", marker)
 			}
 		}
 		if props.Tone != "" {
 			if _, known := genuiKnownTone(props.Tone); !known {
-				return fmt.Errorf("progress tone %q is not a semantic tone", props.Tone)
+				return genuiProblem(genuiProblemUnsupported, "progress tone %q is not a semantic tone", props.Tone)
 			}
 		}
 		return nil
 	case protocol.UINodeDiffView:
 		if err := pluginui.ValidateAssetPath("props.path", props.Path); err != nil {
-			return fmt.Errorf("diffView path %q is not a safe relative path", props.Path)
+			return genuiProblem(genuiProblemInvalidProps, "diffView path %q is not a safe relative path", props.Path)
 		}
 		switch props.Layout {
 		case "", protocol.UIDiffLayoutUnified, protocol.UIDiffLayoutSplit:
 			return nil
 		default:
-			return fmt.Errorf("diffView layout %q is not supported", props.Layout)
+			return genuiProblem(genuiProblemUnsupported, "diffView layout %q is not supported", props.Layout)
 		}
 	case protocol.UINodeApproval:
 		if strings.TrimSpace(props.ApprovalID) == "" {
-			return fmt.Errorf("an approval needs an approval id")
+			return genuiProblem(genuiProblemInvalidProps, "an approval needs an approval id")
 		}
 		if strings.TrimSpace(props.Title) == "" {
-			return fmt.Errorf("an approval needs a title")
+			return genuiProblem(genuiProblemInvalidProps, "an approval needs a title")
 		}
 		switch props.Risk {
 		case protocol.ApprovalRiskLow, protocol.ApprovalRiskMedium, protocol.ApprovalRiskHigh:
 		default:
-			return fmt.Errorf("approval risk %q is not supported", props.Risk)
+			return genuiProblem(genuiProblemUnsupported, "approval risk %q is not supported", props.Risk)
 		}
 		switch props.Status {
 		case protocol.ApprovalStatusPending, protocol.ApprovalStatusApproved, protocol.ApprovalStatusRejected,
 			protocol.ApprovalStatusCancelled, protocol.ApprovalStatusExpired:
 			return nil
 		default:
-			return fmt.Errorf("approval status %q is not supported", props.Status)
+			return genuiProblem(genuiProblemUnsupported, "approval status %q is not supported", props.Status)
 		}
 	case protocol.UINodeTabs:
 		if len(props.Labels) == 0 {
-			return fmt.Errorf("tabs need at least one label")
+			return genuiProblem(genuiProblemInvalidProps, "tabs need at least one label")
 		}
 		if len(props.Labels) != len(node.Children) {
-			return fmt.Errorf("tabs declare %d labels for %d children", len(props.Labels), len(node.Children))
+			return genuiProblem(genuiProblemInvalidProps, "tabs declare %d labels for %d children", len(props.Labels), len(node.Children))
 		}
 		return nil
 	default:
-		return fmt.Errorf("node type %q has no renderer", node.Type)
+		return genuiProblem(genuiProblemUnsupported, "node type %q has no renderer", node.Type)
 	}
 }
 

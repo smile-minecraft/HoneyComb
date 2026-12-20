@@ -205,3 +205,73 @@ func TestGenUIStateStoreApprovalDecision(t *testing.T) {
 		t.Fatalf("recording a decision must release the in-flight lock")
 	}
 }
+
+// TestGenUIStateStorePruneDropsVanishedNodes checks a revision that no longer
+// contains a node (a replace that changes its id) loses that node's draft, tab
+// selection, decision and lock, while what a surviving node holds is kept.
+func TestGenUIStateStorePruneDropsVanishedNodes(t *testing.T) {
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	state.Form(&pluginui.Node{ID: "note-form"}).Text("item", "").Set("draft")
+	state.Tabs("detail-tabs", 0).Set(2)
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	clickScope := genuiClickScope("refresh")
+	if !state.Begin(clickScope) {
+		t.Fatalf("the click scope must take the lock")
+	}
+	state.Form(&pluginui.Node{ID: "keep-form"}).Text("item", "").Set("kept")
+	keepScope := genuiClickScope("keep-btn")
+	if !state.Begin(keepScope) {
+		t.Fatalf("the surviving click scope must take the lock")
+	}
+
+	store.Prune("art_1", map[string]bool{"keep-form": true, "note-form-v2": true, "keep-btn": true})
+
+	if got := state.Form(&pluginui.Node{ID: "note-form"}).Text("item", "").Peek(); got != "" {
+		t.Fatalf("draft of the replaced node = %q, want it pruned", got)
+	}
+	if got := state.Tabs("detail-tabs", 0).Peek(); got != 0 {
+		t.Fatalf("tab selection of the vanished node = %d, want it pruned", got)
+	}
+	if decided, ok := state.Decision("ap_1"); ok {
+		t.Fatalf("decision of the removed approval = %q, want it pruned", decided)
+	}
+	if state.Pending(clickScope) {
+		t.Fatalf("the lock of the vanished node must be pruned")
+	}
+	if got := state.Form(&pluginui.Node{ID: "keep-form"}).Text("item", "").Peek(); got != "kept" {
+		t.Fatalf("draft of the surviving node = %q, want it kept", got)
+	}
+	if !state.Pending(keepScope) {
+		t.Fatalf("the lock of the surviving node must be kept")
+	}
+	if store.Len() != 1 {
+		t.Fatalf("artifacts = %d, want the store itself untouched", store.Len())
+	}
+	// Pruning an artifact the store never saw is a no-op.
+	store.Prune("art_unknown", map[string]bool{})
+}
+
+// TestGenUIStateStoreClearDecisionFreesApprovalForRetry checks the rollback
+// path: a refused decision is forgotten and its lock released, so the card
+// reads from the host again and accepts a retry.
+func TestGenUIStateStoreClearDecisionFreesApprovalForRetry(t *testing.T) {
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	scope := genuiApprovalScope("ap_1")
+	if !state.Begin(scope) {
+		t.Fatalf("the approval scope must take the lock")
+	}
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	state.Begin(scope)
+	state.ClearDecision("ap_1")
+	if decided, ok := state.Decision("ap_1"); ok {
+		t.Fatalf("decision after the rollback = %q, want none", decided)
+	}
+	if state.Pending(scope) {
+		t.Fatalf("the approval lock must be free after the rollback")
+	}
+	if !state.Begin(scope) {
+		t.Fatalf("a retry must be able to take the approval lock again")
+	}
+}

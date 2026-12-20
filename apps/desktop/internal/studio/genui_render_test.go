@@ -152,8 +152,153 @@ func TestGenUIBrokenNodeDegradesAlone(t *testing.T) {
 	if !tt.HasText("Node broken-metric (metric) is unavailable") {
 		t.Fatalf("the broken node must be replaced by an error summary (texts %q)", tt.Texts())
 	}
-	if !tt.HasText("a metric needs a label and a value") {
-		t.Fatalf("the error summary must name the problem (texts %q)", tt.Texts())
+	if !tt.HasText("invalid props") {
+		t.Fatalf("the error summary must name the problem category (texts %q)", tt.Texts())
+	}
+}
+
+// TestGenUIDegradedNodeHidesPropValues pins what the degraded summary may show:
+// only the node id, its type and the problem category. The detailed message can
+// quote the offending prop, so it must never reach the window.
+func TestGenUIDegradedNodeHidesPropValues(t *testing.T) {
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	const leaked = "secret-release-notes-marker"
+	broken := pluginui.Node{
+		ID: "broken-diff", Type: protocol.UINodeDiffView,
+		Props: pluginui.Props{Path: "../" + leaked + "/main.go"},
+	}
+	healthy := pluginui.Node{ID: "ok-badge", Type: protocol.UINodeBadge, Text: "all systems ready", Token: pluginui.TokenStatusOK}
+	tree := &pluginui.Node{
+		ID: "root", Type: protocol.UINodeStack, Props: pluginui.Props{Direction: "vertical"},
+		Children: []pluginui.Node{broken, healthy},
+	}
+	store := NewGenUIStateStore()
+	render := model.newGenUIRender("art_1", genuiDensityCompact, store.Artifact("art_1"), nil)
+	tt := ui.NewTesterWith(func() { render.node(tree) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("all systems ready") {
+		t.Fatalf("the healthy sibling must still render (texts %q)", tt.Texts())
+	}
+	if !tt.HasText("Node broken-diff (diffView) is unavailable") || !tt.HasText("invalid props") {
+		t.Fatalf("the broken node must be replaced by an error summary (texts %q)", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, leaked) || strings.Contains(text, "../") {
+			t.Fatalf("the degraded summary leaked the offending prop value: %q", text)
+		}
+	}
+}
+
+// TestGenUIApprovalLocalDecisionPreviewsWhileHostPending checks a local
+// decision is only an optimistic preview while the host still reports pending.
+func TestGenUIApprovalLocalDecisionPreviewsWhileHostPending(t *testing.T) {
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	render := model.newGenUIRender("art_1", genuiDensitySurface, state, nil)
+	node := &pluginui.Node{
+		ID: "approval", Type: protocol.UINodeApproval,
+		Props: pluginui.Props{
+			ApprovalID: "ap_1", Title: "Deploy release", Risk: protocol.ApprovalRiskHigh,
+			Status:          protocol.ApprovalStatusPending,
+			ApproveActionID: "act_yes", RejectActionID: "act_no",
+		},
+	}
+	tt := ui.NewTesterWith(func() { render.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("Decision recorded: APPROVED") {
+		t.Fatalf("a pending host must preview the local decision (texts %q)", tt.Texts())
+	}
+	if tt.HasText("PENDING") {
+		t.Fatalf("the card must show the local decision, not the host's pending badge (texts %q)", tt.Texts())
+	}
+}
+
+// TestGenUIApprovalHostCancelledOverridesLocalDecision checks the host is the
+// authority: a decided host status wins over a local decision, and the stale
+// local decision is dropped so later revisions cannot resurrect it.
+func TestGenUIApprovalHostCancelledOverridesLocalDecision(t *testing.T) {
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	render := model.newGenUIRender("art_1", genuiDensitySurface, state, nil)
+	node := &pluginui.Node{
+		ID: "approval", Type: protocol.UINodeApproval,
+		Props: pluginui.Props{
+			ApprovalID: "ap_1", Title: "Deploy release", Risk: protocol.ApprovalRiskHigh,
+			Status:          protocol.ApprovalStatusCancelled,
+			ApproveActionID: "act_yes", RejectActionID: "act_no",
+		},
+	}
+	tt := ui.NewTesterWith(func() { render.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+
+	if !tt.HasText("Decision recorded: CANCELLED") {
+		t.Fatalf("the host's cancelled status must win (texts %q)", tt.Texts())
+	}
+	if tt.HasText("Decision recorded: APPROVED") {
+		t.Fatalf("a local decision must not override a host decision (texts %q)", tt.Texts())
+	}
+	if decided, ok := state.Decision("ap_1"); ok {
+		t.Fatalf("the stale local decision = %q, want it cleared", decided)
+	}
+}
+
+// TestGenUIButtonDisabledWhileClickIsInFlight checks a button whose click is
+// still travelling to the host is disabled and drops a second click, then
+// accepts clicks again once the lock is released.
+func TestGenUIButtonDisabledWhileClickIsInFlight(t *testing.T) {
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	var actions []genuiAction
+	render := model.newGenUIRender("art_1", genuiDensityCompact, state, func(action genuiAction) {
+		actions = append(actions, action)
+	})
+	node := &pluginui.Node{
+		ID: "refresh", Type: protocol.UINodeButton, Text: "Refresh", ActionID: "scorecard.open",
+		Props: pluginui.Props{Variant: "primary", Enabled: true},
+	}
+	// The lock lives outside the reactive graph, so each step renders the
+	// button afresh: this is what a refresh after the state changed does.
+	buttonTester := func() *ui.Tester {
+		tt := ui.NewTesterWith(func() { render.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+		t.Cleanup(tt.Close)
+		return tt
+	}
+
+	click(t, buttonTester(), "Refresh")
+	if len(actions) != 1 {
+		t.Fatalf("dispatched actions = %d, want 1", len(actions))
+	}
+	scope := genuiClickScope("refresh")
+	if !state.Begin(scope) {
+		t.Fatalf("the click scope must be free before the dispatch")
+	}
+	click(t, buttonTester(), "Refresh")
+	if len(actions) != 1 {
+		t.Fatalf("dispatched actions while in flight = %d, want the second click dropped", len(actions))
+	}
+	state.End(scope)
+	click(t, buttonTester(), "Refresh")
+	if len(actions) != 2 {
+		t.Fatalf("dispatched actions after the lock was released = %d, want 2", len(actions))
 	}
 }
 

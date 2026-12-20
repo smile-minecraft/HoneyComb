@@ -107,6 +107,12 @@ func (m *Model) applyPluginTree(sf *pluginSurface, tree protocol.DeclarativeUINo
 	sf.err = ""
 	sf.themeGen = m.shell.ThemeGeneration()
 	sf.gen++
+	if sf.genui != nil {
+		// A new revision can replace a node with a different id: drop the
+		// component state of the nodes it no longer contains so no stale draft,
+		// tab selection or approval decision survives the replace.
+		sf.genui.Prune(sf.surfaceID, genuiTreeIDs(view.Root()))
+	}
 }
 
 func (m *Model) ensurePluginSurfaceTheme(sf *pluginSurface) {
@@ -190,7 +196,16 @@ func (sf *pluginSurface) demoTree(surfaceID string) protocol.DeclarativeUINode {
 	}
 }
 
-func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev pluginui.Event) {
+// handlePluginUIEvent runs one plugin surface event and reports its outcome
+// through done: done(nil) once the host answered successfully, done(err) when
+// the action failed. The caller releases the optimistic lock there, so the lock
+// covers the whole round trip instead of only the call that started it.
+func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev pluginui.Event, done func(error)) {
+	finish := func(cause error) {
+		if done != nil {
+			done(cause)
+		}
+	}
 	sf.lastEvent = fmt.Sprintf("%s %s (%s)", ev.Kind, ev.NodeID, ev.ActionID)
 	if m.mode != ModeLive || m.live.link == nil {
 		if ev.Kind == pluginui.EventSubmit && len(ev.Values) > 0 {
@@ -209,6 +224,7 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 			sf.demoCount++
 		}
 		m.applyPluginTree(sf, sf.demoTree(surfaceID))
+		finish(nil)
 		m.refresh()
 		return
 	}
@@ -228,6 +244,7 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 			}
 			if err := link.RunCommand(ctx, ev.ActionID, payload); err != nil {
 				return func() {
+					finish(err)
 					sf.loading = false
 					sf.err = err.Error()
 					sf.gen++
@@ -240,12 +257,14 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 			sf.loading = false
 			sf.loaded = true
 			if err != nil {
+				finish(err)
 				sf.err = err.Error()
 				sf.gen++
 				m.refresh()
 				return
 			}
 			m.applyPluginTree(sf, tree)
+			finish(nil)
 			m.refresh()
 		}
 	})
@@ -348,9 +367,13 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 
 // pluginSurfaceDispatch routes the actions the shared GenUI renderer raised to
 // the plugin surface: a button click replays the node's action id and a form
-// submit sends the values read from the artifact's component state. The
-// optimistic lock of the component state keeps a second click out while the
-// first one is still in flight.
+// submit sends the values read from the artifact's component state.
+//
+// The optimistic lock of the component state keeps a second click out while
+// the first one is still in flight. It is held across the host round trip and
+// released by settle inside the async apply, never by a defer here: the
+// dispatch only hands work to the link, so releasing on return would let a
+// second click through while the first RPC is still unanswered.
 func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(genuiAction) {
 	return func(action genuiAction) {
 		view := sf.view
@@ -362,7 +385,17 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 		if !state.Begin(scope) {
 			return
 		}
-		defer state.End(scope)
+		// settle releases the lock and rolls back the optimistic state a
+		// failed dispatch left behind, so an approval the host refused can be
+		// decided again instead of staying frozen on the local decision.
+		settle := func(cause error) {
+			if cause != nil {
+				if approvalID := strings.TrimSpace(action.Values["approvalId"]); approvalID != "" {
+					state.ClearDecision(approvalID)
+				}
+			}
+			state.End(scope)
+		}
 		var (
 			event pluginui.Event
 			err   error
@@ -379,11 +412,12 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 			}
 		}
 		if err != nil {
+			settle(err)
 			sf.err = err.Error()
 			m.refresh()
 			return
 		}
-		m.handlePluginUIEvent(surfaceID, sf, event)
+		m.handlePluginUIEvent(surfaceID, sf, event, settle)
 	}
 }
 
@@ -395,7 +429,7 @@ func genuiActionScope(action genuiAction) string {
 		return genuiApprovalScope(approvalID)
 	}
 	if action.Kind == genuiActionSubmit {
-		return "form:" + action.NodeID
+		return genuiFormScope(action.NodeID)
 	}
-	return "click:" + action.NodeID
+	return genuiClickScope(action.NodeID)
 }
