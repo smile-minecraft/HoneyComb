@@ -76,6 +76,7 @@ func vendorByID(vendors []subscriptionVendor, id string, fallback subscriptionVe
 // signals use NewSignalFunc because == does not compare slices.
 type registryState struct {
 	subVendor   *ui.Signal[string]
+	subProtocol *ui.Signal[string]
 	subBaseURL  *ui.Signal[string]
 	subToken    *ui.Signal[string]
 	document    *ui.Signal[string]
@@ -93,6 +94,14 @@ type registryState struct {
 	customArg   *ui.Signal[string]
 	notice      *ui.Signal[string]
 	unsupported *ui.Signal[bool]
+	// magpieStatus, magpieQuotas and ccswitchSnapshot carry the plugin read
+	// models of the Background and Plugins page. They hold slices, so they use
+	// NewSignalFunc; a zero value reads as not checked yet.
+	magpieStatus     *ui.Signal[daemonlink.MagpieStatus]
+	magpieQuotas     *ui.Signal[daemonlink.MagpieQuotas]
+	ccswitchDir      *ui.Signal[string]
+	ccswitchSecrets  *ui.Signal[bool]
+	ccswitchSnapshot *ui.Signal[daemonlink.CCSwitchSnapshot]
 }
 
 // newRegistryState seeds the panel state: the subscriptions form starts on the
@@ -100,24 +109,30 @@ type registryState struct {
 // fields empty until the vendor fills them.
 func newRegistryState() registryState {
 	return registryState{
-		subVendor:   ui.NewSignal(subscriptionVendors[0].ID),
-		subBaseURL:  ui.NewSignal(""),
-		subToken:    ui.NewSignal(""),
-		document:    ui.NewSignal(""),
-		keyVendor:   ui.NewSignal(apiKeyVendors[0].ID),
-		keyBaseURL:  ui.NewSignal(""),
-		apiKey:      ui.NewSignal(""),
-		plans:       ui.NewSignalFunc[[]daemonlink.SubscriptionPlan](nil, nil),
-		models:      ui.NewSignalFunc[[]daemonlink.SubscriptionModel](nil, nil),
-		workbee:     ui.NewSignal(""),
-		agents:      ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
-		query:       ui.NewSignal(""),
-		results:     ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
-		customID:    ui.NewSignal(""),
-		customCMD:   ui.NewSignal(""),
-		customArg:   ui.NewSignal(""),
-		notice:      ui.NewSignal(""),
-		unsupported: ui.NewSignal(false),
+		subVendor:        ui.NewSignal(subscriptionVendors[0].ID),
+		subProtocol:      ui.NewSignal(openKodoProtocolRecommended),
+		subBaseURL:       ui.NewSignal(""),
+		subToken:         ui.NewSignal(""),
+		document:         ui.NewSignal(""),
+		keyVendor:        ui.NewSignal(apiKeyVendors[0].ID),
+		keyBaseURL:       ui.NewSignal(""),
+		apiKey:           ui.NewSignal(""),
+		plans:            ui.NewSignalFunc[[]daemonlink.SubscriptionPlan](nil, nil),
+		models:           ui.NewSignalFunc[[]daemonlink.SubscriptionModel](nil, nil),
+		workbee:          ui.NewSignal(""),
+		agents:           ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
+		query:            ui.NewSignal(""),
+		results:          ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
+		customID:         ui.NewSignal(""),
+		customCMD:        ui.NewSignal(""),
+		customArg:        ui.NewSignal(""),
+		notice:           ui.NewSignal(""),
+		unsupported:      ui.NewSignal(false),
+		magpieStatus:     ui.NewSignalFunc(daemonlink.MagpieStatus{}, nil),
+		magpieQuotas:     ui.NewSignalFunc(daemonlink.MagpieQuotas{}, nil),
+		ccswitchDir:      ui.NewSignal(""),
+		ccswitchSecrets:  ui.NewSignal(false),
+		ccswitchSnapshot: ui.NewSignalFunc(daemonlink.CCSwitchSnapshot{}, nil),
 	}
 }
 
@@ -201,6 +216,7 @@ func (m *Model) refreshRegistry() {
 	if m.registry.notice.Peek() == unsupportedNotice {
 		m.registry.notice.Set("")
 	}
+	m.refreshIntegrations(link, ctx)
 }
 
 // importSubscription stores the scheme subscription the form describes, then
@@ -239,11 +255,17 @@ func (m *Model) importSubscription() {
 		m.registry.notice.Set("Enter the token for " + vendor.Title + " first.")
 		return
 	}
+	protocol := vendor.WireProtocol
+	if vendor.Kind == "openkodo" {
+		protocol = openKodoProtocol(m.registry.subProtocol.Peek())
+	}
 	plan := daemonlink.SubscriptionPlan{
 		ID:           vendor.ID,
 		Name:         vendor.Title,
 		Kind:         vendor.Kind,
-		WireProtocol: vendor.WireProtocol,
+		WireProtocol: protocol,
+		Protocol:     protocol,
+		AuthPolicy:   daemonlink.AuthPolicyDirectKey,
 		AuthType:     daemonlink.AuthTypeSubscription,
 		BaseURL:      baseURL,
 		Enabled:      true,

@@ -376,7 +376,16 @@ type SubscriptionPlanInfo struct {
 	// AuthType separates a subscription or gateway credential from a direct
 	// vendor API key: SubscriptionAuthTypeSubscription or
 	// SubscriptionAuthTypeAPIKey.
-	AuthType      string      `json:"authType,omitempty"`
+	AuthType string `json:"authType,omitempty"`
+	// AuthPolicy is the credential path the vendor allows: direct_key,
+	// oauth_direct_and_acp or acp_only. A daemon that predates it sends none,
+	// which reads as direct_key.
+	AuthPolicy string `json:"authPolicy,omitempty"`
+	// ZDR reports whether the plan asks its endpoint for zero data retention.
+	ZDR bool `json:"zdr,omitempty"`
+	// Protocol is the wire protocol the plan sends, an alias of WireProtocol so
+	// a multi-protocol vendor such as OpenKodo can switch it.
+	Protocol      string      `json:"protocol,omitempty"`
 	BaseURL       string      `json:"baseUrl"`
 	Models        []ModelInfo `json:"models"`
 	Enabled       bool        `json:"enabled"`
@@ -398,7 +407,14 @@ type SubscriptionUpsertParams struct {
 	// AuthType separates a subscription or gateway credential from a direct
 	// vendor API key. Left empty it keeps the stored classification, and a new
 	// plan without one is classified by kind.
-	AuthType     string            `json:"authType,omitempty"`
+	AuthType string `json:"authType,omitempty"`
+	// AuthPolicy overrides the inferred credential policy of the kind.
+	AuthPolicy string `json:"authPolicy,omitempty"`
+	// ZDR asks a zero data retention endpoint (Command Code) to keep no data.
+	ZDR bool `json:"zdr,omitempty"`
+	// Protocol is an alias of WireProtocol for multi-protocol vendors such as
+	// OpenKodo (openai-responses, openai, anthropic).
+	Protocol     string            `json:"protocol,omitempty"`
 	BaseURL      string            `json:"baseUrl,omitempty"`
 	APIKey       string            `json:"apiKey,omitempty"`
 	AccessToken  string            `json:"accessToken,omitempty"`

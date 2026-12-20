@@ -151,6 +151,9 @@ type SubscriptionPlan struct {
 	Kind              string              `json:"kind"`
 	WireProtocol      string              `json:"wireProtocol,omitempty"`
 	AuthType          string              `json:"authType,omitempty"`
+	AuthPolicy        string              `json:"authPolicy,omitempty"`
+	ZDR               bool                `json:"zdr,omitempty"`
+	Protocol          string              `json:"protocol,omitempty"`
 	BaseURL           string              `json:"baseUrl,omitempty"`
 	APIKey            string              `json:"apiKey,omitempty"`
 	AccessToken       string              `json:"accessToken,omitempty"`
@@ -160,6 +163,52 @@ type SubscriptionPlan struct {
 	DefaultModel      string              `json:"defaultModel,omitempty"`
 	HasCredential     bool                `json:"hasCredential,omitempty"`
 	CredentialPreview string              `json:"credentialPreview,omitempty"`
+}
+
+// Auth policies a subscription plan may be classified by: a direct API key, a
+// dual OAuth-and-ACP track, or an ACP only consumer subscription that never
+// stores a direct credential.
+const (
+	AuthPolicyDirectKey      = "direct_key"
+	AuthPolicyOAuthDirectACP = "oauth_direct_and_acp"
+	AuthPolicyACPOnly        = "acp_only"
+)
+
+// ResolvedAuthPolicy returns the credential policy of the plan: the explicit
+// policy when the daemon sent a valid one, and the policy of the kind
+// otherwise. Codex is the dual track, Google AI Plan is ACP only, and every
+// other provider is a direct key.
+func (p SubscriptionPlan) ResolvedAuthPolicy() string {
+	switch policy := strings.ToLower(strings.TrimSpace(p.AuthPolicy)); policy {
+	case AuthPolicyDirectKey, AuthPolicyOAuthDirectACP, AuthPolicyACPOnly:
+		return policy
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Kind)) {
+	case "openai-codex", "openai-chatgpt":
+		return AuthPolicyOAuthDirectACP
+	case "google-ai-plan":
+		return AuthPolicyACPOnly
+	default:
+		return AuthPolicyDirectKey
+	}
+}
+
+// IsACPOnly reports whether the plan must go through an ACP agent and may
+// never carry a direct credential.
+func (p SubscriptionPlan) IsACPOnly() bool {
+	return p.ResolvedAuthPolicy() == AuthPolicyACPOnly
+}
+
+// ResolvedProtocol returns the wire protocol the plan sends, accepting the
+// Protocol alias when WireProtocol is empty.
+func (p SubscriptionPlan) ResolvedProtocol() string {
+	if protocol := strings.TrimSpace(p.WireProtocol); protocol != "" {
+		return protocol
+	}
+	if protocol := strings.TrimSpace(p.Protocol); protocol != "" {
+		return protocol
+	}
+	return ""
 }
 
 // SubscriptionModel describes one selectable model of a subscription plan.
@@ -465,6 +514,7 @@ var canonicalSubscriptionKeys = map[string]string{
 	"extraheaders": "extraheaders", "models": "models", "enabled": "enabled",
 	"defaultmodel": "defaultmodel", "hascredential": "hascredential",
 	"credentialpreview": "credentialpreview",
+	"authpolicy":        "authpolicy", "zdr": "zdr", "protocol": "protocol",
 }
 
 // UnmarshalJSON reads a plan from any of the key spellings a daemon may send:

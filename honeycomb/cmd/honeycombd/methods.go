@@ -107,7 +107,10 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerACPMethods(); err != nil {
 		return err
 	}
-	return d.registerSubscriptionMethods()
+	if err := d.registerSubscriptionMethods(); err != nil {
+		return err
+	}
+	return d.registerIntegrationMethods()
 }
 
 // handleHealth answers system.health.
