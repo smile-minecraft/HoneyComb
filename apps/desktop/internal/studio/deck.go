@@ -1,14 +1,18 @@
 package studio
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -114,6 +118,12 @@ func (m *Model) deckView() {
 		).Children(func() {
 			ui.Row().Style(s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
 				ui.Dynamic(func() {
+					// The data mode a window reports changes after the deck
+					// mounted when a daemon attaches, so the demo workspace
+					// artifacts are kept in step on every strip render instead
+					// of only on the first one: a live deck never shows demo
+					// data and a demo deck never opens empty.
+					m.syncDeckArtifacts()
 					shell := m.read()
 					active := shell.Deck().Active()
 					for _, tab := range shell.Deck().Tabs() {
@@ -176,8 +186,15 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		if active {
 			color = "textPrimary"
 		}
-		m.iconView(string(tab.Icon), 14, color)
+		if tab.Ephemeral {
+			m.ephemeralTabMark(color)
+		} else {
+			m.iconView(string(tab.Icon), 14, color)
+		}
 		ui.Text(tab.Title).Style(s.FontSize(12), s.NoWrap(true), s.TextColor(m.tok(color)))
+		if tab.Pinned {
+			ui.Text("PIN").Style(s.Font("monospace"), s.FontSize(9), s.NoWrap(true), s.TextColor(m.tok(color)))
+		}
 	})
 }
 
@@ -236,9 +253,15 @@ func (m *Model) deckContent(key deckKey) {
 		case deck.TabSideChat:
 			m.sideChatPane()
 		default:
-			if tab, ok := m.shell.Deck().Tab(key.tab); ok && tab.Plugin {
-				m.pluginSurfacePane(tab)
-				return
+			if tab, ok := m.shell.Deck().Tab(key.tab); ok {
+				switch {
+				case tab.Ephemeral:
+					m.ephemeralSurfacePane(tab)
+					return
+				case tab.Plugin:
+					m.pluginSurfacePane(tab)
+					return
+				}
 			}
 			m.surfacePlaceholder(key.tab)
 		}
@@ -772,7 +795,8 @@ func (m *Model) sideChatPane() {
 	ui.ScrollView().Label("Side chat messages").Style(s.Grow(1), s.MinHeight(0), s.Padding(12)).Children(func() {
 		ui.Dynamic(func() {
 			messages := m.read().Stage().Conversation().Messages()
-			if len(messages) == 0 {
+			cards := m.read().Deck().SideChatCards()
+			if len(messages) == 0 && len(cards) == 0 {
 				ui.Text("Select a session in the sidebar to view and send messages.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
@@ -785,6 +809,9 @@ func (m *Model) sideChatPane() {
 						ui.Text(msg.Author).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
 						ui.Text(msg.Text).Style(s.FontSize(12), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 					})
+				}
+				for _, card := range cards {
+					m.sideChatCard(card)
 				}
 			})
 		})
@@ -809,5 +836,479 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 		ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 		ui.Text("This surface is open in the deck. Its live content streams in once honeycombd is connected.").
 			Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(m.tok("textMuted")))
+	})
+}
+
+// deckArtifactRegistry holds the render state of the GenUI artifacts of every
+// Studio window, keyed by the window model. The deck view layer keeps it beside
+// the model because the Model type is shared with the other view layers and
+// carries no deck state of its own. The component-state store an entry owns is
+// the one the deck surfaces, the Side Chat cards and the conversation
+// transcript all read, so one artifact id has exactly one state.
+var deckArtifactRegistry sync.Map // map[*Model]*deckArtifacts
+
+// deckArtifacts is the render state of the GenUI artifacts one window hosts:
+// the ephemeral surfaces an agent opened and the compact cards of the Side Chat
+// surface, with the component state they share.
+type deckArtifacts struct {
+	// mu guards the render slots below. The component-state store carries its
+	// own lock, so the two are never taken at once.
+	mu    sync.Mutex
+	genui *GenUIStateStore
+	views map[string]*deckArtifactView
+	// requestSeq numbers the action events the window dispatched, so every
+	// request id is unique.
+	requestSeq int
+}
+
+// deckArtifactView is the rendered form of one artifact revision: the view of
+// its tree at the theme generation it was built for, the failure of the last
+// rebuild and the line naming the last action the artifact dispatched.
+type deckArtifactView struct {
+	view      *pluginui.View
+	revision  int
+	themeGen  uint64
+	err       string
+	lastEvent string
+}
+
+// deckArtifactFrame is one frame's snapshot of an artifact: the view to paint,
+// the rebuild failure to report beside it and the last dispatched action line.
+type deckArtifactFrame struct {
+	view      *pluginui.View
+	err       string
+	lastEvent string
+}
+
+// deckArtifactState returns the render state of the window's deck artifacts,
+// creating it on first use.
+func (m *Model) deckArtifactState() *deckArtifacts {
+	if existing, ok := deckArtifactRegistry.Load(m); ok {
+		return existing.(*deckArtifacts)
+	}
+	state := &deckArtifacts{genui: NewGenUIStateStore(), views: make(map[string]*deckArtifactView)}
+	actual, _ := deckArtifactRegistry.LoadOrStore(m, state)
+	return actual.(*deckArtifacts)
+}
+
+// syncDeckArtifacts keeps the deck artifacts in step with the data mode the
+// window reports: the deck owns the seed and retire rule of the demo workspace
+// artifacts, and this layer drops the render slots and the component state of
+// whatever the switch retired.
+func (m *Model) syncDeckArtifacts() *deckArtifacts {
+	state := m.deckArtifactState()
+	if m.shell.Deck().SyncDemoWorkspace(m.mode == ModeDemo) {
+		m.pruneDeckArtifacts(state)
+	}
+	return state
+}
+
+// pruneDeckArtifacts drops the render slots and the component state of every
+// artifact the deck no longer hosts, so a retired surface leaves nothing behind
+// for the next frame to paint.
+func (m *Model) pruneDeckArtifacts(state *deckArtifacts) {
+	d := m.shell.Deck()
+	state.mu.Lock()
+	stale := make([]string, 0, len(state.views))
+	for id := range state.views {
+		if _, hosted := d.Artifact(id); !hosted {
+			stale = append(stale, id)
+			delete(state.views, id)
+		}
+	}
+	state.mu.Unlock()
+	for _, id := range stale {
+		state.genui.Forget(id)
+	}
+}
+
+// deckArtifactRender returns the view to paint for one artifact, rebuilding it
+// when the artifact revision or the theme generation moved. A rebuild that
+// fails keeps the last view it could paint and reports the error beside it, so
+// a broken revision degrades the surface instead of blanking it.
+func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArtifact) deckArtifactFrame {
+	gen := m.shell.ThemeGeneration()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry, ok := state.views[artifact.ID]
+	if !ok {
+		entry = &deckArtifactView{}
+		state.views[artifact.ID] = entry
+	}
+	if entry.view != nil && entry.revision == artifact.Revision && entry.themeGen == gen {
+		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
+	}
+	renderer := pluginui.NewRenderer(pluginui.NewPaletteResolver(m.shell.ActivePalette()))
+	view, err := pluginui.NewView(renderer, artifact.Tree)
+	if err != nil {
+		entry.err = err.Error()
+		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
+	}
+	entry.view = view
+	entry.revision = artifact.Revision
+	entry.themeGen = gen
+	entry.err = ""
+	// Only the component state of the nodes this revision still paints stays:
+	// a pruned draft belongs to a node the artifact dropped.
+	state.genui.Prune(artifact.ID, genuiTreeIDs(view.Root()))
+	return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
+}
+
+// setDeckArtifactEvent records the line naming the last action one artifact
+// dispatched, so the surface reports the outcome of the round trip.
+func (m *Model) setDeckArtifactEvent(state *deckArtifacts, artifactID, line string) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	entry, ok := state.views[artifactID]
+	if !ok {
+		entry = &deckArtifactView{}
+		state.views[artifactID] = entry
+	}
+	entry.lastEvent = line
+}
+
+// forgetDeckArtifact drops the render slot and the component state of an
+// artifact the deck no longer hosts.
+func (m *Model) forgetDeckArtifact(state *deckArtifacts, artifactID string) {
+	state.mu.Lock()
+	delete(state.views, artifactID)
+	state.mu.Unlock()
+	state.genui.Forget(artifactID)
+}
+
+// nextDeckRequestID mints the idempotency key of one action event: the host
+// resolves a request id once, so a retry of the same event is safe and a second
+// click of the same control is a new request.
+func (m *Model) nextDeckRequestID(state *deckArtifacts, artifactID string) string {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.requestSeq++
+	return fmt.Sprintf("deck-%s-%d-%d", artifactID, m.now().UTC().UnixNano(), state.requestSeq)
+}
+
+// ephemeralTabMark draws the tab marker of an agent-opened surface: a hairline
+// square, the one shape in the strip that says the tab is not a static surface.
+// A plugin surface tab keeps its own contributed icon instead.
+func (m *Model) ephemeralTabMark(color string) {
+	ui.Box().Style(
+		s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(2),
+		s.BorderWidth(1.5), s.BorderColor(m.tok(color)),
+	)
+}
+
+// ephemeralSurfacePane renders one agent-opened GenUI surface inside the deck:
+// the header that names the surface family, its pin state and the pin and close
+// controls, and the artifact tree through the shared GenUI renderer at surface
+// density.
+//
+// The surface reads the artifact the deck holds, never a copy of its own, so a
+// patch applied to the artifact repaints it on the frame that follows.
+func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
+	artifactID := tab.ArtifactID
+	state := m.deckArtifactState()
+	// The header reads the tab the deck holds now every frame, so a pin the
+	// user just set shows on the next frame instead of waiting for the tab
+	// strip to change the pane it keys on.
+	ui.Dynamic(func() {
+		m.read()
+		m.pal.Get()
+		current, ok := m.shell.Deck().Tab(tab.ID)
+		if !ok {
+			return
+		}
+		ui.Row().Style(
+			s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			ui.Text(current.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			ui.Text("AGENT SURFACE").Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("textMuted")))
+			if m.mode == ModeDemo {
+				ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			}
+			if current.Pinned {
+				ui.Text("PINNED").Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("textPrimary")))
+			}
+			pinLabel := "Pin"
+			if current.Pinned {
+				pinLabel = "Unpin"
+			}
+			pinned := current.Pinned
+			m.pill(pinLabel, func() bool { return m.read().Deck().IsPinned(current.ID) }, func() {
+				m.act(func() error { return m.shell.Deck().PinEphemeralSurface(artifactID, !pinned) })
+			}).Label("Pin ephemeral surface")
+			closeLabel := "Close"
+			if current.Pinned {
+				closeLabel = "Close pinned"
+			}
+			m.pill(closeLabel, func() bool { return false }, func() {
+				m.closeEphemeralSurface(artifactID, pinned)
+			}).Label("Close ephemeral surface")
+		})
+	})
+	ui.ScrollView().Label("Ephemeral surface").Style(s.Grow(1), s.MinHeight(0), s.Padding(12)).Children(func() {
+		ui.Dynamic(func() {
+			m.read()
+			m.pal.Get()
+			artifact, ok := m.shell.Deck().Artifact(artifactID)
+			if !ok {
+				ui.Text("This surface is closed.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				return
+			}
+			frame := m.deckArtifactRender(state, artifact)
+			if frame.err != "" {
+				m.deckArtifactError("GenUI surface error", frame.err)
+			}
+			if frame.view != nil {
+				render := m.newGenUIRender(artifact.ID, genuiDensitySurface, state.genui.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
+				render.node(frame.view.Root())
+			}
+			if frame.lastEvent != "" {
+				ui.Text("Last event: "+frame.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
+			}
+		})
+	})
+}
+
+// sideChatCard renders one compact GenUI card of the Side Chat surface: the
+// artifact title, the marker of its compact density, and the artifact tree
+// through the shared renderer at compact density. The card paints the artifact
+// the deck holds and dispatches through the same pipeline, so answering it here
+// answers the artifact wherever else it shows.
+func (m *Model) sideChatCard(card deck.SideChatCard) {
+	artifact := card.Artifact
+	state := m.deckArtifactState()
+	ui.Column().Label(artifact.Title+" card").Style(
+		s.Padding(8, 10), s.Gap(6), s.Radius(8),
+		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			ui.Text("COMPACT").Style(s.Font("monospace"), s.FontSize(9), s.TextColor(m.tok("textMuted")))
+		})
+		frame := m.deckArtifactRender(state, artifact)
+		if frame.err != "" {
+			m.deckArtifactError("GenUI card error", frame.err)
+		}
+		if frame.view != nil {
+			render := m.newGenUIRender(artifact.ID, genuiDensityCompact, state.genui.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
+			render.node(frame.view.Root())
+		}
+		if frame.lastEvent != "" {
+			ui.Text("Last event: "+frame.lastEvent).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		}
+	})
+}
+
+// deckArtifactError draws the failure of one artifact rebuild beside the view
+// it could not replace.
+func (m *Model) deckArtifactError(heading, detail string) {
+	ui.Column().Style(
+		s.Padding(10), s.Radius(8), s.Gap(4),
+		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
+	).Children(func() {
+		ui.Text(heading).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+		ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+	})
+}
+
+// deckArtifactDispatch routes the actions the shared GenUI renderer raised on a
+// deck artifact into the window's action pipeline: live mode turns the action
+// into the protocol event the host resolves through genui.dispatchAction, demo
+// mode answers it locally. The optimistic lock of the component state is held
+// across the round trip and released by settle inside the async apply, never by
+// a defer here, so a second click can not overtake the first one.
+func (m *Model) deckArtifactDispatch(state *deckArtifacts, artifact protocol.UIArtifact) func(genuiAction) {
+	return func(action genuiAction) {
+		store := state.genui.Artifact(artifact.ID)
+		scope := genuiActionScope(action)
+		if !store.Begin(scope) {
+			return
+		}
+		// settle releases the lock and rolls the optimistic decision back only
+		// when the host refused the action, so an approval it refused can be
+		// decided again instead of staying frozen on the local decision.
+		settle := func(err error) {
+			if err != nil {
+				if approvalID := strings.TrimSpace(action.ApprovalID); approvalID != "" {
+					store.ClearDecision(approvalID)
+				}
+			}
+			store.End(scope)
+		}
+		line := fmt.Sprintf("%s %s (%s)", action.Kind, action.NodeID, action.ActionID)
+		if m.mode != ModeLive || m.live.link == nil {
+			m.setDeckArtifactEvent(state, artifact.ID, line+" - demo")
+			settle(nil)
+			m.refresh()
+			return
+		}
+		event, err := m.deckActionEvent(state, artifact, action)
+		if err != nil {
+			m.setDeckArtifactEvent(state, artifact.ID, line+" - "+err.Error())
+			settle(err)
+			m.refresh()
+			return
+		}
+		link := m.live.link
+		m.async(func() func() {
+			ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+			defer cancel()
+			ack, err := link.DispatchGenUIAction(ctx, event)
+			return func() {
+				if err != nil {
+					m.setDeckArtifactEvent(state, artifact.ID, line+" - "+err.Error())
+				} else {
+					m.setDeckArtifactEvent(state, artifact.ID, fmt.Sprintf("%s - %s", line, ack.Status))
+				}
+				settle(err)
+				m.refresh()
+			}
+		})
+	}
+}
+
+// deckActionEvent turns one interaction of a deck artifact into the protocol
+// event the host accepts. The target comes from the artifact's resolved
+// actions, the closed set the host binds when it serves the artifact, so an
+// action the artifact never resolved can not be forged into a navigation or an
+// approval decision.
+func (m *Model) deckActionEvent(state *deckArtifacts, artifact protocol.UIArtifact, action genuiAction) (protocol.UIActionEvent, error) {
+	actionID := strings.TrimSpace(action.ActionID)
+	if actionID == "" {
+		return protocol.UIActionEvent{}, fmt.Errorf("node %s raised an action without an action id", action.NodeID)
+	}
+	target, resolved := deckActionTarget(artifact, actionID)
+	if !resolved {
+		return protocol.UIActionEvent{}, fmt.Errorf("artifact %s resolved no target for action %s", artifact.ID, actionID)
+	}
+	event := protocol.UIActionEvent{
+		RequestID:       m.nextDeckRequestID(state, artifact.ID),
+		ArtifactID:      artifact.ID,
+		ArtifactVersion: artifact.Revision,
+		NodeID:          action.NodeID,
+		ActionID:        actionID,
+		Target:          target,
+		Values:          action.Values,
+		Actor:           "desktop",
+		Timestamp:       m.now().UTC(),
+	}
+	if err := event.Validate(); err != nil {
+		return protocol.UIActionEvent{}, err
+	}
+	return event, nil
+}
+
+// deckActionTarget resolves the action target the artifact bound to actionID.
+func deckActionTarget(artifact protocol.UIArtifact, actionID string) (protocol.UIActionTarget, bool) {
+	for _, resolved := range artifact.ResolvedActions {
+		if strings.TrimSpace(resolved.ActionID) != actionID || !resolved.Target.IsValid() {
+			continue
+		}
+		return resolved.Target, true
+	}
+	return "", false
+}
+
+// OpenDeckArtifact opens one agent-owned GenUI artifact as an ephemeral
+// surface of the deck and repaints the window. It is the entry the artifact
+// feed of the host drives: the deck keeps the artifact, so every view of it
+// follows the revisions and the patches that arrive later.
+func (m *Model) OpenDeckArtifact(artifact protocol.UIArtifact) error {
+	return m.deckAct(func() error {
+		_, err := m.shell.Deck().OpenEphemeralSurface(artifact)
+		return err
+	})
+}
+
+// ApplyDeckArtifactPatch applies one incremental GenUI patch to an artifact the
+// deck hosts and repaints the window, so the surface and any Side Chat card of
+// the artifact show the patched tree on the frame after the call. A rejected
+// patch leaves the artifact on the revision the window already paints.
+func (m *Model) ApplyDeckArtifactPatch(artifactID string, patch protocol.UIPatch) error {
+	return m.deckAct(func() error {
+		_, err := m.shell.Deck().ApplyArtifactPatch(artifactID, patch)
+		return err
+	})
+}
+
+// ShareSideChatCard gives the Side Chat surface a compact card of one inline
+// GenUI artifact and repaints the window.
+func (m *Model) ShareSideChatCard(artifact protocol.UIArtifact) error {
+	return m.deckAct(func() error { return m.shell.Deck().ShareSideChatCard(artifact) })
+}
+
+// AutoCloseEphemeralSurface retires one ephemeral surface without the user asking,
+// as a TTL expiry or a finished agent turn does. A pinned surface is refused
+// and stays open: only the user closes what they pinned.
+func (m *Model) AutoCloseEphemeralSurface(artifactID string) error {
+	state := m.deckArtifactState()
+	if err := m.deckAct(func() error {
+		if err := m.shell.Deck().AutoCloseEphemeralSurface(artifactID); err != nil {
+			return err
+		}
+		m.forgetDeckArtifact(state, artifactID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	m.releaseDeckArtifactOnHost(artifactID)
+	return nil
+}
+
+// closeEphemeralSurface closes one ephemeral surface on the user's request: the
+// deck drops the tab and the artifact with its component state, and in live
+// mode the host is told to retire the artifact too. Demo mode never calls the
+// host.
+func (m *Model) closeEphemeralSurface(artifactID string, confirmed bool) {
+	state := m.deckArtifactState()
+	if err := m.deckAct(func() error {
+		if err := m.shell.Deck().CloseEphemeralSurface(artifactID, confirmed); err != nil {
+			return err
+		}
+		m.forgetDeckArtifact(state, artifactID)
+		return nil
+	}); err != nil {
+		return
+	}
+	m.releaseDeckArtifactOnHost(artifactID)
+}
+
+// deckAct runs one deck action that reports failure to its caller: it records
+// the error in the status line the way act does, refreshes every binding that
+// reads the shell, and hands the error back so the entry can skip the follow-up
+// work a refused action must not trigger.
+func (m *Model) deckAct(action func() error) error {
+	if m.surfaceMenuOpen != nil && m.surfaceMenuOpen.Peek() {
+		m.surfaceMenuOpen.Set(false)
+	}
+	err := action()
+	if err != nil {
+		m.status.Set(err.Error())
+	} else {
+		m.status.Set("")
+	}
+	m.syncSelection()
+	m.refresh()
+	return err
+}
+
+// releaseDeckArtifactOnHost tells the host to release one artifact the deck
+// retired, so it stops serving a surface the window dropped. Demo mode never
+// calls the host.
+func (m *Model) releaseDeckArtifactOnHost(artifactID string) {
+	if m.mode != ModeLive || m.live.link == nil {
+		return
+	}
+	link := m.live.link
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		_, err := link.CloseGenUISurface(ctx, artifactID)
+		return func() {
+			if err != nil {
+				m.status.Set("Close surface failed: " + err.Error())
+			}
+			m.refresh()
+		}
 	})
 }
