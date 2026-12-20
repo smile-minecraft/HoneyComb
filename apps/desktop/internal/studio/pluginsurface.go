@@ -196,14 +196,28 @@ func (sf *pluginSurface) demoTree(surfaceID string) protocol.DeclarativeUINode {
 	}
 }
 
+// pluginUIEventResult reports how one plugin surface event round trip ended,
+// naming the stage that failed because the two failures leave different things
+// behind: a command the host refused never applied, while a re-render that
+// failed after the host accepted the command leaves the action applied and only
+// the surface stale.
+type pluginUIEventResult struct {
+	// err is the failure of the round trip, nil when it succeeded.
+	err error
+	// commandApplied is true once the host accepted the action's command, so
+	// an error reported with it set came from the re-render alone.
+	commandApplied bool
+}
+
 // handlePluginUIEvent runs one plugin surface event and reports its outcome
-// through done: done(nil) once the host answered successfully, done(err) when
-// the action failed. The caller releases the optimistic lock there, so the lock
-// covers the whole round trip instead of only the call that started it.
-func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev pluginui.Event, done func(error)) {
-	finish := func(cause error) {
+// through done: a result without err once the host answered successfully, and
+// otherwise the failure together with the stage it came from. The caller
+// releases the optimistic lock there, so the lock covers the whole round trip
+// instead of only the call that started it.
+func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev pluginui.Event, done func(pluginUIEventResult)) {
+	finish := func(result pluginUIEventResult) {
 		if done != nil {
-			done(cause)
+			done(result)
 		}
 	}
 	sf.lastEvent = fmt.Sprintf("%s %s (%s)", ev.Kind, ev.NodeID, ev.ActionID)
@@ -224,7 +238,7 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 			sf.demoCount++
 		}
 		m.applyPluginTree(sf, sf.demoTree(surfaceID))
-		finish(nil)
+		finish(pluginUIEventResult{})
 		m.refresh()
 		return
 	}
@@ -235,6 +249,7 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
+		commandApplied := false
 		if ev.ActionID != "" {
 			payload := map[string]any{
 				"surfaceId": surfaceID,
@@ -244,27 +259,30 @@ func (m *Model) handlePluginUIEvent(surfaceID string, sf *pluginSurface, ev plug
 			}
 			if err := link.RunCommand(ctx, ev.ActionID, payload); err != nil {
 				return func() {
-					finish(err)
 					sf.loading = false
 					sf.err = err.Error()
 					sf.gen++
+					finish(pluginUIEventResult{err: err})
 					m.refresh()
 				}
 			}
+			commandApplied = true
 		}
 		tree, err := link.RenderSurface(ctx, surfaceID, ev.Values)
 		return func() {
 			sf.loading = false
 			sf.loaded = true
 			if err != nil {
-				finish(err)
+				// The command, when there was one, already reached the host: this
+				// failure is the re-render alone.
 				sf.err = err.Error()
 				sf.gen++
+				finish(pluginUIEventResult{err: err, commandApplied: commandApplied})
 				m.refresh()
 				return
 			}
 			m.applyPluginTree(sf, tree)
-			finish(nil)
+			finish(pluginUIEventResult{})
 			m.refresh()
 		}
 	})
@@ -385,14 +403,24 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 		if !state.Begin(scope) {
 			return
 		}
-		// settle releases the lock and rolls back the optimistic state a
-		// failed dispatch left behind, so an approval the host refused can be
+		// settle releases the lock and rolls the optimistic state back only
+		// when the host refused the command, so an approval it refused can be
 		// decided again instead of staying frozen on the local decision.
-		settle := func(cause error) {
-			if cause != nil {
-				if approvalID := strings.TrimSpace(action.Values["approvalId"]); approvalID != "" {
+		settle := func(result pluginUIEventResult) {
+			switch {
+			case result.err != nil && !result.commandApplied:
+				// Nothing the action asked for was applied: drop the local
+				// decision so the card reads from the host's status again and
+				// accepts a retry.
+				if approvalID := strings.TrimSpace(action.ApprovalID); approvalID != "" {
 					state.ClearDecision(approvalID)
 				}
+			case result.err != nil:
+				// The host accepted the command and only the re-render failed.
+				// The decision is real, so it stays recorded and the card never
+				// offers the same approval twice; one reload picks up the
+				// revision the failed render never showed.
+				m.loadPluginSurface(surfaceID, nil)
 			}
 			state.End(scope)
 		}
@@ -412,7 +440,8 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 			}
 		}
 		if err != nil {
-			settle(err)
+			// The event never became a command, so nothing reached the host.
+			settle(pluginUIEventResult{err: err})
 			sf.err = err.Error()
 			m.refresh()
 			return
@@ -424,9 +453,15 @@ func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(
 // genuiActionScope names the optimistic lock scope of one action: an approval
 // decision locks per approval id, a form submit per form node, and a plain
 // click per node.
+//
+// The approval id is the one the renderer read from the approval node's props,
+// never one taken from action.Values: those carry what the user typed, so a
+// form field named approvalId must not take the approval lock.
 func genuiActionScope(action genuiAction) string {
-	if approvalID := strings.TrimSpace(action.Values["approvalId"]); approvalID != "" {
-		return genuiApprovalScope(approvalID)
+	if action.Kind == genuiActionClick {
+		if approvalID := strings.TrimSpace(action.ApprovalID); approvalID != "" {
+			return genuiApprovalScope(approvalID)
+		}
 	}
 	if action.Kind == genuiActionSubmit {
 		return genuiFormScope(action.NodeID)
