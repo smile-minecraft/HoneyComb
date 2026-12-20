@@ -2,11 +2,83 @@ package studio
 
 import (
 	"context"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
+
+// Snapshot retry policy.
+const (
+	// genuiSnapshotRetryBase is the wait after the first failed snapshot pull.
+	// It doubles per failure up to the cap, so a host that is restarting is not
+	// hammered and a window that lost it notices it is back quickly.
+	genuiSnapshotRetryBase = 250 * time.Millisecond
+	// genuiSnapshotRetryCap is the longest wait between two pulls.
+	genuiSnapshotRetryCap = 8 * time.Second
+	// genuiSnapshotRetryLimit is how many pulls in a row may fail before the
+	// window stops asking. A cursor reset starts the budget over, because the
+	// host talking again is what a retry was waiting for.
+	genuiSnapshotRetryLimit = 5
+)
+
+// genuiSnapshotResult is one answered genui.snapshot, tagged with the
+// generation of the request that asked for it.
+type genuiSnapshotResult struct {
+	generation int64
+	snapshot   protocol.GenUISnapshot
+	err        error
+}
+
+// genuiSync orders the GenUI event stream against the snapshots it pulls.
+//
+// The stream keeps delivering while a pull is in flight, and a snapshot the
+// host took before it emitted an event disagrees with that event: applying the
+// snapshot blindly would drop the card the event just added, or rewind the
+// content of one the stream already patched. So everything that touches the
+// feed runs on this one goroutine with the events buffered while a pull is in
+// flight, and it replays them on top of the snapshot the moment it lands, which
+// is the order the host produced them in.
+//
+// Only one pull is ever in flight. A request that arrives while one is running
+// takes a newer generation, and the answer of the pull it overtook is dropped:
+// the newest request names the state the window wants.
+type genuiSync struct {
+	m *Model
+	// pull asks the host for one snapshot. It runs off the sync goroutine, one
+	// call at a time.
+	pull func(ctx context.Context) (protocol.GenUISnapshot, error)
+	// results carries the answers of the pulls in flight.
+	results chan genuiSnapshotResult
+	// retryBase, retryCap and retryLimit are the snapshot retry policy.
+	retryBase  time.Duration
+	retryCap   time.Duration
+	retryLimit int
+
+	// generation names the snapshot the window wants. Every request bumps it.
+	generation int64
+	// pullInFlight reports whether a pull waits for its answer, wantPull
+	// whether a fresh snapshot was asked for since.
+	pullInFlight bool
+	wantPull     bool
+	// pending holds the stream events that arrived while a pull was in flight.
+	pending []daemonlink.Event
+	// retries counts the pulls that failed since the last applied snapshot.
+	retries int
+}
+
+// newGenUISync makes a sync that pulls snapshots through pull.
+func newGenUISync(m *Model, pull func(context.Context) (protocol.GenUISnapshot, error)) *genuiSync {
+	return &genuiSync{
+		m:          m,
+		pull:       pull,
+		results:    make(chan genuiSnapshotResult, 1),
+		retryBase:  genuiSnapshotRetryBase,
+		retryCap:   genuiSnapshotRetryCap,
+		retryLimit: genuiSnapshotRetryLimit,
+	}
+}
 
 // startGenUIFeed follows the GenUI transport events of a live window and keeps
 // the artifact feed in step with the daemon.
@@ -25,7 +97,7 @@ func (m *Model) startGenUIFeed(ctx context.Context, link *daemonlink.Link) {
 	m.live.genuiCancel = cancel
 	_, afterSeq := m.genui.Cursor()
 	// One pending resync at a time: a burst of cursor resets collapses into a
-	// single snapshot pull, and the stream never blocks on the pull.
+	// single pull, and the stream never blocks on the pull.
 	resync := make(chan struct{}, 1)
 	requestResync := func() {
 		select {
@@ -34,74 +106,204 @@ func (m *Model) startGenUIFeed(ctx context.Context, link *daemonlink.Link) {
 		}
 	}
 	events := link.SubscribeStream(streamCtx, daemonlink.StreamOptions{
-		AfterSeq:      afterSeq,
-		OnCursorReset: func(daemonlink.EventCursorReset) { requestResync() },
+		AfterSeq: afterSeq,
+		OnCursorReset: func(reset daemonlink.EventCursorReset) {
+			// The host restarted, so everything the window holds came from a
+			// boot that is gone: the feed marks it dead at once, and nothing
+			// the new boot streams is compared with a revision of the old one
+			// until the snapshot lands.
+			m.genui.InvalidateBoot(reset.BootID)
+			requestResync()
+		},
 	})
-	go func() {
-		for {
-			select {
-			case <-streamCtx.Done():
-				return
-			case <-resync:
-				m.pullGenUISnapshot(streamCtx, link)
-			case ev, ok := <-events:
-				if !ok {
-					return
-				}
-				if m.applyGenUIEvent(ev) {
-					m.pullGenUISnapshot(streamCtx, link)
-				}
-			}
-		}
-	}()
-	m.pullGenUISnapshot(streamCtx, link)
-}
-
-// pullGenUISnapshot reads the complete set of artifacts the host serves and
-// installs it. The request runs off the UI thread; the result lands back on it,
-// which is where the stream re-renders.
-func (m *Model) pullGenUISnapshot(ctx context.Context, link *daemonlink.Link) {
-	m.async(func() func() {
+	sync := newGenUISync(m, func(ctx context.Context) (protocol.GenUISnapshot, error) {
 		requestCtx, cancel := context.WithTimeout(ctx, daemonlink.DefaultTimeout)
-		snapshot, err := link.GenUISnapshot(requestCtx, protocol.GenUISnapshotRequest{})
-		cancel()
-		return func() {
-			if err != nil {
-				m.status.Set("GenUI snapshot failed: " + err.Error())
-				return
-			}
-			m.applyGenUISnapshot(snapshot)
-		}
+		defer cancel()
+		return link.GenUISnapshot(requestCtx, protocol.GenUISnapshotRequest{})
 	})
+	go sync.run(streamCtx, events, resync)
 }
 
-// applyGenUISnapshot replaces the feed with one snapshot and mirrors the inline
-// artifacts of the open session into the transcript.
-func (m *Model) applyGenUISnapshot(snapshot protocol.GenUISnapshot) {
-	if err := snapshot.Validate(); err != nil {
-		m.status.Set("GenUI snapshot rejected: " + err.Error())
+// run is the sync's only goroutine: it folds the stream's events into the feed
+// and pulls the snapshots the stream asks for, in the order the host produced
+// them. It returns when the window closes or the stream ends.
+func (s *genuiSync) run(ctx context.Context, events <-chan daemonlink.Event, resync <-chan struct{}) {
+	var (
+		timer  *time.Timer
+		retryC <-chan time.Time
+	)
+	stopRetry := func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		retryC = nil
+	}
+	armRetry := func() {
+		delay, ok := s.nextRetryDelay()
+		if !ok {
+			// The budget is spent: the window stops asking and keeps the line
+			// the failed pull put in the stage footer, until the host speaks
+			// again or a cursor reset starts a new budget.
+			stopRetry()
+			return
+		}
+		if timer == nil {
+			timer = time.NewTimer(delay)
+		} else {
+			timer.Reset(delay)
+		}
+		retryC = timer.C
+	}
+	defer stopRetry()
+	s.requestPull()
+	s.drain(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-resync:
+			s.requestPull()
+		case <-retryC:
+			retryC = nil
+			s.requestPull()
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			if s.pullInFlight {
+				// A snapshot is on its way: the event waits for it and is
+				// replayed on top of it, so the two can never land backwards.
+				s.pending = append(s.pending, ev)
+				break
+			}
+			if s.m.applyGenUIEvent(ev) {
+				s.requestPull()
+			}
+		case res := <-s.results:
+			s.pullInFlight = false
+			if res.generation != s.generation {
+				// A newer pull was asked for while this one was running: its
+				// answer is the one the window wants, so this one is dropped.
+				break
+			}
+			if failure := s.install(res); failure != "" {
+				s.m.statusOnUI(failure)
+				armRetry()
+			} else {
+				s.retries = 0
+				stopRetry()
+			}
+			// Whatever the stream delivered while the pull was in flight is the
+			// newest thing the host said: it goes on top of the snapshot.
+			s.replay()
+		}
+		s.drain(ctx)
+	}
+}
+
+// requestPull asks the host for a fresh snapshot and takes the generation the
+// answer has to carry to still be wanted.
+func (s *genuiSync) requestPull() {
+	s.generation++
+	s.wantPull = true
+}
+
+// drain starts the pull the window waits for, when the next one is due: only
+// one is ever in flight.
+func (s *genuiSync) drain(ctx context.Context) {
+	if s.pullInFlight || !s.wantPull {
 		return
 	}
-	m.genui.ApplySnapshot(snapshot)
-	m.syncConversationArtifacts()
-	m.refresh()
+	s.wantPull = false
+	s.pullInFlight = true
+	generation := s.generation
+	go func() {
+		snapshot, err := s.pull(ctx)
+		select {
+		case s.results <- genuiSnapshotResult{generation: generation, snapshot: snapshot, err: err}:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+// install applies one answered snapshot and mirrors the open session's cards
+// into the transcript. It returns the line to show the user when the snapshot
+// could not be used, and "" when it was applied.
+func (s *genuiSync) install(res genuiSnapshotResult) string {
+	if res.err != nil {
+		return "GenUI snapshot failed: " + res.err.Error()
+	}
+	if err := res.snapshot.Validate(); err != nil {
+		return "GenUI snapshot rejected: " + err.Error()
+	}
+	applied, stale, dropped := s.m.genui.ApplySnapshot(res.snapshot)
+	if !applied {
+		if stale {
+			// The stream is ahead of this snapshot: the window asks for a
+			// fresher one rather than rewinding the cards it already painted.
+			return "GenUI snapshot was behind the stream"
+		}
+		return "GenUI snapshot was not applied"
+	}
+	s.m.postToUI(func() {
+		for _, artifactID := range dropped {
+			// The host no longer serves it, so nothing of it may survive to a
+			// card that takes the same id later.
+			s.m.forgetArtifact(artifactID)
+		}
+		s.m.syncConversationArtifacts()
+		s.m.refresh()
+	})
+	return ""
+}
+
+// replay applies the events that waited for the pull that just landed. An event
+// that no longer lines up with the snapshot asks for a fresh one in its turn.
+func (s *genuiSync) replay() {
+	pending := s.pending
+	s.pending = nil
+	for _, ev := range pending {
+		if s.m.applyGenUIEvent(ev) {
+			s.requestPull()
+		}
+	}
+}
+
+// nextRetryDelay is the backoff after one failed snapshot: it doubles from the
+// base up to the cap, and the limit ends the budget.
+func (s *genuiSync) nextRetryDelay() (time.Duration, bool) {
+	if s.retries >= s.retryLimit {
+		return 0, false
+	}
+	delay := s.retryBase << s.retries
+	if delay > s.retryCap || delay <= 0 {
+		delay = s.retryCap
+	}
+	s.retries++
+	return delay, true
+}
+
+// statusOnUI shows a line in the stage footer from the thread that owns it: the
+// sync goroutine never writes a signal the view is bound to.
+func (m *Model) statusOnUI(message string) {
+	m.postToUI(func() { m.status.Set(message) })
 }
 
 // applyGenUIEvent folds one transport event into the feed and reports whether
 // the feed needs a fresh snapshot because it lost a revision.
 //
-// It runs on the stream goroutine: the feed is safe to mutate there, and the
+// It runs on the sync goroutine: the feed is safe to mutate there, and the
 // transcript and the render follow on the UI thread.
 func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	switch protocol.GenUIEventType(ev.Type) {
 	case protocol.GenUIEventArtifactUpserted:
 		var artifact protocol.UIArtifact
 		if err := decodeJSON(ev.Payload, &artifact); err != nil {
-			m.status.Set("GenUI artifact event rejected: " + err.Error())
+			m.statusOnUI("GenUI artifact event rejected: " + err.Error())
 			return false
 		}
-		m.genui.AdvanceCursor(ev.Seq)
-		if !m.genui.Upsert(artifact) {
+		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
+		if !m.genui.Upsert(ev.BootID, artifact) {
 			return false
 		}
 		m.postToUI(func() {
@@ -112,11 +314,11 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventArtifactPatched:
 		var patched protocol.UIArtifactPatched
 		if err := decodeJSON(ev.Payload, &patched); err != nil {
-			m.status.Set("GenUI patch event rejected: " + err.Error())
+			m.statusOnUI("GenUI patch event rejected: " + err.Error())
 			return false
 		}
-		m.genui.AdvanceCursor(ev.Seq)
-		applied, needSnapshot := m.genui.ApplyPatch(patched)
+		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
+		applied, needSnapshot := m.genui.ApplyPatch(ev.BootID, patched)
 		if needSnapshot {
 			m.genui.NoteResync()
 			return true
@@ -131,14 +333,17 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventArtifactClosed:
 		var closed protocol.UIArtifactClosed
 		if err := decodeJSON(ev.Payload, &closed); err != nil {
-			m.status.Set("GenUI close event rejected: " + err.Error())
+			m.statusOnUI("GenUI close event rejected: " + err.Error())
 			return false
 		}
-		m.genui.AdvanceCursor(ev.Seq)
-		if !m.genui.Close(closed.ArtifactID) {
+		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
+		if !m.genui.Close(ev.BootID, closed.ArtifactID) {
 			return false
 		}
 		m.postToUI(func() {
+			// The host retired the card, whichever session it belonged to:
+			// nothing it held may survive to a later card that reuses its id.
+			m.forgetArtifact(closed.ArtifactID)
 			m.syncConversationArtifacts()
 			m.refresh()
 		})
@@ -146,14 +351,41 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventActionResolved:
 		var resolved protocol.UIActionResolved
 		if err := decodeJSON(ev.Payload, &resolved); err != nil {
-			m.status.Set("GenUI action event rejected: " + err.Error())
+			m.statusOnUI("GenUI action event rejected: " + err.Error())
 			return false
 		}
-		m.genui.AdvanceCursor(ev.Seq)
+		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
 		m.genui.Resolve(resolved)
+		if genuiResolvedFreesDecision(resolved.Status) {
+			// The host refused the action the user took on an approval, so the
+			// decision the card previewed is not real: the request id names the
+			// card and the approval it has to be cleared from.
+			if artifactID, approvalID, ok := m.genui.DispatchedAction(resolved.RequestID); ok && approvalID != "" {
+				m.postToUI(func() {
+					m.genuiState.Artifact(artifactID).ClearDecision(approvalID)
+					// The card painted that decision, so it has to rebuild to
+					// stop painting it.
+					m.stream.bumpDecisions()
+					m.refresh()
+				})
+			}
+		}
 		return false
 	default:
 		// The remaining GenUI events address the deck, not the transcript.
+		return false
+	}
+}
+
+// genuiResolvedFreesDecision reports whether an action outcome frees the local
+// approval decision that was waiting for it. A denial, an error or a session
+// that was not active all mean nothing the user asked for was applied, so the
+// card reads the host's status again and accepts a retry.
+func genuiResolvedFreesDecision(status protocol.UIActionAckStatus) bool {
+	switch status {
+	case protocol.UIActionAckDenied, protocol.UIActionAckError, protocol.UIActionAckSessionInactive:
+		return true
+	default:
 		return false
 	}
 }
@@ -166,6 +398,25 @@ func (m *Model) postToUI(fn func()) {
 		return
 	}
 	fn()
+}
+
+// forgetArtifact releases every piece of window state that belongs to one
+// artifact: its component state, its rendered view and its transcript entry.
+// The host stopped serving it, so a card that takes the same id later starts
+// from nothing instead of inheriting a draft or a decision of the old one.
+func (m *Model) forgetArtifact(artifactID string) {
+	if artifactID == "" {
+		return
+	}
+	if m.genuiState != nil {
+		m.genuiState.Forget(artifactID)
+	}
+	if m.stream != nil {
+		m.stream.forgetCard(artifactID)
+	}
+	if m.shell != nil {
+		m.shell.Stage().Conversation().CloseUIArtifact(artifactID)
+	}
 }
 
 // syncConversationArtifacts mirrors the inline GenUI artifacts of the open
@@ -192,14 +443,13 @@ func (m *Model) syncConversationArtifacts() {
 		if served[entry.ArtifactID] {
 			continue
 		}
-		conversation.CloseUIArtifact(entry.ArtifactID)
 		if _, held := m.genui.Artifact(entry.ArtifactID); held {
-			// Another session's card: it keeps its component state for when
-			// that session is opened again.
+			// Another session's card: it leaves this transcript but keeps its
+			// component state for when that session is opened again.
+			conversation.CloseUIArtifact(entry.ArtifactID)
 			continue
 		}
-		m.genuiState.Forget(entry.ArtifactID)
-		m.stream.forgetCard(entry.ArtifactID)
+		m.forgetArtifact(entry.ArtifactID)
 	}
 }
 

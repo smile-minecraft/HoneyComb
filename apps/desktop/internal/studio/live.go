@@ -576,6 +576,9 @@ func (m *Model) syncThemeToDaemon() {
 
 // Close stops following the daemon and closes the terminal.
 func (m *Model) Close() {
+	if m.live.genuiCancel != nil {
+		m.live.genuiCancel()
+	}
 	if m.live.cancel != nil {
 		m.live.cancel()
 	}

@@ -2,6 +2,7 @@ package studio
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -85,7 +86,7 @@ func TestGenUIFeedAppliesTheTransportUpdates(t *testing.T) {
 
 	// An upsert of a new artifact appends it at the tail.
 	diff := feedArtifact(t, "art-diff", protocol.UISurfaceInline, "studio-native", 1)
-	if !feed.Upsert(diff) {
+	if !feed.Upsert("boot-1", diff) {
 		t.Fatal("Upsert reported no change for a new artifact")
 	}
 	if ids := feedIDs(feed.Artifacts()); ids != "art-plan,art-decision,art-diff" {
@@ -93,7 +94,7 @@ func TestGenUIFeedAppliesTheTransportUpdates(t *testing.T) {
 	}
 
 	// A patch rewrites the held tree and moves the revision on.
-	applied, needSnapshot := feed.ApplyPatch(feedPatch(t, plan, "Plan, revised"))
+	applied, needSnapshot := feed.ApplyPatch("boot-1", feedPatch(t, plan, "Plan, revised"))
 	if !applied || needSnapshot {
 		t.Fatalf("ApplyPatch = applied %v, needSnapshot %v", applied, needSnapshot)
 	}
@@ -112,10 +113,10 @@ func TestGenUIFeedAppliesTheTransportUpdates(t *testing.T) {
 	}
 
 	// A close drops the artifact, and the order closes up.
-	if !feed.Close("art-decision") {
+	if !feed.Close("boot-1", "art-decision") {
 		t.Fatal("Close reported no change")
 	}
-	if feed.Close("art-decision") {
+	if feed.Close("boot-1", "art-decision") {
 		t.Error("Close reported a change for the artifact it already dropped")
 	}
 	if ids := feedIDs(feed.Artifacts()); ids != "art-plan,art-diff" {
@@ -150,7 +151,7 @@ func TestGenUIFeedAsksForASnapshotWhenItLosesTheBaseRevision(t *testing.T) {
 
 	// A patch for an artifact the feed never saw means the upsert was missed.
 	orphan := feedPatch(t, feedArtifact(t, "art-orphan", protocol.UISurfaceInline, "studio-native", 1), "Orphan")
-	if applied, needSnapshot := feed.ApplyPatch(orphan); applied || !needSnapshot {
+	if applied, needSnapshot := feed.ApplyPatch("boot-1", orphan); applied || !needSnapshot {
 		t.Errorf("patch for an unknown artifact = applied %v, needSnapshot %v, want false/true", applied, needSnapshot)
 	}
 
@@ -162,7 +163,7 @@ func TestGenUIFeedAsksForASnapshotWhenItLosesTheBaseRevision(t *testing.T) {
 		Revision:     8,
 		Patch:        feedPatch(t, plan, "Too far ahead").Patch,
 	}
-	if applied, needSnapshot := feed.ApplyPatch(ahead); applied || !needSnapshot {
+	if applied, needSnapshot := feed.ApplyPatch("boot-1", ahead); applied || !needSnapshot {
 		t.Errorf("patch past the held revision = applied %v, needSnapshot %v, want false/true", applied, needSnapshot)
 	}
 
@@ -180,7 +181,7 @@ func TestGenUIFeedAsksForASnapshotWhenItLosesTheBaseRevision(t *testing.T) {
 			Text:   &ghost,
 		}}},
 	}
-	if applied, needSnapshot := feed.ApplyPatch(broken); applied || !needSnapshot {
+	if applied, needSnapshot := feed.ApplyPatch("boot-1", broken); applied || !needSnapshot {
 		t.Errorf("patch that does not apply = applied %v, needSnapshot %v, want false/true", applied, needSnapshot)
 	}
 	if held, _ := feed.Artifact("art-plan"); held.Revision != 1 {
@@ -188,13 +189,13 @@ func TestGenUIFeedAsksForASnapshotWhenItLosesTheBaseRevision(t *testing.T) {
 	}
 
 	// A replay of something already applied is neither a change nor a gap.
-	feed.ApplyPatch(feedPatch(t, plan, "First move"))
+	feed.ApplyPatch("boot-1", feedPatch(t, plan, "First move"))
 	replay := feedPatch(t, plan, "First move")
-	if applied, needSnapshot := feed.ApplyPatch(replay); applied || needSnapshot {
+	if applied, needSnapshot := feed.ApplyPatch("boot-1", replay); applied || needSnapshot {
 		t.Errorf("replayed patch = applied %v, needSnapshot %v, want false/false", applied, needSnapshot)
 	}
 	// And an upsert that is behind the held revision never rewinds the card.
-	if feed.Upsert(plan) {
+	if feed.Upsert("boot-1", plan) {
 		t.Error("Upsert accepted a revision older than the one it held")
 	}
 	if held, _ := feed.Artifact("art-plan"); held.Revision != 2 {
@@ -252,14 +253,169 @@ func TestGenUIFeedSnapshotReplacesTheHeldSet(t *testing.T) {
 
 	// The cursor never rewinds on the same boot, so a resubscribe resumes from
 	// the newest event the window applied.
-	feed.AdvanceCursor(6)
-	feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-2", LastSeq: 4, Artifacts: []protocol.UIArtifact{kept}})
+	feed.AdvanceCursor("boot-2", 6)
 	if _, seq := feed.Cursor(); seq != 6 {
-		t.Errorf("cursor rewound to %d on the same boot", seq)
+		t.Errorf("cursor after the advance = %d, want 6", seq)
+	}
+
+	// A snapshot of the same boot that is behind the applied cursor is one the
+	// stream has already overtaken: applying it would drop the card the stream
+	// added after it was taken, so it is refused and the caller pulls again.
+	takenApplied, takenStale, takenDropped := feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-2", LastSeq: 4, Artifacts: []protocol.UIArtifact{kept}})
+	if takenApplied || !takenStale || len(takenDropped) != 0 {
+		t.Errorf("snapshot behind the cursor = applied %v, stale %v, dropped %v, want false/true/none", takenApplied, takenStale, takenDropped)
+	}
+	if ids := feedIDs(feed.Artifacts()); ids != "art-kept,art-fresh" {
+		t.Errorf("a refused snapshot changed the held set to %q", ids)
+	}
+	if _, seq := feed.Cursor(); seq != 6 {
+		t.Errorf("cursor rewound to %d on the refused snapshot", seq)
+	}
+	if snapshots, _ := feed.Stats(); snapshots != 2 {
+		t.Errorf("snapshots = %d after a refused one, want 2", snapshots)
+	}
+
+	// The same snapshot at or ahead of the cursor is accepted, and the cursor
+	// follows it forward.
+	fresher := protocol.GenUISnapshot{BootID: "boot-2", LastSeq: 7, Artifacts: []protocol.UIArtifact{kept}}
+	freshApplied, freshStale, freshDropped := feed.ApplySnapshot(fresher)
+	if !freshApplied || freshStale {
+		t.Fatalf("snapshot ahead of the cursor = applied %v, stale %v, want true/false", freshApplied, freshStale)
+	}
+	if len(freshDropped) != 1 || freshDropped[0] != "art-fresh" {
+		t.Errorf("dropped artifacts = %v, want [art-fresh]", freshDropped)
+	}
+	if _, seq := feed.Cursor(); seq != 7 {
+		t.Errorf("cursor after the fresher snapshot = %d, want 7", seq)
 	}
 	feed.NoteResync()
 	if _, resyncs := feed.Stats(); resyncs != 1 {
 		t.Errorf("resyncs = %d, want 1", resyncs)
+	}
+}
+
+func TestGenUIFeedRefusesAnEventOfAnotherBoot(t *testing.T) {
+	feed := newGenUIFeed()
+	plan := feedArtifact(t, "art-plan", protocol.UISurfaceInline, "studio-native", 1)
+	feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{plan}})
+
+	// An event of a boot the feed does not hold says nothing about the cards it
+	// holds: its revisions and its sequence numbers belong to another process.
+	if feed.Upsert("boot-0", feedArtifact(t, "art-other-boot", protocol.UISurfaceInline, "studio-native", 9)) {
+		t.Error("Upsert accepted an event of another boot")
+	}
+	if _, held := feed.Artifact("art-other-boot"); held {
+		t.Error("an event of another boot put an artifact in the feed")
+	}
+	if applied, needSnapshot := feed.ApplyPatch("boot-0", feedPatch(t, plan, "Foreign")); applied || needSnapshot {
+		t.Errorf("patch of another boot = applied %v, needSnapshot %v, want false/false", applied, needSnapshot)
+	}
+	if feed.Close("boot-0", "art-plan") {
+		t.Error("Close accepted an event of another boot")
+	}
+	feed.AdvanceCursor("boot-0", 99)
+	if boot, seq := feed.Cursor(); boot != "boot-1" || seq != 1 {
+		t.Errorf("cursor after a foreign event = %q/%d, want boot-1/1", boot, seq)
+	}
+
+	// The events of the boot the feed holds still apply.
+	if !feed.Upsert("boot-1", feedArtifact(t, "art-plan-2", protocol.UISurfaceInline, "studio-native", 1)) {
+		t.Error("Upsert refused an event of the boot the feed holds")
+	}
+}
+
+func TestGenUIFeedRetiresTheOldBootUntilTheSnapshotLands(t *testing.T) {
+	feed := newGenUIFeed()
+	plan := feedArtifact(t, "art-plan", protocol.UISurfaceInline, "studio-native", 1)
+	feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 5, Artifacts: []protocol.UIArtifact{plan}})
+
+	// A cursor reset is the host saying it restarted. Everything the feed holds
+	// came from the boot that is gone, so it is retired at once rather than
+	// compared revision by revision with whatever the new boot sends.
+	feed.InvalidateBoot("boot-2")
+	if boot, seq := feed.Cursor(); boot != "boot-2" || seq != 0 {
+		t.Errorf("cursor after the reset = %q/%d, want boot-2/0", boot, seq)
+	}
+	// The artifacts stay on screen while the snapshot is on its way.
+	if ids := feedIDs(feed.Artifacts()); ids != "art-plan" {
+		t.Errorf("artifacts after the reset = %q, want art-plan", ids)
+	}
+	if feed.Upsert("boot-2", feedArtifact(t, "art-new", protocol.UISurfaceInline, "studio-native", 1)) {
+		t.Error("Upsert applied while the old boot was retired")
+	}
+	if applied, needSnapshot := feed.ApplyPatch("boot-2", feedPatch(t, plan, "Too early")); applied || !needSnapshot {
+		t.Errorf("patch while the old boot was retired = applied %v, needSnapshot %v, want false/true", applied, needSnapshot)
+	}
+	if _, held := feed.Artifact("art-new"); held {
+		t.Error("an artifact was added while the old boot was retired")
+	}
+
+	// The snapshot of the new boot is what puts the feed back in service, and
+	// it replaces the set the old boot left behind.
+	replacement := feedArtifact(t, "art-plan-2", protocol.UISurfaceInline, "studio-native", 1)
+	applied, stale, dropped := feed.ApplySnapshot(protocol.GenUISnapshot{
+		BootID:    "boot-2",
+		LastSeq:   2,
+		Artifacts: []protocol.UIArtifact{replacement},
+	})
+	if !applied || stale {
+		t.Fatalf("snapshot of the new boot = applied %v, stale %v, want true/false", applied, stale)
+	}
+	if len(dropped) != 1 || dropped[0] != "art-plan" {
+		t.Errorf("dropped artifacts = %v, want [art-plan]", dropped)
+	}
+	if ids := feedIDs(feed.Artifacts()); ids != "art-plan-2" {
+		t.Errorf("artifacts after the new boot's snapshot = %q", ids)
+	}
+	if boot, seq := feed.Cursor(); boot != "boot-2" || seq != 2 {
+		t.Errorf("cursor after the new boot's snapshot = %q/%d, want boot-2/2", boot, seq)
+	}
+	if !feed.Upsert("boot-2", feedArtifact(t, "art-plan-3", protocol.UISurfaceInline, "studio-native", 1)) {
+		t.Error("Upsert refused an event of the new boot after its snapshot")
+	}
+}
+
+func TestGenUIFeedDropsTheRememberedActionsWithASnapshot(t *testing.T) {
+	feed := newGenUIFeed()
+	plan := feedArtifact(t, "art-plan", protocol.UISurfaceInline, "studio-native", 1)
+	feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{plan}})
+
+	feed.NoteDispatch("studio-abc-1", "art-plan", "approval-plan")
+	feed.Resolve(protocol.UIActionResolved{
+		RequestID:  "studio-abc-1",
+		ArtifactID: "art-plan",
+		NodeID:     "art-plan-badge",
+		ActionID:   "plan-approve",
+		Status:     protocol.UIActionAckDenied,
+	})
+	if artifactID, approvalID, ok := feed.DispatchedAction("studio-abc-1"); !ok || artifactID != "art-plan" || approvalID != "approval-plan" {
+		t.Errorf("dispatched action = %q/%q/%v, want art-plan/approval-plan/true", artifactID, approvalID, ok)
+	}
+	if _, ok := feed.Resolved("studio-abc-1"); !ok {
+		t.Error("the resolved action was not remembered")
+	}
+
+	// A snapshot is the whole truth of its boot: the outcomes the window
+	// remembered answer requests the host has already settled, so they go with
+	// the artifacts they described.
+	feed.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 2, Artifacts: []protocol.UIArtifact{plan}})
+	if _, ok := feed.Resolved("studio-abc-1"); ok {
+		t.Error("a snapshot kept an outcome the host has retired")
+	}
+	if _, _, ok := feed.DispatchedAction("studio-abc-1"); ok {
+		t.Error("a snapshot kept the dispatch it was raised from")
+	}
+
+	// The map is bounded: the oldest request ids are dropped first.
+	for i := 0; i < genuiActionLimit+8; i++ {
+		feed.NoteDispatch(fmt.Sprintf("studio-abc-bulk-%d", i), "art-plan", "approval-plan")
+	}
+	if _, _, ok := feed.DispatchedAction("studio-abc-bulk-0"); ok {
+		t.Error("the oldest action record was kept past the limit")
+	}
+	last := fmt.Sprintf("studio-abc-bulk-%d", genuiActionLimit+7)
+	if _, _, ok := feed.DispatchedAction(last); !ok {
+		t.Error("the newest action record was dropped")
 	}
 }
 

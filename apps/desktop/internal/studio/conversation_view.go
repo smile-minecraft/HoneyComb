@@ -2,12 +2,15 @@ package studio
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,6 +30,13 @@ const (
 	conversationComposerBar   = 12
 	conversationComposerField = 36
 	conversationComposerSend  = 74
+	// conversationComposerHeight is the whole composer bar, which is what a
+	// line the stage footer shows has to clear while the conversation view is
+	// native.
+	conversationComposerHeight = conversationComposerBar*2 + conversationComposerField
+	// conversationStatusInset is how far the stage footer line sits above the
+	// composer, so an error never paints over the field the user is typing in.
+	conversationStatusInset = conversationComposerHeight + conversationComposerBar
 )
 
 // genuiStudioActor names the desktop window in every action it raises. The
@@ -48,6 +58,18 @@ type conversationStreamState struct {
 
 	mu    sync.Mutex
 	cards map[string]*genuiCard
+	// content and viewport are the boxes of the last build, so the post-frame
+	// hook measures the transcript column and the clip it scrolls in.
+	content  ui.Element
+	viewport ui.Element
+	// height and span are the content height and the viewport height of the
+	// last frame. The stream can move as far as their difference.
+	height float32
+	span   float32
+	// decisions counts the local approval decisions the window itself edited,
+	// so a card that painted a decision the host then refused rebuilds even
+	// though its revision never moved.
+	decisions uint64
 }
 
 // genuiCard is the rendered view of one inline GenUI artifact at one revision
@@ -57,8 +79,12 @@ type conversationStreamState struct {
 type genuiCard struct {
 	revision int
 	theme    uint64
-	view     *pluginui.View
-	problem  string
+	// decisions is the local decision generation the view was rendered at. A
+	// rendered view is baked, so a decision the window took or had refused is
+	// only on the card when the view was built after it.
+	decisions uint64
+	view      *pluginui.View
+	problem   string
 }
 
 // newConversationStreamState makes a stream that follows its tail, with no
@@ -72,7 +98,8 @@ func newConversationStreamState() *conversationStreamState {
 
 // scrollBy moves the stream by delta DIPs, where a positive delta moves it
 // towards the tail. It reports whether the position changed: a scroll past the
-// tail stops there, which is what resumes following the newest content.
+// tail stops there, which is what resumes following the newest content, and a
+// scroll past the oldest content stops at the top.
 func (st *conversationStreamState) scrollBy(delta float32) bool {
 	if delta == 0 {
 		return false
@@ -82,11 +109,92 @@ func (st *conversationStreamState) scrollBy(delta float32) bool {
 	if next < 0 {
 		next = 0
 	}
+	if limit, ok := st.maxOffset(); ok && next > limit {
+		next = limit
+	}
 	if next == current {
 		return false
 	}
 	st.offset.Set(next)
 	return true
+}
+
+// maxOffset is how far the stream can scroll towards its oldest entry: the
+// content height less the viewport height. It reports false until a frame has
+// measured both, so a stream that has not been laid out yet is unbounded rather
+// than stuck at zero.
+func (st *conversationStreamState) maxOffset() (float32, bool) {
+	st.mu.Lock()
+	height, span := st.height, st.span
+	st.mu.Unlock()
+	if height <= 0 || span <= 0 {
+		return 0, false
+	}
+	if limit := height - span; limit > 0 {
+		return limit, true
+	}
+	return 0, true
+}
+
+// bindContent remembers the transcript column of the last build, so the
+// post-frame hook can read the box the layout gives it.
+func (st *conversationStreamState) bindContent(content ui.Element) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.content = content
+}
+
+// bindViewport remembers the clip the transcript scrolls in.
+func (st *conversationStreamState) bindViewport(viewport ui.Element) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.viewport = viewport
+}
+
+// observe measures the boxes of the frame that just ran and keeps a reader who
+// is above the tail where they were.
+//
+// The transcript column is anchored to the bottom edge of the viewport, so a
+// turn that streams in above the reader pushes the whole column up and the lines
+// they were reading drift away. The growth of the column is therefore added to
+// the offset, which moves the column back down by exactly as much: the line at
+// the top of the viewport stays the line that was there. A reader at the tail
+// follows the new content instead of being held back.
+//
+// It reports whether the offset moved.
+func (st *conversationStreamState) observe() bool {
+	st.mu.Lock()
+	content, viewport := st.content, st.viewport
+	previous := st.height
+	st.mu.Unlock()
+	height := content.Bounds().H
+	if height <= 0 {
+		// No frame has laid the column out yet: there is nothing to measure
+		// and nothing to anchor.
+		return false
+	}
+	st.mu.Lock()
+	st.height, st.span = height, viewport.Bounds().H
+	st.mu.Unlock()
+	next := st.offset.Peek()
+	if previous > 0 && height > previous && next > 0 {
+		next += height - previous
+	}
+	if limit, bounded := st.maxOffset(); bounded && next > limit {
+		next = limit
+	}
+	if next == st.offset.Peek() {
+		return false
+	}
+	st.offset.Set(next)
+	return true
+}
+
+// anchorView registers the post-frame hook that keeps the sticky scroll in step
+// with the layout: the offset follows the height the transcript column actually
+// took, which is the only measure of how far the visible content moved.
+func (m *Model) anchorView() {
+	ui.AfterFrame(func() { m.stream.observe() })
 }
 
 // following reports whether the stream is pinned to the newest content.
@@ -105,6 +213,29 @@ func (st *conversationStreamState) forgetCard(artifactID string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	delete(st.cards, artifactID)
+}
+
+// bumpDecisions records that a local approval decision changed, so the card
+// that painted it rebuilds on the next frame.
+func (st *conversationStreamState) bumpDecisions() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.decisions++
+}
+
+// decisionGeneration is how many local decision edits the window made.
+func (st *conversationStreamState) decisionGeneration() uint64 {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.decisions
+}
+
+// hasCard reports whether the rendered view of one artifact is still cached.
+func (st *conversationStreamState) hasCard(artifactID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	_, held := st.cards[artifactID]
+	return held
 }
 
 // conversationStreamView renders the stage conversation as native MyGo widgets:
@@ -126,13 +257,16 @@ func (m *Model) conversationStreamView() {
 // stream that follows the tail keeps the newest entry in view without measuring
 // anything: as entries arrive the column grows upward from the same anchor.
 func (m *Model) conversationScrollView() {
-	ui.Box().Label("Conversation stream").Style(
+	var viewport ui.Element
+	ui.Box().Ref(&viewport).Label("Conversation stream").Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 	).OnScroll(func(e ui.ScrollEvent) bool {
 		return m.scrollConversation(e)
 	}).Children(func() {
 		m.conversationStreamContent()
 	})
+	m.stream.bindViewport(viewport)
+	m.anchorView()
 }
 
 // scrollConversation routes one wheel event to the sticky-bottom scroll. A
@@ -171,17 +305,32 @@ func (m *Model) conversationStreamListKey() conversationStreamListKey {
 	return conversationStreamListKey{
 		session: shell.Sidebar().SelectedID(),
 		entries: strings.Join(ids, "|"),
-		theme:   m.pal.Get().Generation,
+		theme:   m.themeGeneration(),
 	}
+}
+
+// themeGeneration is the one theme generation every rendered entry and card
+// keys on: the palette's, which the window re-resolves on a hot theme switch.
+// The transcript list, the entries and the cached card views all read it here,
+// so none of them can keep painting a theme another already replaced.
+func (m *Model) themeGeneration() uint64 {
+	if pal := m.pal.Get(); pal != nil {
+		return pal.Generation
+	}
+	return m.shell.ThemeGeneration()
 }
 
 // conversationStreamContent renders the transcript entries of the open session.
 func (m *Model) conversationStreamContent() {
 	ui.DynamicOn(m.conversationStreamListKey, func(conversationStreamListKey) {
 		entries := m.shell.Stage().Conversation().Entries()
-		ui.Column().Label("Conversation stream content").Style(
+		var content ui.Element
+		ui.Column().Ref(&content).Label("Conversation stream content").Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(0),
-			s.Bottom(func() s.Length { return s.Px(-m.stream.offset.Get()) }),
+			// Offset, not Px: Px clamps to zero, and the stream scrolls by a
+			// negative bottom inset that moves the column down past the
+			// viewport's bottom edge.
+			s.Bottom(func() s.Length { return s.Offset(-m.stream.offset.Get()) }),
 			s.Padding(conversationStreamPadding, conversationStreamSide),
 			s.Gap(conversationStreamGap),
 		).Children(func() {
@@ -195,6 +344,7 @@ func (m *Model) conversationStreamContent() {
 				m.conversationEntryView(conversationEntryID(entry), entry.Kind)
 			}
 		})
+		m.stream.bindContent(content)
 	})
 }
 
@@ -254,9 +404,10 @@ type conversationEntryKey struct {
 }
 
 // conversationEntryDigest hashes everything one entry paints. A change to the
-// text of a streaming message, the collapsed state of a work group or the
-// revision of a GenUI card moves the digest, and only that entry rebuilds.
-func conversationEntryDigest(entry stage.ConversationEntry) uint64 {
+// text of a streaming message, the collapsed state of a work group, the
+// revision of a GenUI card or a decision the window took on one moves the
+// digest, and only that entry rebuilds.
+func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 	hash := fnv.New64a()
 	switch entry.Kind {
 	case stage.EntryBotMessage:
@@ -277,8 +428,12 @@ func conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 				result.RunID, result.Title, result.Role, result.Summary, result.Verdict, result.DurationMs)
 		}
 	case stage.EntryUIArtifact:
-		_, _ = fmt.Fprintf(hash, "artifact|%s|%s|%d",
-			entry.Artifact.ArtifactID, entry.Artifact.Title, entry.Artifact.Revision)
+		// The local decision the card painted is part of what it shows: a
+		// decision the host refused has to leave the card even though the
+		// artifact's revision is the one it always was.
+		_, _ = fmt.Fprintf(hash, "artifact|%s|%s|%d|%d",
+			entry.Artifact.ArtifactID, entry.Artifact.Title, entry.Artifact.Revision,
+			m.stream.decisionGeneration())
 	}
 	return hash.Sum64()
 }
@@ -288,9 +443,9 @@ func conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 	ui.DynamicOn(func() conversationEntryKey {
 		m.read()
-		key := conversationEntryKey{id: id, theme: m.pal.Get().Generation}
+		key := conversationEntryKey{id: id, theme: m.themeGeneration()}
 		if entry, ok := m.conversationEntry(id, kind); ok {
-			key.digest = conversationEntryDigest(entry)
+			key.digest = m.conversationEntryDigest(entry)
 		}
 		return key
 	}, func(conversationEntryKey) {
@@ -494,8 +649,13 @@ func (m *Model) conversationChip(label, token string) {
 // stream. It is a real ui.TextInput in normal flow, which is what gives the
 // field IME support for Traditional Chinese composition: the field keeps its
 // own editing state, and only the submitted text ever reaches the stage.
+//
+// The draft signal belongs to the window and not to this subtree, so a turn
+// that streams in, or a trip to another stage view and back, rebuilds the
+// composer around the text the user already typed instead of around an empty
+// field.
 func (m *Model) conversationComposerView() {
-	draft := ui.NewSignal("")
+	draft := m.composerDraft
 	ui.Watch(draft.Get, func(text, _ string) {
 		conversation := m.shell.Stage().Conversation()
 		if conversation.Composer().Draft == text {
@@ -531,14 +691,15 @@ func (m *Model) conversationComposerView() {
 // genuiCard returns the rendered view of one inline artifact, rebuilding it
 // only when the artifact revision or the theme generation changed.
 func (m *Model) genuiCard(artifact protocol.UIArtifact) (*pluginui.View, string) {
-	theme := m.shell.ThemeGeneration()
+	theme := m.themeGeneration()
+	decisions := m.stream.decisionGeneration()
 	m.stream.mu.Lock()
 	cached := m.stream.cards[artifact.ID]
 	m.stream.mu.Unlock()
-	if cached != nil && cached.revision == artifact.Revision && cached.theme == theme {
+	if cached != nil && cached.revision == artifact.Revision && cached.theme == theme && cached.decisions == decisions {
 		return cached.view, cached.problem
 	}
-	card := &genuiCard{revision: artifact.Revision, theme: theme}
+	card := &genuiCard{revision: artifact.Revision, theme: theme, decisions: decisions}
 	renderer := pluginui.NewRenderer(pluginui.NewPaletteResolver(m.shell.ActivePalette()))
 	view, err := pluginui.NewView(renderer, artifact.Tree)
 	if err != nil {
@@ -588,6 +749,10 @@ func (m *Model) genuiCardDispatch(artifactID string) func(genuiAction) {
 				m.status.Set(failure)
 			}
 			state.End(scope)
+			// The decision the card previewed changed in this window, so the
+			// card rebuilds on the next frame whether or not the host moved
+			// its revision.
+			m.stream.bumpDecisions()
 			m.refresh()
 		}
 		var (
@@ -614,6 +779,10 @@ func (m *Model) genuiCardDispatch(artifactID string) func(genuiAction) {
 			settle(err.Error())
 			return
 		}
+		// Remember what this request id was raised against, so a later
+		// genui.action.resolved that refuses it can clear the decision it was
+		// meant to settle.
+		m.genui.NoteDispatch(raised.RequestID, artifact.ID, action.ApprovalID)
 		if m.mode != ModeLive || m.live.link == nil {
 			// The demo window is its own host: the action is answered locally,
 			// and an approval decision still goes through the same revision
@@ -639,8 +808,8 @@ func (m *Model) genuiCardDispatch(artifactID string) func(genuiAction) {
 					Status:     ack.Status,
 					Revision:   ack.UpdatedRevision,
 				})
-				if genuiAckRefused(ack) {
-					settle(genuiAckReason(ack))
+				if problem := m.genuiAckProblem(ack, artifact.ID, action.ApprovalID); problem != "" {
+					settle(problem)
 					return
 				}
 				settle("")
@@ -684,16 +853,73 @@ func genuiActionTarget(artifact protocol.UIArtifact, actionID string) (protocol.
 	return "", false
 }
 
-// genuiRequestSeq numbers the action request ids of the window. A request id is
-// the host's idempotency key, so every attempt takes a new one.
+// genuiRequestPrefix names the desktop window in every action request id.
+const genuiRequestPrefix = "studio"
+
+// genuiProcessToken is the per-process part of every request id, minted once as
+// the window starts.
+//
+// A request id is the host's idempotency key, and the host keeps
+// (sessionId, requestId) for a day after answering it. A bare counter would
+// hand a restarted window the same "studio-1" a previous run already spent, and
+// the host would replay that run's answer instead of routing the new action.
+var genuiProcessToken = genuiNewProcessToken()
+
+// genuiRequestSeq numbers the action request ids of one process.
 var genuiRequestSeq atomic.Int64
+
+// genuiNewProcessToken mints the per-process part of a request id: four bytes
+// of cryptographic randomness, so no two runs of the window share a key the
+// host still remembers.
+func genuiNewProcessToken() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		// crypto/rand does not fail on the platforms the desktop ships on. If
+		// it ever did, the clock still separates two runs, which is all the
+		// prefix has to do.
+		return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+// genuiRequestIDFor builds the idempotency key of one attempt of one process.
+func genuiRequestIDFor(token string) string {
+	return fmt.Sprintf("%s-%s-%d", genuiRequestPrefix, token, genuiRequestSeq.Add(1))
+}
 
 // genuiRequestID allocates the idempotency key of one action attempt.
 func (m *Model) genuiRequestID() string {
-	return fmt.Sprintf("studio-%d", genuiRequestSeq.Add(1))
+	return genuiRequestIDFor(genuiProcessToken)
 }
 
 // genuiAckRefused reports whether the host refused an action.
+// genuiAckReplayReason is the line a replayed idempotency key puts in the stage
+// footer: the action never reached the host, so the user has to take it again.
+const genuiAckReplayReason = "The host replayed an old answer for this action instead of routing it. Try again."
+
+// genuiAckProblem turns the host's answer to one action into the failure line
+// the window shows, and "" when the action was routed.
+//
+// An already_resolved ack is the host replaying an idempotency key rather than
+// routing the action: nothing the user just clicked happened. It is only
+// believed when the window holds the decision it answers, which is a retry of a
+// decision this run already took; otherwise the decision the card previewed is
+// cleared and the user is asked to take it again.
+func (m *Model) genuiAckProblem(ack protocol.UIActionAck, artifactID, approvalID string) string {
+	if ack.Status == protocol.UIActionAckAlreadyResolved {
+		if approvalID != "" {
+			if _, decided := m.genuiState.Artifact(artifactID).Decision(approvalID); decided {
+				return ""
+			}
+		}
+		return genuiAckReplayReason
+	}
+	if genuiAckRefused(ack) {
+		return genuiAckReason(ack)
+	}
+	return ""
+}
+
 func genuiAckRefused(ack protocol.UIActionAck) bool {
 	switch ack.Status {
 	case protocol.UIActionAckDenied, protocol.UIActionAckSessionInactive, protocol.UIActionAckError:
@@ -761,7 +987,8 @@ func (m *Model) genuiDecideDemo(artifactID, approvalID string, status protocol.A
 			Props:  encoded,
 		}}},
 	}
-	if _, needSnapshot := m.genui.ApplyPatch(patched); needSnapshot {
+	// The demo window is its own host, so the patch carries no boot id.
+	if _, needSnapshot := m.genui.ApplyPatch("", patched); needSnapshot {
 		m.genui.NoteResync()
 		return fmt.Errorf("the card moved on before the decision was applied")
 	}

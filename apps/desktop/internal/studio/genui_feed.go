@@ -6,9 +6,15 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// genuiActionLimit bounds how many action request ids the feed remembers. The
+// records are answers the host already gave, so the oldest is evicted first: a
+// snapshot or a boot change empties the whole map, and no card may depend on an
+// outcome the window has forgotten.
+const genuiActionLimit = 256
+
 // genuiFeed is the window's GenUI artifact store: the artifacts the daemon
-// published, keyed by artifact id, kept in publication order, plus the
-// terminal outcome of the actions the window dispatched.
+// published, keyed by artifact id, kept in publication order, plus what the
+// window remembers of the actions it dispatched.
 //
 // The feed is pure state. It performs no I/O and knows nothing about the
 // renderer, so the whole stream protocol (snapshot, upsert, patch, close,
@@ -19,40 +25,77 @@ import (
 // Which surface an artifact belongs to is decided by its SurfaceKind: inline
 // artifacts render inside the conversation stream, every other kind stays in
 // the feed for the deck to claim. The feed never renders a deck surface itself.
+//
+// Every stream event carries the boot id of the host process that emitted it.
+// Revision and sequence numbers only mean something inside one boot, so the
+// feed refuses the events of any other boot: what it holds came from the boot
+// it names, and only a snapshot can bring a new boot's artifacts in.
 type genuiFeed struct {
 	mu        sync.Mutex
 	artifacts map[string]protocol.UIArtifact
 	// order keeps the publication order of the artifacts the feed holds, so the
 	// stream and the deck render a snapshot in the order the host produced it.
 	order []string
-	// resolved keeps the latest outcome of every action request id the window
-	// dispatched, so a late genui.action.resolved or a repeated ack reads the
-	// same answer.
-	resolved map[string]protocol.UIActionResolved
+	// actions keeps what the window knows of every action request id: the card
+	// and the approval a request the window raised belonged to, and the outcome
+	// the host answered with. A late genui.action.resolved or a repeated ack
+	// reads the same answer.
+	actions map[string]*genuiActionRecord
+	// actionOrder keeps the request ids in the order they were first seen, so
+	// the oldest record is dropped once the map is full.
+	actionOrder []string
 	// bootID and lastSeq are the host cursor the held artifacts are consistent
 	// with: the boot that produced them and the last event sequence applied.
 	bootID  string
 	lastSeq int64
+	// retired marks the held artifacts as belonging to a host boot that is
+	// gone. Until a snapshot of the new boot lands the feed accepts neither an
+	// upsert nor a patch: a revision of the old boot means nothing next to a
+	// card of the new one.
+	retired bool
 	// snapshots counts the full snapshots applied, and resyncs the pulls the
 	// feed asked for because a patch no longer lined up with a revision.
 	snapshots int
 	resyncs   int
 }
 
+// genuiActionRecord is what the window remembers of one action request id: the
+// card and the approval the window raised it against, when it raised it, and
+// the outcome the host answered with.
+type genuiActionRecord struct {
+	dispatched bool
+	artifactID string
+	approvalID string
+	resolved   protocol.UIActionResolved
+	answered   bool
+}
+
 // newGenUIFeed makes an empty artifact store.
 func newGenUIFeed() *genuiFeed {
 	return &genuiFeed{
 		artifacts: map[string]protocol.UIArtifact{},
-		resolved:  map[string]protocol.UIActionResolved{},
+		actions:   map[string]*genuiActionRecord{},
 	}
 }
 
-// ApplySnapshot replaces the whole set of held artifacts with the snapshot.
+// ApplySnapshot replaces the whole set of held artifacts with the snapshot, and
+// reports whether it was applied, whether it was behind the stream, and which
+// artifacts the host no longer serves.
+//
 // An artifact the snapshot does not list is gone: the snapshot is the complete
 // set the host serves, so a card the user still sees must have come from it.
-func (f *genuiFeed) ApplySnapshot(snapshot protocol.GenUISnapshot) {
+//
+// A snapshot whose LastSeq is older than the event sequence the window already
+// applied on the same boot is refused: the stream has overtaken it, so applying
+// it would drop the cards the stream added since and rewind the ones it
+// patched. The window asks for a fresh snapshot instead, and the answer to the
+// request it already has is the one that lands.
+func (f *genuiFeed) ApplySnapshot(snapshot protocol.GenUISnapshot) (applied, stale bool, dropped []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.retired && snapshot.BootID == f.bootID && snapshot.LastSeq < f.lastSeq {
+		return false, true, nil
+	}
 	artifacts := make(map[string]protocol.UIArtifact, len(snapshot.Artifacts))
 	order := make([]string, 0, len(snapshot.Artifacts))
 	for _, artifact := range snapshot.Artifacts {
@@ -65,28 +108,48 @@ func (f *genuiFeed) ApplySnapshot(snapshot protocol.GenUISnapshot) {
 		artifacts[artifact.ID] = cloneGenUIArtifact(artifact)
 		order = append(order, artifact.ID)
 	}
+	for _, id := range f.order {
+		if _, kept := artifacts[id]; !kept {
+			dropped = append(dropped, id)
+		}
+	}
 	f.artifacts = artifacts
 	f.order = order
-	if snapshot.BootID != f.bootID {
+	// The snapshot is the whole truth of its boot: the outcomes the window
+	// remembered answer requests the host has already settled, so they go with
+	// the artifacts they described.
+	f.actions = map[string]*genuiActionRecord{}
+	f.actionOrder = nil
+	if snapshot.BootID != f.bootID || f.retired {
 		// A new boot is a new host process: its sequence numbers start over,
 		// so the snapshot's cursor replaces the one the old boot left behind.
 		f.bootID = snapshot.BootID
 		f.lastSeq = snapshot.LastSeq
+		f.retired = false
 	} else if snapshot.LastSeq > f.lastSeq {
 		f.lastSeq = snapshot.LastSeq
 	}
 	f.snapshots++
+	return true, false, dropped
 }
 
-// Upsert installs the newest revision of one artifact and reports whether the
-// held state changed. A revision older than the one already held is a replay
-// and is ignored, so a stream that redelivers events never rewinds a card.
-func (f *genuiFeed) Upsert(artifact protocol.UIArtifact) bool {
+// Upsert installs the newest revision of one artifact the stream delivered on
+// boot bootID and reports whether the held state changed.
+//
+// An event of another boot is refused, and so is any event while the boot the
+// feed was told is dead has no snapshot yet: the revision numbers of a host
+// process that is gone say nothing about the cards the window holds. A revision
+// older than the one already held is a replay and is ignored, so a stream that
+// redelivers events never rewinds a card.
+func (f *genuiFeed) Upsert(bootID string, artifact protocol.UIArtifact) bool {
 	if artifact.ID == "" {
 		return false
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.retired || !f.bootOK(bootID) {
+		return false
+	}
 	current, held := f.artifacts[artifact.ID]
 	if held && artifact.Revision < current.Revision {
 		return false
@@ -98,18 +161,37 @@ func (f *genuiFeed) Upsert(artifact protocol.UIArtifact) bool {
 	return true
 }
 
-// ApplyPatch folds one genui.artifact.patched event into the held artifact and
-// reports whether the tree changed and whether the feed lost the revision the
-// patch was built against.
+// bootOK reports whether an event stamped with bootID belongs to the host boot
+// the feed holds. An event without a boot id comes from a host that does not
+// stamp them, and a feed that has never applied a snapshot holds nothing a boot
+// could contradict, so both are accepted.
+func (f *genuiFeed) bootOK(bootID string) bool {
+	return bootID == "" || f.bootID == "" || bootID == f.bootID
+}
+
+// ApplyPatch folds one genui.artifact.patched event of boot bootID into the held
+// artifact and reports whether the tree changed and whether the feed lost the
+// revision the patch was built against.
 //
 // A patch applies only on top of the revision it names. When the held revision
 // is ahead of the patch, the event is a replay of something already applied;
 // when it is not the base revision at all, or when the patch itself no longer
 // applies to the tree, the window has lost events and must pull a snapshot
 // again instead of guessing.
-func (f *genuiFeed) ApplyPatch(patched protocol.UIArtifactPatched) (applied bool, needSnapshot bool) {
+func (f *genuiFeed) ApplyPatch(bootID string, patched protocol.UIArtifactPatched) (applied bool, needSnapshot bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.retired {
+		// The boot these revisions belong to is gone: the snapshot the cursor
+		// reset asked for is the only state the window can still apply.
+		return false, true
+	}
+	if !f.bootOK(bootID) {
+		// A patch of another boot is the replay of a host process that is gone.
+		// It says nothing about the held card, and the snapshot of this boot
+		// already settles it.
+		return false, false
+	}
 	current, held := f.artifacts[patched.ArtifactID]
 	if !held {
 		// A patch never creates an artifact, so an unknown id means the window
@@ -134,15 +216,18 @@ func (f *genuiFeed) ApplyPatch(patched protocol.UIArtifactPatched) (applied bool
 	return true, false
 }
 
-// Close drops one artifact and reports whether it was held. The event is the
-// host retiring a surface, so the card leaves the stream even when no
-// snapshot follows it.
-func (f *genuiFeed) Close(artifactID string) bool {
+// Close drops one artifact the host retired on boot bootID and reports whether
+// it was held. The event is the host retiring a surface, so the card leaves the
+// stream even when no snapshot follows it.
+func (f *genuiFeed) Close(bootID, artifactID string) bool {
 	if artifactID == "" {
 		return false
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.retired || !f.bootOK(bootID) {
+		return false
+	}
 	if _, held := f.artifacts[artifactID]; !held {
 		return false
 	}
@@ -156,6 +241,20 @@ func (f *genuiFeed) Close(artifactID string) bool {
 	return true
 }
 
+// NoteDispatch records an action the window itself raised, so a later answer
+// can be traced back to the card it came from and the approval it decides.
+func (f *genuiFeed) NoteDispatch(requestID, artifactID, approvalID string) {
+	if requestID == "" {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	record := f.action(requestID)
+	record.dispatched = true
+	record.artifactID = artifactID
+	record.approvalID = approvalID
+}
+
 // Resolve records the terminal outcome of one dispatched action.
 func (f *genuiFeed) Resolve(resolved protocol.UIActionResolved) {
 	if resolved.RequestID == "" {
@@ -163,18 +262,52 @@ func (f *genuiFeed) Resolve(resolved protocol.UIActionResolved) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.resolved == nil {
-		f.resolved = map[string]protocol.UIActionResolved{}
-	}
-	f.resolved[resolved.RequestID] = resolved
+	record := f.action(resolved.RequestID)
+	record.resolved = resolved
+	record.answered = true
 }
 
 // Resolved returns the outcome already recorded for one action request id.
 func (f *genuiFeed) Resolved(requestID string) (protocol.UIActionResolved, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	resolved, ok := f.resolved[requestID]
-	return resolved, ok
+	record, ok := f.actions[requestID]
+	if !ok || !record.answered {
+		return protocol.UIActionResolved{}, false
+	}
+	return record.resolved, true
+}
+
+// DispatchedAction reports the card and the approval one request id the window
+// raised belonged to, which is what turns a genui.action.resolved into the
+// decision it has to clear.
+func (f *genuiFeed) DispatchedAction(requestID string) (artifactID, approvalID string, ok bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	record, found := f.actions[requestID]
+	if !found || !record.dispatched {
+		return "", "", false
+	}
+	return record.artifactID, record.approvalID, true
+}
+
+// action returns the record of one request id, making it, and dropping the
+// oldest record once the map is full.
+func (f *genuiFeed) action(requestID string) *genuiActionRecord {
+	if f.actions == nil {
+		f.actions = map[string]*genuiActionRecord{}
+	}
+	if record, ok := f.actions[requestID]; ok {
+		return record
+	}
+	for len(f.actionOrder) >= genuiActionLimit {
+		delete(f.actions, f.actionOrder[0])
+		f.actionOrder = f.actionOrder[1:]
+	}
+	record := &genuiActionRecord{}
+	f.actions[requestID] = record
+	f.actionOrder = append(f.actionOrder, requestID)
+	return record
 }
 
 // Artifact returns one held artifact.
@@ -246,16 +379,35 @@ func (f *genuiFeed) Cursor() (bootID string, lastSeq int64) {
 	return f.bootID, f.lastSeq
 }
 
-// AdvanceCursor records the newest event sequence the window applied.
-func (f *genuiFeed) AdvanceCursor(seq int64) {
+// AdvanceCursor records the newest event sequence the window applied. An event
+// of another boot contributes nothing to this boot's cursor, and neither does
+// one that arrives while the boot it belongs to is retired.
+func (f *genuiFeed) AdvanceCursor(bootID string, seq int64) {
 	if seq <= 0 {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.retired || !f.bootOK(bootID) {
+		return
+	}
 	if seq > f.lastSeq {
 		f.lastSeq = seq
 	}
+}
+
+// InvalidateBoot marks every held artifact as belonging to a host boot that is
+// gone, as a cursor reset reports. The artifacts stay on screen and stay
+// untouched until the snapshot of the new boot replaces them: a revision number
+// of the old boot means nothing next to a card of the new one.
+func (f *genuiFeed) InvalidateBoot(bootID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retired = true
+	if bootID != "" {
+		f.bootID = bootID
+	}
+	f.lastSeq = 0
 }
 
 // NoteResync counts a snapshot pull the feed asked for because a patch no

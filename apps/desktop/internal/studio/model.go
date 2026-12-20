@@ -81,6 +81,10 @@ type Model struct {
 	// stream is the conversation stream's sticky-bottom scroll position and the
 	// rendered view of each inline GenUI card.
 	stream *conversationStreamState
+	// composerDraft is the text the conversation composer holds. It lives on
+	// the window and not in the composer's subtree, so a turn streaming in or a
+	// switch to another stage view and back never rebuilds the field empty.
+	composerDraft *ui.Signal[string]
 	// stagePointer is the last pointer position inside the stage canvas, in
 	// canvas coordinates, so a wheel scroll or an arrow key knows which board
 	// column it means.
@@ -125,6 +129,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		genui:           newGenUIFeed(),
 		genuiState:      NewGenUIStateStore(),
 		stream:          newConversationStreamState(),
+		composerDraft:   ui.NewSignal(""),
 		themeImport:     ui.NewSignal(""),
 		settingsTab:     ui.NewSignal(settingsTabAppearance),
 		registry:        newRegistryState(),

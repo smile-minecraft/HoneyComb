@@ -486,7 +486,8 @@ const demoGenUIConversationSession = "studio-native"
 // same cards a live window receives from the host.
 func (m *Model) loadGenUIDemo() {
 	for _, artifact := range m.demo.Artifacts {
-		m.genui.Upsert(artifact)
+		// The demo workspace is its own host, so its artifacts carry no boot id.
+		m.genui.Upsert("", artifact)
 	}
 	m.syncConversationArtifacts()
 }

@@ -57,7 +57,15 @@ func (m *Model) stageView() {
 		})
 		m.stageOverlaysView()
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.Padding(6, 10), s.Radius(6),
+			s.Position(s.Absolute), s.Left(16), s.Bottom(func() s.Length {
+				// The conversation view is native, so its composer owns the
+				// bottom of the stage: the footer line sits above it rather
+				// than over the field the user is typing in.
+				if m.read().Stage().View() == stage.ViewConversation {
+					return s.Px(conversationStatusInset)
+				}
+				return s.Px(12)
+			}), s.Padding(6, 10), s.Radius(6),
 			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
