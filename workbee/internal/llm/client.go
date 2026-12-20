@@ -33,6 +33,11 @@ type Options struct {
 	Retry RetryPolicy
 	// Headers are added to every request.
 	Headers http.Header
+	// ReasoningField names the delta field that carries model reasoning when a
+	// gateway advertises a compatibility name such as "reasoning_content" or
+	// "reasoning". The zero value keeps the built in reasoning_content then
+	// reasoning lookup.
+	ReasoningField string
 }
 
 // NewClient builds a streaming client for the requested provider.
@@ -45,7 +50,7 @@ func NewClient(opts Options) (Client, error) {
 	}
 
 	switch opts.Provider {
-	case ProviderOpenAI:
+	case ProviderOpenAI, ProviderOpenAIResponses:
 		if baseURL == "" {
 			baseURL = defaultOpenAIBaseURL
 		}
@@ -91,7 +96,9 @@ func NewClient(opts Options) (Client, error) {
 
 	switch opts.Provider {
 	case ProviderOpenAI:
-		return &openAIClient{transport: shared}, nil
+		return &openAIClient{transport: shared, reasoningField: opts.ReasoningField}, nil
+	case ProviderOpenAIResponses:
+		return &responsesClient{transport: shared}, nil
 	case ProviderAnthropic:
 		return &anthropicClient{transport: shared}, nil
 	default:

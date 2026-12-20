@@ -304,3 +304,79 @@ func TestOpenAIClientPlainTextErrorBody(t *testing.T) {
 		t.Error("Retryable() = false, want true for 502")
 	}
 }
+
+func TestOpenAIClientReasoningFieldHint(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		field    string
+		delta    string
+		wantText string
+	}{
+		{
+			name:     "default reasoning_content",
+			delta:    `{"reasoning_content":"from content"}`,
+			wantText: "from content",
+		},
+		{
+			name:     "default reasoning fallback",
+			delta:    `{"reasoning":"from reasoning"}`,
+			wantText: "from reasoning",
+		},
+		{
+			name:     "reasoning_content wins over reasoning",
+			delta:    `{"reasoning_content":"primary","reasoning":"secondary"}`,
+			wantText: "primary",
+		},
+		{
+			name:     "hint selects a custom field",
+			field:    "reasoning_text",
+			delta:    `{"reasoning_text":"from hint","reasoning_content":"ignored"}`,
+			wantText: "from hint",
+		},
+		{
+			name:     "hint falls back when the field is absent",
+			field:    "reasoning_text",
+			delta:    `{"reasoning_content":"from content"}`,
+			wantText: "from content",
+		},
+		{
+			name:     "hint falls back when the field is empty",
+			field:    "reasoning_text",
+			delta:    `{"reasoning_text":"","reasoning":"from reasoning"}`,
+			wantText: "from reasoning",
+		},
+		{
+			name:     "hint ignores a non string field",
+			field:    "reasoning_summary",
+			delta:    `{"reasoning_summary":{"text":"nested"},"reasoning_content":"from content"}`,
+			wantText: "from content",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server, _ := captureServer(t, []string{
+				dataFrame(`{"choices":[{"index":0,"delta":` + tc.delta + `}]}`),
+				dataFrame("[DONE]"),
+			})
+
+			client := newTestClient(t, Options{
+				Provider:       ProviderOpenAI,
+				BaseURL:        server.URL,
+				ReasoningField: tc.field,
+			})
+			events := streamEvents(t, client, StreamRequest{
+				Model:    "gpt-4.1",
+				Messages: []Message{TextMessage(RoleUser, "think")},
+			})
+
+			if got := thinkingOf(events); got != tc.wantText {
+				t.Errorf("thinking = %q, want %q", got, tc.wantText)
+			}
+		})
+	}
+}
