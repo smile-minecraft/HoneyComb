@@ -1,0 +1,52 @@
+id = "magpie"
+name = "Magpie Gateway"
+version = "0.1.0"
+description = "Magpie gateway connection state, route groups and subscription quotas"
+runtime = "sobek"
+entry = "index.js"
+
+[permissions]
+ui = [
+  "channel.register",
+  "surface.register",
+  "usageAction.register",
+  "command.register",
+  "eventHook.subscribe",
+  "ui.render",
+]
+network = ["127.0.0.1:3425"]
+
+[[contributes.channels]]
+id = "magpie-channel"
+section = "plugins"
+title = "Magpie"
+icon = "assets/magpie.svg"
+
+[[contributes.surfaces]]
+id = "magpie-surface"
+title = "Magpie Gateway"
+icon = "assets/magpie.svg"
+shortcut = "cmd+shift+m"
+
+[[contributes.usageActions]]
+id = "magpie-usage-refresh"
+section = "usage"
+title = "Refresh Magpie quotas"
+icon = "assets/magpie.svg"
+command = "magpie.quotas.refresh"
+
+[[contributes.commands]]
+id = "magpie.status"
+title = "Magpie: Gateway Status"
+category = "Magpie"
+
+[[contributes.commands]]
+id = "magpie.quotas.refresh"
+title = "Magpie: Refresh Quotas"
+keybinding = "cmd+shift+u"
+category = "Magpie"
+
+[[contributes.eventHooks]]
+id = "magpie-quota-hook"
+events = ["quota.updated"]
+handler = "onQuotaUpdated"
