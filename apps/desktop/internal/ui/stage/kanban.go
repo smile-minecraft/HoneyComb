@@ -176,6 +176,11 @@ type KanbanView struct {
 	maxScrollX      float64
 	scrollY         map[protocol.WorkStatus]float64
 	maxScrollY      map[protocol.WorkStatus]float64
+	// lastExpanded names the card the user opened last, or the empty string
+	// while no card is expanded. The board opens one native Inspector, so this
+	// is the card the Inspect control names rather than the first card column
+	// order happens to lay out.
+	lastExpanded string
 }
 
 // NewKanbanView returns a board whose done column starts collapsed in rail mode.
@@ -297,8 +302,30 @@ func (v *KanbanView) ToggleCard(workID string) bool {
 		return false
 	}
 	v.expanded[workID] = !v.expanded[workID]
+	if v.expanded[workID] {
+		// The card the user just opened is the one the single native Inspector
+		// names, whatever the column order of the board is.
+		v.lastExpanded = workID
+	} else if v.lastExpanded == workID {
+		v.lastExpanded = v.otherExpandedCard(workID)
+	}
 	v.relayout()
 	return true
+}
+
+// otherExpandedCard names one card that is still expanded after the most
+// recently expanded one collapsed, in board order, or the empty string while
+// nothing else is open. It reads the layout of the frame before the toggle:
+// only the card that toggled changed state, and that card is excluded by id.
+func (v *KanbanView) otherExpandedCard(except string) string {
+	for _, column := range v.columns {
+		for _, card := range column.Cards {
+			if card.Expanded && card.Item.ID != except {
+				return card.Item.ID
+			}
+		}
+	}
+	return ""
 }
 
 // hasItem reports whether the board holds a work item with workID.
@@ -313,6 +340,41 @@ func (v *KanbanView) hasItem(workID string) bool {
 
 // Expanded reports whether a work card is expanded.
 func (v *KanbanView) Expanded(workID string) bool { return v.expanded[workID] }
+
+// Card returns the rendered card of one work item. A native overlay that
+// inspects a card reads it here, so the inspector paints the card the board laid
+// out on the same frame instead of a second copy of the board state.
+func (v *KanbanView) Card(workID string) (KanbanCard, bool) {
+	for _, column := range v.columns {
+		for _, card := range column.Cards {
+			if card.Item.ID == workID {
+				return card, true
+			}
+		}
+	}
+	return KanbanCard{}, false
+}
+
+// ExpandedCard returns the card the user expanded last, which is the card the
+// board's Inspect control inspects: the board opens one native Inspector, so it
+// names the card the user just opened rather than the first one in column
+// order. A card the board no longer holds, and a board whose last expanded card
+// collapsed, fall back to the first card still expanded.
+func (v *KanbanView) ExpandedCard() (KanbanCard, bool) {
+	if workID := v.lastExpanded; workID != "" && v.expanded[workID] {
+		if card, ok := v.Card(workID); ok {
+			return card, true
+		}
+	}
+	for _, column := range v.columns {
+		for _, card := range column.Cards {
+			if card.Expanded {
+				return card, true
+			}
+		}
+	}
+	return KanbanCard{}, false
+}
 
 // ToggleColumn flips the collapsed state of a lifecycle column and returns the
 // new collapsed state.
