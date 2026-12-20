@@ -1,6 +1,7 @@
 package stage
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ const (
 	conversationBodyFont     = 13.0
 	conversationMetaFont     = 11.0
 	conversationBadgeHeight  = 14.0
+	conversationArtifact     = 220.0
 	composerHeight           = 60.0
 	composerPadding          = 12.0
 	composerButtonWidth      = 76.0
@@ -59,7 +61,8 @@ type BotMessage struct {
 	Streaming bool
 }
 
-// EntryKind distinguishes bot messages from collapsible work groups.
+// EntryKind distinguishes bot messages from collapsible work groups and
+// embedded GenUI cards.
 type EntryKind string
 
 const (
@@ -67,22 +70,37 @@ const (
 	EntryBotMessage EntryKind = "bot_message"
 	// EntryWorkGroup is a collapsible turn work group entry.
 	EntryWorkGroup EntryKind = "work_group"
+	// EntryUIArtifact is an inline GenUI card embedded in the transcript.
+	EntryUIArtifact EntryKind = "ui_artifact"
 )
+
+// UIArtifactEntry is the transcript presentation state of one inline GenUI
+// card. The card content belongs to the GenUI feed, so the headless model
+// carries only what the transcript stacks and scrolls: the artifact identity,
+// the revision it shows, and the height the card takes.
+type UIArtifactEntry struct {
+	ArtifactID string
+	Title      string
+	Revision   int
+	Height     float64
+}
 
 // ConversationEntry is a read-only snapshot of one transcript entry.
 type ConversationEntry struct {
-	Kind    EntryKind
-	Message BotMessage
-	Group   protocol.TurnWorkGroup
-	Rect    Rect
+	Kind     EntryKind
+	Message  BotMessage
+	Group    protocol.TurnWorkGroup
+	Artifact UIArtifactEntry
+	Rect     Rect
 }
 
 // conversationEntry is the mutable internal transcript entry.
 type conversationEntry struct {
-	kind    EntryKind
-	message BotMessage
-	group   protocol.TurnWorkGroup
-	rect    Rect
+	kind     EntryKind
+	message  BotMessage
+	group    protocol.TurnWorkGroup
+	artifact UIArtifactEntry
+	rect     Rect
 }
 
 // Composer models the minimal message composer pinned to the bottom of the
@@ -161,10 +179,11 @@ func (v *ConversationView) Entries() []ConversationEntry {
 	out := make([]ConversationEntry, 0, len(v.entries))
 	for _, entry := range v.entries {
 		out = append(out, ConversationEntry{
-			Kind:    entry.kind,
-			Message: entry.message,
-			Group:   cloneGroup(entry.group),
-			Rect:    entry.rect,
+			Kind:     entry.kind,
+			Message:  entry.message,
+			Group:    cloneGroup(entry.group),
+			Artifact: entry.artifact,
+			Rect:     entry.rect,
 		})
 	}
 	return out
@@ -270,6 +289,105 @@ func (v *ConversationView) UpsertWorkGroup(group protocol.TurnWorkGroup) {
 	}
 	v.entries = append(v.entries, conversationEntry{kind: EntryWorkGroup, group: cloneGroup(group)})
 	v.relayout()
+}
+
+// UpsertUIArtifact installs an inline GenUI card in the transcript, replacing
+// the card of the same artifact id when it is already embedded, and reports
+// whether anything changed. A new card lands at the tail of the transcript,
+// below the turn that produced it. The host keeps the card content in its GenUI
+// feed, so a revision bump only moves the revision the slot shows.
+func (v *ConversationView) UpsertUIArtifact(artifactID, title string, revision int) bool {
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return false
+	}
+	for i := range v.entries {
+		if v.entries[i].kind != EntryUIArtifact || v.entries[i].artifact.ArtifactID != artifactID {
+			continue
+		}
+		entry := &v.entries[i].artifact
+		changed := entry.Revision != revision || entry.Title != title
+		entry.Revision = revision
+		entry.Title = title
+		if changed {
+			v.relayout()
+		}
+		return changed
+	}
+	v.entries = append(v.entries, conversationEntry{
+		kind: EntryUIArtifact,
+		artifact: UIArtifactEntry{
+			ArtifactID: artifactID,
+			Title:      title,
+			Revision:   revision,
+			Height:     conversationArtifact,
+		},
+	})
+	v.relayout()
+	return true
+}
+
+// CloseUIArtifact drops an embedded GenUI card from the transcript and reports
+// whether it was there. It is how a card the host retired, or one that belongs
+// to another session, leaves the stream.
+func (v *ConversationView) CloseUIArtifact(artifactID string) bool {
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return false
+	}
+	for i := range v.entries {
+		if v.entries[i].kind == EntryUIArtifact && v.entries[i].artifact.ArtifactID == artifactID {
+			v.entries = append(v.entries[:i], v.entries[i+1:]...)
+			v.relayout()
+			return true
+		}
+	}
+	return false
+}
+
+// SetArtifactHeight records the height the native card measured, so the
+// headless layout stacks the following entries where the card really ends.
+func (v *ConversationView) SetArtifactHeight(artifactID string, height float64) bool {
+	if height <= 0 {
+		return false
+	}
+	for i := range v.entries {
+		if v.entries[i].kind == EntryUIArtifact && v.entries[i].artifact.ArtifactID == artifactID {
+			if v.entries[i].artifact.Height == height {
+				return false
+			}
+			v.entries[i].artifact.Height = height
+			v.relayout()
+			return true
+		}
+	}
+	return false
+}
+
+// Artifacts returns every GenUI card embedded in the transcript, in transcript
+// order.
+func (v *ConversationView) Artifacts() []UIArtifactEntry {
+	out := make([]UIArtifactEntry, 0, len(v.entries))
+	for _, entry := range v.entries {
+		if entry.kind == EntryUIArtifact {
+			out = append(out, entry.artifact)
+		}
+	}
+	return out
+}
+
+// HasArtifact reports whether a GenUI card with the id is embedded in the
+// transcript.
+func (v *ConversationView) HasArtifact(artifactID string) bool {
+	if artifactID == "" {
+		return false
+	}
+	for _, entry := range v.entries {
+		if entry.kind == EntryUIArtifact && entry.artifact.ArtifactID == artifactID {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyStreamEvent folds one incremental agent stream event into the
@@ -612,6 +730,9 @@ func entryHeight(entry conversationEntry, width float64) float64 {
 		lines := len(wrapText(entry.message.Text, textWidth, conversationBodyFont))
 		return conversationHeader + float64(lines)*conversationLine + conversationGap
 	}
+	if entry.kind == EntryUIArtifact {
+		return entry.artifact.Height + conversationGap
+	}
 	height := conversationCapsule
 	if !entry.group.Collapsed {
 		height += float64(len(entry.group.Steps)) * conversationStep
@@ -679,11 +800,14 @@ func verdictToken(verdict protocol.ReviewVerdict) Token {
 func (v *ConversationView) Render(int64) []DrawCommand {
 	commands := make([]DrawCommand, 0, len(v.entries)*8)
 	for _, entry := range v.entries {
-		if entry.kind == EntryBotMessage {
+		switch entry.kind {
+		case EntryBotMessage:
 			commands = append(commands, v.messageCommands(entry)...)
-			continue
+		case EntryUIArtifact:
+			commands = append(commands, v.artifactCommands(entry)...)
+		default:
+			commands = append(commands, v.groupCommands(entry)...)
 		}
-		commands = append(commands, v.groupCommands(entry)...)
 	}
 	commands = append(commands, v.composerCommands()...)
 	return commands
@@ -740,6 +864,44 @@ func (v *ConversationView) messageCommands(entry conversationEntry) []DrawComman
 		y += conversationLine
 	}
 	return commands
+}
+
+// artifactCommands builds the canvas stand-in of an inline GenUI card: the
+// frame the native card occupies, with the artifact title and revision. Studio
+// renders the card itself natively above this slot, and the headless model
+// keeps the same slot so layout and tests stay in step.
+func (v *ConversationView) artifactCommands(entry conversationEntry) []DrawCommand {
+	cardRect := Rect{
+		X:      entry.rect.X + conversationPadding,
+		Y:      entry.rect.Y,
+		Width:  entry.rect.Width - 2*conversationPadding,
+		Height: entry.artifact.Height,
+	}
+	if cardRect.Width <= 0 || cardRect.Height <= 0 {
+		return nil
+	}
+	title := strings.TrimSpace(entry.artifact.Title)
+	if title == "" {
+		title = entry.artifact.ArtifactID
+	}
+	inner := cardRect.Inset(12)
+	revision := "Rev " + strconv.Itoa(entry.artifact.Revision)
+	revisionWidth := math.Min(inner.Width, 72)
+	return []DrawCommand{
+		roundRectCmd("conversation.artifact", cardRect, conversationCorner, TokenElevated, 1, TokenHairline, 1, LayerSurface),
+		textCmd("conversation.artifact.title", truncateText(title, 44), Rect{
+			X:      inner.X,
+			Y:      inner.Y,
+			Width:  inner.Width - revisionWidth,
+			Height: 18,
+		}, TokenTextPrimary, FontSizeButton, AlignLeft, LayerContent),
+		textCmd("conversation.artifact.revision", revision, Rect{
+			X:      inner.Right() - revisionWidth,
+			Y:      inner.Y,
+			Width:  revisionWidth,
+			Height: 18,
+		}, TokenTextMuted, conversationMetaFont, AlignRight, LayerContent),
+	}
 }
 
 // groupCommands builds the collapsed capsule and, when expanded, the step list

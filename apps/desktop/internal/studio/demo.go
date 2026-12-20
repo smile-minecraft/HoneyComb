@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -38,6 +39,9 @@ type Demo struct {
 	DiffOld       string
 	DiffNew       string
 	PreviewURL    string
+	// Artifacts are the inline GenUI cards the demo workspace embeds in its
+	// studio-native transcript.
+	Artifacts []protocol.UIArtifact
 }
 
 // demoProjectID is the project the demo workspace opens on.
@@ -81,6 +85,7 @@ func NewDemo(now time.Time) Demo {
 		DiffOld:       demoDiffOld,
 		DiffNew:       demoDiffNew,
 		PreviewURL:    "http://localhost:5173/",
+		Artifacts:     demoGenUIArtifacts(now),
 	}
 }
 
@@ -471,3 +476,164 @@ func main() {
 	_ = mygo.App.Run()
 }
 `
+
+// demoGenUIConversationSession is the demo session the inline GenUI cards are
+// embedded in.
+const demoGenUIConversationSession = "studio-native"
+
+// loadGenUIDemo installs the demo workspace's inline GenUI cards in the feed
+// and mirrors them into the transcript, so a window with no daemon renders the
+// same cards a live window receives from the host.
+func (m *Model) loadGenUIDemo() {
+	for _, artifact := range m.demo.Artifacts {
+		// The demo workspace is its own host, so its artifacts carry no boot id.
+		m.genui.Upsert("", artifact)
+	}
+	m.syncConversationArtifacts()
+}
+
+// demoGenUIArtifacts are the inline GenUI cards the demo workspace streams into
+// the conversation: a plan comparison table, a decision card and an inline diff
+// summary. They cover the three shapes a lead agent produces most often, and
+// every one of them renders, patches and answers actions without a daemon.
+func demoGenUIArtifacts(now time.Time) []protocol.UIArtifact {
+	compareAt := now.Add(-6 * time.Minute)
+	decisionAt := now.Add(-4 * time.Minute)
+	diffAt := now.Add(-90 * time.Second)
+	return []protocol.UIArtifact{
+		demoGenUIPlanCompare(compareAt),
+		demoGenUIDecision(decisionAt),
+		demoGenUIDiffSummary(diffAt),
+	}
+}
+
+// demoGenUIPlanCompare is the plan comparison card: a markdown lead-in, a table
+// of the three ways to ship the native stream, and the button that picks one.
+func demoGenUIPlanCompare(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "plan-compare-card",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":10}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:    "plan-compare-lead",
+				Type:  protocol.UINodeMarkdown,
+				Props: json.RawMessage(`{"content":"Three ways to ship the native stream. The first one keeps the canvas transcript and is the cheapest; the second one is the one I recommend."}`),
+			},
+			{
+				ID:    "plan-compare-table",
+				Type:  protocol.UINodeTable,
+				Props: json.RawMessage(`{"columns":[{"key":"plan","title":"Plan"},{"key":"cost","title":"Cost"},{"key":"risk","title":"Risk"}],"rows":[{"cells":{"plan":"Keep the canvas transcript","cost":"Half a day","risk":"No native input"}},{"cells":{"plan":"Native stream, canvas switcher","cost":"Two days","risk":"Low"}},{"cells":{"plan":"Full canvas replacement","cost":"Four days","risk":"High"}}]}`),
+			},
+			{
+				ID:       "plan-compare-choose",
+				Type:     protocol.UINodeButton,
+				Text:     "Choose the native stream",
+				ActionID: "plan-choose-native",
+				Props:    json.RawMessage(`{"variant":"primary"}`),
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          "genui-plan-compare",
+		SurfaceKind: protocol.UISurfaceInline,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		OwnerActor:  "studio-lead",
+		OwnerTier:   protocol.TierLead,
+		Title:       "Plan comparison",
+		Revision:    1,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+		ResolvedActions: []protocol.UIResolvedAction{
+			{ActionID: "plan-choose-native", Target: protocol.UIActionTargetAgentReply},
+		},
+	}
+}
+
+// demoGenUIDecision is the decision card: one pending approval with an approve
+// and a reject action, so a click is answered by a status patch.
+func demoGenUIDecision(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "decision-card",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":10}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:    "decision-approval",
+				Type:  protocol.UINodeApproval,
+				Props: json.RawMessage(`{"approvalId":"approval-ship-genui","title":"Ship the GenUI stream in the desktop conversation","risk":"medium","status":"pending","summary":"Adds the native stream view, the inline card renderer and the action round trip.","approveActionId":"decision-approve","rejectActionId":"decision-reject"}`),
+			},
+			{
+				ID:    "decision-follow-up",
+				Type:  protocol.UINodeCallout,
+				Props: json.RawMessage(`{"tone":"info","title":"After approval"}`),
+				Children: []protocol.DeclarativeUINode{
+					{
+						ID:    "decision-follow-up-body",
+						Type:  protocol.UINodeMarkdown,
+						Props: json.RawMessage(`{"content":"The deck takes the ephemeral surfaces next; the transcript keeps the inline cards."}`),
+					},
+				},
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          "genui-decision-ship",
+		SurfaceKind: protocol.UISurfaceInline,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		OwnerActor:  "studio-lead",
+		OwnerTier:   protocol.TierLead,
+		Title:       "Decision card",
+		Revision:    1,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+		ResolvedActions: []protocol.UIResolvedAction{
+			{ActionID: "decision-approve", Target: protocol.UIActionTargetApprovalDecision},
+			{ActionID: "decision-reject", Target: protocol.UIActionTargetApprovalDecision},
+		},
+	}
+}
+
+// demoGenUIDiffSummary is the inline result summary: the diff of the change the
+// turn made, with the metric that says how much of it there is.
+func demoGenUIDiffSummary(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "diff-summary-card",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":10}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:   "diff-summary-badge",
+				Type: protocol.UINodeBadge,
+				Text: "Ready for review",
+			},
+			{
+				ID:    "diff-summary-view",
+				Type:  protocol.UINodeDiffView,
+				Props: json.RawMessage(`{"path":"apps/desktop/internal/studio/stage.go","language":"go","layout":"unified","oldText":"// composerView lays a native text field over the transcript composer.\nfunc (m *Model) composerView() {\n\tui.TextInput(draft).Label(\"Message composer\")\n}","newText":"// conversationStreamView renders the stage conversation as native widgets.\nfunc (m *Model) conversationStreamView() {\n\tui.Column().Children(func() {\n\t\tm.conversationScrollView()\n\t\tm.conversationComposerView()\n\t})\n}"}`),
+			},
+			{
+				ID:    "diff-summary-metric",
+				Type:  protocol.UINodeMetric,
+				Props: json.RawMessage(`{"label":"Files changed","value":"6","unit":"files","delta":"+512/-38"}`),
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          "genui-diff-summary",
+		SurfaceKind: protocol.UISurfaceInline,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		OwnerActor:  "studio-lead",
+		OwnerTier:   protocol.TierLead,
+		Title:       "Inline diff summary",
+		Revision:    1,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+	}
+}

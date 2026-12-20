@@ -70,6 +70,21 @@ type Model struct {
 	pluginSurfaces map[string]*pluginSurface
 	// themeImport mirrors the theme import path field of the settings panel.
 	themeImport *ui.Signal[string]
+	// genui is the window's GenUI artifact feed: the inline cards the
+	// conversation stream embeds, and the deck surfaces it keeps for later.
+	genui *genuiFeed
+	// genuiState is the component state of every GenUI artifact the window
+	// renders: form signals, tab selections, submit locks and approval
+	// decisions. It lives here, not in the element tree, so a streaming update
+	// never clears a form draft or an IME composition.
+	genuiState *GenUIStateStore
+	// stream is the conversation stream's sticky-bottom scroll position and the
+	// rendered view of each inline GenUI card.
+	stream *conversationStreamState
+	// composerDraft is the text the conversation composer holds. It lives on
+	// the window and not in the composer's subtree, so a turn streaming in or a
+	// switch to another stage view and back never rebuilds the field empty.
+	composerDraft *ui.Signal[string]
 	// stagePointer is the last pointer position inside the stage canvas, in
 	// canvas coordinates, so a wheel scroll or an arrow key knows which board
 	// column it means.
@@ -111,6 +126,10 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		mode:            ModeDemo,
 		live:            &liveState{},
 		ws:              &workspaceState{},
+		genui:           newGenUIFeed(),
+		genuiState:      NewGenUIStateStore(),
+		stream:          newConversationStreamState(),
+		composerDraft:   ui.NewSignal(""),
 		themeImport:     ui.NewSignal(""),
 		settingsTab:     ui.NewSignal(settingsTabAppearance),
 		registry:        newRegistryState(),
@@ -127,6 +146,9 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 	m.pal = ui.NewSignal(pal)
 	m.files = newDeckBuffers(demo)
 	m.registerStudioCommands()
+	// The demo workspace carries its own inline GenUI cards, so a window with
+	// no daemon still shows every kind of card the stream can hold.
+	m.loadGenUIDemo()
 	// app.NewShell opens the setup wizard on a clean install so a plain shell
 	// never starts without offering it. A window model starts with the wizard
 	// closed instead: the entry point opens it once the window is on screen,
