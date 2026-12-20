@@ -133,6 +133,14 @@ func (l *Link) ACPRemoveCustom(ctx context.Context, id string) error {
 	return err
 }
 
+// Auth types a subscription plan or model may carry. A subscription is a
+// token plan or gateway credential (Magpie, GitHub Copilot or an imported
+// subscription document); an API key plan carries a direct vendor key.
+const (
+	AuthTypeSubscription = "subscription"
+	AuthTypeAPIKey       = "api_key"
+)
+
 // SubscriptionPlan is one imported token plan, API key or Magpie gateway
 // configuration. It mirrors the daemon's plan: a plan is active only when
 // Enabled is true.
@@ -141,6 +149,7 @@ type SubscriptionPlan struct {
 	Name              string              `json:"name,omitempty"`
 	Kind              string              `json:"kind"`
 	WireProtocol      string              `json:"wireProtocol,omitempty"`
+	AuthType          string              `json:"authType,omitempty"`
 	BaseURL           string              `json:"baseUrl,omitempty"`
 	APIKey            string              `json:"apiKey,omitempty"`
 	AccessToken       string              `json:"accessToken,omitempty"`
@@ -160,6 +169,7 @@ type SubscriptionModel struct {
 	PlanName         string `json:"planName,omitempty"`
 	Kind             string `json:"kind,omitempty"`
 	WireProtocol     string `json:"wireProtocol,omitempty"`
+	AuthType         string `json:"authType,omitempty"`
 	ContextWindow    int    `json:"contextWindow,omitempty"`
 	SupportsThinking bool   `json:"supportsThinking,omitempty"`
 	IsGroup          bool   `json:"isGroup,omitempty"`
@@ -171,6 +181,57 @@ func (s SubscriptionModel) Title() string {
 		return name
 	}
 	return s.ID
+}
+
+// ResolvedAuthType reports the plan's subscription-or-API-key classification.
+// A daemon that predates the authType field sends none, so the classification
+// is inferred the way the daemon infers it: Magpie and Copilot plans and
+// access-token-only plans are subscriptions, every other kind is an API key.
+func (p SubscriptionPlan) ResolvedAuthType() string {
+	return resolvedSubscriptionAuthType(p.AuthType, p.Kind, p.APIKey, p.AccessToken)
+}
+
+// IsAPIKey reports whether the plan carries a direct vendor API key.
+func (p SubscriptionPlan) IsAPIKey() bool {
+	return p.ResolvedAuthType() == AuthTypeAPIKey
+}
+
+// IsSubscription reports whether the plan is a subscription or gateway plan.
+func (p SubscriptionPlan) IsSubscription() bool {
+	return p.ResolvedAuthType() == AuthTypeSubscription
+}
+
+// ResolvedAuthType reports the model's subscription-or-API-key classification,
+// inferring it from the owning plan's kind when the daemon sent none.
+func (s SubscriptionModel) ResolvedAuthType() string {
+	return resolvedSubscriptionAuthType(s.AuthType, s.Kind, "", "")
+}
+
+// IsAPIKey reports whether the model belongs to an API key plan.
+func (s SubscriptionModel) IsAPIKey() bool {
+	return s.ResolvedAuthType() == AuthTypeAPIKey
+}
+
+// IsSubscription reports whether the model belongs to a subscription plan.
+func (s SubscriptionModel) IsSubscription() bool {
+	return s.ResolvedAuthType() == AuthTypeSubscription
+}
+
+// resolvedSubscriptionAuthType returns the explicit auth type when it is a
+// valid one and the inferred classification otherwise.
+func resolvedSubscriptionAuthType(authType, kind, apiKey, accessToken string) string {
+	switch value := strings.ToLower(strings.TrimSpace(authType)); value {
+	case AuthTypeSubscription, AuthTypeAPIKey:
+		return value
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "magpie", "copilot":
+		return AuthTypeSubscription
+	}
+	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
+		return AuthTypeSubscription
+	}
+	return AuthTypeAPIKey
 }
 
 // WorkBeeModel reports the model WorkBee runs with and the plan serving it.
@@ -392,6 +453,7 @@ func canonicalFields(data []byte) ([]byte, error) {
 var canonicalSubscriptionKeys = map[string]string{
 	"id": "id", "name": "name", "kind": "kind", "wireprotocol": "wireprotocol",
 	"baseurl": "baseurl", "apikey": "apikey", "accesstoken": "accesstoken",
+	"authtype": "authtype", "category": "authtype",
 	"extraheaders": "extraheaders", "models": "models", "enabled": "enabled",
 	"defaultmodel": "defaultmodel", "hascredential": "hascredential",
 	"credentialpreview": "credentialpreview",
@@ -433,6 +495,7 @@ func (p *SubscriptionPlan) UnmarshalJSON(data []byte) error {
 var canonicalModelKeys = map[string]string{
 	"id": "id", "displayname": "displayname", "planid": "planid", "planname": "planname",
 	"kind": "kind", "wireprotocol": "wireprotocol", "contextwindow": "contextwindow",
+	"authtype":         "authtype",
 	"supportsthinking": "supportsthinking", "isgroup": "isgroup",
 }
 

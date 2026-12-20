@@ -16,6 +16,7 @@ const (
 	settingsTabAppearance    = "appearance"
 	settingsTabFonts         = "fonts"
 	settingsTabSubscriptions = "subscriptions"
+	settingsTabAPIKeys       = "api-keys"
 	settingsTabAgents        = "agents"
 	settingsTabBackground    = "background"
 )
@@ -27,7 +28,8 @@ var settingsPages = []struct {
 }{
 	{ID: settingsTabAppearance, Label: "Appearance & Zoom"},
 	{ID: settingsTabFonts, Label: "Fonts"},
-	{ID: settingsTabSubscriptions, Label: "Subscriptions & Magpie"},
+	{ID: settingsTabSubscriptions, Label: "Subscriptions"},
+	{ID: settingsTabAPIKeys, Label: "API Keys"},
 	{ID: settingsTabAgents, Label: "Agents & ACP"},
 	{ID: settingsTabBackground, Label: "Background & Plugins"},
 }
@@ -74,6 +76,7 @@ func (m *Model) settingsView() {
 					m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
 					m.settingsPage(settingsTabFonts, m.settingsFontsPage)
 					m.settingsPage(settingsTabSubscriptions, m.settingsSubscriptionsPage)
+					m.settingsPage(settingsTabAPIKeys, m.settingsAPIKeysPage)
 					m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
 					m.settingsPage(settingsTabBackground, m.settingsBackgroundPage)
 				})
@@ -93,7 +96,7 @@ func (m *Model) settingsTabRow() {
 			id, label := page.ID, page.Label
 			m.pill(label, func() bool { return m.settingsTab.Get() == id }, func() {
 				m.settingsTab.Set(id)
-				if id == settingsTabSubscriptions || id == settingsTabAgents {
+				if id == settingsTabSubscriptions || id == settingsTabAPIKeys || id == settingsTabAgents {
 					m.refreshRegistry()
 				}
 			}).Label("Open the " + label + " settings page")
@@ -326,15 +329,15 @@ func (m *Model) settingsSubscriptionsPage() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range subscriptionVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.vendor.Get() == id }, func() {
-					m.registry.vendor.Set(id)
+				m.pill(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
+					m.registry.subVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
 		})
-		ui.TextInput(m.registry.baseURL).Placeholder("Base URL (blank uses the vendor default)").
+		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (blank uses the vendor default)").
 			Label("Subscription base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.apiKey).Placeholder("API key").
-			Label("Subscription API key").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.subToken).Placeholder("Token").
+			Label("Subscription token").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.pill("Save subscription", func() bool { return false }, func() {
 				m.act(func() error {
@@ -380,7 +383,61 @@ func (m *Model) settingsSubscriptionsPage() {
 			}
 			ui.Text(label).Style(m.bodyText(), s.TextColor(m.tok("textPrimary")))
 			m.modelsSection()
-			m.plansSection()
+			m.plansSection(m.subscriptionPlans(), "Subscription")
+		})
+	})
+}
+
+// settingsAPIKeysPage holds the API key form, the stored API key plans and
+// the WorkBee model selection.
+func (m *Model) settingsAPIKeysPage() {
+	ui.Dynamic(func() {
+		if m.registry.unsupported.Get() {
+			m.settingsHint(unsupportedNotice)
+		}
+	})
+	m.settingsHeading("Save an API key")
+	m.settingsCard("API key form", func() {
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, vendor := range apiKeyVendors {
+				id, title := vendor.ID, vendor.Title
+				m.pill(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
+					m.registry.keyVendor.Set(id)
+				}).Label("Use the " + title + " vendor")
+			}
+		})
+		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (blank uses the vendor default)").
+			Label("API key base URL").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.apiKey).Placeholder("API key").
+			Label("API key").Style(s.MinWidth(0))
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.pill("Save API key", func() bool { return false }, func() {
+				m.act(func() error {
+					m.saveAPIKey()
+					return nil
+				})
+			}).Label("Save the API key")
+			m.pill("Discover models", func() bool { return false }, func() {
+				m.act(func() error {
+					m.discoverModels()
+					return nil
+				})
+			}).Label("Discover the models of every plan")
+		})
+		m.settingsHint("An API key plan is stored under its own plan id, so it can sit beside a subscription for the same vendor.")
+	})
+	m.settingsNotice()
+	m.settingsHeading("WorkBee model")
+	m.settingsCard("WorkBee model", func() {
+		ui.Dynamic(func() {
+			current := m.registry.workbee.Get()
+			label := "No model selected yet"
+			if current != "" {
+				label = "WorkBee runs " + current
+			}
+			ui.Text(label).Style(m.bodyText(), s.TextColor(m.tok("textPrimary")))
+			m.modelsSection()
+			m.plansSection(m.apiKeyPlans(), "API key")
 		})
 	})
 }
@@ -389,7 +446,7 @@ func (m *Model) settingsSubscriptionsPage() {
 func (m *Model) modelsSection() {
 	models := m.registry.models.Get()
 	if len(models) == 0 {
-		m.settingsHint("No models discovered yet. Save a subscription and discover its models.")
+		m.settingsHint("No models discovered yet. Save a subscription or an API key and discover its models.")
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
@@ -399,9 +456,9 @@ func (m *Model) modelsSection() {
 				continue
 			}
 			title := model.Title()
-			subtitle := id
+			subtitle := id + "  ·  " + authTypeLabel(model.ResolvedAuthType())
 			if model.PlanName != "" {
-				subtitle = id + "  ·  " + model.PlanName
+				subtitle += "  ·  " + model.PlanName
 			}
 			row := ui.Row().Label("Model "+id).Style(
 				s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Cursor(s.CursorPointer),
@@ -422,8 +479,7 @@ func (m *Model) modelsSection() {
 }
 
 // plansSection lists the stored plans, each with a remove action.
-func (m *Model) plansSection() {
-	plans := m.registry.plans.Get()
+func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 	if len(plans) == 0 {
 		return
 	}
@@ -435,12 +491,23 @@ func (m *Model) plansSection() {
 			}
 			row := ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(planTitle(plan)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
+				if plan.CredentialPreview != "" {
+					ui.Text(plan.CredentialPreview).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				}
 				ui.Text(plan.Kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-				m.pill("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " subscription")
+				m.pill("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
-			row.Label("Subscription " + id)
+			row.Label(noun + " " + id)
 		}
 	})
+}
+
+// authTypeLabel names a plan classification for a model row subtitle.
+func authTypeLabel(authType string) string {
+	if authType == daemonlink.AuthTypeSubscription {
+		return "Subscription"
+	}
+	return "API Key"
 }
 
 // planTitle names a stored plan, falling back to its identifier.

@@ -42,6 +42,23 @@ const (
 	SubscriptionCustom SubscriptionKind = "custom"
 )
 
+// SubscriptionAuthType separates a subscription or gateway credential (a
+// token plan such as Magpie or GitHub Copilot) from a direct vendor API key
+// (OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek or a custom endpoint key).
+// The zero value is not a classification: normalization infers it from the
+// plan kind and credential shape, which keeps documents written before this
+// field existed working unchanged.
+type SubscriptionAuthType string
+
+// The subscription auth types a plan may carry.
+const (
+	// AuthTypeSubscription marks a subscription, token plan or gateway
+	// credential.
+	AuthTypeSubscription SubscriptionAuthType = "subscription"
+	// AuthTypeAPIKey marks a direct vendor API key.
+	AuthTypeAPIKey SubscriptionAuthType = "api_key"
+)
+
 // Default endpoints of the hosted subscription kinds. Magpie and custom plans
 // have no default and must carry their base URL.
 const (
@@ -83,6 +100,11 @@ type SubscriptionPlan struct {
 	Name string
 	// Kind selects the vendor defaults for the endpoint and wire protocol.
 	Kind SubscriptionKind
+	// AuthType separates a subscription or gateway credential from a direct
+	// vendor API key. The zero value is inferred during normalization: Magpie
+	// and Copilot plans and access-token-only plans are subscriptions, every
+	// other kind is an API key.
+	AuthType SubscriptionAuthType
 	// WireProtocol overrides the protocol derived from Kind. One of
 	// ProviderOpenAI, ProviderAnthropic or ProviderGemini.
 	WireProtocol Provider
@@ -115,9 +137,11 @@ type ModelDescriptor struct {
 	// PlanID and PlanName identify the owning subscription.
 	PlanID   string
 	PlanName string
-	// Kind and WireProtocol are the owning subscription's vendor and protocol.
+	// Kind, WireProtocol and AuthType are the owning subscription's vendor,
+	// protocol and subscription-or-API-key classification.
 	Kind         SubscriptionKind
 	WireProtocol Provider
+	AuthType     SubscriptionAuthType
 	// ContextWindow is the advertised context size in tokens. Zero means the
 	// provider did not advertise one.
 	ContextWindow int
@@ -176,6 +200,14 @@ func (p SubscriptionPlan) normalized() (SubscriptionPlan, error) {
 	if plan.credential() == "" && plan.Kind != SubscriptionCustom {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: apiKey or accessToken is required for %s", ErrInvalidSubscription, plan.ID, plan.Kind)
 	}
+	plan.AuthType = parseSubscriptionAuthType(string(plan.AuthType))
+	switch plan.AuthType {
+	case "":
+		plan.AuthType = inferSubscriptionAuthType(plan.Kind, plan.APIKey, plan.AccessToken)
+	case AuthTypeSubscription, AuthTypeAPIKey:
+	default:
+		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported auth type %q", ErrInvalidSubscription, plan.ID, plan.AuthType)
+	}
 	plan.DefaultModel = strings.TrimSpace(plan.DefaultModel)
 
 	models := make([]ModelDescriptor, 0, len(plan.Models))
@@ -210,6 +242,7 @@ func (p SubscriptionPlan) normalizeModel(model ModelDescriptor) (ModelDescriptor
 	descriptor.PlanName = p.Name
 	descriptor.Kind = p.Kind
 	descriptor.WireProtocol = p.WireProtocol
+	descriptor.AuthType = p.AuthType
 	descriptor.IsGroup = descriptor.IsGroup || IsGroupModelID(descriptor.ID)
 	if descriptor.ContextWindow < 0 {
 		descriptor.ContextWindow = 0
@@ -599,6 +632,7 @@ func mergeDiscoveredModels(plan SubscriptionPlan, discovered []ModelDescriptor) 
 		descriptor.PlanName = plan.Name
 		descriptor.Kind = plan.Kind
 		descriptor.WireProtocol = plan.WireProtocol
+		descriptor.AuthType = plan.AuthType
 		descriptor.IsGroup = descriptor.IsGroup || IsGroupModelID(descriptor.ID)
 		position, ok := index[descriptor.ID]
 		if !ok {
@@ -618,6 +652,7 @@ func mergeDiscoveredModels(plan SubscriptionPlan, discovered []ModelDescriptor) 
 		}
 		merged.SupportsThinking = merged.SupportsThinking || descriptor.SupportsThinking
 		merged.IsGroup = merged.IsGroup || descriptor.IsGroup
+		merged.AuthType = plan.AuthType
 		out[position] = merged
 	}
 	return out
@@ -805,6 +840,7 @@ func parsePlanObject(raw []byte) (SubscriptionPlan, error) {
 		BaseURL:      fields.text("baseUrl", "url", "endpoint"),
 		APIKey:       fields.text("apiKey", "key"),
 		AccessToken:  fields.text("accessToken", "token", "bearerToken"),
+		AuthType:     parseSubscriptionAuthType(fields.text("authType", "auth_type", "category")),
 		ExtraHeaders: fields.header("extraHeaders", "headers"),
 		Models:       models,
 		Enabled:      fields.enabled(),
@@ -820,6 +856,10 @@ func parseMagpieConfig(fields objectFields) (SubscriptionPlan, error) {
 		return SubscriptionPlan{}, err
 	}
 	baseURL := fields.text("baseUrl", "url", "endpoint", "gateway")
+	authType := parseSubscriptionAuthType(fields.text("authType", "auth_type", "category"))
+	if authType == "" {
+		authType = AuthTypeSubscription
+	}
 	plan := SubscriptionPlan{
 		ID:           fields.text("id", "planId"),
 		Name:         fields.text("name", "title"),
@@ -828,6 +868,7 @@ func parseMagpieConfig(fields objectFields) (SubscriptionPlan, error) {
 		BaseURL:      baseURL,
 		APIKey:       fields.text("apiKey", "key"),
 		AccessToken:  fields.text("accessToken", "token", "bearerToken"),
+		AuthType:     authType,
 		ExtraHeaders: fields.header("extraHeaders", "headers"),
 		Models:       models,
 		Enabled:      fields.enabled(),
@@ -865,6 +906,26 @@ func parseSubscriptionKind(value string) SubscriptionKind {
 		return SubscriptionCopilot
 	}
 	return SubscriptionKind(normalized)
+}
+
+// parseSubscriptionAuthType normalizes an auth type spelling. An unknown value
+// is returned as written (trimmed and lowered) so plan validation can refuse
+// it instead of silently reclassifying the plan.
+func parseSubscriptionAuthType(value string) SubscriptionAuthType {
+	return SubscriptionAuthType(strings.ToLower(strings.TrimSpace(value)))
+}
+
+// inferSubscriptionAuthType classifies a plan that names no auth type: Magpie
+// and Copilot are subscriptions, as is any plan carrying only an access token;
+// every other kind carries a direct vendor API key.
+func inferSubscriptionAuthType(kind SubscriptionKind, apiKey, accessToken string) SubscriptionAuthType {
+	if kind == SubscriptionMagpie || kind == SubscriptionCopilot {
+		return AuthTypeSubscription
+	}
+	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
+		return AuthTypeSubscription
+	}
+	return AuthTypeAPIKey
 }
 
 // parseWireProtocol normalizes a wire protocol name.

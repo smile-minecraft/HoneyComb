@@ -600,3 +600,169 @@ func TestConcurrentSubscriptionUpsertHasNoLostUpdates(t *testing.T) {
 		t.Fatalf("stored %d plans after %d concurrent upserts, want %d (lost update detected)", len(plans), workers, workers)
 	}
 }
+
+// TestSubscriptionAuthTypeClassification pins the subscription-or-API-key
+// classification of subscriptions.upsert: inference for plans that name no
+// auth type, explicit values, coexistence of same-kind plans under different
+// ids, preservation on an update that names none, and refusal of an unknown
+// value.
+func TestSubscriptionAuthTypeClassification(t *testing.T) {
+	started := startTestDaemon(t, nil)
+
+	var openai client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "openai", Kind: client.SubscriptionKindOpenAI, APIKey: testAPIKey,
+		Models: []client.ModelInfo{{ID: "gpt-4o"}},
+	}, &openai)
+	if openai.AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("openai upsert AuthType = %q, want api_key inferred from kind", openai.AuthType)
+	}
+	if len(openai.Models) != 1 || openai.Models[0].AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("openai models = %+v, want the model classified api_key", openai.Models)
+	}
+
+	var openaiKey client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "openai-api-key", Kind: client.SubscriptionKindOpenAI, APIKey: testAPIKey,
+		AuthType: client.SubscriptionAuthTypeAPIKey, Models: []client.ModelInfo{{ID: "gpt-4o"}},
+	}, &openaiKey)
+	if openaiKey.AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("openai-api-key upsert AuthType = %q, want api_key", openaiKey.AuthType)
+	}
+
+	var openaiSub client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "openai-subscription", Kind: client.SubscriptionKindOpenAI, APIKey: testAPIKey,
+		AuthType: client.SubscriptionAuthTypeSubscription, Models: []client.ModelInfo{{ID: "gpt-4o"}},
+	}, &openaiSub)
+	if openaiSub.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("openai-subscription upsert AuthType = %q, want subscription", openaiSub.AuthType)
+	}
+
+	var magpie client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "magpie-main", Kind: client.SubscriptionKindMagpie, BaseURL: "https://magpie.example/v1", APIKey: testAPIKey,
+	}, &magpie)
+	if magpie.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("magpie upsert AuthType = %q, want subscription inferred from kind", magpie.AuthType)
+	}
+
+	var copilot client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "copilot-main", Kind: client.SubscriptionKindCopilot, AccessToken: testAPIKey,
+	}, &copilot)
+	if copilot.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("copilot upsert AuthType = %q, want subscription inferred from kind", copilot.AuthType)
+	}
+
+	var plans []client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsList, nil, &plans)
+	if len(plans) != 5 {
+		t.Fatalf("subscriptions.list = %+v, want the five plans stored side by side", plans)
+	}
+	for id, want := range map[string]string{
+		"openai":              client.SubscriptionAuthTypeAPIKey,
+		"openai-api-key":      client.SubscriptionAuthTypeAPIKey,
+		"openai-subscription": client.SubscriptionAuthTypeSubscription,
+	} {
+		plan, ok := subscriptionByID(plans, id)
+		if !ok || plan.AuthType != want {
+			t.Errorf("stored plan %q = %+v, want AuthType %q", id, plan, want)
+		}
+	}
+
+	var renamed client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "openai-subscription", Kind: client.SubscriptionKindOpenAI, Name: "OpenAI Subscription Renamed",
+	}, &renamed)
+	if renamed.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("renamed upsert AuthType = %q, want the stored subscription kept", renamed.AuthType)
+	}
+
+	if _, err := started.client.Call(testContext(t), client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
+		ID: "bad-auth", Kind: client.SubscriptionKindOpenAI, APIKey: testAPIKey, AuthType: "oauth",
+	}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("upsert with authType oauth error = %v, want invalid params", err)
+	}
+}
+
+// TestSubscriptionImportAuthTypeDocuments pins the auth type spellings an
+// imported document may carry and the Magpie configuration default.
+func TestSubscriptionImportAuthTypeDocuments(t *testing.T) {
+	started := startTestDaemon(t, nil)
+
+	var sub []client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsImport, map[string]string{
+		"rawJson": `{"id":"imported-sub","kind":"openai","apiKey":"` + testAPIKey + `","authType":"subscription","models":["gpt-4o"]}`,
+	}, &sub)
+	plan, ok := subscriptionByID(sub, "imported-sub")
+	if !ok || plan.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("imported subscription = %+v, want AuthType subscription", plan)
+	}
+
+	var cat []client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsImport, map[string]string{
+		"rawJson": `{"id":"imported-key","kind":"openai","apiKey":"` + testAPIKey + `","category":"api_key","models":["gpt-4o"]}`,
+	}, &cat)
+	plan, ok = subscriptionByID(cat, "imported-key")
+	if !ok || plan.AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("imported category plan = %+v, want AuthType api_key", plan)
+	}
+
+	var gateway []client.SubscriptionPlanInfo
+	call(t, started, client.MethodSubscriptionsImport, map[string]string{
+		"rawJson": `{"baseUrl":"https://magpie.example/base","apiKey":"` + testAPIKey + `","models":["group/workbee"]}`,
+	}, &gateway)
+	plan, ok = subscriptionByID(gateway, "magpie-magpie.example")
+	if !ok || plan.AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("imported magpie configuration = %+v, want AuthType subscription", plan)
+	}
+	if len(plan.Models) != 1 || plan.Models[0].AuthType != client.SubscriptionAuthTypeSubscription {
+		t.Fatalf("magpie models = %+v, want the model classified subscription", plan.Models)
+	}
+
+	if _, err := started.client.Call(testContext(t), client.MethodSubscriptionsImport, map[string]string{
+		"rawJson": `{"id":"bad-auth","kind":"openai","apiKey":"` + testAPIKey + `","authType":"oauth","models":["gpt-4o"]}`,
+	}); err == nil {
+		t.Fatal("import with authType oauth succeeded, want refusal")
+	}
+}
+
+// TestSubscriptionPlanInfoDerivesAuthTypeForLegacyPlans pins that a plan
+// persisted before the authType field existed (no normalization on load)
+// still reports its inferred classification on every read model.
+func TestSubscriptionPlanInfoDerivesAuthTypeForLegacyPlans(t *testing.T) {
+	legacyKey := storedSubscriptionPlan{
+		ID: "legacy-key", Kind: subscriptionKindOpenAI, BaseURL: "https://api.openai.com/v1",
+		APIKey: testAPIKey, Enabled: true,
+	}
+	if got := subscriptionPlanInfo(legacyKey).AuthType; got != subscriptionAuthTypeAPIKey {
+		t.Errorf("legacy api key plan AuthType = %q, want api_key", got)
+	}
+	legacyGateway := storedSubscriptionPlan{
+		ID: "legacy-gateway", Kind: subscriptionKindMagpie, BaseURL: "https://magpie.example/v1",
+		APIKey: testAPIKey, Enabled: true,
+	}
+	if got := subscriptionPlanInfo(legacyGateway).AuthType; got != subscriptionAuthTypeSubscription {
+		t.Errorf("legacy magpie plan AuthType = %q, want subscription", got)
+	}
+	model := subscriptionModelInfo(legacyGateway, storedModelDescriptor{ID: "group/workbee"})
+	if model.AuthType != subscriptionAuthTypeSubscription {
+		t.Errorf("legacy magpie model AuthType = %q, want subscription", model.AuthType)
+	}
+
+	normalized, err := normalizeSubscriptionPlan(storedSubscriptionPlan{
+		ID: "explicit", Kind: subscriptionKindOpenAI, APIKey: testAPIKey, AuthType: " Subscription ", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("normalize explicit authType: %v", err)
+	}
+	if normalized.AuthType != subscriptionAuthTypeSubscription {
+		t.Errorf("normalized AuthType = %q, want subscription", normalized.AuthType)
+	}
+	if _, err := normalizeSubscriptionPlan(storedSubscriptionPlan{
+		ID: "bad", Kind: subscriptionKindOpenAI, APIKey: testAPIKey, AuthType: "oauth", Enabled: true,
+	}); err == nil {
+		t.Error("normalize with authType oauth succeeded, want refusal")
+	}
+}

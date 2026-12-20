@@ -1075,3 +1075,133 @@ func TestSubscriptionCatalogReviewRegressions(t *testing.T) {
 		t.Fatalf("multi-value ExtraHeaders = %v, want both values preserved", hdrs)
 	}
 }
+
+// TestSubscriptionPlanAuthType pins the subscription-or-API-key classification:
+// an explicit auth type wins, an unknown one is refused, and a plan that names
+// none is inferred from its kind and credential shape, so plans written before
+// the field existed keep classifying the same way.
+func TestSubscriptionPlanAuthType(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		plan SubscriptionPlan
+		want SubscriptionAuthType
+	}{
+		{"openai api key", SubscriptionPlan{ID: "openai-main", Kind: SubscriptionOpenAI, APIKey: "sk-test"}, AuthTypeAPIKey},
+		{"anthropic api key", SubscriptionPlan{ID: "anthropic-main", Kind: SubscriptionAnthropic, APIKey: "sk-ant"}, AuthTypeAPIKey},
+		{"gemini api key", SubscriptionPlan{ID: "gemini-main", Kind: SubscriptionGemini, APIKey: "gem-key"}, AuthTypeAPIKey},
+		{"openrouter api key", SubscriptionPlan{ID: "openrouter-main", Kind: SubscriptionOpenRouter, APIKey: "or-key"}, AuthTypeAPIKey},
+		{"deepseek api key", SubscriptionPlan{ID: "deepseek-main", Kind: SubscriptionDeepSeek, APIKey: "ds-key"}, AuthTypeAPIKey},
+		{"custom api key", SubscriptionPlan{ID: "custom-local", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:8080/v1", APIKey: "local-key"}, AuthTypeAPIKey},
+		{"magpie gateway", SubscriptionPlan{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "magpie-key"}, AuthTypeSubscription},
+		{"copilot token", SubscriptionPlan{ID: "copilot-main", Kind: SubscriptionCopilot, AccessToken: "gho-test"}, AuthTypeSubscription},
+		{"access token only", SubscriptionPlan{ID: "token-plan", Kind: SubscriptionOpenAI, AccessToken: "token"}, AuthTypeSubscription},
+		{"explicit subscription beats kind", SubscriptionPlan{ID: "openai-plan", Kind: SubscriptionOpenAI, APIKey: "sk-test", AuthType: AuthTypeSubscription}, AuthTypeSubscription},
+		{"explicit api key is normalized", SubscriptionPlan{ID: "magpie-key", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "k", AuthType: SubscriptionAuthType(" API_KEY ")}, AuthTypeAPIKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			catalog := NewSubscriptionCatalog()
+			plan := tc.plan
+			plan.Enabled = true
+			plan.Models = []ModelDescriptor{{ID: "test-model"}}
+			if err := catalog.Upsert(plan); err != nil {
+				t.Fatalf("Upsert: %v", err)
+			}
+			stored, ok := catalog.Plan(plan.ID)
+			if !ok {
+				t.Fatalf("stored plan %q not found", plan.ID)
+			}
+			if stored.AuthType != tc.want {
+				t.Errorf("plan AuthType = %q, want %q", stored.AuthType, tc.want)
+			}
+			models := catalog.Models()
+			if len(models) != 1 || models[0].AuthType != tc.want {
+				t.Errorf("models = %+v, want the single model classified %q from its plan", models, tc.want)
+			}
+		})
+	}
+
+	bad := SubscriptionPlan{ID: "bad-auth", Kind: SubscriptionOpenAI, APIKey: "sk-test", AuthType: SubscriptionAuthType("oauth")}
+	requireInvalidSubscription(t, bad.Validate(), "auth type")
+	if err := NewSubscriptionCatalog().Upsert(bad); !errors.Is(err, ErrInvalidSubscription) {
+		t.Errorf("Upsert with authType oauth error = %v, want ErrInvalidSubscription", err)
+	}
+}
+
+// TestSubscriptionCatalogImportJSONAuthType pins the auth type spellings an
+// imported document may carry (authType, auth_type and category), the Magpie
+// default, and inference for documents that name none.
+func TestSubscriptionCatalogImportJSONAuthType(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		document string
+		wantID   string
+		want     SubscriptionAuthType
+	}{
+		{"authType field", `{"id":"openai-main","kind":"openai","apiKey":"sk","authType":"api_key","models":["gpt-4o"]}`, "openai-main", AuthTypeAPIKey},
+		{"auth_type spelling", `{"id":"token-plan","kind":"openai","accessToken":"tok","auth_type":"subscription","models":["gpt-4o"]}`, "token-plan", AuthTypeSubscription},
+		{"category field", `{"id":"cat-plan","kind":"anthropic","apiKey":"sk","category":"subscription","models":["claude-sonnet"]}`, "cat-plan", AuthTypeSubscription},
+		{"no auth type infers api key", `{"id":"openai-legacy","kind":"openai","apiKey":"sk","models":["gpt-4o"]}`, "openai-legacy", AuthTypeAPIKey},
+		{"magpie config defaults subscription", `{"baseUrl":"https://magpie.example/v1","apiKey":"k","models":["group/auto"]}`, "", AuthTypeSubscription},
+		{"magpie config explicit auth type", `{"id":"magpie-key","baseUrl":"https://magpie.example/v1","apiKey":"k","authType":"api_key","models":["group/auto"]}`, "magpie-key", AuthTypeAPIKey},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			catalog := NewSubscriptionCatalog()
+			imported, err := catalog.ImportJSON([]byte(tc.document))
+			if err != nil {
+				t.Fatalf("ImportJSON: %v", err)
+			}
+			if len(imported) != 1 {
+				t.Fatalf("imported = %d plans, want 1", len(imported))
+			}
+			plan := imported[0]
+			if tc.wantID != "" {
+				plan, _ = catalog.Plan(tc.wantID)
+			}
+			if plan.AuthType != tc.want {
+				t.Errorf("imported AuthType = %q, want %q", plan.AuthType, tc.want)
+			}
+			models := catalog.Models()
+			if len(models) != 1 || models[0].AuthType != tc.want {
+				t.Errorf("models = %+v, want the single model classified %q", models, tc.want)
+			}
+		})
+	}
+
+	catalog := NewSubscriptionCatalog()
+	if _, err := catalog.ImportJSON([]byte(`{"id":"bad-auth","kind":"openai","apiKey":"sk","authType":"oauth","models":["gpt-4o"]}`)); !errors.Is(err, ErrInvalidSubscription) {
+		t.Errorf("ImportJSON with authType oauth error = %v, want ErrInvalidSubscription", err)
+	}
+}
+
+// TestSubscriptionCatalogDiscoverModelsCarriesAuthType pins that models found
+// through discovery carry the classification of the plan that served them.
+func TestSubscriptionCatalogDiscoverModelsCarriesAuthType(t *testing.T) {
+	t.Parallel()
+
+	fake := newModelListServer(t, "/v1/models", http.StatusOK, `{"object":"list","data":[{"id":"gpt-4o-mini","object":"model"}]}`)
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openai-main",
+		Kind:    SubscriptionOpenAI,
+		BaseURL: fake.server.URL,
+		APIKey:  "sk-test",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	discovered, err := catalog.DiscoverModels(context.Background(), "openai-main", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	if len(discovered) != 1 || discovered[0].AuthType != AuthTypeAPIKey {
+		t.Fatalf("discovered = %+v, want the single model classified api_key", discovered)
+	}
+}
