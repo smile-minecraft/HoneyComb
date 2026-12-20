@@ -143,8 +143,10 @@ type Daemon struct {
 	genuiRouter *orchestrator.SessionActionRouter
 	// log receives the daemon's structured warning lines and conflictsLogged
 	// counts the index conflicts already reported, so a second look never
-	// repeats a line an operator has read.
+	// repeats a line an operator has read. Every GenUI handler reports on its own
+	// connection, so logMu covers both the counter and the writes.
 	log             io.Writer
+	logMu           sync.Mutex
 	conflictsLogged int
 	// firewall and virtualMCP are the capability broker pieces the runtime
 	// carries, so the GenUI presentation tools are reachable through the same

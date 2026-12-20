@@ -343,6 +343,50 @@ func TestEscalationDecisionsOnAnUnknownCardFailLoudly(t *testing.T) {
 	}
 }
 
+// TestEscalationCardIDsCarryABootComponent pins that a card id names the tree
+// that minted it. An approval id stored in a GenUI artifact outlives the process
+// that rendered it, so two trees - two boots of the same daemon - must not mint
+// the same id for their first card, or a stale artifact would name a card it never
+// described.
+func TestEscalationCardIDsCarryABootComponent(t *testing.T) {
+	ctx := testContext(t)
+	first := newTestEnv(t, nil)
+	second := newTestEnv(t, nil)
+
+	firstCard, err := first.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() of the first tree = %v", err)
+	}
+	secondCard, err := second.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() of the second tree = %v", err)
+	}
+	if firstCard.CardID == secondCard.CardID {
+		t.Fatalf("both trees named their first card %q, want ids a restart cannot collide on", firstCard.CardID)
+	}
+	if !strings.HasPrefix(firstCard.CardID, "card-") || !strings.HasSuffix(firstCard.CardID, "-1") {
+		t.Fatalf("card id = %q, want card-<boot>-<sequence>", firstCard.CardID)
+	}
+	bootComponent := strings.TrimSuffix(strings.TrimPrefix(firstCard.CardID, "card-"), "-1")
+	if bootComponent == "" {
+		t.Fatalf("card id = %q, want a boot component between card- and the sequence", firstCard.CardID)
+	}
+
+	// Inside one tree the ids still differ by their sequence, so two cards of one
+	// boot never share an id either.
+	other, err := first.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() of the second card = %v", err)
+	}
+	if other.CardID == firstCard.CardID {
+		t.Fatalf("two cards of one tree share the id %q", other.CardID)
+	}
+	otherBoot := strings.TrimSuffix(strings.TrimPrefix(other.CardID, "card-"), "-2")
+	if otherBoot != bootComponent {
+		t.Fatalf("card ids of one tree = %q and %q, want the same boot component", firstCard.CardID, other.CardID)
+	}
+}
+
 // TestApproveEscalationIsRefusedWhileTheKillSwitchIsEngaged pins that a stopped
 // workspace does not dispatch an approved plan, and that the card stays pending
 // so the decision can be made once the workspace is running again.

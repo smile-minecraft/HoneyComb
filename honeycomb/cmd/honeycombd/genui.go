@@ -17,11 +17,12 @@ import (
 )
 
 // eventGenUIAudit is the event type the host appends when the session action
-// router settles a GenUI action on its own behalf: an approval decision no
-// escalation card answered, a client side navigation, or the terminal outcome of
-// an asynchronously delivered reply. The runtime publishes its own
-// genui.action.resolved event, so the router never publishes a second one for the
-// same request and the audit record is the host's own trail instead.
+// router settles a GenUI action on its own behalf: a refused approval decision, a
+// client side navigation, or the terminal outcome of an approval decision or a
+// reply it queued. The audit record is the host's own trail; the client sees the
+// action itself through two genui.action.resolved events of the same requestId,
+// the queued one the runtime publishes inside HandleAction and the terminal one
+// the router publishes once the queued work finished.
 const eventGenUIAudit = "genui.action.audit"
 
 // genuiPublisher forwards the GenUI transport events of the runtime into the
@@ -76,7 +77,14 @@ func newGenUIRuntime(dataDir string, now func() time.Time, events *gateway.Memor
 // conflictsLogged counts the reported entries: the runtime keeps the most recent
 // conflicts when its bounded list wraps, so a shorter list means it wrapped and
 // the report starts over.
+//
+// Every GenUI handler calls this on its own connection, so the log is shared
+// state: logMu covers both the counter and the writes, which keeps the reported
+// entries gap-free and keeps one handler from writing into the log while another
+// is writing a line.
 func (d *Daemon) logIndexConflicts() {
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
 	if d.genui == nil || d.log == nil {
 		return
 	}
@@ -154,13 +162,16 @@ func (d *Daemon) handleGenUISnapshot(ctx context.Context, params json.RawMessage
 	if err := req.Validate(); err != nil {
 		return nil, invalidParams("%v", err)
 	}
-	snapshot, err := d.genui.Snapshot(ctx, strings.TrimSpace(req.ProjectID), strings.TrimSpace(req.SessionID))
-	if err != nil {
-		return nil, genuiError(err)
-	}
+	// The cursor is read before the snapshot, not after: an event that lands
+	// between the two is then replayed to the client, which the client can
+	// deduplicate, instead of being skipped, which no client can recover.
 	lastSeq, err := d.local.EventLastSeq(ctx)
 	if err != nil {
 		return nil, internalError(err)
+	}
+	snapshot, err := d.genui.Snapshot(ctx, strings.TrimSpace(req.ProjectID), strings.TrimSpace(req.SessionID))
+	if err != nil {
+		return nil, genuiError(err)
 	}
 	snapshot.BootID = d.events.BootID()
 	snapshot.LastSeq = lastSeq

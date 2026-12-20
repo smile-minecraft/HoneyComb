@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -489,49 +490,164 @@ func TestCursorGuardFollowsTheProtocolBootRule(t *testing.T) {
 	}
 }
 
-// bootStreamServer serves one websocket stream whose events carry a boot id a
-// test chooses, so the local and remote transports can be shown to notice a
-// daemon restart in the middle of a live stream.
+// bootStreamServer serves one daemon of the event stream tests: the websocket
+// stream of the boot it is in, and the liveness probe that names that boot. A test
+// drives a restart through it, either by handing the events of the new boot to the
+// live connection, or by dropping the connection so the client reconnects holding
+// the cursor of the boot that is gone.
 type bootStreamServer struct {
-	boots    []string
 	mu       sync.Mutex
+	boot     string
+	events   []Event
+	conn     *websocket.Conn
 	lastSeqs []string
+	probes   int
 }
 
-// ServeHTTP streams the events of the first boot, then those of the next one.
+// servePing answers the liveness probe with the boot the server is in.
+func (s *bootStreamServer) servePing(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	boot := s.boot
+	s.probes++
+	s.mu.Unlock()
+	var request struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if len(request.ID) == 0 {
+		request.ID = json.RawMessage("null")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": JSONRPCVersion,
+		"id":      request.ID,
+		"result":  map[string]any{"ok": true, "bootId": boot},
+	})
+}
+
+// ServeHTTP streams the events of the current boot whose sequence number follows
+// last_seq and then keeps the connection open.
 func (s *bootStreamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/ws" {
+	switch r.URL.Path {
+	case "/rpc":
+		s.servePing(w, r)
+		return
+	case "/ws":
+	default:
 		http.NotFound(w, r)
 		return
 	}
-	lastSeq := r.URL.Query().Get("last_seq")
+	raw := r.URL.Query().Get("last_seq")
+	lastSeq, err := strconv.ParseInt(raw, 10, 64)
+	if raw == "" {
+		lastSeq, err = 0, nil
+	}
+	if err != nil {
+		http.Error(w, "bad last_seq", http.StatusBadRequest)
+		return
+	}
 	s.mu.Lock()
-	s.lastSeqs = append(s.lastSeqs, lastSeq)
+	s.lastSeqs = append(s.lastSeqs, raw)
 	s.mu.Unlock()
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
-	for _, bootID := range s.boots {
-		for seq := int64(1); seq <= 2; seq++ {
-			data, jerr := json.Marshal(Event{Seq: seq, BootID: bootID, Type: "genui.artifact.upserted", Timestamp: testTime})
-			if jerr != nil {
-				return
-			}
-			if err := conn.Write(r.Context(), websocket.MessageText, data); err != nil {
-				return
-			}
+	s.mu.Lock()
+	s.conn = conn
+	events := append([]Event(nil), s.events...)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.conn == conn {
+			s.conn = nil
 		}
+		s.mu.Unlock()
+		conn.CloseNow()
+	}()
+	if err := writeBootEvents(r.Context(), conn, events, lastSeq); err != nil {
+		return
 	}
 	<-r.Context().Done()
+	return
+}
+
+// writeBootEvents writes the events of one boot whose sequence number is above
+// lastSeq.
+func writeBootEvents(ctx context.Context, conn *websocket.Conn, events []Event, lastSeq int64) error {
+	for _, ev := range events {
+		if ev.Seq <= lastSeq {
+			continue
+		}
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// handOverBoot moves the server to another boot and streams the events of that boot
+// on the live connection as well: the daemon restarted behind an open stream, so
+// its first events arrive under the boot id the cursor does not belong to.
+func (s *bootStreamServer) handOverBoot(boot string, events []Event) error {
+	s.mu.Lock()
+	s.boot = boot
+	s.events = append([]Event(nil), events...)
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return writeBootEvents(context.Background(), conn, events, 0)
+}
+
+// restart moves the server to another boot: the events of the new boot replace the
+// old ones and the live connection is closed, so the client reconnects holding the
+// cursor of the boot that is gone and asks the resumed stream for it.
+func (s *bootStreamServer) restart(boot string, events []Event) {
+	s.mu.Lock()
+	s.boot = boot
+	s.events = append([]Event(nil), events...)
+	conn := s.conn
+	s.conn = nil
+	s.mu.Unlock()
+	if conn != nil {
+		// The old boot is gone: the connection is dropped, not closed politely,
+		// so the restart does not wait for a handshake the client may never answer.
+		conn.CloseNow()
+	}
+}
+
+// seen reports what the server observed: the last_seq of every connection it
+// accepted and how many liveness probes it answered.
+func (s *bootStreamServer) seen() ([]string, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.lastSeqs...), s.probes
+}
+
+// bootEvents builds one boot's worth of events, one per sequence number.
+func bootEvents(bootID string, first, last int64) []Event {
+	events := make([]Event, 0, last-first+1)
+	for seq := first; seq <= last; seq++ {
+		events = append(events, Event{Seq: seq, BootID: bootID, Type: "genui.artifact.upserted", Timestamp: testTime})
+	}
+	return events
 }
 
 // TestRemoteClientReportsTheBootChangeOfALiveStream drives the remote transport
-// through a daemon restart in the middle of one stream: the cursor is rewound
-// and every event of the new boot is delivered instead of skipped.
+// through a daemon restart behind a live connection: the events of the new boot
+// arrive under its new boot id, the client drops that connection, and it dials
+// again from last_seq=0 so the new boot replays from its first event.
 func TestRemoteClientReportsTheBootChangeOfALiveStream(t *testing.T) {
-	fake := &bootStreamServer{boots: []string{"boot_a", "boot_b"}}
+	fake := &bootStreamServer{boot: "boot_a", events: bootEvents("boot_a", 1, 2)}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	client, err := NewRemoteClient(RemoteConfig{
@@ -552,14 +668,22 @@ func TestRemoteClientReportsTheBootChangeOfALiveStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Subscribe() error = %v", err)
 	}
-	want := []struct {
-		seq    int64
-		bootID string
-	}{{1, "boot_a"}, {2, "boot_a"}, {1, "boot_b"}, {2, "boot_b"}}
-	for _, w := range want {
+	for _, seq := range []int64{1, 2} {
 		ev := waitEvent(t, stream)
-		if ev.Seq != w.seq || ev.BootID != w.bootID {
-			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot %q)", ev.Seq, ev.BootID, w.seq, w.bootID)
+		if ev.Seq != seq || ev.BootID != "boot_a" {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot boot_a)", ev.Seq, ev.BootID, seq)
+		}
+	}
+
+	// The daemon comes back as boot_b and its first events reach the connection
+	// that still carries the cursor of boot_a.
+	if err := fake.handOverBoot("boot_b", bootEvents("boot_b", 1, 2)); err != nil {
+		t.Fatalf("handOverBoot() error = %v", err)
+	}
+	for _, seq := range []int64{1, 2} {
+		ev := waitEvent(t, stream)
+		if ev.Seq != seq || ev.BootID != "boot_b" {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot boot_b)", ev.Seq, ev.BootID, seq)
 		}
 	}
 	select {
@@ -576,18 +700,84 @@ func TestRemoteClientReportsTheBootChangeOfALiveStream(t *testing.T) {
 	if client.BootID() != "boot_b" {
 		t.Fatalf("BootID() = %q, want boot_b", client.BootID())
 	}
-	fake.mu.Lock()
-	seqs := append([]string(nil), fake.lastSeqs...)
-	fake.mu.Unlock()
-	if len(seqs) != 1 || seqs[0] != "0" {
-		t.Fatalf("last_seq values = %v, want one connection resumed from 0", seqs)
+	seqs, _ := fake.seen()
+	if len(seqs) != 2 || seqs[0] != "0" || seqs[1] != "0" {
+		t.Fatalf("last_seq values = %v, want the dial and the redial both resumed from 0", seqs)
+	}
+}
+
+// TestRemoteClientRedialsTheNewBootFromZero pins the one case a live connection
+// cannot carry: the client holds the cursor 100 of boot_a while the daemon
+// restarts into boot_b, which has published only 5 events. Resuming that cursor
+// would skip all five, so the client asks which boot the stream belongs to,
+// rewinds, and reconnects from last_seq=0 to receive 1..5.
+func TestRemoteClientRedialsTheNewBootFromZero(t *testing.T) {
+	fake := &bootStreamServer{boot: "boot_a", events: bootEvents("boot_a", 100, 100)}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	resets := make(chan CursorReset, 4)
+	client.SetCursorResetHandler(func(reset CursorReset) { resets <- reset })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	ev := waitEvent(t, stream)
+	if ev.Seq != 100 || ev.BootID != "boot_a" {
+		t.Fatalf("streamed event = (seq %d, boot %q), want (seq 100, boot boot_a)", ev.Seq, ev.BootID)
+	}
+	if client.LastSeq() != 100 {
+		t.Fatalf("LastSeq() = %d, want 100", client.LastSeq())
+	}
+
+	// The daemon restarts: boot_b has published five events and the connection of
+	// boot_a is gone.
+	fake.restart("boot_b", bootEvents("boot_b", 1, 5))
+
+	for _, seq := range []int64{1, 2, 3, 4, 5} {
+		ev := waitEvent(t, stream)
+		if ev.Seq != seq || ev.BootID != "boot_b" {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot boot_b)", ev.Seq, ev.BootID, seq)
+		}
+	}
+	select {
+	case reset := <-resets:
+		if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+			t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the boot change was not reported to the caller")
+	}
+	if client.LastSeq() != 5 {
+		t.Fatalf("LastSeq() = %d, want the cursor of the new boot at 5", client.LastSeq())
+	}
+	if client.BootID() != "boot_b" {
+		t.Fatalf("BootID() = %q, want boot_b", client.BootID())
+	}
+	seqs, probes := fake.seen()
+	if len(seqs) != 2 || seqs[0] != "0" || seqs[1] != "0" {
+		t.Fatalf("last_seq values = %v, want the cursor of the old boot to be rewound before the dial", seqs)
+	}
+	if probes != 1 {
+		t.Fatalf("liveness probes = %d, want one probe that named the new boot", probes)
 	}
 }
 
 // TestLocalClientReadsTheBootIDOfAStream checks the local transport parses the
 // boot id out of the streamed envelope as well.
 func TestLocalClientReadsTheBootIDOfAStream(t *testing.T) {
-	fake := &bootStreamServer{boots: []string{"boot_local"}}
+	fake := &bootStreamServer{boot: "boot_local", events: bootEvents("boot_local", 1, 2)}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	client, err := NewLocalClient(LocalConfig{

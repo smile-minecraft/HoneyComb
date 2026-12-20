@@ -114,6 +114,9 @@ func NewLocalClient(cfg LocalConfig) (*LocalClient, error) {
 	}
 	transport := newRPCTransport(httpClient, base+"/rpc", cfg.Token)
 	client.rpcBase.call = transport.call
+	client.ws.bootID = func(ctx context.Context) (string, error) {
+		return eventBootID(ctx, client.Call)
+	}
 	return client, nil
 }
 

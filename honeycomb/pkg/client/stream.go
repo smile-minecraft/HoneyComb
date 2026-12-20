@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync"
@@ -13,6 +14,12 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
+
+// errStreamBootChanged reports a connection whose boot id changed under the
+// cursor of another boot. The caller drops that connection and dials again with
+// last_seq=0, so the events the new boot already published are replayed instead
+// of being skipped as events of the previous cursor.
+var errStreamBootChanged = errors.New("client: the daemon event stream changed boot")
 
 // CursorReset reports that the daemon answered with a different boot id than the
 // boot the client's event cursor belonged to. Sequence numbers restart at 1 on
@@ -81,6 +88,19 @@ func (g *cursorGuard) notify(reset CursorReset) {
 	}
 }
 
+// follow records the boot id the daemon reported before a connection is dialled.
+// A cursor that belongs to another boot is rewound before the connection carries
+// it, so the new boot replays from its first event instead of resuming at a
+// sequence number the previous boot reached.
+func (g *cursorGuard) follow(bootID string, resume, observe *atomic.Int64) {
+	reset, ok := g.observe(bootID)
+	if !ok {
+		return
+	}
+	rewind(resume, observe)
+	g.notify(reset)
+}
+
 // rewind applies one reset to the cursors of a subscription and of the client:
 // the resume cursor restarts at zero so the daemon replays the new boot, and the
 // reported LastSeq drops back with it.
@@ -98,6 +118,41 @@ type wsSource struct {
 	httpClient *http.Client
 	url        string
 	header     http.Header
+	// bootID asks the daemon which boot its event sequence numbers belong to. It
+	// is what lets a stream that is about to resume a cursor of the previous boot
+	// notice the restart before the new boot's first events are skipped. Nil
+	// leaves the decision to the events on the connection.
+	bootID func(ctx context.Context) (string, error)
+}
+
+// probeBootID asks the daemon for its boot id. A probe that fails, or a source
+// without one, reports an empty boot id: the dial then carries the cursor as it
+// is and the events of the connection decide, which keeps a flaky ping from
+// stalling the stream.
+func (s wsSource) probeBootID(ctx context.Context) string {
+	if s.bootID == nil {
+		return ""
+	}
+	bootID, err := s.bootID(ctx)
+	if err != nil {
+		return ""
+	}
+	return bootID
+}
+
+// eventBootID reads the boot id out of the daemon liveness probe.
+func eventBootID(ctx context.Context, call func(context.Context, string, any) (json.RawMessage, error)) (string, error) {
+	raw, err := call(ctx, MethodPing, nil)
+	if err != nil {
+		return "", err
+	}
+	var ping struct {
+		BootID string `json:"bootId"`
+	}
+	if err := decodeResult(raw, &ping); err != nil {
+		return "", err
+	}
+	return ping.BootID, nil
 }
 
 // dial opens one event stream connection that resumes after lastSeq.
@@ -122,8 +177,16 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 		if ctx.Err() != nil {
 			return
 		}
-		if err := readStream(ctx, out, src, resume, observe, guard); err != nil && ctx.Err() != nil {
+		err := readStream(ctx, out, src, resume, observe, guard)
+		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, errStreamBootChanged) {
+			// The connection carried the cursor of a boot that is gone: dial
+			// again at once with the rewound cursor instead of waiting out the
+			// backoff a failing connection earns.
+			attempt = 0
+			continue
 		}
 		attempt++
 		if policy.exhausted(attempt) {
@@ -140,13 +203,26 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 }
 
 // readStream reads one connection until it closes or ctx is done. It reports the
-// transport error, or nil when the stream ended cleanly.
+// transport error, errStreamBootChanged when the daemon answered with another
+// boot than the cursor belongs to, or nil when the stream ended cleanly.
 func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard) error {
+	if guard != nil && resume.Load() > 0 {
+		// A cursor of a previous boot must not be handed to a restarted daemon:
+		// its sequence numbers start at 1 again, so last_seq of the old boot
+		// would skip every event the new boot has published so far. Asking for
+		// the boot id first turns that gap into a replay from zero.
+		if bootID := src.probeBootID(ctx); bootID != "" {
+			guard.follow(bootID, resume, observe)
+		}
+	}
 	conn, err := src.dial(ctx, resume.Load())
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+	// The connection is dropped, not closed politely: a graceful close waits for
+	// the peer to answer the closing handshake, and a stream that is being
+	// re-dialled from zero must not wait for a daemon that is already gone.
+	defer conn.CloseNow()
 	conn.SetReadLimit(maxResponseBytes)
 	for {
 		_, data, err := conn.Read(ctx)
@@ -159,11 +235,14 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 		}
 		if guard != nil {
 			// A new boot id means the daemon restarted: its sequence numbers
-			// start at 1 again, so the cursor of the previous boot is rewound
-			// before the sequence check instead of skipping the new events.
+			// start at 1 again, so the connection is dropped and re-dialled with
+			// last_seq=0. This event is not handed over here; the replay of the
+			// new boot delivers it as its first event, together with whatever
+			// else it published.
 			if reset, ok := guard.observe(ev.BootID); ok {
 				rewind(resume, observe)
 				guard.notify(reset)
+				return errStreamBootChanged
 			}
 		}
 		if ev.Seq <= resume.Load() {

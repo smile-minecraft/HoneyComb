@@ -373,13 +373,23 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	// uses, so both paths deliver a prompt the same way. Only a message the user
 	// wrote is an agent prompt: an agent or bot message that is already in the
 	// transcript must never be fed back to the agent that wrote it. A session
-	// with no live agent accepts the message into the router's pending inbox or
-	// answers session_inactive, which leaves the stored transcript untouched.
+	// with no live agent answers session_inactive, which leaves the stored
+	// transcript untouched: the router holds no message back.
+	//
+	// The actor of the delivery is the authenticated connection identity, the
+	// same one genui.dispatchAction hands the runtime. The author of the payload
+	// is a display name the caller wrote, so it is stored with the transcript and
+	// never used as the identity that acts; a connection that carries no identity
+	// is recorded as the router default actor.
 	if d.genuiRouter != nil && message.Role == client.SessionRoleUser {
+		actor, ok := gateway.ActorFromContext(ctx)
+		if !ok {
+			actor = orchestrator.DefaultRouterActor
+		}
 		if _, err := d.genuiRouter.DeliverAgentMessage(ctx, orchestrator.SessionMessage{
 			SessionID: message.SessionID,
 			ProjectID: d.sessionProject(message.SessionID),
-			Actor:     message.Author,
+			Actor:     actor,
 			Text:      message.Text,
 		}); err != nil {
 			return nil, internalError(err)

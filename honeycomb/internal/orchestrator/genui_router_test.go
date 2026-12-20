@@ -24,6 +24,10 @@ type fakeMailbox struct {
 	messages []SessionMessage
 	delivery AgentDelivery
 	err      error
+	// sessionID, when set, is the one session this mailbox belongs to: a message
+	// of another session is answered ErrSessionInactive, as a live ACP session
+	// of the daemon does.
+	sessionID string
 }
 
 // Deliver implements AgentMailbox.
@@ -32,6 +36,9 @@ func (m *fakeMailbox) Deliver(_ context.Context, msg SessionMessage) (AgentDeliv
 	defer m.mu.Unlock()
 	if m.err != nil {
 		return AgentDelivery{}, m.err
+	}
+	if m.sessionID != "" && msg.SessionID != m.sessionID {
+		return AgentDelivery{}, ErrSessionInactive
 	}
 	m.messages = append(m.messages, msg)
 	return m.delivery, nil
@@ -76,6 +83,19 @@ func (p *recordingGenUIPublisher) resolutions() []protocol.UIActionResolved {
 	return append([]protocol.UIActionResolved(nil), p.resolved...)
 }
 
+// terminals reports the resolutions that are not the queued one the runtime
+// publishes inside HandleAction, that is the terminal outcomes the router
+// publishes once the work it queued has finished.
+func (p *recordingGenUIPublisher) terminals() []protocol.UIActionResolved {
+	out := make([]protocol.UIActionResolved, 0, len(p.resolutions()))
+	for _, resolved := range p.resolutions() {
+		if resolved.Status != protocol.UIActionAckQueued {
+			out = append(out, resolved)
+		}
+	}
+	return out
+}
+
 // auditLog collects the audit records the router emits.
 type auditLog struct {
 	mu      sync.Mutex
@@ -103,22 +123,39 @@ const (
 	routerNodeID     = "stack-root"
 	routerButtonID   = "btn-reply"
 	routerApprovalID = "approval-node"
-	routerApproveAct = "act-approve"
-	routerRejectAct  = "act-reject"
-	routerReplyAct   = "act-reply"
-	routerNavAct     = "act-nav"
+	// routerApprovalTitle is the approval props title of the fixture artifact.
+	routerApprovalTitle = "Release the plan"
+	routerApproveAct    = "act-approve"
+	routerRejectAct     = "act-reject"
+	routerReplyAct      = "act-reply"
+	routerNavAct        = "act-nav"
 )
 
 // routerArtifact builds one inline artifact of the router tests.
 func routerArtifact(approvalID string, actions ...protocol.UIResolvedAction) protocol.UIArtifact {
-	approvalProps, err := json.Marshal(protocol.ApprovalProps{
-		ApprovalID:      approvalID,
-		Title:           "Release the plan",
-		Summary:         "The lead wants to start the rollout.",
-		Risk:            protocol.ApprovalRiskLow,
-		Status:          protocol.ApprovalStatusPending,
-		ApproveActionID: routerApproveAct,
-		RejectActionID:  routerRejectAct,
+	return routerApprovalArtifact(approvalID, routerApprovalTitle, "", actions...)
+}
+
+// routerCardArtifact builds one inline artifact whose approval props describe an
+// escalation card of this boot, so the router binds the decision to that card.
+func routerCardArtifact(card EscalationCard, actions ...protocol.UIResolvedAction) protocol.UIArtifact {
+	return routerApprovalArtifact(card.CardID, card.Title, card.PlanID, actions...)
+}
+
+// routerApprovalArtifact builds one inline artifact carrying an approval node of
+// the given id, title and optional plan id.
+func routerApprovalArtifact(approvalID, title, planID string, actions ...protocol.UIResolvedAction) protocol.UIArtifact {
+	approvalProps, err := json.Marshal(approvalCardProps{
+		ApprovalProps: protocol.ApprovalProps{
+			ApprovalID:      approvalID,
+			Title:           title,
+			Summary:         "The lead wants to start the rollout.",
+			Risk:            protocol.ApprovalRiskLow,
+			Status:          protocol.ApprovalStatusPending,
+			ApproveActionID: routerApproveAct,
+			RejectActionID:  routerRejectAct,
+		},
+		PlanID: planID,
 	})
 	if err != nil {
 		panic(err)
@@ -247,85 +284,135 @@ func TestSessionActionRouterAgentReplyToMailbox(t *testing.T) {
 	}
 }
 
-// TestSessionActionRouterInactiveSessionParksInPendingInbox proves a reply with
-// no agent attached is parked in the bounded pending inbox and answered queued,
-// and that a full inbox refuses loudly instead of dropping the message.
-func TestSessionActionRouterInactiveSessionParksInPendingInbox(t *testing.T) {
+// TestSessionActionRouterRefusesAReplyNoAgentTakes proves a reply with no agent
+// attached is refused with session_inactive and a message that says so: the
+// router holds no message back, because a stored reply with no consumer would
+// look delivered while nothing ever reads it.
+func TestSessionActionRouterRefusesAReplyNoAgentTakes(t *testing.T) {
 	ctx := testContext(t)
+	audits := &auditLog{}
+	publisher := &recordingGenUIPublisher{}
 	router := NewSessionActionRouter(SessionActionRouterConfig{
-		PendingCapacity: 1,
+		Publisher: publisher,
+		Audit:     audits.record,
 	})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
-	event := routerEvent("req-park", routerButtonID, routerReplyAct, protocol.UIActionTargetAgentReply,
+	event := routerEvent("req-no-agent", routerButtonID, routerReplyAct, protocol.UIActionTargetAgentReply,
 		map[string]string{"text": "remember this"})
 	ack, err := router.RouteAction(ctx, event, routerArtifact("apr-unused", routerActions()...))
 	if err != nil {
 		t.Fatalf("RouteAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckQueued {
-		t.Fatalf("ack = %+v, want queued into the pending inbox", ack)
-	}
-	if router.Pending() != 1 {
-		t.Fatalf("pending inbox holds %d messages, want 1", router.Pending())
-	}
-	pending := router.PendingMessages()
-	if len(pending) != 1 || pending[0].Text != "remember this" || pending[0].Actor != trustedTestActor {
-		t.Fatalf("pending inbox = %+v, want the parked reply", pending)
-	}
-
-	overflow := routerEvent("req-overflow", routerButtonID, routerReplyAct, protocol.UIActionTargetAgentReply,
-		map[string]string{"text": "one too many"})
-	ack, err = router.RouteAction(ctx, overflow, routerArtifact("apr-unused", routerActions()...))
-	if err != nil {
-		t.Fatalf("RouteAction() overflow error = %v", err)
-	}
 	if ack.Status != protocol.UIActionAckSessionInactive {
-		t.Fatalf("overflow ack = %+v, want session_inactive", ack)
+		t.Fatalf("ack = %+v, want session_inactive", ack)
 	}
-	if ack.Message == "" {
-		t.Fatal("a refused reply carries no message; it must not fail silently")
+	if !strings.Contains(ack.Message, "no agent is attached") {
+		t.Fatalf("ack message = %q, want it to say no agent is attached", ack.Message)
 	}
-	if router.Pending() != 1 {
-		t.Fatalf("pending inbox holds %d messages, want the first reply only", router.Pending())
+	// Nothing was queued, so nothing is resolved and nothing is published: a
+	// queued answer would have promised a terminal outcome that cannot arrive.
+	if len(publisher.kinds()) != 0 {
+		t.Fatalf("published events = %+v, want none for a refused reply", publisher.kinds())
+	}
+	for _, record := range audits.all() {
+		if record.Outcome == "agent_reply_queued" || record.Outcome == "agent_reply_aborted" {
+			t.Fatalf("audit record = %+v, want no queued reply record for a refused reply", record)
+		}
 	}
 }
 
-// TestSessionActionRouterMountDrainsPendingInbox proves the pending inbox is
-// replayed into a mailbox that mounts later, oldest first.
-func TestSessionActionRouterMountDrainsPendingInbox(t *testing.T) {
+// TestSessionActionRouterMountMailboxIgnoresNil proves a nil mailbox leaves the
+// mounted one in place: a caller that failed to open a session cannot silently
+// drop the mailbox the router hands messages to.
+func TestSessionActionRouterMountMailboxIgnoresNil(t *testing.T) {
 	ctx := testContext(t)
+	mailbox := &fakeMailbox{delivery: AgentDelivery{State: DeliveryDelivered, Target: "acp"}}
 	router := NewSessionActionRouter(SessionActionRouterConfig{})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
-	for _, text := range []string{"first", "second"} {
-		delivery, err := router.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-router", Actor: trustedTestActor, Text: text})
-		if err != nil {
-			t.Fatalf("DeliverAgentMessage(%q) error = %v", text, err)
-		}
-		if delivery.State != DeliveryQueued || delivery.Target != "pending" {
-			t.Fatalf("delivery(%q) = %+v, want queued in the pending inbox", text, delivery)
-		}
-	}
+	router.MountMailbox(mailbox)
+	router.MountMailbox(nil)
 
-	mailbox := &fakeMailbox{delivery: AgentDelivery{State: DeliveryQueued, Target: "acp"}}
-	drained := router.MountMailbox(ctx, mailbox)
-	if drained != 2 {
-		t.Fatalf("MountMailbox() drained %d messages, want 2", drained)
+	delivery, err := router.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-router", Actor: trustedTestActor, Text: "still here"})
+	if err != nil {
+		t.Fatalf("DeliverAgentMessage() error = %v", err)
 	}
-	if router.Pending() != 0 {
-		t.Fatalf("pending inbox holds %d messages after the drain, want 0", router.Pending())
+	if delivery.State != DeliveryDelivered || delivery.Target != "acp" {
+		t.Fatalf("delivery = %+v, want the mounted mailbox to take the message", delivery)
 	}
 	seen := mailbox.seen()
-	if len(seen) != 2 || seen[0].Text != "first" || seen[1].Text != "second" {
-		t.Fatalf("mailbox received %+v, want first then second", seen)
+	if len(seen) != 1 || seen[0].Text != "still here" {
+		t.Fatalf("mailbox received %+v, want the message after the nil mount", seen)
 	}
 }
 
-// TestSessionActionRouterInactiveMailboxFallsBack proves a mailbox that answers
-// ErrSessionInactive does not swallow the message: the router parks it in the
-// pending inbox and answers queued.
-func TestSessionActionRouterInactiveMailboxFallsBack(t *testing.T) {
+// TestSessionActionRouterUnmountMailboxDetaches proves a client can still detach
+// the mailbox, after which a message no bot takes is refused instead of lost.
+func TestSessionActionRouterUnmountMailboxDetaches(t *testing.T) {
+	ctx := testContext(t)
+	mailbox := &fakeMailbox{delivery: AgentDelivery{State: DeliveryDelivered, Target: "acp"}}
+	router := NewSessionActionRouter(SessionActionRouterConfig{Mailbox: mailbox})
+	t.Cleanup(func() { _ = router.Close(context.Background()) })
+
+	router.UnmountMailbox()
+	delivery, err := router.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-router", Actor: trustedTestActor, Text: "after the detach"})
+	if err != nil {
+		t.Fatalf("DeliverAgentMessage() error = %v", err)
+	}
+	if delivery.State != DeliverySessionInactive || delivery.Message == "" {
+		t.Fatalf("delivery = %+v, want a loud session_inactive", delivery)
+	}
+	if seen := mailbox.seen(); len(seen) != 0 {
+		t.Fatalf("mailbox received %+v, want none after the detach", seen)
+	}
+}
+
+// TestSessionActionRouterRefusesADeniedMailboxDelivery proves a mailbox that
+// refuses a message is reported as denied rather than retried on another agent,
+// and that two sessions of one daemon keep their own answers: the mailbox of the
+// live session takes its message while the session with no agent is refused.
+func TestSessionActionRouterRefusesADeniedMailboxDelivery(t *testing.T) {
+	ctx := testContext(t)
+	live := &fakeMailbox{delivery: AgentDelivery{State: DeliveryDelivered, Target: "acp"}, sessionID: "sess-live"}
+	router := NewSessionActionRouter(SessionActionRouterConfig{Mailbox: live})
+	t.Cleanup(func() { _ = router.Close(context.Background()) })
+
+	refused, err := router.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-live", Actor: trustedTestActor, Text: "taken"})
+	if err != nil {
+		t.Fatalf("DeliverAgentMessage(live) error = %v", err)
+	}
+	if refused.State != DeliveryDelivered || refused.Target != "acp" {
+		t.Fatalf("delivery(live) = %+v, want delivered by the mailbox", refused)
+	}
+
+	other, err := router.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-other", Actor: trustedTestActor, Text: "another session"})
+	if err != nil {
+		t.Fatalf("DeliverAgentMessage(other) error = %v", err)
+	}
+	if other.State != DeliverySessionInactive || !strings.Contains(other.Message, "sess-other") {
+		t.Fatalf("delivery(other) = %+v, want session_inactive naming the session", other)
+	}
+	if seen := live.seen(); len(seen) != 1 || seen[0].SessionID != "sess-live" {
+		t.Fatalf("mailbox received %+v, want the live session message only", seen)
+	}
+
+	denied := &fakeMailbox{delivery: AgentDelivery{State: DeliveryDenied, Message: "the agent refused"}}
+	closedRouter := NewSessionActionRouter(SessionActionRouterConfig{Mailbox: denied})
+	t.Cleanup(func() { _ = closedRouter.Close(context.Background()) })
+	delivery, err := closedRouter.DeliverAgentMessage(ctx, SessionMessage{SessionID: "sess-router", Actor: trustedTestActor, Text: "no"})
+	if err != nil {
+		t.Fatalf("DeliverAgentMessage(denied) error = %v", err)
+	}
+	if delivery.State != DeliveryDenied {
+		t.Fatalf("delivery = %+v, want denied as the mailbox answered", delivery)
+	}
+}
+
+// TestSessionActionRouterInactiveMailboxWithoutABotIsRefused proves a mailbox
+// that answers ErrSessionInactive does not swallow the message and that no agent
+// means refused: the session has nothing left to hand the message to.
+func TestSessionActionRouterInactiveMailboxWithoutABotIsRefused(t *testing.T) {
 	ctx := testContext(t)
 	mailbox := &fakeMailbox{err: ErrSessionInactive}
 	router := NewSessionActionRouter(SessionActionRouterConfig{Mailbox: mailbox})
@@ -335,11 +422,11 @@ func TestSessionActionRouterInactiveMailboxFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeliverAgentMessage() error = %v", err)
 	}
-	if delivery.State != DeliveryQueued || delivery.Target != "pending" {
-		t.Fatalf("delivery = %+v, want the pending inbox", delivery)
+	if delivery.State != DeliverySessionInactive {
+		t.Fatalf("delivery = %+v, want session_inactive", delivery)
 	}
-	if router.Pending() != 1 {
-		t.Fatalf("pending inbox holds %d messages, want 1", router.Pending())
+	if delivery.Message == "" {
+		t.Fatal("a refused message carries no message; it must not fail silently")
 	}
 }
 
@@ -598,9 +685,9 @@ func TestSessionActionRouterReportsAFailedPrompt(t *testing.T) {
 // --- approval_decision ---
 
 // TestSessionActionRouterApprovesEscalationCard proves an approval decision on a
-// card whose approval id names an escalation card runs the existing approval
-// chain, and that the approver recorded is the trusted actor the gateway
-// authenticated.
+// card whose approval id names an escalation card is queued at once, runs the
+// existing approval chain on the approval worker, and reports its terminal
+// outcome there, with the trusted actor the gateway authenticated as the approver.
 func TestSessionActionRouterApprovesEscalationCard(t *testing.T) {
 	ctx := testContext(t)
 	env := newTestEnv(t, nil)
@@ -609,19 +696,30 @@ func TestSessionActionRouterApprovesEscalationCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EscalatePlan() error = %v", err)
 	}
+	publisher := &recordingGenUIPublisher{}
+	audits := &auditLog{}
 	router := NewSessionActionRouter(SessionActionRouterConfig{
 		Supervisor: func() *Supervisor { return env.sup },
+		Publisher:  publisher,
+		Audit:      audits.record,
 	})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
 	event := routerEvent("req-approve", routerApprovalID, routerApproveAct, protocol.UIActionTargetApprovalDecision,
 		map[string]string{"note": "ship it"})
-	ack, err := router.RouteAction(ctx, event, routerArtifact(card.CardID, routerActions()...))
+	ack, err := router.RouteAction(ctx, event, routerCardArtifact(card, routerActions()...))
 	if err != nil {
 		t.Fatalf("RouteAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("ack = %+v, want delivered", ack)
+	if ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("ack = %+v, want queued for the approval worker", ack)
+	}
+	waitFor(t, testTimeout, func() bool {
+		return len(publisher.resolutions()) == 1
+	})
+	resolved := publisher.resolutions()[0]
+	if resolved.Status != protocol.UIActionAckDelivered || resolved.RequestID != "req-approve" {
+		t.Fatalf("terminal resolution = %+v, want delivered for the queued decision", resolved)
 	}
 	approved, err := env.sup.Escalation(card.CardID)
 	if err != nil {
@@ -633,23 +731,28 @@ func TestSessionActionRouterApprovesEscalationCard(t *testing.T) {
 	if approved.ApprovedBy != trustedTestActor {
 		t.Fatalf("ApprovedBy = %q, want the trusted actor %q", approved.ApprovedBy, trustedTestActor)
 	}
+	records := audits.all()
+	last := records[len(records)-1]
+	if last.Outcome != "approved" || last.Status != protocol.UIActionAckDelivered || last.CardID != card.CardID {
+		t.Fatalf("audit record = %+v, want an approved record for %s", last, card.CardID)
+	}
 
 	// A second decision on the same card is refused, not applied twice.
 	ack, err = router.RouteAction(ctx, routerEvent("req-approve-2", routerApprovalID, routerApproveAct,
-		protocol.UIActionTargetApprovalDecision, nil), routerArtifact(card.CardID, routerActions()...))
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(card, routerActions()...))
 	if err != nil {
 		t.Fatalf("RouteAction(second) error = %v", err)
 	}
 	if ack.Status != protocol.UIActionAckDenied {
 		t.Fatalf("second ack = %+v, want denied", ack)
 	}
-	if ack.Message == "" {
-		t.Fatal("a refused approval carries no message")
+	if !strings.Contains(ack.Message, "no longer pending") {
+		t.Fatalf("second ack message = %q, want it to say the decision is no longer pending", ack.Message)
 	}
 }
 
 // TestSessionActionRouterRejectsEscalationCard proves the reject action cancels
-// the escalation card through the same chain.
+// the escalation card through the same chain, on the approval worker.
 func TestSessionActionRouterRejectsEscalationCard(t *testing.T) {
 	ctx := testContext(t)
 	env := newTestEnv(t, nil)
@@ -658,19 +761,25 @@ func TestSessionActionRouterRejectsEscalationCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EscalatePlan() error = %v", err)
 	}
+	publisher := &recordingGenUIPublisher{}
 	router := NewSessionActionRouter(SessionActionRouterConfig{
 		Supervisor: func() *Supervisor { return env.sup },
+		Publisher:  publisher,
 	})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
 	event := routerEvent("req-reject", routerApprovalID, routerRejectAct, protocol.UIActionTargetApprovalDecision,
 		map[string]string{"reason": "the plan is not ready"})
-	ack, err := router.RouteAction(ctx, event, routerArtifact(card.CardID, routerActions()...))
+	ack, err := router.RouteAction(ctx, event, routerCardArtifact(card, routerActions()...))
 	if err != nil {
 		t.Fatalf("RouteAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("ack = %+v, want delivered", ack)
+	if ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("ack = %+v, want queued for the approval worker", ack)
+	}
+	waitFor(t, testTimeout, func() bool { return len(publisher.resolutions()) == 1 })
+	if resolved := publisher.resolutions()[0]; resolved.Status != protocol.UIActionAckDelivered || resolved.RequestID != "req-reject" {
+		t.Fatalf("terminal resolution = %+v, want delivered for the queued decision", resolved)
 	}
 	cancelled, err := env.sup.Escalation(card.CardID)
 	if err != nil {
@@ -687,10 +796,12 @@ func TestSessionActionRouterRejectsEscalationCard(t *testing.T) {
 	}
 }
 
-// TestSessionActionRouterAuditsAnApprovalWithNoEscalationCard proves a decision
-// on an approval card the escalation chain does not know is recorded as an audit
-// record and answered delivered, so a UI card without a card behind it resolves.
-func TestSessionActionRouterAuditsAnApprovalWithNoEscalationCard(t *testing.T) {
+// TestSessionActionRouterRefusesAnApprovalWithNoEscalationCard proves a decision
+// on an approval id no escalation card of this boot carries is refused with denied
+// and a message that says so, instead of being answered delivered as if something
+// had applied it. Nothing is queued, so nothing is published, and the refusal is
+// recorded in the audit trail.
+func TestSessionActionRouterRefusesAnApprovalWithNoEscalationCard(t *testing.T) {
 	ctx := testContext(t)
 	env := newTestEnv(t, nil)
 	publisher := &recordingGenUIPublisher{}
@@ -707,8 +818,11 @@ func TestSessionActionRouterAuditsAnApprovalWithNoEscalationCard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RouteAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("ack = %+v, want delivered", ack)
+	if ack.Status != protocol.UIActionAckDenied {
+		t.Fatalf("ack = %+v, want denied", ack)
+	}
+	if !strings.Contains(ack.Message, "no longer pending in this daemon") {
+		t.Fatalf("ack message = %q, want it to say the approval is no longer pending", ack.Message)
 	}
 	if len(env.sup.Escalations()) != 0 {
 		t.Fatalf("escalation cards = %+v, want none touched", env.sup.Escalations())
@@ -719,16 +833,273 @@ func TestSessionActionRouterAuditsAnApprovalWithNoEscalationCard(t *testing.T) {
 		t.Fatalf("audit records = %+v, want one", records)
 	}
 	record := records[0]
-	if record.Outcome != "audited_approval_approve" || record.Actor != trustedTestActor || record.RequestID != "req-audit" {
-		t.Fatalf("audit record = %+v, want an audited approval from the trusted actor", record)
+	if record.Outcome != "approval_unknown_card" || record.Status != protocol.UIActionAckDenied ||
+		record.Actor != trustedTestActor || record.RequestID != "req-audit" || record.CardID != "apr_no_card" {
+		t.Fatalf("audit record = %+v, want a refused approval from the trusted actor", record)
 	}
 	if record.At.IsZero() {
 		t.Fatal("audit record carries no timestamp")
 	}
-	// The runtime publishes its own genui.action.resolved, so the audit path
-	// publishes nothing of its own.
 	if len(publisher.kinds()) != 0 {
-		t.Fatalf("published events = %+v, want none from the router", publisher.kinds())
+		t.Fatalf("published events = %+v, want none for a refused decision", publisher.kinds())
+	}
+}
+
+// TestSessionActionRouterRefusesAnApprovalOfAnotherCard proves the decision is
+// bound to the card the artifact names: an artifact whose approval props describe
+// another plan than the escalation card of this boot is refused, and the card
+// behind the approval id stays pending.
+func TestSessionActionRouterRefusesAnApprovalOfAnotherCard(t *testing.T) {
+	ctx := testContext(t)
+	env := newTestEnv(t, nil)
+	bot := env.bot("work")
+	card, err := bot.EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() error = %v", err)
+	}
+	publisher := &recordingGenUIPublisher{}
+	audits := &auditLog{}
+	router := NewSessionActionRouter(SessionActionRouterConfig{
+		Supervisor: func() *Supervisor { return env.sup },
+		Publisher:  publisher,
+		Audit:      audits.record,
+	})
+	t.Cleanup(func() { _ = router.Close(context.Background()) })
+
+	// The approval id names the card, but the plan the card describes - and its
+	// title - are those of another artifact.
+	artifact := routerApprovalArtifact(card.CardID, routerApprovalTitle, "plan_other", routerActions()...)
+	event := routerEvent("req-mismatch", routerApprovalID, routerApproveAct, protocol.UIActionTargetApprovalDecision, nil)
+	ack, err := router.RouteAction(ctx, event, artifact)
+	if err != nil {
+		t.Fatalf("RouteAction() error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckDenied {
+		t.Fatalf("ack = %+v, want denied", ack)
+	}
+	if !strings.Contains(ack.Message, "the decision was not applied") {
+		t.Fatalf("ack message = %q, want it to say the decision was not applied", ack.Message)
+	}
+	pending, err := env.sup.Escalation(card.CardID)
+	if err != nil {
+		t.Fatalf("Escalation() error = %v", err)
+	}
+	if pending.Status != EscalationPending {
+		t.Fatalf("card status = %q, want the card left pending", pending.Status)
+	}
+	records := audits.all()
+	if len(records) != 1 || records[0].Outcome != "approval_card_mismatch" {
+		t.Fatalf("audit records = %+v, want one card mismatch record", records)
+	}
+	if len(publisher.kinds()) != 0 {
+		t.Fatalf("published events = %+v, want none for a refused decision", publisher.kinds())
+	}
+}
+
+// TestSessionActionRouterApprovalDecisionDoesNotBlockTheGenUIRuntime proves a
+// decision whose escalation chain blocks - here the project lead it wakes never
+// finishes its prompt - still answers queued at once and leaves the runtime
+// usable: a snapshot answers while the chain is stuck, and the terminal
+// resolution is published only when the chain comes back.
+func TestSessionActionRouterApprovalDecisionDoesNotBlockTheGenUIRuntime(t *testing.T) {
+	ctx := testContext(t)
+	env := newTestEnv(t, nil)
+	bot := env.bot("work")
+	card, err := bot.EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() error = %v", err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	// The escalation chain wakes the project lead, which polls the work store: a
+	// store that never answers holds the chain in flight while every lock of the
+	// tree stays free.
+	env.work.setGate(func(ctx context.Context) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+
+	clock := newTestClock()
+	publisher := &recordingGenUIPublisher{}
+	audits := &auditLog{}
+	router := NewSessionActionRouter(SessionActionRouterConfig{
+		Supervisor: func() *Supervisor { return env.sup },
+		Publisher:  publisher,
+		Audit:      audits.record,
+		Now:        clock.Now,
+	})
+	// The worker joins on Close, so the held prompt is released first.
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		_ = router.Close(context.Background())
+	})
+	rt, err := genui.NewRuntime(genui.NewMemoryStore(),
+		genui.WithPublisher(genuiPublisherAdapter{publisher}),
+		genui.WithActionRouter(router),
+		genui.WithClock(clock.Now),
+		genui.WithBootID("boot-approval"))
+	if err != nil {
+		t.Fatalf("genui.NewRuntime() error = %v", err)
+	}
+	if _, err := rt.Render(ctx, routerCardArtifact(card, routerActions()...)); err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	event := routerEvent("req-blocked-approval", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, map[string]string{"note": "ship it"})
+	event.Timestamp = clock.Now()
+	acks := make(chan protocol.UIActionAck, 1)
+	errs := make(chan error, 1)
+	go func() {
+		ack, err := rt.HandleAction(ctx, trustedTestActor, event)
+		if err != nil {
+			errs <- err
+			return
+		}
+		acks <- ack
+	}()
+	select {
+	case err := <-errs:
+		t.Fatalf("HandleAction() error = %v", err)
+	case ack := <-acks:
+		if ack.Status != protocol.UIActionAckQueued {
+			t.Fatalf("ack = %+v, want queued while the chain blocks", ack)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("HandleAction waited for the escalation chain")
+	}
+
+	// The chain is really in flight: the lead prompt it wakes is held, and the
+	// runtime keeps answering its other calls meanwhile.
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("the escalation chain never reached the project lead")
+	}
+	snapshots := make(chan error, 1)
+	go func() {
+		_, err := rt.Snapshot(ctx, "", "")
+		snapshots <- err
+	}()
+	select {
+	case err := <-snapshots:
+		if err != nil {
+			t.Fatalf("Snapshot() error = %v", err)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("the runtime was blocked while the escalation chain was stuck")
+	}
+	if got := publisher.terminals(); len(got) != 0 {
+		t.Fatalf("terminal resolutions = %+v, want none before the chain returns", got)
+	}
+
+	close(release)
+	waitFor(t, testTimeout, func() bool { return len(publisher.terminals()) == 1 })
+	terminals := publisher.terminals()
+	if resolved := terminals[0]; resolved.Status != protocol.UIActionAckDelivered ||
+		resolved.RequestID != "req-blocked-approval" {
+		t.Fatalf("terminal resolution = %+v, want delivered for the queued decision", resolved)
+	}
+	// One decision, two resolutions of the same request: the runtime published
+	// the queued status while it held its lock, and the router published the
+	// terminal one here.
+	resolved := publisher.resolutions()
+	if len(resolved) != 2 || resolved[0].Status != protocol.UIActionAckQueued ||
+		resolved[1].Status != protocol.UIActionAckDelivered ||
+		resolved[0].RequestID != resolved[1].RequestID {
+		t.Fatalf("resolutions = %+v, want queued then delivered for one request", resolved)
+	}
+	records := audits.all()
+	last := records[len(records)-1]
+	if last.Outcome != "approved" || last.CardID != card.CardID {
+		t.Fatalf("audit record = %+v, want an approved record for %s", last, card.CardID)
+	}
+}
+
+// TestSessionActionRouterDeniesAnApprovalWhenTheQueueIsFull proves the approval
+// queue never blocks the caller: a decision that arrives while the worker is busy
+// and its queue is full is refused with denied and a message that says so.
+func TestSessionActionRouterDeniesAnApprovalWhenTheQueueIsFull(t *testing.T) {
+	ctx := testContext(t)
+	env := newTestEnv(t, nil)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	env.work.setGate(func(ctx context.Context) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+
+	first, err := env.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan(first) error = %v", err)
+	}
+	second, err := env.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan(second) error = %v", err)
+	}
+	router := NewSessionActionRouter(SessionActionRouterConfig{
+		Supervisor:            func() *Supervisor { return env.sup },
+		ApprovalQueueCapacity: 1,
+	})
+	// The worker joins on Close, so the held prompt is released first.
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		_ = router.Close(context.Background())
+	})
+
+	ack, err := router.RouteAction(ctx, routerEvent("req-q1", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(first, routerActions()...))
+	if err != nil {
+		t.Fatalf("RouteAction(first) error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("first ack = %+v, want queued", ack)
+	}
+	select {
+	case <-started:
+	case <-time.After(testTimeout):
+		t.Fatal("the approval worker never started the first decision")
+	}
+
+	queued, err := router.RouteAction(ctx, routerEvent("req-q2", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(second, routerActions()...))
+	if err != nil {
+		t.Fatalf("RouteAction(second) error = %v", err)
+	}
+	if queued.Status != protocol.UIActionAckQueued {
+		t.Fatalf("second ack = %+v, want queued into the free slot", queued)
+	}
+
+	refused, err := router.RouteAction(ctx, routerEvent("req-q3", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(second, routerActions()...))
+	if err != nil {
+		t.Fatalf("RouteAction(third) error = %v", err)
+	}
+	if refused.Status != protocol.UIActionAckDenied {
+		t.Fatalf("third ack = %+v, want denied while the queue is full", refused)
+	}
+	if !strings.Contains(refused.Message, "queue is full") {
+		t.Fatalf("third ack message = %q, want it to say the approval queue is full", refused.Message)
 	}
 }
 
@@ -782,12 +1153,16 @@ func TestSessionActionRouterDeniesAnUnboundAction(t *testing.T) {
 }
 
 // TestSessionActionRouterDeniesAnApprovalWithoutASupervisionTree proves a daemon
-// with no supervision tree still answers: the decision is audited, not dropped.
+// with no supervision tree refuses the decision with denied and a message that
+// says why: nothing can apply an approval there, so answering delivered would
+// record an approval that never happened.
 func TestSessionActionRouterDeniesAnApprovalWithoutASupervisionTree(t *testing.T) {
 	ctx := testContext(t)
 	audits := &auditLog{}
+	publisher := &recordingGenUIPublisher{}
 	router := NewSessionActionRouter(SessionActionRouterConfig{
-		Audit: audits.record,
+		Publisher: publisher,
+		Audit:     audits.record,
 	})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
@@ -796,15 +1171,21 @@ func TestSessionActionRouterDeniesAnApprovalWithoutASupervisionTree(t *testing.T
 	if err != nil {
 		t.Fatalf("RouteAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("ack = %+v, want delivered through the audit path", ack)
+	if ack.Status != protocol.UIActionAckDenied {
+		t.Fatalf("ack = %+v, want denied", ack)
+	}
+	if !strings.Contains(ack.Message, "no longer pending in this daemon") {
+		t.Fatalf("ack message = %q, want it to say the approval is no longer pending", ack.Message)
 	}
 	records := audits.all()
-	if len(records) != 1 || records[0].Outcome != "audited_approval_approve" {
-		t.Fatalf("audit records = %+v, want one audited approval", records)
+	if len(records) != 1 || records[0].Outcome != "approval_refused" {
+		t.Fatalf("audit records = %+v, want one refused approval", records)
 	}
 	if !strings.Contains(records[0].Detail, "supervision tree") {
 		t.Fatalf("audit detail = %q, want it to say there is no supervision tree", records[0].Detail)
+	}
+	if len(publisher.kinds()) != 0 {
+		t.Fatalf("published events = %+v, want none for a refused decision", publisher.kinds())
 	}
 }
 

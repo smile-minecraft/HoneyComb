@@ -80,6 +80,27 @@ type fakeWork struct {
 	createErr error
 	readyErr  error
 	reviewErr error
+	// gate, when set, runs before a ready work query answers. A test uses it to
+	// hold a store call the escalation chain waits for, which blocks that chain
+	// without holding any lock of the tree.
+	gate func(ctx context.Context)
+}
+
+// setGate installs the hook that runs before a ready work query answers.
+func (w *fakeWork) setGate(fn func(ctx context.Context)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.gate = fn
+}
+
+// waitGate runs the installed gate, if any, without the store lock held.
+func (w *fakeWork) waitGate(ctx context.Context) {
+	w.mu.Lock()
+	gate := w.gate
+	w.mu.Unlock()
+	if gate != nil {
+		gate(ctx)
+	}
 }
 
 // newFakeWork builds an empty work store.
@@ -154,6 +175,7 @@ func (w *fakeWork) UpdateWork(ctx context.Context, in hive.UpdateWorkInput) (hiv
 // DisjointBatch it reports the same items as the batch, which is what a conflict
 // free batch is for in these tests.
 func (w *fakeWork) ReadyWork(ctx context.Context, in hive.ReadyWorkInput) (hive.ReadyResult, error) {
+	w.waitGate(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.readyIn = append(w.readyIn, in)

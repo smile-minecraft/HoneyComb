@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,12 +158,15 @@ func artifactByID(t *testing.T, snapshot protocol.GenUISnapshot, artifactID stri
 	return protocol.UIArtifact{}
 }
 
-// TestDaemonGenUIApprovalCardSurvivesARestart is the end to end path of the
-// GenUI wiring: a daemon renders an approval card, a client approves it over
-// genui.dispatchAction, the daemon is closed and reopened on the same data
-// directory, and the reopened daemon still serves the card - approved - under a
-// new boot id with the event cursor restarted.
-func TestDaemonGenUIApprovalCardSurvivesARestart(t *testing.T) {
+// TestDaemonRefusesAnApprovalDecisionWithNoEscalationCard is the end to end path
+// of the wiring for a daemon that runs no supervision tree: a card renders, the
+// snapshot names its boot, and a decision over genui.dispatchAction is refused
+// with denied and a message that says the approval is no longer pending instead
+// of being recorded as if it had been applied. The refusal is audited under the
+// authenticated connection identity; the card stays pending; and a decision after
+// a restart is refused the same way under a new boot id with the cursor
+// restarted.
+func TestDaemonRefusesAnApprovalDecisionWithNoEscalationCard(t *testing.T) {
 	ctx := testContext(t)
 	dir := t.TempDir()
 	log := &bytes.Buffer{}
@@ -210,15 +215,18 @@ func TestDaemonGenUIApprovalCardSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DispatchGenUIAction() error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("ack = %+v, want the approval delivered", ack)
+	if ack.Status != protocol.UIActionAckDenied {
+		t.Fatalf("ack = %+v, want denied: this daemon runs no supervision tree to apply the decision", ack)
+	}
+	if !strings.Contains(ack.Message, "no longer pending in this daemon") {
+		t.Fatalf("ack message = %q, want it to say the approval is no longer pending", ack.Message)
 	}
 	after, err := firstClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
 	if err != nil {
 		t.Fatalf("GenUISnapshot() after the decision error = %v", err)
 	}
-	if got := approvalStatusOf(t, artifactByID(t, after, genuiTestArtifactID)); got != protocol.ApprovalStatusApproved {
-		t.Fatalf("approval status after the decision = %q, want approved", got)
+	if got := approvalStatusOf(t, artifactByID(t, after, genuiTestArtifactID)); got != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status after the refused decision = %q, want the card left pending", got)
 	}
 	// The audit trail names the authenticated connection identity, never the
 	// actor the dispatched event claimed for itself.
@@ -232,8 +240,9 @@ func TestDaemonGenUIApprovalCardSurvivesARestart(t *testing.T) {
 	if want := gateway.LocalIdentity().Actor(); audit[0].Actor != want {
 		t.Fatalf("audit actor = %q, want the local connection actor %q", audit[0].Actor, want)
 	}
-	if audit[0].Target != protocol.UIActionTargetApprovalDecision || audit[0].Status != protocol.UIActionAckDelivered {
-		t.Fatalf("audit record = %+v, want the delivered approval decision", audit[0])
+	if audit[0].Target != protocol.UIActionTargetApprovalDecision || audit[0].Status != protocol.UIActionAckDenied ||
+		audit[0].Outcome != "approval_refused" {
+		t.Fatalf("audit record = %+v, want the refused approval decision", audit[0])
 	}
 	lastSeqBeforeRestart := after.LastSeq
 	closeTestDaemon(t, first)
@@ -263,11 +272,33 @@ func TestDaemonGenUIApprovalCardSurvivesARestart(t *testing.T) {
 		t.Fatalf("snapshot last seq = %d, want the reopened event log cursor %d", reopened.LastSeq, second.events.LastSeq())
 	}
 	restored := artifactByID(t, reopened, genuiTestArtifactID)
-	if got := approvalStatusOf(t, restored); got != protocol.ApprovalStatusApproved {
-		t.Fatalf("approval status after the restart = %q, want approved", got)
+	if got := approvalStatusOf(t, restored); got != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status after the restart = %q, want the card left pending by the refused decision", got)
 	}
-	if restored.SessionID != genuiTestSessionID || restored.Revision < 2 {
-		t.Fatalf("restored artifact = %+v, want the approved revision of the session", restored)
+	if restored.SessionID != genuiTestSessionID || restored.Revision != rendered.Revision {
+		t.Fatalf("restored artifact = %+v, want the unchanged revision of the session", restored)
+	}
+
+	// The same decision over the new boot is refused the same way: the card of
+	// the previous boot is not pending anywhere in this daemon either.
+	again, err := secondClient.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+		RequestID:       "req_genui_approve_again",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: restored.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Actor:           "human:claiming",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction() after the restart error = %v", err)
+	}
+	if again.Status != protocol.UIActionAckDenied {
+		t.Fatalf("ack after the restart = %+v, want denied", again)
+	}
+	if !strings.Contains(again.Message, "no longer pending in this daemon") {
+		t.Fatalf("ack message after the restart = %q, want it to say the approval is no longer pending", again.Message)
 	}
 
 	// A closed surface stays closed across the restart as well.
@@ -295,34 +326,7 @@ func TestDaemonReportsEveryGenUIIndexConflict(t *testing.T) {
 	dir := t.TempDir()
 	log := &bytes.Buffer{}
 
-	// Seed a store holding one artifact a session document still carries while
-	// the ownership index files it under another session.
-	store, err := genui.NewFileStore(filepath.Join(dir, genuiDirName))
-	if err != nil {
-		t.Fatalf("NewFileStore() error = %v", err)
-	}
-	seed, err := genui.NewRuntime(store, genui.WithClock(func() time.Time { return testTime }))
-	if err != nil {
-		t.Fatalf("NewRuntime() error = %v", err)
-	}
-	if _, err := seed.Render(ctx, genuiApprovalArtifact("sess_b", "art_shared")); err != nil {
-		t.Fatalf("Render(art_shared) error = %v", err)
-	}
-	if _, err := seed.Render(ctx, genuiApprovalArtifact("sess_a", "art_own")); err != nil {
-		t.Fatalf("Render(art_own) error = %v", err)
-	}
-	stolen, found, err := seed.Artifact(ctx, "art_shared")
-	if err != nil || !found {
-		t.Fatalf("Artifact(art_shared) = %v, %v, want the rendered artifact", found, err)
-	}
-	record, err := store.LoadSession(ctx, "sess_a")
-	if err != nil {
-		t.Fatalf("LoadSession(sess_a) error = %v", err)
-	}
-	record.Artifacts = append(record.Artifacts, genui.ArtifactRecord{Artifact: stolen})
-	if err := store.SaveSession(ctx, record); err != nil {
-		t.Fatalf("SaveSession(sess_a) error = %v", err)
-	}
+	seedGenUIIndexConflict(t, dir)
 
 	daemon := genuiTestDaemon(t, dir, log)
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
@@ -349,5 +353,217 @@ func TestDaemonReportsEveryGenUIIndexConflict(t *testing.T) {
 	}
 	if got := strings.Count(line, "genui index conflict"); got != 1 {
 		t.Fatalf("conflict lines = %d, want the one skipped artifact once (log = %q)", got, line)
+	}
+}
+
+// seedGenUIIndexConflict writes a GenUI store holding one artifact the session
+// document of another session still carries while the ownership index files it
+// under its own session, which is the conflict the daemon reports on start.
+func seedGenUIIndexConflict(t *testing.T, dir string) {
+	t.Helper()
+	ctx := testContext(t)
+	store, err := genui.NewFileStore(filepath.Join(dir, genuiDirName))
+	if err != nil {
+		t.Fatalf("NewFileStore() error = %v", err)
+	}
+	seed, err := genui.NewRuntime(store, genui.WithClock(func() time.Time { return testTime }))
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	if _, err := seed.Render(ctx, genuiApprovalArtifact("sess_b", "art_shared")); err != nil {
+		t.Fatalf("Render(art_shared) error = %v", err)
+	}
+	if _, err := seed.Render(ctx, genuiApprovalArtifact("sess_a", "art_own")); err != nil {
+		t.Fatalf("Render(art_own) error = %v", err)
+	}
+	stolen, found, err := seed.Artifact(ctx, "art_shared")
+	if err != nil || !found {
+		t.Fatalf("Artifact(art_shared) = %v, %v, want the rendered artifact", found, err)
+	}
+	record, err := store.LoadSession(ctx, "sess_a")
+	if err != nil {
+		t.Fatalf("LoadSession(sess_a) error = %v", err)
+	}
+	record.Artifacts = append(record.Artifacts, genui.ArtifactRecord{Artifact: stolen})
+	if err := store.SaveSession(ctx, record); err != nil {
+		t.Fatalf("SaveSession(sess_a) error = %v", err)
+	}
+}
+
+// TestDaemonReportsEveryGenUIIndexConflictOnceUnderConcurrency proves the
+// conflict report survives the concurrent connections that call it: handlers
+// serving snapshots and decisions at the same time neither race on the report nor
+// repeat a line, and every skipped artifact is reported exactly once.
+func TestDaemonReportsEveryGenUIIndexConflictOnceUnderConcurrency(t *testing.T) {
+	ctx := testContext(t)
+	dir := t.TempDir()
+	log := &bytes.Buffer{}
+	seedGenUIIndexConflict(t, dir)
+
+	daemon := genuiTestDaemon(t, dir, log)
+	t.Cleanup(func() { closeTestDaemon(t, daemon) })
+	daemonClient := genuiTestClient(t, daemon)
+
+	const (
+		snapshotWorkers = 4
+		dispatchWorkers = 4
+	)
+	failures := make(chan error, snapshotWorkers+dispatchWorkers)
+	var wg sync.WaitGroup
+	for i := 0; i < snapshotWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := daemonClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{}); err != nil {
+				failures <- fmt.Errorf("GenUISnapshot(): %w", err)
+			}
+		}()
+	}
+	for i := 0; i < dispatchWorkers; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			ack, err := daemonClient.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+				RequestID:       fmt.Sprintf("req_conflict_%d", index),
+				ArtifactID:      "art_own",
+				ArtifactVersion: 1,
+				NodeID:          genuiTestApprovalID,
+				ActionID:        genuiTestApproveAct,
+				Target:          protocol.UIActionTargetApprovalDecision,
+				Actor:           "human:claiming",
+				Timestamp:       testTime,
+			})
+			if err != nil {
+				failures <- fmt.Errorf("DispatchGenUIAction(%d): %w", index, err)
+				return
+			}
+			// This daemon runs no supervision tree, so no decision is applied;
+			// a later duplicate of the same decision is answered already_resolved.
+			if ack.Status != protocol.UIActionAckDenied && ack.Status != protocol.UIActionAckAlreadyResolved {
+				failures <- fmt.Errorf("DispatchGenUIAction(%d) status = %q, want denied", index, ack.Status)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Fatalf("%v", err)
+	}
+
+	line := log.String()
+	if got := strings.Count(line, "genui index conflict"); got != 1 {
+		t.Fatalf("conflict lines = %d, want the one skipped artifact once (log = %q)", got, line)
+	}
+	if !strings.Contains(line, "artifactId=art_shared") {
+		t.Fatalf("log = %q, want the skipped artifact named", line)
+	}
+}
+
+// genuiDecidingRouter is the action router of a seeded runtime that stands in for
+// a daemon with a supervision tree: it applies every action and answers delivered.
+func genuiDecidingRouter(context.Context, protocol.UIActionEvent, protocol.UIArtifact) (protocol.UIActionAck, error) {
+	return protocol.UIActionAck{
+		Status:  protocol.UIActionAckDelivered,
+		Message: "the seeded host applied the action",
+	}, nil
+}
+
+// TestDaemonServesADecidedApprovalCardAfterARestart is the recovery guarantee of
+// the wiring: an approval decided once stays decided in the store across a
+// restart, and the reopened daemon refuses a second decision on it instead of
+// approving it twice. The card is decided by a runtime with an action router that
+// applies actions, because the daemon under test runs no supervision tree and
+// correctly refuses every decision of its own.
+func TestDaemonServesADecidedApprovalCardAfterARestart(t *testing.T) {
+	ctx := testContext(t)
+	dir := t.TempDir()
+	log := &bytes.Buffer{}
+
+	store, err := genui.NewFileStore(filepath.Join(dir, genuiDirName))
+	if err != nil {
+		t.Fatalf("NewFileStore() error = %v", err)
+	}
+	seed, err := genui.NewRuntime(store,
+		genui.WithClock(func() time.Time { return testTime }),
+		genui.WithActionRouter(genui.ActionRouterFunc(genuiDecidingRouter)))
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	rendered, err := seed.Render(ctx, genuiApprovalArtifact(genuiTestSessionID, genuiTestArtifactID))
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	ack, err := seed.HandleAction(ctx, "human:seed", protocol.UIActionEvent{
+		RequestID:       "req_decided_once",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: rendered.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Values:          map[string]string{"note": "ship it"},
+		Actor:           "human:seed",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("HandleAction() error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckDelivered {
+		t.Fatalf("ack = %+v, want the seeded decision applied", ack)
+	}
+	decided, found, err := seed.Artifact(ctx, genuiTestArtifactID)
+	if err != nil || !found {
+		t.Fatalf("Artifact() = %v, %v, want the decided artifact", found, err)
+	}
+	if got := approvalStatusOf(t, decided); got != protocol.ApprovalStatusApproved {
+		t.Fatalf("approval status before the restart = %q, want approved", got)
+	}
+
+	daemon := genuiTestDaemon(t, dir, log)
+	t.Cleanup(func() { closeTestDaemon(t, daemon) })
+	daemonClient := genuiTestClient(t, daemon)
+	reopened, err := daemonClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() error = %v", err)
+	}
+	if reopened.BootID == "" {
+		t.Fatal("the reopened snapshot carries no boot id")
+	}
+	restored := artifactByID(t, reopened, genuiTestArtifactID)
+	if got := approvalStatusOf(t, restored); got != protocol.ApprovalStatusApproved {
+		t.Fatalf("approval status after the restart = %q, want the card still approved", got)
+	}
+	if restored.Revision != decided.Revision || restored.SessionID != genuiTestSessionID {
+		t.Fatalf("restored artifact = %+v, want the decided revision of the session", restored)
+	}
+
+	// The reopened daemon cannot approve the card a second time.
+	again, err := daemonClient.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+		RequestID:       "req_decided_twice",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: restored.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Actor:           "human:claiming",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction() error = %v", err)
+	}
+	if again.Status != protocol.UIActionAckAlreadyResolved {
+		t.Fatalf("second decision ack = %+v, want already_resolved", again)
+	}
+	if again.UpdatedRevision != 0 {
+		t.Fatalf("second decision updated revision = %d, want 0", again.UpdatedRevision)
+	}
+	if records := genuiAuditRecords(t, daemon.events); len(records) != 0 {
+		t.Fatalf("audit records = %+v, want none: a resolved approval never reaches the router", records)
+	}
+	still, err := daemonClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() after the second decision error = %v", err)
+	}
+	if got := approvalStatusOf(t, artifactByID(t, still, genuiTestArtifactID)); got != protocol.ApprovalStatusApproved {
+		t.Fatalf("approval status after the second decision = %q, want approved", got)
 	}
 }
