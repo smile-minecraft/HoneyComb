@@ -34,6 +34,7 @@ type InProcessClient struct {
 	events  gateway.EventSource
 	stream  eventStream
 	lastSeq atomic.Int64
+	guard   cursorGuard
 	closed  atomic.Bool
 }
 
@@ -76,6 +77,24 @@ func NewInProcessClient(cfg InProcessConfig) (*InProcessClient, error) {
 // LastSeq reports the highest event sequence the client has delivered.
 func (c *InProcessClient) LastSeq() int64 { return c.lastSeq.Load() }
 
+// BootID reports the boot the client's event cursor belongs to, or an empty
+// string before the client received any event.
+func (c *InProcessClient) BootID() string { return c.guard.BootID() }
+
+// SetCursorResetHandler installs the callback told about every boot change the
+// stream notices. The cursor has already been rewound when it runs. Nil removes
+// the callback.
+func (c *InProcessClient) SetCursorResetHandler(fn func(CursorReset)) { c.guard.setHandler(fn) }
+
+// observeBoot rewinds the cursors and tells the caller when one event belongs to
+// a different boot than the one the cursor was built against.
+func (c *InProcessClient) observeBoot(bootID string, resume *atomic.Int64) {
+	if reset, ok := c.guard.observe(bootID); ok {
+		rewind(resume, &c.lastSeq)
+		c.guard.notify(reset)
+	}
+}
+
 // ListEvents returns every event after afterSeq straight from the event source.
 func (c *InProcessClient) ListEvents(ctx context.Context, afterSeq int64) ([]Event, error) {
 	if c.closed.Load() {
@@ -92,8 +111,14 @@ func (c *InProcessClient) ListEvents(ctx context.Context, afterSeq int64) ([]Eve
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	out := make([]Event, 0, len(events))
+	// A backlog may span a restart in-process: every event carries the boot it
+	// belongs to, so the cursor is rewound when the source changed boots.
+	resume := &atomic.Int64{}
+	resume.Store(afterSeq)
 	for _, ev := range events {
+		c.observeBoot(ev.BootID, resume)
 		out = append(out, eventFromGateway(ev))
+		resume.Store(ev.Seq)
 		advanceSeq(&c.lastSeq, ev.Seq)
 	}
 	return out, nil
@@ -127,6 +152,7 @@ func (c *InProcessClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan
 				if !ok {
 					return
 				}
+				c.observeBoot(ev.BootID, cursor)
 				if ev.Seq <= cursor.Load() {
 					continue
 				}
@@ -153,6 +179,7 @@ func (c *InProcessClient) Close() error {
 func eventFromGateway(ev gateway.GatewayEvent) Event {
 	return Event{
 		Seq:       ev.Seq,
+		BootID:    ev.BootID,
 		Type:      ev.Type,
 		Payload:   ev.Payload,
 		Timestamp: ev.Timestamp,

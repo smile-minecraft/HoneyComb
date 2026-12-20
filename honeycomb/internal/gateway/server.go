@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -20,11 +23,17 @@ import (
 
 // --- Event sourcing ---
 
-// GatewayEvent is one sequenced entry in the durable event log. Seq is
-// assigned by the EventSource starting at 1 and never reused, which is what
-// makes last_seq resume safe.
+// GatewayEvent is one sequenced entry in the event log. Seq is assigned by
+// the EventSource starting at 1 and never reused inside one daemon boot.
+//
+// BootID names the boot the sequence number belongs to. Sequence numbers are
+// only comparable inside one boot: after a restart Seq starts at 1 again, so a
+// client that carries a cursor from another boot must rewind it instead of
+// resuming (protocol.ShouldResetEventCursor decides that). Clients therefore
+// store BootID next to their last sequence number.
 type GatewayEvent struct {
 	Seq       int64           `json:"seq"`
+	BootID    string          `json:"bootId,omitempty"`
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	Timestamp time.Time       `json:"timestamp"`
@@ -39,28 +48,80 @@ type EventSource interface {
 	Subscribe(ctx context.Context, afterSeq int64) (<-chan GatewayEvent, error)
 }
 
+// BootIDProvider is implemented by an EventSource that tags every event with
+// the boot it was emitted in. A source without one reports an empty boot id,
+// which means clients cannot detect a restart and keep their cursor.
+type BootIDProvider interface {
+	BootID() string
+}
+
+// LastSeqProvider is implemented by an EventSource that can report the newest
+// sequence number it assigned without scanning its backlog.
+type LastSeqProvider interface {
+	LastSeq() int64
+}
+
 // MemoryEventSource is an in-memory EventSource for tests and embedded use.
+// Every instance is one boot: it carries a fresh boot id, and its sequence
+// numbers start at 1 again.
 type MemoryEventSource struct {
 	mu      sync.Mutex
 	events  []GatewayEvent
 	subs    map[chan GatewayEvent]struct{}
 	nextSeq int64
+	bootID  string
 }
 
-var _ EventSource = (*MemoryEventSource)(nil)
+var (
+	_ EventSource     = (*MemoryEventSource)(nil)
+	_ BootIDProvider  = (*MemoryEventSource)(nil)
+	_ LastSeqProvider = (*MemoryEventSource)(nil)
+)
 
-// NewMemoryEventSource returns an empty in-memory event log.
+// NewMemoryEventSource returns an empty in-memory event log for one boot. The
+// boot id is drawn from crypto/rand, so two sources built in the same process,
+// in the same millisecond, still never share one.
 func NewMemoryEventSource() *MemoryEventSource {
-	return &MemoryEventSource{subs: make(map[chan GatewayEvent]struct{})}
+	return &MemoryEventSource{
+		subs:   make(map[chan GatewayEvent]struct{}),
+		bootID: newBootID(),
+	}
 }
 
-// Append assigns the next sequence number, stores the event, and broadcasts
-// it to live subscribers.
+// newBootID draws one boot id from crypto/rand. A failing entropy source falls
+// back to a monotonic counter plus the clock, so a boot id is never empty: an
+// empty one would silently disable restart detection on the client.
+func newBootID() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err == nil {
+		return "boot_" + hex.EncodeToString(buf)
+	}
+	fallback := atomic.AddUint64(&bootFallbackSeq, 1)
+	return fmt.Sprintf("boot_fallback_%d_%d", time.Now().UTC().UnixNano(), fallback)
+}
+
+// bootFallbackSeq keeps fallback boot ids distinct when crypto/rand is broken.
+var bootFallbackSeq uint64
+
+// BootID reports the boot id every event of this source carries.
+func (s *MemoryEventSource) BootID() string { return s.bootID }
+
+// LastSeq reports the newest sequence number the source assigned, or 0 for an
+// empty log.
+func (s *MemoryEventSource) LastSeq() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextSeq
+}
+
+// Append assigns the next sequence number of this boot, tags the event with the
+// boot id, stores it, and broadcasts it to live subscribers.
 func (s *MemoryEventSource) Append(ev GatewayEvent) GatewayEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextSeq++
 	ev.Seq = s.nextSeq
+	ev.BootID = s.bootID
 	if ev.Timestamp.IsZero() {
 		ev.Timestamp = time.Now().UTC()
 	}
@@ -81,7 +142,11 @@ func (s *MemoryEventSource) Append(ev GatewayEvent) GatewayEvent {
 	return ev
 }
 
-// ListAfter returns every stored event with Seq greater than afterSeq.
+// ListAfter returns every stored event with Seq greater than afterSeq. The
+// cursor belongs to this boot: a cursor carried over from a previous boot can
+// point past the newest event of this one, which answers an empty backlog and
+// is defined behaviour. The client notices the restart by comparing the boot id
+// of the events it receives with the one its cursor was built against.
 func (s *MemoryEventSource) ListAfter(ctx context.Context, afterSeq int64) ([]GatewayEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -241,7 +306,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 func (s *Server) registerBuiltins() {
 	s.handlers["gateway.ping"] = func(ctx context.Context, params json.RawMessage) (any, error) {
-		return map[string]bool{"ok": true}, nil
+		return pingResult{OK: true, BootID: s.EventBootID()}, nil
 	}
 	s.handlers["gateway.listEvents"] = func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p struct {
@@ -356,9 +421,43 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /ws", s.handleEventsWS)
 	mux.HandleFunc("/pty/", s.handlePTYWS)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, pingResult{OK: true, BootID: s.EventBootID()})
 	})
 	return mux
+}
+
+// pingResult is the liveness handshake of a gateway. BootID names the boot the
+// gateway's event sequence numbers belong to, so a client that reconnects also
+// learns whether its cursor is still comparable.
+type pingResult struct {
+	OK     bool   `json:"ok"`
+	BootID string `json:"bootId,omitempty"`
+}
+
+// EventBootID reports the boot id of the event log, or an empty string when the
+// configured EventSource does not tag its events with one.
+func (s *Server) EventBootID() string {
+	if provider, ok := s.events.(BootIDProvider); ok {
+		return provider.BootID()
+	}
+	return ""
+}
+
+// EventLastSeq reports the newest sequence number the event log assigned. It
+// returns 0 for an empty log. Callers that answer a GenUI snapshot use it to
+// tell a reconnecting client where its cursor stands.
+func (s *Server) EventLastSeq(ctx context.Context) (int64, error) {
+	if provider, ok := s.events.(LastSeqProvider); ok {
+		return provider.LastSeq(), nil
+	}
+	events, err := s.events.ListAfter(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+	if len(events) == 0 {
+		return 0, nil
+	}
+	return events[len(events)-1].Seq, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -369,8 +468,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // authorize enforces the device token when RequireAuth is set.
 func (s *Server) authorize(r *http.Request) error {
+	_, err := s.authenticate(r)
+	return err
+}
+
+// authenticate resolves the trusted caller of one request. On the trusted local
+// transport every request is the local operator; when RequireAuth is set the
+// identity comes from the device token and from nothing else. Method handlers
+// receive the result through the context (see IdentityFromContext) and must
+// never read a caller identity out of request params.
+func (s *Server) authenticate(r *http.Request) (Identity, error) {
 	if !s.requireAuth {
-		return nil
+		return LocalIdentity(), nil
 	}
 	token := ""
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
@@ -380,12 +489,13 @@ func (s *Server) authorize(r *http.Request) error {
 		token = r.Header.Get("X-Device-Token")
 	}
 	if token == "" {
-		return &RPCError{Code: codeUnauthorized, Message: "missing device token"}
+		return Identity{}, &RPCError{Code: codeUnauthorized, Message: "missing device token"}
 	}
-	if _, err := s.pairing.Authenticate(token); err != nil {
-		return &RPCError{Code: codeUnauthorized, Message: "invalid device token"}
+	device, err := s.pairing.Authenticate(token)
+	if err != nil {
+		return Identity{}, &RPCError{Code: codeUnauthorized, Message: "invalid device token"}
 	}
-	return nil
+	return DeviceIdentity(device.ID, device.Name), nil
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
@@ -443,7 +553,8 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 		return resp
 	}
 	if req.Method != "pairing.exchange" {
-		if err := s.authorize(r); err != nil {
+		identity, err := s.authenticate(r)
+		if err != nil {
 			var rerr *RPCError
 			if errors.As(err, &rerr) {
 				resp.Error = rerr
@@ -452,6 +563,7 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 			}
 			return resp
 		}
+		ctx = WithIdentity(ctx, identity)
 	}
 	s.mu.RLock()
 	handler, ok := s.handlers[req.Method]

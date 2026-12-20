@@ -37,6 +37,7 @@ type LocalClient struct {
 	stream     eventStream
 	endpoint   string
 	lastSeq    atomic.Int64
+	guard      cursorGuard
 	policy     ReconnectPolicy
 	ownsClient bool
 	closed     atomic.Bool
@@ -113,6 +114,9 @@ func NewLocalClient(cfg LocalConfig) (*LocalClient, error) {
 	}
 	transport := newRPCTransport(httpClient, base+"/rpc", cfg.Token)
 	client.rpcBase.call = transport.call
+	client.ws.bootID = func(ctx context.Context) (string, error) {
+		return eventBootID(ctx, client.Call)
+	}
 	return client, nil
 }
 
@@ -129,6 +133,15 @@ func (c *LocalClient) Endpoint() string { return c.endpoint }
 
 // LastSeq reports the highest event sequence the client has delivered.
 func (c *LocalClient) LastSeq() int64 { return c.lastSeq.Load() }
+
+// BootID reports the daemon boot the client's event cursor belongs to, or an
+// empty string before the client received any event.
+func (c *LocalClient) BootID() string { return c.guard.BootID() }
+
+// SetCursorResetHandler installs the callback told about every daemon restart
+// the stream notices. The cursor has already been rewound when it runs. Nil
+// removes the callback.
+func (c *LocalClient) SetCursorResetHandler(fn func(CursorReset)) { c.guard.setHandler(fn) }
 
 // ListEvents returns every event after afterSeq.
 func (c *LocalClient) ListEvents(ctx context.Context, afterSeq int64) ([]Event, error) {
@@ -165,7 +178,7 @@ func (c *LocalClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan Eve
 	resume := &atomic.Int64{}
 	resume.Store(afterSeq)
 	return c.stream.start(ctx, 64, func(streamCtx context.Context, out chan<- Event) {
-		pumpEvents(streamCtx, out, c.ws, resume, &c.lastSeq, c.policy)
+		pumpEvents(streamCtx, out, c.ws, resume, &c.lastSeq, &c.guard, c.policy)
 	}), nil
 }
 

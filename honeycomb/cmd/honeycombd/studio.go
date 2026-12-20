@@ -13,6 +13,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
@@ -353,7 +354,7 @@ func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage
 
 // handleSessionSend answers session.send: the message is stored on the
 // session and broadcast on the event stream.
-func (d *Daemon) handleSessionSend(_ context.Context, params json.RawMessage) (any, error) {
+func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionSend
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
@@ -366,7 +367,46 @@ func (d *Daemon) handleSessionSend(_ context.Context, params json.RawMessage) (a
 		return nil, invalidParams("%v", err)
 	}
 	d.publish(eventSessionMessage, message)
+
+	// The transcript is the durable record of the message; handing it to a live
+	// agent goes through the same session action router a GenUI agent_reply
+	// uses, so both paths deliver a prompt the same way. Only a message the user
+	// wrote is an agent prompt: an agent or bot message that is already in the
+	// transcript must never be fed back to the agent that wrote it. A session
+	// with no live agent answers session_inactive, which leaves the stored
+	// transcript untouched: the router holds no message back.
+	//
+	// The actor of the delivery is the authenticated connection identity, the
+	// same one genui.dispatchAction hands the runtime. The author of the payload
+	// is a display name the caller wrote, so it is stored with the transcript and
+	// never used as the identity that acts; a connection that carries no identity
+	// is recorded as the router default actor.
+	if d.genuiRouter != nil && message.Role == client.SessionRoleUser {
+		actor, ok := gateway.ActorFromContext(ctx)
+		if !ok {
+			actor = orchestrator.DefaultRouterActor
+		}
+		if _, err := d.genuiRouter.DeliverAgentMessage(ctx, orchestrator.SessionMessage{
+			SessionID: message.SessionID,
+			ProjectID: d.sessionProject(message.SessionID),
+			Actor:     actor,
+			Text:      message.Text,
+		}); err != nil {
+			return nil, internalError(err)
+		}
+	}
 	return message, nil
+}
+
+// sessionProject reports the project of one stored session, or an empty string
+// when the session is gone.
+func (d *Daemon) sessionProject(sessionID string) string {
+	for _, session := range d.sessions.List("") {
+		if session.ID == sessionID {
+			return session.ProjectID
+		}
+	}
+	return ""
 }
 
 // handleBotList answers bot.list: one bot per domain an adapter of the bot

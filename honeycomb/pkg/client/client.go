@@ -69,7 +69,12 @@ const (
 // Event is one entry of the daemon event log. Seq is assigned by the daemon
 // starting at one and never reused, which makes last_seq resume safe.
 type Event struct {
-	Seq       int64           `json:"seq"`
+	Seq int64 `json:"seq"`
+	// BootID names the daemon boot Seq belongs to. Sequence numbers restart at
+	// 1 on every boot, so a cursor is only comparable inside one BootID; the
+	// stream rewinds itself when it observes a different one
+	// (protocol.ShouldResetEventCursor).
+	BootID    string          `json:"bootId,omitempty"`
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	Timestamp time.Time       `json:"timestamp"`
@@ -91,6 +96,9 @@ type HealthStatus struct {
 	StartedAt time.Time `json:"startedAt,omitempty"`
 	// ListenAddr describes the endpoints the daemon serves.
 	ListenAddr string `json:"listenAddr,omitempty"`
+	// BootID names the daemon boot the answer came from. A client compares it
+	// with the boot of its event cursor to learn whether the daemon restarted.
+	BootID string `json:"bootId,omitempty"`
 }
 
 // Healthy reports whether the daemon answered as healthy.

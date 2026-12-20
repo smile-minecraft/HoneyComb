@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -241,7 +243,12 @@ type Supervisor struct {
 	runSeq   atomic.Int64
 	eventSeq atomic.Int64
 
-	mu            sync.Mutex
+	mu sync.Mutex
+	// cardPrefix is the per-boot component of every card id this tree mints.
+	// Card ids are only meaningful inside one lifetime: an approval id stored in
+	// a GenUI artifact must never match a card of a later boot, so a running
+	// counter alone is not enough to name a card.
+	cardPrefix    string
 	closed        bool
 	bots          map[string]*Bot
 	leads         map[string]*Lead
@@ -266,17 +273,18 @@ func NewSupervisor(ctx context.Context, cfg Config) (*Supervisor, error) {
 	}
 	supCtx, cancel := context.WithCancel(ctx)
 	s := &Supervisor{
-		cfg:       normalized,
-		now:       normalized.Now,
-		hosts:     normalized.Hosts,
-		kill:      NewKillSwitch(normalized.Now),
-		ctx:       supCtx,
-		cancel:    cancel,
-		bots:      make(map[string]*Bot),
-		leads:     make(map[string]*Lead),
-		cards:     make(map[string]*EscalationCard),
-		projects:  make(map[string]*QuotaBucket),
-		workspace: NewQuotaBucket("workspace", QuotaScopeWorkspace, normalized.WorkspaceQuota, normalized.Now),
+		cfg:        normalized,
+		now:        normalized.Now,
+		hosts:      normalized.Hosts,
+		kill:       NewKillSwitch(normalized.Now),
+		ctx:        supCtx,
+		cancel:     cancel,
+		cardPrefix: newCardPrefix(),
+		bots:       make(map[string]*Bot),
+		leads:      make(map[string]*Lead),
+		cards:      make(map[string]*EscalationCard),
+		projects:   make(map[string]*QuotaBucket),
+		workspace:  NewQuotaBucket("workspace", QuotaScopeWorkspace, normalized.WorkspaceQuota, normalized.Now),
 	}
 	s.kill.SetObserver(s.onKillSwitch)
 
@@ -505,7 +513,7 @@ func (s *Supervisor) escalatePlan(ctx context.Context, bot *bot, in EscalatePlan
 	}
 
 	s.mu.Lock()
-	card.CardID = fmt.Sprintf("card-%d", len(s.cardOrder)+1)
+	card.CardID = fmt.Sprintf("card-%s-%d", s.cardPrefix, len(s.cardOrder)+1)
 	s.cards[card.CardID] = card
 	s.cardOrder = append(s.cardOrder, card.CardID)
 	snapshot := card.clone()
@@ -595,6 +603,24 @@ func (s *Supervisor) ApproveEscalation(ctx context.Context, cardID string, appro
 		return snapshot, deliverErr
 	}
 	return snapshot, nil
+}
+
+// cardPrefixFallbackSeq keeps fallback card prefixes distinct when the entropy
+// source fails.
+var cardPrefixFallbackSeq atomic.Int64
+
+// newCardPrefix draws the per-boot component of the card ids of one supervision
+// tree. It is drawn from crypto/rand so two trees - in the same process or after
+// a restart - cannot mint the same id for different cards, which is what keeps a
+// stale approvalId in an artifact from naming a card it never described. A
+// failing entropy source falls back to the clock plus a counter, so the tree
+// still opens instead of refusing every escalation.
+func newCardPrefix() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("%x%04x", uint64(time.Now().UnixNano())&0xffffffff, cardPrefixFallbackSeq.Add(1)&0xffff)
 }
 
 // escalationSnapshot reports a card without failing when it does not exist.

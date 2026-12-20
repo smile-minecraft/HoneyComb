@@ -80,6 +80,27 @@ type fakeWork struct {
 	createErr error
 	readyErr  error
 	reviewErr error
+	// gate, when set, runs before a ready work query answers. A test uses it to
+	// hold a store call the escalation chain waits for, which blocks that chain
+	// without holding any lock of the tree.
+	gate func(ctx context.Context)
+}
+
+// setGate installs the hook that runs before a ready work query answers.
+func (w *fakeWork) setGate(fn func(ctx context.Context)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.gate = fn
+}
+
+// waitGate runs the installed gate, if any, without the store lock held.
+func (w *fakeWork) waitGate(ctx context.Context) {
+	w.mu.Lock()
+	gate := w.gate
+	w.mu.Unlock()
+	if gate != nil {
+		gate(ctx)
+	}
 }
 
 // newFakeWork builds an empty work store.
@@ -154,6 +175,7 @@ func (w *fakeWork) UpdateWork(ctx context.Context, in hive.UpdateWorkInput) (hiv
 // DisjointBatch it reports the same items as the batch, which is what a conflict
 // free batch is for in these tests.
 func (w *fakeWork) ReadyWork(ctx context.Context, in hive.ReadyWorkInput) (hive.ReadyResult, error) {
+	w.waitGate(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.readyIn = append(w.readyIn, in)
@@ -391,6 +413,10 @@ type fakeHost struct {
 	failPrompt    int
 	lastHandoff   string
 	sessionPrefix string
+
+	// promptGate, when set, runs before a prompt answers. A test uses it to hold
+	// one turn open while it checks that nothing waits for that turn.
+	promptGate func(ctx context.Context)
 }
 
 // newFakeHost builds a healthy host.
@@ -438,6 +464,12 @@ func (h *fakeHost) LoadSession(ctx context.Context, sessionID string) (string, e
 // Prompt answers one turn.
 func (h *fakeHost) Prompt(ctx context.Context, sessionID string, text string) (acp.PromptResult, error) {
 	h.mu.Lock()
+	gate := h.promptGate
+	h.mu.Unlock()
+	if gate != nil {
+		gate(ctx)
+	}
+	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.failPrompt > 0 {
 		h.failPrompt--
@@ -448,6 +480,40 @@ func (h *fakeHost) Prompt(ctx context.Context, sessionID string, text string) (a
 		h.lastHandoff = text
 	}
 	return acp.PromptResult{StopReason: "end_turn"}, nil
+}
+
+// setPromptGate installs the hook that runs before a prompt answers. It is
+// called without the host lock held, so the gate may block.
+func (h *fakeHost) setPromptGate(fn func(ctx context.Context)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.promptGate = fn
+}
+
+// promptCount reports how many prompts answered.
+func (h *fakeHost) promptCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.prompts)
+}
+
+// promptTexts reports the text of every prompt the host answered.
+func (h *fakeHost) promptTexts() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.prompts...)
+}
+
+// hasPrompt reports whether one prompt carried the text.
+func (h *fakeHost) hasPrompt(text string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, prompt := range h.prompts {
+		if prompt == text {
+			return true
+		}
+	}
+	return false
 }
 
 // setFailPrompt makes the next count prompts fail.
@@ -519,6 +585,28 @@ func (f *fakeHosts) Host(ctx context.Context, cfg SessionConfig) (acp.SessionHos
 	}
 	f.hosts = append(f.hosts, host)
 	return host, nil
+}
+
+// gatePrompts makes every host the factory builds from now on hold its prompts
+// until release is closed. Each held prompt signals started before it waits, so
+// a test can hold one turn open while it checks that nothing waits for it.
+func (f *fakeHosts) gatePrompts(started chan<- struct{}, release <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.build = func(index int) *fakeHost {
+		host := newFakeHost(fmt.Sprintf("fake-%d", index), true)
+		host.setPromptGate(func(ctx context.Context) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		return host
+	}
 }
 
 // latest reports the newest host and how many were built.

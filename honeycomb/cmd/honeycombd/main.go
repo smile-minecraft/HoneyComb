@@ -62,6 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		DBPath:     *dbPath,
 		Address:    *addr,
 		Version:    version,
+		Log:        stderr,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycombd: %v\n", err)
