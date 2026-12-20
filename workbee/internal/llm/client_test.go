@@ -53,6 +53,12 @@ func TestNewClient(t *testing.T) {
 			wantBaseURL:  defaultGeminiBaseURL,
 			wantProvider: ProviderGemini,
 		},
+		{
+			name:         "openai responses defaults",
+			provider:     ProviderOpenAIResponses,
+			wantBaseURL:  defaultOpenAIBaseURL,
+			wantProvider: ProviderOpenAIResponses,
+		},
 	}
 
 	for _, tc := range cases {
@@ -116,11 +122,57 @@ func TestNewClientExtraHeaders(t *testing.T) {
 	}
 }
 
+func TestNewClientResponsesAPIKey(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewClient(Options{
+		Provider: ProviderOpenAIResponses,
+		BaseURL:  "https://gateway.example/v1/",
+		APIKey:   "test-key",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if _, ok := client.(*responsesClient); !ok {
+		t.Fatalf("client type = %T, want *responsesClient", client)
+	}
+
+	shared := transportOf(t, client)
+	if shared.baseURL != "https://gateway.example/v1" {
+		t.Errorf("baseURL = %q, want the override without a trailing slash", shared.baseURL)
+	}
+	if got := shared.headers.Get("Authorization"); got != "Bearer test-key" {
+		t.Errorf("Authorization = %q, want Bearer test-key", got)
+	}
+}
+
+func TestNewClientReasoningFieldOption(t *testing.T) {
+	t.Parallel()
+
+	client, err := NewClient(Options{
+		Provider:       ProviderOpenAI,
+		BaseURL:        "https://gateway.example/v1",
+		ReasoningField: "reasoning_text",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	typed, ok := client.(*openAIClient)
+	if !ok {
+		t.Fatalf("client type = %T, want *openAIClient", client)
+	}
+	if typed.reasoningField != "reasoning_text" {
+		t.Errorf("reasoningField = %q, want reasoning_text", typed.reasoningField)
+	}
+}
+
 // transportOf exposes the shared transport of a concrete client.
 func transportOf(t *testing.T, client Client) *transport {
 	t.Helper()
 	switch typed := client.(type) {
 	case *openAIClient:
+		return typed.transport
+	case *responsesClient:
 		return typed.transport
 	case *anthropicClient:
 		return typed.transport
@@ -152,6 +204,12 @@ func TestStreamCancellationAcrossProviders(t *testing.T) {
 			provider:   ProviderGemini,
 			model:      "gemini-2.5-flash",
 			firstFrame: dataFrame(`{"candidates":[{"content":{"parts":[{"text":"partial"}],"role":"model"},"index":0}]}`),
+		},
+		{
+			name:       "openai responses",
+			provider:   ProviderOpenAIResponses,
+			model:      "gpt-5",
+			firstFrame: eventFrame("response.output_text.delta", `{"type":"response.output_text.delta","delta":"partial"}`),
 		},
 	}
 
