@@ -126,8 +126,8 @@ func TestSetupWizardFirstStepCarriesTheBackgroundSwitch(t *testing.T) {
 }
 
 // TestSetupWizardPlansStepSeparatesSubscriptionsAndAPIKeys proves the plans
-// step offers the subscription form and the API key form as their own
-// sections instead of one mixed import form.
+// step offers the scheme subscription form and the API key form, which carries
+// the Magpie gateway, as their own sections instead of one mixed import form.
 func TestSetupWizardPlansStepSeparatesSubscriptionsAndAPIKeys(t *testing.T) {
 	model, tt := newTestWindow(t)
 	model.OpenOnboarding()
@@ -141,11 +141,18 @@ func TestSetupWizardPlansStepSeparatesSubscriptionsAndAPIKeys(t *testing.T) {
 	if !hasUpperText(tt.Texts(), "API KEYS") {
 		t.Errorf("plans step has no API Keys section heading: %q", tt.Texts())
 	}
-	for _, want := range []string{"Magpie", "Copilot", "OpenAI", "Anthropic", "DeepSeek"} {
+	for _, want := range []string{"OpenCode Go", "Command Code", "OpenKodo", "Copilot", "Magpie", "OpenAI", "Anthropic", "DeepSeek"} {
 		if !tt.HasText(want) {
 			t.Errorf("plans step does not offer vendor %q: %q", want, tt.Texts())
 		}
 	}
+	if got := model.registry.subVendor.Peek(); got != "opencode-go" {
+		t.Errorf("wizard subscriptions form vendor = %q, want opencode-go", got)
+	}
+	if got := model.registry.keyVendor.Peek(); got != "openai" {
+		t.Errorf("wizard API key form vendor = %q, want openai", got)
+	}
+	reveal(t, tt, "Setup wizard body", "Save the API key")
 	press(t, tt, "Save the API key")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Errorf("api key save notice = %q, want the not connected explanation", got)

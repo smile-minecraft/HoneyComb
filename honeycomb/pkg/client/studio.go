@@ -292,20 +292,24 @@ type ACPRemoveResult struct {
 
 // Subscription plan kinds honeycombd understands.
 const (
-	SubscriptionKindMagpie     = "magpie"
-	SubscriptionKindOpenAI     = "openai"
-	SubscriptionKindAnthropic  = "anthropic"
-	SubscriptionKindGemini     = "gemini"
-	SubscriptionKindOpenRouter = "openrouter"
-	SubscriptionKindDeepSeek   = "deepseek"
-	SubscriptionKindCopilot    = "copilot"
-	SubscriptionKindCustom     = "custom"
+	SubscriptionKindMagpie      = "magpie"
+	SubscriptionKindOpenAI      = "openai"
+	SubscriptionKindAnthropic   = "anthropic"
+	SubscriptionKindGemini      = "gemini"
+	SubscriptionKindOpenRouter  = "openrouter"
+	SubscriptionKindDeepSeek    = "deepseek"
+	SubscriptionKindCopilot     = "copilot"
+	SubscriptionKindOpenCodeGo  = "opencodego"
+	SubscriptionKindCommandCode = "commandcode"
+	SubscriptionKindOpenKodo    = "openkodo"
+	SubscriptionKindCustom      = "custom"
 )
 
-// Subscription auth types. A plan is either a subscription or gateway
-// credential (for example Magpie or GitHub Copilot) or a direct vendor API
-// key. Plans stored before this classification existed carry no authType and
-// the daemon infers it from the kind and credential shape.
+// Subscription auth types. A plan is either a scheme subscription credential
+// (for example OpenCode Go, Command Code, OpenKodo or GitHub Copilot) or a
+// direct vendor or gateway API key (for example OpenAI or a Magpie gateway).
+// Plans stored before this classification existed carry no authType and the
+// daemon infers it from the kind and credential shape.
 const (
 	SubscriptionAuthTypeSubscription = "subscription"
 	SubscriptionAuthTypeAPIKey       = "api_key"

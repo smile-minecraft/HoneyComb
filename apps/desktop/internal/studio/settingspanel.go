@@ -352,11 +352,11 @@ func (m *Model) settingsSubscriptionsPage() {
 				})
 			}).Label("Discover the models of every plan")
 		})
-		m.settingsHint("Magpie serves every vendor behind one key; pick it and paste the gateway URL and token.")
+		m.settingsHint("A subscription is a coding plan you pay for: OpenCode Go, Command Code, OpenKodo or Copilot. Pick the plan, paste the token it issued, and leave the base URL blank to use its own endpoint.")
 	})
 	m.settingsHeading("Paste a subscription document")
 	m.settingsCard("Subscription document", func() {
-		ui.TextInput(m.registry.document).Placeholder("Paste a Magpie or vendor subscription JSON").
+		ui.TextInput(m.registry.document).Placeholder("Paste a subscription JSON").
 			OnSubmit(func() {
 				m.act(func() error {
 					m.importSubscription()
@@ -424,7 +424,7 @@ func (m *Model) settingsAPIKeysPage() {
 				})
 			}).Label("Discover the models of every plan")
 		})
-		m.settingsHint("An API key plan is stored under its own plan id, so it can sit beside a subscription for the same vendor.")
+		m.settingsHint("An API key plan is stored under its own plan id, so it can sit beside a subscription for the same vendor. Magpie is a gateway: pick it and enter the gateway base URL and the key it issued.")
 	})
 	m.settingsNotice()
 	m.settingsHeading("WorkBee model")

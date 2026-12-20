@@ -643,8 +643,8 @@ func TestSubscriptionAuthTypeClassification(t *testing.T) {
 	call(t, started, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
 		ID: "magpie-main", Kind: client.SubscriptionKindMagpie, BaseURL: "https://magpie.example/v1", APIKey: testAPIKey,
 	}, &magpie)
-	if magpie.AuthType != client.SubscriptionAuthTypeSubscription {
-		t.Fatalf("magpie upsert AuthType = %q, want subscription inferred from kind", magpie.AuthType)
+	if magpie.AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("magpie upsert AuthType = %q, want api_key inferred from the gateway kind", magpie.AuthType)
 	}
 
 	var copilot client.SubscriptionPlanInfo
@@ -687,7 +687,8 @@ func TestSubscriptionAuthTypeClassification(t *testing.T) {
 }
 
 // TestSubscriptionImportAuthTypeDocuments pins the auth type spellings an
-// imported document may carry and the Magpie configuration default.
+// imported document may carry and the Magpie gateway default, which is an API
+// key, plus the scheme subscription kinds.
 func TestSubscriptionImportAuthTypeDocuments(t *testing.T) {
 	started := startTestDaemon(t, nil)
 
@@ -714,11 +715,11 @@ func TestSubscriptionImportAuthTypeDocuments(t *testing.T) {
 		"rawJson": `{"baseUrl":"https://magpie.example/base","apiKey":"` + testAPIKey + `","models":["group/workbee"]}`,
 	}, &gateway)
 	plan, ok = subscriptionByID(gateway, "magpie-magpie.example")
-	if !ok || plan.AuthType != client.SubscriptionAuthTypeSubscription {
-		t.Fatalf("imported magpie configuration = %+v, want AuthType subscription", plan)
+	if !ok || plan.AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("imported magpie configuration = %+v, want AuthType api_key", plan)
 	}
-	if len(plan.Models) != 1 || plan.Models[0].AuthType != client.SubscriptionAuthTypeSubscription {
-		t.Fatalf("magpie models = %+v, want the model classified subscription", plan.Models)
+	if len(plan.Models) != 1 || plan.Models[0].AuthType != client.SubscriptionAuthTypeAPIKey {
+		t.Fatalf("magpie models = %+v, want the model classified api_key", plan.Models)
 	}
 
 	if _, err := started.client.Call(testContext(t), client.MethodSubscriptionsImport, map[string]string{
@@ -743,12 +744,12 @@ func TestSubscriptionPlanInfoDerivesAuthTypeForLegacyPlans(t *testing.T) {
 		ID: "legacy-gateway", Kind: subscriptionKindMagpie, BaseURL: "https://magpie.example/v1",
 		APIKey: testAPIKey, Enabled: true,
 	}
-	if got := subscriptionPlanInfo(legacyGateway).AuthType; got != subscriptionAuthTypeSubscription {
-		t.Errorf("legacy magpie plan AuthType = %q, want subscription", got)
+	if got := subscriptionPlanInfo(legacyGateway).AuthType; got != subscriptionAuthTypeAPIKey {
+		t.Errorf("legacy magpie plan AuthType = %q, want api_key", got)
 	}
 	model := subscriptionModelInfo(legacyGateway, storedModelDescriptor{ID: "group/workbee"})
-	if model.AuthType != subscriptionAuthTypeSubscription {
-		t.Errorf("legacy magpie model AuthType = %q, want subscription", model.AuthType)
+	if model.AuthType != subscriptionAuthTypeAPIKey {
+		t.Errorf("legacy magpie model AuthType = %q, want api_key", model.AuthType)
 	}
 
 	normalized, err := normalizeSubscriptionPlan(storedSubscriptionPlan{
@@ -764,5 +765,60 @@ func TestSubscriptionPlanInfoDerivesAuthTypeForLegacyPlans(t *testing.T) {
 		ID: "bad", Kind: subscriptionKindOpenAI, APIKey: testAPIKey, AuthType: "oauth", Enabled: true,
 	}); err == nil {
 		t.Error("normalize with authType oauth succeeded, want refusal")
+	}
+}
+
+// TestSubscriptionSchemeKinds pins the three coding scheme kinds the daemon
+// stores: each speaks the OpenAI wire protocol at its own default endpoint,
+// classifies as a subscription, and answers to the spellings people write.
+func TestSubscriptionSchemeKinds(t *testing.T) {
+	started := startTestDaemon(t, nil)
+
+	cases := []struct {
+		planID  string
+		kind    string
+		baseURL string
+		alias   string
+	}{
+		{"opencode-go", subscriptionKindOpenCodeGo, subscriptionOpenCodeGoBaseURL, "opencode-go"},
+		{"command-code", subscriptionKindCommandCode, subscriptionCommandCodeBaseURL, "commandcode-plan"},
+		{"openkodo", subscriptionKindOpenKodo, subscriptionOpenKodoBaseURL, "open-kodo"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.kind, func(t *testing.T) {
+			if !validSubscriptionKind(testCase.kind) {
+				t.Fatalf("kind %q is not a valid subscription kind", testCase.kind)
+			}
+			if got := subscriptionDefaultWireProtocol(testCase.kind); got != wireProtocolOpenAI {
+				t.Errorf("default wire protocol = %q, want %q", got, wireProtocolOpenAI)
+			}
+			if got := subscriptionDefaultBaseURL(testCase.kind); got != testCase.baseURL {
+				t.Errorf("default base url = %q, want %q", got, testCase.baseURL)
+			}
+			if got := inferSubscriptionAuthType(testCase.kind, testAPIKey, ""); got != subscriptionAuthTypeSubscription {
+				t.Errorf("inferSubscriptionAuthType(%q) = %q, want subscription", testCase.kind, got)
+			}
+			if got := parseSubscriptionKind(testCase.alias); got != testCase.kind {
+				t.Errorf("parseSubscriptionKind(%q) = %q, want %q", testCase.alias, got, testCase.kind)
+			}
+
+			var imported []client.SubscriptionPlanInfo
+			call(t, started, client.MethodSubscriptionsImport, map[string]string{
+				"rawJson": `{"id":"` + testCase.planID + `","kind":"` + testCase.alias + `","apiKey":"` + testAPIKey + `","models":["plan-model"]}`,
+			}, &imported)
+			plan, ok := subscriptionByID(imported, testCase.planID)
+			if !ok {
+				t.Fatalf("imported plan %q not found in %+v", testCase.planID, imported)
+			}
+			if plan.Kind != testCase.kind || plan.WireProtocol != wireProtocolOpenAI {
+				t.Errorf("imported plan = %q/%q, want the scheme kind on the openai protocol", plan.Kind, plan.WireProtocol)
+			}
+			if plan.BaseURL != testCase.baseURL {
+				t.Errorf("imported BaseURL = %q, want %q", plan.BaseURL, testCase.baseURL)
+			}
+			if plan.AuthType != client.SubscriptionAuthTypeSubscription {
+				t.Errorf("imported AuthType = %q, want subscription", plan.AuthType)
+			}
+		})
 	}
 }
