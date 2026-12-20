@@ -1,6 +1,8 @@
 package magpie
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 )
 
@@ -86,28 +88,108 @@ type QuotaReport struct {
 type QuotaEntry struct {
 	Provider string        `json:"provider"`
 	Name     string        `json:"name,omitempty"`
+	User     string        `json:"user,omitempty"`
 	Plan     string        `json:"plan,omitempty"`
+	Kind     string        `json:"kind,omitempty"`
 	Error    string        `json:"error,omitempty"`
 	AsOf     Timestamp     `json:"asOf"`
 	Windows  []QuotaWindow `json:"windows,omitempty"`
 	Balance  *QuotaBalance `json:"balance,omitempty"`
 }
 
+// UnmarshalJSON accepts both an object and a display string for balance so the
+// real Magpie gateway schema ("$12.40") and structured wallet objects decode.
+func (e *QuotaEntry) UnmarshalJSON(data []byte) error {
+	type alias QuotaEntry
+	var raw struct {
+		alias
+		Balance json.RawMessage `json:"balance"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*e = QuotaEntry(raw.alias)
+	trimmed := bytes.TrimSpace(raw.Balance)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		e.Balance = nil
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var display string
+		if err := json.Unmarshal(trimmed, &display); err != nil {
+			return err
+		}
+		if display = strings.TrimSpace(display); display != "" {
+			e.Balance = &QuotaBalance{Display: display}
+		}
+		return nil
+	}
+	var balance QuotaBalance
+	if err := json.Unmarshal(trimmed, &balance); err != nil {
+		return err
+	}
+	e.Balance = &balance
+	return nil
+}
+
 // QuotaWindow is one accounting window of a subscription quota. Numeric fields
 // are pointers so that an explicit zero (remaining=0 means exhausted) is
 // distinguishable from an unreported value.
 type QuotaWindow struct {
-	// Window is the window name the gateway reported, such as 5h or weekly.
-	Window    string        `json:"window"`
-	Used      *float64      `json:"used,omitempty"`
-	Remaining *float64      `json:"remaining,omitempty"`
-	Limit     *float64      `json:"limit,omitempty"`
-	ResetsAt  Timestamp     `json:"resetsAt"`
-	Unlimited bool          `json:"unlimited,omitempty"`
-	Display   string        `json:"display,omitempty"`
-	Amount    *float64      `json:"amount,omitempty"`
-	Unit      string        `json:"unit,omitempty"`
-	Balance   *QuotaBalance `json:"balance,omitempty"`
+	// Window is the window name the gateway reported, such as 5h, "5 hours", or
+	// weekly. The live Magpie API publishes this field as name.
+	Window      string        `json:"window"`
+	Used        *float64      `json:"used,omitempty"`
+	Remaining   *float64      `json:"remaining,omitempty"`
+	Limit       *float64      `json:"limit,omitempty"`
+	ResetsAt    Timestamp     `json:"resetsAt"`
+	Unlimited   bool          `json:"unlimited,omitempty"`
+	Text        bool          `json:"text,omitempty"`
+	BalanceFlag bool          `json:"-"`
+	PercentMode bool          `json:"-"`
+	Display     string        `json:"display,omitempty"`
+	Amount      *float64      `json:"amount,omitempty"`
+	Unit        string        `json:"unit,omitempty"`
+	Balance     *QuotaBalance `json:"balance,omitempty"`
+}
+
+// UnmarshalJSON accepts both window and name for the window label, and both a
+// boolean flag and a structured object for balance.
+func (w *QuotaWindow) UnmarshalJSON(data []byte) error {
+	type alias QuotaWindow
+	var raw struct {
+		alias
+		Name    string          `json:"name"`
+		Balance json.RawMessage `json:"balance"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*w = QuotaWindow(raw.alias)
+	if strings.TrimSpace(w.Window) == "" && strings.TrimSpace(raw.Name) != "" {
+		w.Window = strings.TrimSpace(raw.Name)
+		w.PercentMode = true
+	}
+	trimmed := bytes.TrimSpace(raw.Balance)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		w.Balance = nil
+		return nil
+	}
+	if bytes.Equal(trimmed, []byte("true")) {
+		w.BalanceFlag = true
+		w.Balance = nil
+		return nil
+	}
+	if bytes.Equal(trimmed, []byte("false")) {
+		w.Balance = nil
+		return nil
+	}
+	var balance QuotaBalance
+	if err := json.Unmarshal(trimmed, &balance); err != nil {
+		return err
+	}
+	w.Balance = &balance
+	return nil
 }
 
 // QuotaBalance is a wallet style credit balance.

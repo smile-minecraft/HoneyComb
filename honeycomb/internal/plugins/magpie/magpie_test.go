@@ -1453,3 +1453,93 @@ func TestSobekEntryRunsInHost(t *testing.T) {
 		t.Fatalf("Disable error = %v", err)
 	}
 }
+
+func TestLiveMagpieAPISchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/magpie/quotas":
+			if r.URL.Query().Get("kept") != "1" {
+				t.Errorf("expected kept=1 query, got %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{
+				"object": "list",
+				"data": [
+					{
+						"provider": "openai",
+						"name": "OpenAI",
+						"plan": "Plus",
+						"kind": "subscription",
+						"windows": [
+							{"name": "5 hours", "used": 25, "remaining": 75, "resetsAt": "2026-12-20T12:00:00Z"},
+							{"name": "Weekly", "remaining": 0, "resetsAt": "2026-12-25T00:00:00Z"},
+							{"name": "Gift", "text": true, "display": "claim credit", "used": 0},
+							{"name": "Wallet", "balance": true, "used": 0}
+						]
+					},
+					{
+						"provider": "openrouter",
+						"name": "OpenRouter",
+						"kind": "balance",
+						"balance": "$12.40"
+					}
+				]
+			}`))
+		case "/v1/magpie/route":
+			_, _ = w.Write([]byte(`{
+				"session": "sess-1",
+				"seq": 7,
+				"route": {
+					"asked": "group/workbee",
+					"group": "group/workbee",
+					"model": "deepseek/deepseek-v4",
+					"served": "deepseek/deepseek-v4",
+					"done": true,
+					"status": 200,
+					"tries": [
+						{"model": "openai/gpt-5", "status": 429, "fail": "rate_limited", "done": true},
+						{"model": "deepseek/deepseek-v4", "status": 200, "done": true}
+					]
+				}
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient(server.URL, "test-token")
+	if err != nil {
+		t.Fatalf("NewClient error = %v", err)
+	}
+	report, err := client.QuotasCached(context.Background())
+	if err != nil {
+		t.Fatalf("QuotasCached error = %v", err)
+	}
+	if len(report.Quotas) != 2 {
+		t.Fatalf("len(report.Quotas) = %d, want 2", len(report.Quotas))
+	}
+	buckets := ConvertQuotasToBuckets(report.Quotas)
+	if len(buckets) != 3 {
+		t.Fatalf("len(buckets) = %d, want 3 (5h, weekly exhausted, string wallet): %+v", len(buckets), buckets)
+	}
+	if buckets[0].Window != protocol.QuotaWindowFiveHour || buckets[0].Percent != 25 {
+		t.Errorf("bucket[0] = %+v, want five_hour 25%%", buckets[0])
+	}
+	if buckets[1].Window != protocol.QuotaWindowWeekly || buckets[1].Percent != 100 {
+		t.Errorf("bucket[1] = %+v, want weekly 100%% exhausted", buckets[1])
+	}
+	if buckets[2].Provider != "openrouter" || !strings.Contains(buckets[2].Label, "$12.40") {
+		t.Errorf("bucket[2] = %+v, want openrouter string balance $12.40", buckets[2])
+	}
+
+	route, err := client.Route(context.Background(), "sess-1", 0, 0)
+	if err != nil {
+		t.Fatalf("Route error = %v", err)
+	}
+	if route.Sequence != 7 || route.Group != "group/workbee" || route.Upstream != "deepseek/deepseek-v4" || !route.Fallback {
+		t.Errorf("unexpected route decision: %+v", route)
+	}
+	if len(route.Reasons) != 1 || route.Reasons[0] != "rate_limited" {
+		t.Errorf("unexpected route reasons: %+v", route.Reasons)
+	}
+}

@@ -127,10 +127,13 @@ func bucketFromWindow(provider, base string, window QuotaWindow) (protocol.Quota
 			ResetAt:  resetAt,
 		}, true
 	}
+	if window.Text {
+		return protocol.QuotaBucket{}, false
+	}
 	if balance != nil {
 		return bucketFromBalance(provider, base, protocolWindow, *balance, resetAt)
 	}
-	limit, used, ok := usageNumbers(window.Used, window.Remaining, window.Limit)
+	limit, used, ok := usageNumbers(window.Used, window.Remaining, window.Limit, window.PercentMode && !window.BalanceFlag)
 	if !ok {
 		return protocol.QuotaBucket{}, false
 	}
@@ -152,7 +155,7 @@ func bucketFromWindow(provider, base string, window QuotaWindow) (protocol.Quota
 // mapWindow maps a Magpie window name to a protocol quota window.
 func mapWindow(name string) (protocol.QuotaWindow, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "5h", "5-hour", "five_hour", "fivehour", "five-hour", "session", "rolling_5h":
+	case "5h", "5-hour", "5 hour", "5 hours", "five_hour", "fivehour", "five-hour", "five hour", "five hours", "session", "rolling_5h":
 		return protocol.QuotaWindowFiveHour, true
 	case "daily", "day", "24h", "1d":
 		return protocol.QuotaWindowDaily, true
@@ -189,10 +192,10 @@ func windowBalance(window QuotaWindow) *QuotaBalance {
 	}
 }
 
-// usageNumbers resolves the used and limit pair of a window. It returns false
-// when the window cannot be quantified, so an unknown window never becomes a
-// zero bucket.
-func usageNumbers(used, remaining, limit *float64) (float64, float64, bool) {
+// usageNumbers resolves the used and limit pair of a window. When allowPercent
+// is true and the gateway reported percentage readings without a total limit
+// (as the live Magpie API does for 0-100 windows), limit defaults to 100.
+func usageNumbers(used, remaining, limit *float64, allowPercent bool) (float64, float64, bool) {
 	switch {
 	case limit != nil && *limit > 0:
 		cap := *limit
@@ -209,6 +212,10 @@ func usageNumbers(used, remaining, limit *float64) (float64, float64, bool) {
 			return 0, 0, false
 		}
 		return cap, nonNegative(*used), true
+	case allowPercent && remaining != nil && *remaining >= 0 && *remaining <= 100:
+		return 100, nonNegative(100 - *remaining), true
+	case allowPercent && used != nil && *used >= 0 && *used <= 100:
+		return 100, nonNegative(*used), true
 	}
 	return 0, 0, false
 }
@@ -240,7 +247,8 @@ func bucketFromBalance(provider, base string, window protocol.QuotaWindow, balan
 		used = nonNegative(*balance.Used)
 		haveUsed = true
 	}
-	if !haveAmount && !haveUsed && !haveLimit {
+	display := strings.TrimSpace(balance.Display)
+	if !haveAmount && !haveUsed && !haveLimit && display == "" {
 		return protocol.QuotaBucket{}, false
 	}
 	if !haveLimit && haveAmount {
@@ -255,7 +263,7 @@ func bucketFromBalance(provider, base string, window protocol.QuotaWindow, balan
 	} else if unit := strings.TrimSpace(balance.Unit); unit != "" {
 		label += " " + unit
 	}
-	if display := strings.TrimSpace(balance.Display); display != "" {
+	if display != "" {
 		label += " (" + display + ")"
 	}
 	return protocol.QuotaBucket{

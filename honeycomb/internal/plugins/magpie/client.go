@@ -399,9 +399,59 @@ func (c *Client) Route(ctx context.Context, sessionID string, afterSeq int64, wa
 	if err != nil {
 		return nil, err
 	}
-	var decision RouteDecision
-	if err := decodeJSON(body, "route", &decision); err != nil {
+	var payload struct {
+		RouteDecision
+		Seq   int64 `json:"seq"`
+		Route *struct {
+			Asked  string `json:"asked"`
+			Group  string `json:"group"`
+			Model  string `json:"model"`
+			Served string `json:"served"`
+			Error  string `json:"error"`
+			Tries  []struct {
+				Model  string `json:"model"`
+				Status int    `json:"status"`
+				Fail   string `json:"fail"`
+				Done   bool   `json:"done"`
+			} `json:"tries"`
+		} `json:"route"`
+	}
+	if err := decodeJSON(body, "route", &payload); err != nil {
 		return nil, err
+	}
+	decision := payload.RouteDecision
+	if payload.Route != nil {
+		if decision.Sequence == 0 {
+			decision.Sequence = payload.Seq
+		}
+		if decision.Group == "" {
+			decision.Group = payload.Route.Group
+		}
+		if decision.Model == "" {
+			decision.Model = payload.Route.Asked
+			if decision.Model == "" {
+				decision.Model = payload.Route.Model
+			}
+		}
+		if decision.Upstream == "" {
+			decision.Upstream = payload.Route.Served
+			if decision.Upstream == "" {
+				decision.Upstream = payload.Route.Model
+			}
+		}
+		if decision.Provider == "" && strings.Contains(decision.Upstream, "/") {
+			decision.Provider, _, _ = strings.Cut(decision.Upstream, "/")
+		}
+		if len(payload.Route.Tries) > 1 {
+			decision.Fallback = true
+			for _, try := range payload.Route.Tries[:len(payload.Route.Tries)-1] {
+				if reason := strings.TrimSpace(try.Fail); reason != "" {
+					decision.Reasons = append(decision.Reasons, reason)
+				}
+			}
+		} else if len(decision.Reasons) == 0 && strings.TrimSpace(payload.Route.Error) != "" {
+			decision.Reasons = []string{strings.TrimSpace(payload.Route.Error)}
+		}
 	}
 	return &decision, nil
 }
