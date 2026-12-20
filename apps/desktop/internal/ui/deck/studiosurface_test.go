@@ -1,6 +1,7 @@
 package deck_test
 
 import (
+	"fmt"
 	"image"
 	"testing"
 	"time"
@@ -229,6 +230,107 @@ func TestStudioEphemeralSurfacePatchRepaintsTheNextFrame(t *testing.T) {
 	hosted, ok := d.Artifact(deck.DemoEphemeralArtifactID)
 	if !ok || hosted.Revision != 2 {
 		t.Fatalf("hosted artifact = %+v, %v, want revision 2", hosted, ok)
+	}
+}
+
+// TestStudioTabStripKeepsEveryTabClearOfItsControls covers a crowded tab strip:
+// with the core tabs, the demo surface and every surface the open-a-surface menu
+// offers open, the tabs give way - they shrink towards their icons and truncate
+// their titles - instead of running under the strip's controls or out of the
+// deck, so every tab is painted at its own place in the strip and still takes a
+// click.
+func TestStudioTabStripKeepsEveryTabClearOfItsControls(t *testing.T) {
+	model, tt := newStudioWindow(t)
+	d := model.Shell().Deck()
+	for _, name := range []string{"Terminal", "Pull request", "Device", "Side chat", "Linked items", "Review notes"} {
+		clickStudio(t, tt, "Open a surface")
+		clickStudio(t, tt, name)
+		tt.Frame()
+	}
+	if got := len(d.Tabs()); got != 10 {
+		t.Fatalf("tab count = %d, want the 3 core tabs, the demo surface and the 6 opened surfaces", got)
+	}
+	plus, ok := tt.Find("Open a surface")
+	if !ok {
+		t.Fatalf("the strip has no open-a-surface control (texts %q)", tt.Texts())
+	}
+	if hide, ok := tt.Find("Hide deck"); !ok || hide.X < plus.X {
+		t.Fatalf("the hide control = %+v, %v, want it after the open-a-surface control at %.1f", hide, ok, plus.X)
+	}
+	for _, tab := range d.Tabs() {
+		rect, ok := tt.Find(tab.Title)
+		if !ok {
+			t.Fatalf("tab %q is not in the strip (texts %q)", tab.Title, tt.Texts())
+		}
+		if rect.W <= 0 || rect.H <= 0 {
+			t.Errorf("tab %q has no size: %+v", tab.Title, rect)
+			continue
+		}
+		if rect.X+rect.W > plus.X {
+			t.Errorf("tab %q ends at %.1f, under the open-a-surface control at %.1f", tab.Title, rect.X+rect.W, plus.X)
+		}
+		if err := tt.Click(tab.Title); err != nil {
+			t.Errorf("Click(%q): %v", tab.Title, err)
+			continue
+		}
+		if got := d.Active(); got != tab.ID {
+			t.Errorf("clicking tab %q activated %q, want %q", tab.Title, got, tab.ID)
+		}
+		tt.Frame()
+	}
+}
+
+// TestStudioLongEphemeralTitlesKeepTheirTabsReachable covers the titles an agent
+// gives its surfaces: surfaces opened with titles far wider than the deck take
+// room from their own titles rather than from the tabs beside them, and each one
+// stays painted inside the strip, clear of the controls, and opens on a click.
+func TestStudioLongEphemeralTitlesKeepTheirTabsReachable(t *testing.T) {
+	model, tt := newStudioWindow(t)
+	d := model.Shell().Deck()
+	titles := []string{
+		"Release gates for the desktop candidate build",
+		"Review the Side Chat compact card dispatch",
+		"A third agent surface with a long title",
+	}
+	ids := make([]string, 0, len(titles))
+	for i, title := range titles {
+		artifact := deck.DemoEphemeralArtifact()
+		artifact.ID = fmt.Sprintf("art_long_title_surface_%d", i)
+		artifact.Title = title
+		if err := model.OpenDeckArtifact(artifact); err != nil {
+			t.Fatalf("OpenDeckArtifact(%q): %v", title, err)
+		}
+		ids = append(ids, artifact.ID)
+	}
+	tt.Frame()
+	plus, ok := tt.Find("Open a surface")
+	if !ok {
+		t.Fatalf("the strip has no open-a-surface control (texts %q)", tt.Texts())
+	}
+	for _, title := range titles {
+		rect, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("tab %q is not in the strip (texts %q)", title, tt.Texts())
+		}
+		if rect.W <= 0 || rect.H <= 0 {
+			t.Errorf("tab %q has no size: %+v", title, rect)
+		}
+		if rect.X+rect.W > plus.X {
+			t.Errorf("tab %q ends at %.1f, under the open-a-surface control at %.1f", title, rect.X+rect.W, plus.X)
+		}
+	}
+	for i, title := range titles {
+		clickStudio(t, tt, title)
+		if got, want := d.Active(), deck.EphemeralTabID(ids[i]); got != want {
+			t.Fatalf("clicking tab %q activated %q, want %q", title, got, want)
+		}
+		tt.Frame()
+		if !tt.HasText("AGENT SURFACE") || !tt.HasText(title) {
+			t.Fatalf("the surface %q did not paint its pane (texts %q)", title, tt.Texts())
+		}
+		if tt.HasText("GenUI surface error") {
+			t.Fatalf("the surface %q did not render cleanly", title)
+		}
 	}
 }
 

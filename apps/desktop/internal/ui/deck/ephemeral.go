@@ -39,12 +39,23 @@ type deckArtifact struct {
 	card bool
 }
 
-// adopt binds the entry to the newer revision of the artifact.
-func (a *deckArtifact) adopt(artifact protocol.UIArtifact) {
-	if a.artifact.ID != "" && artifact.Revision < a.artifact.Revision {
-		return
+// adopt binds the entry to the newer revision of the artifact. An artifact
+// keeps its surface kind for its whole life: the kind decides which view hosts
+// it, so a revision that changed it would move one artifact id from a deck tab
+// to a Side Chat card (or back) without the view it was announced for following,
+// and the entry refuses it instead of hosting a view it never opened.
+func (a *deckArtifact) adopt(artifact protocol.UIArtifact) error {
+	if a.artifact.ID != "" {
+		if artifact.SurfaceKind != a.artifact.SurfaceKind {
+			return fmt.Errorf("%w: %s is hosted as %q, not %q",
+				ErrInvalidArtifact, artifact.ID, a.artifact.SurfaceKind, artifact.SurfaceKind)
+		}
+		if artifact.Revision < a.artifact.Revision {
+			return nil
+		}
 	}
 	a.artifact = artifact
+	return nil
 }
 
 // EphemeralSurface is the deck view of one agent-opened GenUI surface: the
@@ -132,9 +143,11 @@ func (d *Deck) OpenEphemeralSurface(artifact protocol.UIArtifact) (Tab, error) {
 	entry, ok := d.artifacts[normalized.ID]
 	if !ok {
 		entry = &deckArtifact{}
-		d.artifacts[normalized.ID] = entry
 	}
-	entry.adopt(normalized)
+	if err := entry.adopt(normalized); err != nil {
+		return Tab{}, err
+	}
+	d.artifacts[normalized.ID] = entry
 	tab := Tab{
 		ID:         EphemeralTabID(normalized.ID),
 		Title:      entry.artifact.Title,
@@ -156,10 +169,10 @@ func (d *Deck) OpenEphemeralSurface(artifact protocol.UIArtifact) (Tab, error) {
 }
 
 // ShareSideChatCard gives the Side Chat surface a compact card of one inline
-// GenUI artifact. The card renders through the component-state store the
-// conversation shares, keyed by artifact id, so a card and the inline copy of
-// the same artifact answer to one state; sharing it again binds it to the newer
-// revision instead of adding a second card.
+// GenUI artifact. The card renders the artifact entry the deck hosts, keyed by
+// artifact id, so the card and the ephemeral surface of the deck answer to one
+// state; sharing it again binds it to the newer revision instead of adding a
+// second card.
 func (d *Deck) ShareSideChatCard(artifact protocol.UIArtifact) error {
 	normalized, err := cardArtifact(artifact)
 	if err != nil {
@@ -169,9 +182,11 @@ func (d *Deck) ShareSideChatCard(artifact protocol.UIArtifact) error {
 	entry, ok := d.artifacts[normalized.ID]
 	if !ok {
 		entry = &deckArtifact{}
-		d.artifacts[normalized.ID] = entry
 	}
-	entry.adopt(normalized)
+	if err := entry.adopt(normalized); err != nil {
+		return err
+	}
+	d.artifacts[normalized.ID] = entry
 	if !entry.card {
 		entry.card = true
 		d.sideChatIDs = append(d.sideChatIDs, normalized.ID)
@@ -228,6 +243,11 @@ func (d *Deck) Artifact(artifactID string) (protocol.UIArtifact, bool) {
 // the patch semantics and it is atomic, so a rejected patch leaves the artifact
 // the deck renders on the revision it already showed. The updated artifact is
 // returned so a caller can see the revision its patch produced.
+//
+// The patch is applied to the revision the deck hosts as it stands: the deck
+// does not check the base revision the patch was computed against, so the
+// caller must confirm that the artifact it is patching is still on that base
+// before it hands the patch over.
 func (d *Deck) ApplyArtifactPatch(artifactID string, patch protocol.UIPatch) (protocol.UIArtifact, error) {
 	id := strings.TrimSpace(artifactID)
 	entry, ok := d.artifacts[id]
@@ -336,6 +356,20 @@ func (d *Deck) AutoCloseEphemeralSurface(artifactID string) error {
 		return fmt.Errorf("%w: %s", ErrSurfacePinned, id)
 	}
 	return d.CloseEphemeralSurface(id, false)
+}
+
+// retireEphemeralSurface closes one ephemeral surface because the workspace
+// that opened it is gone, as a data mode switch does. It is not a close the
+// user asked for: the pin the user set outlives automation, not the workspace
+// the surface belongs to, so the retirement lifts the pin before it drops the
+// tab.
+func (d *Deck) retireEphemeralSurface(artifactID string) {
+	id := strings.TrimSpace(artifactID)
+	tabID := EphemeralTabID(id)
+	if tab, ok := d.Tab(tabID); ok && tab.Ephemeral && tab.Pinned {
+		_ = d.PinEphemeralSurface(id, false)
+	}
+	_ = d.CloseTab(tabID)
 }
 
 // tabIndex returns the strip index of tabID, or -1 when the tab is not open.

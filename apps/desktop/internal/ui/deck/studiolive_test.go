@@ -164,6 +164,41 @@ func attachDeckHost(t *testing.T, model *studio.Model, host *deckFakeHost) {
 	}
 }
 
+// TestStudioCollapsedDeckRetiresDemoArtifactsOnModeSwitch covers the data mode
+// switch while the deck is folded to its rail: the demo workspace artifacts
+// retire with the mode even though the deck paints nothing, so a deck that is
+// opened again in live data never shows the demo surface.
+func TestStudioCollapsedDeckRetiresDemoArtifactsOnModeSwitch(t *testing.T) {
+	host := newDeckFakeHost(t)
+	model, tt := newStudioWindow(t)
+	tt.Frame()
+	clickStudio(t, tt, "Deck")
+	tt.Frame()
+	if !model.Shell().Deck().Collapsed() {
+		t.Fatal("the deck toggle did not fold the deck to its rail")
+	}
+	attachDeckHost(t, model, host)
+	if got := model.Mode(); got != studio.ModeLive {
+		t.Fatalf("mode = %q after the attach, want %q", got, studio.ModeLive)
+	}
+	waitForStudioFrame(t, tt, func() bool {
+		_, hosted := model.Shell().Deck().Artifact(deck.DemoEphemeralArtifactID)
+		return !hosted
+	}, "the demo ephemeral artifact to retire with the deck folded to its rail")
+	if cards := model.Shell().Deck().SideChatCards(); len(cards) != 0 {
+		t.Fatalf("side chat cards = %+v, want none in live data", cards)
+	}
+	if got := len(model.Shell().Deck().Tabs()); got != 3 {
+		t.Fatalf("tab count = %d, want the 3 core tabs and no demo surface", got)
+	}
+	host.waitFor(t, "a request from the live window", func() bool { return host.requests > 0 })
+	clickStudio(t, tt, "Deck")
+	tt.Frame()
+	if tt.HasText("Release gates") || tt.HasText("AGENT SURFACE") {
+		t.Errorf("the deck opened in live data still shows the demo surface (texts %q)", tt.Texts())
+	}
+}
+
 // TestStudioLiveModeSwitchRetiresDemoDeckArtifactsAndTellsTheHost covers the
 // data mode switch on the deck surfaces: the demo workspace artifacts of the
 // demo window retire when the window goes live, the live window opens, pins and

@@ -106,6 +106,17 @@ type inlinePreviewKey struct {
 // open-a-surface menu, and the files tree, the editor and diff viewer, the
 // preview and the other surfaces.
 func (m *Model) deckView() {
+	// The data mode a window reports moves while the window is open - a daemon
+	// attaches and the window turns live - and the demo workspace artifacts
+	// follow it whether or not the deck is folded to its rail. The sync
+	// therefore sits in a reactive scope of its own at the top of the deck view,
+	// outside the folded-away content and ahead of the strip it changes: a live
+	// deck never shows demo data, and a collapsed deck whose window turned live
+	// has already let them go when it opens again.
+	ui.Dynamic(func() {
+		m.read()
+		m.syncDeckArtifacts()
+	})
 	surfaceMenu := m.surfaceMenuOpen
 	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().Deck().Collapsed() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Deck().Width())) }),
@@ -118,12 +129,6 @@ func (m *Model) deckView() {
 		).Children(func() {
 			ui.Row().Style(s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
 				ui.Dynamic(func() {
-					// The data mode a window reports changes after the deck
-					// mounted when a daemon attaches, so the demo workspace
-					// artifacts are kept in step on every strip render instead
-					// of only on the first one: a live deck never shows demo
-					// data and a demo deck never opens empty.
-					m.syncDeckArtifacts()
 					shell := m.read()
 					active := shell.Deck().Active()
 					for _, tab := range shell.Deck().Tabs() {
@@ -167,10 +172,18 @@ func (m *Model) deckContentKey() deckKey {
 }
 
 // deckTab draws one tab of the strip.
+//
+// A tab gives way to the strip instead of pushing the tabs beside it out of the
+// deck: it shrinks and its title truncates, so the tabs the strip holds stay
+// visible, clear of the open-a-surface and hide controls and clickable however
+// long their titles are and however wide the typeface draws them.
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
 	el := ui.Row().Label(tab.Title).Style(
-		s.Height(30), s.Padding(0, 10), s.Gap(6), s.Radius(7), s.Cursor(s.CursorPointer), s.NoShrink(true),
+		s.Height(30), s.Padding(0, 6), s.Gap(3), s.Radius(7), s.Cursor(s.CursorPointer),
+		// A tab shrinks down to its icon and the padding around it, and no
+		// further, so the icon is never painted outside the tab it belongs to.
+		s.Shrink(1), s.MinWidth(26),
 		s.Background(func() s.Color {
 			if active {
 				return m.pal.Get().Active
@@ -191,9 +204,13 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		} else {
 			m.iconView(string(tab.Icon), 14, color)
 		}
-		ui.Text(tab.Title).Style(s.FontSize(12), s.NoWrap(true), s.TextColor(m.tok(color)))
+		ui.Text(tab.Title).Style(
+			s.FontSize(12), s.NoWrap(true), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok(color)),
+		)
 		if tab.Pinned {
-			ui.Text("PIN").Style(s.Font("monospace"), s.FontSize(9), s.NoWrap(true), s.TextColor(m.tok(color)))
+			ui.Text("PIN").Style(
+				s.Font("monospace"), s.FontSize(9), s.NoWrap(true), s.NoShrink(true), s.TextColor(m.tok(color)),
+			)
 		}
 	})
 }
@@ -843,16 +860,19 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 // Studio window, keyed by the window model. The deck view layer keeps it beside
 // the model because the Model type is shared with the other view layers and
 // carries no deck state of its own. The component-state store an entry owns is
-// the one the deck surfaces, the Side Chat cards and the conversation
-// transcript all read, so one artifact id has exactly one state.
+// the one the ephemeral surface and the Side Chat card of an artifact both
+// read, so one artifact id has one state in the window. The conversation
+// transcript is expected to share that store, and its wiring to it lands with
+// the transcript work rather than here.
 var deckArtifactRegistry sync.Map // map[*Model]*deckArtifacts
 
 // deckArtifacts is the render state of the GenUI artifacts one window hosts:
 // the ephemeral surfaces an agent opened and the compact cards of the Side Chat
 // surface, with the component state they share.
 type deckArtifacts struct {
-	// mu guards the render slots below. The component-state store carries its
-	// own lock, so the two are never taken at once.
+	// mu guards the render slots below. Where the two locks are held together
+	// the store's lock is the inner one: mu is taken first and the store's lock
+	// inside it, never the other way round.
 	mu    sync.Mutex
 	genui *GenUIStateStore
 	views map[string]*deckArtifactView
@@ -935,12 +955,18 @@ func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArt
 		entry = &deckArtifactView{}
 		state.views[artifact.ID] = entry
 	}
-	if entry.view != nil && entry.revision == artifact.Revision && entry.themeGen == gen {
+	if entry.revision == artifact.Revision && entry.themeGen == gen {
 		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
 	}
 	renderer := pluginui.NewRenderer(pluginui.NewPaletteResolver(m.shell.ActivePalette()))
 	view, err := pluginui.NewView(renderer, artifact.Tree)
 	if err != nil {
+		// The failure belongs to the revision and the theme it was built for:
+		// it is recorded with them, so a revision that does not build is
+		// reported once and not rebuilt on every frame until the artifact or
+		// the theme moves again.
+		entry.revision = artifact.Revision
+		entry.themeGen = gen
 		entry.err = err.Error()
 		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
 	}
@@ -968,8 +994,13 @@ func (m *Model) setDeckArtifactEvent(state *deckArtifacts, artifactID, line stri
 }
 
 // forgetDeckArtifact drops the render slot and the component state of an
-// artifact the deck no longer hosts.
+// artifact the deck no longer hosts. An artifact another view still shows - a
+// Side Chat card, or a tab that outlived the action that called this - keeps
+// what it renders, so the hosted check is the one pruneDeckArtifacts makes.
 func (m *Model) forgetDeckArtifact(state *deckArtifacts, artifactID string) {
+	if _, hosted := m.shell.Deck().Artifact(artifactID); hosted {
+		return
+	}
 	state.mu.Lock()
 	delete(state.views, artifactID)
 	state.mu.Unlock()
@@ -1224,6 +1255,11 @@ func (m *Model) OpenDeckArtifact(artifact protocol.UIArtifact) error {
 // deck hosts and repaints the window, so the surface and any Side Chat card of
 // the artifact show the patched tree on the frame after the call. A rejected
 // patch leaves the artifact on the revision the window already paints.
+//
+// The deck applies the patch to the revision it hosts as it stands. It does
+// not check the base revision the patch was computed against, so the caller
+// must confirm that the deck is still on that base before it hands the patch
+// over.
 func (m *Model) ApplyDeckArtifactPatch(artifactID string, patch protocol.UIPatch) error {
 	return m.deckAct(func() error {
 		_, err := m.shell.Deck().ApplyArtifactPatch(artifactID, patch)
@@ -1297,6 +1333,10 @@ func (m *Model) deckAct(action func() error) error {
 // calls the host.
 func (m *Model) releaseDeckArtifactOnHost(artifactID string) {
 	if m.mode != ModeLive || m.live.link == nil {
+		return
+	}
+	if _, hosted := m.shell.Deck().Artifact(artifactID); hosted {
+		// The deck still renders the artifact somewhere, so the host keeps it.
 		return
 	}
 	link := m.live.link

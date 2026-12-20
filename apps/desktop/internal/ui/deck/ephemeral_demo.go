@@ -121,10 +121,11 @@ func (d *Deck) SyncDemoWorkspace(demo bool) bool {
 	}
 	d.demoSeeded = demo
 	if !demo {
-		// The demo artifacts are retired explicitly, so a pinned demo surface
-		// never blocks the switch to live data.
-		_ = d.CloseEphemeralSurface(DemoEphemeralArtifactID, true)
-		_ = d.CloseSideChatCard(DemoSideChatCardID)
+		// The demo artifacts leave with the workspace they belong to, so a pin
+		// on demo data never blocks the switch to live data. The retirement is
+		// its own path: a pinned surface is closed by the user explicitly, and
+		// nothing else claims that. See RetireDemoWorkspace.
+		d.RetireDemoWorkspace()
 		return true
 	}
 	previous := d.active
@@ -135,6 +136,15 @@ func (d *Deck) SyncDemoWorkspace(demo bool) bool {
 	}
 	_ = d.ShareSideChatCard(DemoSideChatCardArtifact())
 	return true
+}
+
+// RetireDemoWorkspace removes the demo workspace artifacts from the deck: the
+// ephemeral surface, whatever pin state it is in, and the compact Side Chat
+// card. It is what a data mode switch calls, not a close the user asked for,
+// so it never passes for the explicit close a pinned surface needs.
+func (d *Deck) RetireDemoWorkspace() {
+	d.retireEphemeralSurface(DemoEphemeralArtifactID)
+	_ = d.CloseSideChatCard(DemoSideChatCardID)
 }
 
 // DemoSideChatCardArtifact is the compact GenUI card the demo Side Chat surface

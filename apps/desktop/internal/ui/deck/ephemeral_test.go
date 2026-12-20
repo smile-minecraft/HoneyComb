@@ -674,8 +674,9 @@ func TestDeckSyncDemoWorkspaceSeedsAndRetiresOnce(t *testing.T) {
 }
 
 // TestDeckSyncDemoWorkspaceRetiresAPinnedDemoSurface keeps the switch to live
-// data unconditional: the demo workspace retires its own surface explicitly, so
-// a pin on demo data never holds the window in demo mode.
+// data unconditional: the demo workspace retires its own surface through its
+// own path, so a pin on demo data never holds the window in demo mode, and the
+// pinned surface still refuses every close that claims to be automation.
 func TestDeckSyncDemoWorkspaceRetiresAPinnedDemoSurface(t *testing.T) {
 	d := NewDeck()
 	d.SyncDemoWorkspace(true)
@@ -684,6 +685,9 @@ func TestDeckSyncDemoWorkspaceRetiresAPinnedDemoSurface(t *testing.T) {
 	}
 	if err := d.AutoCloseEphemeralSurface(DemoEphemeralArtifactID); !errors.Is(err, ErrSurfacePinned) {
 		t.Fatalf("AutoCloseEphemeralSurface(pinned demo) error = %v, want %v", err, ErrSurfacePinned)
+	}
+	if err := d.CloseEphemeralSurface(DemoEphemeralArtifactID, false); !errors.Is(err, ErrSurfacePinned) {
+		t.Fatalf("CloseEphemeralSurface(pinned demo, unconfirmed) error = %v, want %v", err, ErrSurfacePinned)
 	}
 	if !d.SyncDemoWorkspace(false) {
 		t.Fatal("the pinned demo surface blocked the switch to live data")
@@ -694,6 +698,95 @@ func TestDeckSyncDemoWorkspaceRetiresAPinnedDemoSurface(t *testing.T) {
 	}
 	if _, ok := d.Artifact(DemoEphemeralArtifactID); ok {
 		t.Fatalf("artifact %q survived the switch to live data", DemoEphemeralArtifactID)
+	}
+}
+
+// TestDeckRetireDemoWorkspaceLiftsThePin covers the retirement a data mode
+// switch makes: it takes the demo workspace artifacts with it whatever pin the
+// user set on them, and it leaves the pin protection itself alone, so the same
+// surface still refuses an unconfirmed close up to the moment it retires.
+func TestDeckRetireDemoWorkspaceLiftsThePin(t *testing.T) {
+	d := NewDeck()
+	d.SyncDemoWorkspace(true)
+	tabID := EphemeralTabID(DemoEphemeralArtifactID)
+	if err := d.PinEphemeralSurface(DemoEphemeralArtifactID, true); err != nil {
+		t.Fatalf("PinEphemeralSurface(demo) error = %v", err)
+	}
+	if !d.IsPinned(tabID) {
+		t.Fatalf("IsPinned(%q) = false after the pin", tabID)
+	}
+	if err := d.CloseEphemeralSurface(DemoEphemeralArtifactID, false); !errors.Is(err, ErrSurfacePinned) {
+		t.Fatalf("CloseEphemeralSurface(pinned demo, unconfirmed) error = %v, want %v", err, ErrSurfacePinned)
+	}
+	if !d.IsPinned(tabID) {
+		t.Fatalf("the refused close dropped the pin on %q", tabID)
+	}
+
+	d.RetireDemoWorkspace()
+	if _, ok := d.Tab(tabID); ok {
+		t.Fatalf("tab %q survived RetireDemoWorkspace", tabID)
+	}
+	if d.IsPinned(tabID) {
+		t.Fatalf("the retired tab %q is still pinned", tabID)
+	}
+	if got := len(d.SideChatCards()); got != 0 {
+		t.Fatalf("side chat cards = %d, want none after RetireDemoWorkspace", got)
+	}
+	for _, id := range []string{DemoEphemeralArtifactID, DemoSideChatCardID} {
+		if _, ok := d.Artifact(id); ok {
+			t.Fatalf("artifact %q survived RetireDemoWorkspace", id)
+		}
+	}
+}
+
+// TestDeckArtifactKeepsItsSurfaceKind keeps one artifact id in the view its
+// surface kind names: a second announcement that changes the kind is refused,
+// so a Side Chat card never takes over the tab of an ephemeral surface or the
+// other way round, and the entry the deck hosts stays exactly as it was.
+func TestDeckArtifactKeepsItsSurfaceKind(t *testing.T) {
+	d := NewDeck()
+	surface := ephemeralTestArtifact("art_kind_bound", "Release gates", 1)
+	if _, err := d.OpenEphemeralSurface(surface); err != nil {
+		t.Fatalf("OpenEphemeralSurface error = %v", err)
+	}
+	asCard := surface
+	asCard.SurfaceKind = protocol.UISurfaceInline
+	asCard.Revision = 2
+	if err := d.ShareSideChatCard(asCard); !errors.Is(err, ErrInvalidArtifact) {
+		t.Fatalf("ShareSideChatCard over an ephemeral surface error = %v, want %v", err, ErrInvalidArtifact)
+	}
+	if got := len(d.SideChatCards()); got != 0 {
+		t.Fatalf("side chat cards = %d, want none", got)
+	}
+	hosted, ok := d.Artifact(surface.ID)
+	if !ok || hosted.SurfaceKind != protocol.UISurfaceEphemeralSurface || hosted.Revision != 1 {
+		t.Fatalf("hosted artifact = %+v, %v, want the ephemeral surface at revision 1", hosted, ok)
+	}
+	tabID := EphemeralTabID(surface.ID)
+	if tab, ok := d.Tab(tabID); !ok || !tab.Ephemeral {
+		t.Fatalf("tab %q = %+v, %v, want the ephemeral tab kept", tabID, tab, ok)
+	}
+
+	inline := NewDeck()
+	card := cardTestArtifact("art_kind_inline", "Release checklist", 1)
+	if err := inline.ShareSideChatCard(card); err != nil {
+		t.Fatalf("ShareSideChatCard error = %v", err)
+	}
+	asSurface := card
+	asSurface.SurfaceKind = protocol.UISurfaceEphemeralSurface
+	asSurface.Revision = 2
+	if _, err := inline.OpenEphemeralSurface(asSurface); !errors.Is(err, ErrInvalidArtifact) {
+		t.Fatalf("OpenEphemeralSurface over a Side Chat card error = %v, want %v", err, ErrInvalidArtifact)
+	}
+	if _, ok := inline.Tab(EphemeralTabID(card.ID)); ok {
+		t.Fatalf("artifact %q opened an ephemeral tab over its own Side Chat card", card.ID)
+	}
+	hosted, ok = inline.Artifact(card.ID)
+	if !ok || hosted.SurfaceKind != protocol.UISurfaceInline || hosted.Revision != 1 {
+		t.Fatalf("hosted artifact = %+v, %v, want the inline card at revision 1", hosted, ok)
+	}
+	if got := len(inline.SideChatCards()); got != 1 {
+		t.Fatalf("side chat cards = %d, want the card kept", got)
 	}
 }
 
