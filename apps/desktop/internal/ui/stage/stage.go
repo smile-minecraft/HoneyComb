@@ -171,6 +171,12 @@ const (
 	switcherTabHigh  = 30.0
 )
 
+// SwitcherHeight is the height of the view switcher bar at the top of the
+// canvas. A host that renders the active view as native widgets lays them out
+// below this bar, over the same canvas rectangle, so the switcher keeps its
+// pointer targets.
+const SwitcherHeight = switcherHeight
+
 // Controller owns the three primary stage views, keeps them sized to one
 // canvas, and routes every interaction to the active view.
 type Controller struct {
@@ -253,6 +259,16 @@ func (c *Controller) ApplyStreamEvent(ev protocol.AgentStreamEvent) {
 // UpsertWorkGroup installs an authoritative transcript work group.
 func (c *Controller) UpsertWorkGroup(group protocol.TurnWorkGroup) {
 	c.conversation.UpsertWorkGroup(group)
+}
+
+// UpsertUIArtifact installs an inline GenUI card in the transcript.
+func (c *Controller) UpsertUIArtifact(artifactID, title string, revision int) bool {
+	return c.conversation.UpsertUIArtifact(artifactID, title, revision)
+}
+
+// CloseUIArtifact drops an inline GenUI card from the transcript.
+func (c *Controller) CloseUIArtifact(artifactID string) bool {
+	return c.conversation.CloseUIArtifact(artifactID)
 }
 
 // switcherTabRect returns the rectangle of the switcher tab at index. Tabs keep
@@ -373,6 +389,28 @@ func (c *Controller) Render(timeMs int64) []DrawCommand {
 		commands = append(commands, c.conversation.Render(timeMs)...)
 	}
 	return commands
+}
+
+// RenderChrome emits the canvas background and the view switcher without any
+// view content. A host that renders the conversation stream as native widgets
+// paints this instead of Render, so the switcher keeps working over the native
+// stream without the canvas painting a second copy of the transcript behind it.
+func (c *Controller) RenderChrome() []DrawCommand {
+	commands := make([]DrawCommand, 0, 8)
+	if c.bounds.Width > 0 && c.bounds.Height > 0 {
+		commands = append(commands, roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground))
+	}
+	return append(commands, c.switcherCommands()...)
+}
+
+// ClickChrome routes a canvas press to the view switcher alone. A press that
+// misses every tab is unhandled, so the native content over the canvas keeps
+// its own pointer targets.
+func (c *Controller) ClickChrome(p Point) Outcome {
+	if view, ok := c.switcherViewAt(p); ok {
+		return c.switchView(view)
+	}
+	return Outcome{}
 }
 
 // switcherCommands builds the commands of the view switcher tabs.

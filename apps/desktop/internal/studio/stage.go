@@ -17,11 +17,14 @@ import (
 // stageFrameRate is the paint rate of the hex map while WorkBees float.
 const stageFrameRate = 30
 
-// stageView draws the central stage. The three views (hex map, board and
-// transcript) come from stage.Controller.Render as declarative draw commands
-// painted on one canvas; pointer presses go back through app.Shell.ClickStage,
-// so selection, the info card, board filters and work group toggles all run
-// in the existing controllers.
+// stageView draws the central stage. The hex map and the work board come from
+// stage.Controller.Render as declarative draw commands painted on one canvas;
+// pointer presses go back through app.Shell.ClickStage, so selection, the info
+// card, board filters and board scrolling all run in the existing controllers.
+//
+// The conversation view is the exception: its stream is a native MyGo widget
+// tree laid over the same canvas rectangle, so the canvas keeps painting the
+// background and the view switcher and nothing else.
 func (m *Model) stageView() {
 	var canvas ui.Element
 	ui.Box().Ref(&canvas).Label("Stage").Focusable().Style(
@@ -49,7 +52,10 @@ func (m *Model) stageView() {
 				})
 			})
 		})
-		m.composerView()
+		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
+			m.conversationStreamView()
+		})
+		m.stageOverlaysView()
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.Padding(6, 10), s.Radius(6),
 			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
@@ -62,10 +68,20 @@ func (m *Model) stageView() {
 	})
 }
 
-// clickStage forwards a press at x, y of the canvas box to the shell.
+// clickStage forwards a press at x, y of the canvas box to the shell. While
+// the conversation view is native, the canvas owns nothing but the view
+// switcher, so a press there never reaches the transcript the widget tree
+// already handled.
 func (m *Model) clickStage(x, y float32) {
 	bounds := m.shell.Stage().Bounds()
 	point := stage.Point{X: bounds.X + float64(x), Y: bounds.Y + float64(y)}
+	if m.shell.Stage().View() == stage.ViewConversation {
+		m.act(func() error {
+			m.shell.Stage().ClickChrome(point)
+			return nil
+		})
+		return
+	}
 	m.act(func() error {
 		outcome, err := m.shell.ClickStage(point)
 		m.echoSent(outcome)
@@ -73,41 +89,10 @@ func (m *Model) clickStage(x, y float32) {
 	})
 }
 
-// composerView lays a native text field over the transcript composer, which
-// the canvas only paints: typing updates the conversation draft and Enter
-// sends it through the stage like the canvas Send button.
-func (m *Model) composerView() {
-	draft := ui.NewSignal("")
-	ui.Watch(draft.Get, func(text, _ string) {
-		conversation := m.shell.Stage().Conversation()
-		if conversation.Composer().Draft == text {
-			return
-		}
-		conversation.SetDraft(text)
-		m.refresh()
-	})
-	ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
-		ui.TextInput(draft).Placeholder("Message").OnSubmit(func() {
-			m.act(func() error {
-				outcome, err := m.shell.KeyStage(stage.KeyEnter)
-				m.echoSent(outcome)
-				return err
-			})
-			draft.Set("")
-		}).Label("Message composer").Style(
-			s.Position(s.Absolute), s.Left(composerInset), s.Right(composerInset+composerSendWidth+composerGap),
-			s.Bottom(composerInset), s.Height(composerFieldHeight),
-		)
-	})
-}
-
-// Composer geometry of stage.ConversationView, which the native field covers.
-const (
-	composerInset       = 12
-	composerSendWidth   = 76
-	composerGap         = 10
-	composerFieldHeight = 36
-)
+// stageOverlaysView is the slot for stage overlays that sit above every stage
+// view, such as a card the sandwich layer floats over the stream. It paints
+// nothing yet; overlays slot in here instead of editing the stage again.
+func (m *Model) stageOverlaysView() {}
 
 // echoSent delivers a message the composer sent: to the selected session on
 // the daemon in a live window, or into the local transcript in the demo.
@@ -282,7 +267,12 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	if !animate {
 		timeMs = 0
 	}
+	// The conversation stream is a native widget tree, so its canvas only
+	// carries the background and the view switcher the stream leaves visible.
 	commands := controller.Render(timeMs)
+	if controller.View() == stage.ViewConversation {
+		commands = controller.RenderChrome()
+	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })
 	pal := m.pal.Peek()
 	var bees []stage.DrawCommand

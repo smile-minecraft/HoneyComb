@@ -74,10 +74,14 @@ type liveState struct {
 	lastSeq  int64
 	cancel   context.CancelFunc
 	started  bool
-	reason   string
-	project  string
-	session  string
-	reloads  int
+	// genuiStarted guards the GenUI stream, and genuiCancel stops it when the
+	// window closes.
+	genuiStarted bool
+	genuiCancel  context.CancelFunc
+	reason       string
+	project      string
+	session      string
+	reloads      int
 }
 
 // themeAliases maps the daemon's theme catalog onto Studio themes.
@@ -296,6 +300,14 @@ func (m *Model) loadActiveSession() {
 		if len(m.demo.Sessions) == 0 {
 			return
 		}
+		if m.shell.Rail().Mode() == rail.ModeBotDM {
+			// A bot direct message has its own conversation, and a demo window
+			// has no history for it: the stream stays empty instead of showing
+			// a project session's transcript under a bot's name.
+			conversation.Clear()
+			m.syncConversationArtifacts()
+			return
+		}
 		show := id
 		if !m.isSession(show) {
 			show = m.demo.Sessions[0].ID
@@ -311,6 +323,9 @@ func (m *Model) loadActiveSession() {
 				m.shell.Stage().UpsertWorkGroup(group)
 			}
 		}
+		// The transcript was just replaced, so the inline GenUI cards of the
+		// session are installed again below the turn that produced them.
+		m.syncConversationArtifacts()
 		return
 	}
 	conversation.Clear()
@@ -336,6 +351,7 @@ func (m *Model) loadActiveSession() {
 			for _, message := range daemonlink.Messages(messages) {
 				conversation.AppendMessage(message)
 			}
+			m.syncConversationArtifacts()
 			if usageErr == nil && hasUsage {
 				_ = m.shell.ApplyUsageSnapshot(usage)
 			}
@@ -428,6 +444,9 @@ func (m *Model) startLive(c *ui.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.live.cancel = cancel
 	link := m.live.link
+	// The GenUI feed follows its own stream on the same link: artifacts,
+	// patches, closes and resolved actions reach the transcript from there.
+	m.startGenUIFeed(ctx, link)
 	events := link.Subscribe(ctx, m.live.lastSeq)
 	go func() {
 		for {
