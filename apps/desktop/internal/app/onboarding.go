@@ -14,8 +14,8 @@ const (
 	// OnboardingStepServices reports the local service auto-start state so the
 	// first session opens with honeycombd already running.
 	OnboardingStepServices OnboardingStep = "services"
-	// OnboardingStepSubscriptions connects vendor token plans, imports a Magpie
-	// subscription and picks the WorkBee model.
+	// OnboardingStepSubscriptions connects subscription plans and API keys,
+	// including a Magpie gateway, and picks the WorkBee model.
 	OnboardingStepSubscriptions OnboardingStep = "subscriptions"
 	// OnboardingStepAgents detects the eight mainstream agents, searches the ACP
 	// registry and accepts a custom agent.
@@ -44,7 +44,7 @@ var onboardingStepCopy = map[OnboardingStep]struct{ title, summary string }{
 	},
 	OnboardingStepSubscriptions: {
 		title:   "Plans and models",
-		summary: "Connect a vendor token plan, import a Magpie subscription and pick the WorkBee model.",
+		summary: "Connect a subscription plan or an API key, including a Magpie gateway, and pick the WorkBee model.",
 	},
 	OnboardingStepAgents: {
 		title:   "Agents",
