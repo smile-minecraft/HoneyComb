@@ -30,6 +30,20 @@ type genuiBroker struct {
 	snapshots int
 	artifacts map[string][]protocol.UIArtifact
 	first     []protocol.Event
+
+	// next is the batch the second stream sends before it closes, hold keeps
+	// that stream open until the test releases it, and snapshotSkip lets that
+	// many genui.snapshot calls through before snapshotDown of them fail.
+	next         []protocol.Event
+	hold         chan struct{}
+	snapshotSkip int
+	snapshotDown int
+	snapshotErrs int
+
+	// dispatchCode is the JSON-RPC error the broker answers genui.dispatchAction
+	// with. Zero keeps the method not found answer of the remote gateway.
+	dispatchCode int
+	dispatchMsg  string
 }
 
 // newGenUIBroker starts the stand-in. The health probe reports boots in order
@@ -78,26 +92,40 @@ func (b *genuiBroker) events(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	b.streams++
-	first := b.streams == 1
+	stream := b.streams
 	b.lastSeqs = append(b.lastSeqs, r.URL.Query().Get(remote.LastSeqParam))
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	flusher, _ := w.(http.Flusher)
-	if first {
-		for _, e := range b.first {
-			raw, err := json.Marshal(e)
-			if err != nil {
-				b.t.Errorf("marshal event: %v", err)
-				return
+	switch {
+	case stream == 1:
+		b.writeEvents(w, flusher, b.first)
+	case stream == 2 && (len(b.next) > 0 || b.hold != nil):
+		b.writeEvents(w, flusher, b.next)
+		if b.hold != nil {
+			select {
+			case <-b.hold:
+			case <-r.Context().Done():
 			}
-			fmt.Fprintf(w, ": keep-alive\ndata: %s\n\n", raw)
 		}
-		if flusher != nil {
-			flusher.Flush()
-		}
-		return
+	default:
+		<-r.Context().Done()
 	}
-	<-r.Context().Done()
+}
+
+// writeEvents sends one batch of events on an open stream.
+func (b *genuiBroker) writeEvents(w http.ResponseWriter, flusher http.Flusher, events []protocol.Event) {
+	for _, e := range events {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			b.t.Errorf("marshal event: %v", err)
+			return
+		}
+		fmt.Fprintf(w, ": keep-alive\ndata: %s\n\n", raw)
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
 }
 
 // health names the broker boot of the current probe.
@@ -125,16 +153,37 @@ func (b *genuiBroker) rpc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	b.mu.Lock()
+	dispatchCode, dispatchMsg := b.dispatchCode, b.dispatchMsg
 	if request.Method != protocol.GenUIMethodSnapshot {
+		b.mu.Unlock()
+		code := dispatchCode
+		if code == 0 {
+			code = -32601
+		}
+		message := dispatchMsg
+		if message == "" {
+			message = "method not found: " + request.Method
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
-			"error":   map[string]any{"code": -32601, "message": "method not found: " + request.Method},
+			"error":   map[string]any{"code": code, "message": message},
 		})
 		return
 	}
-	b.mu.Lock()
 	b.snapshots++
+	if b.snapshots > b.snapshotSkip && b.snapshotDown > 0 {
+		b.snapshotDown--
+		b.snapshotErrs++
+		b.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"error":   map[string]any{"code": -32000, "message": "snapshot temporarily unavailable"},
+		})
+		return
+	}
 	boot := b.bootAt(b.probes)
 	artifacts := append([]protocol.UIArtifact(nil), b.artifacts[boot]...)
 	b.mu.Unlock()
@@ -328,5 +377,130 @@ func TestSessionDispatchesActionsOverTheValidatedOrigin(t *testing.T) {
 	}
 	if _, err := c.session.DispatchGenUIAction(t.Context(), action); !errors.Is(err, genui.ErrNotAuthorised) {
 		t.Fatalf("DispatchGenUIAction() error = %v, want genui.ErrNotAuthorised", err)
+	}
+}
+
+// TestSessionReportsABrokerRefusalAsRejected checks that a JSON-RPC error the
+// broker itself answered is a refusal of that very request: the operator is not
+// asked to tap again, because the same request id can only be refused again.
+func TestSessionReportsABrokerRefusalAsRejected(t *testing.T) {
+	artifact := genuiArtifact(t, "art_one", "Release approval")
+	b := newGenUIBroker(t,
+		[]string{"boot-a"},
+		map[string][]protocol.UIArtifact{"boot-a": {artifact}},
+		nil,
+	)
+	b.dispatchCode = -32602
+	b.dispatchMsg = "invalid params: approvalId is unknown"
+	c := startCompanion(t, b.endpoint(), testSecret)
+	action := protocol.UIActionEvent{
+		RequestID:       "mob_refused",
+		ArtifactID:      artifact.ID,
+		ArtifactVersion: artifact.Revision,
+		NodeID:          artifact.ID + "_approval",
+		ActionID:        "act_art_one_approve",
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Values:          map[string]string{"approvalId": "appr_art_one", "decision": "approved"},
+		Actor:           "mobile-companion",
+		Timestamp:       testTime,
+	}
+	_, err := c.session.DispatchGenUIAction(t.Context(), action)
+	if !errors.Is(err, genui.ErrActionRejected) {
+		t.Fatalf("DispatchGenUIAction() error = %v, want genui.ErrActionRejected", err)
+	}
+	if errors.Is(err, genui.ErrRetryable) {
+		t.Fatalf("DispatchGenUIAction() error = %v, must not be classified as retryable", err)
+	}
+}
+
+// genuiArtifactAtRevision is the decision artifact of the companion fixture at
+// one artifact revision.
+func genuiArtifactAtRevision(t *testing.T, id, title string, revision int) protocol.UIArtifact {
+	t.Helper()
+	artifact := genuiArtifact(t, id, title)
+	artifact.Revision = revision
+	if err := artifact.Validate(); err != nil {
+		t.Fatalf("fixture artifact %s at revision %d is not valid: %v", id, revision, err)
+	}
+	return artifact
+}
+
+// waitGenUIArtifact waits for the store to hold one artifact with the given
+// title at the given revision.
+func waitGenUIArtifact(t *testing.T, store *genui.Store, id, title string, revision int) {
+	t.Helper()
+	deadline := time.After(waitLimit)
+	for {
+		held, ok := store.Artifact(id)
+		if ok && held.Title == title && held.Revision == revision {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("artifact %s = %+v (%v), want %q at revision %d", id, held, ok, title, revision)
+		default:
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+}
+
+// TestSessionRefetchesSnapshotAfterABootChangeWhenTheFirstRefetchFails checks
+// the boot change of a broker that restarts while the phone is not looking: the
+// artifacts of the old boot are dropped as soon as the new boot is observed, the
+// fresh revision 1 the new boot publishes is applied, and the snapshot refetch
+// that failed once is retried on the next session instead of being dropped.
+func TestSessionRefetchesSnapshotAfterABootChangeWhenTheFirstRefetchFails(t *testing.T) {
+	stale := genuiArtifactAtRevision(t, "art_one", "Old boot approval", 3)
+	fresh := genuiArtifactAtRevision(t, "art_one", "New boot approval", 1)
+	settled := genuiArtifactAtRevision(t, "art_one", "New boot approval v2", 2)
+	b := newGenUIBroker(t,
+		[]string{"boot-a", "boot-b"},
+		map[string][]protocol.UIArtifact{
+			"boot-a": {stale},
+			"boot-b": {settled},
+		},
+		nil,
+	)
+	b.next = []protocol.Event{event(t, 1, string(protocol.GenUIEventArtifactUpserted), fresh)}
+	b.snapshotSkip = 1
+	b.snapshotDown = 1
+	b.hold = make(chan struct{})
+	c := startCompanion(t, b.endpoint(), testSecret)
+
+	// The old boot survives the pairing snapshot, then the boot change drops it
+	// and the new boot's revision 1 upsert lands on an empty store.
+	waitGenUIArtifact(t, c.ctl.GenUI(), "art_one", "New boot approval", 1)
+	store := c.ctl.GenUI()
+	if store.BootID() != "boot-b" {
+		t.Fatalf("store boot = %q, want boot-b", store.BootID())
+	}
+	if cards := c.ctl.DecisionCards(3); len(cards) != 1 || cards[0].Title != "New boot approval" {
+		t.Fatalf("decision cards = %+v, want only the card of the new boot", cards)
+	}
+	if len(store.Artifacts()) != 1 {
+		t.Fatalf("artifacts after the boot change = %+v, want only the new boot artifact", store.Artifacts())
+	}
+
+	// The second stream now ends, so the next session retries the snapshot
+	// refetch that failed and the new boot's own revision wins.
+	close(b.hold)
+	waitGenUIArtifact(t, store, "art_one", "New boot approval v2", 2)
+	if cards := c.ctl.DecisionCards(3); len(cards) != 1 || cards[0].Title != "New boot approval v2" {
+		t.Fatalf("decision cards = %+v, want the refetched card of the new boot", cards)
+	}
+	b.mu.Lock()
+	snapshots, snapshotErrs := b.snapshots, b.snapshotErrs
+	b.mu.Unlock()
+	if snapshotErrs != 1 {
+		t.Fatalf("failed snapshot refetches = %d, want 1", snapshotErrs)
+	}
+	if snapshots < 3 {
+		t.Fatalf("snapshot fetches = %d, want the failed refetch retried", snapshots)
+	}
+	if got := c.session.Stats().BootResets; got != 1 {
+		t.Fatalf("BootResets = %d, want 1", got)
+	}
+	if got := c.session.Stats().BootID; got != "boot-b" {
+		t.Fatalf("BootID = %q, want boot-b", got)
 	}
 }

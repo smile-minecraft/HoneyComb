@@ -146,6 +146,37 @@ func TestSettleDecisionsKeepsThePreviewWhileTheApprovalWaits(t *testing.T) {
 	}
 }
 
+// TestDecisionCardsAreRecomputedAfterEveryMutation checks that the memoised
+// cards never hide a decision the operator just raised, rolled back or closed.
+func TestDecisionCardsAreRecomputedAfterEveryMutation(t *testing.T) {
+	artifact := testDecisionArtifact(t, "art_one", "Release approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh)
+	store := storeWith(t, artifact)
+	if cards := store.DecisionCards(MaxDecisionCards); len(cards) != 1 || cards[0].Pending {
+		t.Fatalf("DecisionCards() = %+v, want one card that is not pending", cards)
+	}
+	event, err := store.Prepare(approvalRequest(artifact.ID, artifact.ID+"_approval", protocol.ApprovalStatusApproved), testTime)
+	if err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	cards := store.DecisionCards(MaxDecisionCards)
+	if len(cards) != 1 || !cards[0].Pending || cards[0].Decision != protocol.ApprovalStatusApproved {
+		t.Fatalf("DecisionCards() after Prepare = %+v, want the pending approval preview", cards)
+	}
+	if err := store.Fail(event.RequestID, errRetryable()); err != nil {
+		t.Fatalf("Fail() error = %v", err)
+	}
+	if cards := store.DecisionCards(MaxDecisionCards); len(cards) != 1 || cards[0].Pending {
+		t.Fatalf("DecisionCards() after Fail = %+v, want the rolled back card", cards)
+	}
+	closed := protocol.UIArtifactClosed{ArtifactID: artifact.ID, SessionID: testSessionID, Reason: "session_ended"}
+	if err := store.ApplyClosed(closed); err != nil {
+		t.Fatalf("ApplyClosed() error = %v", err)
+	}
+	if cards := store.DecisionCards(MaxDecisionCards); len(cards) != 0 {
+		t.Fatalf("DecisionCards() after ApplyClosed() = %v, want none", cardIDs(cards))
+	}
+}
+
 // approvalNodeWithStatus builds an approval node of the fixture approval with
 // the given status.
 func approvalNodeWithStatus(t *testing.T, nodeID string, status protocol.ApprovalStatus) protocol.DeclarativeUINode {

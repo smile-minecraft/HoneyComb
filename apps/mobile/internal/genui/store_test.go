@@ -244,3 +244,119 @@ func TestStoreResolvedActionReleasesInFlightDecision(t *testing.T) {
 		t.Fatal("the previewed decision outlived the host resolution")
 	}
 }
+
+// TestStoreResolvedActionKeepsOtherApprovalPreviews checks that the resolution
+// of one approval forgets only that approval: another approval of the same
+// artifact keeps its optimistic decision and its lock.
+func TestStoreResolvedActionKeepsOtherApprovalPreviews(t *testing.T) {
+	store := NewStore()
+	artifact := testTwoApprovalArtifact(t)
+	if err := store.ApplyUpserted(artifact); err != nil {
+		t.Fatalf("ApplyUpserted() error = %v", err)
+	}
+	first, err := store.Prepare(ActionRequest{
+		Kind:       ActionDecide,
+		ArtifactID: artifact.ID,
+		NodeID:     artifact.ID + "_approval_one",
+		ApprovalID: "appr_one",
+		Status:     protocol.ApprovalStatusApproved,
+	}, testTime)
+	if err != nil {
+		t.Fatalf("Prepare(appr_one) error = %v", err)
+	}
+	second, err := store.Prepare(ActionRequest{
+		Kind:       ActionDecide,
+		ArtifactID: artifact.ID,
+		NodeID:     artifact.ID + "_approval_two",
+		ApprovalID: "appr_two",
+		Status:     protocol.ApprovalStatusRejected,
+	}, testTime)
+	if err != nil {
+		t.Fatalf("Prepare(appr_two) error = %v", err)
+	}
+	if err := store.ApplyResolved(protocol.UIActionResolved{
+		RequestID:  first.RequestID,
+		ArtifactID: artifact.ID,
+		NodeID:     first.NodeID,
+		ActionID:   first.ActionID,
+		Status:     protocol.UIActionAckDelivered,
+		Revision:   2,
+	}); err != nil {
+		t.Fatalf("ApplyResolved() error = %v", err)
+	}
+	if _, previewed := store.Decision(artifact.ID, "appr_one"); previewed {
+		t.Fatal("the resolved approval kept its preview")
+	}
+	if decision, ok := store.Decision(artifact.ID, "appr_two"); !ok || decision != protocol.ApprovalStatusRejected {
+		t.Fatalf("preview of appr_two = %q, %v, want rejected", decision, ok)
+	}
+	if !store.PendingApproval(artifact.ID, "appr_two") {
+		t.Fatal("the second approval lost the lock of its action in flight")
+	}
+	if err := store.Complete(protocol.UIActionAck{RequestID: second.RequestID, Status: protocol.UIActionAckDelivered}); err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+}
+
+// TestStoreResetBootDropsTheArtifactsOfThePreviousBoot checks that a broker
+// boot change empties the store, so a fresh revision 1 of the new boot is
+// applied instead of being refused by the revision guard of the old one.
+func TestStoreResetBootDropsTheArtifactsOfThePreviousBoot(t *testing.T) {
+	store := NewStore()
+	stale := testDecisionArtifact(t, "art_one", "Old boot approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh)
+	stale.Revision = 4
+	if err := store.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 9, Artifacts: []protocol.UIArtifact{stale}}); err != nil {
+		t.Fatalf("ApplySnapshot() error = %v", err)
+	}
+	if dropped := store.ResetBoot("boot-b"); dropped != 1 {
+		t.Fatalf("ResetBoot() dropped %d artifacts, want 1", dropped)
+	}
+	if store.Len() != 0 || store.BootID() != "boot-b" || store.LastSeq() != 0 {
+		t.Fatalf("store after the reset = %d artifacts of boot %q at seq %d, want empty boot-b at 0",
+			store.Len(), store.BootID(), store.LastSeq())
+	}
+	if cards := store.DecisionCards(MaxDecisionCards); len(cards) != 0 {
+		t.Fatalf("DecisionCards() = %v after the boot reset, want none", cardIDs(cards))
+	}
+
+	fresh := testDecisionArtifact(t, "art_one", "New boot approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh)
+	if err := store.ApplyUpserted(fresh); err != nil {
+		t.Fatalf("ApplyUpserted(fresh) error = %v", err)
+	}
+	held, ok := store.Artifact(fresh.ID)
+	if !ok || held.Revision != 1 || held.Title != "New boot approval" {
+		t.Fatalf("held artifact = %+v, %v, want revision 1 of the new boot", held, ok)
+	}
+	if cards := store.DecisionCards(MaxDecisionCards); len(cards) != 1 || cards[0].Title != "New boot approval" {
+		t.Fatalf("DecisionCards() = %v, want the new boot card", cardIDs(cards))
+	}
+}
+
+// TestStoreSnapshotOfAnotherBootDropsCarriedOverState checks that a snapshot of
+// a new boot carries neither the in-flight gesture nor the previewed decision
+// of the boot that is gone.
+func TestStoreSnapshotOfAnotherBootDropsCarriedOverState(t *testing.T) {
+	store := NewStore()
+	stale := testDecisionArtifact(t, "art_one", "Old boot approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh)
+	stale.Revision = 3
+	if err := store.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 9, Artifacts: []protocol.UIArtifact{stale}}); err != nil {
+		t.Fatalf("ApplySnapshot(boot-a) error = %v", err)
+	}
+	if _, err := store.Prepare(approvalRequest(stale.ID, stale.ID+"_approval", protocol.ApprovalStatusApproved), testTime); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	fresh := testDecisionArtifact(t, "art_one", "New boot approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh)
+	if err := store.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-b", LastSeq: 2, Artifacts: []protocol.UIArtifact{fresh}}); err != nil {
+		t.Fatalf("ApplySnapshot(boot-b) error = %v", err)
+	}
+	if store.Pending(stale.ID) != 0 {
+		t.Fatal("a gesture of the previous boot stayed in flight across the boot change")
+	}
+	if _, previewed := store.Decision(stale.ID, testApprovalID); previewed {
+		t.Fatal("a previewed decision of the previous boot outlived its boot")
+	}
+	held, _ := store.Artifact(stale.ID)
+	if held.Revision != 1 || held.Title != "New boot approval" {
+		t.Fatalf("held artifact = %+v, want the revision 1 of the new boot", held)
+	}
+}

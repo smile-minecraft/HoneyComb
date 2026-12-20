@@ -18,6 +18,16 @@ func (c *Controller) ApplyGenUISnapshot(snapshot protocol.GenUISnapshot) error {
 	return c.genui.ApplySnapshot(snapshot)
 }
 
+// ResetGenUIBoot drops every GenUI surface of the broker boot that is gone and
+// adopts the boot that replaced it. The session calls it before it refetches
+// the snapshot of the new boot, so the artifacts of the old one can never
+// outlive their boot: revisions and sequence numbers restart with the boot, and
+// a failure of the snapshot refetch must not keep a dead card on screen. It
+// returns how many artifacts were dropped.
+func (c *Controller) ResetGenUIBoot(bootID string) int {
+	return c.genui.ResetBoot(bootID)
+}
+
 // DecisionCards returns up to limit agent generated cards that wait for a human
 // decision, the most urgent first. limit is clamped to the 1..3 cards the
 // Approvals and Bots screens aggregate.

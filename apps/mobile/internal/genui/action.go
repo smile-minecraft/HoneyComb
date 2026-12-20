@@ -48,6 +48,7 @@ func newRequestID() (string, error) {
 func (s *Store) Prepare(req ActionRequest, now time.Time) (protocol.UIActionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.decisions.invalidate()
 	state, ok := s.artifacts[req.ArtifactID]
 	if !ok {
 		return protocol.UIActionEvent{}, fmt.Errorf("%w: %s", ErrUnknownArtifact, req.ArtifactID)
@@ -345,6 +346,7 @@ func (s *Store) Complete(ack protocol.UIActionAck) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.decisions.invalidate()
 	state, pending, ok := s.findPending(ack.RequestID)
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownRequest, ack.RequestID)
@@ -372,6 +374,7 @@ func (s *Store) Complete(ack protocol.UIActionAck) error {
 func (s *Store) Fail(requestID string, err error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.decisions.invalidate()
 	state, pending, ok := s.findPending(requestID)
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownRequest, requestID)

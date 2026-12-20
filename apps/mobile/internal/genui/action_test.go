@@ -418,7 +418,9 @@ func TestOptimisticLocksOfDifferentGesturesStayApart(t *testing.T) {
 }
 
 // TestDecisionsSurviveASnapshotResync checks that a resync keeps the in-flight
-// lock of an action that is still on its way to the broker.
+// lock of an action that is still on its way to the broker. A resync is a
+// snapshot of the same broker boot; a snapshot of another boot drops the
+// gesture with the artifacts that gesture was raised on.
 func TestDecisionsSurviveASnapshotResync(t *testing.T) {
 	artifact := testDecisionArtifact(t, "art_one", "Release approval", protocol.UISurfaceInline, protocol.ApprovalRiskHigh)
 	store := storeWith(t, artifact)
@@ -426,7 +428,7 @@ func TestDecisionsSurviveASnapshotResync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare() error = %v", err)
 	}
-	if err := store.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-b", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}}); err != nil {
+	if err := store.ApplySnapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}}); err != nil {
 		t.Fatalf("ApplySnapshot() error = %v", err)
 	}
 	if !store.PendingApproval(artifact.ID, testApprovalID) {

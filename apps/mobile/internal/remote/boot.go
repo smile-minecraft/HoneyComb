@@ -76,9 +76,43 @@ func WithBootProbe(probe BootProbe) Option {
 // WithBootReset registers a callback that runs after a boot change rewound the
 // cursor. An error from the callback does not stop the stream: the cursor is
 // already rewound, so the next session replays from the first event of the new
-// boot.
+// boot. The reset stays pending and is retried at the start of the next
+// session, so a snapshot refetch that failed once is never dropped silently.
 func WithBootReset(reset BootResetFunc) Option {
 	return func(r *Reconnector) { r.bootReset = reset }
+}
+
+// runBootReset runs the boot reset callback the loop still owes its caller. A
+// callback that fails stays pending for the next session: the artifacts of a
+// boot that is gone must never survive because one snapshot refetch failed.
+func (r *Reconnector) runBootReset(ctx context.Context) {
+	if r.bootReset == nil {
+		r.mu.Lock()
+		r.pendingReset = nil
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Lock()
+	pending := r.pendingReset
+	r.mu.Unlock()
+	if pending == nil {
+		return
+	}
+	if err := r.bootReset(ctx, *pending); err != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.pendingReset == pending {
+		r.pendingReset = nil
+	}
+	r.mu.Unlock()
+}
+
+// BootResetPending reports whether a boot reset callback still owes a retry.
+func (r *Reconnector) BootResetPending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pendingReset != nil
 }
 
 // observeBoot probes the broker boot and rewinds the cursor when the boot
@@ -97,6 +131,9 @@ func (r *Reconnector) observeBoot(ctx context.Context) bool {
 	observed, err := probe(ctx)
 	observed = strings.TrimSpace(observed)
 	if err != nil || observed == "" {
+		// The probe can not name the boot, so the cursor is kept; a reset the
+		// callback did not complete is still retried.
+		r.runBootReset(ctx)
 		return false
 	}
 	r.mu.Lock()
@@ -106,15 +143,11 @@ func (r *Reconnector) observeBoot(ctx context.Context) bool {
 	if reset {
 		r.lastSeq = 0
 		r.bootResets++
+		r.pendingReset = &BootReset{PreviousBootID: known, BootID: observed}
 	}
 	r.mu.Unlock()
-	if !reset {
-		return false
-	}
-	if r.bootReset != nil {
-		_ = r.bootReset(ctx, BootReset{PreviousBootID: known, BootID: observed})
-	}
-	return true
+	r.runBootReset(ctx)
+	return reset
 }
 
 // BootID returns the broker boot the reconnect loop last observed.

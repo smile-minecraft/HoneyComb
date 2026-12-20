@@ -72,6 +72,22 @@ func surfaceScore(kind protocol.UISurfaceKind) int {
 	}
 }
 
+// decisionCache memoises the aggregated cards between two mutations of the
+// store, so repainting the bottom tab bar does not re-walk every artifact tree
+// on every frame. Every mutation of the artifacts or of the previewed decisions
+// invalidates it.
+type decisionCache struct {
+	valid bool
+	limit int
+	cards []DecisionCard
+}
+
+// invalidate drops the memoised cards.
+func (c *decisionCache) invalidate() {
+	c.valid = false
+	c.cards = nil
+}
+
 // DecisionCards returns up to limit cards that need a human decision, the most
 // urgent first. The limit is clamped to 1..MaxDecisionCards, so the screens
 // never drop the whole section nor show an endless list.
@@ -82,8 +98,11 @@ func (s *Store) DecisionCards(limit int) []DecisionCard {
 	if limit > MaxDecisionCards {
 		limit = MaxDecisionCards
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.decisions.valid && s.decisions.limit == limit {
+		return append([]DecisionCard(nil), s.decisions.cards...)
+	}
 	type candidate struct {
 		card  DecisionCard
 		score int
@@ -134,7 +153,24 @@ func (s *Store) DecisionCards(limit int) []DecisionCard {
 	for _, item := range candidates {
 		cards = append(cards, item.card)
 	}
+	s.decisions.valid = true
+	s.decisions.limit = limit
+	s.decisions.cards = append([]DecisionCard(nil), cards...)
 	return cards
+}
+
+// approvalIDOfNode returns the approval id the node carries, or the empty
+// string when the artifact holds no approval with that id.
+func approvalIDOfNode(root protocol.DeclarativeUINode, nodeID string) string {
+	node, ok := protocol.FindUINode(&root, nodeID)
+	if !ok || node.Type != protocol.UINodeApproval {
+		return ""
+	}
+	props, err := DecodeApproval(*node)
+	if err != nil {
+		return ""
+	}
+	return props.ApprovalID
 }
 
 // approvalNodes lists the approval nodes of a tree in document order.

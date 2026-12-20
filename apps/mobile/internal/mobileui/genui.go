@@ -32,6 +32,13 @@ const (
 	GenUINotAuthorisedNotice = "This device is not authorised to decide approvals yet."
 	// GenUIDegradedNotice marks a component the phone does not render.
 	GenUIDegradedNotice = "This card uses a component the phone does not render."
+	// GenUIActionRejectedNotice explains a broker that refused the action
+	// itself, for example as invalid input. Sending it again can not work.
+	GenUIActionRejectedNotice = "The broker refused the action."
+	// GenUIActionFailedNotice is the fallback line of an action that failed for
+	// a reason the screen can not name. Internal error text never reaches the
+	// operator.
+	GenUIActionFailedNotice = "The action could not be completed."
 	// GenUIDecisionsHeading titles the aggregated decision cards.
 	GenUIDecisionsHeading = "Decisions waiting for you"
 )
@@ -595,10 +602,14 @@ func actionErrorNotice(err error) string {
 		return GenUINotAuthorisedNotice
 	case errors.Is(err, genui.ErrActionDenied):
 		return "The host refused the action: " + strings.TrimPrefix(err.Error(), genui.ErrActionDenied.Error()+": ")
+	case errors.Is(err, genui.ErrActionRejected):
+		return GenUIActionRejectedNotice
 	case errors.Is(err, genui.ErrRetryable):
 		return "The action did not reach the broker. Tap again to resend it."
 	default:
-		return err.Error()
+		// The sentinels of the store are internal: the operator gets a line
+		// that says what happened, not the error text of the package.
+		return GenUIActionFailedNotice
 	}
 }
 

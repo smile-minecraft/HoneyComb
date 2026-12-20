@@ -117,15 +117,16 @@ type Reconnector struct {
 	bootProbe BootProbe
 	bootReset BootResetFunc
 
-	mu         sync.Mutex
-	state      ConnectionState
-	lastSeq    int64
-	delivered  int64
-	duplicates int64
-	rejected   int64
-	reconnects int
-	bootID     string
-	bootResets int
+	mu           sync.Mutex
+	state        ConnectionState
+	lastSeq      int64
+	delivered    int64
+	duplicates   int64
+	rejected     int64
+	reconnects   int
+	bootID       string
+	bootResets   int
+	pendingReset *BootReset
 }
 
 // Option configures a Reconnector.

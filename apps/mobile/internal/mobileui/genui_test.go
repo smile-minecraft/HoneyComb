@@ -3,6 +3,7 @@ package mobileui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -552,4 +553,50 @@ func TestDecisionCardsFollowASnapshotOfANewBoot(t *testing.T) {
 	v.snapshot(protocol.GenUISnapshot{BootID: "boot-b", LastSeq: 1, Artifacts: []protocol.UIArtifact{fresh}})
 	v.wantText("New boot approval")
 	v.wantNoText("Old boot approval")
+}
+
+// TestGenUIActionFailureShowsAFixedNotice checks that an unclassified dispatch
+// failure says what happened in a line meant for the operator: the sentinels
+// and error text of the packages stay out of the screen.
+func TestGenUIActionFailureShowsAFixedNotice(t *testing.T) {
+	sender := &fakeGenUISender{}
+	sender.fail(errors.New("genui: unknown action request: mob_art_one"))
+	v := newGenUIView(t, sender)
+	artifact := genuiDecisionCardArtifact(t, "art_one", "Release approval", protocol.ApprovalRiskHigh)
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	v.click("GenUI approve appr_art_one art_one")
+	v.flush()
+	v.wantText(GenUIActionFailedNotice)
+	v.wantNoText("unknown action request")
+	v.wantNoText("genui:")
+	v.wantNoText("Sending your decision...")
+}
+
+// TestGenUIBrokerRefusalDoesNotAskForAnotherTap checks that a broker that
+// refused the action itself says so and offers no resend: the same request id
+// could only be refused again.
+func TestGenUIBrokerRefusalDoesNotAskForAnotherTap(t *testing.T) {
+	sender := &fakeGenUISender{}
+	sender.fail(fmt.Errorf("%w: invalid params: approvalId is unknown", genui.ErrActionRejected))
+	v := newGenUIView(t, sender)
+	artifact := genuiDecisionCardArtifact(t, "art_one", "Release approval", protocol.ApprovalRiskHigh)
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	v.click("GenUI approve appr_art_one art_one")
+	v.flush()
+	v.wantText(GenUIActionRejectedNotice)
+	v.wantNoText("Tap again to resend it.")
+
+	// The operator may still raise a fresh action, but the refused request id
+	// is not resent under the same key.
+	v.click("GenUI approve appr_art_one art_one")
+	v.flush()
+	sent := sender.sent()
+	if len(sent) != 2 {
+		t.Fatalf("dispatched %d actions, want the fresh action of the second tap", len(sent))
+	}
+	if sent[0].RequestID == sent[1].RequestID {
+		t.Fatalf("a refused request was resent under request id %q", sent[0].RequestID)
+	}
 }

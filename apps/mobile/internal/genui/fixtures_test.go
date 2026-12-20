@@ -88,6 +88,40 @@ func testDecisionArtifact(t *testing.T, id, title string, surface protocol.UISur
 	)
 }
 
+// testTwoApprovalArtifact is one artifact that carries two approvals which
+// wait for a human at the same time.
+func testTwoApprovalArtifact(t *testing.T) protocol.UIArtifact {
+	t.Helper()
+	approvalNode := func(nodeID, approvalID, prefix string) protocol.DeclarativeUINode {
+		props, err := json.Marshal(protocol.ApprovalProps{
+			ApprovalID:      approvalID,
+			Title:           "Approval " + approvalID,
+			Summary:         "Another decision waits for a human.",
+			Risk:            protocol.ApprovalRiskHigh,
+			Status:          protocol.ApprovalStatusPending,
+			ApproveActionID: "act_" + prefix + "_approve",
+			RejectActionID:  "act_" + prefix + "_reject",
+		})
+		if err != nil {
+			t.Fatalf("marshal approval props: %v", err)
+		}
+		return protocol.DeclarativeUINode{ID: nodeID, Type: protocol.UINodeApproval, Props: props}
+	}
+	id := "art_two"
+	return testArtifact(t, id, "Two approvals", protocol.UISurfaceInline,
+		[]protocol.DeclarativeUINode{
+			approvalNode(id+"_approval_one", "appr_one", "one"),
+			approvalNode(id+"_approval_two", "appr_two", "two"),
+		},
+		[]protocol.UIResolvedAction{
+			{ActionID: "act_one_approve", Label: "Approve", Target: protocol.UIActionTargetApprovalDecision},
+			{ActionID: "act_one_reject", Label: "Reject", Target: protocol.UIActionTargetApprovalDecision},
+			{ActionID: "act_two_approve", Label: "Approve", Target: protocol.UIActionTargetApprovalDecision},
+			{ActionID: "act_two_reject", Label: "Reject", Target: protocol.UIActionTargetApprovalDecision},
+		},
+	)
+}
+
 // testFormArtifact carries a form node with one required text field, one
 // number field and one checkbox.
 func testFormArtifact(t *testing.T) protocol.UIArtifact {

@@ -36,6 +36,11 @@ var (
 	// device. The remote gateway of honeycombd serves genui.snapshot only, so
 	// the dispatch is refused before it reaches the GenUI runtime.
 	ErrNotAuthorised = errors.New("genui: this device is not authorised to decide approvals")
+	// ErrActionRejected reports an action the broker answered with an
+	// explicit error, for example an invalid parameter. The request reached
+	// the broker and was refused, so sending the same request id again can
+	// not succeed and the operator must not be asked to tap again.
+	ErrActionRejected = errors.New("genui: the broker rejected the action")
 	// ErrRetryable wraps a dispatch failure after which the same request id
 	// may be sent again: the host applies the action at most once.
 	ErrRetryable = errors.New("genui: action dispatch failed and may be retried")
@@ -118,6 +123,7 @@ type Store struct {
 	order     []string
 	bootID    string
 	lastSeq   int64
+	decisions decisionCache
 }
 
 // NewStore returns an empty store.
@@ -172,24 +178,51 @@ func (s *Store) Artifact(id string) (protocol.UIArtifact, bool) {
 
 // ApplySnapshot replaces the held artifacts with one GenUISnapshot. The boot
 // id and the sequence number the snapshot was taken at are remembered.
+//
+// A snapshot of another boot starts from nothing: the artifacts the store held
+// belong to a boot that is gone, and the next boot reuses artifact ids and
+// revisions, so neither their revisions nor their in-flight gestures may
+// outlive it.
 func (s *Store) ApplySnapshot(snapshot protocol.GenUISnapshot) error {
 	if err := snapshot.Validate(); err != nil {
 		return fmt.Errorf("genui: snapshot rejected: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.artifacts
+	if s.bootID != "" && snapshot.BootID != s.bootID {
+		previous = nil
+	}
 	next := make(map[string]*artifactState, len(snapshot.Artifacts))
 	order := make([]string, 0, len(snapshot.Artifacts))
 	for _, artifact := range snapshot.Artifacts {
-		state := carryOver(s.artifacts[artifact.ID], artifact)
-		next[artifact.ID] = state
+		next[artifact.ID] = carryOver(previous[artifact.ID], artifact)
 		order = append(order, artifact.ID)
 	}
 	s.artifacts = next
 	s.order = order
 	s.bootID = snapshot.BootID
 	s.lastSeq = snapshot.LastSeq
+	s.decisions.invalidate()
 	return nil
+}
+
+// ResetBoot drops every artifact the store holds for the broker boot that is
+// gone and adopts the boot that replaced it. Sequence numbers and artifact
+// revisions restart with the boot, so a revision guard of the previous boot
+// must never refuse the fresh revision 1 of the next one: the companion starts
+// the new boot empty instead of keeping surfaces nobody can place anymore. It
+// returns how many artifacts were dropped.
+func (s *Store) ResetBoot(bootID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := len(s.artifacts)
+	s.artifacts = map[string]*artifactState{}
+	s.order = nil
+	s.bootID = bootID
+	s.lastSeq = 0
+	s.decisions.invalidate()
+	return dropped
 }
 
 // carryOver keeps the interaction state of an artifact across a snapshot, so a
@@ -255,6 +288,7 @@ func (s *Store) ApplyUpserted(artifact protocol.UIArtifact) error {
 	next := carryOver(state, artifact)
 	s.artifacts[artifact.ID] = next
 	s.settleDecisions(next)
+	s.decisions.invalidate()
 	return nil
 }
 
@@ -295,6 +329,7 @@ func (s *Store) ApplyPatched(patched protocol.UIArtifactPatched) error {
 	updated := carryOver(state, next)
 	s.artifacts[patched.ArtifactID] = updated
 	s.settleDecisions(updated)
+	s.decisions.invalidate()
 	return nil
 }
 
@@ -317,12 +352,14 @@ func (s *Store) ApplyClosed(closed protocol.UIArtifactClosed) error {
 		}
 	}
 	s.order = kept
+	s.decisions.invalidate()
 	return nil
 }
 
 // ApplyResolved settles an action the host resolved, whichever device raised
-// it. The matching in-flight action is released and the decision it carried is
-// forgotten, because the artifact now carries the authoritative status.
+// it. The matching in-flight action is released and only the decision it
+// carried is forgotten, because the artifact now carries the authoritative
+// status: another approval of the same artifact keeps its preview.
 func (s *Store) ApplyResolved(resolved protocol.UIActionResolved) error {
 	if err := resolved.Validate(); err != nil {
 		return fmt.Errorf("genui: resolved action rejected: %w", err)
@@ -333,16 +370,29 @@ func (s *Store) ApplyResolved(resolved protocol.UIActionResolved) error {
 	if !ok {
 		return nil
 	}
+	approvalID := ""
 	for scope, pending := range state.pending {
 		if pending.event.RequestID == resolved.RequestID {
+			approvalID = pending.approvalID
 			delete(state.pending, scope)
 		}
 	}
 	for scope, pending := range state.retries {
 		if pending.event.RequestID == resolved.RequestID {
+			if approvalID == "" {
+				approvalID = pending.approvalID
+			}
 			delete(state.retries, scope)
 		}
 	}
-	clear(state.decisions)
+	if approvalID == "" {
+		// The acknowledgement of this device already released the request, so
+		// the previewed decision is only known by the node the host resolved.
+		approvalID = approvalIDOfNode(state.artifact.Tree, resolved.NodeID)
+	}
+	if approvalID != "" {
+		delete(state.decisions, approvalID)
+	}
+	s.decisions.invalidate()
 	return nil
 }

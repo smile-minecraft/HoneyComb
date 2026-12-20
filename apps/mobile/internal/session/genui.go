@@ -23,15 +23,27 @@ func (s *Session) probeBoot(ctx context.Context) (string, error) {
 	return s.rpc.BootID(probeCtx)
 }
 
-// onBootReset refetches the GenUI snapshot after the reconnect loop rewound the
-// cursor for a new broker boot. The artifacts of the previous boot are gone and
-// the sequence numbers of the new one start again at one, so a patch received
-// next can only be placed on a fresh snapshot.
+// onBootReset drops the GenUI surfaces of the boot that is gone and refetches
+// the snapshot of the new one. The artifacts and the revisions of the previous
+// boot died with it, so the store is emptied before anything else happens: the
+// fresh revision 1 the new boot publishes must never be refused by a revision
+// guard of the old one.
+//
+// A snapshot refetch that fails is returned to the reconnect loop, which keeps
+// the reset pending and retries it at the start of the next session instead of
+// dropping it silently. The cursor was already rewound, so the next session
+// replays the new boot from its first event in the meantime.
 func (s *Session) onBootReset(ctx context.Context, reset remote.BootReset) error {
+	s.ctl.ResetGenUIBoot(reset.BootID)
 	ctx, cancel := context.WithTimeout(ctx, remote.DefaultRPCTimeout)
 	defer cancel()
-	_, err := s.Snapshot(ctx)
-	return err
+	if _, err := s.Snapshot(ctx); err != nil {
+		if s.hooks.OnSnapshotError != nil {
+			s.hooks.OnSnapshotError(err)
+		}
+		return err
+	}
+	return nil
 }
 
 // Snapshot fetches genui.snapshot from the broker and replaces the surfaces the
@@ -82,6 +94,11 @@ func (s *Session) resync() {
 // applied at most once. A broker that refuses actions from this device is
 // reported as genui.ErrNotAuthorised, so the view can roll the optimistic lock
 // back and say why.
+//
+// A JSON-RPC error that the broker itself answered is a refusal of this very
+// request, for example an invalid parameter: it is reported as
+// genui.ErrActionRejected and the view does not ask for another tap. Only a
+// failure that never got an answer may be retried under the same request id.
 func (s *Session) DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
 	ack, err := s.rpc.DispatchGenUIAction(ctx, event)
 	switch {
@@ -89,7 +106,17 @@ func (s *Session) DispatchGenUIAction(ctx context.Context, event protocol.UIActi
 		return ack, nil
 	case errors.Is(err, remote.ErrActionNotAuthorised), errors.Is(err, remote.ErrUnauthorized):
 		return protocol.UIActionAck{}, fmt.Errorf("%w: %v", genui.ErrNotAuthorised, err)
+	case isBrokerRefusal(err):
+		return protocol.UIActionAck{}, fmt.Errorf("%w: %v", genui.ErrActionRejected, err)
 	default:
 		return protocol.UIActionAck{}, fmt.Errorf("%w: %v", genui.ErrRetryable, err)
 	}
+}
+
+// isBrokerRefusal reports whether the broker answered with a JSON-RPC error.
+// The request reached it and was refused, so the same request id can only be
+// refused again.
+func isBrokerRefusal(err error) bool {
+	var rpcErr *remote.RPCError
+	return errors.As(err, &rpcErr)
 }

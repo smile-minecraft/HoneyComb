@@ -62,8 +62,8 @@ type Hooks struct {
 	// OnSnapshot is called after a GenUI snapshot replaced the surfaces the
 	// controller holds, as on the first pairing and after a broker boot change.
 	OnSnapshot func(protocol.GenUISnapshot)
-	// OnSnapshotError is called when a GenUI snapshot could not be refetched
-	// after an event the phone could not place.
+	// OnSnapshotError is called when a GenUI snapshot could not be refetched,
+	// after an event the phone could not place or after a broker boot change.
 	OnSnapshotError func(error)
 }
 

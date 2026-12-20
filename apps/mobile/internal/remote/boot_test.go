@@ -305,3 +305,75 @@ func TestRPCClientBootProbeStaysOnTheValidatedOrigin(t *testing.T) {
 		t.Fatalf("NewRPCClient() error = %v, want ErrInsecureEndpoint for a tailnet plaintext endpoint", err)
 	}
 }
+
+// TestReconnectorRetriesABootResetThatFailed checks that a boot reset the
+// callback could not finish is retried at the start of the next session: the
+// companion must never keep the artifacts of a boot that is gone because one
+// snapshot refetch failed while the connection dropped.
+func TestReconnectorRetriesABootResetThatFailed(t *testing.T) {
+	transport := &mockTransport{streams: []Stream{
+		&mockStream{events: []protocol.Event{testEvent(t, 1, "work.updated")}, terminal: ErrStreamClosed},
+		&mockStream{terminal: ErrStreamClosed},
+		&mockStream{terminal: ErrStreamClosed},
+	}}
+	probe := &scriptedProbe{boots: []string{"boot-a", "boot-b"}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var attempts []BootReset
+	reconnector, err := NewReconnector(transport, bootTestEndpoint(t), testToken(t),
+		WithBackoff(Backoff{Base: time.Millisecond, Max: time.Millisecond, Multiplier: 1}),
+		WithHandler(func(protocol.Event) error { return nil }),
+		WithSleep(func(ctx context.Context, _ time.Duration) error {
+			if len(transport.requests()) >= 3 {
+				cancel()
+			}
+			return ctx.Err()
+		}),
+		WithBootProbe(probe.probe),
+		WithBootReset(func(_ context.Context, reset BootReset) error {
+			mu.Lock()
+			attempts = append(attempts, reset)
+			attempt := len(attempts)
+			mu.Unlock()
+			if attempt == 1 {
+				return errors.New("snapshot refetch failed")
+			}
+			return nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewReconnector: %v", err)
+	}
+	if err := reconnector.Run(ctx); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	mu.Lock()
+	got := append([]BootReset(nil), attempts...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("boot reset attempts = %d, want the failed reset retried once", len(got))
+	}
+	for i, reset := range got {
+		if reset.PreviousBootID != "boot-a" || reset.BootID != "boot-b" {
+			t.Fatalf("boot reset %d = %+v, want boot-a -> boot-b", i, reset)
+		}
+	}
+	if reconnector.BootResetPending() {
+		t.Fatal("a reset that succeeded stayed pending")
+	}
+	requests := transport.requests()
+	if len(requests) != 3 {
+		t.Fatalf("subscriptions = %d, want 3", len(requests))
+	}
+	for i := 1; i < len(requests); i++ {
+		if requests[i].LastSeq != 0 {
+			t.Fatalf("subscription %d LastSeq = %d, want 0 after the boot change", i, requests[i].LastSeq)
+		}
+	}
+	if stats := reconnector.Stats(); stats.BootResets != 1 {
+		t.Errorf("BootResets = %d, want 1", stats.BootResets)
+	}
+}
