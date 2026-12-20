@@ -128,6 +128,58 @@ func TestRenderSupportsEveryNodePrimitive(t *testing.T) {
 			wantToken: TokenCanvas,
 			wantColor: theme.MidnightPlumDark().BgCanvas,
 		},
+		{
+			name:      "markdown",
+			node:      protocol.DeclarativeUINode{ID: "md", Type: protocol.UINodeMarkdown, Props: testProps(t, "{\"content\":\"# Report\\n\\nBody\"}")},
+			wantToken: TokenTextPrimary,
+			wantColor: theme.MidnightPlumDark().TextPrimary,
+		},
+		{
+			name:      "callout",
+			node:      protocol.DeclarativeUINode{ID: "callout", Type: protocol.UINodeCallout, Props: testProps(t, `{"tone":"warning","title":"Heads up"}`)},
+			wantToken: TokenAccentHoney,
+			wantColor: theme.MidnightPlumDark().AccentHoney,
+		},
+		{
+			name:      "metric",
+			node:      protocol.DeclarativeUINode{ID: "metric", Type: protocol.UINodeMetric, Props: testProps(t, `{"label":"Coverage","value":"87","unit":"%","delta":"+4","trend":"up","tone":"success"}`)},
+			wantToken: TokenStatusOK,
+			wantColor: theme.MidnightPlumDark().StatusSuccess,
+		},
+		{
+			name:      "progress",
+			node:      protocol.DeclarativeUINode{ID: "progress", Type: protocol.UINodeProgress, Props: testProps(t, `{"label":"Build","percent":42,"markers":[25,50,75],"tone":"info"}`)},
+			wantToken: TokenStatusReview,
+			wantColor: theme.MidnightPlumDark().StatusReview,
+		},
+		{
+			name:      "diffView",
+			node:      protocol.DeclarativeUINode{ID: "diff", Type: protocol.UINodeDiffView, Props: testProps(t, "{\"path\":\"src/main.go\",\"oldText\":\"a\\n\",\"newText\":\"b\\n\",\"layout\":\"split\",\"language\":\"go\"}")},
+			wantToken: TokenTextPrimary,
+			wantColor: theme.MidnightPlumDark().TextPrimary,
+		},
+		{
+			name: "approval",
+			node: protocol.DeclarativeUINode{
+				ID: "approval", Type: protocol.UINodeApproval,
+				Props: testProps(t, `{"approvalId":"ap_1","title":"Deploy","risk":"high","status":"pending","summary":"Ships the release","approveActionId":"act_yes","rejectActionId":"act_no"}`),
+			},
+			wantToken: TokenSignalRed,
+			wantColor: theme.MidnightPlumDark().SignalRed,
+		},
+		{
+			name: "tabs",
+			node: protocol.DeclarativeUINode{
+				ID: "tabs", Type: protocol.UINodeTabs,
+				Props: testProps(t, `{"activeIndex":0,"labels":["Overview","Diff"]}`),
+				Children: []protocol.DeclarativeUINode{
+					{ID: "tab_overview", Type: protocol.UINodeBadge, Text: "overview"},
+					{ID: "tab_diff", Type: protocol.UINodeBadge, Text: "diff"},
+				},
+			},
+			wantToken: TokenSurface,
+			wantColor: theme.MidnightPlumDark().BgSurface,
+		},
 	}
 	seen := map[protocol.UINodeType]bool{}
 	for _, test := range tests {
@@ -430,8 +482,136 @@ func TestRenderRejectsDuplicateNodeIDs(t *testing.T) {
 		},
 	}
 	_, err := renderer.Render(root)
-	if err == nil || !strings.Contains(err.Error(), "duplicate node id") {
-		t.Fatalf("error = %v, want duplicate node id", err)
+	if !errors.Is(err, ErrInvalidProps) || !strings.Contains(err.Error(), "duplicates the node id") {
+		t.Fatalf("error = %v, want the protocol duplicate node id finding", err)
+	}
+}
+
+// TestRenderAcceptsLiteralMarkupInCodeAndDiff guards the contract split: the
+// lines of a codeView and both revisions of a diffView are literal source, so
+// markup that the strict prose rules reject stays legal there.
+func TestRenderAcceptsLiteralMarkupInCodeAndDiff(t *testing.T) {
+	renderer := testRenderer(t)
+	nodes := []protocol.DeclarativeUINode{
+		{
+			ID: "code", Type: protocol.UINodeCodeView,
+			Props: testProps(t, "{\"language\":\"xml\",\"lines\":[\"<svg viewBox=\\\"0 0 24 24\\\">\",\"  <path d=\\\"M4 4\\\"/>\",\"</svg>\",\"if (node.onclick = go) {}\" ]}"),
+		},
+		{
+			ID: "diff", Type: protocol.UINodeDiffView,
+			Props: testProps(t, "{\"path\":\"ui/icon.svg\",\"oldText\":\"<svg/>\\n\",\"newText\":\"<svg viewBox=\\\"0 0 24 24\\\"/>\\n\"}"),
+		},
+	}
+	for _, node := range nodes {
+		rendered, err := renderer.Render(node)
+		if err != nil {
+			t.Fatalf("Render(%s) rejected literal markup: %v", node.ID, err)
+		}
+		if rendered.Type != node.Type {
+			t.Fatalf("type = %q, want %q", rendered.Type, node.Type)
+		}
+	}
+}
+
+// TestRenderRejectsInvalidGenUITypedProps checks that the seven GenUI
+// primitives validate through the protocol props contract before they render.
+func TestRenderRejectsInvalidGenUITypedProps(t *testing.T) {
+	renderer := testRenderer(t)
+	tests := []struct {
+		name string
+		node protocol.DeclarativeUINode
+		want error
+	}{
+		{
+			name: "markdown without content",
+			node: protocol.DeclarativeUINode{ID: "md", Type: protocol.UINodeMarkdown},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "markdown with emoji",
+			node: protocol.DeclarativeUINode{ID: "md", Type: protocol.UINodeMarkdown, Props: testProps(t, "{\"content\":\"shipped \\ud83d\\ude00\"}")},
+			want: ErrUnsafeText,
+		},
+		{
+			name: "callout with neutral tone",
+			node: protocol.DeclarativeUINode{ID: "callout", Type: protocol.UINodeCallout, Props: testProps(t, `{"tone":"neutral"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "metric without value",
+			node: protocol.DeclarativeUINode{ID: "metric", Type: protocol.UINodeMetric, Props: testProps(t, `{"label":"Coverage"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "metric with unknown tone",
+			node: protocol.DeclarativeUINode{ID: "metric", Type: protocol.UINodeMetric, Props: testProps(t, `{"label":"Coverage","value":"87","tone":"rainbow"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "progress above hundred",
+			node: protocol.DeclarativeUINode{ID: "progress", Type: protocol.UINodeProgress, Props: testProps(t, `{"label":"Build","percent":140}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "progress marker out of range",
+			node: protocol.DeclarativeUINode{ID: "progress", Type: protocol.UINodeProgress, Props: testProps(t, `{"label":"Build","percent":10,"markers":[-1]}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "diffView path escaping its root",
+			node: protocol.DeclarativeUINode{ID: "diff", Type: protocol.UINodeDiffView, Props: testProps(t, `{"path":"../secret.go","oldText":"a","newText":"b"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "diffView without revisions",
+			node: protocol.DeclarativeUINode{ID: "diff", Type: protocol.UINodeDiffView, Props: testProps(t, `{"path":"src/main.go"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "pending approval without action ids",
+			node: protocol.DeclarativeUINode{ID: "approval", Type: protocol.UINodeApproval, Props: testProps(t, `{"approvalId":"ap_1","title":"Deploy","risk":"high","status":"pending"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "approval with unknown status",
+			node: protocol.DeclarativeUINode{ID: "approval", Type: protocol.UINodeApproval, Props: testProps(t, `{"approvalId":"ap_1","title":"Deploy","risk":"low","status":"maybe"}`)},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "tabs label per child mismatch",
+			node: protocol.DeclarativeUINode{
+				ID: "tabs", Type: protocol.UINodeTabs,
+				Props:    testProps(t, `{"activeIndex":0,"labels":["Overview","Diff"]}`),
+				Children: []protocol.DeclarativeUINode{{ID: "only_tab", Type: protocol.UINodeBadge, Text: "overview"}},
+			},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "tabs active index out of range",
+			node: protocol.DeclarativeUINode{
+				ID: "tabs", Type: protocol.UINodeTabs,
+				Props:    testProps(t, `{"activeIndex":4,"labels":["Overview"]}`),
+				Children: []protocol.DeclarativeUINode{{ID: "only_tab", Type: protocol.UINodeBadge, Text: "overview"}},
+			},
+			want: ErrInvalidProps,
+		},
+		{
+			name: "markdown with children",
+			node: protocol.DeclarativeUINode{
+				ID: "md", Type: protocol.UINodeMarkdown,
+				Props:    testProps(t, `{"content":"prose"}`),
+				Children: []protocol.DeclarativeUINode{{ID: "child", Type: protocol.UINodeBadge, Text: "x"}},
+			},
+			want: ErrInvalidProps,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := renderer.Render(test.node)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("error = %v, want %v", err, test.want)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,7 @@
 package pluginui
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,40 +27,6 @@ type Event struct {
 	Values   map[string]string `json:"values,omitempty"`
 }
 
-// PatchOp names one incremental tree mutation.
-type PatchOp string
-
-const (
-	// OpInsert appends or inserts a child node under ParentID.
-	OpInsert PatchOp = "insert"
-	// OpRemove deletes the node with NodeID, together with its subtree.
-	OpRemove PatchOp = "remove"
-	// OpReplace swaps the type, props, text, action and children of NodeID.
-	OpReplace PatchOp = "replace"
-	// OpSetText rewrites the text of NodeID.
-	OpSetText PatchOp = "set_text"
-)
-
-// Operation is one incremental UI update shipped by a plugin after the initial
-// tree. Patches are applied atomically: a single invalid operation leaves the
-// previously rendered tree in place.
-type Operation struct {
-	Op       PatchOp                     `json:"op"`
-	ParentID string                      `json:"parentId,omitempty"`
-	NodeID   string                      `json:"nodeId,omitempty"`
-	Index    int                         `json:"index,omitempty"`
-	Node     *protocol.DeclarativeUINode `json:"node,omitempty"`
-	Text     *string                     `json:"text,omitempty"`
-}
-
-// Patch is an ordered list of incremental operations.
-type Patch struct {
-	Ops []Operation `json:"ops"`
-}
-
-// Len returns the number of operations in the patch.
-func (p Patch) Len() int { return len(p.Ops) }
-
 // View owns one live declarative tree: its rendered form, the revision counter
 // and the event surface exposed to the host.
 type View struct {
@@ -78,7 +45,7 @@ func NewView(renderer *Renderer, root protocol.DeclarativeUINode) (*View, error)
 	if err != nil {
 		return nil, err
 	}
-	return &View{renderer: renderer, tree: cloneNode(root), node: node, revision: 1}, nil
+	return &View{renderer: renderer, tree: root.Clone(), node: node, revision: 1}, nil
 }
 
 // Renderer returns the renderer the view re-renders through.
@@ -91,7 +58,7 @@ func (v *View) Root() *Node { return v.node }
 func (v *View) Revision() int { return v.revision }
 
 // Tree returns a deep copy of the declarative tree the view currently renders.
-func (v *View) Tree() protocol.DeclarativeUINode { return cloneNode(v.tree) }
+func (v *View) Tree() protocol.DeclarativeUINode { return v.tree.Clone() }
 
 // Find looks a rendered node up by id.
 func (v *View) Find(id string) (*Node, bool) { return v.node.Find(id) }
@@ -190,23 +157,20 @@ func (v *View) Replace(root protocol.DeclarativeUINode) error {
 	if err != nil {
 		return err
 	}
-	v.tree = cloneNode(root)
+	v.tree = root.Clone()
 	v.node = node
 	v.revision++
 	return nil
 }
 
-// ApplyPatch applies an incremental patch and re-renders the result. Any
-// invalid operation aborts the whole patch and leaves the current tree intact.
-func (v *View) ApplyPatch(patch Patch) error {
-	if len(patch.Ops) == 0 {
-		return fmt.Errorf("%w: patch carries no operations", ErrInvalidPatch)
-	}
-	candidate := cloneNode(v.tree)
-	for i, op := range patch.Ops {
-		if err := applyOperation(&candidate, op); err != nil {
-			return fmt.Errorf("pluginui: patch op[%d]: %w", i, err)
-		}
+// ApplyPatch applies a protocol nodeID-addressed patch and re-renders the
+// result. protocol.ApplyUIPatch is the single implementation of the patch
+// semantics, and it is atomic: an invalid operation, or a resulting tree that
+// fails protocol.ValidateUITree, leaves the current tree and revision intact.
+func (v *View) ApplyPatch(patch protocol.UIPatch) error {
+	candidate, err := protocol.ApplyUIPatch(v.tree, patch)
+	if err != nil {
+		return fmt.Errorf("pluginui: %w", mapPatchError(err))
 	}
 	node, err := v.renderer.Render(candidate)
 	if err != nil {
@@ -218,158 +182,23 @@ func (v *View) ApplyPatch(patch Patch) error {
 	return nil
 }
 
-// applyOperation mutates the tree in place for one patch operation.
-func applyOperation(root *protocol.DeclarativeUINode, op Operation) error {
-	switch op.Op {
-	case OpInsert:
-		return applyInsert(root, op)
-	case OpRemove:
-		return applyRemove(root, op)
-	case OpReplace:
-		return applyReplace(root, op)
-	case OpSetText:
-		return applySetText(root, op)
-	default:
-		return fmt.Errorf("%w: unknown operation %q", ErrInvalidPatch, op.Op)
-	}
-}
-
-// applyInsert attaches a new child node under the parent named by the op.
-func applyInsert(root *protocol.DeclarativeUINode, op Operation) error {
-	if strings.TrimSpace(op.ParentID) == "" || op.Node == nil {
-		return fmt.Errorf("%w: insert needs a parentId and a node", ErrInvalidPatch)
-	}
-	if op.Index < 0 {
-		return fmt.Errorf("%w: insert index must not be negative (got %d)", ErrInvalidPatch, op.Index)
-	}
-	parent := findTree(root, op.ParentID)
-	if parent == nil {
-		return fmt.Errorf("%w: %q", ErrUnknownNode, op.ParentID)
-	}
-	child := cloneNode(*op.Node)
-	if parent.ID == child.ID {
-		return fmt.Errorf("%w: cannot insert %q inside itself", ErrInvalidPatch, child.ID)
-	}
-	switch {
-	case op.Index >= len(parent.Children):
-		parent.Children = append(parent.Children, child)
-	default:
-		children := make([]protocol.DeclarativeUINode, 0, len(parent.Children)+1)
-		children = append(children, parent.Children[:op.Index]...)
-		children = append(children, child)
-		children = append(children, parent.Children[op.Index:]...)
-		parent.Children = children
-	}
-	return nil
-}
-
-// applyRemove deletes the node named by the op and its subtree.
-func applyRemove(root *protocol.DeclarativeUINode, op Operation) error {
-	if strings.TrimSpace(op.NodeID) == "" {
-		return fmt.Errorf("%w: remove needs a nodeId", ErrInvalidPatch)
-	}
-	if root.ID == op.NodeID {
-		return fmt.Errorf("%w: the root node %q cannot be removed", ErrInvalidPatch, op.NodeID)
-	}
-	if !removeChild(root, op.NodeID) {
-		return fmt.Errorf("%w: %q", ErrUnknownNode, op.NodeID)
-	}
-	return nil
-}
-
-// removeChild deletes the first descendant with the given id.
-func removeChild(node *protocol.DeclarativeUINode, id string) bool {
-	for i := range node.Children {
-		if node.Children[i].ID == id {
-			node.Children = append(node.Children[:i], node.Children[i+1:]...)
-			return true
+// mapPatchError maps a protocol.ApplyUIPatch failure onto the sentinel errors a
+// view reports: patch shape and address errors are ErrInvalidPatch, a missing
+// node id is ErrUnknownNode and a tree that fails validation is ErrInvalidProps.
+func mapPatchError(err error) error {
+	var validation *protocol.ValidationError
+	if errors.As(err, &validation) {
+		for _, finding := range validation.Fields {
+			if finding.Field == "ops" || strings.HasPrefix(finding.Field, "ops[") || strings.HasPrefix(finding.Field, "ops.") {
+				return fmt.Errorf("%w: %v", ErrInvalidPatch, err)
+			}
 		}
-		if removeChild(&node.Children[i], id) {
-			return true
-		}
+		// The remaining findings come from validating the resulting tree, so
+		// they keep the same classification the renderer applies to a tree.
+		return classifyTreeError(validation)
 	}
-	return false
-}
-
-// applyReplace swaps the payload of a node while keeping its id.
-func applyReplace(root *protocol.DeclarativeUINode, op Operation) error {
-	if strings.TrimSpace(op.NodeID) == "" || op.Node == nil {
-		return fmt.Errorf("%w: replace needs a nodeId and a node", ErrInvalidPatch)
+	if strings.Contains(err.Error(), "no node with id") {
+		return fmt.Errorf("%w: %v", ErrUnknownNode, err)
 	}
-	target := findTree(root, op.NodeID)
-	if target == nil {
-		return fmt.Errorf("%w: %q", ErrUnknownNode, op.NodeID)
-	}
-	replacement := cloneNode(*op.Node)
-	if replacement.ID != "" && replacement.ID != op.NodeID {
-		return fmt.Errorf("%w: replacement id %q does not match %q", ErrInvalidPatch, replacement.ID, op.NodeID)
-	}
-	replacement.ID = op.NodeID
-	if root.ID == op.NodeID {
-		*root = replacement
-		return nil
-	}
-	return replaceInParent(root, op.NodeID, replacement)
-}
-
-// replaceInParent swaps the descendant with id for replacement.
-func replaceInParent(node *protocol.DeclarativeUINode, id string, replacement protocol.DeclarativeUINode) error {
-	for i := range node.Children {
-		if node.Children[i].ID == id {
-			node.Children[i] = replacement
-			return nil
-		}
-		if err := replaceInParent(&node.Children[i], id, replacement); err == nil {
-			return nil
-		}
-	}
-	return fmt.Errorf("%w: %q", ErrUnknownNode, id)
-}
-
-// applySetText rewrites the text of one node.
-func applySetText(root *protocol.DeclarativeUINode, op Operation) error {
-	if strings.TrimSpace(op.NodeID) == "" || op.Text == nil {
-		return fmt.Errorf("%w: set_text needs a nodeId and text", ErrInvalidPatch)
-	}
-	target := findTree(root, op.NodeID)
-	if target == nil {
-		return fmt.Errorf("%w: %q", ErrUnknownNode, op.NodeID)
-	}
-	target.Text = *op.Text
-	return nil
-}
-
-// findTree returns the node with the given id inside the tree.
-func findTree(node *protocol.DeclarativeUINode, id string) *protocol.DeclarativeUINode {
-	if node == nil {
-		return nil
-	}
-	if node.ID == id {
-		return node
-	}
-	for i := range node.Children {
-		if found := findTree(&node.Children[i], id); found != nil {
-			return found
-		}
-	}
-	return nil
-}
-
-// cloneNode deep copies one declarative node.
-func cloneNode(node protocol.DeclarativeUINode) protocol.DeclarativeUINode {
-	out := node
-	if len(node.Props) > 0 {
-		out.Props = append([]byte(nil), node.Props...)
-	} else {
-		out.Props = nil
-	}
-	if len(node.Children) > 0 {
-		out.Children = make([]protocol.DeclarativeUINode, len(node.Children))
-		for i, child := range node.Children {
-			out.Children[i] = cloneNode(child)
-		}
-	} else {
-		out.Children = nil
-	}
-	return out
+	return fmt.Errorf("%w: %v", ErrInvalidPatch, err)
 }
