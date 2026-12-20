@@ -182,6 +182,9 @@ const (
 	botRequestStatus
 	botRequestEscalate
 	botRequestNotice
+	// botRequestSessionFailure reports a turn the mailbox of the session this
+	// bot holds failed, so it counts toward the consecutive failures of the bot.
+	botRequestSessionFailure
 )
 
 // botRequest is one message handed to an L1 bot actor. reply is buffered with
@@ -191,7 +194,11 @@ type botRequest struct {
 	text     string
 	escalate EscalatePlanInput
 	notice   Notice
-	reply    chan botResponse
+	// cause and mailbox describe a failed mailbox turn for
+	// botRequestSessionFailure.
+	cause   error
+	mailbox *ACPMailbox
+	reply   chan botResponse
 }
 
 // botResponse is the single answer every bot request produces.
@@ -217,6 +224,15 @@ type bot struct {
 	resumeMode acp.ResumeMode
 	state      BotState
 
+	// turn lets the bot and the mailbox of its session run turns on that session
+	// one at a time: the protocol prompts one turn per session, and a message the
+	// session action router hands to the mailbox must not overlap the turn the
+	// bot is already running.
+	turn *turnGate
+	// mailbox is the mailbox the tree registered for the session the bot holds,
+	// nil while it holds none.
+	mailbox *ACPMailbox
+
 	failures int
 	alerted  bool
 
@@ -239,6 +255,7 @@ func newBot(sup *Supervisor, cfg BotConfig) *bot {
 		limit: sup.cfg.MaxSessionFailures,
 		mb:    newMailbox[botRequest](sup.cfg.MailboxCapacity),
 		state: BotStateIdle,
+		turn:  newTurnGate(),
 	}
 }
 
@@ -274,6 +291,17 @@ func (b *bot) handle(ctx context.Context, req botRequest) botResponse {
 	case botRequestPrompt:
 		reply, err := b.prompt(ctx, req.text)
 		return botResponse{reply: reply, status: b.status(), err: err}
+	case botRequestSessionFailure:
+		// A turn the mailbox of the session this bot holds failed. It counts as
+		// one consecutive failed message of the bot and rebuilds the session,
+		// the same way a turn the bot ran itself does. A report about a mailbox
+		// the bot no longer holds is dropped: it belongs to a session the bot
+		// already dropped.
+		if req.cause == nil || req.mailbox == nil || req.mailbox != b.mailbox {
+			return botResponse{status: b.status()}
+		}
+		b.recordFailure(ctx, fmt.Errorf("the ACP session mailbox did not accept the message: %w", req.cause))
+		return botResponse{status: b.status()}
 	default:
 		return botResponse{err: fmt.Errorf("%w: unknown bot request", ErrInvalidConfig)}
 	}
@@ -315,7 +343,11 @@ func (b *bot) prompt(ctx context.Context, text string) (SessionReply, error) {
 	if err := b.ensureSession(activity); err != nil {
 		return SessionReply{}, b.recordFailure(activity, err)
 	}
+	if err := b.turn.acquire(activity); err != nil {
+		return SessionReply{}, b.recordFailure(activity, fmt.Errorf("%w: session/prompt: %w", ErrSessionUnavailable, err))
+	}
 	result, err := b.host.Prompt(activity, b.sessionID, text)
+	b.turn.release()
 	if err != nil {
 		return SessionReply{}, b.recordFailure(activity, fmt.Errorf("%w: session/prompt: %w", ErrSessionUnavailable, err))
 	}
@@ -363,7 +395,65 @@ func (b *bot) ensureSession(ctx context.Context) error {
 	b.sessionID = sessionID
 	b.opens++
 	b.resumeMode = ""
+	b.mountMailbox()
 	return nil
+}
+
+// mountMailbox registers the mailbox of the session the bot just opened, so the
+// session action router hands a message addressed to that session straight to
+// it. The handle stays on the bot because the mailbox belongs to the session,
+// not to the bot: it is detached again the moment the bot drops that session.
+func (b *bot) mountMailbox() {
+	if b.sessionID == "" || b.host == nil {
+		return
+	}
+	if b.sup == nil {
+		return
+	}
+	registry := b.sup.Mailboxes()
+	if registry == nil {
+		return
+	}
+	b.unmountMailbox()
+	mailbox := registry.OpenMailbox(b.host, b.sessionID, b.turn, b.sup.cfg.MailboxCapacity)
+	if mailbox == nil {
+		return
+	}
+	// The mailbox delivers to the session this bot holds, so a turn it cannot
+	// complete counts against the bot like a turn the bot failed itself.
+	mailbox.setFailureHandler(func(cause error) { b.reportMailboxTurnFailure(mailbox, cause) })
+	registry.AttachBot(b.cfg.DomainID, mailbox)
+	b.mailbox = mailbox
+}
+
+// reportMailboxTurnFailure hands one failed turn of the mailbox of this bot's
+// session to the bot actor. The send never waits: the mailbox worker reports the
+// turn it just gave up on, and a bot actor that is busy, or that already moved to
+// another session, drops the report instead of pinning the worker. The mailbox
+// counts the failure in its own status either way.
+func (b *bot) reportMailboxTurnFailure(mailbox *ACPMailbox, cause error) {
+	b.mb.trySend(botRequest{kind: botRequestSessionFailure, cause: cause, mailbox: mailbox})
+}
+
+// unmountMailbox detaches the mailbox of the session the bot is dropping, so a
+// message for that session never reaches a mailbox whose session is gone.
+func (b *bot) unmountMailbox() {
+	if b.mailbox == nil {
+		return
+	}
+	mailbox := b.mailbox
+	b.mailbox = nil
+	if b.sup != nil {
+		if registry := b.sup.Mailboxes(); registry != nil {
+			registry.Close(mailbox.SessionID())
+		}
+	}
+	// Close already stopped the mailbox and waited for its worker; both calls are
+	// idempotent and cover a mailbox the registry no longer held. The wait is
+	// what keeps the provider host from being closed under a turn that is still
+	// running on it.
+	mailbox.stop()
+	mailbox.wait(DefaultACPMailboxStopTimeout)
 }
 
 // openHost builds a provider session host for this bot.
@@ -401,6 +491,7 @@ func (b *bot) recordFailure(ctx context.Context, cause error) error {
 	b.failures++
 	b.deadID = b.sessionID
 	b.sessionID = ""
+	b.unmountMailbox()
 	b.lastError = cause.Error()
 	b.state = BotStateRestarting
 
@@ -456,6 +547,7 @@ func (b *bot) reconnect(ctx context.Context) error {
 	b.resumeMode = resumed.Mode
 	b.resumes++
 	b.state = BotStateIdle
+	b.mountMailbox()
 	return nil
 }
 
@@ -509,6 +601,7 @@ func (b *bot) status() BotStatus {
 // exposes a Close. The host interface does not require one, so a host that has
 // nothing to release is simply dropped.
 func (b *bot) releaseSession() {
+	b.unmountMailbox()
 	if b.host == nil {
 		return
 	}

@@ -37,6 +37,19 @@ func (m *mailbox[T]) send(ctx context.Context, msg T) error {
 	}
 }
 
+// trySend hands msg to the actor without waiting and reports whether the actor
+// took it. A caller that must never block - a worker reporting a turn to the
+// actor that owns the session it ran on - drops the message instead of waiting
+// for room.
+func (m *mailbox[T]) trySend(msg T) bool {
+	select {
+	case m.ch <- msg:
+		return true
+	default:
+		return false
+	}
+}
+
 // recv reports the channel an actor receives its messages from.
 func (m *mailbox[T]) recv() <-chan T { return m.ch }
 

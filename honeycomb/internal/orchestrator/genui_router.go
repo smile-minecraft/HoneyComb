@@ -83,6 +83,12 @@ type SessionMessage struct {
 	NodeID     string
 	ActionID   string
 	RequestID  string
+	// settle is called exactly once for a message a mailbox took, with nil when
+	// the session took the message and with the error the turn failed with. It
+	// is what lets the router resolve and audit the terminal outcome of a reply
+	// answered queued on the mailbox path the way it does on the bot path. Nil
+	// for a message no mailbox took.
+	settle func(error)
 }
 
 // fromAction reports whether the message came from a GenUI action, which is
@@ -102,6 +108,22 @@ func (m SessionMessage) fromAction() bool {
 // so a blocking Deliver would stall the whole runtime.
 type AgentMailbox interface {
 	Deliver(ctx context.Context, msg SessionMessage) (AgentDelivery, error)
+}
+
+// agentMailboxBinder is the optional capability of a mounted mailbox that can
+// bind a studio session id to the mailbox of a live ACP session. session.send and
+// a GenUI agent_reply carry the session id of the session the user is in, while a
+// mailbox belongs to the provider session a bot opened; a mailbox that only knows
+// ACP session ids would never be reached by a production message. The router
+// binds the studio session id the first time a message of that session reaches
+// the bot that holds a live ACP session, and the next message goes straight to
+// the mailbox.
+type agentMailboxBinder interface {
+	// BindStudio binds one studio session id to the live mailbox of the bot of
+	// one domain and reports the ACP session that mailbox serves. It reports
+	// false when the bot holds no live mailbox, which leaves the message on the
+	// L1 bot path that opens the ACP session.
+	BindStudio(domainID, sessionID string) (string, bool)
 }
 
 // AuditRecord is one action the router settled on its own behalf, outside the
@@ -717,6 +739,11 @@ func (r *SessionActionRouter) routeNavigate(event protocol.UIActionEvent, artifa
 // holds no message back: a message no agent takes is reported session_inactive
 // with a message that says so, because a stored message with no consumer would
 // look delivered while nothing ever reads it.
+//
+// A message a mailbox took is resolved later by that mailbox: the router stamps
+// the message with the callback that publishes and audits its terminal outcome,
+// so a reply answered queued ends as delivered or error exactly as it does on
+// the bot path.
 func (r *SessionActionRouter) DeliverAgentMessage(ctx context.Context, msg SessionMessage) (AgentDelivery, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -730,19 +757,13 @@ func (r *SessionActionRouter) DeliverAgentMessage(ctx context.Context, msg Sessi
 	}
 
 	if mailbox != nil {
-		delivery, err := mailbox.Deliver(ctx, msg)
+		delivery, err := mailbox.Deliver(ctx, msg.settledBy(r))
 		switch {
 		case err == nil:
-			if delivery.State == "" {
-				delivery.State = DeliveryDelivered
-			}
-			if delivery.Target == "" {
-				delivery.Target = "acp"
-			}
 			// A mailbox that refused the message is not a success, and the
 			// refusal is reported as it came: the router never retries a
 			// refused message on another agent behind the caller's back.
-			return delivery, nil
+			return normalizeMailboxDelivery(delivery), nil
 		case errors.Is(err, ErrSessionInactive):
 			// The mailbox has no live session for this message; the L1 bot of
 			// the session is the next stop.
@@ -752,12 +773,97 @@ func (r *SessionActionRouter) DeliverAgentMessage(ctx context.Context, msg Sessi
 	}
 
 	if bot, ok := r.resolveAgent(msg.SessionID, msg.ProjectID); ok {
+		// The bot may already hold a live ACP session of its own, which is the
+		// session the message belongs to: bind the studio session id to that
+		// session's mailbox and hand the message to the mailbox. Without a live
+		// mailbox the message stays on the bot path, which is the path that
+		// opens the ACP session in the first place.
+		if delivery, bound := r.deliverToSessionMailbox(ctx, mailbox, bot, msg); bound {
+			return delivery, nil
+		}
 		return r.enqueueForBot(bot, msg), nil
 	}
 	return AgentDelivery{
 		State:   DeliverySessionInactive,
 		Message: fmt.Sprintf("no agent is attached to session %q, so the message was not accepted", msg.SessionID),
 	}, nil
+}
+
+// settledBy stamps one session message with the callback the mailbox calls once
+// it finished the turn, so the router resolves and audits the outcome of every
+// message a mailbox took.
+func (m SessionMessage) settledBy(r *SessionActionRouter) SessionMessage {
+	m.settle = func(err error) { r.settleMailboxMessage(m, err) }
+	return m
+}
+
+// deliverToSessionMailbox binds the session id of one message to the mailbox of
+// the bot that took it and hands the message straight to that mailbox. It
+// reports false when the mounted mailbox cannot bind sessions, when the bot
+// holds no live ACP session, or when that session went away between the bind and
+// the delivery: the message then stays on the L1 bot path.
+func (r *SessionActionRouter) deliverToSessionMailbox(ctx context.Context, mounted AgentMailbox, bot *Bot, msg SessionMessage) (AgentDelivery, bool) {
+	if mounted == nil || bot == nil {
+		return AgentDelivery{}, false
+	}
+	binder, ok := mounted.(agentMailboxBinder)
+	if !ok {
+		return AgentDelivery{}, false
+	}
+	if _, bound := binder.BindStudio(bot.DomainID(), msg.SessionID); !bound {
+		return AgentDelivery{}, false
+	}
+	delivery, err := mounted.Deliver(ctx, msg.settledBy(r))
+	if err != nil {
+		return AgentDelivery{}, false
+	}
+	return normalizeMailboxDelivery(delivery), true
+}
+
+// normalizeMailboxDelivery fills the defaults a mounted mailbox may leave out. A
+// delivery that did not name a target is the ACP session the mailbox serves.
+func normalizeMailboxDelivery(delivery AgentDelivery) AgentDelivery {
+	if delivery.State == "" {
+		delivery.State = DeliveryDelivered
+	}
+	if delivery.Target == "" {
+		delivery.Target = "acp"
+	}
+	return delivery
+}
+
+// settleMailboxMessage publishes and audits the terminal outcome of one message
+// a mailbox took. It mirrors what runPrompt publishes for a bot turn, so a reply
+// to an ACP session resolves on the event log and in the audit the same way as a
+// reply to a bot.
+func (r *SessionActionRouter) settleMailboxMessage(msg SessionMessage, err error) {
+	if err != nil {
+		r.finishQueued(msg, protocol.UIActionAckError, "")
+		r.recordAudit(AuditRecord{
+			RequestID:  msg.RequestID,
+			ArtifactID: msg.ArtifactID,
+			NodeID:     msg.NodeID,
+			ActionID:   msg.ActionID,
+			Target:     protocol.UIActionTargetAgentReply,
+			Actor:      msg.Actor,
+			Outcome:    "agent_reply_error",
+			Status:     protocol.UIActionAckError,
+			Detail:     "the ACP session did not take the message: " + err.Error(),
+		})
+		return
+	}
+	r.finishQueued(msg, protocol.UIActionAckDelivered, "")
+	r.recordAudit(AuditRecord{
+		RequestID:  msg.RequestID,
+		ArtifactID: msg.ArtifactID,
+		NodeID:     msg.NodeID,
+		ActionID:   msg.ActionID,
+		Target:     protocol.UIActionTargetAgentReply,
+		Actor:      msg.Actor,
+		Outcome:    "agent_reply_delivered",
+		Status:     protocol.UIActionAckDelivered,
+		Detail:     "the ACP session took the message",
+	})
 }
 
 // MountMailbox attaches the ACP session mailbox of the live session. A nil
@@ -781,6 +887,16 @@ func (r *SessionActionRouter) UnmountMailbox() {
 	r.mu.Lock()
 	r.mailbox = nil
 	r.mu.Unlock()
+}
+
+// Mailbox reports the ACP mailbox the router hands session messages to, nil
+// when none is mounted. It reports what is mounted at the moment of the call,
+// so a host can tell a router that mounts the session mailbox registry of its
+// supervision tree from one that leaves every message on the L1 bot path.
+func (r *SessionActionRouter) Mailbox() AgentMailbox {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mailbox
 }
 
 // enqueueForBot hands one message to the bounded mailbox of one bot. A full

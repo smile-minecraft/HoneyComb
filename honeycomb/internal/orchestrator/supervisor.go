@@ -235,6 +235,10 @@ type Supervisor struct {
 	now   func() time.Time
 	hosts SessionHostFactory
 	kill  *KillSwitch
+	// mailboxes holds the mailbox of every ACP session the bots of the tree
+	// opened. It outlives one session on purpose: the router mounts it once and
+	// never learns when a bot opens or drops a session.
+	mailboxes *ACPMailboxRegistry
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -277,6 +281,7 @@ func NewSupervisor(ctx context.Context, cfg Config) (*Supervisor, error) {
 		now:        normalized.Now,
 		hosts:      normalized.Hosts,
 		kill:       NewKillSwitch(normalized.Now),
+		mailboxes:  NewACPMailboxRegistry(),
 		ctx:        supCtx,
 		cancel:     cancel,
 		cardPrefix: newCardPrefix(),
@@ -317,6 +322,12 @@ func (s *Supervisor) Close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
+		// Every bot detached the mailbox of its session before it stopped, so
+		// only the mailbox workers can still be running: joining them here keeps
+		// Close from returning while a turn is running on a provider host.
+		if s.mailboxes != nil {
+			s.mailboxes.waitAll()
+		}
 		close(done)
 	}()
 	select {
@@ -339,6 +350,11 @@ func (s *Supervisor) closedErr() error {
 
 // KillSwitch reports the workspace emergency switch.
 func (s *Supervisor) KillSwitch() *KillSwitch { return s.kill }
+
+// Mailboxes reports the registry that holds the mailbox of every live ACP
+// session of the tree. The host mounts it on the session action router, which
+// hands a session message to the mailbox of the session it names.
+func (s *Supervisor) Mailboxes() *ACPMailboxRegistry { return s.mailboxes }
 
 // Bot reports the handle of one L1 bot.
 func (s *Supervisor) Bot(domainID string) (*Bot, error) {
