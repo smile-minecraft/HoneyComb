@@ -322,6 +322,12 @@ func (s *Supervisor) Close(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
+		// Every bot detached the mailbox of its session before it stopped, so
+		// only the mailbox workers can still be running: joining them here keeps
+		// Close from returning while a turn is running on a provider host.
+		if s.mailboxes != nil {
+			s.mailboxes.waitAll()
+		}
 		close(done)
 	}()
 	select {

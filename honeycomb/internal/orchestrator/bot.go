@@ -182,6 +182,9 @@ const (
 	botRequestStatus
 	botRequestEscalate
 	botRequestNotice
+	// botRequestSessionFailure reports a turn the mailbox of the session this
+	// bot holds failed, so it counts toward the consecutive failures of the bot.
+	botRequestSessionFailure
 )
 
 // botRequest is one message handed to an L1 bot actor. reply is buffered with
@@ -191,7 +194,11 @@ type botRequest struct {
 	text     string
 	escalate EscalatePlanInput
 	notice   Notice
-	reply    chan botResponse
+	// cause and mailbox describe a failed mailbox turn for
+	// botRequestSessionFailure.
+	cause   error
+	mailbox *ACPMailbox
+	reply   chan botResponse
 }
 
 // botResponse is the single answer every bot request produces.
@@ -284,6 +291,17 @@ func (b *bot) handle(ctx context.Context, req botRequest) botResponse {
 	case botRequestPrompt:
 		reply, err := b.prompt(ctx, req.text)
 		return botResponse{reply: reply, status: b.status(), err: err}
+	case botRequestSessionFailure:
+		// A turn the mailbox of the session this bot holds failed. It counts as
+		// one consecutive failed message of the bot and rebuilds the session,
+		// the same way a turn the bot ran itself does. A report about a mailbox
+		// the bot no longer holds is dropped: it belongs to a session the bot
+		// already dropped.
+		if req.cause == nil || req.mailbox == nil || req.mailbox != b.mailbox {
+			return botResponse{status: b.status()}
+		}
+		b.recordFailure(ctx, fmt.Errorf("the ACP session mailbox did not accept the message: %w", req.cause))
+		return botResponse{status: b.status()}
 	default:
 		return botResponse{err: fmt.Errorf("%w: unknown bot request", ErrInvalidConfig)}
 	}
@@ -397,7 +415,24 @@ func (b *bot) mountMailbox() {
 		return
 	}
 	b.unmountMailbox()
-	b.mailbox = registry.OpenMailbox(b.host, b.sessionID, b.turn, b.sup.cfg.MailboxCapacity)
+	mailbox := registry.OpenMailbox(b.host, b.sessionID, b.turn, b.sup.cfg.MailboxCapacity)
+	if mailbox == nil {
+		return
+	}
+	// The mailbox delivers to the session this bot holds, so a turn it cannot
+	// complete counts against the bot like a turn the bot failed itself.
+	mailbox.setFailureHandler(func(cause error) { b.reportMailboxTurnFailure(mailbox, cause) })
+	registry.AttachBot(b.cfg.DomainID, mailbox)
+	b.mailbox = mailbox
+}
+
+// reportMailboxTurnFailure hands one failed turn of the mailbox of this bot's
+// session to the bot actor. The send never waits: the mailbox worker reports the
+// turn it just gave up on, and a bot actor that is busy, or that already moved to
+// another session, drops the report instead of pinning the worker. The mailbox
+// counts the failure in its own status either way.
+func (b *bot) reportMailboxTurnFailure(mailbox *ACPMailbox, cause error) {
+	b.mb.trySend(botRequest{kind: botRequestSessionFailure, cause: cause, mailbox: mailbox})
 }
 
 // unmountMailbox detaches the mailbox of the session the bot is dropping, so a
@@ -413,7 +448,12 @@ func (b *bot) unmountMailbox() {
 			registry.Close(mailbox.SessionID())
 		}
 	}
+	// Close already stopped the mailbox and waited for its worker; both calls are
+	// idempotent and cover a mailbox the registry no longer held. The wait is
+	// what keeps the provider host from being closed under a turn that is still
+	// running on it.
 	mailbox.stop()
+	mailbox.wait(DefaultACPMailboxStopTimeout)
 }
 
 // openHost builds a provider session host for this bot.
