@@ -14,6 +14,9 @@ const openAIDoneSentinel = "[DONE]"
 // openAIClient streams OpenAI-compatible chat completions.
 type openAIClient struct {
 	transport *transport
+	// reasoningField overrides the delta field that carries reasoning when a
+	// gateway advertises a compatibility name. Empty keeps the defaults.
+	reasoningField string
 }
 
 // Provider reports the OpenAI wire protocol.
@@ -36,7 +39,7 @@ func (c *openAIClient) Stream(ctx context.Context, req StreamRequest) (<-chan St
 		return nil, responseError(ProviderOpenAI, resp)
 	}
 	out := make(chan StreamEvent, streamBufferSize)
-	go pumpSSE(ctx, resp.Body, out, &openAIHandler{})
+	go pumpSSE(ctx, resp.Body, out, &openAIHandler{reasoningField: c.reasoningField})
 	return out, nil
 }
 
@@ -191,14 +194,55 @@ type openAIDelta struct {
 	ReasoningContent string                `json:"reasoning_content"`
 	Reasoning        string                `json:"reasoning"`
 	ToolCalls        []openAIToolCallDelta `json:"tool_calls"`
+
+	// fields keeps the raw delta payload so a gateway specific reasoning field
+	// can be read by name.
+	fields map[string]json.RawMessage
 }
 
-// thinking returns whichever reasoning field the gateway populated.
-func (d openAIDelta) thinking() string {
+// UnmarshalJSON decodes the delta and remembers every raw field.
+func (d *openAIDelta) UnmarshalJSON(data []byte) error {
+	type deltaAlias openAIDelta
+
+	var decoded deltaAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*d = openAIDelta(decoded)
+	d.fields = fields
+	return nil
+}
+
+// thinking returns the reasoning text of the delta. field names the reasoning
+// field when a gateway advertised one; a populated field wins over the built in
+// lookup, and an empty field keeps the reasoning_content then reasoning order.
+func (d openAIDelta) thinking(field string) string {
+	if field != "" {
+		if text := d.fieldText(field); text != "" {
+			return text
+		}
+	}
 	if d.ReasoningContent != "" {
 		return d.ReasoningContent
 	}
 	return d.Reasoning
+}
+
+// fieldText decodes the named field of the raw delta payload as a string.
+func (d openAIDelta) fieldText(field string) string {
+	raw, ok := d.fields[field]
+	if !ok {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return ""
+	}
+	return text
 }
 
 // openAIToolCallDelta is an incremental tool call fragment.
@@ -244,6 +288,9 @@ type openAIHandler struct {
 	stopReason  string
 	sawToolCall bool
 	terminated  bool
+	// reasoningField names the reasoning delta field when a gateway advertised
+	// a compatibility name. Empty keeps the built in lookup.
+	reasoningField string
 }
 
 // event implements streamHandler.
@@ -266,7 +313,7 @@ func (h *openAIHandler) event(frame sseEvent) ([]StreamEvent, bool, error) {
 
 	var events []StreamEvent
 	for _, choice := range chunk.Choices {
-		if thinking := choice.Delta.thinking(); thinking != "" {
+		if thinking := choice.Delta.thinking(h.reasoningField); thinking != "" {
 			events = append(events, StreamEvent{Kind: EventThinkingDelta, Text: thinking})
 		}
 		if choice.Delta.Content != "" {
