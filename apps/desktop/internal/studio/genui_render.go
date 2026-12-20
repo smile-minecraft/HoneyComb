@@ -90,6 +90,12 @@ type genuiAction struct {
 	NodeID   string
 	ActionID string
 	Values   map[string]string
+	// ApprovalID is the approval the action decides, read from the approval
+	// node's props by the renderer. It is the only thing that names an
+	// approval lock scope or a decision to roll back: Values carries what the
+	// user typed into a form, so a field the user named approvalId must never
+	// be mistaken for an approval.
+	ApprovalID string
 }
 
 // genuiRender paints one artifact's declarative tree with native MyGo elements.
@@ -767,7 +773,11 @@ func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus
 	if props.Status != protocol.ApprovalStatusPending {
 		return
 	}
-	if g.state == nil {
+	// A renderer built without a dispatcher has nowhere to send the decision,
+	// so it never records one: recording it would paint the card as decided
+	// with no host round trip to answer or clear it, leaving the approval
+	// frozen on a decision nobody received. The card stays decidable instead.
+	if g.state == nil || g.dispatch == nil {
 		return
 	}
 	if _, taken := g.state.Decision(props.ApprovalID); taken {
@@ -778,9 +788,10 @@ func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus
 	}
 	g.state.MarkDecided(props.ApprovalID, status)
 	g.dispatchAction(genuiAction{
-		Kind:     genuiActionClick,
-		NodeID:   node.ID,
-		ActionID: actionID,
+		Kind:       genuiActionClick,
+		NodeID:     node.ID,
+		ActionID:   actionID,
+		ApprovalID: props.ApprovalID,
 		Values: map[string]string{
 			"approvalId": props.ApprovalID,
 			"decision":   string(status),
@@ -844,7 +855,9 @@ func (g *genuiRender) tabsNode(node *pluginui.Node) {
 }
 
 // dispatchAction hands one action to the host, tolerating a renderer built
-// without a dispatcher (a test or a read-only preview).
+// without a dispatcher (a test or a read-only preview). A caller that records
+// state before dispatching must check g.dispatch itself, as decide does, so a
+// renderer without one never records a decision nothing can carry.
 func (g *genuiRender) dispatchAction(action genuiAction) {
 	if g.dispatch == nil {
 		return

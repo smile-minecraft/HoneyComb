@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
@@ -27,6 +29,7 @@ type genuiFakeHost struct {
 	commands   int
 	renders    int
 	commandErr string
+	renderErr  string
 	started    chan struct{}
 	release    chan struct{}
 }
@@ -55,6 +58,13 @@ func (h *genuiFakeHost) failWith(message string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.commandErr = message
+}
+
+// failRenderWith makes plugin.render answer an RPC error.
+func (h *genuiFakeHost) failRenderWith(message string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.renderErr = message
 }
 
 func (h *genuiFakeHost) counts() (commands int, renders int) {
@@ -94,7 +104,12 @@ func (h *genuiFakeHost) handleRPC(w http.ResponseWriter, r *http.Request) {
 		genuiWriteRPCResult(w, request.ID, nil)
 	case daemonlink.MethodPluginRender:
 		h.renders++
+		message := h.renderErr
 		h.mu.Unlock()
+		if message != "" {
+			genuiWriteRPCError(w, request.ID, message)
+			return
+		}
 		genuiWriteRPCResult(w, request.ID, map[string]any{
 			"id": "root", "type": "stack",
 			"props": map[string]any{"direction": "vertical"},
@@ -251,11 +266,12 @@ func TestPluginSurfaceDispatchFailureUnlocksApprovalForRetry(t *testing.T) {
 	model, sf, applied := genuiLivePluginSurface(t, host)
 	state := sf.genui.Artifact("scorecard-surface")
 	scope := genuiApprovalScope("ap_1")
-	// The renderer marks the decision before it dispatches.
+	// The renderer marks the decision before it dispatches, and carries the
+	// approval id it read from the approval node's props.
 	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
 	dispatch := model.pluginSurfaceDispatch("scorecard-surface", sf)
 	action := genuiAction{
-		Kind: genuiActionClick, NodeID: "refresh-btn", ActionID: "act_approve",
+		Kind: genuiActionClick, NodeID: "approval", ActionID: "act_approve", ApprovalID: "ap_1",
 		Values: map[string]string{"approvalId": "ap_1", "decision": string(protocol.ApprovalStatusApproved)},
 	}
 
@@ -276,6 +292,147 @@ func TestPluginSurfaceDispatchFailureUnlocksApprovalForRetry(t *testing.T) {
 	genuiWaitApply(t, applied)()
 	if commands, _ := host.counts(); commands != 2 {
 		t.Fatalf("plugin.command calls after the failure = %d, want 2 (the retry must reach the host)", commands)
+	}
+}
+
+// TestPluginSurfaceDispatchRenderFailureKeepsApprovalDecision checks the two
+// failures of a round trip are not the same thing: a command the host refused
+// rolls the decision back, while a re-render that failed after the host
+// accepted the command keeps it, releases the lock and reloads the surface
+// once, so the same approval can never be sent a second time.
+func TestPluginSurfaceDispatchRenderFailureKeepsApprovalDecision(t *testing.T) {
+	host := newGenuiFakeHost(t)
+	host.failRenderWith("plugin render refused")
+	model, sf, applied := genuiLivePluginSurface(t, host)
+	state := sf.genui.Artifact("scorecard-surface")
+	scope := genuiApprovalScope("ap_1")
+	// The renderer marks the decision before it dispatches.
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	dispatch := model.pluginSurfaceDispatch("scorecard-surface", sf)
+	action := genuiAction{
+		Kind: genuiActionClick, NodeID: "approval", ActionID: "act_approve", ApprovalID: "ap_1",
+		Values: map[string]string{"approvalId": "ap_1", "decision": string(protocol.ApprovalStatusApproved)},
+	}
+
+	dispatch(action)
+	genuiWaitApply(t, applied)()
+	if decided, ok := state.Decision("ap_1"); !ok || decided != protocol.ApprovalStatusApproved {
+		t.Fatalf("a re-render failure after the host accepted the command must keep the decision, got %q (%v)", decided, ok)
+	}
+	if state.Pending(scope) {
+		t.Fatalf("the failed round trip must release the approval lock")
+	}
+	if commands, renders := host.counts(); commands != 1 || renders != 1 {
+		t.Fatalf("host calls = %d commands, %d renders, want 1 and 1", commands, renders)
+	}
+
+	// The failed re-render asked for one reload, and that is the only one.
+	genuiWaitApply(t, applied)()
+	if _, renders := host.counts(); renders != 2 {
+		t.Fatalf("plugin.render calls = %d, want 2 (exactly one reload after the failed render)", renders)
+	}
+	select {
+	case extra := <-applied:
+		extra()
+		t.Fatalf("the reload started another round trip, want the failure path to stop there")
+	default:
+	}
+
+	// The kept decision is what keeps the card from offering the approval
+	// again: it renders as decided and the approve button dispatches nothing.
+	var actions []genuiAction
+	render := model.newGenUIRender("scorecard-surface", genuiDensitySurface, state, func(action genuiAction) {
+		actions = append(actions, action)
+	})
+	node := &pluginui.Node{
+		ID: "approval", Type: protocol.UINodeApproval,
+		Props: pluginui.Props{
+			ApprovalID: "ap_1", Title: "Deploy release", Risk: protocol.ApprovalRiskHigh,
+			Status:          protocol.ApprovalStatusPending,
+			ApproveActionID: "act_approve", RejectActionID: "act_reject",
+		},
+	}
+	tt := ui.NewTesterWith(func() { render.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+	if !tt.HasText("Decision recorded: APPROVED") {
+		t.Fatalf("the kept decision must render as decided (texts %q)", tt.Texts())
+	}
+	click(t, tt, "Approve")
+	if len(actions) != 0 {
+		t.Fatalf("the decided card dispatched %d actions, want none", len(actions))
+	}
+}
+
+// TestGenUIActionScopeIgnoresFormFieldNamedApprovalID checks the approval lock
+// scope comes from the action kind and the approval node's props only, never
+// from the values a user typed.
+func TestGenUIActionScopeIgnoresFormFieldNamedApprovalID(t *testing.T) {
+	submit := genuiAction{
+		Kind: genuiActionSubmit, NodeID: "note-form",
+		Values: map[string]string{"approvalId": "ap_1", "item": "Review note"},
+	}
+	if got := genuiActionScope(submit); got != genuiFormScope("note-form") {
+		t.Fatalf("submit scope = %q, want %q", got, genuiFormScope("note-form"))
+	}
+	plainClick := genuiAction{
+		Kind: genuiActionClick, NodeID: "refresh-btn", ActionID: "scorecard.open",
+		Values: map[string]string{"approvalId": "ap_1"},
+	}
+	if got := genuiActionScope(plainClick); got != genuiClickScope("refresh-btn") {
+		t.Fatalf("click scope = %q, want %q", got, genuiClickScope("refresh-btn"))
+	}
+	decision := genuiAction{
+		Kind: genuiActionClick, NodeID: "approval", ActionID: "act_approve", ApprovalID: "ap_1",
+		Values: map[string]string{"approvalId": "ap_1"},
+	}
+	if got := genuiActionScope(decision); got != genuiApprovalScope("ap_1") {
+		t.Fatalf("approval scope = %q, want %q", got, genuiApprovalScope("ap_1"))
+	}
+}
+
+// TestPluginSurfaceDispatchFormWithApprovalIDFieldKeepsApprovalDecision drives
+// the same edge through the whole surface: a form whose field is named
+// approvalId fails its command, and the rollback must not clear the decision of
+// the approval that happens to carry that id.
+func TestPluginSurfaceDispatchFormWithApprovalIDFieldKeepsApprovalDecision(t *testing.T) {
+	host := newGenuiFakeHost(t)
+	host.failWith("plugin command refused")
+	model, sf, applied := genuiLivePluginSurface(t, host)
+	model.applyPluginTree(sf, genuiSurfaceTree(t, `{
+		"id": "root", "type": "stack",
+		"props": {"direction": "vertical"},
+		"children": [
+			{"id": "note-form", "type": "form", "text": "Record Review Note", "actionId": "scorecard.addNote",
+			 "props": {"submitLabel": "Add note", "fields": [{"name": "approvalId", "label": "Approval", "kind": "text"}]}}
+		]
+	}`))
+	if sf.view == nil {
+		t.Fatalf("the form surface did not render: %s", sf.err)
+	}
+	state := sf.genui.Artifact("scorecard-surface")
+	state.MarkDecided("ap_1", protocol.ApprovalStatusApproved)
+	dispatch := model.pluginSurfaceDispatch("scorecard-surface", sf)
+
+	dispatch(genuiAction{
+		Kind: genuiActionSubmit, NodeID: "note-form",
+		Values: map[string]string{"approvalId": "ap_1"},
+	})
+	if !state.Pending(genuiFormScope("note-form")) {
+		t.Fatalf("a form submit must lock its form scope")
+	}
+	if state.Pending(genuiApprovalScope("ap_1")) {
+		t.Fatalf("a form submit must never lock the approval scope")
+	}
+
+	genuiWaitApply(t, applied)()
+	if state.Pending(genuiFormScope("note-form")) {
+		t.Fatalf("a failed submit must release the form lock")
+	}
+	if decided, ok := state.Decision("ap_1"); !ok || decided != protocol.ApprovalStatusApproved {
+		t.Fatalf("a failed form submit rolled the approval decision back to %q (%v)", decided, ok)
+	}
+	if commands, _ := host.counts(); commands != 1 {
+		t.Fatalf("plugin.command calls = %d, want 1", commands)
 	}
 }
 
