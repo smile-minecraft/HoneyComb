@@ -249,18 +249,25 @@ func New(cfg Config) (*Daemon, error) {
 	// The GenUI runtime is built before the gateways so its methods can be
 	// registered with them. Its action router resolves the supervision tree
 	// lazily, because the runtime that owns it only opens in Start.
+	supervisor := func() *orchestrator.Supervisor {
+		rt := d.Runtime()
+		if rt == nil {
+			return nil
+		}
+		return rt.Supervisor()
+	}
 	d.genuiRouter = orchestrator.NewSessionActionRouter(orchestrator.SessionActionRouterConfig{
-		Supervisor: func() *orchestrator.Supervisor {
-			rt := d.Runtime()
-			if rt == nil {
-				return nil
-			}
-			return rt.Supervisor()
-		},
-		Publisher: genuiPublisher{events: d.events},
-		Audit:     d.recordGenUIAudit,
-		Now:       normalized.Now,
+		Supervisor: supervisor,
+		Publisher:  genuiPublisher{events: d.events},
+		Audit:      d.recordGenUIAudit,
+		Now:        normalized.Now,
 	})
+	// The ACP session mailboxes live in the supervision tree, and the tree only
+	// opens with the runtime in Start, so the router mounts the mailbox registry
+	// of the tree it already resolves lazily. A bot registers the mailbox of the
+	// ACP session it opens and detaches it when that session ends; a message for
+	// a session that holds no mailbox stays on the L1 bot path.
+	d.genuiRouter.MountMailbox(orchestrator.NewSupervisorMailboxes(supervisor))
 	genuiRuntime, err := newGenUIRuntime(filepath.Join(normalized.DataDir, genuiDirName), normalized.Now, d.events, d.genuiRouter)
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build GenUI runtime: %w", err)

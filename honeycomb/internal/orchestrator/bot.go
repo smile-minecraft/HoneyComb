@@ -217,6 +217,15 @@ type bot struct {
 	resumeMode acp.ResumeMode
 	state      BotState
 
+	// turn lets the bot and the mailbox of its session run turns on that session
+	// one at a time: the protocol prompts one turn per session, and a message the
+	// session action router hands to the mailbox must not overlap the turn the
+	// bot is already running.
+	turn *turnGate
+	// mailbox is the mailbox the tree registered for the session the bot holds,
+	// nil while it holds none.
+	mailbox *ACPMailbox
+
 	failures int
 	alerted  bool
 
@@ -239,6 +248,7 @@ func newBot(sup *Supervisor, cfg BotConfig) *bot {
 		limit: sup.cfg.MaxSessionFailures,
 		mb:    newMailbox[botRequest](sup.cfg.MailboxCapacity),
 		state: BotStateIdle,
+		turn:  newTurnGate(),
 	}
 }
 
@@ -315,7 +325,11 @@ func (b *bot) prompt(ctx context.Context, text string) (SessionReply, error) {
 	if err := b.ensureSession(activity); err != nil {
 		return SessionReply{}, b.recordFailure(activity, err)
 	}
+	if err := b.turn.acquire(activity); err != nil {
+		return SessionReply{}, b.recordFailure(activity, fmt.Errorf("%w: session/prompt: %w", ErrSessionUnavailable, err))
+	}
 	result, err := b.host.Prompt(activity, b.sessionID, text)
+	b.turn.release()
 	if err != nil {
 		return SessionReply{}, b.recordFailure(activity, fmt.Errorf("%w: session/prompt: %w", ErrSessionUnavailable, err))
 	}
@@ -363,7 +377,43 @@ func (b *bot) ensureSession(ctx context.Context) error {
 	b.sessionID = sessionID
 	b.opens++
 	b.resumeMode = ""
+	b.mountMailbox()
 	return nil
+}
+
+// mountMailbox registers the mailbox of the session the bot just opened, so the
+// session action router hands a message addressed to that session straight to
+// it. The handle stays on the bot because the mailbox belongs to the session,
+// not to the bot: it is detached again the moment the bot drops that session.
+func (b *bot) mountMailbox() {
+	if b.sessionID == "" || b.host == nil {
+		return
+	}
+	if b.sup == nil {
+		return
+	}
+	registry := b.sup.Mailboxes()
+	if registry == nil {
+		return
+	}
+	b.unmountMailbox()
+	b.mailbox = registry.OpenMailbox(b.host, b.sessionID, b.turn, b.sup.cfg.MailboxCapacity)
+}
+
+// unmountMailbox detaches the mailbox of the session the bot is dropping, so a
+// message for that session never reaches a mailbox whose session is gone.
+func (b *bot) unmountMailbox() {
+	if b.mailbox == nil {
+		return
+	}
+	mailbox := b.mailbox
+	b.mailbox = nil
+	if b.sup != nil {
+		if registry := b.sup.Mailboxes(); registry != nil {
+			registry.Close(mailbox.SessionID())
+		}
+	}
+	mailbox.stop()
 }
 
 // openHost builds a provider session host for this bot.
@@ -401,6 +451,7 @@ func (b *bot) recordFailure(ctx context.Context, cause error) error {
 	b.failures++
 	b.deadID = b.sessionID
 	b.sessionID = ""
+	b.unmountMailbox()
 	b.lastError = cause.Error()
 	b.state = BotStateRestarting
 
@@ -456,6 +507,7 @@ func (b *bot) reconnect(ctx context.Context) error {
 	b.resumeMode = resumed.Mode
 	b.resumes++
 	b.state = BotStateIdle
+	b.mountMailbox()
 	return nil
 }
 
@@ -509,6 +561,7 @@ func (b *bot) status() BotStatus {
 // exposes a Close. The host interface does not require one, so a host that has
 // nothing to release is simply dropped.
 func (b *bot) releaseSession() {
+	b.unmountMailbox()
 	if b.host == nil {
 		return
 	}

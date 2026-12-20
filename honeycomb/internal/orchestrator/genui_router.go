@@ -783,6 +783,16 @@ func (r *SessionActionRouter) UnmountMailbox() {
 	r.mu.Unlock()
 }
 
+// Mailbox reports the ACP mailbox the router hands session messages to, nil
+// when none is mounted. It reports what is mounted at the moment of the call,
+// so a host can tell a router that mounts the session mailbox registry of its
+// supervision tree from one that leaves every message on the L1 bot path.
+func (r *SessionActionRouter) Mailbox() AgentMailbox {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mailbox
+}
+
 // enqueueForBot hands one message to the bounded mailbox of one bot. A full
 // mailbox is refused with denied rather than waited on, because the caller runs
 // inside the GenUI runtime lock.
