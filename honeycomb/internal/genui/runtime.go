@@ -294,6 +294,10 @@ type sessionState struct {
 	// already decided, so an approval re-rendered under a new nodeId can never
 	// be decided a second time.
 	decidedApprovals map[string]bool
+	// quarantined holds the stored records skipped as ownership conflicts
+	// when the document was loaded. They are written back unchanged on every
+	// save, so a conflict never deletes the only copy of an artifact.
+	quarantined []ArtifactRecord
 }
 
 // Runtime is the GenUI host state machine: one process-wide instance owns the
@@ -504,6 +508,7 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 				Owner:      artifact.SessionID,
 				Reason:     "the stored artifact names another session",
 			})
+			st.quarantined = append(st.quarantined, rec)
 			continue
 		}
 		if owner, ok := r.artifactSession[artifact.ID]; ok && owner != sessionID {
@@ -513,6 +518,7 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 				Owner:      owner,
 				Reason:     "the ownership index files the artifact under another session",
 			})
+			st.quarantined = append(st.quarantined, rec)
 			continue
 		}
 		entry := &artifactEntry{artifact: artifact, useSeq: rec.UseSeq, resolved: make(map[string]bool, len(rec.ResolvedNodeIDs))}
@@ -579,6 +585,14 @@ func (r *Runtime) saveSessionLocked(ctx context.Context, st *sessionState) error
 			}
 			sort.Strings(nodeIDs)
 			rec.ResolvedNodeIDs = nodeIDs
+		}
+		record.Artifacts = append(record.Artifacts, rec)
+	}
+	// A quarantined record keeps its id out of this session's live entries;
+	// one whose id this session has since taken over is superseded.
+	for _, rec := range st.quarantined {
+		if _, live := st.entries[rec.Artifact.ID]; live {
+			continue
 		}
 		record.Artifacts = append(record.Artifacts, rec)
 	}
@@ -807,6 +821,12 @@ func (r *Runtime) repairIndexLocked(ctx context.Context) (bool, error) {
 			// A retired id stays retired: the closed half of the index already
 			// names the session that recorded its outcome.
 			if _, ok := r.closedSession[artifactID]; ok {
+				continue
+			}
+			// Use the rule loadSessionLocked applies: a record that names
+			// another session is never filed under this document, or the
+			// artifact would be skipped by both sessions and become unreachable.
+			if rec.Artifact.SessionID != sessionID {
 				continue
 			}
 			r.artifactSession[artifactID] = sessionID

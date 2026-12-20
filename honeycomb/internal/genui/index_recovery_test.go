@@ -212,3 +212,86 @@ func TestResolvedFormKeysStayBounded(t *testing.T) {
 		t.Fatalf("the inherited set lost the decided key %q", newest)
 	}
 }
+
+// TestQuarantinedConflictSurvivesTheNextSessionSave pins that a record skipped
+// as an ownership conflict is not deleted when the session is saved again: it
+// may be the only copy left if the index owner lost its own.
+func TestQuarantinedConflictSurvivesTheNextSessionSave(t *testing.T) {
+	t.Parallel()
+	store := newRecordingStore()
+	ctx := context.Background()
+
+	if err := store.SaveSession(ctx, SessionRecord{
+		SessionID: "sess_a",
+		Artifacts: []ArtifactRecord{{Artifact: persistedArtifact("art_shared", "sess_a")}},
+	}); err != nil {
+		t.Fatalf("SaveSession(sess_a): %v", err)
+	}
+	if err := store.SaveArtifactIndex(ctx, ArtifactIndex{
+		Owners: map[string]string{"art_shared": "sess_b"},
+	}); err != nil {
+		t.Fatalf("SaveArtifactIndex: %v", err)
+	}
+
+	rt, err := NewRuntime(store, WithClock(newFakeClock().Now), WithBootID("boot-quarantine"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	// Rendering another artifact loads sess_a, skips the conflict and saves.
+	if _, err := rt.Render(ctx, testArtifact("art_new", "sess_a", stackTree(textNode("badge", "new")))); err != nil {
+		t.Fatalf("Render(art_new): %v", err)
+	}
+	if len(rt.IndexConflicts()) != 1 {
+		t.Fatalf("recorded conflicts = %+v, want the skipped art_shared", rt.IndexConflicts())
+	}
+	record, err := store.LoadSession(ctx, "sess_a")
+	if err != nil {
+		t.Fatalf("LoadSession(sess_a): %v", err)
+	}
+	ids := map[string]bool{}
+	for _, rec := range record.Artifacts {
+		ids[rec.Artifact.ID] = true
+	}
+	if !ids["art_shared"] || !ids["art_new"] {
+		t.Fatalf("sess_a document after save holds %v, want art_shared kept beside art_new", ids)
+	}
+}
+
+// TestStartupRepairIgnoresARecordNamingAnotherSession pins that the repair
+// applies the same rule as the session load: a stray copy in sess_a's document
+// that names sess_z must not be filed under sess_a, or both sessions would skip
+// it and sess_z's own artifact would become unreachable.
+func TestStartupRepairIgnoresARecordNamingAnotherSession(t *testing.T) {
+	t.Parallel()
+	store := newRecordingStore()
+	ctx := context.Background()
+
+	if err := store.SaveSession(ctx, SessionRecord{
+		SessionID: "sess_a",
+		Artifacts: []ArtifactRecord{{Artifact: persistedArtifact("art_x", "sess_z")}},
+	}); err != nil {
+		t.Fatalf("SaveSession(sess_a): %v", err)
+	}
+	if err := store.SaveSession(ctx, SessionRecord{
+		SessionID: "sess_z",
+		Artifacts: []ArtifactRecord{{Artifact: persistedArtifact("art_x", "sess_z")}},
+	}); err != nil {
+		t.Fatalf("SaveSession(sess_z): %v", err)
+	}
+
+	rt, err := NewRuntime(store, WithClock(newFakeClock().Now), WithBootID("boot-stray"))
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+	index, err := store.LoadArtifactIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadArtifactIndex: %v", err)
+	}
+	if owner := index.Owners["art_x"]; owner != "sess_z" {
+		t.Fatalf("index owner of art_x = %q, want sess_z (sess_a sorts first but its copy names sess_z)", owner)
+	}
+	stored, found, err := rt.Artifact(ctx, "art_x")
+	if err != nil || !found || stored.SessionID != "sess_z" {
+		t.Fatalf("Artifact(art_x) = %+v, %v, %v, want sess_z's artifact", stored, found, err)
+	}
+}
