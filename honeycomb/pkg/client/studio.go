@@ -302,6 +302,15 @@ const (
 	SubscriptionKindCustom     = "custom"
 )
 
+// Subscription auth types. A plan is either a subscription or gateway
+// credential (for example Magpie or GitHub Copilot) or a direct vendor API
+// key. Plans stored before this classification existed carry no authType and
+// the daemon infers it from the kind and credential shape.
+const (
+	SubscriptionAuthTypeSubscription = "subscription"
+	SubscriptionAuthTypeAPIKey       = "api_key"
+)
+
 // ModelInfo is one selectable model of a subscription plan.
 type ModelInfo struct {
 	// ID is the model identifier sent to the provider.
@@ -314,6 +323,10 @@ type ModelInfo struct {
 	// Kind and WireProtocol are the vendor and protocol of the plan.
 	Kind         string `json:"kind,omitempty"`
 	WireProtocol string `json:"wireProtocol,omitempty"`
+	// AuthType separates a subscription or gateway credential from a direct
+	// vendor API key: SubscriptionAuthTypeSubscription or
+	// SubscriptionAuthTypeAPIKey.
+	AuthType string `json:"authType,omitempty"`
 	// ContextWindow is the advertised context size in tokens. Zero means the
 	// provider advertised none.
 	ContextWindow int `json:"contextWindow,omitempty"`
@@ -352,10 +365,14 @@ func (m *ModelInfo) UnmarshalJSON(raw []byte) error {
 // the raw credential: HasCredential reports that one is stored and
 // CredentialPreview shows a masked hint such as "sk-...abcd".
 type SubscriptionPlanInfo struct {
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	Kind          string      `json:"kind"`
-	WireProtocol  string      `json:"wireProtocol"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	WireProtocol string `json:"wireProtocol"`
+	// AuthType separates a subscription or gateway credential from a direct
+	// vendor API key: SubscriptionAuthTypeSubscription or
+	// SubscriptionAuthTypeAPIKey.
+	AuthType      string      `json:"authType,omitempty"`
 	BaseURL       string      `json:"baseUrl"`
 	Models        []ModelInfo `json:"models"`
 	Enabled       bool        `json:"enabled"`
@@ -370,10 +387,14 @@ type SubscriptionPlanInfo struct {
 // empty keep the value already stored for the plan; a new plan needs Kind and
 // either a credential or the custom kind.
 type SubscriptionUpsertParams struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name,omitempty"`
-	Kind         string            `json:"kind,omitempty"`
-	WireProtocol string            `json:"wireProtocol,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	WireProtocol string `json:"wireProtocol,omitempty"`
+	// AuthType separates a subscription or gateway credential from a direct
+	// vendor API key. Left empty it keeps the stored classification, and a new
+	// plan without one is classified by kind.
+	AuthType     string            `json:"authType,omitempty"`
 	BaseURL      string            `json:"baseUrl,omitempty"`
 	APIKey       string            `json:"apiKey,omitempty"`
 	AccessToken  string            `json:"accessToken,omitempty"`

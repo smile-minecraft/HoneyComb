@@ -340,3 +340,65 @@ func TestRegistryAndSubscriptionsAgainstRealDaemon(t *testing.T) {
 		t.Fatalf("WorkBeeModelGet = %+v, want group/workbee", selected)
 	}
 }
+
+// TestSubscriptionPlanAuthTypeDecoding pins authType decoding in both
+// spellings and the classification helpers that fall back to inference for a
+// daemon that predates the field.
+func TestSubscriptionPlanAuthTypeDecoding(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"explicit subscription", `{"id":"openai-sub","kind":"openai","authType":"subscription"}`, daemonlink.AuthTypeSubscription},
+		{"explicit api key", `{"id":"openai-api-key","kind":"openai","authType":"api_key"}`, daemonlink.AuthTypeAPIKey},
+		{"auth_type spelling", `{"id":"openai-key","kind":"openai","auth_type":"api_key"}`, daemonlink.AuthTypeAPIKey},
+		{"legacy magpie infers subscription", `{"id":"magpie-main","kind":"magpie"}`, daemonlink.AuthTypeSubscription},
+		{"legacy copilot infers subscription", `{"id":"copilot-main","kind":"copilot"}`, daemonlink.AuthTypeSubscription},
+		{"legacy openai infers api key", `{"id":"openai-legacy","kind":"openai"}`, daemonlink.AuthTypeAPIKey},
+		{"legacy access token infers subscription", `{"id":"token-plan","kind":"custom","accessToken":"secret-token"}`, daemonlink.AuthTypeSubscription},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var plan daemonlink.SubscriptionPlan
+			if err := json.Unmarshal([]byte(tc.json), &plan); err != nil {
+				t.Fatalf("decode plan: %v", err)
+			}
+			if got := plan.ResolvedAuthType(); got != tc.want {
+				t.Errorf("ResolvedAuthType = %q, want %q", got, tc.want)
+			}
+			if plan.IsAPIKey() != (tc.want == daemonlink.AuthTypeAPIKey) {
+				t.Errorf("IsAPIKey = %v, want %v", plan.IsAPIKey(), tc.want == daemonlink.AuthTypeAPIKey)
+			}
+			if plan.IsSubscription() != (tc.want == daemonlink.AuthTypeSubscription) {
+				t.Errorf("IsSubscription = %v, want %v", plan.IsSubscription(), tc.want == daemonlink.AuthTypeSubscription)
+			}
+		})
+	}
+
+	var explicit daemonlink.SubscriptionPlan
+	if err := json.Unmarshal([]byte(`{"id":"openai-api-key","kind":"openai","authType":"api_key","hasCredential":true}`), &explicit); err != nil {
+		t.Fatalf("decode explicit plan: %v", err)
+	}
+	if explicit.AuthType != daemonlink.AuthTypeAPIKey || !explicit.HasCredential {
+		t.Errorf("explicit plan = %+v, want AuthType api_key with a credential", explicit)
+	}
+
+	var keyModel daemonlink.SubscriptionModel
+	if err := json.Unmarshal([]byte(`{"id":"gpt-4o","kind":"openai","authType":"api_key"}`), &keyModel); err != nil {
+		t.Fatalf("decode api key model: %v", err)
+	}
+	if !keyModel.IsAPIKey() || keyModel.ResolvedAuthType() != daemonlink.AuthTypeAPIKey {
+		t.Errorf("api key model = %+v, want classification api_key", keyModel)
+	}
+	var legacyModel daemonlink.SubscriptionModel
+	if err := json.Unmarshal([]byte(`{"id":"group/auto","kind":"magpie"}`), &legacyModel); err != nil {
+		t.Fatalf("decode legacy model: %v", err)
+	}
+	if !legacyModel.IsSubscription() || legacyModel.ResolvedAuthType() != daemonlink.AuthTypeSubscription {
+		t.Errorf("legacy model = %+v, want classification subscription inferred from magpie", legacyModel)
+	}
+}

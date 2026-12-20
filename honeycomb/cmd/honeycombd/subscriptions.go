@@ -39,6 +39,14 @@ const (
 	subscriptionKindCustom     = "custom"
 )
 
+// Subscription auth types honeycombd stores. A plan is either a subscription
+// or gateway credential or a direct vendor API key; plans persisted before
+// this classification existed carry no authType and are classified by kind.
+const (
+	subscriptionAuthTypeSubscription = "subscription"
+	subscriptionAuthTypeAPIKey       = "api_key"
+)
+
 // Wire protocols a subscription plan speaks.
 const (
 	wireProtocolOpenAI    = "openai"
@@ -90,6 +98,7 @@ type storedSubscriptionPlan struct {
 	Name         string                  `json:"name,omitempty"`
 	Kind         string                  `json:"kind"`
 	WireProtocol string                  `json:"wireProtocol,omitempty"`
+	AuthType     string                  `json:"authType,omitempty"`
 	BaseURL      string                  `json:"baseUrl,omitempty"`
 	APIKey       string                  `json:"apiKey,omitempty"`
 	AccessToken  string                  `json:"accessToken,omitempty"`
@@ -193,6 +202,31 @@ func validWireProtocol(protocol string) bool {
 	}
 }
 
+// inferSubscriptionAuthType classifies a plan that names no auth type: Magpie
+// and Copilot are subscriptions, as is any plan carrying only an access
+// token; every other kind carries a direct vendor API key.
+func inferSubscriptionAuthType(kind, apiKey, accessToken string) string {
+	if kind == subscriptionKindMagpie || kind == subscriptionKindCopilot {
+		return subscriptionAuthTypeSubscription
+	}
+	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
+		return subscriptionAuthTypeSubscription
+	}
+	return subscriptionAuthTypeAPIKey
+}
+
+// subscriptionAuthTypeOf reports the classification of a stored plan: its
+// explicit auth type when it carries a valid one, otherwise the inferred
+// classification. Read models use it so a plan persisted before the field
+// existed still reports a classification.
+func subscriptionAuthTypeOf(plan storedSubscriptionPlan) string {
+	switch authType := strings.ToLower(strings.TrimSpace(plan.AuthType)); authType {
+	case subscriptionAuthTypeSubscription, subscriptionAuthTypeAPIKey:
+		return authType
+	}
+	return inferSubscriptionAuthType(plan.Kind, plan.APIKey, plan.AccessToken)
+}
+
 // isGroupModelID reports whether id names a Magpie group model.
 func isGroupModelID(id string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(id)), subscriptionModelGroupPrefix)
@@ -248,6 +282,14 @@ func normalizeSubscriptionPlan(plan storedSubscriptionPlan) (storedSubscriptionP
 	}
 	if out.credential() == "" && out.Kind != subscriptionKindCustom {
 		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: apiKey or accessToken is required for %s", out.ID, out.Kind)
+	}
+	out.AuthType = strings.ToLower(strings.TrimSpace(out.AuthType))
+	switch out.AuthType {
+	case "":
+		out.AuthType = inferSubscriptionAuthType(out.Kind, out.APIKey, out.AccessToken)
+	case subscriptionAuthTypeSubscription, subscriptionAuthTypeAPIKey:
+	default:
+		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: unsupported authType %q", out.ID, out.AuthType)
 	}
 	out.DefaultModel = strings.TrimSpace(out.DefaultModel)
 
@@ -309,6 +351,7 @@ func subscriptionPlanInfo(plan storedSubscriptionPlan) client.SubscriptionPlanIn
 		Name:              plan.Name,
 		Kind:              plan.Kind,
 		WireProtocol:      plan.wireProtocol(),
+		AuthType:          subscriptionAuthTypeOf(plan),
 		BaseURL:           plan.BaseURL,
 		Models:            planModelInfos(plan),
 		Enabled:           plan.Enabled,
@@ -350,6 +393,7 @@ func subscriptionModelInfo(plan storedSubscriptionPlan, model storedModelDescrip
 		PlanName:         plan.Name,
 		Kind:             plan.Kind,
 		WireProtocol:     plan.wireProtocol(),
+		AuthType:         subscriptionAuthTypeOf(plan),
 		ContextWindow:    model.ContextWindow,
 		SupportsThinking: model.SupportsThinking,
 		IsGroup:          model.IsGroup || isGroupModelID(model.ID),
@@ -545,6 +589,9 @@ func subscriptionPlanFromUpsert(plans []storedSubscriptionPlan, id string, p cli
 	}
 	if value := strings.TrimSpace(p.Kind); value != "" {
 		plan.Kind = value
+	}
+	if value := strings.TrimSpace(p.AuthType); value != "" {
+		plan.AuthType = value
 	}
 	if value := strings.TrimSpace(p.WireProtocol); value != "" {
 		plan.WireProtocol = value
@@ -1346,6 +1393,10 @@ func parseMagpieDocument(fields subscriptionFields) (storedSubscriptionPlan, err
 		return storedSubscriptionPlan{}, err
 	}
 	baseURL := fields.text("baseUrl", "url", "endpoint", "gateway")
+	authType := strings.ToLower(strings.TrimSpace(fields.text("authType", "auth_type", "category")))
+	if authType == "" {
+		authType = subscriptionAuthTypeSubscription
+	}
 	plan := storedSubscriptionPlan{
 		ID:           fields.text("id", "planId"),
 		Name:         fields.text("name", "title"),
@@ -1354,6 +1405,7 @@ func parseMagpieDocument(fields subscriptionFields) (storedSubscriptionPlan, err
 		BaseURL:      baseURL,
 		APIKey:       fields.text("apiKey", "key"),
 		AccessToken:  fields.text("accessToken", "token", "bearerToken"),
+		AuthType:     authType,
 		ExtraHeaders: headers,
 		Models:       models,
 		Enabled:      fields.enabled(),
@@ -1396,6 +1448,7 @@ func parseSubscriptionPlanObject(raw json.RawMessage) (storedSubscriptionPlan, e
 		BaseURL:      fields.text("baseUrl", "url", "endpoint"),
 		APIKey:       fields.text("apiKey", "key"),
 		AccessToken:  fields.text("accessToken", "token", "bearerToken"),
+		AuthType:     fields.text("authType", "auth_type", "category"),
 		ExtraHeaders: headers,
 		Models:       models,
 		Enabled:      fields.enabled(),

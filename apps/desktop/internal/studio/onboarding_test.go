@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -121,5 +122,32 @@ func TestSetupWizardFirstStepCarriesTheBackgroundSwitch(t *testing.T) {
 	}
 	if got := model.Shell().BackgroundRun(); got != want {
 		t.Errorf("the shell reports background running %v, want %v", got, want)
+	}
+}
+
+// TestSetupWizardPlansStepSeparatesSubscriptionsAndAPIKeys proves the plans
+// step offers the subscription form and the API key form as their own
+// sections instead of one mixed import form.
+func TestSetupWizardPlansStepSeparatesSubscriptionsAndAPIKeys(t *testing.T) {
+	model, tt := newTestWindow(t)
+	model.OpenOnboarding()
+	press(t, tt, "Next")
+	if got := model.wizardSnapshot(); got.Step != app.OnboardingStepSubscriptions {
+		t.Fatalf("after Next the wizard is at %q, want the plans step", got.Step)
+	}
+	if !hasUpperText(tt.Texts(), "SUBSCRIPTIONS") {
+		t.Errorf("plans step has no Subscriptions section heading: %q", tt.Texts())
+	}
+	if !hasUpperText(tt.Texts(), "API KEYS") {
+		t.Errorf("plans step has no API Keys section heading: %q", tt.Texts())
+	}
+	for _, want := range []string{"Magpie", "Copilot", "OpenAI", "Anthropic", "DeepSeek"} {
+		if !tt.HasText(want) {
+			t.Errorf("plans step does not offer vendor %q: %q", want, tt.Texts())
+		}
+	}
+	press(t, tt, "Save the API key")
+	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
+		t.Errorf("api key save notice = %q, want the not connected explanation", got)
 	}
 }

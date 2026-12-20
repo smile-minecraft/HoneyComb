@@ -202,22 +202,23 @@ func (m *Model) displayDataDir() string {
 	return "not set"
 }
 
-// wizardSubscriptionsStep offers the subscription import form and the WorkBee
-// model picker.
+// wizardSubscriptionsStep offers the subscription import form, the API key
+// form and the WorkBee model picker.
 func (m *Model) wizardSubscriptionsStep() {
-	m.wizardHeading("Plans and models", "Import a Magpie or vendor subscription, discover its models, then choose the one WorkBee runs with.")
+	m.wizardHeading("Plans and models", "Import a subscription or save an API key, discover its models, then choose the one WorkBee runs with.")
+	m.settingsHeading("Subscriptions")
 	m.settingsCard("Import a subscription", func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range subscriptionVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.vendor.Get() == id }, func() {
-					m.registry.vendor.Set(id)
+				m.pill(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
+					m.registry.subVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
 		})
-		ui.TextInput(m.registry.baseURL).Placeholder("Base URL (blank uses the vendor default)").
+		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (blank uses the vendor default)").
 			Label("Subscription base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.apiKey).Placeholder("API key").Label("Subscription API key").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.subToken).Placeholder("Token").Label("Subscription token").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.document).Placeholder("Or paste a subscription JSON").
 			OnSubmit(func() {
 				m.act(func() error {
@@ -238,6 +239,34 @@ func (m *Model) wizardSubscriptionsStep() {
 					return nil
 				})
 			}).Label("Discover the models of every plan")
+		})
+	})
+	m.settingsHeading("API Keys")
+	m.settingsCard("Save an API key", func() {
+		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, vendor := range apiKeyVendors {
+				id, title := vendor.ID, vendor.Title
+				m.pill(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
+					m.registry.keyVendor.Set(id)
+				}).Label("Use the " + title + " vendor")
+			}
+		})
+		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (blank uses the vendor default)").
+			Label("API key base URL").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.apiKey).Placeholder("API key").Label("API key").Style(s.MinWidth(0))
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			m.pill("Save API key", func() bool { return false }, func() {
+				m.act(func() error {
+					m.saveAPIKey()
+					return nil
+				})
+			}).Label("Save the API key")
+			m.pill("Discover models", func() bool { return false }, func() {
+				m.act(func() error {
+					m.discoverModels()
+					return nil
+				})
+			}).Label("Discover models for the API key")
 		})
 	})
 	m.settingsNotice()

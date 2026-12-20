@@ -22,39 +22,58 @@ type subscriptionVendor struct {
 	BaseURL      string
 }
 
-// subscriptionVendors are the vendors and gateways the import form offers, in
-// the order it lists them: Magpie first, since a gateway serves every model
-// behind one key.
+// subscriptionVendors are the subscription and gateway vendors the
+// subscriptions form offers, in the order it lists them: Magpie first, since
+// a gateway serves every model behind one key, then GitHub Copilot.
 var subscriptionVendors = []subscriptionVendor{
 	{ID: "magpie", Title: "Magpie", Kind: "magpie", WireProtocol: "openai", BaseURL: ""},
+	{ID: "copilot", Title: "Copilot", Kind: "copilot", WireProtocol: "openai", BaseURL: ""},
+}
+
+// apiKeyVendors are the direct vendor API key providers the API keys form
+// offers.
+var apiKeyVendors = []subscriptionVendor{
 	{ID: "openai", Title: "OpenAI", Kind: "openai", WireProtocol: "openai", BaseURL: "https://api.openai.com/v1"},
 	{ID: "anthropic", Title: "Anthropic", Kind: "anthropic", WireProtocol: "anthropic", BaseURL: "https://api.anthropic.com"},
 	{ID: "gemini", Title: "Gemini", Kind: "gemini", WireProtocol: "gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
 	{ID: "openrouter", Title: "OpenRouter", Kind: "openrouter", WireProtocol: "openai", BaseURL: "https://openrouter.ai/api/v1"},
 	{ID: "deepseek", Title: "DeepSeek", Kind: "deepseek", WireProtocol: "openai", BaseURL: "https://api.deepseek.com/v1"},
-	{ID: "copilot", Title: "Copilot", Kind: "copilot", WireProtocol: "openai", BaseURL: ""},
 	{ID: "custom", Title: "Custom", Kind: "custom", WireProtocol: "openai", BaseURL: ""},
 }
 
-// subscriptionVendorByID reports the vendor the form selected, falling back to
-// a custom endpoint while the selection is still empty.
+// subscriptionVendorByID reports the subscription vendor the form selected,
+// falling back to Magpie while the selection is still empty.
 func subscriptionVendorByID(id string) subscriptionVendor {
-	for _, vendor := range subscriptionVendors {
+	return vendorByID(subscriptionVendors, id, subscriptionVendors[0])
+}
+
+// apiKeyVendorByID reports the API key vendor the form selected, falling back
+// to a custom endpoint while the selection is still empty.
+func apiKeyVendorByID(id string) subscriptionVendor {
+	return vendorByID(apiKeyVendors, id, apiKeyVendors[len(apiKeyVendors)-1])
+}
+
+func vendorByID(vendors []subscriptionVendor, id string, fallback subscriptionVendor) subscriptionVendor {
+	for _, vendor := range vendors {
 		if vendor.ID == id {
 			return vendor
 		}
 	}
-	return subscriptionVendors[len(subscriptionVendors)-1]
+	return fallback
 }
 
-// registryState holds the editing state of the subscription, model and agent
-// panels. The list signals use NewSignalFunc because == does not compare
-// slices.
+// registryState holds the editing state of the subscription, API key, model
+// and agent panels. The subscriptions form and the API keys form keep
+// independent inputs so switching pages never mixes their state. The list
+// signals use NewSignalFunc because == does not compare slices.
 type registryState struct {
-	vendor      *ui.Signal[string]
-	baseURL     *ui.Signal[string]
-	apiKey      *ui.Signal[string]
+	subVendor   *ui.Signal[string]
+	subBaseURL  *ui.Signal[string]
+	subToken    *ui.Signal[string]
 	document    *ui.Signal[string]
+	keyVendor   *ui.Signal[string]
+	keyBaseURL  *ui.Signal[string]
+	apiKey      *ui.Signal[string]
 	plans       *ui.Signal[[]daemonlink.SubscriptionPlan]
 	models      *ui.Signal[[]daemonlink.SubscriptionModel]
 	workbee     *ui.Signal[string]
@@ -68,14 +87,18 @@ type registryState struct {
 	unsupported *ui.Signal[bool]
 }
 
-// newRegistryState seeds the panel state: the subscription form starts on
-// Magpie, the endpoint field empty until the vendor fills it.
+// newRegistryState seeds the panel state: the subscriptions form starts on
+// Magpie and the API keys form on OpenAI, both endpoint fields empty until
+// the vendor fills them.
 func newRegistryState() registryState {
 	return registryState{
-		vendor:      ui.NewSignal(subscriptionVendors[0].ID),
-		baseURL:     ui.NewSignal(""),
-		apiKey:      ui.NewSignal(""),
+		subVendor:   ui.NewSignal(subscriptionVendors[0].ID),
+		subBaseURL:  ui.NewSignal(""),
+		subToken:    ui.NewSignal(""),
 		document:    ui.NewSignal(""),
+		keyVendor:   ui.NewSignal(apiKeyVendors[0].ID),
+		keyBaseURL:  ui.NewSignal(""),
+		apiKey:      ui.NewSignal(""),
 		plans:       ui.NewSignalFunc[[]daemonlink.SubscriptionPlan](nil, nil),
 		models:      ui.NewSignalFunc[[]daemonlink.SubscriptionModel](nil, nil),
 		workbee:     ui.NewSignal(""),
@@ -179,7 +202,7 @@ func (m *Model) importSubscription() {
 	if link == nil {
 		return
 	}
-	vendor := subscriptionVendorByID(m.registry.vendor.Peek())
+	vendor := subscriptionVendorByID(m.registry.subVendor.Peek())
 	document := strings.TrimSpace(m.registry.document.Peek())
 	ctx, cancel := linkContext()
 	defer cancel()
@@ -197,13 +220,13 @@ func (m *Model) importSubscription() {
 		m.discoverModels()
 		return
 	}
-	baseURL := strings.TrimSpace(m.registry.baseURL.Peek())
+	baseURL := strings.TrimSpace(m.registry.subBaseURL.Peek())
 	if baseURL == "" {
 		baseURL = vendor.BaseURL
 	}
-	apiKey := strings.TrimSpace(m.registry.apiKey.Peek())
-	if vendor.ID != "copilot" && apiKey == "" {
-		m.registry.notice.Set("Enter the API key for " + vendor.Title + " first.")
+	token := strings.TrimSpace(m.registry.subToken.Peek())
+	if vendor.ID != "copilot" && token == "" {
+		m.registry.notice.Set("Enter the token for " + vendor.Title + " first.")
 		return
 	}
 	plan := daemonlink.SubscriptionPlan{
@@ -211,6 +234,59 @@ func (m *Model) importSubscription() {
 		Name:         vendor.Title,
 		Kind:         vendor.Kind,
 		WireProtocol: vendor.WireProtocol,
+		AuthType:     daemonlink.AuthTypeSubscription,
+		BaseURL:      baseURL,
+		Enabled:      true,
+	}
+	if vendor.ID == "copilot" {
+		plan.AccessToken = token
+	} else {
+		plan.APIKey = token
+	}
+	saved, err := link.SubscriptionsUpsert(ctx, plan)
+	if err != nil {
+		if !m.unsupportedError(err) {
+			m.registry.notice.Set(err.Error())
+		}
+		return
+	}
+	m.registry.subToken.Set("")
+	m.registry.notice.Set("Saved the " + vendor.Title + " subscription. Discovering models.")
+	m.refreshRegistry()
+	if id := saved.ID; id != "" {
+		m.discoverPlan(id)
+	} else {
+		m.discoverModels()
+	}
+}
+
+// saveAPIKey stores the direct vendor API key the API keys form describes,
+// then asks the daemon to discover the models behind it. The plan id carries
+// an "-api-key" suffix so an API key plan can sit beside a subscription plan
+// for the same vendor instead of replacing it.
+func (m *Model) saveAPIKey() {
+	link := m.registryAvailable()
+	if link == nil {
+		return
+	}
+	vendor := apiKeyVendorByID(m.registry.keyVendor.Peek())
+	ctx, cancel := linkContext()
+	defer cancel()
+	baseURL := strings.TrimSpace(m.registry.keyBaseURL.Peek())
+	if baseURL == "" {
+		baseURL = vendor.BaseURL
+	}
+	apiKey := strings.TrimSpace(m.registry.apiKey.Peek())
+	if vendor.ID != "custom" && apiKey == "" {
+		m.registry.notice.Set("Enter the API key for " + vendor.Title + " first.")
+		return
+	}
+	plan := daemonlink.SubscriptionPlan{
+		ID:           vendor.ID + "-api-key",
+		Name:         vendor.Title + " API Key",
+		Kind:         vendor.Kind,
+		WireProtocol: vendor.WireProtocol,
+		AuthType:     daemonlink.AuthTypeAPIKey,
 		BaseURL:      baseURL,
 		APIKey:       apiKey,
 		Enabled:      true,
@@ -223,13 +299,35 @@ func (m *Model) importSubscription() {
 		return
 	}
 	m.registry.apiKey.Set("")
-	m.registry.notice.Set("Saved the " + vendor.Title + " subscription. Discovering models.")
+	m.registry.notice.Set("Saved the " + vendor.Title + " API key. Discovering models.")
 	m.refreshRegistry()
 	if id := saved.ID; id != "" {
 		m.discoverPlan(id)
 	} else {
 		m.discoverModels()
 	}
+}
+
+// subscriptionPlans lists the stored plans classified as subscriptions,
+// including plans a daemon stored before the classification existed.
+func (m *Model) subscriptionPlans() []daemonlink.SubscriptionPlan {
+	return plansByAuthType(m.registry.plans.Get(), daemonlink.AuthTypeSubscription)
+}
+
+// apiKeyPlans lists the stored plans classified as direct vendor API keys,
+// including plans a daemon stored before the classification existed.
+func (m *Model) apiKeyPlans() []daemonlink.SubscriptionPlan {
+	return plansByAuthType(m.registry.plans.Get(), daemonlink.AuthTypeAPIKey)
+}
+
+func plansByAuthType(plans []daemonlink.SubscriptionPlan, authType string) []daemonlink.SubscriptionPlan {
+	out := make([]daemonlink.SubscriptionPlan, 0, len(plans))
+	for _, plan := range plans {
+		if plan.ResolvedAuthType() == authType {
+			out = append(out, plan)
+		}
+	}
+	return out
 }
 
 // discoverModels asks every stored plan which models it serves.
