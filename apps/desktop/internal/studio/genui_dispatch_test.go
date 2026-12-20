@@ -315,15 +315,18 @@ func TestPluginSurfaceDispatchRenderFailureKeepsApprovalDecision(t *testing.T) {
 	}
 
 	dispatch(action)
-	genuiWaitApply(t, applied)()
+	// Count before applying: applying settles the round trip, which starts the
+	// reload at once and could race this check.
+	apply := genuiWaitApply(t, applied)
+	if commands, renders := host.counts(); commands != 1 || renders != 1 {
+		t.Fatalf("host calls = %d commands, %d renders, want 1 and 1", commands, renders)
+	}
+	apply()
 	if decided, ok := state.Decision("ap_1"); !ok || decided != protocol.ApprovalStatusApproved {
 		t.Fatalf("a re-render failure after the host accepted the command must keep the decision, got %q (%v)", decided, ok)
 	}
 	if state.Pending(scope) {
 		t.Fatalf("the failed round trip must release the approval lock")
-	}
-	if commands, renders := host.counts(); commands != 1 || renders != 1 {
-		t.Fatalf("host calls = %d commands, %d renders, want 1 and 1", commands, renders)
 	}
 
 	// The failed re-render asked for one reload, and that is the only one.
@@ -335,7 +338,10 @@ func TestPluginSurfaceDispatchRenderFailureKeepsApprovalDecision(t *testing.T) {
 	case extra := <-applied:
 		extra()
 		t.Fatalf("the reload started another round trip, want the failure path to stop there")
-	default:
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, renders := host.counts(); renders != 2 {
+		t.Fatalf("plugin.render calls = %d after the reload settled, want 2", renders)
 	}
 
 	// The kept decision is what keeps the card from offering the approval
