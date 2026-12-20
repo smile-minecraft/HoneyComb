@@ -25,6 +25,7 @@ const (
 // its own implementation, so the adapter runs without a Telegram connection.
 type telegramTransport interface {
 	SendMessage(ctx context.Context, params *tgbot.SendMessageParams) (*models.Message, error)
+	EditMessageText(ctx context.Context, params *tgbot.EditMessageTextParams) (*models.Message, error)
 	AnswerCallbackQuery(ctx context.Context, params *tgbot.AnswerCallbackQueryParams) (bool, error)
 	CreateForumTopic(ctx context.Context, params *tgbot.CreateForumTopicParams) (*models.ForumTopic, error)
 	RegisterHandler(handlerType tgbot.HandlerType, pattern string, matchType tgbot.MatchType, f tgbot.HandlerFunc, m ...tgbot.Middleware) string
@@ -75,12 +76,13 @@ type TelegramAdapter struct {
 	now       func() time.Time
 	defaultDM Domain
 
-	mu       sync.Mutex
-	topics   map[string]ChannelRef
-	dmDomain map[int64]Domain
-	handler  ActionHandler
-	started  bool
-	cancel   context.CancelFunc
+	mu           sync.Mutex
+	topics       map[string]ChannelRef
+	dmDomain     map[int64]Domain
+	handler      ActionHandler
+	genuiHandler GenUIActionHandler
+	started      bool
+	cancel       context.CancelFunc
 }
 
 // NewTelegramAdapter validates cfg and builds a Telegram adapter.
@@ -173,6 +175,10 @@ func (a *TelegramAdapter) Start(ctx context.Context) error {
 		func(ctx context.Context, _ *tgbot.Bot, update *models.Update) {
 			a.handleCallback(ctx, update)
 		})
+	transport.RegisterHandler(tgbot.HandlerTypeCallbackQueryData, genUICallbackPrefix, tgbot.MatchTypePrefix,
+		func(ctx context.Context, _ *tgbot.Bot, update *models.Update) {
+			a.handleGenUIPress(ctx, update)
+		})
 	transport.RegisterHandler(tgbot.HandlerTypeMessageText, "/domain", tgbot.MatchTypePrefix,
 		func(ctx context.Context, _ *tgbot.Bot, update *models.Update) {
 			a.handleDomainCommand(ctx, update)
@@ -210,6 +216,105 @@ func (a *TelegramAdapter) OnAction(handler ActionHandler) {
 	a.mu.Lock()
 	a.handler = handler
 	a.mu.Unlock()
+}
+
+// OnGenUIPress implements GenUIAdapter and installs the handler every GenUI
+// button press is reported to.
+func (a *TelegramAdapter) OnGenUIPress(handler GenUIActionHandler) {
+	a.mu.Lock()
+	a.genuiHandler = handler
+	a.mu.Unlock()
+}
+
+// SendGenUICard implements GenUIAdapter and publishes one translated GenUI card
+// as a text message with the inline keyboard of its buttons.
+func (a *TelegramAdapter) SendGenUICard(ctx context.Context, ref ChannelRef, card GenUICard) (MessageRef, error) {
+	if err := ref.Validate(); err != nil {
+		return MessageRef{}, err
+	}
+	if strings.TrimSpace(card.ArtifactID) == "" {
+		return MessageRef{}, fmt.Errorf("%w: GenUI card needs an artifact id", ErrInvalidCard)
+	}
+	if strings.TrimSpace(card.Title) == "" {
+		return MessageRef{}, fmt.Errorf("%w: GenUI card needs a title", ErrInvalidCard)
+	}
+	text, markup := telegramGenUIMessage(card)
+	return a.send(ctx, ref, text, markup, "", "")
+}
+
+// handleGenUIPress turns one GenUI button press into a GenUI press event, hands
+// it to the registered GenUI handler and answers the callback query. A press
+// that resolves the card edits the message in place, so the buttons show the
+// decision instead of offering a second one.
+func (a *TelegramAdapter) handleGenUIPress(ctx context.Context, update *models.Update) {
+	if update == nil || update.CallbackQuery == nil {
+		return
+	}
+	query := update.CallbackQuery
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.mu.Lock()
+	handler := a.genuiHandler
+	a.mu.Unlock()
+	if handler == nil {
+		a.answer(ctx, query.ID, "action rejected: no handler")
+		return
+	}
+	channelID := ""
+	messageID := 0
+	chatID := int64(0)
+	if query.Message.Message != nil {
+		chatID = query.Message.Message.Chat.ID
+		channelID = strconv.FormatInt(chatID, 10)
+		messageID = query.Message.Message.ID
+	}
+	res, herr := handler(ctx, GenUIPress{
+		Adapter:   AdapterTelegram,
+		ActorID:   strconv.FormatInt(query.From.ID, 10),
+		ActorName: query.From.Username,
+		ChannelID: channelID,
+		MessageID: strconv.Itoa(messageID),
+		Data:      query.Data,
+	})
+	if herr != nil {
+		a.answer(ctx, query.ID, "action failed")
+		return
+	}
+	text := strings.TrimSpace(res.Text)
+	if text == "" {
+		if res.Accepted {
+			text = "action received"
+		} else {
+			text = "action rejected"
+		}
+	}
+	a.answer(ctx, query.ID, text)
+	if res.Updated == nil || messageID == 0 {
+		return
+	}
+	a.editGenUIMessage(ctx, chatID, messageID, *res.Updated)
+}
+
+// editGenUIMessage replaces the text and the inline keyboard of one message with
+// the resolved card.
+func (a *TelegramAdapter) editGenUIMessage(ctx context.Context, chatID int64, messageID int, card GenUICard) {
+	a.mu.Lock()
+	transport := a.transport
+	a.mu.Unlock()
+	if transport == nil || messageID == 0 {
+		return
+	}
+	text, markup := telegramGenUIMessage(card)
+	params := &tgbot.EditMessageTextParams{
+		ChatID:    chatID,
+		MessageID: messageID,
+		Text:      clipText(text, telegramMaxText),
+	}
+	if markup != nil {
+		params.ReplyMarkup = markup
+	}
+	_, _ = transport.EditMessageText(ctx, params)
 }
 
 // transportOrErr reports the live transport.
