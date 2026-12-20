@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -38,14 +39,21 @@ type diffFile struct {
 	state   *editor.DiffState
 }
 
-// approvalsView lists the pending approval cards. Each card resolves through
-// ApprovalsState.Resolve, by its buttons or by swiping it aside.
+// approvalsView lists the pending approval cards and the agent generated
+// decision cards that wait for a human. Each approval card resolves through
+// ApprovalsState.Resolve, by its buttons or by swiping it aside; a decision
+// card resolves through its own approval node, under an optimistic lock.
 func (m *Model) approvalsView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
 		cards := m.ctl.Approvals().Cards()
-		if len(cards) == 0 {
+		decisions := m.ctl.DecisionCards(genui.MaxDecisionCards)
+		if len(cards) == 0 && len(decisions) == 0 {
 			m.emptyState("Nothing to approve", "Plan escalations, merges and permission requests land here.")
+			return
+		}
+		m.decisionCards(decisions)
+		if len(cards) == 0 {
 			return
 		}
 		ui.Text(fmt.Sprintf("%d pending", len(cards))).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
