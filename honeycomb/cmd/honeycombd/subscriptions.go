@@ -52,11 +52,24 @@ const (
 	subscriptionAuthTypeAPIKey       = "api_key"
 )
 
+// Subscription auth policies a plan is classified by: a direct key, a dual
+// OAuth-and-ACP track, or an ACP only consumer subscription that must never be
+// stored as a direct credential.
+const (
+	subscriptionAuthPolicyDirectKey      = "direct_key"
+	subscriptionAuthPolicyOAuthDirectACP = "oauth_direct_and_acp"
+	subscriptionAuthPolicyACPOnly        = "acp_only"
+)
+
+// commandCodeZDRHeader asks the Command Code endpoint to keep no request data.
+const commandCodeZDRHeader = "X-Command-Code-ZDR"
+
 // Wire protocols a subscription plan speaks.
 const (
-	wireProtocolOpenAI    = "openai"
-	wireProtocolAnthropic = "anthropic"
-	wireProtocolGemini    = "gemini"
+	wireProtocolOpenAI          = "openai"
+	wireProtocolAnthropic       = "anthropic"
+	wireProtocolGemini          = "gemini"
+	wireProtocolOpenAIResponses = "openai-responses"
 )
 
 // Default endpoints of the hosted kinds. Magpie and custom plans have no default
@@ -104,11 +117,16 @@ type storedModelDescriptor struct {
 // The credential is stored so the daemon can call the provider; no read model
 // ever carries it, only a masked preview.
 type storedSubscriptionPlan struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name,omitempty"`
-	Kind         string                  `json:"kind"`
-	WireProtocol string                  `json:"wireProtocol,omitempty"`
-	AuthType     string                  `json:"authType,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name,omitempty"`
+	Kind         string `json:"kind"`
+	WireProtocol string `json:"wireProtocol,omitempty"`
+	AuthType     string `json:"authType,omitempty"`
+	AuthPolicy   string `json:"authPolicy,omitempty"`
+	ZDR          bool   `json:"zdr,omitempty"`
+	// Protocol mirrors WireProtocol so a plan persisted with either spelling
+	// reads the same; WireProtocol stays the source of truth.
+	Protocol     string                  `json:"protocol,omitempty"`
 	BaseURL      string                  `json:"baseUrl,omitempty"`
 	APIKey       string                  `json:"apiKey,omitempty"`
 	AccessToken  string                  `json:"accessToken,omitempty"`
@@ -126,13 +144,64 @@ func (p storedSubscriptionPlan) credential() string {
 	return strings.TrimSpace(p.AccessToken)
 }
 
-// wireProtocol returns the protocol the plan speaks, falling back to the default
-// of its kind.
+// wireProtocol returns the protocol the plan speaks, falling back to the
+// Protocol alias and then to the default of its kind.
 func (p storedSubscriptionPlan) wireProtocol() string {
 	if protocol := strings.TrimSpace(p.WireProtocol); protocol != "" {
 		return protocol
 	}
+	if protocol := strings.TrimSpace(p.Protocol); protocol != "" {
+		return protocol
+	}
 	return subscriptionDefaultWireProtocol(p.Kind)
+}
+
+// subscriptionAuthPolicyOf reports the credential policy of a plan: the stored
+// policy when it is valid, otherwise the catalog policy of its kind.
+func subscriptionAuthPolicyOf(plan storedSubscriptionPlan) string {
+	if policy := strings.ToLower(strings.TrimSpace(plan.AuthPolicy)); validSubscriptionAuthPolicy(policy) {
+		return policy
+	}
+	return subscriptionDefaultAuthPolicy(plan.Kind)
+}
+
+// subscriptionDefaultAuthPolicy reports the policy a kind is classified by when
+// the plan does not override it. Providers the catalog knows publish their own
+// policy; every other kind is a direct key.
+func subscriptionDefaultAuthPolicy(kind string) string {
+	if provider, ok := catalogProviderByID(kind); ok && validSubscriptionAuthPolicy(provider.AuthPolicy) {
+		return provider.AuthPolicy
+	}
+	return subscriptionAuthPolicyDirectKey
+}
+
+// validSubscriptionAuthPolicy reports whether policy is one the daemon knows.
+func validSubscriptionAuthPolicy(policy string) bool {
+	switch policy {
+	case subscriptionAuthPolicyDirectKey, subscriptionAuthPolicyOAuthDirectACP, subscriptionAuthPolicyACPOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// validProviderSlug reports whether kind is a Models.dev provider identifier:
+// a lower case slug starting with a letter or digit.
+func validProviderSlug(kind string) bool {
+	if kind == "" || len(kind) > 96 {
+		return false
+	}
+	for i, r := range kind {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			continue
+		case i > 0 && (r == '.' || r == '_' || r == '-'):
+			continue
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // clone returns a deep copy of the plan.
@@ -164,9 +233,10 @@ func validSubscriptionKind(kind string) bool {
 		subscriptionKindOpenRouter, subscriptionKindDeepSeek, subscriptionKindCopilot, subscriptionKindOpenCodeGo,
 		subscriptionKindCommandCode, subscriptionKindOpenKodo, subscriptionKindCustom:
 		return true
-	default:
-		return false
 	}
+	// Every Models.dev provider identifier is a valid kind; the plan needs a
+	// base URL unless the catalog seed carries its default endpoint.
+	return validProviderSlug(kind)
 }
 
 // subscriptionDefaultWireProtocol returns the protocol a kind speaks unless the
@@ -177,9 +247,15 @@ func subscriptionDefaultWireProtocol(kind string) string {
 		return wireProtocolAnthropic
 	case subscriptionKindGemini:
 		return wireProtocolGemini
-	default:
+	case subscriptionKindOpenAI, subscriptionKindOpenRouter, subscriptionKindDeepSeek,
+		subscriptionKindCopilot, subscriptionKindOpenCodeGo, subscriptionKindCommandCode,
+		subscriptionKindOpenKodo, subscriptionKindMagpie, subscriptionKindCustom:
 		return wireProtocolOpenAI
 	}
+	if provider, ok := catalogProviderByID(kind); ok && validWireProtocol(provider.WireProtocol) {
+		return provider.WireProtocol
+	}
+	return wireProtocolOpenAI
 }
 
 // subscriptionDefaultBaseURL returns the well known endpoint of kind, or an
@@ -204,15 +280,17 @@ func subscriptionDefaultBaseURL(kind string) string {
 		return subscriptionCommandCodeBaseURL
 	case subscriptionKindOpenKodo:
 		return subscriptionOpenKodoBaseURL
-	default:
-		return ""
 	}
+	if provider, ok := catalogProviderByID(kind); ok {
+		return provider.BaseURL
+	}
+	return ""
 }
 
 // validWireProtocol reports whether protocol is one the daemon can speak.
 func validWireProtocol(protocol string) bool {
 	switch protocol {
-	case wireProtocolOpenAI, wireProtocolAnthropic, wireProtocolGemini:
+	case wireProtocolOpenAI, wireProtocolAnthropic, wireProtocolGemini, wireProtocolOpenAIResponses:
 		return true
 	default:
 		return false
@@ -231,6 +309,9 @@ func inferSubscriptionAuthType(kind, apiKey, accessToken string) string {
 		return subscriptionAuthTypeSubscription
 	case subscriptionKindMagpie:
 		return subscriptionAuthTypeAPIKey
+	}
+	if provider, ok := catalogProviderByID(kind); ok && (provider.AuthType == subscriptionAuthTypeSubscription || provider.AuthType == subscriptionAuthTypeAPIKey) {
+		return provider.AuthType
 	}
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
 		return subscriptionAuthTypeSubscription
@@ -286,33 +367,56 @@ func normalizeSubscriptionPlan(plan storedSubscriptionPlan) (storedSubscriptionP
 	}
 	out.APIKey = strings.TrimSpace(out.APIKey)
 	out.AccessToken = strings.TrimSpace(out.AccessToken)
+	out.AuthType = strings.ToLower(strings.TrimSpace(out.AuthType))
+	switch out.AuthType {
+	case "", subscriptionAuthTypeSubscription, subscriptionAuthTypeAPIKey:
+	default:
+		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: unsupported authType %q", out.ID, out.AuthType)
+	}
+	out.AuthPolicy = strings.ToLower(strings.TrimSpace(out.AuthPolicy))
+	if out.AuthPolicy == "" {
+		out.AuthPolicy = subscriptionDefaultAuthPolicy(out.Kind)
+	}
+	if !validSubscriptionAuthPolicy(out.AuthPolicy) {
+		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: unsupported authPolicy %q", out.ID, out.AuthPolicy)
+	}
+	if out.AuthPolicy == subscriptionAuthPolicyACPOnly && out.credential() != "" {
+		// An ACP only consumer subscription never stores a direct credential.
+		// The one exception is a person who explicitly overrides the plan with
+		// their own API key, which turns it into a direct_key plan; an OAuth
+		// token is always refused.
+		if out.AuthType == subscriptionAuthTypeAPIKey && out.APIKey != "" && out.AccessToken == "" {
+			out.AuthPolicy = subscriptionAuthPolicyDirectKey
+		} else {
+			return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: %s is ACP only, so sign in through an ACP agent instead of storing a direct credential", out.ID, out.Kind)
+		}
+	}
 	out.WireProtocol = strings.TrimSpace(out.WireProtocol)
+	if out.WireProtocol == "" {
+		out.WireProtocol = strings.TrimSpace(out.Protocol)
+	}
 	if out.WireProtocol == "" {
 		out.WireProtocol = subscriptionDefaultWireProtocol(out.Kind)
 	}
 	if !validWireProtocol(out.WireProtocol) {
 		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: unsupported wire protocol %q", out.ID, out.WireProtocol)
 	}
+	out.Protocol = out.WireProtocol
 	out.BaseURL = strings.TrimRight(strings.TrimSpace(out.BaseURL), "/")
 	if out.BaseURL == "" {
 		out.BaseURL = subscriptionDefaultBaseURL(out.Kind)
 	}
-	if out.BaseURL == "" {
+	if out.BaseURL == "" && out.AuthPolicy != subscriptionAuthPolicyACPOnly {
 		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: base url is required for %s", out.ID, out.Kind)
 	}
-	if !isAbsoluteHTTPURL(out.BaseURL) {
+	if out.BaseURL != "" && !isAbsoluteHTTPURL(out.BaseURL) {
 		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: base url %q must be an absolute http(s) url", out.ID, out.BaseURL)
 	}
-	if out.credential() == "" && out.Kind != subscriptionKindCustom {
+	if out.credential() == "" && out.Kind != subscriptionKindCustom && out.AuthPolicy != subscriptionAuthPolicyACPOnly {
 		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: apiKey or accessToken is required for %s", out.ID, out.Kind)
 	}
-	out.AuthType = strings.ToLower(strings.TrimSpace(out.AuthType))
-	switch out.AuthType {
-	case "":
+	if out.AuthType == "" {
 		out.AuthType = inferSubscriptionAuthType(out.Kind, out.APIKey, out.AccessToken)
-	case subscriptionAuthTypeSubscription, subscriptionAuthTypeAPIKey:
-	default:
-		return storedSubscriptionPlan{}, fmt.Errorf("subscription %q: unsupported authType %q", out.ID, out.AuthType)
 	}
 	out.DefaultModel = strings.TrimSpace(out.DefaultModel)
 
@@ -375,6 +479,9 @@ func subscriptionPlanInfo(plan storedSubscriptionPlan) client.SubscriptionPlanIn
 		Kind:              plan.Kind,
 		WireProtocol:      plan.wireProtocol(),
 		AuthType:          subscriptionAuthTypeOf(plan),
+		AuthPolicy:        subscriptionAuthPolicyOf(plan),
+		ZDR:               plan.ZDR,
+		Protocol:          plan.wireProtocol(),
 		BaseURL:           plan.BaseURL,
 		Models:            planModelInfos(plan),
 		Enabled:           plan.Enabled,
@@ -619,6 +726,14 @@ func subscriptionPlanFromUpsert(plans []storedSubscriptionPlan, id string, p cli
 	if value := strings.TrimSpace(p.WireProtocol); value != "" {
 		plan.WireProtocol = value
 	}
+	if value := strings.TrimSpace(p.Protocol); value != "" {
+		plan.WireProtocol = value
+		plan.Protocol = value
+	}
+	if value := strings.TrimSpace(p.AuthPolicy); value != "" {
+		plan.AuthPolicy = value
+	}
+	plan.ZDR = p.ZDR
 	if value := strings.TrimSpace(p.BaseURL); value != "" {
 		plan.BaseURL = value
 	}
@@ -953,6 +1068,11 @@ func applySubscriptionHeaders(header http.Header, plan storedSubscriptionPlan) {
 		}
 		header.Set(name, value)
 	}
+	// A zero data retention Command Code plan adds the header unless the plan
+	// already carries its own safety header, which is never overwritten.
+	if plan.Kind == subscriptionKindCommandCode && plan.ZDR && header.Get(commandCodeZDRHeader) == "" {
+		header.Set(commandCodeZDRHeader, "true")
+	}
 	credential := plan.credential()
 	if credential == "" {
 		return
@@ -1178,7 +1298,8 @@ func (f subscriptionFields) integer(keys ...string) int {
 	return parsed
 }
 
-// boolean returns the boolean value of the first key the object carries.
+// boolean returns the boolean value of the first key the object carries. A key
+// that is absent or is not a boolean reads as false.
 func (f subscriptionFields) boolean(keys ...string) bool {
 	value, ok := f.raw(keys...)
 	if !ok {
@@ -1470,6 +1591,8 @@ func parseSubscriptionPlanObject(raw json.RawMessage) (storedSubscriptionPlan, e
 		Name:         fields.text("name", "title", "label"),
 		Kind:         parseSubscriptionKind(fields.text("kind", "provider", "type")),
 		WireProtocol: parseSubscriptionWireProtocol(fields.text("wireProtocol", "protocol", "wire")),
+		AuthPolicy:   parseSubscriptionAuthPolicy(fields.text("authPolicy", "policy")),
+		ZDR:          fields.boolean("zdr", "zeroDataRetention", "zero_data_retention"),
 		BaseURL:      fields.text("baseUrl", "url", "endpoint"),
 		APIKey:       fields.text("apiKey", "key"),
 		AccessToken:  fields.text("accessToken", "token", "bearerToken"),
@@ -1512,10 +1635,29 @@ func parseSubscriptionWireProtocol(value string) string {
 		return ""
 	case "openai", "openaicompatible", "chatcompletions":
 		return wireProtocolOpenAI
+	case "openairesponses", "responses", "openairesponse":
+		return wireProtocolOpenAIResponses
 	case "anthropic", "claude", "messages":
 		return wireProtocolAnthropic
 	case "gemini", "google", "googlegemini":
 		return wireProtocolGemini
+	default:
+		return normalized
+	}
+}
+
+// parseSubscriptionAuthPolicy normalizes an auth policy name. An unknown name
+// is returned as is, so the plan validation refuses it.
+func parseSubscriptionAuthPolicy(value string) string {
+	switch normalized := normalizeSubscriptionKey(value); normalized {
+	case "":
+		return ""
+	case "directkey", "apikey", "key":
+		return subscriptionAuthPolicyDirectKey
+	case "oauthdirectandacp", "oauthdirectacp", "oauthandacp", "directandacp", "oauth":
+		return subscriptionAuthPolicyOAuthDirectACP
+	case "acponly", "acp":
+		return subscriptionAuthPolicyACPOnly
 	default:
 		return normalized
 	}

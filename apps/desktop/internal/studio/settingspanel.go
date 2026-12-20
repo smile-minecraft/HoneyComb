@@ -96,7 +96,7 @@ func (m *Model) settingsTabRow() {
 			id, label := page.ID, page.Label
 			m.pill(label, func() bool { return m.settingsTab.Get() == id }, func() {
 				m.settingsTab.Set(id)
-				if id == settingsTabSubscriptions || id == settingsTabAPIKeys || id == settingsTabAgents {
+				if id == settingsTabSubscriptions || id == settingsTabAPIKeys || id == settingsTabAgents || id == settingsTabBackground {
 					m.refreshRegistry()
 				}
 			}).Label("Open the " + label + " settings page")
@@ -334,6 +334,20 @@ func (m *Model) settingsSubscriptionsPage() {
 				}).Label("Use the " + title + " vendor")
 			}
 		})
+		ui.Dynamic(func() {
+			if subscriptionVendorByID(m.registry.subVendor.Get()).Kind != "openkodo" {
+				return
+			}
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, option := range openKodoProtocols {
+					protocol := option
+					m.pill(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
+						m.registry.subProtocol.Set(protocol)
+					}).Label("Use the " + protocol + " protocol for OpenKodo")
+				}
+			})
+			m.settingsHint("OpenKodo speaks openai-responses (recommended), openai and anthropic. Pick the protocol your deployment serves.")
+		})
 		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (blank uses the vendor default)").
 			Label("Subscription base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.subToken).Placeholder("Token").
@@ -353,6 +367,7 @@ func (m *Model) settingsSubscriptionsPage() {
 			}).Label("Discover the models of every plan")
 		})
 		m.settingsHint("A subscription is a coding plan you pay for: OpenCode Go, Command Code, OpenKodo or Copilot. Pick the plan, paste the token it issued, and leave the base URL blank to use its own endpoint.")
+		m.authPolicyLegend()
 	})
 	m.settingsHeading("Paste a subscription document")
 	m.settingsCard("Subscription document", func() {
@@ -425,6 +440,7 @@ func (m *Model) settingsAPIKeysPage() {
 			}).Label("Discover the models of every plan")
 		})
 		m.settingsHint("An API key plan is stored under its own plan id, so it can sit beside a subscription for the same vendor. Magpie is a gateway: pick it and enter the gateway base URL and the key it issued.")
+		m.authPolicyLegend()
 	})
 	m.settingsNotice()
 	m.settingsHeading("WorkBee model")
@@ -489,12 +505,29 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 			if id == "" {
 				continue
 			}
-			row := ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center)).Children(func() {
+			row := ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(planTitle(plan)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(authPolicyLabel(plan)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				if plan.CredentialPreview != "" {
 					ui.Text(plan.CredentialPreview).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				}
 				ui.Text(plan.Kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				if strings.ToLower(strings.TrimSpace(plan.Kind)) == "commandcode" {
+					zdr := "ZDR off"
+					action := "Turn ZDR on"
+					if plan.ZDR {
+						zdr = "ZDR on"
+						action = "Turn ZDR off"
+					}
+					ui.Text(zdr).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					m.pill(zdr, func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
+				}
+				for _, option := range openKodoProtocolOptions(plan) {
+					protocol := option
+					m.pill(protocol, func() bool { return plan.ResolvedProtocol() == protocol }, func() {
+						m.setPlanProtocol(plan, protocol)
+					}).Label("Use the " + protocol + " protocol for " + id)
+				}
 				m.pill("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
@@ -528,6 +561,7 @@ func (m *Model) settingsAgentsPage() {
 	})
 	m.settingsHeading("ACP agents")
 	m.settingsCard("Agent inventory", func() {
+		m.authPolicyLegend()
 		ui.Dynamic(func() { m.agentRows() })
 	})
 	m.settingsHeading("ACP registry")
@@ -670,6 +704,14 @@ func (m *Model) settingsBackgroundPage() {
 		for _, plugin := range plugins {
 			m.localPluginRow(plugin)
 		}
+	})
+	m.settingsHeading("Magpie Gateway")
+	m.settingsCard("Magpie gateway", func() {
+		ui.Dynamic(func() { m.magpieStatusSection() })
+	})
+	m.settingsHeading("CC Switch")
+	m.settingsCard("CC Switch", func() {
+		ui.Dynamic(func() { m.ccswitchSection() })
 	})
 	m.settingsHeading("Data source")
 	ui.Text(m.ModeDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
