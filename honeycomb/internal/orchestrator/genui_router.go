@@ -124,8 +124,8 @@ type AuditRecord struct {
 	// Actor is the trusted actor that dispatched the action.
 	Actor string
 	// Outcome names what the router did: "approved", "rejected", "navigate",
-	// "approval_refused", "approval_unknown_card", "approval_denied",
-	// "approval_card_mismatch", "approval_<decision>_failed",
+	// "approval_refused", "approval_unknown_card", "approval_not_pending",
+	// "approval_card_mismatch", "approval_aborted", "approval_<decision>_failed",
 	// "agent_reply_queued", "agent_reply_delivered", "agent_reply_error",
 	// "agent_reply_denied" or "agent_reply_session_inactive".
 	Outcome string
@@ -327,6 +327,13 @@ func (r *SessionActionRouter) routeAgentReply(ctx context.Context, event protoco
 // retired because every boot names its cards differently — the decision is
 // refused with a message that says so, because the runtime must not record an
 // approval nothing applied.
+//
+// Known gap: the runtime records the decision as soon as this method answers
+// queued. If the approval worker then fails (kill switch, shutdown, timeout or
+// a supervisor error), the terminal genui.action.resolved and the audit record
+// carry the failure, but the stored artifact still shows the decision and the
+// user cannot retry it. Withdrawing a queued decision needs a runtime API and
+// is tracked as follow-up work; queued does not mean the approval took effect.
 func (r *SessionActionRouter) routeApprovalDecision(_ context.Context, event protocol.UIActionEvent, artifact protocol.UIArtifact) (protocol.UIActionAck, error) {
 	ack := protocol.UIActionAck{RequestID: event.RequestID}
 	props, decision, err := readApprovalDecision(artifact, event)
