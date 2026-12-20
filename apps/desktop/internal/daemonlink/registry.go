@@ -134,8 +134,9 @@ func (l *Link) ACPRemoveCustom(ctx context.Context, id string) error {
 }
 
 // Auth types a subscription plan or model may carry. A subscription is a
-// token plan or gateway credential (Magpie, GitHub Copilot or an imported
-// subscription document); an API key plan carries a direct vendor key.
+// scheme token plan (OpenCode Go, Command Code, OpenKodo or GitHub Copilot);
+// an API key plan carries a direct vendor key or the key a gateway such as
+// Magpie is addressed with.
 const (
 	AuthTypeSubscription = "subscription"
 	AuthTypeAPIKey       = "api_key"
@@ -185,8 +186,9 @@ func (s SubscriptionModel) Title() string {
 
 // ResolvedAuthType reports the plan's subscription-or-API-key classification.
 // A daemon that predates the authType field sends none, so the classification
-// is inferred the way the daemon infers it: Magpie and Copilot plans and
-// access-token-only plans are subscriptions, every other kind is an API key.
+// is inferred the way the daemon infers it: the coding scheme kinds (Copilot,
+// OpenCode Go, Command Code and OpenKodo) and access-token-only plans are
+// subscriptions, while a Magpie gateway and every other kind are API keys.
 func (p SubscriptionPlan) ResolvedAuthType() string {
 	return resolvedSubscriptionAuthType(p.AuthType, p.Kind, p.APIKey, p.AccessToken)
 }
@@ -218,15 +220,21 @@ func (s SubscriptionModel) IsSubscription() bool {
 }
 
 // resolvedSubscriptionAuthType returns the explicit auth type when it is a
-// valid one and the inferred classification otherwise.
+// valid one and the inferred classification otherwise. The inferred rules match
+// the daemon: Copilot, OpenCode Go, Command Code and OpenKodo are scheme
+// subscriptions, a Magpie gateway is an API gateway addressed with an API key,
+// and any other kind is a subscription only when it carries nothing but an
+// access token.
 func resolvedSubscriptionAuthType(authType, kind, apiKey, accessToken string) string {
 	switch value := strings.ToLower(strings.TrimSpace(authType)); value {
 	case AuthTypeSubscription, AuthTypeAPIKey:
 		return value
 	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "magpie", "copilot":
+	case "copilot", "opencodego", "commandcode", "openkodo":
 		return AuthTypeSubscription
+	case "magpie":
+		return AuthTypeAPIKey
 	}
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
 		return AuthTypeSubscription

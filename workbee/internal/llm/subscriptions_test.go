@@ -34,6 +34,9 @@ func TestSubscriptionPlanValidate(t *testing.T) {
 		{ID: "openrouter-main", Kind: SubscriptionOpenRouter, AccessToken: "or"},
 		{ID: "deepseek-main", Kind: SubscriptionDeepSeek, APIKey: "ds"},
 		{ID: "copilot-main", Kind: SubscriptionCopilot, AccessToken: "gho"},
+		{ID: "opencode-go-main", Kind: SubscriptionOpenCodeGo, APIKey: "oc-token"},
+		{ID: "command-code-main", Kind: SubscriptionCommandCode, APIKey: "cc-token"},
+		{ID: "openkodo-main", Kind: SubscriptionOpenKodo, AccessToken: "ok-token"},
 		{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "magpie"},
 		{ID: "custom-local", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:8080/v1"},
 	}
@@ -601,6 +604,50 @@ func TestSubscriptionCatalogImportJSON(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "coding scheme subscriptions",
+			document: `[
+				{"id": "opencode-go", "kind": "opencode-go", "apiKey": "oc-token", "models": ["grok-code"]},
+				{"id": "command-code", "kind": "commandcode-plan", "apiKey": "cc-token", "models": ["command-code-1"]},
+				{"id": "openkodo", "kind": "open-kodo", "apiKey": "ok-token", "models": ["kodo-1"]}
+			]`,
+			check: func(t *testing.T, catalog *SubscriptionCatalog, imported []SubscriptionPlan) {
+				if len(imported) != 3 {
+					t.Fatalf("imported = %d plans, want 3", len(imported))
+				}
+				for _, testCase := range []struct {
+					planID   string
+					wantKind SubscriptionKind
+					wantURL  string
+					modelID  string
+				}{
+					{"opencode-go", SubscriptionOpenCodeGo, defaultOpenCodeGoBaseURL, "grok-code"},
+					{"command-code", SubscriptionCommandCode, defaultCommandCodeBaseURL, "command-code-1"},
+					{"openkodo", SubscriptionOpenKodo, defaultOpenKodoBaseURL, "kodo-1"},
+				} {
+					plan, ok := catalog.Plan(testCase.planID)
+					if !ok {
+						t.Fatalf("imported plan %q not found", testCase.planID)
+					}
+					if plan.Kind != testCase.wantKind || plan.WireProtocol != ProviderOpenAI {
+						t.Errorf("plan %q = %q/%q, want the scheme kind on the OpenAI protocol", testCase.planID, plan.Kind, plan.WireProtocol)
+					}
+					if plan.BaseURL != testCase.wantURL {
+						t.Errorf("plan %q BaseURL = %q, want %q", testCase.planID, plan.BaseURL, testCase.wantURL)
+					}
+					if plan.AuthType != AuthTypeSubscription {
+						t.Errorf("plan %q AuthType = %q, want %q", testCase.planID, plan.AuthType, AuthTypeSubscription)
+					}
+					_, opts, err := catalog.ResolveModel(testCase.modelID)
+					if err != nil {
+						t.Fatalf("ResolveModel(%q): %v", testCase.modelID, err)
+					}
+					if opts.BaseURL != testCase.wantURL || opts.Provider != ProviderOpenAI {
+						t.Errorf("ResolveModel(%q) = %q/%q, want %q/%q", testCase.modelID, opts.BaseURL, opts.Provider, testCase.wantURL, ProviderOpenAI)
+					}
+				}
+			},
+		},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1094,8 +1141,12 @@ func TestSubscriptionPlanAuthType(t *testing.T) {
 		{"openrouter api key", SubscriptionPlan{ID: "openrouter-main", Kind: SubscriptionOpenRouter, APIKey: "or-key"}, AuthTypeAPIKey},
 		{"deepseek api key", SubscriptionPlan{ID: "deepseek-main", Kind: SubscriptionDeepSeek, APIKey: "ds-key"}, AuthTypeAPIKey},
 		{"custom api key", SubscriptionPlan{ID: "custom-local", Kind: SubscriptionCustom, BaseURL: "http://127.0.0.1:8080/v1", APIKey: "local-key"}, AuthTypeAPIKey},
-		{"magpie gateway", SubscriptionPlan{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "magpie-key"}, AuthTypeSubscription},
+		{"magpie gateway", SubscriptionPlan{ID: "magpie-main", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "magpie-key"}, AuthTypeAPIKey},
+		{"magpie gateway with only a token", SubscriptionPlan{ID: "magpie-token", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", AccessToken: "gw-token"}, AuthTypeAPIKey},
 		{"copilot token", SubscriptionPlan{ID: "copilot-main", Kind: SubscriptionCopilot, AccessToken: "gho-test"}, AuthTypeSubscription},
+		{"opencode go plan", SubscriptionPlan{ID: "opencode-go-main", Kind: SubscriptionOpenCodeGo, APIKey: "oc-token"}, AuthTypeSubscription},
+		{"command code plan", SubscriptionPlan{ID: "command-code-main", Kind: SubscriptionCommandCode, APIKey: "cc-token"}, AuthTypeSubscription},
+		{"openkodo plan", SubscriptionPlan{ID: "openkodo-main", Kind: SubscriptionOpenKodo, AccessToken: "ok-token"}, AuthTypeSubscription},
 		{"access token only", SubscriptionPlan{ID: "token-plan", Kind: SubscriptionOpenAI, AccessToken: "token"}, AuthTypeSubscription},
 		{"explicit subscription beats kind", SubscriptionPlan{ID: "openai-plan", Kind: SubscriptionOpenAI, APIKey: "sk-test", AuthType: AuthTypeSubscription}, AuthTypeSubscription},
 		{"explicit api key is normalized", SubscriptionPlan{ID: "magpie-key", Kind: SubscriptionMagpie, BaseURL: "https://magpie.example/v1", APIKey: "k", AuthType: SubscriptionAuthType(" API_KEY ")}, AuthTypeAPIKey},
@@ -1133,7 +1184,8 @@ func TestSubscriptionPlanAuthType(t *testing.T) {
 
 // TestSubscriptionCatalogImportJSONAuthType pins the auth type spellings an
 // imported document may carry (authType, auth_type and category), the Magpie
-// default, and inference for documents that name none.
+// gateway default, which is an API key, and inference for documents that name
+// none.
 func TestSubscriptionCatalogImportJSONAuthType(t *testing.T) {
 	t.Parallel()
 
@@ -1147,7 +1199,8 @@ func TestSubscriptionCatalogImportJSONAuthType(t *testing.T) {
 		{"auth_type spelling", `{"id":"token-plan","kind":"openai","accessToken":"tok","auth_type":"subscription","models":["gpt-4o"]}`, "token-plan", AuthTypeSubscription},
 		{"category field", `{"id":"cat-plan","kind":"anthropic","apiKey":"sk","category":"subscription","models":["claude-sonnet"]}`, "cat-plan", AuthTypeSubscription},
 		{"no auth type infers api key", `{"id":"openai-legacy","kind":"openai","apiKey":"sk","models":["gpt-4o"]}`, "openai-legacy", AuthTypeAPIKey},
-		{"magpie config defaults subscription", `{"baseUrl":"https://magpie.example/v1","apiKey":"k","models":["group/auto"]}`, "", AuthTypeSubscription},
+		{"magpie config defaults api key", `{"baseUrl":"https://magpie.example/v1","apiKey":"k","models":["group/auto"]}`, "", AuthTypeAPIKey},
+		{"magpie config with only a token defaults api key", `{"baseUrl":"https://magpie.example/v1","accessToken":"gw-token","models":["group/auto"]}`, "", AuthTypeAPIKey},
 		{"magpie config explicit auth type", `{"id":"magpie-key","baseUrl":"https://magpie.example/v1","apiKey":"k","authType":"api_key","models":["group/auto"]}`, "magpie-key", AuthTypeAPIKey},
 	}
 	for _, tc := range cases {
@@ -1203,5 +1256,57 @@ func TestSubscriptionCatalogDiscoverModelsCarriesAuthType(t *testing.T) {
 	}
 	if len(discovered) != 1 || discovered[0].AuthType != AuthTypeAPIKey {
 		t.Fatalf("discovered = %+v, want the single model classified api_key", discovered)
+	}
+}
+
+// TestSubscriptionSchemeKindDefaults pins the three coding scheme vendors:
+// each defaults to the OpenAI wire protocol on its own endpoint, validates
+// without a declared endpoint, classifies as a subscription, and is reachable
+// through the spellings people write for it.
+func TestSubscriptionSchemeKindDefaults(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		kind    SubscriptionKind
+		baseURL string
+		aliases []string
+	}{
+		{"OpenCode Go", SubscriptionOpenCodeGo, "https://opencode.ai/inference/go/openai/v1", []string{"opencodego", "opencode-go", "open-code", "OpenCode Go"}},
+		{"Command Code", SubscriptionCommandCode, "https://api.commandcode.ai/provider/v1", []string{"commandcode", "command-code", "commandcode-plan"}},
+		{"OpenKodo", SubscriptionOpenKodo, "https://api.openkodo.dev/v1", []string{"openkodo", "open-kodo", "Open Kodo"}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			if !testCase.kind.valid() {
+				t.Fatalf("kind %q is not a supported subscription kind", testCase.kind)
+			}
+			if got := testCase.kind.wireProtocol(); got != ProviderOpenAI {
+				t.Errorf("wireProtocol = %q, want %q", got, ProviderOpenAI)
+			}
+			if got := testCase.kind.baseURL(); got != testCase.baseURL {
+				t.Errorf("baseURL = %q, want %q", got, testCase.baseURL)
+			}
+			plan := SubscriptionPlan{ID: "plan-" + string(testCase.kind), Kind: testCase.kind, APIKey: "plan-token"}
+			normalized, err := plan.normalized()
+			if err != nil {
+				t.Fatalf("normalized() = %v, want the plan valid", err)
+			}
+			if normalized.BaseURL != testCase.baseURL || normalized.WireProtocol != ProviderOpenAI {
+				t.Errorf("normalized plan = %q/%q, want the %s default endpoint on the OpenAI protocol", normalized.BaseURL, normalized.WireProtocol, testCase.name)
+			}
+			if normalized.AuthType != AuthTypeSubscription {
+				t.Errorf("normalized AuthType = %q, want %q", normalized.AuthType, AuthTypeSubscription)
+			}
+			if got := inferSubscriptionAuthType(testCase.kind, "plan-token", "plan-token"); got != AuthTypeSubscription {
+				t.Errorf("inferSubscriptionAuthType(%q) = %q, want %q", testCase.kind, got, AuthTypeSubscription)
+			}
+			for _, alias := range testCase.aliases {
+				if got := parseSubscriptionKind(alias); got != testCase.kind {
+					t.Errorf("parseSubscriptionKind(%q) = %q, want %q", alias, got, testCase.kind)
+				}
+			}
+		})
 	}
 }

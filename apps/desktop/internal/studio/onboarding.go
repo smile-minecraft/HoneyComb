@@ -240,6 +240,7 @@ func (m *Model) wizardSubscriptionsStep() {
 				})
 			}).Label("Discover the models of every plan")
 		})
+		m.settingsHint("A subscription is a coding plan you pay for: OpenCode Go, Command Code, OpenKodo or Copilot. Pick the plan, paste the token it issued, and leave the base URL blank to use its own endpoint.")
 	})
 	m.settingsHeading("API Keys")
 	m.settingsCard("Save an API key", func() {
@@ -268,6 +269,7 @@ func (m *Model) wizardSubscriptionsStep() {
 				})
 			}).Label("Discover models for the API key")
 		})
+		m.settingsHint("Magpie is an API gateway: pick it, then enter the gateway base URL and the key it issued. Every API key is stored under its own plan id.")
 	})
 	m.settingsNotice()
 	m.settingsCard("WorkBee model", func() {

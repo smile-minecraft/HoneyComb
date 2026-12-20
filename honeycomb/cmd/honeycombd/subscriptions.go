@@ -36,12 +36,17 @@ const (
 	subscriptionKindOpenRouter = "openrouter"
 	subscriptionKindDeepSeek   = "deepseek"
 	subscriptionKindCopilot    = "copilot"
-	subscriptionKindCustom     = "custom"
+	// The coding scheme subscriptions: OpenCode Go, Command Code and OpenKodo.
+	subscriptionKindOpenCodeGo  = "opencodego"
+	subscriptionKindCommandCode = "commandcode"
+	subscriptionKindOpenKodo    = "openkodo"
+	subscriptionKindCustom      = "custom"
 )
 
-// Subscription auth types honeycombd stores. A plan is either a subscription
-// or gateway credential or a direct vendor API key; plans persisted before
-// this classification existed carry no authType and are classified by kind.
+// Subscription auth types honeycombd stores. A plan is either a scheme
+// subscription credential or a direct vendor or gateway API key (a Magpie
+// gateway is addressed with its API key); plans persisted before this
+// classification existed carry no authType and are classified by kind.
 const (
 	subscriptionAuthTypeSubscription = "subscription"
 	subscriptionAuthTypeAPIKey       = "api_key"
@@ -63,6 +68,11 @@ const (
 	subscriptionOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 	subscriptionDeepSeekBaseURL   = "https://api.deepseek.com/v1"
 	subscriptionCopilotBaseURL    = "https://api.githubcopilot.com"
+
+	// Endpoints of the coding scheme subscriptions.
+	subscriptionOpenCodeGoBaseURL  = "https://opencode.ai/inference/go/openai/v1"
+	subscriptionCommandCodeBaseURL = "https://api.commandcode.ai/provider/v1"
+	subscriptionOpenKodoBaseURL    = "https://api.openkodo.dev/v1"
 )
 
 // subscriptionModelGroupPrefix is the Magpie convention that marks a model which
@@ -151,7 +161,8 @@ func cloneStoredPlans(in []storedSubscriptionPlan) []storedSubscriptionPlan {
 func validSubscriptionKind(kind string) bool {
 	switch kind {
 	case subscriptionKindMagpie, subscriptionKindOpenAI, subscriptionKindAnthropic, subscriptionKindGemini,
-		subscriptionKindOpenRouter, subscriptionKindDeepSeek, subscriptionKindCopilot, subscriptionKindCustom:
+		subscriptionKindOpenRouter, subscriptionKindDeepSeek, subscriptionKindCopilot, subscriptionKindOpenCodeGo,
+		subscriptionKindCommandCode, subscriptionKindOpenKodo, subscriptionKindCustom:
 		return true
 	default:
 		return false
@@ -187,6 +198,12 @@ func subscriptionDefaultBaseURL(kind string) string {
 		return subscriptionDeepSeekBaseURL
 	case subscriptionKindCopilot:
 		return subscriptionCopilotBaseURL
+	case subscriptionKindOpenCodeGo:
+		return subscriptionOpenCodeGoBaseURL
+	case subscriptionKindCommandCode:
+		return subscriptionCommandCodeBaseURL
+	case subscriptionKindOpenKodo:
+		return subscriptionOpenKodoBaseURL
 	default:
 		return ""
 	}
@@ -202,12 +219,18 @@ func validWireProtocol(protocol string) bool {
 	}
 }
 
-// inferSubscriptionAuthType classifies a plan that names no auth type: Magpie
-// and Copilot are subscriptions, as is any plan carrying only an access
-// token; every other kind carries a direct vendor API key.
+// inferSubscriptionAuthType classifies a plan that names no auth type: the
+// coding scheme kinds (Copilot, OpenCode Go, Command Code and OpenKodo) are
+// subscriptions, as is any plan carrying only an access token. A Magpie
+// gateway is addressed with an API key, so it is an API key plan even when the
+// document carries only an access token; every other kind carries a direct
+// vendor API key.
 func inferSubscriptionAuthType(kind, apiKey, accessToken string) string {
-	if kind == subscriptionKindMagpie || kind == subscriptionKindCopilot {
+	switch kind {
+	case subscriptionKindCopilot, subscriptionKindOpenCodeGo, subscriptionKindCommandCode, subscriptionKindOpenKodo:
 		return subscriptionAuthTypeSubscription
+	case subscriptionKindMagpie:
+		return subscriptionAuthTypeAPIKey
 	}
 	if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(accessToken) != "" {
 		return subscriptionAuthTypeSubscription
@@ -1395,7 +1418,9 @@ func parseMagpieDocument(fields subscriptionFields) (storedSubscriptionPlan, err
 	baseURL := fields.text("baseUrl", "url", "endpoint", "gateway")
 	authType := strings.ToLower(strings.TrimSpace(fields.text("authType", "auth_type", "category")))
 	if authType == "" {
-		authType = subscriptionAuthTypeSubscription
+		// A Magpie configuration carries the gateway API key, so a document
+		// that names no auth type is an API key plan.
+		authType = subscriptionAuthTypeAPIKey
 	}
 	plan := storedSubscriptionPlan{
 		ID:           fields.text("id", "planId"),
@@ -1468,6 +1493,12 @@ func parseSubscriptionKind(value string) string {
 		return subscriptionKindGemini
 	case "github", "githubcopilot":
 		return subscriptionKindCopilot
+	case "opencode", "opencodego":
+		return subscriptionKindOpenCodeGo
+	case "commandcode", "commandcodeplan":
+		return subscriptionKindCommandCode
+	case "openkodo":
+		return subscriptionKindOpenKodo
 	default:
 		return normalized
 	}

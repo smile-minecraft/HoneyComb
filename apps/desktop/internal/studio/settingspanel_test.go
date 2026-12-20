@@ -1,12 +1,17 @@
 package studio
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
 )
 
 // revealScrolls the page inside the panel until the element labeled name is on
@@ -142,14 +147,38 @@ func TestBackgroundRunSwitchPersists(t *testing.T) {
 }
 
 // TestSubscriptionAndAPIKeyVendorsAreSeparate pins the two vendor lists: the
-// subscriptions form offers the subscription and gateway vendors only, and
-// the API keys form offers the direct vendor API key providers.
+// subscriptions form offers the scheme subscriptions only (OpenCode Go, Command
+// Code, OpenKodo and Copilot), and the API keys form offers the direct vendor
+// API keys plus the Magpie gateway, which is addressed with an API key.
 func TestSubscriptionAndAPIKeyVendorsAreSeparate(t *testing.T) {
-	if got := vendorIDs(subscriptionVendors); got != "magpie,copilot" {
-		t.Errorf("subscription vendors = %q, want magpie,copilot", got)
+	if got := vendorIDs(subscriptionVendors); got != "opencode-go,command-code,openkodo,copilot" {
+		t.Errorf("subscription vendors = %q, want opencode-go,command-code,openkodo,copilot", got)
 	}
-	if got := vendorIDs(apiKeyVendors); got != "openai,anthropic,gemini,openrouter,deepseek,custom" {
-		t.Errorf("api key vendors = %q, want openai,anthropic,gemini,openrouter,deepseek,custom", got)
+	if got := vendorIDs(apiKeyVendors); got != "openai,anthropic,gemini,openrouter,deepseek,magpie,custom" {
+		t.Errorf("api key vendors = %q, want openai,anthropic,gemini,openrouter,deepseek,magpie,custom", got)
+	}
+	if got := apiKeyVendors[0].ID; got != "openai" {
+		t.Errorf("first api key vendor = %q, want openai as the default sub tab", got)
+	}
+	for _, want := range []struct {
+		id    string
+		kind  string
+		proto string
+		url   string
+	}{
+		{"opencode-go", "opencodego", "openai", "https://opencode.ai/inference/go/openai/v1"},
+		{"command-code", "commandcode", "openai", "https://api.commandcode.ai/provider/v1"},
+		{"openkodo", "openkodo", "openai", "https://api.openkodo.dev/v1"},
+		{"copilot", "copilot", "openai", ""},
+	} {
+		vendor := subscriptionVendorByID(want.id)
+		if vendor.ID != want.id || vendor.Kind != want.kind || vendor.WireProtocol != want.proto || vendor.BaseURL != want.url {
+			t.Errorf("subscription vendor %q = %+v, want kind %q on %q at %q", want.id, vendor, want.kind, want.proto, want.url)
+		}
+	}
+	magpie := apiKeyVendorByID("magpie")
+	if magpie.Kind != "magpie" || magpie.WireProtocol != "openai" || magpie.BaseURL != "" {
+		t.Errorf("magpie vendor = %+v, want the magpie gateway on the OpenAI protocol without a default endpoint", magpie)
 	}
 	if got := authTypeLabel(daemonlink.AuthTypeSubscription); got != "Subscription" {
 		t.Errorf("subscription auth type label = %q, want Subscription", got)
@@ -174,8 +203,8 @@ func vendorIDs(vendors []subscriptionVendor) string {
 func TestSubscriptionAndAPIKeyFormsAreIndependent(t *testing.T) {
 	model, _ := newTestWindow(t)
 
-	if got := model.registry.subVendor.Peek(); got != "magpie" {
-		t.Fatalf("subscriptions form vendor = %q, want magpie", got)
+	if got := model.registry.subVendor.Peek(); got != "opencode-go" {
+		t.Fatalf("subscriptions form vendor = %q, want opencode-go", got)
 	}
 	if got := model.registry.keyVendor.Peek(); got != "openai" {
 		t.Fatalf("API keys form vendor = %q, want openai", got)
@@ -210,14 +239,15 @@ func TestSubscriptionAndAPIKeyFormsAreIndependent(t *testing.T) {
 	model.registry.plans.Set([]daemonlink.SubscriptionPlan{
 		{ID: "magpie-main", Kind: "magpie"},
 		{ID: "openai-subscription", Kind: "openai", AuthType: daemonlink.AuthTypeSubscription},
+		{ID: "opencode-go", Kind: "opencodego"},
 		{ID: "openai-legacy", Kind: "openai"},
 		{ID: "openai-api-key", Kind: "openai", AuthType: daemonlink.AuthTypeAPIKey},
 	})
-	if got := planIDs(model.subscriptionPlans()); got != "magpie-main,openai-subscription" {
-		t.Errorf("subscription plans = %q, want magpie-main,openai-subscription", got)
+	if got := planIDs(model.subscriptionPlans()); got != "openai-subscription,opencode-go" {
+		t.Errorf("subscription plans = %q, want openai-subscription,opencode-go", got)
 	}
-	if got := planIDs(model.apiKeyPlans()); got != "openai-legacy,openai-api-key" {
-		t.Errorf("api key plans = %q, want openai-legacy,openai-api-key", got)
+	if got := planIDs(model.apiKeyPlans()); got != "magpie-main,openai-legacy,openai-api-key" {
+		t.Errorf("api key plans = %q, want magpie-main,openai-legacy,openai-api-key", got)
 	}
 }
 
@@ -238,5 +268,120 @@ func TestAPIKeyPanelReportsAMissingDaemon(t *testing.T) {
 	press(t, tt, "Save the API key")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Fatalf("save notice = %q, want the not connected explanation", got)
+	}
+}
+
+// liveRegistryModel connects a Studio window to a real honeycombd so the
+// subscription and API key forms can be driven end to end.
+func liveRegistryModel(t *testing.T) (*Model, *ui.Tester) {
+	t.Helper()
+	daemon := daemontest.Start(t)
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: daemon.Socket}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = link.Close() })
+	model, tt := newTestWindow(t)
+	model.mode = ModeLive
+	model.live.link = link
+	return model, tt
+}
+
+// gatewayModelServer serves the OpenAI model list a subscription or gateway
+// endpoint exposes, so discovery runs without reaching the network.
+func gatewayModelServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"gpt-4o-mini"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// TestMagpieIsSavedAsAnAPIKeyPlan proves a Magpie gateway belongs in the API
+// keys form: the form refuses to store a plan without the gateway base URL it
+// has no default for, and the stored plan is magpie-api-key classified api_key.
+func TestMagpieIsSavedAsAnAPIKeyPlan(t *testing.T) {
+	model, _ := liveRegistryModel(t)
+	server := gatewayModelServer(t)
+
+	model.registry.keyVendor.Set("magpie")
+	model.registry.apiKey.Set("magpie-gateway-key")
+	model.saveAPIKey()
+	if got := model.registry.notice.Peek(); got != "Enter the base URL for Magpie first." {
+		t.Fatalf("save notice = %q, want the Magpie base URL request", got)
+	}
+	if got := model.apiKeyPlans(); len(got) != 0 {
+		t.Fatalf("api key plans = %+v, want none while the gateway URL is empty", got)
+	}
+
+	model.registry.keyBaseURL.Set(server.URL + "/v1")
+	model.saveAPIKey()
+	plans := model.apiKeyPlans()
+	if len(plans) != 1 || plans[0].ID != "magpie-api-key" {
+		t.Fatalf("api key plans = %+v, want the magpie-api-key plan", plans)
+	}
+	if plans[0].Kind != "magpie" || plans[0].WireProtocol != "openai" || plans[0].BaseURL != server.URL+"/v1" {
+		t.Errorf("magpie plan = %+v, want the gateway on the OpenAI protocol at the entered URL", plans[0])
+	}
+	if got := plans[0].ResolvedAuthType(); got != daemonlink.AuthTypeAPIKey {
+		t.Errorf("magpie plan classification = %q, want %q", got, daemonlink.AuthTypeAPIKey)
+	}
+	if got := model.subscriptionPlans(); len(got) != 0 {
+		t.Errorf("subscription plans = %+v, want the Magpie gateway out of the subscriptions list", got)
+	}
+	if got := model.registry.apiKey.Peek(); got != "" {
+		t.Errorf("API key field = %q, want it cleared after the save", got)
+	}
+	models := model.registry.models.Peek()
+	if len(models) != 1 {
+		t.Fatalf("models = %+v, want the discovered gateway model", models)
+	}
+	if got := authTypeLabel(models[0].ResolvedAuthType()); got != "API Key" {
+		t.Errorf("model row label = %q, want %q for a Magpie gateway model", got, "API Key")
+	}
+}
+
+// TestOpenCodeGoIsSavedAsASubscriptionPlan proves the OpenCode Go vendor fills
+// its own kind, wire protocol and endpoint and stores the plan token as the
+// API key of a scheme subscription.
+func TestOpenCodeGoIsSavedAsASubscriptionPlan(t *testing.T) {
+	model, _ := liveRegistryModel(t)
+	server := gatewayModelServer(t)
+
+	if got := model.registry.subVendor.Peek(); got != "opencode-go" {
+		t.Fatalf("subscriptions form vendor = %q, want opencode-go", got)
+	}
+	model.registry.subBaseURL.Set(server.URL + "/v1")
+	model.registry.subToken.Set("opencode-go-token")
+	model.importSubscription()
+
+	plans := model.subscriptionPlans()
+	if len(plans) != 1 || plans[0].ID != "opencode-go" {
+		t.Fatalf("subscription plans = %+v, want the opencode-go plan", plans)
+	}
+	if plans[0].Kind != "opencodego" || plans[0].WireProtocol != "openai" {
+		t.Errorf("plan = %q/%q, want the opencodego kind on the OpenAI protocol", plans[0].Kind, plans[0].WireProtocol)
+	}
+	if got := plans[0].ResolvedAuthType(); got != daemonlink.AuthTypeSubscription {
+		t.Errorf("plan classification = %q, want %q", got, daemonlink.AuthTypeSubscription)
+	}
+	if got := model.apiKeyPlans(); len(got) != 0 {
+		t.Errorf("api key plans = %+v, want the scheme plan out of the API keys list", got)
+	}
+	if got := model.registry.subToken.Peek(); got != "" {
+		t.Errorf("subscription token field = %q, want it cleared after the save", got)
+	}
+	models := model.registry.models.Peek()
+	if len(models) != 1 || models[0].ResolvedAuthType() != daemonlink.AuthTypeSubscription {
+		t.Fatalf("models = %+v, want the discovered model classified subscription", models)
+	}
+	if got := authTypeLabel(models[0].ResolvedAuthType()); got != "Subscription" {
+		t.Errorf("model row label = %q, want %q for a scheme subscription model", got, "Subscription")
 	}
 }

@@ -355,8 +355,12 @@ func TestSubscriptionPlanAuthTypeDecoding(t *testing.T) {
 		{"explicit subscription", `{"id":"openai-sub","kind":"openai","authType":"subscription"}`, daemonlink.AuthTypeSubscription},
 		{"explicit api key", `{"id":"openai-api-key","kind":"openai","authType":"api_key"}`, daemonlink.AuthTypeAPIKey},
 		{"auth_type spelling", `{"id":"openai-key","kind":"openai","auth_type":"api_key"}`, daemonlink.AuthTypeAPIKey},
-		{"legacy magpie infers subscription", `{"id":"magpie-main","kind":"magpie"}`, daemonlink.AuthTypeSubscription},
+		{"legacy magpie infers api key", `{"id":"magpie-main","kind":"magpie"}`, daemonlink.AuthTypeAPIKey},
+		{"legacy magpie access token infers api key", `{"id":"magpie-token","kind":"magpie","accessToken":"gw-token"}`, daemonlink.AuthTypeAPIKey},
 		{"legacy copilot infers subscription", `{"id":"copilot-main","kind":"copilot"}`, daemonlink.AuthTypeSubscription},
+		{"legacy opencode go infers subscription", `{"id":"opencode-go","kind":"opencodego"}`, daemonlink.AuthTypeSubscription},
+		{"legacy command code infers subscription", `{"id":"command-code","kind":"commandcode"}`, daemonlink.AuthTypeSubscription},
+		{"legacy openkodo infers subscription", `{"id":"openkodo","kind":"openkodo"}`, daemonlink.AuthTypeSubscription},
 		{"legacy openai infers api key", `{"id":"openai-legacy","kind":"openai"}`, daemonlink.AuthTypeAPIKey},
 		{"legacy access token infers subscription", `{"id":"token-plan","kind":"custom","accessToken":"secret-token"}`, daemonlink.AuthTypeSubscription},
 	}
@@ -398,7 +402,7 @@ func TestSubscriptionPlanAuthTypeDecoding(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"group/auto","kind":"magpie"}`), &legacyModel); err != nil {
 		t.Fatalf("decode legacy model: %v", err)
 	}
-	if !legacyModel.IsSubscription() || legacyModel.ResolvedAuthType() != daemonlink.AuthTypeSubscription {
-		t.Errorf("legacy model = %+v, want classification subscription inferred from magpie", legacyModel)
+	if !legacyModel.IsAPIKey() || legacyModel.ResolvedAuthType() != daemonlink.AuthTypeAPIKey {
+		t.Errorf("legacy model = %+v, want classification api_key inferred from magpie", legacyModel)
 	}
 }

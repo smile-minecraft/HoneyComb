@@ -22,27 +22,35 @@ type subscriptionVendor struct {
 	BaseURL      string
 }
 
-// subscriptionVendors are the subscription and gateway vendors the
-// subscriptions form offers, in the order it lists them: Magpie first, since
-// a gateway serves every model behind one key, then GitHub Copilot.
+// subscriptionVendors are the scheme subscription vendors the subscriptions
+// form offers, in the order it lists them: the coding plans first (OpenCode
+// Go, Command Code and OpenKodo), then GitHub Copilot. Every one of them is a
+// plan a person pays for and authenticates with the token it issued, so each
+// carries its own default endpoint.
 var subscriptionVendors = []subscriptionVendor{
-	{ID: "magpie", Title: "Magpie", Kind: "magpie", WireProtocol: "openai", BaseURL: ""},
+	{ID: "opencode-go", Title: "OpenCode Go", Kind: "opencodego", WireProtocol: "openai", BaseURL: "https://opencode.ai/inference/go/openai/v1"},
+	{ID: "command-code", Title: "Command Code", Kind: "commandcode", WireProtocol: "openai", BaseURL: "https://api.commandcode.ai/provider/v1"},
+	{ID: "openkodo", Title: "OpenKodo", Kind: "openkodo", WireProtocol: "openai", BaseURL: "https://api.openkodo.dev/v1"},
 	{ID: "copilot", Title: "Copilot", Kind: "copilot", WireProtocol: "openai", BaseURL: ""},
 }
 
 // apiKeyVendors are the direct vendor API key providers the API keys form
-// offers.
+// offers. Magpie sits here because it is an API gateway: the person enters the
+// gateway base URL and the key it issued, which is an API key rather than a
+// scheme subscription.
 var apiKeyVendors = []subscriptionVendor{
 	{ID: "openai", Title: "OpenAI", Kind: "openai", WireProtocol: "openai", BaseURL: "https://api.openai.com/v1"},
 	{ID: "anthropic", Title: "Anthropic", Kind: "anthropic", WireProtocol: "anthropic", BaseURL: "https://api.anthropic.com"},
 	{ID: "gemini", Title: "Gemini", Kind: "gemini", WireProtocol: "gemini", BaseURL: "https://generativelanguage.googleapis.com/v1beta"},
 	{ID: "openrouter", Title: "OpenRouter", Kind: "openrouter", WireProtocol: "openai", BaseURL: "https://openrouter.ai/api/v1"},
 	{ID: "deepseek", Title: "DeepSeek", Kind: "deepseek", WireProtocol: "openai", BaseURL: "https://api.deepseek.com/v1"},
+	{ID: "magpie", Title: "Magpie", Kind: "magpie", WireProtocol: "openai", BaseURL: ""},
 	{ID: "custom", Title: "Custom", Kind: "custom", WireProtocol: "openai", BaseURL: ""},
 }
 
 // subscriptionVendorByID reports the subscription vendor the form selected,
-// falling back to Magpie while the selection is still empty.
+// falling back to the first scheme subscription (OpenCode Go) while the
+// selection is still empty.
 func subscriptionVendorByID(id string) subscriptionVendor {
 	return vendorByID(subscriptionVendors, id, subscriptionVendors[0])
 }
@@ -87,9 +95,9 @@ type registryState struct {
 	unsupported *ui.Signal[bool]
 }
 
-// newRegistryState seeds the panel state: the subscriptions form starts on
-// Magpie and the API keys form on OpenAI, both endpoint fields empty until
-// the vendor fills them.
+// newRegistryState seeds the panel state: the subscriptions form starts on the
+// first scheme subscription and the API keys form on OpenAI, both endpoint
+// fields empty until the vendor fills them.
 func newRegistryState() registryState {
 	return registryState{
 		subVendor:   ui.NewSignal(subscriptionVendors[0].ID),
@@ -195,8 +203,10 @@ func (m *Model) refreshRegistry() {
 	}
 }
 
-// importSubscription stores the subscription the form describes, then asks the
-// plan which models it serves so they can be picked for WorkBee right away.
+// importSubscription stores the scheme subscription the form describes, then
+// asks the plan which models it serves so they can be picked for WorkBee right
+// away. Every vendor but Copilot keeps the token as the plan API key; Copilot
+// keeps it as the access token its endpoint expects.
 func (m *Model) importSubscription() {
 	link := m.registryAvailable()
 	if link == nil {
@@ -260,10 +270,11 @@ func (m *Model) importSubscription() {
 	}
 }
 
-// saveAPIKey stores the direct vendor API key the API keys form describes,
-// then asks the daemon to discover the models behind it. The plan id carries
-// an "-api-key" suffix so an API key plan can sit beside a subscription plan
-// for the same vendor instead of replacing it.
+// saveAPIKey stores the direct vendor or gateway API key the API keys form
+// describes, then asks the daemon to discover the models behind it. The plan
+// id carries an "-api-key" suffix so an API key plan can sit beside a
+// subscription plan for the same vendor instead of replacing it, which is how
+// a Magpie gateway is stored as "magpie-api-key".
 func (m *Model) saveAPIKey() {
 	link := m.registryAvailable()
 	if link == nil {
@@ -279,6 +290,12 @@ func (m *Model) saveAPIKey() {
 	apiKey := strings.TrimSpace(m.registry.apiKey.Peek())
 	if vendor.ID != "custom" && apiKey == "" {
 		m.registry.notice.Set("Enter the API key for " + vendor.Title + " first.")
+		return
+	}
+	// A gateway such as Magpie and a custom endpoint have no default endpoint,
+	// so an empty base URL would store a plan no client could call.
+	if baseURL == "" {
+		m.registry.notice.Set("Enter the base URL for " + vendor.Title + " first.")
 		return
 	}
 	plan := daemonlink.SubscriptionPlan{
