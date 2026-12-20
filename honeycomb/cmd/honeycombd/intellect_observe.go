@@ -30,6 +30,19 @@ const (
 	// intellectEvidenceVerify is the HiveWork evidence kind of a verification
 	// run.
 	intellectEvidenceVerify = "verify"
+	// intellectDependencyLimit bounds the dependency reads one observation makes.
+	// The listing carries only unfinished work, so a dependency of an open item
+	// is usually missing from it; telling a finished dependency from an unknown
+	// one takes one read per dependency, and the builder spends at most this
+	// many reads. The rest stays unknown, which the parallel batch rule treats as
+	// unfinished, so the limit can only hold work back, never claim too much.
+	intellectDependencyLimit = 16
+	// intellectLoopBreakerStreak is the repeated single error signature count
+	// HiveWork blocks a work item on (loopBreakerStreak of
+	// hivework/internal/work/verify.go). A blocked item below it, without an
+	// exhausted verification budget, was blocked by a human or by a block call and
+	// is not a loop the breaker tripped.
+	intellectLoopBreakerStreak = 3
 )
 
 // intellectWorkStatuses are the lifecycle states the rules can speak about.
@@ -41,42 +54,63 @@ var intellectWorkStatuses = []string{
 	intellect.WorkStatusReview,
 }
 
-// intellectUsageTracker remembers the sessions whose usage snapshot the daemon
-// recorded. The gateway stores a snapshot per session and exposes no listing, so
-// the bridge watches the usage.reported events of the event log and reads the
-// snapshot of every session one of them named.
-type intellectUsageTracker struct {
+// intellectEventTracker remembers what the gateway event log reported since the
+// last observation: the sessions whose usage snapshot the daemon recorded, and
+// the work item the daemon changed last.
+//
+// Both facts come from the event stream on purpose. The gateway stores a usage
+// snapshot per session behind its id and exposes no listing, so the sessions
+// have to be named by their usage.reported events. The work store offers no
+// ordering or filtering knob either, so a paged listing cannot name the item
+// that was touched last; the newest work.changed event can, because the daemon
+// publishes one whenever a work item of the Studio changes.
+type intellectEventTracker struct {
 	mu       sync.Mutex
 	scanned  int64
 	sessions map[string]struct{}
+	focus    string
+	focusSeq int64
 }
 
-// newIntellectUsageTracker returns an empty tracker.
-func newIntellectUsageTracker() *intellectUsageTracker {
-	return &intellectUsageTracker{sessions: make(map[string]struct{})}
+// newIntellectEventTracker returns an empty tracker.
+func newIntellectEventTracker() *intellectEventTracker {
+	return &intellectEventTracker{sessions: make(map[string]struct{})}
 }
 
 // track ingests the events after the last scanned sequence and reports every
 // session the new usage reports named, sorted so one observation always lists
-// the same sessions in the same order.
-func (t *intellectUsageTracker) track(events []gateway.GatewayEvent) []string {
+// the same sessions in the same order. A work.changed event also records the
+// work item it names as the focus of the next observation.
+func (t *intellectEventTracker) track(events []gateway.GatewayEvent) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, event := range events {
 		if event.Seq > t.scanned {
 			t.scanned = event.Seq
 		}
-		if event.Type != eventUsageReported {
-			continue
-		}
-		var body struct {
-			SessionID string `json:"sessionId"`
-		}
-		if err := json.Unmarshal(event.Payload, &body); err != nil {
-			continue
-		}
-		if sessionID := strings.TrimSpace(body.SessionID); sessionID != "" {
-			t.sessions[sessionID] = struct{}{}
+		switch event.Type {
+		case eventUsageReported:
+			var body struct {
+				SessionID string `json:"sessionId"`
+			}
+			if err := json.Unmarshal(event.Payload, &body); err != nil {
+				continue
+			}
+			if sessionID := strings.TrimSpace(body.SessionID); sessionID != "" {
+				t.sessions[sessionID] = struct{}{}
+			}
+		case eventWorkChanged:
+			var body struct {
+				WorkID string `json:"workId"`
+			}
+			if err := json.Unmarshal(event.Payload, &body); err != nil {
+				continue
+			}
+			workID := strings.TrimSpace(body.WorkID)
+			if workID == "" || event.Seq < t.focusSeq {
+				continue
+			}
+			t.focus, t.focusSeq = workID, event.Seq
 		}
 	}
 	out := make([]string, 0, len(t.sessions))
@@ -88,10 +122,18 @@ func (t *intellectUsageTracker) track(events []gateway.GatewayEvent) []string {
 }
 
 // scannedSeq reports the highest event sequence the tracker already ingested.
-func (t *intellectUsageTracker) scannedSeq() int64 {
+func (t *intellectEventTracker) scannedSeq() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.scanned
+}
+
+// focusWorkID reports the work item the newest work.changed event named, or an
+// empty string when the log carried none.
+func (t *intellectEventTracker) focusWorkID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.focus
 }
 
 // intellectObservation turns the daemon sources into the one Observation the
@@ -99,11 +141,13 @@ func (t *intellectUsageTracker) scannedSeq() int64 {
 // the human gates the supervision tree still waits for.
 //
 // The daemon holds no UI selection, so the focused work item is the one the
-// daemon touched last, taken over the listed items. That is the item a tier 2
-// auto-follow may steer to, and it is the only item whose work detail the
-// builder reads, because a detail read per item would turn one evaluation into a
-// hundred queries.
-func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectUsageTracker) (intellect.Observation, error) {
+// daemon changed last: the newest work.changed event names it, and only when the
+// log names nothing is it taken from the listed items by the newest update time.
+// The selection is never confirmed, so no rule escalates the focus to a tier 2
+// auto-follow until the desktop sends its real selection over. The focused item
+// is also the only item whose work detail the builder reads, because a detail
+// read per item would turn one evaluation into a hundred queries.
+func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectEventTracker) (intellect.Observation, error) {
 	obs := intellect.Observation{}
 	rt := d.Runtime()
 	if rt == nil {
@@ -138,8 +182,12 @@ func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectUsa
 		return obs, fmt.Errorf("honeycombd: list work for the intellect engine: %w", err)
 	}
 
-	focusID := intellectFocusWorkID(items)
+	// The usage snapshots and the focus signal both come from the event log, so
+	// the new events are ingested before the focus is derived from them.
+	obs.Contexts = d.intellectContexts(tracker)
+	focusID := intellectFocusWorkID(items, tracker.focusWorkID())
 	obs.SelectedWorkID = focusID
+	obs.RelatedStatus = intellectRelatedStatuses(ctx, hive, items)
 	var focus engine.WorkDetail
 	haveFocus := false
 	if focusID != "" {
@@ -159,7 +207,6 @@ func (d *Daemon) intellectObservation(ctx context.Context, tracker *intellectUsa
 		obs.Work = append(obs.Work, intellectWorkObservation(item, detail))
 	}
 	obs.Gates = append(obs.Gates, intellectLoopBreakerGates(obs.Work)...)
-	obs.Contexts = d.intellectContexts(tracker)
 	return obs, nil
 }
 
@@ -185,9 +232,20 @@ func intellectLoopBreakerGates(works []intellect.WorkObservation) []intellect.Ga
 }
 
 // intellectFocusWorkID reports the work item that stands in for the selected
-// one: the item the daemon touched last. A tie breaks on the smaller work id, so
-// the same board always focuses the same item.
-func intellectFocusWorkID(items []engine.Work) string {
+// one. The work the daemon changed last wins when the listing carries it, which
+// is the only signal that does not depend on the listing order: the work store
+// lists by creation time with a bounded page, so the newest update of a long
+// running project need not be in it. Without such an event the item with the
+// newest update time of the listing is the focus, with the smaller work id
+// breaking a tie, so the same board always focuses the same item.
+func intellectFocusWorkID(items []engine.Work, touched string) string {
+	if touched != "" {
+		for _, item := range items {
+			if item.WorkID == touched {
+				return touched
+			}
+		}
+	}
 	focus := ""
 	var focusAt time.Time
 	for _, item := range items {
@@ -206,6 +264,55 @@ func intellectFocusWorkID(items []engine.Work) string {
 	return focus
 }
 
+// intellectRelatedStatuses reports the lifecycle status of the work items the
+// listed ones depend on but the listing does not carry, so the parallel batch
+// rule can tell a finished dependency from an unknown one. At most
+// intellectDependencyLimit reads are spent per observation.
+func intellectRelatedStatuses(ctx context.Context, hive engine.Engine, items []engine.Work) map[string]string {
+	listed := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		listed[item.WorkID] = struct{}{}
+	}
+	pending := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item.Status != intellect.WorkStatusOpen {
+			continue
+		}
+		for _, dependency := range item.DependsOn {
+			if dependency == "" {
+				continue
+			}
+			if _, ok := listed[dependency]; ok {
+				continue
+			}
+			if _, ok := seen[dependency]; ok {
+				continue
+			}
+			seen[dependency] = struct{}{}
+			pending = append(pending, dependency)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	sort.Strings(pending)
+	if len(pending) > intellectDependencyLimit {
+		pending = pending[:intellectDependencyLimit]
+	}
+	statuses := make(map[string]string, len(pending))
+	for _, dependency := range pending {
+		// A read that fails leaves the dependency unknown, which holds its item
+		// out of a parallel batch instead of dropping the whole observation.
+		detail, err := hive.GetWork(ctx, dependency)
+		if err != nil {
+			continue
+		}
+		statuses[dependency] = detail.Work.Status
+	}
+	return statuses
+}
+
 // intellectWorkObservation translates one HiveWork item into what the rules
 // read. detail is the work detail of the focused item when the caller has it,
 // and it only enriches the failing output reference.
@@ -218,6 +325,8 @@ func intellectWorkObservation(item engine.Work, detail *engine.WorkDetail) intel
 		Priority:           item.Priority,
 		Risk:               item.Risk,
 		ScopePaths:         append([]string(nil), item.ScopePaths...),
+		DependsOn:          append([]string(nil), item.DependsOn...),
+		CreatedAt:          item.CreatedAt,
 		VerifyFailed:       item.VerifyAttempts > 0 && strings.TrimSpace(item.LastErrorSig) != "",
 		VerifySignature:    item.LastErrorSig,
 		LoopBreakerTripped: workLoopBreakerTripped(item),
@@ -240,12 +349,20 @@ func intellectWorkObservation(item engine.Work, detail *engine.WorkDetail) intel
 }
 
 // workLoopBreakerTripped reports whether the loop breaker blocked the item:
-// repeated identical verification failures, or an exhausted verify budget.
+// repeated identical verification failures, or an exhausted verify budget. It
+// mirrors the condition HiveWork blocks on (hivework/internal/work/verify.go,
+// loopBreakerStreak), so an item a human blocked or a block call parked stays
+// out of the human gate rule: a block is a decision, not a loop waiting for a
+// breaker.
 func workLoopBreakerTripped(item engine.Work) bool {
 	if item.Status != intellect.WorkStatusBlocked {
 		return false
 	}
-	if item.SameErrorStreak > 0 {
+	// The breaker only ever trips on a failing verification run.
+	if item.VerifyAttempts == 0 || strings.TrimSpace(item.LastErrorSig) == "" {
+		return false
+	}
+	if item.SameErrorStreak >= intellectLoopBreakerStreak {
 		return true
 	}
 	return item.MaxVerifyAttempts != nil && item.VerifyAttempts >= *item.MaxVerifyAttempts
@@ -262,7 +379,7 @@ func intellectVerifyOutputRef(evidence engine.Evidence) string {
 
 // intellectContexts reads the usage snapshot of every session the daemon
 // recorded and reports the buckets that warn.
-func (d *Daemon) intellectContexts(tracker *intellectUsageTracker) []intellect.ContextObservation {
+func (d *Daemon) intellectContexts(tracker *intellectEventTracker) []intellect.ContextObservation {
 	if tracker == nil || d.events == nil || d.readModels == nil {
 		return nil
 	}

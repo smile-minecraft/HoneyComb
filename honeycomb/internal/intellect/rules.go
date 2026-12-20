@@ -202,8 +202,8 @@ func gateIDs(gates []GateObservation) []string {
 
 // VerifyFailedRule reports every work item whose newest verification run
 // failed. The selected item escalates to tier 2, because the desktop may switch
-// the deck straight to its failing output; every other failure stays a tier 1
-// pill.
+// the deck straight to its failing output, but only once the caller confirmed
+// the selection: an unconfirmed focus keeps the tier 1 pill as well.
 type VerifyFailedRule struct{}
 
 // ID reports the rule id.
@@ -218,7 +218,10 @@ func (VerifyFailedRule) Evaluate(obs Observation) []Finding {
 		}
 		tier := protocol.IntellectTierSuggestion
 		reason := fmt.Sprintf("verification failed for work %s", work.WorkID)
-		if work.WorkID == obs.SelectedWorkID {
+		// Only a confirmed selection earns the tier 2 auto-follow: the daemon
+		// knows no desktop focus of its own, and switching the deck under a
+		// human who looks at another item is worse than a quiet pill.
+		if obs.SelectionConfirmed && work.WorkID == obs.SelectedWorkID {
 			tier = protocol.IntellectTierInterrupt
 			reason = fmt.Sprintf("verification failed for the selected work %s; switch to its failing output", work.WorkID)
 		}
@@ -249,9 +252,9 @@ func verifyFailedKey(work WorkObservation) string {
 }
 
 // ReviewReadyRule reports the selected work item waiting in review. When the
-// review touches a high risk change the rule escalates to tier 2, so the
-// desktop may switch the deck to the diff; otherwise it stays a tier 0 hint
-// that moves nothing.
+// caller confirmed the selection and the review touches a high risk change the
+// rule escalates to tier 2, so the desktop may switch the deck to the diff;
+// otherwise it stays a tier 0 hint that moves nothing.
 type ReviewReadyRule struct{}
 
 // ID reports the rule id.
@@ -270,11 +273,16 @@ func (ReviewReadyRule) Evaluate(obs Observation) []Finding {
 	tier := protocol.IntellectTierHint
 	reason := fmt.Sprintf("work %s is ready for review", work.WorkID)
 	if highRisk {
-		tier = protocol.IntellectTierInterrupt
-		reason = fmt.Sprintf("work %s is ready for review with high risk changes; switch to its diff", work.WorkID)
+		reason = fmt.Sprintf("work %s is ready for review with high risk changes", work.WorkID)
 		if files := len(work.ReviewHighRiskFiles); files > 0 {
-			reason = fmt.Sprintf("work %s is ready for review with %d high risk file%s; switch to its diff",
+			reason = fmt.Sprintf("work %s is ready for review with %d high risk file%s",
 				work.WorkID, files, plural(files))
+		}
+		// The deck only switches to the diff of a selection the desktop
+		// confirmed; an unconfirmed selection stays an ambient hint.
+		if obs.SelectionConfirmed {
+			tier = protocol.IntellectTierInterrupt
+			reason += "; switch to its diff"
 		}
 	}
 	return []Finding{{
@@ -306,7 +314,8 @@ func selectedWork(obs Observation) (WorkObservation, bool) {
 // ContextPressureRule reports a session whose context window reached
 // ContextPressurePercent of its budget, or that carries a quota warning. It
 // addresses the usage surface and suggests a compaction, because the next
-// action of a nearly full window is to shrink it.
+// action of a nearly full window is to shrink it. The engine drops usage
+// snapshots older than ContextUsageFreshness before the rule reads them.
 type ContextPressureRule struct{}
 
 // ID reports the rule id.
@@ -381,10 +390,13 @@ func normalizedWarnings(in []string) []string {
 	return out
 }
 
-// DisjointBatchReadyRule reports the open work items of one project whose scope
-// paths no longer conflict, once there are at least MinParallelBatch of them.
-// It is a tier 0 hint: the board header states the count quietly and nothing
-// moves.
+// DisjointBatchReadyRule reports the open work items of one project a lead may
+// dispatch in parallel: their dependencies are done, their scopes conflict with
+// no in-progress item and with no other item of the batch, and there are at
+// least MinParallelBatch of them. The candidates are taken greedily in the order
+// HiveWork dispatches them, so the reported batch is the one a lead picks, not a
+// batch nobody would ever run. It is a tier 0 hint: the board header states the
+// count quietly and nothing moves.
 type DisjointBatchReadyRule struct{}
 
 // ID reports the rule id.
@@ -392,27 +404,29 @@ func (DisjointBatchReadyRule) ID() string { return RuleDisjointBatchReady }
 
 // Evaluate returns at most one finding per project.
 func (DisjointBatchReadyRule) Evaluate(obs Observation) []Finding {
-	byProject := make(map[string][]WorkObservation, len(obs.Work))
+	statuses := knownWorkStatuses(obs)
+	open := make(map[string][]WorkObservation, len(obs.Work))
+	inFlight := make(map[string][]WorkObservation, len(obs.Work))
 	projects := make([]string, 0, len(obs.Work))
 	for _, work := range obs.Work {
-		if work.Status != WorkStatusOpen || work.WorkID == "" || work.ProjectID == "" {
+		if work.WorkID == "" || work.ProjectID == "" {
 			continue
 		}
-		// A work item that names no scope claims the whole tree, so it can never
-		// be part of a batch that is declared safe to run in parallel.
-		if len(normalizeScopePaths(work.ScopePaths)) == 0 {
-			continue
+		switch work.Status {
+		case WorkStatusOpen:
+			if _, seen := open[work.ProjectID]; !seen {
+				projects = append(projects, work.ProjectID)
+			}
+			open[work.ProjectID] = append(open[work.ProjectID], work)
+		case WorkStatusInProgress:
+			inFlight[work.ProjectID] = append(inFlight[work.ProjectID], work)
 		}
-		if _, seen := byProject[work.ProjectID]; !seen {
-			projects = append(projects, work.ProjectID)
-		}
-		byProject[work.ProjectID] = append(byProject[work.ProjectID], work)
 	}
 	sort.Strings(projects)
 
 	findings := make([]Finding, 0, len(projects))
 	for _, projectID := range projects {
-		batch := maxDisjointBatch(byProject[projectID])
+		batch := parallelBatch(open[projectID], inFlight[projectID], statuses)
 		if len(batch) < MinParallelBatch {
 			continue
 		}
@@ -427,7 +441,7 @@ func (DisjointBatchReadyRule) Evaluate(obs Observation) []Finding {
 			Priority:   protocol.PriorityLow,
 			TargetArea: protocol.IntellectAreaKanban,
 			Action:     ActionShowParallelBatch,
-			Reason: fmt.Sprintf("%d open work items can run in parallel safely: %s",
+			Reason: fmt.Sprintf("%d open work items have disjoint scopes and can run in parallel: %s",
 				len(ids), strings.Join(ids, ", ")),
 			DedupeKey: RuleDisjointBatchReady + ":" + projectID + ":" + strings.Join(ids, ","),
 			TTL:       DisjointBatchTTL,
@@ -436,131 +450,123 @@ func (DisjointBatchReadyRule) Evaluate(obs Observation) []Finding {
 	return findings
 }
 
-// maxDisjointBatch returns a largest subset of works whose scopes are pairwise
-// disjoint. The search is exhaustive but budgeted, and it keeps the
-// lexicographically first batch among the ones of equal size, so the same board
-// always yields the same batch and the same dedupe key.
-func maxDisjointBatch(works []WorkObservation) []WorkObservation {
-	sorted := append([]WorkObservation(nil), works...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].WorkID < sorted[j].WorkID })
+// parallelBatch picks the greedy parallel safe batch of one project. It mirrors
+// ReadyWork of HiveWork, the call a lead dispatches with, so a batch this rule
+// reports is one the lead really runs side by side. The mirrored source is
+// hivework/internal/work/ready.go, which this package cannot import:
+//
+//   - a candidate is an open item whose dependencies are all done, where a
+//     dependency nobody reported a status for counts as unfinished;
+//   - a candidate whose scope overlaps an in-progress item is withheld, so the
+//     batch never collides with the work already in flight;
+//   - the survivors are taken greedily in the order HiveWork lists them, by
+//     priority, then age, then work id, and a candidate is added when its scope
+//     is disjoint from every item already picked.
+func parallelBatch(open, inFlight []WorkObservation, statuses map[string]string) []WorkObservation {
+	candidates := make([]WorkObservation, 0, len(open))
+	for _, work := range open {
+		if !dependenciesSatisfied(work, statuses) {
+			continue
+		}
+		if conflictsWithInFlight(work, inFlight) {
+			continue
+		}
+		candidates = append(candidates, work)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, right := candidates[i], candidates[j]
+		if l, r := dispatchRank(left.Priority), dispatchRank(right.Priority); l != r {
+			return l > r
+		}
+		if !left.CreatedAt.Equal(right.CreatedAt) {
+			return left.CreatedAt.Before(right.CreatedAt)
+		}
+		return left.WorkID < right.WorkID
+	})
 
-	var best []WorkObservation
-	budget := maxBatchSearchNodes
-	var search func(start int, current []WorkObservation)
-	search = func(start int, current []WorkObservation) {
-		if budget <= 0 {
-			return
-		}
-		budget--
-		if len(current) > len(best) {
-			best = append([]WorkObservation(nil), current...)
-		}
-		for i := start; i < len(sorted); i++ {
-			if budget <= 0 {
-				return
+	selected := make([]WorkObservation, 0, len(candidates))
+	for _, candidate := range candidates {
+		disjoint := true
+		for _, picked := range selected {
+			if scopesOverlap(candidate.ScopePaths, picked.ScopePaths) {
+				disjoint = false
+				break
 			}
-			if !disjointFromBatch(current, sorted[i]) {
-				continue
-			}
-			search(i+1, append(current, sorted[i]))
+		}
+		if disjoint {
+			selected = append(selected, candidate)
 		}
 	}
-	search(0, nil)
-	return best
+	return selected
 }
 
-// maxBatchSearchNodes bounds the exhaustive batch search, so a board with many
-// open items cannot turn one evaluation into an unbounded walk. When the budget
-// runs out the best batch found so far is reported.
-const maxBatchSearchNodes = 4096
+// knownWorkStatuses names the lifecycle status of every work item the
+// observation can tell anything about: the listed items, plus the related items
+// the caller reported a status for.
+func knownWorkStatuses(obs Observation) map[string]string {
+	statuses := make(map[string]string, len(obs.Work)+len(obs.RelatedStatus))
+	for _, work := range obs.Work {
+		if work.WorkID == "" || work.Status == "" {
+			continue
+		}
+		statuses[work.WorkID] = work.Status
+	}
+	for workID, status := range obs.RelatedStatus {
+		if workID == "" || status == "" {
+			continue
+		}
+		if _, listed := statuses[workID]; listed {
+			continue
+		}
+		statuses[workID] = status
+	}
+	return statuses
+}
 
-// disjointFromBatch reports whether a work item conflicts with none of the
-// items already chosen.
-func disjointFromBatch(batch []WorkObservation, candidate WorkObservation) bool {
-	for _, chosen := range batch {
-		if scopesOverlap(chosen.ScopePaths, candidate.ScopePaths) {
+// dependenciesSatisfied reports whether every dependency of work is done. A
+// dependency of unknown state leaves the item out of the batch, which is the
+// same decision HiveWork takes for a dependency missing from its graph.
+func dependenciesSatisfied(work WorkObservation, statuses map[string]string) bool {
+	for _, dependency := range work.DependsOn {
+		if dependency == work.WorkID {
+			return false
+		}
+		if statuses[dependency] != WorkStatusDone {
 			return false
 		}
 	}
 	return true
 }
 
-// normalizeScopePaths trims every pattern and drops the empty ones.
-func normalizeScopePaths(paths []string) []string {
-	out := make([]string, 0, len(paths))
-	for _, path := range paths {
-		if normalized := normalizeScope(path); normalized != "" {
-			out = append(out, normalized)
+// conflictsWithInFlight reports whether the scope of work overlaps a work item
+// that is already claimed. An item without a declared scope overlaps nothing, so
+// it is never held back here.
+func conflictsWithInFlight(work WorkObservation, inFlight []WorkObservation) bool {
+	for _, other := range inFlight {
+		if other.WorkID == work.WorkID {
+			continue
 		}
-	}
-	return out
-}
-
-// normalizeScope turns one scope pattern into its comparable form: separators
-// are unified, a leading "./" and a trailing directory marker are dropped, so
-// "honeycomb/internal/intellect/" and "honeycomb/internal/intellect" name the
-// same directory.
-func normalizeScope(path string) string {
-	normalized := strings.TrimSpace(path)
-	normalized = strings.ReplaceAll(normalized, "\\", "/")
-	for {
-		trimmed := normalized
-		trimmed = strings.TrimPrefix(trimmed, "./")
-		trimmed = strings.TrimSuffix(trimmed, "/")
-		trimmed = strings.TrimSuffix(trimmed, "/**")
-		trimmed = strings.TrimSuffix(trimmed, "/*")
-		if trimmed == normalized {
-			return normalized
-		}
-		normalized = trimmed
-	}
-}
-
-// scopesOverlap reports whether two scope path lists can touch the same file.
-// A list without a pattern claims the whole tree, so it overlaps everything;
-// that keeps an item without a scope out of every parallel safe batch.
-func scopesOverlap(a, b []string) bool {
-	left, right := normalizeScopePaths(a), normalizeScopePaths(b)
-	if len(left) == 0 || len(right) == 0 {
-		return true
-	}
-	for _, pa := range left {
-		for _, pb := range right {
-			if patternsOverlap(pa, pb) {
-				return true
-			}
+		if scopesOverlap(work.ScopePaths, other.ScopePaths) {
+			return true
 		}
 	}
 	return false
 }
 
-// patternsOverlap compares two scope patterns segment by segment: two patterns
-// overlap when every shared leading segment can name the same directory. One
-// pattern running out first means it names a parent or a child of the other, so
-// the two overlap as well.
-func patternsOverlap(a, b string) bool {
-	left, right := strings.Split(a, "/"), strings.Split(b, "/")
-	shared := len(left)
-	if len(right) < shared {
-		shared = len(right)
+// dispatchRank orders parallel batch candidates the way HiveWork ranks the work
+// it dispatches: the higher priority wins, and an unknown priority sits in the
+// middle, like an item of normal priority.
+func dispatchRank(priority string) int {
+	switch priority {
+	case "high":
+		return 2
+	case "normal":
+		return 1
+	case "low":
+		return 0
+	default:
+		return 1
 	}
-	for i := 0; i < shared; i++ {
-		if !segmentsOverlap(left[i], right[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// segmentsOverlap reports whether two path segments can name the same file. A
-// segment that carries a glob character on either side is treated as
-// overlapping, which errs on the side of never reporting two items as parallel
-// safe.
-func segmentsOverlap(a, b string) bool {
-	if a == b {
-		return true
-	}
-	return strings.ContainsAny(a, "*?[") || strings.ContainsAny(b, "*?[")
 }
 
 // priorityRank orders the protocol priorities, larger meaning more urgent.

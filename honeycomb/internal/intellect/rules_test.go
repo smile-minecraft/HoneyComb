@@ -14,9 +14,10 @@ import (
 // output, every other failure stays a suggestion pill.
 func TestVerifyFailedRuleEscalatesOnlyTheSelectedFailureToTierTwo(t *testing.T) {
 	obs := Observation{
-		ProjectID:      testProjectID,
-		SelectedWorkID: "work-a",
-		Work:           []WorkObservation{failingWork("work-a", "sig-a"), failingWork("work-b", "sig-b")},
+		ProjectID:          testProjectID,
+		SelectedWorkID:     "work-a",
+		SelectionConfirmed: true,
+		Work:               []WorkObservation{failingWork("work-a", "sig-a"), failingWork("work-b", "sig-b")},
 	}
 	findings := VerifyFailedRule{}.Evaluate(obs)
 	if len(findings) != 2 {
@@ -47,6 +48,33 @@ func TestVerifyFailedRuleEscalatesOnlyTheSelectedFailureToTierTwo(t *testing.T) 
 	}
 	if got := tierOfWork(findings, "work-b"); got != protocol.IntellectTierSuggestion {
 		t.Fatalf("tier of the other failure = %d, want tier 1", got)
+	}
+}
+
+// TestVerifyFailedRuleKeepsAnUnconfirmedSelectionAtTierOne pins the fail closed
+// half of the tier 2 escalation: the daemon holds no desktop selection, so a
+// focus it only guessed must never move the deck of a human who looks at
+// another item.
+func TestVerifyFailedRuleKeepsAnUnconfirmedSelectionAtTierOne(t *testing.T) {
+	failure := failingWork("work-a", "sig-a")
+	obs := Observation{
+		ProjectID:          testProjectID,
+		SelectedWorkID:     failure.WorkID,
+		SelectionConfirmed: false,
+		Work:               []WorkObservation{failure},
+	}
+	findings := VerifyFailedRule{}.Evaluate(obs)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1", len(findings))
+	}
+	if findings[0].Tier != protocol.IntellectTierSuggestion {
+		t.Fatalf("tier = %d, want tier 1 while the selection is unconfirmed", findings[0].Tier)
+	}
+	if strings.Contains(findings[0].Reason, "switch to its failing output") {
+		t.Fatalf("reason = %q, want no switching promise for an unconfirmed selection", findings[0].Reason)
+	}
+	if findings[0].Priority != protocol.PriorityHigh || findings[0].TTL != VerifyFailedTTL {
+		t.Fatalf("finding = %+v, want the priority and lifetime of the rule", findings[0])
 	}
 }
 
@@ -129,9 +157,10 @@ func TestReviewReadyRuleEscalatesAHighRiskReviewToTierTwo(t *testing.T) {
 	work.Status = WorkStatusReview
 	work.ReviewHighRiskFiles = []string{"internal/auth/token.go", "cmd/main.go"}
 	findings := ReviewReadyRule{}.Evaluate(Observation{
-		ProjectID:      testProjectID,
-		SelectedWorkID: work.WorkID,
-		Work:           []WorkObservation{work},
+		ProjectID:          testProjectID,
+		SelectedWorkID:     work.WorkID,
+		SelectionConfirmed: true,
+		Work:               []WorkObservation{work},
 	})
 	if len(findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(findings))
@@ -141,6 +170,37 @@ func TestReviewReadyRuleEscalatesAHighRiskReviewToTierTwo(t *testing.T) {
 	}
 	if !strings.Contains(findings[0].Reason, "2 high risk files") {
 		t.Fatalf("reason = %q, want the high risk file count", findings[0].Reason)
+	}
+}
+
+// TestReviewReadyRuleStaysAHintForAnUnconfirmedSelection pins that a high risk
+// review of a selection the desktop never confirmed stays an ambient hint: the
+// daemon guesses the focus, and switching the deck on a guess is worse than a
+// missed nudge.
+func TestReviewReadyRuleStaysAHintForAnUnconfirmedSelection(t *testing.T) {
+	work := openWork("work-review", "honeycomb/a")
+	work.Status = WorkStatusReview
+	work.ReviewHighRisk = true
+	findings := ReviewReadyRule{}.Evaluate(Observation{
+		ProjectID:          testProjectID,
+		SelectedWorkID:     work.WorkID,
+		SelectionConfirmed: false,
+		Work:               []WorkObservation{work},
+	})
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1", len(findings))
+	}
+	if findings[0].Tier != protocol.IntellectTierHint {
+		t.Fatalf("tier = %d, want tier 0 while the selection is unconfirmed", findings[0].Tier)
+	}
+	if strings.Contains(findings[0].Reason, "switch to its diff") {
+		t.Fatalf("reason = %q, want no switching promise for an unconfirmed selection", findings[0].Reason)
+	}
+	if findings[0].TargetArea != protocol.IntellectAreaDeck || findings[0].Action != ActionOpenReviewDiff {
+		t.Fatalf("finding = %+v, want the deck diff hint", findings[0])
+	}
+	if findings[0].DedupeKey != RuleReviewReady+":"+work.WorkID {
+		t.Fatalf("dedupe key = %q, want the work scoped key", findings[0].DedupeKey)
 	}
 }
 
@@ -330,6 +390,9 @@ func TestHumanGateWaitingRuleIgnoresGatesWithoutAnId(t *testing.T) {
 
 // TestDisjointBatchReadyRuleNeedsTwoDisjointOpenItems pins the two conditions
 // of the parallel batch: at least two items, and no shared scope between them.
+// The scope cases mirror the HiveWork scheduling check (hivework/internal/work/
+// scope.go): a scope is a path or glob, a scope list without a pattern conflicts
+// with nobody, and a parent path name is its own path, not a directory prefix.
 func TestDisjointBatchReadyRuleNeedsTwoDisjointOpenItems(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -374,17 +437,33 @@ func TestDisjointBatchReadyRuleNeedsTwoDisjointOpenItems(t *testing.T) {
 			},
 		},
 		{
-			name: "an item without a scope claims the whole tree",
+			// HiveWork: a work item without a declared scope restricts nothing
+			// and conflicts with nobody, so it is always a batch candidate.
+			name: "an item without a scope conflicts with nobody",
 			work: []WorkObservation{
 				openWork("work-a", "honeycomb/a"),
 				openWork("work-b"),
 			},
+			wantFind: true,
+			wantSize: 2,
 		},
 		{
-			name: "a parent directory conflicts with its child",
+			// HiveWork compares scope patterns, not directory prefixes: the
+			// concrete path "honeycomb/internal" and "honeycomb/internal/
+			// intellect" only meet when one names the other with a glob.
+			name: "a parent path name and its child path are disjoint",
 			work: []WorkObservation{
 				openWork("work-a", "honeycomb/internal"),
 				openWork("work-b", "honeycomb/internal/intellect"),
+			},
+			wantFind: true,
+			wantSize: 2,
+		},
+		{
+			name: "a glob and a path it matches conflict",
+			work: []WorkObservation{
+				openWork("work-a", "honeycomb/internal/intellect/**"),
+				openWork("work-b", "honeycomb/internal/intellect/rules.go"),
 			},
 		},
 		{
@@ -420,54 +499,107 @@ func TestDisjointBatchReadyRuleNeedsTwoDisjointOpenItems(t *testing.T) {
 			if finding.TargetArea != protocol.IntellectAreaKanban || finding.Action != ActionShowParallelBatch {
 				t.Fatalf("finding = %+v, want the kanban batch action", finding)
 			}
-			if !strings.Contains(finding.Reason, strconv.Itoa(tc.wantSize)+" open work items can run in parallel safely") {
+			if !strings.Contains(finding.Reason, strconv.Itoa(tc.wantSize)+" open work items have disjoint scopes and can run in parallel") {
 				t.Fatalf("reason = %q, want the batch size %d", finding.Reason, tc.wantSize)
 			}
 		})
 	}
 }
 
-// TestDisjointBatchReadyRuleFindsTheLargestSafeBatch pins that a conflicting
-// item never hides a larger safe batch behind it.
-func TestDisjointBatchReadyRuleFindsTheLargestSafeBatch(t *testing.T) {
-	obs := Observation{
+// TestDisjointBatchReadyRulePicksTheGreedyBatchInDispatchOrder pins that the
+// selection mirrors the greedy dispatch of HiveWork
+// (hivework/internal/work/ready.go): the more urgent candidate of two that
+// share a scope wins it, and the other one stays out of the batch.
+func TestDisjointBatchReadyRulePicksTheGreedyBatchInDispatchOrder(t *testing.T) {
+	plain := openWork("work-a", "honeycomb/shared/*.go")
+	urgent := openWork("work-b", "honeycomb/shared/engine.go")
+	urgent.Priority = "high"
+	other := openWork("work-c", "honeycomb/other/x.go")
+
+	findings := DisjointBatchReadyRule{}.Evaluate(Observation{
 		ProjectID: testProjectID,
-		Work: []WorkObservation{
-			// work-a conflicts with both b and c, which do not conflict with each
-			// other, so the largest safe batch is b and c. A greedy walk that took
-			// the first item in id order would report nothing here.
-			openWork("work-a", "honeycomb/shared", "honeycomb/other"),
-			openWork("work-b", "honeycomb/shared/b"),
-			openWork("work-c", "honeycomb/other/c"),
-		},
-	}
-	findings := DisjointBatchReadyRule{}.Evaluate(obs)
+		Work:      []WorkObservation{plain, urgent, other},
+	})
 	if len(findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(findings))
 	}
 	if !strings.Contains(findings[0].DedupeKey, "work-b,work-c") {
-		t.Fatalf("dedupe key = %q, want the safe batch work-b,work-c", findings[0].DedupeKey)
+		t.Fatalf("dedupe key = %q, want the urgent item and the disjoint one", findings[0].DedupeKey)
+	}
+	if strings.Contains(findings[0].DedupeKey, "work-a") {
+		t.Fatalf("dedupe key = %q, want the losing candidate left out", findings[0].DedupeKey)
 	}
 }
 
-// TestDisjointBatchReadyRuleBreaksTiesOnTheWorkID pins that two batches of the
-// same size always resolve to the lexicographically first one, so the dedupe key
-// of one board does not flip between evaluations.
+// TestDisjointBatchReadyRuleBreaksTiesOnTheWorkID pins that two candidates of
+// the same priority and age are taken in work id order, so the same board always
+// yields the same batch and the same dedupe key.
 func TestDisjointBatchReadyRuleBreaksTiesOnTheWorkID(t *testing.T) {
-	obs := Observation{
+	findings := DisjointBatchReadyRule{}.Evaluate(Observation{
 		ProjectID: testProjectID,
 		Work: []WorkObservation{
-			openWork("work-a", "honeycomb/shared"),
-			openWork("work-b", "honeycomb/shared/b"),
-			openWork("work-c", "honeycomb/other"),
+			openWork("work-a", "honeycomb/shared/*.go"),
+			openWork("work-b", "honeycomb/other/x.go"),
+			openWork("work-c", "honeycomb/shared/y.go"),
+		},
+	})
+	if len(findings) != 1 {
+		t.Fatalf("findings = %d, want 1", len(findings))
+	}
+	if !strings.Contains(findings[0].DedupeKey, "work-a,work-b") {
+		t.Fatalf("dedupe key = %q, want the batch in work id order", findings[0].DedupeKey)
+	}
+	if strings.Contains(findings[0].DedupeKey, "work-c") {
+		t.Fatalf("dedupe key = %q, want the contested item left out", findings[0].DedupeKey)
+	}
+}
+
+// TestDisjointBatchReadyRuleMirrorsHiveWorkReadiness pins the readiness half of
+// the mirror of hivework/internal/work/ready.go: an item whose dependency is not
+// done is withheld, a dependency a caller reports as done counts, and an item
+// whose scope overlaps work already in flight is withheld.
+func TestDisjointBatchReadyRuleMirrorsHiveWorkReadiness(t *testing.T) {
+	waiting := openWork("work-waiting", "honeycomb/a/x.go")
+	waiting.DependsOn = []string{"work-done", "work-undone"}
+	readyOne := openWork("work-ready-one", "honeycomb/b/x.go")
+	readyOne.DependsOn = []string{"work-done"}
+	readyTwo := openWork("work-ready-two", "honeycomb/d/x.go")
+	inFlightWork := openWork("work-flight", "honeycomb/c/x.go")
+	inFlight := openWork("work-claimed", "honeycomb/c/*.go")
+	inFlight.Status = WorkStatusInProgress
+
+	obs := Observation{
+		ProjectID: testProjectID,
+		Work:      []WorkObservation{waiting, readyOne, readyTwo, inFlightWork, inFlight},
+		RelatedStatus: map[string]string{
+			"work-done":   WorkStatusDone,
+			"work-undone": WorkStatusInProgress,
 		},
 	}
 	findings := DisjointBatchReadyRule{}.Evaluate(obs)
 	if len(findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(findings))
 	}
-	if !strings.Contains(findings[0].DedupeKey, "work-a,work-c") {
-		t.Fatalf("dedupe key = %q, want the first batch in work id order", findings[0].DedupeKey)
+	if !strings.Contains(findings[0].Reason, "work-ready-one, work-ready-two") {
+		t.Fatalf("reason = %q, want the two ready items of the batch", findings[0].Reason)
+	}
+	for _, withheld := range []string{"work-waiting", "work-flight"} {
+		if strings.Contains(findings[0].Reason, withheld) {
+			t.Fatalf("reason = %q, want %q withheld from the batch", findings[0].Reason, withheld)
+		}
+	}
+
+	// Once the dependency is reported done the withheld item joins the batch.
+	obs.RelatedStatus["work-undone"] = WorkStatusDone
+	next := DisjointBatchReadyRule{}.Evaluate(obs)
+	if len(next) != 1 {
+		t.Fatalf("findings = %d, want 1", len(next))
+	}
+	if !strings.Contains(next[0].Reason, "work-waiting") {
+		t.Fatalf("reason = %q, want the item whose dependencies finished", next[0].Reason)
+	}
+	if next[0].DedupeKey == findings[0].DedupeKey {
+		t.Fatalf("dedupe key did not change after a dependency finished (%q)", findings[0].DedupeKey)
 	}
 }
 
@@ -483,7 +615,11 @@ func TestDisjointBatchReadyRuleKeepsProjectsApart(t *testing.T) {
 	}
 }
 
-// TestScopeOverlap pins the scope comparison the parallel batch rests on.
+// TestScopeOverlap pins the scope comparison the parallel batch rests on. The
+// cases are the semantics of hivework/internal/work/scope.go, which the engine
+// mirrors: a trailing separator means the whole directory, a scope list without
+// a pattern conflicts with nobody, and a concrete path is a path, not a
+// directory prefix.
 func TestScopeOverlap(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -492,13 +628,15 @@ func TestScopeOverlap(t *testing.T) {
 		overlaps bool
 	}{
 		{name: "same path", left: []string{"honeycomb/a"}, right: []string{"honeycomb/a"}, overlaps: true},
-		{name: "sibling directories", left: []string{"honeycomb/a"}, right: []string{"honeycomb/b"}},
-		{name: "parent and child", left: []string{"honeycomb"}, right: []string{"honeycomb/a"}, overlaps: true},
+		{name: "sibling paths", left: []string{"honeycomb/a"}, right: []string{"honeycomb/b"}},
+		{name: "concrete path and its child path", left: []string{"honeycomb"}, right: []string{"honeycomb/a"}},
 		{name: "trailing separator", left: []string{"honeycomb/a/"}, right: []string{"honeycomb/a"}, overlaps: true},
 		{name: "leading dot separator", left: []string{"./honeycomb/a"}, right: []string{"honeycomb/a"}, overlaps: true},
 		{name: "doublestar suffix", left: []string{"honeycomb/a/**"}, right: []string{"honeycomb/a"}, overlaps: true},
-		{name: "glob segment", left: []string{"honeycomb/cmd/intellect*.go"}, right: []string{"honeycomb/cmd/daemon.go"}, overlaps: true},
-		{name: "one list is empty", left: []string{}, right: []string{"honeycomb/a"}, overlaps: true},
+		{name: "directory glob and a file of it", left: []string{"honeycomb/cmd/*.go"}, right: []string{"honeycomb/cmd/daemon.go"}, overlaps: true},
+		{name: "glob that matches nothing", left: []string{"honeycomb/cmd/intellect*.go"}, right: []string{"honeycomb/cmd/daemon.go"}},
+		{name: "two globs that can match one name", left: []string{"honeycomb/a/*.go"}, right: []string{"honeycomb/a/engine.*"}, overlaps: true},
+		{name: "one list is empty", left: []string{}, right: []string{"honeycomb/a"}},
 		{name: "disjoint lists", left: []string{"honeycomb/a", "pkg/protocol"}, right: []string{"honeycomb/b"}},
 	}
 	for _, tc := range cases {

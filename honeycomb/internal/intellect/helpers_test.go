@@ -38,6 +38,7 @@ func openWork(workID string, scope ...string) WorkObservation {
 		Status:     WorkStatusOpen,
 		Priority:   "normal",
 		ScopePaths: scope,
+		CreatedAt:  testBaseTime,
 		UpdatedAt:  testBaseTime,
 	}
 }

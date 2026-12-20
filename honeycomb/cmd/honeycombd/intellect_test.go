@@ -72,12 +72,29 @@ func fakeCollector(obs intellect.Observation) func(context.Context) (intellect.O
 	return func(context.Context) (intellect.Observation, error) { return obs, nil }
 }
 
+// manualBridge builds a bridge a test drives by hand: the idle gate is off, so
+// every evaluateOnce call really reads its collector instead of reusing the last
+// observation, and the other options of the test are applied after it.
+func manualBridge(daemon *Daemon, opts ...intellectOption) *intellectBridge {
+	return newIntellectBridge(daemon, append([]intellectOption{withIntellectIdleRefresh(0)}, opts...)...)
+}
+
+// stopIntellectLoop stops the background loop of a started daemon, so a test
+// of the daemon sources drives the bridge itself instead of racing the ticker
+// that the daemon started.
+func stopIntellectLoop(t *testing.T, daemon *Daemon) {
+	t.Helper()
+	if err := daemon.intellect.Close(testContext(t)); err != nil {
+		t.Fatalf("intellect.Close() error = %v", err)
+	}
+}
+
 // TestIntellectBridgePublishesDirectivesOnTheGatewayEventLog pins the wiring: one
 // evaluation turns the observation into a directive event a client can read,
 // tagged with the boot id of the event log.
 func TestIntellectBridgePublishesDirectivesOnTheGatewayEventLog(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
-	bridge := newIntellectBridge(daemon, withIntellectCollector(fakeCollector(parallelBatchObservation())))
+	bridge := manualBridge(daemon, withIntellectCollector(fakeCollector(parallelBatchObservation())))
 
 	published := bridge.evaluateOnce(context.Background())
 	if len(published) != 1 {
@@ -114,7 +131,7 @@ func TestIntellectBridgePublishesDirectivesOnTheGatewayEventLog(t *testing.T) {
 // evaluation of the same observation appends nothing.
 func TestIntellectBridgeStaysSilentOnARepeatedObservation(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
-	bridge := newIntellectBridge(daemon, withIntellectCollector(fakeCollector(parallelBatchObservation())))
+	bridge := manualBridge(daemon, withIntellectCollector(fakeCollector(parallelBatchObservation())))
 
 	bridge.evaluateOnce(context.Background())
 	for i := 0; i < 10; i++ {
@@ -143,6 +160,7 @@ func TestIntellectBridgeLoopStopsOnClose(t *testing.T) {
 	bridge := newIntellectBridge(daemon,
 		withIntellectCollector(collect),
 		withIntellectInterval(time.Millisecond),
+		withIntellectIdleRefresh(0),
 	)
 	bridge.Start()
 	bridge.Start()
@@ -182,13 +200,60 @@ func TestIntellectBridgeLoopStopsOnClose(t *testing.T) {
 	}
 }
 
+// TestIntellectBridgeSkipsIdleTicksUntilAnEventArrives pins the observation
+// throttle: with the event log untouched and the idle window open, a tick costs
+// no listing at all, and the next event in the log wakes the read again.
+func TestIntellectBridgeSkipsIdleTicksUntilAnEventArrives(t *testing.T) {
+	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
+
+	var mu sync.Mutex
+	collections := 0
+	collect := func(context.Context) (intellect.Observation, error) {
+		mu.Lock()
+		collections++
+		mu.Unlock()
+		return intellect.Observation{}, nil
+	}
+	observed := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return collections
+	}
+	bridge := newIntellectBridge(daemon,
+		withIntellectCollector(collect),
+		withIntellectIdleRefresh(time.Hour),
+	)
+
+	bridge.evaluateOnce(context.Background())
+	bridge.evaluateOnce(context.Background())
+	bridge.evaluateOnce(context.Background())
+	if got := observed(); got != 1 {
+		t.Fatalf("collections = %d, want the idle window to reuse the first observation", got)
+	}
+
+	// A Studio event moved the daemon state, so the next tick reads it again and
+	// the tick after it is idle once more.
+	daemon.publish(eventWorkChanged, map[string]string{
+		"workId": "work-1", "projectId": intellectTestProjectID, "status": intellect.WorkStatusOpen,
+	})
+	bridge.evaluateOnce(context.Background())
+	if got := observed(); got != 2 {
+		t.Fatalf("collections = %d after an event, want the next tick to read the daemon", got)
+	}
+	bridge.evaluateOnce(context.Background())
+	bridge.evaluateOnce(context.Background())
+	if got := observed(); got != 2 {
+		t.Fatalf("collections = %d, want the idle tick after the event to be skipped", got)
+	}
+}
+
 // TestIntellectBridgeSurvivesAFailingCollector pins that a source error costs
 // one evaluation instead of the loop: nothing is published and the next tick
 // still runs.
 func TestIntellectBridgeSurvivesAFailingCollector(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	calls := 0
-	bridge := newIntellectBridge(daemon, withIntellectCollector(func(context.Context) (intellect.Observation, error) {
+	bridge := manualBridge(daemon, withIntellectCollector(func(context.Context) (intellect.Observation, error) {
 		calls++
 		if calls == 1 {
 			return intellect.Observation{}, errors.New("test collector failed")
@@ -220,7 +285,8 @@ func TestIntellectObservationReadsTheDaemonWorkStore(t *testing.T) {
 		ProjectID: project.ID, Title: "Second task", ScopePaths: []string{"honeycomb/b"},
 	})
 
-	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectUsageTracker())
+	stopIntellectLoop(t, started.daemon)
+	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectEventTracker())
 	if err != nil {
 		t.Fatalf("intellectObservation() error = %v", err)
 	}
@@ -230,11 +296,14 @@ func TestIntellectObservationReadsTheDaemonWorkStore(t *testing.T) {
 	if observation.SelectedWorkID != second.WorkID {
 		t.Fatalf("selected work = %q, want the work item created last %q", observation.SelectedWorkID, second.WorkID)
 	}
+	if observation.SelectionConfirmed {
+		t.Fatal("selection confirmed = true, want the daemon to report no confirmed selection")
+	}
 	if len(observation.Gates) != 0 {
 		t.Fatalf("gates = %+v, want none without a pending decision", observation.Gates)
 	}
 
-	published := started.daemon.intellect.evaluateOnce(testContext(t))
+	published := manualBridge(started.daemon).evaluateOnce(testContext(t))
 	if len(published) != 1 {
 		t.Fatalf("published = %d, want the parallel batch directive (%+v)", len(published), published)
 	}
@@ -272,7 +341,8 @@ func TestIntellectObservationReportsContextPressureFromRecordedUsage(t *testing.
 		Context: protocol.ContextThreshold{UsedTokens: 85000, MaxTokens: 100000, Percent: 85},
 	}, nil)
 
-	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectUsageTracker())
+	stopIntellectLoop(t, started.daemon)
+	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectEventTracker())
 	if err != nil {
 		t.Fatalf("intellectObservation() error = %v", err)
 	}
@@ -283,7 +353,7 @@ func TestIntellectObservationReportsContextPressureFromRecordedUsage(t *testing.
 		t.Fatalf("context = %+v, want the recorded snapshot", observation.Contexts[0])
 	}
 
-	published := started.daemon.intellect.evaluateOnce(testContext(t))
+	published := manualBridge(started.daemon).evaluateOnce(testContext(t))
 	if len(published) != 1 {
 		t.Fatalf("published = %d, want the context pressure directive (%+v)", len(published), published)
 	}
@@ -310,7 +380,8 @@ func TestIntellectObservationStaysQuietBelowTheThreshold(t *testing.T) {
 		Context: protocol.ContextThreshold{UsedTokens: 40000, MaxTokens: 100000, Percent: 40},
 	}, nil)
 
-	if published := started.daemon.intellect.evaluateOnce(testContext(t)); len(published) != 0 {
+	stopIntellectLoop(t, started.daemon)
+	if published := manualBridge(started.daemon).evaluateOnce(testContext(t)); len(published) != 0 {
 		t.Fatalf("published = %+v, want nothing below the threshold", published)
 	}
 	if events := intellectDirectiveEvents(t, started.daemon.events); len(events) != 0 {
@@ -386,6 +457,164 @@ func TestIntellectLoopBreakerGates(t *testing.T) {
 	}
 }
 
+// TestIntellectLoopBreakerTripsOnlyOnRepeatedIdenticalFailures pins the mirror
+// of the HiveWork blocking condition (hivework/internal/work/verify.go): a
+// blocked item whose verification did not repeat one error and whose budget is
+// not spent was blocked by a human or a block call, so it is not a loop the
+// breaker tripped and stays out of the human gate rule.
+func TestIntellectLoopBreakerTripsOnlyOnRepeatedIdenticalFailures(t *testing.T) {
+	attempts := 2
+	exhausted := 2
+	cases := []struct {
+		name        string
+		item        engine.Work
+		wantTripped bool
+	}{
+		{
+			name: "a human blocked the item before any verification",
+			item: engine.Work{Status: intellect.WorkStatusBlocked},
+		},
+		{
+			name: "a block call parked an item after one failure",
+			item: engine.Work{
+				Status:         intellect.WorkStatusBlocked,
+				VerifyAttempts: 1, LastErrorSig: "sig-1", SameErrorStreak: 1, MaxVerifyAttempts: &attempts,
+			},
+		},
+		{
+			name: "the same failure repeated to the breaker threshold",
+			item: engine.Work{
+				Status:         intellect.WorkStatusBlocked,
+				VerifyAttempts: 3, LastErrorSig: "sig-1", SameErrorStreak: 3, MaxVerifyAttempts: &attempts,
+			},
+			wantTripped: true,
+		},
+		{
+			name: "the verify budget ran out",
+			item: engine.Work{
+				Status:         intellect.WorkStatusBlocked,
+				VerifyAttempts: 2, LastErrorSig: "sig-1", SameErrorStreak: 1, MaxVerifyAttempts: &exhausted,
+			},
+			wantTripped: true,
+		},
+		{
+			name: "a blocked item without a failing verification",
+			item: engine.Work{
+				Status:         intellect.WorkStatusBlocked,
+				VerifyAttempts: 2, SameErrorStreak: 0, MaxVerifyAttempts: &exhausted,
+			},
+		},
+		{
+			name: "the repeated failure while the item is still in progress",
+			item: engine.Work{
+				Status:         intellect.WorkStatusInProgress,
+				VerifyAttempts: 3, LastErrorSig: "sig-1", SameErrorStreak: 3, MaxVerifyAttempts: &attempts,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workLoopBreakerTripped(tc.item); got != tc.wantTripped {
+				t.Fatalf("workLoopBreakerTripped(%+v) = %t, want %t", tc.item, got, tc.wantTripped)
+			}
+		})
+	}
+}
+
+// TestIntellectEventTrackerRemembersTheNewestChangedWork pins the event reader:
+// the tracker reports the sessions of the usage reports and the work item the
+// newest work.changed event named, and it ignores payloads it cannot read.
+func TestIntellectEventTrackerRemembersTheNewestChangedWork(t *testing.T) {
+	tracker := newIntellectEventTracker()
+	sessions := tracker.track([]gateway.GatewayEvent{
+		{Seq: 1, Type: eventUsageReported, Payload: []byte(`{"sessionId":"sess-a"}`)},
+		{Seq: 2, Type: eventWorkChanged, Payload: []byte(`{"workId":"work-a"}`)},
+		{Seq: 3, Type: eventUsageReported, Payload: []byte("not json")},
+		{Seq: 4, Type: eventWorkChanged, Payload: []byte(`{"workId":"work-b"}`)},
+	})
+	if len(sessions) != 1 || sessions[0] != "sess-a" {
+		t.Fatalf("sessions = %v, want the one readable usage report", sessions)
+	}
+	if got := tracker.scannedSeq(); got != 4 {
+		t.Fatalf("scanned seq = %d, want the newest ingested event", got)
+	}
+	if got := tracker.focusWorkID(); got != "work-b" {
+		t.Fatalf("focus = %q, want the work item of the newest work.changed event", got)
+	}
+
+	// An older work.changed event cannot take the focus back, and an empty work
+	// id names nothing.
+	tracker.track([]gateway.GatewayEvent{
+		{Seq: 2, Type: eventWorkChanged, Payload: []byte(`{"workId":"work-a"}`)},
+		{Seq: 5, Type: eventWorkChanged, Payload: []byte(`{"workId":""}`)},
+	})
+	if got := tracker.focusWorkID(); got != "work-b" {
+		t.Fatalf("focus = %q, want the newest named work item to stay", got)
+	}
+}
+
+// TestIntellectObservationFocusesTheWorkChangedLast pins the focus signal of
+// the daemon: the work store lists by creation time with a bounded page, so the
+// item the daemon changed last is taken from the newest work.changed event,
+// which names a work item the listing order cannot.
+func TestIntellectObservationFocusesTheWorkChangedLast(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	stopIntellectLoop(t, started.daemon)
+	root := t.TempDir()
+	var project engine.Project
+	call(t, started, client.MethodProjectRegister, map[string]string{"name": "Intellect", "rootPath": root}, &project)
+
+	first := createIntellectWork(t, started, engine.CreateWorkInput{
+		ProjectID: project.ID, Title: "First task", ScopePaths: []string{"honeycomb/a"},
+	})
+	createIntellectWork(t, started, engine.CreateWorkInput{
+		ProjectID: project.ID, Title: "Second task", ScopePaths: []string{"honeycomb/b"},
+	})
+	createIntellectWork(t, started, engine.CreateWorkInput{
+		ProjectID: project.ID, Title: "Third task", ScopePaths: []string{"honeycomb/c"},
+	})
+
+	title := "First task, revised"
+	var updated engine.Work
+	call(t, started, client.MethodWorkUpdate, engine.UpdateWorkInput{
+		WorkID: first.WorkID, ExpectedVersion: first.Version, Actor: "claude-code", Title: &title,
+	}, &updated)
+
+	observation, err := started.daemon.intellectObservation(testContext(t), newIntellectEventTracker())
+	if err != nil {
+		t.Fatalf("intellectObservation() error = %v", err)
+	}
+	if len(observation.Work) != 3 {
+		t.Fatalf("work items = %d, want the three open items", len(observation.Work))
+	}
+	if observation.SelectedWorkID != first.WorkID {
+		t.Fatalf("selected work = %q, want the work item changed last %q",
+			observation.SelectedWorkID, first.WorkID)
+	}
+	if observation.SelectionConfirmed {
+		t.Fatal("selection confirmed = true, want the focus to stay unconfirmed")
+	}
+}
+
+// TestIntellectFocusWorkIDFallsBackToTheNewestUpdate pins the fallback of the
+// focus: without a work.changed event, or when the event names a work item the
+// listing does not carry, the newest update time of the listing decides.
+func TestIntellectFocusWorkIDFallsBackToTheNewestUpdate(t *testing.T) {
+	items := []engine.Work{
+		{WorkID: "work-a", UpdatedAt: time.Unix(100, 0)},
+		{WorkID: "work-b", UpdatedAt: time.Unix(200, 0)},
+	}
+	if got := intellectFocusWorkID(items, "work-a"); got != "work-a" {
+		t.Fatalf("focus = %q, want the work item the event named", got)
+	}
+	if got := intellectFocusWorkID(items, ""); got != "work-b" {
+		t.Fatalf("focus = %q, want the newest updated work item without an event", got)
+	}
+	if got := intellectFocusWorkID(items, "work-gone"); got != "work-b" {
+		t.Fatalf("focus = %q, want the newest updated work item when the event names an unlisted one", got)
+	}
+}
+
 // TestIntellectDirectivesReachAClientOverTheSocket pins the whole path a desktop
 // client walks: the bridge evaluates, the directive lands in the event log, and
 // the client reads it back through events.list.
@@ -401,8 +630,9 @@ func TestIntellectDirectivesReachAClientOverTheSocket(t *testing.T) {
 		ProjectID: project.ID, Title: "Second task", ScopePaths: []string{"honeycomb/b"},
 	})
 
+	stopIntellectLoop(t, started.daemon)
 	before := started.daemon.events.LastSeq()
-	if published := started.daemon.intellect.evaluateOnce(testContext(t)); len(published) != 1 {
+	if published := manualBridge(started.daemon).evaluateOnce(testContext(t)); len(published) != 1 {
 		t.Fatalf("published = %d, want the parallel batch directive", len(published))
 	}
 

@@ -18,6 +18,11 @@ const (
 	// findings for a later window, so an observation that changes on every tick
 	// still cannot flood the event stream.
 	DefaultMaxPerWindow = 6
+	// ContextUsageFreshness bounds the age of a usage snapshot the context
+	// pressure rule speaks about. A snapshot older than this is stale: the
+	// window it describes moved on, and a repeated evaluation of the same old
+	// sample would keep raising a pressure the human already resolved.
+	ContextUsageFreshness = 10 * time.Minute
 )
 
 // directiveIDPrefix starts every directive id the engine assigns.
@@ -46,6 +51,15 @@ type Engine struct {
 	// takes its place, so a client never shows two pills at once.
 	pillKey   string
 	pillUntil time.Time
+	// lastPillKey names the key that holds or held the pill slot last. When the
+	// slot frees, the engine hands it to another candidate first, so one key
+	// that keeps qualifying can never starve the others; only when it is the
+	// sole candidate does the key take the slot again.
+	lastPillKey string
+	// contextFreshness bounds the age of a usage snapshot, so a stale sample
+	// cannot keep firing context pressure. A non positive value keeps every
+	// sample.
+	contextFreshness time.Duration
 
 	// windowStart and windowCount implement the throttle: windowCount
 	// directives were published since windowStart, and the window restarts once
@@ -92,6 +106,15 @@ func WithInferrer(inferrer Inferrer) Option {
 	}
 }
 
+// WithContextFreshness replaces how old a usage snapshot may be before the
+// engine drops it. A non positive duration keeps every snapshot, which a test
+// uses to drive the rule without a clock.
+func WithContextFreshness(freshness time.Duration) Option {
+	return func(e *Engine) {
+		e.contextFreshness = freshness
+	}
+}
+
 // WithThrottle replaces the throttle window and its ceiling. A non positive
 // window or ceiling keeps the default of that knob.
 func WithThrottle(window time.Duration, maxPerWindow int) Option {
@@ -110,11 +133,12 @@ func WithThrottle(window time.Duration, maxPerWindow int) Option {
 // daemon ships.
 func New(opts ...Option) *Engine {
 	e := &Engine{
-		now:          time.Now,
-		rules:        DefaultRules(),
-		silenced:     make(map[string]time.Time),
-		windowLength: DefaultThrottleWindow,
-		maxPerWindow: DefaultMaxPerWindow,
+		now:              time.Now,
+		rules:            DefaultRules(),
+		silenced:         make(map[string]time.Time),
+		windowLength:     DefaultThrottleWindow,
+		maxPerWindow:     DefaultMaxPerWindow,
+		contextFreshness: ContextUsageFreshness,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -160,10 +184,13 @@ func (e *Engine) Silenced() int {
 //
 // The findings are ordered by the rule rank (RuleRank), then by priority, then
 // by dedupe key, so a caller that renders the result in order shows the most
-// important nudge first. At most one tier 1 finding is published per
+// important nudge first. Usage snapshots older than the freshness window are
+// dropped before the rules see them. At most one tier 1 finding is published per
 // evaluation, and none while the pill it already published is still valid,
 // because the window shows one suggestion pill at a time; the slot frees itself
-// when that pill expires.
+// when that pill expires. The freed slot goes to the best candidate that is not
+// the pill of the previous round, so two findings of the same rank take turns
+// instead of one of them holding the slot forever.
 func (e *Engine) Evaluate(obs Observation) []protocol.IntellectDirective {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -171,21 +198,41 @@ func (e *Engine) Evaluate(obs Observation) []protocol.IntellectDirective {
 	now := e.now()
 	e.pruneLocked(now)
 
-	findings := e.collectLocked(obs)
+	findings := e.collectLocked(e.freshObservationLocked(obs, now))
 	if len(findings) == 0 {
 		return nil
 	}
 	sortFindings(findings)
 
-	directives := make([]protocol.IntellectDirective, 0, len(findings))
 	pillBusy := e.pillKey != "" && now.Before(e.pillUntil)
 	pillTaken := false
+	// The pill of the previous round goes last: while any other tier 1 candidate
+	// is eligible, the slot is reserved for that one, so two findings of the same
+	// rank take turns instead of one of them holding the slot forever. A key that
+	// is the only candidate still gets its own slot back.
+	rotated := false
 	for _, finding := range findings {
-		if until, ok := e.silenced[finding.DedupeKey]; ok && now.Before(until) {
+		if finding.Tier != protocol.IntellectTierSuggestion || e.silencedLocked(finding.DedupeKey, now) {
 			continue
 		}
-		if finding.Tier == protocol.IntellectTierSuggestion && (pillBusy || pillTaken) {
+		if finding.DedupeKey != e.lastPillKey {
+			rotated = true
+			break
+		}
+	}
+
+	directives := make([]protocol.IntellectDirective, 0, len(findings))
+	for _, finding := range findings {
+		if e.silencedLocked(finding.DedupeKey, now) {
 			continue
+		}
+		if finding.Tier == protocol.IntellectTierSuggestion {
+			if pillBusy || pillTaken {
+				continue
+			}
+			if rotated && finding.DedupeKey == e.lastPillKey {
+				continue
+			}
 		}
 		directive, ok := e.directiveLocked(finding, now)
 		if !ok {
@@ -195,13 +242,40 @@ func (e *Engine) Evaluate(obs Observation) []protocol.IntellectDirective {
 			break
 		}
 		if finding.Tier == protocol.IntellectTierSuggestion {
-			pillTaken = true
 			e.pillKey, e.pillUntil = finding.DedupeKey, directive.ExpiresAt
+			e.lastPillKey = finding.DedupeKey
+			pillTaken = true
 		}
 		e.silenced[finding.DedupeKey] = directive.ExpiresAt
 		directives = append(directives, directive)
 	}
 	return directives
+}
+
+// silencedLocked reports whether a directive with this dedupe key is still
+// valid, so the engine stays quiet about a finding it already published.
+func (e *Engine) silencedLocked(key string, now time.Time) bool {
+	until, ok := e.silenced[key]
+	return ok && now.Before(until)
+}
+
+// freshObservationLocked drops the usage snapshots older than the freshness
+// window, so a stale sample cannot keep firing context pressure. A snapshot
+// without a timestamp is kept: the caller did not report an age, and a rule
+// driven by a test fixture carries none. The observation is a copy, so the
+// caller keeps its own slice untouched.
+func (e *Engine) freshObservationLocked(obs Observation, now time.Time) Observation {
+	if e.contextFreshness <= 0 || len(obs.Contexts) == 0 {
+		return obs
+	}
+	fresh := make([]ContextObservation, 0, len(obs.Contexts))
+	for _, ctx := range obs.Contexts {
+		if ctx.UpdatedAt.IsZero() || now.Sub(ctx.UpdatedAt) <= e.contextFreshness {
+			fresh = append(fresh, ctx)
+		}
+	}
+	obs.Contexts = fresh
+	return obs
 }
 
 // collectLocked runs the rules and the optional Inferrer and keeps only the
@@ -229,7 +303,10 @@ func (e *Engine) collectLocked(obs Observation) []Finding {
 }
 
 // normalizeFinding fills the defaults a finding may leave open and reports
-// whether the finding names everything a valid directive needs.
+// whether the finding names everything a valid directive needs. It cannot tell a
+// tier a rule left out from an intended tier 0, because tier 0 is the zero value
+// of protocol.IntellectTier and a valid tier, so the tier is a required part of
+// every rule and the rule tests pin the tier each case produces.
 func normalizeFinding(finding Finding, obs Observation) (Finding, bool) {
 	if finding.ProjectID == "" {
 		finding.ProjectID = obs.ProjectID
@@ -300,7 +377,8 @@ func (e *Engine) directiveLocked(finding Finding, now time.Time) (protocol.Intel
 
 // pruneLocked drops every dedupe entry whose directive expired, so a daemon
 // that runs for weeks keeps a map that only holds live directives. The pill it
-// holds is released the same way, which frees the slot for the next finding.
+// holds is released the same way, which frees the slot for the next finding;
+// lastPillKey survives, so the slot goes to another candidate first.
 func (e *Engine) pruneLocked(now time.Time) int {
 	dropped := 0
 	for key, until := range e.silenced {

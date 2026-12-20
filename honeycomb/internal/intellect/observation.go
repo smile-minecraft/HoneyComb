@@ -41,6 +41,14 @@ type WorkObservation struct {
 	// ScopePaths are the paths the item may touch. The parallel batch rule needs
 	// them to decide whether two items can run side by side.
 	ScopePaths []string
+	// DependsOn names the work items this one waits for. The parallel batch rule
+	// needs them to keep an item whose dependencies are not done out of a batch,
+	// exactly as the HiveWork readiness check does.
+	DependsOn []string
+	// CreatedAt is the moment the item was created. The parallel batch rule
+	// orders candidates by priority and then by age, the order HiveWork
+	// dispatches in, so the reported batch is the one a lead would pick.
+	CreatedAt time.Time
 	// VerifyFailed reports that the newest verification run of the item failed.
 	VerifyFailed bool
 	// VerifySignature names that failure, for example the error signature of the
@@ -126,8 +134,22 @@ type Observation struct {
 	// verify failure may escalate to tier 2 and which review is reported at all;
 	// an empty value means nothing is selected.
 	SelectedWorkID string
+	// SelectionConfirmed reports that SelectedWorkID is the item the desktop
+	// really has selected. The daemon holds no UI selection of its own: until the
+	// desktop sends its focus over, the daemon sets this to false and the rules
+	// keep every tier 2 escalation of the selected item back, because switching
+	// the deck of a human who looks at something else is worse than a missed
+	// nudge. A caller that knows the selection sets it and earns the tier 2
+	// auto-follow.
+	SelectionConfirmed bool
 	// Work holds the work items of the board.
 	Work []WorkObservation
+	// RelatedStatus maps a work id the Work list does not carry to the lifecycle
+	// status the caller knows for it, so a dependency that is already done can
+	// be told from one whose state nobody knows. The parallel batch rule treats
+	// a dependency that is neither listed in Work nor named here as unfinished,
+	// which is what HiveWork does with a dependency missing from its graph.
+	RelatedStatus map[string]string
 	// Contexts holds the context and quota usage of the observed sessions.
 	Contexts []ContextObservation
 	// Gates holds the decisions waiting for a human.

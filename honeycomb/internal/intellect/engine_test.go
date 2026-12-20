@@ -19,8 +19,9 @@ func fullObservation() Observation {
 	review.ReviewHighRisk = true
 
 	return Observation{
-		ProjectID:      testProjectID,
-		SelectedWorkID: review.WorkID,
+		ProjectID:          testProjectID,
+		SelectedWorkID:     review.WorkID,
+		SelectionConfirmed: true,
 		Work: []WorkObservation{
 			review,
 			failingWork("work-fail", "sig-1"),
@@ -240,9 +241,10 @@ func TestEngineThrottlesTheWindow(t *testing.T) {
 		// The selected failure is a tier 2 directive, so it competes with the
 		// other failures for the throttle window rather than for the one pill.
 		obs := Observation{
-			ProjectID:      testProjectID,
-			SelectedWorkID: workID,
-			Work:           []WorkObservation{failingWork(workID, "sig-"+workID)},
+			ProjectID:          testProjectID,
+			SelectedWorkID:     workID,
+			SelectionConfirmed: true,
+			Work:               []WorkObservation{failingWork(workID, "sig-"+workID)},
 		}
 		published += len(engine.Evaluate(obs))
 	}
@@ -254,9 +256,10 @@ func TestEngineThrottlesTheWindow(t *testing.T) {
 	// held back publish then.
 	clock.advance(time.Minute)
 	if got := engine.Evaluate(Observation{
-		ProjectID:      testProjectID,
-		SelectedWorkID: "work-c",
-		Work:           []WorkObservation{failingWork("work-c", "sig-work-c")},
+		ProjectID:          testProjectID,
+		SelectedWorkID:     "work-c",
+		SelectionConfirmed: true,
+		Work:               []WorkObservation{failingWork("work-c", "sig-work-c")},
 	}); len(got) != 1 {
 		t.Fatalf("published = %d in the next window, want 1", len(got))
 	}
@@ -525,16 +528,31 @@ func (c *lockedClock) now() time.Time {
 }
 
 // TestEngineDirectiveIDsAreUnique pins that every published directive can be
-// told apart, so a client can key its own state on the id.
+// told apart, so a client can key its own state on the id. The observation
+// yields several directives at once, because a board with open work, a waiting
+// decision and one project per iteration publishes a hint and a pill together.
 func TestEngineDirectiveIDsAreUnique(t *testing.T) {
-	engine := New(WithClock(newTestClock().now))
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
 	seen := map[string]struct{}{}
+	published := 0
 	for i := 0; i < 10; i++ {
+		// A project per iteration keeps the dedupe keys apart, and the expired
+		// pill slot frees the next project's pill.
+		projectID := "prj_intellect_" + strings.Repeat("x", i+1)
 		obs := Observation{
-			ProjectID: testProjectID,
-			Work:      []WorkObservation{failingWork("work-"+strings.Repeat("x", i+1), "sig")},
+			ProjectID: projectID,
+			Work: []WorkObservation{
+				openWorkOfProject("work-a-"+projectID, projectID, "honeycomb/a"),
+				openWorkOfProject("work-b-"+projectID, projectID, "honeycomb/b"),
+			},
 		}
-		for _, directive := range engine.Evaluate(obs) {
+		directives := engine.Evaluate(obs)
+		if len(directives) == 0 {
+			t.Fatalf("iteration %d published nothing", i)
+		}
+		for _, directive := range directives {
+			published++
 			if _, duplicate := seen[directive.ID]; duplicate {
 				t.Fatalf("directive id %q was published twice", directive.ID)
 			}
@@ -543,8 +561,179 @@ func TestEngineDirectiveIDsAreUnique(t *testing.T) {
 				t.Fatalf("directive id = %q, want the engine prefix", directive.ID)
 			}
 		}
+		clock.advance(DisjointBatchTTL)
 	}
-	if len(seen) == 0 {
-		t.Fatal("no directive was published")
+	if published != 10 {
+		t.Fatalf("published = %d directives, want one tier 0 hint per project", published)
 	}
+	if len(seen) != published {
+		t.Fatalf("distinct ids = %d, want %d", len(seen), published)
+	}
+}
+
+// TestEngineRotatesTheTierOnePillBetweenTwoWaitingHumans pins the rotation: two
+// projects each wait for a human, and the single pill slot alternates between
+// them once the held pill expires, so neither project starves.
+func TestEngineRotatesTheTierOnePillBetweenTwoWaitingHumans(t *testing.T) {
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
+	obs := Observation{
+		Gates: []GateObservation{
+			{GateID: "card-a", Kind: GateApproval, ProjectID: "prj-a", Priority: "normal"},
+			{GateID: "card-b", Kind: GateApproval, ProjectID: "prj-b", Priority: "normal"},
+		},
+	}
+
+	pilled := map[string]int{}
+	for round := 0; round < 4; round++ {
+		directives := engine.Evaluate(obs)
+		var pills []protocol.IntellectDirective
+		for _, directive := range directives {
+			if directive.Tier == protocol.IntellectTierSuggestion {
+				pills = append(pills, directive)
+			}
+		}
+		if len(pills) != 1 {
+			t.Fatalf("round %d: tier 1 directives = %d, want 1 (%+v)", round, len(pills), directives)
+		}
+		requireValidDirective(t, pills[0])
+		pilled[pills[0].ProjectID]++
+		clock.advance(HumanGateTTL)
+	}
+	for _, projectID := range []string{"prj-a", "prj-b"} {
+		if pilled[projectID] != 2 {
+			t.Fatalf("pills of %s = %d, want it to take the slot twice in four rounds (%v)", projectID, pilled[projectID], pilled)
+		}
+	}
+}
+
+// TestEngineRotatesTheTierOnePillBetweenTwoFailures pins the same rotation for
+// two verification failures of the same rank: the second failure takes the pill
+// once the first one expired, and returns after that.
+func TestEngineRotatesTheTierOnePillBetweenTwoFailures(t *testing.T) {
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
+	obs := Observation{
+		ProjectID: testProjectID,
+		Work:      []WorkObservation{failingWork("work-a", "sig-a"), failingWork("work-b", "sig-b")},
+	}
+
+	var order []string
+	for round := 0; round < 4; round++ {
+		pill := onlyPill(t, engine.Evaluate(obs))
+		if pill.RuleID != RuleVerifyFailed {
+			t.Fatalf("round %d: pill rule = %q, want %q", round, pill.RuleID, RuleVerifyFailed)
+		}
+		requireValidDirective(t, pill)
+		order = append(order, pill.DedupeKey)
+		clock.advance(VerifyFailedTTL)
+	}
+	if strings.Contains(order[0], "work-b") {
+		t.Fatalf("pill order = %v, want the smaller dedupe key first", order)
+	}
+	for round := 0; round+1 < len(order); round++ {
+		if order[round] == order[round+1] {
+			t.Fatalf("pill order = %v, want the slot to alternate between the two failures", order)
+		}
+	}
+}
+
+// TestEngineKeepsTheOnlyCandidateInThePillSlot pins the other half of the
+// rotation: a key that is the only candidate takes the slot back after its own
+// pill expired, so rotation never silences a lone warning.
+func TestEngineKeepsTheOnlyCandidateInThePillSlot(t *testing.T) {
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
+	obs := Observation{ProjectID: testProjectID, Gates: []GateObservation{
+		{GateID: "card-a", Kind: GateApproval, ProjectID: testProjectID, Priority: "high"},
+	}}
+	if pill := onlyPill(t, engine.Evaluate(obs)); pill.RuleID != RuleHumanGateWaiting {
+		t.Fatalf("pill rule = %q, want the waiting human", pill.RuleID)
+	}
+	clock.advance(HumanGateTTL)
+	if pill := onlyPill(t, engine.Evaluate(obs)); pill.RuleID != RuleHumanGateWaiting {
+		t.Fatalf("pill rule = %q, want the same lone gate after its pill expired", pill.RuleID)
+	}
+}
+
+// TestEngineKeepsAnUnconfirmedSelectionAtPillAndHint pins the fail closed tier
+// of an unconfirmed selection: the failing verification of the guessed focus
+// stays a tier 1 pill and its review stays an ambient tier 0 hint.
+func TestEngineKeepsAnUnconfirmedSelectionAtPillAndHint(t *testing.T) {
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
+	review := openWork("work-review", "honeycomb/review")
+	review.Status = WorkStatusReview
+	review.ReviewHighRisk = true
+	failure := failingWork("work-fail", "sig-1")
+
+	directives := engine.Evaluate(Observation{
+		ProjectID:      testProjectID,
+		SelectedWorkID: failure.WorkID,
+		Work:           []WorkObservation{review, failure},
+	})
+	clock.advance(HumanGateTTL)
+
+	// The review speaks only about the selected item, so evaluate it alone.
+	reviewOnly := New(WithClock(newTestClock().now)).Evaluate(Observation{
+		ProjectID:      testProjectID,
+		SelectedWorkID: review.WorkID,
+		Work:           []WorkObservation{review},
+	})
+	if len(reviewOnly) != 1 || reviewOnly[0].Tier != protocol.IntellectTierHint {
+		t.Fatalf("review directives = %+v, want one tier 0 hint for an unconfirmed selection", reviewOnly)
+	}
+	if pill := onlyPill(t, directives); pill.RuleID != RuleVerifyFailed {
+		t.Fatalf("pill rule = %q, want the failing verification at tier 1", pill.RuleID)
+	}
+}
+
+// TestEngineDropsStaleContextUsage pins the freshness bound of the context
+// pressure rule: a snapshot older than ContextUsageFreshness is dropped before
+// the rules see it, so a repeated evaluation cannot keep firing a pressure the
+// human already resolved.
+func TestEngineDropsStaleContextUsage(t *testing.T) {
+	clock := newTestClock()
+	engine := New(WithClock(clock.now))
+	stale := Observation{
+		ProjectID: testProjectID,
+		Contexts: []ContextObservation{{
+			SessionID: "sess-stale", ProjectID: testProjectID, Percent: 95,
+			UpdatedAt: testBaseTime.Add(-ContextUsageFreshness - time.Second),
+		}},
+	}
+	if directives := engine.Evaluate(stale); len(directives) != 0 {
+		t.Fatalf("directives = %+v, want none for a stale usage snapshot", directives)
+	}
+
+	fresh := Observation{
+		ProjectID: testProjectID,
+		Contexts: []ContextObservation{{
+			SessionID: "sess-fresh", ProjectID: testProjectID, Percent: 95,
+			UpdatedAt: testBaseTime.Add(-ContextUsageFreshness),
+		}},
+	}
+	directives := engine.Evaluate(fresh)
+	if len(directives) != 1 || directives[0].RuleID != RuleContextPressure {
+		t.Fatalf("directives = %+v, want the context pressure of the snapshot at the bound", directives)
+	}
+	requireValidDirective(t, directives[0])
+
+	// The same snapshot goes stale on the engine clock without any new event.
+	clock.advance(time.Second)
+	if again := New(WithClock(clock.now), WithContextFreshness(time.Minute)).Evaluate(stale); len(again) != 0 {
+		t.Fatalf("directives = %+v, want none under a tighter freshness knob", again)
+	}
+	kept := New(WithClock(clock.now), WithContextFreshness(0)).Evaluate(stale)
+	if len(kept) != 1 || kept[0].RuleID != RuleContextPressure {
+		t.Fatalf("directives = %+v, want the snapshot kept when freshness is disabled", kept)
+	}
+}
+
+// openWorkOfProject builds one open work item of another project, so a test can
+// keep the dedupe keys of several projects apart.
+func openWorkOfProject(workID, projectID string, scope ...string) WorkObservation {
+	work := openWork(workID, scope...)
+	work.ProjectID = projectID
+	return work
 }
