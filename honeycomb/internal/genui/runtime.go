@@ -32,6 +32,33 @@ const DefaultProcessedRequestTTL = 24 * time.Hour
 // unbounded payload into the session document.
 const MaxActionValuesBytes = 64 << 10
 
+// MaxRequestIDLength caps the requestId a UIActionEvent may carry. The id is a
+// map key inside the session document, so the limit keeps one client from
+// growing a record without bound.
+const MaxRequestIDLength = 128
+
+// MaxEphemeralTTL is the longest time-to-live an ephemeral surface may ask
+// for. A longer ttlSeconds is refused with ErrTTLTooLong rather than clamped,
+// so an agent learns that its request was not honoured.
+const MaxEphemeralTTL = time.Hour
+
+// MaxSessionArtifacts is how many non-ephemeral artifacts one session may hold
+// open at the same time. Rendering a new artifact id beyond the limit is
+// refused with ErrSessionArtifactLimit; replacing an artifact the session
+// already holds is always allowed.
+const MaxSessionArtifacts = 256
+
+// DefaultPendingRequestTTL is how long an in-flight placeholder guards one
+// delivery. A placeholder older than this is settled as an error ack instead
+// of blocking the requestId for ever, and the client retries with a new one.
+const DefaultPendingRequestTTL = 5 * time.Minute
+
+// DefaultMaxClosedArtifactIndex caps how many retired artifact ids the
+// ownership index keeps. The least recently closed entry is dropped first, so
+// the index stays small while a late duplicate of a just-closed artifact still
+// reaches the session that recorded its outcome.
+const DefaultMaxClosedArtifactIndex = 1024
+
 // Publisher receives the GenUI transport events the runtime emits. T2B wires
 // the gateway event source behind it; tests inject a recording double.
 //
@@ -67,6 +94,17 @@ func (f PublisherFunc) Publish(ctx context.Context, kind protocol.GenUIEventType
 // RequestID and UpdatedRevision, persists the ack and never routes the same
 // requestId twice. A returned error is recorded as an "error" ack carrying
 // err.Error().
+//
+// Contract for implementations:
+//
+//   - RouteAction is called while the Runtime lock is held, so the whole
+//     Runtime is blocked for its duration. It must never call back into the
+//     Runtime (Render, Patch, Close, HandleAction, Snapshot, Artifact): that
+//     would deadlock.
+//   - It must return promptly. Delivery that can take time - an agent turn, a
+//     network call, a human waiting on a decision - belongs in the router's own
+//     goroutine; the router answers "queued" and reports the outcome later.
+//   - The artifact it receives is a deep copy: mutating it changes nothing.
 type ActionRouter interface {
 	RouteAction(ctx context.Context, event protocol.UIActionEvent, artifact protocol.UIArtifact) (protocol.UIActionAck, error)
 }
@@ -145,6 +183,43 @@ func WithProcessedRequestTTL(ttl time.Duration) Option {
 	}
 }
 
+// WithPendingRequestTTL bounds how long an in-flight placeholder guards one
+// delivery before it is settled as an error ack. A zero TTL disables the
+// convergence, which leaves a crashed delivery blocking its requestId for ever.
+func WithPendingRequestTTL(ttl time.Duration) Option {
+	return func(r *Runtime) error {
+		if ttl < 0 {
+			return fmt.Errorf("genui: the pending request ttl must not be negative (got %s)", ttl)
+		}
+		r.pendingTTL = ttl
+		return nil
+	}
+}
+
+// WithMaxSessionArtifacts caps how many non-ephemeral artifacts one session may
+// hold. A limit of zero disables the cap.
+func WithMaxSessionArtifacts(limit int) Option {
+	return func(r *Runtime) error {
+		if limit < 0 {
+			return fmt.Errorf("genui: the session artifact limit must not be negative (got %d)", limit)
+		}
+		r.maxSessionArtifacts = limit
+		return nil
+	}
+}
+
+// WithMaxClosedArtifactIndex caps how many retired artifact ids the ownership
+// index remembers. A limit of zero disables the cap.
+func WithMaxClosedArtifactIndex(limit int) Option {
+	return func(r *Runtime) error {
+		if limit < 0 {
+			return fmt.Errorf("genui: the closed artifact index limit must not be negative (got %d)", limit)
+		}
+		r.maxClosedIndex = limit
+		return nil
+	}
+}
+
 // WithBootID sets the host boot id reported by Snapshot.
 func WithBootID(id string) Option {
 	return func(r *Runtime) error {
@@ -206,10 +281,24 @@ type Runtime struct {
 	processedSeq int64
 	maxProcessed int
 	processedTTL time.Duration
+	pendingTTL   time.Duration
 	sessions     map[string]*sessionState
-	// artifactSession indexes artifact id to the session that owns it, so a
-	// request that names only an artifact id can find its session document.
+	// artifactSession indexes the open artifact ids to the session that owns
+	// them, so a request that names only an artifact id can find its session
+	// document without opening any other one.
 	artifactSession map[string]string
+	// closedSession indexes recently retired artifact ids the same way. It is
+	// the only route a request for a closed artifact may take: the runtime
+	// replays the recorded outcome of the owning session and never scans the
+	// other sessions for a matching requestId.
+	closedSession map[string]string
+	// closedOrder keeps the closed ids in least-recently-closed-first order so
+	// the index stays bounded.
+	closedOrder    []string
+	maxClosedIndex int
+	// maxSessionArtifacts caps the non-ephemeral artifacts one session holds.
+	maxSessionArtifacts int
+	indexLoaded         bool
 }
 
 // NewRuntime builds a Runtime over store. The store is required: artifacts and
@@ -219,14 +308,18 @@ func NewRuntime(store ArtifactStore, opts ...Option) (*Runtime, error) {
 		return nil, ErrArtifactStoreRequired
 	}
 	r := &Runtime{
-		store:           store,
-		now:             time.Now,
-		maxEphemeral:    DefaultMaxEphemeralSurfaces,
-		maxProcessed:    DefaultMaxProcessedRequests,
-		processedTTL:    DefaultProcessedRequestTTL,
-		bootID:          DefaultBootID,
-		sessions:        make(map[string]*sessionState),
-		artifactSession: make(map[string]string),
+		store:               store,
+		now:                 time.Now,
+		maxEphemeral:        DefaultMaxEphemeralSurfaces,
+		maxProcessed:        DefaultMaxProcessedRequests,
+		processedTTL:        DefaultProcessedRequestTTL,
+		pendingTTL:          DefaultPendingRequestTTL,
+		maxClosedIndex:      DefaultMaxClosedArtifactIndex,
+		maxSessionArtifacts: MaxSessionArtifacts,
+		bootID:              DefaultBootID,
+		sessions:            make(map[string]*sessionState),
+		artifactSession:     make(map[string]string),
+		closedSession:       make(map[string]string),
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -332,7 +425,9 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		if artifact.SessionID != sessionID {
 			return nil, fmt.Errorf("%w: stored artifact %q belongs to another session", ErrArtifactConflict, artifact.ID)
 		}
-		if _, ok := r.artifactSession[artifact.ID]; ok {
+		// The ownership index already names this session for the artifact it is
+		// loading; only a different owner is a conflict.
+		if owner, ok := r.artifactSession[artifact.ID]; ok && owner != sessionID {
 			return nil, fmt.Errorf("%w: artifact %q is already open in another session", ErrArtifactConflict, artifact.ID)
 		}
 		entry := &artifactEntry{artifact: artifact, useSeq: rec.UseSeq, resolved: make(map[string]bool, len(rec.ResolvedNodeIDs))}
@@ -493,27 +588,19 @@ func (r *Runtime) sweepSessionLocked(ctx context.Context, st *sessionState, now 
 		r.restoreEntriesLocked(st, prev)
 		return err
 	}
-	r.syncArtifactIndexForSessionLocked(st)
+	for _, id := range expired {
+		r.rememberClosedLocked(id, st.sessionID)
+	}
 	var firstErr error
+	if err := r.saveIndexLocked(ctx); err != nil {
+		firstErr = err
+	}
 	for _, id := range expired {
 		if err := r.closeArtifactLocked(ctx, st, id, "expired"); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
-}
-
-// syncArtifactIndexForSessionLocked drops index entries of artifacts that are
-// no longer present in st.
-func (r *Runtime) syncArtifactIndexForSessionLocked(st *sessionState) {
-	for id, sessionID := range r.artifactSession {
-		if sessionID != st.sessionID {
-			continue
-		}
-		if _, ok := st.entries[id]; !ok {
-			delete(r.artifactSession, id)
-		}
-	}
 }
 
 // sweepLoadedLocked retires expired ephemeral surfaces in every session this
@@ -533,36 +620,125 @@ func (r *Runtime) sweepLoadedLocked(ctx context.Context, now time.Time) error {
 	return firstErr
 }
 
-// locateArtifactLocked finds the artifact and the session that owns it. When
-// the id is unknown to the loaded sessions it asks the store for every other
-// session once, so an artifact rendered before a daemon restart is found by id.
+// locateArtifactLocked finds the artifact and the session that owns it. The
+// ownership index answers which session holds an artifact id, so the lookup
+// opens that one session document - the session that rendered the artifact
+// before a daemon restart included - and never reads another session.
 func (r *Runtime) locateArtifactLocked(ctx context.Context, artifactID string) (*artifactEntry, *sessionState, error) {
-	if sessionID, ok := r.artifactSession[artifactID]; ok {
-		st := r.sessions[sessionID]
-		if st != nil {
-			if entry, ok := st.entries[artifactID]; ok {
-				return entry, st, nil
-			}
-		}
-		delete(r.artifactSession, artifactID)
+	if err := r.loadIndexLocked(ctx); err != nil {
+		return nil, nil, err
 	}
-	ids, err := r.store.ListSessions(ctx)
+	sessionID, ok := r.artifactSession[artifactID]
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %q", ErrArtifactNotFound, artifactID)
+	}
+	st, err := r.loadSessionLocked(ctx, sessionID)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, sessionID := range ids {
-		if _, loaded := r.sessions[sessionID]; loaded {
+	if entry, ok := st.entries[artifactID]; ok {
+		return entry, st, nil
+	}
+	// The index still listed the artifact as open while its session no longer
+	// holds it: it was retired. Move the id to the closed half so a late
+	// duplicate still reaches the session that recorded its outcome.
+	r.rememberClosedLocked(artifactID, sessionID)
+	return nil, nil, fmt.Errorf("%w: %q", ErrArtifactNotFound, artifactID)
+}
+
+// loadIndexLocked loads the persisted ownership index into memory once.
+func (r *Runtime) loadIndexLocked(ctx context.Context) error {
+	if r.indexLoaded {
+		return nil
+	}
+	index, err := r.store.LoadArtifactIndex(ctx)
+	if err != nil {
+		return err
+	}
+	for id, sessionID := range index.Owners {
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(sessionID) == "" {
 			continue
 		}
-		st, err := r.loadSessionLocked(ctx, sessionID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if entry, ok := st.entries[artifactID]; ok {
-			return entry, st, nil
+		if _, ok := r.artifactSession[id]; !ok {
+			r.artifactSession[id] = sessionID
 		}
 	}
-	return nil, nil, fmt.Errorf("%w: %q", ErrArtifactNotFound, artifactID)
+	for _, closed := range index.Closed {
+		if strings.TrimSpace(closed.ArtifactID) == "" || strings.TrimSpace(closed.SessionID) == "" {
+			continue
+		}
+		if _, ok := r.closedSession[closed.ArtifactID]; ok {
+			continue
+		}
+		r.closedSession[closed.ArtifactID] = closed.SessionID
+		r.closedOrder = append(r.closedOrder, closed.ArtifactID)
+	}
+	r.indexLoaded = true
+	return nil
+}
+
+// saveIndexLocked persists the ownership index. The session document is always
+// written first, so the index never names an artifact the store does not hold.
+func (r *Runtime) saveIndexLocked(ctx context.Context) error {
+	index := ArtifactIndex{Version: recordVersion}
+	if len(r.artifactSession) > 0 {
+		index.Owners = make(map[string]string, len(r.artifactSession))
+		for id, sessionID := range r.artifactSession {
+			index.Owners[id] = sessionID
+		}
+	}
+	for _, id := range r.closedOrder {
+		sessionID, ok := r.closedSession[id]
+		if !ok {
+			continue
+		}
+		index.Closed = append(index.Closed, ClosedArtifact{ArtifactID: id, SessionID: sessionID})
+	}
+	if err := r.store.SaveArtifactIndex(ctx, index); err != nil {
+		return fmt.Errorf("genui: persisting the artifact index: %w", err)
+	}
+	return nil
+}
+
+// rememberOpenLocked records that sessionID owns artifactID and drops the id
+// from the closed half of the index.
+func (r *Runtime) rememberOpenLocked(artifactID, sessionID string) {
+	if strings.TrimSpace(artifactID) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	r.artifactSession[artifactID] = sessionID
+	if _, ok := r.closedSession[artifactID]; !ok {
+		return
+	}
+	delete(r.closedSession, artifactID)
+	for i, id := range r.closedOrder {
+		if id == artifactID {
+			r.closedOrder = append(r.closedOrder[:i], r.closedOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+// rememberClosedLocked moves one artifact id into the closed half of the
+// ownership index and keeps that half bounded by dropping the least recently
+// closed id first.
+func (r *Runtime) rememberClosedLocked(artifactID, sessionID string) {
+	delete(r.artifactSession, artifactID)
+	if strings.TrimSpace(artifactID) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if _, ok := r.closedSession[artifactID]; !ok {
+		r.closedOrder = append(r.closedOrder, artifactID)
+	}
+	r.closedSession[artifactID] = sessionID
+	if r.maxClosedIndex <= 0 {
+		return
+	}
+	for len(r.closedOrder) > r.maxClosedIndex {
+		oldest := r.closedOrder[0]
+		r.closedOrder = r.closedOrder[1:]
+		delete(r.closedSession, oldest)
+	}
 }
 
 // Render creates an artifact or replaces a whole one. The runtime owns
@@ -606,6 +782,11 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 		next.Revision = existing.artifact.Revision + 1
 		next.CreatedAt = existing.artifact.CreatedAt
 	} else {
+		if next.SurfaceKind != protocol.UISurfaceEphemeralSurface {
+			if err := r.checkSessionArtifactLimitLocked(st); err != nil {
+				return protocol.UIArtifact{}, err
+			}
+		}
 		next.Revision = 1
 		next.CreatedAt = now
 	}
@@ -613,8 +794,16 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 	if next.UpdatedAt.Before(next.CreatedAt) {
 		next.UpdatedAt = next.CreatedAt
 	}
-	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface && next.TTLSeconds <= 0 {
-		return protocol.UIArtifact{}, ErrTTLRequired
+	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface {
+		if next.TTLSeconds <= 0 {
+			return protocol.UIArtifact{}, ErrTTLRequired
+		}
+		// Refused rather than clamped: the caller learns that the requested
+		// lifetime was not granted instead of silently getting a shorter one.
+		if ttl := time.Duration(next.TTLSeconds) * time.Second; ttl > MaxEphemeralTTL {
+			return protocol.UIArtifact{}, fmt.Errorf("%w: ttlSeconds %d is longer than the %s limit",
+				ErrTTLTooLong, next.TTLSeconds, MaxEphemeralTTL)
+		}
 	}
 	if err := next.Validate(); err != nil {
 		return protocol.UIArtifact{}, fmt.Errorf("%w: %w", ErrInvalidArtifact, err)
@@ -633,12 +822,7 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 
 	entry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked(), resolved: make(map[string]bool)}
 	if existing != nil {
-		present := uiNodeIDs(next.Tree)
-		for nodeID := range existing.resolved {
-			if present[nodeID] {
-				entry.resolved[nodeID] = true
-			}
-		}
+		entry.resolved = inheritResolved(existing.resolved, next.Tree)
 	}
 	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface && next.TTLSeconds > 0 {
 		entry.expiresAt = next.UpdatedAt.Add(time.Duration(next.TTLSeconds) * time.Second)
@@ -646,11 +830,17 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 
 	prevEntries := r.snapshotEntriesLocked(st)
 	st.entries[next.ID] = entry
-	r.artifactSession[next.ID] = st.sessionID
+	r.rememberOpenLocked(next.ID, st.sessionID)
 	evicted := r.evictEphemeralLocked(st)
 	if err := r.saveSessionLocked(ctx, st); err != nil {
 		r.restoreEntriesLocked(st, prevEntries)
 		return protocol.UIArtifact{}, err
+	}
+	for _, id := range evicted {
+		r.rememberClosedLocked(id, st.sessionID)
+	}
+	if err := r.saveIndexLocked(ctx); err != nil {
+		return cloneArtifact(next), err
 	}
 	if err := r.publishUpsertedLocked(ctx, next); err != nil {
 		return cloneArtifact(next), err
@@ -662,6 +852,56 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 		}
 	}
 	return cloneArtifact(next), firstErr
+}
+
+// checkSessionArtifactLimitLocked refuses a new artifact id once the session
+// already holds MaxSessionArtifacts non-ephemeral artifacts. Ephemeral surfaces
+// are bounded by their own cap and TTL, so they are not counted here.
+func (r *Runtime) checkSessionArtifactLimitLocked(st *sessionState) error {
+	if r.maxSessionArtifacts <= 0 {
+		return nil
+	}
+	count := 0
+	for _, entry := range st.entries {
+		if entry.artifact.SurfaceKind == protocol.UISurfaceEphemeralSurface {
+			continue
+		}
+		count++
+	}
+	if count >= r.maxSessionArtifacts {
+		return fmt.Errorf("%w: session %q already holds %d non-ephemeral artifacts",
+			ErrSessionArtifactLimit, st.sessionID, count)
+	}
+	return nil
+}
+
+// inheritResolved carries the single-use form records of a previous tree over
+// to a new one. A record survives only while the form still exists with the
+// same identity - its node id plus the optional formId prop - so replacing the
+// node or giving it a new formId starts a fresh form.
+//
+// Approvals are not tracked here at all: a decision is recorded by approvalId
+// in the session's decided set, so an approval that comes back under the same
+// node id with a new approvalId is a new approval, while the old approvalId can
+// never be reopened.
+func inheritResolved(prev map[string]bool, nextTree protocol.DeclarativeUINode) map[string]bool {
+	out := make(map[string]bool)
+	if len(prev) == 0 {
+		return out
+	}
+	var walk func(node *protocol.DeclarativeUINode)
+	walk = func(node *protocol.DeclarativeUINode) {
+		if node.Type == protocol.UINodeForm && formIsSingleUse(node) {
+			if key := formResolvedKey(node); prev[key] {
+				out[key] = true
+			}
+		}
+		for i := range node.Children {
+			walk(&node.Children[i])
+		}
+	}
+	walk(&nextTree)
+	return out
 }
 
 // evictEphemeralLocked enforces the per-session ephemeral surface cap by
@@ -767,15 +1007,7 @@ func (r *Runtime) Patch(ctx context.Context, req PatchRequest) (protocol.UIArtif
 	if err := payload.Validate(); err != nil {
 		return protocol.UIArtifact{}, fmt.Errorf("%w: genui.artifact.patched payload: %w", ErrInvalidArtifact, err)
 	}
-	newEntry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked(), resolved: make(map[string]bool)}
-	if existing := entry.resolved; len(existing) > 0 {
-		present := uiNodeIDs(next.Tree)
-		for nodeID := range existing {
-			if present[nodeID] {
-				newEntry.resolved[nodeID] = true
-			}
-		}
-	}
+	newEntry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked(), resolved: inheritResolved(entry.resolved, next.Tree)}
 	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface && next.TTLSeconds > 0 {
 		newEntry.expiresAt = next.UpdatedAt.Add(time.Duration(next.TTLSeconds) * time.Second)
 	}
@@ -833,10 +1065,16 @@ func (r *Runtime) Close(ctx context.Context, req CloseRequest) (bool, error) {
 	}
 	prevEntries := r.snapshotEntriesLocked(st)
 	delete(st.entries, req.ArtifactID)
-	delete(r.artifactSession, req.ArtifactID)
 	if err := r.saveSessionLocked(ctx, st); err != nil {
 		r.restoreEntriesLocked(st, prevEntries)
 		return false, err
+	}
+	// The id moves to the closed half of the index rather than disappearing,
+	// so a late duplicate of an already handled action still replays the
+	// outcome its session recorded.
+	r.rememberClosedLocked(req.ArtifactID, st.sessionID)
+	if err := r.saveIndexLocked(ctx); err != nil {
+		return true, err
 	}
 	if err := r.publishLocked(ctx, protocol.GenUIEventArtifactClosed, payload); err != nil {
 		return true, err

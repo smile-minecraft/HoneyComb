@@ -38,20 +38,6 @@ type treeActionRef struct {
 	Kind     treeActionKind
 }
 
-// uiNodeIDs returns every node id carried by the tree.
-func uiNodeIDs(root protocol.DeclarativeUINode) map[string]bool {
-	ids := make(map[string]bool)
-	var walk func(node *protocol.DeclarativeUINode)
-	walk = func(node *protocol.DeclarativeUINode) {
-		ids[node.ID] = true
-		for i := range node.Children {
-			walk(&node.Children[i])
-		}
-	}
-	walk(&root)
-	return ids
-}
-
 // decodeApprovalProps reads the typed approval props of a node. Absent props
 // decode to the zero value.
 func decodeApprovalProps(node *protocol.DeclarativeUINode) (protocol.ApprovalProps, error) {
@@ -220,6 +206,40 @@ func formIsSingleUse(node *protocol.DeclarativeUINode) bool {
 	return singleUse
 }
 
+// formPropString reads one string prop of a form node. An absent, non-string
+// or blank prop reads as the empty string.
+func formPropString(node *protocol.DeclarativeUINode, name string) string {
+	trimmed := bytes.TrimSpace(node.Props)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var bag map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &bag); err != nil {
+		return ""
+	}
+	raw, ok := bag[name]
+	if !ok {
+		return ""
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(value)
+}
+
+// formResolvedKey is the identity a single-use form records its submission
+// under. The node id alone is not enough: a tree that replaces the form
+// content reuses the node id, so a form may carry a formId prop
+// ({"singleUse":true,"formId":"intake-2"}) to mark a new form. A new formId is
+// a new key, which makes it a fresh, submittable form.
+func formResolvedKey(node *protocol.DeclarativeUINode) string {
+	if formID := formPropString(node, "formId"); formID != "" {
+		return node.ID + "\x00" + formID
+	}
+	return node.ID
+}
+
 // nodeActionClass describes what one action of one node means.
 type nodeActionClass struct {
 	// exposed reports whether the node carries the action id at all.
@@ -321,25 +341,32 @@ func findResolvedAction(artifact protocol.UIArtifact, actionID string) (protocol
 // Outcomes:
 //
 //   - An event that fails protocol.UIActionEvent.Validate, a values map larger
-//     than MaxActionValuesBytes and an empty actor are caller bugs and return
-//     an error.
+//     than MaxActionValuesBytes, a requestId longer than MaxRequestIDLength and
+//     an empty actor are caller bugs and return an error.
 //   - A requestId already recorded for the artifact's session replays the
 //     recorded ack and routes nothing. The idempotency key is the pair
 //     (sessionId, requestId): records live in the session document, so a
 //     lookup never touches another session.
 //   - An artifact that is no longer open answers status "error". A requestId
-//     that was handled before the artifact closed still replays its ack.
+//     that the owning session handled before the artifact closed still replays
+//     that ack: the ownership index names the session and only that session
+//     document is read, so an unknown artifact id can never return another
+//     session's ack and never loads the other session documents.
 //   - A node that vanished, an action id the node no longer exposes or a target
 //     that disagrees with the ResolvedAction answers "denied": the client acted
 //     on a stale or forged view and the host refuses it.
 //   - A stale artifactVersion is tolerated only while the addressed node still
 //     exposes the same action with the same target; otherwise it is denied. A
 //     version ahead of the stored revision answers "error".
-//   - A single-decision control (an approval node or a form carrying
-//     {"singleUse": true}) answers "already_resolved" once its decision went
-//     through, for every later action on that node. An approval is also
-//     answered "already_resolved" when its approvalId was already decided in
-//     the session, whatever node id the card is rendered under.
+//   - An approval answers "already_resolved" once its approvalId was decided in
+//     the session, whatever node id the card is rendered under, and whenever
+//     the node itself already left pending. A decision is recorded by
+//     approvalId, so an approval node that carries a new approvalId is a new
+//     approval and is delivered again.
+//   - A form carrying {"singleUse": true} answers "already_resolved" for every
+//     later action on the same form identity - its node id plus the optional
+//     formId prop - so replacing the form content with a new formId starts a
+//     fresh, submittable form.
 //   - Otherwise the action is handed to the ActionRouter. Before the router is
 //     called the host persists an in-flight placeholder under the requestId; a
 //     retry that meets the placeholder - in this process or after a restart -
@@ -358,6 +385,10 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		return protocol.UIActionAck{}, ErrActorRequired
+	}
+	if len(event.RequestID) > MaxRequestIDLength {
+		return protocol.UIActionAck{}, fmt.Errorf("%w: the requestId is %d bytes, the limit is %d",
+			ErrRequestIDInvalid, len(event.RequestID), MaxRequestIDLength)
 	}
 	if err := checkActionValues(event.Values); err != nil {
 		return protocol.UIActionAck{}, err
@@ -379,10 +410,12 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 		if !errors.Is(err, ErrArtifactNotFound) {
 			return protocol.UIActionAck{}, err
 		}
-		// The artifact was closed (or never existed). A requestId that was
-		// already handled still replays its ack, so a late duplicate never
-		// looks like a fresh failure.
-		if ack, ok, replayErr := r.replayClosedRequestLocked(ctx, event.RequestID, now); replayErr != nil {
+		// The artifact was closed (or never existed). A requestId its owning
+		// session already handled still replays that ack, so a late duplicate
+		// never looks like a fresh failure. The ownership index names the
+		// session, and only that session is read: an unknown artifact never
+		// reaches another session's document or another session's ack.
+		if ack, ok, replayErr := r.replayClosedRequestLocked(ctx, event.ArtifactID, event.RequestID, now); replayErr != nil {
 			return protocol.UIActionAck{}, replayErr
 		} else if ok {
 			return ack, nil
@@ -392,6 +425,9 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 			Status:    protocol.UIActionAckError,
 			Message:   fmt.Sprintf("artifact %q is not open", event.ArtifactID),
 		}, nil
+	}
+	if err := r.convergePendingLocked(ctx, st, now); err != nil {
+		return protocol.UIActionAck{}, err
 	}
 	if ack, ok := r.lookupProcessedLocked(st, event.RequestID, now); ok {
 		return ack, nil
@@ -446,7 +482,10 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 			Message:   fmt.Sprintf("node %q does not expose actionId %q at revision %d", event.NodeID, event.ActionID, artifact.Revision),
 		})
 	}
-	if entry.resolved[event.NodeID] {
+	// A single-decision form is recorded by node identity. An approval is not:
+	// it is recorded by approvalId in the session's decided set, so an approval
+	// node that comes back carrying a new approvalId is a new approval.
+	if class.outcome == "" && entry.resolved[formResolvedKey(node)] {
 		return r.recordAckLocked(ctx, st, event, protocol.UIActionAck{
 			RequestID: event.RequestID,
 			Status:    protocol.UIActionAckAlreadyResolved,
@@ -587,10 +626,14 @@ func (r *Runtime) applyDecisionLocked(
 	nextArtifact := cloneArtifact(artifact)
 	nextEntry := *entry
 	nextEntry.resolved = make(map[string]bool, len(entry.resolved)+1)
-	for nodeID := range entry.resolved {
-		nextEntry.resolved[nodeID] = true
+	for key := range entry.resolved {
+		nextEntry.resolved[key] = true
 	}
-	nextEntry.resolved[event.NodeID] = true
+	if class.outcome == "" {
+		if node, ok := protocol.FindUINode(&artifact.Tree, event.NodeID); ok {
+			nextEntry.resolved[formResolvedKey(node)] = true
+		}
+	}
 	nextEntry.useSeq = r.nextUseSeqLocked()
 
 	var events []routedEvent
@@ -788,19 +831,34 @@ func (r *Runtime) nextProcessedSeqLocked() int64 {
 	return r.processedSeq
 }
 
-// pruneProcessedLocked enforces the per-session cap and TTL of the requestId
-// records. An in-flight placeholder is never dropped: it has to outlive the
-// delivery it guards.
+// pruneProcessedLocked enforces the pending lifetime, the TTL and the cap of
+// the requestId records.
+//
+// A pending placeholder that outlived the pending TTL is settled as an error
+// ack: the delivery never reported back, and its requestId must not block for
+// ever. Pending placeholders count towards the cap like every other record;
+// settled records are retired first, and only then the oldest placeholders.
 func (r *Runtime) pruneProcessedLocked(st *sessionState, now time.Time) {
 	for id, entry := range st.processed {
 		if entry == nil {
 			delete(st.processed, id)
 			continue
 		}
-		if entry.pending || entry.recordedAt.IsZero() || r.processedTTL <= 0 {
+		if entry.recordedAt.IsZero() {
 			continue
 		}
-		if now.Sub(entry.recordedAt) >= r.processedTTL {
+		if entry.pending {
+			if r.pendingTTL > 0 && now.Sub(entry.recordedAt) >= r.pendingTTL {
+				entry.pending = false
+				entry.ack = protocol.UIActionAck{
+					RequestID: id,
+					Status:    protocol.UIActionAckError,
+					Message:   "the action delivery did not settle in time",
+				}
+			}
+			continue
+		}
+		if r.processedTTL > 0 && now.Sub(entry.recordedAt) >= r.processedTTL {
 			delete(st.processed, id)
 		}
 	}
@@ -808,17 +866,21 @@ func (r *Runtime) pruneProcessedLocked(st *sessionState, now time.Time) {
 		return
 	}
 	type candidate struct {
-		id  string
-		seq int64
+		id      string
+		seq     int64
+		pending bool
 	}
 	candidates := make([]candidate, 0, len(st.processed))
 	for id, entry := range st.processed {
-		if entry == nil || entry.pending {
+		if entry == nil {
 			continue
 		}
-		candidates = append(candidates, candidate{id: id, seq: entry.seq})
+		candidates = append(candidates, candidate{id: id, seq: entry.seq, pending: entry.pending})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].pending != candidates[j].pending {
+			return !candidates[i].pending
+		}
 		if candidates[i].seq != candidates[j].seq {
 			return candidates[i].seq < candidates[j].seq
 		}
@@ -830,6 +892,27 @@ func (r *Runtime) pruneProcessedLocked(st *sessionState, now time.Time) {
 		}
 		delete(st.processed, c.id)
 	}
+}
+
+// convergePendingLocked retires the requestId records that outlived their
+// lifetime and persists the session when a stale in-flight placeholder was
+// settled, so the convergence survives a restart.
+func (r *Runtime) convergePendingLocked(ctx context.Context, st *sessionState, now time.Time) error {
+	pending := func() int {
+		count := 0
+		for _, entry := range st.processed {
+			if entry != nil && entry.pending {
+				count++
+			}
+		}
+		return count
+	}
+	before := pending()
+	r.pruneProcessedLocked(st, now)
+	if pending() == before {
+		return nil
+	}
+	return r.saveSessionLocked(ctx, st)
 }
 
 // lookupProcessedLocked returns the recorded ack of requestID in this session.
@@ -848,39 +931,26 @@ func (r *Runtime) lookupProcessedLocked(st *sessionState, requestID string, now 
 	return entry.ack, true
 }
 
-// replayClosedRequestLocked answers a request whose artifact is gone. The
-// request index is per session, so this cold path - reached only when the
-// artifact lookup failed - checks the sessions this process already holds and
-// then the stored session documents once, instead of scanning every session on
-// every unknown requestId.
-func (r *Runtime) replayClosedRequestLocked(ctx context.Context, requestID string, now time.Time) (protocol.UIActionAck, bool, error) {
-	ids := make([]string, 0, len(r.sessions))
-	for id := range r.sessions {
-		ids = append(ids, id)
+// replayClosedRequestLocked answers a request whose artifact is no longer open.
+// The closed half of the ownership index names the session that used to hold
+// the artifact and only that session document is read. The lookup never scans
+// the other sessions for a matching requestId, so it can neither return another
+// session's ack nor pull every session document into memory; an artifact id the
+// index does not know answers "not open" without touching the store at all.
+func (r *Runtime) replayClosedRequestLocked(ctx context.Context, artifactID, requestID string, now time.Time) (protocol.UIActionAck, bool, error) {
+	if err := r.loadIndexLocked(ctx); err != nil {
+		return protocol.UIActionAck{}, false, err
 	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if ack, ok := r.lookupProcessedLocked(r.sessions[id], requestID, now); ok {
-			return ack, true, nil
-		}
+	sessionID, ok := r.closedSession[artifactID]
+	if !ok {
+		return protocol.UIActionAck{}, false, nil
 	}
-	stored, err := r.store.ListSessions(ctx)
+	st, err := r.loadSessionLocked(ctx, sessionID)
 	if err != nil {
 		return protocol.UIActionAck{}, false, err
 	}
-	for _, sessionID := range stored {
-		if _, loaded := r.sessions[sessionID]; loaded {
-			continue
-		}
-		st, err := r.loadSessionLocked(ctx, sessionID)
-		if err != nil {
-			return protocol.UIActionAck{}, false, err
-		}
-		if ack, ok := r.lookupProcessedLocked(st, requestID, now); ok {
-			return ack, true, nil
-		}
-	}
-	return protocol.UIActionAck{}, false, nil
+	ack, ok := r.lookupProcessedLocked(st, requestID, now)
+	return ack, ok, nil
 }
 
 // checkActionValues enforces the size limit on the form payload of an action

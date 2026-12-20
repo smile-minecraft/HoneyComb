@@ -602,3 +602,33 @@ func TestUIPresentationWithoutRuntime(t *testing.T) {
 		t.Fatalf("result = %+v, want a not configured tool error", result)
 	}
 }
+
+// TestUISessionIDFallbackIsHashedAndBounded pins that a session without a token
+// still gets a stable GenUI session id, and that no actor name can push that id
+// past genui.MaxSessionIDLength or leak into it.
+func TestUISessionIDFallbackIsHashedAndBounded(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("actor-", 100)
+	derived := uiSessionID(SessionContext{Actor: long})
+	if derived == "" {
+		t.Fatal("a session with an actor and no token must still get a GenUI session id")
+	}
+	if len(derived) > genui.MaxSessionIDLength {
+		t.Fatalf("session id is %d bytes, want at most %d", len(derived), genui.MaxSessionIDLength)
+	}
+	if strings.Contains(derived, strings.Repeat("actor-", 3)) {
+		t.Fatalf("the session id carries the raw actor name: %q", derived)
+	}
+	if again := uiSessionID(SessionContext{Actor: long}); again != derived {
+		t.Fatalf("the derived id is not stable: %q vs %q", again, derived)
+	}
+	if other := uiSessionID(SessionContext{Actor: long + "x"}); other == derived {
+		t.Fatalf("two different actors share the session id %q", derived)
+	}
+	if token := uiSessionID(SessionContext{Token: long, Actor: long}); len(token) > genui.MaxSessionIDLength || strings.Contains(token, strings.Repeat("actor-", 3)) {
+		t.Fatalf("a token session derived an unbounded id: %q", token)
+	}
+	if empty := uiSessionID(SessionContext{}); empty != "" {
+		t.Fatalf("a session with neither token nor actor derived %q, want no GenUI session", empty)
+	}
+}

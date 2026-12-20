@@ -13,6 +13,18 @@ var ErrActorRequired = errors.New("genui: the handle action call requires the au
 // MaxActionValuesBytes.
 var ErrValuesTooLarge = errors.New("genui: action values exceed the size limit")
 
+// ErrRequestIDInvalid reports a requestId that is longer than
+// MaxRequestIDLength.
+var ErrRequestIDInvalid = errors.New("genui: invalid request id")
+
+// ErrTTLTooLong reports an ephemeral surface whose ttlSeconds exceeds
+// MaxEphemeralTTL.
+var ErrTTLTooLong = errors.New("genui: the ephemeral ttl is longer than the limit")
+
+// ErrSessionArtifactLimit reports a render of a new artifact id in a session
+// that already holds MaxSessionArtifacts non-ephemeral artifacts.
+var ErrSessionArtifactLimit = errors.New("genui: the session holds too many artifacts")
+
 // ErrArtifactNotFound reports that no open artifact carries the requested id.
 var ErrArtifactNotFound = errors.New("genui: artifact not found")
 

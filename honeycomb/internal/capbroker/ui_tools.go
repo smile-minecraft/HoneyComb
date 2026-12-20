@@ -2,6 +2,8 @@ package capbroker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,12 +125,20 @@ func uiOwnerTier(role string) protocol.AgentTier {
 
 // uiSessionID derives the GenUI session id of one broker session. The id never
 // carries the raw token: it is derived from the session fingerprint the audit
-// trail already uses.
+// trail already uses. The actor fallback is hashed and truncated the same way,
+// so a session id stays far below genui.MaxSessionIDLength whatever the actor
+// name looks like; a session without a token and without an actor has no GenUI
+// session at all.
 func uiSessionID(sess SessionContext) string {
 	if id := sessionFingerprint(sess.Token); id != "" {
 		return "sess-" + id
 	}
-	return "sess-" + strings.TrimSpace(sess.Actor)
+	actor := strings.TrimSpace(sess.Actor)
+	if actor == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(actor))
+	return "sess-actor-" + hex.EncodeToString(sum[:8])
 }
 
 // uiToolset runs the presentation tools against one GenUI runtime.

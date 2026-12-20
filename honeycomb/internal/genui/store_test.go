@@ -485,3 +485,54 @@ func TestRuntimeRestartKeepsDecisionAndEphemeralTTL(t *testing.T) {
 		t.Fatalf("expired payload = %+v", payload)
 	}
 }
+
+// TestFileStoreRoundTripsTheArtifactIndex pins that the ownership index
+// survives a reopen and that the index document is never reported as a session.
+func TestFileStoreRoundTripsTheArtifactIndex(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	ctx := context.Background()
+	index := ArtifactIndex{
+		Owners: map[string]string{"art_1": "sess_1"},
+		Closed: []ClosedArtifact{{ArtifactID: "art_old", SessionID: "sess_2"}},
+	}
+	if err := store.SaveArtifactIndex(ctx, index); err != nil {
+		t.Fatalf("SaveArtifactIndex: %v", err)
+	}
+
+	reopened, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatalf("NewFileStore(reopen): %v", err)
+	}
+	loaded, err := reopened.LoadArtifactIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadArtifactIndex: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Owners, index.Owners) || !reflect.DeepEqual(loaded.Closed, index.Closed) {
+		t.Fatalf("loaded index = %+v, want %+v", loaded, index)
+	}
+	if loaded.Version != recordVersion {
+		t.Fatalf("loaded index version = %d, want %d", loaded.Version, recordVersion)
+	}
+
+	ids, err := reopened.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("ListSessions = %v, want the index document to stay out of the session list", ids)
+	}
+
+	// A missing index reads as empty rather than as an error.
+	empty, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore(empty): %v", err)
+	}
+	if loaded, err := empty.LoadArtifactIndex(ctx); err != nil || len(loaded.Owners) != 0 || len(loaded.Closed) != 0 {
+		t.Fatalf("empty index = %+v, %v", loaded, err)
+	}
+}

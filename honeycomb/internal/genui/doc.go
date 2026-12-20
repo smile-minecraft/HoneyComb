@@ -9,10 +9,13 @@
 // Runtime responsibilities:
 //
 //   - Render creates or replaces a whole artifact and bumps its revision.
+//
 //   - Patch applies one atomic pkg/protocol UIPatch against an exact base
 //     revision; a stale base revision is an explicit error and nothing changes.
+//
 //   - Close retires an artifact. Ephemeral surfaces are also retired when their
 //     TTL elapses or when a session exceeds its LRU cap.
+//
 //   - HandleAction validates a UIActionEvent against the stored tree, enforces
 //     requestId idempotency, drives the injected ActionRouter and records the
 //     decision so a single-decision control cannot be decided twice. The actor
@@ -21,8 +24,18 @@
 //     connection. Before the ActionRouter runs, the host persists an in-flight
 //     placeholder under the requestId (status "queued"); a retry that meets it -
 //     in the same process or after a restart - replays that ack and never
-//     delivers the action twice. A router failure is settled as the final
-//     "error" ack of the requestId, so the client retries under a new one.
+//     delivers the action twice. A placeholder that outlives
+//     DefaultPendingRequestTTL is settled as an "error" ack instead of blocking
+//     its requestId for ever. A router failure is settled as the final "error"
+//     ack of the requestId, so the client retries under a new one.
+//
+//     An approval is decided once per approvalId, not per node id: the session
+//     records every approvalId it decided, so a card re-rendered under another
+//     node id - or under the same node id with a new approvalId - behaves
+//     accordingly. A single-use form ({"singleUse": true}) is decided once per
+//     form identity: its node id, plus the optional formId prop, so a tree that
+//     replaces the form content with a new formId starts a fresh form.
+//
 //   - Snapshot returns the artifacts a client should hold, tagged with BootID
 //     and the last emitted event sequence number.
 //
@@ -33,16 +46,37 @@
 //
 // Persistence is owned by an ArtifactStore. The default FileStore writes one
 // JSON document per session id through temp-file-plus-rename so a daemon
-// restart loses neither artifacts nor the requestId idempotency records.
-// RequestIds are keyed by the pair (sessionId, requestId), capped per session
-// and expired by TTL, and only the closed-artifact cold path ever looks at more
-// than the session the event names. An approvalId the session has decided is
-// recorded once and for all: no later render or patch may reopen it, whatever
-// node id it is rendered under.
+// restart loses neither artifacts nor the requestId idempotency records, plus a
+// small ownership index (artifactId to sessionId) next to them.
 //
-// Limits: a session id is refused above MaxSessionIDLength bytes, and the
-// values of one UIActionEvent above MaxActionValuesBytes.
+// RequestIds are keyed by the pair (sessionId, requestId) and live in the
+// session document. Deduplication therefore holds only inside the retention
+// window: a record is capped per session (DefaultMaxProcessedRequests) and
+// expires after DefaultProcessedRequestTTL. A request that is re-sent after its
+// record was dropped is routed again, which is harmless for a single-decision
+// control (the decision is recorded separately by approvalId or form identity
+// and answers "already_resolved") but can repeat the work of an ordinary
+// action. Clients that need exactly-once behaviour for such an action must
+// keep their own record and not re-send it outside the window.
+//
+// The ownership index is what keeps a lookup inside one session: a request
+// naming only an artifact id reaches the session that owns it and reads no
+// other session document. That holds for a closed artifact too - the index
+// keeps recently retired ids - so a late duplicate replays the ack its owner
+// recorded and never another session's ack. An artifact id the index does not
+// know answers "not open" without touching the store.
+//
+// An approvalId the session has decided is recorded once and for all: no later
+// render or patch may reopen it, whatever node id it is rendered under.
+//
+// Limits: a session id is refused above MaxSessionIDLength bytes, a requestId
+// above MaxRequestIDLength bytes and the values of one UIActionEvent above
+// MaxActionValuesBytes; an ephemeral surface may not ask for more than
+// MaxEphemeralTTL, and a session may hold at most MaxSessionArtifacts
+// non-ephemeral artifacts.
+//
 // Authorization (which run role may present which surface) and delivery of the
 // resolved action to its target live outside this package: the capbroker
-// firewall enforces the role matrix and T2B implements ActionRouter.
+// firewall enforces the role matrix and T2B implements ActionRouter, whose
+// RouteAction runs while the Runtime lock is held and must return promptly.
 package genui

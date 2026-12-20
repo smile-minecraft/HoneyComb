@@ -259,6 +259,14 @@ func (s *recordingStore) LoadSession(ctx context.Context, sessionID string) (Ses
 	return s.inner.LoadSession(ctx, sessionID)
 }
 
+func (s *recordingStore) LoadArtifactIndex(ctx context.Context) (ArtifactIndex, error) {
+	return s.inner.LoadArtifactIndex(ctx)
+}
+
+func (s *recordingStore) SaveArtifactIndex(ctx context.Context, index ArtifactIndex) error {
+	return s.inner.SaveArtifactIndex(ctx, index)
+}
+
 func (s *recordingStore) SaveSession(ctx context.Context, record SessionRecord) error {
 	s.mu.Lock()
 	hook := s.failSave
