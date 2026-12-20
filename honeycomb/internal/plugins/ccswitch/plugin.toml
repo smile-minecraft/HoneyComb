@@ -1,0 +1,43 @@
+id = "cc-switch"
+name = "CC Switch"
+version = "0.1.0"
+description = "Reads a CC Switch data directory, classifies every provider against HoneyComb's subscription policy, and renders a credential-free snapshot."
+runtime = "sobek"
+entry = "index.js"
+
+[permissions]
+ui = ["channel.register", "surface.register", "usageAction.register", "command.register", "ui.render"]
+workspace = ["workspace.read"]
+
+[[contributes.channels]]
+id = "cc-switch-channel"
+section = "plugins"
+title = "CC Switch"
+icon = "assets/icon.svg"
+
+[[contributes.surfaces]]
+id = "cc-switch-surface"
+title = "CC Switch"
+icon = "assets/icon.svg"
+
+[[contributes.usageActions]]
+id = "cc-switch-inspect"
+section = "usage"
+title = "Inspect CC Switch providers"
+icon = "assets/icon.svg"
+command = "cc-switch.inspect"
+
+[[contributes.commands]]
+id = "cc-switch.inspect"
+title = "CC Switch: inspect providers"
+category = "CC Switch"
+
+[[contributes.commands]]
+id = "cc-switch.export"
+title = "CC Switch: build import bundle"
+category = "CC Switch"
+
+[[contributes.commands]]
+id = "cc-switch.policy"
+title = "CC Switch: show subscription policy"
+category = "CC Switch"
