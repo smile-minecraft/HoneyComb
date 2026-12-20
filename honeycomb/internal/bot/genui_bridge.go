@@ -18,6 +18,13 @@ const defaultGenUICardLimit = 256
 // button presses to. honeycomb/internal/genui satisfies it: the runtime
 // deduplicates a repeated requestId and a repeated approval decision, so a
 // callback the platform delivers twice resolves the action once.
+//
+// Replay protection lives entirely on that deduplication: the callback
+// signature proves the gateway minted the button and that it is still inside
+// its validity window, not that it was pressed once. A sink must therefore
+// remember the requestIds it processed for at least as long as a button stays
+// pressable, which is why GenUICallbackTTL is capped at maxGenUICallbackTTL
+// (24h) and matches the processed request TTL of the GenUI runtime.
 type ActionSink interface {
 	HandleAction(ctx context.Context, actor string, event protocol.UIActionEvent) (protocol.UIActionAck, error)
 }

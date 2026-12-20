@@ -245,3 +245,174 @@ func TestTelegramGenUIMessageSkipsOversizedCallbackData(t *testing.T) {
 		t.Fatalf("keyboard = %v, want the fitting payload kept", buttons)
 	}
 }
+
+// discordEmbedLength counts the characters Discord charges one embed for.
+func discordEmbedLength(embed *discordgo.MessageEmbed) int {
+	total := len(embed.Title) + len(embed.Description)
+	for _, field := range embed.Fields {
+		total += len(field.Name) + len(field.Value)
+	}
+	if embed.Footer != nil {
+		total += len(embed.Footer.Text)
+	}
+	return total
+}
+
+func TestDiscordDefuseMentions(t *testing.T) {
+	cases := map[string]string{
+		"@everyone ship it":  "@ everyone ship it",
+		"@here please":       "@ here please",
+		"@Here please":       "@ here please",
+		"ping <@1234567890>": "ping <@ 1234567890>",
+		"role <@&987654321>": "role <@& 987654321>",
+		"chan <#424242>":     "chan <# 424242>",
+		"no mentions here":   "no mentions here",
+	}
+	for in, want := range cases {
+		if got := discordDefuseMentions(in); got != want {
+			t.Fatalf("discordDefuseMentions(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDiscordGenUIMessageDefusesMentionsAndDisablesPings(t *testing.T) {
+	card := GenUICard{
+		ArtifactID: "art_mention",
+		Revision:   1,
+		Title:      "@everyone release",
+		Blocks: []GenUIBlock{{
+			Kind: GenUIBlockText,
+			Text: "Ask <@123> and <@&456> and @here about <#789>.",
+		}},
+		Actions: []GenUIAction{{Label: "@here approve", CallbackData: "hcg:token.exp.mac"}},
+	}
+	send := discordGenUIMessage(card)
+	embed := send.Embeds[0]
+	rendered := embed.Title + "\n" + embed.Description
+	for _, needle := range []string{"@everyone", "@here", "<@1", "<@&4", "<#7"} {
+		if strings.Contains(rendered, needle) {
+			t.Fatalf("rendered card still pings with %q:\n%s", needle, rendered)
+		}
+	}
+	for _, want := range []string{"@ everyone release", "<@ 123>", "<@& 456>", "@ here about", "<# 789>"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("rendered card misses %q:\n%s", want, rendered)
+		}
+	}
+	buttons := discordButtonsOf(send)
+	if _, ok := buttons["@ here approve"]; !ok {
+		t.Fatalf("buttons = %v, want the defused label", buttons)
+	}
+	if send.AllowedMentions == nil || len(send.AllowedMentions.Parse) != 0 {
+		t.Fatalf("allowed mentions = %+v, want every mention type turned off", send.AllowedMentions)
+	}
+	if data := discordGenUIInteractionData(card); data.AllowedMentions == nil || len(data.AllowedMentions.Parse) != 0 {
+		t.Fatalf("interaction data allowed mentions = %+v, want every mention type turned off", data.AllowedMentions)
+	}
+}
+
+func TestDiscordGenUIMessageSkipsOversizedCustomID(t *testing.T) {
+	card := GenUICard{
+		ArtifactID: "art_1",
+		Revision:   1,
+		Title:      "Oversized",
+		Actions: []GenUIAction{
+			{ActionID: "act_big", Label: "Too long", CallbackData: strings.Repeat("h", discordMaxCustomID+1)},
+			{ActionID: "act_ok", Label: "Fits", CallbackData: "hcg:token.exp.mac"},
+		},
+	}
+	buttons := discordButtonsOf(discordGenUIMessage(card))
+	if _, ok := buttons["Too long"]; ok {
+		t.Fatalf("buttons = %v, want the custom id Discord refuses skipped", buttons)
+	}
+	if _, ok := buttons["Fits"]; !ok {
+		t.Fatalf("buttons = %v, want the fitting custom id kept", buttons)
+	}
+}
+
+func TestDiscordGenUIMessageTruncatesDescriptionTail(t *testing.T) {
+	blocks := make([]GenUIBlock, 0, 12)
+	for i := 0; i < 12; i++ {
+		blocks = append(blocks, GenUIBlock{Kind: GenUIBlockText, Text: strings.Repeat("x", 600)})
+	}
+	card := GenUICard{
+		ArtifactID:   "art_big",
+		Revision:     7,
+		Title:        "Big card",
+		Blocks:       blocks,
+		CompanionURL: "https://honeycomb.example.test/companion?artifact=art_big",
+	}
+	send := discordGenUIMessage(card)
+	embed := send.Embeds[0]
+	if got := len(embed.Description); got > discordMaxEmbedDescription {
+		t.Fatalf("embed description = %d characters, want at most %d", got, discordMaxEmbedDescription)
+	}
+	if got := discordEmbedLength(embed); got > discordMaxEmbedTotal {
+		t.Fatalf("embed length = %d characters, want at most %d", got, discordMaxEmbedTotal)
+	}
+	if len(embed.Fields) == 0 {
+		t.Fatal("embed carries no truncation notice")
+	}
+	notice := embed.Fields[len(embed.Fields)-1]
+	if notice.Name != discordGenUITruncationName {
+		t.Fatalf("last field = %q, want the truncation notice", notice.Name)
+	}
+	for _, want := range []string{"longer than one Discord embed", "Open in HoneyComb Companion",
+		"https://honeycomb.example.test/companion?artifact=art_big"} {
+		if !strings.Contains(notice.Value, want) {
+			t.Fatalf("truncation notice = %q, want %q", notice.Value, want)
+		}
+	}
+	if kept := strings.Count(embed.Description, strings.Repeat("x", 600)); kept >= 12 {
+		t.Fatalf("embed description kept all %d blocks, want the tail truncated", kept)
+	}
+}
+
+func TestDiscordGenUIMessageTruncatesFieldTail(t *testing.T) {
+	blocks := make([]GenUIBlock, 0, 9)
+	for i := 0; i < 9; i++ {
+		blocks = append(blocks, GenUIBlock{
+			Kind:   GenUIBlockMetric,
+			Metric: &protocol.MetricProps{Label: "Metric " + strings.Repeat("A", i+1), Value: strings.Repeat("9", 900)},
+		})
+	}
+	card := GenUICard{ArtifactID: "art_big", Revision: 2, Title: "Many metrics", Blocks: blocks}
+	embed := discordGenUIMessage(card).Embeds[0]
+	if got := discordEmbedLength(embed); got > discordMaxEmbedTotal {
+		t.Fatalf("embed length = %d characters, want at most %d", got, discordMaxEmbedTotal)
+	}
+	if len(embed.Fields) >= len(blocks) {
+		t.Fatalf("embed fields = %d, want the field tail truncated", len(embed.Fields))
+	}
+	notice := embed.Fields[len(embed.Fields)-1]
+	if notice.Name != discordGenUITruncationName {
+		t.Fatalf("last field = %q, want the truncation notice", notice.Name)
+	}
+	if !strings.Contains(notice.Value, "longer than one Discord embed") {
+		t.Fatalf("truncation notice = %q", notice.Value)
+	}
+}
+
+func TestGenUIRenderSkipsNonHTTPSLinkButtons(t *testing.T) {
+	card := GenUICard{
+		ArtifactID:   "art_link",
+		Revision:     1,
+		Title:        "Link",
+		CompanionURL: "http://honeycomb.example.test/companion?artifact=art_link",
+		Actions: []GenUIAction{{
+			Label: "Open in HoneyComb Companion",
+			URL:   "http://honeycomb.example.test/companion?artifact=art_link",
+		}},
+	}
+	if _, ok := discordButtonsOf(discordGenUIMessage(card))["Open in HoneyComb Companion"]; ok {
+		t.Fatal("discord rendered a link button for a plain http link")
+	}
+	_, markup := telegramGenUIMessage(card)
+	if _, ok := telegramButtonsOf(markup)["Open in HoneyComb Companion"]; ok {
+		t.Fatal("telegram rendered a link button for a plain http link")
+	}
+	card.Actions[0].URL = "https://honeycomb.example.test/companion?artifact=art_link"
+	if _, ok := discordButtonsOf(discordGenUIMessage(card))["Open in HoneyComb Companion"]; !ok {
+		t.Fatal("discord dropped the https link button")
+	}
+}

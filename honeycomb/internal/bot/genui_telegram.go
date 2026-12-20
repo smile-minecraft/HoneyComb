@@ -64,6 +64,10 @@ func telegramGenUIButton(action GenUIAction) (models.InlineKeyboardButton, bool)
 		return models.InlineKeyboardButton{}, false
 	}
 	if action.URL != "" {
+		// Only an https link becomes a button, exactly as on Discord.
+		if !genUILinkButton(action.URL) {
+			return models.InlineKeyboardButton{}, false
+		}
 		return models.InlineKeyboardButton{Text: label, URL: action.URL}, true
 	}
 	payload := strings.TrimSpace(action.CallbackData)

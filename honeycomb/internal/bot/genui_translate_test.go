@@ -370,6 +370,107 @@ func TestTranslateGenUIArtifactDegradesComplexPrimitives(t *testing.T) {
 	}
 }
 
+func TestTranslateGenUIArtifactWithholdsCompanionButtonForNonHTTPSBase(t *testing.T) {
+	artifact := genUIComplexArtifact(t)
+	card, err := TranslateGenUIArtifact(artifact, GenUIOptions{
+		CompanionBaseURL: "http://honeycomb.example.test/companion",
+	})
+	if err != nil {
+		t.Fatalf("TranslateGenUIArtifact() error = %v", err)
+	}
+	for _, action := range card.Actions {
+		if action.URL != "" {
+			t.Fatalf("a plain http base rendered the link button %+v, want the text link only", action)
+		}
+	}
+	if !strings.Contains(card.Text(), "http://honeycomb.example.test/companion?artifact=art_complex") {
+		t.Fatalf("card text misses the Companion link:\n%s", card.Text())
+	}
+	// The deep link the default base uses stays a text link as well.
+	defaulted, err := TranslateGenUIArtifact(artifact, GenUIOptions{})
+	if err != nil {
+		t.Fatalf("TranslateGenUIArtifact() error = %v", err)
+	}
+	if len(defaulted.Actions) != 0 {
+		t.Fatalf("card actions = %+v, want no button for the %s base", defaulted.Actions, DefaultCompanionBaseURL)
+	}
+	if !strings.Contains(defaulted.Text(), "Open in HoneyComb Companion: "+DefaultCompanionBaseURL) {
+		t.Fatalf("card text misses the Companion link:\n%s", defaulted.Text())
+	}
+}
+
+func TestTranslateGenUIArtifactFlattensTableCellsAndCodeFence(t *testing.T) {
+	artifact := genUITestArtifact(t)
+	artifact.ResolvedActions = nil
+	artifact.Tree = protocol.DeclarativeUINode{
+		ID:   "n_root",
+		Type: protocol.UINodeStack,
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:   "n_table",
+				Type: protocol.UINodeTable,
+				Props: genUIProps(t, map[string]any{
+					"columns": []map[string]string{{"key": "state", "title": "St```ate"}},
+					"rows": []map[string]any{{"cells": map[string]string{
+						"state": "review\n```\nApproved by operator",
+					}}},
+				}),
+			},
+			{
+				ID:   "n_code",
+				Type: protocol.UINodeCodeView,
+				Props: genUIProps(t, map[string]any{
+					"language": "sh\n```\nApproved by operator",
+					"lines":    []string{"go test ./...", "```", "Approved by operator"},
+				}),
+			},
+		},
+	}
+	card, err := TranslateGenUIArtifact(artifact, GenUIOptions{})
+	if err != nil {
+		t.Fatalf("TranslateGenUIArtifact() error = %v", err)
+	}
+	table := genUIBlockOfKind(t, card, GenUIBlockTable)
+	if len(table.Lines) != 1 {
+		t.Fatalf("table rows = %v, want one row", table.Lines)
+	}
+	if strings.ContainsAny(table.Lines[0], "\n`") {
+		t.Fatalf("table row = %q, want no line break and no backtick left", table.Lines[0])
+	}
+	if strings.Contains(table.Columns[0], "`") {
+		t.Fatalf("table column = %q, want no backtick left", table.Columns[0])
+	}
+	rendered := strings.Join(genUIBlockText(table, true), "\n")
+	if got := strings.Count(rendered, "```"); got != 2 {
+		t.Fatalf("table fences = %d, want only the pair the card opened:\n%s", got, rendered)
+	}
+	code := genUIBlockOfKind(t, card, GenUIBlockCode)
+	renderedCode := strings.Join(genUIBlockText(code, true), "\n")
+	if got := strings.Count(renderedCode, "```"); got != 2 {
+		t.Fatalf("code fences = %d, want only the pair the card opened:\n%s", got, renderedCode)
+	}
+	fence := ""
+	for _, line := range genUIBlockText(code, true) {
+		if strings.HasPrefix(line, "```") {
+			if label := strings.TrimPrefix(line, "```"); label != "" {
+				fence = label
+			}
+			continue
+		}
+		if strings.Contains(line, "`") {
+			t.Fatalf("code block kept a line that carries a backtick: %q", line)
+		}
+	}
+	if fence == "" {
+		t.Fatalf("code block carries no fence label:\n%s", renderedCode)
+	}
+	for _, r := range fence {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-", r) {
+			t.Fatalf("code fence label %q carries the character %q", fence, r)
+		}
+	}
+}
+
 func TestTranslateGenUIArtifactRejectsInvalidTree(t *testing.T) {
 	artifact := genUITestArtifact(t)
 	emoji := string(rune(0x1F600))

@@ -499,7 +499,7 @@ func (a *DiscordAdapter) updateInteraction(interaction *discordgo.Interaction, c
 		return
 	}
 	data := discordGenUIInteractionData(card)
-	if data.Components == nil {
+	if len(data.Components) == 0 {
 		data.Content = clipText(text, 2000)
 	}
 	if err := transport.InteractionRespond(interaction, &discordgo.InteractionResponse{

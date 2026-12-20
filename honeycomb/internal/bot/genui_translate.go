@@ -11,8 +11,9 @@ import (
 )
 
 // DefaultCompanionBaseURL is the deep link that opens the HoneyComb Companion
-// client of one artifact node. A deployment overrides it with an http(s) base
-// to turn the Companion link into a real link button.
+// client of one artifact node. A deployment overrides it with an https base to
+// turn the Companion link into a real link button; any other base keeps the
+// link in the card text without offering a button for it.
 const DefaultCompanionBaseURL = "honeycomb://companion/artifact"
 
 // The size budgets the translator keeps, so a hostile or simply large tree
@@ -28,6 +29,8 @@ const (
 	genUIMaxTableRows    = 8
 	// genUIMaxTableCellBytes caps one rendered table cell.
 	genUIMaxTableCellBytes = 64
+	// genUIMaxFenceLabelBytes caps the language tag a code fence carries.
+	genUIMaxFenceLabelBytes = 16
 	// genUIMaxCodeLines and genUIMaxCodeBytes decide when a code view stops
 	// being readable inside a chat message.
 	genUIMaxCodeLines = 12
@@ -143,10 +146,13 @@ func TranslateGenUIArtifact(artifact protocol.UIArtifact, opts GenUIOptions) (Ge
 	}
 	actions := tr.buttons
 	if len(actions) > genUIMaxActions {
-		actions = append(actions[:genUIMaxActions:genUIMaxActions], GenUIAction{
-			Label: "Open in HoneyComb Companion",
-			URL:   card.CompanionURL,
-		})
+		actions = actions[:genUIMaxActions:genUIMaxActions]
+		if genUILinkButton(card.CompanionURL) {
+			actions = append(actions[:genUIMaxActions-1:genUIMaxActions-1], GenUIAction{
+				Label: "Open in HoneyComb Companion",
+				URL:   card.CompanionURL,
+			})
+		}
 	}
 	if genUILinkButton(card.CompanionURL) {
 		actions = append(actions, GenUIAction{
@@ -684,10 +690,11 @@ func genUICompanionLink(base, artifactID, nodeID string) string {
 }
 
 // genUILinkButton reports whether a Companion link can be offered as a native
-// link button. Discord and Telegram only accept http and https links.
+// link button. Only an https base becomes a button: a plain http link would
+// open the Companion over a channel the gateway does not protect, so such a
+// base keeps the link in the card text and offers no button for it.
 func genUILinkButton(link string) bool {
-	lowered := strings.ToLower(strings.TrimSpace(link))
-	return strings.HasPrefix(lowered, "https://") || strings.HasPrefix(lowered, "http://")
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "https://")
 }
 
 // genUILabel picks the first non empty label of a button or a summary.
@@ -703,9 +710,10 @@ func genUIActionLabel(action protocol.UIResolvedAction, actionID string) string 
 	return genUILabel(action.Label, actionID)
 }
 
-// clipCell shortens one rendered table cell.
+// clipCell flattens and shortens one rendered table cell, so a cell stays one
+// row of the table and cannot carry a code fence of its own.
 func clipCell(in string) string {
-	return clipText(strings.TrimSpace(in), genUIMaxTableCellBytes)
+	return clipText(genUISafeCell(in), genUIMaxTableCellBytes)
 }
 
 // genUICountLines counts the lines of one literal revision.

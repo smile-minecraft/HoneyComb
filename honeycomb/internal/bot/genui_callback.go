@@ -35,6 +35,12 @@ const (
 	genUICallbackMinSecretBytes = 16
 	// defaultGenUICallbackTTL is how long a published button stays pressable.
 	defaultGenUICallbackTTL = 24 * time.Hour
+	// maxGenUICallbackTTL is the longest validity window a signer accepts. A
+	// replayed callback is deduplicated by the requestId the button carries,
+	// and the GenUI action pipeline only remembers processed requests for
+	// genui.DefaultProcessedRequestTTL (24h). A button that outlives that
+	// memory could be resolved twice, so the window never goes past it.
+	maxGenUICallbackTTL = 24 * time.Hour
 	// defaultGenUICallbackLimit is how many published buttons one signer keeps.
 	defaultGenUICallbackLimit = 1024
 )
@@ -83,6 +89,12 @@ type CallbackSignerOptions struct {
 // carry. It is fail-closed: data it did not sign, data whose signature does not
 // verify, data whose validity window passed and data it never issued are all
 // refused.
+//
+// The signature proves the gateway minted the button and that it is still
+// inside its validity window; it does not make a press single use. Replay
+// protection rests on the requestId every delivery of a button carries: the
+// ActionSink deduplicates a repeated requestId, so the signer TTL is capped at
+// maxGenUICallbackTTL and must never outlive that deduplication memory.
 type CallbackSigner struct {
 	secret []byte
 	ttl    time.Duration
@@ -106,6 +118,10 @@ func NewCallbackSigner(secret []byte, opts CallbackSignerOptions) (*CallbackSign
 	ttl := opts.TTL
 	if ttl <= 0 {
 		ttl = defaultGenUICallbackTTL
+	}
+	if ttl > maxGenUICallbackTTL {
+		return nil, fmt.Errorf("%w: a callback TTL of %s is longer than the %s the GenUI action pipeline remembers processed requests for",
+			ErrInvalidCallbackSignature, ttl, maxGenUICallbackTTL)
 	}
 	now := opts.Now
 	if now == nil {
@@ -254,9 +270,11 @@ func (s *CallbackSigner) remember(binding GenUICallback, now time.Time) {
 }
 
 // pruneLocked forgets expired bindings and then the oldest ones until the
-// signer is back inside its limit.
+// signer is back inside its limit. The order is oldest first, so the newest
+// bindings are the ones a prune keeps: a button that was published a moment ago
+// stays pressable, a button that fell out of the window is refused.
 func (s *CallbackSigner) pruneLocked(now time.Time) {
-	kept := s.order[:0]
+	live := make([]string, 0, len(s.order))
 	for _, token := range s.order {
 		binding, ok := s.bindings[token]
 		if !ok {
@@ -266,13 +284,16 @@ func (s *CallbackSigner) pruneLocked(now time.Time) {
 			delete(s.bindings, token)
 			continue
 		}
-		if len(kept) >= s.limit {
-			delete(s.bindings, token)
-			continue
-		}
-		kept = append(kept, token)
+		live = append(live, token)
 	}
-	s.order = kept
+	if len(live) > s.limit {
+		drop := live[:len(live)-s.limit]
+		for _, token := range drop {
+			delete(s.bindings, token)
+		}
+		live = live[len(live)-s.limit:]
+	}
+	s.order = append(make([]string, 0, len(live)), live...)
 }
 
 // Len reports how many button bindings the signer holds.

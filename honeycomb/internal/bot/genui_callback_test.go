@@ -183,6 +183,31 @@ func TestNewCallbackSignerRejectsShortSecret(t *testing.T) {
 	}
 }
 
+func TestNewCallbackSignerRejectsTTLBeyondProcessedWindow(t *testing.T) {
+	// Replay protection is the requestId deduplication of the GenUI action
+	// pipeline, which remembers a processed request for 24h. A button that
+	// outlived that memory could be resolved twice, so the signer refuses it.
+	if _, err := NewCallbackSigner([]byte(testCallbackSecret), CallbackSignerOptions{
+		TTL: maxGenUICallbackTTL + time.Second,
+	}); !errors.Is(err, ErrInvalidCallbackSignature) {
+		t.Fatalf("NewCallbackSigner(25h) = %v, want ErrInvalidCallbackSignature", err)
+	}
+	signer, err := NewCallbackSigner([]byte(testCallbackSecret), CallbackSignerOptions{TTL: maxGenUICallbackTTL})
+	if err != nil {
+		t.Fatalf("NewCallbackSigner(24h) error = %v", err)
+	}
+	now := genUITestStamp()
+	signer.now = func() time.Time { return now }
+	data, err := signer.Sign(genUITestBinding())
+	if err != nil {
+		t.Fatalf("Sign() error = %v", err)
+	}
+	now = now.Add(maxGenUICallbackTTL + time.Second)
+	if _, err := signer.Verify(data); !errors.Is(err, ErrCallbackExpired) {
+		t.Fatalf("Verify() after the window = %v, want ErrCallbackExpired", err)
+	}
+}
+
 func TestGenUICallbackSignRejectsIncompleteBinding(t *testing.T) {
 	now := genUITestStamp()
 	signer := genUITestSigner(t, &now, CallbackSignerOptions{})
@@ -205,13 +230,28 @@ func TestGenUICallbackSignRejectsIncompleteBinding(t *testing.T) {
 func TestGenUICallbackSignerForgetsOldButtons(t *testing.T) {
 	now := genUITestStamp()
 	signer := genUITestSigner(t, &now, CallbackSignerOptions{Limit: 2, TTL: time.Hour})
+	payloads := make([]string, 0, 4)
 	for i := 0; i < 4; i++ {
-		if _, err := signer.Sign(genUITestBinding()); err != nil {
+		data, err := signer.Sign(genUITestBinding())
+		if err != nil {
 			t.Fatalf("Sign() error = %v", err)
 		}
+		payloads = append(payloads, data)
 	}
 	if got := signer.Len(); got != 2 {
 		t.Fatalf("Len() = %d, want the signer inside its limit", got)
+	}
+	// The signer keeps the newest buttons it published: the two it evicted are
+	// refused and the two it just minted stay pressable.
+	for _, evicted := range payloads[:2] {
+		if _, err := signer.Verify(evicted); !errors.Is(err, ErrCallbackUnknown) {
+			t.Fatalf("Verify(evicted) = %v, want ErrCallbackUnknown", err)
+		}
+	}
+	for _, kept := range payloads[2:] {
+		if _, err := signer.Verify(kept); err != nil {
+			t.Fatalf("Verify(newest) error = %v, want the newest buttons kept", err)
+		}
 	}
 	now = now.Add(2 * time.Hour)
 	if _, err := signer.Sign(genUITestBinding()); err != nil {

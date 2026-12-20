@@ -323,10 +323,14 @@ func genUIListLines(block GenUIBlock, markdown bool) []string {
 func genUITableLines(block GenUIBlock, markdown bool) []string {
 	rows := make([]string, 0, len(block.Lines)+2)
 	if len(block.Columns) > 0 {
-		rows = append(rows, "| "+strings.Join(block.Columns, " | ")+" |")
+		cells := make([]string, 0, len(block.Columns))
+		for _, column := range block.Columns {
+			cells = append(cells, genUISafeCell(column))
+		}
+		rows = append(rows, "| "+strings.Join(cells, " | ")+" |")
 	}
 	for _, row := range block.Lines {
-		rows = append(rows, "| "+row+" |")
+		rows = append(rows, "| "+genUISafeCell(row)+" |")
 	}
 	if len(rows) == 0 {
 		return nil
@@ -345,23 +349,87 @@ func genUITableLines(block GenUIBlock, markdown bool) []string {
 	return lines
 }
 
-// genUICodeLines renders a short monospaced block.
+// genUICodeLines renders a short monospaced block. The fence opens with the
+// language tag of the block and every line of it is defused, so artifact text
+// can neither carry a fence of its own nor close the fence the card opened.
 func genUICodeLines(block GenUIBlock, markdown bool) []string {
 	if len(block.Lines) == 0 {
 		return nil
 	}
 	lines := make([]string, 0, len(block.Lines)+3)
 	if title := strings.TrimSpace(block.Title); title != "" {
-		lines = append(lines, genUIHeading(title, markdown))
+		lines = append(lines, genUIHeading(genUISafeCell(title), markdown))
 	}
 	if markdown {
-		lines = append(lines, "```"+strings.TrimSpace(block.Title))
+		lines = append(lines, "```"+genUIFenceLanguage(block.Title))
 	}
-	lines = append(lines, block.Lines...)
+	for _, line := range block.Lines {
+		lines = append(lines, genUINeutralizeFences(line))
+	}
 	if markdown {
 		lines = append(lines, "```")
 	}
 	return lines
+}
+
+// genUINeutralizeFences replaces every run of three or more backticks with
+// apostrophes of the same length. A shorter run cannot close a code fence, so
+// text inside a fence stays inside it while the text stays visible ASCII.
+func genUINeutralizeFences(in string) string {
+	if !strings.Contains(in, "```") {
+		return in
+	}
+	var b strings.Builder
+	b.Grow(len(in))
+	run := 0
+	flush := func() {
+		if run == 0 {
+			return
+		}
+		replacement := "`"
+		if run >= 3 {
+			replacement = "'"
+		}
+		b.WriteString(strings.Repeat(replacement, run))
+		run = 0
+	}
+	for _, r := range in {
+		if r == '`' {
+			run++
+			continue
+		}
+		flush()
+		b.WriteRune(r)
+	}
+	flush()
+	return b.String()
+}
+
+// genUISafeCell flattens one rendered table cell: line breaks and tabs become
+// spaces, runs of whitespace collapse and every backtick turns into an
+// apostrophe, so a cell can neither start a new row nor close the fence the
+// table is rendered inside.
+func genUISafeCell(in string) string {
+	flattened := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ", "`", "'").Replace(in)
+	return genUINeutralizeFences(strings.Join(strings.Fields(flattened), " "))
+}
+
+// genUIFenceLanguage keeps the language tag of a code block readable as one
+// fence label: only ASCII letters, digits, underscore, plus and hyphen survive
+// and the label is capped, so a title can never break out of the fence.
+func genUIFenceLanguage(in string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(in) {
+		if b.Len() >= genUIMaxFenceLabelBytes {
+			break
+		}
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '_', r == '+', r == '-':
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // genUIMetricLines renders one metric as a single readable line.

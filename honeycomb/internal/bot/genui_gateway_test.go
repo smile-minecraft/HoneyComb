@@ -411,3 +411,62 @@ func TestGatewayGenUIPressWithoutSecretIsRefused(t *testing.T) {
 		t.Fatalf("refusal text = %q", resp.Data.Content)
 	}
 }
+
+func TestNewGatewayRejectsGenUICallbackTTLBeyondProcessedWindow(t *testing.T) {
+	discord, _ := newTestDiscord(t)
+	_, err := NewGateway(GatewayConfig{
+		Adapters:            []BotAdapter{discord},
+		GenUICallbackSecret: []byte(testCallbackSecret),
+		GenUICallbackTTL:    maxGenUICallbackTTL + time.Hour,
+	})
+	if !errors.Is(err, ErrInvalidCallbackSignature) {
+		t.Fatalf("NewGateway() with a 25h callback TTL = %v, want ErrInvalidCallbackSignature", err)
+	}
+	gateway, err := NewGateway(GatewayConfig{
+		Adapters:            []BotAdapter{discord},
+		GenUICallbackSecret: []byte(testCallbackSecret),
+		GenUICallbackTTL:    maxGenUICallbackTTL,
+	})
+	if err != nil {
+		t.Fatalf("NewGateway() with a 24h callback TTL error = %v", err)
+	}
+	if gateway.genui == nil {
+		t.Fatal("gateway carries no GenUI router")
+	}
+}
+
+func TestDiscordUpdateInteractionFallsBackToContentWithoutComponents(t *testing.T) {
+	adapter, transport := newTestDiscord(t)
+	decided := GenUICard{
+		ArtifactID: "art_1",
+		Revision:   2,
+		Title:      "Decided",
+		Decided:    protocol.ApprovalStatusApproved,
+	}
+	adapter.updateInteraction(&discordgo.Interaction{ID: "int-1", ChannelID: "chan-work"}, decided, "approved")
+	resp := transport.lastFullResponse()
+	if resp == nil || resp.Type != discordgo.InteractionResponseUpdateMessage {
+		t.Fatalf("interaction response = %+v, want the message update", resp)
+	}
+	if len(resp.Data.Components) != 0 {
+		t.Fatalf("updated components = %d, want none for a card without buttons", len(resp.Data.Components))
+	}
+	if resp.Data.Content != "approved" {
+		t.Fatalf("interaction content = %q, want the acknowledgement of a card without buttons", resp.Data.Content)
+	}
+	withButtons := GenUICard{
+		ArtifactID: "art_1",
+		Revision:   2,
+		Title:      "Decided",
+		Actions:    []GenUIAction{{Label: "Approve", CallbackData: "hcg:token.exp.mac"}},
+	}
+	adapter.updateInteraction(&discordgo.Interaction{ID: "int-2", ChannelID: "chan-work"}, withButtons, "approved")
+	updated := transport.lastFullResponse()
+	if updated == nil || len(updated.Data.Components) == 0 {
+		t.Fatalf("interaction response = %+v, want the updated buttons", updated)
+	}
+	if updated.Data.Content != "" {
+		t.Fatalf("interaction content = %q, want the message update alone when the card carries buttons",
+			updated.Data.Content)
+	}
+}
