@@ -36,6 +36,13 @@
 //     form identity: its node id, plus the optional formId prop, so a tree that
 //     replaces the form content with a new formId starts a fresh form.
 //
+//     A decided form identity is remembered by the artifact, not by its tree:
+//     it stays decided for the life of the artifact even when a render stops
+//     carrying the form, so a form that comes back - or a client resending the
+//     old formId under a new requestId - is still answered "already_resolved"
+//     instead of routing a second submission. The remembered identities are
+//     bounded by MaxResolvedFormKeys, oldest first.
+//
 //   - Snapshot returns the artifacts a client should hold, tagged with BootID
 //     and the last emitted event sequence number.
 //
@@ -65,6 +72,16 @@
 // keeps recently retired ids - so a late duplicate replays the ack its owner
 // recorded and never another session's ack. An artifact id the index does not
 // know answers "not open" without touching the store.
+//
+// The index is read once, at startup, and repaired there: an artifact id a
+// session document holds while the index has no owner for it - the crash window
+// between the session rename and the index rename - is filed back under the
+// session that holds it, and the repaired index is persisted before the runtime
+// answers its first request. A session document holding an artifact id the
+// index files under another session keeps loading: that one artifact is skipped
+// and recorded (Runtime.IndexConflicts) instead of failing the whole session or
+// Snapshot, and Render consults the index first, so an artifact id can never
+// gain a second owner.
 //
 // An approvalId the session has decided is recorded once and for all: no later
 // render or patch may reopen it, whatever node id it is rendered under.
