@@ -1,5 +1,6 @@
 // Package llm implements a provider agnostic streaming client for the
-// OpenAI-compatible, Anthropic and Gemini chat completion APIs.
+// OpenAI-compatible, OpenAI Responses, Anthropic and Gemini chat completion
+// APIs.
 //
 // Each adapter translates its wire format into one StreamEvent vocabulary so
 // callers can drive an agent loop without provider specific branching.
@@ -27,6 +28,8 @@ const (
 	ProviderAnthropic Provider = "anthropic"
 	// ProviderGemini speaks the Gemini streamGenerateContent protocol.
 	ProviderGemini Provider = "gemini"
+	// ProviderOpenAIResponses speaks the OpenAI /responses protocol.
+	ProviderOpenAIResponses Provider = "openai-responses"
 )
 
 // Role identifies the author of a Message.
