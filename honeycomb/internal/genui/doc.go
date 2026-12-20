@@ -18,7 +18,8 @@
 //
 //   - HandleAction validates a UIActionEvent against the stored tree, enforces
 //     requestId idempotency, drives the injected ActionRouter and records the
-//     decision so a single-decision control cannot be decided twice. The actor
+//     decision so a single-decision control cannot be decided twice. A decision
+//     the router answers queued stays pending until SettleAction reports it. The actor
 //     is always the value the trusted transport layer passes in, never the one
 //     the event claims; the gateway must hand over the actor of the verified
 //     connection. Before the ActionRouter runs, the host persists an in-flight
@@ -35,6 +36,18 @@
 //     accordingly. A single-use form ({"singleUse": true}) is decided once per
 //     form identity: its node id, plus the optional formId prop, so a tree that
 //     replaces the form content with a new formId starts a fresh form.
+//
+//     A queued approval decision is held, not decided: while the ActionRouter
+//     answers "queued" the card keeps its pending status and its revision, the
+//     approvalId is locked against a second decision (which is answered
+//     "already_resolved"), and the pending decision is persisted with the
+//     session. Only the terminal outcome the router reports back through
+//     SettleAction settles it: "delivered" writes the decided status into the
+//     card, bumps the revision and marks the approvalId decided; "denied" or
+//     "error" withdraws the decision so the card can be decided again under a
+//     new requestId. A pending decision a later boot finds in its store belongs
+//     to the worker of the boot that queued it, so loading the session withdraws
+//     it, publishes the error resolution and reports it to the host.
 //
 //     A decided form identity is remembered by the artifact, not by its tree:
 //     it stays decided for the life of the artifact even when a render stops

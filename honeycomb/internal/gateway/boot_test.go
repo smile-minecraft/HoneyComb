@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -282,6 +283,91 @@ func TestGatewayMethodReceivesTrustedIdentity(t *testing.T) {
 	defer mu.Unlock()
 	if len(seen) != 2 {
 		t.Fatalf("handlers saw %d identities, want the local operator and one device: %+v", len(seen), seen)
+	}
+}
+
+// TestGatewayRewindsAStaleCursorFromAnotherBoot proves the events endpoints do
+// not silence a client whose cursor belongs to a previous boot: a cursor past
+// the newest sequence number of the boot served now is answered with the whole
+// new boot on both transports, while a cursor inside the current boot still
+// replays only what follows it.
+func TestGatewayRewindsAStaleCursorFromAnotherBoot(t *testing.T) {
+	// The previous boot published a hundred events; the boot now serving has
+	// only three, so the carried cursor points past its newest sequence number.
+	old := NewMemoryEventSource()
+	for i := 1; i <= 100; i++ {
+		payload, _ := json.Marshal(map[string]int{"n": i})
+		old.Append(GatewayEvent{Type: "test.event", Payload: payload})
+	}
+	staleCursor := old.LastSeq()
+	if staleCursor != 100 {
+		t.Fatalf("cursor of the old boot = %d, want 100", staleCursor)
+	}
+
+	src := NewMemoryEventSource()
+	seedEvents(t, src)
+	srv, err := NewServer(ServerConfig{Events: src})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// The HTTP backlog replays the new boot from its first event.
+	resp, err := http.Get(fmt.Sprintf("%s/events?last_seq=%d", ts.URL, staleCursor))
+	if err != nil {
+		t.Fatalf("get events with a stale cursor: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stale cursor status = %d, want 200", resp.StatusCode)
+	}
+	var httpEvents []GatewayEvent
+	if err := json.NewDecoder(resp.Body).Decode(&httpEvents); err != nil {
+		t.Fatalf("decode http events: %v", err)
+	}
+	if len(httpEvents) != 3 {
+		t.Fatalf("http backlog of a stale cursor = %+v, want the three events of the new boot", httpEvents)
+	}
+	for i, ev := range httpEvents {
+		if ev.Seq != int64(i+1) || ev.BootID != src.BootID() {
+			t.Fatalf("http event %d = %+v, want seq %d of boot %q", i, ev, i+1, src.BootID())
+		}
+	}
+
+	// A cursor inside the current boot still replays only what follows it.
+	withinResp, err := http.Get(fmt.Sprintf("%s/events?last_seq=2", ts.URL))
+	if err != nil {
+		t.Fatalf("get events with a current cursor: %v", err)
+	}
+	defer withinResp.Body.Close()
+	var withinEvents []GatewayEvent
+	if err := json.NewDecoder(withinResp.Body).Decode(&withinEvents); err != nil {
+		t.Fatalf("decode current-cursor events: %v", err)
+	}
+	if len(withinEvents) != 1 || withinEvents[0].Seq != 3 {
+		t.Fatalf("http backlog after cursor 2 = %+v, want only seq 3", withinEvents)
+	}
+
+	// The websocket stream opens on the first event of the new boot as well.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf("/ws?last_seq=%d", staleCursor)
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial with a stale cursor: %v", err)
+	}
+	defer conn.CloseNow()
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("ws read with a stale cursor: %v", err)
+	}
+	var streamed GatewayEvent
+	if err := json.Unmarshal(data, &streamed); err != nil {
+		t.Fatalf("decode ws event: %v", err)
+	}
+	if streamed.Seq != 1 || streamed.BootID != src.BootID() {
+		t.Fatalf("ws event of a stale cursor = %+v, want seq 1 of boot %q", streamed, src.BootID())
 	}
 }
 

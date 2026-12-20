@@ -519,6 +519,17 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 				Message:   fmt.Sprintf("approval %q was already decided in this session", props.ApprovalID),
 			})
 		}
+		// A decision on this approval is queued and still in flight. The card is
+		// still pending, but the approvalId is locked until the worker reports
+		// the terminal outcome, so a second click never queues another decision
+		// and never reaches the escalation chain twice.
+		if pending, busy := st.pendingApproval(props.ApprovalID); busy {
+			return r.recordAckLocked(ctx, st, event, protocol.UIActionAck{
+				RequestID: event.RequestID,
+				Status:    protocol.UIActionAckAlreadyResolved,
+				Message:   fmt.Sprintf("a %s decision on approval %q is still being applied", pending.Outcome, props.ApprovalID),
+			})
+		}
 	}
 
 	// Persist the in-flight placeholder before the router runs: a retry that
@@ -576,6 +587,13 @@ func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol
 		// the placeholder, so the same requestId is never routed again and the
 		// client retries under a new one.
 		return r.settleAckLocked(ctx, st, event, ack)
+	}
+
+	// A queued approval decision is not a decision yet: the card keeps its
+	// pending status and the approvalId is only locked until the router reports
+	// the terminal outcome through SettleAction.
+	if class.outcome != "" && ack.Status == protocol.UIActionAckQueued {
+		return r.queueDecisionLocked(ctx, st, event, node, class, ack, now)
 	}
 
 	// The action went through. Record the decision and, for an approval, write

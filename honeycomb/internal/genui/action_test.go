@@ -333,10 +333,49 @@ func TestHandleActionApprovalRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
-	if ack.Status != protocol.UIActionAckQueued || ack.UpdatedRevision != 2 {
-		t.Fatalf("ack = %+v, want queued updating revision 2", ack)
+	// A queued decision is not a decision yet: the card keeps its pending
+	// status and the revision does not move until the router reports the
+	// terminal outcome.
+	if ack.Status != protocol.UIActionAckQueued || ack.UpdatedRevision != 0 {
+		t.Fatalf("ack = %+v, want queued with no revision change", ack)
+	}
+	queued, _, err := rt.Artifact(ctx, "art_apr")
+	if err != nil {
+		t.Fatalf("Artifact after queued decision: %v", err)
+	}
+	if queued.Revision != rendered.Revision {
+		t.Fatalf("revision while the decision is queued = %d, want %d", queued.Revision, rendered.Revision)
+	}
+	queuedProps, err := decodeApprovalProps(&queued.Tree.Children[0])
+	if err != nil {
+		t.Fatalf("decodeApprovalProps: %v", err)
+	}
+	if queuedProps.Status != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status while queued = %q, want pending", queuedProps.Status)
+	}
+	events := pub.take()
+	if len(events) != 1 || events[0].kind != protocol.GenUIEventActionResolved {
+		t.Fatalf("events = %+v, want only the queued genui.action.resolved", events)
+	}
+	queuedPayload := events[0].payload.(protocol.UIActionResolved)
+	if queuedPayload.Status != protocol.UIActionAckQueued || queuedPayload.ActionID != "act_reject" || queuedPayload.Revision != 0 {
+		t.Fatalf("queued resolved payload = %+v", queuedPayload)
+	}
+
+	// The worker reports the rejection as delivered: only now is the card
+	// decided, the revision advanced and the approvalId settled for good.
+	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		RequestID: "req_reject",
+		Status:    protocol.UIActionAckDelivered,
+		Message:   "escalation card apr_1 rejected",
+	})
+	if err != nil || !settled {
+		t.Fatalf("SettleAction(delivered) = %v, %v; want settled", settled, err)
 	}
 	stored, _, _ := rt.Artifact(ctx, "art_apr")
+	if stored.Revision != rendered.Revision+1 {
+		t.Fatalf("revision after the delivered rejection = %d, want %d", stored.Revision, rendered.Revision+1)
+	}
 	props, err := decodeApprovalProps(&stored.Tree.Children[0])
 	if err != nil {
 		t.Fatalf("decodeApprovalProps: %v", err)
@@ -344,12 +383,26 @@ func TestHandleActionApprovalRejection(t *testing.T) {
 	if props.Status != protocol.ApprovalStatusRejected {
 		t.Fatalf("approval status = %q, want rejected", props.Status)
 	}
-	events := pub.take()
-	if len(events) != 2 || events[1].kind != protocol.GenUIEventActionResolved {
+	events = pub.take()
+	if len(events) != 2 || events[0].kind != protocol.GenUIEventArtifactUpserted || events[1].kind != protocol.GenUIEventActionResolved {
 		t.Fatalf("events = %+v, want upserted then action.resolved", events)
 	}
-	if payload := events[1].payload.(protocol.UIActionResolved); payload.Status != protocol.UIActionAckQueued || payload.ActionID != "act_reject" {
-		t.Fatalf("resolved payload = %+v", payload)
+	payload := events[1].payload.(protocol.UIActionResolved)
+	if payload.Status != protocol.UIActionAckDelivered || payload.ActionID != "act_reject" || payload.Revision != stored.Revision {
+		t.Fatalf("resolved payload = %+v, want delivered at revision %d", payload, stored.Revision)
+	}
+
+	// The approvalId is decided now: a later click is answered already_resolved
+	// and never reaches the escalation chain again.
+	again, err := rt.HandleAction(ctx, testActor, testEvent("req_reject_again", "art_apr", stored.Revision, "approval", "act_reject", protocol.UIActionTargetApprovalDecision))
+	if err != nil {
+		t.Fatalf("HandleAction(after settlement): %v", err)
+	}
+	if again.Status != protocol.UIActionAckAlreadyResolved {
+		t.Fatalf("click after settlement status = %q, want already_resolved", again.Status)
+	}
+	if router.count() != 1 {
+		t.Fatalf("router calls = %d, want the decided approval to route once", router.count())
 	}
 }
 

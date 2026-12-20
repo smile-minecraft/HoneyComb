@@ -496,12 +496,22 @@ func TestCursorGuardFollowsTheProtocolBootRule(t *testing.T) {
 // live connection, or by dropping the connection so the client reconnects holding
 // the cursor of the boot that is gone.
 type bootStreamServer struct {
-	mu       sync.Mutex
-	boot     string
-	events   []Event
-	conn     *websocket.Conn
-	lastSeqs []string
-	probes   int
+	mu        sync.Mutex
+	boot      string
+	events    []Event
+	conn      *websocket.Conn
+	lastSeqs  []string
+	probes    int
+	pingFails bool
+}
+
+// failPings makes the liveness probe fail, which is what a client has to
+// survive across a restart: the boot check then has to come from the events of
+// the stream itself.
+func (s *bootStreamServer) failPings() {
+	s.mu.Lock()
+	s.pingFails = true
+	s.mu.Unlock()
 }
 
 // servePing answers the liveness probe with the boot the server is in.
@@ -509,7 +519,12 @@ func (s *bootStreamServer) servePing(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	boot := s.boot
 	s.probes++
+	fails := s.pingFails
 	s.mu.Unlock()
+	if fails {
+		http.Error(w, "the daemon is restarting", http.StatusServiceUnavailable)
+		return
+	}
 	var request struct {
 		ID json.RawMessage `json:"id"`
 	}
@@ -551,14 +566,20 @@ func (s *bootStreamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	s.lastSeqs = append(s.lastSeqs, raw)
+	events := append([]Event(nil), s.events...)
 	s.mu.Unlock()
+	if len(events) > 0 && lastSeq > events[len(events)-1].Seq {
+		// The gateway rewinds a cursor that points past the newest event of the
+		// boot it now serves: the cursor belongs to another boot and would
+		// otherwise silence the stream for good.
+		lastSeq = 0
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	s.mu.Lock()
 	s.conn = conn
-	events := append([]Event(nil), s.events...)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -771,6 +792,77 @@ func TestRemoteClientRedialsTheNewBootFromZero(t *testing.T) {
 	}
 	if probes != 1 {
 		t.Fatalf("liveness probes = %d, want one probe that named the new boot", probes)
+	}
+}
+
+// TestRemoteClientDetectsTheNewBootWhenThePingFails pins the restart the
+// liveness probe cannot catch: the probe fails, so the client dials the new boot
+// carrying the cursor of the old one (100). The gateway rewinds a cursor past the
+// newest event of its boot, the five events of boot_b reach that connection, and
+// the client detects the boot change from the events themselves, rewinds and
+// redials from zero - so no event of the new boot is lost even though the probe
+// never answered.
+func TestRemoteClientDetectsTheNewBootWhenThePingFails(t *testing.T) {
+	fake := &bootStreamServer{boot: "boot_a", events: bootEvents("boot_a", 100, 100)}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "test-token",
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	resets := make(chan CursorReset, 4)
+	client.SetCursorResetHandler(func(reset CursorReset) { resets <- reset })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	ev := waitEvent(t, stream)
+	if ev.Seq != 100 || ev.BootID != "boot_a" {
+		t.Fatalf("streamed event = (seq %d, boot %q), want (seq 100, boot boot_a)", ev.Seq, ev.BootID)
+	}
+
+	// The daemon restarts into boot_b with five events while the liveness probe
+	// is down, so the client cannot learn the new boot before it dials.
+	fake.failPings()
+	fake.restart("boot_b", bootEvents("boot_b", 1, 5))
+
+	for _, seq := range []int64{1, 2, 3, 4, 5} {
+		ev := waitEvent(t, stream)
+		if ev.Seq != seq || ev.BootID != "boot_b" {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot boot_b)", ev.Seq, ev.BootID, seq)
+		}
+	}
+	select {
+	case reset := <-resets:
+		if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+			t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the boot change was not reported to the caller")
+	}
+	if client.LastSeq() != 5 {
+		t.Fatalf("LastSeq() = %d, want the cursor of the new boot at 5", client.LastSeq())
+	}
+	if client.BootID() != "boot_b" {
+		t.Fatalf("BootID() = %q, want boot_b", client.BootID())
+	}
+	seqs, probes := fake.seen()
+	if probes != 1 {
+		t.Fatalf("liveness probes = %d, want the one probe that failed", probes)
+	}
+	// The first dial resumed from 0, the failed probe left the second dial with
+	// the stale cursor 100, and the event-carried boot change rewound the third
+	// dial to 0.
+	if len(seqs) != 3 || seqs[0] != "0" || seqs[1] != "100" || seqs[2] != "0" {
+		t.Fatalf("last_seq values = %v, want [0 100 0]", seqs)
 	}
 }
 

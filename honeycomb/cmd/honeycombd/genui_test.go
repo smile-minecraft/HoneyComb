@@ -567,3 +567,157 @@ func TestDaemonServesADecidedApprovalCardAfterARestart(t *testing.T) {
 		t.Fatalf("approval status after the second decision = %q, want approved", got)
 	}
 }
+
+// genuiQueueingRouter is the action router of a seeded runtime that stands in for
+// a router whose approval worker took a decision and never reported back: it
+// answers queued, and nothing settles the decision.
+func genuiQueueingRouter(context.Context, protocol.UIActionEvent, protocol.UIArtifact) (protocol.UIActionAck, error) {
+	return protocol.UIActionAck{Status: protocol.UIActionAckQueued, Message: "the decision is queued"}, nil
+}
+
+// TestDaemonWithdrawsAQueuedDecisionLeftByAPreviousBoot is the restart guarantee
+// of the queued decision: a decision queued by a router worker that died with its
+// boot is found pending in the store, so the reopened daemon withdraws it - the
+// card stays pending at the same revision, the terminal error resolution is on
+// the event log, the host audit trail names the abandoned decision, and the card
+// can be decided again under a new requestId.
+func TestDaemonWithdrawsAQueuedDecisionLeftByAPreviousBoot(t *testing.T) {
+	ctx := testContext(t)
+	dir := t.TempDir()
+	log := &bytes.Buffer{}
+
+	store, err := genui.NewFileStore(filepath.Join(dir, genuiDirName))
+	if err != nil {
+		t.Fatalf("NewFileStore() error = %v", err)
+	}
+	seed, err := genui.NewRuntime(store,
+		genui.WithClock(func() time.Time { return testTime }),
+		genui.WithActionRouter(genui.ActionRouterFunc(genuiQueueingRouter)))
+	if err != nil {
+		t.Fatalf("NewRuntime() error = %v", err)
+	}
+	rendered, err := seed.Render(ctx, genuiApprovalArtifact(genuiTestSessionID, genuiTestArtifactID))
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	queuedAck, err := seed.HandleAction(ctx, "human:seed", protocol.UIActionEvent{
+		RequestID:       "req_queued_once",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: rendered.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Actor:           "human:seed",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("HandleAction() error = %v", err)
+	}
+	if queuedAck.Status != protocol.UIActionAckQueued || queuedAck.UpdatedRevision != 0 {
+		t.Fatalf("ack = %+v, want the decision queued with no revision change", queuedAck)
+	}
+	queued, found, err := seed.Artifact(ctx, genuiTestArtifactID)
+	if err != nil || !found {
+		t.Fatalf("Artifact() = %v, %v, want the queued artifact", found, err)
+	}
+	if got := approvalStatusOf(t, queued); got != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status while queued = %q, want pending", got)
+	}
+
+	// The daemon restarts: the worker that queued the decision is gone.
+	daemon := genuiTestDaemon(t, dir, log)
+	t.Cleanup(func() { closeTestDaemon(t, daemon) })
+	daemonClient := genuiTestClient(t, daemon)
+	snapshot, err := daemonClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() error = %v", err)
+	}
+	restored := artifactByID(t, snapshot, genuiTestArtifactID)
+	if got := approvalStatusOf(t, restored); got != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status after the restart = %q, want the card still pending", got)
+	}
+	if restored.Revision != rendered.Revision {
+		t.Fatalf("revision after the restart = %d, want %d", restored.Revision, rendered.Revision)
+	}
+
+	records := genuiAuditRecords(t, daemon.events)
+	if len(records) != 1 {
+		t.Fatalf("audit records = %+v, want the one abandoned decision", records)
+	}
+	record := records[0]
+	if record.Outcome != "approval_decision_abandoned" || record.RequestID != "req_queued_once" ||
+		record.CardID != genuiTestApprovalID || record.Status != protocol.UIActionAckError ||
+		record.Actor != "human:seed" || !strings.Contains(record.Detail, "restarted") {
+		t.Fatalf("audit record = %+v, want the abandoned queued decision", record)
+	}
+
+	// The event log carries the error resolution of the abandoned requestId.
+	stored, err := daemon.events.ListAfter(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListAfter() error = %v", err)
+	}
+	resolved := 0
+	for _, ev := range stored {
+		if ev.Type != string(protocol.GenUIEventActionResolved) {
+			continue
+		}
+		var payload protocol.UIActionResolved
+		if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+			t.Fatalf("decode the action resolved event: %v", err)
+		}
+		if payload.RequestID != "req_queued_once" {
+			continue
+		}
+		if payload.Status != protocol.UIActionAckError || payload.Revision != 0 {
+			t.Fatalf("abandoned resolution = %+v, want error with no revision change", payload)
+		}
+		resolved++
+	}
+	if resolved != 1 {
+		t.Fatalf("resolutions of the abandoned requestId = %d, want 1", resolved)
+	}
+
+	// The abandoned requestId replays its error instead of being queued again.
+	replay, err := daemonClient.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+		RequestID:       "req_queued_once",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: rendered.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Actor:           "human:claiming",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction(replay) error = %v", err)
+	}
+	if replay.Status != protocol.UIActionAckError {
+		t.Fatalf("replayed ack = %+v, want error", replay)
+	}
+
+	// The card is decidable again: this daemon runs no supervision tree, so the
+	// new click is refused and the card stays pending rather than decided.
+	again, err := daemonClient.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+		RequestID:       "req_queued_retry",
+		ArtifactID:      genuiTestArtifactID,
+		ArtifactVersion: rendered.Revision,
+		NodeID:          genuiTestApprovalID,
+		ActionID:        genuiTestApproveAct,
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Actor:           "human:claiming",
+		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction(retry) error = %v", err)
+	}
+	if again.Status != protocol.UIActionAckDenied {
+		t.Fatalf("retry ack = %+v, want denied by the daemon with no escalation card", again)
+	}
+	after, err := daemonClient.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() after the retry error = %v", err)
+	}
+	if got := approvalStatusOf(t, artifactByID(t, after, genuiTestArtifactID)); got != protocol.ApprovalStatusPending {
+		t.Fatalf("approval status after the retry = %q, want pending", got)
+	}
+}
