@@ -226,6 +226,11 @@ func TestUIActionEventValidate(t *testing.T) {
 			mutate: func(e *UIActionEvent) { e.NodeID = strings.Repeat("n", MaxUINodeIDBytes+1) },
 			field:  "nodeId",
 		},
+		{
+			name:   "node id with surrounding whitespace",
+			mutate: func(e *UIActionEvent) { e.NodeID = " n_button " },
+			field:  "nodeId",
+		},
 		{name: "missing action id", mutate: func(e *UIActionEvent) { e.ActionID = "" }, field: "actionId"},
 		{name: "target outside whitelist", mutate: func(e *UIActionEvent) { e.Target = "run_shell" }, field: "target"},
 		{name: "missing target", mutate: func(e *UIActionEvent) { e.Target = "" }, field: "target"},

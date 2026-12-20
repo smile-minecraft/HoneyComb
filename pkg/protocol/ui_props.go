@@ -26,6 +26,15 @@ const (
 	// sections skip the markup screen but keep the size, UTF-8, control
 	// character and emoji rules.
 	MaxUILiteralTextBytes = 32 << 10
+	// MaxUIMarkdownBytes caps the whole content of one markdown node. The cap
+	// applies to the document as a whole, whatever its fence segmentation, so
+	// a producer can never grow a document by spreading it over many small
+	// fences.
+	MaxUIMarkdownBytes = 32 << 10
+	// MaxUIFenceInfoBytes caps the text that follows the backticks of a fence
+	// line: the info string of an opening fence and the residual text of a
+	// closing one.
+	MaxUIFenceInfoBytes = 64
 	// MaxUIReportedViolations caps how many violations one ValidateUITree call
 	// reports, so a hostile tree cannot amplify into an unbounded error.
 	MaxUIReportedViolations = 64
@@ -139,8 +148,9 @@ func (r ApprovalRisk) IsValid() bool { return approvalRisks.IsValid(r) }
 func (r ApprovalRisk) Validate() error { return approvalRisks.Validate(r) }
 
 // MarkdownProps is the props contract of a markdown node. Content is markdown
-// prose: fenced code blocks keep their literal content, everything outside a
-// fence is screened by the strict text rules.
+// prose: fenced code blocks keep their literal content, the text after the
+// backticks of every fence line and everything outside a fence are screened by
+// the strict text rules.
 type MarkdownProps struct {
 	Content string `json:"content"`
 }

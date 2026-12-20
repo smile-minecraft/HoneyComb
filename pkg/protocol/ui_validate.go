@@ -104,8 +104,8 @@ func ContainsSystemEmoji(value string) bool {
 // ValidateUITree is the single source of truth for declarative UI safety. It
 // validates root and every node below it against the unified GenUI contract:
 //
-//   - node ids carry at most MaxUINodeIDBytes bytes, follow the strict text
-//     rules and are unique inside the tree
+//   - node ids carry at most MaxUINodeIDBytes bytes, carry no surrounding
+//     whitespace, follow the strict text rules and are unique inside the tree
 //   - depth is capped at MaxUITreeDepth, node count at MaxUITreeNodes and the
 //     summed text and props size at MaxUITreeBytes
 //   - visible text and ordinary props reject control characters, system emoji,
@@ -187,6 +187,8 @@ func (c *uiTreeValidator) node(n *DeclarativeUINode, path string, depth int) {
 	}
 	if id := strings.TrimSpace(n.ID); id == "" {
 		c.add(path+".id", "is required")
+	} else if strings.TrimSpace(n.ID) != n.ID {
+		c.add(path+".id", "must not have surrounding whitespace")
 	} else if len(n.ID) > MaxUINodeIDBytes {
 		c.add(path+".id", fmt.Sprintf("is longer than %d bytes", MaxUINodeIDBytes))
 	} else if err := strictTextError(n.ID); err != nil {
@@ -372,82 +374,135 @@ func isUILiteralPropKey(nodeType UINodeType, lowered string) bool {
 	}
 }
 
-// markdown splits markdown prose into fenced code blocks, which stay literal,
-// and the prose around them, which follows the strict text rules.
+// markdown screens one markdown document. The document as a whole is capped by
+// MaxUIMarkdownBytes no matter how it splits into segments, every fence line is
+// screened by the strict text rules, fenced code bodies stay literal and the
+// prose around the fences follows the strict text rules.
 func (c *uiTreeValidator) markdown(value, path string) {
+	if len(value) > MaxUIMarkdownBytes {
+		c.add(path, fmt.Sprintf("is longer than %d bytes", MaxUIMarkdownBytes))
+		return
+	}
 	for _, segment := range SplitMarkdownFences(value) {
-		label := "prose"
-		if segment.Literal {
-			label = "fence"
-		}
-		segmentPath := path + "." + label
 		if !segment.Literal {
 			if err := strictTextError(segment.Text); err != nil {
-				c.add(segmentPath, err.Error())
+				c.add(path+".prose", err.Error())
 			}
 			continue
 		}
+		if err := markdownFenceLineError(segment.Info); err != nil {
+			c.add(path+".fence.info", err.Error())
+		}
+		if err := markdownFenceLineError(segment.Closing); err != nil {
+			c.add(path+".fence.closing", err.Error())
+		}
 		if len(segment.Text) > MaxUILiteralTextBytes {
-			c.add(segmentPath, fmt.Sprintf("is longer than %d bytes", MaxUILiteralTextBytes))
+			c.add(path+".fence", fmt.Sprintf("is longer than %d bytes", MaxUILiteralTextBytes))
 			continue
 		}
 		if err := literalTextError(segment.Text); err != nil {
-			c.add(segmentPath, err.Error())
+			c.add(path+".fence", err.Error())
 		}
 	}
+}
+
+// markdownFenceLineError screens the text that follows the backticks of a
+// fence line: the info string of an opening fence or the residual text of a
+// closing one. Both are short labels of at most MaxUIFenceInfoBytes bytes and
+// both follow the strict text rules, so no markup or script marker can ride
+// along on a fence line that a renderer would otherwise discard.
+func markdownFenceLineError(value string) error {
+	if len(value) > MaxUIFenceInfoBytes {
+		return fmt.Errorf("is longer than %d bytes", MaxUIFenceInfoBytes)
+	}
+	return strictTextError(value)
 }
 
 // MarkdownSegment is one slice of a markdown document that shares a single
 // screening rule: a fenced code block keeps its literal content, the prose
 // around it follows the strict text rules.
 type MarkdownSegment struct {
-	// Literal reports whether the segment is the body of a fenced code block.
+	// Literal reports whether the segment is a fenced code block.
 	Literal bool
-	// Text holds the segment lines joined by a newline. The fence lines
-	// themselves never belong to a segment.
+	// Text holds the body lines of a fenced code block or the prose lines
+	// joined by a newline. The fence lines themselves never belong to Text.
 	Text string
+	// Info holds the trimmed text that follows the leading backticks of the
+	// fence line that opens the block, the value a renderer shows as the
+	// language label. It is empty for prose segments.
+	Info string
+	// Closing holds the trimmed residual text of the fence line that closes
+	// the block, after its leading backticks. It is empty for prose segments
+	// and for a block that never closes.
+	Closing string
 }
 
 // SplitMarkdownFences splits markdown into fenced code blocks and the prose
 // around them. Clients that render markdown use it as the single source of
 // truth for where literal code starts and ends, so the contract and every
-// renderer agree on what a fence is.
+// renderer agree on what a fence is; a renderer that keeps a private copy of
+// the rules drifts from the contract, so apps/desktop should call this helper
+// instead.
 //
-// The rules are the intersection of the renderers HoneyComb ships, so a
-// producer can never hide markup inside a block that one client would render as
-// prose:
+// The state machine is deliberately isomorphic to the shipped renderer in
+// apps/desktop/internal/studio/markdown.go, line for line, so a producer can
+// never hide markup inside a block that one client would render as prose:
 //
-//   - a fence opens on a line indented by at most three spaces, with no tab in
-//     the indentation, whose text starts with three or more backticks and may
-//     carry an info string such as the language name
-//   - a fence closes on the first following line whose trimmed text starts with
-//     three or more backticks, whatever the tick count and whatever follows the
-//     backticks; a closing line carrying an info string therefore still closes
-//     the block, and a longer fence does not swallow a shorter one
-//   - an unclosed fence keeps every remaining line of the document literal
+//   - CRLF is normalized to LF before splitting, exactly as the renderer does;
+//     a lone CR stays in the text and the strict and literal screens reject it
+//     as a control character
+//   - a fence line is any line whose trimmed text starts with three backticks,
+//     with any indentation (spaces, tabs or Unicode spaces) and any number of
+//     extra backticks; the renderer uses that same trimmed prefix test both
+//     for the line that opens a block and for the line that closes it
+//   - that single test is the whole state machine: outside a block such a line
+//     opens one, inside a block the next such line closes it, whatever the
+//     tick count and whatever follows the backticks; a closing line carrying
+//     an info string therefore still closes the block and a longer fence never
+//     swallows a shorter one
+//   - an unclosed fence keeps every remaining line of the document literal,
+//     which matches the renderer that reads to the end of the input
+//   - a block with an empty body still yields a literal segment, so the fence
+//     lines of an empty block stay visible to the caller
+//
+// The trimmed text after the opening backticks is exposed as Info and the
+// trimmed text after the closing backticks as Closing; callers screen both.
 //
 // Only backtick fences are recognised. A tilde fence stays prose and is
 // therefore screened by the strict text rules.
 func SplitMarkdownFences(value string) []MarkdownSegment {
-	lines := strings.Split(value, "\n")
+	lines := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
 	segments := make([]MarkdownSegment, 0, 3)
 	prose := make([]string, 0, len(lines))
 	code := make([]string, 0, len(lines))
 	open := false
-	emit := func(literal bool, buffer *[]string) {
-		if len(*buffer) == 0 {
+	info := ""
+	emitProse := func() {
+		if len(prose) == 0 {
 			return
 		}
-		segments = append(segments, MarkdownSegment{Literal: literal, Text: strings.Join(*buffer, "\n")})
-		*buffer = (*buffer)[:0]
+		segments = append(segments, MarkdownSegment{Text: strings.Join(prose, "\n")})
+		prose = prose[:0]
+	}
+	emitCode := func(closing string) {
+		segments = append(segments, MarkdownSegment{
+			Literal: true,
+			Text:    strings.Join(code, "\n"),
+			Info:    info,
+			Closing: closing,
+		})
+		code = code[:0]
+		info = ""
 	}
 	for _, line := range lines {
+		rest, fence := markdownFenceLine(line)
 		switch {
-		case !open && opensMarkdownFence(line):
-			emit(false, &prose)
+		case fence && !open:
+			emitProse()
 			open = true
-		case open && closesMarkdownFence(line):
-			emit(true, &code)
+			info = rest
+		case fence && open:
+			emitCode(rest)
 			open = false
 		case open:
 			code = append(code, line)
@@ -455,30 +510,24 @@ func SplitMarkdownFences(value string) []MarkdownSegment {
 			prose = append(prose, line)
 		}
 	}
-	emit(true, &code)
-	emit(false, &prose)
+	if open {
+		emitCode("")
+	}
+	emitProse()
 	return segments
 }
 
-// opensMarkdownFence reports whether line opens a fenced code block: at most
-// three leading spaces and then at least three backticks.
-func opensMarkdownFence(line string) bool {
-	indent := 0
-	for indent < len(line) && line[indent] == ' ' {
-		indent++
+// markdownFenceLine reports whether line is a fence line, which is exactly when
+// its trimmed text starts with three backticks: the predicate every shipped
+// renderer uses both to open and to close a fenced block. It returns the
+// trimmed text that follows the leading backticks, the info string of an
+// opening fence or the residual text of a closing one.
+func markdownFenceLine(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "```") {
+		return "", false
 	}
-	if indent > 3 {
-		return false
-	}
-	return strings.HasPrefix(line[indent:], "```")
-}
-
-// closesMarkdownFence reports whether line closes a fenced code block. Every
-// shipped renderer closes on the first line whose trimmed text starts with
-// three backticks, so the contract closes there too instead of extending a
-// block past the point a client would start rendering prose again.
-func closesMarkdownFence(line string) bool {
-	return strings.HasPrefix(strings.TrimSpace(line), "```")
+	return strings.TrimSpace(strings.TrimPrefix(trimmed, "```")), true
 }
 
 // typedProps validates the props contract of the seven GenUI primitives and

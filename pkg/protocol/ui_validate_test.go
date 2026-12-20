@@ -481,8 +481,17 @@ func TestSplitMarkdownFences(t *testing.T) {
 	if !segments[1].Literal || segments[1].Text != "func main() {}" {
 		t.Fatalf("segments[1] = %+v, want the literal code block", segments[1])
 	}
+	if segments[1].Info != "go" {
+		t.Fatalf("segments[1].Info = %q, want %q", segments[1].Info, "go")
+	}
+	if segments[1].Closing != "" {
+		t.Fatalf("segments[1].Closing = %q, want empty", segments[1].Closing)
+	}
 	if segments[2].Literal {
 		t.Fatalf("segments[2] = %+v, want strict prose", segments[2])
+	}
+	if segments[0].Info != "" || segments[0].Closing != "" || segments[2].Info != "" || segments[2].Closing != "" {
+		t.Fatalf("prose segments must not expose fence text: %+v", segments)
 	}
 }
 
@@ -493,12 +502,14 @@ func TestSplitMarkdownFencesRendererAgreement(t *testing.T) {
 		literals []string
 	}{
 		{
-			name:  "longer fence closed by a shorter one",
-			value: "````\n```\n<script>alert(1)</script>",
+			name:     "longer fence closed by a shorter one",
+			value:    "````\n```\n<script>alert(1)</script>",
+			literals: []string{""},
 		},
 		{
-			name:  "closing fence carrying an info string",
-			value: "```\n```js\n<script>alert(1)</script>",
+			name:     "closing fence carrying an info string",
+			value:    "```\n```js\n<script>alert(1)</script>",
+			literals: []string{""},
 		},
 		{
 			name:  "tilde fence stays prose",
@@ -515,9 +526,29 @@ func TestSplitMarkdownFencesRendererAgreement(t *testing.T) {
 			literals: []string{"first\n<script>alert(1)</script>"},
 		},
 		{
-			name:     "deeply indented ticks are prose",
+			// The renderer decides with strings.TrimSpace, so an indented fence
+			// opens and closes exactly like a flush left one. The old at most
+			// three spaces rule flipped parity against the renderer, which is
+			// why the expectation moved here: this is parity with the renderer,
+			// not a relaxation of the screen.
+			name:     "indented ticks open a fence like the renderer",
 			value:    "    ```\n<script>alert(1)</script>",
-			literals: nil,
+			literals: []string{"<script>alert(1)</script>"},
+		},
+		{
+			name:     "space indented fence keeps renderer parity",
+			value:    "    ```\n```\n<script>alert(1)</script>",
+			literals: []string{""},
+		},
+		{
+			name:     "tab indented fence keeps renderer parity",
+			value:    "\t```\n```\n<script>alert(1)</script>",
+			literals: []string{""},
+		},
+		{
+			name:     "ideographic space indented fence keeps renderer parity",
+			value:    "\u3000```\n```\n<script>alert(1)</script>",
+			literals: []string{""},
 		},
 	}
 	for _, tc := range cases {
@@ -533,6 +564,30 @@ func TestSplitMarkdownFencesRendererAgreement(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSplitMarkdownFencesNormalizesCRLF(t *testing.T) {
+	crlf := SplitMarkdownFences("```go\r\nfunc main() {}\r\n```\r\n\r\ntail")
+	lf := SplitMarkdownFences("```go\nfunc main() {}\n```\n\ntail")
+	if !reflect.DeepEqual(crlf, lf) {
+		t.Fatalf("CRLF segments = %+v, want the LF segments %+v", crlf, lf)
+	}
+	lone := SplitMarkdownFences("hello\rworld")
+	if len(lone) != 1 || lone[0].Literal || lone[0].Text != "hello\rworld" {
+		t.Fatalf("lone CR segments = %+v, want one prose segment that keeps the CR", lone)
+	}
+}
+
+// validateMarkdownContent builds a markdown node carrying content and validates
+// the tree around it.
+func validateMarkdownContent(t *testing.T, content string) error {
+	t.Helper()
+	props, err := json.Marshal(map[string]string{"content": content})
+	if err != nil {
+		t.Fatalf("marshal markdown content: %v", err)
+	}
+	node := DeclarativeUINode{ID: "child", Type: UINodeMarkdown, Props: props}
+	return ValidateUITree(uiTreeWith(node))
 }
 
 func TestValidateUITreeMarkdownFenceRendererAgreement(t *testing.T) {
@@ -560,15 +615,25 @@ func TestValidateUITreeMarkdownFenceRendererAgreement(t *testing.T) {
 			name:    "unclosed fence keeps its body literal",
 			content: "```\n<script>alert(1)</script>",
 		},
+		{
+			name:    "space indented fence keeps renderer parity",
+			content: "    ```\n```\n<script>alert(1)</script>",
+			field:   "node.children[0].props.content.prose",
+		},
+		{
+			name:    "tab indented fence keeps renderer parity",
+			content: "\t```\n```\n<script>alert(1)</script>",
+			field:   "node.children[0].props.content.prose",
+		},
+		{
+			name:    "ideographic space indented fence keeps renderer parity",
+			content: "\u3000```\n```\n<script>alert(1)</script>",
+			field:   "node.children[0].props.content.prose",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			props, err := json.Marshal(map[string]string{"content": tc.content})
-			if err != nil {
-				t.Fatalf("marshal props: %v", err)
-			}
-			node := DeclarativeUINode{ID: "child", Type: UINodeMarkdown, Props: props}
-			got := ValidateUITree(uiTreeWith(node))
+			got := validateMarkdownContent(t, tc.content)
 			if tc.field == "" {
 				requireValid(t, got)
 				return
@@ -576,6 +641,101 @@ func TestValidateUITreeMarkdownFenceRendererAgreement(t *testing.T) {
 			requireFieldViolation(t, got, tc.field)
 		})
 	}
+}
+
+func TestValidateUITreeMarkdownFenceLines(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{
+			name:    "info string with markup",
+			content: "```<script>alert(1)</script>",
+			field:   "node.children[0].props.content.fence.info",
+		},
+		{
+			name:    "info string with event handler",
+			content: "```onclick=go()",
+			field:   "node.children[0].props.content.fence.info",
+		},
+		{
+			name:    "info string with emoji",
+			content: "```go" + uiEmoji(),
+			field:   "node.children[0].props.content.fence.info",
+		},
+		{
+			name:    "closing fence residual with markup",
+			content: "```go\nbody\n```<script>alert(1)</script>",
+			field:   "node.children[0].props.content.fence.closing",
+		},
+		{
+			name:    "info string too long",
+			content: "```" + strings.Repeat("a", MaxUIFenceInfoBytes+1),
+			field:   "node.children[0].props.content.fence.info",
+		},
+		{
+			name:    "closing fence residual too long",
+			content: "```go\nbody\n```" + strings.Repeat("a", MaxUIFenceInfoBytes+1),
+			field:   "node.children[0].props.content.fence.closing",
+		},
+		{
+			name:    "valid info string",
+			content: "```go\nfunc main() {}\n```",
+		},
+		{
+			name:    "longest allowed info string",
+			content: "```" + strings.Repeat("a", MaxUIFenceInfoBytes) + "\nbody\n```",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := validateMarkdownContent(t, tc.content)
+			if tc.field == "" {
+				requireValid(t, got)
+				return
+			}
+			requireFieldViolation(t, got, tc.field)
+		})
+	}
+}
+
+func TestValidateUITreeMarkdownContentLength(t *testing.T) {
+	var many strings.Builder
+	for many.Len() <= MaxUIMarkdownBytes {
+		many.WriteString("```\nbody\n```\n")
+	}
+	if len(many.String()) <= MaxUIMarkdownBytes {
+		t.Fatalf("fixture is %d bytes, want more than %d", len(many.String()), MaxUIMarkdownBytes)
+	}
+	requireFieldViolation(t, validateMarkdownContent(t, many.String()), "node.children[0].props.content")
+
+	body := "```\n" + strings.Repeat("x", MaxUIMarkdownBytes-8) + "\n```"
+	if len(body) != MaxUIMarkdownBytes {
+		t.Fatalf("longest document is %d bytes, want %d", len(body), MaxUIMarkdownBytes)
+	}
+	requireValid(t, validateMarkdownContent(t, body))
+}
+
+func TestValidateUITreeMarkdownCRLF(t *testing.T) {
+	t.Run("crlf fence is valid", func(t *testing.T) {
+		requireValid(t, validateMarkdownContent(t, "```go\r\nfunc main() {}\r\n```\r\n"))
+	})
+	t.Run("crlf does not hide prose markup", func(t *testing.T) {
+		requireFieldViolation(t,
+			validateMarkdownContent(t, "```\r\ncode\r\n```\r\n<script>alert(1)</script>"),
+			"node.children[0].props.content.prose")
+	})
+	t.Run("lone cr in fence body is rejected", func(t *testing.T) {
+		requireFieldViolation(t,
+			validateMarkdownContent(t, "```\r\ncode\r```"),
+			"node.children[0].props.content.fence")
+	})
+	t.Run("lone cr in prose is rejected", func(t *testing.T) {
+		requireFieldViolation(t,
+			validateMarkdownContent(t, "hello\rworld"),
+			"node.children[0].props.content.prose")
+	})
 }
 
 func TestValidateUITreeNodeIDText(t *testing.T) {
@@ -587,6 +747,10 @@ func TestValidateUITreeNodeIDText(t *testing.T) {
 		{name: "system emoji", id: "node" + uiEmoji()},
 		{name: "markup marker", id: "<script>x"},
 		{name: "too long", id: strings.Repeat("n", MaxUINodeIDBytes+1)},
+		{name: "leading space", id: " child"},
+		{name: "trailing space", id: "child "},
+		{name: "surrounding tab", id: "child\t"},
+		{name: "surrounding ideographic space", id: "child\u3000"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
