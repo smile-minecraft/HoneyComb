@@ -141,6 +141,11 @@ type Daemon struct {
 	// routes every action through genuiRouter.
 	genui       *genui.Runtime
 	genuiRouter *orchestrator.SessionActionRouter
+	// intellect is the rule-first Intellect UI context bridge of this boot: it
+	// builds one Observation per tick, evaluates the engine and publishes the
+	// directives on the gateway event log. Its implementation lives in
+	// intellect.go and intellect_observe.go.
+	intellect *intellectBridge
 	// log receives the daemon's structured warning lines and conflictsLogged
 	// counts the index conflicts already reported, so a second look never
 	// repeats a line an operator has read. Every GenUI handler reports on its own
@@ -302,6 +307,7 @@ func New(cfg Config) (*Daemon, error) {
 	}
 	d.local = local
 	d.remote = remote
+	d.intellect = newIntellectBridge(d)
 	if err := d.registerMethods(); err != nil {
 		return nil, err
 	}
@@ -382,6 +388,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.rt = rt
 	if err := d.startEventBridge(rt); err != nil {
 		return fail(err)
+	}
+	if d.intellect != nil {
+		d.intellect.Start()
 	}
 	// Conflicting entries the GenUI runtime found while a session document was
 	// loaded during this boot are reported here; the ones already logged while
@@ -534,6 +543,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 	if bridgeCancel != nil {
 		bridgeCancel()
+	}
+	// The Intellect bridge writes into the same event log, so it stops before the
+	// gateways that serve it go away.
+	if d.intellect != nil {
+		record(d.intellect.Close(ctx))
 	}
 	record(d.closeGateway(ctx))
 	d.pty.CloseAll()

@@ -107,11 +107,27 @@ type AuditEvent struct {
 	Kind   CardKind `json:"cardKind,omitempty"`
 	CardID string   `json:"cardId,omitempty"`
 	Action Action   `json:"action,omitempty"`
+	// Source names the envelope the press arrived on: AuditSourceCard for the
+	// four fixed cards, AuditSourceGenUI for a declarative GenUI card. An empty
+	// source is a card press.
+	Source string `json:"source,omitempty"`
+	// ArtifactID and ActionID name the GenUI artifact and action of a GenUI
+	// press.
+	ArtifactID string `json:"artifactId,omitempty"`
+	ActionID   string `json:"actionId,omitempty"`
 	// Authorized reports the decision.
 	Authorized bool `json:"authorized"`
 	// Reason explains a refusal.
 	Reason string `json:"reason,omitempty"`
 }
+
+// The press sources an AuditEvent names.
+const (
+	// AuditSourceCard is a press on one of the four fixed cards.
+	AuditSourceCard = "card"
+	// AuditSourceGenUI is a press on a declarative GenUI card.
+	AuditSourceGenUI = "genui"
+)
 
 // AuditLog keeps the authorization decisions of a gateway in memory, bounded to
 // the newest entries so a long running daemon cannot grow without limit.

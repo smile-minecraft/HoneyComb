@@ -22,7 +22,8 @@ import (
 // reply it queued. The audit record is the host's own trail; the client sees the
 // action itself through two genui.action.resolved events of the same requestId,
 // the queued one the runtime publishes inside HandleAction and the terminal one
-// the router publishes once the queued work finished.
+// published once the queued work finished - by the runtime for an approval
+// decision it held queued, by the router for the rest.
 const eventGenUIAudit = "genui.action.audit"
 
 // genuiPublisher forwards the GenUI transport events of the runtime into the
@@ -62,12 +63,54 @@ func newGenUIRuntime(dataDir string, now func() time.Time, events *gateway.Memor
 	if err != nil {
 		return nil, err
 	}
-	return genui.NewRuntime(store,
+	runtime, err := genui.NewRuntime(store,
 		genui.WithPublisher(genuiPublisher{events: events}),
 		genui.WithActionRouter(router),
 		genui.WithBootID(events.BootID()),
 		genui.WithClock(now),
+		genui.WithAbandonedDecisionObserver(func(abandoned genui.AbandonedDecision) {
+			recordAbandonedDecisionAudit(events, abandoned)
+		}),
 	)
+	if err != nil {
+		return nil, err
+	}
+	// A queued approval decision is settled by the runtime that recorded it as
+	// pending: the router reports the terminal outcome from its worker
+	// goroutine, outside the runtime lock, and the runtime applies or withdraws
+	// the decision. The router cannot be given the runtime at construction
+	// because the runtime is built on top of the router.
+	if router != nil {
+		router.SetActionSettler(runtime)
+	}
+	return runtime, nil
+}
+
+// recordAbandonedDecisionAudit appends one audit record for a queued approval
+// decision a boot found still pending in its store. The decision belongs to a
+// router worker of the previous boot, so it was withdrawn: the card stays
+// pending and the operator gets a trail of the decision that never settled.
+func recordAbandonedDecisionAudit(events *gateway.MemoryEventSource, abandoned genui.AbandonedDecision) {
+	if events == nil {
+		return
+	}
+	encoded, err := json.Marshal(orchestrator.AuditRecord{
+		RequestID:  abandoned.RequestID,
+		ArtifactID: abandoned.ArtifactID,
+		NodeID:     abandoned.NodeID,
+		ActionID:   abandoned.ActionID,
+		Target:     protocol.UIActionTargetApprovalDecision,
+		Actor:      abandoned.Actor,
+		Outcome:    "approval_decision_abandoned",
+		Status:     protocol.UIActionAckError,
+		CardID:     abandoned.ApprovalID,
+		Detail:     abandoned.Reason,
+		At:         abandoned.At,
+	})
+	if err != nil {
+		return
+	}
+	events.Append(gateway.GatewayEvent{Type: eventGenUIAudit, Payload: encoded, Timestamp: abandoned.At})
 }
 
 // logIndexConflicts writes one structured line per artifact the GenUI runtime

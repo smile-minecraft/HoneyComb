@@ -50,15 +50,37 @@ type ProcessedRequest struct {
 	ActionID   string               `json:"actionId,omitempty"`
 }
 
+// PendingDecision is one queued approval decision the ActionRouter has not
+// settled yet. The card stays pending and its status is not decided while the
+// decision is queued; the record only locks the approvalId against a second
+// decision and remembers the outcome the worker is applying.
+//
+// It is persisted so a restart can see that the decision never finished. A
+// pending decision found on load belongs to a router worker of the boot that
+// queued it, and that boot is gone, so the runtime withdraws it: the card stays
+// pending and a client may decide it again.
+type PendingDecision struct {
+	RequestID  string                  `json:"requestId"`
+	ArtifactID string                  `json:"artifactId,omitempty"`
+	NodeID     string                  `json:"nodeId,omitempty"`
+	ActionID   string                  `json:"actionId,omitempty"`
+	ApprovalID string                  `json:"approvalId,omitempty"`
+	Outcome    protocol.ApprovalStatus `json:"outcome,omitempty"`
+	Actor      string                  `json:"actor,omitempty"`
+	RecordedAt time.Time               `json:"recordedAt,omitempty"`
+}
+
 // SessionRecord is the unit of GenUI persistence: one session id maps to one
-// document holding its artifacts, its decided approvals and its processed
-// requestIds. The runtime never mixes artifacts of two sessions in one record.
+// document holding its artifacts, its decided approvals, its queued decisions
+// and its processed requestIds. The runtime never mixes artifacts of two
+// sessions in one record.
 type SessionRecord struct {
 	Version            int                `json:"version"`
 	SessionID          string             `json:"sessionId"`
 	Artifacts          []ArtifactRecord   `json:"artifacts,omitempty"`
 	Processed          []ProcessedRequest `json:"processed,omitempty"`
 	DecidedApprovalIDs []string           `json:"decidedApprovalIds,omitempty"`
+	PendingDecisions   []PendingDecision  `json:"pendingDecisions,omitempty"`
 }
 
 // ClosedArtifact is one entry of the closed half of the ownership index: an

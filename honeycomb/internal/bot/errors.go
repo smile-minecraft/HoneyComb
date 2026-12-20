@@ -38,4 +38,17 @@ var (
 	ErrNoAuthorizer = errors.New("bot: authorizer is required")
 	// ErrClosed reports a call on a gateway that has been stopped.
 	ErrClosed = errors.New("bot: gateway is closed")
+	// ErrInvalidGenUIArtifact reports a declarative artifact the bot refuses to
+	// translate: an invalid tree, or one without the identity a card needs.
+	ErrInvalidGenUIArtifact = errors.New("bot: invalid GenUI artifact")
+	// ErrInvalidCallbackSignature reports GenUI callback data whose envelope or
+	// signature does not verify.
+	ErrInvalidCallbackSignature = errors.New("bot: invalid callback signature")
+	// ErrCallbackExpired reports a GenUI callback whose validity window passed.
+	ErrCallbackExpired = errors.New("bot: callback has expired")
+	// ErrCallbackUnknown reports GenUI callback data this gateway never issued,
+	// for example a button from before a restart.
+	ErrCallbackUnknown = errors.New("bot: callback was not issued by this gateway")
+	// ErrGenUIUnsupported reports an adapter that cannot render GenUI cards.
+	ErrGenUIUnsupported = errors.New("bot: adapter cannot render GenUI cards")
 )

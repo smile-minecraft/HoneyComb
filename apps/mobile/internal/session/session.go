@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -57,6 +59,12 @@ type Hooks struct {
 	// OnApplyError is called when an event could not be applied. The stream
 	// keeps running: one malformed card must not hide every later update.
 	OnApplyError func(protocol.Event, error)
+	// OnSnapshot is called after a GenUI snapshot replaced the surfaces the
+	// controller holds, as on the first pairing and after a broker boot change.
+	OnSnapshot func(protocol.GenUISnapshot)
+	// OnSnapshotError is called when a GenUI snapshot could not be refetched,
+	// after an event the phone could not place or after a broker boot change.
+	OnSnapshotError func(error)
 }
 
 // Session is one live pairing with a broker.
@@ -66,9 +74,13 @@ type Session struct {
 	policy   remote.Policy
 	tokens   *remote.TokenStore
 	client   *http.Client
+	rpc      *remote.RPCClient
 	rec      *remote.Reconnector
 	hooks    Hooks
 	failed   atomic.Int64
+
+	mu     sync.Mutex
+	stream context.Context
 }
 
 // New validates the endpoint and the pairing credential and prepares the
@@ -93,10 +105,16 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 	if client == nil {
 		client = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}}
 	}
-	s := &Session{ctl: ctl, endpoint: endpoint, policy: cfg.Policy, tokens: tokens, client: client, hooks: hooks}
+	rpc, err := remote.NewRPCClient(endpoint, token, client)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{ctl: ctl, endpoint: endpoint, policy: cfg.Policy, tokens: tokens, client: client, rpc: rpc, hooks: hooks}
 	opts := []remote.Option{
 		remote.WithBackoff(cfg.Backoff),
 		remote.WithHandler(s.apply),
+		remote.WithBootProbe(s.probeBoot),
+		remote.WithBootReset(s.onBootReset),
 	}
 	if hooks.OnState != nil {
 		opts = append(opts, remote.WithStateObserver(hooks.OnState))
@@ -113,7 +131,21 @@ func (s *Session) Endpoint() remote.Endpoint { return s.endpoint }
 
 // Run keeps the event stream alive until ctx ends. It returns nil when ctx
 // ends and an error when the reconnect schedule gave up.
-func (s *Session) Run(ctx context.Context) error { return s.rec.Run(ctx) }
+func (s *Session) Run(ctx context.Context) error {
+	s.mu.Lock()
+	s.stream = ctx
+	s.mu.Unlock()
+	s.primeGenUI(ctx)
+	return s.rec.Run(ctx)
+}
+
+// streamContext returns the context Run was called with, so a snapshot refetch
+// started by the event handler ends with the stream.
+func (s *Session) streamContext() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stream
+}
 
 // Stats returns the stream counters.
 func (s *Session) Stats() remote.Stats { return s.rec.Stats() }
@@ -127,6 +159,11 @@ func (s *Session) apply(event protocol.Event) error {
 		s.failed.Add(1)
 		if s.hooks.OnApplyError != nil {
 			s.hooks.OnApplyError(event, err)
+		}
+		if genui.IsResync(err) {
+			// A patch the phone can not place on the revision it holds: only a
+			// fresh snapshot says which side of the surface drifted.
+			s.resync()
 		}
 		return nil
 	}

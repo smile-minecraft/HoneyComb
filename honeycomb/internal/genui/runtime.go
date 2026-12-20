@@ -241,6 +241,17 @@ func WithBootID(id string) Option {
 	}
 }
 
+// WithAbandonedDecisionObserver installs the observer of the queued approval
+// decisions a boot drops because the worker that queued them died with an
+// earlier boot. The host uses it to leave an audit trail: the runtime itself
+// only publishes the terminal error resolution of each abandoned decision.
+func WithAbandonedDecisionObserver(fn func(AbandonedDecision)) Option {
+	return func(r *Runtime) error {
+		r.abandonedDecisionObserver = fn
+		return nil
+	}
+}
+
 // artifactEntry is the in-memory form of one ArtifactRecord.
 type artifactEntry struct {
 	artifact  protocol.UIArtifact
@@ -294,6 +305,10 @@ type sessionState struct {
 	// already decided, so an approval re-rendered under a new nodeId can never
 	// be decided a second time.
 	decidedApprovals map[string]bool
+	// pending holds the queued approval decisions of this session that have not
+	// settled yet, keyed by the requestId that queued them. The card stays
+	// pending while a decision is in flight; see pending.go.
+	pending map[string]*PendingDecision
 	// quarantined holds the stored records skipped as ownership conflicts
 	// when the document was loaded. They are written back unchanged on every
 	// save, so a conflict never deletes the only copy of an artifact.
@@ -338,6 +353,22 @@ type Runtime struct {
 	// ownership index files them under another session, so an inconsistency is
 	// visible instead of silently breaking a session.
 	indexConflicts []IndexConflict
+	// pendingDecisions indexes the queued approval decisions this runtime holds
+	// in flight. The runtime idempotency key is the pair (sessionId, requestId),
+	// so the index is keyed by both: two sessions that use the same requestId
+	// stay independent, and a terminal report settles only the decision of its
+	// own session.
+	pendingDecisions map[pendingDecisionKey]struct{}
+	// abandonedDecisionObserver is told about every queued decision a session
+	// load withdrew because the boot that queued it is gone.
+	abandonedDecisionObserver func(AbandonedDecision)
+}
+
+// pendingDecisionKey identifies one queued approval decision: the session the
+// decision was recorded in plus the requestId that queued it.
+type pendingDecisionKey struct {
+	sessionID string
+	requestID string
 }
 
 // IndexConflict is one artifact a session document holds while the ownership
@@ -385,6 +416,7 @@ func NewRuntime(store ArtifactStore, opts ...Option) (*Runtime, error) {
 		maxSessionArtifacts: MaxSessionArtifacts,
 		bootID:              DefaultBootID,
 		sessions:            make(map[string]*sessionState),
+		pendingDecisions:    make(map[pendingDecisionKey]struct{}),
 		artifactSession:     make(map[string]string),
 		closedSession:       make(map[string]string),
 	}
@@ -488,6 +520,7 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		entries:          make(map[string]*artifactEntry, len(record.Artifacts)),
 		processed:        make(map[string]*processedEntry, len(record.Processed)),
 		decidedApprovals: make(map[string]bool, len(record.DecidedApprovalIDs)),
+		pending:          make(map[string]*PendingDecision, len(record.PendingDecisions)),
 	}
 	for _, rec := range record.Artifacts {
 		artifact := cloneArtifact(rec.Artifact)
@@ -557,6 +590,22 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		if proc.Seq > r.processedSeq {
 			r.processedSeq = proc.Seq
 		}
+	}
+	// A queued decision this document carried in belongs to the boot that
+	// queued it, and that boot - and its router worker - is gone. Load the
+	// record and withdraw it at once: no worker can settle it any more, so
+	// keeping it would lock the approvalId against every later decision.
+	for _, pending := range record.PendingDecisions {
+		requestID := strings.TrimSpace(pending.RequestID)
+		if requestID == "" {
+			continue
+		}
+		decision := pending
+		decision.RequestID = requestID
+		st.pending[requestID] = &decision
+	}
+	if err := r.withdrawAbandonedLocked(ctx, st); err != nil {
+		return nil, err
 	}
 	r.sessions[sessionID] = st
 	return st, nil
@@ -628,6 +677,20 @@ func (r *Runtime) saveSessionLocked(ctx context.Context, st *sessionState) error
 		}
 		sort.Strings(approvalIDs)
 		record.DecidedApprovalIDs = approvalIDs
+	}
+	if len(st.pending) > 0 {
+		pendingIDs := make([]string, 0, len(st.pending))
+		for id := range st.pending {
+			pendingIDs = append(pendingIDs, id)
+		}
+		sort.Strings(pendingIDs)
+		for _, id := range pendingIDs {
+			decision := st.pending[id]
+			if decision == nil {
+				continue
+			}
+			record.PendingDecisions = append(record.PendingDecisions, *decision)
+		}
 	}
 	return r.store.SaveSession(ctx, record)
 }

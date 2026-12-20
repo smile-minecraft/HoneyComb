@@ -1,7 +1,8 @@
 // Package deck models the HoneyComb Studio right-hand developer workspace: the
 // resizable, collapsible panel that hosts the files tree, the editor and diff
 // view, the browser preview, the terminal, pull request review, the device
-// panel, and the "+ Open a surface" overlay menu.
+// panel, the "+ Open a surface" overlay menu, the ephemeral surfaces an agent
+// opens at runtime, and the compact GenUI cards of the Side Chat surface.
 //
 // The package is a pure state model. It carries no rendering code, no operating
 // system integration, no network access, and no literal colours: every visual
@@ -108,6 +109,19 @@ type Tab struct {
 	Icon      IconKey
 	SurfaceID string
 	Plugin    bool
+	// Ephemeral marks a tab the deck opened for an agent-owned GenUI artifact.
+	// An ephemeral tab never comes from the "+ Open a surface" menu and its
+	// lifetime follows the artifact rather than the plugin registry: closing it
+	// retires the artifact instead of only hiding a view, and it carries no
+	// plugin reload.
+	Ephemeral bool
+	// ArtifactID names the GenUI artifact an ephemeral tab renders. It is empty
+	// for every other tab, so the two surface families can be told apart from
+	// the tab alone.
+	ArtifactID string
+	// Pinned marks an ephemeral surface the user pinned: the tab is never
+	// switched away automatically and closes only through an explicit close.
+	Pinned bool
 }
 
 // InlinePreview is the lower-half code preview of the files tab.
@@ -131,6 +145,16 @@ type Deck struct {
 	device      *DeviceState
 	contents    map[string]string
 	inline      *InlinePreview
+	// artifacts holds every GenUI artifact the deck hosts, keyed by artifact
+	// id. One artifact owns one entry, so a re-announced revision or a patch
+	// updates every view of the artifact instead of forking a second copy.
+	artifacts map[string]*deckArtifact
+	// sideChatIDs names the artifacts the Side Chat surface renders as compact
+	// cards, in the order the cards stack.
+	sideChatIDs []string
+	// demoSeeded reports whether the demo workspace artifacts are in the deck,
+	// so one data mode switch seeds or retires them once.
+	demoSeeded bool
 }
 
 // NewDeck builds a deck with the three core tabs open and the files tab active.
@@ -145,6 +169,7 @@ func NewDeck() *Deck {
 		pullRequest: &PullRequestState{},
 		device:      NewDeviceState(DefaultDevicePlatform, DefaultDeviceName),
 		contents:    make(map[string]string),
+		artifacts:   make(map[string]*deckArtifact),
 	}
 	deck.tabs = append(deck.tabs, coreTabs()...)
 	deck.active = TabFiles
@@ -221,7 +246,17 @@ func (d *Deck) CloseTab(id TabID) error {
 	if index < 0 {
 		return fmt.Errorf("%w: %s", ErrUnknownTab, id)
 	}
+	closing := d.tabs[index]
+	if closing.Pinned {
+		// A pinned ephemeral surface is never dropped from the tab strip: the
+		// user closes it through CloseEphemeralSurface, which names the
+		// explicit close this strip action is not.
+		return fmt.Errorf("%w: %s", ErrSurfacePinned, closing.ID)
+	}
 	d.tabs = append(d.tabs[:index], d.tabs[index+1:]...)
+	if closing.Ephemeral {
+		d.forgetArtifact(closing.ArtifactID)
+	}
 	if d.active != id {
 		return nil
 	}
@@ -374,6 +409,11 @@ func (d *Deck) addTab(tab Tab) error {
 	}
 	if _, exists := d.Tab(tab.ID); exists {
 		return fmt.Errorf("%w: %s", ErrDuplicateTab, tab.ID)
+	}
+	if tab.Ephemeral {
+		if _, registered := d.artifacts[tab.ArtifactID]; !registered {
+			return fmt.Errorf("%w: %s claims ephemeral artifact %q the deck never opened", ErrInvalidTab, tab.ID, tab.ArtifactID)
+		}
 	}
 	d.tabs = append(d.tabs, tab)
 	return nil

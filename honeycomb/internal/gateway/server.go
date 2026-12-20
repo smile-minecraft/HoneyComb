@@ -327,6 +327,11 @@ func (s *Server) registerBuiltins() {
 		if after < 0 {
 			return nil, &RPCError{Code: codeInvalidParams, Message: "lastSeq must be non-negative"}
 		}
+		// A cursor past the newest sequence number of this boot cannot come
+		// from this boot: sequence numbers restart on every boot, so replaying
+		// from 0 is what lets a client carrying an earlier cursor see the events
+		// of this boot instead of an empty backlog.
+		after = s.rewindStaleCursor(ctx, after)
 		events, err := s.events.ListAfter(ctx, after)
 		if err != nil {
 			return nil, err
@@ -609,6 +614,29 @@ func parseLastSeq(r *http.Request) (int64, error) {
 	return 0, nil
 }
 
+// rewindStaleCursor keeps a cursor that points past the newest sequence number
+// of this boot from silencing a stream. Sequence numbers restart on every boot,
+// so a client that still carries the cursor of an earlier boot - a liveness
+// probe that failed across the restart, a reconnect that missed it - would
+// otherwise be answered with an empty backlog and then wait for an event that
+// never arrives, because every new event of this boot is already behind its
+// cursor. The cursor cannot belong to this boot, so the stream restarts from the
+// first event: the boot id every event carries tells the client to rewind its
+// own record.
+func (s *Server) rewindStaleCursor(ctx context.Context, after int64) int64 {
+	if after <= 0 {
+		return after
+	}
+	last, err := s.EventLastSeq(ctx)
+	if err != nil {
+		return after
+	}
+	if after > last {
+		return 0
+	}
+	return after
+}
+
 func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.authorize(r); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -619,6 +647,7 @@ func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	after = s.rewindStaleCursor(r.Context(), after)
 	events, err := s.events.ListAfter(r.Context(), after)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -648,7 +677,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stream, err := s.events.Subscribe(ctx, after)
+	stream, err := s.events.Subscribe(ctx, s.rewindStaleCursor(ctx, after))
 	if err != nil {
 		return
 	}
