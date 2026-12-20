@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -56,17 +57,45 @@ type rpcResponse struct {
 type VirtualMCP struct {
 	fw       *Firewall
 	compiler *SkillCompiler
+	genui    *genui.Runtime
 	maxBody  int64
+}
+
+// VirtualMCPOption customizes the virtual MCP endpoint at construction time.
+type VirtualMCPOption func(*VirtualMCP)
+
+// WithVirtualMCPGenUI attaches the GenUI runtime that backs the
+// honeycomb_ui_render, honeycomb_ui_patch and honeycomb_ui_surface
+// presentation tools.
+func WithVirtualMCPGenUI(rt *genui.Runtime) VirtualMCPOption {
+	return func(v *VirtualMCP) {
+		if rt != nil {
+			v.genui = rt
+		}
+	}
 }
 
 // NewVirtualMCP builds the virtual MCP endpoint for a firewall. When a skill
 // compiler is supplied the honeycomb_skill_load tool is registered on the
-// firewall so sessions can pull skill bodies on demand.
-func NewVirtualMCP(fw *Firewall, compiler *SkillCompiler) (*VirtualMCP, error) {
+// firewall so sessions can pull skill bodies on demand. The GenUI presentation
+// tools are always registered; they answer with a tool error until a runtime is
+// attached with WithVirtualMCPGenUI.
+func NewVirtualMCP(fw *Firewall, compiler *SkillCompiler, opts ...VirtualMCPOption) (*VirtualMCP, error) {
 	if fw == nil {
 		return nil, errors.New("capbroker: virtual mcp requires a firewall")
 	}
 	v := &VirtualMCP{fw: fw, compiler: compiler, maxBody: maxRequestBody}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(v)
+		}
+	}
+	uiTools := &uiToolset{fw: fw, rt: v.genui}
+	for _, tool := range uiToolSpecs() {
+		if err := fw.RegisterBuiltin(tool, uiTools.handler(tool.Name)); err != nil {
+			return nil, err
+		}
+	}
 	if compiler != nil {
 		schema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"layer":{"type":"string","enum":["global","domain","project"]}},"required":["name"]}`)
 		err := fw.RegisterBuiltin(BuiltinTool{

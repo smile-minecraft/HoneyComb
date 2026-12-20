@@ -87,7 +87,10 @@ func (s SessionContext) Validate() error {
 }
 
 // IsReadOnlyRole reports whether a role may never run a tool with write side
-// effects. L1 bots and L3 reviewers are read-only by construction.
+// effects. L1 bots and L3 reviewers are read-only by construction. The GenUI
+// presentation tools (see IsPresentationTool) are registered with ReadOnly set,
+// so this gate never blocks them; the presentation role matrix in ui_tools.go
+// decides what a bot or reviewer may actually present.
 func IsReadOnlyRole(role string) bool {
 	switch role {
 	case protocol.RunRoleBot, protocol.RunRoleReviewer:
@@ -708,6 +711,9 @@ func (f *Firewall) lookup(ctx context.Context, sess SessionContext, name string)
 			builtin:     true,
 			handler:     handler,
 		}
+		// A read-only role may not call a builtin that writes state. The GenUI
+		// presentation tools carry ReadOnly, so they pass this gate and are
+		// limited by the presentation role matrix in ui_tools.go instead.
 		if IsReadOnlyRole(sess.Role) && !tool.ReadOnly {
 			target.denyPolicy = true
 			target.denyReason = fmt.Sprintf("role %q is read-only and tool %q writes state", sess.Role, name)
