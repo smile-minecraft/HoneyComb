@@ -286,6 +286,18 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	// The native overlays anchor to the rectangles the controllers resolve, and
 	// they lay out in canvas coordinates, so the translation this paint applies
 	// is the one they add.
+	//
+	// Paint is the earliest pass that knows the canvas origin, so this is where
+	// it is recorded. The frame pipeline builds the widget tree before it lays
+	// it out, so the build pass of a frame can only read the rectangle the
+	// previous frame measured: the stage canvas is a Grow box whose rectangle
+	// follows the window, and no build-time call returns it. The transcript
+	// anchors its sticky scroll the same way - it measures after the frame and
+	// paints the next one from the measurement (conversationStreamState.observe).
+	// The consequence here is bounded: the overlays are placed from the canvas
+	// of the frame before on the single frame the window resizes, and the
+	// resize repaints the tree, so the frame after that is exact. Nothing else
+	// moves the canvas, so every other frame is exact too.
 	m.stageOffset = ui.Point{X: dx, Y: dy}
 	timeMs := p.Now().UnixMilli()
 	animate := controller.View() == stage.ViewHexMap && hasFloatingBees(controller) && !p.ReduceMotion()

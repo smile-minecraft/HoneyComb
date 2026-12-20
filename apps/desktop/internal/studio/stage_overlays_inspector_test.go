@@ -230,6 +230,76 @@ func TestInspectorShowsTheWorkItemGenuiBlock(t *testing.T) {
 	}
 }
 
+// TestInspectorYieldsToTheHexMapAfterTheViewSwitch proves the Inspector belongs
+// to the work board: once the user switched to the hex map it neither paints
+// nor swallows the press and the Escape key the map needs, so the first press
+// selects the tile of the map and the first Escape closes the popover it
+// opened. The drawer's state is kept, so returning to the board shows it again
+// for the card that is still expanded.
+func TestInspectorYieldsToTheHexMapAfterTheViewSwitch(t *testing.T) {
+	model, tt, card := overlayBoardWindow(t)
+	overlayExpandCard(t, model, tt, card)
+	click(t, tt, "Inspect")
+	if _, ok := tt.Find("Work inspector"); !ok {
+		t.Fatalf("the Inspect control opened no inspector (texts %q)", tt.Texts())
+	}
+	if err := model.ShowView(stage.ViewHexMap); err != nil {
+		t.Fatalf("ShowView(hex map): %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Work inspector"); ok {
+		t.Fatal("the inspector is still painted on the hex map")
+	}
+	if got := model.inspectorOpenWorkID(); got != "" {
+		t.Fatalf("inspectorOpenWorkID() = %q off the board, want none", got)
+	}
+
+	// The first press on the map belongs to the map: it selects the tile and
+	// the card popover of that tile shows up.
+	hex := model.Shell().Stage().HexMap()
+	tt.ClickAt(stagePoint(t, model, tt, hex.Layout().Center(protocol.AxialCoord{Q: 1, R: -1})))
+	hexCard, selected := hex.Card()
+	if !selected {
+		t.Fatal("the first press on the hex map reached no tile: the inspector swallowed it")
+	}
+	if hexCard.Selection.WorkID != overlayWorkID {
+		t.Fatalf("card selection = %+v, want the %s work item", hexCard.Selection, overlayWorkID)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Hex card popover"); !ok {
+		t.Fatalf("the press selected the tile but painted no popover (texts %q)", tt.Texts())
+	}
+
+	// The first Escape belongs to the popover, so one press closes the card the
+	// press opened instead of being spent on a drawer that is not on screen.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if _, open := hex.Card(); open {
+		t.Error("the first Escape left the hex card open: the inspector took it")
+	}
+	if _, ok := tt.Find("Hex card popover"); ok {
+		t.Error("the first Escape left the hex card popover painted")
+	}
+
+	// Back on the board the drawer is still open on the card that is still
+	// expanded: the view switch hides it instead of throwing its state away.
+	if err := model.ShowView(stage.ViewKanban); err != nil {
+		t.Fatalf("ShowView(kanban): %v", err)
+	}
+	tt.Frame()
+	inspector, ok := tt.Find("Work inspector")
+	if !ok {
+		t.Fatalf("returning to the board lost the inspector (texts %q)", tt.Texts())
+	}
+	stageBox, ok := tt.Find("Stage")
+	if !ok {
+		t.Fatal("stage canvas not found")
+	}
+	if !insideBox(inspector, stageBox) {
+		t.Errorf("the inspector %+v leaves the stage canvas %+v", inspector, stageBox)
+	}
+}
+
 // overlayInspectorArtifact builds one kanban_inspector artifact bound to a work
 // item, with the review micro action a WorkBee offers on the board.
 func overlayInspectorArtifact(t *testing.T, workID string) protocol.UIArtifact {

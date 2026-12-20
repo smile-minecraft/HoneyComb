@@ -38,11 +38,24 @@ func (m *Model) stageInspectPill() {
 	})
 }
 
+// inspectorOpenWorkID returns the work item the Inspector is showing, or the
+// empty string while no Inspector is up. The Inspector belongs to the work
+// board, so a stage view that is not the board has none: the drawer neither
+// paints, nor swallows a press, nor takes the Escape key of the view the user
+// switched to. That is the same rule hexPopoverRect applies to the view of the
+// map, and it is the one place the "is the Inspector open" question is answered.
+func (m *Model) inspectorOpenWorkID() string {
+	if m.shell.Stage().View() != stage.ViewKanban {
+		return ""
+	}
+	return m.inspectorWorkID.Peek()
+}
+
 // inspectorRect returns the placement of the Inspector drawer in canvas
 // coordinates: a right hand drawer of the stage below the view switcher, and
 // whether the Inspector is open on a card the board still holds.
 func (m *Model) inspectorRect() (stage.Rect, bool) {
-	workID := m.inspectorWorkID.Peek()
+	workID := m.inspectorOpenWorkID()
 	if workID == "" {
 		return stage.Rect{}, false
 	}

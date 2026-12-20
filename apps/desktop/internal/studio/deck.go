@@ -955,6 +955,14 @@ func (m *Model) pruneDeckArtifacts(state *deckArtifacts) {
 // a broken revision degrades the surface instead of blanking it.
 func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArtifact) deckArtifactFrame {
 	gen := m.shell.ThemeGeneration()
+	// The decision generation is the second half of the cache key, and the
+	// contract it holds is: every write to a decision in the shared GenUIStateStore
+	// must be followed by m.stream.bumpDecisions(), whether the write came from
+	// this host, the Side Chat card, the transcript inline card or an overlay.
+	// A decision is component state and not a revision, so an approval decided
+	// on one host never moves the artifact to a new revision: without the bump
+	// the other hosts keep painting the stale decision from this cache, which
+	// is exactly what one shared store is meant to stop.
 	decisions := m.stream.decisionGeneration()
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -1289,6 +1297,11 @@ func (m *Model) ApplyDeckArtifactPatch(artifactID string, patch protocol.UIPatch
 // the artifact over from the feed, so every revision the host streams for it
 // from then on lands on the card the same way it lands on the transcript's
 // inline card.
+//
+// The deck claim raised here is what keeps the card following the stream, and
+// it is the marker that has to go when the user closes the card: a close entry
+// added later must call m.genui.DropDeckClaim, or the next revision the host
+// streams puts the closed card back.
 func (m *Model) ShareSideChatCard(artifact protocol.UIArtifact) error {
 	if err := m.deckAct(func() error { return m.shell.Deck().ShareSideChatCard(artifact) }); err != nil {
 		return err

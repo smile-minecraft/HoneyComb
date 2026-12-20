@@ -60,6 +60,15 @@ func (m *Model) adoptFeedDeckArtifact(artifact protocol.UIArtifact) {
 		}
 		m.genui.ClaimDeckArtifact(artifact.ID)
 	case protocol.UISurfaceInline:
+		// A Side Chat card is the user's own arrangement: the claim records
+		// that the deck follows this artifact, so an inline artifact the user
+		// never shared never fills the Side Chat by itself.
+		//
+		// Whoever adds a control that closes a Side Chat card must drop the
+		// claim with it (DropDeckClaim), the way the reconciler does once the
+		// host retired the artifact. A claim left behind would reopen the card
+		// on the next revision the host streams, which breaks the rule that a
+		// surface the user closed stays closed.
 		if !m.genui.DeckClaimed(artifact.ID) {
 			return
 		}

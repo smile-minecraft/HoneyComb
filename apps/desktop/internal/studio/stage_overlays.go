@@ -24,7 +24,8 @@ const hexPopoverGenuiHeight = 220
 
 // stageCanvasBounds returns the stage rectangle in canvas coordinates: the
 // origin paintStage offsets every draw command by, and the size the controller
-// lays the map and the board out in.
+// lays the map and the board out in. The origin is the one the last painted
+// frame measured - paintStage records why it can only come from there.
 func (m *Model) stageCanvasBounds() stage.Rect {
 	bounds := m.shell.Stage().Bounds()
 	return stage.Rect{
@@ -156,7 +157,10 @@ func (m *Model) closeStageOverlay() bool {
 		m.refresh()
 		return true
 	}
-	if m.inspectorWorkID.Peek() != "" {
+	// The Inspector counts as open only while the board is the view that shows
+	// it, so the first Escape after a view switch reaches the view the user
+	// switched to instead of a drawer that is not on screen.
+	if m.inspectorOpenWorkID() != "" {
 		m.clearInspector()
 		return true
 	}
