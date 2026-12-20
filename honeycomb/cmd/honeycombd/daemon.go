@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,7 +18,10 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/genui"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
@@ -55,6 +59,10 @@ type Config struct {
 	Bot *bot.Gateway
 	// EventBuffer sizes the runtime event subscription. Zero selects 256.
 	EventBuffer int
+	// Log receives the daemon's structured warning lines, such as a GenUI
+	// ownership index conflict the runtime worked around. Nil selects os.Stderr,
+	// so an operator running the daemon on a terminal still sees them.
+	Log io.Writer
 }
 
 // defaultEventBuffer is how many runtime events the daemon buffers before the
@@ -102,6 +110,9 @@ func (c Config) normalized() (Config, error) {
 	if c.EventBuffer <= 0 {
 		c.EventBuffer = defaultEventBuffer
 	}
+	if c.Log == nil {
+		c.Log = os.Stderr
+	}
 	return c, nil
 }
 
@@ -124,6 +135,22 @@ type Daemon struct {
 	rt            *runtime.Runtime
 	bots          *bot.Gateway
 	acp           *acpState
+
+	// genui is the presentation runtime of this boot: its store lives in the
+	// genui/ directory of the data directory, it publishes into the event log and
+	// routes every action through genuiRouter.
+	genui       *genui.Runtime
+	genuiRouter *orchestrator.SessionActionRouter
+	// log receives the daemon's structured warning lines and conflictsLogged
+	// counts the index conflicts already reported, so a second look never
+	// repeats a line an operator has read.
+	log             io.Writer
+	conflictsLogged int
+	// firewall and virtualMCP are the capability broker pieces the runtime
+	// carries, so the GenUI presentation tools are reachable through the same
+	// virtual MCP server as every other capability.
+	firewall   *capbroker.Firewall
+	virtualMCP *capbroker.VirtualMCP
 
 	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
 	// test installs its own probe and never depends on the host toolchain.
@@ -195,6 +222,7 @@ func New(cfg Config) (*Daemon, error) {
 		pty:     hpty.NewManager(),
 		plugins: host,
 		acp:     acpState,
+		log:     normalized.Log,
 		errs:    make(chan error, 8),
 		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
 	}
@@ -210,6 +238,46 @@ func New(cfg Config) (*Daemon, error) {
 		}
 		d.bots = built
 	}
+
+	// The GenUI runtime is built before the gateways so its methods can be
+	// registered with them. Its action router resolves the supervision tree
+	// lazily, because the runtime that owns it only opens in Start.
+	d.genuiRouter = orchestrator.NewSessionActionRouter(orchestrator.SessionActionRouterConfig{
+		Supervisor: func() *orchestrator.Supervisor {
+			rt := d.Runtime()
+			if rt == nil {
+				return nil
+			}
+			return rt.Supervisor()
+		},
+		Publisher: genuiPublisher{events: d.events},
+		Audit:     d.recordGenUIAudit,
+		Now:       normalized.Now,
+	})
+	genuiRuntime, err := newGenUIRuntime(filepath.Join(normalized.DataDir, genuiDirName), normalized.Now, d.events, d.genuiRouter)
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build GenUI runtime: %w", err)
+	}
+	d.genui = genuiRuntime
+	// The runtime repairs the ownership index while it opens, and skips any
+	// artifact a session documents under another owner. Report every skip: a
+	// silent repair would hide a store that keeps losing artifacts.
+	d.logIndexConflicts()
+
+	// The capability broker carries the GenUI presentation tools. Builtin skills
+	// are installed on the compiler so a presenting agent is told how to author a
+	// surface.
+	firewall, err := capbroker.NewFirewall(nil)
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build capability firewall: %w", err)
+	}
+	compiler := capbroker.NewSkillCompiler(nil, capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
+	virtualMCP, err := capbroker.NewVirtualMCP(firewall, compiler, capbroker.WithVirtualMCPGenUI(genuiRuntime))
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build virtual MCP server: %w", err)
+	}
+	d.firewall = firewall
+	d.virtualMCP = virtualMCP
 
 	local, err := gateway.NewServer(gateway.ServerConfig{
 		Events:     d.events,
@@ -300,9 +368,11 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fail(fmt.Errorf("honeycombd: create the broker directory: %w", err))
 	}
 	rt, err := runtime.Open(ctx, runtime.Config{
-		DBPath:  d.cfg.DBPath,
-		DataDir: brokerDir,
-		Now:     d.now,
+		DBPath:     d.cfg.DBPath,
+		DataDir:    brokerDir,
+		Now:        d.now,
+		Firewall:   d.firewall,
+		VirtualMCP: d.virtualMCP,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("honeycombd: open the runtime: %w", err))
@@ -311,6 +381,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := d.startEventBridge(rt); err != nil {
 		return fail(err)
 	}
+	// Conflicting entries the GenUI runtime found while a session document was
+	// loaded during this boot are reported here; the ones already logged while
+	// the daemon was built are not repeated.
+	d.logIndexConflicts()
 
 	if d.bots != nil {
 		if err := d.bots.Start(ctx); err != nil {
@@ -467,6 +541,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if rt != nil {
 		record(rt.Close(ctx))
 	}
+	// The session action router owns the goroutines of the bot mailboxes, so it
+	// stops after the runtime its approvals are routed to.
+	if d.genuiRouter != nil {
+		record(d.genuiRouter.Close(ctx))
+	}
 	if ownsSocket {
 		if path := d.cfg.SocketPath; path != "" {
 			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
@@ -521,6 +600,18 @@ func (d *Daemon) Pairing() *gateway.PairingManager { return d.pairing }
 
 // PluginHost exposes the plugin host of the daemon.
 func (d *Daemon) PluginHost() *plugins.Host { return d.plugins }
+
+// GenUI exposes the GenUI presentation runtime of the daemon.
+func (d *Daemon) GenUI() *genui.Runtime { return d.genui }
+
+// GenUIRouter exposes the session action router every GenUI action goes through.
+func (d *Daemon) GenUIRouter() *orchestrator.SessionActionRouter { return d.genuiRouter }
+
+// Firewall exposes the capability broker firewall of the daemon.
+func (d *Daemon) Firewall() *capbroker.Firewall { return d.firewall }
+
+// VirtualMCP exposes the virtual MCP server the runtime carries.
+func (d *Daemon) VirtualMCP() *capbroker.VirtualMCP { return d.virtualMCP }
 
 // Runtime reports the opened runtime, or nil before Start or after Close.
 func (d *Daemon) Runtime() *runtime.Runtime {

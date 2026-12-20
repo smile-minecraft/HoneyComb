@@ -257,6 +257,63 @@ func TestGenUIApprovalHostCancelledOverridesLocalDecision(t *testing.T) {
 	}
 }
 
+// TestGenUIApprovalCardWithoutDispatcherStaysDecidable pins that a renderer
+// with no dispatcher never records a decision: nothing would carry it to the
+// host, so the card has to stay decidable instead of freezing on a decision
+// nobody received.
+func TestGenUIApprovalCardWithoutDispatcherStaysDecidable(t *testing.T) {
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	store := NewGenUIStateStore()
+	state := store.Artifact("art_1")
+	render := model.newGenUIRender("art_1", genuiDensitySurface, state, nil)
+	node := &pluginui.Node{
+		ID: "approval", Type: protocol.UINodeApproval,
+		Props: pluginui.Props{
+			ApprovalID: "ap_1", Title: "Deploy release", Risk: protocol.ApprovalRiskHigh,
+			Status:          protocol.ApprovalStatusPending,
+			ApproveActionID: "act_yes", RejectActionID: "act_no",
+		},
+	}
+	// The lock lives outside the reactive graph, so each step renders the card
+	// afresh: this is what a refresh after the state changed does.
+	cardTester := func() *ui.Tester {
+		tt := ui.NewTesterWith(func() { render.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+		t.Cleanup(tt.Close)
+		return tt
+	}
+
+	click(t, cardTester(), "Approve")
+	if decided, ok := state.Decision("ap_1"); ok {
+		t.Fatalf("a renderer without a dispatcher recorded the decision %q, want none", decided)
+	}
+	if state.Pending(genuiApprovalScope("ap_1")) {
+		t.Fatalf("a renderer without a dispatcher must not leave the approval lock held")
+	}
+
+	// With nothing recorded the card still reads from the host and accepts a
+	// decision once a dispatcher is attached.
+	tt := cardTester()
+	if tt.HasText("Decision recorded: APPROVED") {
+		t.Fatalf("the card must not read as decided (texts %q)", tt.Texts())
+	}
+	if !tt.HasText("PENDING") {
+		t.Fatalf("the card must still show the host's pending status (texts %q)", tt.Texts())
+	}
+	var actions []genuiAction
+	attached := model.newGenUIRender("art_1", genuiDensitySurface, state, func(action genuiAction) {
+		actions = append(actions, action)
+	})
+	tt = ui.NewTesterWith(func() { attached.node(node) }, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+	click(t, tt, "Approve")
+	if len(actions) != 1 {
+		t.Fatalf("dispatched actions = %d, want the decision to reach the dispatcher once it exists", len(actions))
+	}
+}
+
 // TestGenUIButtonDisabledWhileClickIsInFlight checks a button whose click is
 // still travelling to the host is disabled and drops a second click, then
 // accepts clicks again once the lock is released.

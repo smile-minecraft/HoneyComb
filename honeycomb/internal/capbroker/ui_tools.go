@@ -201,6 +201,12 @@ func (u *uiToolset) deny(tool string, sess SessionContext, format string, args .
 	}
 }
 
+// uiArtifactUnavailableMessage is the one fixed sentence every cross-session
+// refusal carries. It discloses neither that the artifact exists nor which
+// session holds it, so a refusal can never be used to probe for another
+// session's artifacts.
+const uiArtifactUnavailableMessage = "the artifact is not available in this session"
+
 // uiRuntimeMessage is the message an agent reads for one GenUI runtime
 // failure. Errors that can name another session's artifact collapse to a fixed
 // sentence, so a cross-session refusal never discloses the other session; the
@@ -208,7 +214,7 @@ func (u *uiToolset) deny(tool string, sess SessionContext, format string, args .
 func uiRuntimeMessage(err error) string {
 	switch {
 	case errors.Is(err, genui.ErrArtifactConflict), errors.Is(err, genui.ErrSessionMismatch):
-		return "the artifact is not available in this session"
+		return uiArtifactUnavailableMessage
 	case errors.Is(err, genui.ErrSessionIDInvalid):
 		return "the session binding is not usable for GenUI"
 	default:
@@ -425,7 +431,7 @@ func (u *uiToolset) patch(ctx context.Context, sess SessionContext, args map[str
 		return ErrorResult(fmt.Sprintf("%s: artifact %q is not open", genui.ErrArtifactNotFound.Error(), artifactID)), nil
 	}
 	if current.SessionID != uiSessionID(sess) || current.ProjectID != strings.TrimSpace(sess.ProjectID) {
-		return ToolResult{}, u.deny(UIToolPatch, sess, "artifact %q belongs to another session", artifactID)
+		return ToolResult{}, u.deny(UIToolPatch, sess, "%s", uiArtifactUnavailableMessage)
 	}
 	nextTree, err := protocol.ApplyUIPatch(current.Tree, parsed.Patch)
 	if err != nil {
@@ -489,7 +495,7 @@ func (u *uiToolset) surface(ctx context.Context, sess SessionContext, args map[s
 				return ErrorResult(fmt.Sprintf("%s: artifact %q is not open", genui.ErrArtifactNotFound.Error(), artifactID)), nil
 			}
 			if current.SessionID != uiSessionID(sess) || current.ProjectID != artifact.ProjectID {
-				return ToolResult{}, u.deny(UIToolSurface, sess, "artifact %q belongs to another session", artifactID)
+				return ToolResult{}, u.deny(UIToolSurface, sess, "%s", uiArtifactUnavailableMessage)
 			}
 			if current.SurfaceKind != protocol.UISurfaceEphemeralSurface {
 				return ErrorResult(fmt.Sprintf("artifact %q is a %s artifact, not an ephemeral surface", artifactID, current.SurfaceKind)), nil
@@ -515,7 +521,7 @@ func (u *uiToolset) surface(ctx context.Context, sess SessionContext, args map[s
 			return jsonToolResult(map[string]any{"artifactId": artifactID, "closed": false})
 		}
 		if current.SessionID != uiSessionID(sess) || current.ProjectID != strings.TrimSpace(sess.ProjectID) {
-			return ToolResult{}, u.deny(UIToolSurface, sess, "artifact %q belongs to another session", artifactID)
+			return ToolResult{}, u.deny(UIToolSurface, sess, "%s", uiArtifactUnavailableMessage)
 		}
 		closed, err := u.rt.Close(ctx, genui.CloseRequest{
 			ArtifactID: artifactID,

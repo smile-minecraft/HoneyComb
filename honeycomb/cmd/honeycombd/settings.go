@@ -21,6 +21,8 @@ const (
 	databaseFileName = "honeycomb.db"
 	pluginsDirName   = "plugins"
 	brokerDirName    = "broker"
+	// genuiDirName holds the persistent GenUI artifact store of the daemon.
+	genuiDirName = "genui"
 )
 
 // DefaultThemeID is the theme honeycombd reports before anyone sets one.

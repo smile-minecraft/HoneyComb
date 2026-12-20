@@ -20,6 +20,9 @@ const (
 	codeInvalidParams = -32602
 	codeInternalError = -32603
 	codeNotFound      = -32004
+	// codeUnauthorized reports a call that carries no authenticated connection
+	// identity, which is what genui.dispatchAction refuses to act without.
+	codeUnauthorized = -32001
 )
 
 // healthResult is the answer of system.health. Status is "ok" once the daemon
@@ -34,6 +37,9 @@ type healthResult struct {
 	UptimeSeconds   float64    `json:"uptimeSeconds"`
 	StartedAt       *time.Time `json:"startedAt,omitempty"`
 	ListenAddr      string     `json:"listenAddr,omitempty"`
+	// BootID names the daemon boot the answer came from, so a reconnecting
+	// client learns whether its event cursor is still comparable.
+	BootID string `json:"bootId,omitempty"`
 }
 
 // pairingCodeResult is the answer of pairing.create.
@@ -110,6 +116,9 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerSubscriptionMethods(); err != nil {
 		return err
 	}
+	if err := d.registerGenUIMethods(); err != nil {
+		return err
+	}
 	return d.registerIntegrationMethods()
 }
 
@@ -122,6 +131,7 @@ func (d *Daemon) handleHealth(_ context.Context, _ json.RawMessage) (any, error)
 		RPCVersion:      client.JSONRPCVersion,
 		Version:         d.cfg.Version,
 		ListenAddr:      d.SocketPath(),
+		BootID:          d.events.BootID(),
 	}
 	if !started.IsZero() {
 		out.Status = "ok"

@@ -1,0 +1,638 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// genuiTestContext bounds one GenUI call of the suite.
+func genuiTestContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// genuiHost stands in for the honeycombd GenUI surface: it answers the three
+// GenUI RPCs and records what the client sent, so the client's GenUI methods can
+// be checked on every transport.
+type genuiHost struct {
+	mu       sync.Mutex
+	snapshot protocol.GenUISnapshot
+	ack      protocol.UIActionAck
+	asked    []protocol.GenUISnapshotRequest
+	events   []protocol.UIActionEvent
+	actors   []string
+	closed   []string
+	service  *gateway.Server
+}
+
+// newGenUIHost builds a gateway serving the GenUI surface of one fake host.
+func newGenUIHost(t *testing.T) *genuiHost {
+	t.Helper()
+	host := &genuiHost{
+		snapshot: protocol.GenUISnapshot{
+			BootID:  "boot_host",
+			LastSeq: 7,
+			Artifacts: []protocol.UIArtifact{{
+				ID:        "art-1",
+				SessionID: "sess-1",
+			}},
+		},
+		ack: protocol.UIActionAck{
+			RequestID:       "req-1",
+			Status:          protocol.UIActionAckDelivered,
+			Message:         "delivered",
+			UpdatedRevision: 2,
+		},
+	}
+	server, err := gateway.NewServer(gateway.ServerConfig{Events: gateway.NewMemoryEventSource()})
+	if err != nil {
+		t.Fatalf("gateway.NewServer() error = %v", err)
+	}
+	host.service = server
+	for name, handler := range map[string]gateway.RPCHandlerFunc{
+		MethodGenUISnapshot:       host.snapshotHandler,
+		MethodGenUIDispatchAction: host.dispatchHandler,
+		MethodGenUICloseSurface:   host.closeHandler,
+	} {
+		if err := server.RegisterMethod(name, handler); err != nil {
+			t.Fatalf("RegisterMethod(%s) error = %v", name, err)
+		}
+	}
+	return host
+}
+
+// snapshotHandler answers genui.snapshot.
+func (h *genuiHost) snapshotHandler(_ context.Context, params json.RawMessage) (any, error) {
+	var req protocol.GenUISnapshotRequest
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &gateway.RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.asked = append(h.asked, req)
+	return h.snapshot, nil
+}
+
+// dispatchHandler answers genui.dispatchAction and records the actor the
+// gateway authenticated, which is the only actor a host may act on.
+func (h *genuiHost) dispatchHandler(ctx context.Context, params json.RawMessage) (any, error) {
+	var event protocol.UIActionEvent
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &event); err != nil {
+			return nil, &gateway.RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+	}
+	actor, _ := gateway.ActorFromContext(ctx)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.events = append(h.events, event)
+	h.actors = append(h.actors, actor)
+	return h.ack, nil
+}
+
+// closeHandler answers genui.closeSurface.
+func (h *genuiHost) closeHandler(_ context.Context, params json.RawMessage) (any, error) {
+	var req protocol.GenUICloseSurfaceRequest
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &gateway.RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closed = append(h.closed, req.ArtifactID)
+	return protocol.GenUICloseSurfaceResult{Closed: true}, nil
+}
+
+// calls reports what the host saw.
+func (h *genuiHost) calls() ([]protocol.GenUISnapshotRequest, []protocol.UIActionEvent, []string, []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]protocol.GenUISnapshotRequest(nil), h.asked...),
+		append([]protocol.UIActionEvent(nil), h.events...),
+		append([]string(nil), h.actors...),
+		append([]string(nil), h.closed...)
+}
+
+// testGenUIEvent is one valid action the client dispatches.
+func testGenUIEvent() protocol.UIActionEvent {
+	return protocol.UIActionEvent{
+		RequestID:       "req-1",
+		ArtifactID:      "art-1",
+		ArtifactVersion: 1,
+		NodeID:          "node-approve",
+		ActionID:        "approve",
+		Target:          protocol.UIActionTargetApprovalDecision,
+		Values:          map[string]string{"decision": "approve"},
+		Actor:           "claimed-by-the-caller",
+		Timestamp:       testTime,
+	}
+}
+
+// exerciseGenUIClient runs the three GenUI calls of the SDK against one
+// transport and checks what the host received.
+func exerciseGenUIClient(t *testing.T, host *genuiHost, rpc GenUIRPC) {
+	t.Helper()
+	ctx := genuiTestContext(t)
+
+	snapshot, err := rpc.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: "sess-1"})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() error = %v", err)
+	}
+	if snapshot.BootID != "boot_host" || snapshot.LastSeq != 7 {
+		t.Fatalf("snapshot = %+v, want the host boot id and last seq", snapshot)
+	}
+	if len(snapshot.Artifacts) != 1 || snapshot.Artifacts[0].ID != "art-1" {
+		t.Fatalf("snapshot artifacts = %+v, want art-1", snapshot.Artifacts)
+	}
+
+	ack, err := rpc.DispatchGenUIAction(ctx, testGenUIEvent())
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction() error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckDelivered || ack.RequestID != "req-1" {
+		t.Fatalf("ack = %+v, want the delivered ack of req-1", ack)
+	}
+
+	result, err := rpc.CloseGenUISurface(ctx, "art-1")
+	if err != nil {
+		t.Fatalf("CloseGenUISurface() error = %v", err)
+	}
+	if !result.Closed {
+		t.Fatalf("CloseGenUISurface() = %+v, want the surface closed", result)
+	}
+
+	asked, events, actors, closed := host.calls()
+	if len(asked) != 1 || asked[0].SessionID != "sess-1" {
+		t.Fatalf("snapshot requests = %+v, want the session filter", asked)
+	}
+	if len(events) != 1 || events[0].Target != protocol.UIActionTargetApprovalDecision {
+		t.Fatalf("dispatched events = %+v, want one approval decision", events)
+	}
+	if events[0].RequestID != "req-1" || events[0].Values["decision"] != "approve" {
+		t.Fatalf("dispatched event = %+v, want the values the caller sent", events[0])
+	}
+	// The host acts on the authenticated connection identity, never on the actor
+	// the event claims for itself.
+	if len(actors) != 1 || actors[0] == "" || actors[0] == "claimed-by-the-caller" {
+		t.Fatalf("actors = %v, want the authenticated connection identity", actors)
+	}
+	if len(closed) != 1 || closed[0] != "art-1" {
+		t.Fatalf("closed surfaces = %v, want art-1", closed)
+	}
+}
+
+// GenUIRPC is the GenUI surface of every client transport.
+type GenUIRPC interface {
+	GenUISnapshot(ctx context.Context, req protocol.GenUISnapshotRequest) (protocol.GenUISnapshot, error)
+	DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error)
+	CloseGenUISurface(ctx context.Context, artifactID string) (protocol.GenUICloseSurfaceResult, error)
+}
+
+func TestGenUIClientCallsOverInProcess(t *testing.T) {
+	host := newGenUIHost(t)
+	client, err := NewInProcessClient(InProcessConfig{
+		Server: host.service,
+		Events: gateway.NewMemoryEventSource(),
+	})
+	if err != nil {
+		t.Fatalf("NewInProcessClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	exerciseGenUIClient(t, host, client)
+}
+
+func TestGenUIClientCallsOverLocalTransport(t *testing.T) {
+	host := newGenUIHost(t)
+	server := httptest.NewServer(host.service.Handler())
+	t.Cleanup(server.Close)
+	client, err := NewLocalClient(LocalConfig{
+		Address: strings.TrimPrefix(server.URL, "http://"),
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	exerciseGenUIClient(t, host, client)
+}
+
+func TestGenUIClientCallsOverRemoteTransport(t *testing.T) {
+	host := newGenUIHost(t)
+	guard := &tokenGuard{token: "device-token", next: host.service.Handler()}
+	server := httptest.NewServer(guard)
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Timeout:               5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	exerciseGenUIClient(t, host, client)
+}
+
+func TestCloseGenUISurfaceRefusesAnEmptyArtifactID(t *testing.T) {
+	host := newGenUIHost(t)
+	client, err := NewInProcessClient(InProcessConfig{
+		Server: host.service,
+		Events: gateway.NewMemoryEventSource(),
+	})
+	if err != nil {
+		t.Fatalf("NewInProcessClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.CloseGenUISurface(genuiTestContext(t), "  "); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("CloseGenUISurface() with an empty id = %v, want ErrInvalidConfig", err)
+	}
+	if _, _, _, closed := host.calls(); len(closed) != 0 {
+		t.Fatalf("closed surfaces = %v, want the call refused before it left the client", closed)
+	}
+}
+
+// scriptedEventSource is an event log a test controls event by event, which is
+// what lets one client see the events of two daemon boots in one process.
+type scriptedEventSource struct {
+	mu     sync.Mutex
+	events []gateway.GatewayEvent
+	subs   map[chan gateway.GatewayEvent]struct{}
+}
+
+// newScriptedEventSource builds an empty scripted log.
+func newScriptedEventSource() *scriptedEventSource {
+	return &scriptedEventSource{subs: make(map[chan gateway.GatewayEvent]struct{})}
+}
+
+// Append stores one event and broadcasts it to the live subscribers.
+func (s *scriptedEventSource) Append(ev gateway.GatewayEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, ev)
+	for sub := range s.subs {
+		select {
+		case sub <- ev:
+		default:
+		}
+	}
+}
+
+// ListAfter implements gateway.EventSource.
+func (s *scriptedEventSource) ListAfter(ctx context.Context, afterSeq int64) ([]gateway.GatewayEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]gateway.GatewayEvent, 0, len(s.events))
+	for _, ev := range s.events {
+		if ev.Seq > afterSeq {
+			out = append(out, ev)
+		}
+	}
+	return out, nil
+}
+
+// Subscribe implements gateway.EventSource. The subscriber receives every event
+// appended from now on, whatever its sequence number, which is how a restarted
+// boot reaches a client that still holds the cursor of the previous one.
+func (s *scriptedEventSource) Subscribe(ctx context.Context, _ int64) (<-chan gateway.GatewayEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ch := make(chan gateway.GatewayEvent, 16)
+	s.mu.Lock()
+	s.subs[ch] = struct{}{}
+	s.mu.Unlock()
+	go func() {
+		<-ctx.Done()
+		s.mu.Lock()
+		delete(s.subs, ch)
+		s.mu.Unlock()
+	}()
+	return ch, nil
+}
+
+// bootEvent is one GenUI event of the named boot.
+func bootEvent(bootID string, seq int64) gateway.GatewayEvent {
+	return gateway.GatewayEvent{
+		Seq:       seq,
+		BootID:    bootID,
+		Type:      string(protocol.GenUIEventArtifactUpserted),
+		Payload:   json.RawMessage(`{"artifactId":"art-1"}`),
+		Timestamp: testTime,
+	}
+}
+
+// TestInProcessClientRewindsTheCursorWhenTheBootChanges proves the cursor of a
+// finished daemon boot is never compared with the sequence numbers of the next
+// one: the client rewinds, reports the reset and re-reads the new boot.
+func TestInProcessClientRewindsTheCursorWhenTheBootChanges(t *testing.T) {
+	host := newGenUIHost(t)
+	source := newScriptedEventSource()
+	source.Append(bootEvent("boot_a", 1))
+	source.Append(bootEvent("boot_a", 2))
+
+	client, err := NewInProcessClient(InProcessConfig{Server: host.service, Events: source})
+	if err != nil {
+		t.Fatalf("NewInProcessClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	resets := make(chan CursorReset, 4)
+	client.SetCursorResetHandler(func(reset CursorReset) { resets <- reset })
+
+	ctx := genuiTestContext(t)
+	first, err := client.ListEvents(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListEvents() error = %v", err)
+	}
+	requireEventSeqs(t, first, 1, 2)
+	if client.BootID() != "boot_a" {
+		t.Fatalf("BootID() = %q, want boot_a", client.BootID())
+	}
+	if client.LastSeq() != 2 {
+		t.Fatalf("LastSeq() = %d, want 2", client.LastSeq())
+	}
+	select {
+	case reset := <-resets:
+		t.Fatalf("the first boot reported a reset: %+v", reset)
+	default:
+	}
+
+	// A restarted daemon starts its sequence numbers at 1 again under a new boot
+	// id. A cursor of 2 must not swallow those events.
+	source.Append(bootEvent("boot_b", 1))
+	source.Append(bootEvent("boot_b", 2))
+	second, err := client.ListEvents(ctx, 0)
+	if err != nil {
+		t.Fatalf("ListEvents() after the restart error = %v", err)
+	}
+	if len(second) != 4 {
+		t.Fatalf("events after the restart = %d, want the 4 the source holds", len(second))
+	}
+	if second[2].BootID != "boot_b" || second[2].Seq != 1 {
+		t.Fatalf("events[2] = %+v, want the first event of boot_b", second[2])
+	}
+	select {
+	case reset := <-resets:
+		if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+			t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+		}
+	default:
+		t.Fatal("the boot change was not reported to the caller")
+	}
+	if client.BootID() != "boot_b" {
+		t.Fatalf("BootID() = %q, want boot_b", client.BootID())
+	}
+	if client.LastSeq() != 2 {
+		t.Fatalf("LastSeq() = %d, want the cursor to restart at the new boot", client.LastSeq())
+	}
+}
+
+// TestInProcessClientStreamsTheNewBootAfterACursorReset checks the same rewind
+// on the live stream, where the events of the new boot are below the cursor of
+// the old one.
+func TestInProcessClientStreamsTheNewBootAfterACursorReset(t *testing.T) {
+	host := newGenUIHost(t)
+	source := newScriptedEventSource()
+	for seq := int64(1); seq <= 3; seq++ {
+		source.Append(bootEvent("boot_a", seq))
+	}
+	client, err := NewInProcessClient(InProcessConfig{Server: host.service, Events: source})
+	if err != nil {
+		t.Fatalf("NewInProcessClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	resets := make(chan CursorReset, 4)
+	client.SetCursorResetHandler(func(reset CursorReset) { resets <- reset })
+
+	ctx := genuiTestContext(t)
+	if _, err := client.ListEvents(ctx, 0); err != nil {
+		t.Fatalf("ListEvents() error = %v", err)
+	}
+	if client.LastSeq() != 3 {
+		t.Fatalf("LastSeq() = %d, want 3", client.LastSeq())
+	}
+	stream, err := client.Subscribe(ctx, client.LastSeq())
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	source.Append(bootEvent("boot_b", 1))
+	source.Append(bootEvent("boot_b", 2))
+
+	want := []struct {
+		seq    int64
+		bootID string
+	}{{1, "boot_b"}, {2, "boot_b"}}
+	for _, w := range want {
+		ev := waitEvent(t, stream)
+		if ev.Seq != w.seq || ev.BootID != w.bootID {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot %q)", ev.Seq, ev.BootID, w.seq, w.bootID)
+		}
+	}
+	select {
+	case reset := <-resets:
+		if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+			t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the boot change was not reported to the caller")
+	}
+}
+
+// TestCursorGuardFollowsTheProtocolBootRule pins the guard against the protocol
+// rule it exists to apply.
+func TestCursorGuardFollowsTheProtocolBootRule(t *testing.T) {
+	var guard cursorGuard
+	if _, ok := guard.observe(""); ok {
+		t.Fatal("an event without a boot id reported a reset")
+	}
+	if guard.BootID() != "" {
+		t.Fatalf("BootID() = %q, want an empty cursor boot", guard.BootID())
+	}
+	if _, ok := guard.observe("boot_a"); ok {
+		t.Fatal("the first known boot reported a reset")
+	}
+	if reset, ok := guard.observe("boot_a"); ok {
+		t.Fatalf("the same boot reported a reset: %+v", reset)
+	}
+	reset, ok := guard.observe("boot_b")
+	if !ok {
+		t.Fatal("a different boot id reported no reset")
+	}
+	if !protocol.ShouldResetEventCursor("boot_a", "boot_b") {
+		t.Fatal("the protocol rule disagrees with the guard")
+	}
+	if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+		t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+	}
+	if guard.BootID() != "boot_b" {
+		t.Fatalf("BootID() = %q, want boot_b", guard.BootID())
+	}
+}
+
+// bootStreamServer serves one websocket stream whose events carry a boot id a
+// test chooses, so the local and remote transports can be shown to notice a
+// daemon restart in the middle of a live stream.
+type bootStreamServer struct {
+	boots    []string
+	mu       sync.Mutex
+	lastSeqs []string
+}
+
+// ServeHTTP streams the events of the first boot, then those of the next one.
+func (s *bootStreamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/ws" {
+		http.NotFound(w, r)
+		return
+	}
+	lastSeq := r.URL.Query().Get("last_seq")
+	s.mu.Lock()
+	s.lastSeqs = append(s.lastSeqs, lastSeq)
+	s.mu.Unlock()
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+	for _, bootID := range s.boots {
+		for seq := int64(1); seq <= 2; seq++ {
+			data, jerr := json.Marshal(Event{Seq: seq, BootID: bootID, Type: "genui.artifact.upserted", Timestamp: testTime})
+			if jerr != nil {
+				return
+			}
+			if err := conn.Write(r.Context(), websocket.MessageText, data); err != nil {
+				return
+			}
+		}
+	}
+	<-r.Context().Done()
+}
+
+// TestRemoteClientReportsTheBootChangeOfALiveStream drives the remote transport
+// through a daemon restart in the middle of one stream: the cursor is rewound
+// and every event of the new boot is delivered instead of skipped.
+func TestRemoteClientReportsTheBootChangeOfALiveStream(t *testing.T) {
+	fake := &bootStreamServer{boots: []string{"boot_a", "boot_b"}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	resets := make(chan CursorReset, 4)
+	client.SetCursorResetHandler(func(reset CursorReset) { resets <- reset })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	want := []struct {
+		seq    int64
+		bootID string
+	}{{1, "boot_a"}, {2, "boot_a"}, {1, "boot_b"}, {2, "boot_b"}}
+	for _, w := range want {
+		ev := waitEvent(t, stream)
+		if ev.Seq != w.seq || ev.BootID != w.bootID {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot %q)", ev.Seq, ev.BootID, w.seq, w.bootID)
+		}
+	}
+	select {
+	case reset := <-resets:
+		if reset.PreviousBootID != "boot_a" || reset.BootID != "boot_b" {
+			t.Fatalf("reset = %+v, want the move from boot_a to boot_b", reset)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the boot change was not reported to the caller")
+	}
+	if client.LastSeq() != 2 {
+		t.Fatalf("LastSeq() = %d, want the cursor to restart at the new boot", client.LastSeq())
+	}
+	if client.BootID() != "boot_b" {
+		t.Fatalf("BootID() = %q, want boot_b", client.BootID())
+	}
+	fake.mu.Lock()
+	seqs := append([]string(nil), fake.lastSeqs...)
+	fake.mu.Unlock()
+	if len(seqs) != 1 || seqs[0] != "0" {
+		t.Fatalf("last_seq values = %v, want one connection resumed from 0", seqs)
+	}
+}
+
+// TestLocalClientReadsTheBootIDOfAStream checks the local transport parses the
+// boot id out of the streamed envelope as well.
+func TestLocalClientReadsTheBootIDOfAStream(t *testing.T) {
+	fake := &bootStreamServer{boots: []string{"boot_local"}}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	client, err := NewLocalClient(LocalConfig{
+		Address: strings.TrimPrefix(server.URL, "http://"),
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	for _, want := range []int64{1, 2} {
+		ev := waitEvent(t, stream)
+		if ev.Seq != want || ev.BootID != "boot_local" {
+			t.Fatalf("streamed event = (seq %d, boot %q), want (seq %d, boot_local)", ev.Seq, ev.BootID, want)
+		}
+	}
+	if client.BootID() != "boot_local" {
+		t.Fatalf("BootID() = %q, want boot_local", client.BootID())
+	}
+	if got, want := client.LastSeq(), int64(2); got != want {
+		t.Fatalf("LastSeq() = %d, want %d", got, want)
+	}
+}
+
+// TestEventDecodesBootID pins the wire name the daemonlink expects.
+func TestEventDecodesBootID(t *testing.T) {
+	raw := `{"seq":4,"bootId":"boot_7","type":"genui.artifact.upserted","timestamp":"2025-03-04T09:30:00Z"}`
+	var ev Event
+	if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	if ev.BootID != "boot_7" || ev.Seq != 4 {
+		t.Fatalf("event = %+v, want the boot id of the envelope", ev)
+	}
+	encoded, err := json.Marshal(Event{Seq: 1, BootID: "boot_7", Type: "work.updated"})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	if !strings.Contains(string(encoded), `"bootId":"boot_7"`) {
+		t.Fatalf("encoded event = %s, want a bootId field", encoded)
+	}
+}

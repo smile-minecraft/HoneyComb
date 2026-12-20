@@ -127,5 +127,62 @@ func TestUIPresentationRefusesCrossSessionWithoutLeakingIt(t *testing.T) {
 	}
 }
 
+// TestUIPresentationPatchAndSurfaceDenialsUseTheFixedSentence pins that the
+// patch and surface tools refuse another session's artifact with the same fixed
+// sentence as render: the refusal discloses neither the artifact id nor the
+// session that holds it, so it reads identically to the refusal for an artifact
+// that does not exist.
+func TestUIPresentationPatchAndSurfaceDenialsUseTheFixedSentence(t *testing.T) {
+	t.Parallel()
+	fixture := newUIFixture(t)
+	first := fixture.session(uiLeadSession())
+	second := fixture.session(uiLeadSession())
+
+	const inlineID = "art_deny_inline"
+	const surfaceID = "art_deny_surface"
+	if _, err := fixture.call(first, UIToolRender, uiRenderCall(inlineID, protocol.UISurfaceInline, uiButtonTree(), uiReplyActions(), nil)); err != nil {
+		t.Fatalf("render of the inline artifact: %v", err)
+	}
+	if _, err := fixture.call(first, UIToolRender, uiRenderCall(surfaceID, protocol.UISurfaceEphemeralSurface, uiButtonTree(), uiReplyActions(), nil)); err != nil {
+		t.Fatalf("render of the ephemeral surface: %v", err)
+	}
+
+	surfaceUpdate := uiRenderCall(surfaceID, protocol.UISurfaceEphemeralSurface, uiButtonTree(), uiReplyActions(), nil)
+	surfaceUpdate["op"] = "update"
+	cases := []struct {
+		name     string
+		tool     string
+		args     map[string]any
+		artifact string
+	}{
+		{
+			name:     "patch",
+			tool:     UIToolPatch,
+			args:     uiPatchCall(inlineID, 1, []protocol.UIPatchOperation{{Op: protocol.UIPatchOpSetText, NodeID: "headline", Text: stringPtr("hijacked")}}),
+			artifact: inlineID,
+		},
+		{name: "surface update", tool: UIToolSurface, args: surfaceUpdate, artifact: surfaceID},
+		{name: "surface close", tool: UIToolSurface, args: map[string]any{"op": "close", "artifactId": surfaceID}, artifact: surfaceID},
+	}
+	for _, tc := range cases {
+		_, err := fixture.call(second, tc.tool, tc.args)
+		if !errors.Is(err, ErrPolicyDenied) {
+			t.Fatalf("%s of another session's artifact error = %v, want ErrPolicyDenied", tc.name, err)
+		}
+		var policy *PolicyError
+		if !errors.As(err, &policy) {
+			t.Fatalf("%s refusal is not a *PolicyError: %v", tc.name, err)
+		}
+		if policy.Reason != uiArtifactUnavailableMessage {
+			t.Fatalf("%s refusal reads %q, want the fixed sentence %q", tc.name, policy.Reason, uiArtifactUnavailableMessage)
+		}
+		for _, leaked := range []string{tc.artifact, uiSessionID(first), uiSessionID(second)} {
+			if strings.Contains(policy.Reason, leaked) {
+				t.Fatalf("%s refusal names %q: %q", tc.name, leaked, policy.Reason)
+			}
+		}
+	}
+}
+
 // stringPtr is a helper for the text of a setText patch operation.
 func stringPtr(value string) *string { return &value }
