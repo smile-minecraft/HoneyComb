@@ -1,6 +1,7 @@
 package pluginui
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -30,8 +31,13 @@ func (r *Renderer) Resolver() TokenResolver {
 // Render validates root and every descendant, resolves their theme tokens and
 // returns the render tree. The root node counts as depth 1.
 func (r *Renderer) Render(root protocol.DeclarativeUINode) (*Node, error) {
-	if err := root.Validate(); err != nil {
-		return nil, fmt.Errorf("pluginui: invalid declarative tree: %w", err)
+	// ValidateUITree is the single source of truth for what a declarative tree
+	// may contain: it decides the strict text rules of prose and props and the
+	// literal rules of codeView lines, diffView revisions and markdown fences,
+	// so a renderer can never accept a tree the contract rejects (or reject one
+	// it accepts, such as source code carrying markup).
+	if err := protocol.ValidateUITree(root); err != nil {
+		return nil, fmt.Errorf("pluginui: invalid declarative tree: %w", classifyTreeError(err))
 	}
 	seen := map[string]struct{}{}
 	node, err := r.renderNode(root, 1, seen)
@@ -60,15 +66,6 @@ func (r *Renderer) renderNode(node protocol.DeclarativeUINode, depth int, seen m
 	props, err := parseProps(node.Type, node.Props)
 	if err != nil {
 		return nil, fmt.Errorf("pluginui: node %q: %w", id, err)
-	}
-	if err := safeText("node."+id+".text", node.Text); err != nil {
-		return nil, err
-	}
-	if err := safeText("node."+id+".actionId", node.ActionID); err != nil {
-		return nil, err
-	}
-	if err := safeText("node."+id+".language", props.Language); err != nil {
-		return nil, err
 	}
 	if len(node.Children) > MaxChildren {
 		return nil, fmt.Errorf("%w: node %q has %d children, the limit is %d", ErrInvalidProps, id, len(node.Children), MaxChildren)
@@ -192,7 +189,140 @@ func defaultTokenFor(nodeType protocol.UINodeType, props *Props) string {
 		return TokenElevated
 	case protocol.UINodeHexCanvas:
 		return TokenCanvas
+	case protocol.UINodeMarkdown, protocol.UINodeDiffView:
+		return TokenTextPrimary
+	case protocol.UINodeCallout:
+		return toneToken(props.Tone, TokenSurface)
+	case protocol.UINodeMetric:
+		if props.Tone == "" {
+			return TokenTextPrimary
+		}
+		return toneToken(props.Tone, TokenTextPrimary)
+	case protocol.UINodeProgress:
+		if props.Tone == "" {
+			return TokenTrackFill
+		}
+		return toneToken(props.Tone, TokenTrackFill)
+	case protocol.UINodeApproval:
+		switch props.Risk {
+		case protocol.ApprovalRiskHigh:
+			return TokenSignalRed
+		case protocol.ApprovalRiskMedium:
+			return TokenAccentHoney
+		default:
+			return TokenStatusOK
+		}
+	case protocol.UINodeTabs:
+		return TokenSurface
 	default:
 		return TokenSurface
 	}
+}
+
+// toneToken maps a semantic tone onto the palette token that paints it. An
+// unknown tone falls back to the caller supplied default, so a malformed tone
+// never leaks a colour literal into the node tree.
+func toneToken(tone, fallback string) string {
+	switch protocol.UITone(tone) {
+	case protocol.UIToneInfo:
+		return TokenStatusReview
+	case protocol.UIToneAccent:
+		return TokenAccentHoney
+	case protocol.UIToneSuccess:
+		return TokenStatusOK
+	case protocol.UIToneWarning:
+		return TokenAccentHoney
+	case protocol.UIToneDanger:
+		return TokenSignalRed
+	case protocol.UIToneNeutral:
+		return TokenTextMuted
+	default:
+		return fallback
+	}
+}
+
+// classifyTreeError maps a protocol.ValidateUITree failure onto the sentinel
+// errors the hosts depend on, while keeping every protocol finding in the
+// returned message. The protocol stays the arbiter: this mapping only names the
+// class of the first finding that decides the sentinel.
+func classifyTreeError(err error) error {
+	var validation *protocol.ValidationError
+	if !errors.As(err, &validation) {
+		return fmt.Errorf("%w: %v", ErrInvalidProps, err)
+	}
+	for _, finding := range validation.Fields {
+		key := propKeyOf(finding.Field)
+		if key != "" && isForbiddenPropKey(key) {
+			return fmt.Errorf("%w: %v", ErrUnsafeProps, err)
+		}
+		if key != "" && isAssetPropKey(key) {
+			return fmt.Errorf("%w: %v", ErrUnsafePath, err)
+		}
+	}
+	sentinel := ErrInvalidProps
+	unsafeText := false
+	for _, finding := range validation.Fields {
+		switch {
+		case strings.Contains(finding.Message, "nesting depth"):
+			if sentinel == ErrInvalidProps {
+				sentinel = ErrDepthExceeded
+			}
+		case isTextScreenMessage(finding.Message):
+			unsafeText = true
+		}
+	}
+	if unsafeText && sentinel == ErrInvalidProps {
+		sentinel = ErrUnsafeText
+	}
+	return fmt.Errorf("%w: %v", sentinel, err)
+}
+
+// propKeyOf returns the prop key a validation path points at, or an empty
+// string when the path does not address a prop. Paths look like
+// "node.children[0].props.assetPath" and "node.props.lines[2]".
+func propKeyOf(path string) string {
+	const marker = ".props."
+	index := strings.Index(path, marker)
+	if index < 0 {
+		return ""
+	}
+	key := path[index+len(marker):]
+	if cut := strings.IndexAny(key, ".["); cut >= 0 {
+		key = key[:cut]
+	}
+	return key
+}
+
+// isForbiddenPropKey reports whether a prop key is one of the markup,
+// script or raw colour keys the renderer never accepts.
+func isForbiddenPropKey(key string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(key))
+	for _, banned := range forbiddenPropsKeys {
+		if lowered == banned {
+			return true
+		}
+	}
+	return false
+}
+
+// isAssetPropKey reports whether a prop key carries a plugin relative asset
+// path.
+func isAssetPropKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "assetpath", "webviewpreview":
+		return true
+	default:
+		return false
+	}
+}
+
+// isTextScreenMessage reports whether a protocol finding comes from the text
+// screening rules, which is what ErrUnsafeText reports.
+func isTextScreenMessage(message string) bool {
+	for _, fragment := range []string{"must not contain", "valid UTF-8", "is longer than"} {
+		if strings.Contains(message, fragment) {
+			return true
+		}
+	}
+	return false
 }
