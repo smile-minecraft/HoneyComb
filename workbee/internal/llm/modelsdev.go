@@ -628,6 +628,10 @@ type catalogWireEndpoint struct {
 	protocol string
 	path     string
 	baseURL  string
+	// reasoningField is the reasoning delta field the protocol documents in
+	// its compatibility block. It is only used when the model itself publishes
+	// no reasoning field, so the selected protocol supplies the hint.
+	reasoningField string
 }
 
 // catalogV2APIs lists the v2 api keys the client adapters can speak, in the
@@ -833,6 +837,9 @@ func buildCatalogModel(provider CatalogProvider, npm string, entry rawCatalogMod
 		if model.APIPath == "" {
 			model.APIPath = defaultAPIPath(wire.protocol)
 		}
+		if model.ReasoningField == "" {
+			model.ReasoningField = wire.reasoningField
+		}
 		if wire.baseURL != "" {
 			model.BaseURL = wire.baseURL
 		}
@@ -882,11 +889,18 @@ func parseCatalogV2API(raw json.RawMessage) (map[string]catalogWireEndpoint, boo
 				BaseURL  string `json:"base_url"`
 				URL      string `json:"url"`
 				Endpoint string `json:"endpoint"`
+				// The live v2 document keeps the compatibility block inside each
+				// api object, so a model that publishes no reasoning field of
+				// its own inherits the one its selected protocol documents.
+				Compatibility struct {
+					ReasoningField string `json:"reasoning_field"`
+				} `json:"compatibility"`
 			}
 			if err := json.Unmarshal(detail, &fields); err == nil {
 				endpoint.path = strings.TrimSpace(fields.Path)
 				endpoint.baseURL = strings.TrimRight(
 					firstNonEmptyString(fields.BaseURL, fields.URL, fields.Endpoint), "/")
+				endpoint.reasoningField = strings.TrimSpace(fields.Compatibility.ReasoningField)
 			}
 		}
 		endpoints[api] = endpoint
@@ -1171,6 +1185,12 @@ const (
 	// empty.
 	modelsDevCacheDir  = "honeycomb"
 	modelsDevCacheFile = "models.dev.json"
+
+	// modelsDevBodyDrainBytes caps how much of a response body is read when it
+	// is drained for connection reuse. A response the loader acts on has
+	// already been read in full, so the cap only bounds a body the loader
+	// ignores, which is the one an error response carries.
+	modelsDevBodyDrainBytes = 4096
 )
 
 // DefaultModelsDevCachePath returns the per user cache file the loader uses
@@ -1286,7 +1306,10 @@ func (l *ModelsDevLoader) Fetch(ctx context.Context) (*ModelsDevCatalog, error) 
 		return nil, fmt.Errorf("llm: fetch models.dev catalog: %w", err)
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, response.Body)
+		// The body is drained so the connection can be reused, but only up to a
+		// small cap: a server that answers with an endless body must not be
+		// able to keep the reader busy, and the payload is already decoded.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, modelsDevBodyDrainBytes))
 		_ = response.Body.Close()
 	}()
 
@@ -1299,6 +1322,12 @@ func (l *ModelsDevLoader) Fetch(ctx context.Context) (*ModelsDevCatalog, error) 
 		if err != nil {
 			return nil, err
 		}
+		// The endpoint confirmed the cached document is still current, so the
+		// reuse counts as a successful refresh: a stale FetchedAt would make
+		// every later call revalidate again. The write is best effort for the
+		// same reason the download's write is.
+		cached.FetchedAt = l.now()
+		_ = l.writeCache(cached)
 		return catalog, nil
 	case http.StatusOK:
 	default:
@@ -1685,4 +1714,20 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 	catalog := NewModelsDevCatalog(providers)
 	catalog.setSourceVersion(catalogSourceSeed)
 	return catalog
+}
+
+// The built-in seed is immutable once it is published, so one instance serves
+// every caller that installs no catalog of its own. Building it costs a few
+// hundred allocations, which is why the shared instance is built lazily.
+var (
+	defaultSeedOnce    sync.Once
+	defaultSeedCatalog *ModelsDevCatalog
+)
+
+// defaultModelsDevSeedCatalog returns the shared DefaultModelsDevSeed catalog.
+func defaultModelsDevSeedCatalog() *ModelsDevCatalog {
+	defaultSeedOnce.Do(func() {
+		defaultSeedCatalog = DefaultModelsDevSeed()
+	})
+	return defaultSeedCatalog
 }

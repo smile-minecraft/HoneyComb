@@ -605,14 +605,14 @@ func TestOpenKodoProtocolMetadata(t *testing.T) {
 		provider Provider
 		path     string
 	}{
-		{raw: "openai-responses", want: OpenKodoProtocolResponses, wantOK: true, provider: ProviderOpenAI, path: "/responses"},
-		{raw: "Responses", want: OpenKodoProtocolResponses, wantOK: true, provider: ProviderOpenAI, path: "/responses"},
+		{raw: "openai-responses", want: OpenKodoProtocolResponses, wantOK: true, provider: ProviderOpenAIResponses, path: "/responses"},
+		{raw: "Responses", want: OpenKodoProtocolResponses, wantOK: true, provider: ProviderOpenAIResponses, path: "/responses"},
 		{raw: "openai", want: OpenKodoProtocolChat, wantOK: true, provider: ProviderOpenAI, path: "/chat/completions"},
 		{raw: "chat-completions", want: OpenKodoProtocolChat, wantOK: true, provider: ProviderOpenAI, path: "/chat/completions"},
 		{raw: "anthropic", want: OpenKodoProtocolAnthropic, wantOK: true, provider: ProviderAnthropic, path: "/messages"},
 		{raw: "messages", want: OpenKodoProtocolAnthropic, wantOK: true, provider: ProviderAnthropic, path: "/messages"},
-		{raw: "gemini", want: OpenKodoProtocolResponses, wantOK: false, provider: ProviderOpenAI, path: "/responses"},
-		{raw: "  ", want: OpenKodoProtocolResponses, wantOK: false, provider: ProviderOpenAI, path: "/responses"},
+		{raw: "gemini", want: OpenKodoProtocolResponses, wantOK: false, provider: ProviderOpenAIResponses, path: "/responses"},
+		{raw: "  ", want: OpenKodoProtocolResponses, wantOK: false, provider: ProviderOpenAIResponses, path: "/responses"},
 	}
 	for _, testCase := range cases {
 		t.Run("protocol_"+testCase.raw, func(t *testing.T) {
@@ -701,8 +701,8 @@ func TestOpenKodoProfileDefaults(t *testing.T) {
 	if !reflect.DeepEqual(profile.APIKeyEnvVars, []string{envOpenKodoAPIKey}) {
 		t.Fatalf("APIKeyEnvVars = %v, want [%s]", profile.APIKeyEnvVars, envOpenKodoAPIKey)
 	}
-	if profile.WireProtocol != ProviderOpenAI {
-		t.Fatalf("WireProtocol = %q, want %q", profile.WireProtocol, ProviderOpenAI)
+	if profile.WireProtocol != ProviderOpenAIResponses {
+		t.Fatalf("WireProtocol = %q, want %q", profile.WireProtocol, ProviderOpenAIResponses)
 	}
 	if profile.DefaultProtocol != string(OpenKodoProtocolResponses) {
 		t.Fatalf("DefaultProtocol = %q, want %q", profile.DefaultProtocol, OpenKodoProtocolResponses)

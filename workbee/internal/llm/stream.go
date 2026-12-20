@@ -26,6 +26,10 @@ type transport struct {
 	client   *http.Client
 	retry    RetryPolicy
 	headers  http.Header
+	// tokenSource, when set, supplies the bearer credential of every request.
+	// It is read per attempt so a token refresh that happened since the client
+	// was built, or since the previous attempt, is picked up.
+	tokenSource CodexTokenProvider
 }
 
 // post sends a JSON body to url, retrying transient failures, and returns the
@@ -43,9 +47,30 @@ func (t *transport) post(ctx context.Context, url string, body []byte) (*http.Re
 				req.Header.Set(key, value)
 			}
 		}
+		if err := t.applyTokenSource(ctx, req); err != nil {
+			return nil, err
+		}
 		return req, nil
 	}
 	return doWithRetry(ctx, t.retry, t.client, newRequest)
+}
+
+// applyTokenSource sets the bearer credential a token source hands out. It
+// runs immediately before the request is sent so a refresh performed by the
+// source is visible to the request instead of being frozen into the headers of
+// the client.
+func (t *transport) applyTokenSource(ctx context.Context, req *http.Request) error {
+	if t.tokenSource == nil {
+		return nil
+	}
+	token, err := t.tokenSource.Token(ctx)
+	if err != nil {
+		return fmt.Errorf("llm: resolve access token: %w", err)
+	}
+	if access := strings.TrimSpace(token.AccessToken); access != "" {
+		req.Header.Set("Authorization", "Bearer "+access)
+	}
+	return nil
 }
 
 // streamHandler decodes protocol specific frames into unified events.

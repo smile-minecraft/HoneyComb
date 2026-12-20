@@ -14,13 +14,21 @@ import "strings"
 // found. Catalog entries without a price are skipped so a caller can fall back
 // to the static price table instead of estimating a paid request at zero.
 func CatalogPricingFor(catalog *ModelsDevCatalog, providerID, modelID string) (Pricing, bool) {
+	price, _, ok := catalogPriceFor(catalog, providerID, modelID)
+	return price, ok
+}
+
+// catalogPriceFor resolves a price and reports the catalog model ID that
+// matched it, so a caller that also consults another source can tell how
+// specific the match was.
+func catalogPriceFor(catalog *ModelsDevCatalog, providerID, modelID string) (Pricing, string, bool) {
 	if catalog == nil {
-		return Pricing{}, false
+		return Pricing{}, "", false
 	}
 	provider := strings.ToLower(strings.TrimSpace(providerID))
 	model := strings.ToLower(strings.TrimSpace(modelID))
 	if model == "" {
-		return Pricing{}, false
+		return Pricing{}, "", false
 	}
 	if provider == "" {
 		if splitProvider, splitModel, ok := splitCatalogModelRef(model); ok {
@@ -32,7 +40,7 @@ func CatalogPricingFor(catalog *ModelsDevCatalog, providerID, modelID string) (P
 	if provider != "" {
 		entry, ok := catalog.Provider(provider)
 		if !ok {
-			return Pricing{}, false
+			return Pricing{}, "", false
 		}
 		return matchCatalogPrice(entry.Models, model)
 	}
@@ -59,7 +67,7 @@ func EstimateCatalogCostUSD(catalog *ModelsDevCatalog, providerID, modelID strin
 // matchCatalogPriceAnyProvider resolves a model across every provider. An
 // exact model ID wins over a snapshot prefix and, among equally good matches,
 // the provider that sorts first wins so the result is deterministic.
-func matchCatalogPriceAnyProvider(catalog *ModelsDevCatalog, model string) (Pricing, bool) {
+func matchCatalogPriceAnyProvider(catalog *ModelsDevCatalog, model string) (Pricing, string, bool) {
 	providers := catalog.Providers()
 	for _, provider := range providers {
 		for _, entry := range provider.Models {
@@ -68,58 +76,65 @@ func matchCatalogPriceAnyProvider(catalog *ModelsDevCatalog, model string) (Pric
 				continue
 			}
 			if id == model {
-				return entry.Cost, true
+				return entry.Cost, strings.TrimSpace(entry.ID), true
 			}
 		}
 	}
 	for _, provider := range providers {
-		if price, ok := matchCatalogPricePrefix(provider.Models, model); ok {
-			return price, true
+		if price, key, ok := matchCatalogPricePrefix(provider.Models, model); ok {
+			return price, key, true
 		}
 	}
-	return Pricing{}, false
+	return Pricing{}, "", false
 }
 
-// matchCatalogPrice resolves model inside one provider's model list.
-func matchCatalogPrice(models []CatalogModel, model string) (Pricing, bool) {
-	var best Pricing
-	bestLength := 0
+// matchCatalogPrice resolves model inside one provider's model list and
+// reports the model ID that matched.
+func matchCatalogPrice(models []CatalogModel, model string) (Pricing, string, bool) {
+	var (
+		best       Pricing
+		bestKey    string
+		bestLength int
+	)
 	for _, entry := range models {
 		id := strings.ToLower(strings.TrimSpace(entry.ID))
 		if id == "" || entry.Cost.isZero() {
 			continue
 		}
 		if id == model {
-			return entry.Cost, true
+			return entry.Cost, strings.TrimSpace(entry.ID), true
 		}
 		if len(id) > bestLength && strings.HasPrefix(model, id) {
-			bestLength, best = len(id), entry.Cost
+			bestLength, best, bestKey = len(id), entry.Cost, strings.TrimSpace(entry.ID)
 		}
 	}
 	if bestLength == 0 {
-		return Pricing{}, false
+		return Pricing{}, "", false
 	}
-	return best, true
+	return best, bestKey, true
 }
 
 // matchCatalogPricePrefix resolves model against the longest model ID that
 // prefixes it.
-func matchCatalogPricePrefix(models []CatalogModel, model string) (Pricing, bool) {
-	var best Pricing
-	bestLength := 0
+func matchCatalogPricePrefix(models []CatalogModel, model string) (Pricing, string, bool) {
+	var (
+		best    Pricing
+		bestKey string
+		bestLen int
+	)
 	for _, entry := range models {
 		id := strings.ToLower(strings.TrimSpace(entry.ID))
-		if id == "" || entry.Cost.isZero() || len(id) <= bestLength {
+		if id == "" || entry.Cost.isZero() || len(id) <= bestLen {
 			continue
 		}
 		if strings.HasPrefix(model, id) {
-			bestLength, best = len(id), entry.Cost
+			bestLen, best, bestKey = len(id), entry.Cost, strings.TrimSpace(entry.ID)
 		}
 	}
-	if bestLength == 0 {
-		return Pricing{}, false
+	if bestLen == 0 {
+		return Pricing{}, "", false
 	}
-	return best, true
+	return best, bestKey, true
 }
 
 // splitCatalogModelRef splits a "provider/model" reference. It reports false

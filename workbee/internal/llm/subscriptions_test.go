@@ -620,17 +620,18 @@ func TestSubscriptionCatalogImportJSON(t *testing.T) {
 					wantKind SubscriptionKind
 					wantURL  string
 					modelID  string
+					protocol Provider
 				}{
-					{"opencode-go", SubscriptionOpenCodeGo, defaultOpenCodeGoBaseURL, "grok-code"},
-					{"command-code", SubscriptionCommandCode, defaultCommandCodeBaseURL, "command-code-1"},
-					{"openkodo", SubscriptionOpenKodo, defaultOpenKodoBaseURL, "kodo-1"},
+					{"opencode-go", SubscriptionOpenCodeGo, defaultOpenCodeGoBaseURL, "grok-code", ProviderOpenAI},
+					{"command-code", SubscriptionCommandCode, defaultCommandCodeBaseURL, "command-code-1", ProviderOpenAI},
+					{"openkodo", SubscriptionOpenKodo, defaultOpenKodoBaseURL, "kodo-1", ProviderOpenAIResponses},
 				} {
 					plan, ok := catalog.Plan(testCase.planID)
 					if !ok {
 						t.Fatalf("imported plan %q not found", testCase.planID)
 					}
-					if plan.Kind != testCase.wantKind || plan.WireProtocol != ProviderOpenAI {
-						t.Errorf("plan %q = %q/%q, want the scheme kind on the OpenAI protocol", testCase.planID, plan.Kind, plan.WireProtocol)
+					if plan.Kind != testCase.wantKind || plan.WireProtocol != testCase.protocol {
+						t.Errorf("plan %q = %q/%q, want the scheme kind on the %s protocol", testCase.planID, plan.Kind, plan.WireProtocol, testCase.protocol)
 					}
 					if plan.BaseURL != testCase.wantURL {
 						t.Errorf("plan %q BaseURL = %q, want %q", testCase.planID, plan.BaseURL, testCase.wantURL)
@@ -642,8 +643,8 @@ func TestSubscriptionCatalogImportJSON(t *testing.T) {
 					if err != nil {
 						t.Fatalf("ResolveModel(%q): %v", testCase.modelID, err)
 					}
-					if opts.BaseURL != testCase.wantURL || opts.Provider != ProviderOpenAI {
-						t.Errorf("ResolveModel(%q) = %q/%q, want %q/%q", testCase.modelID, opts.BaseURL, opts.Provider, testCase.wantURL, ProviderOpenAI)
+					if opts.BaseURL != testCase.wantURL || opts.Provider != testCase.protocol {
+						t.Errorf("ResolveModel(%q) = %q/%q, want %q/%q", testCase.modelID, opts.BaseURL, opts.Provider, testCase.wantURL, testCase.protocol)
 					}
 				}
 			},
@@ -1260,21 +1261,23 @@ func TestSubscriptionCatalogDiscoverModelsCarriesAuthType(t *testing.T) {
 }
 
 // TestSubscriptionSchemeKindDefaults pins the three coding scheme vendors:
-// each defaults to the OpenAI wire protocol on its own endpoint, validates
-// without a declared endpoint, classifies as a subscription, and is reachable
-// through the spellings people write for it.
+// each defaults to its own wire protocol on its own endpoint (OpenAI chat
+// completions for OpenCode Go and Command Code, the OpenAI Responses API for
+// OpenKodo), validates without a declared endpoint, classifies as a
+// subscription, and is reachable through the spellings people write for it.
 func TestSubscriptionSchemeKindDefaults(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name    string
-		kind    SubscriptionKind
-		baseURL string
-		aliases []string
+		name     string
+		kind     SubscriptionKind
+		baseURL  string
+		protocol Provider
+		aliases  []string
 	}{
-		{"OpenCode Go", SubscriptionOpenCodeGo, "https://opencode.ai/inference/go/openai/v1", []string{"opencodego", "opencode-go", "open-code", "OpenCode Go"}},
-		{"Command Code", SubscriptionCommandCode, "https://api.commandcode.ai/provider/v1", []string{"commandcode", "command-code", "commandcode-plan"}},
-		{"OpenKodo", SubscriptionOpenKodo, "https://api.openkodo.dev/v1", []string{"openkodo", "open-kodo", "Open Kodo"}},
+		{"OpenCode Go", SubscriptionOpenCodeGo, "https://opencode.ai/inference/go/openai/v1", ProviderOpenAI, []string{"opencodego", "opencode-go", "open-code", "OpenCode Go"}},
+		{"Command Code", SubscriptionCommandCode, "https://api.commandcode.ai/provider/v1", ProviderOpenAI, []string{"commandcode", "command-code", "commandcode-plan"}},
+		{"OpenKodo", SubscriptionOpenKodo, "https://api.openkodo.dev/v1", ProviderOpenAIResponses, []string{"openkodo", "open-kodo", "Open Kodo"}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1282,8 +1285,8 @@ func TestSubscriptionSchemeKindDefaults(t *testing.T) {
 			if !testCase.kind.valid() {
 				t.Fatalf("kind %q is not a supported subscription kind", testCase.kind)
 			}
-			if got := testCase.kind.wireProtocol(); got != ProviderOpenAI {
-				t.Errorf("wireProtocol = %q, want %q", got, ProviderOpenAI)
+			if got := testCase.kind.wireProtocol(); got != testCase.protocol {
+				t.Errorf("wireProtocol = %q, want %q", got, testCase.protocol)
 			}
 			if got := testCase.kind.baseURL(); got != testCase.baseURL {
 				t.Errorf("baseURL = %q, want %q", got, testCase.baseURL)
@@ -1293,8 +1296,8 @@ func TestSubscriptionSchemeKindDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatalf("normalized() = %v, want the plan valid", err)
 			}
-			if normalized.BaseURL != testCase.baseURL || normalized.WireProtocol != ProviderOpenAI {
-				t.Errorf("normalized plan = %q/%q, want the %s default endpoint on the OpenAI protocol", normalized.BaseURL, normalized.WireProtocol, testCase.name)
+			if normalized.BaseURL != testCase.baseURL || normalized.WireProtocol != testCase.protocol {
+				t.Errorf("normalized plan = %q/%q, want the %s default endpoint on the %s protocol", normalized.BaseURL, normalized.WireProtocol, testCase.name, testCase.protocol)
 			}
 			if normalized.AuthType != AuthTypeSubscription {
 				t.Errorf("normalized AuthType = %q, want %q", normalized.AuthType, AuthTypeSubscription)
@@ -1308,5 +1311,590 @@ func TestSubscriptionSchemeKindDefaults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// subscriptionRequestRecord is what one request a subscription client sent
+// carried.
+type subscriptionRequestRecord struct {
+	path          string
+	authorization string
+	headers       http.Header
+}
+
+// subscriptionEndpoint records every request it serves and answers each with
+// the same frames.
+type subscriptionEndpoint struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	requests []subscriptionRequestRecord
+}
+
+func newSubscriptionEndpoint(t *testing.T, frames []string) *subscriptionEndpoint {
+	t.Helper()
+	endpoint := &subscriptionEndpoint{}
+	endpoint.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		endpoint.mu.Lock()
+		endpoint.requests = append(endpoint.requests, subscriptionRequestRecord{
+			path:          r.URL.Path,
+			authorization: r.Header.Get("Authorization"),
+			headers:       r.Header.Clone(),
+		})
+		endpoint.mu.Unlock()
+		writeFrames(w, frames...)
+	}))
+	t.Cleanup(endpoint.server.Close)
+	return endpoint
+}
+
+func (e *subscriptionEndpoint) recorded() []subscriptionRequestRecord {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]subscriptionRequestRecord(nil), e.requests...)
+}
+
+// responseStreamFrames is a minimal completed Responses API stream.
+func responseStreamFrames() []string {
+	return []string{
+		eventFrame("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"hello"}`),
+		eventFrame("response.completed", `{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message"}],"usage":{"input_tokens":10,"output_tokens":2}}}`),
+	}
+}
+
+// chatStreamFrames is a minimal completed chat completions stream.
+func chatStreamFrames() []string {
+	return []string{
+		dataFrame(`{"choices":[{"index":0,"delta":{"role":"assistant","content":"hello"}}]}`),
+		dataFrame(`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`),
+		dataFrame("[DONE]"),
+	}
+}
+
+// rotatingTokenSource hands out the token it currently holds, which is what a
+// single flight refresh leaves behind for the next request.
+type rotatingTokenSource struct {
+	mu      sync.Mutex
+	current string
+	calls   int
+}
+
+func (s *rotatingTokenSource) Token(context.Context) (CodexToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return CodexToken{AccessToken: s.current, TokenType: "Bearer"}, nil
+}
+
+func (s *rotatingTokenSource) set(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.current = token
+}
+
+func (s *rotatingTokenSource) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls
+}
+
+// subscriptionModelsDevFixture publishes a provider the built-in subscription
+// vocabulary does not know, in the layout the catalog parses.
+const subscriptionModelsDevFixture = `{
+  "groq": {
+    "id": "groq",
+    "name": "Groq",
+    "api": "https://api.groq.example/v1",
+    "models": {
+      "llama-4-scout": {
+        "id": "llama-4-scout",
+        "name": "Llama 4 Scout",
+        "reasoning": true,
+        "cost": {"input": 0.11, "output": 0.34},
+        "limit": {"context": 131072, "output": 8192}
+      },
+      "llama-4-maverick": {
+        "id": "llama-4-maverick",
+        "name": "Llama 4 Maverick",
+        "cost": {"input": 0.27, "output": 0.85},
+        "limit": {"context": 131072}
+      }
+    }
+  }
+}`
+
+// TestSubscriptionCatalogModelsDevProviderKinds checks that a provider the
+// Models.dev catalog publishes is a usable plan kind, that it brings its
+// endpoint, protocol, credential classification and models with it, and that a
+// kind no catalog claims still needs its own endpoint.
+func TestSubscriptionCatalogModelsDevProviderKinds(t *testing.T) {
+	t.Parallel()
+
+	catalog := NewSubscriptionCatalog()
+	catalog.SetModelsDevCatalog(mustParseModelsDevCatalog(t, subscriptionModelsDevFixture))
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "groq-main",
+		Kind:    SubscriptionKind("groq"),
+		APIKey:  "gsk-test",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	plan, ok := catalog.Plan("groq-main")
+	if !ok {
+		t.Fatal("Plan(groq-main) missing after Upsert")
+	}
+	if plan.Kind != SubscriptionKind("groq") {
+		t.Errorf("Kind = %q, want groq", plan.Kind)
+	}
+	if plan.BaseURL != "https://api.groq.example/v1" {
+		t.Errorf("BaseURL = %q, want the catalog endpoint", plan.BaseURL)
+	}
+	if plan.WireProtocol != ProviderOpenAI {
+		t.Errorf("WireProtocol = %q, want %q", plan.WireProtocol, ProviderOpenAI)
+	}
+	if plan.AuthType != AuthTypeAPIKey {
+		t.Errorf("AuthType = %q, want %q", plan.AuthType, AuthTypeAPIKey)
+	}
+	if plan.AuthPolicy != CatalogAuthDirectKey {
+		t.Errorf("AuthPolicy = %q, want %q", plan.AuthPolicy, CatalogAuthDirectKey)
+	}
+	if len(plan.Models) != 2 {
+		t.Fatalf("Models = %d, want the two catalog models", len(plan.Models))
+	}
+	model, opts, err := catalog.ResolveModel("llama-4-scout")
+	if err != nil {
+		t.Fatalf("ResolveModel(llama-4-scout): %v", err)
+	}
+	if model.ContextWindow != 131072 || !model.SupportsThinking {
+		t.Errorf("llama-4-scout = %+v, want the catalog context window and thinking support", model)
+	}
+	if model.PlanID != "groq-main" || model.Kind != SubscriptionKind("groq") || model.WireProtocol != ProviderOpenAI {
+		t.Errorf("llama-4-scout descriptor = %+v, want it filled from the owning plan", model)
+	}
+	if opts.BaseURL != "https://api.groq.example/v1" || opts.Provider != ProviderOpenAI || opts.APIKey != "gsk-test" {
+		t.Errorf("ResolveModel options = %+v, want the catalog endpoint on the OpenAI protocol", opts)
+	}
+	if _, _, err := catalog.ResolveModel("groq-main/llama-4-maverick"); err != nil {
+		t.Errorf("ResolveModel(groq-main/llama-4-maverick) = %v, want the qualified ID to resolve", err)
+	}
+
+	// Without the catalog the same kind is refused rather than guessed.
+	plain := NewSubscriptionCatalog()
+	plain.SetModelsDevCatalog(mustParseModelsDevCatalog(t, `{"other": {"id": "other", "name": "Other", "api": "https://api.other.example/v1", "models": {}}}`))
+	requireInvalidSubscription(t, plain.Upsert(SubscriptionPlan{
+		ID:     "groq-main",
+		Kind:   SubscriptionKind("groq"),
+		APIKey: "gsk-test",
+	}), "unsupported kind")
+
+	// An unlisted slug that names its own endpoint is accepted like custom is.
+	if err := plain.Upsert(SubscriptionPlan{
+		ID:      "own-gateway",
+		Kind:    SubscriptionKind("my-gateway-acme"),
+		BaseURL: "https://gw.acme.example/v1",
+		APIKey:  "gw-key",
+		Models:  []ModelDescriptor{{ID: "acme-chat"}},
+	}); err != nil {
+		t.Fatalf("Upsert(own-gateway) = %v, want an unlisted slug with an endpoint accepted", err)
+	}
+	ownPlan, _ := plain.Plan("own-gateway")
+	if ownPlan.WireProtocol != ProviderOpenAI || ownPlan.AuthType != AuthTypeAPIKey {
+		t.Errorf("own-gateway = %q/%q, want the OpenAI protocol and an API key", ownPlan.WireProtocol, ownPlan.AuthType)
+	}
+	// A kind that is not a slug is not a provider ID at all.
+	requireInvalidSubscription(t, plain.Upsert(SubscriptionPlan{
+		ID:      "bad-kind",
+		Kind:    SubscriptionKind("My Gateway!"),
+		BaseURL: "https://gw.acme.example/v1",
+		APIKey:  "gw-key",
+	}), "unsupported kind")
+	if isValidProviderSlug("My Gateway!") || isValidProviderSlug("-leading") || isValidProviderSlug("") {
+		t.Error("isValidProviderSlug accepted a value that is not a provider slug")
+	}
+	if !isValidProviderSlug("alibaba-coding-plan") || !isValidProviderSlug("z.ai") {
+		t.Error("isValidProviderSlug rejected a catalog provider ID")
+	}
+}
+
+// TestSubscriptionCatalogRefusesACPOnlyPlans checks that an ACP only
+// subscription never becomes a direct client.
+func TestSubscriptionCatalogRefusesACPOnlyPlans(t *testing.T) {
+	t.Parallel()
+
+	seed := DefaultModelsDevSeed()
+	provider, ok := seed.Provider("google-ai-plan")
+	if !ok {
+		t.Fatal("seed is missing google-ai-plan")
+	}
+	if provider.AuthPolicy != CatalogAuthACPOnly {
+		t.Fatalf("google-ai-plan AuthPolicy = %q, want %q", provider.AuthPolicy, CatalogAuthACPOnly)
+	}
+
+	plans := []SubscriptionPlan{
+		{
+			ID:          "google-plan",
+			Kind:        SubscriptionKind("google-ai-plan"),
+			AccessToken: "google-token",
+			Models:      []ModelDescriptor{{ID: "gemini-2.5-pro"}},
+		},
+		{
+			ID:         "openai-acp",
+			Kind:       SubscriptionOpenAI,
+			APIKey:     "sk-acp",
+			AuthPolicy: CatalogAuthACPOnly,
+			Models:     []ModelDescriptor{{ID: "gpt-5"}},
+		},
+	}
+	for _, plan := range plans {
+		if err := plan.Validate(); !errors.Is(err, ErrACPOnlySubscription) {
+			t.Errorf("Validate(%q) = %v, want ErrACPOnlySubscription", plan.ID, err)
+		}
+		catalog := NewSubscriptionCatalog()
+		if err := catalog.Upsert(plan); !errors.Is(err, ErrACPOnlySubscription) {
+			t.Errorf("Upsert(%q) = %v, want ErrACPOnlySubscription", plan.ID, err)
+		}
+		if _, stored := catalog.Plan(plan.ID); stored {
+			t.Errorf("plan %q was stored even though it is ACP only", plan.ID)
+		}
+	}
+
+	// A plan that reached the catalog another way is still refused when it
+	// resolves, so neither ResolveModel nor ClientForModel hands out a client.
+	catalog := NewSubscriptionCatalog()
+	descriptor := ModelDescriptor{
+		ID:           "gpt-5",
+		PlanID:       "hand-written",
+		PlanName:     "hand-written",
+		Kind:         SubscriptionOpenAI,
+		WireProtocol: ProviderOpenAI,
+		AuthType:     AuthTypeAPIKey,
+	}
+	catalog.plans["hand-written"] = SubscriptionPlan{
+		ID:           "hand-written",
+		Kind:         SubscriptionOpenAI,
+		BaseURL:      "https://api.openai.com/v1",
+		WireProtocol: ProviderOpenAI,
+		AuthType:     AuthTypeAPIKey,
+		AuthPolicy:   CatalogAuthACPOnly,
+		Enabled:      true,
+		Models:       []ModelDescriptor{descriptor},
+	}
+	if _, _, err := catalog.ResolveModel("gpt-5"); !errors.Is(err, ErrACPOnlySubscription) {
+		t.Errorf("ResolveModel(gpt-5) = %v, want ErrACPOnlySubscription", err)
+	}
+	if _, _, err := catalog.ClientForModel("gpt-5", nil); !errors.Is(err, ErrACPOnlySubscription) {
+		t.Errorf("ClientForModel(gpt-5) = %v, want ErrACPOnlySubscription", err)
+	}
+}
+
+// TestSubscriptionCatalogCodexTokenSourceRefresh checks that an OAuth
+// subscription keeps working across a refresh: the token a source hands out is
+// read per request, so the next request after a refresh carries the new value.
+func TestSubscriptionCatalogCodexTokenSourceRefresh(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newSubscriptionEndpoint(t, responseStreamFrames())
+	source := &rotatingTokenSource{current: "codex-access-1"}
+
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:          "openai-codex",
+		Kind:        SubscriptionKind("openai-codex"),
+		BaseURL:     endpoint.server.URL,
+		TokenSource: source,
+		Enabled:     true,
+		Models:      []ModelDescriptor{{ID: "gpt-5-codex"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	plan, ok := catalog.Plan("openai-codex")
+	if !ok {
+		t.Fatal("Plan(openai-codex) missing after Upsert")
+	}
+	if plan.WireProtocol != ProviderOpenAIResponses {
+		t.Errorf("WireProtocol = %q, want %q", plan.WireProtocol, ProviderOpenAIResponses)
+	}
+	if plan.AuthPolicy != CatalogAuthOAuthDirectAndACP {
+		t.Errorf("AuthPolicy = %q, want %q", plan.AuthPolicy, CatalogAuthOAuthDirectAndACP)
+	}
+	if plan.AuthType != AuthTypeSubscription {
+		t.Errorf("AuthType = %q, want %q", plan.AuthType, AuthTypeSubscription)
+	}
+
+	client, model, err := catalog.ClientForModel("gpt-5-codex", endpoint.server.Client())
+	if err != nil {
+		t.Fatalf("ClientForModel(gpt-5-codex): %v", err)
+	}
+	if model.WireProtocol != ProviderOpenAIResponses || model.Kind != SubscriptionKind("openai-codex") {
+		t.Errorf("descriptor = %+v, want the plan protocol and kind", model)
+	}
+	request := StreamRequest{Model: "gpt-5-codex", Messages: []Message{TextMessage(RoleUser, "say hi")}}
+	if got := textOf(streamEvents(t, client, request)); got != "hello" {
+		t.Errorf("first stream text = %q, want hello", got)
+	}
+
+	// A refresh between requests must reach the next request.
+	source.set("codex-access-2")
+	if got := textOf(streamEvents(t, client, request)); got != "hello" {
+		t.Errorf("second stream text = %q, want hello", got)
+	}
+
+	recorded := endpoint.recorded()
+	if len(recorded) != 2 {
+		t.Fatalf("recorded = %d requests, want 2", len(recorded))
+	}
+	if recorded[0].path != "/responses" {
+		t.Errorf("path = %q, want /responses", recorded[0].path)
+	}
+	if recorded[0].authorization != "Bearer codex-access-1" {
+		t.Errorf("first Authorization = %q, want the first access token", recorded[0].authorization)
+	}
+	if recorded[1].authorization != "Bearer codex-access-2" {
+		t.Errorf("second Authorization = %q, want the refreshed access token", recorded[1].authorization)
+	}
+	if got := source.callCount(); got != 2 {
+		t.Errorf("token source calls = %d, want one per request", got)
+	}
+}
+
+// TestSubscriptionCommandCodeZDRHeader checks that a ZDR Command Code plan
+// sends the zero data retention marker and that a plan without ZDR does not.
+func TestSubscriptionCommandCodeZDRHeader(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name        string
+		zdr         bool
+		wantPresent bool
+	}{
+		{name: "ZDR", zdr: true, wantPresent: true},
+		{name: "no ZDR", zdr: false, wantPresent: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			endpoint := newSubscriptionEndpoint(t, chatStreamFrames())
+			catalog := NewSubscriptionCatalog()
+			if err := catalog.Upsert(SubscriptionPlan{
+				ID:      "command-code",
+				Kind:    SubscriptionCommandCode,
+				BaseURL: endpoint.server.URL,
+				APIKey:  "cmd-key",
+				ZDR:     testCase.zdr,
+				Enabled: true,
+				Models:  []ModelDescriptor{{ID: "command-code-1"}},
+			}); err != nil {
+				t.Fatalf("Upsert: %v", err)
+			}
+
+			client, _, err := catalog.ClientForModel("command-code-1", endpoint.server.Client())
+			if err != nil {
+				t.Fatalf("ClientForModel: %v", err)
+			}
+			request := StreamRequest{Model: "command-code-1", Messages: []Message{TextMessage(RoleUser, "hi")}}
+			if got := textOf(streamEvents(t, client, request)); got != "hello" {
+				t.Errorf("stream text = %q, want hello", got)
+			}
+
+			recorded := endpoint.recorded()
+			if len(recorded) != 1 {
+				t.Fatalf("recorded = %d requests, want 1", len(recorded))
+			}
+			if recorded[0].authorization != "Bearer cmd-key" {
+				t.Errorf("Authorization = %q, want the plan credential", recorded[0].authorization)
+			}
+			got := recorded[0].headers.Get(CommandCodeZDRHeader)
+			if testCase.wantPresent && got != "true" {
+				t.Errorf("%s = %q, want true", CommandCodeZDRHeader, got)
+			}
+			if !testCase.wantPresent && got != "" {
+				t.Errorf("%s = %q, want the header absent", CommandCodeZDRHeader, got)
+			}
+		})
+	}
+}
+
+// TestSubscriptionOpenKodoProtocolSelection checks that an OpenKodo plan
+// speaks the Responses API by default and honours a protocol override.
+func TestSubscriptionOpenKodoProtocolSelection(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newSubscriptionEndpoint(t, responseStreamFrames())
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openkodo",
+		Kind:    SubscriptionOpenKodo,
+		BaseURL: endpoint.server.URL,
+		APIKey:  "kodo-key",
+		Enabled: true,
+		Models:  []ModelDescriptor{{ID: "kodo-1"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	model, opts, err := catalog.ResolveModel("kodo-1")
+	if err != nil {
+		t.Fatalf("ResolveModel(kodo-1): %v", err)
+	}
+	if model.WireProtocol != ProviderOpenAIResponses || opts.Provider != ProviderOpenAIResponses {
+		t.Fatalf("OpenKodo protocol = %q/%q, want %q", model.WireProtocol, opts.Provider, ProviderOpenAIResponses)
+	}
+	client, _, err := catalog.ClientForModel("kodo-1", endpoint.server.Client())
+	if err != nil {
+		t.Fatalf("ClientForModel(kodo-1): %v", err)
+	}
+	request := StreamRequest{Model: "kodo-1", Messages: []Message{TextMessage(RoleUser, "hi")}}
+	if got := textOf(streamEvents(t, client, request)); got != "hello" {
+		t.Errorf("stream text = %q, want hello", got)
+	}
+	recorded := endpoint.recorded()
+	if len(recorded) != 1 || recorded[0].path != "/responses" {
+		t.Fatalf("recorded = %+v, want one request on /responses", recorded)
+	}
+
+	// A plan that prefers chat completions says so, and the override is what
+	// the client speaks.
+	chatEndpoint := newSubscriptionEndpoint(t, chatStreamFrames())
+	chatCatalog := NewSubscriptionCatalog()
+	if err := chatCatalog.Upsert(SubscriptionPlan{
+		ID:       "openkodo-chat",
+		Kind:     SubscriptionOpenKodo,
+		BaseURL:  chatEndpoint.server.URL,
+		APIKey:   "kodo-key",
+		Protocol: "openai",
+		Enabled:  true,
+		Models:   []ModelDescriptor{{ID: "kodo-1"}},
+	}); err != nil {
+		t.Fatalf("Upsert(openkodo-chat): %v", err)
+	}
+	chatPlan, _ := chatCatalog.Plan("openkodo-chat")
+	if chatPlan.WireProtocol != ProviderOpenAI {
+		t.Errorf("overridden WireProtocol = %q, want %q", chatPlan.WireProtocol, ProviderOpenAI)
+	}
+	chatClient, _, err := chatCatalog.ClientForModel("kodo-1", chatEndpoint.server.Client())
+	if err != nil {
+		t.Fatalf("ClientForModel(openkodo-chat): %v", err)
+	}
+	if got := textOf(streamEvents(t, chatClient, StreamRequest{Model: "kodo-1", Messages: []Message{TextMessage(RoleUser, "hi")}})); got != "hello" {
+		t.Errorf("stream text = %q, want hello", got)
+	}
+	chatRecorded := chatEndpoint.recorded()
+	if len(chatRecorded) != 1 || chatRecorded[0].path != "/chat/completions" {
+		t.Fatalf("recorded = %+v, want one request on /chat/completions", chatRecorded)
+	}
+
+	// The Anthropic messages protocol is an override as well, and a wire
+	// protocol set directly wins over the kind default.
+	overrides := []struct {
+		plan SubscriptionPlan
+		want Provider
+	}{
+		{SubscriptionPlan{ID: "kodo-anthropic", Kind: SubscriptionOpenKodo, BaseURL: "https://api.openkodo.dev/v1", APIKey: "kodo-key", Protocol: "anthropic"}, ProviderAnthropic},
+		{SubscriptionPlan{ID: "kodo-wire", Kind: SubscriptionOpenKodo, BaseURL: "https://api.openkodo.dev/v1", APIKey: "kodo-key", WireProtocol: ProviderOpenAI}, ProviderOpenAI},
+	}
+	for _, testCase := range overrides {
+		overridden, err := testCase.plan.normalized()
+		if err != nil {
+			t.Fatalf("normalized(%q) = %v, want the override accepted", testCase.plan.ID, err)
+		}
+		if overridden.WireProtocol != testCase.want {
+			t.Errorf("%q WireProtocol = %q, want %q", testCase.plan.ID, overridden.WireProtocol, testCase.want)
+		}
+	}
+	requireInvalidSubscription(t, SubscriptionPlan{
+		ID:       "kodo-bogus",
+		Kind:     SubscriptionOpenKodo,
+		APIKey:   "kodo-key",
+		Protocol: "carrier-pigeon",
+	}.Validate(), "unsupported wire protocol")
+}
+
+// TestSubscriptionPlanReasoningFieldPassthrough checks that the reasoning field
+// hint of a plan reaches the client and changes which delta field is read.
+func TestSubscriptionPlanReasoningFieldPassthrough(t *testing.T) {
+	t.Parallel()
+
+	endpoint := newSubscriptionEndpoint(t, []string{
+		dataFrame(`{"choices":[{"index":0,"delta":{"reasoning":"deliberating"}}]}`),
+		dataFrame(`{"choices":[{"index":0,"delta":{"content":"answer"}}]}`),
+		dataFrame(`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`),
+		dataFrame("[DONE]"),
+	})
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:             "gateway",
+		Kind:           SubscriptionMagpie,
+		BaseURL:        endpoint.server.URL,
+		APIKey:         "gw-key",
+		ReasoningField: "reasoning",
+		Enabled:        true,
+		Models:         []ModelDescriptor{{ID: "gw-model"}},
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	if _, opts, err := catalog.ResolveModel("gw-model"); err != nil {
+		t.Fatalf("ResolveModel(gw-model): %v", err)
+	} else if opts.ReasoningField != "reasoning" {
+		t.Errorf("options ReasoningField = %q, want reasoning", opts.ReasoningField)
+	}
+
+	client, _, err := catalog.ClientForModel("gw-model", endpoint.server.Client())
+	if err != nil {
+		t.Fatalf("ClientForModel(gw-model): %v", err)
+	}
+	events := streamEvents(t, client, StreamRequest{Model: "gw-model", Messages: []Message{TextMessage(RoleUser, "think")}})
+	if got := thinkingOf(events); got != "deliberating" {
+		t.Errorf("thinking = %q, want the reasoning delta", got)
+	}
+	if got := textOf(events); got != "answer" {
+		t.Errorf("text = %q, want the answer delta", got)
+	}
+}
+
+// TestSubscriptionCatalogDiscoverModelsEnrichesVendorModels checks that the
+// models a coding scheme endpoint lists are filled in from its vendor profile.
+func TestSubscriptionCatalogDiscoverModelsEnrichesVendorModels(t *testing.T) {
+	t.Parallel()
+
+	fake := newModelListServer(t, "/v1/models", http.StatusOK, `{"data":[{"id":"deepseek-v4"},{"id":"kodo-custom"}]}`)
+	catalog := NewSubscriptionCatalog()
+	if err := catalog.Upsert(SubscriptionPlan{
+		ID:      "openkodo",
+		Kind:    SubscriptionOpenKodo,
+		BaseURL: fake.server.URL,
+		APIKey:  "kodo-key",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	discovered, err := catalog.DiscoverModels(context.Background(), "openkodo", fake.server.Client())
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	if len(discovered) != 2 {
+		t.Fatalf("discovered = %d models, want 2", len(discovered))
+	}
+	known := discovered[0]
+	if known.ID != "deepseek-v4" {
+		t.Fatalf("discovered[0] = %q, want deepseek-v4", known.ID)
+	}
+	if known.DisplayName != "DeepSeek V4" {
+		t.Errorf("deepseek-v4 DisplayName = %q, want the vendor profile name", known.DisplayName)
+	}
+	if known.ContextWindow != 262144 || !known.SupportsThinking {
+		t.Errorf("deepseek-v4 = %+v, want the vendor profile context window and thinking support", known)
+	}
+	if known.Kind != SubscriptionOpenKodo || known.WireProtocol != ProviderOpenAIResponses {
+		t.Errorf("deepseek-v4 = %q/%q, want the OpenKodo plan on the Responses API", known.Kind, known.WireProtocol)
+	}
+	if known.AuthType != AuthTypeSubscription {
+		t.Errorf("deepseek-v4 AuthType = %q, want %q", known.AuthType, AuthTypeSubscription)
+	}
+	unknown := discovered[1]
+	if unknown.DisplayName != "Kodo Custom" {
+		t.Errorf("kodo-custom DisplayName = %q, want the humanised name", unknown.DisplayName)
+	}
+	if unknown.WireProtocol != ProviderOpenAIResponses {
+		t.Errorf("kodo-custom WireProtocol = %q, want %q", unknown.WireProtocol, ProviderOpenAIResponses)
 	}
 }

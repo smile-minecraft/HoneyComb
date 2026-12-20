@@ -2,6 +2,7 @@ package llm
 
 import (
 	"math"
+	"sync"
 	"testing"
 )
 
@@ -131,6 +132,157 @@ func TestEstimateCostUSD(t *testing.T) {
 			}
 		})
 	}
+}
+
+// pricingCatalogFixture publishes a model the static table does not know and
+// reprices a model the static table does. The prices are deliberately far from
+// the static ones so a test cannot pass by accident.
+const pricingCatalogFixture = `{
+  "acme": {
+    "id": "acme",
+    "name": "Acme",
+    "api": "https://api.acme.example/v1",
+    "models": {
+      "acme-model": {
+        "id": "acme-model",
+        "name": "Acme Model",
+        "cost": {"input": 3.5, "output": 9.5, "cache_read": 1.25}
+      }
+    }
+  },
+  "anthropic": {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "api": "https://api.anthropic.com/v1",
+    "models": {
+      "claude-3-5-haiku": {
+        "id": "claude-3-5-haiku",
+        "name": "Claude 3.5 Haiku",
+        "cost": {"input": 0.5, "output": 2, "cache_read": 0.05}
+      }
+    }
+  }
+}`
+
+// TestPricingForCatalogPriority checks that a catalog installed through
+// SetDefaultPricingCatalog answers first, and that resetting it restores the
+// built-in seed.
+func TestPricingForCatalogPriority(t *testing.T) {
+	SetDefaultPricingCatalog(mustParseModelsDevCatalog(t, pricingCatalogFixture))
+	t.Cleanup(func() { SetDefaultPricingCatalog(nil) })
+
+	price, ok := PricingFor("acme-model")
+	if !ok {
+		t.Fatal("PricingFor(acme-model) = not found, want the catalog price")
+	}
+	want := Pricing{InputPerMTok: 3.5, CacheReadPerMTok: 1.25, OutputPerMTok: 9.5}
+	if price != want {
+		t.Errorf("PricingFor(acme-model) = %+v, want %+v", price, want)
+	}
+	if got := EstimateCostUSD("acme-model", Usage{InputTokens: 1_000_000}); math.Abs(got-3.5) > 1e-9 {
+		t.Errorf("EstimateCostUSD(acme-model) = %v, want 3.5", got)
+	}
+
+	// A model both sources know takes the catalog price, because the catalog is
+	// the live source the static table stands in for.
+	overridden, ok := PricingFor("claude-3-5-haiku")
+	if !ok {
+		t.Fatal("PricingFor(claude-3-5-haiku) = not found, want the catalog price")
+	}
+	if overridden.InputPerMTok != 0.5 || overridden.OutputPerMTok != 2 {
+		t.Errorf("PricingFor(claude-3-5-haiku) = %+v, want the catalog price", overridden)
+	}
+
+	// A provider the installed catalog does not publish still prices from the
+	// static table, and a model neither source knows is still unknown.
+	seedOnly, ok := PricingFor("gpt-4.1")
+	if !ok || seedOnly.InputPerMTok != 2.00 {
+		t.Errorf("PricingFor(gpt-4.1) = %+v (ok=%t), want the static table price", seedOnly, ok)
+	}
+	if _, ok := PricingFor("mystery-model-1"); ok {
+		t.Error("PricingFor(mystery-model-1) = found, want unknown")
+	}
+
+	// Resetting restores the built-in seed, which no longer knows acme-model.
+	SetDefaultPricingCatalog(nil)
+	if _, ok := PricingFor("acme-model"); ok {
+		t.Error("PricingFor(acme-model) = found after reset, want unknown")
+	}
+	if price, ok := PricingFor("claude-3-5-haiku"); !ok || price.InputPerMTok != 0.80 {
+		t.Errorf("PricingFor(claude-3-5-haiku) after reset = %+v (ok=%t), want the static table price", price, ok)
+	}
+}
+
+// TestPricingForKeepsStaticPrecision checks that a base model price the catalog
+// publishes does not swallow a cheaper snapshot the static table knows better.
+func TestPricingForKeepsStaticPrecision(t *testing.T) {
+	// The built-in seed prices gpt-4.1, so the static table's gpt-4.1-mini entry
+	// is what keeps the mini snapshot correct.
+	price, ok := PricingFor("gpt-4.1-mini-2025-04-14")
+	if !ok {
+		t.Fatal("PricingFor(gpt-4.1-mini-2025-04-14) = not found")
+	}
+	if price.InputPerMTok != 0.40 {
+		t.Errorf("PricingFor(gpt-4.1-mini-2025-04-14) = %+v, want the gpt-4.1-mini price", price)
+	}
+}
+
+// TestPricingForProvider checks the provider qualified lookup and its fallback.
+func TestPricingForProvider(t *testing.T) {
+	SetDefaultPricingCatalog(mustParseModelsDevCatalog(t, pricingCatalogFixture))
+	t.Cleanup(func() { SetDefaultPricingCatalog(nil) })
+
+	price, ok := PricingForProvider("acme", "acme-model")
+	if !ok || price.InputPerMTok != 3.5 {
+		t.Errorf("PricingForProvider(acme, acme-model) = %+v (ok=%t), want the catalog price", price, ok)
+	}
+	if price, ok := PricingForProvider("acme", "gpt-4.1"); !ok || price.InputPerMTok != 2.00 {
+		t.Errorf("PricingForProvider(acme, gpt-4.1) = %+v (ok=%t), want the fallback price", price, ok)
+	}
+	if price, ok := PricingForProvider("", "claude-3-5-haiku"); !ok || price.InputPerMTok != 0.5 {
+		t.Errorf("PricingForProvider with no provider, claude-3-5-haiku = %+v (ok=%t), want the provider agnostic lookup", price, ok)
+	}
+	if _, ok := PricingForProvider("acme", ""); ok {
+		t.Error("PricingForProvider with an empty model = found, want unknown")
+	}
+	if _, ok := PricingForProvider("acme", "mystery-model-1"); ok {
+		t.Error("PricingForProvider(acme, mystery-model-1) = found, want unknown")
+	}
+}
+
+// TestPricingCatalogConcurrentUse checks that swapping the catalog while other
+// goroutines price a request is safe.
+func TestPricingCatalogConcurrentUse(t *testing.T) {
+	catalog := mustParseModelsDevCatalog(t, pricingCatalogFixture)
+	SetDefaultPricingCatalog(catalog)
+	t.Cleanup(func() { SetDefaultPricingCatalog(nil) })
+
+	var wg sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for round := 0; round < 200; round++ {
+				if worker%3 == 0 {
+					if round%2 == 0 {
+						SetDefaultPricingCatalog(catalog)
+					} else {
+						SetDefaultPricingCatalog(nil)
+					}
+					continue
+				}
+				if _, ok := PricingFor("gpt-4.1"); !ok {
+					t.Error("PricingFor(gpt-4.1) = not found")
+					return
+				}
+				if _, ok := PricingForProvider("anthropic", "claude-sonnet-4-5"); !ok {
+					t.Error("PricingForProvider(anthropic, claude-sonnet-4-5) = not found")
+					return
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
 }
 
 func TestUsageHelpers(t *testing.T) {
