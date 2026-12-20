@@ -20,6 +20,7 @@ var fillBox = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 func (m *Model) View() {
 	c := ui.Current()
 	m.post = c.Post
+	m.ctx = c
 	m.startLive(c)
 	ui.Watch(m.pal.Get, func(p, _ *Palette) {
 		if p == nil {

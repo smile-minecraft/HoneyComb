@@ -9,6 +9,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -82,6 +83,10 @@ type Shell struct {
 	stage   *stage.Controller
 	deck    *deck.Deck
 
+	// intellect is the anti-interruption arbiter every Intellect surface of
+	// the window asks before it shows a finding or moves a pane.
+	intellect *intellect.Controller
+
 	registry      *theme.Registry
 	settings      *SettingsController
 	onboarding    *OnboardingController
@@ -148,6 +153,7 @@ func NewShell(opts Options) (*Shell, error) {
 		cfg:           cfg,
 		cfgPath:       opts.ConfigPath,
 		now:           now,
+		intellect:     intellect.New(now),
 		registry:      registry,
 		settings:      settings,
 		onboarding:    NewOnboardingController(settings),
@@ -256,6 +262,11 @@ func (s *Shell) Sidebar() *sidebar.Controller { return s.sidebar }
 
 // Usage returns the bottom-left usage drawer controller.
 func (s *Shell) Usage() *usage.Controller { return s.usage }
+
+// Intellect returns the anti-interruption controller of the window. It runs on
+// the shell clock, so the guards of the window and the guards of the tests see
+// the same time.
+func (s *Shell) Intellect() *intellect.Controller { return s.intellect }
 
 // Stage returns the three-view stage controller.
 func (s *Shell) Stage() *stage.Controller { return s.stage }

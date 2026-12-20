@@ -119,6 +119,20 @@ type Model struct {
 	// wizardOpen mirrors the onboarding controller, so the setup wizard can be
 	// a modal dialog.
 	wizardOpen *ui.Signal[bool]
+	// ctx is the window context, kept so a wake-up can be scheduled on its
+	// loop.
+	ctx *ui.Context
+	// intellectWakeAt is the instant the armed Intellect wake-up fires, and
+	// intellectCancel cancels the wake-up waiting for it. The Intellect guard
+	// rails are measured in time nothing else repaints the window for (a cool
+	// down, an expiry, a follow interval), so the window arms a wake-up for the
+	// deadline the controller names instead of polling every frame.
+	intellectWakeAt time.Time
+	intellectCancel func()
+	// hexLensRev is the shell revision the hex map lens data was last built
+	// from, so painting a frame does not rebuild it.
+	hexLensRev uint64
+	hexLensSet bool
 }
 
 // NewModel wraps a shell and the demo workspace it was loaded with.

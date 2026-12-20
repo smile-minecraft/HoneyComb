@@ -192,6 +192,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		}),
 	).OnClick(func() {
 		m.act(func() error { return m.shell.Deck().Activate(id) })
+		m.noteIntellectFocus(id)
 	})
 	m.hoverFill(el, 7)
 	el.Children(func() {
@@ -207,6 +208,12 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		ui.Text(tab.Title).Style(
 			s.FontSize(12), s.NoWrap(true), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok(color)),
 		)
+		// The tier 0 hint of the deck is a quiet dot on the tab the finding
+		// addresses. It never opens the tab and never takes it away from the
+		// user: the daemon asked for nothing louder.
+		if m.deckTabHintDot(tab, active) {
+			m.deckHintDot()
+		}
 		if tab.Pinned {
 			ui.Text("PIN").Style(
 				s.Font("monospace"), s.FontSize(9), s.NoWrap(true), s.NoShrink(true), s.TextColor(m.tok(color)),
@@ -492,6 +499,7 @@ func (m *Model) browserPane() {
 		initialAddr = m.ws.preview.Source
 	}
 	draft := ui.NewSignal(initialAddr)
+	m.watchIntellectTextInput(draft)
 	ui.Row().Style(s.Height(44), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		m.pill("Reload", func() bool { return false }, func() {
 			addr := strings.TrimSpace(draft.Peek())
@@ -790,6 +798,7 @@ func (m *Model) devicePane() {
 			})
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
+			m.watchIntellectTextInput(appDraft)
 			ui.TextInput(appDraft).Placeholder("Bundle or package ID").Label("App ID").Style(s.Grow(1))
 			m.pill("Launch", func() bool { return false }, func() {
 				m.act(func() error {
@@ -803,6 +812,7 @@ func (m *Model) devicePane() {
 // sideChatPane draws a compact side conversation view over the active session.
 func (m *Model) sideChatPane() {
 	draft := ui.NewSignal("")
+	m.watchIntellectTextInput(draft)
 	ui.Row().Style(
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),

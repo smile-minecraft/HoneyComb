@@ -11,6 +11,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -27,6 +28,15 @@ const stageFrameRate = 30
 // tree laid over the same canvas rectangle, so the canvas keeps painting the
 // background and the view switcher and nothing else.
 func (m *Model) stageView() {
+	// The composer is the text input of the stage: every keystroke cools the
+	// Intellect down, so no suggestion and no automatic follow interrupts a
+	// message being written.
+	ui.Watch(m.composerDraft.Get, func(text, previous string) {
+		if text == previous {
+			return
+		}
+		m.noteIntellectInput(intellect.FocusTextInput)
+	})
 	var canvas ui.Element
 	ui.Box().Ref(&canvas).Label("Stage").Focusable().Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(m.tok("bgCanvas")),
@@ -53,10 +63,14 @@ func (m *Model) stageView() {
 					return err
 				})
 			})
+			m.intellectStagePills()
 		})
+		m.hexLensPillsView()
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
+		m.intellectStageHintView()
+		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			s.Position(s.Absolute), s.Left(16), s.Bottom(func() s.Length {
@@ -275,6 +289,9 @@ func (m *Model) stageColumn() (protocol.WorkStatus, bool) {
 
 // paintStage paints the stage draw commands into the canvas box r.
 func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
+	// The hex map lens reads the work data the window holds; the sync runs once
+	// per shell revision, before the map resolves its cells.
+	m.syncHexLensData()
 	controller := m.shell.Stage()
 	bounds := controller.Bounds()
 	if math.Abs(bounds.Width-float64(r.W)) > 0.5 || math.Abs(bounds.Height-float64(r.H)) > 0.5 {
