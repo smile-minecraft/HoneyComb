@@ -175,12 +175,7 @@ func (e UIActionEvent) Validate() error {
 	requireField(&v, "requestId", e.RequestID)
 	requireField(&v, "artifactId", e.ArtifactID)
 	requirePositive(&v, "artifactVersion", e.ArtifactVersion)
-	requireField(&v, "nodeId", e.NodeID)
-	if strings.TrimSpace(e.NodeID) != e.NodeID {
-		v.add("nodeId", "must not have surrounding whitespace")
-	} else if len(e.NodeID) > MaxUINodeIDBytes {
-		v.add("nodeId", fmt.Sprintf("is longer than %d bytes", MaxUINodeIDBytes))
-	} else if err := strictTextError(e.NodeID); err != nil {
+	if err := nodeIDError(e.NodeID); err != nil {
 		v.add("nodeId", err.Error())
 	}
 	requireField(&v, "actionId", e.ActionID)

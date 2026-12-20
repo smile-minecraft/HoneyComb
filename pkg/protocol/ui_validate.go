@@ -185,13 +185,7 @@ func (c *uiTreeValidator) node(n *DeclarativeUINode, path string, depth int) {
 		c.add(path, fmt.Sprintf("tree exceeds the maximum of %d bytes", MaxUITreeBytes))
 		return
 	}
-	if id := strings.TrimSpace(n.ID); id == "" {
-		c.add(path+".id", "is required")
-	} else if strings.TrimSpace(n.ID) != n.ID {
-		c.add(path+".id", "must not have surrounding whitespace")
-	} else if len(n.ID) > MaxUINodeIDBytes {
-		c.add(path+".id", fmt.Sprintf("is longer than %d bytes", MaxUINodeIDBytes))
-	} else if err := strictTextError(n.ID); err != nil {
+	if err := nodeIDError(n.ID); err != nil {
 		c.add(path+".id", err.Error())
 	} else if first, taken := c.ids[n.ID]; taken {
 		c.add(path+".id", fmt.Sprintf("duplicates the node id of %s (got %q)", first, n.ID))
@@ -639,6 +633,23 @@ func hasUIPropKey(bag map[string]json.RawMessage, key string) bool {
 		}
 	}
 	return false
+}
+
+// nodeIDError reports why id is not a usable node id handle. A node id is the
+// handle a UIPatch, a UIPatchOperation and a UIActionEvent address a node by,
+// so it must be required, carry no surrounding whitespace, stay within
+// MaxUINodeIDBytes and be plain text.
+func nodeIDError(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("is required")
+	}
+	if strings.TrimSpace(id) != id {
+		return errors.New("must not have surrounding whitespace")
+	}
+	if len(id) > MaxUINodeIDBytes {
+		return fmt.Errorf("is longer than %d bytes", MaxUINodeIDBytes)
+	}
+	return strictTextError(id)
 }
 
 // strictTextError screens visible text: control characters, system emoji,
