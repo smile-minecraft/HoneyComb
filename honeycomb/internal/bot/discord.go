@@ -62,11 +62,12 @@ type DiscordAdapter struct {
 	transport discordTransport
 	now       func() time.Time
 
-	mu      sync.Mutex
-	topics  map[string]ChannelRef
-	handler ActionHandler
-	started bool
-	removeH func()
+	mu           sync.Mutex
+	topics       map[string]ChannelRef
+	handler      ActionHandler
+	genuiHandler GenUIActionHandler
+	started      bool
+	removeH      func()
 }
 
 // NewDiscordAdapter validates cfg and builds a Discord adapter. A config
@@ -200,6 +201,32 @@ func (a *DiscordAdapter) OnAction(handler ActionHandler) {
 	a.mu.Lock()
 	a.handler = handler
 	a.mu.Unlock()
+}
+
+// OnGenUIPress implements GenUIAdapter and installs the handler every GenUI
+// button press is reported to.
+func (a *DiscordAdapter) OnGenUIPress(handler GenUIActionHandler) {
+	a.mu.Lock()
+	a.genuiHandler = handler
+	a.mu.Unlock()
+}
+
+// SendGenUICard implements GenUIAdapter and publishes one translated GenUI card
+// as a Discord embed with the action rows of its buttons.
+func (a *DiscordAdapter) SendGenUICard(ctx context.Context, ref ChannelRef, card GenUICard) (MessageRef, error) {
+	if err := ref.Validate(); err != nil {
+		return MessageRef{}, err
+	}
+	if strings.TrimSpace(card.ArtifactID) == "" {
+		return MessageRef{}, fmt.Errorf("%w: GenUI card needs an artifact id", ErrInvalidCard)
+	}
+	if strings.TrimSpace(card.Title) == "" {
+		return MessageRef{}, fmt.Errorf("%w: GenUI card needs a title", ErrInvalidCard)
+	}
+	if err := ctx.Err(); err != nil {
+		return MessageRef{}, err
+	}
+	return a.send(ctx, ref, discordGenUIMessage(card), "", "")
 }
 
 // transportOrErr reports the live transport.
@@ -371,6 +398,10 @@ func (a *DiscordAdapter) handleInteraction(i *discordgo.InteractionCreate) {
 	if strings.TrimSpace(data.CustomID) == "" {
 		return
 	}
+	if IsGenUICallbackData(data.CustomID) {
+		a.handleGenUIPress(i.Interaction, data.CustomID)
+		return
+	}
 	kind, action, cardID, err := DecodeActionData(data.CustomID)
 	if err != nil {
 		a.respond(i.Interaction, "action rejected: invalid button")
@@ -412,6 +443,71 @@ func (a *DiscordAdapter) handleInteraction(i *discordgo.InteractionCreate) {
 		}
 	}
 	a.respond(i.Interaction, text)
+}
+
+// handleGenUIPress turns one GenUI button press into a GenUI press event, hands
+// it to the registered GenUI handler, and answers the interaction. A press that
+// resolves the card updates the message in place, so the buttons show the
+// decision instead of offering a second one.
+func (a *DiscordAdapter) handleGenUIPress(interaction *discordgo.Interaction, data string) {
+	actorID, actorName := discordActor(interaction)
+	a.mu.Lock()
+	handler := a.genuiHandler
+	a.mu.Unlock()
+	if handler == nil {
+		a.respond(interaction, "action rejected: no handler")
+		return
+	}
+	messageID := ""
+	if interaction.Message != nil {
+		messageID = interaction.Message.ID
+	}
+	res, err := handler(context.Background(), GenUIPress{
+		Adapter:   AdapterDiscord,
+		ActorID:   actorID,
+		ActorName: actorName,
+		ChannelID: interaction.ChannelID,
+		MessageID: messageID,
+		Data:      data,
+	})
+	if err != nil {
+		a.respond(interaction, "action failed")
+		return
+	}
+	text := strings.TrimSpace(res.Text)
+	if text == "" {
+		if res.Accepted {
+			text = "action received"
+		} else {
+			text = "action rejected"
+		}
+	}
+	if res.Updated == nil {
+		a.respond(interaction, text)
+		return
+	}
+	a.updateInteraction(interaction, *res.Updated, text)
+}
+
+// updateInteraction replaces the message the button sits on with the resolved
+// card, which is how Discord shows that a button was decided.
+func (a *DiscordAdapter) updateInteraction(interaction *discordgo.Interaction, card GenUICard, text string) {
+	a.mu.Lock()
+	transport := a.transport
+	a.mu.Unlock()
+	if transport == nil || interaction == nil {
+		return
+	}
+	data := discordGenUIInteractionData(card)
+	if data.Components == nil {
+		data.Content = clipText(text, 2000)
+	}
+	if err := transport.InteractionRespond(interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: data,
+	}); err != nil {
+		a.respond(interaction, text)
+	}
 }
 
 // respond acknowledges one interaction with an ephemeral reply.

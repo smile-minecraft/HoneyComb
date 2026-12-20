@@ -28,6 +28,7 @@ type fakeDiscord struct {
 	sentTo    []string
 	threads   []string
 	responses []string
+	full      []*discordgo.InteractionResponse
 	nextID    int
 
 	openErr    error
@@ -98,7 +99,19 @@ func (f *fakeDiscord) InteractionRespond(_ *discordgo.Interaction, resp *discord
 		text = resp.Data.Content
 	}
 	f.responses = append(f.responses, text)
+	f.full = append(f.full, resp)
 	return nil
+}
+
+// lastFullResponse returns the whole last interaction response, so a test can
+// read the updated message of a resolved GenUI card.
+func (f *fakeDiscord) lastFullResponse() *discordgo.InteractionResponse {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.full) == 0 {
+		return nil
+	}
+	return f.full[len(f.full)-1]
 }
 
 // press delivers one button press to the handler the adapter registered.
@@ -147,12 +160,14 @@ func (f *fakeDiscord) lastSent() *discordgo.MessageSend {
 type fakeTelegram struct {
 	mu       sync.Mutex
 	params   []*tgbot.SendMessageParams
+	edits    []*tgbot.EditMessageTextParams
 	topics   []string
 	answers  []string
 	handlers map[string]tgbot.HandlerFunc
 	nextID   int
 
 	sendErr  error
+	editErr  error
 	topicErr error
 }
 
@@ -174,6 +189,16 @@ func (f *fakeTelegram) SendMessage(_ context.Context, params *tgbot.SendMessageP
 	f.nextID++
 	f.params = append(f.params, params)
 	return &models.Message{ID: f.nextID}, nil
+}
+
+func (f *fakeTelegram) EditMessageText(_ context.Context, params *tgbot.EditMessageTextParams) (*models.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.editErr != nil {
+		return nil, f.editErr
+	}
+	f.edits = append(f.edits, params)
+	return &models.Message{ID: params.MessageID}, nil
 }
 
 func (f *fakeTelegram) AnswerCallbackQuery(_ context.Context, params *tgbot.AnswerCallbackQueryParams) (bool, error) {
@@ -203,8 +228,20 @@ func (f *fakeTelegram) RegisterHandler(handlerType tgbot.HandlerType, pattern st
 
 // press delivers one callback press to the registered callback handler.
 func (f *fakeTelegram) press(data string, actorID int64, username string) error {
+	return f.pressWithPrefix(callbackPrefix, data, actorID, username)
+}
+
+// pressGenUI delivers one GenUI button press to the registered GenUI callback
+// handler.
+func (f *fakeTelegram) pressGenUI(data string, actorID int64, username string) error {
+	return f.pressWithPrefix(genUICallbackPrefix, data, actorID, username)
+}
+
+// pressWithPrefix delivers one callback press to the handler registered for one
+// callback prefix.
+func (f *fakeTelegram) pressWithPrefix(prefix, data string, actorID int64, username string) error {
 	f.mu.Lock()
-	handler, ok := f.handlers[handlerKey(tgbot.HandlerTypeCallbackQueryData, callbackPrefix)]
+	handler, ok := f.handlers[handlerKey(tgbot.HandlerTypeCallbackQueryData, prefix)]
 	f.mu.Unlock()
 	if !ok {
 		return errors.New("fakeTelegram: no callback handler registered")
@@ -253,6 +290,16 @@ func (f *fakeTelegram) lastParams() *tgbot.SendMessageParams {
 		return nil
 	}
 	return f.params[len(f.params)-1]
+}
+
+// lastEdit returns the params of the last edited message.
+func (f *fakeTelegram) lastEdit() *tgbot.EditMessageTextParams {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.edits) == 0 {
+		return nil
+	}
+	return f.edits[len(f.edits)-1]
 }
 
 func (f *fakeTelegram) sentCount() int {

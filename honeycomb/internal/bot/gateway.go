@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -30,6 +31,20 @@ type GatewayConfig struct {
 	// OnDecision runs for every authorized press. Nil acknowledges the press
 	// without acting on it.
 	OnDecision DecisionHandler
+	// ActionSink receives every verified GenUI button press. Nil refuses every
+	// GenUI press, so a gateway that cannot dispatch them never pretends to.
+	ActionSink ActionSink
+	// GenUICallbackSecret signs the buttons of every GenUI card the gateway
+	// publishes. Publishing a card needs it, and a press of a card published
+	// without it cannot be verified. An empty secret leaves GenUI publishing
+	// disabled.
+	GenUICallbackSecret []byte
+	// GenUICallbackTTL is how long a published GenUI button stays pressable.
+	// Zero selects the default of the callback signer.
+	GenUICallbackTTL time.Duration
+	// CompanionBaseURL is the base of the HoneyComb Companion link every GenUI
+	// card carries. Empty selects DefaultCompanionBaseURL.
+	CompanionBaseURL string
 }
 
 // Gateway is the unified bot gateway: it routes the three domains to the
@@ -41,6 +56,11 @@ type Gateway struct {
 	audit      *AuditLog
 	now        func() time.Time
 	onDecision DecisionHandler
+
+	// genui signs and routes the buttons of the declarative GenUI cards the
+	// gateway publishes. It is nil when the gateway has no callback secret.
+	genui            *GenUIRouter
+	companionBaseURL string
 
 	mu      sync.RWMutex
 	started bool
@@ -72,13 +92,37 @@ func NewGateway(cfg GatewayConfig) (*Gateway, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Gateway{
+	gateway := &Gateway{
 		adapters:   adapters,
 		authorizer: cfg.Authorizer,
 		audit:      cfg.Audit,
 		now:        now,
 		onDecision: cfg.OnDecision,
-	}, nil
+	}
+	if len(bytes.TrimSpace(cfg.GenUICallbackSecret)) > 0 {
+		signer, err := NewCallbackSigner(cfg.GenUICallbackSecret, CallbackSignerOptions{
+			TTL: cfg.GenUICallbackTTL,
+			Now: now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		router, err := NewGenUIRouter(signer, GenUIRouterOptions{
+			Sink:      cfg.ActionSink,
+			Authorize: cfg.Authorizer.Allowed,
+			Audit:     cfg.Audit,
+			Now:       now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		gateway.genui = router
+		gateway.companionBaseURL = cfg.CompanionBaseURL
+	} else if cfg.ActionSink != nil {
+		return nil, fmt.Errorf("%w: a GenUI action sink needs a callback secret",
+			ErrInvalidCallbackSignature)
+	}
+	return gateway, nil
 }
 
 // Audit exposes the audit log the gateway records decisions into. It is nil
@@ -115,6 +159,9 @@ func (g *Gateway) Start(ctx context.Context) error {
 	started := make([]BotAdapter, 0, len(g.adapters))
 	for _, adapter := range g.adapters {
 		adapter.OnAction(g.actionHandler(adapter.Name()))
+		if genuiAdapter, ok := adapter.(GenUIAdapter); ok {
+			genuiAdapter.OnGenUIPress(g.genUIPressHandler(adapter.Name()))
+		}
 		if err := adapter.Start(ctx); err != nil {
 			for i := len(started) - 1; i >= 0; i-- {
 				_ = started[i].Stop(ctx)
