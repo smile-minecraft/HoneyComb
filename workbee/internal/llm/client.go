@@ -38,6 +38,14 @@ type Options struct {
 	// "reasoning". The zero value keeps the built in reasoning_content then
 	// reasoning lookup.
 	ReasoningField string
+	// TokenSource supplies a bearer credential that is fetched before every
+	// request, which is how an OAuth subscription such as Codex stays usable
+	// across a refresh: the source refreshes the access token once and every
+	// request picks the fresh value up. It is honoured by the OpenAI and
+	// OpenAI Responses providers; a token it returns replaces the Authorization
+	// header APIKey would have set, while an empty APIKey behaviour is
+	// unchanged. A nil TokenSource keeps the APIKey path exactly as it was.
+	TokenSource CodexTokenProvider
 }
 
 // NewClient builds a streaming client for the requested provider.
@@ -92,6 +100,12 @@ func NewClient(opts Options) (Client, error) {
 		client:   httpClient,
 		retry:    retry,
 		headers:  headers,
+	}
+	switch opts.Provider {
+	case ProviderOpenAI, ProviderOpenAIResponses:
+		// Only the OpenAI wire protocols authenticate with a bearer token, so
+		// every other provider keeps its credential header untouched.
+		shared.tokenSource = opts.TokenSource
 	}
 
 	switch opts.Provider {

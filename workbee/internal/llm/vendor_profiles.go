@@ -324,12 +324,18 @@ func ParseOpenKodoProtocol(raw string) (OpenKodoProtocol, bool) {
 	}
 }
 
-// Provider reports the llm.Provider adapter that speaks p.
+// Provider reports the llm.Provider adapter that speaks p. The Responses API
+// is its own adapter, so the recommended OpenKodo protocol no longer collapses
+// onto the OpenAI chat completions provider.
 func (p OpenKodoProtocol) Provider() Provider {
-	if p == OpenKodoProtocolAnthropic {
+	switch p {
+	case OpenKodoProtocolAnthropic:
 		return ProviderAnthropic
+	case OpenKodoProtocolChat:
+		return ProviderOpenAI
+	default:
+		return ProviderOpenAIResponses
 	}
-	return ProviderOpenAI
 }
 
 // Path returns the endpoint path p appends to an OpenKodo base URL.
@@ -479,7 +485,7 @@ func OpenKodoProfile() VendorProfile {
 		BaseURL:           defaultOpenKodoBaseURL,
 		FallbackBaseURLs:  []string{openKodoBackupBaseURL},
 		APIKeyEnvVars:     []string{envOpenKodoAPIKey},
-		WireProtocol:      ProviderOpenAI,
+		WireProtocol:      defaultOpenKodoProtocol.Provider(),
 		Protocols:         []string{string(OpenKodoProtocolResponses), string(OpenKodoProtocolChat), string(OpenKodoProtocolAnthropic)},
 		DefaultProtocol:   string(defaultOpenKodoProtocol),
 		ModelDiscoveryURL: openKodoModelDiscoveryURL,

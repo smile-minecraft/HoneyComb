@@ -1022,3 +1022,238 @@ func TestModelsDevSeedCatalog(t *testing.T) {
 		t.Errorf("seed anthropic price = %+v (ok=%t), want the cache write rate", price, ok)
 	}
 }
+
+// mustParseModelsDevCatalog parses body or fails the test.
+func mustParseModelsDevCatalog(t *testing.T, body string) *ModelsDevCatalog {
+	t.Helper()
+	catalog, err := ParseModelsDevCatalog([]byte(body))
+	if err != nil {
+		t.Fatalf("ParseModelsDevCatalog: %v", err)
+	}
+	return catalog
+}
+
+// modelsDevV2CompatibilityFixture mirrors the live v2 layout, where the
+// compatibility block sits inside each api object instead of on the model.
+const modelsDevV2CompatibilityFixture = `{
+  "groq": {
+    "id": "groq",
+    "name": "Groq",
+    "api": "https://api.groq.example/v1",
+    "models": {
+      "llama-4-scout": {
+        "id": "llama-4-scout",
+        "name": "Llama 4 Scout",
+        "api": {
+          "chat-completions": {
+            "path": "/chat/completions",
+            "compatibility": {"reasoning_field": "reasoning", "supports_store": false}
+          }
+        },
+        "cost": {"text": {"input": {"price": 0.11}, "output": {"price": 0.34}}}
+      },
+      "llama-4-maverick": {
+        "id": "llama-4-maverick",
+        "name": "Llama 4 Maverick",
+        "reasoning_field": "reasoning_content",
+        "api": {
+          "chat-completions": {
+            "path": "/chat/completions",
+            "compatibility": {"reasoning_field": "reasoning"}
+          }
+        },
+        "cost": {"text": {"input": {"price": 0.27}, "output": {"price": 0.85}}}
+      },
+      "llama-4-guard": {
+        "id": "llama-4-guard",
+        "name": "Llama 4 Guard",
+        "api": {
+          "chat-completions": {
+            "path": "/chat/completions",
+            "compatibility": {"reasoning_field": "reasoning"}
+          },
+          "responses": {"path": "/responses"}
+        },
+        "recommended_api": "responses",
+        "cost": {"text": {"input": {"price": 0.5}, "output": {"price": 1.5}}}
+      }
+    }
+  }
+}`
+
+// TestModelsDevParseV2APICompatibilityReasoningField checks that a model with
+// no reasoning field of its own inherits the one its selected api documents,
+// while a model level field and a different selected api still win.
+func TestModelsDevParseV2APICompatibilityReasoningField(t *testing.T) {
+	catalog := mustParseModelsDevCatalog(t, modelsDevV2CompatibilityFixture)
+	provider, ok := catalog.Provider("groq")
+	if !ok {
+		t.Fatal("catalog is missing the groq provider")
+	}
+	want := map[string]string{
+		"llama-4-scout":    "reasoning",
+		"llama-4-maverick": "reasoning_content",
+		"llama-4-guard":    "",
+	}
+	if len(provider.Models) != len(want) {
+		t.Fatalf("provider has %d models, want %d", len(provider.Models), len(want))
+	}
+	for _, model := range provider.Models {
+		expected, listed := want[model.ID]
+		if !listed {
+			t.Fatalf("unexpected model %q", model.ID)
+		}
+		if model.ReasoningField != expected {
+			t.Errorf("%s ReasoningField = %q, want %q", model.ID, model.ReasoningField, expected)
+		}
+		if model.WireProtocol == "" {
+			t.Errorf("%s has no wire protocol", model.ID)
+		}
+	}
+}
+
+// TestModelsDevLoaderNotModifiedRefreshesFetchTime checks that an endpoint
+// confirming the cached document with 304 counts as a refresh, so the cached
+// entry stops looking stale and later loads stay inside the TTL.
+func TestModelsDevLoaderNotModifiedRefreshesFetchTime(t *testing.T) {
+	fake := newModelsDevTestServer(t, modelsDevV1Fixture, `"catalog-v1"`, 0)
+	cachePath := filepath.Join(t.TempDir(), "models.dev.json")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	loader := &ModelsDevLoader{
+		URL:       fake.server.URL,
+		CachePath: cachePath,
+		CacheTTL:  time.Hour,
+		Now:       func() time.Time { return now },
+	}
+
+	if _, err := loader.Load(context.Background()); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	stored, err := loader.readCache()
+	if err != nil {
+		t.Fatalf("readCache after Load: %v", err)
+	}
+	if !stored.FetchedAt.Equal(now) {
+		t.Fatalf("cached FetchedAt = %s, want %s", stored.FetchedAt, now)
+	}
+
+	// Past the TTL the loader revalidates and the endpoint answers 304.
+	now = now.Add(2 * time.Hour)
+	revalidated, err := loader.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load after expiry: %v", err)
+	}
+	if got := fake.requestCount(); got != 2 {
+		t.Fatalf("request count = %d, want 2", got)
+	}
+	if _, ok := revalidated.Provider("openai"); !ok {
+		t.Fatal("revalidated catalog is missing openai")
+	}
+	stored, err = loader.readCache()
+	if err != nil {
+		t.Fatalf("readCache after 304: %v", err)
+	}
+	if !stored.FetchedAt.Equal(now) {
+		t.Errorf("cached FetchedAt after 304 = %s, want %s", stored.FetchedAt, now)
+	}
+
+	// The refreshed timestamp keeps the next load inside the TTL.
+	if _, err := loader.Load(context.Background()); err != nil {
+		t.Fatalf("Load after refresh: %v", err)
+	}
+	if got := fake.requestCount(); got != 2 {
+		t.Errorf("request count after refresh = %d, want 2", got)
+	}
+}
+
+// countingRoundTripper answers every request with a canned response whose body
+// counts how many bytes were read from it.
+type countingRoundTripper struct {
+	mu       sync.Mutex
+	status   int
+	body     *countingBody
+	requests int
+}
+
+func (rt *countingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.requests++
+	return &http.Response{
+		StatusCode: rt.status,
+		Header:     http.Header{},
+		Body:       rt.body,
+	}, nil
+}
+
+// countingBody serves a byte stream of a fixed size and records how much of it
+// was read.
+type countingBody struct {
+	mu        sync.Mutex
+	remaining int
+	read      int
+	closed    bool
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.remaining <= 0 {
+		return 0, io.EOF
+	}
+	size := len(p)
+	if size > b.remaining {
+		size = b.remaining
+	}
+	for index := 0; index < size; index++ {
+		p[index] = 'x'
+	}
+	b.remaining -= size
+	b.read += size
+	return size, nil
+}
+
+func (b *countingBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+
+func (b *countingBody) readBytes() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.read
+}
+
+func (b *countingBody) wasClosed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.closed
+}
+
+// TestModelsDevLoaderBoundsDrainedBody checks that a response the loader
+// refuses to use is drained through a small cap, so a server that streams an
+// endless body cannot keep the loader reading.
+func TestModelsDevLoaderBoundsDrainedBody(t *testing.T) {
+	body := &countingBody{remaining: 4 << 20}
+	client := &http.Client{Transport: &countingRoundTripper{status: http.StatusInternalServerError, body: body}}
+	loader := &ModelsDevLoader{
+		URL:        "https://models.dev.example/api.json",
+		CachePath:  filepath.Join(t.TempDir(), "models.dev.json"),
+		HTTPClient: client,
+	}
+
+	if _, err := loader.Fetch(context.Background()); !errors.Is(err, ErrModelsDevStatus) {
+		t.Fatalf("Fetch error = %v, want %v", err, ErrModelsDevStatus)
+	}
+	if read := body.readBytes(); read > modelsDevBodyDrainBytes {
+		t.Errorf("drained %d bytes, want at most %d", read, modelsDevBodyDrainBytes)
+	}
+	if read := body.readBytes(); read == 0 {
+		t.Error("response body was not drained at all")
+	}
+	if !body.wasClosed() {
+		t.Error("response body was not closed")
+	}
+}

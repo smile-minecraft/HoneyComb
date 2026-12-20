@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -101,7 +102,23 @@ var (
 	ErrUnknownSubscription = errors.New("llm: unknown subscription")
 	// ErrUnknownModel reports a model ID no enabled subscription declares.
 	ErrUnknownModel = errors.New("llm: unknown model")
+	// ErrACPOnlySubscription reports a subscription whose credential may only
+	// be used inside an ACP session. The vendor of such a plan does not allow a
+	// third party client to call its models, so the catalog refuses to build a
+	// direct client for it instead of sending a request the vendor rejects.
+	ErrACPOnlySubscription = errors.New("llm: subscription requires ACP")
 )
+
+// subscriptionSlugPattern is the shape a provider ID may take before the
+// catalog will resolve it. It matches the Models.dev provider IDs, which are
+// lower case and may carry dots, underscores and hyphens.
+var subscriptionSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// isValidProviderSlug reports whether value is a provider ID the catalog may
+// look up and a caller may name as a plan kind.
+func isValidProviderSlug(value string) bool {
+	return subscriptionSlugPattern.MatchString(value)
+}
 
 // SubscriptionPlan is one imported token plan, API key or Magpie gateway
 // configuration.
@@ -141,6 +158,30 @@ type SubscriptionPlan struct {
 	Enabled bool
 	// DefaultModel is an optional hint for callers that pick a first model.
 	DefaultModel string
+	// AuthPolicy classifies how the plan's credential may be used. The zero
+	// value is a direct credential, which is what every plan written before the
+	// field existed relied on, so it stays compatible: a direct key, a
+	// subscription quota or an OAuth token are all sent by the client. An ACP
+	// only policy is the exception and is refused, because the vendor does not
+	// allow a third party client to call those models.
+	AuthPolicy CatalogAuthPolicy
+	// ZDR asks the vendor for zero data retention handling. It applies to the
+	// Command Code plan, whose ZDR mode is a request header.
+	ZDR bool
+	// Protocol overrides the protocol the plan speaks, for a multi protocol
+	// vendor such as OpenKodo. One of "openai-responses", "openai" or
+	// "anthropic"; the zero value keeps the kind default.
+	Protocol string
+	// ReasoningField names the response delta field the vendor streams its
+	// reasoning tokens in, for a model that publishes a compatibility name
+	// instead of the built in "reasoning_content". The zero value keeps the
+	// built in lookup.
+	ReasoningField string
+	// TokenSource supplies a bearer credential that the client refreshes before
+	// every request, which is how an OAuth subscription such as the OpenAI
+	// Codex plan stays usable across a token refresh. A plan that carries a
+	// TokenSource may leave APIKey and AccessToken empty.
+	TokenSource CodexTokenProvider
 }
 
 // ModelDescriptor describes one selectable model of a subscription.
@@ -175,18 +216,42 @@ func (p SubscriptionPlan) Validate() error {
 	return err
 }
 
-// normalized returns a validated deep copy of p with defaults applied.
+// normalized returns a validated deep copy of p with defaults applied. The
+// built-in Models.dev seed answers for provider kinds, so a plan validated
+// outside a catalog resolves the same way it would inside one.
 func (p SubscriptionPlan) normalized() (SubscriptionPlan, error) {
+	return p.normalizedWith(defaultModelsDevSeedCatalog())
+}
+
+// normalizedWith returns a validated deep copy of p with defaults applied.
+//
+// A kind outside the built-in vocabulary is resolved against providers, the
+// Models.dev catalog of the caller: the catalog entry of the provider supplies
+// the endpoint, the wire protocol, the credential classification and, when the
+// plan declares no models of its own, its model list. A kind no catalog entry
+// claims is still accepted when it is a valid provider slug and the plan names
+// its own endpoint, which is what the custom kind has always done.
+func (p SubscriptionPlan) normalizedWith(providers *ModelsDevCatalog) (SubscriptionPlan, error) {
 	plan := p.clone()
 	plan.ID = strings.TrimSpace(plan.ID)
 	if plan.ID == "" {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan id is required", ErrInvalidSubscription)
 	}
+	plan.Kind = SubscriptionKind(strings.ToLower(strings.TrimSpace(string(plan.Kind))))
 	if plan.Kind == "" {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: kind is required", ErrInvalidSubscription, plan.ID)
 	}
+	// A provider the Models.dev catalog publishes is a plan kind of its own, so
+	// a groq or an alibaba-coding-plan plan needs no separate vocabulary entry.
+	var (
+		provider CatalogProvider
+		listed   bool
+	)
 	if !plan.Kind.valid() {
-		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported kind %q", ErrInvalidSubscription, plan.ID, plan.Kind)
+		provider, listed = providers.Provider(string(plan.Kind))
+		if !listed && (!isValidProviderSlug(string(plan.Kind)) || strings.TrimSpace(plan.BaseURL) == "") {
+			return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported kind %q", ErrInvalidSubscription, plan.ID, plan.Kind)
+		}
 	}
 	plan.Name = strings.TrimSpace(plan.Name)
 	if plan.Name == "" {
@@ -194,11 +259,38 @@ func (p SubscriptionPlan) normalized() (SubscriptionPlan, error) {
 	}
 	plan.APIKey = strings.TrimSpace(plan.APIKey)
 	plan.AccessToken = strings.TrimSpace(plan.AccessToken)
+	plan.Protocol = strings.TrimSpace(plan.Protocol)
+	plan.ReasoningField = strings.TrimSpace(plan.ReasoningField)
+
+	plan.AuthPolicy = CatalogAuthPolicy(strings.ToLower(strings.TrimSpace(string(plan.AuthPolicy))))
+	if plan.AuthPolicy == "" && listed {
+		plan.AuthPolicy = provider.AuthPolicy
+	}
+	switch plan.AuthPolicy {
+	case "", CatalogAuthDirectKey, CatalogAuthOAuthDirectAndACP, CatalogAuthACPOnly:
+	default:
+		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported auth policy %q", ErrInvalidSubscription, plan.ID, plan.AuthPolicy)
+	}
+	if err := plan.directClientError(); err != nil {
+		return SubscriptionPlan{}, err
+	}
+
 	if plan.WireProtocol == "" {
-		plan.WireProtocol = plan.Kind.wireProtocol()
+		switch {
+		case plan.Protocol != "":
+			protocol, ok := parsePlanProtocol(plan.Protocol)
+			if !ok {
+				return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported wire protocol %q", ErrInvalidSubscription, plan.ID, plan.Protocol)
+			}
+			plan.WireProtocol = protocol
+		case listed && provider.WireProtocol != "":
+			plan.WireProtocol = Provider(provider.WireProtocol)
+		default:
+			plan.WireProtocol = plan.Kind.wireProtocol()
+		}
 	}
 	switch plan.WireProtocol {
-	case ProviderOpenAI, ProviderAnthropic, ProviderGemini:
+	case ProviderOpenAI, ProviderOpenAIResponses, ProviderAnthropic, ProviderGemini:
 	default:
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported wire protocol %q", ErrInvalidSubscription, plan.ID, plan.WireProtocol)
 	}
@@ -206,28 +298,41 @@ func (p SubscriptionPlan) normalized() (SubscriptionPlan, error) {
 	if plan.BaseURL == "" {
 		plan.BaseURL = plan.Kind.baseURL()
 	}
+	if plan.BaseURL == "" && listed {
+		plan.BaseURL = provider.BaseURL
+	}
 	if plan.BaseURL == "" {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: base url is required for %s", ErrInvalidSubscription, plan.ID, plan.Kind)
 	}
 	if !isAbsoluteHTTPURL(plan.BaseURL) {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: base url %q must be an absolute http(s) url", ErrInvalidSubscription, plan.ID, plan.BaseURL)
 	}
-	if plan.credential() == "" && plan.Kind != SubscriptionCustom {
+	if plan.credential() == "" && plan.Kind != SubscriptionCustom && plan.TokenSource == nil {
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: apiKey or accessToken is required for %s", ErrInvalidSubscription, plan.ID, plan.Kind)
 	}
 	plan.AuthType = parseSubscriptionAuthType(string(plan.AuthType))
 	switch plan.AuthType {
 	case "":
-		plan.AuthType = inferSubscriptionAuthType(plan.Kind, plan.APIKey, plan.AccessToken)
+		if listed && provider.AuthType != "" {
+			plan.AuthType = SubscriptionAuthType(provider.AuthType)
+		} else {
+			plan.AuthType = inferSubscriptionAuthType(plan.Kind, plan.APIKey, plan.AccessToken)
+		}
 	case AuthTypeSubscription, AuthTypeAPIKey:
 	default:
 		return SubscriptionPlan{}, fmt.Errorf("%w: plan %q: unsupported auth type %q", ErrInvalidSubscription, plan.ID, plan.AuthType)
 	}
 	plan.DefaultModel = strings.TrimSpace(plan.DefaultModel)
 
-	models := make([]ModelDescriptor, 0, len(plan.Models))
-	seen := make(map[string]struct{}, len(plan.Models))
-	for _, model := range plan.Models {
+	declared := plan.Models
+	if len(declared) == 0 && listed {
+		// A plan that declares no model of its own offers what the catalog
+		// publishes for its provider.
+		declared = catalogModelDescriptors(provider)
+	}
+	models := make([]ModelDescriptor, 0, len(declared))
+	seen := make(map[string]struct{}, len(declared))
+	for _, model := range declared {
 		descriptor, err := plan.normalizeModel(model)
 		if err != nil {
 			return SubscriptionPlan{}, err
@@ -284,6 +389,55 @@ func (p SubscriptionPlan) credential() string {
 	return p.AccessToken
 }
 
+// directClientError reports whether the plan may build a direct client. A plan
+// whose credential belongs to an ACP only subscription is refused: its vendor
+// does not allow a third party client to call the models, so the only correct
+// destination for that credential is an ACP session.
+func (p SubscriptionPlan) directClientError() error {
+	if p.AuthPolicy == CatalogAuthACPOnly {
+		return fmt.Errorf("%w: plan %q (%s) may only be used through an ACP session", ErrACPOnlySubscription, p.ID, p.Kind)
+	}
+	return nil
+}
+
+// parsePlanProtocol maps a plan level protocol override, including the aliases
+// people write for it, onto a Provider. The bool reports whether raw was
+// recognised.
+func parsePlanProtocol(raw string) (Provider, bool) {
+	switch normalizeKey(raw) {
+	case "openai", "openaicompatible", "openaichat", "chat", "completions", "chatcompletions":
+		return ProviderOpenAI, true
+	case "openairesponses", "responses", "responsesapi":
+		return ProviderOpenAIResponses, true
+	case "anthropic", "claude", "messages", "anthropicmessages":
+		return ProviderAnthropic, true
+	case "gemini", "google", "googlegemini", "generatecontent":
+		return ProviderGemini, true
+	default:
+		return "", false
+	}
+}
+
+// catalogModelDescriptors lists the models a Models.dev provider publishes as
+// plan descriptors. The protocol, kind and plan identity are filled in by
+// normalization, which owns them.
+func catalogModelDescriptors(provider CatalogProvider) []ModelDescriptor {
+	descriptors := make([]ModelDescriptor, 0, len(provider.Models))
+	for _, model := range provider.Models {
+		id := strings.TrimSpace(model.ID)
+		if id == "" {
+			continue
+		}
+		descriptors = append(descriptors, ModelDescriptor{
+			ID:               id,
+			DisplayName:      strings.TrimSpace(model.Name),
+			ContextWindow:    model.ContextWindow,
+			SupportsThinking: model.SupportsThinking,
+		})
+	}
+	return descriptors
+}
+
 // valid reports whether k is a supported subscription kind.
 func (k SubscriptionKind) valid() bool {
 	switch k {
@@ -303,6 +457,11 @@ func (k SubscriptionKind) wireProtocol() Provider {
 		return ProviderAnthropic
 	case SubscriptionGemini:
 		return ProviderGemini
+	case SubscriptionOpenKodo:
+		// OpenKodo recommends the Responses API, which is the protocol its
+		// vendor profile pins. A plan that prefers chat completions or the
+		// Anthropic messages protocol says so through Protocol.
+		return defaultOpenKodoProtocol.Provider()
 	default:
 		return ProviderOpenAI
 	}
@@ -366,11 +525,44 @@ func cloneHeader(h http.Header) http.Header {
 type SubscriptionCatalog struct {
 	mu    sync.RWMutex
 	plans map[string]SubscriptionPlan
+	// modelsDev is the Models.dev catalog the catalog resolves the provider
+	// kinds the built-in vocabulary does not know against. Nil uses the
+	// built-in DefaultModelsDevSeed.
+	modelsDev *ModelsDevCatalog
 }
 
 // NewSubscriptionCatalog returns an empty catalog.
 func NewSubscriptionCatalog() *SubscriptionCatalog {
 	return &SubscriptionCatalog{plans: map[string]SubscriptionPlan{}}
+}
+
+// SetModelsDevCatalog installs the Models.dev catalog the subscription catalog
+// resolves a provider kind against, so an imported groq or
+// alibaba-coding-plan plan picks up the endpoint, protocol, credential
+// classification and models that catalog publishes. A nil catalog restores the
+// built-in DefaultModelsDevSeed. It is safe to call while other goroutines read
+// or write plans.
+func (c *SubscriptionCatalog) SetModelsDevCatalog(providers *ModelsDevCatalog) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.modelsDev = providers
+}
+
+// modelsDevCatalog returns the Models.dev catalog the catalog resolves provider
+// kinds against.
+func (c *SubscriptionCatalog) modelsDevCatalog() *ModelsDevCatalog {
+	if c == nil {
+		return defaultModelsDevSeedCatalog()
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.modelsDev != nil {
+		return c.modelsDev
+	}
+	return defaultModelsDevSeedCatalog()
 }
 
 // Upsert validates plan and stores it under its ID, replacing a previous plan
@@ -379,7 +571,7 @@ func (c *SubscriptionCatalog) Upsert(plan SubscriptionPlan) error {
 	if c == nil {
 		return fmt.Errorf("%w: catalog is nil", ErrInvalidSubscription)
 	}
-	normalized, err := plan.normalized()
+	normalized, err := plan.normalizedWith(c.modelsDevCatalog())
 	if err != nil {
 		return err
 	}
@@ -493,6 +685,9 @@ func (c *SubscriptionCatalog) ResolveModel(modelID string) (ModelDescriptor, Opt
 			if model.ID != id {
 				continue
 			}
+			if err := plan.directClientError(); err != nil {
+				return ModelDescriptor{}, Options{}, err
+			}
 			return model, plan.options(), nil
 		}
 	}
@@ -503,6 +698,9 @@ func (c *SubscriptionCatalog) ResolveModel(modelID string) (ModelDescriptor, Opt
 				if model.ID != rest {
 					continue
 				}
+				if err := plan.directClientError(); err != nil {
+					return ModelDescriptor{}, Options{}, err
+				}
 				return model, plan.options(), nil
 			}
 		}
@@ -511,7 +709,8 @@ func (c *SubscriptionCatalog) ResolveModel(modelID string) (ModelDescriptor, Opt
 }
 
 // ClientForModel resolves modelID and builds a client for it. A nil httpClient
-// uses the default transport.
+// uses the default transport. The ACP only guard of ResolveModel runs first, so
+// a plan that may only be used through an ACP session never reaches a client.
 func (c *SubscriptionCatalog) ClientForModel(modelID string, httpClient *http.Client) (Client, ModelDescriptor, error) {
 	model, opts, err := c.ResolveModel(modelID)
 	if err != nil {
@@ -551,9 +750,10 @@ func (c *SubscriptionCatalog) ImportJSON(raw []byte) ([]SubscriptionPlan, error)
 		return nil, fmt.Errorf("%w: document declares no subscriptions", ErrInvalidSubscription)
 	}
 
+	providers := c.modelsDevCatalog()
 	imported := make([]SubscriptionPlan, 0, len(plans))
 	for _, plan := range plans {
-		normalized, err := plan.normalized()
+		normalized, err := plan.normalizedWith(providers)
 		if err != nil {
 			return nil, err
 		}
@@ -620,12 +820,34 @@ func (c *SubscriptionCatalog) DiscoverModels(ctx context.Context, planID string,
 }
 
 // options builds the client options of the plan.
+//
+// The plan's credential becomes the API key of the client, a TokenSource, when
+// the plan carries one, is handed to the client so every request picks up a
+// refreshed access token, and the reasoning compatibility hint travels with the
+// options so the adapter reads the reasoning delta the vendor streams. A
+// Command Code plan with ZDR enabled also sends the zero data retention marker
+// with every request.
 func (p SubscriptionPlan) options() Options {
+	headers := cloneHeader(p.ExtraHeaders)
+	if p.Kind == SubscriptionCommandCode && p.ZDR {
+		// CommandCodeHeaders builds the marker header from the vendor profile,
+		// so the header name and value stay defined in one place.
+		if headers == nil {
+			headers = http.Header{}
+		}
+		for name, values := range CommandCodeHeaders(CommandCodeOptions{ZDR: true}) {
+			for _, value := range values {
+				headers.Set(name, value)
+			}
+		}
+	}
 	return Options{
-		Provider: p.WireProtocol,
-		BaseURL:  p.BaseURL,
-		APIKey:   p.credential(),
-		Headers:  cloneHeader(p.ExtraHeaders),
+		Provider:       p.WireProtocol,
+		BaseURL:        p.BaseURL,
+		APIKey:         p.credential(),
+		Headers:        headers,
+		ReasoningField: p.ReasoningField,
+		TokenSource:    p.TokenSource,
 	}
 }
 
@@ -650,6 +872,17 @@ func mergeDiscoveredModels(plan SubscriptionPlan, discovered []ModelDescriptor) 
 	}
 	for _, found := range discovered {
 		descriptor := found
+		// A scheme subscription knows its own model metadata, so a discovered
+		// entry is filled in from the vendor profile before the plan fields are
+		// applied: the display name, context window and reasoning support the
+		// endpoint did not advertise come from the profile, while the plan keeps
+		// ownership of the kind, protocol and auth type.
+		switch plan.Kind {
+		case SubscriptionCommandCode:
+			descriptor = EnrichCommandCodeModel(descriptor)
+		case SubscriptionOpenKodo:
+			descriptor = EnrichOpenKodoModel(descriptor)
+		}
 		descriptor.PlanID = plan.ID
 		descriptor.PlanName = plan.Name
 		descriptor.Kind = plan.Kind
@@ -935,6 +1168,14 @@ func parseSubscriptionKind(value string) SubscriptionKind {
 	case "openkodo":
 		return SubscriptionOpenKodo
 	}
+	// A value the vocabulary does not know is kept as the provider slug it
+	// already is, so a provider the Models.dev catalog publishes
+	// (alibaba-coding-plan, openai-codex, groq) stays addressable. A value that
+	// is not a slug keeps the separator free spelling the aliases above use.
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	if isValidProviderSlug(trimmed) {
+		return SubscriptionKind(trimmed)
+	}
 	return SubscriptionKind(normalized)
 }
 
@@ -970,6 +1211,8 @@ func parseWireProtocol(value string) Provider {
 		return ""
 	case "openai", "openaicompatible", "chatcompletions":
 		return ProviderOpenAI
+	case "openairesponses", "responses", "responsesapi":
+		return ProviderOpenAIResponses
 	case "anthropic", "claude", "messages":
 		return ProviderAnthropic
 	case "gemini", "google", "googlegemini":
