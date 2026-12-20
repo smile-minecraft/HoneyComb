@@ -59,6 +59,15 @@ const DefaultPendingRequestTTL = 5 * time.Minute
 // reaches the session that recorded its outcome.
 const DefaultMaxClosedArtifactIndex = 1024
 
+// MaxResolvedFormKeys caps how many single-use form decisions one artifact
+// remembers. A decided form stays decided for the whole life of its artifact -
+// it is not reclaimed when the tree stops carrying the form - so the set is
+// bounded: once the cap is reached the oldest decision is dropped.
+const MaxResolvedFormKeys = 64
+
+// maxIndexConflicts caps how many skipped index conflicts a Runtime remembers.
+const maxIndexConflicts = 64
+
 // Publisher receives the GenUI transport events the runtime emits. T2B wires
 // the gateway event source behind it; tests inject a recording double.
 //
@@ -237,7 +246,29 @@ type artifactEntry struct {
 	artifact  protocol.UIArtifact
 	expiresAt time.Time
 	useSeq    int64
-	resolved  map[string]bool
+	// resolved holds the single-use form keys this artifact has already
+	// decided. The set does not shrink with the tree: a form that was
+	// submitted stays submitted for as long as the artifact lives.
+	resolved map[string]bool
+	// resolvedOrder keeps those keys in the order they were first decided, so
+	// the bounded set always drops the oldest key first.
+	resolvedOrder []string
+}
+
+// rememberResolvedFormKey records one decided single-use form key and keeps the
+// set under MaxResolvedFormKeys.
+func (e *artifactEntry) rememberResolvedFormKey(key string) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	if e.resolved == nil {
+		e.resolved = make(map[string]bool)
+	}
+	if !e.resolved[key] {
+		e.resolved[key] = true
+		e.resolvedOrder = append(e.resolvedOrder, key)
+	}
+	e.resolved, e.resolvedOrder = trimResolvedFormKeys(e.resolved, e.resolvedOrder)
 }
 
 // processedEntry is the in-memory form of one ProcessedRequest. A pending
@@ -263,6 +294,10 @@ type sessionState struct {
 	// already decided, so an approval re-rendered under a new nodeId can never
 	// be decided a second time.
 	decidedApprovals map[string]bool
+	// quarantined holds the stored records skipped as ownership conflicts
+	// when the document was loaded. They are written back unchanged on every
+	// save, so a conflict never deletes the only copy of an artifact.
+	quarantined []ArtifactRecord
 }
 
 // Runtime is the GenUI host state machine: one process-wide instance owns the
@@ -299,6 +334,38 @@ type Runtime struct {
 	// maxSessionArtifacts caps the non-ephemeral artifacts one session holds.
 	maxSessionArtifacts int
 	indexLoaded         bool
+	// indexConflicts records the artifacts a session load skipped because the
+	// ownership index files them under another session, so an inconsistency is
+	// visible instead of silently breaking a session.
+	indexConflicts []IndexConflict
+}
+
+// IndexConflict is one artifact a session document holds while the ownership
+// index files it under another session. The runtime skips such an artifact when
+// it loads that session rather than failing the whole document.
+type IndexConflict struct {
+	ArtifactID string
+	SessionID  string
+	Owner      string
+	Reason     string
+}
+
+// IndexConflicts returns the inconsistencies the runtime worked around while
+// loading session documents, oldest first.
+func (r *Runtime) IndexConflicts() []IndexConflict {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]IndexConflict(nil), r.indexConflicts...)
+}
+
+// recordIndexConflictLocked remembers one skipped artifact. The list is bounded
+// so a store that keeps producing the same inconsistency cannot grow it without
+// limit; the most recent conflicts are the ones kept.
+func (r *Runtime) recordIndexConflictLocked(conflict IndexConflict) {
+	r.indexConflicts = append(r.indexConflicts, conflict)
+	if len(r.indexConflicts) > maxIndexConflicts {
+		r.indexConflicts = append([]IndexConflict(nil), r.indexConflicts[len(r.indexConflicts)-maxIndexConflicts:]...)
+	}
 }
 
 // NewRuntime builds a Runtime over store. The store is required: artifacts and
@@ -328,6 +395,13 @@ func NewRuntime(store ArtifactStore, opts ...Option) (*Runtime, error) {
 		if err := opt(r); err != nil {
 			return nil, err
 		}
+	}
+	// The ownership index is loaded - and repaired - at startup rather than on
+	// first use: a crash between the session rename and the index rename is
+	// mended before the first request, and the repair reads the session
+	// documents exactly once.
+	if err := r.loadIndexLocked(context.Background()); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -420,15 +494,32 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		if err := artifact.Validate(); err != nil {
 			return nil, fmt.Errorf("genui: stored artifact %q is invalid: %w", artifact.ID, err)
 		}
-		// The message stays generic on purpose: an error surfaced to an agent
-		// must never name another session.
+		// A crash between the session rename and the index rename can leave an
+		// artifact id filed under another session, either in the document
+		// itself or in the ownership index. The conflicting artifact is skipped
+		// and recorded instead of failing the whole session, so the rest of the
+		// document and Snapshot keep working. The message stays generic on
+		// purpose: an error surfaced to an agent must never name another
+		// session.
 		if artifact.SessionID != sessionID {
-			return nil, fmt.Errorf("%w: stored artifact %q belongs to another session", ErrArtifactConflict, artifact.ID)
+			r.recordIndexConflictLocked(IndexConflict{
+				ArtifactID: artifact.ID,
+				SessionID:  sessionID,
+				Owner:      artifact.SessionID,
+				Reason:     "the stored artifact names another session",
+			})
+			st.quarantined = append(st.quarantined, rec)
+			continue
 		}
-		// The ownership index already names this session for the artifact it is
-		// loading; only a different owner is a conflict.
 		if owner, ok := r.artifactSession[artifact.ID]; ok && owner != sessionID {
-			return nil, fmt.Errorf("%w: artifact %q is already open in another session", ErrArtifactConflict, artifact.ID)
+			r.recordIndexConflictLocked(IndexConflict{
+				ArtifactID: artifact.ID,
+				SessionID:  sessionID,
+				Owner:      owner,
+				Reason:     "the ownership index files the artifact under another session",
+			})
+			st.quarantined = append(st.quarantined, rec)
+			continue
 		}
 		entry := &artifactEntry{artifact: artifact, useSeq: rec.UseSeq, resolved: make(map[string]bool, len(rec.ResolvedNodeIDs))}
 		if rec.ExpiresAt != nil {
@@ -436,10 +527,8 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		} else if artifact.SurfaceKind == protocol.UISurfaceEphemeralSurface && artifact.TTLSeconds > 0 {
 			entry.expiresAt = artifact.UpdatedAt.Add(time.Duration(artifact.TTLSeconds) * time.Second)
 		}
-		for _, nodeID := range rec.ResolvedNodeIDs {
-			if strings.TrimSpace(nodeID) != "" {
-				entry.resolved[nodeID] = true
-			}
+		for _, key := range rec.ResolvedNodeIDs {
+			entry.rememberResolvedFormKey(key)
 		}
 		st.entries[artifact.ID] = entry
 		r.artifactSession[artifact.ID] = sessionID
@@ -496,6 +585,14 @@ func (r *Runtime) saveSessionLocked(ctx context.Context, st *sessionState) error
 			}
 			sort.Strings(nodeIDs)
 			rec.ResolvedNodeIDs = nodeIDs
+		}
+		record.Artifacts = append(record.Artifacts, rec)
+	}
+	// A quarantined record keeps its id out of this session's live entries;
+	// one whose id this session has since taken over is superseded.
+	for _, rec := range st.quarantined {
+		if _, live := st.entries[rec.Artifact.ID]; live {
+			continue
 		}
 		record.Artifacts = append(record.Artifacts, rec)
 	}
@@ -673,8 +770,70 @@ func (r *Runtime) loadIndexLocked(ctx context.Context) error {
 		r.closedSession[closed.ArtifactID] = closed.SessionID
 		r.closedOrder = append(r.closedOrder, closed.ArtifactID)
 	}
+	repaired, err := r.repairIndexLocked(ctx)
+	if err != nil {
+		return err
+	}
 	r.indexLoaded = true
-	return nil
+	if !repaired {
+		return nil
+	}
+	// The repaired index is written straight away, so the next boot finds the
+	// owners it was missing and no request ever sees the half-repaired state.
+	return r.saveIndexLocked(ctx)
+}
+
+// repairIndexLocked files every artifact a session document holds under the
+// session that holds it, for the artifact ids the ownership index has no owner
+// for. That is the crash window between the session rename and the index
+// rename: the artifact is durable in its session document while the index still
+// knows nothing about it, which would let another session render the same id
+// and create a second owner.
+//
+// The session documents are read for this once, at startup, and never again: a
+// lookup still opens only the one session the index names. Sessions are visited
+// in sorted order so the repair is deterministic when two documents carry the
+// same artifact id, and a document that cannot be read is skipped - it reports
+// its own error when that session is actually used.
+func (r *Runtime) repairIndexLocked(ctx context.Context) (bool, error) {
+	sessionIDs, err := r.store.ListSessions(ctx)
+	if err != nil {
+		return false, err
+	}
+	sort.Strings(sessionIDs)
+	repaired := false
+	for _, sessionID := range sessionIDs {
+		if strings.TrimSpace(sessionID) == "" {
+			continue
+		}
+		record, err := r.store.LoadSession(ctx, sessionID)
+		if err != nil {
+			continue
+		}
+		for _, rec := range record.Artifacts {
+			artifactID := strings.TrimSpace(rec.Artifact.ID)
+			if artifactID == "" {
+				continue
+			}
+			if _, ok := r.artifactSession[artifactID]; ok {
+				continue
+			}
+			// A retired id stays retired: the closed half of the index already
+			// names the session that recorded its outcome.
+			if _, ok := r.closedSession[artifactID]; ok {
+				continue
+			}
+			// Use the rule loadSessionLocked applies: a record that names
+			// another session is never filed under this document, or the
+			// artifact would be skipped by both sessions and become unreachable.
+			if rec.Artifact.SessionID != sessionID {
+				continue
+			}
+			r.artifactSession[artifactID] = sessionID
+			repaired = true
+		}
+	}
+	return repaired, nil
 }
 
 // saveIndexLocked persists the ownership index. The session document is always
@@ -759,6 +918,12 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// The ownership index is consulted before a new artifact id is accepted, so
+	// an id the index files under another session - including one the startup
+	// repair recovered from a session document - can never gain a second owner.
+	if err := r.loadIndexLocked(ctx); err != nil {
+		return protocol.UIArtifact{}, err
+	}
 	now := r.nowTime()
 	if err := r.sweepLoadedLocked(ctx, now); err != nil {
 		return protocol.UIArtifact{}, err
@@ -822,7 +987,7 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 
 	entry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked(), resolved: make(map[string]bool)}
 	if existing != nil {
-		entry.resolved = inheritResolved(existing.resolved, next.Tree)
+		entry.resolved, entry.resolvedOrder = inheritResolved(existing.resolved, existing.resolvedOrder)
 	}
 	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface && next.TTLSeconds > 0 {
 		entry.expiresAt = next.UpdatedAt.Add(time.Duration(next.TTLSeconds) * time.Second)
@@ -875,33 +1040,61 @@ func (r *Runtime) checkSessionArtifactLimitLocked(st *sessionState) error {
 	return nil
 }
 
-// inheritResolved carries the single-use form records of a previous tree over
-// to a new one. A record survives only while the form still exists with the
-// same identity - its node id plus the optional formId prop - so replacing the
-// node or giving it a new formId starts a fresh form.
+// inheritResolved hands the single-use form decisions of an artifact to its
+// replacement version. A decision is kept whether or not the new tree still
+// carries the form: dropping it when the agent re-renders the artifact without
+// the form would make the form submittable a second time as soon as it comes
+// back, and a client resending the old form identity under a new requestId
+// would route the submission again instead of being answered already_resolved.
+//
+// A form identity is its node id plus the optional formId prop, so a tree that
+// gives the form a new formId is a fresh, submittable form: its key is not in
+// the set. A new node id is a new form for the same reason.
 //
 // Approvals are not tracked here at all: a decision is recorded by approvalId
 // in the session's decided set, so an approval that comes back under the same
 // node id with a new approvalId is a new approval, while the old approvalId can
 // never be reopened.
-func inheritResolved(prev map[string]bool, nextTree protocol.DeclarativeUINode) map[string]bool {
-	out := make(map[string]bool)
+//
+// The set only ever grows, so it is bounded: trimResolvedFormKeys drops the
+// oldest decision once MaxResolvedFormKeys are recorded.
+func inheritResolved(prev map[string]bool, order []string) (map[string]bool, []string) {
+	out := make(map[string]bool, len(prev))
 	if len(prev) == 0 {
-		return out
+		return out, nil
 	}
-	var walk func(node *protocol.DeclarativeUINode)
-	walk = func(node *protocol.DeclarativeUINode) {
-		if node.Type == protocol.UINodeForm && formIsSingleUse(node) {
-			if key := formResolvedKey(node); prev[key] {
-				out[key] = true
-			}
+	next := make([]string, 0, len(prev))
+	for _, key := range order {
+		if !prev[key] || out[key] {
+			continue
 		}
-		for i := range node.Children {
-			walk(&node.Children[i])
+		out[key] = true
+		next = append(next, key)
+	}
+	// A record written before the order was kept still carries its decisions:
+	// the remaining keys join in a deterministic order.
+	rest := make([]string, 0, len(prev)-len(next))
+	for key := range prev {
+		if !out[key] {
+			rest = append(rest, key)
 		}
 	}
-	walk(&nextTree)
-	return out
+	sort.Strings(rest)
+	for _, key := range rest {
+		out[key] = true
+		next = append(next, key)
+	}
+	return trimResolvedFormKeys(out, next)
+}
+
+// trimResolvedFormKeys bounds the recorded single-use form decisions by
+// dropping the oldest key first. It never aliases the caller's slice.
+func trimResolvedFormKeys(keys map[string]bool, order []string) (map[string]bool, []string) {
+	for len(order) > MaxResolvedFormKeys {
+		delete(keys, order[0])
+		order = order[1:]
+	}
+	return keys, append([]string(nil), order...)
 }
 
 // evictEphemeralLocked enforces the per-session ephemeral surface cap by
@@ -1007,7 +1200,8 @@ func (r *Runtime) Patch(ctx context.Context, req PatchRequest) (protocol.UIArtif
 	if err := payload.Validate(); err != nil {
 		return protocol.UIArtifact{}, fmt.Errorf("%w: genui.artifact.patched payload: %w", ErrInvalidArtifact, err)
 	}
-	newEntry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked(), resolved: inheritResolved(entry.resolved, next.Tree)}
+	newEntry := &artifactEntry{artifact: next, useSeq: r.nextUseSeqLocked()}
+	newEntry.resolved, newEntry.resolvedOrder = inheritResolved(entry.resolved, entry.resolvedOrder)
 	if next.SurfaceKind == protocol.UISurfaceEphemeralSurface && next.TTLSeconds > 0 {
 		newEntry.expiresAt = next.UpdatedAt.Add(time.Duration(next.TTLSeconds) * time.Second)
 	}

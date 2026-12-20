@@ -626,12 +626,13 @@ func (r *Runtime) applyDecisionLocked(
 	nextArtifact := cloneArtifact(artifact)
 	nextEntry := *entry
 	nextEntry.resolved = make(map[string]bool, len(entry.resolved)+1)
+	nextEntry.resolvedOrder = append([]string(nil), entry.resolvedOrder...)
 	for key := range entry.resolved {
 		nextEntry.resolved[key] = true
 	}
 	if class.outcome == "" {
 		if node, ok := protocol.FindUINode(&artifact.Tree, event.NodeID); ok {
-			nextEntry.resolved[formResolvedKey(node)] = true
+			nextEntry.rememberResolvedFormKey(formResolvedKey(node))
 		}
 	}
 	nextEntry.useSeq = r.nextUseSeqLocked()
