@@ -1,6 +1,7 @@
 // Package protocol defines the zero-dependency v0.1 contracts shared by every
 // HoneyComb module: domain records, event envelopes, telemetry records,
-// capability snapshots, theme palettes, and declarative plugin manifests.
+// capability snapshots, theme palettes, declarative plugin manifests, and the
+// unified GenUI and Intellect UI contracts.
 //
 // The package carries data contracts and validation rules only. It contains no
 // storage, no network I/O, no subprocess management, and no rendering logic,

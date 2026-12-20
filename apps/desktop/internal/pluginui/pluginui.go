@@ -32,6 +32,8 @@ const (
 	TokenSignalRed    = "signalRed"
 	TokenStatusOK     = "statusSuccess"
 	TokenStatusReview = "statusReview"
+	TokenTrackBg      = "trackBg"
+	TokenTrackFill    = "trackFill"
 )
 
 // MaxTextLength bounds every plugin supplied string so a tree cannot exhaust
@@ -201,6 +203,31 @@ type Props struct {
 	AssetPath      string     `json:"assetPath,omitempty"`
 	WebviewPreview string     `json:"webviewPreview,omitempty"`
 	Token          string     `json:"token,omitempty"`
+
+	// The GenUI primitives share their prop contract with pkg/protocol, so the
+	// typed fields below mirror MarkdownProps, CalloutProps, MetricProps,
+	// ProgressProps, DiffViewProps, ApprovalProps and TabsProps.
+	Content         string                  `json:"content,omitempty"`
+	Title           string                  `json:"title,omitempty"`
+	Label           string                  `json:"label,omitempty"`
+	Value           string                  `json:"value,omitempty"`
+	Unit            string                  `json:"unit,omitempty"`
+	Delta           string                  `json:"delta,omitempty"`
+	Trend           protocol.UIMetricTrend  `json:"trend,omitempty"`
+	Percent         float64                 `json:"percent,omitempty"`
+	Markers         []float64               `json:"markers,omitempty"`
+	Path            string                  `json:"path,omitempty"`
+	OldText         string                  `json:"oldText,omitempty"`
+	NewText         string                  `json:"newText,omitempty"`
+	Layout          protocol.UIDiffLayout   `json:"layout,omitempty"`
+	ApprovalID      string                  `json:"approvalId,omitempty"`
+	Risk            protocol.ApprovalRisk   `json:"risk,omitempty"`
+	Status          protocol.ApprovalStatus `json:"status,omitempty"`
+	Summary         string                  `json:"summary,omitempty"`
+	ApproveActionID string                  `json:"approveActionId,omitempty"`
+	RejectActionID  string                  `json:"rejectActionId,omitempty"`
+	ActiveIndex     int                     `json:"activeIndex,omitempty"`
+	Labels          []string                `json:"labels,omitempty"`
 }
 
 // Node is one rendered, theme-resolved node.
