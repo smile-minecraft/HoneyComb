@@ -167,7 +167,7 @@ func ApplyUIPatch(root DeclarativeUINode, patch UIPatch) (DeclarativeUINode, err
 func applyUIPatchOperation(tree *DeclarativeUINode, op UIPatchOperation) error {
 	switch op.Op {
 	case UIPatchOpInsert:
-		parent, ok := findUINode(tree, op.ParentID)
+		parent, ok := FindUINode(tree, op.ParentID)
 		if !ok {
 			return fmt.Errorf("no node with id %q", op.ParentID)
 		}
@@ -183,7 +183,7 @@ func applyUIPatchOperation(tree *DeclarativeUINode, op UIPatchOperation) error {
 		copy(parent.Children[index+1:], parent.Children[index:])
 		parent.Children[index] = op.Node.Clone()
 	case UIPatchOpReplace:
-		target, ok := findUINode(tree, op.NodeID)
+		target, ok := FindUINode(tree, op.NodeID)
 		if !ok {
 			return fmt.Errorf("no node with id %q", op.NodeID)
 		}
@@ -198,13 +198,13 @@ func applyUIPatchOperation(tree *DeclarativeUINode, op UIPatchOperation) error {
 		}
 		parent.Children = append(parent.Children[:index], parent.Children[index+1:]...)
 	case UIPatchOpSetText:
-		target, ok := findUINode(tree, op.NodeID)
+		target, ok := FindUINode(tree, op.NodeID)
 		if !ok {
 			return fmt.Errorf("no node with id %q", op.NodeID)
 		}
 		target.Text = *op.Text
 	case UIPatchOpSetProps:
-		target, ok := findUINode(tree, op.NodeID)
+		target, ok := FindUINode(tree, op.NodeID)
 		if !ok {
 			return fmt.Errorf("no node with id %q", op.NodeID)
 		}
@@ -214,7 +214,7 @@ func applyUIPatchOperation(tree *DeclarativeUINode, op UIPatchOperation) error {
 		}
 		target.Props = append(json.RawMessage(nil), op.Props...)
 	case UIPatchOpSetAction:
-		target, ok := findUINode(tree, op.NodeID)
+		target, ok := FindUINode(tree, op.NodeID)
 		if !ok {
 			return fmt.Errorf("no node with id %q", op.NodeID)
 		}
@@ -225,14 +225,18 @@ func applyUIPatchOperation(tree *DeclarativeUINode, op UIPatchOperation) error {
 	return nil
 }
 
-// findUINode returns the node with the given id, or false when the tree carries
-// no such node.
-func findUINode(root *DeclarativeUINode, id string) (*DeclarativeUINode, bool) {
+// FindUINode returns the node with the given id and whether the tree carries
+// it. A nil root carries no node. The lookup is a depth first scan of the tree,
+// so callers must treat the result as a view into the tree they passed in.
+func FindUINode(root *DeclarativeUINode, id string) (*DeclarativeUINode, bool) {
+	if root == nil {
+		return nil, false
+	}
 	if root.ID == id {
 		return root, true
 	}
 	for i := range root.Children {
-		if found, ok := findUINode(&root.Children[i], id); ok {
+		if found, ok := FindUINode(&root.Children[i], id); ok {
 			return found, true
 		}
 	}

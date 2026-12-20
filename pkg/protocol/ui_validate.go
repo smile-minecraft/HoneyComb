@@ -38,7 +38,9 @@ var forbiddenUIMarkupMarkers = []string{
 }
 
 // uiInlineEventHandlerPattern matches an inline event handler such as onclick=.
-var uiInlineEventHandlerPattern = regexp.MustCompile("(?i)on[a-z]+[[:space:]]*=")
+// The handler name must start a word: a word such as condition= carries the
+// letters "on" inside it and is ordinary text, not a handler.
+var uiInlineEventHandlerPattern = regexp.MustCompile("(?i)(?:^|[^a-z])on[a-z]+[[:space:]]*=")
 
 // uiAssetPropKeys are the prop names that carry a plugin-relative asset path.
 var uiAssetPropKeys = map[string]struct{}{
@@ -102,7 +104,8 @@ func ContainsSystemEmoji(value string) bool {
 // ValidateUITree is the single source of truth for declarative UI safety. It
 // validates root and every node below it against the unified GenUI contract:
 //
-//   - node ids are required and unique inside the tree
+//   - node ids carry at most MaxUINodeIDBytes bytes, follow the strict text
+//     rules and are unique inside the tree
 //   - depth is capped at MaxUITreeDepth, node count at MaxUITreeNodes and the
 //     summed text and props size at MaxUITreeBytes
 //   - visible text and ordinary props reject control characters, system emoji,
@@ -184,6 +187,10 @@ func (c *uiTreeValidator) node(n *DeclarativeUINode, path string, depth int) {
 	}
 	if id := strings.TrimSpace(n.ID); id == "" {
 		c.add(path+".id", "is required")
+	} else if len(n.ID) > MaxUINodeIDBytes {
+		c.add(path+".id", fmt.Sprintf("is longer than %d bytes", MaxUINodeIDBytes))
+	} else if err := strictTextError(n.ID); err != nil {
+		c.add(path+".id", err.Error())
 	} else if first, taken := c.ids[n.ID]; taken {
 		c.add(path+".id", fmt.Sprintf("duplicates the node id of %s (got %q)", first, n.ID))
 	} else {
@@ -257,14 +264,16 @@ func (c *uiTreeValidator) propObject(nodeType UINodeType, bag map[string]json.Ra
 			c.add(path+"."+key, "inline event handlers are not part of the declarative schema")
 			continue
 		}
-		c.propValue(nodeType, lowered, bag[key], path+"."+key, topLevel)
+		c.propValue(nodeType, lowered, bag[key], path+"."+key, topLevel, 0)
 	}
 }
 
 // propValue screens one prop value. Strings follow the split text rules,
 // objects recurse, and arrays screen every element with the rules of the key
-// they belong to.
-func (c *uiTreeValidator) propValue(nodeType UINodeType, key string, raw json.RawMessage, path string, topLevel bool) {
+// they belong to. arrayDepth counts the arrays enclosing the value, so only the
+// elements of a single top level array keep the literal identity of a code or
+// diff prop: anything nested deeper is plain data again.
+func (c *uiTreeValidator) propValue(nodeType UINodeType, key string, raw json.RawMessage, path string, topLevel bool, arrayDepth int) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return
@@ -276,7 +285,7 @@ func (c *uiTreeValidator) propValue(nodeType UINodeType, key string, raw json.Ra
 			c.add(path, "must be a valid JSON string")
 			return
 		}
-		c.propString(nodeType, key, value, path, topLevel)
+		c.propString(nodeType, key, value, path, topLevel, arrayDepth)
 	case '{':
 		var bag map[string]json.RawMessage
 		if err := json.Unmarshal(trimmed, &bag); err != nil {
@@ -290,26 +299,32 @@ func (c *uiTreeValidator) propValue(nodeType UINodeType, key string, raw json.Ra
 			c.add(path, "must be a JSON array")
 			return
 		}
+		nested := arrayDepth + 1
+		if nested > 2 {
+			nested = 2
+		}
 		for i, item := range items {
-			c.propValue(nodeType, key, item, fmt.Sprintf("%s[%d]", path, i), topLevel)
+			c.propValue(nodeType, key, item, fmt.Sprintf("%s[%d]", path, i), topLevel, nested)
 		}
 	default:
 		// Numbers, booleans and null carry no renderable text.
 	}
 }
 
-// propString applies the split text rules to one string prop value.
-func (c *uiTreeValidator) propString(nodeType UINodeType, key, value, path string, topLevel bool) {
-	if topLevel && isUIAssetPropKey(key) {
+// propString applies the split text rules to one string prop value. Asset keys
+// are screened at every depth, so a nested asset path can never escape its root
+// either.
+func (c *uiTreeValidator) propString(nodeType UINodeType, key, value, path string, topLevel bool, arrayDepth int) {
+	if isUIAssetPropKey(key) {
 		if err := strictTextError(value); err != nil {
 			c.add(path, err.Error())
 		}
-		if err := assetPathError(value); err != nil {
+		if err := relativePathError(value); err != nil {
 			c.add(path, err.Error())
 		}
 		return
 	}
-	if topLevel && isUILiteralPropKey(nodeType, key) {
+	if topLevel && arrayDepth <= 1 && isUILiteralPropKey(nodeType, key) {
 		if len(value) > MaxUILiteralTextBytes {
 			c.add(path, fmt.Sprintf("is longer than %d bytes", MaxUILiteralTextBytes))
 			return
@@ -360,62 +375,81 @@ func isUILiteralPropKey(nodeType UINodeType, lowered string) bool {
 // markdown splits markdown prose into fenced code blocks, which stay literal,
 // and the prose around them, which follows the strict text rules.
 func (c *uiTreeValidator) markdown(value, path string) {
-	for _, segment := range splitMarkdownFences(value) {
+	for _, segment := range SplitMarkdownFences(value) {
 		label := "prose"
-		if segment.literal {
+		if segment.Literal {
 			label = "fence"
 		}
 		segmentPath := path + "." + label
-		if !segment.literal {
-			if err := strictTextError(segment.text); err != nil {
+		if !segment.Literal {
+			if err := strictTextError(segment.Text); err != nil {
 				c.add(segmentPath, err.Error())
 			}
 			continue
 		}
-		if len(segment.text) > MaxUILiteralTextBytes {
+		if len(segment.Text) > MaxUILiteralTextBytes {
 			c.add(segmentPath, fmt.Sprintf("is longer than %d bytes", MaxUILiteralTextBytes))
 			continue
 		}
-		if err := literalTextError(segment.text); err != nil {
+		if err := literalTextError(segment.Text); err != nil {
 			c.add(segmentPath, err.Error())
 		}
 	}
 }
 
-// markdownSegment is one slice of markdown that shares a screening rule.
-type markdownSegment struct {
-	literal bool
-	text    string
+// MarkdownSegment is one slice of a markdown document that shares a single
+// screening rule: a fenced code block keeps its literal content, the prose
+// around it follows the strict text rules.
+type MarkdownSegment struct {
+	// Literal reports whether the segment is the body of a fenced code block.
+	Literal bool
+	// Text holds the segment lines joined by a newline. The fence lines
+	// themselves never belong to a segment.
+	Text string
 }
 
-// splitMarkdownFences splits markdown into fenced code blocks and the prose
-// around them. A fence opens on a line whose first non-space characters are
-// three or more backticks and closes on a line holding at least as many
-// backticks and nothing else. Text after an unclosed fence stays literal until
-// the end of the document, which is how markdown renderers display it.
-func splitMarkdownFences(value string) []markdownSegment {
+// SplitMarkdownFences splits markdown into fenced code blocks and the prose
+// around them. Clients that render markdown use it as the single source of
+// truth for where literal code starts and ends, so the contract and every
+// renderer agree on what a fence is.
+//
+// The rules are the intersection of the renderers HoneyComb ships, so a
+// producer can never hide markup inside a block that one client would render as
+// prose:
+//
+//   - a fence opens on a line indented by at most three spaces, with no tab in
+//     the indentation, whose text starts with three or more backticks and may
+//     carry an info string such as the language name
+//   - a fence closes on the first following line whose trimmed text starts with
+//     three or more backticks, whatever the tick count and whatever follows the
+//     backticks; a closing line carrying an info string therefore still closes
+//     the block, and a longer fence does not swallow a shorter one
+//   - an unclosed fence keeps every remaining line of the document literal
+//
+// Only backtick fences are recognised. A tilde fence stays prose and is
+// therefore screened by the strict text rules.
+func SplitMarkdownFences(value string) []MarkdownSegment {
 	lines := strings.Split(value, "\n")
-	segments := make([]markdownSegment, 0, 3)
+	segments := make([]MarkdownSegment, 0, 3)
 	prose := make([]string, 0, len(lines))
 	code := make([]string, 0, len(lines))
-	fence := 0
+	open := false
 	emit := func(literal bool, buffer *[]string) {
 		if len(*buffer) == 0 {
 			return
 		}
-		segments = append(segments, markdownSegment{literal: literal, text: strings.Join(*buffer, "\n")})
+		segments = append(segments, MarkdownSegment{Literal: literal, Text: strings.Join(*buffer, "\n")})
 		*buffer = (*buffer)[:0]
 	}
 	for _, line := range lines {
-		ticks, bare := fenceRun(line)
 		switch {
-		case fence == 0 && ticks >= 3:
+		case !open && opensMarkdownFence(line):
 			emit(false, &prose)
-			fence = ticks
-		case fence > 0 && ticks >= fence && bare:
+			open = true
+		case open && closesMarkdownFence(line):
 			emit(true, &code)
-			fence = 0
-		case fence > 0:
+			open = false
+		case open:
 			code = append(code, line)
 		default:
 			prose = append(prose, line)
@@ -426,14 +460,25 @@ func splitMarkdownFences(value string) []markdownSegment {
 	return segments
 }
 
-// fenceRun returns how many backticks line starts with after its indentation and
-// whether the rest of the line holds nothing but whitespace.
-func fenceRun(line string) (ticks int, bare bool) {
-	trimmed := strings.TrimLeft(line, " \t")
-	for ticks < len(trimmed) && trimmed[ticks] == '`' {
-		ticks++
+// opensMarkdownFence reports whether line opens a fenced code block: at most
+// three leading spaces and then at least three backticks.
+func opensMarkdownFence(line string) bool {
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
 	}
-	return ticks, strings.TrimSpace(trimmed[ticks:]) == ""
+	if indent > 3 {
+		return false
+	}
+	return strings.HasPrefix(line[indent:], "```")
+}
+
+// closesMarkdownFence reports whether line closes a fenced code block. Every
+// shipped renderer closes on the first line whose trimmed text starts with
+// three backticks, so the contract closes there too instead of extending a
+// block past the point a client would start rendering prose again.
+func closesMarkdownFence(line string) bool {
+	return strings.HasPrefix(strings.TrimSpace(line), "```")
 }
 
 // typedProps validates the props contract of the seven GenUI primitives and
@@ -549,6 +594,14 @@ func hasUIPropKey(bag map[string]json.RawMessage, key string) bool {
 
 // strictTextError screens visible text: control characters, system emoji,
 // markup and script markers, and inline event handlers.
+//
+// Markers are searched twice: in the lowercased text and in the lowercased text
+// with every character up to and including a space removed, so a newline or a
+// tab can never split a forbidden scheme such as "javascript:" in half.
+//
+// The screen refuses markers only, so prose that merely looks like a tag stays
+// legal. A client must therefore still escape every string it renders instead
+// of relying on this check alone.
 func strictTextError(value string) error {
 	if err := controlCharacterError(value); err != nil {
 		return err
@@ -556,16 +609,35 @@ func strictTextError(value string) error {
 	if ContainsSystemEmoji(value) {
 		return errors.New("must not contain system emoji")
 	}
-	lowered := strings.ToLower(value)
-	for _, marker := range forbiddenUIMarkupMarkers {
-		if strings.Contains(lowered, marker) {
-			return fmt.Errorf("must not contain %q", marker)
+	for _, candidate := range []string{
+		strings.ToLower(value),
+		strings.ToLower(stripControlCharacters(value)),
+	} {
+		for _, marker := range forbiddenUIMarkupMarkers {
+			if strings.Contains(candidate, marker) {
+				return fmt.Errorf("must not contain %q", marker)
+			}
 		}
 	}
 	if uiInlineEventHandlerPattern.MatchString(value) {
 		return errors.New("must not contain an inline event handler")
 	}
 	return nil
+}
+
+// stripControlCharacters returns value without any character up to and
+// including a space, so control characters and whitespace can no longer hide a
+// forbidden marker.
+func stripControlCharacters(value string) string {
+	var b strings.Builder
+	b.Grow(len(value))
+	for _, r := range value {
+		if r <= 0x20 {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // literalTextError screens a literal code or diff section. Only the checks that
@@ -598,9 +670,12 @@ func controlCharacterError(value string) error {
 	return nil
 }
 
-// assetPathError rejects asset paths that would escape the directory they
-// resolve against. The check is purely lexical.
-func assetPathError(value string) error {
+// relativePathError rejects a path that would escape the directory it resolves
+// against or that names a URL, an absolute location or a drive. It serves both
+// plugin asset props and diffView paths, so a producer can never point a client
+// outside the tree it owns. The check is purely lexical: resolving symlinks
+// belongs to the host that owns the filesystem.
+func relativePathError(value string) error {
 	if strings.TrimSpace(value) == "" {
 		return errors.New("is required")
 	}

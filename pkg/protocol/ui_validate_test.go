@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -470,17 +471,272 @@ func TestValidateUITreeRejectsOversizedProps(t *testing.T) {
 
 func TestSplitMarkdownFences(t *testing.T) {
 	value := "# Title\n\n```go\nfunc main() {}\n```\n\ntail"
-	segments := splitMarkdownFences(value)
+	segments := SplitMarkdownFences(value)
 	if len(segments) != 3 {
 		t.Fatalf("got %d segments, want 3: %+v", len(segments), segments)
 	}
-	if segments[0].literal || !strings.Contains(segments[0].text, "# Title") {
+	if segments[0].Literal || !strings.Contains(segments[0].Text, "# Title") {
 		t.Fatalf("segments[0] = %+v, want strict prose", segments[0])
 	}
-	if !segments[1].literal || segments[1].text != "func main() {}" {
+	if !segments[1].Literal || segments[1].Text != "func main() {}" {
 		t.Fatalf("segments[1] = %+v, want the literal code block", segments[1])
 	}
-	if segments[2].literal {
+	if segments[2].Literal {
 		t.Fatalf("segments[2] = %+v, want strict prose", segments[2])
 	}
+}
+
+func TestSplitMarkdownFencesRendererAgreement(t *testing.T) {
+	cases := []struct {
+		name     string
+		value    string
+		literals []string
+	}{
+		{
+			name:  "longer fence closed by a shorter one",
+			value: "````\n```\n<script>alert(1)</script>",
+		},
+		{
+			name:  "closing fence carrying an info string",
+			value: "```\n```js\n<script>alert(1)</script>",
+		},
+		{
+			name:  "tilde fence stays prose",
+			value: "~~~\n<script>alert(1)</script>\n~~~",
+		},
+		{
+			name:     "indented fence stays open",
+			value:    "```\n   body\n```",
+			literals: []string{"   body"},
+		},
+		{
+			name:     "unclosed fence keeps the rest literal",
+			value:    "```\nfirst\n<script>alert(1)</script>",
+			literals: []string{"first\n<script>alert(1)</script>"},
+		},
+		{
+			name:     "deeply indented ticks are prose",
+			value:    "    ```\n<script>alert(1)</script>",
+			literals: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var literals []string
+			for _, segment := range SplitMarkdownFences(tc.value) {
+				if segment.Literal {
+					literals = append(literals, segment.Text)
+				}
+			}
+			if !reflect.DeepEqual(literals, tc.literals) {
+				t.Fatalf("literals = %q, want %q", literals, tc.literals)
+			}
+		})
+	}
+}
+
+func TestValidateUITreeMarkdownFenceRendererAgreement(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		field   string
+	}{
+		{
+			name:    "longer fence closed by a shorter one",
+			content: "````\n```\n<script>alert(1)</script>",
+			field:   "node.children[0].props.content.prose",
+		},
+		{
+			name:    "closing fence carrying an info string",
+			content: "```\n```js\n<script>alert(1)</script>",
+			field:   "node.children[0].props.content.prose",
+		},
+		{
+			name:    "tilde fence stays prose",
+			content: "~~~\n<script>alert(1)</script>\n~~~",
+			field:   "node.children[0].props.content.prose",
+		},
+		{
+			name:    "unclosed fence keeps its body literal",
+			content: "```\n<script>alert(1)</script>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			props, err := json.Marshal(map[string]string{"content": tc.content})
+			if err != nil {
+				t.Fatalf("marshal props: %v", err)
+			}
+			node := DeclarativeUINode{ID: "child", Type: UINodeMarkdown, Props: props}
+			got := ValidateUITree(uiTreeWith(node))
+			if tc.field == "" {
+				requireValid(t, got)
+				return
+			}
+			requireFieldViolation(t, got, tc.field)
+		})
+	}
+}
+
+func TestValidateUITreeNodeIDText(t *testing.T) {
+	cases := []struct {
+		name string
+		id   string
+	}{
+		{name: "control character", id: "bad\u0001id"},
+		{name: "system emoji", id: "node" + uiEmoji()},
+		{name: "markup marker", id: "<script>x"},
+		{name: "too long", id: strings.Repeat("n", MaxUINodeIDBytes+1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := uiTreeWith(DeclarativeUINode{ID: "child", Type: UINodeBadge, Text: "ok"})
+			tree.Children[0].ID = tc.id
+			requireFieldViolation(t, ValidateUITree(tree), "node.children[0].id")
+		})
+	}
+	t.Run("longest allowed id", func(t *testing.T) {
+		tree := uiTreeWith(DeclarativeUINode{ID: "child", Type: UINodeBadge, Text: "ok"})
+		tree.Children[0].ID = strings.Repeat("n", MaxUINodeIDBytes)
+		requireValid(t, ValidateUITree(tree))
+	})
+}
+
+func TestValidateUITreeStripsControlCharactersBeforeMarkerScan(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{name: "scheme split by newline", text: "java\nscript:alert(1)"},
+		{name: "scheme split by tab", text: "java\tscript:alert(1)"},
+		{name: "data url split by newline", text: "data:\ntext/html;base64,AA"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := uiTreeWith(DeclarativeUINode{ID: "child", Type: UINodeBadge, Text: tc.text})
+			requireFieldViolation(t, ValidateUITree(tree), "node.children[0].text")
+		})
+	}
+}
+
+func TestValidateUITreeInlineEventHandlerBoundary(t *testing.T) {
+	valid := []string{"condition=1", "monkey=1", "reaction=fast"}
+	for _, text := range valid {
+		t.Run("valid "+text, func(t *testing.T) {
+			tree := uiTreeWith(DeclarativeUINode{ID: "child", Type: UINodeBadge, Text: text})
+			requireValid(t, ValidateUITree(tree))
+		})
+	}
+	invalid := []string{"onclick=go()", "<a onclick=x>", "onerror = go()"}
+	for _, text := range invalid {
+		t.Run("invalid "+text, func(t *testing.T) {
+			tree := uiTreeWith(DeclarativeUINode{ID: "child", Type: UINodeBadge, Text: text})
+			requireFieldViolation(t, ValidateUITree(tree), "node.children[0].text")
+		})
+	}
+}
+
+func TestValidateUITreeAssetPathContainmentAtEveryDepth(t *testing.T) {
+	invalid := []struct {
+		name  string
+		props string
+		field string
+	}{
+		{
+			name:  "nested object escape",
+			props: `{"options":{"assetPath":"../escape.png"}}`,
+			field: "node.children[0].props.options.assetPath",
+		},
+		{
+			name:  "nested array escape",
+			props: `{"icon":["icons/hex.svg","../../escape.png"]}`,
+			field: "node.children[0].props.icon[1]",
+		},
+		{
+			name:  "nested absolute path",
+			props: `{"options":{"icon":"/etc/passwd"}}`,
+			field: "node.children[0].props.options.icon",
+		},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			requireFieldViolation(t, ValidateUITree(uiTreeWith(uiPropNode(UINodeList, tc.props))), tc.field)
+		})
+	}
+	t.Run("nested relative asset path stays valid", func(t *testing.T) {
+		node := uiPropNode(UINodeList, `{"options":{"icon":"icons/hex.svg"}}`)
+		requireValid(t, ValidateUITree(uiTreeWith(node)))
+	})
+}
+
+func TestValidateUITreeLiteralStaysAtSingleArrayDepth(t *testing.T) {
+	t.Run("top level array element stays literal", func(t *testing.T) {
+		node := uiPropNode(UINodeCodeView, `{"lines":["<script>alert(1)</script>","<svg onload=1>"]}`)
+		requireValid(t, ValidateUITree(uiTreeWith(node)))
+	})
+	t.Run("nested array element is screened as text", func(t *testing.T) {
+		node := uiPropNode(UINodeCodeView, `{"lines":[["<script>alert(1)</script>"]]}`)
+		requireFieldViolation(t, ValidateUITree(uiTreeWith(node)), "node.children[0].props.lines[0][0]")
+	})
+	t.Run("nested object value is screened as text", func(t *testing.T) {
+		node := uiPropNode(UINodeCodeView, `{"lines":{"code":"<script>alert(1)</script>"}}`)
+		requireFieldViolation(t, ValidateUITree(uiTreeWith(node)), "node.children[0].props.lines.code")
+	})
+}
+
+func TestValidateUITreeRejectsEscapingDiffPath(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+	}{
+		{name: "parent escape", path: "../a.go"},
+		{name: "nested escape", path: "pkg/../../a.go"},
+		{name: "absolute path", path: "/etc/passwd"},
+		{name: "url", path: "https://example.test/a.go"},
+		{name: "drive prefix", path: "c:a.go"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			props, err := json.Marshal(map[string]string{
+				"path":    tc.path,
+				"oldText": "a",
+				"newText": "b",
+			})
+			if err != nil {
+				t.Fatalf("marshal props: %v", err)
+			}
+			node := DeclarativeUINode{ID: "child", Type: UINodeDiffView, Props: props}
+			requireFieldViolation(t, ValidateUITree(uiTreeWith(node)), "node.children[0].props.path")
+		})
+	}
+	t.Run("relative path stays valid", func(t *testing.T) {
+		node := uiPropNode(UINodeDiffView, `{"path":"pkg/protocol/ui_validate.go","oldText":"a","newText":"b"}`)
+		requireValid(t, ValidateUITree(uiTreeWith(node)))
+	})
+}
+
+func TestFindUINode(t *testing.T) {
+	tree := patchTree()
+	t.Run("root", func(t *testing.T) {
+		found, ok := FindUINode(&tree, "root")
+		if !ok || found.ID != "root" {
+			t.Fatalf("FindUINode(root) = %+v, %v", found, ok)
+		}
+	})
+	t.Run("nested child", func(t *testing.T) {
+		found, ok := FindUINode(&tree, "n_item")
+		if !ok || found.Text != "Item" {
+			t.Fatalf("FindUINode(n_item) = %+v, %v", found, ok)
+		}
+	})
+	t.Run("absent id", func(t *testing.T) {
+		if found, ok := FindUINode(&tree, "missing"); ok || found != nil {
+			t.Fatalf("FindUINode(missing) = %+v, %v, want nil, false", found, ok)
+		}
+	})
+	t.Run("nil tree", func(t *testing.T) {
+		if found, ok := FindUINode(nil, "root"); ok || found != nil {
+			t.Fatalf("FindUINode(nil) = %+v, %v, want nil, false", found, ok)
+		}
+	})
 }

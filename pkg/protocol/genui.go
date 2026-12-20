@@ -69,7 +69,10 @@ func (t UIActionTarget) Validate() error { return uiActionTargets.Validate(t) }
 
 // UIResolvedAction binds an action id used inside an artifact tree to the target
 // that handles it. ResolvedActions of an artifact is the closed set of actions
-// the artifact exposes, so a client never dispatches an unresolved action id.
+// the artifact exposes, and every action id a node of the tree dispatches must
+// belong to it. The Host enforces that binding when it serves the artifact and
+// when it accepts a UIActionEvent; the protocol validates the two lists
+// structurally and does not cross-check the tree against them.
 type UIResolvedAction struct {
 	ActionID             string         `json:"actionId"`
 	Target               UIActionTarget `json:"target"`
@@ -110,7 +113,10 @@ type UIArtifact struct {
 }
 
 // Validate returns a *ValidationError describing every invalid field. The tree
-// is validated with ValidateUITree, and resolved action ids must be unique.
+// is validated with ValidateUITree and resolved action ids must be unique. It
+// does not cross-check the action ids used in the tree against ResolvedActions:
+// that binding belongs to the Host, so a producer can validate a partially
+// resolved tree on its own.
 func (a UIArtifact) Validate() error {
 	var v ValidationError
 	requireField(&v, "id", a.ID)
@@ -170,6 +176,11 @@ func (e UIActionEvent) Validate() error {
 	requireField(&v, "artifactId", e.ArtifactID)
 	requirePositive(&v, "artifactVersion", e.ArtifactVersion)
 	requireField(&v, "nodeId", e.NodeID)
+	if len(e.NodeID) > MaxUINodeIDBytes {
+		v.add("nodeId", fmt.Sprintf("is longer than %d bytes", MaxUINodeIDBytes))
+	} else if err := strictTextError(e.NodeID); err != nil {
+		v.add("nodeId", err.Error())
+	}
 	requireField(&v, "actionId", e.ActionID)
 	uiActionTargets.collect(&v, "target", e.Target)
 	requireField(&v, "actor", e.Actor)

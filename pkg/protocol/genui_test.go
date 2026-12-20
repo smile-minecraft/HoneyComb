@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -215,6 +216,16 @@ func TestUIActionEventValidate(t *testing.T) {
 		{name: "missing artifact id", mutate: func(e *UIActionEvent) { e.ArtifactID = "" }, field: "artifactId"},
 		{name: "artifact version not positive", mutate: func(e *UIActionEvent) { e.ArtifactVersion = 0 }, field: "artifactVersion"},
 		{name: "missing node id", mutate: func(e *UIActionEvent) { e.NodeID = "" }, field: "nodeId"},
+		{
+			name:   "node id with markup",
+			mutate: func(e *UIActionEvent) { e.NodeID = "<script>x" },
+			field:  "nodeId",
+		},
+		{
+			name:   "node id too long",
+			mutate: func(e *UIActionEvent) { e.NodeID = strings.Repeat("n", MaxUINodeIDBytes+1) },
+			field:  "nodeId",
+		},
 		{name: "missing action id", mutate: func(e *UIActionEvent) { e.ActionID = "" }, field: "actionId"},
 		{name: "target outside whitelist", mutate: func(e *UIActionEvent) { e.Target = "run_shell" }, field: "target"},
 		{name: "missing target", mutate: func(e *UIActionEvent) { e.Target = "" }, field: "target"},

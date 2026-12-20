@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // Limits shared by every GenUI producer and consumer. The Host, the desktop
@@ -28,6 +29,10 @@ const (
 	// MaxUIReportedViolations caps how many violations one ValidateUITree call
 	// reports, so a hostile tree cannot amplify into an unbounded error.
 	MaxUIReportedViolations = 64
+	// MaxUINodeIDBytes caps the length of one node id. Ids are the handles a
+	// UIPatch and a UIActionEvent address a node by, so they stay short, plain
+	// text.
+	MaxUINodeIDBytes = 128
 )
 
 // UITone names the semantic colour of a node that can be toned.
@@ -214,7 +219,9 @@ func (p ProgressProps) Validate() error {
 
 // DiffViewProps is the props contract of a diffView node. OldText and NewText
 // are literal revisions: they are displayed verbatim and never screened for
-// markup.
+// markup. Path names the file the diff belongs to and follows the same relative
+// path rule as a plugin asset path, so it can neither be absolute nor escape
+// its root.
 type DiffViewProps struct {
 	Path     string       `json:"path"`
 	OldText  string       `json:"oldText"`
@@ -229,6 +236,11 @@ type DiffViewProps struct {
 func (p DiffViewProps) Validate() error {
 	var v ValidationError
 	requireField(&v, "path", p.Path)
+	if strings.TrimSpace(p.Path) != "" {
+		if err := relativePathError(p.Path); err != nil {
+			v.add("path", err.Error())
+		}
+	}
 	if p.Layout != "" {
 		uiDiffLayouts.collect(&v, "layout", p.Layout)
 	}

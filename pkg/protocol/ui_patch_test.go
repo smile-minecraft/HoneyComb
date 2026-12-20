@@ -35,7 +35,7 @@ func uiText(text string) *string { return &text }
 // mustFindNode returns the node with id, failing the test when it is missing.
 func mustFindNode(t *testing.T, root DeclarativeUINode, id string) DeclarativeUINode {
 	t.Helper()
-	found, ok := findUINode(&root, id)
+	found, ok := FindUINode(&root, id)
 	if !ok {
 		t.Fatalf("tree carries no node %q", id)
 	}
@@ -253,7 +253,7 @@ func TestApplyUIPatchDoesNotAliasTheInputTree(t *testing.T) {
 	if !reflect.DeepEqual(root, patchTree()) {
 		t.Fatalf("the input tree changed: %+v", root)
 	}
-	target, ok := findUINode(&next, "n_badge")
+	target, ok := FindUINode(&next, "n_badge")
 	if !ok {
 		t.Fatal("the patched tree lost n_badge")
 	}
