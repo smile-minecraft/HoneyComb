@@ -1,6 +1,9 @@
 package llm
 
-import "strings"
+import (
+	"strings"
+	"sync"
+)
 
 // Pricing lists USD prices per million tokens for one model.
 type Pricing struct {
@@ -35,16 +38,93 @@ var pricingTable = map[string]Pricing{
 	"gemini-2.0-flash":      {InputPerMTok: 0.10, CacheReadPerMTok: 0.025, OutputPerMTok: 0.40},
 }
 
-// PricingFor returns the list price of model. It matches an exact table entry
-// first and then the longest table key that prefixes model, so dated snapshots
+// pricingCatalogGuard serializes access to the Models.dev catalog PricingFor
+// consults before the static table, so a caller may swap it while other
+// goroutines price a request.
+var pricingCatalogGuard struct {
+	mu      sync.RWMutex
+	catalog *ModelsDevCatalog
+}
+
+// SetDefaultPricingCatalog installs the Models.dev catalog PricingFor consults
+// before the static price table. A nil catalog resets it to
+// DefaultModelsDevSeed, which is what a fresh process uses. It is safe to call
+// concurrently with PricingFor.
+func SetDefaultPricingCatalog(c *ModelsDevCatalog) {
+	pricingCatalogGuard.mu.Lock()
+	defer pricingCatalogGuard.mu.Unlock()
+	if c == nil {
+		pricingCatalogGuard.catalog = defaultModelsDevSeedCatalog()
+		return
+	}
+	pricingCatalogGuard.catalog = c
+}
+
+// defaultPricingCatalog returns the catalog PricingFor consults first.
+func defaultPricingCatalog() *ModelsDevCatalog {
+	pricingCatalogGuard.mu.RLock()
+	defer pricingCatalogGuard.mu.RUnlock()
+	if pricingCatalogGuard.catalog != nil {
+		return pricingCatalogGuard.catalog
+	}
+	return defaultModelsDevSeedCatalog()
+}
+
+// PricingFor returns the list price of model.
+//
+// The Models.dev catalog is consulted first, so a provider price published by
+// the catalog supersedes the static table. The static table still answers for
+// models the catalog does not publish, and it also wins when it matches a
+// strictly longer model ID than the catalog does: the catalog keys prices by
+// base model, so "gpt-4.1" would otherwise swallow the cheaper
+// gpt-4.1-mini-2025-04-14 snapshot. Both sources match an exact model ID first
+// and then the longest model ID that prefixes the request, so dated snapshots
 // such as claude-sonnet-4-5-20250929 price like their base model.
 func PricingFor(model string) (Pricing, bool) {
 	name := strings.ToLower(strings.TrimSpace(model))
 	if name == "" {
 		return Pricing{}, false
 	}
+	catalogPrice, catalogKey, catalogOK := catalogPriceFor(defaultPricingCatalog(), "", name)
+	staticKey, staticPrice, staticOK := staticPriceFor(name)
+	switch {
+	case catalogOK && staticOK:
+		if len(staticKey) > len(catalogKey) {
+			return staticPrice, true
+		}
+		return catalogPrice, true
+	case catalogOK:
+		return catalogPrice, true
+	case staticOK:
+		return staticPrice, true
+	default:
+		return Pricing{}, false
+	}
+}
+
+// PricingForProvider returns the list price of a model of one provider. The
+// catalog entry of providerID answers first; when the catalog does not publish
+// the provider or the model, the lookup falls back to PricingFor so a provider
+// the catalog does not know still gets the static table price. An empty
+// providerID behaves like PricingFor.
+func PricingForProvider(providerID, model string) (Pricing, bool) {
+	name := strings.ToLower(strings.TrimSpace(model))
+	if name == "" {
+		return Pricing{}, false
+	}
+	if provider := strings.TrimSpace(providerID); provider != "" {
+		if price, ok := CatalogPricingFor(defaultPricingCatalog(), provider, name); ok {
+			return price, true
+		}
+	}
+	return PricingFor(name)
+}
+
+// staticPriceFor resolves name against the static price table and reports the
+// table key that matched.
+func staticPriceFor(name string) (string, Pricing, bool) {
 	if price, ok := pricingTable[name]; ok {
-		return price, true
+		return name, price, true
 	}
 	var (
 		bestKey   string
@@ -56,9 +136,9 @@ func PricingFor(model string) (Pricing, bool) {
 		}
 	}
 	if bestKey == "" {
-		return Pricing{}, false
+		return "", Pricing{}, false
 	}
-	return bestPrice, true
+	return bestKey, bestPrice, true
 }
 
 // EstimateCostUSD returns the estimated request cost in USD for model and
