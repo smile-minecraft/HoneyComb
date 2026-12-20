@@ -228,6 +228,115 @@ func approveAction(id string) protocol.UIResolvedAction {
 	return protocol.UIResolvedAction{ActionID: id, Target: protocol.UIActionTargetApprovalDecision, RequiresConfirmation: true}
 }
 
+// testActor is the identity the trusted transport layer hands to HandleAction
+// in these tests. spoofedActor is what the event itself claims, so every action
+// test also pins that the trusted actor overwrites the client claim.
+const (
+	testActor    = "human:alice"
+	spoofedActor = "spoofed-client"
+)
+
+// recordingStore wraps a MemoryStore and keeps every saved record so a test can
+// inspect what is on disk at the moment the ActionRouter runs. failSave lets a
+// test make the next save fail, which is how a crash between delivery and the
+// final save is simulated.
+type recordingStore struct {
+	inner    *MemoryStore
+	mu       sync.Mutex
+	saved    []SessionRecord
+	failSave func(SessionRecord) error
+}
+
+func newRecordingStore() *recordingStore {
+	return &recordingStore{inner: NewMemoryStore()}
+}
+
+func (s *recordingStore) ListSessions(ctx context.Context) ([]string, error) {
+	return s.inner.ListSessions(ctx)
+}
+
+func (s *recordingStore) LoadSession(ctx context.Context, sessionID string) (SessionRecord, error) {
+	return s.inner.LoadSession(ctx, sessionID)
+}
+
+func (s *recordingStore) SaveSession(ctx context.Context, record SessionRecord) error {
+	s.mu.Lock()
+	hook := s.failSave
+	s.mu.Unlock()
+	if hook != nil {
+		if err := hook(record); err != nil {
+			return err
+		}
+	}
+	if err := s.inner.SaveSession(ctx, record); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.saved = append(s.saved, cloneSessionRecord(record))
+	s.mu.Unlock()
+	return nil
+}
+
+// setFailSave installs (or clears) the save hook.
+func (s *recordingStore) setFailSave(fn func(SessionRecord) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failSave = fn
+}
+
+// lastSaved returns the newest saved record.
+func (s *recordingStore) lastSaved(t *testing.T) SessionRecord {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.saved) == 0 {
+		t.Fatal("no session record was saved")
+	}
+	return s.saved[len(s.saved)-1]
+}
+
+// savedProcessed returns the persisted idempotency record of one requestId.
+func (s *recordingStore) savedProcessed(t *testing.T, requestID string) (ProcessedRequest, bool) {
+	t.Helper()
+	record := s.lastSaved(t)
+	for _, proc := range record.Processed {
+		if proc.RequestID == requestID {
+			return proc, true
+		}
+	}
+	return ProcessedRequest{}, false
+}
+
+// inspectingRouter answers through a callback, so a test can inspect the stored
+// session while the action is in flight.
+type inspectingRouter struct {
+	mu      sync.Mutex
+	calls   int
+	ack     protocol.UIActionAck
+	onRoute func(event protocol.UIActionEvent, artifact protocol.UIArtifact)
+}
+
+func (r *inspectingRouter) RouteAction(_ context.Context, event protocol.UIActionEvent, artifact protocol.UIArtifact) (protocol.UIActionAck, error) {
+	r.mu.Lock()
+	r.calls++
+	cb := r.onRoute
+	r.mu.Unlock()
+	if cb != nil {
+		cb(event, artifact)
+	}
+	ack := r.ack
+	if ack.Status == "" {
+		ack = deliveredAck()
+	}
+	return ack, nil
+}
+
+func (r *inspectingRouter) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
 // testEvent builds a UIActionEvent stamped with the fake clock epoch.
 func testEvent(requestID, artifactID string, version int, nodeID, actionID string, target protocol.UIActionTarget) protocol.UIActionEvent {
 	return protocol.UIActionEvent{
@@ -237,7 +346,7 @@ func testEvent(requestID, artifactID string, version int, nodeID, actionID strin
 		NodeID:          nodeID,
 		ActionID:        actionID,
 		Target:          target,
-		Actor:           "workbee",
+		Actor:           spoofedActor,
 		Timestamp:       testEpoch,
 	}
 }

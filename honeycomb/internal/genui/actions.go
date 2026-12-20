@@ -136,6 +136,13 @@ func validateActionBindings(artifact protocol.UIArtifact) error {
 			return fmt.Errorf("%w: approval node %q action %q targets %q, want %q",
 				ErrActionTargetMismatch, ref.NodeID, ref.ActionID, action.Target, protocol.UIActionTargetApprovalDecision)
 		}
+		// An approval_decision action may only be exposed by an approval node:
+		// a button or a form binding that target would let any piece of UI
+		// answer an approval on the human's behalf.
+		if !isApprovalAction && action.Target == protocol.UIActionTargetApprovalDecision {
+			return fmt.Errorf("%w: node %q (%s) exposes actionId %q targeting %q; only an approval node may do that",
+				ErrActionTargetMismatch, ref.NodeID, ref.Kind, ref.ActionID, protocol.UIActionTargetApprovalDecision)
+		}
 	}
 	return nil
 }
@@ -144,7 +151,11 @@ func validateActionBindings(artifact protocol.UIArtifact) error {
 // approval status. A node that already exists in the stored tree (same node id
 // and approvalId) must keep its stored status, and any new approval node must
 // be pending. Only HandleAction moves an approval out of pending.
-func validateApprovalStatuses(next protocol.DeclarativeUINode, prev *protocol.DeclarativeUINode) error {
+//
+// decided carries the approvalId of every approval the session already
+// decided: a pending node that reuses one of them is refused even when its
+// node id is new, so re-rendering a card can never reopen a settled approval.
+func validateApprovalStatuses(next protocol.DeclarativeUINode, prev *protocol.DeclarativeUINode, decided map[string]bool) error {
 	var walk func(node *protocol.DeclarativeUINode) error
 	walk = func(node *protocol.DeclarativeUINode) error {
 		if node.Type == protocol.UINodeApproval {
@@ -165,9 +176,15 @@ func validateApprovalStatuses(next protocol.DeclarativeUINode, prev *protocol.De
 					}
 				}
 			}
-			if !statusUnchanged && props.Status != protocol.ApprovalStatusPending {
-				return fmt.Errorf("%w: approval node %q must be rendered pending (got %q)",
-					ErrForgedApproval, node.ID, props.Status)
+			if !statusUnchanged {
+				if decided[props.ApprovalID] {
+					return fmt.Errorf("%w: approval %q was already decided in this session, node %q cannot reopen it",
+						ErrForgedApproval, props.ApprovalID, node.ID)
+				}
+				if props.Status != protocol.ApprovalStatusPending {
+					return fmt.Errorf("%w: approval node %q must be rendered pending (got %q)",
+						ErrForgedApproval, node.ID, props.Status)
+				}
 			}
 		}
 		for i := range node.Children {
@@ -295,12 +312,23 @@ func findResolvedAction(artifact protocol.UIArtifact, actionID string) (protocol
 
 // HandleAction applies one user interaction to a stored artifact.
 //
+// actor is the identity the trusted transport layer authenticated. It is never
+// taken from the event: the gateway must pass the actor of the verified
+// connection or session, and whatever the event claims is overwritten with it
+// before the event is validated, delivered or recorded. An empty actor is a
+// caller bug and returns ErrActorRequired.
+//
 // Outcomes:
 //
-//   - An event that fails protocol.UIActionEvent.Validate is a caller bug and
-//     returns an error.
-//   - A requestId seen before returns the recorded ack and routes nothing.
-//   - An artifact that is no longer open answers status "error".
+//   - An event that fails protocol.UIActionEvent.Validate, a values map larger
+//     than MaxActionValuesBytes and an empty actor are caller bugs and return
+//     an error.
+//   - A requestId already recorded for the artifact's session replays the
+//     recorded ack and routes nothing. The idempotency key is the pair
+//     (sessionId, requestId): records live in the session document, so a
+//     lookup never touches another session.
+//   - An artifact that is no longer open answers status "error". A requestId
+//     that was handled before the artifact closed still replays its ack.
 //   - A node that vanished, an action id the node no longer exposes or a target
 //     that disagrees with the ResolvedAction answers "denied": the client acted
 //     on a stale or forged view and the host refuses it.
@@ -309,15 +337,33 @@ func findResolvedAction(artifact protocol.UIArtifact, actionID string) (protocol
 //     version ahead of the stored revision answers "error".
 //   - A single-decision control (an approval node or a form carrying
 //     {"singleUse": true}) answers "already_resolved" once its decision went
-//     through, for every later action on that node.
-//   - Otherwise the action is handed to the ActionRouter. A delivered or queued
-//     decision of a single-decision control is recorded as resolved, an
-//     approval additionally moves its props.status to approved or rejected and
-//     bumps the revision, and genui.action.resolved is published.
+//     through, for every later action on that node. An approval is also
+//     answered "already_resolved" when its approvalId was already decided in
+//     the session, whatever node id the card is rendered under.
+//   - Otherwise the action is handed to the ActionRouter. Before the router is
+//     called the host persists an in-flight placeholder under the requestId; a
+//     retry that meets the placeholder - in this process or after a restart -
+//     replays its ack (status "queued") and never delivers the action twice. A
+//     router error is settled as the final "error" ack of that requestId, so
+//     the same requestId is never routed again and the client retries with a
+//     new one.
+//   - A delivered or queued decision of a single-decision control is recorded
+//     as resolved, an approval additionally moves its props.status to approved
+//     or rejected, bumps the revision and joins the session's decided
+//     approvalIds, and genui.action.resolved is published.
 //
 // Every ack computed after the artifact was found is persisted with its
 // requestId, so a retry - also across a restart - replays the first outcome.
-func (r *Runtime) HandleAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
+func (r *Runtime) HandleAction(ctx context.Context, actor string, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return protocol.UIActionAck{}, ErrActorRequired
+	}
+	if err := checkActionValues(event.Values); err != nil {
+		return protocol.UIActionAck{}, err
+	}
+	// The trusted layer owns the actor; a client-claimed one never survives.
+	event.Actor = actor
 	if err := event.Validate(); err != nil {
 		return protocol.UIActionAck{}, fmt.Errorf("genui: invalid action event: %w", err)
 	}
@@ -328,22 +374,27 @@ func (r *Runtime) HandleAction(ctx context.Context, event protocol.UIActionEvent
 		return protocol.UIActionAck{}, err
 	}
 
-	if ack, ok, err := r.lookupProcessedLocked(ctx, event.RequestID); err != nil {
-		return protocol.UIActionAck{}, err
-	} else if ok {
-		return ack, nil
-	}
-
 	entry, st, err := r.locateArtifactLocked(ctx, event.ArtifactID)
 	if err != nil {
-		if errors.Is(err, ErrArtifactNotFound) {
-			return protocol.UIActionAck{
-				RequestID: event.RequestID,
-				Status:    protocol.UIActionAckError,
-				Message:   fmt.Sprintf("artifact %q is not open", event.ArtifactID),
-			}, nil
+		if !errors.Is(err, ErrArtifactNotFound) {
+			return protocol.UIActionAck{}, err
 		}
-		return protocol.UIActionAck{}, err
+		// The artifact was closed (or never existed). A requestId that was
+		// already handled still replays its ack, so a late duplicate never
+		// looks like a fresh failure.
+		if ack, ok, replayErr := r.replayClosedRequestLocked(ctx, event.RequestID, now); replayErr != nil {
+			return protocol.UIActionAck{}, replayErr
+		} else if ok {
+			return ack, nil
+		}
+		return protocol.UIActionAck{
+			RequestID: event.RequestID,
+			Status:    protocol.UIActionAckError,
+			Message:   fmt.Sprintf("artifact %q is not open", event.ArtifactID),
+		}, nil
+	}
+	if ack, ok := r.lookupProcessedLocked(st, event.RequestID, now); ok {
+		return ack, nil
 	}
 	artifact := entry.artifact
 
@@ -420,6 +471,35 @@ func (r *Runtime) HandleAction(ctx context.Context, event protocol.UIActionEvent
 				Message:   fmt.Sprintf("approval node %q is already %s", event.NodeID, props.Status),
 			})
 		}
+		// An approvalId the session already decided is settled for good, even
+		// when the card came back under another node id.
+		if st.decidedApprovals[props.ApprovalID] {
+			return r.recordAckLocked(ctx, st, event, protocol.UIActionAck{
+				RequestID: event.RequestID,
+				Status:    protocol.UIActionAckAlreadyResolved,
+				Message:   fmt.Sprintf("approval %q was already decided in this session", props.ApprovalID),
+			})
+		}
+	}
+
+	// Persist the in-flight placeholder before the router runs: a retry that
+	// arrives after a crash between delivery and the final save replays this
+	// ack instead of delivering the action a second time.
+	placeholder := &processedEntry{
+		ack: protocol.UIActionAck{
+			RequestID: event.RequestID,
+			Status:    protocol.UIActionAckQueued,
+			Message:   "the action is in flight",
+		},
+		recordedAt: now,
+		seq:        r.nextProcessedSeqLocked(),
+		pending:    true,
+		artifactID: artifact.ID,
+		nodeID:     event.NodeID,
+		actionID:   event.ActionID,
+	}
+	if err := r.beginRouteLocked(ctx, st, event.RequestID, placeholder); err != nil {
+		return protocol.UIActionAck{}, err
 	}
 
 	routerAck := protocol.UIActionAck{Status: protocol.UIActionAckError, Message: "no action router is configured"}
@@ -453,7 +533,10 @@ func (r *Runtime) HandleAction(ctx context.Context, event protocol.UIActionEvent
 		if ack.Message == "" {
 			ack.Message = fmt.Sprintf("the action was %s", ack.Status)
 		}
-		return r.recordAckLocked(ctx, st, event, ack)
+		// The router refused the action (or failed): the settled ack replaces
+		// the placeholder, so the same requestId is never routed again and the
+		// client retries under a new one.
+		return r.settleAckLocked(ctx, st, event, ack)
 	}
 
 	// The action went through. Record the decision and, for an approval, write
@@ -461,31 +544,30 @@ func (r *Runtime) HandleAction(ctx context.Context, event protocol.UIActionEvent
 	if class.decision {
 		return r.applyDecisionLocked(ctx, st, entry, event, class, ack, now)
 	}
-	prevEntries := r.snapshotEntriesLocked(st)
-	prevProcessed, hadProcessed := st.processed[event.RequestID]
 	touched := *entry
 	touched.useSeq = r.nextUseSeqLocked()
 	st.entries[artifact.ID] = &touched
-	st.processed[event.RequestID] = ack
-	if err := r.saveSessionLocked(ctx, st); err != nil {
-		r.restoreEntriesLocked(st, prevEntries)
-		restoreProcessedLocked(st, event.RequestID, prevProcessed, hadProcessed)
-		return protocol.UIActionAck{}, err
-	}
+	settled, settleErr := r.settleAckLocked(ctx, st, event, ack)
 	resolvedPayload := protocol.UIActionResolved{
 		RequestID:  event.RequestID,
 		ArtifactID: artifact.ID,
 		NodeID:     event.NodeID,
 		ActionID:   event.ActionID,
-		Status:     ack.Status,
+		Status:     settled.Status,
 	}
 	if err := resolvedPayload.Validate(); err != nil {
-		return ack, fmt.Errorf("%w: genui.action.resolved payload: %w", ErrInvalidArtifact, err)
+		if settleErr != nil {
+			return settled, settleErr
+		}
+		return settled, fmt.Errorf("%w: genui.action.resolved payload: %w", ErrInvalidArtifact, err)
 	}
 	if err := r.publishLocked(ctx, protocol.GenUIEventActionResolved, resolvedPayload); err != nil {
-		return ack, err
+		return settled, err
 	}
-	return ack, nil
+	// The action was delivered but the record could not be persisted: the
+	// in-memory outcome stands, while the on-disk placeholder keeps a retry
+	// from delivering the action again.
+	return settled, settleErr
 }
 
 // applyDecisionLocked records a delivered or queued decision of a
@@ -513,6 +595,7 @@ func (r *Runtime) applyDecisionLocked(
 
 	var events []routedEvent
 	updatedRevision := 0
+	decidedApprovalID := ""
 	if class.outcome != "" {
 		tree, writeErr := writeApprovalStatus(nextArtifact.Tree, event.NodeID, class.outcome)
 		if writeErr != nil {
@@ -521,6 +604,11 @@ func (r *Runtime) applyDecisionLocked(
 				Status:    protocol.UIActionAckError,
 				Message:   writeErr.Error(),
 			})
+		}
+		if node, ok := protocol.FindUINode(&tree, event.NodeID); ok {
+			if props, propsErr := decodeApprovalProps(node); propsErr == nil {
+				decidedApprovalID = props.ApprovalID
+			}
 		}
 		nextArtifact.Tree = tree
 		nextArtifact.Revision = artifact.Revision + 1
@@ -568,20 +656,36 @@ func (r *Runtime) applyDecisionLocked(
 	events = append(events, routedEvent{kind: protocol.GenUIEventActionResolved, payload: resolvedPayload})
 	ack.UpdatedRevision = updatedRevision
 
-	prevEntries := r.snapshotEntriesLocked(st)
-	prevProcessed, hadProcessed := st.processed[event.RequestID]
 	st.entries[artifact.ID] = &nextEntry
-	st.processed[event.RequestID] = ack
-	if err := r.saveSessionLocked(ctx, st); err != nil {
-		r.restoreEntriesLocked(st, prevEntries)
-		restoreProcessedLocked(st, event.RequestID, prevProcessed, hadProcessed)
-		return protocol.UIActionAck{}, err
+	if decidedApprovalID != "" {
+		// The approvalId is settled for good: no later render or patch may
+		// reopen it, not even under a new node id.
+		st.decidedApprovals[decidedApprovalID] = true
+	}
+	st.processed[event.RequestID] = &processedEntry{
+		ack:        ack,
+		recordedAt: now,
+		seq:        r.nextProcessedSeqLocked(),
+		artifactID: nextArtifact.ID,
+		nodeID:     event.NodeID,
+		actionID:   event.ActionID,
+	}
+	r.pruneProcessedLocked(st, now)
+	saveErr := r.saveSessionLocked(ctx, st)
+	if saveErr != nil {
+		// The decision was already delivered. Memory keeps it so the process
+		// answers consistently, and the on-disk placeholder keeps a retry from
+		// delivering the same action twice.
+		saveErr = fmt.Errorf("genui: persisting the outcome of %s: %w", event.RequestID, saveErr)
 	}
 	var firstErr error
 	for _, ev := range events {
 		if err := r.publishLocked(ctx, ev.kind, ev.payload); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if saveErr != nil {
+		return ack, saveErr
 	}
 	if firstErr != nil {
 		return ack, firstErr
@@ -590,7 +694,7 @@ func (r *Runtime) applyDecisionLocked(
 }
 
 // restoreProcessedLocked undoes one processed record after a failed save.
-func restoreProcessedLocked(st *sessionState, requestID string, prev protocol.UIActionAck, had bool) {
+func restoreProcessedLocked(st *sessionState, requestID string, prev *processedEntry, had bool) {
 	if had {
 		st.processed[requestID] = prev
 		return
@@ -598,26 +702,41 @@ func restoreProcessedLocked(st *sessionState, requestID string, prev protocol.UI
 	delete(st.processed, requestID)
 }
 
-// recordAckLocked persists an ack that changed no artifact state under
-// event.RequestID. The ack is validated first; an invalid ack is replaced by a
-// minimal error ack rather than persisted.
-func (r *Runtime) recordAckLocked(ctx context.Context, st *sessionState, event protocol.UIActionEvent, ack protocol.UIActionAck) (protocol.UIActionAck, error) {
+// normalizeAck makes an ack safe to persist and to return: an ack that fails
+// UIActionAck.Validate is replaced by a minimal error ack.
+func normalizeAck(requestID string, ack protocol.UIActionAck) protocol.UIActionAck {
 	if err := ack.Validate(); err != nil {
 		ack = protocol.UIActionAck{
-			RequestID: event.RequestID,
+			RequestID: requestID,
 			Status:    protocol.UIActionAckError,
 			Message:   fmt.Sprintf("the host produced an invalid acknowledgement: %v", err),
 		}
 		if retryErr := ack.Validate(); retryErr != nil {
 			ack = protocol.UIActionAck{
-				RequestID: event.RequestID,
+				RequestID: requestID,
 				Status:    protocol.UIActionAckError,
 				Message:   "the host produced an invalid acknowledgement",
 			}
 		}
 	}
+	return ack
+}
+
+// recordAckLocked persists an ack computed before the ActionRouter ran, so the
+// requestId is settled without any artifact state having changed. A failed
+// save restores the previous record: nothing was delivered yet.
+func (r *Runtime) recordAckLocked(ctx context.Context, st *sessionState, event protocol.UIActionEvent, ack protocol.UIActionAck) (protocol.UIActionAck, error) {
+	ack = normalizeAck(event.RequestID, ack)
 	prevProcessed, hadProcessed := st.processed[event.RequestID]
-	st.processed[event.RequestID] = ack
+	st.processed[event.RequestID] = &processedEntry{
+		ack:        ack,
+		recordedAt: r.nowTime(),
+		seq:        r.nextProcessedSeqLocked(),
+		artifactID: event.ArtifactID,
+		nodeID:     event.NodeID,
+		actionID:   event.ActionID,
+	}
+	r.pruneProcessedLocked(st, r.nowTime())
 	if err := r.saveSessionLocked(ctx, st); err != nil {
 		restoreProcessedLocked(st, event.RequestID, prevProcessed, hadProcessed)
 		return protocol.UIActionAck{}, err
@@ -625,17 +744,123 @@ func (r *Runtime) recordAckLocked(ctx context.Context, st *sessionState, event p
 	return ack, nil
 }
 
-// lookupProcessedLocked returns the recorded ack of requestID if it was handled
-// before. A retry of a closed artifact may arrive after its session was
-// unloaded, so the search falls back to every stored session once.
-func (r *Runtime) lookupProcessedLocked(ctx context.Context, requestID string) (protocol.UIActionAck, bool, error) {
+// beginRouteLocked persists the in-flight placeholder of a requestId before
+// the ActionRouter is called. If the save fails the placeholder is rolled back
+// and the action is not routed at all.
+func (r *Runtime) beginRouteLocked(ctx context.Context, st *sessionState, requestID string, placeholder *processedEntry) error {
+	prevProcessed, hadProcessed := st.processed[requestID]
+	st.processed[requestID] = placeholder
+	r.pruneProcessedLocked(st, placeholder.recordedAt)
+	if err := r.saveSessionLocked(ctx, st); err != nil {
+		restoreProcessedLocked(st, requestID, prevProcessed, hadProcessed)
+		return err
+	}
+	return nil
+}
+
+// settleAckLocked replaces the in-flight placeholder with the final ack of a
+// delivered request and saves the session. The ack is validated first. A save
+// failure keeps the final ack in memory - the action was already delivered -
+// and returns it together with the error, so the caller sees both the outcome
+// and the persistence failure.
+func (r *Runtime) settleAckLocked(ctx context.Context, st *sessionState, event protocol.UIActionEvent, ack protocol.UIActionAck) (protocol.UIActionAck, error) {
+	ack = normalizeAck(event.RequestID, ack)
+	now := r.nowTime()
+	st.processed[event.RequestID] = &processedEntry{
+		ack:        ack,
+		recordedAt: now,
+		seq:        r.nextProcessedSeqLocked(),
+		artifactID: event.ArtifactID,
+		nodeID:     event.NodeID,
+		actionID:   event.ActionID,
+	}
+	r.pruneProcessedLocked(st, now)
+	if err := r.saveSessionLocked(ctx, st); err != nil {
+		return ack, fmt.Errorf("genui: persisting the outcome of %s: %w", event.RequestID, err)
+	}
+	return ack, nil
+}
+
+// nextProcessedSeqLocked hands out the next idempotency record stamp, used to
+// retire the oldest records when a session reaches its cap.
+func (r *Runtime) nextProcessedSeqLocked() int64 {
+	r.processedSeq++
+	return r.processedSeq
+}
+
+// pruneProcessedLocked enforces the per-session cap and TTL of the requestId
+// records. An in-flight placeholder is never dropped: it has to outlive the
+// delivery it guards.
+func (r *Runtime) pruneProcessedLocked(st *sessionState, now time.Time) {
+	for id, entry := range st.processed {
+		if entry == nil {
+			delete(st.processed, id)
+			continue
+		}
+		if entry.pending || entry.recordedAt.IsZero() || r.processedTTL <= 0 {
+			continue
+		}
+		if now.Sub(entry.recordedAt) >= r.processedTTL {
+			delete(st.processed, id)
+		}
+	}
+	if r.maxProcessed <= 0 || len(st.processed) <= r.maxProcessed {
+		return
+	}
+	type candidate struct {
+		id  string
+		seq int64
+	}
+	candidates := make([]candidate, 0, len(st.processed))
+	for id, entry := range st.processed {
+		if entry == nil || entry.pending {
+			continue
+		}
+		candidates = append(candidates, candidate{id: id, seq: entry.seq})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].seq != candidates[j].seq {
+			return candidates[i].seq < candidates[j].seq
+		}
+		return candidates[i].id < candidates[j].id
+	})
+	for _, c := range candidates {
+		if len(st.processed) <= r.maxProcessed {
+			break
+		}
+		delete(st.processed, c.id)
+	}
+}
+
+// lookupProcessedLocked returns the recorded ack of requestID in this session.
+// The idempotency key is the pair (sessionId, requestId): records live in the
+// session document, so a lookup never leaves the session it was asked about. A
+// pending placeholder replays its "queued" ack and never routes again.
+func (r *Runtime) lookupProcessedLocked(st *sessionState, requestID string, now time.Time) (protocol.UIActionAck, bool) {
+	entry, ok := st.processed[requestID]
+	if !ok || entry == nil {
+		return protocol.UIActionAck{}, false
+	}
+	if !entry.pending && r.processedTTL > 0 && !entry.recordedAt.IsZero() && now.Sub(entry.recordedAt) >= r.processedTTL {
+		delete(st.processed, requestID)
+		return protocol.UIActionAck{}, false
+	}
+	return entry.ack, true
+}
+
+// replayClosedRequestLocked answers a request whose artifact is gone. The
+// request index is per session, so this cold path - reached only when the
+// artifact lookup failed - checks the sessions this process already holds and
+// then the stored session documents once, instead of scanning every session on
+// every unknown requestId.
+func (r *Runtime) replayClosedRequestLocked(ctx context.Context, requestID string, now time.Time) (protocol.UIActionAck, bool, error) {
 	ids := make([]string, 0, len(r.sessions))
 	for id := range r.sessions {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		if ack, ok := r.sessions[id].processed[requestID]; ok {
+		if ack, ok := r.lookupProcessedLocked(r.sessions[id], requestID, now); ok {
 			return ack, true, nil
 		}
 	}
@@ -651,9 +876,23 @@ func (r *Runtime) lookupProcessedLocked(ctx context.Context, requestID string) (
 		if err != nil {
 			return protocol.UIActionAck{}, false, err
 		}
-		if ack, ok := st.processed[requestID]; ok {
+		if ack, ok := r.lookupProcessedLocked(st, requestID, now); ok {
 			return ack, true, nil
 		}
 	}
 	return protocol.UIActionAck{}, false, nil
+}
+
+// checkActionValues enforces the size limit on the form payload of an action
+// event: the keys and values together may not exceed MaxActionValuesBytes.
+func checkActionValues(values map[string]string) error {
+	total := 0
+	for name, value := range values {
+		total += len(name) + len(value)
+	}
+	if total > MaxActionValuesBytes {
+		return fmt.Errorf("%w: values carry %d bytes, the limit is %d",
+			ErrValuesTooLarge, total, MaxActionValuesBytes)
+	}
+	return nil
 }

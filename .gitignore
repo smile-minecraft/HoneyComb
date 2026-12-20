@@ -7,6 +7,9 @@
 .workbee/
 .honeycomb/
 
+# Scratch build caches and throwaway files
+.tmp/
+
 # Generated Go workspace checksum file (per-module go.sum files are tracked)
 go.work.sum
 

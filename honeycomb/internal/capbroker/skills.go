@@ -892,6 +892,11 @@ func GenUIAuthoringSkill() BuiltinSkill {
 }
 
 // DefaultBuiltinSkills returns the builtin skills a broker indexes by default.
+//
+// The daemon wiring (cmd/honeycombd) is the next task: it passes these to
+// WithBuiltinSkills when it builds the SkillCompiler for the run roles. A skill
+// of the same name on disk still wins, and the compiled index stays inside
+// IndexTokenBudget (499 tokens).
 func DefaultBuiltinSkills() []BuiltinSkill {
 	return []BuiltinSkill{GenUIAuthoringSkill()}
 }

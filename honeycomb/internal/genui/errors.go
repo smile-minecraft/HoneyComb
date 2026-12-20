@@ -2,6 +2,17 @@ package genui
 
 import "errors"
 
+// ErrSessionIDInvalid reports a session id that is empty or longer than
+// MaxSessionIDLength.
+var ErrSessionIDInvalid = errors.New("genui: invalid session id")
+
+// ErrActorRequired reports a HandleAction call that carried no trusted actor.
+var ErrActorRequired = errors.New("genui: the handle action call requires the authenticated actor")
+
+// ErrValuesTooLarge reports a UIActionEvent whose values exceed
+// MaxActionValuesBytes.
+var ErrValuesTooLarge = errors.New("genui: action values exceed the size limit")
+
 // ErrArtifactNotFound reports that no open artifact carries the requested id.
 var ErrArtifactNotFound = errors.New("genui: artifact not found")
 

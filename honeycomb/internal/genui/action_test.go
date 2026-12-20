@@ -48,7 +48,7 @@ func TestHandleActionRoutesAgentReplyAndPublishesResolved(t *testing.T) {
 	pub.take()
 
 	event := testEvent("req_1", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply)
-	ack, err := rt.HandleAction(ctx, event)
+	ack, err := rt.HandleAction(ctx, testActor, event)
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestHandleActionRoutesAgentReplyAndPublishesResolved(t *testing.T) {
 	}
 
 	// The same requestId never routes twice.
-	again, err := rt.HandleAction(ctx, event)
+	again, err := rt.HandleAction(ctx, testActor, event)
 	if err != nil {
 		t.Fatalf("HandleAction retry: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestHandleActionQueuedStatusIsRecordedAndPublished(t *testing.T) {
 	renderReplyFixture(t, rt)
 	pub.take()
 
-	ack, err := rt.HandleAction(ctx, testEvent("req_q", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	ack, err := rt.HandleAction(ctx, testActor, testEvent("req_q", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestHandleActionQueuedStatusIsRecordedAndPublished(t *testing.T) {
 	if payload := events[0].payload.(protocol.UIActionResolved); payload.Status != protocol.UIActionAckQueued {
 		t.Fatalf("resolved status = %q, want queued", payload.Status)
 	}
-	again, err := rt.HandleAction(ctx, testEvent("req_q", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	again, err := rt.HandleAction(ctx, testActor, testEvent("req_q", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction retry: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestHandleActionRouterOutcomesThatResolveNothing(t *testing.T) {
 			pub.take()
 
 			event := testEvent("req_fail", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision)
-			ack, err := rt.HandleAction(ctx, event)
+			ack, err := rt.HandleAction(ctx, testActor, event)
 			if err != nil {
 				t.Fatalf("HandleAction: %v", err)
 			}
@@ -211,7 +211,7 @@ func TestHandleActionRouterOutcomesThatResolveNothing(t *testing.T) {
 				t.Fatalf("approval status = %q, want pending", props.Status)
 			}
 			// The failure is persisted under its requestId.
-			again, err := rt.HandleAction(ctx, event)
+			again, err := rt.HandleAction(ctx, testActor, event)
 			if err != nil {
 				t.Fatalf("HandleAction retry: %v", err)
 			}
@@ -232,7 +232,7 @@ func TestHandleActionApprovalDecisionWritesStatusAndResolvesOnce(t *testing.T) {
 	clock.Advance(time.Minute)
 
 	event := testEvent("req_approve", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision)
-	ack, err := rt.HandleAction(ctx, event)
+	ack, err := rt.HandleAction(ctx, testActor, event)
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestHandleActionApprovalDecisionWritesStatusAndResolvesOnce(t *testing.T) {
 		{"req_reject_after", "act_reject"},
 		{"req_approve_again", "act_approve"},
 	} {
-		after, err := rt.HandleAction(ctx, testEvent(tc.requestID, "art_apr", stored.Revision, "approval", tc.actionID, protocol.UIActionTargetApprovalDecision))
+		after, err := rt.HandleAction(ctx, testActor, testEvent(tc.requestID, "art_apr", stored.Revision, "approval", tc.actionID, protocol.UIActionTargetApprovalDecision))
 		if err != nil {
 			t.Fatalf("HandleAction(%s): %v", tc.requestID, err)
 		}
@@ -329,7 +329,7 @@ func TestHandleActionApprovalRejection(t *testing.T) {
 	rendered := renderApprovalFixture(t, rt)
 	pub.take()
 
-	ack, err := rt.HandleAction(ctx, testEvent("req_reject", "art_apr", rendered.Revision, "approval", "act_reject", protocol.UIActionTargetApprovalDecision))
+	ack, err := rt.HandleAction(ctx, testActor, testEvent("req_reject", "art_apr", rendered.Revision, "approval", "act_reject", protocol.UIActionTargetApprovalDecision))
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -367,7 +367,7 @@ func TestHandleActionSingleUseFormResolvesAfterSubmit(t *testing.T) {
 	}
 	pub.take()
 
-	first, err := rt.HandleAction(ctx, testEvent("req_submit_1", "art_form", rendered.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
+	first, err := rt.HandleAction(ctx, testActor, testEvent("req_submit_1", "art_form", rendered.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction first submit: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestHandleActionSingleUseFormResolvesAfterSubmit(t *testing.T) {
 	if len(events) != 1 || events[0].kind != protocol.GenUIEventActionResolved {
 		t.Fatalf("events = %+v, want one genui.action.resolved", events)
 	}
-	second, err := rt.HandleAction(ctx, testEvent("req_submit_2", "art_form", rendered.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
+	second, err := rt.HandleAction(ctx, testActor, testEvent("req_submit_2", "art_form", rendered.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction second submit: %v", err)
 	}
@@ -399,7 +399,7 @@ func TestHandleActionSingleUseFormResolvesAfterSubmit(t *testing.T) {
 	}
 	pub.take()
 	for i, requestID := range []string{"req_multi_1", "req_multi_2"} {
-		ack, err := rt.HandleAction(ctx, testEvent(requestID, "art_form_multi", multi.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
+		ack, err := rt.HandleAction(ctx, testActor, testEvent(requestID, "art_form_multi", multi.Revision, "form", "act_submit", protocol.UIActionTargetAgentReply))
 		if err != nil {
 			t.Fatalf("HandleAction multi %d: %v", i, err)
 		}
@@ -441,7 +441,7 @@ func TestHandleActionToleratesStaleVersionOnlyWhileNodeUnchanged(t *testing.T) {
 	pub.take()
 
 	// stale version, node and action untouched: tolerated.
-	stale, err := rt.HandleAction(ctx, testEvent("req_stale_ok", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	stale, err := rt.HandleAction(ctx, testActor, testEvent("req_stale_ok", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(stale but unchanged node): %v", err)
 	}
@@ -453,7 +453,7 @@ func TestHandleActionToleratesStaleVersionOnlyWhileNodeUnchanged(t *testing.T) {
 	}
 
 	// stale version, node removed by the patch: denied.
-	gone, err := rt.HandleAction(ctx, testEvent("req_stale_gone", "art_1", 1, "extra", "act_extra", protocol.UIActionTargetAgentReply))
+	gone, err := rt.HandleAction(ctx, testActor, testEvent("req_stale_gone", "art_1", 1, "extra", "act_extra", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(stale removed node): %v", err)
 	}
@@ -462,7 +462,7 @@ func TestHandleActionToleratesStaleVersionOnlyWhileNodeUnchanged(t *testing.T) {
 	}
 
 	// a version ahead of the stored revision is an error ack.
-	ahead, err := rt.HandleAction(ctx, testEvent("req_ahead", "art_1", 3, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	ahead, err := rt.HandleAction(ctx, testActor, testEvent("req_ahead", "art_1", 3, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(ahead): %v", err)
 	}
@@ -524,7 +524,7 @@ func TestHandleActionDeniesForgedEvents(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ack, err := rt.HandleAction(ctx, tc.ev)
+			ack, err := rt.HandleAction(ctx, testActor, tc.ev)
 			if err != nil {
 				t.Fatalf("HandleAction: %v", err)
 			}
@@ -560,14 +560,14 @@ func TestHandleActionRejectsInvalidEventAndUnknownArtifact(t *testing.T) {
 	pub.take()
 
 	invalid := testEvent("", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply)
-	if _, err := rt.HandleAction(ctx, invalid); err == nil {
+	if _, err := rt.HandleAction(ctx, testActor, invalid); err == nil {
 		t.Fatal("HandleAction(invalid event) returned nil error")
 	}
 	if router.count() != 0 {
 		t.Fatalf("router calls = %d, want an invalid event to never route", router.count())
 	}
 
-	unknown, err := rt.HandleAction(ctx, testEvent("req_unknown", "art_missing", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	unknown, err := rt.HandleAction(ctx, testActor, testEvent("req_unknown", "art_missing", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(unknown artifact): %v", err)
 	}
@@ -582,7 +582,7 @@ func TestHandleActionRejectsInvalidEventAndUnknownArtifact(t *testing.T) {
 		t.Fatalf("Close = %v, %v", closed, err)
 	}
 	pub.take()
-	afterClose, err := rt.HandleAction(ctx, testEvent("req_closed", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	afterClose, err := rt.HandleAction(ctx, testActor, testEvent("req_closed", "art_1", 1, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(closed artifact): %v", err)
 	}
@@ -601,7 +601,7 @@ func TestHandleActionWithoutRouterAnswersError(t *testing.T) {
 	rendered := renderApprovalFixture(t, rt)
 	pub.take()
 
-	ack, err := rt.HandleAction(ctx, testEvent("req_norouter", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision))
+	ack, err := rt.HandleAction(ctx, testActor, testEvent("req_norouter", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision))
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -619,7 +619,7 @@ func TestHandleActionWithoutRouterAnswersError(t *testing.T) {
 	if err != nil || props.Status != protocol.ApprovalStatusPending {
 		t.Fatalf("approval status = %q err %v, want pending", props.Status, err)
 	}
-	if again, err := rt.HandleAction(ctx, testEvent("req_norouter", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision)); err != nil || again != ack {
+	if again, err := rt.HandleAction(ctx, testActor, testEvent("req_norouter", "art_apr", rendered.Revision, "approval", "act_approve", protocol.UIActionTargetApprovalDecision)); err != nil || again != ack {
 		t.Fatalf("retry = %+v, %v, want the recorded ack", again, err)
 	}
 }

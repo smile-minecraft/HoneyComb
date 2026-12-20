@@ -20,6 +20,18 @@ const DefaultMaxEphemeralSurfaces = 32
 // DefaultBootID is the host boot id used when WithBootID is not supplied.
 const DefaultBootID = "genui-boot"
 
+// DefaultMaxProcessedRequests is the per-session cap on requestId idempotency
+// records. The oldest settled record is dropped first.
+const DefaultMaxProcessedRequests = 512
+
+// DefaultProcessedRequestTTL is how long a settled requestId replays its ack.
+const DefaultProcessedRequestTTL = 24 * time.Hour
+
+// MaxActionValuesBytes caps the total size of the values map of one
+// UIActionEvent (keys plus values), so an agent or client cannot push an
+// unbounded payload into the session document.
+const MaxActionValuesBytes = 64 << 10
+
 // Publisher receives the GenUI transport events the runtime emits. T2B wires
 // the gateway event source behind it; tests inject a recording double.
 //
@@ -109,6 +121,30 @@ func WithMaxEphemeralSurfaces(limit int) Option {
 	}
 }
 
+// WithMaxProcessedRequests caps how many requestId idempotency records one
+// session keeps. A limit of zero disables the cap.
+func WithMaxProcessedRequests(limit int) Option {
+	return func(r *Runtime) error {
+		if limit < 0 {
+			return fmt.Errorf("genui: the processed request limit must not be negative (got %d)", limit)
+		}
+		r.maxProcessed = limit
+		return nil
+	}
+}
+
+// WithProcessedRequestTTL bounds how long a settled requestId replays its ack.
+// A zero TTL disables expiry.
+func WithProcessedRequestTTL(ttl time.Duration) Option {
+	return func(r *Runtime) error {
+		if ttl < 0 {
+			return fmt.Errorf("genui: the processed request ttl must not be negative (got %s)", ttl)
+		}
+		r.processedTTL = ttl
+		return nil
+	}
+}
+
 // WithBootID sets the host boot id reported by Snapshot.
 func WithBootID(id string) Option {
 	return func(r *Runtime) error {
@@ -129,11 +165,29 @@ type artifactEntry struct {
 	resolved  map[string]bool
 }
 
+// processedEntry is the in-memory form of one ProcessedRequest. A pending
+// entry is the in-flight placeholder the runtime persists before it calls the
+// ActionRouter, so a retry - in this process or after a restart - replays its
+// ack instead of delivering the action twice.
+type processedEntry struct {
+	ack        protocol.UIActionAck
+	recordedAt time.Time
+	seq        int64
+	pending    bool
+	artifactID string
+	nodeID     string
+	actionID   string
+}
+
 // sessionState is the in-memory form of one SessionRecord.
 type sessionState struct {
 	sessionID string
 	entries   map[string]*artifactEntry
-	processed map[string]protocol.UIActionAck
+	processed map[string]*processedEntry
+	// decidedApprovals holds the approvalId of every approval this session has
+	// already decided, so an approval re-rendered under a new nodeId can never
+	// be decided a second time.
+	decidedApprovals map[string]bool
 }
 
 // Runtime is the GenUI host state machine: one process-wide instance owns the
@@ -149,6 +203,9 @@ type Runtime struct {
 	bootID       string
 	seq          int64
 	useSeq       int64
+	processedSeq int64
+	maxProcessed int
+	processedTTL time.Duration
 	sessions     map[string]*sessionState
 	// artifactSession indexes artifact id to the session that owns it, so a
 	// request that names only an artifact id can find its session document.
@@ -165,6 +222,8 @@ func NewRuntime(store ArtifactStore, opts ...Option) (*Runtime, error) {
 		store:           store,
 		now:             time.Now,
 		maxEphemeral:    DefaultMaxEphemeralSurfaces,
+		maxProcessed:    DefaultMaxProcessedRequests,
+		processedTTL:    DefaultProcessedRequestTTL,
 		bootID:          DefaultBootID,
 		sessions:        make(map[string]*sessionState),
 		artifactSession: make(map[string]string),
@@ -244,8 +303,8 @@ func (r *Runtime) restoreEntriesLocked(st *sessionState, prev map[string]*artifa
 
 // loadSessionLocked loads one session document into memory on first use.
 func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*sessionState, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, errors.New("genui: the session id is required")
+	if err := validateSessionID(sessionID); err != nil {
+		return nil, err
 	}
 	if st, ok := r.sessions[sessionID]; ok {
 		return st, nil
@@ -258,20 +317,23 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 		return nil, fmt.Errorf("genui: session record names %q, want %q", record.SessionID, sessionID)
 	}
 	st := &sessionState{
-		sessionID: sessionID,
-		entries:   make(map[string]*artifactEntry, len(record.Artifacts)),
-		processed: make(map[string]protocol.UIActionAck, len(record.Processed)),
+		sessionID:        sessionID,
+		entries:          make(map[string]*artifactEntry, len(record.Artifacts)),
+		processed:        make(map[string]*processedEntry, len(record.Processed)),
+		decidedApprovals: make(map[string]bool, len(record.DecidedApprovalIDs)),
 	}
 	for _, rec := range record.Artifacts {
 		artifact := cloneArtifact(rec.Artifact)
 		if err := artifact.Validate(); err != nil {
 			return nil, fmt.Errorf("genui: stored artifact %q is invalid: %w", artifact.ID, err)
 		}
+		// The message stays generic on purpose: an error surfaced to an agent
+		// must never name another session.
 		if artifact.SessionID != sessionID {
-			return nil, fmt.Errorf("%w: stored artifact %q names session %q", ErrArtifactConflict, artifact.ID, artifact.SessionID)
+			return nil, fmt.Errorf("%w: stored artifact %q belongs to another session", ErrArtifactConflict, artifact.ID)
 		}
-		if owner, ok := r.artifactSession[artifact.ID]; ok {
-			return nil, fmt.Errorf("%w: %q is filed under session %q", ErrArtifactConflict, artifact.ID, owner)
+		if _, ok := r.artifactSession[artifact.ID]; ok {
+			return nil, fmt.Errorf("%w: artifact %q is already open in another session", ErrArtifactConflict, artifact.ID)
 		}
 		entry := &artifactEntry{artifact: artifact, useSeq: rec.UseSeq, resolved: make(map[string]bool, len(rec.ResolvedNodeIDs))}
 		if rec.ExpiresAt != nil {
@@ -290,11 +352,27 @@ func (r *Runtime) loadSessionLocked(ctx context.Context, sessionID string) (*ses
 			r.useSeq = entry.useSeq
 		}
 	}
+	for _, approvalID := range record.DecidedApprovalIDs {
+		if strings.TrimSpace(approvalID) != "" {
+			st.decidedApprovals[approvalID] = true
+		}
+	}
 	for _, proc := range record.Processed {
 		if strings.TrimSpace(proc.RequestID) == "" {
 			continue
 		}
-		st.processed[proc.RequestID] = proc.Ack
+		st.processed[proc.RequestID] = &processedEntry{
+			ack:        proc.Ack,
+			recordedAt: proc.RecordedAt.UTC(),
+			seq:        proc.Seq,
+			pending:    proc.Pending,
+			artifactID: proc.ArtifactID,
+			nodeID:     proc.NodeID,
+			actionID:   proc.ActionID,
+		}
+		if proc.Seq > r.processedSeq {
+			r.processedSeq = proc.Seq
+		}
 	}
 	r.sessions[sessionID] = st
 	return st, nil
@@ -332,7 +410,32 @@ func (r *Runtime) saveSessionLocked(ctx context.Context, st *sessionState) error
 	}
 	sort.Strings(reqIDs)
 	for _, id := range reqIDs {
-		record.Processed = append(record.Processed, ProcessedRequest{RequestID: id, Ack: st.processed[id]})
+		entry := st.processed[id]
+		if entry == nil {
+			continue
+		}
+		req := ProcessedRequest{
+			RequestID:  id,
+			Ack:        entry.ack,
+			Seq:        entry.seq,
+			Pending:    entry.pending,
+			ArtifactID: entry.artifactID,
+			NodeID:     entry.nodeID,
+			ActionID:   entry.actionID,
+		}
+		if !entry.recordedAt.IsZero() {
+			recordedAt := entry.recordedAt.UTC()
+			req.RecordedAt = recordedAt
+		}
+		record.Processed = append(record.Processed, req)
+	}
+	if len(st.decidedApprovals) > 0 {
+		approvalIDs := make([]string, 0, len(st.decidedApprovals))
+		for id := range st.decidedApprovals {
+			approvalIDs = append(approvalIDs, id)
+		}
+		sort.Strings(approvalIDs)
+		record.DecidedApprovalIDs = approvalIDs
 	}
 	return r.store.SaveSession(ctx, record)
 }
@@ -490,8 +593,10 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 	}
 	var existing *artifactEntry
 	if owner, ok := r.artifactSession[artifact.ID]; ok {
+		// generic on purpose: the caller learns that the id is taken, never
+		// which other session holds it.
 		if owner != artifact.SessionID {
-			return protocol.UIArtifact{}, fmt.Errorf("%w: artifact %q is open in session %q", ErrArtifactConflict, artifact.ID, owner)
+			return protocol.UIArtifact{}, fmt.Errorf("%w: artifact %q is already open in another session", ErrArtifactConflict, artifact.ID)
 		}
 		existing = st.entries[artifact.ID]
 	}
@@ -522,7 +627,7 @@ func (r *Runtime) Render(ctx context.Context, artifact protocol.UIArtifact) (pro
 		prev := existing.artifact.Tree.Clone()
 		prevTree = &prev
 	}
-	if err := validateApprovalStatuses(next.Tree, prevTree); err != nil {
+	if err := validateApprovalStatuses(next.Tree, prevTree, st.decidedApprovals); err != nil {
 		return protocol.UIArtifact{}, err
 	}
 
@@ -624,7 +729,7 @@ func (r *Runtime) Patch(ctx context.Context, req PatchRequest) (protocol.UIArtif
 		return protocol.UIArtifact{}, err
 	}
 	if req.SessionID != "" && req.SessionID != st.sessionID {
-		return protocol.UIArtifact{}, fmt.Errorf("%w: artifact %q is not open in session %q", ErrSessionMismatch, req.ArtifactID, req.SessionID)
+		return protocol.UIArtifact{}, fmt.Errorf("%w: artifact %q is not open in the requested session", ErrSessionMismatch, req.ArtifactID)
 	}
 	current := entry.artifact
 	if req.BaseRevision != current.Revision {
@@ -649,7 +754,7 @@ func (r *Runtime) Patch(ctx context.Context, req PatchRequest) (protocol.UIArtif
 		return protocol.UIArtifact{}, err
 	}
 	prevTree := current.Tree.Clone()
-	if err := validateApprovalStatuses(next.Tree, &prevTree); err != nil {
+	if err := validateApprovalStatuses(next.Tree, &prevTree, st.decidedApprovals); err != nil {
 		return protocol.UIArtifact{}, err
 	}
 	payload := protocol.UIArtifactPatched{
@@ -716,7 +821,7 @@ func (r *Runtime) Close(ctx context.Context, req CloseRequest) (bool, error) {
 	}
 	_ = entry
 	if req.SessionID != "" && req.SessionID != st.sessionID {
-		return false, fmt.Errorf("%w: artifact %q is not open in session %q", ErrSessionMismatch, req.ArtifactID, req.SessionID)
+		return false, fmt.Errorf("%w: artifact %q is not open in the requested session", ErrSessionMismatch, req.ArtifactID)
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {

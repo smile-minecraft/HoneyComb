@@ -31,19 +31,34 @@ type ArtifactRecord struct {
 
 // ProcessedRequest is the idempotency record of one handled UIActionEvent. The
 // ack is stored verbatim so a duplicate delivery returns the first outcome.
+//
+// RequestIds are scoped to their session: the session document is the unit of
+// persistence, so the idempotency key is the pair (sessionId, requestId).
+//
+// A record written before the ActionRouter was called carries Pending together
+// with the in-flight ack (status "queued"). A retry that meets a pending record
+// replays that ack instead of delivering the action a second time, and a crash
+// between the two saves leaves the placeholder on disk.
 type ProcessedRequest struct {
-	RequestID string               `json:"requestId"`
-	Ack       protocol.UIActionAck `json:"ack"`
+	RequestID  string               `json:"requestId"`
+	Ack        protocol.UIActionAck `json:"ack"`
+	RecordedAt time.Time            `json:"recordedAt,omitempty"`
+	Seq        int64                `json:"seq,omitempty"`
+	Pending    bool                 `json:"pending,omitempty"`
+	ArtifactID string               `json:"artifactId,omitempty"`
+	NodeID     string               `json:"nodeId,omitempty"`
+	ActionID   string               `json:"actionId,omitempty"`
 }
 
 // SessionRecord is the unit of GenUI persistence: one session id maps to one
-// document holding its artifacts and its processed requestIds. The runtime
-// never mixes artifacts of two sessions in one record.
+// document holding its artifacts, its decided approvals and its processed
+// requestIds. The runtime never mixes artifacts of two sessions in one record.
 type SessionRecord struct {
-	Version   int                `json:"version"`
-	SessionID string             `json:"sessionId"`
-	Artifacts []ArtifactRecord   `json:"artifacts,omitempty"`
-	Processed []ProcessedRequest `json:"processed,omitempty"`
+	Version            int                `json:"version"`
+	SessionID          string             `json:"sessionId"`
+	Artifacts          []ArtifactRecord   `json:"artifacts,omitempty"`
+	Processed          []ProcessedRequest `json:"processed,omitempty"`
+	DecidedApprovalIDs []string           `json:"decidedApprovalIds,omitempty"`
 }
 
 // ArtifactStore persists one SessionRecord per session id. LoadSession returns
@@ -91,12 +106,30 @@ const (
 	sessionFileSuffix = ".json"
 )
 
+// MaxSessionIDLength caps the session id accepted by the runtime and the
+// store. The id is base64url encoded into a single file name, so the limit
+// keeps every session document well below the platform name limit instead of
+// failing with ENAMETOOLONG.
+const MaxSessionIDLength = 128
+
+// validateSessionID rejects an empty or oversized session id.
+func validateSessionID(sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return fmt.Errorf("%w: the session id is required", ErrSessionIDInvalid)
+	}
+	if len(sessionID) > MaxSessionIDLength {
+		return fmt.Errorf("%w: the session id is %d bytes, the limit is %d",
+			ErrSessionIDInvalid, len(sessionID), MaxSessionIDLength)
+	}
+	return nil
+}
+
 // encodeSessionID maps a session id onto one filesystem-safe name. The id is
 // base64url encoded without padding, so separators, dots and whitespace can
 // never reach the path and the mapping is reversible.
 func encodeSessionID(sessionID string) (string, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return "", errors.New("genui: the session id is required")
+	if err := validateSessionID(sessionID); err != nil {
+		return "", err
 	}
 	name := sessionFilePrefix + base64.RawURLEncoding.EncodeToString([]byte(sessionID)) + sessionFileSuffix
 	if name != filepath.Base(name) || strings.ContainsAny(name, "/\\:") {

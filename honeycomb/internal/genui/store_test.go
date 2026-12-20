@@ -290,7 +290,7 @@ func TestRuntimeSurvivesDaemonRestart(t *testing.T) {
 	if _, err := first.Patch(ctx, PatchRequest{ArtifactID: "art_1", SessionID: "sess_restart", BaseRevision: 1, Patch: patch}); err != nil {
 		t.Fatalf("Patch: %v", err)
 	}
-	ack, err := first.HandleAction(ctx, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	ack, err := first.HandleAction(ctx, testActor, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -333,7 +333,7 @@ func TestRuntimeSurvivesDaemonRestart(t *testing.T) {
 	}
 
 	// The requestId handled before the restart replays its ack and routes nothing.
-	replay, err := second.HandleAction(ctx, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	replay, err := second.HandleAction(ctx, testActor, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(replay): %v", err)
 	}
@@ -347,7 +347,7 @@ func TestRuntimeSurvivesDaemonRestart(t *testing.T) {
 		t.Fatal("a replayed requestId published an event after restart")
 	}
 	// A new requestId on the restored artifact still routes.
-	fresh, err := second.HandleAction(ctx, testEvent("req_2", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	fresh, err := second.HandleAction(ctx, testActor, testEvent("req_2", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(fresh): %v", err)
 	}
@@ -376,7 +376,7 @@ func TestRuntimeSurvivesDaemonRestart(t *testing.T) {
 	if len(empty.Artifacts) != 0 {
 		t.Fatalf("after close and restart artifacts = %+v, want none", empty.Artifacts)
 	}
-	replayAfterClose, err := third.HandleAction(ctx, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
+	replayAfterClose, err := third.HandleAction(ctx, testActor, testEvent("req_1", "art_1", 2, "refresh", "act_refresh", protocol.UIActionTargetAgentReply))
 	if err != nil {
 		t.Fatalf("HandleAction(replay after close): %v", err)
 	}
@@ -414,7 +414,7 @@ func TestRuntimeRestartKeepsDecisionAndEphemeralTTL(t *testing.T) {
 	if _, err := first.Render(ctx, ephemeral); err != nil {
 		t.Fatalf("Render ephemeral: %v", err)
 	}
-	decision, err := first.HandleAction(ctx, testEvent("req_approve", "art_apr", 1, "approval", "act_approve", protocol.UIActionTargetApprovalDecision))
+	decision, err := first.HandleAction(ctx, testActor, testEvent("req_approve", "art_apr", 1, "approval", "act_approve", protocol.UIActionTargetApprovalDecision))
 	if err != nil {
 		t.Fatalf("HandleAction: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestRuntimeRestartKeepsDecisionAndEphemeralTTL(t *testing.T) {
 	if restoredApproval.Revision != 2 {
 		t.Fatalf("restored approval revision = %d, want 2", restoredApproval.Revision)
 	}
-	again, err := second.HandleAction(ctx, testEvent("req_approve_2", "art_apr", 2, "approval", "act_reject", protocol.UIActionTargetApprovalDecision))
+	again, err := second.HandleAction(ctx, testActor, testEvent("req_approve_2", "art_apr", 2, "approval", "act_reject", protocol.UIActionTargetApprovalDecision))
 	if err != nil {
 		t.Fatalf("HandleAction(second decision): %v", err)
 	}

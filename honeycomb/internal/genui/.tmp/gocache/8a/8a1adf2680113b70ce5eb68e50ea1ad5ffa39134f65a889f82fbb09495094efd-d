@@ -1,8 +1,0 @@
-./auth.go
-./listen.go
-./readmodels.go
-./server.go
-./auth_test.go
-./listen_test.go
-./readmodels_test.go
-./server_test.go

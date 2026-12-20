@@ -191,14 +191,29 @@ func (u *uiToolset) deny(tool string, sess SessionContext, format string, args .
 	}
 }
 
+// uiRuntimeMessage is the message an agent reads for one GenUI runtime
+// failure. Errors that can name another session's artifact collapse to a fixed
+// sentence, so a cross-session refusal never discloses the other session; the
+// remaining errors describe the caller's own artifact and stay specific.
+func uiRuntimeMessage(err error) string {
+	switch {
+	case errors.Is(err, genui.ErrArtifactConflict), errors.Is(err, genui.ErrSessionMismatch):
+		return "the artifact is not available in this session"
+	case errors.Is(err, genui.ErrSessionIDInvalid):
+		return "the session binding is not usable for GenUI"
+	default:
+		return err.Error()
+	}
+}
+
 // runtimeFailure turns a GenUI runtime failure into the tool outcome. A forged
 // approval status is a policy denial; every other failure is a tool error the
 // calling agent reads and fixes.
 func (u *uiToolset) runtimeFailure(tool string, sess SessionContext, err error) (ToolResult, error) {
 	if errors.Is(err, genui.ErrForgedApproval) {
-		return ToolResult{}, u.deny(tool, sess, "%s", err.Error())
+		return ToolResult{}, u.deny(tool, sess, "%s", uiRuntimeMessage(err))
 	}
-	return ErrorResult(err.Error()), nil
+	return ErrorResult(uiRuntimeMessage(err)), nil
 }
 
 // uiArtifactArgs is the argument shape shared by the render and surface tools.
