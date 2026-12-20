@@ -1,6 +1,8 @@
 package studio
 
 import (
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -44,6 +46,16 @@ type genuiFeed struct {
 	// actionOrder keeps the request ids in the order they were first seen, so
 	// the oldest record is dropped once the map is full.
 	actionOrder []string
+	// lastLines keeps the newest outcome the host answered per artifact id, so
+	// an overlay that dispatched an action reports the result beside the card
+	// it came from without keeping a second record of the round trip.
+	lastLines map[string]string
+	// deckClaims records the artifact ids whose surface the deck took over from
+	// the feed: an ephemeral surface the deck opened, or a compact card the deck
+	// follows. A claim outlives a surface the user closed, so the next revision
+	// the host streams does not reopen a surface the user shut, and it ends when
+	// the feed stops serving the artifact.
+	deckClaims map[string]bool
 	// bootID and lastSeq are the host cursor the held artifacts are consistent
 	// with: the boot that produced them and the last event sequence applied.
 	bootID  string
@@ -120,6 +132,7 @@ func (f *genuiFeed) ApplySnapshot(snapshot protocol.GenUISnapshot) (applied, sta
 	// the artifacts they described.
 	f.actions = map[string]*genuiActionRecord{}
 	f.actionOrder = nil
+	f.lastLines = nil
 	if snapshot.BootID != f.bootID || f.retired {
 		// A new boot is a new host process: its sequence numbers start over,
 		// so the snapshot's cursor replaces the one the old boot left behind.
@@ -232,6 +245,7 @@ func (f *genuiFeed) Close(bootID, artifactID string) bool {
 		return false
 	}
 	delete(f.artifacts, artifactID)
+	delete(f.lastLines, artifactID)
 	for i, id := range f.order {
 		if id == artifactID {
 			f.order = append(f.order[:i], f.order[i+1:]...)
@@ -265,6 +279,75 @@ func (f *genuiFeed) Resolve(resolved protocol.UIActionResolved) {
 	record := f.action(resolved.RequestID)
 	record.resolved = resolved
 	record.answered = true
+	artifactID := record.artifactID
+	if artifactID == "" {
+		artifactID = resolved.ArtifactID
+	}
+	if artifactID == "" {
+		return
+	}
+	status := strings.TrimSpace(string(resolved.Status))
+	if status == "" {
+		return
+	}
+	if f.lastLines == nil {
+		f.lastLines = map[string]string{}
+	}
+	f.lastLines[artifactID] = status
+}
+
+// ClaimDeckArtifact records that the deck hosts the surface of one feed
+// artifact, so later revisions of it reach the deck and a surface the user
+// closed stays closed until the feed drops the artifact.
+func (f *genuiFeed) ClaimDeckArtifact(artifactID string) {
+	artifactID = strings.TrimSpace(artifactID)
+	if artifactID == "" {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.deckClaims == nil {
+		f.deckClaims = map[string]bool{}
+	}
+	f.deckClaims[artifactID] = true
+}
+
+// DeckClaimed reports whether the deck hosts, or hosted, the surface of one
+// feed artifact.
+func (f *genuiFeed) DeckClaimed(artifactID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deckClaims[strings.TrimSpace(artifactID)]
+}
+
+// DropDeckClaim forgets the deck claim of one artifact, once the feed stopped
+// serving it and the deck let its host go.
+func (f *genuiFeed) DropDeckClaim(artifactID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.deckClaims, strings.TrimSpace(artifactID))
+}
+
+// DeckClaims returns the artifact ids the deck claimed, in sorted order so the
+// reconciler walks them the same way every time.
+func (f *genuiFeed) DeckClaims() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, 0, len(f.deckClaims))
+	for id := range f.deckClaims {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LastActionLine returns the newest outcome the host answered for the actions
+// of one artifact, so an overlay can report the round trip beside the card it
+// dispatched from.
+func (f *genuiFeed) LastActionLine(artifactID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastLines[artifactID]
 }
 
 // Resolved returns the outcome already recorded for one action request id.
@@ -341,6 +424,28 @@ func (f *genuiFeed) Surfaces() []protocol.UIArtifact {
 	for _, id := range f.order {
 		artifact, held := f.artifacts[id]
 		if !held || artifact.SurfaceKind == protocol.UISurfaceInline {
+			continue
+		}
+		out = append(out, cloneGenUIArtifact(artifact))
+	}
+	return out
+}
+
+// SurfaceOfKind returns the held artifacts of one non-inline surface kind that
+// belong to one work item, in publication order. An artifact belongs to the
+// item its WorkID names; an empty work id matches nothing, so an artifact that
+// names no work item never attaches itself to every tile of the map.
+func (f *genuiFeed) SurfaceOfKind(kind protocol.UISurfaceKind, workID string) []protocol.UIArtifact {
+	workID = strings.TrimSpace(workID)
+	if kind == "" || kind == protocol.UISurfaceInline || workID == "" {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]protocol.UIArtifact, 0, len(f.order))
+	for _, id := range f.order {
+		artifact, held := f.artifacts[id]
+		if !held || artifact.SurfaceKind != kind || strings.TrimSpace(artifact.WorkID) != workID {
 			continue
 		}
 		out = append(out, cloneGenUIArtifact(artifact))

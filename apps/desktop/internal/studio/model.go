@@ -91,6 +91,22 @@ type Model struct {
 	stagePointer ui.Point
 	// stagePointerSet reports whether stagePointer holds a position.
 	stagePointerSet bool
+	// stageOffset is the canvas origin minus the stage bounds origin: the
+	// translation paintStage applies to every draw command. A native overlay
+	// anchored to a stage rectangle adds it to reach canvas coordinates, so a
+	// popover lands on the card the canvas leaves to it.
+	stageOffset ui.Point
+	// inspectorWorkID names the work item the board's native Inspector overlay
+	// inspects, or the empty string while the Inspector is closed.
+	inspectorWorkID *ui.Signal[string]
+	// spotWidgetID names the spot widget artifact the command palette opened,
+	// or the empty string while no spot widget is up.
+	spotWidgetID *ui.Signal[string]
+	// stageCanvasFocus gives the keyboard focus to the focusable canvas of the
+	// stage. The overlay code hands it back after a panel that took the
+	// keyboard away (the command palette) closed, so Escape reaches the stage
+	// key handler that closes the overlay again.
+	stageCanvasFocus func()
 	// settingsTab names the open page of the settings panel.
 	settingsTab *ui.Signal[string]
 	// registry holds the editing state of the subscription, model and agent
@@ -136,6 +152,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		fonts:           newTypographyState(),
 		daemon:          newDaemonState(),
 		wizardOpen:      ui.NewSignal(false),
+		inspectorWorkID: ui.NewSignal(""),
+		spotWidgetID:    ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},
 	}

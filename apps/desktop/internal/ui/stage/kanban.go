@@ -314,6 +314,34 @@ func (v *KanbanView) hasItem(workID string) bool {
 // Expanded reports whether a work card is expanded.
 func (v *KanbanView) Expanded(workID string) bool { return v.expanded[workID] }
 
+// Card returns the rendered card of one work item. A native overlay that
+// inspects a card reads it here, so the inspector paints the card the board laid
+// out on the same frame instead of a second copy of the board state.
+func (v *KanbanView) Card(workID string) (KanbanCard, bool) {
+	for _, column := range v.columns {
+		for _, card := range column.Cards {
+			if card.Item.ID == workID {
+				return card, true
+			}
+		}
+	}
+	return KanbanCard{}, false
+}
+
+// ExpandedCard returns the first card the user expanded, which is the card the
+// board's Inspect control inspects. The board never opens more than one native
+// inspector, so the first expanded card is the one it names.
+func (v *KanbanView) ExpandedCard() (KanbanCard, bool) {
+	for _, column := range v.columns {
+		for _, card := range column.Cards {
+			if card.Expanded {
+				return card, true
+			}
+		}
+	}
+	return KanbanCard{}, false
+}
+
 // ToggleColumn flips the collapsed state of a lifecycle column and returns the
 // new collapsed state.
 func (v *KanbanView) ToggleColumn(status protocol.WorkStatus) bool {

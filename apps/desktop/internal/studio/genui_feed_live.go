@@ -252,6 +252,9 @@ func (s *genuiSync) install(res genuiSnapshotResult) string {
 			s.m.forgetArtifact(artifactID)
 		}
 		s.m.syncConversationArtifacts()
+		// A snapshot can add and drop surfaces at once, so the deck is
+		// reconciled against the whole feed rather than one event at a time.
+		s.m.syncFeedDeckArtifacts()
 		s.m.refresh()
 	})
 	return ""
@@ -308,6 +311,9 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 		}
 		m.postToUI(func() {
 			m.syncConversationArtifacts()
+			// A surface the host published reaches the deck on the same frame,
+			// so a patch that follows lands on the revision it was cut from.
+			m.adoptFeedDeckArtifact(artifact)
 			m.refresh()
 		})
 		return false
@@ -326,6 +332,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 		if applied {
 			m.postToUI(func() {
 				m.syncConversationArtifacts()
+				m.applyFeedDeckPatch(patched)
 				m.refresh()
 			})
 		}
@@ -343,6 +350,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 		m.postToUI(func() {
 			// The host retired the card, whichever session it belonged to:
 			// nothing it held may survive to a later card that reuses its id.
+			m.retireFeedDeckArtifact(closed.ArtifactID)
 			m.forgetArtifact(closed.ArtifactID)
 			m.syncConversationArtifacts()
 			m.refresh()

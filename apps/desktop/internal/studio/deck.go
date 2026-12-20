@@ -859,22 +859,22 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 // deckArtifactRegistry holds the render state of the GenUI artifacts of every
 // Studio window, keyed by the window model. The deck view layer keeps it beside
 // the model because the Model type is shared with the other view layers and
-// carries no deck state of its own. The component-state store an entry owns is
-// the one the ephemeral surface and the Side Chat card of an artifact both
-// read, so one artifact id has one state in the window. The conversation
-// transcript is expected to share that store, and its wiring to it lands with
-// the transcript work rather than here.
+// carries no deck state of its own.
+//
+// The component state of an artifact is not kept here: the deck, the Side Chat
+// surface and the main transcript all read the window's one GenUIStateStore, so
+// one artifact id has one state wherever it shows and a form draft or a decision
+// made in the transcript is the one a deck surface of the same card reads.
 var deckArtifactRegistry sync.Map // map[*Model]*deckArtifacts
 
 // deckArtifacts is the render state of the GenUI artifacts one window hosts:
 // the ephemeral surfaces an agent opened and the compact cards of the Side Chat
-// surface, with the component state they share.
+// surface.
 type deckArtifacts struct {
-	// mu guards the render slots below. Where the two locks are held together
-	// the store's lock is the inner one: mu is taken first and the store's lock
-	// inside it, never the other way round.
+	// mu guards the render slots below. Where the window's component state store
+	// is locked too, its lock is the inner one: mu is taken first and the
+	// store's lock inside it, never the other way round.
 	mu    sync.Mutex
-	genui *GenUIStateStore
 	views map[string]*deckArtifactView
 	// requestSeq numbers the action events the window dispatched, so every
 	// request id is unique.
@@ -882,12 +882,19 @@ type deckArtifacts struct {
 }
 
 // deckArtifactView is the rendered form of one artifact revision: the view of
-// its tree at the theme generation it was built for, the failure of the last
-// rebuild and the line naming the last action the artifact dispatched.
+// its tree at the theme generation and the decision generation it was built
+// for, the failure of the last rebuild and the line naming the last action the
+// artifact dispatched.
+//
+// The decision generation is part of the key because an approval decision is
+// component state, not a revision: the deck reads the same GenUIStateStore the
+// transcript reads, so a decision taken on one host has to repaint the other
+// without the host moving the artifact to a new revision.
 type deckArtifactView struct {
 	view      *pluginui.View
 	revision  int
 	themeGen  uint64
+	decisions uint64
 	err       string
 	lastEvent string
 }
@@ -906,7 +913,7 @@ func (m *Model) deckArtifactState() *deckArtifacts {
 	if existing, ok := deckArtifactRegistry.Load(m); ok {
 		return existing.(*deckArtifacts)
 	}
-	state := &deckArtifacts{genui: NewGenUIStateStore(), views: make(map[string]*deckArtifactView)}
+	state := &deckArtifacts{views: make(map[string]*deckArtifactView)}
 	actual, _ := deckArtifactRegistry.LoadOrStore(m, state)
 	return actual.(*deckArtifacts)
 }
@@ -938,7 +945,7 @@ func (m *Model) pruneDeckArtifacts(state *deckArtifacts) {
 	}
 	state.mu.Unlock()
 	for _, id := range stale {
-		state.genui.Forget(id)
+		m.forgetGenUIArtifactState(id)
 	}
 }
 
@@ -948,6 +955,7 @@ func (m *Model) pruneDeckArtifacts(state *deckArtifacts) {
 // a broken revision degrades the surface instead of blanking it.
 func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArtifact) deckArtifactFrame {
 	gen := m.shell.ThemeGeneration()
+	decisions := m.stream.decisionGeneration()
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	entry, ok := state.views[artifact.ID]
@@ -955,7 +963,7 @@ func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArt
 		entry = &deckArtifactView{}
 		state.views[artifact.ID] = entry
 	}
-	if entry.revision == artifact.Revision && entry.themeGen == gen {
+	if entry.revision == artifact.Revision && entry.themeGen == gen && entry.decisions == decisions {
 		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
 	}
 	renderer := pluginui.NewRenderer(pluginui.NewPaletteResolver(m.shell.ActivePalette()))
@@ -967,16 +975,18 @@ func (m *Model) deckArtifactRender(state *deckArtifacts, artifact protocol.UIArt
 		// the theme moves again.
 		entry.revision = artifact.Revision
 		entry.themeGen = gen
+		entry.decisions = decisions
 		entry.err = err.Error()
 		return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
 	}
 	entry.view = view
 	entry.revision = artifact.Revision
 	entry.themeGen = gen
+	entry.decisions = decisions
 	entry.err = ""
 	// Only the component state of the nodes this revision still paints stays:
 	// a pruned draft belongs to a node the artifact dropped.
-	state.genui.Prune(artifact.ID, genuiTreeIDs(view.Root()))
+	m.genuiState.Prune(artifact.ID, genuiTreeIDs(view.Root()))
 	return deckArtifactFrame{view: entry.view, err: entry.err, lastEvent: entry.lastEvent}
 }
 
@@ -1004,7 +1014,7 @@ func (m *Model) forgetDeckArtifact(state *deckArtifacts, artifactID string) {
 	state.mu.Lock()
 	delete(state.views, artifactID)
 	state.mu.Unlock()
-	state.genui.Forget(artifactID)
+	m.forgetGenUIArtifactState(artifactID)
 }
 
 // nextDeckRequestID mints the idempotency key of one action event: the host
@@ -1090,7 +1100,7 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 				m.deckArtifactError("GenUI surface error", frame.err)
 			}
 			if frame.view != nil {
-				render := m.newGenUIRender(artifact.ID, genuiDensitySurface, state.genui.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
+				render := m.newGenUIRender(artifact.ID, genuiDensitySurface, m.genuiState.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
 				render.node(frame.view.Root())
 			}
 			if frame.lastEvent != "" {
@@ -1121,7 +1131,7 @@ func (m *Model) sideChatCard(card deck.SideChatCard) {
 			m.deckArtifactError("GenUI card error", frame.err)
 		}
 		if frame.view != nil {
-			render := m.newGenUIRender(artifact.ID, genuiDensityCompact, state.genui.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
+			render := m.newGenUIRender(artifact.ID, genuiDensityCompact, m.genuiState.Artifact(artifact.ID), m.deckArtifactDispatch(state, artifact))
 			render.node(frame.view.Root())
 		}
 		if frame.lastEvent != "" {
@@ -1150,7 +1160,7 @@ func (m *Model) deckArtifactError(heading, detail string) {
 // a defer here, so a second click can not overtake the first one.
 func (m *Model) deckArtifactDispatch(state *deckArtifacts, artifact protocol.UIArtifact) func(genuiAction) {
 	return func(action genuiAction) {
-		store := state.genui.Artifact(artifact.ID)
+		store := m.genuiState.Artifact(artifact.ID)
 		scope := genuiActionScope(action)
 		if !store.Begin(scope) {
 			return
@@ -1165,7 +1175,14 @@ func (m *Model) deckArtifactDispatch(state *deckArtifacts, artifact protocol.UIA
 				}
 			}
 			store.End(scope)
+			// The action may have previewed an approval decision in the shared
+			// store, so every host of the artifact rebuilds on the next frame.
+			m.stream.bumpDecisions()
 		}
+		// The decision the renderer previewed before dispatching is already in
+		// the shared store: the card repaints it now instead of waiting for the
+		// host to answer.
+		m.stream.bumpDecisions()
 		line := fmt.Sprintf("%s %s (%s)", action.Kind, action.NodeID, action.ActionID)
 		if m.mode != ModeLive || m.live.link == nil {
 			m.setDeckArtifactEvent(state, artifact.ID, line+" - demo")
@@ -1268,9 +1285,16 @@ func (m *Model) ApplyDeckArtifactPatch(artifactID string, patch protocol.UIPatch
 }
 
 // ShareSideChatCard gives the Side Chat surface a compact card of one inline
-// GenUI artifact and repaints the window.
+// GenUI artifact and repaints the window. Sharing the card is the deck taking
+// the artifact over from the feed, so every revision the host streams for it
+// from then on lands on the card the same way it lands on the transcript's
+// inline card.
 func (m *Model) ShareSideChatCard(artifact protocol.UIArtifact) error {
-	return m.deckAct(func() error { return m.shell.Deck().ShareSideChatCard(artifact) })
+	if err := m.deckAct(func() error { return m.shell.Deck().ShareSideChatCard(artifact) }); err != nil {
+		return err
+	}
+	m.genui.ClaimDeckArtifact(artifact.ID)
+	return nil
 }
 
 // AutoCloseEphemeralSurface retires one ephemeral surface without the user asking,

@@ -3,6 +3,7 @@ package studio
 import (
 	"math"
 	"sort"
+	"strings"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -45,6 +46,7 @@ func (m *Model) stageView() {
 	}).Children(func() {
 		ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Right(12), s.Gap(8)).Children(func() {
 			m.pill("Command palette  Cmd K", func() bool { return false }, m.openPalette)
+			m.stageInspectPill()
 			m.pill("Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
 				m.act(func() error {
 					_, err := m.shell.ToggleDeck()
@@ -72,6 +74,10 @@ func (m *Model) stageView() {
 	ui.Effect(func() {
 		m.rev.Get()
 		m.pal.Get()
+		// The canvas is the focusable element of the stage: the overlay code
+		// hands the focus back to it after a panel that owned the keyboard
+		// closed, so Escape reaches the stage key handler that closes them.
+		m.stageCanvasFocus = func() { canvas.Focus() }
 		canvas.Repaint()
 	})
 }
@@ -81,6 +87,12 @@ func (m *Model) stageView() {
 // switcher, so a press there never reaches the transcript the widget tree
 // already handled.
 func (m *Model) clickStage(x, y float32) {
+	// A native overlay owns the presses over it: a press inside its panel is
+	// swallowed, and a press on the blank stage closes it instead of reaching
+	// the controller under it.
+	if m.stageOverlayPress(x, y) {
+		return
+	}
 	bounds := m.shell.Stage().Bounds()
 	point := stage.Point{X: bounds.X + float64(x), Y: bounds.Y + float64(y)}
 	if m.shell.Stage().View() == stage.ViewConversation {
@@ -96,11 +108,6 @@ func (m *Model) clickStage(x, y float32) {
 		return err
 	})
 }
-
-// stageOverlaysView is the slot for stage overlays that sit above every stage
-// view, such as a card the sandwich layer floats over the stream. It paints
-// nothing yet; overlays slot in here instead of editing the stage again.
-func (m *Model) stageOverlaysView() {}
 
 // echoSent delivers a message the composer sent: to the selected session on
 // the daemon in a live window, or into the local transcript in the demo.
@@ -125,6 +132,12 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 	case ui.Key3:
 		m.handleKey(app.KeyEvent{Key: "3"})
 	case ui.KeyEscape:
+		// A native overlay closes before the shell sees the key, so Escape
+		// never clears a hex selection and closes the popover it anchors in
+		// the same press.
+		if m.closeStageOverlay() {
+			return true
+		}
 		m.handleKey(app.KeyEvent{Key: "escape"})
 	case ui.KeyTab:
 		m.act(func() error {
@@ -270,6 +283,10 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	}
 	dx := r.X - float32(bounds.X)
 	dy := r.Y - float32(bounds.Y)
+	// The native overlays anchor to the rectangles the controllers resolve, and
+	// they lay out in canvas coordinates, so the translation this paint applies
+	// is the one they add.
+	m.stageOffset = ui.Point{X: dx, Y: dy}
 	timeMs := p.Now().UnixMilli()
 	animate := controller.View() == stage.ViewHexMap && hasFloatingBees(controller) && !p.ReduceMotion()
 	if !animate {
@@ -291,6 +308,13 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	}
 	p.Clip(r, 0, func() {
 		for _, cmd := range commands {
+			// The hex info card is a native floating popover. HexMapView.Render
+			// still resolves the card and still produces its card.* commands,
+			// so the map's own hit testing keeps working; the canvas skips them
+			// and the popover slot of stageOverlaysView paints the card instead.
+			if isHexCardCommand(cmd.Tag) {
+				continue
+			}
 			if cmd.Tag == "hex.title" {
 				cmd.Rect = clearOfBees(cmd.Rect, bees)
 			}
@@ -313,6 +337,13 @@ func clearOfBees(title stage.Rect, bees []stage.DrawCommand) stage.Rect {
 		}
 	}
 	return title
+}
+
+// isHexCardCommand reports whether one stage draw command belongs to the hex
+// map's compact info card. The map keeps producing the commands; the canvas
+// leaves them to the native popover.
+func isHexCardCommand(tag string) bool {
+	return strings.HasPrefix(tag, "hex.card")
 }
 
 // hasFloatingBees reports whether the hex map shows a WorkBee to animate.

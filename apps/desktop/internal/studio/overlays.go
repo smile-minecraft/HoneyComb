@@ -30,6 +30,12 @@ func (m *Model) syncPaletteOpen() {
 
 // acceptPalette runs the highlighted palette command.
 func (m *Model) acceptPalette() {
+	// A spot widget is the palette's second result family: when the shell
+	// command index has nothing to run for the query, Enter opens the first
+	// spot widget the query matched.
+	if m.acceptSpotWidgetFirst() {
+		return
+	}
 	m.act(func() error {
 		_, err := m.shell.Palette().Accept()
 		return err
@@ -97,12 +103,18 @@ func (m *Model) paletteView() {
 				shell := m.read()
 				matches := shell.Palette().Matches()
 				cursor := shell.Palette().Cursor()
-				if len(matches) == 0 {
+				spots := m.spotWidgetMatches(m.paletteQuery.Peek())
+				if len(matches) == 0 && len(spots) == 0 {
 					ui.Text("No matching commands").Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				for i, match := range matches {
 					m.paletteRow(i, match.Command, i == cursor)
+				}
+				// The spot widgets the host serves are the palette's light
+				// parameter cards: a row opens the card over the stage.
+				for _, spot := range spots {
+					m.spotWidgetRow(spot, false)
 				}
 			})
 		})
@@ -224,6 +236,9 @@ func (m *Model) notificationRow(item app.Notification) {
 				ui.Text(item.Body).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
 			ui.Text(item.CreatedAt.Format("15:04")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			// A high priority alert carries the micro actions the host bound to
+			// it, so it is answered from the drawer without leaving the alert.
+			m.notificationGenuiBlock(item)
 		})
 	})
 }
