@@ -349,6 +349,37 @@ func TestGatewayRewindsAStaleCursorFromAnotherBoot(t *testing.T) {
 		t.Fatalf("http backlog after cursor 2 = %+v, want only seq 3", withinEvents)
 	}
 
+	// The listEvents RPC a client and a CLI replay through rewinds the same
+	// cursor: a CLI carrying the cursor of an earlier boot must not be answered
+	// with an empty backlog and then wait for events it already missed.
+	_, staleEnv := postRPC(t, ts.URL+"/rpc", "gateway.listEvents", map[string]any{"lastSeq": staleCursor}, nil)
+	if staleEnv.Error != nil {
+		t.Fatalf("listEvents with a stale cursor: %+v", staleEnv.Error)
+	}
+	var rpcEvents []GatewayEvent
+	if err := json.Unmarshal(staleEnv.Result, &rpcEvents); err != nil {
+		t.Fatalf("decode rpc events: %v", err)
+	}
+	if len(rpcEvents) != 3 {
+		t.Fatalf("rpc backlog of a stale cursor = %+v, want the three events of the new boot", rpcEvents)
+	}
+	for i, ev := range rpcEvents {
+		if ev.Seq != int64(i+1) || ev.BootID != src.BootID() {
+			t.Fatalf("rpc event %d = %+v, want seq %d of boot %q", i, ev, i+1, src.BootID())
+		}
+	}
+	_, currentEnv := postRPC(t, ts.URL+"/rpc", "gateway.listEvents", map[string]any{"lastSeq": 2}, nil)
+	if currentEnv.Error != nil {
+		t.Fatalf("listEvents with a current cursor: %+v", currentEnv.Error)
+	}
+	var rpcWithin []GatewayEvent
+	if err := json.Unmarshal(currentEnv.Result, &rpcWithin); err != nil {
+		t.Fatalf("decode rpc current-cursor events: %v", err)
+	}
+	if len(rpcWithin) != 1 || rpcWithin[0].Seq != 3 {
+		t.Fatalf("rpc backlog after cursor 2 = %+v, want only seq 3", rpcWithin)
+	}
+
 	// The websocket stream opens on the first event of the new boot as well.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -353,13 +353,22 @@ type Runtime struct {
 	// ownership index files them under another session, so an inconsistency is
 	// visible instead of silently breaking a session.
 	indexConflicts []IndexConflict
-	// pendingSessions indexes the queued approval decisions in flight to the
-	// session that owns them, so a terminal report from the ActionRouter names
-	// only the requestId.
-	pendingSessions map[string]string
+	// pendingDecisions indexes the queued approval decisions this runtime holds
+	// in flight. The runtime idempotency key is the pair (sessionId, requestId),
+	// so the index is keyed by both: two sessions that use the same requestId
+	// stay independent, and a terminal report settles only the decision of its
+	// own session.
+	pendingDecisions map[pendingDecisionKey]struct{}
 	// abandonedDecisionObserver is told about every queued decision a session
 	// load withdrew because the boot that queued it is gone.
 	abandonedDecisionObserver func(AbandonedDecision)
+}
+
+// pendingDecisionKey identifies one queued approval decision: the session the
+// decision was recorded in plus the requestId that queued it.
+type pendingDecisionKey struct {
+	sessionID string
+	requestID string
 }
 
 // IndexConflict is one artifact a session document holds while the ownership
@@ -407,7 +416,7 @@ func NewRuntime(store ArtifactStore, opts ...Option) (*Runtime, error) {
 		maxSessionArtifacts: MaxSessionArtifacts,
 		bootID:              DefaultBootID,
 		sessions:            make(map[string]*sessionState),
-		pendingSessions:     make(map[string]string),
+		pendingDecisions:    make(map[pendingDecisionKey]struct{}),
 		artifactSession:     make(map[string]string),
 		closedSession:       make(map[string]string),
 	}

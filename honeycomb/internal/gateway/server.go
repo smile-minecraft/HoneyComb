@@ -327,6 +327,11 @@ func (s *Server) registerBuiltins() {
 		if after < 0 {
 			return nil, &RPCError{Code: codeInvalidParams, Message: "lastSeq must be non-negative"}
 		}
+		// A cursor past the newest sequence number of this boot cannot come
+		// from this boot: sequence numbers restart on every boot, so replaying
+		// from 0 is what lets a client carrying an earlier cursor see the events
+		// of this boot instead of an empty backlog.
+		after = s.rewindStaleCursor(ctx, after)
 		events, err := s.events.ListAfter(ctx, after)
 		if err != nil {
 			return nil, err

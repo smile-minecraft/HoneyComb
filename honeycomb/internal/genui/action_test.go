@@ -365,6 +365,7 @@ func TestHandleActionApprovalRejection(t *testing.T) {
 	// The worker reports the rejection as delivered: only now is the card
 	// decided, the revision advanced and the approvalId settled for good.
 	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
 		RequestID: "req_reject",
 		Status:    protocol.UIActionAckDelivered,
 		Message:   "escalation card apr_1 rejected",

@@ -647,7 +647,8 @@ func TestDaemonWithdrawsAQueuedDecisionLeftByAPreviousBoot(t *testing.T) {
 	record := records[0]
 	if record.Outcome != "approval_decision_abandoned" || record.RequestID != "req_queued_once" ||
 		record.CardID != genuiTestApprovalID || record.Status != protocol.UIActionAckError ||
-		record.Actor != "human:seed" || !strings.Contains(record.Detail, "restarted") {
+		record.Actor != "human:seed" || !strings.Contains(record.Detail, "restarted") ||
+		!strings.Contains(record.Detail, "supervisor may already have applied it") {
 		t.Fatalf("audit record = %+v, want the abandoned queued decision", record)
 	}
 

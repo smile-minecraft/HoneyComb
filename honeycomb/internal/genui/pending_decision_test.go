@@ -2,6 +2,7 @@ package genui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -12,12 +13,37 @@ import (
 // clickApproval drives one approval click through the runtime.
 func clickApproval(t *testing.T, rt *Runtime, requestID string, version int, actionID string) protocol.UIActionAck {
 	t.Helper()
+	return clickApprovalOn(t, rt, requestID, "art_apr", version, "approval", actionID)
+}
+
+// clickApprovalOn drives one approval click of the named card through the
+// runtime, so a test can decide cards of more than one session.
+func clickApprovalOn(t *testing.T, rt *Runtime, requestID, artifactID string, version int, nodeID, actionID string) protocol.UIActionAck {
+	t.Helper()
 	ack, err := rt.HandleAction(context.Background(), testActor,
-		testEvent(requestID, "art_apr", version, "approval", actionID, protocol.UIActionTargetApprovalDecision))
+		testEvent(requestID, artifactID, version, nodeID, actionID, protocol.UIActionTargetApprovalDecision))
 	if err != nil {
 		t.Fatalf("HandleAction(%s): %v", requestID, err)
 	}
 	return ack
+}
+
+// approvalCardOf reads the stored approval card of one artifact and its props.
+func approvalCardOf(t *testing.T, rt *Runtime, artifactID, nodeID string) (protocol.UIArtifact, protocol.ApprovalProps) {
+	t.Helper()
+	artifact, _, err := rt.Artifact(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("Artifact(%s): %v", artifactID, err)
+	}
+	node, ok := protocol.FindUINode(&artifact.Tree, nodeID)
+	if !ok {
+		t.Fatalf("artifact %s carries no node %q", artifactID, nodeID)
+	}
+	props, err := decodeApprovalProps(node)
+	if err != nil {
+		t.Fatalf("decodeApprovalProps(%s): %v", nodeID, err)
+	}
+	return artifact, props
 }
 
 // approvalStateOf reads the stored approval card of the fixture and its props.
@@ -109,6 +135,7 @@ func TestSettlingAQueuedDecisionWritesItOnlyWhenDelivered(t *testing.T) {
 	pub.take()
 
 	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
 		RequestID: "req_approve_1",
 		Status:    protocol.UIActionAckDelivered,
 		Message:   "escalation card apr_1 approved",
@@ -163,6 +190,7 @@ func TestWithdrawnQueuedDecisionLeavesTheCardPending(t *testing.T) {
 	pub.take()
 
 	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
 		RequestID: "req_approve_1",
 		Status:    protocol.UIActionAckDenied,
 		Message:   "the kill switch is engaged",
@@ -209,6 +237,7 @@ func TestWithdrawnQueuedDecisionLeavesTheCardPending(t *testing.T) {
 	}
 	pub.take()
 	if settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
 		RequestID: "req_approve_2",
 		Status:    protocol.UIActionAckDelivered,
 		Message:   "escalation card apr_1 approved",
@@ -250,12 +279,18 @@ func TestSettleActionLeavesQueuedWorkItDoesNotOwn(t *testing.T) {
 	}
 	pub.take()
 
-	settled, err := rt.SettleAction(ctx, ActionOutcome{RequestID: "req_go", Status: protocol.UIActionAckDelivered})
+	settled, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_reply", RequestID: "req_go", Status: protocol.UIActionAckDelivered})
 	if err != nil || settled {
 		t.Fatalf("SettleAction(queued reply) = %v, %v; want not settled and no error", settled, err)
 	}
-	if settled, err := rt.SettleAction(ctx, ActionOutcome{RequestID: "req_unknown", Status: protocol.UIActionAckDelivered}); err != nil || settled {
+	if settled, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_reply", RequestID: "req_unknown", Status: protocol.UIActionAckDelivered}); err != nil || settled {
 		t.Fatalf("SettleAction(unknown request) = %v, %v; want not settled and no error", settled, err)
+	}
+	// The idempotency key is the pair (sessionId, requestId): the same requestId
+	// of another session is another decision, and settling it must not reach the
+	// queued decision of this one.
+	if settled, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_other", RequestID: "req_go", Status: protocol.UIActionAckDelivered}); err != nil || settled {
+		t.Fatalf("SettleAction(other session, same requestId) = %v, %v; want not settled and no error", settled, err)
 	}
 	if len(pub.take()) != 0 {
 		t.Fatal("SettleAction published an event for a queued action it does not own")
@@ -268,10 +303,13 @@ func TestSettleActionLeavesQueuedWorkItDoesNotOwn(t *testing.T) {
 		t.Fatalf("revision = %d, want %d", after.Revision, rendered.Revision)
 	}
 
-	if _, err := rt.SettleAction(ctx, ActionOutcome{RequestID: "", Status: protocol.UIActionAckDelivered}); !errors.Is(err, ErrRequestIDInvalid) {
+	if _, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_reply", RequestID: "", Status: protocol.UIActionAckDelivered}); !errors.Is(err, ErrRequestIDInvalid) {
 		t.Fatalf("SettleAction(empty requestId) error = %v, want ErrRequestIDInvalid", err)
 	}
-	if _, err := rt.SettleAction(ctx, ActionOutcome{RequestID: "req_go", Status: protocol.UIActionAckQueued}); err == nil {
+	if _, err := rt.SettleAction(ctx, ActionOutcome{RequestID: "req_go", Status: protocol.UIActionAckDelivered}); !errors.Is(err, ErrSessionIDInvalid) {
+		t.Fatalf("SettleAction(empty sessionId) error = %v, want ErrSessionIDInvalid", err)
+	}
+	if _, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_reply", RequestID: "req_go", Status: protocol.UIActionAckQueued}); err == nil {
 		t.Fatal("SettleAction(queued status) error = nil, want a rejected status")
 	}
 }
@@ -339,7 +377,9 @@ func TestRestartWithdrawsAQueuedDecisionLeftInTheStore(t *testing.T) {
 	}
 	if abandoned[0].SessionID != "sess_1" || abandoned[0].ApprovalID != "apr_1" ||
 		abandoned[0].RequestID != "req_approve_1" || abandoned[0].Actor != testActor ||
-		!strings.Contains(abandoned[0].Reason, "restarted") {
+		!strings.Contains(abandoned[0].Reason, "restarted") ||
+		!strings.Contains(abandoned[0].Reason, "outcome is unknown") ||
+		!strings.Contains(abandoned[0].Reason, "supervisor may already have applied it") {
 		t.Fatalf("abandoned decision = %+v", abandoned[0])
 	}
 	events := secondPub.take()
@@ -377,6 +417,7 @@ func TestRestartWithdrawsAQueuedDecisionLeftInTheStore(t *testing.T) {
 	}
 	secondPub.take()
 	if settled, err := secondRT.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
 		RequestID: "req_approve_2",
 		Status:    protocol.UIActionAckDelivered,
 		Message:   "escalation card apr_1 approved",
@@ -389,5 +430,190 @@ func TestRestartWithdrawsAQueuedDecisionLeftInTheStore(t *testing.T) {
 	}
 	if settledArtifact.Revision != rendered.Revision+1 {
 		t.Fatalf("revision after the retry = %d, want %d", settledArtifact.Revision, rendered.Revision+1)
+	}
+}
+
+// TestQueuedDecisionsOfTwoSessionsSharingARequestIDAreIndependent pins the
+// idempotency key of a queued decision: it is the pair (sessionId, requestId),
+// not the requestId alone. Two sessions may name their requests the same way, so
+// a settle must reach only the queued decision of the session it names - neither
+// the artifact nor the lock of the other session may move.
+func TestQueuedDecisionsOfTwoSessionsSharingARequestIDAreIndependent(t *testing.T) {
+	t.Parallel()
+	router := &fakeRouter{ack: protocol.UIActionAck{Status: protocol.UIActionAckQueued, Message: "queued"}}
+	rt, _, pub := testRuntime(t, router)
+	ctx := context.Background()
+
+	first := testArtifact("art_apr", "sess_1",
+		stackTree(approvalNode("approval", "apr_1", "pending", "act_approve", "act_reject")),
+		approveAction("act_approve"), approveAction("act_reject"))
+	renderedFirst, err := rt.Render(ctx, first)
+	if err != nil {
+		t.Fatalf("Render(sess_1 card): %v", err)
+	}
+	second := testArtifact("art_apr_b", "sess_2",
+		stackTree(approvalNode("approval_b", "apr_2", "pending", "act_approve_b", "act_reject_b")),
+		approveAction("act_approve_b"), approveAction("act_reject_b"))
+	renderedSecond, err := rt.Render(ctx, second)
+	if err != nil {
+		t.Fatalf("Render(sess_2 card): %v", err)
+	}
+	pub.take()
+
+	// Both sessions queue a decision under the same requestId.
+	if ack := clickApprovalOn(t, rt, "req_shared", "art_apr", renderedFirst.Revision, "approval", "act_approve"); ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("sess_1 click ack = %+v, want queued", ack)
+	}
+	if ack := clickApprovalOn(t, rt, "req_shared", "art_apr_b", renderedSecond.Revision, "approval_b", "act_approve_b"); ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("sess_2 click ack = %+v, want queued", ack)
+	}
+	pub.take()
+
+	// The worker of sess_1 reports a failure: only the decision of sess_1 is
+	// withdrawn, so apr_1 is free again.
+	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
+		RequestID: "req_shared",
+		Status:    protocol.UIActionAckDenied,
+		Message:   "the kill switch is engaged",
+	})
+	if err != nil || !settled {
+		t.Fatalf("SettleAction(sess_1 denied) = %v, %v; want settled", settled, err)
+	}
+	withdrawnArtifact, withdrawnProps := approvalCardOf(t, rt, "art_apr", "approval")
+	if withdrawnProps.Status != protocol.ApprovalStatusPending || withdrawnArtifact.Revision != renderedFirst.Revision {
+		t.Fatalf("sess_1 card after its own withdrawal = %+v at revision %d, want pending at %d",
+			withdrawnProps, withdrawnArtifact.Revision, renderedFirst.Revision)
+	}
+	if ack := clickApprovalOn(t, rt, "req_sess_1_retry", "art_apr", withdrawnArtifact.Revision, "approval", "act_approve"); ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("sess_1 retry ack = %+v, want queued: the withdrawn decision freed apr_1", ack)
+	}
+
+	// The queued decision of sess_2 is untouched: its card is still pending and
+	// still locked against a second click, and it settles when its own worker
+	// reports the outcome.
+	lockedArtifact, lockedProps := approvalCardOf(t, rt, "art_apr_b", "approval_b")
+	if lockedProps.Status != protocol.ApprovalStatusPending || lockedArtifact.Revision != renderedSecond.Revision {
+		t.Fatalf("sess_2 card after the settle of sess_1 = %+v at revision %d, want pending at %d",
+			lockedProps, lockedArtifact.Revision, renderedSecond.Revision)
+	}
+	if ack := clickApprovalOn(t, rt, "req_sess_2_second", "art_apr_b", lockedArtifact.Revision, "approval_b", "act_approve_b"); ack.Status != protocol.UIActionAckAlreadyResolved {
+		t.Fatalf("sess_2 second click ack = %+v, want already_resolved: its decision is still in flight", ack)
+	}
+	// The session that already settled cannot settle the same requestId again,
+	// and the other session's outcome still applies to its own card.
+	if settled, err := rt.SettleAction(ctx, ActionOutcome{SessionID: "sess_1", RequestID: "req_shared", Status: protocol.UIActionAckDelivered}); err != nil || settled {
+		t.Fatalf("SettleAction(sess_1 delivered, already settled) = %v, %v; want not settled and no error", settled, err)
+	}
+	if settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_2",
+		RequestID: "req_shared",
+		Status:    protocol.UIActionAckDelivered,
+		Message:   "escalation card apr_2 approved",
+	}); err != nil || !settled {
+		t.Fatalf("SettleAction(sess_2 delivered) = %v, %v; want settled", settled, err)
+	}
+	settledArtifact, settledProps := approvalCardOf(t, rt, "art_apr_b", "approval_b")
+	if settledProps.Status != protocol.ApprovalStatusApproved {
+		t.Fatalf("sess_2 approval status = %q, want approved", settledProps.Status)
+	}
+	if settledArtifact.Revision != renderedSecond.Revision+1 {
+		t.Fatalf("sess_2 revision = %d, want %d", settledArtifact.Revision, renderedSecond.Revision+1)
+	}
+	if _, props := approvalCardOf(t, rt, "art_apr", "approval"); props.Status != protocol.ApprovalStatusPending {
+		t.Fatalf("sess_1 card after the settle of sess_2 = %q, want pending: no other session may write it", props.Status)
+	}
+}
+
+// TestDeliveredQueuedDecisionLeavesAReplacedApprovalCardPending pins that a
+// delivered outcome writes into the card the decision was made on and nowhere
+// else: a patch that replaced the approval node with one of another approvalId
+// while the decision was queued leaves that replacement pending, so no approval
+// is marked decided that no escalation ever applied.
+func TestDeliveredQueuedDecisionLeavesAReplacedApprovalCardPending(t *testing.T) {
+	t.Parallel()
+	router := &fakeRouter{ack: protocol.UIActionAck{Status: protocol.UIActionAckQueued, Message: "queued"}}
+	rt, _, pub := testRuntime(t, router)
+	ctx := context.Background()
+	rendered := renderApprovalFixture(t, rt)
+	pub.take()
+
+	if ack := clickApproval(t, rt, "req_approve_1", rendered.Revision, "act_approve"); ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("click ack = %+v, want queued", ack)
+	}
+	pub.take()
+
+	// A patch swaps the approval card of the node for another approval while the
+	// first decision is still queued on the worker.
+	replacement, err := json.Marshal(protocol.ApprovalProps{
+		ApprovalID:      "apr_2",
+		Title:           "Merge pull request 60",
+		Risk:            protocol.ApprovalRiskHigh,
+		Status:          protocol.ApprovalStatusPending,
+		Summary:         "Second approval",
+		ApproveActionID: "act_approve",
+		RejectActionID:  "act_reject",
+	})
+	if err != nil {
+		t.Fatalf("encoding apr_2 props: %v", err)
+	}
+	patched, err := rt.Patch(ctx, PatchRequest{
+		ArtifactID:   "art_apr",
+		SessionID:    "sess_1",
+		BaseRevision: rendered.Revision,
+		Patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{
+			{Op: protocol.UIPatchOpSetProps, NodeID: "approval", Props: replacement},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Patch(apr_1 -> apr_2): %v", err)
+	}
+	pub.take()
+
+	settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
+		RequestID: "req_approve_1",
+		Status:    protocol.UIActionAckDelivered,
+		Message:   "escalation card apr_1 approved",
+	})
+	if err != nil || !settled {
+		t.Fatalf("SettleAction(delivered) = %v, %v; want settled", settled, err)
+	}
+	artifact, props := approvalStateOf(t, rt)
+	if props.ApprovalID != "apr_2" || props.Status != protocol.ApprovalStatusPending {
+		t.Fatalf("replacement card after the delivered decision = %+v, want apr_2 still pending", props)
+	}
+	if artifact.Revision != patched.Revision {
+		t.Fatalf("revision after the delivered decision = %d, want %d: the replaced card is left untouched",
+			artifact.Revision, patched.Revision)
+	}
+	events := pub.take()
+	if len(events) != 1 || events[0].kind != protocol.GenUIEventActionResolved {
+		t.Fatalf("events after the delivered decision = %+v, want one genui.action.resolved", events)
+	}
+	if payload := events[0].payload.(protocol.UIActionResolved); payload.Status != protocol.UIActionAckDelivered || payload.Revision != 0 {
+		t.Fatalf("resolved payload = %+v, want delivered at revision 0", payload)
+	}
+
+	// The replacement approval was never decided, so it can be decided now and
+	// that decision does write its card.
+	if ack := clickApproval(t, rt, "req_approve_2", artifact.Revision, "act_approve"); ack.Status != protocol.UIActionAckQueued {
+		t.Fatalf("replacement click ack = %+v, want queued", ack)
+	}
+	pub.take()
+	if settled, err := rt.SettleAction(ctx, ActionOutcome{
+		SessionID: "sess_1",
+		RequestID: "req_approve_2",
+		Status:    protocol.UIActionAckDelivered,
+		Message:   "escalation card apr_2 approved",
+	}); err != nil || !settled {
+		t.Fatalf("SettleAction(apr_2 delivered) = %v, %v; want settled", settled, err)
+	}
+	decidedArtifact, decidedProps := approvalStateOf(t, rt)
+	if decidedProps.ApprovalID != "apr_2" || decidedProps.Status != protocol.ApprovalStatusApproved {
+		t.Fatalf("replacement card after its own decision = %+v, want apr_2 approved", decidedProps)
+	}
+	if decidedArtifact.Revision != patched.Revision+1 {
+		t.Fatalf("revision = %d, want %d", decidedArtifact.Revision, patched.Revision+1)
 	}
 }

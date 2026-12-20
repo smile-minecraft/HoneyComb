@@ -17,6 +17,16 @@ import (
 // routes one action.
 const trustedTestActor = "device:dev-7"
 
+// unownedActionSettler is the settler of a router test that drives the router
+// without a GenUI runtime behind it. It reports every queued decision as unowned,
+// which is what a router whose host never recorded the decision as pending sees:
+// the router keeps publishing the terminal resolution itself.
+type unownedActionSettler struct{}
+
+func (unownedActionSettler) SettleAction(context.Context, genui.ActionOutcome) (bool, error) {
+	return false, nil
+}
+
 // fakeMailbox is a mountable ACP session mailbox double. It records every
 // message the router hands it and answers with the configured outcome.
 type fakeMailbox struct {
@@ -703,6 +713,9 @@ func TestSessionActionRouterApprovesEscalationCard(t *testing.T) {
 		Publisher:  publisher,
 		Audit:      audits.record,
 	})
+	// The router publishes the terminal resolution of a queued decision the
+	// runtime holds; this test drives it without one.
+	router.SetActionSettler(unownedActionSettler{})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
 	event := routerEvent("req-approve", routerApprovalID, routerApproveAct, protocol.UIActionTargetApprovalDecision,
@@ -766,6 +779,9 @@ func TestSessionActionRouterRejectsEscalationCard(t *testing.T) {
 		Supervisor: func() *Supervisor { return env.sup },
 		Publisher:  publisher,
 	})
+	// The router publishes the terminal resolution of a queued decision the
+	// runtime holds; this test drives it without one.
+	router.SetActionSettler(unownedActionSettler{})
 	t.Cleanup(func() { _ = router.Close(context.Background()) })
 
 	event := routerEvent("req-reject", routerApprovalID, routerRejectAct, protocol.UIActionTargetApprovalDecision,
@@ -951,6 +967,9 @@ func TestSessionActionRouterApprovalDecisionDoesNotBlockTheGenUIRuntime(t *testi
 	if err != nil {
 		t.Fatalf("genui.NewRuntime() error = %v", err)
 	}
+	// The runtime that records the decision as pending is also the settler that
+	// receives its terminal outcome, as in the daemon.
+	router.SetActionSettler(rt)
 	if _, err := rt.Render(ctx, routerCardArtifact(card, routerActions()...)); err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
@@ -1057,6 +1076,9 @@ func TestSessionActionRouterDeniesAnApprovalWhenTheQueueIsFull(t *testing.T) {
 		Supervisor:            func() *Supervisor { return env.sup },
 		ApprovalQueueCapacity: 1,
 	})
+	// A wired settler is what lets a decision be queued at all; this test drives
+	// the router without a runtime behind it.
+	router.SetActionSettler(unownedActionSettler{})
 	// The worker joins on Close, so the held prompt is released first.
 	t.Cleanup(func() {
 		select {

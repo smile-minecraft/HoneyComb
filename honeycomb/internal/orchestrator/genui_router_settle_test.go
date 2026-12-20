@@ -352,6 +352,9 @@ func TestSessionActionRouterAuditsARefusedFullApprovalQueue(t *testing.T) {
 		ApprovalQueueCapacity: 1,
 		Audit:                 audits.record,
 	})
+	// This test drives the router without a runtime behind it, so the queued
+	// decisions stay unowned and the refusals of the queue are the subject.
+	router.SetActionSettler(unownedActionSettler{})
 	t.Cleanup(func() {
 		release()
 		_ = router.Close(context.Background())
@@ -412,6 +415,9 @@ func TestSessionActionRouterAuditsAnApprovalRefusedByAClosedRouter(t *testing.T)
 		Supervisor: func() *Supervisor { return env.sup },
 		Audit:      audits.record,
 	})
+	// A wired settler is what lets a decision be queued at all, so the closed
+	// router is the only reason this decision is refused.
+	router.SetActionSettler(unownedActionSettler{})
 	if err := router.Close(ctx); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
@@ -427,5 +433,57 @@ func TestSessionActionRouterAuditsAnApprovalRefusedByAClosedRouter(t *testing.T)
 	record := auditOutcome(t, audits, "approval_router_closed", "req-audit-closed")
 	if record.Status != protocol.UIActionAckDenied || record.CardID != card.CardID || record.Actor != trustedTestActor {
 		t.Fatalf("audit record = %+v, want the refused decision of %s", record, card.CardID)
+	}
+}
+
+// TestSessionActionRouterRefusesAnApprovalWithoutASettler proves a host that
+// routes approval decisions into a router whose settler was never wired gets a
+// clear refusal instead of a queued decision nothing could ever settle. A queued
+// decision is settled by the worker alone, so without the settler the runtime
+// would keep it pending and lock the approvalId for good.
+func TestSessionActionRouterRefusesAnApprovalWithoutASettler(t *testing.T) {
+	ctx := testContext(t)
+	env := newTestEnv(t, nil)
+	card, err := env.bot("work").EscalatePlan(ctx, planDraft())
+	if err != nil {
+		t.Fatalf("EscalatePlan() error = %v", err)
+	}
+	audits := &auditLog{}
+	router := NewSessionActionRouter(SessionActionRouterConfig{
+		Supervisor: func() *Supervisor { return env.sup },
+		Audit:      audits.record,
+	})
+	t.Cleanup(func() { _ = router.Close(context.Background()) })
+
+	ack, err := router.RouteAction(ctx, routerEvent("req-unwired", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(card, routerActions()...))
+	if err != nil {
+		t.Fatalf("RouteAction() error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckDenied || !strings.Contains(ack.Message, "approval settlement is not wired") {
+		t.Fatalf("ack = %+v, want denied with the missing settlement wiring named", ack)
+	}
+	record := auditOutcome(t, audits, "approval_settlement_unwired", "req-unwired")
+	if record.Status != protocol.UIActionAckDenied || record.CardID != card.CardID || record.Actor != trustedTestActor {
+		t.Fatalf("audit record = %+v, want the refused decision of %s", record, card.CardID)
+	}
+
+	// The refusal queued nothing: the escalation card is untouched and the same
+	// decision is queued once the host wires the settler.
+	still, err := env.sup.Escalation(card.CardID)
+	if err != nil {
+		t.Fatalf("Escalation() error = %v", err)
+	}
+	if still.Status != EscalationPending || still.ApprovedBy != "" {
+		t.Fatalf("card = %+v, want it still pending with no decision applied", still)
+	}
+	router.SetActionSettler(unownedActionSettler{})
+	queued, err := router.RouteAction(ctx, routerEvent("req-wired", routerApprovalID, routerApproveAct,
+		protocol.UIActionTargetApprovalDecision, nil), routerCardArtifact(card, routerActions()...))
+	if err != nil {
+		t.Fatalf("RouteAction(wired) error = %v", err)
+	}
+	if queued.Status != protocol.UIActionAckQueued {
+		t.Fatalf("wired ack = %+v, want queued once the settler is wired", queued)
 	}
 }

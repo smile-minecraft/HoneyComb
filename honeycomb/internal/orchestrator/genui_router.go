@@ -194,10 +194,15 @@ type agentQueue struct {
 // it. It carries the trusted actor and the approval props the runtime validated,
 // so the worker never reads a caller supplied value again.
 type approvalTask struct {
-	event    protocol.UIActionEvent
-	props    approvalCardProps
-	decision approvalDecisionKind
-	actor    string
+	// sessionID is the session the artifact of the decision belongs to. The
+	// runtime idempotency key is the pair (sessionId, requestId), so the worker
+	// names both when it reports the terminal outcome: two sessions may use the
+	// same requestId.
+	sessionID string
+	event     protocol.UIActionEvent
+	props     approvalCardProps
+	decision  approvalDecisionKind
+	actor     string
 }
 
 // approvalCardProps are the approval props of one approval node plus the optional
@@ -236,8 +241,10 @@ type SessionActionRouter struct {
 	approvalWorker bool
 	closed         bool
 	// settler is the GenUI runtime a queued approval decision is settled into.
-	// It is nil until SetActionSettler wires the runtime, and a nil settler
-	// leaves the terminal resolution of a queued decision to the router.
+	// It is nil until SetActionSettler wires the runtime, and a router without
+	// a settler refuses every approval decision: the runtime would hold the
+	// decision as pending with its approvalId locked, and nothing could ever
+	// report the outcome that releases it.
 	settler ActionSettler
 }
 
@@ -405,7 +412,16 @@ func (r *SessionActionRouter) routeApprovalDecision(_ context.Context, event pro
 		return r.refuseApproval(ack, event, props, actor, "approval_not_pending",
 			fmt.Sprintf("escalation card %s is already %s, so the approval decision is no longer pending", card.CardID, card.Status)), nil
 	}
-	return r.enqueueApproval(approvalTask{event: event, props: props, decision: decision, actor: actor}), nil
+	// A queued decision outlives the lock that accepted it and is settled by the
+	// worker alone, so a host that never wired the runtime as the settler can
+	// never settle it: the runtime would hold the decision as pending with its
+	// approvalId locked for good. Refuse the decision instead, with a message an
+	// operator can act on, rather than locking the card forever.
+	if r.actionSettler() == nil {
+		return r.refuseApproval(ack, event, props, actor, "approval_settlement_unwired",
+			"approval settlement is not wired: the decision on this approval was not queued because nothing could report its outcome back to the GenUI runtime"), nil
+	}
+	return r.enqueueApproval(approvalTask{sessionID: artifact.SessionID, event: event, props: props, decision: decision, actor: actor}), nil
 }
 
 // refuseApproval answers a decision the escalation chain cannot apply and records
@@ -636,6 +652,7 @@ func (r *SessionActionRouter) settleQueuedDecision(task approvalTask, status pro
 	}
 	ctx := context.WithoutCancel(r.baseCtx)
 	settled, err := settler.SettleAction(ctx, genui.ActionOutcome{
+		SessionID: task.sessionID,
 		RequestID: task.event.RequestID,
 		Status:    status,
 		Message:   detail,

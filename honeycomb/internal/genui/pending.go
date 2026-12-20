@@ -14,6 +14,11 @@ import (
 // queued. The router collects it on its own worker - never inside RouteAction,
 // which runs under the runtime lock - and hands it to Runtime.SettleAction.
 type ActionOutcome struct {
+	// SessionID is the session the queued action was recorded in. The runtime
+	// idempotency key is the pair (sessionId, requestId), so a settle names
+	// both: two sessions may use the same requestId, and the outcome of one
+	// queued decision must never reach the queued decision of the other.
+	SessionID string
 	// RequestID is the request the queued ack was recorded under.
 	RequestID string
 	// Status is delivered when the queued work took effect, and denied or error
@@ -55,11 +60,16 @@ type AbandonedDecision struct {
 // requestId keeps the terminal ack, so a retry replays the outcome instead of
 // routing the action a second time.
 //
-// It reports whether this runtime held a queued decision for the requestId. A
-// queued action that leaves no decision behind - an agent reply, a navigation -
-// reports false, and the caller keeps owning its terminal event. It must be
-// called outside the runtime lock: the runtime takes its own.
+// It reports whether this runtime held a queued decision for the pair
+// (sessionId, requestId). A queued action that leaves no decision behind - an
+// agent reply, a navigation - reports false, and the caller keeps owning its
+// terminal event. It must be called outside the runtime lock: the runtime takes
+// its own.
 func (r *Runtime) SettleAction(ctx context.Context, outcome ActionOutcome) (bool, error) {
+	sessionID := strings.TrimSpace(outcome.SessionID)
+	if sessionID == "" {
+		return false, fmt.Errorf("%w: settling a queued action needs the session it was queued in", ErrSessionIDInvalid)
+	}
 	requestID := strings.TrimSpace(outcome.RequestID)
 	if requestID == "" {
 		return false, fmt.Errorf("%w: settling a queued action needs a requestId", ErrRequestIDInvalid)
@@ -69,10 +79,13 @@ func (r *Runtime) SettleAction(ctx context.Context, outcome ActionOutcome) (bool
 	default:
 		return false, fmt.Errorf("genui: a queued action can settle only as delivered, denied or error (got %q)", outcome.Status)
 	}
+	if err := validateSessionID(sessionID); err != nil {
+		return false, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	sessionID, ok := r.pendingSessions[requestID]
-	if !ok {
+	key := pendingDecisionKey{sessionID: sessionID, requestID: requestID}
+	if _, ok := r.pendingDecisions[key]; !ok {
 		return false, nil
 	}
 	st, err := r.loadSessionLocked(ctx, sessionID)
@@ -81,7 +94,7 @@ func (r *Runtime) SettleAction(ctx context.Context, outcome ActionOutcome) (bool
 	}
 	decision, ok := st.pending[requestID]
 	if !ok {
-		delete(r.pendingSessions, requestID)
+		delete(r.pendingDecisions, key)
 		return false, nil
 	}
 	now := r.nowTime()
@@ -89,6 +102,24 @@ func (r *Runtime) SettleAction(ctx context.Context, outcome ActionOutcome) (bool
 		return true, r.applyQueuedDecisionLocked(ctx, st, decision, outcome, now)
 	}
 	return true, r.withdrawQueuedDecisionLocked(ctx, st, decision, outcome, now)
+}
+
+// approvalNodeStillQueued reports whether the artifact still carries the approval
+// node the queued decision was made on: the node id must still be in the tree
+// and its props must still name the same approvalId. A patch that runs while the
+// decision is queued may delete the node or replace it with a card of another
+// approval, and a delivered outcome must never write its status into that
+// replacement.
+func approvalNodeStillQueued(artifact protocol.UIArtifact, nodeID, approvalID string) bool {
+	node, ok := protocol.FindUINode(&artifact.Tree, nodeID)
+	if !ok {
+		return false
+	}
+	props, err := decodeApprovalProps(node)
+	if err != nil {
+		return false
+	}
+	return props.ApprovalID == approvalID
 }
 
 // pendingApproval reports the queued decision of approvalID, whichever requestId
@@ -143,7 +174,7 @@ func (r *Runtime) queueDecisionLocked(ctx context.Context, st *sessionState, eve
 		RecordedAt: now,
 	}
 	st.pending[event.RequestID] = decision
-	r.pendingSessions[event.RequestID] = st.sessionID
+	r.pendingDecisions[pendingDecisionKey{sessionID: st.sessionID, requestID: event.RequestID}] = struct{}{}
 	st.processed[event.RequestID] = &processedEntry{
 		ack:        ack,
 		recordedAt: now,
@@ -177,7 +208,7 @@ func (r *Runtime) applyQueuedDecisionLocked(ctx context.Context, st *sessionStat
 	// invalid outcome leaves the queued decision in place instead of losing it.
 	updatedRevision := 0
 	var nextArtifact *protocol.UIArtifact
-	if entry, ok := st.entries[decision.ArtifactID]; ok {
+	if entry, ok := st.entries[decision.ArtifactID]; ok && approvalNodeStillQueued(entry.artifact, decision.NodeID, decision.ApprovalID) {
 		if tree, err := writeApprovalStatus(entry.artifact.Tree, decision.NodeID, decision.Outcome); err == nil {
 			candidate := cloneArtifact(entry.artifact)
 			candidate.Tree = tree
@@ -192,9 +223,13 @@ func (r *Runtime) applyQueuedDecisionLocked(ctx context.Context, st *sessionStat
 			updatedRevision = candidate.Revision
 			nextArtifact = &candidate
 		}
-		// A card the tree no longer carries (a patch removed the approval node
-		// while the decision was queued) still settles the approvalId: the
-		// escalation was decided, only the artifact is left untouched.
+		// A card the tree no longer carries the queued decision's approval on -
+		// a patch removed the approval node, or replaced it with one of another
+		// approval while the decision was queued - still settles the approvalId
+		// of the escalation the worker actually decided: only the artifact is
+		// left untouched, because the tree now describes something else. Writing
+		// the status into the node by id alone would mark the replacement card
+		// decided, which no escalation ever applied.
 	}
 	ack := protocol.UIActionAck{
 		RequestID:       requestID,
@@ -215,7 +250,7 @@ func (r *Runtime) applyQueuedDecisionLocked(ctx context.Context, st *sessionStat
 	}
 
 	delete(st.pending, requestID)
-	delete(r.pendingSessions, requestID)
+	delete(r.pendingDecisions, pendingDecisionKey{sessionID: st.sessionID, requestID: requestID})
 	var events []routedEvent
 	if nextArtifact != nil {
 		if entry, ok := st.entries[decision.ArtifactID]; ok {
@@ -271,7 +306,7 @@ func (r *Runtime) withdrawQueuedDecisionLocked(ctx context.Context, st *sessionS
 	}
 
 	delete(st.pending, requestID)
-	delete(r.pendingSessions, requestID)
+	delete(r.pendingDecisions, pendingDecisionKey{sessionID: st.sessionID, requestID: requestID})
 	r.recordSettledDecisionLocked(st, decision, ack, now)
 
 	var failure error
@@ -326,11 +361,15 @@ func (r *Runtime) withdrawAbandonedLocked(ctx context.Context, st *sessionState)
 	for _, requestID := range requestIDs {
 		decision := st.pending[requestID]
 		delete(st.pending, requestID)
-		delete(r.pendingSessions, requestID)
+		delete(r.pendingDecisions, pendingDecisionKey{sessionID: st.sessionID, requestID: requestID})
 		if decision == nil {
 			continue
 		}
-		reason := fmt.Sprintf("the daemon restarted before the decision on approval %q was applied", decision.ApprovalID)
+		// The worker died with the previous boot, so whether the escalation
+		// chain applied the decision before it went is unknown. The record says
+		// so: an operator reading the audit trail must not assume the approval
+		// was dropped, because the supervisor may well have applied it.
+		reason := fmt.Sprintf("the daemon restarted while the decision on approval %q was still in flight: its outcome is unknown and the supervisor may already have applied it", decision.ApprovalID)
 		ack := normalizeAck(requestID, protocol.UIActionAck{
 			RequestID: requestID,
 			Status:    protocol.UIActionAckError,
