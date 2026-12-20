@@ -184,4 +184,28 @@ type Event struct {
 	Type      string          `json:"type"`
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	Timestamp time.Time       `json:"timestamp"`
+	// BootID identifies the daemon boot that emitted the event. Sequence
+	// numbers restart on every boot, so a changed BootID means the cursor has
+	// to be rewound. Older daemons omit the field, which decodes to "", and a
+	// missing BootID is never read as evidence of a restart.
+	BootID string `json:"bootId,omitempty"`
+}
+
+// EventCursorReset reports that the stream detected a daemon boot change. The
+// link has already rewound its cursor to zero when it reports the reset, so the
+// host answers it by pulling a fresh genui.snapshot instead of trusting its
+// previous sequence numbers.
+type EventCursorReset struct {
+	PreviousBootID string
+	BootID         string
+}
+
+// StreamOptions configures SubscribeStream.
+type StreamOptions struct {
+	// AfterSeq is the sequence number to resume after; zero starts at the
+	// beginning of the host's retained events.
+	AfterSeq int64
+	// OnCursorReset is called on the stream goroutine whenever protocol
+	// ShouldResetEventCursor reports a daemon restart. It must not block.
+	OnCursorReset func(EventCursorReset)
 }

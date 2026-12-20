@@ -33,6 +33,20 @@ func propKeysFor(nodeType protocol.UINodeType) ([]string, bool) {
 		return append([]string{"fields", "submitLabel"}, commonPropKeys...), true
 	case protocol.UINodeHexCanvas:
 		return append([]string{"tiles", "selectedWorkId"}, commonPropKeys...), true
+	case protocol.UINodeMarkdown:
+		return append([]string{"content"}, commonPropKeys...), true
+	case protocol.UINodeCallout:
+		return append([]string{"tone", "title"}, commonPropKeys...), true
+	case protocol.UINodeMetric:
+		return append([]string{"label", "value", "unit", "delta", "trend", "tone"}, commonPropKeys...), true
+	case protocol.UINodeProgress:
+		return append([]string{"label", "percent", "markers", "tone"}, commonPropKeys...), true
+	case protocol.UINodeDiffView:
+		return append([]string{"path", "oldText", "newText", "layout", "language"}, commonPropKeys...), true
+	case protocol.UINodeApproval:
+		return append([]string{"approvalId", "title", "risk", "status", "summary", "approveActionId", "rejectActionId"}, commonPropKeys...), true
+	case protocol.UINodeTabs:
+		return append([]string{"activeIndex", "labels"}, commonPropKeys...), true
 	default:
 		return nil, false
 	}
@@ -60,6 +74,28 @@ type rawProps struct {
 	Token          string     `json:"token"`
 	AssetPath      string     `json:"assetPath"`
 	WebviewPreview string     `json:"webviewPreview"`
+
+	Content         string                  `json:"content"`
+	Title           string                  `json:"title"`
+	Label           string                  `json:"label"`
+	Value           string                  `json:"value"`
+	Unit            string                  `json:"unit"`
+	Delta           string                  `json:"delta"`
+	Trend           protocol.UIMetricTrend  `json:"trend"`
+	Percent         float64                 `json:"percent"`
+	Markers         []float64               `json:"markers"`
+	Path            string                  `json:"path"`
+	OldText         string                  `json:"oldText"`
+	NewText         string                  `json:"newText"`
+	Layout          protocol.UIDiffLayout   `json:"layout"`
+	ApprovalID      string                  `json:"approvalId"`
+	Risk            protocol.ApprovalRisk   `json:"risk"`
+	Status          protocol.ApprovalStatus `json:"status"`
+	Summary         string                  `json:"summary"`
+	ApproveActionID string                  `json:"approveActionId"`
+	RejectActionID  string                  `json:"rejectActionId"`
+	ActiveIndex     int                     `json:"activeIndex"`
+	Labels          []string                `json:"labels"`
 }
 
 // parseProps validates and decodes one node's props for its node type.
@@ -117,6 +153,28 @@ func parseProps(nodeType protocol.UINodeType, raw json.RawMessage) (Props, error
 		AssetPath:      decoded.AssetPath,
 		WebviewPreview: decoded.WebviewPreview,
 		Token:          decoded.Token,
+
+		Content:         decoded.Content,
+		Title:           decoded.Title,
+		Label:           decoded.Label,
+		Value:           decoded.Value,
+		Unit:            decoded.Unit,
+		Delta:           decoded.Delta,
+		Trend:           decoded.Trend,
+		Percent:         decoded.Percent,
+		Markers:         append([]float64(nil), decoded.Markers...),
+		Path:            decoded.Path,
+		OldText:         decoded.OldText,
+		NewText:         decoded.NewText,
+		Layout:          decoded.Layout,
+		ApprovalID:      decoded.ApprovalID,
+		Risk:            decoded.Risk,
+		Status:          decoded.Status,
+		Summary:         decoded.Summary,
+		ApproveActionID: decoded.ApproveActionID,
+		RejectActionID:  decoded.RejectActionID,
+		ActiveIndex:     decoded.ActiveIndex,
+		Labels:          append([]string(nil), decoded.Labels...),
 	}
 	if decoded.Enabled != nil {
 		props.Enabled = *decoded.Enabled
@@ -184,7 +242,6 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 			return fmt.Errorf("%w: a table node needs at least one column", ErrInvalidProps)
 		}
 		seen := map[string]struct{}{}
-		keys := make([]string, 0, len(props.Columns))
 		for i, column := range props.Columns {
 			if strings.TrimSpace(column.Key) == "" {
 				return fmt.Errorf("%w: table columns[%d] key is required", ErrInvalidProps, i)
@@ -196,14 +253,10 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 				return fmt.Errorf("%w: duplicate table column key %q", ErrInvalidProps, column.Key)
 			}
 			seen[column.Key] = struct{}{}
-			keys = append(keys, column.Key)
 			switch column.Align {
 			case "", "start", "center", "end":
 			default:
 				return fmt.Errorf("%w: table columns[%d] align %q is not supported", ErrInvalidProps, i, column.Align)
-			}
-			if err := safeText(fmt.Sprintf("props.columns[%d].title", i), column.Title); err != nil {
-				return err
 			}
 		}
 		for i, row := range props.Rows {
@@ -212,21 +265,14 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 					return fmt.Errorf("%w: table rows[%d] has unknown column %q", ErrInvalidProps, i, key)
 				}
 			}
-			for _, key := range keys {
-				if err := safeText(fmt.Sprintf("props.rows[%d].cells.%s", i, key), row.Cells[key]); err != nil {
-					return err
-				}
-			}
 		}
 	case protocol.UINodeCodeView:
 		if len(props.Lines) == 0 {
 			return fmt.Errorf("%w: a codeView node needs at least one line", ErrInvalidProps)
 		}
-		for i, line := range props.Lines {
-			if err := safeText(fmt.Sprintf("props.lines[%d]", i), line); err != nil {
-				return err
-			}
-		}
+		// The lines of a codeView are literal source, so their text screening is
+		// decided by protocol.ValidateUITree alone: markup such as "<svg" is
+		// legal code and must not be rejected here.
 	case protocol.UINodeBadge:
 		if props.Tone == "" {
 			props.Tone = "neutral"
@@ -251,9 +297,6 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 		}
 		if props.SubmitLabel == "" {
 			props.SubmitLabel = "Submit"
-		}
-		if err := safeText("props.submitLabel", props.SubmitLabel); err != nil {
-			return err
 		}
 		names := map[string]struct{}{}
 		for i := range props.Fields {
@@ -283,22 +326,10 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 						return fmt.Errorf("%w: form fields[%d] has duplicate option %q", ErrInvalidProps, i, option.Value)
 					}
 					seenValues[option.Value] = struct{}{}
-					if err := safeText(fmt.Sprintf("props.fields[%d].options[%d].label", i, j), option.Label); err != nil {
-						return err
-					}
 				}
 			case FieldCheckbox:
 			default:
 				return fmt.Errorf("%w: form fields[%d] kind %q is not supported", ErrInvalidProps, i, field.Kind)
-			}
-			if err := safeText(fmt.Sprintf("props.fields[%d].label", i), field.Label); err != nil {
-				return err
-			}
-			if err := safeText(fmt.Sprintf("props.fields[%d].placeholder", i), field.Placeholder); err != nil {
-				return err
-			}
-			if err := safeText(fmt.Sprintf("props.fields[%d].value", i), field.Value); err != nil {
-				return err
 			}
 		}
 	case protocol.UINodeHexCanvas:
@@ -310,15 +341,63 @@ func validateProps(nodeType protocol.UINodeType, props *Props) error {
 				return fmt.Errorf("%w: hexCanvas repeats tile coordinate (%d,%d)", ErrInvalidProps, tile.Q, tile.R)
 			}
 			seenCoords[coord] = struct{}{}
-			if err := safeText(fmt.Sprintf("props.tiles[%d].label", i), tile.Label); err != nil {
-				return err
-			}
-			if err := safeText(fmt.Sprintf("props.tiles[%d].workId", i), tile.WorkID); err != nil {
-				return err
-			}
 		}
-		if err := safeText("props.selectedWorkId", props.SelectedWorkID); err != nil {
-			return err
+	case protocol.UINodeMarkdown:
+		if err := (protocol.MarkdownProps{Content: props.Content}).Validate(); err != nil {
+			return fmt.Errorf("%w: markdown: %v", ErrInvalidProps, err)
+		}
+	case protocol.UINodeCallout:
+		if err := (protocol.CalloutProps{Tone: protocol.UITone(props.Tone), Title: props.Title}).Validate(); err != nil {
+			return fmt.Errorf("%w: callout: %v", ErrInvalidProps, err)
+		}
+	case protocol.UINodeMetric:
+		metric := protocol.MetricProps{
+			Label: props.Label, Value: props.Value, Unit: props.Unit,
+			Delta: props.Delta, Trend: props.Trend, Tone: protocol.UITone(props.Tone),
+		}
+		if err := metric.Validate(); err != nil {
+			return fmt.Errorf("%w: metric: %v", ErrInvalidProps, err)
+		}
+		props.Trend = metric.Trend
+	case protocol.UINodeProgress:
+		progress := protocol.ProgressProps{
+			Label: props.Label, Percent: props.Percent,
+			Markers: props.Markers, Tone: protocol.UITone(props.Tone),
+		}
+		if err := progress.Validate(); err != nil {
+			return fmt.Errorf("%w: progress: %v", ErrInvalidProps, err)
+		}
+	case protocol.UINodeDiffView:
+		diff := protocol.DiffViewProps{
+			Path: props.Path, OldText: props.OldText, NewText: props.NewText,
+			Layout: props.Layout, Language: props.Language,
+		}
+		if diff.Layout == "" {
+			diff.Layout = protocol.UIDiffLayoutUnified
+		}
+		if err := diff.Validate(); err != nil {
+			return fmt.Errorf("%w: diffView: %v", ErrInvalidProps, err)
+		}
+		props.Layout = diff.Layout
+	case protocol.UINodeApproval:
+		approval := protocol.ApprovalProps{
+			ApprovalID: props.ApprovalID, Title: props.Title, Risk: props.Risk,
+			Status: props.Status, Summary: props.Summary,
+			ApproveActionID: props.ApproveActionID, RejectActionID: props.RejectActionID,
+		}
+		if err := approval.Validate(); err != nil {
+			return fmt.Errorf("%w: approval: %v", ErrInvalidProps, err)
+		}
+	case protocol.UINodeTabs:
+		tabs := protocol.TabsProps{ActiveIndex: props.ActiveIndex, Labels: props.Labels}
+		if err := tabs.Validate(); err != nil {
+			return fmt.Errorf("%w: tabs: %v", ErrInvalidProps, err)
+		}
+		if len(props.Labels) == 0 {
+			return fmt.Errorf("%w: a tabs node needs at least one label", ErrInvalidProps)
+		}
+		if props.ActiveIndex < 0 || props.ActiveIndex >= len(props.Labels) {
+			return fmt.Errorf("%w: tabs activeIndex %d is outside the %d labels", ErrInvalidProps, props.ActiveIndex, len(props.Labels))
 		}
 	default:
 		return fmt.Errorf("%w: unknown node type %q", ErrInvalidProps, nodeType)

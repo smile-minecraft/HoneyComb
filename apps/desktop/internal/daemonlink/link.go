@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // DefaultTimeout bounds one RPC round trip.
@@ -184,10 +185,21 @@ func (l *Link) websocketDial(ctx context.Context, path string) (*websocket.Conn,
 // sequence, so no event is lost or repeated across a daemon restart. The
 // channel closes when ctx ends.
 func (l *Link) Subscribe(ctx context.Context, afterSeq int64) <-chan Event {
+	return l.SubscribeStream(ctx, StreamOptions{AfterSeq: afterSeq})
+}
+
+// SubscribeStream follows the gateway event stream with a resumable cursor and
+// reports daemon boot changes. The cursor keeps its last sequence across
+// reconnects, and is rewound to zero whenever protocol.ShouldResetEventCursor
+// reports that the emitting boot differs from the one the cursor was built
+// against, so a restarted daemon never causes events to be skipped. A daemon
+// that omits bootId (older builds) keeps the cursor unchanged.
+func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan Event {
 	out := make(chan Event, 64)
 	go func() {
 		defer close(out)
-		last := afterSeq
+		last := opts.AfterSeq
+		bootID := ""
 		backoff := 100 * time.Millisecond
 		for ctx.Err() == nil {
 			conn, err := l.websocketDial(ctx, "/ws?last_seq="+strconv.FormatInt(last, 10))
@@ -199,7 +211,20 @@ func (l *Link) Subscribe(ctx context.Context, afterSeq int64) <-chan Event {
 						break
 					}
 					var ev Event
-					if json.Unmarshal(data, &ev) != nil || ev.Seq <= last {
+					if json.Unmarshal(data, &ev) != nil {
+						continue
+					}
+					if protocol.ShouldResetEventCursor(bootID, ev.BootID) {
+						reset := EventCursorReset{PreviousBootID: bootID, BootID: ev.BootID}
+						bootID = ev.BootID
+						last = 0
+						if opts.OnCursorReset != nil {
+							opts.OnCursorReset(reset)
+						}
+					} else if ev.BootID != "" {
+						bootID = ev.BootID
+					}
+					if ev.Seq <= last {
 						continue
 					}
 					last = ev.Seq

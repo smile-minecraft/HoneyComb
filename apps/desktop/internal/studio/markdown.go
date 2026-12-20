@@ -6,14 +6,23 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // markdownView renders a Markdown document natively using MyGo elements and the
 // active Studio theme palette. Used by the Browser preview pane for both
 // Markdown files and HTML pages converted to Markdown.
 func (m *Model) markdownView(source string) {
+	m.markdownColumn(source, 10)
+}
+
+// markdownColumn renders a Markdown document natively at the given block gap.
+// It is the single entry the GenUI markdown primitive and the browser preview
+// share, so both draw the same blocks with the same typography.
+func (m *Model) markdownColumn(source string, gap float32) {
 	blocks := parseMarkdownBlocks(source)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		for _, block := range blocks {
 			m.renderMarkdownBlock(block)
 		}
@@ -42,7 +51,24 @@ type mdBlock struct {
 	headers []string
 }
 
+// parseMarkdownBlocks splits a document into renderable blocks. Fence
+// boundaries come straight from protocol.SplitMarkdownFences, so the blocks
+// the renderer paints and the segments the tree validator screens are always
+// the same split of one document.
 func parseMarkdownBlocks(source string) []mdBlock {
+	var blocks []mdBlock
+	for _, segment := range protocol.SplitMarkdownFences(source) {
+		if segment.Literal {
+			blocks = append(blocks, mdBlock{kind: mdCode, lang: segment.Info, text: segment.Text})
+			continue
+		}
+		blocks = append(blocks, parseMarkdownProseBlocks(segment.Text)...)
+	}
+	return blocks
+}
+
+// parseMarkdownProseBlocks parses the prose between two fenced blocks.
+func parseMarkdownProseBlocks(source string) []mdBlock {
 	normalized := strings.ReplaceAll(source, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 	var blocks []mdBlock
@@ -59,22 +85,6 @@ func parseMarkdownBlocks(source string) []mdBlock {
 	for i := 0; i < len(lines); {
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
-
-		if strings.HasPrefix(trimmed, "```") {
-			flushPara()
-			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-			i++
-			var codeLines []string
-			for i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
-				codeLines = append(codeLines, lines[i])
-				i++
-			}
-			if i < len(lines) {
-				i++
-			}
-			blocks = append(blocks, mdBlock{kind: mdCode, lang: lang, text: strings.Join(codeLines, "\n")})
-			continue
-		}
 
 		if trimmed == "" {
 			flushPara()

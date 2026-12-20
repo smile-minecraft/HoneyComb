@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
@@ -18,8 +15,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// pluginSurface holds the live validated pluginui.View and form input signals
-// for one plugin-contributed deck tab.
+// pluginSurface holds the live validated pluginui.View for one
+// plugin-contributed deck tab plus the GenUI component state container that
+// keeps form drafts, tab selection and approval decisions alive across
+// re-renders.
 type pluginSurface struct {
 	surfaceID string
 	view      *pluginui.View
@@ -29,14 +28,9 @@ type pluginSurface struct {
 	lastEvent string
 	gen       uint64
 	themeGen  uint64
-	forms     map[string]*pluginFormSignals
+	genui     *GenUIStateStore
 	demoNotes []pluginui.TableRow
 	demoCount int
-}
-
-type pluginFormSignals struct {
-	text  map[string]*ui.Signal[string]
-	check map[string]*ui.Signal[bool]
 }
 
 func (m *Model) getPluginSurface(surfaceID string) *pluginSurface {
@@ -47,7 +41,7 @@ func (m *Model) getPluginSurface(surfaceID string) *pluginSurface {
 	if !ok {
 		sf = &pluginSurface{
 			surfaceID: surfaceID,
-			forms:     map[string]*pluginFormSignals{},
+			genui:     NewGenUIStateStore(),
 		}
 		m.pluginSurfaces[surfaceID] = sf
 	}
@@ -342,7 +336,8 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 				})
 			}
 			if sf.view != nil {
-				m.renderPluginNode(tab.SurfaceID, sf, sf.view.Root())
+				render := m.newGenUIRender(tab.SurfaceID, genuiDensitySurface, sf.genui.Artifact(tab.SurfaceID), m.pluginSurfaceDispatch(tab.SurfaceID, sf))
+				render.node(sf.view.Root())
 			}
 			if sf.lastEvent != "" {
 				ui.Text("Last event: "+sf.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
@@ -351,348 +346,56 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 	})
 }
 
-func (m *Model) renderPluginNode(surfaceID string, sf *pluginSurface, node *pluginui.Node) {
-	if node == nil {
-		return
-	}
-	switch node.Type {
-	case protocol.UINodeStack:
-		gap := float32(node.Props.Gap)
-		if gap <= 0 {
-			gap = 8
+// pluginSurfaceDispatch routes the actions the shared GenUI renderer raised to
+// the plugin surface: a button click replays the node's action id and a form
+// submit sends the values read from the artifact's component state. The
+// optimistic lock of the component state keeps a second click out while the
+// first one is still in flight.
+func (m *Model) pluginSurfaceDispatch(surfaceID string, sf *pluginSurface) func(genuiAction) {
+	return func(action genuiAction) {
+		view := sf.view
+		if view == nil {
+			return
 		}
-		align := pluginAlign(node.Props.Align)
-		var container ui.Element
-		if node.Props.Direction == "horizontal" {
-			container = ui.Row().Style(s.Width(s.Fill), s.Gap(gap), s.Align(align))
-		} else {
-			container = ui.Column().Style(s.Width(s.Fill), s.Gap(gap), s.Align(align))
+		state := sf.genui.Artifact(surfaceID)
+		scope := genuiActionScope(action)
+		if !state.Begin(scope) {
+			return
 		}
-		container.Children(func() {
-			if node.Text != "" {
-				ui.Text(node.Text).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
-			}
-			for i := range node.Children {
-				m.renderPluginNode(surfaceID, sf, &node.Children[i])
-			}
-		})
-
-	case protocol.UINodeSplit:
-		gap := float32(node.Props.Gap)
-		if gap <= 0 {
-			gap = 8
-		}
-		var container ui.Element
-		if node.Props.Orientation == "vertical" {
-			container = ui.Column().Style(s.Width(s.Fill), s.Gap(gap))
-		} else {
-			container = ui.Row().Style(s.Width(s.Fill), s.Gap(gap))
-		}
-		ratio := node.Props.Ratio
-		if ratio <= 0 || ratio >= 1 {
-			ratio = 0.5
-		}
-		container.Children(func() {
-			for i := range node.Children {
-				child := &node.Children[i]
-				weight := float32(1)
-				if len(node.Children) == 2 {
-					if i == 0 {
-						weight = float32(ratio * 100)
-					} else {
-						weight = float32((1 - ratio) * 100)
-					}
-				}
-				ui.Box().Style(s.Grow(weight), s.Basis(0), s.MinWidth(0), s.MinHeight(0)).Children(func() {
-					m.renderPluginNode(surfaceID, sf, child)
-				})
-			}
-		})
-
-	case protocol.UINodeList:
-		gap := float32(node.Props.Gap)
-		if gap <= 0 {
-			gap = 6
-		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
-			if node.Text != "" {
-				ui.Text(node.Text).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
-			}
-			for i := range node.Children {
-				m.renderPluginNode(surfaceID, sf, &node.Children[i])
-			}
-		})
-
-	case protocol.UINodeTable:
-		ui.Column().Style(
-			s.Width(s.Fill), s.Radius(8), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			ui.Row().Style(
-				s.Width(s.Fill), s.Padding(6, 10), s.Gap(8),
-				s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-			).Children(func() {
-				for _, col := range node.Props.Columns {
-					ui.Text(col.Title).Style(
-						m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.Basis(0), s.MinWidth(0),
-						s.TextAlign(pluginTextAlign(col.Align)), s.TextColor(m.tok("textPrimary")),
-					)
-				}
-			})
-			for _, row := range node.Props.Rows {
-				ui.Row().Style(
-					s.Width(s.Fill), s.Padding(6, 10), s.Gap(8),
-					s.Background(m.tok("bgSurface")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-				).Children(func() {
-					for _, col := range node.Props.Columns {
-						ui.Text(row.Cells[col.Key]).Style(
-							s.FontSize(12), s.SingleLine(false), s.Grow(1), s.Basis(0), s.MinWidth(0),
-							s.TextAlign(pluginTextAlign(col.Align)), s.TextColor(m.tok("textSecondary")),
-						)
-					}
-				})
-			}
-		})
-
-	case protocol.UINodeCodeView:
-		src := strings.Join(node.Props.Lines, "\n")
-		buf := editor.NewBuffer(src)
-		if node.Props.Language != "" {
-			if lang := editor.LanguageNamed(node.Props.Language); lang != nil {
-				buf.SetLanguage(lang)
-			} else {
-				buf.SetLanguage(editor.LanguageFor("file." + node.Props.Language))
+		defer state.End(scope)
+		var (
+			event pluginui.Event
+			err   error
+		)
+		switch action.Kind {
+		case genuiActionSubmit:
+			event, err = view.Submit(action.NodeID, action.Values)
+		default:
+			event = pluginui.Event{
+				Kind:     pluginui.EventClick,
+				NodeID:   action.NodeID,
+				ActionID: action.ActionID,
+				Values:   action.Values,
 			}
 		}
-		pal := m.pal.Peek()
-		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
-		theme.Background = pal.Elevated
-		h := float32(len(node.Props.Lines)*18 + 16)
-		if h < 60 {
-			h = 60
+		if err != nil {
+			sf.err = err.Error()
+			m.refresh()
+			return
 		}
-		if h > 240 {
-			h = 240
-		}
-		ui.Box().Style(
-			s.Width(s.Fill), s.Height(h), s.Radius(8), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: node.ID, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
-		})
-
-	case protocol.UINodeBadge:
-		token := node.Token
-		if token == "" {
-			token = pluginui.TokenTextMuted
-		}
-		ui.Row().Style(
-			s.Padding(4, 10), s.Radius(99), s.Background(m.tok("bgElevated")),
-			s.BorderWidth(1), s.BorderColor(m.tok(token)),
-		).Children(func() {
-			ui.Text(node.Text).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(token)))
-		})
-
-	case protocol.UINodeButton:
-		nodeID := node.ID
-		enabled := node.Props.Enabled
-		fg := "textPrimary"
-		bg := "bgElevated"
-		border := "borderDefault"
-		switch node.Props.Variant {
-		case "primary":
-			fg = "accentHoney"
-			border = "accentHoney"
-		case "danger":
-			fg = "signalRed"
-			border = "signalRed"
-		case "ghost":
-			bg = "bgSurface"
-			border = "borderHairline"
-		}
-		btn := ui.Row().Label(node.Text).Style(
-			s.Height(30), s.Padding(0, 12), s.Radius(7), s.Align(s.Center), s.Justify(s.Center),
-			s.Background(m.tok(bg)), s.BorderWidth(1), s.BorderColor(m.tok(border)),
-			s.Cursor(s.CursorPointer),
-			s.Opacity(func() float32 {
-				if enabled {
-					return 1
-				}
-				return 0.5
-			}()),
-		).OnClick(func() {
-			if !enabled || sf.view == nil {
-				return
-			}
-			ev, err := sf.view.Click(nodeID)
-			if err != nil {
-				sf.err = err.Error()
-				m.refresh()
-				return
-			}
-			m.handlePluginUIEvent(surfaceID, sf, ev)
-		})
-		if enabled {
-			m.hoverFill(btn, 7)
-		}
-		btn.Children(func() {
-			ui.Text(node.Text).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(m.tok(fg)))
-		})
-
-	case protocol.UINodeForm:
-		m.renderPluginForm(surfaceID, sf, node)
-
-	case protocol.UINodeHexCanvas:
-		m.renderPluginHexCanvas(node)
+		m.handlePluginUIEvent(surfaceID, sf, event)
 	}
 }
 
-func (m *Model) renderPluginForm(surfaceID string, sf *pluginSurface, node *pluginui.Node) {
-	formSig, ok := sf.forms[node.ID]
-	if !ok {
-		formSig = &pluginFormSignals{
-			text:  map[string]*ui.Signal[string]{},
-			check: map[string]*ui.Signal[bool]{},
-		}
-		sf.forms[node.ID] = formSig
+// genuiActionScope names the optimistic lock scope of one action: an approval
+// decision locks per approval id, a form submit per form node, and a plain
+// click per node.
+func genuiActionScope(action genuiAction) string {
+	if approvalID := strings.TrimSpace(action.Values["approvalId"]); approvalID != "" {
+		return genuiApprovalScope(approvalID)
 	}
-	for _, field := range node.Props.Fields {
-		if field.Kind == pluginui.FieldCheckbox {
-			if _, exists := formSig.check[field.Name]; !exists {
-				formSig.check[field.Name] = ui.NewSignal(field.Value == "true")
-			}
-		} else if _, exists := formSig.text[field.Name]; !exists {
-			val := field.Value
-			if val == "" && field.Kind == pluginui.FieldSelect && len(field.Options) > 0 {
-				val = field.Options[0].Value
-			}
-			formSig.text[field.Name] = ui.NewSignal(val)
-		}
+	if action.Kind == genuiActionSubmit {
+		return "form:" + action.NodeID
 	}
-
-	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(10), s.Gap(8), s.Radius(8),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-	).Children(func() {
-		if node.Text != "" {
-			ui.Text(node.Text).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
-		}
-		for _, field := range node.Props.Fields {
-			f := field
-			label := f.Label
-			if label == "" {
-				label = f.Name
-			}
-			if f.Required {
-				label += " *"
-			}
-			switch f.Kind {
-			case pluginui.FieldCheckbox:
-				ui.Checkbox(formSig.check[f.Name], label)
-			case pluginui.FieldSelect:
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
-					opts := make([]string, len(f.Options))
-					for i, opt := range f.Options {
-						opts[i] = opt.Value
-					}
-					ui.Select(formSig.text[f.Name], opts).Label("Field " + f.Name).Style(s.Width(s.Fill))
-				})
-			default:
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
-					ui.TextInput(formSig.text[f.Name]).Placeholder(f.Placeholder).Label("Field " + f.Name).Style(s.Width(s.Fill))
-				})
-			}
-		}
-		submitLabel := node.Props.SubmitLabel
-		if submitLabel == "" {
-			submitLabel = "Submit"
-		}
-		formID := node.ID
-		m.pill(submitLabel, func() bool { return true }, func() {
-			if sf.view == nil {
-				return
-			}
-			values := make(map[string]string, len(node.Props.Fields))
-			for _, field := range node.Props.Fields {
-				if field.Kind == pluginui.FieldCheckbox {
-					values[field.Name] = strconv.FormatBool(formSig.check[field.Name].Peek())
-				} else {
-					values[field.Name] = formSig.text[field.Name].Peek()
-				}
-			}
-			ev, err := sf.view.Submit(formID, values)
-			if err != nil {
-				sf.err = err.Error()
-				m.refresh()
-				return
-			}
-			m.handlePluginUIEvent(surfaceID, sf, ev)
-		}).Label(submitLabel)
-	})
-}
-
-func (m *Model) renderPluginHexCanvas(node *pluginui.Node) {
-	tiles := node.Props.Tiles
-	ui.Box().Label(node.ID).Style(
-		s.Width(s.Fill), s.Height(200), s.Radius(8),
-		s.Background(m.tok("bgCanvas")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-	).Draw(func(p *ui.Painter, r ui.Rect) {
-		pal := m.pal.Peek()
-		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		const hexR = float32(28)
-		sqrt3 := float32(math.Sqrt(3))
-		for _, tile := range tiles {
-			px := cx + hexR*sqrt3*(float32(tile.Q)+float32(tile.R)/2)
-			py := cy + hexR*1.5*float32(tile.R)
-			var path ui.Path
-			for k := 0; k < 6; k++ {
-				angle := float64(60*k-30) * math.Pi / 180
-				vx := px + hexR*0.92*float32(math.Cos(angle))
-				vy := py + hexR*0.92*float32(math.Sin(angle))
-				if k == 0 {
-					path.MoveTo(vx, vy)
-				} else {
-					path.LineTo(vx, vy)
-				}
-			}
-			path.Close()
-			fill := pal.Token(tile.Token)
-			p.FillPath(&path, fill.Alpha(0.28))
-			stroke := pal.Border
-			if tile.WorkID != "" && tile.WorkID == node.Props.SelectedWorkID {
-				stroke = pal.Honey
-			}
-			p.StrokePath(&path, 1.5, stroke)
-			if tile.Label != "" {
-				layout := p.ShapeText(tile.Label, m.uiConstText(11, s.SingleLine(true)), hexR*1.6)
-				p.Text(layout, px-layout.Width/2, py-layout.Height/2, pal.Text)
-			}
-		}
-	})
-}
-
-func pluginAlign(align string) s.Alignment {
-	switch align {
-	case "start":
-		return s.Start
-	case "center":
-		return s.Center
-	case "end":
-		return s.End
-	default:
-		return s.Stretch
-	}
-}
-
-func pluginTextAlign(align string) s.Alignment {
-	switch align {
-	case "center":
-		return s.Center
-	case "end":
-		return s.End
-	default:
-		return s.Start
-	}
+	return "click:" + action.NodeID
 }

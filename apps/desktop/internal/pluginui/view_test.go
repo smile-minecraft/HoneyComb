@@ -107,12 +107,13 @@ func TestViewApplyPatchIsIncrementalAndAtomic(t *testing.T) {
 		t.Fatalf("NewView failed: %v", err)
 	}
 	badge := "4 open"
+	insertAt := 1
 	inserted := protocol.DeclarativeUINode{ID: "counter", Type: protocol.UINodeBadge, Text: "0", Props: json.RawMessage(`{"tone":"accent"}`)}
-	patch := Patch{Ops: []Operation{
-		{Op: OpInsert, ParentID: "root", Node: &inserted, Index: 1},
-		{Op: OpSetText, NodeID: "counter", Text: &badge},
-		{Op: OpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{Type: protocol.UINodeBadge, Text: "ready", Props: json.RawMessage(`{"tone":"success"}`)}},
-		{Op: OpRemove, NodeID: "disabled"},
+	patch := protocol.UIPatch{Ops: []protocol.UIPatchOperation{
+		{Op: protocol.UIPatchOpInsert, ParentID: "root", Node: &inserted, Index: &insertAt},
+		{Op: protocol.UIPatchOpSetText, NodeID: "counter", Text: &badge},
+		{Op: protocol.UIPatchOpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{ID: "label", Type: protocol.UINodeBadge, Text: "ready", Props: json.RawMessage(`{"tone":"success"}`)}},
+		{Op: protocol.UIPatchOpRemove, NodeID: "disabled"},
 	}}
 	if err := view.ApplyPatch(patch); err != nil {
 		t.Fatalf("ApplyPatch failed: %v", err)
@@ -139,20 +140,21 @@ func TestViewApplyPatchIsIncrementalAndAtomic(t *testing.T) {
 		t.Fatalf("children = %v, want the counter inserted at index 1", children)
 	}
 
+	negative := -1
 	failing := []struct {
 		name  string
-		patch Patch
+		patch protocol.UIPatch
 		want  error
 	}{
-		{name: "empty patch", patch: Patch{}, want: ErrInvalidPatch},
-		{name: "remove root", patch: Patch{Ops: []Operation{{Op: OpRemove, NodeID: "root"}}}, want: ErrInvalidPatch},
-		{name: "unknown op", patch: Patch{Ops: []Operation{{Op: "explode", NodeID: "label"}}}, want: ErrInvalidPatch},
-		{name: "insert into missing parent", patch: Patch{Ops: []Operation{{Op: OpInsert, ParentID: "ghost", Node: &inserted}}}, want: ErrUnknownNode},
-		{name: "negative index", patch: Patch{Ops: []Operation{{Op: OpInsert, ParentID: "root", Node: &inserted, Index: -1}}}, want: ErrInvalidPatch},
-		{name: "replace id mismatch", patch: Patch{Ops: []Operation{{Op: OpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{ID: "other", Type: protocol.UINodeBadge, Text: "x"}}}}, want: ErrInvalidPatch},
-		{name: "set text without text", patch: Patch{Ops: []Operation{{Op: OpSetText, NodeID: "label"}}}, want: ErrInvalidPatch},
-		{name: "invalid replacement tree", patch: Patch{Ops: []Operation{{Op: OpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{Type: protocol.UINodeBadge}}}}, want: ErrInvalidProps},
-		{name: "duplicate id", patch: Patch{Ops: []Operation{{Op: OpInsert, ParentID: "root", Node: &protocol.DeclarativeUINode{ID: "label", Type: protocol.UINodeBadge, Text: "dup"}}}}, want: ErrInvalidProps},
+		{name: "empty patch", patch: protocol.UIPatch{}, want: ErrInvalidPatch},
+		{name: "remove root", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpRemove, NodeID: "root"}}}, want: ErrInvalidPatch},
+		{name: "unknown op", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: "explode", NodeID: "label"}}}, want: ErrInvalidPatch},
+		{name: "insert into missing parent", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpInsert, ParentID: "ghost", Node: &inserted}}}, want: ErrUnknownNode},
+		{name: "negative index", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpInsert, ParentID: "root", Node: &inserted, Index: &negative}}}, want: ErrInvalidPatch},
+		{name: "set text without text", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpSetText, NodeID: "label"}}}, want: ErrInvalidPatch},
+		{name: "invalid replacement tree", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{Type: protocol.UINodeBadge, Text: "ready"}}}}, want: ErrInvalidProps},
+		{name: "duplicate id", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpInsert, ParentID: "root", Node: &protocol.DeclarativeUINode{ID: "label", Type: protocol.UINodeBadge, Text: "dup"}}}}, want: ErrInvalidProps},
+		{name: "unsafe text", patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{Op: protocol.UIPatchOpReplace, NodeID: "label", Node: &protocol.DeclarativeUINode{ID: "label", Type: protocol.UINodeBadge, Text: "<script>alert(1)</script>"}}}}, want: ErrUnsafeText},
 	}
 	for _, test := range failing {
 		t.Run(test.name, func(t *testing.T) {
@@ -213,6 +215,33 @@ func TestViewReplaceAndRevision(t *testing.T) {
 	}
 	if view.Revision() != 2 {
 		t.Fatalf("a rejected replacement must not bump the revision (got %d)", view.Revision())
+	}
+}
+
+// TestViewApplyPatchRenamesThroughProtocolReplace pins the unified patch
+// contract: replace swaps the whole node, so the replacement node carries the
+// id that is addressable afterwards.
+func TestViewApplyPatchRenamesThroughProtocolReplace(t *testing.T) {
+	view, err := NewView(testRenderer(t), formTree())
+	if err != nil {
+		t.Fatalf("NewView failed: %v", err)
+	}
+	patch := protocol.UIPatch{Ops: []protocol.UIPatchOperation{{
+		Op:     protocol.UIPatchOpReplace,
+		NodeID: "label",
+		Node:   &protocol.DeclarativeUINode{ID: "renamed", Type: protocol.UINodeBadge, Text: "ready"},
+	}}}
+	if err := view.ApplyPatch(patch); err != nil {
+		t.Fatalf("ApplyPatch failed: %v", err)
+	}
+	if view.Revision() != 2 {
+		t.Fatalf("revision = %d, want 2", view.Revision())
+	}
+	if _, ok := view.Find("renamed"); !ok {
+		t.Fatalf("the replacement node id must be addressable")
+	}
+	if _, ok := view.Find("label"); ok {
+		t.Fatalf("the replaced node id must be gone")
 	}
 }
 
