@@ -357,11 +357,29 @@ const (
 	UINodeForm UINodeType = "form"
 	// UINodeHexCanvas renders the plan hex map.
 	UINodeHexCanvas UINodeType = "hexCanvas"
+	// UINodeMarkdown renders markdown prose. Its fenced code blocks stay
+	// literal, every other part is screened by the strict text rules.
+	UINodeMarkdown UINodeType = "markdown"
+	// UINodeCallout renders a toned notice with an optional title.
+	UINodeCallout UINodeType = "callout"
+	// UINodeMetric renders one labelled metric with an optional delta, trend
+	// and tone.
+	UINodeMetric UINodeType = "metric"
+	// UINodeProgress renders a labelled percentage bar with optional markers.
+	UINodeProgress UINodeType = "progress"
+	// UINodeDiffView renders a literal diff between two revisions of a file.
+	UINodeDiffView UINodeType = "diffView"
+	// UINodeApproval renders a human approval request with its risk and status.
+	UINodeApproval UINodeType = "approval"
+	// UINodeTabs renders one panel per label and shows the active one.
+	UINodeTabs UINodeType = "tabs"
 )
 
 var uiNodeTypes = newEnumSet("type",
 	UINodeStack, UINodeSplit, UINodeList, UINodeTable, UINodeCodeView,
-	UINodeBadge, UINodeButton, UINodeForm, UINodeHexCanvas)
+	UINodeBadge, UINodeButton, UINodeForm, UINodeHexCanvas,
+	UINodeMarkdown, UINodeCallout, UINodeMetric, UINodeProgress,
+	UINodeDiffView, UINodeApproval, UINodeTabs)
 
 // UINodeTypeValues returns every defined UI node type.
 func UINodeTypeValues() []UINodeType { return uiNodeTypes.Values() }
