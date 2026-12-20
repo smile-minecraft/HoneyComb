@@ -126,8 +126,9 @@ type AuditRecord struct {
 	// Outcome names what the router did: "approved", "rejected", "navigate",
 	// "approval_refused", "approval_unknown_card", "approval_not_pending",
 	// "approval_card_mismatch", "approval_aborted", "approval_<decision>_failed",
-	// "agent_reply_queued", "agent_reply_delivered", "agent_reply_error",
-	// "agent_reply_denied" or "agent_reply_session_inactive".
+	// "approval_queue_full", "approval_router_closed", "agent_reply_queued",
+	// "agent_reply_delivered", "agent_reply_error", "agent_reply_denied" or
+	// "agent_reply_session_inactive".
 	Outcome string
 	// Status is the ack status the router answered with.
 	Status protocol.UIActionAckStatus
@@ -155,7 +156,9 @@ type SessionActionRouterConfig struct {
 	// without one until MountMailbox is called.
 	Mailbox AgentMailbox
 	// Publisher receives the terminal genui.action.resolved events of the
-	// approvals and replies the router queued. Nil publishes nothing.
+	// queued work the router owns. A queued approval decision a runtime settled
+	// through ActionSettler is resolved by that runtime instead. Nil publishes
+	// nothing.
 	Publisher genui.Publisher
 	// Audit receives one record per action the router settled outside the
 	// runtime. Nil drops the records.
@@ -191,10 +194,15 @@ type agentQueue struct {
 // it. It carries the trusted actor and the approval props the runtime validated,
 // so the worker never reads a caller supplied value again.
 type approvalTask struct {
-	event    protocol.UIActionEvent
-	props    approvalCardProps
-	decision approvalDecisionKind
-	actor    string
+	// sessionID is the session the artifact of the decision belongs to. The
+	// runtime idempotency key is the pair (sessionId, requestId), so the worker
+	// names both when it reports the terminal outcome: two sessions may use the
+	// same requestId.
+	sessionID string
+	event     protocol.UIActionEvent
+	props     approvalCardProps
+	decision  approvalDecisionKind
+	actor     string
 }
 
 // approvalCardProps are the approval props of one approval node plus the optional
@@ -209,11 +217,13 @@ type approvalCardProps struct {
 // SessionActionRouter routes GenUI actions and session messages to the agents
 // and the approval chain the orchestrator owns. It implements
 // genui.ActionRouter, which means RouteAction runs inside the GenUI runtime
-// lock: the router never calls back into the runtime, never waits for an agent
+// lock: RouteAction never calls back into the runtime, never waits for an agent
 // turn and never waits for the escalation chain. Long work - one Bot.Prompt turn
 // or one ApproveEscalation / CancelEscalation - is handed to a bounded queue plus
 // its own worker goroutine, and the action is answered queued until that worker
-// reports the outcome on the event log.
+// reports the outcome on the event log. A worker reports the terminal outcome of
+// a queued approval decision to the runtime through ActionSettler, which runs
+// outside the runtime lock.
 type SessionActionRouter struct {
 	cfg SessionActionRouterConfig
 
@@ -230,6 +240,22 @@ type SessionActionRouter struct {
 	// never sees an approval decision.
 	approvalWorker bool
 	closed         bool
+	// settler is the GenUI runtime a queued approval decision is settled into.
+	// It is nil until SetActionSettler wires the runtime, and a router without
+	// a settler refuses every approval decision: the runtime would hold the
+	// decision as pending with its approvalId locked, and nothing could ever
+	// report the outcome that releases it.
+	settler ActionSettler
+}
+
+// ActionSettler reports the terminal outcome of a queued approval decision back
+// to the GenUI runtime that recorded the decision as pending. The router calls
+// it from its approval worker, outside the runtime lock: the runtime applies a
+// delivered outcome and withdraws every other one, and it publishes the terminal
+// resolution itself. It reports whether the runtime held a queued decision for
+// the requestId; false leaves the terminal resolution to the caller.
+type ActionSettler interface {
+	SettleAction(ctx context.Context, outcome genui.ActionOutcome) (bool, error)
 }
 
 var (
@@ -253,6 +279,23 @@ func NewSessionActionRouter(cfg SessionActionRouterConfig) *SessionActionRouter 
 		queues:    make(map[string]*agentQueue),
 		approvals: make(chan approvalTask, capacity),
 	}
+}
+
+// SetActionSettler wires the GenUI runtime the router reports the terminal
+// outcome of a queued approval decision to. The runtime holds the router, so the
+// router cannot be given it at construction; it is set once, right after the
+// runtime exists, before the first action is routed.
+func (r *SessionActionRouter) SetActionSettler(settler ActionSettler) {
+	r.mu.Lock()
+	r.settler = settler
+	r.mu.Unlock()
+}
+
+// actionSettler reads the wired runtime.
+func (r *SessionActionRouter) actionSettler() ActionSettler {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.settler
 }
 
 // --- genui.ActionRouter ---
@@ -328,12 +371,12 @@ func (r *SessionActionRouter) routeAgentReply(ctx context.Context, event protoco
 // refused with a message that says so, because the runtime must not record an
 // approval nothing applied.
 //
-// Known gap: the runtime records the decision as soon as this method answers
-// queued. If the approval worker then fails (kill switch, shutdown, timeout or
-// a supervisor error), the terminal genui.action.resolved and the audit record
-// carry the failure, but the stored artifact still shows the decision and the
-// user cannot retry it. Withdrawing a queued decision needs a runtime API and
-// is tracked as follow-up work; queued does not mean the approval took effect.
+// Queued does not mean the approval took effect. The runtime holds the decision
+// as pending - the card stays pending and the approvalId is locked against a
+// second decision - and the worker reports the terminal outcome back through
+// genui.ActionSettler: a delivered outcome writes the decision into the card, and
+// a failure (kill switch, shutdown, timeout or a supervisor error) withdraws it so
+// the card can be decided again.
 func (r *SessionActionRouter) routeApprovalDecision(_ context.Context, event protocol.UIActionEvent, artifact protocol.UIArtifact) (protocol.UIActionAck, error) {
 	ack := protocol.UIActionAck{RequestID: event.RequestID}
 	props, decision, err := readApprovalDecision(artifact, event)
@@ -369,7 +412,16 @@ func (r *SessionActionRouter) routeApprovalDecision(_ context.Context, event pro
 		return r.refuseApproval(ack, event, props, actor, "approval_not_pending",
 			fmt.Sprintf("escalation card %s is already %s, so the approval decision is no longer pending", card.CardID, card.Status)), nil
 	}
-	return r.enqueueApproval(approvalTask{event: event, props: props, decision: decision, actor: actor}), nil
+	// A queued decision outlives the lock that accepted it and is settled by the
+	// worker alone, so a host that never wired the runtime as the settler can
+	// never settle it: the runtime would hold the decision as pending with its
+	// approvalId locked for good. Refuse the decision instead, with a message an
+	// operator can act on, rather than locking the card forever.
+	if r.actionSettler() == nil {
+		return r.refuseApproval(ack, event, props, actor, "approval_settlement_unwired",
+			"approval settlement is not wired: the decision on this approval was not queued because nothing could report its outcome back to the GenUI runtime"), nil
+	}
+	return r.enqueueApproval(approvalTask{sessionID: artifact.SessionID, event: event, props: props, decision: decision, actor: actor}), nil
 }
 
 // refuseApproval answers a decision the escalation chain cannot apply and records
@@ -417,27 +469,48 @@ func approvalCardBinding(card EscalationCard, props approvalCardProps) error {
 // enqueueApproval hands one approval decision to the approval worker. A full
 // queue is refused with denied rather than waited on, because the caller runs
 // inside the GenUI runtime lock.
+//
+// Both refusal paths - a closed router and a full queue - record their refusal
+// in the audit trail, like every other refused decision: the worker never sees
+// these tasks, so this is the only place the trail can learn of them. The audit
+// record is written after r.mu is released.
 func (r *SessionActionRouter) enqueueApproval(task approvalTask) protocol.UIActionAck {
 	ack := protocol.UIActionAck{RequestID: task.event.RequestID}
+	outcome := ""
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
 		ack.Status = protocol.UIActionAckDenied
 		ack.Message = "the session action router is closed"
-		return ack
+		outcome = "approval_router_closed"
+	} else {
+		r.startApprovalWorkerLocked()
+		select {
+		case r.approvals <- task:
+			ack.Status = protocol.UIActionAckQueued
+			ack.Message = fmt.Sprintf("the decision on escalation card %s is queued", task.props.ApprovalID)
+		default:
+			ack.Status = protocol.UIActionAckDenied
+			ack.Message = fmt.Sprintf("the approval queue is full (%d waiting); the decision on escalation card %s was not accepted",
+				cap(r.approvals), task.props.ApprovalID)
+			outcome = "approval_queue_full"
+		}
 	}
-	r.startApprovalWorkerLocked()
-	select {
-	case r.approvals <- task:
-		ack.Status = protocol.UIActionAckQueued
-		ack.Message = fmt.Sprintf("the decision on escalation card %s is queued", task.props.ApprovalID)
-		return ack
-	default:
-		ack.Status = protocol.UIActionAckDenied
-		ack.Message = fmt.Sprintf("the approval queue is full (%d waiting); the decision on escalation card %s was not accepted",
-			cap(r.approvals), task.props.ApprovalID)
-		return ack
+	r.mu.Unlock()
+	if outcome != "" {
+		r.recordAudit(AuditRecord{
+			RequestID:  task.event.RequestID,
+			ArtifactID: task.event.ArtifactID,
+			NodeID:     task.event.NodeID,
+			ActionID:   task.event.ActionID,
+			Target:     task.event.Target,
+			Actor:      task.actor,
+			Outcome:    outcome,
+			Status:     ack.Status,
+			CardID:     task.props.ApprovalID,
+			Detail:     ack.Message,
+		})
 	}
+	return ack
 }
 
 // startApprovalWorkerLocked starts the goroutine that drains the approval queue.
@@ -539,11 +612,21 @@ func (r *SessionActionRouter) settleApprovalTask(task approvalTask, err error) {
 	r.settleApproval(task, status, "approval_"+string(task.decision)+"_failed", err.Error())
 }
 
-// settleApproval publishes the terminal genui.action.resolved of one queued
-// approval decision and records the outcome in the audit trail. It runs on the
-// approval worker, outside the runtime lock.
+// settleApproval reports the terminal outcome of one queued approval decision
+// to the GenUI runtime, publishes the terminal genui.action.resolved and records
+// the outcome in the audit trail. It runs on the approval worker, outside the
+// runtime lock.
+//
+// A decision the runtime held queued is settled there: a delivered outcome is
+// written into the approval card, and a denied or error outcome withdraws the
+// queued decision so the card stays pending and can be decided again. The
+// runtime publishes the terminal resolution of a decision it held; only a
+// decision the runtime knows nothing about is resolved by the router here.
 func (r *SessionActionRouter) settleApproval(task approvalTask, status protocol.UIActionAckStatus, outcome, detail string) {
-	r.publishResolved(task.event.RequestID, task.event.ArtifactID, task.event.NodeID, task.event.ActionID, status)
+	settled, detail := r.settleQueuedDecision(task, status, detail)
+	if !settled {
+		r.publishResolved(task.event.RequestID, task.event.ArtifactID, task.event.NodeID, task.event.ActionID, status)
+	}
 	r.recordAudit(AuditRecord{
 		RequestID:  task.event.RequestID,
 		ArtifactID: task.event.ArtifactID,
@@ -558,10 +641,37 @@ func (r *SessionActionRouter) settleApproval(task approvalTask, status protocol.
 	})
 }
 
+// settleQueuedDecision hands the terminal outcome of one queued approval
+// decision back to the GenUI runtime. The runtime takes its own lock, so this
+// must stay on the approval worker: RouteAction runs under the runtime lock and
+// must never call back into the runtime.
+func (r *SessionActionRouter) settleQueuedDecision(task approvalTask, status protocol.UIActionAckStatus, detail string) (bool, string) {
+	settler := r.actionSettler()
+	if settler == nil {
+		return false, detail
+	}
+	ctx := context.WithoutCancel(r.baseCtx)
+	settled, err := settler.SettleAction(ctx, genui.ActionOutcome{
+		SessionID: task.sessionID,
+		RequestID: task.event.RequestID,
+		Status:    status,
+		Message:   detail,
+	})
+	if err == nil {
+		return settled, detail
+	}
+	if detail == "" {
+		return settled, "the runtime could not record the outcome: " + err.Error()
+	}
+	return settled, detail + "; the runtime could not record the outcome: " + err.Error()
+}
+
 // publishResolved publishes the terminal genui.action.resolved of one action the
 // router answered queued. The runtime already published the queued status of the
 // same requestId while it held its lock, so this event is the second and last one
-// a client sees for that request.
+// a client sees for that request. A queued approval decision the runtime held is
+// resolved by the runtime instead, and this method is only reached for the
+// queued work the runtime knows nothing about.
 func (r *SessionActionRouter) publishResolved(requestID, artifactID, nodeID, actionID string, status protocol.UIActionAckStatus) {
 	if r.cfg.Publisher == nil {
 		return
