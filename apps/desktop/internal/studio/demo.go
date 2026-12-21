@@ -511,13 +511,34 @@ const (
 )
 
 // loadIntellectDemo offers the demo workspace's Intellect finding to the
-// controller, so a window with no daemon still explains a finding in the
-// suggestion strip once the debounce runs out.
+// controller, so a window on the demo workspace still explains a finding in the
+// suggestion strip once the debounce runs out. The window mode gates the
+// finding: a live or standalone window speaks only of what its daemon
+// published, whatever payload it carries.
 func (m *Model) loadIntellectDemo() {
-	if m.demo.Directive.DedupeKey == "" {
+	if m.mode != ModeDemo || m.demo.Directive.DedupeKey == "" {
 		return
 	}
+	m.intellectDemoKey = m.demo.Directive.DedupeKey
 	m.applyIntellectDirective(m.demo.Directive)
+}
+
+// withdrawIntellectDemo takes the demo workspace's finding back out of the
+// controller when the window turns live: the finding explains the demo board,
+// and a live window shows what its daemon published. The controller has no
+// withdraw of its own, so the key the demo workspace offered is dismissed,
+// which clears the slot it held. The key is the demo workspace's own
+// observation, so a live daemon naming it would be describing the demo board
+// the window just left.
+func (m *Model) withdrawIntellectDemo() {
+	key := m.intellectDemoKey
+	if key == "" {
+		return
+	}
+	m.intellectDemoKey = ""
+	if m.shell.Intellect().Dismiss(key) {
+		m.evaluateIntellect()
+	}
 }
 
 // demoIntellectDirective is the diagnostic finding the demo workspace offers:
@@ -611,10 +632,15 @@ const demoEphemeralArtifactID = "genui-ephemeral-release-gates"
 
 // openDemoSurface opens the ephemeral GenUI surface the demo workspace offers in
 // the deck: the release gates card a host would have opened for the operator,
-// with the approval the release waits on.
+// with the approval the release waits on. A surface the window already holds is
+// opened as it stands: rendering the card again would hand the operator a fresh
+// pending approval and reset the decision already made on it.
 func (m *Model) openDemoSurface() {
-	artifact := demoGenUIEphemeralSurface(m.now())
-	m.genui.Upsert("", artifact)
+	artifact, held := m.genui.Artifact(demoEphemeralArtifactID)
+	if !held {
+		artifact = demoGenUIEphemeralSurface(m.now())
+		m.genui.Upsert("", artifact)
+	}
 	if err := m.OpenDeckArtifact(artifact); err != nil {
 		return
 	}

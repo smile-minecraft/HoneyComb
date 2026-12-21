@@ -56,6 +56,10 @@ type Model struct {
 
 	// mode says whether a daemon drives the window or the demo workspace.
 	mode DataMode
+	// intellectDemoKey is the dedupe key of the finding the demo workspace
+	// offered the Intellect controller, kept so a window that turns live
+	// withdraws the very finding it put in the slot.
+	intellectDemoKey string
 	// live is the daemon link and the last snapshot it delivered.
 	live *liveState
 	// post runs a function on the main thread; it is set once the view mounts.

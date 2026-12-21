@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,16 +55,16 @@ func acceptanceSession(t *testing.T, fw *capbroker.Firewall, actor, role string)
 	return session
 }
 
-// acceptanceEndpoint stamps a VirtualMCP endpoint over one GenUI runtime.
-func acceptanceEndpoint(t *testing.T, runtime *genui.Runtime) (*capbroker.Firewall, *capbroker.VirtualMCP) {
+// acceptanceEndpoint reads the capability firewall and the VirtualMCP
+// endpoint the daemon itself wired to its GenUI runtime. The fixture never
+// builds its own: a daemon that stops exposing GenUI through the virtual MCP
+// fails here instead of passing on an endpoint the test assembled.
+func acceptanceEndpoint(t *testing.T, daemon *Daemon) (*capbroker.Firewall, *capbroker.VirtualMCP) {
 	t.Helper()
-	fw, err := capbroker.NewFirewall(nil)
-	if err != nil {
-		t.Fatalf("NewFirewall() error = %v", err)
-	}
-	endpoint, err := capbroker.NewVirtualMCP(fw, nil, capbroker.WithVirtualMCPGenUI(runtime))
-	if err != nil {
-		t.Fatalf("NewVirtualMCP() error = %v", err)
+	fw := daemon.Firewall()
+	endpoint := daemon.VirtualMCP()
+	if fw == nil || endpoint == nil {
+		t.Fatalf("daemon Firewall()/VirtualMCP() = %v / %v, want the endpoint the daemon wired", fw, endpoint)
 	}
 	return fw, endpoint
 }
@@ -198,7 +200,7 @@ func TestGenUIVirtualMCPRenderAndPatchReachTheDaemonGateway(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
 	daemonClient := genuiTestClient(t, daemon)
-	fw, endpoint := acceptanceEndpoint(t, daemon.GenUI())
+	fw, endpoint := acceptanceEndpoint(t, daemon)
 	lead := acceptanceSession(t, fw, "agent-lead", protocol.RunRoleLead)
 
 	renderPayload := callMCPTool(t, endpoint, lead.Token, capbroker.UIToolRender, map[string]any{
@@ -335,7 +337,7 @@ func TestGenUIFirewallHoldsBotAndReviewerPresentationRoles(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
 	daemonClient := genuiTestClient(t, daemon)
-	fw, endpoint := acceptanceEndpoint(t, daemon.GenUI())
+	fw, endpoint := acceptanceEndpoint(t, daemon)
 
 	bot := acceptanceSession(t, fw, "bot-l1", protocol.RunRoleBot)
 	reviewer := acceptanceSession(t, fw, "reviewer-l3", protocol.RunRoleReviewer)
@@ -456,7 +458,7 @@ func TestGenUILiteralMarkupPassesWhileEmojiAndInlineHandlersAreRefused(t *testin
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
 	daemonClient := genuiTestClient(t, daemon)
-	fw, endpoint := acceptanceEndpoint(t, daemon.GenUI())
+	fw, endpoint := acceptanceEndpoint(t, daemon)
 	lead := acceptanceSession(t, fw, "agent-lead", protocol.RunRoleLead)
 
 	payload := callMCPTool(t, endpoint, lead.Token, capbroker.UIToolRender, map[string]any{
@@ -663,6 +665,60 @@ func acceptanceSeedDecidedCard(t *testing.T, dir string) protocol.UIArtifact {
 	return decided
 }
 
+// acceptanceRestartGoldenPath is the shared restart snapshot fixture: the
+// genui.snapshot of the boot that replaced the seeded one, with the decided
+// card it restored. The phone and the desktop clients replay the very same file
+// in their own tests, so a drift in what a restarted daemon serves fails here
+// first.
+var acceptanceRestartGoldenPath = filepath.Join("testdata", "genui_restart_snapshot.golden.json")
+
+// acceptanceGoldenBootID stands in for the boot id of the restarted daemon,
+// which it mints when it starts. The clients compare boot ids for equality and
+// nothing else, so the fixture keeps a stable placeholder where the real value
+// would be and every other field is the daemon's own.
+const acceptanceGoldenBootID = "boot-restarted-acceptance"
+
+// acceptanceUpdateGolden is the -update flag of this package's tests: it
+// rewrites the shared restart snapshot fixture from the daemon under test. A
+// regular run only reads the fixture, so a snapshot that drifted fails the test
+// instead of quietly rewriting the file it checks against.
+var acceptanceUpdateGolden = flag.Bool("update", false, "rewrite the shared GenUI restart snapshot fixture")
+
+// acceptanceRestartGolden encodes the snapshot a restarted daemon serves the
+// way the shared fixture stores it: indented, one trailing newline, and the
+// boot id the restarted daemon minted replaced by the placeholder the clients
+// read back.
+func acceptanceRestartGolden(t *testing.T, snapshot protocol.GenUISnapshot) []byte {
+	t.Helper()
+	snapshot.BootID = acceptanceGoldenBootID
+	encoded, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the restarted snapshot: %v", err)
+	}
+	return append(encoded, '\n')
+}
+
+// acceptanceCheckRestartGolden compares the snapshot a restarted daemon serves
+// with the shared fixture the phone and the desktop replay, or rewrites the
+// fixture when the test runs with -update.
+func acceptanceCheckRestartGolden(t *testing.T, snapshot protocol.GenUISnapshot) {
+	t.Helper()
+	got := acceptanceRestartGolden(t, snapshot)
+	if *acceptanceUpdateGolden {
+		if err := os.WriteFile(acceptanceRestartGoldenPath, got, 0o644); err != nil {
+			t.Fatalf("write %s: %v", acceptanceRestartGoldenPath, err)
+		}
+		return
+	}
+	want, err := os.ReadFile(acceptanceRestartGoldenPath)
+	if err != nil {
+		t.Fatalf("read the shared restart snapshot %s: %v\nthe restarted daemon serves:\n%s", acceptanceRestartGoldenPath, err, got)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the restarted snapshot differs from %s; regenerate it with -update\nthe restarted daemon serves:\n%s", acceptanceRestartGoldenPath, got)
+	}
+}
+
 // TestGenUIRestartedDaemonRewindsTheStaleCursorAndRestoresTheDecidedCard is the
 // recovery half of the loop: a daemon that restarts over the same data directory
 // comes up under a new boot id, a client that still carries the cursor of the
@@ -677,7 +733,7 @@ func TestGenUIRestartedDaemonRewindsTheStaleCursorAndRestoresTheDecidedCard(t *t
 	firstClient := genuiTestClient(t, first)
 	// The first boot renders one card of its own, so its event log has a cursor
 	// a client would carry across the restart.
-	firstFW, firstEndpoint := acceptanceEndpoint(t, first.GenUI())
+	firstFW, firstEndpoint := acceptanceEndpoint(t, first)
 	firstLead := acceptanceSession(t, firstFW, "agent-lead", protocol.RunRoleLead)
 	renderPayload := callMCPTool(t, firstEndpoint, firstLead.Token, capbroker.UIToolRender, map[string]any{
 		"artifactId":  acceptArtifactID,
@@ -742,10 +798,14 @@ func TestGenUIRestartedDaemonRewindsTheStaleCursorAndRestoresTheDecidedCard(t *t
 	if got := approvalStatusOf(t, restored); got != protocol.ApprovalStatusApproved {
 		t.Fatalf("restored approval status = %q, want approved", got)
 	}
+	// The snapshot of the restarted boot is the shared fixture the phone and
+	// the desktop clients replay: it pins the boot id, the cursor and the
+	// decided card they restore after a restart.
+	acceptanceCheckRestartGolden(t, after)
 
 	// The restarted daemon renders one card of its own, so its event log carries
 	// a cursor that a client resuming from the earlier boot has already passed.
-	secondFW, secondEndpoint := acceptanceEndpoint(t, second.GenUI())
+	secondFW, secondEndpoint := acceptanceEndpoint(t, second)
 	secondLead := acceptanceSession(t, secondFW, "agent-lead", protocol.RunRoleLead)
 	secondRender := callMCPTool(t, secondEndpoint, secondLead.Token, capbroker.UIToolRender, map[string]any{
 		"artifactId":  acceptCodeArtifact,
@@ -829,7 +889,7 @@ func TestGenUIDuplicateClickReplaysTheSameAckWithoutASecondRoute(t *testing.T) {
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
 	daemonClient := genuiTestClient(t, daemon)
-	fw, endpoint := acceptanceEndpoint(t, daemon.GenUI())
+	fw, endpoint := acceptanceEndpoint(t, daemon)
 	lead := acceptanceSession(t, fw, "agent-lead", protocol.RunRoleLead)
 
 	payload := callMCPTool(t, endpoint, lead.Token, capbroker.UIToolRender, map[string]any{
@@ -916,7 +976,7 @@ func TestRemoteClientReceivesTheGenUICardOverHTTPAndWebSocket(t *testing.T) {
 	}
 
 	// The agent renders the card after the device is already listening.
-	fw, endpoint := acceptanceEndpoint(t, daemon.GenUI())
+	fw, endpoint := acceptanceEndpoint(t, daemon)
 	lead := acceptanceSession(t, fw, "agent-lead", protocol.RunRoleLead)
 	payload := callMCPTool(t, endpoint, lead.Token, capbroker.UIToolRender, map[string]any{
 		"artifactId":  acceptArtifactID,

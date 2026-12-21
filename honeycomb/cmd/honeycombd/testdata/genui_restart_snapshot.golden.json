@@ -1,0 +1,53 @@
+{
+  "bootId": "boot-restarted-acceptance",
+  "lastSeq": 0,
+  "artifacts": [
+    {
+      "id": "art_genui_daemon",
+      "surfaceKind": "inline",
+      "projectId": "prj_genui",
+      "sessionId": "sess_genui_daemon",
+      "workId": "work_genui",
+      "ownerActor": "honeycombd",
+      "ownerTier": "lead",
+      "title": "Release approval",
+      "revision": 2,
+      "tree": {
+        "id": "stack_genui_daemon",
+        "type": "stack",
+        "props": {
+          "gap": 8
+        },
+        "children": [
+          {
+            "id": "approval_genui_daemon",
+            "type": "approval",
+            "props": {
+              "approvalId": "approval_genui_daemon",
+              "approveActionId": "act_genui_approve",
+              "rejectActionId": "act_genui_reject",
+              "risk": "low",
+              "status": "approved",
+              "summary": "The lead wants to start the rollout.",
+              "title": "Release the rollout"
+            }
+          }
+        ]
+      },
+      "resolvedActions": [
+        {
+          "actionId": "act_genui_approve",
+          "target": "approval_decision",
+          "label": "Approve"
+        },
+        {
+          "actionId": "act_genui_reject",
+          "target": "approval_decision",
+          "label": "Reject"
+        }
+      ],
+      "createdAt": "2025-03-04T05:06:07Z",
+      "updatedAt": "2025-03-04T05:06:07Z"
+    }
+  ]
+}

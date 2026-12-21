@@ -131,6 +131,9 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 	m.live.started = false
 	m.live.mu.Unlock()
 	m.mode = ModeLive
+	// The demo finding explains the demo board the window leaves behind: the
+	// live window speaks of what its daemon publishes.
+	m.withdrawIntellectDemo()
 	if err := m.applySnapshot(snap); err != nil {
 		return err
 	}
