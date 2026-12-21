@@ -217,6 +217,8 @@ func WithClock(now func() time.Time) Option {
 
 // WithTempRoot sets the directory that holds temporary isolated MCP
 // configurations. It defaults to os.TempDir() and must never be the user home.
+// A host that keeps its state in one place passes its own root, so a provider
+// CLI never leaves an isolated configuration on the system disk.
 func WithTempRoot(dir string) Option {
 	return func(cfg *clientConfig) { cfg.tempRoot = dir }
 }
@@ -675,7 +677,7 @@ func (c *Client) prepareIsolation() error {
 	if c.caps.SupportsDynamicMCP || len(c.profile.MCPServers) == 0 {
 		return nil
 	}
-	dir, err := os.MkdirTemp(c.cfg.tempRoot, "honeycomb-acp-mcp-*")
+	dir, err := os.MkdirTemp(c.cfg.tempRoot, IsolationTempPrefix+"*")
 	if err != nil {
 		return fmt.Errorf("%w: creating temp dir: %w", ErrMCPIsolation, err)
 	}

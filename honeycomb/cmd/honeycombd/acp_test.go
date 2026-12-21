@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // standardACPProviders are the provider ids honeycombd declares out of the box.
@@ -254,5 +258,76 @@ func TestACPMethodsStayOffTheAuthenticatedListener(t *testing.T) {
 	}
 	if remoteMethodMissing(t, handler, started, client.MethodACPList) {
 		t.Error("acp.list is missing on the authenticated listener")
+	}
+}
+
+// silentACPStream is a provider stream that never answers. The host client
+// writes the isolated MCP configuration and then waits for an agent that is not
+// there, which is all a test needs to observe where that configuration lives.
+type silentACPStream struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+// newSilentACPStream builds one stream that blocks until it is closed.
+func newSilentACPStream() *silentACPStream {
+	return &silentACPStream{closed: make(chan struct{})}
+}
+
+// Read blocks until the stream is closed, then reports the end of the stream.
+func (s *silentACPStream) Read([]byte) (int, error) {
+	<-s.closed
+	return 0, io.EOF
+}
+
+// Write accepts every frame and drops it.
+func (s *silentACPStream) Write(p []byte) (int, error) { return len(p), nil }
+
+// Close ends the read loop and is idempotent.
+func (s *silentACPStream) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+
+// TestACPClientOptionsIsolateConfigBelowTheDataDir pins that every ACP client the
+// daemon starts keeps its isolated MCP configuration inside the data directory,
+// so a provider CLI that cannot take mcpServers over the protocol never leaves a
+// configuration file in os.TempDir().
+func TestACPClientOptionsIsolateConfigBelowTheDataDir(t *testing.T) {
+	td := startTestDaemon(t, nil)
+	if want := filepath.Join(td.dir, tmpDirName); td.daemon.ACPIsolationTempDir() != want {
+		t.Fatalf("ACPIsolationTempDir() = %q, want %q", td.daemon.ACPIsolationTempDir(), want)
+	}
+
+	caps := acp.ProviderCapabilities{
+		ID:          "mock-isolated",
+		DisplayName: "Mock Isolated",
+		Command:     "mock-agent",
+	}
+	profile := acp.AgentProfile{
+		ProviderID: caps.ID,
+		WorkingDir: t.TempDir(),
+		MCPServers: []protocol.MCPServerSpec{{Name: "broker", Command: "honeycomb-mcp"}},
+	}
+	client, err := acp.NewClient(newSilentACPStream(), caps, profile, td.daemon.acpClientOptions()...)
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	configPath := client.IsolatedMCPConfigPath()
+	if configPath == "" {
+		t.Fatal("IsolatedMCPConfigPath() is empty, want the isolated configuration")
+	}
+	rel, err := filepath.Rel(td.daemon.ACPIsolationTempDir(), configPath)
+	if err != nil {
+		t.Fatalf("Rel() error = %v", err)
+	}
+	if strings.HasPrefix(rel, "..") {
+		t.Fatalf("isolated config %q is outside the daemon temp root %q", configPath, td.daemon.ACPIsolationTempDir())
+	}
+	segments := strings.Split(rel, string(filepath.Separator))
+	if len(segments) != 2 || !strings.HasPrefix(segments[0], acp.IsolationTempPrefix) {
+		t.Errorf("isolated config %q is not one isolation directory below the temp root", configPath)
 	}
 }

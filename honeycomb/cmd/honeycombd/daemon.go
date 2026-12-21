@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
@@ -324,6 +325,20 @@ func New(cfg Config) (*Daemon, error) {
 // SocketPath reports the unix socket the daemon serves on.
 func (d *Daemon) SocketPath() string { return d.cfg.SocketPath }
 
+// WorktreeRoot reports the directory the supervision tree derives a task
+// worktree below. It lives inside the data directory, so an isolated checkout
+// never lands on the system disk.
+func (d *Daemon) WorktreeRoot() string {
+	return filepath.Join(d.cfg.DataDir, worktreesDirName)
+}
+
+// ACPIsolationTempDir reports the temp root of the ACP clients this daemon
+// starts. It lives inside the data directory, so the isolated MCP configuration
+// of a provider CLI never lands in os.TempDir().
+func (d *Daemon) ACPIsolationTempDir() string {
+	return filepath.Join(d.cfg.DataDir, tmpDirName)
+}
+
 // Address reports the optional loopback TCP address the daemon serves on.
 func (d *Daemon) Address() string {
 	if d.remoteLn != nil {
@@ -382,12 +397,23 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := os.MkdirAll(brokerDir, 0o750); err != nil {
 		return fail(fmt.Errorf("honeycombd: create the broker directory: %w", err))
 	}
+	// The task worktrees and the ACP isolation temp root live inside the data
+	// directory. Both are prepared before the runtime opens, so neither the
+	// supervision tree nor an ACP client has a reason to fall back to the system
+	// disk, and the temp root is swept of the leftovers of an earlier boot.
+	if err := os.MkdirAll(d.WorktreeRoot(), 0o750); err != nil {
+		return fail(fmt.Errorf("honeycombd: create the worktree directory: %w", err))
+	}
+	if err := acp.PrepareIsolationTempRoot(d.ACPIsolationTempDir(), acp.IsolationTempRetention, d.now()); err != nil {
+		return fail(fmt.Errorf("honeycombd: create the ACP isolation temp root: %w", err))
+	}
 	rt, err := runtime.Open(ctx, runtime.Config{
 		DBPath:     d.cfg.DBPath,
 		DataDir:    brokerDir,
 		Now:        d.now,
 		Firewall:   d.firewall,
 		VirtualMCP: d.virtualMCP,
+		Supervisor: runtime.SupervisorConfig{WorktreeRoot: d.WorktreeRoot()},
 	})
 	if err != nil {
 		return fail(fmt.Errorf("honeycombd: open the runtime: %w", err))

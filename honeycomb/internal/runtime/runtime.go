@@ -410,6 +410,11 @@ func (r *Runtime) Supervisor() *orchestrator.Supervisor {
 	return r.sup
 }
 
+// WorktreeRoot reports the directory the lead derives a task worktree below. An
+// empty root leaves the derivation to the work item, which then works only in a
+// checkout it names itself.
+func (r *Runtime) WorktreeRoot() string { return r.cfg.Supervisor.WorktreeRoot }
+
 // Matrix reports the ACP provider matrix the runtime knows.
 func (r *Runtime) Matrix() *acp.Matrix { return r.cfg.Matrix }
 

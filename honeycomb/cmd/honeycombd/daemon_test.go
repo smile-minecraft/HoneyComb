@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -86,6 +87,81 @@ func startTestDaemon(t *testing.T, mutate func(*Config)) *testDaemon {
 	}
 	t.Cleanup(func() { _ = local.Close() })
 	return &testDaemon{daemon: daemon, socket: daemon.SocketPath(), dir: dir, client: local}
+}
+
+// TestDaemonKeepsWorktreesAndACPTempInsideTheDataDir pins the data directory rule
+// of a running daemon: the task worktree root and the ACP isolation temp root are
+// derived from the data directory, created before the runtime opens, and the
+// isolation leftovers of an earlier boot are swept while every other entry of the
+// temp root stays.
+func TestDaemonKeepsWorktreesAndACPTempInsideTheDataDir(t *testing.T) {
+	ctx := testContext(t)
+	dir := t.TempDir()
+	tmpDir := filepath.Join(dir, tmpDirName)
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(tmp) error = %v", err)
+	}
+	now := time.Now()
+	entries := map[string]time.Duration{
+		acp.IsolationTempPrefix + "stale": 25 * time.Hour,
+		acp.IsolationTempPrefix + "fresh": time.Hour,
+		"other-cache":                     48 * time.Hour,
+	}
+	for name, age := range entries {
+		path := filepath.Join(tmpDir, name)
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%q) error = %v", name, err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatalf("Chtimes(%q) error = %v", name, err)
+		}
+	}
+
+	daemon, err := New(Config{
+		DataDir:    dir,
+		SocketPath: filepath.Join(shortSocketDir(t), testSocketName),
+		Version:    "test",
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := daemon.Start(ctx); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = daemon.Close(context.Background()) })
+
+	if got, want := daemon.WorktreeRoot(), filepath.Join(dir, worktreesDirName); got != want {
+		t.Fatalf("WorktreeRoot() = %q, want %q", got, want)
+	}
+	if got := daemon.ACPIsolationTempDir(); got != tmpDir {
+		t.Fatalf("ACPIsolationTempDir() = %q, want %q", got, tmpDir)
+	}
+	info, err := os.Stat(daemon.WorktreeRoot())
+	if err != nil {
+		t.Fatalf("stat the worktree root: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o750 {
+		t.Errorf("worktree root mode = %o, want 750", perm)
+	}
+
+	// The runtime the daemon opened carries the same root, so the lead derives
+	// every task worktree below it.
+	rt := daemon.Runtime()
+	if rt == nil {
+		t.Fatal("Runtime() is nil after Start")
+	}
+	if got := rt.WorktreeRoot(); got != daemon.WorktreeRoot() {
+		t.Fatalf("runtime worktree root = %q, want %q", got, daemon.WorktreeRoot())
+	}
+
+	if _, err := os.Stat(filepath.Join(tmpDir, acp.IsolationTempPrefix+"stale")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat the stale isolation leftover error = %v, want ErrNotExist", err)
+	}
+	for _, kept := range []string{acp.IsolationTempPrefix + "fresh", "other-cache"} {
+		if _, err := os.Stat(filepath.Join(tmpDir, kept)); err != nil {
+			t.Errorf("stat %q = %v, want the entry kept", kept, err)
+		}
+	}
 }
 
 // writeTestSettings seeds settings.json before a daemon loads it.
