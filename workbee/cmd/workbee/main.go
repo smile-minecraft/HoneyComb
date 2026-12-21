@@ -21,6 +21,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
@@ -174,6 +175,14 @@ func resolveDataDir(flagValue string) string {
 		return ""
 	}
 	return filepath.Join(dir, swarm.Name)
+}
+
+// resolveDataLayout derives the on-disk layout of the standalone mode from the
+// data directory resolveDataDir selects, so spills, caches and worktree pools
+// all live below one root instead of the system disk. A data directory below an
+// unmounted /Volumes/<name> volume is rejected here and nothing is created.
+func resolveDataLayout(flagValue string) (dataroot.Layout, error) {
+	return dataroot.Resolve(resolveDataDir(flagValue))
 }
 
 // resolveModel resolves the model identifier of a bee: the flag, then

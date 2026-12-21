@@ -13,9 +13,11 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/agent"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/codemode"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 )
 
 // Broker is the WorkBee 2.0 execution engine. It spawns worker and reviewer
@@ -58,6 +60,12 @@ type Config struct {
 	// DataDir enables the standalone file sinks: telemetry is appended to
 	// <DataDir>/telemetry.jsonl and transcripts to <DataDir>/transcripts. Empty
 	// disables them and records go to TelemetrySink and EventSink instead.
+	//
+	// A non-empty DataDir is also the data root of every bee the broker spawns:
+	// unless a factory or CodemodeConfig overrides it, sandbox spills go to
+	// <DataDir>/spill/sandbox and CodeMode spills to <DataDir>/spill/codemode.
+	// A DataDir below an unmounted /Volumes/<name> volume is rejected by
+	// NewBroker instead of writing to the system disk.
 	DataDir string
 	// TelemetrySink and EventSink are the default sinks of a run whose RunSpec
 	// carries none. When they are nil and DataDir is set, the file sinks of
@@ -82,6 +90,10 @@ type Config struct {
 	// MCPFactory connects an MCP server of a bee. Nil selects the stdio and HTTP
 	// client of the mcpclient package.
 	MCPFactory MCPFactory
+	// CodemodeConfig bounds the CodeMode scripts of a bee. An empty SpillDir
+	// falls back to <DataDir>/spill/codemode when DataDir is set and to the
+	// codemode package default otherwise.
+	CodemodeConfig codemode.Config
 	// Now returns the current time. Nil selects time.Now.
 	Now func() time.Time
 }
@@ -107,9 +119,8 @@ func (c Config) normalized() Config {
 	if out.LLMFactory == nil {
 		out.LLMFactory = defaultLLMFactory
 	}
-	if out.RunnerFactory == nil {
-		out.RunnerFactory = defaultRunnerFactory
-	}
+	// RunnerFactory stays nil here: NewBroker resolves the data root first and
+	// then picks the default runner factory that spills below it.
 	if out.MCPFactory == nil {
 		out.MCPFactory = defaultMCPFactory
 	}
@@ -171,9 +182,21 @@ type LocalBroker struct {
 	canceledTotal atomic.Int64
 }
 
-// NewBroker builds a broker from cfg.
+// NewBroker builds a broker from cfg. It resolves the data root before it
+// creates anything, so a data root on an unmounted volume fails here instead of
+// scattering files over the system disk.
 func NewBroker(cfg Config) (*LocalBroker, error) {
 	normalized := cfg.normalized()
+	layout, err := dataroot.Resolve(normalized.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.RunnerFactory == nil {
+		normalized.RunnerFactory = runnerFactoryFor(layout)
+	}
+	if spill := layout.CodemodeSpillDir(); spill != "" && strings.TrimSpace(normalized.CodemodeConfig.SpillDir) == "" {
+		normalized.CodemodeConfig.SpillDir = spill
+	}
 	baseCtx, cancel := context.WithCancel(context.Background())
 
 	local := &LocalBroker{
@@ -495,11 +518,40 @@ func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome
 	}
 	defer closeMCPClients(mcpClients)
 
-	config := agent.Config{
+	session, err := agent.NewSession(ctx, b.sessionConfig(run, beeDeps{
+		client:     client,
+		runner:     runner,
+		mcpClients: mcpClients,
+	}))
+	if err != nil {
+		return nil, fmt.Errorf("swarm: start bee session: %w", err)
+	}
+	outcome, err := session.Run(ctx)
+	if err != nil {
+		return outcome, fmt.Errorf("swarm: bee run failed: %w", err)
+	}
+	return outcome, nil
+}
+
+// beeDeps are the collaborators a bee session runs with.
+type beeDeps struct {
+	client     llm.Client
+	runner     *sandbox.Runner
+	mcpClients []*mcpclient.Client
+}
+
+// sessionConfig builds the agent configuration of one bee from its spec, the
+// collaborators its factories built and the broker defaults. The CodeMode
+// configuration carries the spill directory NewBroker derived from the data
+// root, so a bee keeps its script spills next to the sandbox spills.
+func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
+	spec := run.spec
+	return agent.Config{
 		Role:           spec.Role,
 		Model:          spec.Model,
-		LLM:            client,
-		Sandbox:        runner,
+		LLM:            deps.client,
+		Sandbox:        deps.runner,
+		CodemodeConfig: b.cfg.CodemodeConfig,
 		RunID:          spec.RunID,
 		SessionID:      spec.RunID,
 		ProjectID:      spec.ProjectID,
@@ -519,19 +571,9 @@ func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome
 		},
 		Telemetry: &runTelemetrySink{broker: b, run: run, next: b.telemetryFor(spec)},
 		Events:    b.eventsFor(spec),
-		MCP:       mcpClients,
+		MCP:       deps.mcpClients,
 		Now:       b.cfg.Now,
 	}
-
-	session, err := agent.NewSession(ctx, config)
-	if err != nil {
-		return nil, fmt.Errorf("swarm: start bee session: %w", err)
-	}
-	outcome, err := session.Run(ctx)
-	if err != nil {
-		return outcome, fmt.Errorf("swarm: bee run failed: %w", err)
-	}
-	return outcome, nil
 }
 
 // acquireBeeSlot waits for a free bee slot and marks the run as running.

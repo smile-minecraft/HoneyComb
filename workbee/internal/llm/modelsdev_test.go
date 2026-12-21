@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 )
 
 // modelsDevV1Fixture mirrors the stable api.json layout: a provider object per
@@ -1255,5 +1257,54 @@ func TestModelsDevLoaderBoundsDrainedBody(t *testing.T) {
 	}
 	if !body.wasClosed() {
 		t.Error("response body was not closed")
+	}
+}
+
+// TestModelsDevCachePathInUsesTheGivenCacheDirectory checks that a caller owned
+// cache directory, such as the cache directory WorkBee derives from its data
+// root, receives the catalog, and that an empty directory keeps the per user
+// default.
+func TestModelsDevCachePathInUsesTheGivenCacheDirectory(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	if got, want := ModelsDevCachePathIn(cacheDir), filepath.Join(cacheDir, "models.dev.json"); got != want {
+		t.Fatalf("ModelsDevCachePathIn(%q) = %q, want %q", cacheDir, got, want)
+	}
+	if got, want := ModelsDevCachePathIn("   "), DefaultModelsDevCachePath(); got != want {
+		t.Fatalf("ModelsDevCachePathIn(blank) = %q, want the default %q", got, want)
+	}
+}
+
+// TestModelsDevLoaderWritesBelowTheDataRootCacheDirectory checks that a loader
+// configured from one data root writes its catalog to <data>/cache and leaves
+// the rest of the data root untouched.
+func TestModelsDevLoaderWritesBelowTheDataRootCacheDirectory(t *testing.T) {
+	fake := newModelsDevTestServer(t, modelsDevV1Fixture, "catalog-v1", 0)
+	dataRoot := t.TempDir()
+	layout, err := dataroot.Resolve(dataRoot)
+	if err != nil {
+		t.Fatalf("dataroot.Resolve: %v", err)
+	}
+	cachePath := ModelsDevCachePathIn(layout.CacheDir())
+	if want := filepath.Join(dataRoot, "cache", "models.dev.json"); cachePath != want {
+		t.Fatalf("cache path = %q, want %q", cachePath, want)
+	}
+
+	loader := &ModelsDevLoader{URL: fake.server.URL, CachePath: cachePath, Timeout: 10 * time.Second}
+	if _, err := loader.Fetch(context.Background()); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	entries, err := os.ReadDir(layout.CacheDir())
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", layout.CacheDir(), err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "models.dev.json" {
+		t.Fatalf("cache directory holds %d entries, want only models.dev.json", len(entries))
+	}
+	top, err := os.ReadDir(dataRoot)
+	if err != nil {
+		t.Fatalf("ReadDir(%q): %v", dataRoot, err)
+	}
+	if len(top) != 1 || top[0].Name() != "cache" {
+		t.Fatalf("data root holds %d entries, want only the cache directory", len(top))
 	}
 }
