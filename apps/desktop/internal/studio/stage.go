@@ -32,7 +32,9 @@ func (m *Model) stageView() {
 	// Intellect down, so no suggestion and no automatic follow interrupts a
 	// message being written.
 	ui.Watch(m.composerDraft.Get, func(text, previous string) {
-		if text == previous {
+		// The window clearing the composer is the prompt being sent, not the
+		// user typing, so an empty draft leaves the guards alone.
+		if text == previous || text == "" {
 			return
 		}
 		m.noteIntellectInput(intellect.FocusTextInput)

@@ -1,6 +1,8 @@
 package studio
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -43,11 +45,18 @@ func (m *Model) noteIntellectInput(kind intellect.FocusKind) {
 
 // evaluateIntellect drives the controller one step with the guards the window
 // can see, applies the follow it asks for, and arms the next wake-up.
+//
+// The controller proposes a follow and the window reports back whether it
+// moved anything: only an applied follow is confirmed, so a finding the
+// desktop has no surface for keeps its strip and spends none of the follow
+// interval.
 func (m *Model) evaluateIntellect() {
 	ctrl := m.shell.Intellect()
 	ctrl.SetPinned(m.deckTabPinned())
-	if follow, due := ctrl.Evaluate(); due {
-		m.applyIntellectFollow(follow)
+	if follow, due := ctrl.Evaluate(); due && m.intellectFollowAllowed(follow) {
+		if m.applyIntellectFollow(follow) {
+			ctrl.ConfirmFollow(follow.Directive.DedupeKey)
+		}
 	}
 	m.armIntellectWakeup(ctrl.NextDeadline())
 	m.refresh()
@@ -61,6 +70,30 @@ func (m *Model) deckTabPinned() bool {
 	return ok && tab.Pinned
 }
 
+// intellectFollowAllowed reports whether an automatic follow may reach the area
+// the finding addresses at all. The deck holds the editor and the terminal,
+// the two surfaces the user works in without a text input of their own: while
+// one of them is the tab the deck shows, an automatic follow refuses to take it
+// away, exactly as it refuses to leave a pinned tab. The suggestion strip still
+// explains the finding, and the user may open it herself.
+func (m *Model) intellectFollowAllowed(follow intellect.Follow) bool {
+	if follow.Area != protocol.IntellectAreaDeck {
+		return true
+	}
+	return !m.deckFocusGuarded()
+}
+
+// deckFocusGuarded reports whether the deck shows a surface that owns the
+// keyboard: the editor or the terminal.
+func (m *Model) deckFocusGuarded() bool {
+	switch m.shell.Deck().Active() {
+	case deck.TabEditor, deck.TabTerminal:
+		return true
+	default:
+		return false
+	}
+}
+
 // applyIntellectFollow brings the area the finding addresses into view. The
 // controller has already refused the follow while a guarded surface had focus,
 // while a surface was pinned, or while the follow interval had not run out, so
@@ -69,19 +102,17 @@ func (m *Model) deckTabPinned() bool {
 func (m *Model) applyIntellectFollow(follow intellect.Follow) bool {
 	switch follow.Area {
 	case protocol.IntellectAreaDeck:
-		// The deck either opens the surface the finding names or, for an action
-		// the desktop has no surface for, comes back into view as it was.
-		if surface, ok := intellectDeckSurface(follow.Directive.Action); ok {
-			if _, err := m.shell.Deck().OpenSurface(surface); err == nil {
-				return true
-			}
+		surface, ok := intellectDeckSurface(follow.Directive.Action)
+		if !ok {
+			// An action the desktop has no surface for, such as the failing
+			// verify output, is not invented here: the follow is refused and
+			// the finding keeps its one-line strip.
+			return false
 		}
-		if m.shell.Deck().Collapsed() {
-			if _, err := m.shell.ToggleDeck(); err == nil {
-				return true
-			}
+		if _, err := m.shell.Deck().OpenSurface(surface); err != nil {
+			return false
 		}
-		return false
+		return true
 	case protocol.IntellectAreaKanban:
 		return m.showStageView(stage.ViewKanban)
 	case protocol.IntellectAreaHexMap:
@@ -92,10 +123,19 @@ func (m *Model) applyIntellectFollow(follow intellect.Follow) bool {
 		if m.shell.Usage().Expanded() {
 			return false
 		}
-		if _, err := m.shell.ToggleUsage(); err == nil {
-			return true
+		if _, err := m.shell.ToggleUsage(); err != nil {
+			return false
 		}
-		return false
+		return true
+	case protocol.IntellectAreaNotifications:
+		// The decision cards the finding points at live in the notification
+		// drawer, so the follow opens it. A drawer the user already opened is
+		// left exactly where it is.
+		if m.shell.Notifications().IsOpen() {
+			return false
+		}
+		m.shell.OpenNotifications()
+		return true
 	}
 	return false
 }
@@ -111,7 +151,13 @@ func (m *Model) showStageView(view stage.View) bool {
 
 // intellectDeckSurface maps the deck action the daemon published onto the deck
 // surface the follow opens. An action the desktop has no surface for is not
-// invented here: the finding still shows its reason and the user decides.
+// invented here: the finding still shows its reason and the user decides. The
+// daemon names two deck actions, and only one of them has a pane of its own:
+//
+//   - deck.open_review_diff opens the diff surface of the deck.
+//   - deck.open_verify_output has no verify output pane: what verify proved is
+//     shown per work item on the board and in the Inspector, so the follow is
+//     refused and the finding keeps its suggestion strip.
 func intellectDeckSurface(action string) (string, bool) {
 	switch action {
 	case "deck.open_review_diff":
@@ -159,10 +205,16 @@ func (m *Model) toggleIntellectAutoFollow() {
 
 // armIntellectWakeup arms the wake-up for the deadline the controller named,
 // on the window loop rather than on a goroutine of its own. A wake-up already
-// armed earlier stays, since it fires first and arms the next one itself.
+// armed earlier stays, since it fires first and arms the next one itself, and a
+// deadline of zero means nothing is scheduled any more: the wake-up that was
+// waiting for something else is dropped instead of firing for nothing.
 func (m *Model) armIntellectWakeup(deadline time.Time) {
-	if m.ctx == nil || deadline.IsZero() {
+	if m.ctx == nil {
 		// An unmounted window has no loop to wake.
+		return
+	}
+	if deadline.IsZero() {
+		m.disarmIntellectWakeup()
 		return
 	}
 	if !m.intellectWakeAt.IsZero() && !deadline.Before(m.intellectWakeAt) {
@@ -181,6 +233,15 @@ func (m *Model) armIntellectWakeup(deadline time.Time) {
 		m.intellectCancel = nil
 		m.evaluateIntellect()
 	})
+}
+
+// disarmIntellectWakeup cancels the wake-up that is waiting, if any.
+func (m *Model) disarmIntellectWakeup() {
+	if m.intellectCancel != nil {
+		m.intellectCancel()
+	}
+	m.intellectCancel = nil
+	m.intellectWakeAt = time.Time{}
 }
 
 // intellectStagePills draws the two switches of the Intellect UI: the
@@ -302,21 +363,30 @@ func (m *Model) deckTabHintDot(tab deck.Tab, active bool) bool {
 }
 
 // watchIntellectTextInput reports every change of a text input draft to the
-// controller, so the window stays quiet while the user types in one. The first
-// callback of a subscription is the watcher telling it the value the field was
-// built with, which is not typing: a prefilled address or a restored draft must
-// not cool the window down before the user did anything.
+// controller, so the window stays quiet while the user types in one.
 func (m *Model) watchIntellectTextInput(draft *ui.Signal[string]) {
+	m.watchIntellectFieldInput(draft, intellect.FocusTextInput)
+}
+
+// watchIntellectFieldInput reports the typing in one field as the kind of
+// guarded surface the field belongs to.
+//
+// Two callbacks are not typing and leave the guards alone: the first one of a
+// subscription, which is the watcher telling it the value the field was built
+// with, so a prefilled address or a restored draft does not cool the window
+// down before the user did anything, and the one that empties the field, which
+// is the window clearing it after a submit.
+func (m *Model) watchIntellectFieldInput(draft *ui.Signal[string], kind intellect.FocusKind) {
 	armed := false
 	ui.Watch(draft.Get, func(text, previous string) {
 		if !armed {
 			armed = true
 			return
 		}
-		if text == previous {
+		if text == previous || text == "" {
 			return
 		}
-		m.noteIntellectInput(intellect.FocusTextInput)
+		m.noteIntellectInput(kind)
 	})
 }
 
@@ -364,14 +434,27 @@ func (m *Model) hexLensData() stage.LensData {
 }
 
 // syncHexLensData hands the hex map the per-work data the window holds. It runs
-// once per shell revision, so painting a frame never rebuilds the map.
+// once per shell revision, so painting a frame never rebuilds the map, and it
+// hands the map nothing when the projection did not change: a revision the work
+// items stay the same on leaves the tiles as they are.
 func (m *Model) syncHexLensData() {
 	rev := m.rev.Peek()
 	if m.hexLensSet && m.hexLensRev == rev {
 		return
 	}
 	m.hexLensRev, m.hexLensSet = rev, true
-	m.shell.Stage().HexMap().SetLensData(m.hexLensData())
+	hexMap := m.shell.Stage().HexMap()
+	data := m.hexLensData()
+	if lensDataEqual(hexMap.LensData(), data) {
+		return
+	}
+	hexMap.SetLensData(data)
+}
+
+// lensDataEqual reports whether two projections hold the same per-work data.
+func lensDataEqual(a, b stage.LensData) bool {
+	return maps.Equal(a.Risk, b.Risk) && maps.Equal(a.Done, b.Done) &&
+		maps.EqualFunc(a.DependsOn, b.DependsOn, slices.Equal) && maps.Equal(a.Tokens, b.Tokens)
 }
 
 // hexLensPillsView draws the four projection lenses of the hex map. The user
@@ -397,10 +480,23 @@ func (m *Model) hexLensPillsView() {
 	})
 }
 
-// deckHintDot draws the tier 0 hint dot of one deck tab.
-func (m *Model) deckHintDot() ui.Element {
-	return ui.Box().Label("Deck hint").Style(
+// hintDot draws one tier 0 hint dot in the honey accent, the quietest mark the
+// Intellect UI has: no text, no action, nothing moves.
+func (m *Model) hintDot(label string) ui.Element {
+	return ui.Box().Label(label).Style(
 		s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true),
-		s.Background(func() s.Color { return m.pal.Get().Honey }),
+		s.Background(m.tok(string(stage.TokenHoney))),
 	)
+}
+
+// deckHintDot draws the tier 0 hint dot of one deck tab.
+func (m *Model) deckHintDot() ui.Element { return m.hintDot("Deck hint") }
+
+// notificationsHintDot reports whether the notification entrance carries the
+// tier 0 hint dot: the bell of the rail is the way into the notification
+// drawer, so a finding the daemon addressed at the notifications area marks it
+// there without opening anything.
+func (m *Model) notificationsHintDot() bool {
+	_, ok := m.read().Intellect().Hint(protocol.IntellectAreaNotifications)
+	return ok
 }

@@ -242,7 +242,13 @@ func (c *Controller) Offer(d protocol.IntellectDirective) bool {
 	if err := d.Validate(); err != nil {
 		return false
 	}
-	if !d.ExpiresAt.After(c.now()) {
+	now := c.now()
+	// Retire what has already expired before taking anything new, so a finding
+	// the daemon re-issues under a key that timed out arrives as a new arrival
+	// and earns its debounce again instead of inheriting the standing of the
+	// observation that is gone.
+	c.sweep()
+	if !d.ExpiresAt.After(now) {
 		return false
 	}
 	if _, ignored := c.dismissed[d.DedupeKey]; ignored {
@@ -251,7 +257,6 @@ func (c *Controller) Offer(d protocol.IntellectDirective) bool {
 	// A finding offered again under the same dedupe key is the same
 	// observation the daemon re-evaluated: it keeps its arrival, so appearing
 	// again never restarts the debounce.
-	now := c.now()
 	if _, known := c.active[d.DedupeKey]; !known {
 		c.arrival[d.DedupeKey] = c.nextSeq
 		c.arrived[d.DedupeKey] = now

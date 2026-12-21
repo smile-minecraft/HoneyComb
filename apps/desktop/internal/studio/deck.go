@@ -1094,6 +1094,10 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 			pinned := current.Pinned
 			m.pill(pinLabel, func() bool { return m.read().Deck().IsPinned(current.ID) }, func() {
 				m.act(func() error { return m.shell.Deck().PinEphemeralSurface(artifactID, !pinned) })
+				// A pin is one of the guards an automatic follow waits for, so
+				// the follow the pin held back is retried as soon as it is
+				// lifted, and a fresh pin takes its effect at once.
+				m.evaluateIntellect()
 			}).Label("Pin ephemeral surface")
 			closeLabel := "Close"
 			if current.Pinned {

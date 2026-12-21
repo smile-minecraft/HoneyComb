@@ -9,7 +9,7 @@ import (
 
 // Evaluate advances the controller to the clock's now. It retires the findings
 // whose lifetime is over, re-arbitrates the single suggestion slot of the
-// window and reports the automatic follow the window has to apply, if one is
+// window and proposes the automatic follow the window has to apply, if one is
 // due.
 //
 // A finding may enter the slot only once it has been active for Debounce, so a
@@ -17,6 +17,11 @@ import (
 // second suggestion under the user. Evaluate is idempotent at one instant, so
 // the window may call it after every gesture, every event and every timer
 // wake-up: only the transitions the guard rails allow change anything.
+//
+// A follow is only a proposal. The controller records it through ConfirmFollow
+// once the window reports that it really moved the pane the finding addresses,
+// so a finding the desktop has no surface for is proposed again on the next
+// evaluation instead of spending the follow interval for nothing.
 func (c *Controller) Evaluate() (Follow, bool) {
 	now := c.now()
 	c.sweep()
@@ -48,9 +53,27 @@ func (c *Controller) Evaluate() (Follow, bool) {
 	if !c.followPermitted(now, winner.DedupeKey) {
 		return Follow{}, false
 	}
-	c.lastFollow = now
-	c.followed[winner.DedupeKey] = true
 	return Follow{Directive: winner, Area: winner.TargetArea}, true
+}
+
+// ConfirmFollow records that the window applied the automatic follow for the
+// finding dedupeKey names, and reports whether it recorded a new one. It is the
+// only place the pacing and the one follow per finding memory move: a proposal
+// the window refused to apply leaves the interval untouched and the finding
+// due. A key that is empty, no longer active or already followed is refused.
+func (c *Controller) ConfirmFollow(dedupeKey string) bool {
+	if dedupeKey == "" {
+		return false
+	}
+	if _, ok := c.active[dedupeKey]; !ok {
+		return false
+	}
+	if c.followed[dedupeKey] {
+		return false
+	}
+	c.lastFollow = c.now()
+	c.followed[dedupeKey] = true
+	return true
 }
 
 // Hint returns the ambient tier 0 hint of one target area. A hint is quieter

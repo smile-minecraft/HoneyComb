@@ -256,8 +256,14 @@ func TestAutomaticFollowIsPacedByTheInterval(t *testing.T) {
 		d.ExpiresAt = clock.Now().Add(time.Second)
 	}))
 	clock.advance(Debounce)
-	if _, ok := c.Evaluate(); !ok {
+	first, ok := c.Evaluate()
+	if !ok {
 		t.Fatal("the first automatic follow did not fire")
+	}
+	// The window applied the follow it was handed, so that is the instant the
+	// interval is measured from.
+	if !c.ConfirmFollow(first.Directive.DedupeKey) {
+		t.Fatal("the follow the window applied was not recorded")
 	}
 	followedAt := clock.Now()
 
@@ -304,8 +310,12 @@ func TestAutomaticFollowFiresOncePerFinding(t *testing.T) {
 		d.ExpiresAt = clock.Now().Add(10 * time.Minute)
 	}))
 	clock.advance(Debounce)
-	if _, ok := c.Evaluate(); !ok {
+	first, ok := c.Evaluate()
+	if !ok {
 		t.Fatal("the first automatic follow did not fire")
+	}
+	if !c.ConfirmFollow(first.Directive.DedupeKey) {
+		t.Fatal("the follow the window applied was not recorded")
 	}
 	clock.advance(MinFollowInterval)
 	if follow, ok := c.Evaluate(); ok {
@@ -426,7 +436,16 @@ func TestMuteSilencesEverySurface(t *testing.T) {
 		d.TargetArea = protocol.IntellectAreaUsage
 	}))
 	clock.advance(Debounce)
-	c.Evaluate()
+	// The window applied the follow the first finding asked for, so the
+	// interval runs from here.
+	first, ok := c.Evaluate()
+	if !ok {
+		t.Fatal("the first automatic follow did not fire")
+	}
+	if !c.ConfirmFollow(first.Directive.DedupeKey) {
+		t.Fatal("the follow the window applied was not recorded")
+	}
+	followedAt := clock.Now()
 
 	if !c.SetMuted(true) {
 		t.Fatal("SetMuted(true) did not mute the controller")
@@ -447,6 +466,9 @@ func TestMuteSilencesEverySurface(t *testing.T) {
 		d.ID = "dir-3"
 		d.DedupeKey = "verify_failed:work-3"
 		d.Tier = protocol.IntellectTierInterrupt
+		// Louder than the finding the window already followed, so this one is
+		// the follow the mute held back and its pacing is what the test sees.
+		d.Priority = protocol.PriorityUrgent
 	}))
 	clock.advance(Debounce)
 	if _, ok := c.Evaluate(); ok {
@@ -466,6 +488,23 @@ func TestMuteSilencesEverySurface(t *testing.T) {
 	}
 	if _, ok := c.Hint(protocol.IntellectAreaUsage); !ok {
 		t.Fatal("the ambient hint did not return after the mute was lifted")
+	}
+
+	// The unmute lifts the mute and nothing else: the finding that waited
+	// under it still has to wait out the follow interval the follow applied
+	// before the mute opened, and lands as soon as that interval is over.
+	due := followedAt.Add(MinFollowInterval)
+	clock.advance(due.Sub(clock.Now()) - time.Millisecond)
+	if follow, ok := c.Evaluate(); ok {
+		t.Fatalf("the follow landed 1ms before the interval ran out: %s", follow.Directive.DedupeKey)
+	}
+	clock.advance(time.Millisecond)
+	follow, ok := c.Evaluate()
+	if !ok {
+		t.Fatal("the follow the mute withheld never landed after the interval ran out")
+	}
+	if follow.Directive.DedupeKey != "verify_failed:work-3" {
+		t.Fatalf("follow directive = %q, want the finding that waited under the mute", follow.Directive.DedupeKey)
 	}
 }
 
@@ -585,8 +624,12 @@ func TestNextDeadlineNamesTheFollowInterval(t *testing.T) {
 		d.ExpiresAt = clock.Now().Add(10 * time.Second)
 	}))
 	clock.advance(Debounce)
-	if _, ok := c.Evaluate(); !ok {
+	first, ok := c.Evaluate()
+	if !ok {
 		t.Fatal("the first automatic follow did not fire")
+	}
+	if !c.ConfirmFollow(first.Directive.DedupeKey) {
+		t.Fatal("the follow the window applied was not recorded")
 	}
 	followedAt := clock.Now()
 	c.Dismiss("verify_failed:work-1")
@@ -653,8 +696,13 @@ func TestEvaluateIsIdempotentAtOneInstant(t *testing.T) {
 	}
 	clock.advance(Debounce)
 	for i := 0; i < 50; i++ {
-		if _, ok := c.Evaluate(); ok {
+		// The window applies every follow it is handed at once, so a second
+		// proposal at the same instant would be counted as a second follow.
+		if follow, ok := c.Evaluate(); ok {
 			follows++
+			if !c.ConfirmFollow(follow.Directive.DedupeKey) {
+				t.Fatal("the follow the window applied was not recorded")
+			}
 		}
 	}
 	if follows != 1 {
@@ -662,5 +710,113 @@ func TestEvaluateIsIdempotentAtOneInstant(t *testing.T) {
 	}
 	if since := c.SuggestionSince(); !since.Equal(clock.Now()) {
 		t.Fatalf("SuggestionSince() = %s, want the instant it entered the slot", since)
+	}
+}
+
+// TestExpiredFindingDebouncesAgain covers a rule that publishes, goes quiet and
+// then publishes the same dedupe key again: once the first observation expired
+// the second one is a new arrival, so it waits out a debounce of its own
+// instead of appearing the instant the daemon repeats it.
+func TestExpiredFindingDebouncesAgain(t *testing.T) {
+	clock := newTestClock()
+	c := New(clock.Now)
+	offer(t, c, newDirective(clock, func(d *protocol.IntellectDirective) {
+		d.ExpiresAt = clock.Now().Add(2 * time.Second)
+	}))
+	clock.advance(Debounce)
+	c.Evaluate()
+	if _, ok := c.Suggestion(); !ok {
+		t.Fatal("the first observation never took the slot")
+	}
+
+	clock.advance(2 * time.Second)
+	c.Evaluate()
+	if _, ok := c.Suggestion(); ok {
+		t.Fatal("the expired observation kept the slot")
+	}
+	reissued := newDirective(clock, nil)
+	offer(t, c, reissued)
+	if shown, ok := c.Suggestion(); ok {
+		t.Fatalf("the re-issued finding appeared without a debounce: %s", shown.DedupeKey)
+	}
+	clock.advance(Debounce - time.Millisecond)
+	c.Evaluate()
+	if _, ok := c.Suggestion(); ok {
+		t.Fatal("the re-issued finding appeared 1ms before its debounce ran out")
+	}
+	clock.advance(time.Millisecond)
+	c.Evaluate()
+	shown, ok := c.Suggestion()
+	if !ok {
+		t.Fatal("the re-issued finding did not appear after its debounce ran out")
+	}
+	if shown.DedupeKey != reissued.DedupeKey {
+		t.Fatalf("slot holds %q, want the re-issued key %q", shown.DedupeKey, reissued.DedupeKey)
+	}
+}
+
+// TestUnappliedFollowIsNotRecorded covers the window refusing a follow it has no
+// surface for: the controller proposes it again on the next evaluation and the
+// follow interval stays untouched until a follow really is applied.
+func TestUnappliedFollowIsNotRecorded(t *testing.T) {
+	clock := newTestClock()
+	c := New(clock.Now)
+	c.SetAutoFollow(true)
+	offer(t, c, newDirective(clock, func(d *protocol.IntellectDirective) {
+		d.Tier = protocol.IntellectTierInterrupt
+		d.ExpiresAt = clock.Now().Add(10 * time.Minute)
+	}))
+	clock.advance(Debounce)
+	proposed, ok := c.Evaluate()
+	if !ok {
+		t.Fatal("the controller proposed no follow for a due finding")
+	}
+	// The window could not apply it, so it never confirmed it: the proposal
+	// stands and nothing was spent.
+	again, ok := c.Evaluate()
+	if !ok {
+		t.Fatal("the refused follow was consumed without the window applying it")
+	}
+	if again.Directive.DedupeKey != proposed.Directive.DedupeKey {
+		t.Fatalf("second proposal = %q, want the refused key %q", again.Directive.DedupeKey, proposed.Directive.DedupeKey)
+	}
+	if c.ConfirmFollow("verify_failed:work-unknown") {
+		t.Fatal("ConfirmFollow recorded a key the controller does not hold")
+	}
+	if c.ConfirmFollow("") {
+		t.Fatal("ConfirmFollow recorded an empty key")
+	}
+	if !c.ConfirmFollow(proposed.Directive.DedupeKey) {
+		t.Fatal("ConfirmFollow refused the key the window applied")
+	}
+	if c.ConfirmFollow(proposed.Directive.DedupeKey) {
+		t.Fatal("ConfirmFollow recorded the same follow twice")
+	}
+	if _, ok := c.Evaluate(); ok {
+		t.Fatal("the confirmed follow was proposed a second time")
+	}
+
+	// The applied follow opened the interval, so the next finding waits it out.
+	offer(t, c, newDirective(clock, func(d *protocol.IntellectDirective) {
+		d.ID = "dir-2"
+		d.DedupeKey = "review_ready:work-2"
+		d.RuleID = "review_ready"
+		d.Tier = protocol.IntellectTierInterrupt
+		// Louder than the finding the window already followed, so this one is
+		// the candidate whose pacing the test sees.
+		d.Priority = protocol.PriorityUrgent
+		d.ExpiresAt = clock.Now().Add(10 * time.Minute)
+	}))
+	clock.advance(Debounce)
+	if _, ok := c.Evaluate(); ok {
+		t.Fatal("a second follow landed inside the interval the applied follow opened")
+	}
+	clock.advance(MinFollowInterval)
+	follow, ok := c.Evaluate()
+	if !ok {
+		t.Fatal("the second follow did not land once the interval ran out")
+	}
+	if follow.Directive.DedupeKey != "review_ready:work-2" {
+		t.Fatalf("follow directive = %q, want the second finding", follow.Directive.DedupeKey)
 	}
 }

@@ -66,8 +66,11 @@ func (m *Model) sidebarView() {
 				return
 			}
 			// A search field is a text input: typing in it cools the Intellect
-			// down like every other input of the window.
-			m.noteIntellectInput(intellect.FocusTextInput)
+			// down like every other input of the window. An emptied field is
+			// the window restoring the list, not the user typing.
+			if strings.TrimSpace(query) != "" {
+				m.noteIntellectInput(intellect.FocusTextInput)
+			}
 			m.shell.Sidebar().SetSearch(query)
 			m.refresh()
 		})

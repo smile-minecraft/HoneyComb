@@ -471,3 +471,226 @@ func TestDeckEditorTabTakesFocusAndCoolsTheIntellect(t *testing.T) {
 		t.Fatalf("deck active tab = %q, want %q", got, deck.TabEditor)
 	}
 }
+
+// TestGenuiFormCardFieldTypingCoolsTheIntellect proves a text field of a GenUI
+// form card is a guarded input of the window too: typing in it renews the cool
+// down as a form, so no automatic follow takes the card, and the answer being
+// written in it, away.
+func TestGenuiFormCardFieldTypingCoolsTheIntellect(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Open a surface")
+	click(t, tt, "Review notes")
+	if !tt.HasText("Record Review Note") {
+		t.Fatalf("the demo form card did not open: %q", tt.Texts())
+	}
+	click(t, tt, "Auto-follow toggle")
+	if err := tt.Focus("Field item"); err != nil {
+		t.Fatalf("Focus(Field item): %v", err)
+	}
+	tt.Type("Plugin UI verified")
+	if !model.Shell().Intellect().Cooling() {
+		t.Fatal("typing in a form card field did not open the cool down")
+	}
+	if got := model.Shell().Intellect().CoolingKind(); got != intellect.FocusForm {
+		t.Fatalf("cooling kind = %q, want %q", got, intellect.FocusForm)
+	}
+
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaKanban,
+		"kanban.focus_blocked", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Stage().View(); got != stage.ViewHexMap {
+		t.Fatalf("the stage moved to %q while the form card was being filled in", got)
+	}
+	if _, shown := model.Shell().Intellect().Suggestion(); shown {
+		t.Fatal("a suggestion took the slot while the form card was being filled in")
+	}
+	if _, kept := tt.Find("Field item"); !kept {
+		t.Fatalf("the form field left the window: %q", tt.Texts())
+	}
+}
+
+// TestTerminalTypingKeepsTheFollowAway proves the terminal renews the cool down
+// with every key: a session longer than the cool down never has the window
+// interrupted, and the follow lands once the user stops typing.
+func TestTerminalTypingKeepsTheFollowAway(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Auto-follow toggle")
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaKanban,
+		"kanban.focus_blocked", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
+
+	term := model.Terminal()
+	for elapsed := time.Duration(0); elapsed < 20*time.Second; elapsed += 2 * time.Second {
+		if !term.key(ui.KeyEvent{Key: ui.KeyEnter}) {
+			t.Fatalf("the terminal refused a key after %s", elapsed)
+		}
+		if got := model.Shell().Intellect().CoolingKind(); got != intellect.FocusTerminal {
+			t.Fatalf("cooling kind after %s of typing = %q, want %q", elapsed, got, intellect.FocusTerminal)
+		}
+		clock.advance(2 * time.Second)
+		model.evaluateIntellect()
+		if got := model.Shell().Stage().View(); got != stage.ViewHexMap {
+			t.Fatalf("the stage moved to %q after %s of typing in the terminal", got, elapsed)
+		}
+		if _, shown := model.Shell().Intellect().Suggestion(); shown {
+			t.Fatalf("a suggestion took the slot after %s of typing in the terminal", elapsed)
+		}
+	}
+
+	// The user stops typing: the cool down runs out and the follow lands.
+	clock.advance(intellect.FocusCooldown)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Stage().View(); got != stage.ViewKanban {
+		t.Fatalf("the stage view = %q after the typing stopped, want %q", got, stage.ViewKanban)
+	}
+}
+
+// TestDeckEditorTabHoldsTheAutomaticFollow proves the deck keeps the surface
+// the user works in: while the editor is the tab the deck shows, an automatic
+// follow refuses to take it away, exactly as it refuses to leave a pinned tab,
+// and the finding keeps its strip and its place in the queue.
+func TestDeckEditorTabHoldsTheAutomaticFollow(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Auto-follow toggle")
+	click(t, tt, "Editor")
+	// The cool down outlives the tab click, so what refuses the follow below
+	// is the editor holding the deck, not the cool down.
+	clock.advance(intellect.FocusCooldown)
+	model.evaluateIntellect()
+	if model.Shell().Intellect().Cooling() {
+		t.Fatal("the cool down outlived the cooldown window")
+	}
+
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaDeck,
+		"deck.open_review_diff", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Deck().Active(); got != deck.TabEditor {
+		t.Fatalf("the deck left the editor for %q", got)
+	}
+	if _, shown := model.Shell().Intellect().Suggestion(); !shown {
+		t.Fatal("the finding lost its suggestion strip because the editor held the deck")
+	}
+
+	// The follow was refused, not recorded: once the user leaves the editor
+	// the next evaluation lands it.
+	click(t, tt, "Files")
+	if got := model.Shell().Deck().Active(); got != deck.TabFiles {
+		t.Fatalf("deck active tab = %q, want %q", got, deck.TabFiles)
+	}
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Deck().Active(); got != deck.TabEditor {
+		t.Fatalf("deck active tab = %q after the user left the editor, want %q", got, deck.TabEditor)
+	}
+}
+
+// TestIntellectFollowWithoutASurfaceSpendsNoInterval proves the follow the
+// window cannot apply costs nothing: the failing verify output has no pane of
+// its own on the desktop, so the finding keeps its strip and the next finding
+// follows at once instead of waiting out a follow interval nobody spent.
+func TestIntellectFollowWithoutASurfaceSpendsNoInterval(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Auto-follow toggle")
+	before := model.Shell().Deck().Active()
+
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaDeck,
+		"deck.open_verify_output", "verify-1", protocol.PriorityNormal, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Deck().Active(); got != before {
+		t.Fatalf("the deck moved to %q for an action with no surface", got)
+	}
+	if got := model.Shell().Deck().Editor().Mode(); got == deck.EditorModeDiff {
+		t.Fatal("the follow opened the diff for an action that has no surface")
+	}
+	if _, shown := model.Shell().Intellect().Suggestion(); !shown {
+		t.Fatal("the finding lost its suggestion strip")
+	}
+
+	publishIntellectDirective(t, model, tt, 2, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaKanban,
+		"kanban.focus_blocked", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := model.Shell().Stage().View(); got != stage.ViewKanban {
+		t.Fatalf("the stage view = %q, want %q: an unapplied follow spent the interval", got, stage.ViewKanban)
+	}
+}
+
+// TestNotificationsFindingOpensTheDrawerAndMarksTheBell proves the notifications
+// area has a surface of its own: a tier 0 hint marks the bell, the way into the
+// drawer, and the urgent decision card is followed into the drawer once the
+// user allowed automatic follow.
+func TestNotificationsFindingOpensTheDrawerAndMarksTheBell(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierHint, protocol.IntellectAreaNotifications,
+		"notifications.open_gate", "gate-1", protocol.PriorityHigh, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if _, found := tt.Find("Notifications hint"); !found {
+		t.Fatalf("the notification entrance carries no hint dot: %q", tt.Texts())
+	}
+	if model.Shell().Notifications().IsOpen() {
+		t.Fatal("a tier 0 hint opened the notification drawer")
+	}
+
+	click(t, tt, "Auto-follow toggle")
+	publishIntellectDirective(t, model, tt, 2, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaNotifications,
+		"notifications.open_gate", "gate-2", protocol.PriorityUrgent, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if !model.Shell().Notifications().IsOpen() {
+		t.Fatal("the follow did not open the notification drawer")
+	}
+}
+
+// TestUnpinningLetsTheDeferredFollowLand proves the pin is one of the guards the
+// follow waits for, not a dead end: lifting it proposes the follow that was
+// refused again and lands it at once.
+func TestUnpinningLetsTheDeferredFollowLand(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Auto-follow toggle")
+	d := model.Shell().Deck()
+	if err := d.PinEphemeralSurface(deck.DemoEphemeralArtifactID, true); err != nil {
+		t.Fatalf("PinEphemeralSurface: %v", err)
+	}
+	pinned := deck.EphemeralTabID(deck.DemoEphemeralArtifactID)
+	if err := d.Activate(pinned); err != nil {
+		t.Fatalf("Activate(%q): %v", pinned, err)
+	}
+	tt.Frame()
+
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierInterrupt, protocol.IntellectAreaDeck,
+		"deck.open_review_diff", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if got := d.Active(); got != pinned {
+		t.Fatalf("the deck left the pinned tab %q for %q", pinned, got)
+	}
+
+	// The user lifts the pin from the surface header.
+	click(t, tt, "Pin ephemeral surface")
+	tt.Frame()
+	if d.IsPinned(pinned) {
+		t.Fatal("the pin pill did not lift the pin")
+	}
+	if got := d.Active(); got != deck.TabEditor {
+		t.Fatalf("deck active tab = %q after the pin was lifted, want %q", got, deck.TabEditor)
+	}
+}

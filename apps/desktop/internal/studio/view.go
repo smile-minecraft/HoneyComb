@@ -21,6 +21,11 @@ func (m *Model) View() {
 	c := ui.Current()
 	m.post = c.Post
 	m.ctx = c
+	// A directive that landed before the window mounted may have armed
+	// nothing yet, so the first frame arms the wake-up the controller waits
+	// for: the debounce of a finding already in, its expiry, or the follow
+	// interval it still has to run out.
+	m.armIntellectWakeup(m.shell.Intellect().NextDeadline())
 	m.startLive(c)
 	ui.Watch(m.pal.Get, func(p, _ *Palette) {
 		if p == nil {
