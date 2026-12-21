@@ -155,7 +155,11 @@ func New(host Host, cfg Config) (*Executor, error) {
 	if host == nil {
 		return nil, fmt.Errorf("%w: host must not be nil", ErrInvalidConfig)
 	}
-	return &Executor{host: host, cfg: cfg.normalized()}, nil
+	normalized := cfg.normalized()
+	// Best effort sweep of stale spill logs; SpillPath is never removed while a
+	// caller may still read it, so only logs older than spillRetention go.
+	pruneExpiredSpillLogs(normalized.SpillDir, time.Now())
+	return &Executor{host: host, cfg: normalized}, nil
 }
 
 // Config returns the normalized configuration of the Executor.

@@ -102,6 +102,9 @@ func NewRunner(cfg Config) (*Runner, error) {
 		return nil, fmt.Errorf("%w: spill directory must not be a filesystem root", ErrInvalidPolicy)
 	}
 	policy.SpillDir = resolvedSpill
+	// Best effort sweep of stale spill logs; SpillPath is never removed while a
+	// caller may still read it, so only logs older than spillRetention go.
+	pruneExpiredSpillLogs(resolvedSpill, time.Now())
 
 	return &Runner{policy: policy}, nil
 }
