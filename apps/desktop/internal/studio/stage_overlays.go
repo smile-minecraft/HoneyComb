@@ -263,6 +263,7 @@ func (m *Model) openStageCardPanel(panel stage.DeckPanel) {
 // and dispatches through the transcript pipeline, so the state it holds is the
 // state the same card shows wherever else it appears.
 func (m *Model) workBeeGenuiBlock(workID string, kind protocol.UISurfaceKind, empty string) {
+	m.seedDemoSurface(workID, kind)
 	artifacts := m.genui.SurfaceOfKind(kind, workID)
 	if len(artifacts) == 0 {
 		if empty != "" {
@@ -273,6 +274,21 @@ func (m *Model) workBeeGenuiBlock(workID string, kind protocol.UISurfaceKind, em
 	for _, artifact := range artifacts {
 		m.genuiSurfaceCard(artifact, genuiDensityCompact)
 	}
+}
+
+// seedDemoSurface gives a demo window the surface an overlay offers the first
+// time the user opens it: the diagnostic card of the blocked hex or the
+// inspection block of the review item. A live window shows the surfaces its
+// daemon streamed and no others, so only the demo workspace seeds.
+func (m *Model) seedDemoSurface(workID string, kind protocol.UISurfaceKind) {
+	if m.mode != ModeDemo || len(m.genui.SurfaceOfKind(kind, workID)) > 0 {
+		return
+	}
+	artifact, ok := demoSurfaceFor(workID, kind, m.now())
+	if !ok {
+		return
+	}
+	m.genui.Upsert("", artifact)
 }
 
 // genuiSurfaceCard draws one non-inline GenUI artifact where an overlay put it:

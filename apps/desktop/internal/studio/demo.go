@@ -39,9 +39,13 @@ type Demo struct {
 	DiffOld       string
 	DiffNew       string
 	PreviewURL    string
-	// Artifacts are the inline GenUI cards the demo workspace embeds in its
-	// studio-native transcript.
+	// Artifacts are the GenUI cards the demo workspace holds: the inline cards
+	// its studio-native transcript embeds and the surfaces its overlays open.
 	Artifacts []protocol.UIArtifact
+	// Directive is the Intellect finding the demo workspace hands the
+	// controller at start, so the suggestion strip of a window with no daemon
+	// explains one finding the way a live window does.
+	Directive protocol.IntellectDirective
 }
 
 // demoProjectID is the project the demo workspace opens on.
@@ -86,6 +90,7 @@ func NewDemo(now time.Time) Demo {
 		DiffNew:       demoDiffNew,
 		PreviewURL:    "http://localhost:5173/",
 		Artifacts:     demoGenUIArtifacts(now),
+		Directive:     demoIntellectDirective(now),
 	}
 }
 
@@ -492,8 +497,101 @@ func (m *Model) loadGenUIDemo() {
 	m.syncConversationArtifacts()
 }
 
+// The sentences the demo acceptance test looks for in the painted window: each
+// one is a line of a demo GenUI element, so a card that stops painting fails the
+// test instead of passing on a label.
+const (
+	demoPlanComparePhrase     = "Three ways to ship the native stream."
+	demoEphemeralPhrase       = "Two of the three release gates are green; the release notes gate is pending."
+	demoHexDiagnosticPhrase   = "The daemon link hex is blocked: the reconnect check failed twice."
+	demoInspectorPhrase       = "The usage drawer keeps its totals after the deck reopens."
+	demoIntellectReasonPhrase = "Verification failed for the blocked work item; open its output."
+	demoHexDiagnosticWorkID   = "daemon-link"
+	demoInspectorWorkID       = "usage-drawer"
+)
+
+// loadIntellectDemo offers the demo workspace's Intellect finding to the
+// controller, so a window with no daemon still explains a finding in the
+// suggestion strip once the debounce runs out.
+func (m *Model) loadIntellectDemo() {
+	if m.demo.Directive.DedupeKey == "" {
+		return
+	}
+	m.applyIntellectDirective(m.demo.Directive)
+}
+
+// demoIntellectDirective is the diagnostic finding the demo workspace offers:
+// the blocked work item of the demo board whose verifier failed, with the deck
+// action that opens the verification output for it.
+func demoIntellectDirective(now time.Time) protocol.IntellectDirective {
+	return protocol.IntellectDirective{
+		ID:         "dir_demo_daemon_link",
+		ProjectID:  demoProjectID,
+		Tier:       protocol.IntellectTierSuggestion,
+		RuleID:     "verify_failed",
+		Priority:   protocol.PriorityHigh,
+		TargetArea: protocol.IntellectAreaDeck,
+		Action:     "deck.open_verify_output",
+		Reason:     demoIntellectReasonPhrase,
+		DedupeKey:  "verify_failed:daemon-link",
+		ExpiresAt:  now.Add(15 * time.Minute),
+	}
+}
+
+// demoGenUIHexPopover is the diagnostic floating card the hex map opens over one
+// hex: the blocked work item the verifier refused, with the evidence of the
+// failure and the action that opens the verification output.
+func demoGenUIHexPopover(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "hex-diagnostic-root",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":8}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:    "hex-diagnostic-badge",
+				Type:  protocol.UINodeBadge,
+				Text:  "Blocked",
+				Props: json.RawMessage(`{"tone":"danger"}`),
+			},
+			{
+				ID:    "hex-diagnostic-summary",
+				Type:  protocol.UINodeMarkdown,
+				Props: json.RawMessage(`{"content":"` + demoHexDiagnosticPhrase + `"}`),
+			},
+			{
+				ID:    "hex-diagnostic-metric",
+				Type:  protocol.UINodeMetric,
+				Props: json.RawMessage(`{"label":"Failing checks","value":"2","unit":"checks","delta":"since the last merge"}`),
+			},
+			{
+				ID:       "hex-diagnostic-open",
+				Type:     protocol.UINodeButton,
+				Text:     "Open the verification output",
+				ActionID: "hex.open_verify_output",
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          "genui-hex-diagnostic",
+		SurfaceKind: protocol.UISurfaceHexPopover,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		WorkID:      demoHexDiagnosticWorkID,
+		OwnerActor:  "workbee",
+		OwnerTier:   protocol.TierBot,
+		Title:       "Hex diagnostic",
+		Revision:    1,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+		ResolvedActions: []protocol.UIResolvedAction{
+			{ActionID: "hex.open_verify_output", Target: protocol.UIActionTargetAgentReply, Label: "Open the verification output"},
+		},
+	}
+}
+
 // demoGenUIArtifacts are the inline GenUI cards the demo workspace streams into
-// the conversation: a plan comparison table, a decision card and an inline diff
+// the conversation: a plan comparison, a decision card and an inline diff
 // summary. They cover the three shapes a lead agent produces most often, and
 // every one of them renders, patches and answers actions without a daemon.
 func demoGenUIArtifacts(now time.Time) []protocol.UIArtifact {
@@ -504,6 +602,159 @@ func demoGenUIArtifacts(now time.Time) []protocol.UIArtifact {
 		demoGenUIPlanCompare(compareAt),
 		demoGenUIDecision(decisionAt),
 		demoGenUIDiffSummary(diffAt),
+	}
+}
+
+// demoEphemeralArtifactID names the ephemeral surface the demo workspace opens
+// in the deck from the Open a surface menu.
+const demoEphemeralArtifactID = "genui-ephemeral-release-gates"
+
+// openDemoSurface opens the ephemeral GenUI surface the demo workspace offers in
+// the deck: the release gates card a host would have opened for the operator,
+// with the approval the release waits on.
+func (m *Model) openDemoSurface() {
+	artifact := demoGenUIEphemeralSurface(m.now())
+	m.genui.Upsert("", artifact)
+	if err := m.OpenDeckArtifact(artifact); err != nil {
+		return
+	}
+	m.genui.ClaimDeckArtifact(artifact.ID)
+}
+
+// demoGenUIEphemeralSurface is the surface the demo host opens in the deck: the
+// release gates with a pending approval, so the demo shows a surface the agent
+// opened on its own, pinned, patched and closed again.
+func demoGenUIEphemeralSurface(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "ephemeral-release-root",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":10}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:   "ephemeral-release-badge",
+				Type: protocol.UINodeBadge,
+				Text: "Release ready",
+			},
+			{
+				ID:    "ephemeral-release-summary",
+				Type:  protocol.UINodeMarkdown,
+				Props: json.RawMessage(`{"content":"` + demoEphemeralPhrase + `"}`),
+			},
+			{
+				ID:    "ephemeral-release-progress",
+				Type:  protocol.UINodeProgress,
+				Props: json.RawMessage(`{"label":"Release checks","percent":66,"tone":"info"}`),
+			},
+			{
+				ID:    "ephemeral-release-approval",
+				Type:  protocol.UINodeApproval,
+				Props: json.RawMessage(`{"approvalId":"ap_demo_release_gates","title":"Approve the release","summary":"Publishing the release tags the branch and notifies the team.","risk":"medium","status":"pending","approveActionId":"release.approve","rejectActionId":"release.reject"}`),
+			},
+			{
+				ID:       "ephemeral-release-approve",
+				Type:     protocol.UINodeButton,
+				Text:     "Approve the release",
+				ActionID: "release.approve",
+			},
+			{
+				ID:       "ephemeral-release-reject",
+				Type:     protocol.UINodeButton,
+				Text:     "Reject the release",
+				ActionID: "release.reject",
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          demoEphemeralArtifactID,
+		SurfaceKind: protocol.UISurfaceEphemeralSurface,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		OwnerActor:  "workbee",
+		OwnerTier:   protocol.TierBot,
+		Title:       "Release gates",
+		Revision:    1,
+		TTLSeconds:  900,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+		ResolvedActions: []protocol.UIResolvedAction{
+			{ActionID: "release.approve", Target: protocol.UIActionTargetApprovalDecision, Label: "Approve the release"},
+			{ActionID: "release.reject", Target: protocol.UIActionTargetApprovalDecision, Label: "Reject the release"},
+		},
+	}
+}
+
+// demoSurfaceFor is the surface the demo workspace offers for one overlay of one
+// work item: the diagnostic card of the blocked hex the WorkBee left for the
+// operator to unblock, and the inspection block of the review item that carries
+// a usage report. It answers only for those two, so every other work item reads
+// as one the host has nothing to show for, the same as a live window whose
+// daemon streamed no surface for it.
+func demoSurfaceFor(workID string, kind protocol.UISurfaceKind, now time.Time) (protocol.UIArtifact, bool) {
+	switch {
+	case kind == protocol.UISurfaceHexPopover && workID == demoHexDiagnosticWorkID:
+		return demoGenUIHexPopover(now.Add(-70 * time.Second)), true
+	case kind == protocol.UISurfaceKanbanInspector && workID == demoInspectorWorkID:
+		return demoGenUIKanbanInspector(now.Add(-50 * time.Second)), true
+	}
+	return protocol.UIArtifact{}, false
+}
+
+// demoGenUIKanbanInspector is the card the board inspector opens for one work
+// item: its acceptance list, the review state and the action that asks the agent
+// for the diff.
+func demoGenUIKanbanInspector(at time.Time) protocol.UIArtifact {
+	tree := protocol.DeclarativeUINode{
+		ID:    "kanban-inspector-root",
+		Type:  protocol.UINodeStack,
+		Props: json.RawMessage(`{"direction":"vertical","gap":8}`),
+		Children: []protocol.DeclarativeUINode{
+			{
+				ID:    "kanban-inspector-summary",
+				Type:  protocol.UINodeMarkdown,
+				Props: json.RawMessage(`{"content":"` + demoInspectorPhrase + `"}`),
+			},
+			{
+				ID:    "kanban-inspector-list",
+				Type:  protocol.UINodeList,
+				Props: json.RawMessage(`{"gap":4}`),
+				Children: []protocol.DeclarativeUINode{
+					{
+						ID:    "kanban-inspector-accept-1",
+						Type:  protocol.UINodeMarkdown,
+						Props: json.RawMessage(`{"content":"The usage drawer opens from the deck header."}`),
+					},
+					{
+						ID:    "kanban-inspector-accept-2",
+						Type:  protocol.UINodeMarkdown,
+						Props: json.RawMessage(`{"content":"Its totals match the sessions the daemon served."}`),
+					},
+				},
+			},
+			{
+				ID:       "kanban-inspector-diff",
+				Type:     protocol.UINodeButton,
+				Text:     "Show the review diff",
+				ActionID: "kanban.show_review_diff",
+			},
+		},
+	}
+	return protocol.UIArtifact{
+		ID:          "genui-kanban-inspector",
+		SurfaceKind: protocol.UISurfaceKanbanInspector,
+		ProjectID:   demoProjectID,
+		SessionID:   demoGenUIConversationSession,
+		WorkID:      demoInspectorWorkID,
+		OwnerActor:  "reviewer-bee",
+		OwnerTier:   protocol.TierSubagent,
+		Title:       "Board inspector",
+		Revision:    1,
+		CreatedAt:   at,
+		UpdatedAt:   at,
+		Tree:        tree,
+		ResolvedActions: []protocol.UIResolvedAction{
+			{ActionID: "kanban.show_review_diff", Target: protocol.UIActionTargetAgentReply, Label: "Show the review diff"},
+		},
 	}
 }
 
