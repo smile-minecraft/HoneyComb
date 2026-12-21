@@ -11,11 +11,25 @@ import (
 // removed while it might still be needed.
 const spillRetention = 24 * time.Hour
 
-// spillLogPattern matches the names produced by spillFileName(".log"). Spill
-// files with other extensions, directories and foreign files are left alone.
-const spillLogPattern = "codemode-*.log"
+// spillLogPatterns match the names produced by spillFileName(".log"), the
+// complete captured output, and spillFileName(".json"), the structured spill of
+// a tool result. Spill files with other extensions, directories and foreign
+// files are left alone.
+var spillLogPatterns = []string{"codemode-*.log", "codemode-*.json"}
 
-// pruneExpiredSpillLogs removes top level spill logs in dir whose modification
+// spillLogName reports whether name is one of the spill file names this package
+// writes.
+func spillLogName(name string) bool {
+	for _, pattern := range spillLogPatterns {
+		matched, err := filepath.Match(pattern, name)
+		if err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneExpiredSpillLogs removes top level spill files in dir whose modification
 // time is older than spillRetention. It is best effort: every error is ignored
 // and the return value reports how many files were removed.
 func pruneExpiredSpillLogs(dir string, now time.Time) int {
@@ -27,7 +41,7 @@ func pruneExpiredSpillLogs(dir string, now time.Time) int {
 	removed := 0
 	for _, entry := range entries {
 		name := entry.Name()
-		if matched, err := filepath.Match(spillLogPattern, name); err != nil || !matched {
+		if !spillLogName(name) {
 			continue
 		}
 		info, err := entry.Info()

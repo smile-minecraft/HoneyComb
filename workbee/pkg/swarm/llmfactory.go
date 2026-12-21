@@ -10,6 +10,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 )
 
 // Provider environment variables read by the default model client factory.
@@ -22,24 +23,32 @@ const (
 	geminiBaseURLEnv    = "GEMINI_BASE_URL"
 )
 
-// defaultRunnerFactory builds the sandbox runner of one bee with the role, the
-// scope paths and the command presets of its spec.
-func defaultRunnerFactory(ctx context.Context, spec RunSpec) (*sandbox.Runner, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+// runnerFactoryFor builds the default sandbox runner factory of a data root.
+// Every runner gets the role, the scope paths and the command presets of its
+// spec. A configured layout makes the runner spill below <data>/spill/sandbox
+// instead of the system temporary directory; an unconfigured one keeps the
+// documented sandbox default. A caller that sets Config.RunnerFactory keeps
+// full control of the runner it builds.
+func runnerFactoryFor(layout dataroot.Layout) RunnerFactory {
+	spillDir := layout.SandboxSpillDir()
+	return func(ctx context.Context, spec RunSpec) (*sandbox.Runner, error) {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 		}
+		role := sandbox.RoleWorker
+		if spec.Role == protocol.RoleReviewer {
+			role = sandbox.RoleReviewer
+		}
+		return sandbox.NewRunner(sandbox.Config{Policy: sandbox.Policy{
+			Role:           role,
+			WorktreeRoot:   spec.WorktreePath,
+			ScopePaths:     append([]string(nil), spec.ScopePaths...),
+			AllowedPresets: append([]string(nil), spec.AllowedPresets...),
+			SpillDir:       spillDir,
+		}})
 	}
-	role := sandbox.RoleWorker
-	if spec.Role == protocol.RoleReviewer {
-		role = sandbox.RoleReviewer
-	}
-	return sandbox.NewRunner(sandbox.Config{Policy: sandbox.Policy{
-		Role:           role,
-		WorktreeRoot:   spec.WorktreePath,
-		ScopePaths:     append([]string(nil), spec.ScopePaths...),
-		AllowedPresets: append([]string(nil), spec.AllowedPresets...),
-	}})
 }
 
 // defaultMCPFactory connects and initializes one MCP server of a bee.

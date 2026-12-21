@@ -1208,6 +1208,18 @@ func DefaultModelsDevCachePath() string {
 	return filepath.Join(dir, modelsDevCacheDir, modelsDevCacheFile)
 }
 
+// ModelsDevCachePathIn returns the models.dev cache file below cacheDir, so a
+// caller that owns a cache directory, such as the cache directory WorkBee
+// derives from its data root, keeps the catalog off the system disk. An empty
+// cacheDir keeps the per user default of DefaultModelsDevCachePath.
+func ModelsDevCachePathIn(cacheDir string) string {
+	dir := strings.TrimSpace(cacheDir)
+	if dir == "" {
+		return DefaultModelsDevCachePath()
+	}
+	return filepath.Join(dir, modelsDevCacheFile)
+}
+
 // modelsDevCacheEntry is the on disk cache document. The catalog body is kept
 // inside the same file as its ETag and fetch time so one rename publishes a
 // consistent cache.

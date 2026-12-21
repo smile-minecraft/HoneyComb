@@ -16,6 +16,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
@@ -41,6 +42,11 @@ type doctorCredential struct {
 type doctorConfig struct {
 	DataDir              string             `json:"dataDir"`
 	DataDirWritable      bool               `json:"dataDirWritable"`
+	DataRootError        string             `json:"dataRootError,omitempty"`
+	SandboxSpillDir      string             `json:"sandboxSpillDir,omitempty"`
+	CodemodeSpillDir     string             `json:"codemodeSpillDir,omitempty"`
+	CacheDir             string             `json:"cacheDir,omitempty"`
+	WorktreesDir         string             `json:"worktreesDir,omitempty"`
 	DefaultModel         string             `json:"defaultModel"`
 	MaxConcurrentBees    int                `json:"maxConcurrentBees"`
 	MaxHeavyExec         int                `json:"maxHeavyExec"`
@@ -157,6 +163,16 @@ func checkConfig(dataDir string) doctorConfig {
 		RAMLowWatermarkBytes: swarm.DefaultRAMLowWatermarkBytes,
 		Credentials:          checkCredentials(),
 	}
+	if layout, err := dataroot.Resolve(dataDir); err != nil {
+		// The layout is reported instead of failing the probe, so doctor still
+		// explains why a data root cannot be used.
+		config.DataRootError = err.Error()
+	} else if layout.Configured() {
+		config.SandboxSpillDir = layout.SandboxSpillDir()
+		config.CodemodeSpillDir = layout.CodemodeSpillDir()
+		config.CacheDir = layout.CacheDir()
+		config.WorktreesDir = layout.WorktreesDir()
+	}
 	if probe := swarm.DefaultMemoryProbe(); probe != nil {
 		if free, err := probe(); err == nil {
 			config.FreeMemoryBytes = free
@@ -231,6 +247,13 @@ func writeDoctorReport(out io.Writer, report doctorReport) {
 	fmt.Fprintln(out, "configuration")
 	fmt.Fprintf(out, "  data dir      %s\n", orUnset(report.Config.DataDir))
 	fmt.Fprintf(out, "  data dir ok   %v\n", report.Config.DataDirWritable)
+	if report.Config.DataRootError != "" {
+		fmt.Fprintf(out, "  data root     unusable: %s\n", report.Config.DataRootError)
+	}
+	fmt.Fprintf(out, "  spill         %s\n", orUnset(report.Config.SandboxSpillDir))
+	fmt.Fprintf(out, "  codemode      %s\n", orUnset(report.Config.CodemodeSpillDir))
+	fmt.Fprintf(out, "  cache         %s\n", orUnset(report.Config.CacheDir))
+	fmt.Fprintf(out, "  worktrees     %s\n", orUnset(report.Config.WorktreesDir))
 	fmt.Fprintf(out, "  default model %s\n", report.Config.DefaultModel)
 	fmt.Fprintf(out, "  bee cap       %d\n", report.Config.MaxConcurrentBees)
 	fmt.Fprintf(out, "  exec permits  %d\n", report.Config.MaxHeavyExec)
