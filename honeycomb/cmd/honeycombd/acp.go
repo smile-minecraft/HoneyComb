@@ -65,6 +65,14 @@ func newACPState(custom []acp.CustomAgentSpec) (*acpState, error) {
 	return &acpState{matrix: matrix, registry: registry, standard: standard}, nil
 }
 
+// acpClientOptions reports the options every ACP client this daemon starts
+// carries. The isolated MCP configuration of a provider that cannot take
+// mcpServers over the protocol is written below the data directory, so a running
+// daemon leaves no provider state on the system disk.
+func (d *Daemon) acpClientOptions() []acp.Option {
+	return []acp.Option{acp.WithTempRoot(d.ACPIsolationTempDir())}
+}
+
 // registerACPMethods installs the ACP reads on both listeners and the custom
 // agent writes on the trusted local one: registering an executable is a
 // privileged action a paired device never reaches.

@@ -698,6 +698,80 @@ func TestRuntimeCloseDuringOpenCleansUpAndReportsClosed(t *testing.T) {
 	}
 }
 
+// TestLeadDerivesTaskWorktreesBelowTheConfiguredWorktreeRoot pins the wiring a
+// host relies on to keep worker checkouts off the system disk: the root in the
+// runtime config is the root the lead derives a task worktree below, so the run
+// spec a bee receives names a checkout inside it.
+func TestLeadDerivesTaskWorktreesBelowTheConfiguredWorktreeRoot(t *testing.T) {
+	ctx := testContext(t)
+	root := t.TempDir()
+	worktreeRoot := filepath.Join(root, "worktrees")
+	repoDir := t.TempDir()
+	broker := &stubBroker{}
+
+	rt, err := Open(ctx, Config{
+		DBPath:  filepath.Join(root, "hivework.db"),
+		DataDir: filepath.Join(root, "broker"),
+		BrokerBuilder: func(cfg swarm.Config) (swarm.Broker, error) {
+			broker.cfg = cfg
+			return broker, nil
+		},
+		Supervisor: SupervisorConfig{
+			DefaultProjectID: "proj-1",
+			WorktreeRoot:     worktreeRoot,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+
+	if got := rt.WorktreeRoot(); got != worktreeRoot {
+		t.Fatalf("WorktreeRoot() = %q, want %q", got, worktreeRoot)
+	}
+
+	if _, err := rt.Engine().EnsureDomain(ctx, engine.EnsureDomainInput{DomainID: "work", Slug: "work", Name: "Work"}); err != nil {
+		t.Fatalf("EnsureDomain() = %v", err)
+	}
+	if _, err := rt.Engine().RegisterProject(ctx, engine.RegisterProjectInput{
+		ProjectID: "proj-1", DomainID: "work", Name: "Project 1", CommonDir: repoDir, RootPath: repoDir,
+	}); err != nil {
+		t.Fatalf("RegisterProject() = %v", err)
+	}
+	created, err := rt.Engine().CreateWork(ctx, engine.CreateWorkInput{
+		ProjectID: "proj-1", Kind: "task", Title: "Worktree below the data directory", Risk: "low", Actor: "lead",
+		BaseCommit: "1111111111111111111111111111111111111111",
+	})
+	if err != nil {
+		t.Fatalf("CreateWork() = %v", err)
+	}
+
+	lead, err := rt.Supervisor().ProjectLead("proj-1", "work")
+	if err != nil {
+		t.Fatalf("ProjectLead() = %v", err)
+	}
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() = %v", err)
+	}
+
+	deadline := time.Now().Add(testTimeout)
+	for len(broker.spawns()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the lead never handed a run to the broker")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	spec := broker.spawns()[0]
+	want := filepath.Join(worktreeRoot, "proj-1", created.WorkID)
+	if spec.WorktreePath != want {
+		t.Fatalf("spawned worktree = %q, want %q", spec.WorktreePath, want)
+	}
+	if !strings.HasPrefix(spec.WorktreePath, worktreeRoot+string(filepath.Separator)) {
+		t.Errorf("spawned worktree %q is outside the configured root %q", spec.WorktreePath, worktreeRoot)
+	}
+}
+
 // mustOpenEngine opens a HiveWork store for the tests and closes it when the
 // test ends.
 func mustOpenEngine(t *testing.T, ctx context.Context, path string, opts ...engine.Option) engine.Engine {

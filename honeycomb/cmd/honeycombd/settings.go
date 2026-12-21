@@ -21,6 +21,12 @@ const (
 	databaseFileName = "honeycomb.db"
 	pluginsDirName   = "plugins"
 	brokerDirName    = "broker"
+	// worktreesDirName holds the task worktrees the supervision tree derives, so
+	// an isolated checkout never lands on the system disk.
+	worktreesDirName = "worktrees"
+	// tmpDirName holds the temp root of the ACP clients the daemon starts, so the
+	// isolated MCP configuration of a provider CLI never lands in os.TempDir().
+	tmpDirName = "tmp"
 	// genuiDirName holds the persistent GenUI artifact store of the daemon.
 	genuiDirName = "genui"
 )
