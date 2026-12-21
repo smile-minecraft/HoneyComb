@@ -167,6 +167,21 @@ func intellectDeckSurface(action string) (string, bool) {
 	}
 }
 
+// intellectHasSurface reports whether the desktop has a surface the finding can
+// open. A finding without one keeps its reason and its Ignore and Silence
+// actions, but offers no Open button that would do nothing when pressed.
+func intellectHasSurface(d protocol.IntellectDirective) bool {
+	switch d.TargetArea {
+	case protocol.IntellectAreaDeck:
+		_, ok := intellectDeckSurface(d.Action)
+		return ok
+	case protocol.IntellectAreaKanban, protocol.IntellectAreaHexMap,
+		protocol.IntellectAreaUsage, protocol.IntellectAreaNotifications:
+		return true
+	}
+	return false
+}
+
 // openIntellectSuggestions follows the finding the suggestion strip shows. It
 // is the user's own click, so no guard rail stands between it and the window.
 func (m *Model) openIntellectSuggestions() {
@@ -288,7 +303,12 @@ func (m *Model) intellectSuggestionStripView() {
 				d, _ := suggestion()
 				return d.Reason
 			}).Style(m.metaText(), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.pill("Open", func() bool { return false }, m.openIntellectSuggestions).Label("Open the suggested surface")
+			ui.Show(func() bool {
+				d, ok := suggestion()
+				return ok && intellectHasSurface(d)
+			}, func() {
+				m.pill("Open", func() bool { return false }, m.openIntellectSuggestions).Label("Open the suggested surface")
+			})
 			m.pill("Ignore", func() bool { return false }, m.dismissIntellectSuggestion).Label("Ignore the suggestion")
 			m.pill("Silence", func() bool { return false }, m.toggleIntellectMute).Label("Silence every Intellect finding")
 		})
@@ -400,6 +420,10 @@ func (m *Model) noteIntellectFocus(tab deck.TabID) {
 		m.noteIntellectInput(intellect.FocusEditor)
 	case deck.TabTerminal:
 		m.noteIntellectInput(intellect.FocusTerminal)
+	default:
+		// Leaving the editor or the terminal lifts the guard that held a deck
+		// follow back, so the window evaluates again at once.
+		m.evaluateIntellect()
 	}
 }
 

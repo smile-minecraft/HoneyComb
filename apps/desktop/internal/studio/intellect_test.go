@@ -578,14 +578,13 @@ func TestDeckEditorTabHoldsTheAutomaticFollow(t *testing.T) {
 		t.Fatal("the finding lost its suggestion strip because the editor held the deck")
 	}
 
-	// The follow was refused, not recorded: once the user leaves the editor
-	// the next evaluation lands it.
+	// The follow was refused, not recorded: the moment the user leaves the
+	// editor the window evaluates again and lands it, with no further event.
 	click(t, tt, "Files")
-	if got := model.Shell().Deck().Active(); got != deck.TabFiles {
-		t.Fatalf("deck active tab = %q, want %q", got, deck.TabFiles)
-	}
-	model.evaluateIntellect()
 	tt.Frame()
+	if got := model.Shell().Deck().Editor().Mode(); got != deck.EditorModeDiff {
+		t.Fatalf("editor mode = %q after the user left the editor, want the review diff", got)
+	}
 	if got := model.Shell().Deck().Active(); got != deck.TabEditor {
 		t.Fatalf("deck active tab = %q after the user left the editor, want %q", got, deck.TabEditor)
 	}
@@ -614,6 +613,12 @@ func TestIntellectFollowWithoutASurfaceSpendsNoInterval(t *testing.T) {
 	}
 	if _, shown := model.Shell().Intellect().Suggestion(); !shown {
 		t.Fatal("the finding lost its suggestion strip")
+	}
+	if _, found := tt.Find("Open the suggested surface"); found {
+		t.Fatal("the strip offers an Open button for an action the desktop has no surface for")
+	}
+	if _, found := tt.Find("Ignore the suggestion"); !found {
+		t.Fatal("the strip without a surface lost its Ignore action")
 	}
 
 	publishIntellectDirective(t, model, tt, 2, intellectTestDirective(
@@ -692,5 +697,23 @@ func TestUnpinningLetsTheDeferredFollowLand(t *testing.T) {
 	}
 	if got := d.Active(); got != deck.TabEditor {
 		t.Fatalf("deck active tab = %q after the pin was lifted, want %q", got, deck.TabEditor)
+	}
+}
+
+// TestSuggestionStripOffersOpenOnlyWithASurface proves the Open button of the
+// suggestion strip appears exactly when the desktop has a surface to open.
+func TestSuggestionStripOffersOpenOnlyWithASurface(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierSuggestion, protocol.IntellectAreaDeck,
+		"deck.open_review_diff", "review-1", protocol.PriorityNormal, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	if _, shown := model.Shell().Intellect().Suggestion(); !shown {
+		t.Fatal("the review finding shows no suggestion strip")
+	}
+	if _, found := tt.Find("Open the suggested surface"); !found {
+		t.Fatalf("the strip offers no Open button for the review diff: %q", tt.Texts())
 	}
 }
