@@ -146,6 +146,9 @@ func (m *Model) SetNotice(text string) {
 	m.onUI(func() { m.notice.Set(text) })
 }
 
+// Notice returns the notice line the header shows, empty when it shows none.
+func (m *Model) Notice() string { return m.notice.Peek() }
+
 // SelectTab switches the bottom tab bar through the controller.
 func (m *Model) SelectTab(tab app.Tab) error {
 	if err := m.ctl.SelectTab(tab); err != nil {
