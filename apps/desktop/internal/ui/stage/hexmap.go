@@ -496,13 +496,15 @@ func layoutCardActions(card *InfoCard) {
 	}
 }
 
-// hexTileState caches the resolved geometry, bee, and styling of one tile.
+// hexTileState caches the resolved geometry, bee, styling, and lens
+// projection of one tile.
 type hexTileState struct {
 	Tile     protocol.HexTile
 	Center   Point
 	Vertices []Point
 	Bee      *protocol.WorkBeeInstance
 	Style    TileStyle
+	Cell     LensCell
 }
 
 // HexMapView renders the WorkBee hexagonal work map of one plan.
@@ -515,11 +517,13 @@ type HexMapView struct {
 	selection HexSelection
 	card      *InfoCard
 	popup     *PopupAnchor
+	lens      Lens
+	lensData  LensData
 }
 
-// NewHexMapView returns an empty hex map view.
+// NewHexMapView returns an empty hex map view that draws the status lens.
 func NewHexMapView() *HexMapView {
-	v := &HexMapView{}
+	v := &HexMapView{lens: LensStatus}
 	v.rebuild()
 	return v
 }
@@ -598,6 +602,7 @@ func (v *HexMapView) rebuild() {
 			Vertices: v.layout.Vertices(center),
 			Bee:      v.resolveBee(tile),
 			Style:    TileStyleFor(tile.State),
+			Cell:     projectLensCell(v.lens, tile, v.lensData),
 		})
 	}
 	sort.SliceStable(states, func(i, j int) bool {
@@ -803,7 +808,7 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 	if len(v.tiles) == 0 {
 		return v.emptyCommands()
 	}
-	commands := make([]DrawCommand, 0, len(v.ambient)+len(v.tiles)*8+4)
+	commands := make([]DrawCommand, 0, len(v.ambient)+len(v.tiles)*9+4)
 	for _, tile := range v.ambient {
 		commands = append(commands, polygonCmd(
 			"hex.ambient",
@@ -816,13 +821,14 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 		))
 	}
 	for _, geo := range v.tiles {
+		paint := tilePaintFor(geo, v.lens)
 		commands = append(commands, polygonCmd(
-			"hex.tile."+string(geo.Tile.State),
+			paint.tag,
 			geo.Vertices,
-			geo.Style.Fill,
-			geo.Style.FillOpacity,
-			geo.Style.Stroke,
-			geo.Style.StrokeWidth,
+			paint.fill,
+			paint.fillOpacity,
+			paint.stroke,
+			paint.strokeWidth,
 			LayerSurface,
 		))
 		titleRect := Rect{
@@ -835,7 +841,24 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 			"hex.title",
 			truncateText(geo.Tile.ShortTitle, 14),
 			titleRect,
-			geo.Style.Text,
+			paint.text,
+			FontSizeMeta,
+			AlignCenter,
+			LayerContent,
+		))
+		if v.lens == LensStatus {
+			continue
+		}
+		commands = append(commands, textCmd(
+			"hex.lens.label",
+			truncateText(geo.Cell.Text(), 14),
+			Rect{
+				X:      titleRect.X,
+				Y:      titleRect.Y + 14,
+				Width:  titleRect.Width,
+				Height: 16,
+			},
+			lensLabelToken(geo.Cell),
 			FontSizeMeta,
 			AlignCenter,
 			LayerContent,

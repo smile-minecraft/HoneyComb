@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
@@ -63,6 +64,12 @@ func (m *Model) sidebarView() {
 		ui.Watch(m.botQuery.Get, func(query, _ string) {
 			if m.shell.Sidebar().Query() == strings.TrimSpace(query) {
 				return
+			}
+			// A search field is a text input: typing in it cools the Intellect
+			// down like every other input of the window. An emptied field is
+			// the window restoring the list, not the user typing.
+			if strings.TrimSpace(query) != "" {
+				m.noteIntellectInput(intellect.FocusTextInput)
 			}
 			m.shell.Sidebar().SetSearch(query)
 			m.refresh()
@@ -167,7 +174,7 @@ func (m *Model) usageView() {
 			}
 			return s.Px(app.UsageHandleHeight)
 		}),
-		s.NoShrink(true), s.Background(m.tok("bgDeck")),
+		s.NoShrink(true), s.Position(s.Relative), s.Background(m.tok("bgDeck")),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.ScrollView().Hidden(func() bool { return !m.read().Usage().Expanded() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 0)).Children(func() {
@@ -182,6 +189,9 @@ func (m *Model) usageView() {
 			})
 		})
 		m.usageBar()
+		// The usage hint is an ambient tier 0 marker anchored to the top of the
+		// handle, so the drawer keeps its height while a finding is visible.
+		m.intellectUsageHintView()
 	})
 }
 

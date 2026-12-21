@@ -379,6 +379,19 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 			}
 		}
 		return false
+	case protocol.GenUIEventIntellectDirective:
+		// An Intellect finding rides the same stream as the cards. The daemon
+		// graded it; the controller decides what the window may do with that
+		// grade, so the directive is handed over on the UI goroutine and
+		// nothing about it is decided here.
+		var directive protocol.IntellectDirective
+		if err := decodeJSON(ev.Payload, &directive); err != nil {
+			m.statusOnUI("Intellect directive rejected: " + err.Error())
+			return false
+		}
+		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
+		m.postToUI(func() { m.applyIntellectDirective(directive) })
+		return false
 	default:
 		// The remaining GenUI events address the deck, not the transcript.
 		return false

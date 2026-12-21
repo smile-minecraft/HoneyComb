@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
 
@@ -339,6 +340,10 @@ func (t *terminalSession) cellColor(pal *Palette, value int32, fallback string) 
 
 // InsertText sends committed text, typed or composed, to the shell.
 func (t *terminalSession) InsertText(text string, _ bool, _, _ int) {
+	// The terminal owns the keyboard without a text input of its own, so this
+	// is where typing in it reaches the Intellect: every commit renews the
+	// cool down, and no automatic follow takes the terminal away mid-command.
+	t.m.noteIntellectInput(intellect.FocusTerminal)
 	t.mu.Lock()
 	t.composing = ""
 	t.mu.Unlock()
@@ -439,6 +444,10 @@ func (t *terminalSession) key(k ui.KeyEvent) bool {
 	if data == nil {
 		return false
 	}
+	// Enter, the arrows and the control chords are typing in the terminal
+	// too: each one renews the cool down, so a long session at the prompt
+	// never has the terminal taken away from it.
+	t.m.noteIntellectInput(intellect.FocusTerminal)
 	t.scroll = 0
 	t.write(data)
 	return true

@@ -78,5 +78,11 @@ func (m *Model) railSlot(slot rail.Slot) {
 			m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
 				Style(s.Position(s.Absolute), s.Right(-6), s.Bottom(-6))
 		}
+		// The bell is the entrance to the notification drawer, so a tier 0
+		// Intellect hint for the notifications area marks it here, without a
+		// badge of its own and without opening anything.
+		if kind == rail.KindNotificationBell && m.notificationsHintDot() {
+			m.hintDot("Notifications hint").Style(s.Position(s.Absolute), s.Left(5), s.Top(5))
+		}
 	})
 }

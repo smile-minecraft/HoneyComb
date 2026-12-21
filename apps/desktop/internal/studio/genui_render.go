@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -472,9 +473,14 @@ func (g *genuiRender) formNode(node *pluginui.Node) {
 					ui.Select(form.Text(f.Name, formFieldDefault(f)), opts).Label("Field " + f.Name).Style(s.Width(s.Fill))
 				})
 			default:
+				field := form.Text(f.Name, formFieldDefault(f))
+				// A form field is a text input of the conversation: typing in
+				// it cools the Intellect down as a form, so no automatic
+				// follow takes the card, and the answer being written, away.
+				m.watchIntellectFieldInput(field, intellect.FocusForm)
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
-					ui.TextInput(form.Text(f.Name, formFieldDefault(f))).Placeholder(f.Placeholder).Label("Field " + f.Name).Style(s.Width(s.Fill))
+					ui.TextInput(field).Placeholder(f.Placeholder).Label("Field " + f.Name).Style(s.Width(s.Fill))
 				})
 			}
 		}
