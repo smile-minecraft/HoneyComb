@@ -127,6 +127,10 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		if model.live.reason == "" {
 			model.live.reason = "honeycombd is not connected"
 		}
+		// The demo workspace explains one Intellect finding of its own, so a
+		// window standing in for an unreachable daemon still shows the
+		// suggestion strip the daemon would have driven.
+		model.loadIntellectDemo()
 		model.prRunner = opts.PRRunner
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary

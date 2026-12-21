@@ -253,6 +253,21 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 				}
 			})
 		}
+		if m.mode == ModeDemo {
+			// The demo workspace has no host to stream surfaces, so its Open a
+			// surface menu offers the release gates surface the demo host
+			// opened, the way a live menu offers the plugin surfaces mounted on
+			// it.
+			row := ui.Row().Label("Open release gates surface").Style(s.Height(30), s.Padding(0, 8), s.Gap(10), s.Radius(6), s.Cursor(s.CursorPointer)).
+				OnClick(func() {
+					open.Set(false)
+					m.openDemoSurface()
+				})
+			m.hoverFill(row, 6)
+			row.Children(func() {
+				ui.Text("Release gates surface").Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+			})
+		}
 	})
 }
 
