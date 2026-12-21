@@ -19,9 +19,10 @@ var (
 	// ErrUnauthorized reports a gateway that refused the pairing credential.
 	ErrUnauthorized = errors.New("remote: the broker refused the pairing credential")
 	// ErrActionNotAuthorised reports a gateway that does not let this device
-	// raise GenUI actions. The remote gateway of honeycombd serves
-	// genui.snapshot only, so the dispatch is refused before it reaches the
-	// GenUI runtime.
+	// raise GenUI actions. A honeycombd that serves genui.dispatchAction to a
+	// paired device answers the call; an older daemon, whose remote gateway
+	// serves genui.snapshot only, refuses the method before it reaches the GenUI
+	// runtime. The companion shows both as a device that may not act yet.
 	ErrActionNotAuthorised = errors.New("remote: the broker does not let this device raise GenUI actions")
 )
 

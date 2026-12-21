@@ -42,6 +42,13 @@ const Version = "0.1.0"
 // where other users of the machine could read it from the process list.
 const SecretEnv = "HONEYCOMB_PAIRING_SECRET"
 
+// Notice lines of the companion. The operator reads what the screen can offer;
+// the error text of the broker and of the session stays in the log.
+const (
+	genuiSnapshotFailedNotice = "Could not reload the decision cards."
+	genuiUpdateSkippedNotice  = "A card update could not be applied."
+)
+
 // Window size of the desktop development window, in DIPs: an iPhone screen.
 const (
 	defaultWidth  = 390
@@ -224,22 +231,7 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 		Policy:    remote.Policy{AllowInsecureLoopback: c.opts.allowLoopback},
 		SessionID: req.SessionID,
 		Secret:    req.Secret,
-	}, session.Hooks{
-		OnApplied: func(protocol.Event) { c.model.Changed() },
-		OnState: func(state remote.ConnectionState) {
-			c.model.SetLink(linkState(state))
-		},
-		OnApplyError: func(event protocol.Event, err error) {
-			c.model.SetNotice(fmt.Sprintf("Skipped %s update: %v", event.Kind, err))
-		},
-		OnSnapshot: func(snapshot protocol.GenUISnapshot) {
-			c.model.Changed()
-			c.logf("genui snapshot of boot %s at seq %d carries %d artifacts", snapshot.BootID, snapshot.LastSeq, len(snapshot.Artifacts))
-		},
-		OnSnapshotError: func(err error) {
-			c.model.SetNotice(fmt.Sprintf("Could not reload the decision cards: %v", err))
-		},
-	})
+	}, c.genuiHooks())
 	if err != nil {
 		return err
 	}
@@ -257,6 +249,30 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 		c.model.SetLink(mobileui.LinkState{Label: "Offline"})
 	}()
 	return nil
+}
+
+// genuiHooks are the callbacks of the GenUI stream of one session. The operator
+// reads a line the screen can offer; the error text of the broker and of the
+// session stays in the log of the companion.
+func (c *companion) genuiHooks() session.Hooks {
+	return session.Hooks{
+		OnApplied: func(protocol.Event) { c.model.Changed() },
+		OnState: func(state remote.ConnectionState) {
+			c.model.SetLink(linkState(state))
+		},
+		OnApplyError: func(event protocol.Event, err error) {
+			c.logf("skipped %s update: %v", event.Kind, err)
+			c.model.SetNotice(genuiUpdateSkippedNotice)
+		},
+		OnSnapshot: func(snapshot protocol.GenUISnapshot) {
+			c.model.Changed()
+			c.logf("genui snapshot of boot %s at seq %d carries %d artifacts", snapshot.BootID, snapshot.LastSeq, len(snapshot.Artifacts))
+		},
+		OnSnapshotError: func(err error) {
+			c.logf("genui snapshot failed: %v", err)
+			c.model.SetNotice(genuiSnapshotFailedNotice)
+		},
+	}
 }
 
 // stop ends the current session, if any, and waits for its stream to close.

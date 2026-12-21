@@ -39,6 +39,12 @@ const (
 	// a reason the screen can not name. Internal error text never reaches the
 	// operator.
 	GenUIActionFailedNotice = "The action could not be completed."
+	// GenUIActionQueuedNotice reports an action the broker accepted and will
+	// deliver to the agent later.
+	GenUIActionQueuedNotice = "Sent. The broker will deliver the action shortly."
+	// GenUIActionAlreadyResolvedNotice reports a card another participant already
+	// decided, so the tap changed nothing.
+	GenUIActionAlreadyResolvedNotice = "This card was already resolved."
 	// GenUIDecisionsHeading titles the aggregated decision cards.
 	GenUIDecisionsHeading = "Decisions waiting for you"
 )
@@ -576,8 +582,11 @@ func (m *Model) raiseGenUI(req genui.ActionRequest) {
 func (m *Model) settleGenUI(event protocol.UIActionEvent, ack protocol.UIActionAck, err error) {
 	store := m.ctl.GenUI()
 	if err != nil {
+		// A store that no longer holds the request is not news for the operator:
+		// the notice names what the screen can offer, never the error text of the
+		// store or of the broker.
 		if failErr := store.Fail(event.RequestID, err); failErr != nil && !errors.Is(failErr, genui.ErrUnknownRequest) {
-			m.notice.Set(failErr.Error())
+			m.notice.Set(GenUIActionFailedNotice)
 			m.bump()
 			return
 		}
@@ -590,7 +599,7 @@ func (m *Model) settleGenUI(event protocol.UIActionEvent, ack protocol.UIActionA
 		m.bump()
 		return
 	}
-	m.notice.Set("")
+	m.notice.Set(ackNotice(ack.Status))
 	m.bump()
 }
 
@@ -610,6 +619,20 @@ func actionErrorNotice(err error) string {
 		// The sentinels of the store are internal: the operator gets a line
 		// that says what happened, not the error text of the package.
 		return GenUIActionFailedNotice
+	}
+}
+
+// ackNotice maps the status of an acknowledgement to the line the operator
+// reads. A delivered action needs none: the card itself shows the outcome, and
+// the broker decides the rest.
+func ackNotice(status protocol.UIActionAckStatus) string {
+	switch status {
+	case protocol.UIActionAckQueued:
+		return GenUIActionQueuedNotice
+	case protocol.UIActionAckAlreadyResolved:
+		return GenUIActionAlreadyResolvedNotice
+	default:
+		return ""
 	}
 }
 

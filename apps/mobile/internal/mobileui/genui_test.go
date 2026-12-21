@@ -600,3 +600,47 @@ func TestGenUIBrokerRefusalDoesNotAskForAnotherTap(t *testing.T) {
 		t.Fatalf("a refused request was resent under request id %q", sent[0].RequestID)
 	}
 }
+
+// TestGenUIActionNoticesFollowTheAckStatus checks that every answer of the GenUI
+// runtime reaches the operator as a line the screen can act on: a delivered
+// action needs no line, a queued one says the broker will deliver it, a card
+// another participant resolved says so, and a refusal names the reason of the
+// host.
+func TestGenUIActionNoticesFollowTheAckStatus(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  protocol.UIActionAckStatus
+		message string
+		want    string
+	}{
+		{name: "delivered", status: protocol.UIActionAckDelivered, want: ""},
+		{name: "queued", status: protocol.UIActionAckQueued, want: GenUIActionQueuedNotice},
+		{name: "already resolved", status: protocol.UIActionAckAlreadyResolved, want: GenUIActionAlreadyResolvedNotice},
+		{
+			name:    "denied",
+			status:  protocol.UIActionAckDenied,
+			message: "approval appr_art_one is no longer pending",
+			want:    "The host refused the action: approval appr_art_one is no longer pending",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := &fakeGenUISender{ack: protocol.UIActionAck{Status: tc.status, Message: tc.message}}
+			v := newGenUIView(t, sender)
+			artifact := genuiDecisionCardArtifact(t, "art_one", "Release approval", protocol.ApprovalRiskHigh)
+			v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+			v.click("GenUI approve appr_art_one art_one")
+			v.flush()
+
+			if got := v.model.notice.Peek(); got != tc.want {
+				t.Fatalf("notice after the %s ack = %q, want %q", tc.name, got, tc.want)
+			}
+			if tc.want != "" {
+				v.wantText(tc.want)
+			}
+			// The acknowledgement settled the action, so the card is unlocked.
+			v.wantNoText("Sending your decision...")
+		})
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/mobileui"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 func TestVersion(t *testing.T) {
@@ -138,6 +139,36 @@ func TestConnectStreamsIntoController(t *testing.T) {
 		t.Fatalf("broker saw Authorization %q", got)
 	}
 	c.stop()
+}
+
+// TestGenUIStreamHooksKeepTheBrokerErrorOffTheScreen checks the GenUI stream
+// hooks of the companion: the notice is a line the operator can act on, and the
+// error text of the broker only reaches the log.
+func TestGenUIStreamHooksKeepTheBrokerErrorOffTheScreen(t *testing.T) {
+	opts, err := parseFlags([]string{"-allow-insecure-loopback"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := newCompanion(opts, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.stop)
+	raw := errors.New("rpc: POST http://127.0.0.1:7727/rpc: dial tcp 127.0.0.1:7727: connect: connection refused")
+	hooks := c.genuiHooks()
+
+	hooks.OnSnapshotError(raw)
+	if got := c.model.Notice(); got != genuiSnapshotFailedNotice {
+		t.Fatalf("notice after the snapshot failure = %q, want %q", got, genuiSnapshotFailedNotice)
+	}
+	if strings.Contains(c.model.Notice(), "dial tcp") {
+		t.Fatalf("notice %q leaks the error text of the broker", c.model.Notice())
+	}
+
+	hooks.OnApplyError(protocol.Event{Kind: "genui.artifact.upserted"}, raw)
+	if got := c.model.Notice(); got != genuiUpdateSkippedNotice {
+		t.Fatalf("notice after the skipped update = %q, want %q", got, genuiUpdateSkippedNotice)
+	}
 }
 
 func TestLinkStateLabels(t *testing.T) {

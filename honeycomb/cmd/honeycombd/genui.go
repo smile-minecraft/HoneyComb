@@ -172,9 +172,18 @@ func (d *Daemon) recordGenUIAudit(record orchestrator.AuditRecord) {
 }
 
 // registerGenUIMethods installs the GenUI presentation surface on the trusted
-// local gateway, plus the read-only snapshot on the authenticated remote one. A
-// remote device may read the surfaces of the daemon, but dispatching an action
-// or closing a surface stays on the trusted socket.
+// local gateway and the device surface on the authenticated remote one.
+//
+// A paired device may read the surfaces of the daemon and answer a card: the
+// snapshot and the action dispatch are served on both listeners, and the action
+// is handled by the same runtime as an operator's, so the idempotency key, the
+// ResolvedAction match and the artifact version of a phone are checked exactly
+// like those of the desktop. The actor the runtime records for a device action
+// is the identity the gateway authenticated (device:<id>) and never the actor
+// the event claims for itself.
+//
+// Closing a surface stays on the trusted socket: answering a card is part of
+// resolving it, retiring the card of another participant is not.
 func (d *Daemon) registerGenUIMethods() error {
 	local := map[string]gateway.RPCHandlerFunc{
 		client.MethodGenUISnapshot:       d.handleGenUISnapshot,
@@ -186,8 +195,14 @@ func (d *Daemon) registerGenUIMethods() error {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
-	if err := d.remote.RegisterMethod(client.MethodGenUISnapshot, d.handleGenUISnapshot); err != nil {
-		return fmt.Errorf("honeycombd: %w", err)
+	remote := map[string]gateway.RPCHandlerFunc{
+		client.MethodGenUISnapshot:       d.handleGenUISnapshot,
+		client.MethodGenUIDispatchAction: d.handleGenUIDispatchAction,
+	}
+	for name, handler := range remote {
+		if err := d.remote.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
 	}
 	return nil
 }
@@ -227,10 +242,12 @@ func (d *Daemon) handleGenUISnapshot(ctx context.Context, params json.RawMessage
 	return snapshot, nil
 }
 
-// handleGenUIDispatchAction answers genui.dispatchAction. The actor handed to the
-// runtime is the authenticated connection identity and nothing else: whatever
-// the caller wrote into the actor field of the event is overwritten, so a client
-// cannot approve an escalation card on someone else's behalf.
+// handleGenUIDispatchAction answers genui.dispatchAction on both listeners. The
+// actor handed to the runtime is the authenticated connection identity and
+// nothing else: the local operator on the trusted socket, the paired device
+// (device:<id>) on the authenticated one. Whatever the caller wrote into the
+// actor field of the event is overwritten by the runtime, so a client cannot
+// approve an escalation card on someone else's behalf.
 func (d *Daemon) handleGenUIDispatchAction(ctx context.Context, params json.RawMessage) (any, error) {
 	var event protocol.UIActionEvent
 	if err := decodeParams(params, &event); err != nil {
