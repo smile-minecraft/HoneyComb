@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,17 @@ import (
 
 // daemonPackage is the import path of the daemon command.
 const daemonPackage = "github.com/smile-minecraft/HoneyComb/honeycomb/cmd/honeycombd"
+
+const (
+	// sharedDir is the single directory under the system temp dir that holds
+	// the test binary, so the suites no longer leak one directory per process.
+	sharedDir = "hcd-bin"
+	// binaryName is the file name of the built daemon, without the extension.
+	binaryName = "honeycombd"
+	// staleTempAge is how old a leftover build file must be before it is
+	// swept, so a sweep never removes the output of a running build.
+	staleTempAge = time.Hour
+)
 
 var (
 	buildOnce sync.Once
@@ -29,36 +41,112 @@ var (
 
 // Binary builds honeycombd once per test process and returns its path. It
 // skips the test when the go tool or the workspace is not available.
+//
+// Every test process still rebuilds the daemon, which the go build cache makes
+// cheap and which keeps a stale binary from outliving an edit. The result goes
+// to the shared path <temp dir>/hcd-bin/honeycombd, built into a unique
+// temporary file in that directory and renamed over the final path once the
+// build succeeds, so parallel suites never observe a half-written binary and
+// never pile up directories behind them.
 func Binary(t testing.TB) string {
 	t.Helper()
 	buildOnce.Do(func() {
-		goTool, err := exec.LookPath("go")
-		if err != nil {
-			buildErr = fmt.Errorf("go tool not found: %w", err)
-			return
-		}
-		dir, err := os.MkdirTemp("", "hcd-bin-")
-		if err != nil {
-			buildErr = err
-			return
-		}
-		name := "honeycombd"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		buildPath = filepath.Join(dir, name)
-		cmd := exec.Command(goTool, "build", "-o", buildPath, daemonPackage)
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
-		if err := cmd.Run(); err != nil {
-			buildErr = fmt.Errorf("build honeycombd: %v\n%s", err, out.String())
-		}
+		buildPath, buildErr = buildSharedBinary()
 	})
 	if buildErr != nil {
 		t.Skipf("honeycombd is not buildable here: %v", buildErr)
 	}
 	return buildPath
+}
+
+// buildSharedBinary builds honeycombd into the shared directory and returns
+// the path of the installed binary.
+func buildSharedBinary() (string, error) {
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		return "", fmt.Errorf("go tool not found: %w", err)
+	}
+	dir := filepath.Join(os.TempDir(), sharedDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	removeStaleTemps(dir)
+	name := binaryName
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	final := filepath.Join(dir, name)
+	tmp, err := reserveBuildPath(dir)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.Command(goTool, "build", "-o", tmp, daemonPackage)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		removeTemp(tmp)
+		return "", fmt.Errorf("build honeycombd: %v\n%s", err, out.String())
+	}
+	// The placeholder was created with the private mode of os.CreateTemp and
+	// the go tool keeps the mode of an existing output file, so restore the
+	// execute bits before the binary becomes visible under its final name.
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		removeTemp(tmp)
+		return "", err
+	}
+	// Renaming over the final path swaps the inode atomically: suites that are
+	// already running the previous binary keep their open file.
+	if err := os.Rename(tmp, final); err != nil {
+		removeTemp(tmp)
+		return "", fmt.Errorf("install honeycombd: %w", err)
+	}
+	return final, nil
+}
+
+// reserveBuildPath creates a unique, unused name in dir for one build output
+// and returns its path. The file exists so two processes cannot pick the same
+// name; the go tool truncates and rewrites it.
+func reserveBuildPath(dir string) (string, error) {
+	file, err := os.CreateTemp(dir, binaryName+"-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	path := file.Name()
+	if err := file.Close(); err != nil {
+		removeTemp(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// removeStaleTemps deletes leftover build files in dir that are older than
+// staleTempAge. It is housekeeping only, so failures are ignored.
+func removeStaleTemps(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-staleTempAge)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, binaryName+"-") || !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		removeTemp(filepath.Join(dir, name))
+	}
+}
+
+// removeTemp drops a build file that never became the installed binary.
+func removeTemp(path string) {
+	if path == "" {
+		return
+	}
+	_ = os.Remove(path)
 }
 
 // Daemon is one running honeycombd.
