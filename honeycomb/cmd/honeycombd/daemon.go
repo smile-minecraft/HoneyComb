@@ -239,7 +239,7 @@ func New(cfg Config) (*Daemon, error) {
 	// profile ACL granting access only to that user, SYSTEM and Administrators,
 	// so other interactive users cannot connect to the socket and no explicit
 	// DACL on the socket file is needed.
-	if err := os.MkdirAll(normalized.DataDir, dataDirMode); err != nil {
+	if err := client.MakeDataDir(normalized.DataDir); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
 	lock, err := acquireDataDirLock(normalized.DataDir)

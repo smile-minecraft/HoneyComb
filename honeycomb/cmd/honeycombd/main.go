@@ -62,6 +62,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if fs.NArg() == 1 && fs.Arg(0) == "version" {
+		*showVersion = true
+	} else if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "honeycombd: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
 	if *showVersion {
 		fmt.Fprintf(stdout, "honeycombd %s\n", version)
 		return 0
