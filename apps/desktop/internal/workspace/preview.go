@@ -163,6 +163,7 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
+	client = stayOnLoopback(client)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return Preview{}, err
@@ -185,6 +186,26 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 	preview.Status = response.StatusCode
 	preview.Fetched = time.Now()
 	return preview, nil
+}
+
+// stayOnLoopback returns a copy of client that follows no redirect away from
+// this computer.
+func stayOnLoopback(client *http.Client) *http.Client {
+	guarded := *client
+	follow := client.CheckRedirect
+	guarded.CheckRedirect = func(request *http.Request, via []*http.Request) error {
+		if (request.URL.Scheme != "http" && request.URL.Scheme != "https") || !LoopbackOnly(request.URL.Hostname()) {
+			return ErrPreviewBlocked
+		}
+		if follow != nil {
+			return follow(request, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("workspace: the page redirects too often")
+		}
+		return nil
+	}
+	return &guarded
 }
 
 func isASCIIDriveLetter(c byte) bool {

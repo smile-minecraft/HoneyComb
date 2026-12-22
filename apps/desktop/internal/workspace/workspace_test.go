@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 )
@@ -335,5 +336,32 @@ func TestScanNamesTheBranch(t *testing.T) {
 	}
 	if got := GitBranch(t.Context(), t.TempDir()); got != "" {
 		t.Errorf("a plain folder has branch %q", got)
+	}
+}
+
+func TestFetchFollowsNoRedirectAwayFromThisComputer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, "http://192.0.2.1/", http.StatusFound)
+		case "/here":
+			http.Redirect(w, r, "/", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("# Local"))
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := Fetch(ctx, server.Client(), "", server.URL+"/away"); !errors.Is(err, ErrPreviewBlocked) {
+		t.Errorf("redirect to another host: %v, want blocked", err)
+	}
+	if _, err := Fetch(ctx, nil, "", server.URL+"/here"); err != nil {
+		t.Errorf("redirect on this computer: %v", err)
+	}
+	if _, err := Fetch(ctx, server.Client(), "", server.URL+"/loop"); err == nil || ctx.Err() != nil {
+		t.Errorf("endless redirect: %v, want an error in time", err)
 	}
 }
