@@ -180,11 +180,6 @@ func countUnread(state protocol.NotificationBadgeState, item client.Notification
 func (d *Daemon) updateBadge(change func(protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error)) (protocol.NotificationBadgeState, error) {
 	d.badgeMu.Lock()
 	defer d.badgeMu.Unlock()
-	return d.updateBadgeLocked(change)
-}
-
-// updateBadgeLocked is updateBadge for a caller that already holds badgeMu.
-func (d *Daemon) updateBadgeLocked(change func(protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error)) (protocol.NotificationBadgeState, error) {
 	next, err := change(d.currentBadge())
 	if err != nil {
 		return next, invalidParams("%v", err)
@@ -200,24 +195,18 @@ func (d *Daemon) updateBadgeLocked(change func(protocol.NotificationBadgeState) 
 }
 
 // notify adds one notification to the feed, counts it as unread and tells every
-// shell. The feed push and the badge increment happen under badgeMu so a
-// listing never observes an item before it is counted.
+// shell.
 func (d *Daemon) notify(in client.NotificationPush) (client.NotificationItem, error) {
-	d.badgeMu.Lock()
 	item, err := d.notifications.Push(in)
 	if err != nil {
-		d.badgeMu.Unlock()
 		return item, err
 	}
-	if _, err := d.updateBadgeLocked(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
+	if _, err := d.updateBadge(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
 		return countUnread(state, item, d.now()), nil
 	}); err != nil {
 		// What is listed as new must be counted, or nobody hears of it.
-		err = errors.Join(err, d.notifications.Drop(item.ID))
-		d.badgeMu.Unlock()
-		return item, err
+		return item, errors.Join(err, d.notifications.Drop(item.ID))
 	}
-	d.badgeMu.Unlock()
 	d.publish(eventNotificationCreated, item)
 	return item, nil
 }

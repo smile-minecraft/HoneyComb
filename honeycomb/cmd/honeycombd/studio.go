@@ -557,10 +557,6 @@ func (d *Daemon) handleNotificationsList(_ context.Context, params json.RawMessa
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	// Wait for a notification whose badge increment is still in flight, so a
-	// listing never shows more items than the unread badge counts.
-	d.badgeMu.Lock()
-	defer d.badgeMu.Unlock()
 	return d.notifications.List(p.Limit), nil
 }
 
