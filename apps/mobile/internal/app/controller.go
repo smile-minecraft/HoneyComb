@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -17,42 +18,50 @@ var ErrEmptyPayload = errors.New("app: empty event payload")
 // ErrInvalidTheme reports a theme that was not built from a validated palette.
 var ErrInvalidTheme = errors.New("app: theme was not built by NewTheme")
 
-// Event kinds that the companion broker pushes to the mobile client.
+// Event types the companion broker pushes on its event stream.
 const (
 	// KindBadgeUpdated carries a protocol.NotificationBadgeState payload.
 	KindBadgeUpdated = "notification.badge.updated"
 	// KindPlanHexMapUpdated carries a protocol.PlanHexMapSnapshot payload.
 	KindPlanHexMapUpdated = "plan.hexmap.updated"
-	// KindApprovalUpdated carries one protocol.ApprovalCard payload.
-	KindApprovalUpdated = "approval.updated"
 	// KindUsageUpdated carries a protocol.UsageAndContextSnapshot payload.
 	KindUsageUpdated = "usage.updated"
+	// KindSessionCreated carries a client.Session payload.
+	KindSessionCreated = "session.created"
+	// KindSessionMessage carries a client.SessionMessage payload.
+	KindSessionMessage = "session.message"
+	// KindSessionState reports that the live state of one session changed. The
+	// payload names the session; the host refetches session.state.
+	KindSessionState = "session.state"
+	// KindSessionUpdated reports that a stored session changed. The payload
+	// names the session; the host refetches session.list.
+	KindSessionUpdated = "session.updated"
 )
 
 // Controller is the headless companion client: the active bottom tab plus the
 // state of the four destinations. Every method is safe for concurrent use.
 type Controller struct {
-	theme     Theme
-	mu        sync.RWMutex
-	active    Tab
-	bots      *BotsState
-	hive      *HiveState
-	approvals *ApprovalsState
-	usage     *UsageState
-	genui     *genui.Store
+	theme  Theme
+	mu     sync.RWMutex
+	active Tab
+	bots   *BotsState
+	hive   *HiveState
+	agent  *AgentState
+	usage  *UsageState
+	genui  *genui.Store
 }
 
 // NewController returns a companion client on the Bots tab. A nil clock falls
 // back to time.Now for the kill switch confirmation window.
 func NewController(theme Theme, now func() time.Time) *Controller {
 	return &Controller{
-		theme:     theme,
-		active:    TabBots,
-		bots:      NewBotsState(),
-		hive:      NewHiveState(),
-		approvals: NewApprovalsState(),
-		usage:     NewUsageState(now),
-		genui:     genui.NewStore(),
+		theme:  theme,
+		active: TabBots,
+		bots:   NewBotsState(),
+		hive:   NewHiveState(),
+		agent:  NewAgentState(),
+		usage:  NewUsageState(now),
+		genui:  genui.NewStore(),
 	}
 }
 
@@ -100,8 +109,8 @@ func (c *Controller) Bots() *BotsState { return c.bots }
 // Hive returns the state of the Hive tab.
 func (c *Controller) Hive() *HiveState { return c.hive }
 
-// Approvals returns the state of the Approvals tab.
-func (c *Controller) Approvals() *ApprovalsState { return c.approvals }
+// Agent returns the state of the Agent tab.
+func (c *Controller) Agent() *AgentState { return c.agent }
 
 // Usage returns the state of the Usage tab.
 func (c *Controller) Usage() *UsageState { return c.usage }
@@ -112,8 +121,8 @@ func (c *Controller) TabItems() []TabItem {
 	active := c.active
 	c.mu.RUnlock()
 	badges := map[Tab]int64{
-		TabBots:      c.bots.TotalUnread(),
-		TabApprovals: int64(c.approvals.Pending()) + int64(len(c.genui.DecisionCards(genui.MaxDecisionCards))),
+		TabBots:  c.bots.TotalUnread(),
+		TabAgent: int64(c.agent.PendingQuestions()) + int64(len(c.genui.DecisionCards(genui.MaxDecisionCards))),
 	}
 	items := make([]TabItem, 0, len(tabOrder))
 	for _, tab := range tabOrder {
@@ -127,12 +136,12 @@ func (c *Controller) TabItems() []TabItem {
 	return items
 }
 
-// ApplyEvent applies one broker event to the matching destination. It matches
-// the signature of remote.EventHandler, so it can be wired directly into the
-// reconnect loop. Events for surfaces the companion client does not render are
-// ignored.
-func (c *Controller) ApplyEvent(event protocol.Event) error {
-	switch event.Kind {
+// ApplyEvent applies one gateway event to the matching destination. It matches
+// the signature of an event stream handler, so it can be wired directly into
+// the subscription. Events for surfaces the companion client does not render
+// are ignored.
+func (c *Controller) ApplyEvent(event client.Event) error {
+	switch event.Type {
 	case KindBadgeUpdated:
 		var badge protocol.NotificationBadgeState
 		if err := decodePayload(event, &badge); err != nil {
@@ -145,34 +154,46 @@ func (c *Controller) ApplyEvent(event protocol.Event) error {
 			return err
 		}
 		return c.hive.ApplySnapshot(snapshot)
-	case KindApprovalUpdated:
-		var card protocol.ApprovalCard
-		if err := decodePayload(event, &card); err != nil {
-			return err
-		}
-		return c.approvals.Upsert(card)
 	case KindUsageUpdated:
 		var snapshot protocol.UsageAndContextSnapshot
 		if err := decodePayload(event, &snapshot); err != nil {
 			return err
 		}
 		return c.usage.ApplySnapshot(snapshot)
+	case KindSessionMessage:
+		var message client.SessionMessage
+		if err := decodePayload(event, &message); err != nil {
+			return err
+		}
+		c.agent.ApplyMessage(message)
+		return nil
+	case KindSessionCreated:
+		var session client.Session
+		if err := decodePayload(event, &session); err != nil {
+			return err
+		}
+		c.agent.UpsertSession(session)
+		return nil
+	case KindSessionState, KindSessionUpdated:
+		// The payload names the session; the host refetches its state or the
+		// session list through the gateway.
+		return nil
 	default:
-		if isGenUIEventKind(event.Kind) {
-			return c.genui.ApplyEvent(event)
+		if isGenUIEventKind(event.Type) {
+			return c.genui.ApplyEvent(event.Type, event.Payload)
 		}
 		return nil
 	}
 }
 
-// decodePayload unmarshals one event payload and names the event kind on
+// decodePayload unmarshals one event payload and names the event type on
 // failure.
-func decodePayload(event protocol.Event, target any) error {
+func decodePayload(event client.Event, target any) error {
 	if len(event.Payload) == 0 {
-		return fmt.Errorf("%w: %s event carries no payload", ErrEmptyPayload, event.Kind)
+		return fmt.Errorf("%w: %s event carries no payload", ErrEmptyPayload, event.Type)
 	}
 	if err := json.Unmarshal(event.Payload, target); err != nil {
-		return fmt.Errorf("app: decode %s payload: %w", event.Kind, err)
+		return fmt.Errorf("app: decode %s payload: %w", event.Type, err)
 	}
 	return nil
 }

@@ -2,171 +2,117 @@ package remote
 
 import (
 	"errors"
-	"net/url"
+	"strings"
 	"testing"
 )
 
-// embeddedCredentialsURL builds an endpoint that carries a user info section.
-// ValidateEndpoint must reject it because the pairing credential is supplied
-// separately and never embedded in the address.
-func embeddedCredentialsURL() string {
-	parsed := url.URL{
-		Scheme: "https",
-		Host:   "broker.example",
-		User:   url.UserPassword("pairing-session", "test"),
+func TestValidateEndpointAcceptsTLSAnywhere(t *testing.T) {
+	cases := []string{
+		"https://hive.example:7788",
+		"wss://hive.example:7788/companion",
+		"HTTPS://Hive.Example/path",
 	}
-	return parsed.String()
-}
-
-func TestValidateEndpoint(t *testing.T) {
-	loopbackPolicy := Policy{AllowInsecureLoopback: true}
-	cases := []struct {
-		name         string
-		raw          string
-		policy       Policy
-		wantErr      error
-		wantSecure   bool
-		wantLoopback bool
-		wantScheme   string
-		wantHost     string
-	}{
-		{
-			name: "tailscale https endpoint", raw: "https://honeycomb.tailnet-1a2b.ts.net",
-			wantSecure: true, wantScheme: "https", wantHost: "honeycomb.tailnet-1a2b.ts.net",
-		},
-		{
-			name: "tailscale wss endpoint", raw: "wss://honeycomb.tailnet-1a2b.ts.net/stream",
-			wantSecure: true, wantScheme: "wss", wantHost: "honeycomb.tailnet-1a2b.ts.net",
-		},
-		{
-			name: "https endpoint with port", raw: "https://100.64.0.7:8443",
-			wantSecure: true, wantScheme: "https", wantHost: "100.64.0.7",
-		},
-		{
-			name: "scheme is case folded", raw: "HTTPS://broker.example",
-			wantSecure: true, wantScheme: "https", wantHost: "broker.example",
-		},
-		{
-			name: "https loopback stays tls", raw: "https://127.0.0.1:8443",
-			wantSecure: true, wantLoopback: true, wantScheme: "https", wantHost: "127.0.0.1",
-		},
-		{
-			name: "plaintext http on a private host", raw: "http://honeycomb.tailnet-1a2b.ts.net",
-			wantErr: ErrInsecureEndpoint,
-		},
-		{
-			name: "plaintext ws on a private host", raw: "ws://100.64.0.7:8443",
-			wantErr: ErrInsecureEndpoint,
-		},
-		{
-			name: "plaintext ws on a private host with loopback policy", raw: "ws://100.64.0.7:8443",
-			policy: loopbackPolicy, wantErr: ErrInsecureEndpoint,
-		},
-		{
-			name: "loopback http needs the opt in", raw: "http://127.0.0.1:8443",
-			wantErr: ErrInsecureEndpoint,
-		},
-		{
-			name: "loopback ws needs the opt in", raw: "ws://[::1]:8443/stream",
-			wantErr: ErrInsecureEndpoint,
-		},
-		{
-			name: "loopback http with the opt in", raw: "http://127.0.0.1:8443",
-			policy: loopbackPolicy, wantLoopback: true, wantScheme: "http", wantHost: "127.0.0.1",
-		},
-		{
-			name: "loopback ipv6 ws with the opt in", raw: "ws://[::1]:8443/stream",
-			policy: loopbackPolicy, wantLoopback: true, wantScheme: "ws", wantHost: "::1",
-		},
-		{
-			name: "embedded credentials", raw: embeddedCredentialsURL(),
-			wantErr: ErrInvalidEndpoint,
-		},
-		{name: "empty address", raw: "   ", wantErr: ErrInvalidEndpoint},
-		{name: "missing host", raw: "https://", wantErr: ErrInvalidEndpoint},
-		{name: "bare host without scheme", raw: "broker.example", wantErr: ErrInvalidEndpoint},
-		{name: "unsupported scheme", raw: "ftp://broker.example", wantErr: ErrInvalidEndpoint},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			endpoint, err := ValidateEndpoint(tc.raw, tc.policy)
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("ValidateEndpoint(%q) error = %v, want %v", tc.raw, err, tc.wantErr)
-				}
-				if !endpoint.IsZero() {
-					t.Fatalf("ValidateEndpoint(%q) returned %q despite the error", tc.raw, endpoint.String())
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ValidateEndpoint(%q) unexpected error: %v", tc.raw, err)
-			}
-			if endpoint.IsZero() {
-				t.Fatalf("ValidateEndpoint(%q) returned a zero endpoint", tc.raw)
-			}
-			if endpoint.Secure != tc.wantSecure {
-				t.Errorf("Secure = %t, want %t", endpoint.Secure, tc.wantSecure)
-			}
-			if endpoint.Loopback != tc.wantLoopback {
-				t.Errorf("Loopback = %t, want %t", endpoint.Loopback, tc.wantLoopback)
-			}
-			if endpoint.URL.Scheme != tc.wantScheme {
-				t.Errorf("scheme = %q, want %q", endpoint.URL.Scheme, tc.wantScheme)
-			}
-			if endpoint.URL.Hostname() != tc.wantHost {
-				t.Errorf("host = %q, want %q", endpoint.URL.Hostname(), tc.wantHost)
-			}
-		})
+	for _, raw := range cases {
+		endpoint, err := ValidateEndpoint(raw, Policy{})
+		if err != nil {
+			t.Fatalf("ValidateEndpoint(%q) error = %v", raw, err)
+		}
+		if !endpoint.Secure {
+			t.Errorf("ValidateEndpoint(%q).Secure = false, want true", raw)
+		}
+		if endpoint.Loopback {
+			t.Errorf("ValidateEndpoint(%q).Loopback = true, want false", raw)
+		}
 	}
 }
 
-func TestEndpointStreamURLCarriesLastSeq(t *testing.T) {
-	loopbackPolicy := Policy{AllowInsecureLoopback: true}
-	cases := []struct {
-		name    string
-		raw     string
-		policy  Policy
-		lastSeq int64
-		want    string
-	}{
-		{
-			name: "first subscription has no last_seq", raw: "wss://broker.tailnet.ts.net/stream",
-			lastSeq: 0, want: "https://broker.tailnet.ts.net/stream",
-		},
-		{
-			name: "reconnect asks for replay", raw: "wss://broker.tailnet.ts.net/stream",
-			lastSeq: 42, want: "https://broker.tailnet.ts.net/stream?last_seq=42",
-		},
-		{
-			name: "https endpoint keeps its path", raw: "https://broker.tailnet.ts.net/companion/events",
-			lastSeq: 7, want: "https://broker.tailnet.ts.net/companion/events?last_seq=7",
-		},
-		{
-			name: "existing query parameters are kept", raw: "https://broker.tailnet.ts.net/stream?stream=plans",
-			lastSeq: 3, want: "https://broker.tailnet.ts.net/stream?last_seq=3&stream=plans",
-		},
-		{
-			name: "loopback ws maps to http", raw: "ws://127.0.0.1:8443/stream",
-			policy: loopbackPolicy, lastSeq: 5, want: "http://127.0.0.1:8443/stream?last_seq=5",
-		},
-		{
-			name: "negative sequence is not attached", raw: "https://broker.tailnet.ts.net/stream",
-			lastSeq: -1, want: "https://broker.tailnet.ts.net/stream",
-		},
+func TestValidateEndpointRejectsPlaintextOutsideLoopback(t *testing.T) {
+	for _, raw := range []string{"http://hive.example:7788", "ws://192.168.1.20:7788", "http://10.0.0.5"} {
+		_, err := ValidateEndpoint(raw, Policy{AllowInsecureLoopback: true})
+		if !errors.Is(err, ErrInsecureEndpoint) {
+			t.Errorf("ValidateEndpoint(%q) error = %v, want %v", raw, err, ErrInsecureEndpoint)
+		}
 	}
+}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			endpoint, err := ValidateEndpoint(tc.raw, tc.policy)
-			if err != nil {
-				t.Fatalf("ValidateEndpoint(%q): %v", tc.raw, err)
-			}
-			streamURL := endpoint.StreamURL(tc.lastSeq)
-			if got := streamURL.String(); got != tc.want {
-				t.Fatalf("StreamURL(%d) = %q, want %q", tc.lastSeq, got, tc.want)
-			}
-		})
+func TestValidateEndpointGatesLoopbackWithThePolicy(t *testing.T) {
+	cases := []string{"http://127.0.0.1:7788", "http://[::1]:7788", "ws://127.0.0.1:7788"}
+	for _, raw := range cases {
+		if _, err := ValidateEndpoint(raw, Policy{}); !errors.Is(err, ErrInsecureEndpoint) {
+			t.Errorf("ValidateEndpoint(%q) without policy error = %v, want %v", raw, err, ErrInsecureEndpoint)
+		}
+		endpoint, err := ValidateEndpoint(raw, Policy{AllowInsecureLoopback: true})
+		if err != nil {
+			t.Fatalf("ValidateEndpoint(%q) with policy error = %v", raw, err)
+		}
+		if endpoint.Secure || !endpoint.Loopback {
+			t.Errorf("ValidateEndpoint(%q) = secure %v loopback %v, want secure false loopback true", raw, endpoint.Secure, endpoint.Loopback)
+		}
+	}
+}
+
+func TestValidateEndpointRejectsCredentialsAndMalformedAddresses(t *testing.T) {
+	for _, raw := range []string{
+		"",
+		"   ",
+		"https://",
+		"https://user:not-a-real-pass@hive.example:7788",
+		"wss://user@hive.example/ws",
+		"ftp://hive.example",
+		"hive.example:7788",
+		"://bad",
+	} {
+		_, err := ValidateEndpoint(raw, Policy{AllowInsecureLoopback: true})
+		if !errors.Is(err, ErrInvalidEndpoint) {
+			t.Errorf("ValidateEndpoint(%q) error = %v, want %v", raw, err, ErrInvalidEndpoint)
+		}
+		if err != nil && strings.Contains(err.Error(), "not-a-real-pass") {
+			t.Errorf("ValidateEndpoint(%q) leaked the credential: %v", raw, err)
+		}
+	}
+}
+
+func TestGatewayRoutesStayOnTheValidatedOrigin(t *testing.T) {
+	endpoint, err := ValidateEndpoint("wss://hive.example:7788/some/path?token=leak#frag", Policy{})
+	if err != nil {
+		t.Fatalf("ValidateEndpoint() error = %v", err)
+	}
+	if got := endpoint.HTTPBase(); got != "https://hive.example:7788" {
+		t.Errorf("HTTPBase() = %q, want the origin", got)
+	}
+	rpc := endpoint.RPCURL()
+	if rpc.String() != "https://hive.example:7788/rpc" {
+		t.Errorf("RPCURL() = %q, want %q", rpc.String(), "https://hive.example:7788/rpc")
+	}
+	socket := endpoint.SocketURL(0)
+	if socket.String() != "wss://hive.example:7788/ws" {
+		t.Errorf("SocketURL(0) = %q, want %q", socket.String(), "wss://hive.example:7788/ws")
+	}
+	if socket.RawQuery != "" {
+		t.Errorf("SocketURL(0) query = %q, want empty", socket.RawQuery)
+	}
+}
+
+func TestSocketURLCarriesLastSeq(t *testing.T) {
+	endpoint, err := ValidateEndpoint("https://hive.example:7788", Policy{})
+	if err != nil {
+		t.Fatalf("ValidateEndpoint() error = %v", err)
+	}
+	got := endpoint.SocketURL(42)
+	if got.Scheme != "wss" {
+		t.Errorf("SocketURL(42).Scheme = %q, want wss", got.Scheme)
+	}
+	if got.Query().Get(LastSeqParam) != "42" {
+		t.Errorf("SocketURL(42) = %q, want %s=42", got.String(), LastSeqParam)
+	}
+	if zero := endpoint.SocketURL(0); zero.Query().Get(LastSeqParam) != "" {
+		t.Errorf("SocketURL(0) = %q, want no %s", zero.String(), LastSeqParam)
+	}
+	loopback, err := ValidateEndpoint("http://127.0.0.1:7788", Policy{AllowInsecureLoopback: true})
+	if err != nil {
+		t.Fatalf("ValidateEndpoint(loopback) error = %v", err)
+	}
+	if got := loopback.SocketURL(0); got.Scheme != "ws" {
+		t.Errorf("loopback SocketURL().Scheme = %q, want ws", got.Scheme)
 	}
 }

@@ -71,8 +71,9 @@ type pluginListResult struct {
 
 // registerMethods installs the control plane on the trusted local gateway and
 // the read-only subset on the authenticated remote one. A remote device may
-// read the daemon state and acknowledge notifications, but it may never mint
-// or revoke pairing codes, toggle plugins, or switch the theme.
+// read the daemon state, but it may never mint or revoke pairing codes, toggle
+// plugins, switch the theme or acknowledge notifications; the remote gateway
+// additionally refuses every method outside client.PairedDeviceMethods.
 func (d *Daemon) registerMethods() error {
 	local := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
@@ -97,7 +98,6 @@ func (d *Daemon) registerMethods() error {
 	remote := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
 		client.MethodNotificationBadgeState: d.handleBadgeState,
-		client.MethodNotificationsMarkRead:  d.handleMarkRead,
 		client.MethodWorkList:               d.handleWorkList,
 		client.MethodPluginList:             d.handlePluginList,
 		client.MethodThemeGet:               d.handleThemeGet,
