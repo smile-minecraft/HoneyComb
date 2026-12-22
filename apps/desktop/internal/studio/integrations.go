@@ -94,12 +94,13 @@ func (m *Model) setPlanProtocol(plan daemonlink.SubscriptionPlan, protocol strin
 	})
 }
 
-// updatePlan stores a plan after a local edit, keeping the resolved protocol
-// mirror so a daemon that predates the alias reads the same protocol.
-func (m *Model) updatePlan(plan daemonlink.SubscriptionPlan, mutate func(*daemonlink.SubscriptionPlan)) {
+// updatePlan stores a plan after a local edit and reports whether the daemon
+// took it, keeping the resolved protocol mirror so a daemon that predates the
+// alias reads the same protocol.
+func (m *Model) updatePlan(plan daemonlink.SubscriptionPlan, mutate func(*daemonlink.SubscriptionPlan)) bool {
 	link := m.registryAvailable()
 	if link == nil {
-		return
+		return false
 	}
 	updated := plan
 	mutate(&updated)
@@ -112,9 +113,10 @@ func (m *Model) updatePlan(plan daemonlink.SubscriptionPlan, mutate func(*daemon
 		if !m.unsupportedError(err) {
 			m.registry.notice.Set(err.Error())
 		}
-		return
+		return false
 	}
 	m.refreshRegistry()
+	return true
 }
 
 // refreshIntegrations reloads the Magpie gateway status and cached quotas and,

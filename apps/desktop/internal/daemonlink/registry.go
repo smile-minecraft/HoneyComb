@@ -25,6 +25,8 @@ const (
 	MethodACPRemove = "acp.remove"
 	// MethodSubscriptionsList lists the stored token plans.
 	MethodSubscriptionsList = "subscriptions.list"
+	// MethodCredentialsStatus tells how the stored credentials are kept.
+	MethodCredentialsStatus = "credentials.status"
 	// MethodSubscriptionsUpsert creates or updates one token plan.
 	MethodSubscriptionsUpsert = "subscriptions.upsert"
 	// MethodSubscriptionsImport imports a Magpie or vendor subscription document.
@@ -181,7 +183,12 @@ type SubscriptionPlan struct {
 	DefaultModel      string              `json:"defaultModel,omitempty"`
 	HasCredential     bool                `json:"hasCredential,omitempty"`
 	CredentialPreview string              `json:"credentialPreview,omitempty"`
+	// CredentialState is "none", "stored" or CredentialNeedsReentry.
+	CredentialState string `json:"credentialState,omitempty"`
 }
+
+// CredentialNeedsReentry marks a plan whose stored credential can not be read.
+const CredentialNeedsReentry = "needs_reentry"
 
 // Auth policies a subscription plan may be classified by: a direct API key, a
 // dual OAuth-and-ACP track, or an ACP only consumer subscription that never
@@ -325,6 +332,31 @@ func (l *Link) SubscriptionsList(ctx context.Context) ([]SubscriptionPlan, error
 		return nil, err
 	}
 	return decodeList[SubscriptionPlan](raw, "plans", "subscriptions", "result")
+}
+
+// CredentialsStatus tells how honeycombd keeps the stored credentials and
+// whether it can read them.
+type CredentialsStatus struct {
+	// Fallback is true when there is no system keychain and the key of the
+	// credentials lives in a file.
+	Fallback bool `json:"fallback"`
+	// State is "ready", "key_missing" or CredentialsCorrupt.
+	State string `json:"state"`
+	// NeedsReentry is true while the credentials can not be read.
+	NeedsReentry bool `json:"needsReentry"`
+}
+
+// CredentialsCorrupt is the state of a damaged credential file.
+const CredentialsCorrupt = "corrupt"
+
+// CredentialsStatus asks the daemon how it keeps the stored credentials.
+func (l *Link) CredentialsStatus(ctx context.Context) (CredentialsStatus, error) {
+	raw, err := l.roundTrip(ctx, MethodCredentialsStatus, nil)
+	if err != nil {
+		return CredentialsStatus{}, err
+	}
+	var out CredentialsStatus
+	return out, json.Unmarshal(raw, &out)
 }
 
 // SubscriptionsUpsert stores one token plan and returns the plan the daemon
@@ -531,8 +563,8 @@ var canonicalSubscriptionKeys = map[string]string{
 	"authtype": "authtype", "category": "authtype",
 	"extraheaders": "extraheaders", "models": "models", "enabled": "enabled",
 	"defaultmodel": "defaultmodel", "hascredential": "hascredential",
-	"credentialpreview": "credentialpreview",
-	"authpolicy":        "authpolicy", "zdr": "zdr", "protocol": "protocol",
+	"credentialpreview": "credentialpreview", "credentialstate": "credentialstate",
+	"authpolicy": "authpolicy", "zdr": "zdr", "protocol": "protocol",
 }
 
 // UnmarshalJSON reads a plan from any of the key spellings a daemon may send:
