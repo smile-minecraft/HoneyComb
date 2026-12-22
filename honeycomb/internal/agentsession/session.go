@@ -598,6 +598,9 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	status, problem := StatusIdle, ""
 	if err != nil && !errors.Is(err, ErrStopped) && !errors.Is(err, ErrClosed) {
 		status, problem = StatusFailed, sentence(err)
+		if signedOut(err) {
+			problem = fmt.Sprintf("%s is not signed in. Open it in a terminal to sign in, then send the message again.", s.agentName())
+		}
 	}
 	s.mu.Lock()
 	if stored == nil {
@@ -634,6 +637,14 @@ func sentence(err error) string {
 		text += "."
 	}
 	return text
+}
+
+// signedOut reports an agent that wants its user to sign in. The protocol has
+// one code for that, which some agents also use for everything else.
+func signedOut(err error) bool {
+	var refused *acp.RPCError
+	return errors.As(err, &refused) && refused.Code == -32000 &&
+		strings.Contains(strings.ToLower(refused.Message), "authenticat")
 }
 
 // stop ends the running turn. The agent is asked first; a process that does
