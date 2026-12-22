@@ -185,6 +185,18 @@ type LegacyCommand struct {
 	Args []string `json:"args,omitempty"`
 }
 
+// Connector describes a program that speaks ACP for an agent which does not do
+// so itself.
+type Connector struct {
+	// Packages are the npm packages that provide the command.
+	Packages []string
+	// CLI is the command of the agent the user has to have, and be signed in
+	// to, for the connector to be of use.
+	CLI string
+	// CLIHint is the command that installs the agent.
+	CLIHint string
+}
+
 // RegistryEntry describes one ACP agent in the discovery catalog.
 type RegistryEntry struct {
 	// ID is the stable agent identifier, matching ProviderCapabilities.ID.
@@ -202,6 +214,10 @@ type RegistryEntry struct {
 	Args []string `json:"args,omitempty"`
 	// InstallHint describes how a user installs the agent CLI.
 	InstallHint string `json:"installHint,omitempty"`
+	// Connector is set when Command is not the agent itself but a separate
+	// program that speaks ACP for it. It never comes from a remote registry:
+	// honeycombd installs its packages.
+	Connector *Connector `json:"-"`
 	// Homepage is the project URL.
 	Homepage string `json:"homepage,omitempty"`
 	// Tags are free form keywords used by Search.
@@ -241,6 +257,11 @@ func (e RegistryEntry) clone() RegistryEntry {
 	}
 	out.Args = append([]string(nil), e.Args...)
 	out.Tags = append([]string(nil), e.Tags...)
+	if e.Connector != nil {
+		connector := *e.Connector
+		connector.Packages = append([]string(nil), e.Connector.Packages...)
+		out.Connector = &connector
+	}
 	return out
 }
 
@@ -780,11 +801,15 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Command:        "claude-agent-acp",
 			LegacyCommands: []LegacyCommand{{Command: "claude-code-acp"}},
 			InstallHint:    "npm install -g @agentclientprotocol/claude-agent-acp",
-			Homepage:       "https://github.com/agentclientprotocol/claude-agent-acp",
-			Tags:           []string{"acp", "coding", "anthropic", "cli"},
-			Category:       RegistryCategoryCore,
-			Featured:       true,
-			Source:         RegistrySourceBuiltin,
+			Connector: &Connector{
+				Packages: []string{"@agentclientprotocol/claude-agent-acp"},
+				CLI:      "claude", CLIHint: "npm install -g @anthropic-ai/claude-code",
+			},
+			Homepage: "https://github.com/agentclientprotocol/claude-agent-acp",
+			Tags:     []string{"acp", "coding", "anthropic", "cli"},
+			Category: RegistryCategoryCore,
+			Featured: true,
+			Source:   RegistrySourceBuiltin,
 		},
 		{
 			ID:          "codex",
@@ -792,11 +817,15 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Description: "OpenAI Codex CLI exposed over ACP by the official codex-acp adapter.",
 			Command:     "codex-acp",
 			InstallHint: "npm install -g @agentclientprotocol/codex-acp",
-			Homepage:    "https://github.com/agentclientprotocol/codex-acp",
-			Tags:        []string{"acp", "coding", "openai", "cli"},
-			Category:    RegistryCategoryCore,
-			Featured:    true,
-			Source:      RegistrySourceBuiltin,
+			Connector: &Connector{
+				Packages: []string{"@agentclientprotocol/codex-acp"},
+				CLI:      "codex", CLIHint: "npm install -g @openai/codex",
+			},
+			Homepage: "https://github.com/agentclientprotocol/codex-acp",
+			Tags:     []string{"acp", "coding", "openai", "cli"},
+			Category: RegistryCategoryCore,
+			Featured: true,
+			Source:   RegistrySourceBuiltin,
 		},
 		{
 			ID:          "omp",
@@ -841,10 +870,14 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Description: "Pi coding agent exposed over ACP by the community pi-acp adapter.",
 			Command:     "pi-acp",
 			InstallHint: "npm install -g @earendil-works/pi-coding-agent pi-acp",
-			Homepage:    "https://github.com/svkozak/pi-acp",
-			Tags:        []string{"acp", "coding", "cli"},
-			Category:    RegistryCategoryCore,
-			Source:      RegistrySourceBuiltin,
+			Connector: &Connector{
+				Packages: []string{"pi-acp"},
+				CLI:      "pi", CLIHint: "npm install -g @earendil-works/pi-coding-agent",
+			},
+			Homepage: "https://github.com/svkozak/pi-acp",
+			Tags:     []string{"acp", "coding", "cli"},
+			Category: RegistryCategoryCore,
+			Source:   RegistrySourceBuiltin,
 		},
 		{
 			ID:          "workbee",

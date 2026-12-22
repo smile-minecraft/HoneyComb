@@ -81,6 +81,9 @@ func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.P
 			caps.Command, caps.Args = command, args
 			return caps, nil
 		}
+		if entry.Connector != nil && d.commandInstalled(entry.Connector.CLI) {
+			return acp.ProviderCapabilities{}, fmt.Errorf("%s is installed, but its connector is missing; install it in Settings, under Agents", caps.DisplayName)
+		}
 		commands := []string{entry.Command}
 		for _, legacy := range entry.LegacyCommands {
 			commands = append(commands, legacy.Command)

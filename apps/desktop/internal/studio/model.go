@@ -47,6 +47,10 @@ type Model struct {
 	paletteQuery *ui.Signal[string]
 	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
 	surfaceMenuOpen *ui.Signal[bool]
+	// sessions has the dialogs that rename and delete a session.
+	sessions sessionDialogs
+	// agentPickerOpen tracks whether the agents of a new conversation show.
+	agentPickerOpen *ui.Signal[bool]
 	// botQuery mirrors the bot search field of the sidebar.
 	botQuery *ui.Signal[string]
 	// files caches the editor and diff buffers of the deck.
@@ -98,6 +102,9 @@ type Model struct {
 	// the window and not in the composer's subtree, so a turn streaming in or a
 	// switch to another stage view and back never rebuilds the field empty.
 	composerDraft *ui.Signal[string]
+	// composerFocus is whether the composer has the keyboard focus, or gets it
+	// as soon as it shows.
+	composerFocus *ui.Signal[bool]
 	// stagePointer is the last pointer position inside the stage canvas, in
 	// canvas coordinates, so a wheel scroll or an arrow key knows which board
 	// column it means.
@@ -165,6 +172,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		paletteOpen:     ui.NewSignal(false),
 		paletteQuery:    ui.NewSignal(""),
 		surfaceMenuOpen: ui.NewSignal(false),
+		agentPickerOpen: ui.NewSignal(false),
+		sessions:        newSessionDialogs(),
 		botQuery:        ui.NewSignal(""),
 		mode:            ModeDemo,
 		live:            &liveState{},
@@ -173,6 +182,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		genuiState:      NewGenUIStateStore(),
 		stream:          newConversationStreamState(),
 		composerDraft:   ui.NewSignal(""),
+		composerFocus:   ui.NewSignal(false),
 		themeImport:     ui.NewSignal(""),
 		settingsTab:     ui.NewSignal(settingsTabAppearance),
 		registry:        newRegistryState(),

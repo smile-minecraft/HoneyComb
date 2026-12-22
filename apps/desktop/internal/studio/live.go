@@ -252,6 +252,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 		}
 	}
 	m.applyProjectData()
+	m.applyAgents(snap)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}
@@ -433,6 +434,12 @@ func (m *Model) sendMessage(text string) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
+		if m.nextAgent().ID == "" {
+			m.restoreDraft(text)
+			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
+			m.openAgentSetup()
+			return
+		}
 		m.createSessionWith(text)
 		return
 	}

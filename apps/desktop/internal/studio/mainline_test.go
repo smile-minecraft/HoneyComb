@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,8 @@ type agentStub struct {
 	run    daemonlink.SessionRun
 	calls  []string
 	refuse string
+	// agents are the ones the window can choose from.
+	agents []daemonlink.ACPAgent
 }
 
 func (a *agentStub) set(run daemonlink.SessionRun) {
@@ -59,6 +62,20 @@ func (a *agentStub) answer(method string, params map[string]string) (result any,
 	defer a.mu.Unlock()
 	id := params["sessionId"]
 	switch method {
+	case daemonlink.MethodACPList:
+		return slices.Clone(a.agents), "", true
+	case daemonlink.MethodACPInstall:
+		a.calls = append(a.calls, "install "+params["id"])
+		for i := range a.agents {
+			if a.agents[i].ID == params["id"] {
+				a.agents[i].Installing = true
+			}
+		}
+	case daemonlink.MethodSessionCreate:
+		// The daemon has no agent, so the choice is noted and goes no further.
+		a.calls = append(a.calls, "create with "+params["agent"])
+		delete(params, "agent")
+		return nil, "", false
 	case daemonlink.MethodSessionState:
 		run := a.run
 		run.SessionID = id
@@ -111,6 +128,9 @@ func (a *agentStub) front(t *testing.T, socket string) *daemonlink.Link {
 				_ = json.NewEncoder(w).Encode(answer)
 				return
 			}
+			if request.Method == daemonlink.MethodSessionCreate {
+				body, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 		}
@@ -157,7 +177,9 @@ func openAgentWindow(t *testing.T, stub *agentStub) (*Model, *ui.Tester, string)
 }
 
 func TestAddProjectOpensItWithAnEmptyConversation(t *testing.T) {
-	_, link, _, _, _ := startSeededDaemon(t, false)
+	daemon, _, _, _, _ := startSeededDaemon(t, false)
+	stub := &agentStub{agents: []daemonlink.ACPAgent{{ID: "claude", DisplayName: "Claude Code", Installed: true}}}
+	link := stub.front(t, daemon.Socket)
 	root := filepath.Join(t.TempDir(), "garden")
 	if err := os.MkdirAll(root, 0o750); err != nil {
 		t.Fatal(err)
@@ -198,6 +220,9 @@ func TestAddProjectOpensItWithAnEmptyConversation(t *testing.T) {
 	}, "the first message is stored in a session of its own")
 	if session, ok := model.selectedSession(); !ok || session.Title != "Plant three roses" {
 		t.Errorf("selected session = %+v, want it named after the first message", session)
+	}
+	if !stub.called("create with claude") {
+		t.Errorf("calls = %v, want the session with the agent that is ready", stub.calls)
 	}
 }
 

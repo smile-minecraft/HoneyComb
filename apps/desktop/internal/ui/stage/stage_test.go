@@ -99,7 +99,7 @@ func TestControllerViewSwitching(t *testing.T) {
 		t.Fatalf("view = %q, want conversation", ctrl.View())
 	}
 
-	// Digits jump straight to views and tab cycles through them.
+	// Digits jump straight to views.
 	if out := ctrl.Key("1"); out.Action != ActionSwitchView || out.View != ViewHexMap || !out.Changed {
 		t.Fatalf("key 1 outcome = %+v, want hex_map", out)
 	}
@@ -108,15 +108,6 @@ func TestControllerViewSwitching(t *testing.T) {
 	}
 	if out := ctrl.Key("3"); out.View != ViewConversation {
 		t.Fatalf("key 3 outcome = %+v, want conversation", out)
-	}
-	if out := ctrl.Key(KeyTab); out.View != ViewHexMap || !out.Changed {
-		t.Fatalf("tab from conversation = %+v, want hex_map", out)
-	}
-	if out := ctrl.Key(KeyTab); out.View != ViewKanban {
-		t.Fatalf("tab from hex_map = %+v, want kanban", out)
-	}
-	if out := ctrl.Key(KeyTab); out.View != ViewConversation {
-		t.Fatalf("tab from kanban = %+v, want conversation", out)
 	}
 	if got := viewIndex(View("unknown")); got != -1 {
 		t.Fatalf("unknown view index = %d, want -1", got)

@@ -15,7 +15,8 @@ import (
 )
 
 // eventACPChanged is published whenever a custom ACP agent joins or leaves the
-// daemon, so a shell refetches the agent list.
+// daemon and whenever a connector is installed, so a shell refetches the agent
+// list.
 const eventACPChanged = "acp.changed"
 
 // ACP change actions reported on the event stream.
@@ -84,6 +85,7 @@ func (d *Daemon) registerACPMethods() error {
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodACPRegister: d.handleACPRegister,
 		client.MethodACPRemove:   d.handleACPRemove,
+		client.MethodACPInstall:  d.handleACPInstall,
 	}
 	for name, handler := range reads {
 		if err := d.local.RegisterMethod(name, handler); err != nil {
@@ -113,7 +115,7 @@ func (d *Daemon) handleACPList(_ context.Context, _ json.RawMessage) (any, error
 	entries := state.registry.Entries()
 	out := make([]client.ACPAgentInfo, 0, len(entries))
 	for _, entry := range entries {
-		out = append(out, acpAgentInfo(state, entry))
+		out = append(out, d.acpAgentInfo(state, entry))
 	}
 	return out, nil
 }
@@ -140,7 +142,7 @@ func (d *Daemon) handleACPRegistrySearch(_ context.Context, params json.RawMessa
 	})
 	out := make([]client.ACPAgentInfo, 0, len(entries))
 	for _, entry := range entries {
-		out = append(out, acpAgentInfo(state, entry))
+		out = append(out, d.acpAgentInfo(state, entry))
 	}
 	return out, nil
 }
@@ -186,7 +188,7 @@ func (d *Daemon) handleACPRegister(_ context.Context, params json.RawMessage) (a
 		return nil, internalError(err)
 	}
 	_, _, entry.Installed = entry.ResolveCommand(d.lookPath)
-	info := acpAgentInfo(state, entry)
+	info := d.acpAgentInfo(state, entry)
 	d.publish(eventACPChanged, acpChangeEvent{Action: acpActionRegistered, ID: entry.ID, Agent: &info})
 	return info, nil
 }
@@ -243,7 +245,7 @@ func (d *Daemon) acpState() (*acpState, error) {
 // acpAgentInfo builds the read model of one catalog entry. The capability flags
 // come from the provider matrix, so an agent the matrix cannot declare reports
 // no capabilities instead of guessed ones.
-func acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.ACPAgentInfo {
+func (d *Daemon) acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.ACPAgentInfo {
 	_, standard := state.standard[entry.ID]
 	info := client.ACPAgentInfo{
 		ID:          entry.ID,
@@ -266,6 +268,9 @@ func acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.ACPAgentInfo 
 		info.SupportsDynamicMCP = caps.SupportsDynamicMCP
 		info.SupportsModelSelection = caps.SupportsModelSelection
 		info.SupportsThoughtLevel = caps.SupportsThoughtLevel
+	}
+	if entry.Connector != nil {
+		d.connectorInfo(&info, *entry.Connector)
 	}
 	return info
 }

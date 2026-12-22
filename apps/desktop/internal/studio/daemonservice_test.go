@@ -92,7 +92,7 @@ func TestStandaloneStartOffersTheWizardOnce(t *testing.T) {
 	}
 	tt := ui.NewTesterWith(model.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
 	t.Cleanup(tt.Close)
-	if !tt.HasText("Service: Offline") {
+	if !tt.HasText("Background service: Offline") {
 		t.Fatalf("the wizard does not report the offline daemon: %q", tt.Texts())
 	}
 	press(t, tt, "Skip the setup wizard")

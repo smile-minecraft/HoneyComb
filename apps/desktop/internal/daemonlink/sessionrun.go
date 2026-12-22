@@ -10,6 +10,8 @@ import (
 const (
 	MethodSessionState             = "session.state"
 	MethodSessionCancel            = "session.cancel"
+	MethodSessionRename            = "session.rename"
+	MethodSessionDelete            = "session.delete"
 	MethodSessionPermissionRespond = "session.permission.respond"
 )
 
@@ -85,11 +87,22 @@ func (l *Link) RegisterProject(ctx context.Context, name, root string) (Project,
 	return out, err
 }
 
-// CreateSession opens an agent session in a project.
-func (l *Link) CreateSession(ctx context.Context, projectID, title string) (Session, error) {
+// CreateSession opens a session with one agent in a project.
+func (l *Link) CreateSession(ctx context.Context, projectID, title, agent string) (Session, error) {
 	var out Session
-	err := l.Call(ctx, MethodSessionCreate, map[string]string{"projectId": projectID, "title": title}, &out)
+	err := l.Call(ctx, MethodSessionCreate, map[string]string{"projectId": projectID, "title": title, "agent": agent}, &out)
 	return out, err
+}
+
+// RenameSession gives a session another title.
+func (l *Link) RenameSession(ctx context.Context, sessionID, title string) error {
+	return l.Call(ctx, MethodSessionRename, map[string]string{"sessionId": sessionID, "title": title}, nil)
+}
+
+// DeleteSession stops the agent of a session and removes the session with its
+// messages. The files of the project stay as they are.
+func (l *Link) DeleteSession(ctx context.Context, sessionID string) error {
+	return l.Call(ctx, MethodSessionDelete, map[string]string{"sessionId": sessionID}, nil)
 }
 
 // SessionRun reads what the agent of one session is doing.
