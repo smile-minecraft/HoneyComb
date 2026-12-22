@@ -464,31 +464,34 @@ if [ "$UPDATE" -eq 1 ]; then
   done
 fi
 
+# A package that fails a check leaves nothing behind that could be released.
+discard() {
+  rm -rf "$FINAL_APP" "$FINAL_DMG"
+  rm -f "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".tar.gz "$OUT_DIR"/*.delta
+  die "$1"
+}
+
 note "Verifying app signature"
 if ! codesign --verify --deep --strict --verbose=2 "$FINAL_APP"; then
-  rm -rf "$FINAL_APP" "$FINAL_DMG"
-  die "codesign --verify --deep --strict failed for $FINAL_APP"
+  discard "codesign --verify --deep --strict failed for $FINAL_APP"
 fi
 for helper in honeycombd hc hivework workbee; do
   if ! codesign --verify --strict "$FINAL_APP/Contents/Resources/bin/$helper"; then
-    rm -rf "$FINAL_APP" "$FINAL_DMG"
-    die "the signature of $helper is not valid"
+    discard "the signature of $helper is not valid"
   fi
   # Not a pipe into grep -q: that ends codesign early, which pipefail reports.
   signature="$(codesign --display --verbose=2 "$FINAL_APP/Contents/Resources/bin/$helper" 2>&1)"
   if [ "$ADHOC" -eq 0 ] && [[ "$signature" != *"flags="*"(runtime)"* ]]; then
-    rm -rf "$FINAL_APP" "$FINAL_DMG"
-    die "$helper is signed without the hardened runtime that notarization needs"
+    discard "$helper is signed without the hardened runtime that notarization needs"
   fi
 done
 note "Verifying disk image signature"
 if ! codesign --verify --deep --strict --verbose=2 "$FINAL_DMG"; then
-  rm -rf "$FINAL_APP" "$FINAL_DMG"
-  die "codesign --verify --deep --strict failed for $FINAL_DMG"
+  discard "codesign --verify --deep --strict failed for $FINAL_DMG"
 fi
 if [ "$NOTARIZE" -eq 1 ]; then
-  xcrun stapler validate "$FINAL_APP" >/dev/null || die "stapler validation failed for the app"
-  xcrun stapler validate "$FINAL_DMG" >/dev/null || die "stapler validation failed for the disk image"
+  xcrun stapler validate "$FINAL_APP" >/dev/null || discard "stapler validation failed for the app"
+  xcrun stapler validate "$FINAL_DMG" >/dev/null || discard "stapler validation failed for the disk image"
   note "Notarization: tickets validated for app and dmg"
 fi
 

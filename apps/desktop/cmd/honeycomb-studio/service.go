@@ -68,27 +68,14 @@ func stopManagedDaemon(address app.Endpoint) error {
 	}
 }
 
-// replaceOutdatedDaemon ends a daemon that another version of Studio left
-// behind, so the packaged one of this version can take over. It reports whether
-// it did. Only a packaged Studio does so: its daemon has the same version.
-func replaceOutdatedDaemon(link *daemonlink.Link) bool {
+// packagedVersion is the version of the daemon that belongs to a packaged
+// Studio, and empty for one that runs from a build of its own.
+func packagedVersion() string {
 	exe, err := os.Executable()
 	if err != nil || packagedHoneycombd(filepath.Dir(exe)) == "" {
-		return false
+		return ""
 	}
-	own, health, ok := managedDaemon(link.Address())
-	if !ok {
-		return false
-	}
-	_ = own.Close()
-	if health.Version == studioVersion() {
-		return false
-	}
-	if err := stopManagedDaemon(link.Address()); err != nil {
-		fmt.Fprintf(os.Stderr, "honeycomb-studio: %v\n", err)
-		return false
-	}
-	return true
+	return studioVersion()
 }
 
 // endDaemonOnQuit makes quitting end the daemon Studio started. While an agent

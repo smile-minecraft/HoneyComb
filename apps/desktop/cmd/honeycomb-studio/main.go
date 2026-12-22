@@ -77,6 +77,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "HoneyComb Studio %s\n", studioVersion())
 		return 0
 	}
+	if opts.sharesDefaults() && !mygo.App.RequestSingleInstanceLock() {
+		// The Studio that runs comes to the front instead: two of them would
+		// end the daemon under each other.
+		return 0
+	}
 	model, err := newModel(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycomb-studio: %v\n", err)
@@ -100,6 +105,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// sharesDefaults reports whether the options lead to the window and the daemon
+// that every plain start of Studio leads to.
+func (o options) sharesDefaults() bool {
+	return o.render == "" && o.dataDir == "" && o.socket == "" && !o.demo
 }
 
 // parseFlags reads the command line.
@@ -147,7 +158,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 // clean empty workspace; -demo is the only way to open the sample workspace.
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
-	starter := &daemonStarter{dataDir: dataDir}
+	starter := &daemonStarter{dataDir: dataDir, version: packagedVersion()}
 	link, demoReason := prepareDaemon(opts, starter)
 	config, notice := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
@@ -278,9 +289,10 @@ func prepareDaemon(opts options, starter *daemonStarter) (*daemonlink.Link, stri
 		return nil, "demo mode requested"
 	}
 	if link, reason := discoverDaemon(opts); link != nil {
-		if opts.render != "" || opts.socket != "" || !replaceOutdatedDaemon(link) {
+		if opts.render != "" || opts.socket != "" || !starter.outdated(link) {
 			return link, ""
 		}
+		// The starter replaces it, and may go on doing so in the open window.
 		_ = link.Close()
 	} else if opts.render != "" || opts.socket != "" {
 		return nil, reason
@@ -368,7 +380,7 @@ func probeDaemonSocket(sock string, timeout time.Duration) (*daemonlink.Link, st
 		if err != nil {
 			return nil, fmt.Sprintf("honeycombd at %s unavailable: %v", sock, err)
 		}
-		return nil, fmt.Sprintf("honeycombd at %s is not healthy", sock)
+		return nil, fmt.Sprintf("honeycombd at %s is starting or ending", sock)
 	}
 	return link, ""
 }
@@ -411,6 +423,11 @@ func openWindow(model *studio.Model, opts options) error {
 	// earlier run that starts the app is not lost.
 	mygo.App.OnNotificationClick(func(id string) {
 		model.OpenNotification(id)
+		if desk != nil {
+			desk.show()
+		}
+	})
+	mygo.App.OnSecondInstance(func([]string, string) {
 		if desk != nil {
 			desk.show()
 		}

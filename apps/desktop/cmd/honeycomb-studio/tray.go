@@ -121,25 +121,21 @@ func (w *studioWindow) quit() {
 	mygo.App.Quit()
 }
 
-// refreshStatus keeps the menu bar daemon entry in step with the window.
+// refreshStatus keeps the menu bar daemon entry in step with the window. The
+// model belongs to the main thread, so it is read there.
 func (w *studioWindow) refreshStatus() {
 	ticker := time.NewTicker(trayRefreshInterval)
 	defer ticker.Stop()
-	last := w.model.ServiceState()
+	last := ""
 	for {
 		select {
 		case <-w.stop:
 			return
 		case <-ticker.C:
-			state := w.model.ServiceState()
-			if state == last {
-				continue
-			}
-			last = state
-			label := daemonMenuLabel(state)
 			mygo.RunOnMain(func() {
-				if w.status != nil {
-					w.status.SetLabel(label)
+				if state := w.model.ServiceState(); state != last && w.status != nil {
+					last = state
+					w.status.SetLabel(daemonMenuLabel(state))
 				}
 			})
 		}

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
@@ -37,6 +38,8 @@ const (
 	// daemonRestartPeriod is how long a daemon that ends at once is started
 	// again.
 	daemonRestartPeriod = 5 * time.Second
+	// daemonRestartPause is the least time between two starts.
+	daemonRestartPause = 500 * time.Millisecond
 	// daemonPollInterval is the pause between two looks for a daemon.
 	daemonPollInterval = 100 * time.Millisecond
 )
@@ -162,6 +165,9 @@ func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 // it started, so that asking again waits for that one.
 type daemonStarter struct {
 	dataDir string
+	// version is the one the daemon has to have; empty takes any. A daemon of
+	// another version that an earlier Studio left behind is replaced.
+	version string
 	// mu lets one attempt run at a time and guards the fields below.
 	mu sync.Mutex
 	// ended closes when the started daemon ends; nil before the first start.
@@ -171,17 +177,26 @@ type daemonStarter struct {
 // connect returns a link to the daemon, starting one when none answers, and
 // waits for it until ctx is done. A daemon that gives up right away is started
 // again for a while: the one before it may still hold the data directory on its
-// way out.
+// way out. One that still answers on its way out is waited for.
 func (d *daemonStarter) connect(ctx context.Context) (*daemonlink.Link, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	began := time.Now()
+	began, started := time.Now(), time.Time{}
 	for {
 		link, reason := discoverDaemon(options{dataDir: d.dataDir})
 		if link != nil {
-			return link, nil
+			if d.running() || !d.outdated(link) {
+				return link, nil
+			}
+			reason = "another version is still ending"
+			askToEnd(link)
+			_ = link.Close()
 		}
 		switch {
+		case daemonAnswers(d.dataDir):
+			// It is ending, or starting: either way another one can not run.
+			began = time.Now()
+		case time.Since(started) < daemonRestartPause:
 		case d.ended == nil || (isClosed(d.ended) && time.Since(began) < daemonRestartPeriod):
 			binary := findHoneycombd()
 			if binary == "" {
@@ -191,7 +206,7 @@ func (d *daemonStarter) connect(ctx context.Context) (*daemonlink.Link, error) {
 			if err != nil {
 				return nil, err
 			}
-			d.ended = ended
+			d.ended, started = ended, time.Now()
 		case isClosed(d.ended):
 			return nil, fmt.Errorf("honeycombd ended right after it started. Its log is %s", daemonLogPath(d.dataDir))
 		}
@@ -201,6 +216,45 @@ func (d *daemonStarter) connect(ctx context.Context) (*daemonlink.Link, error) {
 		case <-time.After(daemonPollInterval):
 		}
 	}
+}
+
+// running reports whether the daemon this starter started still runs.
+func (d *daemonStarter) running() bool { return d.ended != nil && !isClosed(d.ended) }
+
+// outdated reports whether a Studio of another version started the daemon.
+func (d *daemonStarter) outdated(link *daemonlink.Link) bool {
+	if d.version == "" {
+		return false
+	}
+	own, health, ok := managedDaemon(link.Address())
+	if !ok {
+		return false
+	}
+	_ = own.Close()
+	return health.Version != d.version
+}
+
+// askToEnd asks a daemon to end and does not wait for it.
+func askToEnd(link *daemonlink.Link) {
+	ctx, cancel := context.WithTimeout(context.Background(), autoProbeTimeout)
+	defer cancel()
+	if err := link.Shutdown(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "honeycomb-studio: stop honeycombd: %v\n", err)
+	}
+}
+
+// daemonAnswers reports whether a daemon is on the socket of the data
+// directory, in whatever state.
+func daemonAnswers(dataDir string) bool {
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: filepath.Join(dataDir, "honeycombd.sock")}, autoProbeTimeout)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = link.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), autoProbeTimeout)
+	defer cancel()
+	_, err = link.Health(ctx)
+	return err == nil
 }
 
 func isClosed(ch <-chan struct{}) bool {

@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,7 +203,98 @@ func TestDaemonThatKeepsEndingIsGivenUp(t *testing.T) {
 	if ctx.Err() != nil || !strings.Contains(err.Error(), "ended right after") {
 		t.Errorf("error %q, want one that says the daemon ended, before the time is up", err)
 	}
-	if got := countStarts(t, starts); got < 2 {
-		t.Errorf("the daemon was started %d times, want another try", got)
+	if got, most := countStarts(t, starts), int(daemonRestartPeriod/daemonRestartPause)+1; got < 2 || got > most {
+		t.Errorf("the daemon was started %d times, want a few tries, at most %d", got, most)
+	}
+}
+
+// leavingDaemon plays the daemon an earlier Studio of another version left in
+// dir. Asked to end, it goes on answering for a while, as one does that waits
+// for its agents.
+func leavingDaemon(t *testing.T, dir string, takes time.Duration) (ended <-chan struct{}) {
+	t.Helper()
+	listener, err := net.Listen("unix", filepath.Join(dir, "honeycombd.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked sync.Once
+	var leaving atomic.Bool
+	gone := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		if request.Method == daemonlink.MethodSystemShutdown {
+			leaving.Store(true)
+			asked.Do(func() {
+				time.AfterFunc(takes, func() {
+					_ = listener.Close()
+					close(gone)
+				})
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": map[string]any{
+			"ok": !leaving.Load(), "managed": true, "version": "0.0.1",
+		}})
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return gone
+}
+
+// TestAnUpdateReplacesADaemonThatTakesLongToEnd covers the restart after an
+// update while the daemon of the old version is still busy ending.
+func TestAnUpdateReplacesADaemonThatTakesLongToEnd(t *testing.T) {
+	starts := scriptDaemon(t, `exec HONEYCOMBD "$@"`)
+	dir := shortDir(t)
+	gone := leavingDaemon(t, dir, 2*time.Second)
+	starter := &daemonStarter{dataDir: dir, version: "0.0.2"}
+
+	// The window does not wait that long to open, and opens without a daemon
+	// rather than with the old one.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if link, err := starter.connect(ctx); err == nil {
+		_ = link.Close()
+		t.Fatal("the window opens with the daemon that is ending")
+	}
+	if _, err := os.Stat(starts); err == nil {
+		t.Error("a second daemon was started next to the old one")
+	}
+
+	link, err := starter.connect(daemontest.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stopManagedDaemon(link.Address())
+		_ = link.Close()
+	})
+	select {
+	case <-gone:
+	default:
+		t.Error("the old daemon still runs")
+	}
+	health, err := link.Health(daemontest.Context(t))
+	if err != nil || health.Version == "0.0.1" {
+		t.Errorf("health = %+v, %v, want the new daemon", health, err)
+	}
+	if got := countStarts(t, starts); got != 1 {
+		t.Errorf("the daemon was started %d times, want once", got)
+	}
+}
+
+func TestOnlyPlainStartsShareOneWindow(t *testing.T) {
+	if !(options{view: "kanban"}).sharesDefaults() {
+		t.Error("a second Studio could open on the same daemon")
+	}
+	for name, opts := range map[string]options{
+		"render": {render: "x.png"}, "data-dir": {dataDir: "x"}, "socket": {socket: "x"}, "demo": {demo: true},
+	} {
+		if opts.sharesDefaults() {
+			t.Errorf("-%s waits for the ordinary window", name)
+		}
 	}
 }
