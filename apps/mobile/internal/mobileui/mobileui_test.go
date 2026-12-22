@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/session"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -503,7 +504,7 @@ func pairingView(t *testing.T, connect func(PairRequest) error) (*Model, *ui.Tes
 		t.Fatal(err)
 	}
 	ctl := app.NewController(theme, nil)
-	model, err := NewModel(ctl, Options{Connect: connect})
+	model, err := NewModel(ctl, Options{Connect: connect, Async: func(fn func()) { fn() }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -664,6 +665,88 @@ func TestPairingSheetShowsFallbackForHostFailure(t *testing.T) {
 	}
 	if textsContain(tt, "broker failed") || textsContain(tt, "pair-code-4f21") {
 		t.Fatalf("host error text reached the screen; texts %q", tt.Texts())
+	}
+}
+
+func TestPairingRunsInBackgroundAndKeepsFieldsOnFailure(t *testing.T) {
+	const (
+		endpoint = "https://broker.example"
+		code     = "pair-code-4f21"
+		device   = "My Phone"
+	)
+	theme, err := DefaultTheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := app.NewController(theme, nil)
+	var queue []func()
+	var got []PairRequest
+	model, err := NewModel(ctl, Options{
+		Connect: func(req PairRequest) error {
+			got = append(got, req)
+			return remote.ErrTooManyAttempts
+		},
+		Async: func(fn func()) { queue = append(queue, fn) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(model.View, phoneWidth, phoneHeight)
+	t.Cleanup(tt.Close)
+	if err := tt.Click("Pair with broker"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	fillPairingField(t, tt, PairEndpointLabel, endpoint)
+	fillPairingField(t, tt, PairCodeLabel, code)
+	fillPairingField(t, tt, PairDeviceLabel, device)
+
+	if err := tt.Click("Connect to broker"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(50 * time.Millisecond)
+	if len(got) != 0 {
+		t.Fatalf("Connect ran on the UI thread: got %+v", got)
+	}
+	if len(queue) != 1 {
+		t.Fatalf("queued work = %d, want 1", len(queue))
+	}
+	if !tt.HasText("Pairing...") {
+		t.Fatalf("Pairing... not shown; texts %q", tt.Texts())
+	}
+	if model.pair.code.Peek() != "" {
+		t.Fatal("the pairing code stayed in its field while pairing")
+	}
+	if textsContain(tt, code) {
+		t.Fatalf("the pairing code is shown on screen; texts %q", tt.Texts())
+	}
+	// A second tap while the first pairing is in flight must not start another.
+	if err := tt.Click("Pairing..."); err == nil {
+		tt.Advance(50 * time.Millisecond)
+	}
+	if len(queue) != 1 || len(got) != 0 {
+		t.Fatalf("a second tap queued work: queue=%d got=%d", len(queue), len(got))
+	}
+
+	queue[0]()
+	tt.Advance(time.Second)
+	if len(got) != 1 || got[0] != (PairRequest{Endpoint: endpoint, Code: code, DeviceName: device}) {
+		t.Fatalf("host received %+v", got)
+	}
+	if !tt.HasText(PairTooManyAttemptsNotice) {
+		t.Fatalf("lockout notice not shown; texts %q", tt.Texts())
+	}
+	if model.pair.endpoint.Peek() != endpoint || model.pair.deviceName.Peek() != device {
+		t.Fatalf("fields after a failed pairing = %q / %q, want them kept", model.pair.endpoint.Peek(), model.pair.deviceName.Peek())
+	}
+	if model.pair.code.Peek() != "" {
+		t.Fatal("the pairing code stayed in its field after a failed pairing")
+	}
+	if model.pair.busy.Peek() {
+		t.Fatal("the pair button stayed busy after the attempt finished")
+	}
+	if !tt.HasText("Connect to broker") {
+		t.Fatalf("the pair button did not return to Connect; texts %q", tt.Texts())
 	}
 }
 

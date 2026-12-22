@@ -733,6 +733,158 @@ func TestStaleSnapshotOfAPreviousBootIsDropped(t *testing.T) {
 	}
 }
 
+// TestRefreshFillsTheBotList proves Refresh reads bot.list and applies the bots
+// the broker serves to the Bots tab, including their adapters and online state.
+func TestRefreshFillsTheBotList(t *testing.T) {
+	gw := newGateway(t)
+	gw.setBots(
+		client.BotInfo{ID: "bot-discord", Domain: "discord", Title: "Discord", Adapters: []string{"discord"}, Online: true},
+		client.BotInfo{ID: "bot-slack", Domain: "slack", Title: "Slack", Adapters: []string{"slack", "webhook"}, Online: false},
+	)
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	bots := controller.Bots().Bots()
+	if len(bots) != 2 {
+		t.Fatalf("bots = %+v, want two", bots)
+	}
+	if bots[0].ID != "bot-discord" || bots[0].Kind != app.BotKindDomain || bots[0].Name != "Discord" || bots[0].DomainID != "discord" || bots[0].Role != "discord" || bots[0].Status != app.BotStatusOnline {
+		t.Fatalf("first bot = %+v", bots[0])
+	}
+	if bots[1].ID != "bot-slack" || bots[1].Role != "slack, webhook" || bots[1].Status != app.BotStatusOffline {
+		t.Fatalf("second bot = %+v", bots[1])
+	}
+	rows := controller.Bots().Rows()
+	if len(rows) != 2 || rows[0].Bot.Name != "Discord" {
+		t.Fatalf("bot rows = %+v", rows)
+	}
+
+	gw.setBots()
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() after removing the bots error = %v", err)
+	}
+	if got := controller.Bots().Bots(); len(got) != 0 {
+		t.Fatalf("bots after an empty list = %+v, want none", got)
+	}
+}
+
+// TestStreamDropShowsReconnectingAndRefetchesOnReconnect proves a dropped event
+// stream reports the drop before the retry loop gives up, and that the stream
+// coming back refetches every read model before reporting the reconnect.
+func TestStreamDropShowsReconnectingAndRefetchesOnReconnect(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	rec := &recorder{}
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), rec.hooks())
+	runSession(t, sess)
+	waitFor(t, "the first connection", func() bool {
+		return rec.connectedCount() == 1
+	})
+
+	gw.setSessions(testSession("session-a", "Roses"), testSession("session-b", "Tulips"))
+	gw.disconnect()
+	waitFor(t, "the drop to be reported", func() bool {
+		return rec.reconnectingCount() == 1
+	})
+	waitFor(t, "the reconnect and its full refetch", func() bool {
+		return rec.reconnectedCount() == 1 && len(controller.Agent().Sessions()) == 2
+	})
+	if got := rec.connectedCount(); got != 1 {
+		t.Fatalf("OnConnected ran %d times, want once per Run", got)
+	}
+	if got := rec.disconnectedCount(); got != 0 {
+		t.Fatalf("OnDisconnected ran %d times during a reconnect, want none", got)
+	}
+}
+
+// TestAFailedRefetchAfterAReconnectIsTriedAgain covers a stream that comes back
+// to a broker that can not answer yet. Without another try the screen would say
+// that it reconnects until the stream drops once more.
+func TestAFailedRefetchAfterAReconnectIsTriedAgain(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	rec := &recorder{}
+	sess, _ := openSession(t, gw, gw.config(memoryTokens(), "123456"), rec.hooks())
+	runSession(t, sess)
+	waitFor(t, "the first connection", func() bool {
+		return rec.connectedCount() == 1
+	})
+
+	gw.failRPC(client.MethodSessionList, client.CodeInternalError)
+	gw.disconnect()
+	waitFor(t, "the refetch to fail more than once", func() bool {
+		return rec.applyErrorCount() >= 2
+	})
+	if got := rec.reconnectedCount(); got != 0 {
+		t.Fatalf("OnReconnected ran %d times before a refetch succeeded", got)
+	}
+	gw.clearFailure()
+	waitFor(t, "the reconnect after the broker recovered", func() bool {
+		return rec.reconnectedCount() == 1
+	})
+}
+
+// TestRetryNowSkipsTheBackoff proves a foreground resume does not wait out a
+// long reconnect delay: the stream dials again as soon as RetryNow is called.
+func TestRetryNowSkipsTheBackoff(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	cfg := gw.config(memoryTokens(), "123456")
+	cfg.Reconnect = client.ReconnectPolicy{MinDelay: time.Hour, MaxDelay: time.Hour}
+	rec := &recorder{}
+	sess, _ := openSession(t, gw, cfg, rec.hooks())
+	runSession(t, sess)
+	waitFor(t, "the first connection", func() bool {
+		return rec.connectedCount() == 1
+	})
+
+	gw.disconnect()
+	waitFor(t, "the drop to be reported", func() bool {
+		return rec.reconnectingCount() == 1
+	})
+	sess.RetryNow()
+	waitFor(t, "the reconnect after RetryNow", func() bool {
+		return rec.reconnectedCount() == 1
+	})
+}
+
+// TestRefusedCredentialStaysNeedsPairing proves a credential the broker refuses
+// is reported through OnUnauthorized and the end of the Run does not overwrite
+// that state with a plain disconnect.
+func TestRefusedCredentialStaysNeedsPairing(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	rec := &recorder{}
+	sess, _ := openSession(t, gw, gw.config(memoryTokens(), "123456"), rec.hooks())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(ctx) }()
+	waitFor(t, "the first connection", func() bool {
+		return rec.connectedCount() == 1
+	})
+
+	gw.mu.Lock()
+	gw.refuse = true
+	gw.mu.Unlock()
+	gw.disconnect()
+	waitFor(t, "the refused credential", func() bool {
+		return rec.unauthorizedCount() == 1
+	})
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNeedsPairing) {
+			t.Fatalf("Run() error = %v, want %v", err, ErrNeedsPairing)
+		}
+	case <-time.After(testTimeout):
+		t.Fatal("Run() did not return after the refused credential")
+	}
+	if got := rec.disconnectedCount(); got != 0 {
+		t.Fatalf("OnDisconnected ran %d times after a refused credential, want none", got)
+	}
+}
+
 // TestNextDelayDoublesUpToTheCap documents the backoff the session applies to a
 // broker it cannot subscribe to.
 func TestNextDelayDoublesUpToTheCap(t *testing.T) {
