@@ -24,7 +24,9 @@ type studioWindow struct {
 	tray     *mygo.Tray
 	status   *mygo.MenuItem
 	quitting atomic.Bool
-	stop     chan struct{}
+	// agreed is set once the user agreed to stop working agents.
+	agreed bool
+	stop   chan struct{}
 }
 
 // newStudioWindow pairs a window with its model.
@@ -51,7 +53,14 @@ func (w *studioWindow) install() error {
 		return err
 	}
 	w.window.OnClose(func(e *mygo.CloseEvent) {
-		if e.Quitting || !w.hidesOnClose(w.quitting.Load(), w.model.Shell().Settings().BackgroundRun()) {
+		if e.Quitting {
+			return
+		}
+		if !w.hidesOnClose(w.quitting.Load(), w.model.Shell().Settings().BackgroundRun()) {
+			// Without background running, closing the window ends the app.
+			if !w.mayQuit() {
+				e.PreventDefault()
+			}
 			return
 		}
 		e.PreventDefault()
@@ -105,39 +114,28 @@ func (w *studioWindow) show() {
 	})
 }
 
-// quit ends the app for real: the close handler lets the window go and the
-// model, the shell and the daemon link shut down.
+// quit ends the app for real: the close handler lets the window go, and closing
+// the window closes the model and the shell.
 func (w *studioWindow) quit() {
-	if !w.quitting.CompareAndSwap(false, true) {
-		return
-	}
-	close(w.stop)
-	mygo.RunOnMain(func() {
-		w.model.Close()
-		_ = w.model.Shell().Shutdown()
-		mygo.App.Quit()
-	})
+	w.quitting.Store(true)
+	mygo.App.Quit()
 }
 
-// refreshStatus keeps the menu bar daemon entry in step with the window.
+// refreshStatus keeps the menu bar daemon entry in step with the window. The
+// model belongs to the main thread, so it is read there.
 func (w *studioWindow) refreshStatus() {
 	ticker := time.NewTicker(trayRefreshInterval)
 	defer ticker.Stop()
-	last := w.model.ServiceState()
+	last := ""
 	for {
 		select {
 		case <-w.stop:
 			return
 		case <-ticker.C:
-			state := w.model.ServiceState()
-			if state == last {
-				continue
-			}
-			last = state
-			label := daemonMenuLabel(state)
 			mygo.RunOnMain(func() {
-				if w.status != nil {
-					w.status.SetLabel(label)
+				if state := w.model.ServiceState(); state != last && w.status != nil {
+					last = state
+					w.status.SetLabel(daemonMenuLabel(state))
 				}
 			})
 		}

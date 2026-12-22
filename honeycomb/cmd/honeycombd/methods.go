@@ -40,6 +40,8 @@ type healthResult struct {
 	// BootID names the daemon boot the answer came from, so a reconnecting
 	// client learns whether its event cursor is still comparable.
 	BootID string `json:"bootId,omitempty"`
+	// Managed tells that a desktop shell looks after this daemon.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // pairingCodeResult is the answer of pairing.create.
@@ -76,6 +78,7 @@ type pluginListResult struct {
 func (d *Daemon) registerMethods() error {
 	local := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
+		client.MethodSystemShutdown:         d.handleShutdown,
 		client.MethodNotificationBadgeState: d.handleBadgeState,
 		client.MethodNotificationsMarkRead:  d.handleMarkRead,
 		client.MethodWorkList:               d.handleWorkList,
@@ -135,6 +138,7 @@ func (d *Daemon) handleHealth(_ context.Context, _ json.RawMessage) (any, error)
 		Version:         d.cfg.Version,
 		ListenAddr:      d.SocketPath(),
 		BootID:          d.events.BootID(),
+		Managed:         d.cfg.Managed,
 	}
 	if !started.IsZero() {
 		out.Status = "ok"
@@ -147,6 +151,14 @@ func (d *Daemon) handleHealth(_ context.Context, _ json.RawMessage) (any, error)
 		out.ListenAddr = d.SocketPath() + "," + addr
 	}
 	return out, nil
+}
+
+// handleShutdown answers system.shutdown. The answer leaves before the daemon
+// does: closing waits for the requests that run.
+func (d *Daemon) handleShutdown(_ context.Context, _ json.RawMessage) (any, error) {
+	d.logger.Info("daemon asked to stop")
+	d.stopOnce.Do(func() { close(d.stopAsked) })
+	return map[string]bool{"ok": true}, nil
 }
 
 // handleBadgeState answers notifications.badge_state.

@@ -37,6 +37,19 @@ func adoptUserPath() {
 	_ = os.Setenv("PATH", mergePath(os.Getenv("PATH"), extra))
 }
 
+// adoptOwnPath extends PATH with the directory of the daemon itself: a packaged
+// app brings workbee along there. A workbee the user installed comes first.
+func adoptOwnPath() {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	_ = os.Setenv("PATH", mergePath(os.Getenv("PATH"), []string{filepath.Dir(self)}))
+}
+
 // mergePath appends the directories a path misses. Relative entries are left
 // out: they would resolve against whatever directory a command runs in.
 func mergePath(path string, extra []string) string {

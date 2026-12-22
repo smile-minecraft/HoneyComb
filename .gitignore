@@ -28,6 +28,7 @@ go.work.sum
 /bin/
 /dist/
 /build/
+/apps/desktop/cmd/_package-*/
 *.exe
 *.dll
 *.so

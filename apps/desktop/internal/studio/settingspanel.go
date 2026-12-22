@@ -684,6 +684,7 @@ func (m *Model) settingsBackgroundPage() {
 			}).Label("Toggle background running")
 		})
 	})
+	m.updatesSection()
 	m.settingsHeading("Plugins")
 	ui.Dynamic(func() {
 		m.read()

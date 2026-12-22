@@ -156,7 +156,7 @@ func (m *Model) wizardServicesStep() {
 				ui.Text("Service: "+state).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(m.ServiceDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			})
-			if m.CanStartDaemon() {
+			if m.CanStartDaemon() && state != serviceStarting {
 				m.textButton("Retry Start Daemon", func() bool { return false }, func() {
 					m.retryDaemon()
 				}).Label("Retry starting honeycombd")

@@ -2,5 +2,11 @@
   "name": "HoneyComb Studio",
   "identifier": "tw.smile-lab.honeycomb.studio",
   "version": "0.1.0",
-  "out": "build"
+  "copyright": "Copyright (c) 2026 HoneyComb contributors",
+  "out": "build",
+  "updates": {
+    "publicKey": "FIFiMMrpfeBNRlb126VUF0yiHEJzfx6/2bbEQXifu3o=",
+    "github": "smile-minecraft/HoneyComb",
+    "changelog": "../../../../CHANGELOG.md"
+  }
 }

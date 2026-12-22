@@ -15,6 +15,9 @@ import (
 const (
 	// MethodSystemHealth reports the daemon health summary.
 	MethodSystemHealth = "system.health"
+	// MethodSystemShutdown asks the daemon to end. Only the trusted local socket
+	// has it. The daemon answers first and stops its agents on the way down.
+	MethodSystemShutdown = "system.shutdown"
 	// MethodNotificationBadgeState returns the notification badge projection.
 	MethodNotificationBadgeState = "notifications.badge_state"
 	// MethodNotificationsMarkRead acknowledges read notifications.
@@ -99,6 +102,9 @@ type HealthStatus struct {
 	// BootID names the daemon boot the answer came from. A client compares it
 	// with the boot of its event cursor to learn whether the daemon restarted.
 	BootID string `json:"bootId,omitempty"`
+	// Managed tells that a desktop shell started the daemon and ends it when it
+	// quits. One that the user started goes on without the shell.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // Healthy reports whether the daemon answered as healthy.

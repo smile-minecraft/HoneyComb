@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # HoneyComb Studio macOS packaging script.
 #
-# Builds honeycombd, hc, hivework and workbee for darwin/<arch>, builds the
-# HoneyComb Studio .app with MyGo, puts the helpers in Contents/MacOS beside
-# Studio, signs the app and a DMG, and optionally notarizes and staples them.
-# All intermediate files live in a temporary directory that is removed on
-# exit. Artifacts are written to --out (default: dist/studio, gitignored).
+# Builds honeycombd, hc, hivework and workbee for darwin/<arch> and hands them
+# to MyGo as resources of HoneyComb Studio. MyGo builds the .app with them in
+# Contents/Resources/bin, signs it, makes the DMG and, when it has the key
+# that signs updates, the update that installed copies download. With
+# --notarize it notarizes and staples all of them.
+# All intermediate files are removed on exit. Artifacts are written to --out
+# (default: dist/studio, gitignored).
 #
 # Usage:
 #   bash scripts/package-studio.sh --version <version> [options]
@@ -19,6 +21,8 @@
 #                            SHA-1 fingerprint) to sign with
 #   --adhoc                  explicitly sign ad-hoc for local or CI smoke
 #                            builds; marked not for distribution in output
+#   --require-update         fail when the update cannot be signed; releases
+#                            need it, or installed copies never see them
 #   --notarize               submit the app and DMG to Apple's notary service
 #   --notary-profile <name>  notarytool keychain profile name (with --notarize)
 #   --notary-keychain <path> keychain that holds the profile (optional)
@@ -38,7 +42,13 @@
 # APPLE_APP_PASSWORD. Credential values are never printed. With the APPLE_*
 # variables the script creates and removes a temporary keychain profile.
 #
+# Updates are signed with the secret key in MYGO_UPDATER_PRIVATE_KEY, whose
+# public half is in apps/desktop/cmd/honeycomb-studio/mygo.json. It is never
+# printed. Without it everything but the update is built. CHANGELOG.md needs a
+# section for the version then, which the update window shows.
+#
 # Environment:
+#   MYGO_UPDATER_PRIVATE_KEY
 #   NOTARY_PROFILE, NOTARY_KEYCHAIN
 #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD
 #
@@ -50,7 +60,7 @@
 #     --version 0.2.0 --notarize
 #
 # Runs on macOS (bash 3.2 compatible). It never tags, pushes, publishes or
-# uploads anything; it only writes the local app and DMG under --out.
+# uploads anything; it only writes the local artifacts under --out.
 
 set -euo pipefail
 
@@ -59,7 +69,7 @@ MYGO_VERSION="v1.0.0-beta.14"
 MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
 
 usage() {
-  sed -n '2,53p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,63p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -75,6 +85,7 @@ OUT_DIR="$REPO_ROOT/dist/studio"
 ARCH=""
 ADHOC=0
 NOTARIZE=0
+REQUIRE_UPDATE=0
 VERSION_ARG=""
 SIGN_IDENTITY_ARG=""
 NOTARY_PROFILE_FLAG=""
@@ -104,6 +115,8 @@ while [ "$#" -gt 0 ]; do
       SIGN_IDENTITY_ARG="${1#*=}"; shift ;;
     --adhoc)
       ADHOC=1; shift ;;
+    --require-update)
+      REQUIRE_UPDATE=1; shift ;;
     --notarize)
       NOTARIZE=1; shift ;;
     --notary-profile)
@@ -124,12 +137,16 @@ while [ "$#" -gt 0 ]; do
 done
 
 TMP_DIR=""
+PACKAGE_DIR=""
 NOTARY_TMP_KEYCHAIN=""
 
 cleanup() {
   if [ -n "$NOTARY_TMP_KEYCHAIN" ]; then
     security delete-keychain "$NOTARY_TMP_KEYCHAIN" >/dev/null 2>&1 || true
     NOTARY_TMP_KEYCHAIN=""
+  fi
+  if [ -n "$PACKAGE_DIR" ] && [ -d "$PACKAGE_DIR" ]; then
+    rm -rf "$PACKAGE_DIR"
   fi
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"
@@ -158,9 +175,13 @@ if [ "$NOTARIZE" -eq 0 ]; then
   fi
 fi
 
+if [ -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ] && [ "$REQUIRE_UPDATE" -eq 1 ]; then
+  die "--require-update needs the key that signs updates in MYGO_UPDATER_PRIVATE_KEY"
+fi
+
 [ "$(uname -s)" = "Darwin" ] || die "packaging HoneyComb Studio needs macOS (codesign, hdiutil and MyGo disk images)"
 
-for tool in go codesign hdiutil ditto security shasum; do
+for tool in go codesign hdiutil ditto security shasum plutil; do
   command -v "$tool" >/dev/null 2>&1 || die "required tool not found in PATH: $tool"
 done
 if [ "$NOTARIZE" -eq 1 ]; then
@@ -279,17 +300,21 @@ else
 fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/honeycomb-studio-package.XXXXXX")"
-BIN_DIR="$TMP_DIR/bin"
 MYGO_OUT="$TMP_DIR/mygo-out"
-FINAL_DIR="$TMP_DIR/final"
-DMG_STAGE="$TMP_DIR/dmg-stage"
-mkdir -p "$BIN_DIR" "$MYGO_OUT" "$FINAL_DIR" "$DMG_STAGE"
+# MyGo reads the app from its package folder, helpers and configuration
+# included. A copy beside the original keeps both out of the source tree, and
+# the underscore keeps it out of every ./... pattern.
+PACKAGE_DIR="$REPO_ROOT/apps/desktop/cmd/_package-$$"
+BIN_DIR="$PACKAGE_DIR/resources/darwin-$ARCH/bin"
+[ ! -e "$PACKAGE_DIR" ] || die "$PACKAGE_DIR is in the way"
+cp -R "$REPO_ROOT/apps/desktop/cmd/honeycomb-studio" "$PACKAGE_DIR"
+rm -f "$PACKAGE_DIR"/*_test.go
+mkdir -p "$BIN_DIR" "$MYGO_OUT"
 
 APP_NAME="HoneyComb Studio.app"
 DMG_NAME="HoneyComb_Studio_${VERSION}_darwin_${ARCH}.dmg"
-APP_TMP="$FINAL_DIR/$APP_NAME"
-DMG_TMP="$FINAL_DIR/$DMG_NAME"
-CODESIGN_ERR="$TMP_DIR/codesign.err"
+UPDATE_NAME="honeycomb-studio-${VERSION}-darwin-${ARCH}.tar.gz"
+MANIFEST_NAME="update-darwin-${ARCH}.json"
 
 # build_helper <name> <module-dir> <main-package>
 build_helper() {
@@ -312,29 +337,6 @@ build_helper hc honeycomb ./cmd/hc
 build_helper hivework hivework ./cmd/hivework
 build_helper workbee workbee ./cmd/workbee
 
-note "Building HoneyComb Studio (MyGo $MYGO_VERSION, darwin/$ARCH, version $VERSION)"
-if ! ( cd "$REPO_ROOT/apps/desktop" && \
-    CGO_ENABLED=0 go run "$MYGO_TOOL" build \
-      -platform "darwin/$ARCH" \
-      -version "$VERSION" \
-      -o "$MYGO_OUT" \
-      -sign - \
-      -skip-dmg \
-      ./cmd/honeycomb-studio ); then
-  die "MyGo failed to build HoneyComb Studio"
-fi
-
-APP_SRC="$MYGO_OUT/darwin-$ARCH/$APP_NAME"
-[ -d "$APP_SRC" ] || die "MyGo did not produce $APP_SRC"
-[ -d "$APP_SRC/Contents/MacOS" ] || die "MyGo app bundle has no Contents/MacOS directory"
-
-# Assemble the bundle: Studio plus the four helper executables beside it.
-ditto "$APP_SRC" "$APP_TMP"
-for helper in honeycombd hc hivework workbee; do
-  cp "$BIN_DIR/$helper" "$APP_TMP/Contents/MacOS/$helper"
-  chmod 0755 "$APP_TMP/Contents/MacOS/$helper"
-done
-
 if [ "$ARCH" = "$HOST_ARCH" ]; then
   for helper in honeycombd hc hivework workbee; do
     if [ "$helper" = "hc" ] || [ "$helper" = "workbee" ]; then
@@ -349,55 +351,10 @@ if [ "$ARCH" = "$HOST_ARCH" ]; then
   note "Verified bundled helper versions match $VERSION"
 fi
 
-# Sign one code path (helper executable or app bundle) with the chosen mode.
-sign_code() {
-  local path="$1"
-  local label="$2"
-  if [ "$SIGN_MODE" = "adhoc" ]; then
-    if ! codesign --force --sign - "$path" >/dev/null 2>"$CODESIGN_ERR"; then
-      die "ad-hoc codesign failed for $label: $(tr '\n' ' ' <"$CODESIGN_ERR")"
-    fi
-  else
-    if ! codesign --force --options runtime --timestamp --sign "$SIGN_HASH" "$path" >/dev/null 2>"$CODESIGN_ERR"; then
-      die "codesign failed for $label"
-    fi
-  fi
-}
-
-sign_dmg() {
-  local path="$1"
-  if [ "$SIGN_MODE" = "adhoc" ]; then
-    if ! codesign --force --sign - "$path" >/dev/null 2>"$CODESIGN_ERR"; then
-      die "ad-hoc codesign failed for the disk image: $(tr '\n' ' ' <"$CODESIGN_ERR")"
-    fi
-  else
-    if ! codesign --force --timestamp --sign "$SIGN_HASH" "$path" >/dev/null 2>"$CODESIGN_ERR"; then
-      die "codesign failed for the disk image"
-    fi
-  fi
-}
-
-for helper in honeycombd hc hivework workbee; do
-  sign_code "$APP_TMP/Contents/MacOS/$helper" "Contents/MacOS/$helper"
-done
-sign_code "$APP_TMP" "$APP_NAME"
-
-create_dmg() {
-  local app="$1"
-  local dmg="$2"
-  rm -rf "$DMG_STAGE"
-  mkdir -p "$DMG_STAGE"
-  ditto "$app" "$DMG_STAGE/$APP_NAME"
-  ln -s /Applications "$DMG_STAGE/Applications"
-  if ! hdiutil create -quiet -volname "HoneyComb Studio" -srcfolder "$DMG_STAGE" -ov -format UDZO "$dmg"; then
-    die "hdiutil failed to create $DMG_NAME"
-  fi
-}
-
 redact_secrets() {
   local text="$1"
   local secret
-  for secret in "${APPLE_ID:-}" "${APPLE_TEAM_ID:-}" "${APPLE_APP_PASSWORD:-}"; do
+  for secret in "${APPLE_ID:-}" "${APPLE_TEAM_ID:-}" "${APPLE_APP_PASSWORD:-}" "${MYGO_UPDATER_PRIVATE_KEY:-}"; do
     if [ -n "$secret" ]; then
       text="${text//$secret/[redacted]}"
     fi
@@ -428,78 +385,113 @@ prepare_notary_profile_from_env() {
   NOTARY_KEYCHAIN="$keychain"
 }
 
-notarize_archive() {
-  local path="$1"
-  local label="$2"
-  local out="$TMP_DIR/notary-$label.json"
-  local err="$TMP_DIR/notary-$label.err"
-  local status id message detail
-  local notary_args=(--keychain-profile "$NOTARY_PROFILE")
-  if [ -n "$NOTARY_KEYCHAIN" ]; then
-    notary_args+=(--keychain "$NOTARY_KEYCHAIN")
-  fi
-  if ! xcrun notarytool submit "$path" "${notary_args[@]}" \
-      --wait --output-format json >"$out" 2>"$err"; then
-    detail="$(redact_secrets "$(cat "$err" "$out" 2>/dev/null | tr '\n' ' ' | cut -c1-400)")"
-    die "notary submission failed for $label: $detail"
-  fi
-  status="$(sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$out" | head -1)"
-  id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$out" | head -1)"
-  [ -n "$status" ] || status="unknown"
-  [ -n "$id" ] || id="unknown"
-  note "Notarization: $label submission $id -> $status"
-  if [ "$status" != "Accepted" ]; then
-    message="$(sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$out" | head -1)"
-    message="$(redact_secrets "$message")"
-    [ -n "$message" ] || message="notary service returned no message"
-    die "notarization rejected for $label: $message (id $id)"
-  fi
+# json_string prints its argument as a JSON string.
+json_string() {
+  local text="$1"
+  text="${text//\\/\\\\}"
+  text="${text//\"/\\\"}"
+  printf '"%s"' "$text"
 }
 
 if [ "$NOTARIZE" -eq 1 ]; then
   if [ -z "$NOTARY_PROFILE" ]; then
     prepare_notary_profile_from_env
   fi
-  NOTE_ZIP="$TMP_DIR/notarize-app.zip"
-  if ! ditto -c -k --keepParent "$APP_TMP" "$NOTE_ZIP"; then
-    die "ditto failed to archive the app for notarization"
+  notarize_json="{\"keychainProfile\":$(json_string "$NOTARY_PROFILE")"
+  if [ -n "$NOTARY_KEYCHAIN" ]; then
+    notarize_json="$notarize_json,\"keychain\":$(json_string "$NOTARY_KEYCHAIN")"
   fi
-  notarize_archive "$NOTE_ZIP" "app"
-  xcrun stapler staple "$APP_TMP" >/dev/null || die "stapler failed to staple the app"
-  note "Notarization: app ticket stapled"
-  create_dmg "$APP_TMP" "$DMG_TMP"
-  sign_dmg "$DMG_TMP"
-  notarize_archive "$DMG_TMP" "dmg"
-  xcrun stapler staple "$DMG_TMP" >/dev/null || die "stapler failed to staple the disk image"
-  note "Notarization: dmg ticket stapled"
+  notarize_json="$notarize_json}"
+  plutil -replace macos -json "{\"notarize\":$notarize_json}" "$PACKAGE_DIR/mygo.json" >/dev/null ||
+    die "failed to add the notary profile to the configuration of the build"
+fi
+
+if [ "$SIGN_MODE" = "adhoc" ]; then
+  mygo_sign="-"
 else
-  create_dmg "$APP_TMP" "$DMG_TMP"
-  sign_dmg "$DMG_TMP"
+  mygo_sign="$SIGN_HASH"
+fi
+note "Building HoneyComb Studio (MyGo $MYGO_VERSION, darwin/$ARCH, version $VERSION)"
+if ! ( cd "$REPO_ROOT/apps/desktop" && \
+    CGO_ENABLED=0 go run "$MYGO_TOOL" build \
+      -platform "darwin/$ARCH" \
+      -version "$VERSION" \
+      -o "$MYGO_OUT" \
+      -sign "$mygo_sign" \
+      "./cmd/$(basename "$PACKAGE_DIR")" ) >"$TMP_DIR/mygo.log" 2>&1; then
+  redact_secrets "$(tail -40 "$TMP_DIR/mygo.log")" >&2
+  printf '\n' >&2
+  die "MyGo failed to build HoneyComb Studio"
+fi
+
+BUILT="$MYGO_OUT/darwin-$ARCH"
+APP_SRC="$BUILT/$APP_NAME"
+[ -d "$APP_SRC" ] || die "MyGo did not produce $APP_NAME"
+for helper in honeycombd hc hivework workbee; do
+  [ -x "$APP_SRC/Contents/Resources/bin/$helper" ] || die "the app lacks its $helper"
+done
+DMG_SRC=""
+for path in "$BUILT"/*.dmg; do
+  [ -f "$path" ] && DMG_SRC="$path"
+done
+[ -n "$DMG_SRC" ] || die "MyGo did not produce a disk image"
+if [ "$SIGN_MODE" = "adhoc" ]; then
+  codesign --force --sign - "$DMG_SRC" >/dev/null 2>&1 || die "ad-hoc codesign failed for the disk image"
+fi
+
+UPDATE=0
+if [ -f "$BUILT/$UPDATE_NAME" ] && [ -f "$BUILT/$MANIFEST_NAME" ]; then
+  UPDATE=1
+elif [ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
+  die "MyGo did not produce the signed update"
 fi
 
 # Publish the completed artifacts to the output directory, replacing earlier
-# builds of the same app and DMG name.
-rm -rf "$OUT_DIR/$APP_NAME"
-rm -f "$OUT_DIR/$DMG_NAME"
-ditto "$APP_TMP" "$OUT_DIR/$APP_NAME"
-cp "$DMG_TMP" "$OUT_DIR/$DMG_NAME"
-chmod 0644 "$OUT_DIR/$DMG_NAME"
+# builds of the same version. The files of an update of another version go
+# too: a manifest beside the wrong archive would be uploaded with it.
 FINAL_APP="$OUT_DIR/$APP_NAME"
 FINAL_DMG="$OUT_DIR/$DMG_NAME"
+rm -rf "$FINAL_APP"
+rm -f "$FINAL_DMG" "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".tar.gz \
+  "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".delta
+ditto "$APP_SRC" "$FINAL_APP"
+cp "$DMG_SRC" "$FINAL_DMG"
+chmod 0644 "$FINAL_DMG"
+if [ "$UPDATE" -eq 1 ]; then
+  cp "$BUILT/$UPDATE_NAME" "$BUILT/$MANIFEST_NAME" "$OUT_DIR/"
+  for path in "$BUILT"/*.delta; do
+    [ -f "$path" ] && cp "$path" "$OUT_DIR/"
+  done
+fi
+
+# A package that fails a check leaves nothing behind that could be released.
+discard() {
+  rm -rf "$FINAL_APP" "$FINAL_DMG"
+  rm -f "$OUT_DIR/$MANIFEST_NAME" "$OUT_DIR"/honeycomb-studio-*-darwin-"$ARCH".tar.gz "$OUT_DIR"/*.delta
+  die "$1"
+}
 
 note "Verifying app signature"
 if ! codesign --verify --deep --strict --verbose=2 "$FINAL_APP"; then
-  rm -rf "$FINAL_APP" "$FINAL_DMG"
-  die "codesign --verify --deep --strict failed for $FINAL_APP"
+  discard "codesign --verify --deep --strict failed for $FINAL_APP"
 fi
+for helper in honeycombd hc hivework workbee; do
+  if ! codesign --verify --strict "$FINAL_APP/Contents/Resources/bin/$helper"; then
+    discard "the signature of $helper is not valid"
+  fi
+  # Not a pipe into grep -q: that ends codesign early, which pipefail reports.
+  signature="$(codesign --display --verbose=2 "$FINAL_APP/Contents/Resources/bin/$helper" 2>&1)"
+  if [ "$ADHOC" -eq 0 ] && [[ "$signature" != *"flags="*"(runtime)"* ]]; then
+    discard "$helper is signed without the hardened runtime that notarization needs"
+  fi
+done
 note "Verifying disk image signature"
 if ! codesign --verify --deep --strict --verbose=2 "$FINAL_DMG"; then
-  rm -rf "$FINAL_APP" "$FINAL_DMG"
-  die "codesign --verify --deep --strict failed for $FINAL_DMG"
+  discard "codesign --verify --deep --strict failed for $FINAL_DMG"
 fi
 if [ "$NOTARIZE" -eq 1 ]; then
-  xcrun stapler validate "$FINAL_APP" >/dev/null || die "stapler validation failed for the app"
-  xcrun stapler validate "$FINAL_DMG" >/dev/null || die "stapler validation failed for the disk image"
+  xcrun stapler validate "$FINAL_APP" >/dev/null || discard "stapler validation failed for the app"
+  xcrun stapler validate "$FINAL_DMG" >/dev/null || discard "stapler validation failed for the disk image"
   note "Notarization: tickets validated for app and dmg"
 fi
 
@@ -508,6 +500,12 @@ printf '\nPackaged HoneyComb Studio %s (darwin/%s)\n' "$VERSION" "$ARCH"
 printf '  app:     %s\n' "$FINAL_APP"
 printf '  dmg:     %s\n' "$FINAL_DMG"
 printf '  sha256:  %s\n' "$SHA256"
+if [ "$UPDATE" -eq 1 ]; then
+  printf '  update:  %s\n' "$OUT_DIR/$UPDATE_NAME"
+  printf '           %s\n' "$OUT_DIR/$MANIFEST_NAME"
+else
+  printf '  update:  none (MYGO_UPDATER_PRIVATE_KEY is not set)\n'
+fi
 if [ "$ADHOC" -eq 1 ]; then
   printf '  signing: AD-HOC (not for distribution)\n'
 else

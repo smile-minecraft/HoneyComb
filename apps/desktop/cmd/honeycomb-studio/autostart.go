@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
@@ -22,15 +24,24 @@ const (
 	envDaemonBin = "HONEYCOMBD_BIN"
 )
 
+// helperDir is the directory of the packaged helper programs among the
+// resources of the app.
+const helperDir = "bin"
+
 // daemonLogName is the file an auto-started honeycombd appends its output to.
 const daemonLogName = "honeycombd.log"
 
-// The timing the daemon start uses: a honeycombd that is going to answer does
-// so within a few seconds, and the health probe repeats until then.
 const (
-	daemonStartTimeout = 5 * time.Second
+	// daemonHeadStart is how long the window waits for the daemon before it
+	// opens, so that it usually opens with its content.
+	daemonHeadStart = 1500 * time.Millisecond
+	// daemonRestartPeriod is how long a daemon that ends at once is started
+	// again.
+	daemonRestartPeriod = 5 * time.Second
+	// daemonRestartPause is the least time between two starts.
+	daemonRestartPause = 500 * time.Millisecond
+	// daemonPollInterval is the pause between two looks for a daemon.
 	daemonPollInterval = 100 * time.Millisecond
-	daemonProbeTimeout = 400 * time.Millisecond
 )
 
 // resolveDataDir returns the data directory honeycombd reads and writes: the
@@ -56,9 +67,8 @@ func daemonBinaryName() string {
 	return "honeycombd"
 }
 
-// findHoneycombd looks for a honeycombd executable beside this one, which also
-// covers a macOS app bundle where both live in Contents/MacOS, then in
-// HONEYCOMBD_BIN and finally on PATH.
+// findHoneycombd looks for the honeycombd packaged with this executable, then
+// in HONEYCOMBD_BIN and finally on PATH.
 func findHoneycombd() string {
 	dir := ""
 	if exe, err := os.Executable(); err == nil {
@@ -67,20 +77,32 @@ func findHoneycombd() string {
 	return findHoneycombdIn(dir, os.Getenv, exec.LookPath)
 }
 
+// packagedHoneycombd returns the honeycombd that belongs to a Studio in exeDir:
+// beside it, or among the resources of the package, which are in
+// Contents/Resources of a macOS app and beside the executable elsewhere.
+func packagedHoneycombd(exeDir string) string {
+	if strings.TrimSpace(exeDir) == "" {
+		return ""
+	}
+	for _, dir := range []string{exeDir, filepath.Join(exeDir, "..", "Resources", helperDir), filepath.Join(exeDir, helperDir)} {
+		if candidate := filepath.Join(dir, daemonBinaryName()); isExecutableFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // findHoneycombdIn is findHoneycombd with its environment passed in, so a test
 // can point it at a temporary directory without touching the real machine.
 func findHoneycombdIn(exeDir string, getenv func(string) string, lookPath func(string) (string, error)) string {
-	name := daemonBinaryName()
-	if dir := strings.TrimSpace(exeDir); dir != "" {
-		if candidate := filepath.Join(dir, name); isExecutableFile(candidate) {
-			return candidate
-		}
+	if packaged := packagedHoneycombd(exeDir); packaged != "" {
+		return packaged
 	}
 	if configured := strings.TrimSpace(getenv(envDaemonBin)); configured != "" && isExecutableFile(configured) {
 		return configured
 	}
 	if lookPath != nil {
-		if found, err := lookPath(name); err == nil && found != "" {
+		if found, err := lookPath(daemonBinaryName()); err == nil && found != "" {
 			return found
 		}
 	}
@@ -88,10 +110,14 @@ func findHoneycombdIn(exeDir string, getenv func(string) string, lookPath func(s
 }
 
 // isExecutableFile reports whether path names a regular executable file.
+// Windows has no executable bit; there the name decides.
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(path), ".exe")
 	}
 	return info.Mode().Perm()&0o111 != 0
 }
@@ -104,66 +130,138 @@ func daemonLogPath(dataDir string) string {
 
 // startDaemon launches honeycombd in its own process group, with its output
 // appended to the data directory log, so the daemon keeps running after
-// Studio's window is hidden to the menu bar.
-func startDaemon(binary, dataDir string) error {
+// Studio's window is hidden to the menu bar. The returned channel closes when
+// the daemon ends.
+func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 	if strings.TrimSpace(binary) == "" {
-		return errors.New("no honeycombd executable to start")
+		return nil, errors.New("no honeycombd executable to start")
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("create the honeycomb data directory: %w", err)
+		return nil, fmt.Errorf("create the honeycomb data directory: %w", err)
 	}
 	log, err := os.OpenFile(daemonLogPath(dataDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("open the honeycombd log: %w", err)
+		return nil, fmt.Errorf("open the honeycombd log: %w", err)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "-data-dir", dataDir)
+	cmd := exec.Command(binary, "-data-dir", dataDir, "-managed")
 	cmd.Stdout = log
 	cmd.Stderr = log
 	detachProcess(cmd)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start honeycombd: %w", err)
+		return nil, fmt.Errorf("start honeycombd: %w", err)
 	}
-	// The daemon outlives Studio, so its exit is reaped on a goroutine rather
-	// than waited for.
-	go func() { _ = cmd.Wait() }()
-	return nil
+	// The daemon may outlive Studio, so its exit is reaped on a goroutine
+	// rather than waited for.
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = cmd.Wait()
+	}()
+	return ended, nil
 }
 
-// startDaemonAndWait starts honeycombd and waits for its health probe, so a
-// window opened without a daemon can connect as soon as one answers.
-func startDaemonAndWait(ctx context.Context, dataDir string) (*daemonlink.Link, error) {
-	if link, _ := discoverDaemon(options{dataDir: dataDir}); link != nil {
-		return link, nil
-	}
-	binary := findHoneycombd()
-	if binary == "" {
-		return nil, fmt.Errorf("no honeycombd executable found beside Studio, in %s or on PATH", envDaemonBin)
-	}
-	if err := startDaemon(binary, dataDir); err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(daemonStartTimeout)
-	if wait, ok := ctx.Deadline(); ok && wait.Before(deadline) {
-		deadline = wait
-	}
-	lastReason := "honeycombd did not answer its health probe"
+// daemonStarter brings the daemon of a data directory up. It remembers the one
+// it started, so that asking again waits for that one.
+type daemonStarter struct {
+	dataDir string
+	// version is the one the daemon has to have; empty takes any. A daemon of
+	// another version that an earlier Studio left behind is replaced.
+	version string
+	// mu lets one attempt run at a time and guards the fields below.
+	mu sync.Mutex
+	// ended closes when the started daemon ends; nil before the first start.
+	ended <-chan struct{}
+}
+
+// connect returns a link to the daemon, starting one when none answers, and
+// waits for it until ctx is done. A daemon that gives up right away is started
+// again for a while: the one before it may still hold the data directory on its
+// way out. One that still answers on its way out is waited for.
+func (d *daemonStarter) connect(ctx context.Context) (*daemonlink.Link, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	began, started := time.Now(), time.Time{}
 	for {
-		link, reason := discoverDaemon(options{dataDir: dataDir})
+		link, reason := discoverDaemon(options{dataDir: d.dataDir})
 		if link != nil {
-			return link, nil
+			if d.running() || !d.outdated(link) {
+				return link, nil
+			}
+			reason = "another version is still ending"
+			askToEnd(link)
+			_ = link.Close()
 		}
-		if reason != "" {
-			lastReason = reason
-		}
-		if time.Now().After(deadline) {
-			break
+		switch {
+		case daemonAnswers(d.dataDir):
+			// It is ending, or starting: either way another one can not run.
+			began = time.Now()
+		case time.Since(started) < daemonRestartPause:
+		case d.ended == nil || (isClosed(d.ended) && time.Since(began) < daemonRestartPeriod):
+			binary := findHoneycombd()
+			if binary == "" {
+				return nil, fmt.Errorf("no honeycombd executable found beside Studio, in %s or on PATH", envDaemonBin)
+			}
+			ended, err := startDaemon(binary, d.dataDir)
+			if err != nil {
+				return nil, err
+			}
+			d.ended, started = ended, time.Now()
+		case isClosed(d.ended):
+			return nil, fmt.Errorf("honeycombd ended right after it started. Its log is %s", daemonLogPath(d.dataDir))
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("honeycombd does not answer yet: %s. Its log is %s", reason, daemonLogPath(d.dataDir))
 		case <-time.After(daemonPollInterval):
 		}
 	}
-	return nil, fmt.Errorf("honeycombd did not start within %s: %s", daemonStartTimeout, lastReason)
+}
+
+// running reports whether the daemon this starter started still runs.
+func (d *daemonStarter) running() bool { return d.ended != nil && !isClosed(d.ended) }
+
+// outdated reports whether a Studio of another version started the daemon.
+func (d *daemonStarter) outdated(link *daemonlink.Link) bool {
+	if d.version == "" {
+		return false
+	}
+	own, health, ok := managedDaemon(link.Address())
+	if !ok {
+		return false
+	}
+	_ = own.Close()
+	return health.Version != d.version
+}
+
+// askToEnd asks a daemon to end and does not wait for it.
+func askToEnd(link *daemonlink.Link) {
+	ctx, cancel := context.WithTimeout(context.Background(), autoProbeTimeout)
+	defer cancel()
+	if err := link.Shutdown(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "honeycomb-studio: stop honeycombd: %v\n", err)
+	}
+}
+
+// daemonAnswers reports whether a daemon is on the socket of the data
+// directory, in whatever state.
+func daemonAnswers(dataDir string) bool {
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: filepath.Join(dataDir, "honeycombd.sock")}, autoProbeTimeout)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = link.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), autoProbeTimeout)
+	defer cancel()
+	_, err = link.Health(ctx)
+	return err == nil
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
