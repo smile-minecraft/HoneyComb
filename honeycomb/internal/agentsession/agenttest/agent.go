@@ -22,6 +22,8 @@ import (
 const (
 	envAgent = "HONEYCOMB_TEST_AGENT"
 	envLog   = "HONEYCOMB_TEST_AGENT_LOG"
+	// EnvSignedOut makes the agent refuse conversations until its user signs in.
+	EnvSignedOut = "HONEYCOMB_TEST_AGENT_SIGNED_OUT"
 )
 
 // ReplayedText is what the agent replays when a conversation is resumed.
@@ -132,6 +134,10 @@ func (a *agent) serve(in io.Reader) {
 		case "initialize":
 			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
 		case "session/new":
+			if os.Getenv(EnvSignedOut) != "" {
+				a.fail(request.ID, "Authentication required")
+				continue
+			}
 			a.cwd = p.Cwd
 			a.sessions++
 			a.reply(request.ID, map[string]any{"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions)})

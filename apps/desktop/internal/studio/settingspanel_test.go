@@ -111,8 +111,8 @@ func TestAgentPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents & ACP settings page")
-	if !tt.HasText("Claude Code") {
-		t.Fatalf("the agents page does not list the mainstream agents: %q", tt.Texts())
+	if !tt.HasText("The agents show here once the background service runs.") {
+		t.Fatalf("the agents page does not say why it lists none: %q", tt.Texts())
 	}
 	reveal(t, tt, "Settings body", "Search the ACP registry")
 	press(t, tt, "Search the ACP registry")

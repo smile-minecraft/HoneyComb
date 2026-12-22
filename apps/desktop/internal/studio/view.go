@@ -69,6 +69,7 @@ func (m *Model) View() {
 		m.notificationsView()
 		m.settingsView()
 		m.onboardingView()
+		m.sessionDialogsView()
 	})
 	m.paletteView()
 }
@@ -233,6 +234,20 @@ func (m *Model) tabMark(el ui.Element, active func() bool) {
 			p.Fill(line, m.pal.Peek().Border, 0)
 		}
 	})
+}
+
+// primaryButton is the one thing to do in a dialog or on an empty page.
+func (m *Model) primaryButton(label string, onClick func()) ui.Element {
+	el := ui.Row().Label(label).Style(
+		s.Height(28), s.Padding(0, 14), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(m.tok("accentHoney")),
+	).OnClick(onClick)
+	el.Children(func() {
+		ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+			return readableOn(m.pal.Get().Honey)
+		}))
+	})
+	return el
 }
 
 // textButton draws a small button with a word on it.

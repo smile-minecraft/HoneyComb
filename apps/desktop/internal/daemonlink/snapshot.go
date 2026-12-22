@@ -21,6 +21,8 @@ type Snapshot struct {
 	Badge         protocol.NotificationBadgeState
 	Plugins       []Plugin
 	Theme         ThemeState
+	Agents        []ACPAgent
+	WorkBeeModel  string
 	Missing       []string
 }
 
@@ -69,6 +71,17 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 			return snap, err
 		}
 	}
+	if snap.Agents, err = l.ACPList(ctx); err != nil {
+		if !IsMethodNotFound(err) {
+			return snap, fmt.Errorf("daemonlink: load agents: %w", err)
+		}
+		snap.Missing = append(snap.Missing, "agents")
+	}
+	model, err := l.WorkBeeModelGet(ctx)
+	if err != nil && !IsMethodNotFound(err) {
+		return snap, fmt.Errorf("daemonlink: load the WorkBee model: %w", err)
+	}
+	snap.WorkBeeModel = model.Model
 	sort.SliceStable(snap.Projects, func(i, j int) bool { return snap.Projects[i].CreatedAt.Before(snap.Projects[j].CreatedAt) })
 	return snap, nil
 }

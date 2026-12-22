@@ -180,6 +180,8 @@ type Daemon struct {
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
 
+	// connectors installs what drives agents that do not speak ACP.
+	connectors *connectorInstalls
 	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
 	// test installs its own probe and never depends on the host toolchain.
 	lookPath func(string) (string, error)
@@ -284,15 +286,16 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
 			Now: normalized.Now,
 		}),
-		pty:       hpty.NewManager(),
-		plugins:   host,
-		acp:       acpState,
-		log:       normalized.Log,
-		logger:    logger,
-		logFile:   logFile,
-		errs:      make(chan error, 8),
-		stopAsked: make(chan struct{}),
-		lock:      lock,
+		pty:        hpty.NewManager(),
+		plugins:    host,
+		acp:        acpState,
+		log:        normalized.Log,
+		logger:     logger,
+		logFile:    logFile,
+		errs:       make(chan error, 8),
+		stopAsked:  make(chan struct{}),
+		connectors: newConnectorInstalls(),
+		lock:       lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -653,6 +656,7 @@ func (d *Daemon) Close(ctx context.Context) error {
 		}
 	}
 
+	d.connectors.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

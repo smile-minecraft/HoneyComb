@@ -334,3 +334,19 @@ func parseColor(raw string) (s.Color, bool) {
 	}
 	return s.RGBA(channels[0], channels[1], channels[2], float32(alpha)), true
 }
+
+// readableOn is black or white, whichever is easier to read on a colour.
+func readableOn(c s.Color) s.Color {
+	linear := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.04045 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	// Black and white contrast equally with a luminance of about 0.18.
+	if 0.2126*linear(c.R)+0.7152*linear(c.G)+0.0722*linear(c.B) > 0.179 {
+		return s.RGB(0x14, 0x10, 0x08)
+	}
+	return s.RGB(0xff, 0xff, 0xff)
+}

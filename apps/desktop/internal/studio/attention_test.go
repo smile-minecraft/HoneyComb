@@ -144,7 +144,7 @@ func TestOpenNotificationShowsItsConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := w.daemon.CreateSession(ctx, other.ID, "Plant roses")
+	session, err := w.daemon.CreateSession(ctx, other.ID, "Plant roses", "")
 	if err != nil {
 		t.Fatal(err)
 	}

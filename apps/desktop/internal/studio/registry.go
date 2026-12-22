@@ -86,6 +86,8 @@ type registryState struct {
 	plans       *ui.Signal[[]daemonlink.SubscriptionPlan]
 	models      *ui.Signal[[]daemonlink.SubscriptionModel]
 	workbee     *ui.Signal[string]
+	// chosen is the agent the user picked for new conversations.
+	chosen      *ui.Signal[string]
 	agents      *ui.Signal[[]daemonlink.ACPAgent]
 	query       *ui.Signal[string]
 	results     *ui.Signal[[]daemonlink.ACPAgent]
@@ -121,6 +123,7 @@ func newRegistryState() registryState {
 		models:           ui.NewSignalFunc[[]daemonlink.SubscriptionModel](nil, nil),
 		workbee:          ui.NewSignal(""),
 		agents:           ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
+		chosen:           ui.NewSignal(""),
 		query:            ui.NewSignal(""),
 		results:          ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
 		customID:         ui.NewSignal(""),
@@ -582,64 +585,4 @@ func splitCommandArgs(line string) []string {
 	}
 	flush()
 	return args
-}
-
-// featuredAgents are the mainstream ACP agents the agents panel always lists,
-// in its order, with the state the daemon reports for the ones it knows.
-var featuredAgents = []struct {
-	ID      string
-	Title   string
-	Summary string
-}{
-	{ID: "amp", Title: "Amp", Summary: "Sourcegraph Amp agent over ACP"},
-	{ID: "omp", Title: "omp", Summary: "Open model provider agent"},
-	{ID: "openclaw", Title: "OpenClaw", Summary: "Claw family agent server"},
-	{ID: "opencode", Title: "OpenCode", Summary: "Open source terminal agent"},
-	{ID: "pi", Title: "Pi", Summary: "Pi coding agent"},
-	{ID: "codex", Title: "Codex", Summary: "OpenAI Codex agent"},
-	{ID: "antigravity", Title: "Antigravity", Summary: "Antigravity agent server"},
-	{ID: "claude", Title: "Claude Code", Summary: "Anthropic Claude Code agent"},
-}
-
-// agentInventory joins the agents a daemon reports with the mainstream agents
-// the panel always shows, so the list is complete even before a daemon
-// registers any agent.
-func (m *Model) agentInventory() []daemonlink.ACPAgent {
-	known := make(map[string]daemonlink.ACPAgent)
-	var extra []daemonlink.ACPAgent
-	for _, agent := range m.registry.agents.Peek() {
-		known[strings.ToLower(agent.ID)] = agent
-	}
-	listed := make(map[string]bool)
-	var out []daemonlink.ACPAgent
-	for _, featured := range featuredAgents {
-		listed[featured.ID] = true
-		agent, ok := known[featured.ID]
-		if !ok {
-			agent = daemonlink.ACPAgent{ID: featured.ID, DisplayName: featured.Title, Description: featured.Summary}
-		}
-		if strings.TrimSpace(agent.DisplayName) == "" {
-			agent.DisplayName = featured.Title
-		}
-		if strings.TrimSpace(agent.Description) == "" {
-			agent.Description = featured.Summary
-		}
-		out = append(out, agent)
-	}
-	for id, agent := range known {
-		if !listed[id] {
-			extra = append(extra, agent)
-		}
-	}
-	sortAgents(extra)
-	return append(out, extra...)
-}
-
-// sortAgents orders the agents a daemon reported by name.
-func sortAgents(agents []daemonlink.ACPAgent) {
-	for i := 1; i < len(agents); i++ {
-		for j := i; j > 0 && strings.ToLower(agents[j].Title()) < strings.ToLower(agents[j-1].Title()); j-- {
-			agents[j], agents[j-1] = agents[j-1], agents[j]
-		}
-	}
 }
