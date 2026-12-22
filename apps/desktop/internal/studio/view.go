@@ -29,9 +29,9 @@ func (m *Model) View() {
 	// interval it still has to run out.
 	m.armIntellectWakeup(m.shell.Intellect().NextDeadline())
 	m.startLive(c)
-	if m.daemon.keepStarting && m.CanStartDaemon() {
+	if m.daemon.keepStarting {
 		m.daemon.keepStarting = false
-		c.Post(m.retryDaemon)
+		c.Post(m.startDaemon)
 	}
 	ui.Watch(m.pal.Get, func(p, _ *Palette) {
 		if p == nil {

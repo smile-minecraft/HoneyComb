@@ -162,7 +162,10 @@ func TestLateDaemonJoinsTheOpenWindow(t *testing.T) {
 	model.OnAttention(desktop.host())
 	tt := ui.NewTesterWith(model.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true})
 	t.Cleanup(tt.Close)
-	waitUntil(t, tt, 5*time.Second, func() bool { return model.ServiceState() == serviceStarting }, "the window starts the daemon")
+	tt.Frame()
+	if got := model.ServiceState(); got != serviceStarting {
+		t.Errorf("the first frame says %q, want %q", got, serviceStarting)
+	}
 
 	close(ready)
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.Mode() == ModeLive }, "the window connects")

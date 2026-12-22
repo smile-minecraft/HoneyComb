@@ -144,7 +144,8 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
-		model.daemon.keepStarting = opts.KeepStarting
+		model.daemon.keepStarting = opts.KeepStarting && opts.StartDaemon != nil
+		model.daemon.busy.Set(model.daemon.keepStarting)
 		if opts.Root != "" {
 			model.setRoot(opts.Root)
 		}

@@ -40,7 +40,8 @@ type daemonState struct {
 	// Start runs honeycombd and returns a link to it; nil hides the retry
 	// button.
 	Start func(ctx context.Context) (*daemonlink.Link, error)
-	// keepStarting makes the window start a daemon once it is on screen.
+	// keepStarting makes the window start a daemon once it is on screen. It
+	// counts as busy from the beginning, so the first frame says so.
 	keepStarting bool
 	// busy reports whether a start attempt is running.
 	busy *ui.Signal[bool]
@@ -187,8 +188,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 }
 
 // retryDaemon runs the Services page retry button and the tray retry item: it
-// starts honeycombd in the background and connects the window to it, reporting
-// what happened.
+// starts honeycombd unless an attempt is running, and reports what went wrong.
 func (m *Model) retryDaemon() {
 	if m.daemon.Start == nil {
 		m.status.Set("honeycombd cannot be started from here. Start it by hand, then reopen Studio.")
@@ -197,6 +197,11 @@ func (m *Model) retryDaemon() {
 	if m.daemon.busy.Get() {
 		return
 	}
+	m.startDaemon()
+}
+
+// startDaemon starts honeycombd in the background and connects the window to it.
+func (m *Model) startDaemon() {
 	m.daemon.busy.Set(true)
 	m.status.Set("")
 	start := m.daemon.Start
