@@ -172,6 +172,21 @@ func displayName(caps acp.ProviderCapabilities) string {
 
 func (s *session) publish(topic Topic) { s.m.cfg.Publish(topic, s.id) }
 
+// announce reports a moment of the running turn.
+func (s *session) announce(moment Moment) {
+	s.mu.Lock()
+	agent := s.agent
+	s.mu.Unlock()
+	if agent.ID == "" {
+		// The process is not up yet, or never came up.
+		stored, _ := s.m.cfg.Store.Session(s.id)
+		if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
+			agent = caps
+		}
+	}
+	s.m.cfg.Announce(s.id, displayName(agent), moment)
+}
+
 // touch reports a change of the running turn, at most once per interval.
 func (s *session) touch() {
 	s.mu.Lock()
@@ -274,6 +289,7 @@ func (s *session) next() bool {
 		return true
 	}
 	s.publish(TopicUpdated)
+	s.announce(MomentStarted)
 	s.finish(current, msg, s.answer(ctx, current, msg.Text))
 	return true
 }
@@ -551,6 +567,14 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	s.mu.Unlock()
 	msg.Settle(err)
 	s.publish(TopicUpdated)
+	switch {
+	case err == nil:
+		s.announce(MomentDone)
+	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
+		s.announce(MomentStopped)
+	default:
+		s.announce(MomentFailed)
+	}
 }
 
 // sentence renders an error the way a person reads it.
@@ -632,6 +656,7 @@ func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.Pe
 	s.status = StatusAwaitingPermission
 	s.mu.Unlock()
 	s.publish(TopicUpdated)
+	s.announce(MomentWaiting)
 
 	choice := ""
 	select {

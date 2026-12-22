@@ -141,6 +141,8 @@ func (d *Daemon) logIndexConflicts() {
 			quoteLogValue(conflict.SessionID),
 			quoteLogValue(conflict.Owner),
 			quoteLogValue(conflict.Reason))
+		d.logger.Warn("genui index conflict", "artifact", conflict.ArtifactID, "session", conflict.SessionID,
+			"owner", conflict.Owner, "reason", conflict.Reason)
 	}
 	d.conflictsLogged = len(conflicts)
 }

@@ -6,24 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
-	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Files and limits of the Studio stores.
 const (
-	sessionsFileName       = "sessions.json"
-	maxMessagesPerSession  = 1000
-	maxMessageBytes        = 64 << 10
-	maxNotifications       = 500
-	defaultNotificationTop = 100
-	defaultSessionTier     = "lead"
+	sessionsFileName      = "sessions.json"
+	maxMessagesPerSession = 1000
+	maxMessageBytes       = 64 << 10
+	defaultSessionTier    = "lead"
 )
 
 // errSessionNotFound reports a session id the store does not hold.
@@ -253,89 +249,6 @@ func (s *sessionStore) persistLocked() error {
 		return fmt.Errorf("honeycombd: replace sessions: %w", err)
 	}
 	return nil
-}
-
-// notificationFeed keeps the newest notifications in memory. The unread
-// counters live in the persisted badge projection; the feed is what the
-// notification drawer lists.
-type notificationFeed struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	items  []client.NotificationItem
-	nextID int64
-}
-
-// newNotificationFeed builds an empty feed.
-func newNotificationFeed(now func() time.Time) *notificationFeed {
-	return &notificationFeed{now: now}
-}
-
-// Push adds one notification.
-func (f *notificationFeed) Push(in client.NotificationPush) (client.NotificationItem, error) {
-	title := strings.TrimSpace(in.Title)
-	if title == "" {
-		return client.NotificationItem{}, errors.New("title is required")
-	}
-	level := strings.TrimSpace(in.Level)
-	switch level {
-	case "":
-		level = client.NotificationInfo
-	case client.NotificationInfo, client.NotificationSuccess, client.NotificationWarning, client.NotificationError:
-	default:
-		return client.NotificationItem{}, fmt.Errorf("level %q is unknown", level)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.nextID++
-	item := client.NotificationItem{
-		ID: fmt.Sprintf("notification-%d", f.nextID), Title: title, Body: strings.TrimSpace(in.Body),
-		Level: level, ProjectID: strings.TrimSpace(in.ProjectID), ChannelID: strings.TrimSpace(in.ChannelID),
-		Domain: strings.TrimSpace(in.Domain), Alert: in.Alert || level == client.NotificationError,
-		CreatedAt: f.now().UTC(),
-	}
-	f.items = append(f.items, item)
-	if len(f.items) > maxNotifications {
-		f.items = append([]client.NotificationItem(nil), f.items[len(f.items)-maxNotifications:]...)
-	}
-	return item, nil
-}
-
-// List returns the newest limit notifications, newest first.
-func (f *notificationFeed) List(limit int) []client.NotificationItem {
-	if limit <= 0 {
-		limit = defaultNotificationTop
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]client.NotificationItem, 0, minInt(limit, len(f.items)))
-	for i := len(f.items) - 1; i >= 0 && len(out) < limit; i-- {
-		out = append(out, f.items[i])
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
-	return out
-}
-
-// countUnread adds one pushed notification to the badge projection.
-func countUnread(state protocol.NotificationBadgeState, item client.NotificationItem, now time.Time) protocol.NotificationBadgeState {
-	next := cloneBadge(state)
-	next.TotalUnread++
-	bump := func(counts *map[string]int64, key string) {
-		if key == "" {
-			return
-		}
-		if *counts == nil {
-			*counts = map[string]int64{}
-		}
-		(*counts)[key]++
-	}
-	bump(&next.ByProject, item.ProjectID)
-	bump(&next.ByChannel, item.ChannelID)
-	bump(&next.ByDomain, item.Domain)
-	if item.Alert {
-		next.HasAlert = true
-	}
-	next.UpdatedAt = now.UTC()
-	return next
 }
 
 // minInt reports the smaller of a and b.

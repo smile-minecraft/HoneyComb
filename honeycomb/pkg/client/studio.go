@@ -161,13 +161,15 @@ const (
 
 // NotificationItem is one entry of the notification feed.
 type NotificationItem struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Body      string    `json:"body,omitempty"`
-	Level     string    `json:"level"`
-	ProjectID string    `json:"projectId,omitempty"`
-	ChannelID string    `json:"channelId,omitempty"`
-	Domain    string    `json:"domain,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Body      string `json:"body,omitempty"`
+	Level     string `json:"level"`
+	ProjectID string `json:"projectId,omitempty"`
+	ChannelID string `json:"channelId,omitempty"`
+	Domain    string `json:"domain,omitempty"`
+	// SessionID names the session the notification is about.
+	SessionID string    `json:"sessionId,omitempty"`
 	Alert     bool      `json:"alert,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
@@ -180,6 +182,7 @@ type NotificationPush struct {
 	ProjectID string `json:"projectId,omitempty"`
 	ChannelID string `json:"channelId,omitempty"`
 	Domain    string `json:"domain,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
 	Alert     bool   `json:"alert,omitempty"`
 }
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // InProcessConfig wires a client straight to a gateway that lives in the same
@@ -150,9 +151,23 @@ func (c *InProcessClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan
 			select {
 			case ev, ok := <-source:
 				if !ok {
-					return
+					// The stream fell too far behind and ended. The cursor
+					// picks up what it missed.
+					if subCtx.Err() != nil {
+						return
+					}
+					if source, err = c.events.Subscribe(subCtx, cursor.Load()); err != nil {
+						return
+					}
+					continue
 				}
 				c.observeBoot(ev.BootID, cursor)
+				if ev.Type == protocol.EventLogTruncatedType {
+					if !sendEvent(streamCtx, out, eventFromGateway(ev)) {
+						return
+					}
+					continue
+				}
 				if ev.Seq <= cursor.Load() {
 					continue
 				}

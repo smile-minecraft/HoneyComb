@@ -245,6 +245,13 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 				return errStreamBootChanged
 			}
 		}
+		if ev.Type == protocol.EventLogTruncatedType {
+			// It carries the cursor it answers, which is not a repetition.
+			if !sendEvent(ctx, out, ev) {
+				return nil
+			}
+			continue
+		}
 		if ev.Seq <= resume.Load() {
 			continue
 		}

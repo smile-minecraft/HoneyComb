@@ -33,6 +33,8 @@ type Config struct {
 	AgentFor AgentFor
 	// Publish reports an update. It must not block.
 	Publish func(topic Topic, sessionID string)
+	// Announce reports a moment of a turn. It must not block.
+	Announce func(sessionID, agentName string, moment Moment)
 	// ClientOptions are the options every agent client carries.
 	ClientOptions []acp.Option
 	Now           func() time.Time
@@ -61,6 +63,9 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.Publish == nil {
 		cfg.Publish = func(Topic, string) {}
+	}
+	if cfg.Announce == nil {
+		cfg.Announce = func(string, string, Moment) {}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

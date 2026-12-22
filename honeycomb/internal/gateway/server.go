@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // --- Event sourcing ---
@@ -61,15 +63,36 @@ type LastSeqProvider interface {
 	LastSeq() int64
 }
 
-// MemoryEventSource is an in-memory EventSource for tests and embedded use.
+// The size of an event log that was not given one. A daemon runs for weeks, so
+// the log keeps the newest events and lets the old ones go.
+const (
+	DefaultMaxEvents = 10_000
+	DefaultMaxBytes  = 32 << 20
+)
+
+// subscriberBuffer is how many live events a subscriber may fall behind before
+// its stream ends.
+const subscriberBuffer = 4096
+
+// EventLogLimits bounds a MemoryEventSource. Zero values select the defaults.
+type EventLogLimits struct {
+	MaxEvents int
+	// MaxBytes bounds the payloads of the events together.
+	MaxBytes int
+}
+
+// MemoryEventSource is an EventSource that holds the newest events in memory.
 // Every instance is one boot: it carries a fresh boot id, and its sequence
 // numbers start at 1 again.
 type MemoryEventSource struct {
+	limits EventLogLimits
+	bootID string
+
 	mu      sync.Mutex
 	events  []GatewayEvent
+	bytes   int
 	subs    map[chan GatewayEvent]struct{}
 	nextSeq int64
-	bootID  string
 }
 
 var (
@@ -78,11 +101,23 @@ var (
 	_ LastSeqProvider = (*MemoryEventSource)(nil)
 )
 
-// NewMemoryEventSource returns an empty in-memory event log for one boot. The
+// NewMemoryEventSource returns an empty event log of the default size.
+func NewMemoryEventSource() *MemoryEventSource {
+	return NewBoundedEventSource(EventLogLimits{})
+}
+
+// NewBoundedEventSource returns an empty in-memory event log for one boot. The
 // boot id is drawn from crypto/rand, so two sources built in the same process,
 // in the same millisecond, still never share one.
-func NewMemoryEventSource() *MemoryEventSource {
+func NewBoundedEventSource(limits EventLogLimits) *MemoryEventSource {
+	if limits.MaxEvents <= 0 {
+		limits.MaxEvents = DefaultMaxEvents
+	}
+	if limits.MaxBytes <= 0 {
+		limits.MaxBytes = DefaultMaxBytes
+	}
 	return &MemoryEventSource{
+		limits: limits,
 		subs:   make(map[chan GatewayEvent]struct{}),
 		bootID: newBootID(),
 	}
@@ -131,18 +166,56 @@ func (s *MemoryEventSource) Append(ev GatewayEvent) GatewayEvent {
 		ev.Payload = cp
 	}
 	s.events = append(s.events, ev)
+	s.bytes += len(ev.Payload)
+	s.trim()
 	for ch := range s.subs {
 		select {
 		case ch <- ev:
 		default:
-			// A subscriber more than 4096 events behind drops live
-			// delivery; it can resync with ListAfter(lastSeq).
+			// Skipping one event would leave a hole nobody notices. Ending the
+			// stream makes the client come back with its cursor, and that
+			// answer is complete or says that it is not.
+			delete(s.subs, ch)
+			close(ch)
 		}
 	}
 	return ev
 }
 
-// ListAfter returns every stored event with Seq greater than afterSeq. The
+// trim drops the oldest events until the log fits its limits. The newest event
+// stays even when it is larger than the whole limit. The caller holds the
+// mutex.
+func (s *MemoryEventSource) trim() {
+	for len(s.events) > 1 && (len(s.events) > s.limits.MaxEvents || s.bytes > s.limits.MaxBytes) {
+		s.bytes -= len(s.events[0].Payload)
+		s.events[0] = GatewayEvent{}
+		s.events = s.events[1:]
+	}
+}
+
+// after returns the events a cursor has not seen. When some of them are gone,
+// the first one is an events.truncated notice. A cursor of zero asks for
+// whatever there is, so it misses nothing. The caller holds the mutex.
+func (s *MemoryEventSource) after(cursor int64) []GatewayEvent {
+	out := make([]GatewayEvent, 0)
+	if cursor > 0 && len(s.events) > 0 && s.events[0].Seq > cursor+1 {
+		// Two integers always encode.
+		payload, _ := json.Marshal(protocol.EventLogTruncated{AfterSeq: cursor, FirstSeq: s.events[0].Seq})
+		out = append(out, GatewayEvent{
+			Seq: cursor, BootID: s.bootID, Type: protocol.EventLogTruncatedType,
+			Payload: payload, Timestamp: time.Now().UTC(),
+		})
+	}
+	for _, ev := range s.events {
+		if ev.Seq > cursor {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// ListAfter returns every event the log holds with Seq greater than afterSeq,
+// after an events.truncated notice when the log no longer holds all of them. The
 // cursor belongs to this boot: a cursor carried over from a previous boot can
 // point past the newest event of this one, which answers an empty backlog and
 // is defined behaviour. The client notices the restart by comparing the boot id
@@ -153,25 +226,16 @@ func (s *MemoryEventSource) ListAfter(ctx context.Context, afterSeq int64) ([]Ga
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]GatewayEvent, 0)
-	for _, ev := range s.events {
-		if ev.Seq > afterSeq {
-			out = append(out, ev)
-		}
-	}
-	return out, nil
+	return s.after(afterSeq), nil
 }
 
-// Subscribe streams the backlog after afterSeq followed by live events.
+// Subscribe streams what ListAfter returns, followed by live events. The stream
+// ends when ctx does, or when the subscriber falls too far behind; it then
+// subscribes again from the last event it saw.
 func (s *MemoryEventSource) Subscribe(ctx context.Context, afterSeq int64) (<-chan GatewayEvent, error) {
+	in := make(chan GatewayEvent, subscriberBuffer)
 	s.mu.Lock()
-	backlog := make([]GatewayEvent, 0)
-	for _, ev := range s.events {
-		if ev.Seq > afterSeq {
-			backlog = append(backlog, ev)
-		}
-	}
-	in := make(chan GatewayEvent, 4096)
+	backlog := s.after(afterSeq)
 	s.subs[in] = struct{}{}
 	s.mu.Unlock()
 
@@ -194,7 +258,10 @@ func (s *MemoryEventSource) Subscribe(ctx context.Context, afterSeq int64) (<-ch
 			select {
 			case <-ctx.Done():
 				return
-			case ev := <-in:
+			case ev, ok := <-in:
+				if !ok {
+					return
+				}
 				select {
 				case out <- ev:
 				case <-ctx.Done():
@@ -264,6 +331,10 @@ type ServerConfig struct {
 	// RequireAuth demands a valid device token on every method except
 	// pairing.exchange. It needs a Pairing manager.
 	RequireAuth bool
+	// Log records every call that failed inside the daemon: the method and the
+	// error, never the params, which carry conversations and credentials. Nil
+	// records nothing.
+	Log *slog.Logger
 }
 
 // Server is the HTTP JSON-RPC + WebSocket gateway.
@@ -273,6 +344,7 @@ type Server struct {
 	readModels  *ReadModelStore
 	pty         PTYProvider
 	requireAuth bool
+	log         *slog.Logger
 
 	mu       sync.RWMutex
 	handlers map[string]RPCHandlerFunc
@@ -289,6 +361,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		readModels:  cfg.ReadModels,
 		pty:         cfg.PTY,
 		requireAuth: cfg.RequireAuth,
+		log:         cfg.Log,
 		handlers:    make(map[string]RPCHandlerFunc),
 	}
 	if s.events == nil {
@@ -551,6 +624,9 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 		if rec := recover(); rec != nil {
 			resp.Result = nil
 			resp.Error = &RPCError{Code: codeInternalError, Message: "internal error"}
+			s.logFailure(req.Method, fmt.Errorf("panic: %v", rec))
+		} else if resp.Error != nil && resp.Error.Code == codeInternalError {
+			s.logFailure(req.Method, resp.Error)
 		}
 	}()
 	if req.Method == "" {
@@ -597,6 +673,12 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 	}
 	resp.Result = raw
 	return resp
+}
+
+func (s *Server) logFailure(method string, err error) {
+	if s.log != nil {
+		s.log.Error("call failed", "method", method, "error", err)
+	}
 }
 
 func parseLastSeq(r *http.Request) (int64, error) {
