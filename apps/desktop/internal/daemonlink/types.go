@@ -218,4 +218,8 @@ type StreamOptions struct {
 	// events until it returns, so the host hands the reset off to its own
 	// loop (which pulls a fresh genui.snapshot) instead of blocking in it.
 	OnCursorReset func(EventCursorReset)
+	// OnConnected is called when the stream reaches the daemon and when it
+	// loses it or finds none, once for every change. Like OnCursorReset it runs
+	// on the stream goroutine.
+	OnConnected func(connected bool)
 }

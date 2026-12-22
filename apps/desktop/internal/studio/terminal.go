@@ -188,6 +188,19 @@ func (t *terminalSession) write(data []byte) {
 	go func() { _ = pty.Write(data) }()
 }
 
+// daemonLost ends a shell whose daemon is gone: it ended with it.
+func (t *terminalSession) daemonLost() {
+	if t == nil {
+		return
+	}
+	if status, _ := t.Status(); status != termRunning && status != termConnecting {
+		return
+	}
+	t.close()
+	t.setStatus(termFailed, "The shell ended together with the background service.")
+	t.changed()
+}
+
 // close detaches from the shell.
 func (t *terminalSession) close() {
 	t.mu.Lock()

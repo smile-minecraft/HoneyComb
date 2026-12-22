@@ -174,10 +174,13 @@ func newModel(opts options) (*studio.Model, error) {
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
 		PickFolder:   pickProjectFolder,
-		StartDaemon:  starter.connect,
 		// A daemon that needs longer than the head start, as the first one of
 		// an install does, joins the open window.
 		KeepStarting: opts.render == "" && opts.socket == "" && !opts.demo,
+	}
+	if opts.socket == "" {
+		// A window on an explicit socket has no other daemon to start.
+		openOpts.StartDaemon = starter.connect
 	}
 	model, err := studio.Open(ctx, openOpts)
 	if err != nil {

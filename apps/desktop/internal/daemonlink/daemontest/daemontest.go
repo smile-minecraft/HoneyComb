@@ -210,14 +210,15 @@ func Start(t testing.TB) *Daemon {
 	return StartIn(t, binary, dataDir, filepath.Join(socketDir, "hc.sock"))
 }
 
-// StartIn runs a honeycombd over an existing data directory and socket path.
-func StartIn(t testing.TB, binary, dataDir, socket string) *Daemon {
+// StartIn runs a honeycombd over an existing data directory and socket path,
+// with extra flags after the usual ones.
+func StartIn(t testing.TB, binary, dataDir, socket string, flags ...string) *Daemon {
 	t.Helper()
 	// Without an agent, a test never starts a coding agent that happens to be
 	// installed on the machine, and never spends anyone's model allowance. The
 	// short PATH keeps those agents out of the list the daemon reports, and TERM
 	// keeps the daemon from asking the login shell for a longer one.
-	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-agent", "none")
+	cmd := exec.Command(binary, append([]string{"-data-dir", dataDir, "-socket", socket, "-agent", "none"}, flags...)...)
 	cmd.Env = append(os.Environ(), "HONEYCOMB_DATA_DIR="+dataDir, "HONEYCOMB_SOCKET="+socket,
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=dumb")
 	out := &bytes.Buffer{}
@@ -265,6 +266,12 @@ func (d *Daemon) Stop() {
 		_ = d.cmd.Process.Kill()
 		<-d.done
 	}
+}
+
+// Kill ends the daemon without giving it a chance to clean up, as a crash does.
+func (d *Daemon) Kill() {
+	_ = d.cmd.Process.Kill()
+	<-d.done
 }
 
 // Output reports what the daemon printed.

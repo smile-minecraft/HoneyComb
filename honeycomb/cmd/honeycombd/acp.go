@@ -270,7 +270,7 @@ func (d *Daemon) acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.A
 		info.SupportsThoughtLevel = caps.SupportsThoughtLevel
 	}
 	if entry.Connector != nil {
-		d.connectorInfo(&info, *entry.Connector)
+		d.connectorInfo(&info, entry)
 	}
 	return info
 }
