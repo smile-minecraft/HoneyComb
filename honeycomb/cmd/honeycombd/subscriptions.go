@@ -695,6 +695,13 @@ func (d *Daemon) handleCredentialsStatus(_ context.Context, _ json.RawMessage) (
 			Ready:   true,
 		}, nil
 	}
+	if d.settings != nil {
+		if err := d.settings.RefreshSecrets(); err != nil {
+			return nil, internalError(err)
+		}
+	} else if !d.secrets.Status().Ready {
+		d.secrets.Refresh()
+	}
 	status := d.secrets.Status()
 	return client.CredentialStoreStatus{
 		Backend:      string(status.Backend),

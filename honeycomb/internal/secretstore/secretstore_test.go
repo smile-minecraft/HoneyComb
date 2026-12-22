@@ -484,11 +484,303 @@ func TestStoreAccountsAreScopedPerDataDir(t *testing.T) {
 	}
 }
 
+// openTestStoreOptions opens a store with explicit options for retry tests.
+func openTestStoreOptions(t *testing.T, dir string, opts Options) *Store {
+	t.Helper()
+	store, err := Open(dir, opts)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	return store
+}
+
+func TestStoreCanonicalizesSymlinkedDataDirForMasterKeyAccount(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+	kr := newFakeKeyring()
+	store := openTestStore(t, linkDir, kr, time.Second)
+	if err := store.Set("plan/a", "linked-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	if kr.count() != 1 {
+		t.Fatalf("keyring entries = %d, want 1", kr.count())
+	}
+	reopened := openTestStore(t, realDir, kr, time.Second)
+	if got, err := reopened.Get("plan/a"); err != nil || got != "linked-secret" {
+		t.Fatalf("Get() through real path = %q, %v, want linked-secret", got, err)
+	}
+	if kr.count() != 1 {
+		t.Fatalf("keyring entries through real path = %d, want the symlinked account", kr.count())
+	}
+
+	// A directory that does not exist yet below the symlink resolves to the
+	// same account as the real path once it is created.
+	missingReal := filepath.Join(realDir, "nested", "data")
+	created := openTestStore(t, filepath.Join(linkDir, "nested", "data"), kr, time.Second)
+	if err := created.Set("plan/b", "nested-secret"); err != nil {
+		t.Fatalf("Set(nested) error = %v", err)
+	}
+	viaReal := openTestStore(t, missingReal, kr, time.Second)
+	if got, err := viaReal.Get("plan/b"); err != nil || got != "nested-secret" {
+		t.Fatalf("Get(nested) through real path = %q, %v, want nested-secret", got, err)
+	}
+	if kr.count() != 2 {
+		t.Fatalf("keyring entries = %d, want 2 data dir accounts", kr.count())
+	}
+}
+
+func TestStoreRefreshThrottlesAndRecoversKeyMissing(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	seeded := openTestStore(t, dir, kr, time.Second)
+	if err := seeded.Set("plan/a", "kept-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) error = %v", err)
+	}
+	kr.mu.Lock()
+	kr.getErr = errors.New("keyring locked")
+	kr.mu.Unlock()
+
+	store := openTestStoreOptions(t, dir, Options{Keyring: kr, KeyringTimeout: time.Second, RetryInterval: time.Hour})
+	if status := store.Status(); status.Ready || status.State != StateKeyMissing {
+		t.Fatalf("status = %+v, want key_missing", status)
+	}
+	kr.mu.Lock()
+	kr.getErr = nil
+	kr.mu.Unlock()
+
+	if store.Refresh() {
+		t.Fatal("Refresh() within the retry interval succeeded, want throttled failure")
+	}
+	store.mu.Lock()
+	store.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	store.mu.Unlock()
+	if !store.Refresh() {
+		t.Fatal("Refresh() after the retry interval = false, want true")
+	}
+	if status := store.Status(); !status.Ready || status.Backend != BackendKeychain {
+		t.Fatalf("status after refresh = %+v, want ready keychain", status)
+	}
+	if got, err := store.Get("plan/a"); err != nil || got != "kept-secret" {
+		t.Fatalf("Get() after refresh = %q, %v, want kept-secret", got, err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) second error = %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("refresh rewrote the encrypted credential file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName+".lost")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(credentials.enc.lost) error = %v, want ErrNotExist", err)
+	}
+}
+
+func TestStoreGetRetriesKeyMissingAfterRetryInterval(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	seeded := openTestStore(t, dir, kr, time.Second)
+	if err := seeded.Set("plan/a", "demanded-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	kr.mu.Lock()
+	kr.getErr = errors.New("keyring locked")
+	kr.mu.Unlock()
+	store := openTestStoreOptions(t, dir, Options{Keyring: kr, KeyringTimeout: time.Second, RetryInterval: time.Hour})
+	kr.mu.Lock()
+	kr.getErr = nil
+	kr.mu.Unlock()
+	if _, err := store.Get("plan/a"); !errors.Is(err, ErrKeyMissing) {
+		t.Fatalf("Get() within retry interval error = %v, want ErrKeyMissing", err)
+	}
+	store.mu.Lock()
+	store.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	store.mu.Unlock()
+	if got, err := store.Get("plan/a"); err != nil || got != "demanded-secret" {
+		t.Fatalf("Get() after retry interval = %q, %v, want demanded-secret", got, err)
+	}
+}
+
+func TestStoreRecoverReloadsBeforeReplacing(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	seeded := openTestStore(t, dir, kr, time.Second)
+	if err := seeded.Set("plan/a", "keep-me"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) error = %v", err)
+	}
+	kr.mu.Lock()
+	kr.getErr = errors.New("keyring locked")
+	kr.mu.Unlock()
+	store := openTestStoreOptions(t, dir, Options{Keyring: kr, KeyringTimeout: time.Second, RetryInterval: time.Hour})
+	if status := store.Status(); status.Ready || status.State != StateKeyMissing {
+		t.Fatalf("status = %+v, want key_missing", status)
+	}
+	kr.mu.Lock()
+	kr.getErr = nil
+	kr.mu.Unlock()
+	if err := store.Recover(); err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	if status := store.Status(); !status.Ready || status.State != StateReady {
+		t.Fatalf("status after Recover = %+v, want ready", status)
+	}
+	if got, err := store.Get("plan/a"); err != nil || got != "keep-me" {
+		t.Fatalf("Get() after Recover = %q, %v, want keep-me", got, err)
+	}
+	after, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) second error = %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("Recover() replaced a readable credential file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, FileName+".lost")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(credentials.enc.lost) error = %v, want ErrNotExist", err)
+	}
+	if kr.count() != 1 {
+		t.Fatalf("keyring entries = %d, want 1", kr.count())
+	}
+}
+
+func TestStoreRecoverArchivesOldKeyringKeyWithLostFile(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	store := openTestStore(t, dir, kr, time.Second)
+	if err := store.Set("plan/a", "old-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	canonical, err := canonicalDataDir(dir)
+	if err != nil {
+		t.Fatalf("canonicalDataDir() error = %v", err)
+	}
+	account := keyringAccount(canonical)
+	kr.mu.Lock()
+	oldKey := kr.values[kr.key(DefaultKeyringService, account)]
+	kr.mu.Unlock()
+	if oldKey == "" {
+		t.Fatal("keyring has no master key")
+	}
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	reopened := openTestStore(t, dir, kr, time.Second)
+	if status := reopened.Status(); status.State != StateCorrupt {
+		t.Fatalf("status = %+v, want corrupt", status)
+	}
+	if err := reopened.Recover(); err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	archivedFile, err := os.ReadFile(path + ".lost")
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc.lost) error = %v", err)
+	}
+	if string(archivedFile) != "{not-json" {
+		t.Fatalf("archived file = %q, want original corrupt contents", archivedFile)
+	}
+	kr.mu.Lock()
+	archivedKey := kr.values[kr.key(DefaultKeyringService, account+".lost")]
+	newKey := kr.values[kr.key(DefaultKeyringService, account)]
+	kr.mu.Unlock()
+	if archivedKey != oldKey {
+		t.Fatalf("archived keyring key = %q, want old master key", archivedKey)
+	}
+	if newKey == oldKey || newKey == "" {
+		t.Fatal("Recover() did not store a new master key under the primary account")
+	}
+	if err := reopened.Set("plan/a", "new-secret"); err != nil {
+		t.Fatalf("Set() after Recover error = %v", err)
+	}
+	if got, err := reopened.Get("plan/a"); err != nil || got != "new-secret" {
+		t.Fatalf("Get() after Recover = %q, %v, want new-secret", got, err)
+	}
+}
+
+func TestStoreRecoverArchivesOldKeyFileWithLostFile(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	kr.getErr = errors.New("keyring unavailable")
+	kr.setErr = errors.New("keyring unavailable")
+	store := openTestStore(t, dir, kr, time.Second)
+	if err := store.Set("plan/a", "fallback-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	keyPath := filepath.Join(dir, KeyFileName)
+	oldKeyBytes, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.key) error = %v", err)
+	}
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	reopened := openTestStore(t, dir, kr, time.Second)
+	if status := reopened.Status(); status.State != StateCorrupt {
+		t.Fatalf("status = %+v, want corrupt", status)
+	}
+	if err := reopened.Recover(); err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	archivedKeyPath := keyPath + ".lost"
+	archivedKeyBytes, err := os.ReadFile(archivedKeyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.key.lost) error = %v", err)
+	}
+	if string(archivedKeyBytes) != string(oldKeyBytes) {
+		t.Fatal("archived key file does not preserve the old master key")
+	}
+	info, err := os.Stat(archivedKeyPath)
+	if err != nil {
+		t.Fatalf("Stat(credentials.key.lost) error = %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("credentials.key.lost mode = %o, want 600", perm)
+	}
+	archivedFile, err := os.ReadFile(path + ".lost")
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc.lost) error = %v", err)
+	}
+	if string(archivedFile) != "{not-json" {
+		t.Fatalf("archived file = %q, want original corrupt contents", archivedFile)
+	}
+	newKeyBytes, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.key) error = %v", err)
+	}
+	if string(newKeyBytes) == string(oldKeyBytes) {
+		t.Fatal("Recover() reused the old master key file")
+	}
+	if err := reopened.Set("plan/a", "new-fallback-secret"); err != nil {
+		t.Fatalf("Set() after Recover error = %v", err)
+	}
+	if got, err := reopened.Get("plan/a"); err != nil || got != "new-fallback-secret" {
+		t.Fatalf("Get() after Recover = %q, %v, want new-fallback-secret", got, err)
+	}
+}
+
 func TestStoreCorruptKeyringKeyOnFreshStoreIsReplaced(t *testing.T) {
 	dir := t.TempDir()
 	kr := newFakeKeyring()
 	store := openTestStore(t, dir, kr, time.Second)
-	account := keyringAccount(dir)
+	canonical, err := canonicalDataDir(dir)
+	if err != nil {
+		t.Fatalf("canonicalDataDir() error = %v", err)
+	}
+	account := keyringAccount(canonical)
 	kr.mu.Lock()
 	kr.values[kr.key(DefaultKeyringService, account)] = "not-a-valid-key"
 	kr.mu.Unlock()

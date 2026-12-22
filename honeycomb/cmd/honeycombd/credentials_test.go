@@ -442,6 +442,210 @@ func TestKeyMissingDaemonStartsAndReportsNeedsReentry(t *testing.T) {
 	stop()
 }
 
+func TestCredentialsStatusRetriesKeyMissingAndRestoresMemory(t *testing.T) {
+	dir := t.TempDir()
+	kr := newCredentialFakeKeyring()
+	store := openCredentialStore(t, dir, kr)
+	state := legacyState()
+	for _, plan := range state.Subscriptions {
+		raw, _ := encodePlanSecret(plan)
+		if err := store.Set(planSecretID(plan.ID), raw); err != nil {
+			t.Fatalf("Set(plan) error = %v", err)
+		}
+	}
+	if err := store.Set(botDiscordSecretID, state.Bot.Discord.Token); err != nil {
+		t.Fatalf("Set(discord) error = %v", err)
+	}
+	writeLegacySettings(t, dir, sanitizeSettingsState(state))
+	beforeEnc, err := os.ReadFile(filepath.Join(dir, secretstore.FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) error = %v", err)
+	}
+	kr.setUnavailable(true)
+
+	opts := credentialStoreOptions(kr)
+	opts.RetryInterval = time.Millisecond
+	daemon, stop := startCredentialDaemon(t, dir, opts)
+	defer stop()
+	status := mustCredentialsStatus(t, daemon.client)
+	if status.Ready || status.State != "key_missing" || !status.NeedsReentry {
+		t.Fatalf("credentials.status = %+v, want key_missing needsReentry", status)
+	}
+
+	kr.setUnavailable(false)
+	time.Sleep(5 * time.Millisecond)
+	status = mustCredentialsStatus(t, daemon.client)
+	if !status.Ready || status.State != "ready" {
+		t.Fatalf("credentials.status after keyring returned = %+v, want ready", status)
+	}
+	settings := daemon.daemon.settings
+	settings.mu.Lock()
+	restored := cloneSettingsState(settings.state)
+	settings.mu.Unlock()
+	if len(restored.Subscriptions) != 2 {
+		t.Fatalf("restored plans = %d, want 2", len(restored.Subscriptions))
+	}
+	if restored.Subscriptions[0].credential() != testAPIKey {
+		t.Fatalf("restored plan API key = %q, want stored key", restored.Subscriptions[0].credential())
+	}
+	if restored.Subscriptions[1].credential() != legacyAccessToken {
+		t.Fatalf("restored plan access token = %q, want stored token", restored.Subscriptions[1].credential())
+	}
+	if restored.Bot.Discord.Token != legacyDiscord {
+		t.Fatalf("restored discord token = %q, want stored token", restored.Bot.Discord.Token)
+	}
+	plans := mustListSubscriptions(t, daemon.client)
+	for _, plan := range plans {
+		if !plan.HasCredential || plan.CredentialState != client.CredentialStateStored {
+			t.Fatalf("plan %s = %+v, want stored credential", plan.ID, plan)
+		}
+	}
+	afterEnc, err := os.ReadFile(filepath.Join(dir, secretstore.FileName))
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc) after retry error = %v", err)
+	}
+	if !bytes.Equal(beforeEnc, afterEnc) {
+		t.Fatal("credential status retry rewrote the encrypted file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, secretstore.FileName+".lost")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(credentials.enc.lost) error = %v, want ErrNotExist", err)
+	}
+	assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken, legacyDiscord)
+}
+
+func TestSettingsKeyDemandRetriesKeyMissingAndRestoresMemory(t *testing.T) {
+	dir := t.TempDir()
+	kr := newCredentialFakeKeyring()
+	store := openCredentialStore(t, dir, kr)
+	state := legacyState()
+	for _, plan := range state.Subscriptions {
+		raw, _ := encodePlanSecret(plan)
+		if err := store.Set(planSecretID(plan.ID), raw); err != nil {
+			t.Fatalf("Set(plan) error = %v", err)
+		}
+	}
+	if err := store.Set(botDiscordSecretID, state.Bot.Discord.Token); err != nil {
+		t.Fatalf("Set(discord) error = %v", err)
+	}
+	writeLegacySettings(t, dir, sanitizeSettingsState(state))
+	kr.setUnavailable(true)
+
+	opts := credentialStoreOptions(kr)
+	opts.RetryInterval = time.Millisecond
+	daemon, stop := startCredentialDaemon(t, dir, opts)
+	defer stop()
+
+	kr.setUnavailable(false)
+	time.Sleep(5 * time.Millisecond)
+	plan, model, ok := daemon.daemon.settings.WorkBeeTarget()
+	if !ok || model != "gpt-plan" || plan.credential() != testAPIKey {
+		t.Fatalf("WorkBeeTarget() = %q, %q, %v; want plan credential restored", plan.credential(), model, ok)
+	}
+	settings := daemon.daemon.settings
+	settings.mu.Lock()
+	restored := cloneSettingsState(settings.state)
+	settings.mu.Unlock()
+	if restored.Subscriptions[1].credential() != legacyAccessToken {
+		t.Fatalf("restored access token = %q, want stored token", restored.Subscriptions[1].credential())
+	}
+	if restored.Bot.Discord.Token != legacyDiscord {
+		t.Fatalf("restored discord token = %q, want stored token", restored.Bot.Discord.Token)
+	}
+	status := mustCredentialsStatus(t, daemon.client)
+	if !status.Ready || status.State != "ready" {
+		t.Fatalf("credentials.status = %+v, want ready", status)
+	}
+	assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken, legacyDiscord)
+}
+
+func TestCorruptDaemonRecoveryArchivesOldKeyringKey(t *testing.T) {
+	dir := t.TempDir()
+	kr := newCredentialFakeKeyring()
+	store := openCredentialStore(t, dir, kr)
+	state := legacyState()
+	for _, plan := range state.Subscriptions {
+		raw, _ := encodePlanSecret(plan)
+		if err := store.Set(planSecretID(plan.ID), raw); err != nil {
+			t.Fatalf("Set(plan) error = %v", err)
+		}
+	}
+	if err := store.Set(botDiscordSecretID, state.Bot.Discord.Token); err != nil {
+		t.Fatalf("Set(discord) error = %v", err)
+	}
+	writeLegacySettings(t, dir, sanitizeSettingsState(state))
+	kr.mu.Lock()
+	var oldMasterKey string
+	for key, value := range kr.values {
+		if strings.Contains(key, "\x00master-key-") {
+			oldMasterKey = value
+		}
+	}
+	kr.mu.Unlock()
+	if oldMasterKey == "" {
+		t.Fatal("keyring has no master key before corruption")
+	}
+	encPath := filepath.Join(dir, secretstore.FileName)
+	corrupt := []byte("{not-json")
+	if err := os.WriteFile(encPath, corrupt, 0o600); err != nil {
+		t.Fatalf("WriteFile(credentials.enc) error = %v", err)
+	}
+
+	daemon, stop := startCredentialDaemon(t, dir, credentialStoreOptions(kr))
+	defer stop()
+	status := mustCredentialsStatus(t, daemon.client)
+	if status.State != "corrupt" || status.Ready {
+		t.Fatalf("credentials.status = %+v, want corrupt", status)
+	}
+	enabled := true
+	_, err := daemon.client.UpsertSubscription(context.Background(), client.SubscriptionUpsertParams{
+		ID:           "plan-openai",
+		Name:         "OpenAI plan",
+		Kind:         "openai",
+		BaseURL:      "https://gateway.example/v1",
+		APIKey:       reenteredAPIKey,
+		WireProtocol: "openai",
+		Models:       []client.ModelInfo{{ID: "gpt-plan"}},
+		Enabled:      &enabled,
+	})
+	if err != nil {
+		t.Fatalf("UpsertSubscription() error = %v", err)
+	}
+	archived, err := os.ReadFile(encPath + ".lost")
+	if err != nil {
+		t.Fatalf("ReadFile(credentials.enc.lost) error = %v", err)
+	}
+	if !bytes.Equal(corrupt, archived) {
+		t.Fatal("recovery did not archive the unreadable encrypted file")
+	}
+	kr.mu.Lock()
+	var archivedKey, newKey string
+	for key, value := range kr.values {
+		if !strings.Contains(key, "\x00master-key-") {
+			continue
+		}
+		if strings.HasSuffix(key, ".lost") {
+			archivedKey = value
+		} else {
+			newKey = value
+		}
+	}
+	kr.mu.Unlock()
+	if archivedKey != oldMasterKey {
+		t.Fatalf("archived keyring key = %q, want old master key", archivedKey)
+	}
+	if newKey == "" || newKey == oldMasterKey {
+		t.Fatal("recovery did not store a new primary master key")
+	}
+	plansAfter := daemon.daemon.settings.Subscriptions()
+	if len(plansAfter) != 2 || plansAfter[0].credential() != reenteredAPIKey {
+		t.Fatalf("plans after recovery = %+v", plansAfter)
+	}
+	status = mustCredentialsStatus(t, daemon.client)
+	if !status.Ready || status.State != "ready" {
+		t.Fatalf("credentials.status after recovery = %+v, want ready", status)
+	}
+}
+
 func TestKeyringUnavailableDaemonUsesFallbackAndReportsIt(t *testing.T) {
 	dir := t.TempDir()
 	kr := newCredentialFakeKeyring()

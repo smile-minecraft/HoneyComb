@@ -211,6 +211,16 @@ func (s *settingsStore) hydrateSecrets(state *settingsState, settingsPresent boo
 	if !s.secrets.Status().Ready {
 		return nil
 	}
+	s.restoreStoredSecrets(state)
+	if settingsPresent {
+		s.pruneOrphanPlanSecrets(*state)
+	}
+	return nil
+}
+
+// restoreStoredSecrets loads every stored plan and bot credential back into
+// memory. The caller ensures the store is ready.
+func (s *settingsStore) restoreStoredSecrets(state *settingsState) {
 	for i := range state.Subscriptions {
 		plan := &state.Subscriptions[i]
 		raw, err := s.secrets.Get(planSecretID(plan.ID))
@@ -232,10 +242,46 @@ func (s *settingsStore) hydrateSecrets(state *settingsState, settingsPresent boo
 	if raw, err := s.secrets.Get(botTelegramSecretID); err == nil && raw != "" {
 		state.Bot.Telegram.Token = raw
 	}
-	if settingsPresent {
-		s.pruneOrphanPlanSecrets(*state)
+}
+
+// refreshSecretsLocked retries loading the credential store when the master
+// key was missing and hydrates memory once it becomes readable. Callers must
+// hold s.mu and have a writable settings store.
+func (s *settingsStore) refreshSecretsLocked() error {
+	if s.secrets == nil || s.secrets.Status().Ready {
+		return nil
 	}
-	return nil
+	if !s.secrets.Refresh() {
+		return nil
+	}
+	return s.hydrateSecrets(&s.state, true)
+}
+
+// refreshStoredSecretsLocked is the read-only variant of
+// refreshSecretsLocked: it refreshes the store and restores credentials into
+// memory without migrating or writing settings. Plaintext state already holds
+// its credentials, so it is left for Update or credentials.status to migrate.
+func (s *settingsStore) refreshStoredSecretsLocked() {
+	if s.secrets == nil || s.secrets.Status().Ready {
+		return
+	}
+	if len(collectStateSecrets(s.state)) > 0 {
+		// Plaintext state still holds its credentials; leave it for
+		// Update or credentials.status to migrate safely.
+		return
+	}
+	if !s.secrets.Refresh() {
+		return
+	}
+	s.restoreStoredSecrets(&s.state)
+}
+
+// RefreshSecrets retries loading a missing master key and hydrates stored
+// credentials into memory when the store becomes readable again.
+func (s *settingsStore) RefreshSecrets() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refreshSecretsLocked()
 }
 
 // pruneOrphanPlanSecrets removes encrypted entries whose plan is gone. It is
@@ -408,6 +454,7 @@ func (s *settingsStore) SetBadge(state protocol.NotificationBadgeState) error {
 func (s *settingsStore) Bot() botSettings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refreshStoredSecretsLocked()
 	out := s.state.Bot
 	out.Discord.Channels = copyStringMap(out.Discord.Channels)
 	out.Telegram.Topics = copyIntMap(out.Telegram.Topics)
@@ -436,6 +483,7 @@ func (s *settingsStore) SetCustomAgents(specs []acp.CustomAgentSpec) error {
 func (s *settingsStore) Subscriptions() []storedSubscriptionPlan {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refreshStoredSecretsLocked()
 	return cloneStoredPlans(s.state.Subscriptions)
 }
 
@@ -486,6 +534,9 @@ func (s *settingsStore) applySettings(mutate func(*settingsState)) error {
 func (s *settingsStore) Update(mutate func(*settingsState) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.refreshSecretsLocked(); err != nil {
+		return err
+	}
 	previous := cloneSettingsState(s.state)
 	next := cloneSettingsState(s.state)
 	if err := mutate(&next); err != nil {
@@ -518,18 +569,28 @@ func (s *settingsStore) persistTransition(previous, next settingsState) error {
 		}
 		if len(changed) > 0 {
 			if !s.secrets.Status().Ready {
-				if err := s.secrets.Recover(); err != nil {
-					return fmt.Errorf("honeycombd: recover credential store: %w", err)
+				// Retry before recovering: a master key that became readable
+				// again must not be replaced.
+				if !s.secrets.Refresh() {
+					if err := s.secrets.Recover(); err != nil {
+						return fmt.Errorf("honeycombd: recover credential store: %w", err)
+					}
+					// A fresh store has no entries, so keep every credential
+					// still held in memory instead of only the changed ones.
+					changed = nextSecrets
 				}
-				// The fresh store has no entries, so keep every credential
-				// still held in memory instead of only the changed ones.
-				changed = nextSecrets
 			}
 			if err := s.secrets.PutMany(changed); err != nil {
 				return fmt.Errorf("honeycombd: store credentials: %w", err)
 			}
 		}
 		ready := s.secrets.Status().Ready
+		if ready {
+			// A retried load may have brought the master key back after this
+			// update was prepared, so restore every credential still stored.
+			s.restoreStoredSecrets(&next)
+			nextSecrets = collectStateSecrets(next)
+		}
 		toWrite := next
 		if ready || len(nextSecrets) == 0 {
 			toWrite = sanitizeSettingsState(next)
@@ -602,6 +663,7 @@ func writeSettingsFile(path string, state settingsState) error {
 func (s *settingsStore) WorkBeeTarget() (storedSubscriptionPlan, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.refreshStoredSecretsLocked()
 	plan, model, ok := resolveSubscriptionModel(s.state.Subscriptions, s.state.WorkBeeModel)
 	if !ok {
 		return storedSubscriptionPlan{}, "", false

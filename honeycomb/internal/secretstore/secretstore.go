@@ -35,6 +35,8 @@ const (
 	DefaultKeyringService = "HoneyComb"
 	// DefaultKeyringTimeout bounds a single keyring operation during startup.
 	DefaultKeyringTimeout = 2 * time.Second
+	// DefaultRetryInterval bounds how often a missing master key is retried.
+	DefaultRetryInterval = 2 * time.Second
 )
 
 // Backend reports where the master key is stored.
@@ -90,6 +92,9 @@ type Options struct {
 	Keyring Keyring
 	// KeyringTimeout bounds each keyring call. Zero selects DefaultKeyringTimeout.
 	KeyringTimeout time.Duration
+	// RetryInterval throttles reloading after the master key was missing. Zero
+	// selects DefaultRetryInterval.
+	RetryInterval time.Duration
 	// Service overrides the keyring service name.
 	Service string
 }
@@ -121,13 +126,16 @@ type filePayload struct {
 // Store owns the master key and the encrypted credential file of one data
 // directory.
 type Store struct {
-	mu          sync.Mutex
-	filePath    string
-	keyFilePath string
-	service     string
-	account     string
-	keyring     Keyring
-	timeout     time.Duration
+	mu            sync.Mutex
+	filePath      string
+	keyFilePath   string
+	service       string
+	account       string
+	keyring       Keyring
+	timeout       time.Duration
+	retryInterval time.Duration
+	now           func() time.Time
+	lastLoad      time.Time
 
 	key    []byte
 	status Status
@@ -141,11 +149,10 @@ func Open(dataDir string, opts Options) (*Store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("secretstore: data directory is required")
 	}
-	abs, err := filepath.Abs(dataDir)
+	abs, err := canonicalDataDir(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("secretstore: resolve data directory: %w", err)
 	}
-	abs = filepath.Clean(abs)
 	if err := os.MkdirAll(abs, 0o750); err != nil {
 		return nil, fmt.Errorf("secretstore: create data directory: %w", err)
 	}
@@ -157,22 +164,64 @@ func Open(dataDir string, opts Options) (*Store, error) {
 	if timeout <= 0 {
 		timeout = DefaultKeyringTimeout
 	}
+	retryInterval := opts.RetryInterval
+	if retryInterval <= 0 {
+		retryInterval = DefaultRetryInterval
+	}
 	service := opts.Service
 	if service == "" {
 		service = DefaultKeyringService
 	}
 	store := &Store{
-		filePath:    filepath.Join(abs, FileName),
-		keyFilePath: filepath.Join(abs, KeyFileName),
-		service:     service,
-		account:     keyringAccount(abs),
-		keyring:     kr,
-		timeout:     timeout,
+		filePath:      filepath.Join(abs, FileName),
+		keyFilePath:   filepath.Join(abs, KeyFileName),
+		service:       service,
+		account:       keyringAccount(abs),
+		keyring:       kr,
+		timeout:       timeout,
+		retryInterval: retryInterval,
+		now:           time.Now,
 	}
-	if err := store.load(); err != nil {
+	store.lastLoad = store.now()
+	if err := store.loadLocked(); err != nil {
 		return nil, err
 	}
 	return store, nil
+}
+
+// canonicalDataDir resolves a data directory to its absolute path with symlinks
+// resolved. When the directory itself does not exist yet, the deepest existing
+// ancestor is resolved and the missing tail is reattached.
+func canonicalDataDir(dataDir string) (string, error) {
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	var missing []string
+	current := abs
+	for {
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		missing = append([]string{filepath.Base(current)}, missing...)
+		current = parent
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			parts := append([]string{resolved}, missing...)
+			return filepath.Clean(filepath.Join(parts...)), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	}
+	return abs, nil
 }
 
 // keyringAccount scopes the keyring entry to one canonical data directory.
@@ -181,7 +230,7 @@ func keyringAccount(dataDir string) string {
 	return "master-key-" + hex.EncodeToString(sum[:])
 }
 
-func (s *Store) load() error {
+func (s *Store) loadLocked() error {
 	encExists, err := fileExists(s.filePath)
 	if err != nil {
 		return fmt.Errorf("secretstore: stat credential file: %w", err)
@@ -324,6 +373,7 @@ func (s *Store) load() error {
 	}
 
 	s.key = key
+	s.dead = nil
 	s.status = Status{
 		Backend:  backend,
 		Fallback: fallback,
@@ -493,29 +543,61 @@ func (s *Store) IDs() ([]string, error) {
 	return ids, nil
 }
 
-// Recover archives the unreadable encrypted file and starts a fresh store with
-// a new master key. Callers use this only after the user explicitly supplies a
-// new credential, so an old file is never silently discarded.
+// Refresh retries loading the master key after a key_missing failure. Attempts
+// are throttled by RetryInterval; it reports whether the store is ready.
+func (s *Store) Refresh() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isReadyLocked() {
+		return true
+	}
+	if s.status.State != StateKeyMissing {
+		return false
+	}
+	s.retryLoadLocked()
+	return s.isReadyLocked()
+}
+
+// Recover reloads once before replacing anything: a master key that became
+// readable again must never be overwritten. When the store is still unreadable
+// it archives the encrypted file together with the old master key, then starts
+// a fresh store with a new master key. Callers use this only after the user
+// explicitly supplies a new credential, so an old file is never silently
+// discarded.
 func (s *Store) Recover() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastLoad = s.now()
+	if err := s.loadLocked(); err != nil {
+		return err
+	}
+	if s.isReadyLocked() {
+		return nil
+	}
 	exists, err := fileExists(s.filePath)
 	if err != nil {
 		return err
 	}
 	if exists {
-		archive := s.filePath + ".lost"
+		suffix := ".lost"
 		for i := 1; ; i++ {
-			taken, statErr := fileExists(archive)
+			archiveTaken, statErr := fileExists(s.filePath + suffix)
 			if statErr != nil {
 				return statErr
 			}
-			if !taken {
+			keyArchiveTaken, statErr := fileExists(s.keyFilePath + suffix)
+			if statErr != nil {
+				return statErr
+			}
+			if !archiveTaken && !keyArchiveTaken {
 				break
 			}
-			archive = fmt.Sprintf("%s.lost-%d", s.filePath, i)
+			suffix = fmt.Sprintf(".lost-%d", i)
 		}
-		if err := os.Rename(s.filePath, archive); err != nil {
+		if err := s.archiveMasterKeyLocked(suffix); err != nil {
+			return err
+		}
+		if err := os.Rename(s.filePath, s.filePath+suffix); err != nil {
 			return fmt.Errorf("secretstore: archive unrecoverable credential file: %w", err)
 		}
 	}
@@ -545,9 +627,72 @@ func (s *Store) Recover() error {
 	return nil
 }
 
+// archiveMasterKeyLocked preserves every old master key that is still
+// available under a name paired with the archived credential file suffix.
+func (s *Store) archiveMasterKeyLocked(suffix string) error {
+	var oldKey []byte
+	if encoded, getErr := s.getFromKeyring(); getErr == nil && strings.TrimSpace(encoded) != "" {
+		if decoded, decodeErr := decodeKey(encoded); decodeErr == nil {
+			oldKey = decoded
+			if err := s.setInKeyringFor(s.account+suffix, encodeKey(oldKey)); err != nil {
+				return fmt.Errorf("secretstore: archive master key in keyring: %w", err)
+			}
+		}
+	}
+	keyFileExists, err := fileExists(s.keyFilePath)
+	if err != nil {
+		return fmt.Errorf("secretstore: stat master key file for archive: %w", err)
+	}
+	if keyFileExists {
+		raw, readErr := os.ReadFile(s.keyFilePath)
+		if readErr != nil {
+			return fmt.Errorf("secretstore: read master key file for archive: %w", readErr)
+		}
+		if err := atomicWriteFile(s.keyFilePath+suffix, raw, 0o600); err != nil {
+			return fmt.Errorf("secretstore: archive master key file: %w", err)
+		}
+		if len(oldKey) == 0 {
+			if decoded, decodeErr := decodeKey(string(raw)); decodeErr == nil {
+				oldKey = decoded
+			}
+		}
+	}
+	if len(oldKey) == 0 && len(s.key) > 0 {
+		if err := s.setInKeyringFor(s.account+suffix, encodeKey(s.key)); err == nil {
+			oldKey = s.key
+		}
+	}
+	return nil
+}
+
+func (s *Store) isReadyLocked() bool {
+	return s.dead == nil && s.key != nil && s.status.Ready
+}
+
+func (s *Store) retryLoadLocked() bool {
+	if s.isReadyLocked() {
+		return true
+	}
+	now := s.now()
+	if !s.lastLoad.IsZero() && now.Sub(s.lastLoad) < s.retryInterval {
+		return false
+	}
+	s.lastLoad = now
+	if err := s.loadLocked(); err != nil {
+		return false
+	}
+	return s.isReadyLocked()
+}
+
 func (s *Store) readyErrLocked() error {
-	if s.dead == nil && s.key != nil && s.status.Ready {
+	if s.isReadyLocked() {
 		return nil
+	}
+	if s.status.State == StateKeyMissing {
+		s.retryLoadLocked()
+		if s.isReadyLocked() {
+			return nil
+		}
 	}
 	if errors.Is(s.dead, ErrCorrupt) {
 		return s.dead
@@ -608,10 +753,14 @@ func (s *Store) getFromKeyring() (string, error) {
 }
 
 func (s *Store) setInKeyring(value string) error {
+	return s.setInKeyringFor(s.account, value)
+}
+
+func (s *Store) setInKeyringFor(account, value string) error {
 	type result struct{ err error }
 	ch := make(chan result, 1)
 	go func() {
-		ch <- result{err: s.keyring.Set(s.service, s.account, value)}
+		ch <- result{err: s.keyring.Set(s.service, account, value)}
 	}()
 	timer := time.NewTimer(s.timeout)
 	defer timer.Stop()
