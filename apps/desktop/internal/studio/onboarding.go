@@ -162,9 +162,9 @@ func (m *Model) wizardServicesStep() {
 				}).Label("Retry starting honeycombd")
 			}
 		})
-		ui.Text("Data directory: "+m.displayDataDir()).Style(m.monoText(), s.TextColor(m.tok("textSecondary")))
+		ui.Text("Data directory: "+m.displayDataDir()).Style(m.monoText(), s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 		if binary := m.DaemonBinary(); binary != "" {
-			ui.Text("Executable: "+binary).Style(m.monoText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text("Executable: "+binary).Style(m.monoText(), s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 		} else {
 			m.settingsHint("No honeycombd executable was found next to Studio, in HONEYCOMBD_BIN or on PATH. Install honeycombd, then press Retry Start Daemon.")
 		}

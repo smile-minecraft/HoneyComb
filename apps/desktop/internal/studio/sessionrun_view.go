@@ -98,7 +98,10 @@ func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 	).Children(func() {
 		ui.Text(prompt.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary"))))
 		if prompt.Detail != "" {
-			ui.Text(prompt.Detail).Style(m.codeText(12, s.Width(s.Fill), s.SingleLine(false), s.MaxHeight(120), s.TextColor(m.tok("textSecondary"))))
+			// It scrolls, so a long request never hides what is asked.
+			ui.ScrollView().Label("What the agent asks for").Style(s.Width(s.Fill), s.MaxHeight(160)).Children(func() {
+				ui.Text(prompt.Detail).Style(m.codeText(12, s.Width(s.Fill), s.SingleLine(false), s.TextColor(m.tok("textSecondary"))))
+			})
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 			for _, choice := range prompt.Choices {

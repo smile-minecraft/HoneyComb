@@ -69,6 +69,7 @@ func TestCapsuleLabel(t *testing.T) {
 		{name: "short duration", group: protocol.TurnWorkGroup{DurationMs: 45000}, want: "Worked for 45s"},
 		{name: "title fallback", group: protocol.TurnWorkGroup{Title: "Audit"}, want: "Audit"},
 		{name: "blank fallback", group: protocol.TurnWorkGroup{Title: "   "}, want: "Worked"},
+		{name: "still going", group: protocol.TurnWorkGroup{Status: protocol.TurnStatusRunning}, want: "Working"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

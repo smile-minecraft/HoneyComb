@@ -255,13 +255,18 @@ func (m *Model) usageBar() {
 				return "No branch"
 			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.meterTrack(func() usage.Meter {
-				b := m.read().Usage().Bar()
-				return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
-			}, 72)
-			ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
-			ui.Text("context").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		// Without a report there is nothing to measure, and an empty bar would
+		// read as an empty context.
+		ui.Show(func() bool { return m.read().Usage().Bar().HasContext }, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				m.meterTrack(func() usage.Meter {
+					b := m.read().Usage().Bar()
+					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
+				}, 72)
+				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+				ui.Text("context").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			})
 		})
+
 	})
 }

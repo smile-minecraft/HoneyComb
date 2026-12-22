@@ -784,6 +784,9 @@ func CapsuleLabel(group protocol.TurnWorkGroup) string {
 	if title := strings.TrimSpace(group.Title); title != "" {
 		return title
 	}
+	if group.Status == protocol.TurnStatusRunning {
+		return "Working"
+	}
 	return "Worked"
 }
 
