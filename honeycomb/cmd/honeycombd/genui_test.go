@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -95,15 +96,18 @@ func genuiTestDaemon(t *testing.T, dir string, log *bytes.Buffer) *Daemon {
 	return daemon
 }
 
-// genuiTestClient connects an in-process client to the daemon gateway.
-func genuiTestClient(t *testing.T, daemon *Daemon) *client.InProcessClient {
+// genuiTestClient connects a local client to the daemon gateway over a loopback
+// port, which is the same handler the desktop shell reaches over the unix
+// socket.
+func genuiTestClient(t *testing.T, daemon *Daemon) *client.LocalClient {
 	t.Helper()
-	gatewayClient, err := client.NewInProcessClient(client.InProcessConfig{
-		Server: daemon.local,
-		Events: daemon.events,
+	server := httptest.NewServer(daemon.local.Handler())
+	t.Cleanup(server.Close)
+	gatewayClient, err := client.NewLocalClient(client.LocalConfig{
+		Address: strings.TrimPrefix(server.URL, "http://"),
 	})
 	if err != nil {
-		t.Fatalf("NewInProcessClient() error = %v", err)
+		t.Fatalf("NewLocalClient() error = %v", err)
 	}
 	t.Cleanup(func() { _ = gatewayClient.Close() })
 	return gatewayClient

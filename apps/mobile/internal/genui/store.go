@@ -240,29 +240,29 @@ func carryOver(previous *artifactState, artifact protocol.UIArtifact) *artifactS
 
 // ApplyEvent applies one GenUI event of the companion stream. Events of any
 // other kind leave the store untouched and report no error.
-func (s *Store) ApplyEvent(event protocol.Event) error {
-	switch protocol.GenUIEventType(event.Kind) {
+func (s *Store) ApplyEvent(kind string, payload json.RawMessage) error {
+	switch protocol.GenUIEventType(kind) {
 	case protocol.GenUIEventArtifactUpserted:
 		var artifact protocol.UIArtifact
-		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
+		if err := json.Unmarshal(payload, &artifact); err != nil {
 			return fmt.Errorf("genui: decode upserted artifact: %w", err)
 		}
 		return s.ApplyUpserted(artifact)
 	case protocol.GenUIEventArtifactPatched:
 		var patched protocol.UIArtifactPatched
-		if err := json.Unmarshal(event.Payload, &patched); err != nil {
+		if err := json.Unmarshal(payload, &patched); err != nil {
 			return fmt.Errorf("genui: decode artifact patch: %w", err)
 		}
 		return s.ApplyPatched(patched)
 	case protocol.GenUIEventArtifactClosed:
 		var closed protocol.UIArtifactClosed
-		if err := json.Unmarshal(event.Payload, &closed); err != nil {
+		if err := json.Unmarshal(payload, &closed); err != nil {
 			return fmt.Errorf("genui: decode closed artifact: %w", err)
 		}
 		return s.ApplyClosed(closed)
 	case protocol.GenUIEventActionResolved:
 		var resolved protocol.UIActionResolved
-		if err := json.Unmarshal(event.Payload, &resolved); err != nil {
+		if err := json.Unmarshal(payload, &resolved); err != nil {
 			return fmt.Errorf("genui: decode resolved action: %w", err)
 		}
 		return s.ApplyResolved(resolved)

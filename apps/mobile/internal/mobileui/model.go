@@ -18,17 +18,10 @@ import (
 // ErrNoController reports a Model built without a controller.
 var ErrNoController = errors.New("mobileui: controller is required")
 
-// DiffSource loads the unified diff text behind an approval card's diff link.
-type DiffSource interface {
-	FetchDiff(ctx context.Context, rawURL string) (string, error)
-}
-
-// Hooks are told about the operator's decisions, so the host can forward them
-// to the broker. Every hook runs on the UI goroutine after the controller
-// recorded the decision; a nil hook is skipped.
+// Hooks are told about the operator's kill switch decisions, so the host can
+// forward them to the broker. Every hook runs on the UI goroutine after the
+// controller recorded the change; a nil hook is skipped.
 type Hooks struct {
-	// OnDecision receives an approve or reject made on an approval card.
-	OnDecision func(app.ApprovalDecision)
 	// OnHalt is called once the kill switch was confirmed.
 	OnHalt func()
 	// OnResume is called once an engaged kill switch was released.
@@ -37,12 +30,11 @@ type Hooks struct {
 
 // Options configure a Model.
 type Options struct {
-	// Diffs loads diff text for the diff sheet. Nil shows the diff link only.
-	Diffs DiffSource
-	// Hooks receive the operator's decisions.
+	// Hooks receive the operator's kill switch decisions.
 	Hooks Hooks
-	// Async runs blocking work such as a diff download. Nil starts a
-	// goroutine. Tests pass a function that runs the work in place.
+	// Async runs blocking work such as a session read or an answer round
+	// trip. Nil starts a goroutine. Tests pass a function that runs the work
+	// in place.
 	Async func(func())
 	// Now is the clock the controller's kill switch runs on, which times the
 	// repaint after its confirmation window. Nil uses time.Now.
@@ -50,6 +42,13 @@ type Options struct {
 	// Connect pairs the phone with a broker from the pairing sheet. Nil hides
 	// the pairing controls, as for a host that paired from its command line.
 	Connect func(PairRequest) error
+	// SelectSession opens one agent session through the host, which loads its
+	// transcript and live state into the controller.
+	SelectSession func(ctx context.Context, sessionID string) error
+	// Answer sends one answer to a permission question of an agent.
+	Answer func(ctx context.Context, req app.AnswerRequest) error
+	// Stop asks the daemon to stop the running turn of one session.
+	Stop func(ctx context.Context, req app.StopRequest) error
 	// GenUI carries the GenUI actions of the decision cards to the broker. Nil
 	// releases the optimistic lock and says that no broker is paired.
 	GenUI GenUISender
@@ -72,14 +71,20 @@ type Model struct {
 	ctl  *app.Controller
 	opts Options
 
-	rev      *ui.Signal[uint64]
-	tab      *ui.Signal[int]
-	pal      *ui.Signal[*Palette]
-	link     *ui.Signal[LinkState]
-	notice   *ui.Signal[string]
-	diffOpen *ui.Signal[bool]
-	diff     *ui.Signal[*diffDoc]
-	pair     *pairing
+	rev    *ui.Signal[uint64]
+	tab    *ui.Signal[int]
+	pal    *ui.Signal[*Palette]
+	link   *ui.Signal[LinkState]
+	notice *ui.Signal[string]
+	pair   *pairing
+
+	// The header signals belong to the UI goroutine. A host hook runs on
+	// whichever goroutine caused the effect and often before a frame exists, so
+	// what it records waits here until the view can show it: the pending values
+	// are read through atomics and applied once the view is mounted.
+	linkPending   atomic.Pointer[LinkState]
+	noticePending atomic.Pointer[string]
+	mounted       atomic.Bool
 
 	post    atomic.Pointer[func(func())]
 	pending atomic.Bool
@@ -102,17 +107,15 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		opts.Async = func(fn func()) { go fn() }
 	}
 	return &Model{
-		ctl:      ctl,
-		opts:     opts,
-		rev:      ui.NewSignal[uint64](0),
-		tab:      ui.NewSignal(tabIndex(ctl.ActiveTab())),
-		pal:      ui.NewSignal(NewPalette(ctl.Theme())),
-		link:     ui.NewSignal(LinkState{Label: "Offline"}),
-		notice:   ui.NewSignal(""),
-		diffOpen: ui.NewSignal(false),
-		diff:     ui.NewSignal[*diffDoc](nil),
-		pair:     newPairing(),
-		now:      opts.Now,
+		ctl:    ctl,
+		opts:   opts,
+		rev:    ui.NewSignal[uint64](0),
+		tab:    ui.NewSignal(tabIndex(ctl.ActiveTab())),
+		pal:    ui.NewSignal(NewPalette(ctl.Theme())),
+		link:   ui.NewSignal(LinkState{Label: "Offline"}),
+		notice: ui.NewSignal(""),
+		pair:   newPairing(),
+		now:    opts.Now,
 	}, nil
 }
 
@@ -135,19 +138,60 @@ func (m *Model) Changed() {
 }
 
 // SetLink updates the connection status in the header. It is safe to call
-// from any goroutine.
+// from any goroutine: the signal of the header is only written on the UI
+// goroutine, once a frame can hold it.
 func (m *Model) SetLink(state LinkState) {
-	m.onUI(func() { m.link.Set(state) })
+	m.linkPending.Store(&state)
+	if post := m.post.Load(); post != nil {
+		(*post)(func() { m.link.Set(state) })
+	}
 }
 
 // SetNotice shows a one-line notice under the header, or hides it when text
-// is empty. It is safe to call from any goroutine.
+// is empty. It is safe to call from any goroutine, under the same rule as
+// SetLink.
 func (m *Model) SetNotice(text string) {
-	m.onUI(func() { m.notice.Set(text) })
+	m.noticePending.Store(&text)
+	if post := m.post.Load(); post != nil {
+		(*post)(func() { m.notice.Set(text) })
+	}
 }
 
 // Notice returns the notice line the header shows, empty when it shows none.
-func (m *Model) Notice() string { return m.notice.Peek() }
+func (m *Model) Notice() string {
+	if !m.mounted.Load() {
+		// No frame holds the header yet: the notice a hook recorded is what the
+		// first frame will show.
+		if notice := m.noticePending.Load(); notice != nil {
+			return *notice
+		}
+		return ""
+	}
+	return m.notice.Peek()
+}
+
+// Link returns the broker connection status the header shows.
+func (m *Model) Link() LinkState {
+	if !m.mounted.Load() {
+		if link := m.linkPending.Load(); link != nil {
+			return *link
+		}
+		return LinkState{Label: "Offline"}
+	}
+	return m.link.Peek()
+}
+
+// applyHeader hands the header the values a hook recorded before the view
+// existed. It runs as a posted callback, outside the render that mounted the
+// view, because a signal is written outside a component body.
+func (m *Model) applyHeader() {
+	if link := m.linkPending.Load(); link != nil {
+		m.link.Set(*link)
+	}
+	if notice := m.noticePending.Load(); notice != nil {
+		m.notice.Set(*notice)
+	}
+}
 
 // SelectTab switches the bottom tab bar through the controller.
 func (m *Model) SelectTab(tab app.Tab) error {
@@ -180,14 +224,9 @@ func (m *Model) onUI(fn func()) {
 	fn()
 }
 
-// bump re-reads the controller in every view that depends on it, and closes
-// the diff sheet when the controller dropped it, as when the broker resolved
-// the card on another device.
+// bump re-reads the controller in every view that depends on it.
 func (m *Model) bump() {
 	m.rev.Set(m.rev.Peek() + 1)
-	if m.diffOpen.Peek() && !m.ctl.Approvals().Sheet().Open {
-		m.diffOpen.Set(false)
-	}
 }
 
 // tok binds a colour attribute to a semantic token of the active palette.
@@ -196,12 +235,15 @@ func (m *Model) tok(token app.Token) func() s.Color {
 }
 
 // View is the window content: the header, the screen of the selected tab, the
-// bottom tab bar and the diff sheet above them.
+// bottom tab bar and the pairing sheet above them.
 func (m *Model) View() {
 	c := ui.Current()
 	post := c.Post
 	m.post.Store(&post)
 	m.after = c.After
+	if !m.mounted.Swap(true) {
+		c.Post(m.applyHeader)
+	}
 	if m.pending.Swap(false) {
 		c.Post(m.bump)
 	}
@@ -214,11 +256,6 @@ func (m *Model) View() {
 		tabs := app.TabValues()
 		if i >= 0 && i < len(tabs) {
 			_ = m.ctl.SelectTab(tabs[i])
-		}
-	})
-	ui.Watch(m.diffOpen.Get, func(open, _ bool) {
-		if !open {
-			m.ctl.Approvals().CloseDiff()
 		}
 	})
 
@@ -244,8 +281,8 @@ func (m *Model) View() {
 						m.botsView()
 					case app.TabHive:
 						m.hiveView()
-					case app.TabApprovals:
-						m.approvalsView()
+					case app.TabAgent:
+						m.agentView()
 					case app.TabUsage:
 						m.usageView()
 					}
@@ -254,7 +291,6 @@ func (m *Model) View() {
 		})
 		m.tabBar()
 	})
-	m.diffSheet()
 	m.pairingSheet()
 }
 

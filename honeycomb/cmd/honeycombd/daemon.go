@@ -30,6 +30,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // Errors the daemon reports.
@@ -281,6 +282,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		return nil, err
 	}
 
+	pairing, err := gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
+		Now:   normalized.Now,
+		Store: gateway.NewFileDeviceStore(filepath.Join(normalized.DataDir, devicesFileName)),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: open paired devices: %w", err)
+	}
+
 	d := &Daemon{
 		cfg:           normalized,
 		now:           normalized.Now,
@@ -289,19 +298,17 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
 		readModels:    gateway.NewReadModelStore(),
-		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
-			Now: normalized.Now,
-		}),
-		pty:        hpty.NewManager(),
-		plugins:    host,
-		acp:        acpState,
-		log:        normalized.Log,
-		logger:     logger,
-		logFile:    logFile,
-		errs:       make(chan error, 8),
-		stopAsked:  make(chan struct{}),
-		connectors: newConnectorInstalls(),
-		lock:       lock,
+		pairing:       pairing,
+		pty:           hpty.NewManager(),
+		plugins:       host,
+		acp:           acpState,
+		log:           normalized.Log,
+		logger:        logger,
+		logFile:       logFile,
+		errs:          make(chan error, 8),
+		stopAsked:     make(chan struct{}),
+		connectors:    newConnectorInstalls(),
+		lock:          lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -386,9 +393,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		Events:      d.events,
 		Pairing:     d.pairing,
 		ReadModels:  d.readModels,
-		PTY:         d.pty,
 		RequireAuth: true,
-		Log:         logger,
+		// No PTY: a terminal is a shell of the person at the computer, and its
+		// stream takes input, so it stays on the local socket.
+		//
+		// A paired device is held to the explicit allow-list of what it may
+		// do: read, answer a question the agent asked, and stop its turn.
+		AllowedMethods: client.PairedDeviceMethods(),
+		Log:            logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build authenticated gateway: %w", err)
@@ -401,6 +413,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	}
 	return d, nil
 }
+
+// devicesFileName holds the paired devices of the remote gateway. Only the
+// SHA-256 of every device token is kept, in a file only the owner may read.
+const devicesFileName = "devices.json"
 
 // SocketPath reports the unix socket the daemon serves on.
 func (d *Daemon) SocketPath() string { return d.cfg.SocketPath }

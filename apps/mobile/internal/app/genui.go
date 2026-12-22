@@ -29,8 +29,8 @@ func (c *Controller) ResetGenUIBoot(bootID string) int {
 }
 
 // DecisionCards returns up to limit agent generated cards that wait for a human
-// decision, the most urgent first. limit is clamped to the 1..3 cards the
-// Approvals and Bots screens aggregate.
+// decision, the most urgent first. limit is clamped to the 1..3 cards the Bots
+// and Agent screens aggregate.
 func (c *Controller) DecisionCards(limit int) []genui.DecisionCard {
 	return c.genui.DecisionCards(limit)
 }
