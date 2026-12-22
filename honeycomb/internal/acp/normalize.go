@@ -90,10 +90,12 @@ type RawEvent struct {
 	Title       string          `json:"title,omitempty"`
 	Text        string          `json:"text,omitempty"`
 	ToolName    string          `json:"toolName,omitempty"`
+	ToolCallID  string          `json:"toolCallId,omitempty"`
 	ToolInput   json.RawMessage `json:"toolInput,omitempty"`
 	ToolOutput  string          `json:"toolOutput,omitempty"`
 	FilePath    string          `json:"filePath,omitempty"`
 	DiffSummary string          `json:"diffSummary,omitempty"`
+	Status      string          `json:"status,omitempty"`
 	IsError     bool            `json:"isError,omitempty"`
 	DurationMs  int64           `json:"durationMs,omitempty"`
 	Subagent    *SubagentReport `json:"subagent,omitempty"`
@@ -107,8 +109,30 @@ type Normalizer struct {
 	caps ProviderCapabilities
 	now  func() time.Time
 
-	mu   sync.Mutex
-	seqs map[string]int64
+	mu    sync.Mutex
+	seqs  map[string]int64
+	tools map[string]*sessionTools
+}
+
+// maxTrackedToolCalls bounds how many tool calls one session may keep in the
+// enrichment memory. Agents finish their tool calls, so the bound is only a
+// safety net against a runaway provider.
+const maxTrackedToolCalls = 256
+
+// toolCallInfo is what an agent said about one tool call. ACP agents announce
+// the name, title, and target path once with the tool_call and then send bare
+// tool_call_update frames that only carry the toolCallId.
+type toolCallInfo struct {
+	name     string
+	title    string
+	filePath string
+}
+
+// sessionTools keeps the tracked tool calls of one session in arrival order so
+// the oldest entry can be evicted once the bound is reached.
+type sessionTools struct {
+	entries map[string]toolCallInfo
+	order   []string
 }
 
 // NewNormalizer builds a normalizer for caps. A nil clock selects time.Now.
@@ -117,9 +141,10 @@ func NewNormalizer(caps ProviderCapabilities, now func() time.Time) *Normalizer 
 		now = time.Now
 	}
 	return &Normalizer{
-		caps: caps.clone(),
-		now:  now,
-		seqs: make(map[string]int64),
+		caps:  caps.clone(),
+		now:   now,
+		seqs:  make(map[string]int64),
+		tools: make(map[string]*sessionTools),
 	}
 }
 
@@ -131,10 +156,12 @@ func (n *Normalizer) Normalize(raw RawEvent) (protocol.AgentStreamEvent, bool, e
 	if !ok {
 		return protocol.AgentStreamEvent{}, false, nil
 	}
+	kind = toolUpdateKind(raw, kind)
 	sessionID := strings.TrimSpace(raw.SessionID)
 	if sessionID == "" {
 		return protocol.AgentStreamEvent{}, false, fmt.Errorf("%w: session id is required for %q event", ErrNormalize, raw.Type)
 	}
+	raw = n.enrichToolCall(sessionID, raw, kind)
 	timestamp := raw.Timestamp
 	if timestamp.IsZero() {
 		timestamp = n.now()
@@ -153,6 +180,7 @@ func (n *Normalizer) Normalize(raw RawEvent) (protocol.AgentStreamEvent, bool, e
 		Title:       raw.Title,
 		Text:        raw.Text,
 		ToolName:    raw.ToolName,
+		ToolCallID:  raw.ToolCallID,
 		ToolOutput:  raw.ToolOutput,
 		FilePath:    raw.FilePath,
 		DiffSummary: raw.DiffSummary,
@@ -213,6 +241,136 @@ func (n *Normalizer) nextSeq(sessionID string) int64 {
 	return n.seqs[sessionID]
 }
 
+// toolCallUpdateTypes lists the raw event names that update an earlier tool
+// call in place instead of reporting a finished result.
+var toolCallUpdateTypes = map[string]bool{"tool_call_update": true}
+
+// toolUpdateKind classifies a tool_call_update by its status. A pending or
+// running update still describes a running tool, so it stays a tool call; only
+// a completed or failed update becomes the tool result.
+func toolUpdateKind(raw RawEvent, kind protocol.AgentStreamEventKind) protocol.AgentStreamEventKind {
+	if kind != protocol.StreamEventToolResult {
+		return kind
+	}
+	if !toolCallUpdateTypes[strings.ToLower(strings.TrimSpace(raw.Type))] {
+		return kind
+	}
+	switch strings.ToLower(strings.TrimSpace(raw.Status)) {
+	case "", "pending", "in_progress", "in-progress":
+		return protocol.StreamEventToolCall
+	default:
+		return kind
+	}
+}
+
+// enrichToolCall fills the fields an agent leaves out of a follow-up tool
+// update and keeps the per session tool call memory up to date. The memory is
+// released when the tool ends, so a long session cannot grow without bound.
+func (n *Normalizer) enrichToolCall(sessionID string, raw RawEvent, kind protocol.AgentStreamEventKind) RawEvent {
+	toolCallID := strings.TrimSpace(raw.ToolCallID)
+	if toolCallID == "" {
+		return raw
+	}
+	if kind != protocol.StreamEventToolCall && kind != protocol.StreamEventToolResult {
+		return raw
+	}
+	if info, ok := n.recallToolCall(sessionID, toolCallID); ok {
+		if raw.ToolName == "" {
+			raw.ToolName = info.name
+		}
+		if raw.Title == "" {
+			raw.Title = info.title
+		}
+		if raw.FilePath == "" {
+			raw.FilePath = info.filePath
+		}
+	}
+	if kind == protocol.StreamEventToolResult {
+		n.forgetToolCall(sessionID, toolCallID)
+		return raw
+	}
+	n.rememberToolCall(sessionID, toolCallID, toolCallInfo{
+		name:     raw.ToolName,
+		title:    raw.Title,
+		filePath: raw.FilePath,
+	})
+	return raw
+}
+
+// rememberToolCall records or refreshes the metadata of one tool call.
+func (n *Normalizer) rememberToolCall(sessionID, toolCallID string, info toolCallInfo) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state, ok := n.tools[sessionID]
+	if !ok {
+		state = &sessionTools{entries: make(map[string]toolCallInfo)}
+		n.tools[sessionID] = state
+	}
+	merged := state.entries[toolCallID]
+	_, tracked := state.entries[toolCallID]
+	if info.name != "" {
+		merged.name = info.name
+	}
+	if info.title != "" {
+		merged.title = info.title
+	}
+	if info.filePath != "" {
+		merged.filePath = info.filePath
+	}
+	state.entries[toolCallID] = merged
+	if tracked {
+		return
+	}
+	state.order = append(state.order, toolCallID)
+	for len(state.order) > maxTrackedToolCalls {
+		delete(state.entries, state.order[0])
+		state.order = state.order[1:]
+	}
+}
+
+// recallToolCall returns the metadata remembered for one tool call.
+func (n *Normalizer) recallToolCall(sessionID, toolCallID string) (toolCallInfo, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state, ok := n.tools[sessionID]
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	info, ok := state.entries[toolCallID]
+	return info, ok
+}
+
+// forgetToolCall drops the metadata of one tool call that has ended.
+func (n *Normalizer) forgetToolCall(sessionID, toolCallID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state, ok := n.tools[sessionID]
+	if !ok {
+		return
+	}
+	if _, tracked := state.entries[toolCallID]; !tracked {
+		return
+	}
+	delete(state.entries, toolCallID)
+	for i, id := range state.order {
+		if id == toolCallID {
+			state.order = append(state.order[:i], state.order[i+1:]...)
+			break
+		}
+	}
+	if len(state.entries) == 0 {
+		delete(n.tools, sessionID)
+	}
+}
+
+// ReleaseSession drops every tracked tool call of sessionID. The host calls it
+// when a turn ends.
+func (n *Normalizer) ReleaseSession(sessionID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.tools, strings.TrimSpace(sessionID))
+}
+
 // defaultTitle derives a stable fallback title for an event without one.
 func defaultTitle(event protocol.AgentStreamEvent) string {
 	switch event.Kind {
@@ -270,10 +428,11 @@ type turnGroupState struct {
 
 // stepState adds tracking data the protocol step does not carry.
 type stepState struct {
-	step      protocol.TurnWorkStep
-	toolName  string
-	startedAt time.Time
-	open      bool
+	step       protocol.TurnWorkStep
+	toolName   string
+	toolCallID string
+	startedAt  time.Time
+	open       bool
 }
 
 // NewTurnAggregator builds an aggregator. A nil clock selects time.Now.
@@ -447,6 +606,10 @@ func (s *turnGroupState) appendText(event protocol.AgentStreamEvent, kind, fallb
 
 // appendToolCall opens a running step that the matching tool result closes.
 func (s *turnGroupState) appendToolCall(event protocol.AgentStreamEvent, now time.Time) {
+	if index := s.findOpenToolStepByCallID(event.ToolCallID); index >= 0 {
+		s.updateToolCallStep(s.steps[index], event)
+		return
+	}
 	label := event.Title
 	if label == "" {
 		if event.ToolName != "" {
@@ -464,16 +627,18 @@ func (s *turnGroupState) appendToolCall(event protocol.AgentStreamEvent, now tim
 			FilePath: event.FilePath,
 			Status:   protocol.TurnStatusRunning,
 		},
-		toolName:  event.ToolName,
-		startedAt: now,
-		open:      true,
+		toolName:   event.ToolName,
+		toolCallID: event.ToolCallID,
+		startedAt:  now,
+		open:       true,
 	})
 }
 
-// appendToolResult closes the newest open tool call with the same tool name,
-// or records a standalone result step when no call is open.
+// appendToolResult closes the open tool call matching the result, preferring
+// the tool call id and falling back to the tool name, or records a standalone
+// result step when no call is open.
 func (s *turnGroupState) appendToolResult(event protocol.AgentStreamEvent, now time.Time) {
-	if index := s.findOpenToolStep(event.ToolName); index >= 0 {
+	if index := s.findToolResultTarget(event); index >= 0 {
 		step := s.steps[index]
 		step.open = false
 		if event.IsError {
@@ -516,7 +681,8 @@ func (s *turnGroupState) appendToolResult(event protocol.AgentStreamEvent, now t
 			DurationMs: event.DurationMs,
 			Status:     status,
 		},
-		toolName: event.ToolName,
+		toolName:   event.ToolName,
+		toolCallID: event.ToolCallID,
 	})
 }
 
@@ -695,6 +861,75 @@ func (s *turnGroupState) findOpenToolStep(toolName string) int {
 	return -1
 }
 
+// findOpenToolStepByCallID returns the index of the open tool call step that
+// carries toolCallID, or -1. Two tools with the same name stay separate steps
+// because the agent names them with distinct ids.
+func (s *turnGroupState) findOpenToolStepByCallID(toolCallID string) int {
+	id := strings.TrimSpace(toolCallID)
+	if id == "" {
+		return -1
+	}
+	for i := len(s.steps) - 1; i >= 0; i-- {
+		step := s.steps[i]
+		if step.step.Kind != stepKindToolCall || !step.open {
+			continue
+		}
+		if step.toolCallID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// findToolStepByCallID returns the index of the newest tool call step that
+// carries toolCallID, open or already closed, or -1.
+func (s *turnGroupState) findToolStepByCallID(toolCallID string) int {
+	id := strings.TrimSpace(toolCallID)
+	if id == "" {
+		return -1
+	}
+	for i := len(s.steps) - 1; i >= 0; i-- {
+		step := s.steps[i]
+		if step.step.Kind != stepKindToolCall {
+			continue
+		}
+		if step.toolCallID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// findToolResultTarget picks the step a tool result closes: the step carrying
+// the same tool call id, else the newest open tool call with the same name.
+func (s *turnGroupState) findToolResultTarget(event protocol.AgentStreamEvent) int {
+	if index := s.findToolStepByCallID(event.ToolCallID); index >= 0 {
+		return index
+	}
+	return s.findOpenToolStep(event.ToolName)
+}
+
+// updateToolCallStep folds a follow-up tool call frame into the step it already
+// opened, so one agent tool call stays one visible step.
+func (s *turnGroupState) updateToolCallStep(step *stepState, event protocol.AgentStreamEvent) {
+	if label := event.Title; label != "" {
+		step.step.Label = label
+	} else if step.step.Label == "" && event.ToolName != "" {
+		step.step.Label = "Call " + event.ToolName
+	}
+	if event.ToolOutput != "" {
+		step.step.Detail = truncateDetail(event.ToolOutput)
+	} else if detail := summarizeToolInput(event.ToolInput); detail != "" {
+		step.step.Detail = truncateDetail(detail)
+	}
+	if event.FilePath != "" {
+		step.step.FilePath = event.FilePath
+	}
+	if event.ToolName != "" {
+		step.toolName = event.ToolName
+	}
+}
+
 // lastStep returns the newest step, or nil for an empty group.
 func (s *turnGroupState) lastStep() *stepState {
 	if len(s.steps) == 0 {
@@ -833,10 +1068,12 @@ func decodeRawEvent(params json.RawMessage) (RawEvent, bool, error) {
 		Title:       jsonString(payload, "title"),
 		Text:        jsonString(payload, "text"),
 		ToolName:    jsonString(payload, "toolName", "tool_name", "name"),
+		ToolCallID:  jsonString(payload, "toolCallId", "tool_call_id"),
 		ToolInput:   jsonRaw(payload, "toolInput", "tool_input", "input"),
 		ToolOutput:  jsonStringOrJSON(payload, "toolOutput", "tool_output", "output"),
 		FilePath:    jsonString(payload, "filePath", "file_path", "path"),
 		DiffSummary: jsonString(payload, "diffSummary", "diff_summary", "diff"),
+		Status:      jsonString(payload, "status"),
 		IsError:     jsonBool(payload, "isError", "is_error"),
 		DurationMs:  jsonInt(payload, "durationMs", "duration_ms"),
 	}
@@ -894,11 +1131,33 @@ func mergeEventObject(raw *RawEvent, object json.RawMessage) {
 	if raw.ToolName == "" {
 		raw.ToolName = jsonString(update, "toolName", "tool_name", "name", "kind")
 	}
+	if raw.ToolCallID == "" {
+		raw.ToolCallID = jsonString(update, "toolCallId", "tool_call_id")
+	}
+	if raw.Status == "" {
+		raw.Status = jsonString(update, "status")
+	}
 	if len(raw.ToolInput) == 0 {
 		raw.ToolInput = jsonRaw(update, "toolInput", "tool_input", "rawInput", "input")
 	}
 	if raw.ToolOutput == "" {
-		raw.ToolOutput = jsonStringOrJSON(update, "toolOutput", "tool_output", "rawOutput", "output", "content")
+		raw.ToolOutput = jsonStringOrJSON(update, "toolOutput", "tool_output")
+	}
+	if content, ok := update["content"]; ok {
+		if text := contentText(content); text != "" && raw.ToolOutput == "" {
+			raw.ToolOutput = text
+		}
+		if diff, ok := contentDiffOf(content); ok {
+			if raw.FilePath == "" {
+				raw.FilePath = diff.Path
+			}
+			if raw.DiffSummary == "" {
+				raw.DiffSummary = diff.summary()
+			}
+		}
+	}
+	if raw.ToolOutput == "" {
+		raw.ToolOutput = jsonStringOrJSON(update, "rawOutput", "output")
 	}
 	if raw.FilePath == "" {
 		raw.FilePath = updateFilePath(update)
@@ -972,29 +1231,110 @@ func updateText(update map[string]json.RawMessage) string {
 	return ""
 }
 
-// contentText extracts text from an ACP content block or block array.
+// contentText extracts text from an ACP content block, a nested content block
+// such as {"type":"content","content":{"type":"text","text":"..."}}, or an
+// array of blocks. Blocks without text, for example diff blocks, yield "".
 func contentText(content json.RawMessage) string {
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
 	var text string
-	if err := json.Unmarshal(content, &text); err == nil {
+	if err := json.Unmarshal(trimmed, &text); err == nil {
 		return text
 	}
 	var block struct {
-		Text string `json:"text"`
+		Text    string          `json:"text"`
+		Content json.RawMessage `json:"content"`
 	}
-	if err := json.Unmarshal(content, &block); err == nil && block.Text != "" {
-		return block.Text
-	}
-	var blocks []struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(content, &blocks); err == nil {
-		for _, entry := range blocks {
-			if entry.Text != "" {
-				return entry.Text
+	if err := json.Unmarshal(trimmed, &block); err == nil {
+		if block.Text != "" {
+			return block.Text
+		}
+		if len(bytes.TrimSpace(block.Content)) > 0 {
+			if nested := contentText(block.Content); nested != "" {
+				return nested
 			}
 		}
 	}
-	return ""
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(trimmed, &blocks); err != nil {
+		return ""
+	}
+	var joined strings.Builder
+	for _, entry := range blocks {
+		joined.WriteString(contentText(entry))
+	}
+	return joined.String()
+}
+
+// contentDiff is the diff block an agent attaches to a finished tool result.
+type contentDiff struct {
+	Path    string `json:"path"`
+	OldText string `json:"oldText"`
+	NewText string `json:"newText"`
+}
+
+// summary renders the diff as the added and removed line counts.
+func (d contentDiff) summary() string {
+	added, removed := diffLineCounts(d.OldText, d.NewText)
+	return fmt.Sprintf("+%d -%d", added, removed)
+}
+
+// contentDiffOf returns the first diff block inside an ACP content payload.
+func contentDiffOf(content json.RawMessage) (contentDiff, bool) {
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return contentDiff{}, false
+	}
+	var blocks []struct {
+		Type    string `json:"type"`
+		Path    string `json:"path"`
+		OldText string `json:"oldText"`
+		NewText string `json:"newText"`
+	}
+	if err := json.Unmarshal(trimmed, &blocks); err != nil {
+		return contentDiff{}, false
+	}
+	for _, block := range blocks {
+		if block.Type != "diff" {
+			continue
+		}
+		return contentDiff{Path: block.Path, OldText: block.OldText, NewText: block.NewText}, true
+	}
+	return contentDiff{}, false
+}
+
+// diffLineCounts reports how many lines the change added and removed by
+// comparing the line multisets of both sides.
+func diffLineCounts(oldText, newText string) (int, int) {
+	oldLines := lineMultiset(oldText)
+	newLines := lineMultiset(newText)
+	added, removed := 0, 0
+	for line, count := range newLines {
+		if delta := count - oldLines[line]; delta > 0 {
+			added += delta
+		}
+	}
+	for line, count := range oldLines {
+		if delta := count - newLines[line]; delta > 0 {
+			removed += delta
+		}
+	}
+	return added, removed
+}
+
+// lineMultiset counts the non-empty lines of text.
+func lineMultiset(text string) map[string]int {
+	counts := make(map[string]int)
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		counts[line]++
+	}
+	return counts
 }
 
 // updateFilePath extracts the primary file path from an ACP update object.

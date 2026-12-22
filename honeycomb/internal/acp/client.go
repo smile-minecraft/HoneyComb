@@ -32,6 +32,9 @@ var (
 	ErrUnsupported = errors.New("acp: unsupported capability")
 	// ErrMCPIsolation reports a failure to materialise the isolated MCP configuration.
 	ErrMCPIsolation = errors.New("acp: mcp isolation error")
+	// ErrPromptInFlight reports a second concurrent prompt on one session. An
+	// ACP session runs one turn at a time.
+	ErrPromptInFlight = errors.New("acp: prompt already in flight for session")
 )
 
 // JSON-RPC 2.0 and ACP protocol constants.
@@ -45,6 +48,11 @@ const (
 	defaultCloseTimeout    = 5 * time.Second
 	defaultStderrTailBytes = 4096
 	clientInfoName         = "honeycomb"
+	// stderrSnippetBytes bounds the provider stderr tail quoted in errors.
+	stderrSnippetBytes = 512
+	// turnIDPrefix and permissionIDPrefix keep generated ids readable.
+	turnIDPrefix       = "turn-"
+	permissionIDPrefix = "permission-"
 )
 
 // MCPConfigEnvVar names the environment variable that points at the temporary
@@ -104,6 +112,9 @@ type processTransport struct {
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	cmd    *exec.Cmd
+
+	waitOnce sync.Once
+	waitErr  error
 }
 
 func (t *processTransport) Read(p []byte) (int, error)  { return t.stdout.Read(p) }
@@ -124,11 +135,14 @@ func (t *processTransport) Close() error {
 	return errors.Join(errs...)
 }
 
+// wait reaps the provider process and is idempotent, because both the read loop
+// and shutdown may need its exit status.
 func (t *processTransport) wait() error {
 	if t.cmd == nil {
 		return nil
 	}
-	return t.cmd.Wait()
+	t.waitOnce.Do(func() { t.waitErr = t.cmd.Wait() })
+	return t.waitErr
 }
 
 // tailBuffer keeps the last limit bytes written to it so provider stderr can be
@@ -167,20 +181,47 @@ func (b *tailBuffer) String() string {
 	return string(b.buf)
 }
 
-// PermissionRequest is an agent request for a gated permission decision.
+// Permission choice kinds an agent offers in a permission request.
+const (
+	// PermissionKindAllowOnce approves a single invocation.
+	PermissionKindAllowOnce = "allow_once"
+	// PermissionKindAllowAlways approves every future invocation.
+	PermissionKindAllowAlways = "allow_always"
+	// PermissionKindRejectOnce rejects a single invocation.
+	PermissionKindRejectOnce = "reject_once"
+	// PermissionKindRejectAlways rejects every future invocation.
+	PermissionKindRejectAlways = "reject_always"
+)
+
+// PermissionChoice is one option an agent offers in a permission request. Kind
+// is one of the PermissionKind values, or empty when the agent omits it.
+type PermissionChoice struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	Kind string `json:"kind,omitempty"`
+}
+
+// PermissionRequest is an agent request for a gated permission decision. ID is
+// unique within the client so a request can be answered or cancelled exactly
+// once.
 type PermissionRequest struct {
-	SessionID string          `json:"sessionId,omitempty"`
-	ToolName  string          `json:"toolName,omitempty"`
-	Options   []string        `json:"options,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	ID         string             `json:"id,omitempty"`
+	SessionID  string             `json:"sessionId,omitempty"`
+	ToolCallID string             `json:"toolCallId,omitempty"`
+	ToolName   string             `json:"toolName,omitempty"`
+	Title      string             `json:"title,omitempty"`
+	Choices    []PermissionChoice `json:"choices,omitempty"`
+	Payload    json.RawMessage    `json:"payload,omitempty"`
 }
 
 // PermissionDecision is the host answer to a PermissionRequest. The zero value
 // denies the request, so an unconfigured host stays fail-closed.
 type PermissionDecision struct {
-	// Approve selects OptionID, or the first offered option when OptionID is empty.
+	// Approve selects the first allow_once choice when OptionID is empty. It
+	// never selects an allow_always or a reject choice on its own.
 	Approve bool `json:"approve"`
-	// OptionID is the exact option the agent offered.
+	// OptionID is the exact choice id the agent offered. A rejected request
+	// that names a reject choice is still answered with that choice.
 	OptionID string `json:"optionId,omitempty"`
 }
 
@@ -191,7 +232,7 @@ type clientConfig struct {
 	now               func() time.Time
 	tempRoot          string
 	closeTimeout      time.Duration
-	permissionDecider func(PermissionRequest) PermissionDecision
+	permissionHandler func(context.Context, PermissionRequest) PermissionDecision
 }
 
 // Option configures a Client.
@@ -228,10 +269,14 @@ func WithCloseTimeout(timeout time.Duration) Option {
 	return func(cfg *clientConfig) { cfg.closeTimeout = timeout }
 }
 
-// WithPermissionDecider registers the host policy for agent permission
-// requests. Without it every request is denied.
-func WithPermissionDecider(fn func(PermissionRequest) PermissionDecision) Option {
-	return func(cfg *clientConfig) { cfg.permissionDecider = fn }
+// WithPermissionHandler registers the host policy for agent permission
+// requests. The handler runs on its own goroutine, so the read loop keeps
+// delivering session updates and responses while a decision is pending. Its
+// context is cancelled when the session is cancelled, the prompt is cancelled,
+// the connection dies, or the client closes, and the request is then answered
+// with a cancelled outcome. Without a handler every request is denied.
+func WithPermissionHandler(fn func(context.Context, PermissionRequest) PermissionDecision) Option {
+	return func(cfg *clientConfig) { cfg.permissionHandler = fn }
 }
 
 // Client is HoneyComb's unified ACP host client. It speaks JSON-RPC 2.0 over a
@@ -273,6 +318,36 @@ type Client struct {
 	mcpMu         sync.Mutex
 	mcpDir        string
 	mcpConfigPath string
+
+	turnSeq  atomic.Int64
+	turnMu   sync.Mutex
+	turns    map[string]*turnState
+	closing  chan struct{}
+	deliver  chan struct{}
+	handlers sync.WaitGroup
+
+	permSeq     atomic.Int64
+	permMu      sync.Mutex
+	perms       map[string]*pendingPermission
+	permStopped bool
+	permCtx     context.Context
+	permCancel  context.CancelFunc
+}
+
+// turnState is the prompt turn currently running on one session.
+type turnState struct {
+	id         string
+	cancelSent atomic.Bool
+}
+
+// pendingPermission is one unanswered permission request of an agent.
+type pendingPermission struct {
+	id        string
+	sessionID string
+	request   PermissionRequest
+	answerTo  json.RawMessage
+	cancel    context.CancelFunc
+	answered  atomic.Bool
 }
 
 // NewClient wraps an existing full-duplex stream with the ACP host client.
@@ -363,6 +438,7 @@ func newClient(caps ProviderCapabilities, profile AgentProfile, opts ...Option) 
 		cfg.closeTimeout = defaultCloseTimeout
 	}
 	capsCopy := caps.clone()
+	permCtx, permCancel := context.WithCancel(context.Background())
 	return &Client{
 		caps:       capsCopy,
 		profile:    profile.clone(),
@@ -373,21 +449,31 @@ func newClient(caps ProviderCapabilities, profile AgentProfile, opts ...Option) 
 		normalizer: NewNormalizer(capsCopy, cfg.now),
 		aggregator: NewTurnAggregator(cfg.now),
 		events:     make(chan protocol.AgentStreamEvent, cfg.eventBuffer),
+		turns:      make(map[string]*turnState),
+		closing:    make(chan struct{}),
+		deliver:    make(chan struct{}),
+		perms:      make(map[string]*pendingPermission),
+		permCtx:    permCtx,
+		permCancel: permCancel,
 	}, nil
 }
 
 // start launches the read loop and, when a handler is configured, the delivery
 // goroutine that feeds it.
 func (c *Client) start() {
-	go c.readLoop()
-	if c.cfg.onEvent != nil {
+	if c.cfg.onEvent == nil {
+		close(c.deliver)
+	} else {
 		go c.deliverEvents()
 	}
+	go c.readLoop()
 }
 
 // deliverEvents forwards buffered events to the configured handler until the
-// channel closes.
+// channel closes, so a slow handler applies backpressure to the read loop
+// instead of losing events.
 func (c *Client) deliverEvents() {
+	defer close(c.deliver)
 	for event := range c.events {
 		c.cfg.onEvent(event)
 	}
@@ -489,6 +575,9 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResult, error) {
 // PromptResult is the agent answer to a session/prompt request.
 type PromptResult struct {
 	StopReason string `json:"stopReason"`
+	// TurnID names the turn the prompt opened. It is host bookkeeping and is
+	// not part of the wire payload.
+	TurnID string `json:"-"`
 }
 
 // sessionParams is the payload of session/new and session/load.
@@ -558,15 +647,102 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, text string) (Pro
 	if strings.TrimSpace(text) == "" {
 		return PromptResult{}, fmt.Errorf("%w: prompt text is required for session/prompt", ErrProtocol)
 	}
+	turn, err := c.beginTurn(trimmedSession)
+	if err != nil {
+		return PromptResult{}, err
+	}
+	defer c.endTurn(trimmedSession)
+
 	params := map[string]any{
 		"sessionId": trimmedSession,
 		"prompt":    []map[string]string{{"type": "text", "text": text}},
 	}
 	var result PromptResult
-	if err := c.call(ctx, "session/prompt", params, &result); err != nil {
-		return PromptResult{}, err
+	result.TurnID = turn.id
+	callErr := c.call(ctx, "session/prompt", params, &result)
+	status := turnStatus(result.StopReason, callErr)
+	if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) {
+		// An abandoned turn leaves the agent running, so ask it to stop and
+		// release any permission request that is still waiting for a human.
+		_ = c.notifyCancel(trimmedSession, turn)
+		c.cancelSessionPermissions(trimmedSession)
+	}
+	c.finishTurn(trimmedSession, turn, status)
+	if callErr != nil {
+		return PromptResult{TurnID: turn.id}, callErr
 	}
 	return result, nil
+}
+
+// turnStatus maps a prompt outcome onto the terminal status of its work group.
+// A normal stop reason such as end_turn completes the group, cancelled stops
+// cancel it, and any transport or protocol error fails it.
+func turnStatus(stopReason string, callErr error) protocol.TurnWorkGroupStatus {
+	if callErr != nil {
+		if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) {
+			return protocol.TurnStatusCancelled
+		}
+		return protocol.TurnStatusFailed
+	}
+	if strings.EqualFold(strings.TrimSpace(stopReason), "cancelled") ||
+		strings.EqualFold(strings.TrimSpace(stopReason), "canceled") {
+		return protocol.TurnStatusCancelled
+	}
+	return protocol.TurnStatusCompleted
+}
+
+// beginTurn claims the single prompt slot of sessionID and opens a new turn.
+func (c *Client) beginTurn(sessionID string) (*turnState, error) {
+	turn := &turnState{id: turnIDPrefix + strconv.FormatInt(c.turnSeq.Add(1), 10)}
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	if _, busy := c.turns[sessionID]; busy {
+		return nil, fmt.Errorf("%w: %s", ErrPromptInFlight, sessionID)
+	}
+	c.turns[sessionID] = turn
+	return turn, nil
+}
+
+// endTurn releases the prompt slot of sessionID.
+func (c *Client) endTurn(sessionID string) {
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	delete(c.turns, sessionID)
+}
+
+// finishTurn closes the work group of a finished turn and drops the tool call
+// memory the normalizer kept for it.
+func (c *Client) finishTurn(sessionID string, turn *turnState, status protocol.TurnWorkGroupStatus) {
+	_, _, _ = c.aggregator.Finish(sessionID, turn.id, status)
+	c.normalizer.ReleaseSession(sessionID)
+}
+
+// CurrentTurnID returns the turn the session is running right now, or an empty
+// string when the session is idle.
+func (c *Client) CurrentTurnID(sessionID string) string {
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	if turn, ok := c.turns[strings.TrimSpace(sessionID)]; ok {
+		return turn.id
+	}
+	return ""
+}
+
+// notifyCancel sends session/cancel at most once per turn.
+func (c *Client) notifyCancel(sessionID string, turn *turnState) error {
+	if turn != nil {
+		if !turn.cancelSent.CompareAndSwap(false, true) {
+			return nil
+		}
+	}
+	return c.notify("session/cancel", map[string]string{"sessionId": sessionID})
+}
+
+// currentTurn returns the running turn of sessionID, or nil when it is idle.
+func (c *Client) currentTurn(sessionID string) *turnState {
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	return c.turns[strings.TrimSpace(sessionID)]
 }
 
 // Cancel asks the agent to stop the running turn with a session/cancel
@@ -582,7 +758,11 @@ func (c *Client) Cancel(ctx context.Context, sessionID string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("acp: session/cancel: %w", err)
 	}
-	return c.notify("session/cancel", map[string]string{"sessionId": trimmed})
+	err := c.notifyCancel(trimmed, c.currentTurn(trimmed))
+	// The protocol requires every unanswered permission request of a cancelled
+	// session to be answered with a cancelled outcome.
+	c.cancelSessionPermissions(trimmed)
+	return err
 }
 
 // Close fails in-flight requests, closes the transport, reaps the provider
@@ -596,6 +776,15 @@ func (c *Client) Close() error {
 // shutdown performs the Close sequence once.
 func (c *Client) shutdown() error {
 	var errs []error
+	// Unblock a read loop that waits on a slow event handler, and release every
+	// permission request that still waits for a human decision.
+	close(c.closing)
+	c.permCancel()
+	c.cancelPendingPermissions()
+	// Collect the handlers before the transport closes so their answers still
+	// reach the agent.
+	c.awaitPermissionHandlers()
+
 	c.pendingMu.Lock()
 	c.pendingClosed = true
 	c.pendingMu.Unlock()
@@ -614,10 +803,44 @@ func (c *Client) shutdown() error {
 			errs = append(errs, fmt.Errorf("%w: reaping provider process: %w", ErrTransport, err))
 		}
 	}
+	if err := c.awaitDelivery(); err != nil {
+		errs = append(errs, err)
+	}
 	if err := c.cleanupIsolation(); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// awaitDelivery waits until the configured event handler has consumed the
+// events the read loop received, so Close never returns while a delivery
+// goroutine still runs.
+func (c *Client) awaitDelivery() error {
+	select {
+	case <-c.deliver:
+		return nil
+	case <-time.After(c.cfg.closeTimeout):
+		return fmt.Errorf("%w: event handler did not finish within %s", ErrTransport, c.cfg.closeTimeout)
+	}
+}
+
+// awaitPermissionHandlers waits for the permission handlers of cancelled
+// requests to return, bounded by the close timeout so a handler that ignores
+// its context cannot block Close forever.
+func (c *Client) awaitPermissionHandlers() {
+	// Refuse new handlers before waiting so no Add races with Wait.
+	c.permMu.Lock()
+	c.permStopped = true
+	c.permMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		c.handlers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(c.cfg.closeTimeout):
+	}
 }
 
 // isProcessExit reports whether err is the exit status of a process we stopped.
@@ -785,7 +1008,7 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		return fmt.Errorf("acp: %s: %w", method, ctx.Err())
 	case response, open := <-waiter:
 		if !open || response == nil {
-			return fmt.Errorf("acp: %s: %w", method, c.transportError())
+			return c.transportFailure(method)
 		}
 		if response.Error != nil {
 			return fmt.Errorf("acp: %s failed: %w", method, response.Error)
@@ -873,9 +1096,37 @@ func (c *Client) transportError() error {
 	return ErrClientClosed
 }
 
+// transportFailure explains why an in-flight request died, quoting the tail of
+// the provider stderr so a startup failure is readable in the error itself.
+func (c *Client) transportFailure(method string) error {
+	cause := c.transportError()
+	snippet := c.stderrSnippet()
+	if snippet == "" {
+		return fmt.Errorf("acp: %s: %w", method, cause)
+	}
+	return fmt.Errorf("acp: %s: %w (provider stderr: %s)", method, cause, snippet)
+}
+
+// stderrSnippet renders the last bytes of provider stderr as one line.
+func (c *Client) stderrSnippet() string {
+	if c.stderr == nil {
+		return ""
+	}
+	tail := c.stderr.String()
+	if len(tail) > stderrSnippetBytes {
+		tail = tail[len(tail)-stderrSnippetBytes:]
+		// Drop a partial rune at the truncation point.
+		for len(tail) > 0 && tail[0]&0xc0 == 0x80 {
+			tail = tail[1:]
+		}
+	}
+	return strings.Join(strings.Fields(tail), " ")
+}
+
 // readLoop decodes JSON-RPC messages until the transport fails. It owns the
 // events channel and closes it together with Done.
 func (c *Client) readLoop() {
+	defer c.cancelPendingPermissions()
 	defer close(c.done)
 	defer close(c.events)
 	decoder := json.NewDecoder(c.transport)
@@ -885,6 +1136,11 @@ func (c *Client) readLoop() {
 			c.readErrMu.Lock()
 			c.readErr = err
 			c.readErrMu.Unlock()
+			// Reap the provider first so its stderr tail is complete when the
+			// waiting callers are woken with the failure.
+			if c.transport != nil {
+				_ = c.transport.wait()
+			}
 			c.failPending()
 			return
 		}
@@ -946,65 +1202,229 @@ func (c *Client) handleAgentRequest(message *rpcMessage) {
 	}
 }
 
-// handlePermissionRequest normalizes a permission request into the stream and
-// answers it with the configured policy, which denies by default.
+// handlePermissionRequest records a permission request in the stream and hands
+// it to the configured handler on its own goroutine, so the read loop keeps
+// processing updates and responses while a decision is pending. Without a
+// handler the request is denied immediately.
 func (c *Client) handlePermissionRequest(message *rpcMessage) {
-	request, options := decodePermissionRequest(message.Params)
-	raw := RawEvent{
-		Type:      "permission_request",
-		SessionID: request.SessionID,
-		Title:     "Permission request",
-		ToolName:  request.ToolName,
-		ToolInput: request.Payload,
-		Text:      strings.Join(request.Options, ", "),
+	request := decodePermissionRequest(message.Params)
+	request.ID = permissionIDPrefix + strconv.FormatInt(c.permSeq.Add(1), 10)
+	event := RawEvent{
+		Type:       "permission_request",
+		SessionID:  request.SessionID,
+		Title:      permissionEventTitle(request),
+		ToolName:   request.ToolName,
+		ToolCallID: request.ToolCallID,
+		ToolInput:  request.Payload,
+		Text:       permissionEventText(request),
 	}
-	if strings.TrimSpace(raw.SessionID) != "" {
-		c.ingest(raw)
-	}
-	decision := PermissionDecision{}
-	if c.cfg.permissionDecider != nil {
-		decision = c.cfg.permissionDecider(request)
-	}
-	optionID := strings.TrimSpace(decision.OptionID)
-	if decision.Approve && optionID == "" && len(options) > 0 {
-		optionID = options[0]
-	}
-	if decision.Approve && optionID != "" {
-		c.respondResult(message.ID, map[string]any{
-			"outcome": map[string]string{"outcome": "selected", "optionId": optionID},
-		})
+	if c.cfg.permissionHandler == nil {
+		c.ingest(event)
+		c.respondPermissionCancelled(message.ID)
 		return
 	}
-	c.respondResult(message.ID, map[string]any{
-		"outcome": map[string]string{"outcome": "cancelled"},
+	ctx, cancel := context.WithCancel(c.permCtx)
+	pending := &pendingPermission{
+		id:        request.ID,
+		sessionID: request.SessionID,
+		request:   request,
+		answerTo:  message.ID,
+		cancel:    cancel,
+	}
+	// The request counts as open before anyone hears about it. A host that
+	// closes the client in reaction to the event would otherwise tear the
+	// transport down while the request is still unanswered.
+	c.permMu.Lock()
+	if c.permStopped {
+		// Close is already collecting the handlers, so answer immediately.
+		c.permMu.Unlock()
+		cancel()
+		c.respondPermissionCancelled(message.ID)
+		return
+	}
+	c.perms[pending.id] = pending
+	c.handlers.Add(1)
+	c.permMu.Unlock()
+	c.ingest(event)
+	go c.runPermissionHandler(ctx, pending)
+}
+
+// permissionEventTitle is the transcript title of a permission request.
+func permissionEventTitle(request PermissionRequest) string {
+	if title := strings.TrimSpace(request.Title); title != "" {
+		return title
+	}
+	return "Permission request"
+}
+
+// permissionEventText lists the choices the agent offered.
+func permissionEventText(request PermissionRequest) string {
+	names := make([]string, 0, len(request.Choices))
+	for _, choice := range request.Choices {
+		if choice.Name != "" {
+			names = append(names, choice.Name)
+			continue
+		}
+		names = append(names, choice.ID)
+	}
+	return strings.Join(names, ", ")
+}
+
+// runPermissionHandler waits for the host decision and answers the agent. A
+// decision that arrives after the request was cancelled is discarded, so a
+// cancelled request is always answered with a cancelled outcome.
+func (c *Client) runPermissionHandler(ctx context.Context, pending *pendingPermission) {
+	defer c.handlers.Done()
+	defer pending.cancel()
+	decision := c.invokePermissionHandler(ctx, pending.request)
+	if ctx.Err() != nil {
+		decision = PermissionDecision{}
+	}
+	c.completePermission(pending, decision)
+}
+
+// invokePermissionHandler runs the host policy and turns a panic into a denial,
+// so a broken handler cannot take the process down.
+func (c *Client) invokePermissionHandler(ctx context.Context, request PermissionRequest) (decision PermissionDecision) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			decision = PermissionDecision{}
+		}
+	}()
+	return c.cfg.permissionHandler(ctx, request)
+}
+
+// completePermission answers a request exactly once; a decision that arrives
+// after the request was cancelled is dropped.
+func (c *Client) completePermission(pending *pendingPermission, decision PermissionDecision) {
+	if !pending.answered.CompareAndSwap(false, true) {
+		return
+	}
+	c.dropPermission(pending.id)
+	optionID, ok := selectPermissionOption(pending.request.Choices, decision)
+	if !ok {
+		c.respondPermissionCancelled(pending.answerTo)
+		return
+	}
+	c.respondResult(pending.answerTo, map[string]any{
+		"outcome": map[string]string{"outcome": "selected", "optionId": optionID},
 	})
 }
 
+// selectPermissionOption resolves a decision against the offered choices. A
+// named option must have been offered; an approval without a named option only
+// accepts an allow_once choice and never falls back to allow_always or reject.
+func selectPermissionOption(choices []PermissionChoice, decision PermissionDecision) (string, bool) {
+	if optionID := strings.TrimSpace(decision.OptionID); optionID != "" {
+		for _, choice := range choices {
+			if choice.ID == optionID {
+				return optionID, true
+			}
+		}
+		return "", false
+	}
+	if !decision.Approve {
+		return "", false
+	}
+	for _, choice := range choices {
+		if choice.Kind == PermissionKindAllowOnce {
+			return choice.ID, true
+		}
+	}
+	for _, choice := range choices {
+		if choice.Kind != "" {
+			return "", false
+		}
+	}
+	// The agent offered no kinds at all, so the first choice is the only hint.
+	if len(choices) > 0 {
+		return choices[0].ID, true
+	}
+	return "", false
+}
+
+// cancelPendingPermissions answers every open request with a cancelled outcome.
+func (c *Client) cancelPendingPermissions() { c.cancelSessionPermissions("") }
+
+// cancelSessionPermissions answers the open requests of one session, or of
+// every session when sessionID is empty, with a cancelled outcome.
+func (c *Client) cancelSessionPermissions(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	for _, pending := range c.openPermissions() {
+		if sessionID != "" && pending.sessionID != sessionID {
+			continue
+		}
+		c.cancelPermission(pending)
+	}
+}
+
+// cancelPermission cancels the handler context of a request and answers it with
+// a cancelled outcome once.
+func (c *Client) cancelPermission(pending *pendingPermission) {
+	pending.cancel()
+	if !pending.answered.CompareAndSwap(false, true) {
+		return
+	}
+	c.dropPermission(pending.id)
+	c.respondPermissionCancelled(pending.answerTo)
+}
+
+// openPermissions snapshots the unanswered permission requests.
+func (c *Client) openPermissions() []*pendingPermission {
+	c.permMu.Lock()
+	defer c.permMu.Unlock()
+	open := make([]*pendingPermission, 0, len(c.perms))
+	for _, pending := range c.perms {
+		open = append(open, pending)
+	}
+	return open
+}
+
+// dropPermission forgets a request that has been answered.
+func (c *Client) dropPermission(id string) {
+	c.permMu.Lock()
+	delete(c.perms, id)
+	c.permMu.Unlock()
+}
+
+// respondPermissionCancelled answers with the cancelled outcome.
+func (c *Client) respondPermissionCancelled(id json.RawMessage) {
+	c.respondResult(id, map[string]any{"outcome": map[string]string{"outcome": "cancelled"}})
+}
+
 // decodePermissionRequest parses a session/request_permission payload into a
-// PermissionRequest and the offered option ids.
-func decodePermissionRequest(params json.RawMessage) (PermissionRequest, []string) {
+// PermissionRequest. Ids and metadata the agent omits stay empty.
+func decodePermissionRequest(params json.RawMessage) PermissionRequest {
 	var payload struct {
-		SessionID string          `json:"sessionId"`
-		ToolCall  json.RawMessage `json:"toolCall"`
-		Options   []struct {
+		SessionID  string          `json:"sessionId"`
+		ToolCallID string          `json:"toolCallId"`
+		ToolCall   json.RawMessage `json:"toolCall"`
+		Options    []struct {
 			OptionID string `json:"optionId"`
+			ID       string `json:"id"`
 			Name     string `json:"name"`
 			Kind     string `json:"kind"`
 		} `json:"options"`
 	}
 	if err := json.Unmarshal(params, &payload); err != nil {
-		return PermissionRequest{Payload: append(json.RawMessage(nil), params...)}, nil
+		return PermissionRequest{Payload: append(json.RawMessage(nil), params...)}
 	}
 	request := PermissionRequest{
-		SessionID: payload.SessionID,
-		Payload:   append(json.RawMessage(nil), payload.ToolCall...),
+		SessionID:  payload.SessionID,
+		ToolCallID: payload.ToolCallID,
+		Payload:    append(json.RawMessage(nil), payload.ToolCall...),
 	}
 	var toolCall struct {
-		Title    string `json:"title"`
-		ToolName string `json:"toolName"`
-		Name     string `json:"name"`
+		ToolCallID string `json:"toolCallId"`
+		Title      string `json:"title"`
+		ToolName   string `json:"toolName"`
+		Name       string `json:"name"`
 	}
 	if err := json.Unmarshal(payload.ToolCall, &toolCall); err == nil {
+		if request.ToolCallID == "" {
+			request.ToolCallID = toolCall.ToolCallID
+		}
+		request.Title = toolCall.Title
 		switch {
 		case toolCall.ToolName != "":
 			request.ToolName = toolCall.ToolName
@@ -1014,19 +1434,17 @@ func decodePermissionRequest(params json.RawMessage) (PermissionRequest, []strin
 			request.ToolName = toolCall.Title
 		}
 	}
-	options := make([]string, 0, len(payload.Options))
 	for _, option := range payload.Options {
-		if option.OptionID == "" {
+		id := option.OptionID
+		if id == "" {
+			id = option.ID
+		}
+		if id == "" {
 			continue
 		}
-		options = append(options, option.OptionID)
-		if option.Name != "" {
-			request.Options = append(request.Options, option.OptionID+":"+option.Name)
-			continue
-		}
-		request.Options = append(request.Options, option.OptionID)
+		request.Choices = append(request.Choices, PermissionChoice{ID: id, Name: option.Name, Kind: option.Kind})
 	}
-	return request, options
+	return request
 }
 
 // respondResult writes a successful JSON-RPC response to an agent request.
@@ -1057,15 +1475,34 @@ func (c *Client) ingestUpdate(params json.RawMessage) {
 // publishes it. Undecodable or unmapped events are ignored so a single noisy
 // provider frame cannot break the stream.
 func (c *Client) ingest(raw RawEvent) {
+	if strings.TrimSpace(raw.TurnID) == "" {
+		if turn := c.currentTurn(raw.SessionID); turn != nil {
+			raw.TurnID = turn.id
+		}
+	}
 	event, ok, err := c.normalizer.Normalize(raw)
 	if err != nil || !ok {
 		return
 	}
 	// Apply rejects only invalid events, which Normalize already validated.
 	_, _ = c.aggregator.Apply(event)
+	c.publish(event)
+}
+
+// publish hands a normalized event to the configured handler. With a handler
+// every event is delivered in order and a slow handler throttles the read loop;
+// without one the Events channel keeps its drop-and-count behaviour.
+func (c *Client) publish(event protocol.AgentStreamEvent) {
+	if c.cfg.onEvent == nil {
+		select {
+		case c.events <- event:
+		default:
+			c.dropped.Add(1)
+		}
+		return
+	}
 	select {
 	case c.events <- event:
-	default:
-		c.dropped.Add(1)
+	case <-c.closing:
 	}
 }
