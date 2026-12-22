@@ -212,4 +212,9 @@ func (d *Daemon) connectorInfo(info *client.ACPAgentInfo, connector acp.Connecto
 	info.AgentFound = d.commandInstalled(connector.CLI)
 	info.AgentHint = connector.CLIHint
 	info.Installing, info.InstallError = d.connectors.state(info.ID)
+	if !info.Installing && info.InstallError == "" {
+		// The installation may have ended after the caller looked for the
+		// connector, which must not read as neither installed nor on its way.
+		info.Installed = d.commandInstalled(info.Command)
+	}
 }
