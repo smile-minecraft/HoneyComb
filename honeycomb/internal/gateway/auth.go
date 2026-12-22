@@ -81,10 +81,10 @@ type pendingCode struct {
 // for high-entropy device credentials, and authenticates / revokes devices.
 // It is safe for concurrent use.
 type PairingManager struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	now     func() time.Time
-	store   DeviceStore
+	mu       sync.Mutex
+	ttl      time.Duration
+	now      func() time.Time
+	store    DeviceStore
 	onRevoke func(deviceID string)
 
 	maxAttempts   int

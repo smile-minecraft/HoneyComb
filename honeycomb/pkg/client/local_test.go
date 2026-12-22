@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +23,24 @@ func shortSocketPath(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return filepath.Join(dir, "s.sock")
+}
+
+// newLoopbackClient serves handler on a loopback port and returns the local
+// client a test drives it through. It is how a test reaches the gateway the way
+// a real client does, without opening a unix socket.
+func newLoopbackClient(t *testing.T, handler http.Handler) *LocalClient {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client, err := NewLocalClient(LocalConfig{
+		Address: strings.TrimPrefix(server.URL, "http://"),
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }
 
 // serveOnSocket serves the gateway handler on a unix socket.

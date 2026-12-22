@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -150,7 +149,7 @@ type HoneyCombClient interface {
 	// MarkRead acknowledges read notifications.
 	MarkRead(ctx context.Context, ack ReadAck) error
 	// WorkList returns the work items matching the filter.
-	WorkList(ctx context.Context, filter WorkFilter) ([]engine.Work, error)
+	WorkList(ctx context.Context, filter WorkFilter) ([]Work, error)
 	// UsageSnapshot returns the usage projection of one session.
 	UsageSnapshot(ctx context.Context, sessionID string) (protocol.UsageAndContextSnapshot, error)
 	// PlanHexMap returns the hex map projection of one plan.
@@ -220,12 +219,12 @@ func (b *rpcBase) MarkRead(ctx context.Context, ack ReadAck) error {
 }
 
 // WorkList returns the work items matching the filter.
-func (b *rpcBase) WorkList(ctx context.Context, filter WorkFilter) ([]engine.Work, error) {
+func (b *rpcBase) WorkList(ctx context.Context, filter WorkFilter) ([]Work, error) {
 	raw, err := b.Call(ctx, MethodWorkList, filter)
 	if err != nil {
 		return nil, err
 	}
-	var items []engine.Work
+	var items []Work
 	if err := decodeResult(raw, &items); err != nil {
 		return nil, err
 	}
