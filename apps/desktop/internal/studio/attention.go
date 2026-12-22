@@ -58,6 +58,7 @@ func (m *Model) OnAttention(host AttentionHost) {
 // Focused tells the window that the user came to it.
 func (m *Model) Focused() {
 	m.attend()
+	m.refreshAgents()
 	m.refresh()
 }
 

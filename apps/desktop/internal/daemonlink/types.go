@@ -105,6 +105,7 @@ type Session struct {
 	Title        string    `json:"title"`
 	Tier         string    `json:"tier"`
 	Running      bool      `json:"running"`
+	Agent        string    `json:"agent,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`

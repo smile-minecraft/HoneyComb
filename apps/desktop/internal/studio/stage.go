@@ -63,6 +63,7 @@ func (m *Model) stageView() {
 		m.intellectStageHintView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
+		ui.Show(m.workspaceEmpty, m.emptyWorkspaceView)
 		// The conversation view shows the line in its own column, above the
 		// composer: over the canvas it would cover the run panel.
 		ui.Text(m.status).Hidden(func() bool {

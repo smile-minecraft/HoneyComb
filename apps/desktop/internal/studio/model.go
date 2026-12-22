@@ -47,6 +47,10 @@ type Model struct {
 	paletteQuery *ui.Signal[string]
 	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
 	surfaceMenuOpen *ui.Signal[bool]
+	// sessions has the dialogs that rename and delete a session.
+	sessions sessionDialogs
+	// agentPickerOpen tracks whether the agents of a new conversation show.
+	agentPickerOpen *ui.Signal[bool]
 	// botQuery mirrors the bot search field of the sidebar.
 	botQuery *ui.Signal[string]
 	// files caches the editor and diff buffers of the deck.
@@ -165,6 +169,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		paletteOpen:     ui.NewSignal(false),
 		paletteQuery:    ui.NewSignal(""),
 		surfaceMenuOpen: ui.NewSignal(false),
+		agentPickerOpen: ui.NewSignal(false),
+		sessions:        newSessionDialogs(),
 		botQuery:        ui.NewSignal(""),
 		mode:            ModeDemo,
 		live:            &liveState{},

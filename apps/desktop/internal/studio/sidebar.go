@@ -129,6 +129,9 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		})
 	})
 	m.hoverFill(el, 0)
+	if row.Kind == sidebar.RowKindSession && m.mode == ModeLive {
+		el.ContextMenu(m.sessionMenu(id))
+	}
 	el.Children(func() {
 		icon := row.Icon
 		if icon == "" {
