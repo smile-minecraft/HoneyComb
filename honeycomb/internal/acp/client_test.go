@@ -142,9 +142,9 @@ func TestClientInitializeSessionPromptLifecycle(t *testing.T) {
 		t.Fatalf("event kinds %v do not contain the expected turn sequence %v", kinds, wantOrder)
 	}
 
-	group, ok := client.Aggregator().Snapshot(sessionID, "")
+	group, ok := client.Aggregator().Snapshot(sessionID, promptResult.TurnID)
 	if !ok {
-		t.Fatal("Aggregator() has no group for the prompt turn")
+		t.Fatalf("Aggregator() has no group for turn %q", promptResult.TurnID)
 	}
 	if group.Status != protocol.TurnStatusCompleted {
 		t.Fatalf("group Status = %q, want completed", group.Status)
@@ -635,7 +635,7 @@ func TestClientPermissionRequestCanBeApprovedByPolicy(t *testing.T) {
 	var seen PermissionRequest
 	client := newClientWithAgent(t, caps, func(in io.Reader, out io.Writer) error {
 		return servePermissionAgent(in, out, decisions)
-	}, WithPermissionDecider(func(request PermissionRequest) PermissionDecision {
+	}, WithPermissionHandler(func(_ context.Context, request PermissionRequest) PermissionDecision {
 		seen = request
 		return PermissionDecision{Approve: true, OptionID: "allow"}
 	}))
@@ -661,10 +661,19 @@ func TestClientPermissionRequestCanBeApprovedByPolicy(t *testing.T) {
 		t.Fatal("timed out waiting for the permission decision")
 	}
 	if seen.SessionID != "perm-session" || seen.ToolName != "bash" {
-		t.Fatalf("decider received %+v", seen)
+		t.Fatalf("handler received %+v", seen)
 	}
-	if len(seen.Options) != 2 {
-		t.Fatalf("decider options = %v, want both offered options", seen.Options)
+	if seen.ID == "" {
+		t.Fatal("handler received a request without an id")
+	}
+	if len(seen.Choices) != 2 {
+		t.Fatalf("handler choices = %+v, want both offered choices", seen.Choices)
+	}
+	if seen.Choices[0].ID != "allow" || seen.Choices[0].Kind != PermissionKindAllowOnce {
+		t.Fatalf("first choice = %+v, want allow/allow_once", seen.Choices[0])
+	}
+	if seen.Choices[1].Kind != PermissionKindRejectOnce {
+		t.Fatalf("second choice = %+v, want reject_once", seen.Choices[1])
 	}
 }
 
@@ -841,38 +850,59 @@ func TestClientConcurrentPrompts(t *testing.T) {
 	if _, err := client.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize() error: %v", err)
 	}
-	sessionID, err := client.NewSession(ctx)
-	if err != nil {
-		t.Fatalf("NewSession() error: %v", err)
+	// An ACP session runs one turn at a time, so every worker drives its own
+	// session and the prompts still overlap in time.
+	const workers = 8
+	sessions := make([]string, workers)
+	for worker := range sessions {
+		created, err := client.NewSession(ctx)
+		if err != nil {
+			t.Fatalf("NewSession() error: %v", err)
+		}
+		sessions[worker] = created
 	}
 
-	const workers = 8
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	turnIDs := make(map[string]string, workers)
+	subagents := 0
 	for worker := 0; worker < workers; worker++ {
 		wg.Add(1)
 		go func(worker int) {
 			defer wg.Done()
-			result, err := client.Prompt(ctx, sessionID, fmt.Sprintf("task %d", worker))
+			result, err := client.Prompt(ctx, sessions[worker], fmt.Sprintf("task %d", worker))
 			if err != nil {
 				t.Errorf("Prompt() error: %v", err)
 				return
 			}
 			if result.StopReason != "end_turn" {
 				t.Errorf("StopReason = %q, want end_turn", result.StopReason)
+				return
 			}
+			group, ok := client.Aggregator().Snapshot(sessions[worker], result.TurnID)
+			if !ok {
+				t.Errorf("Aggregator() has no group for turn %q", result.TurnID)
+				return
+			}
+			if status := group.Status; status != protocol.TurnStatusCompleted {
+				t.Errorf("group status = %q, want completed", status)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if previous, clash := turnIDs[result.TurnID]; clash {
+				t.Errorf("turn id %q used by both %q and %q", result.TurnID, previous, sessions[worker])
+			}
+			turnIDs[result.TurnID] = sessions[worker]
+			subagents += len(group.SubagentResults)
 		}(worker)
 	}
 	wg.Wait()
 
-	group, ok := client.Aggregator().Snapshot(sessionID, "")
-	if !ok {
-		t.Fatal("Aggregator() has no group for the concurrent turns")
+	if len(turnIDs) != workers {
+		t.Fatalf("turn ids = %d, want %d unique ids", len(turnIDs), workers)
 	}
-	if err := group.Validate(); err != nil {
-		t.Fatalf("group failed validation: %v", err)
-	}
-	if got := len(group.SubagentResults); got != workers {
-		t.Fatalf("subagent results = %d, want %d", got, workers)
+	if subagents != workers {
+		t.Fatalf("subagent results = %d, want %d", subagents, workers)
 	}
 }
 
