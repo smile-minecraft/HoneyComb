@@ -349,8 +349,28 @@ func (s snapshot) unchanged(st state) bool { return s.tree == st.Base && len(s.n
 // snapshotCopy writes the current files of the copy as a tree, through an
 // index only the manager uses: whatever the agent commits, stages or resets,
 // the files are what counts.
+//
+// The index is only a cache. Git may collect the content it names, because no
+// branch holds changes that wait for a decision, so a failure is answered once
+// with an index made from the base.
 func (m *Manager) snapshotCopy(ctx context.Context, home string, st state) (snapshot, error) {
 	index := filepath.Join(home, indexFile)
+	now, err := m.readCopy(ctx, st, index)
+	var failure *gitError
+	if !errors.As(err, &failure) {
+		return now, err
+	}
+	if err := os.Remove(index); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return snapshot{}, err
+	}
+	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", st.Base); err != nil {
+		return snapshot{}, fmt.Errorf("read the working copy: %w", err)
+	}
+	return m.readCopy(ctx, st, index)
+}
+
+// readCopy records the files of the copy in an index and writes them as a tree.
+func (m *Manager) readCopy(ctx context.Context, st state, index string) (snapshot, error) {
 	nested, err := m.git.record(ctx, st.Tree, index)
 	if err != nil {
 		return snapshot{}, fmt.Errorf("read the working copy: %w", err)
@@ -373,7 +393,10 @@ func (m *Manager) snapshotCopy(ctx context.Context, home string, st state) (snap
 	}
 	slices.Sort(nested)
 	tree, err := m.git.indexed(ctx, st.Tree, index, "write-tree")
-	return snapshot{tree: tree, nested: slices.Compact(nested)}, err
+	if err != nil {
+		return snapshot{}, fmt.Errorf("read the working copy: %w", err)
+	}
+	return snapshot{tree: tree, nested: slices.Compact(nested)}, nil
 }
 
 // repositories lists the submodules and nested repositories of an index.
