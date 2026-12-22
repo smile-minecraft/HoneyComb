@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -168,32 +169,56 @@ func testPlanSnapshot() protocol.PlanHexMapSnapshot {
 	}
 }
 
-// testApprovalCard returns an approval card in the requested status.
-func testApprovalCard(id string, status protocol.ApprovalStatus, diffURL string) protocol.ApprovalCard {
-	card := protocol.ApprovalCard{
+// testSession returns one stored coding session.
+func testSession(id, title string) client.Session {
+	return client.Session{
+		ID:           id,
+		ProjectID:    "project-core",
+		Title:        title,
+		Tier:         "standard",
+		Agent:        "opencode",
+		MessageCount: 2,
+		CreatedAt:    testTime,
+		UpdatedAt:    testTime,
+	}
+}
+
+// testMessage returns one transcript entry of a session.
+func testMessage(id, sessionID, text string) client.SessionMessage {
+	return client.SessionMessage{
 		ID:        id,
-		Kind:      protocol.ApprovalPRMerge,
-		Status:    status,
-		DomainID:  "domain-core",
-		ProjectID: "project-core",
-		WorkID:    "task-api",
-		Title:     "Merge " + id,
-		Summary:   "Companion change ready for review",
-		DiffURL:   diffURL,
-		Actions: []protocol.ApprovalAction{
-			{ID: "approve", Label: "Approve", Style: protocol.ApprovalActionPrimary},
-			{ID: "reject", Label: "Reject", Style: protocol.ApprovalActionDanger},
-		},
-		CreatedBy: "bee-api",
+		SessionID: sessionID,
+		Role:      "assistant",
+		Author:    "opencode",
+		Text:      text,
 		CreatedAt: testTime,
 	}
-	if status != protocol.ApprovalStatusPending {
-		resolvedAt := testTime.Add(time.Minute)
-		card.ResolvedAt = &resolvedAt
-		card.ResolvedBy = "operator"
-		card.ResolvedAction = "approve"
+}
+
+// testQuestion returns one permission question with the two answers an agent
+// offers for it: allow once and never allow.
+func testQuestion(id string) client.SessionPermission {
+	return client.SessionPermission{
+		ID:     id,
+		Title:  "Run the test suite",
+		Detail: "opencode wants to run go test ./...",
+		Choices: []client.SessionPermissionChoice{
+			{ID: "once", Name: "Allow once", Kind: "allow"},
+			{ID: "never", Name: "Never allow", Kind: "deny"},
+		},
 	}
-	return card
+}
+
+// testState returns the live state of one session carrying permissions.
+func testState(sessionID, status string, permissions ...client.SessionPermission) client.SessionState {
+	return client.SessionState{
+		SessionID:   sessionID,
+		Agent:       "opencode",
+		AgentName:   "OpenCode",
+		Status:      status,
+		Draft:       "run the suite",
+		Permissions: permissions,
+	}
 }
 
 // testUsageSnapshot returns one usage snapshot with a five hour and a daily

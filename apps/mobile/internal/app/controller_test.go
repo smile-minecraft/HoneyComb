@@ -5,23 +5,18 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// testEvent wraps a fixture payload into a broker event of the given kind.
-func testEvent(t *testing.T, kind string, payload any) protocol.Event {
+// testEvent wraps a fixture payload into a broker event of the given type.
+func testEvent(t *testing.T, eventType string, payload any) client.Event {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
-	return protocol.Event{
-		Seq:       1,
-		EventID:   "evt-1",
-		Kind:      kind,
-		Payload:   raw,
-		CreatedAt: testTime,
-	}
+	return client.Event{Seq: 1, Type: eventType, Payload: raw, Timestamp: testTime}
 }
 
 func TestTabBarOrderAndSelection(t *testing.T) {
@@ -29,7 +24,7 @@ func TestTabBarOrderAndSelection(t *testing.T) {
 	if got := controller.ActiveTab(); got != TabBots {
 		t.Fatalf("ActiveTab = %q, want %q", got, TabBots)
 	}
-	want := []Tab{TabBots, TabHive, TabApprovals, TabUsage}
+	want := []Tab{TabBots, TabHive, TabAgent, TabUsage}
 	values := TabValues()
 	if len(values) != len(want) {
 		t.Fatalf("TabValues = %v, want %v", values, want)
@@ -99,12 +94,21 @@ func TestTabItemsCarryCounters(t *testing.T) {
 	if err := controller.Bots().ApplyBadge(testBadge()); err != nil {
 		t.Fatalf("ApplyBadge: %v", err)
 	}
-	cards := []protocol.ApprovalCard{
-		testApprovalCard("approval-1", protocol.ApprovalStatusPending, "https://broker.example/diff/1"),
-		testApprovalCard("approval-2", protocol.ApprovalStatusPending, ""),
+	controller.Agent().SetSessions([]client.Session{testSession("session-core", "Roses")})
+	if err := controller.Agent().SelectSession("session-core"); err != nil {
+		t.Fatalf("SelectSession: %v", err)
 	}
-	if err := controller.Approvals().ApplyCards(cards); err != nil {
-		t.Fatalf("ApplyCards: %v", err)
+	if err := controller.Agent().SetState(testState("session-core", client.SessionStatusAwaitingPermission, testQuestion("ask-1"))); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	snapshot := protocol.GenUISnapshot{
+		BootID: "boot-a", LastSeq: 1,
+		Artifacts: []protocol.UIArtifact{
+			genuiDecisionArtifact(t, "art_one", "Release approval", protocol.UISurfaceNotificationAction, protocol.ApprovalRiskHigh),
+		},
+	}
+	if err := controller.ApplyGenUISnapshot(snapshot); err != nil {
+		t.Fatalf("ApplyGenUISnapshot: %v", err)
 	}
 
 	badges := map[Tab]int64{}
@@ -114,8 +118,8 @@ func TestTabItemsCarryCounters(t *testing.T) {
 	if badges[TabBots] != 7 {
 		t.Errorf("Bots badge = %d, want 7", badges[TabBots])
 	}
-	if badges[TabApprovals] != 2 {
-		t.Errorf("Approvals badge = %d, want 2", badges[TabApprovals])
+	if badges[TabAgent] != 2 {
+		t.Errorf("Agent badge = %d, want 2 (one question and one decision card)", badges[TabAgent])
 	}
 	if badges[TabHive] != 0 || badges[TabUsage] != 0 {
 		t.Errorf("Hive = %d and Usage = %d badges, want 0", badges[TabHive], badges[TabUsage])
@@ -187,12 +191,12 @@ func TestNewThemeRejectsIncompletePalette(t *testing.T) {
 func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 	cases := []struct {
 		name   string
-		event  func(t *testing.T) protocol.Event
+		event  func(t *testing.T) client.Event
 		verify func(t *testing.T, controller *Controller)
 	}{
 		{
 			name: "badge update",
-			event: func(t *testing.T) protocol.Event {
+			event: func(t *testing.T) client.Event {
 				return testEvent(t, KindBadgeUpdated, testBadge())
 			},
 			verify: func(t *testing.T, controller *Controller) {
@@ -206,7 +210,7 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 		},
 		{
 			name: "hex map update",
-			event: func(t *testing.T) protocol.Event {
+			event: func(t *testing.T) client.Event {
 				return testEvent(t, KindPlanHexMapUpdated, testPlanSnapshot())
 			},
 			verify: func(t *testing.T, controller *Controller) {
@@ -219,19 +223,32 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 			},
 		},
 		{
-			name: "approval update",
-			event: func(t *testing.T) protocol.Event {
-				return testEvent(t, KindApprovalUpdated, testApprovalCard("approval-1", protocol.ApprovalStatusPending, "https://broker.example/diff/1"))
+			name: "session created",
+			event: func(t *testing.T) client.Event {
+				return testEvent(t, KindSessionCreated, testSession("session-core", "Roses"))
 			},
 			verify: func(t *testing.T, controller *Controller) {
-				if got := controller.Approvals().Pending(); got != 1 {
-					t.Fatalf("Pending = %d, want 1", got)
+				sessions := controller.Agent().Sessions()
+				if len(sessions) != 1 || sessions[0].ID != "session-core" {
+					t.Fatalf("Sessions = %+v, want the created session", sessions)
+				}
+			},
+		},
+		{
+			name: "session message",
+			event: func(t *testing.T) client.Event {
+				return testEvent(t, KindSessionMessage, testMessage("message-1", "session-core", "hello"))
+			},
+			verify: func(t *testing.T, controller *Controller) {
+				messages := controller.Agent().MessagesOf("session-core")
+				if len(messages) != 1 || messages[0].Text != "hello" {
+					t.Fatalf("MessagesOf = %+v, want the pushed message", messages)
 				}
 			},
 		},
 		{
 			name: "usage update",
-			event: func(t *testing.T) protocol.Event {
+			event: func(t *testing.T) client.Event {
 				return testEvent(t, KindUsageUpdated, testUsageSnapshot())
 			},
 			verify: func(t *testing.T, controller *Controller) {
@@ -244,8 +261,8 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 			},
 		},
 		{
-			name: "unrelated kind is ignored",
-			event: func(t *testing.T) protocol.Event {
+			name: "unrelated type is ignored",
+			event: func(t *testing.T) client.Event {
 				return testEvent(t, "hive.status.updated", map[string]string{"status": "green"})
 			},
 			verify: func(t *testing.T, controller *Controller) {
@@ -269,20 +286,19 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 
 func TestApplyEventRejectsMalformedPayload(t *testing.T) {
 	controller := NewController(testTheme(t), nil)
-	broken := protocol.Event{Seq: 1, EventID: "evt-1", Kind: KindBadgeUpdated, Payload: json.RawMessage("{"), CreatedAt: testTime}
+	broken := client.Event{Seq: 1, Type: KindBadgeUpdated, Payload: json.RawMessage("{"), Timestamp: testTime}
 	if err := controller.ApplyEvent(broken); err == nil {
 		t.Fatal("ApplyEvent accepted a malformed payload")
 	}
-	empty := protocol.Event{Seq: 2, EventID: "evt-2", Kind: KindUsageUpdated, CreatedAt: testTime}
+	empty := client.Event{Seq: 2, Type: KindUsageUpdated, Timestamp: testTime}
 	if err := controller.ApplyEvent(empty); !errors.Is(err, ErrEmptyPayload) {
 		t.Fatalf("ApplyEvent(empty payload) = %v, want %v", err, ErrEmptyPayload)
 	}
-	invalid := protocol.Event{
+	invalid := client.Event{
 		Seq:       3,
-		EventID:   "evt-3",
-		Kind:      KindPlanHexMapUpdated,
+		Type:      KindPlanHexMapUpdated,
 		Payload:   json.RawMessage("{}"),
-		CreatedAt: testTime,
+		Timestamp: testTime,
 	}
 	if err := controller.ApplyEvent(invalid); err == nil {
 		t.Fatal("ApplyEvent accepted an invalid hex map snapshot")
