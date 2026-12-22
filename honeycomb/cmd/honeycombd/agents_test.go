@@ -237,6 +237,65 @@ func TestDefaultAgentIsTheFirstInstalledOne(t *testing.T) {
 	}
 }
 
+func TestSessionCreateRequiresAnInstalledAgent(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	started.daemon.lookPath = acpLookPath()
+
+	_, err := started.client.Call(testContext(t), client.MethodSessionCreate, map[string]string{
+		"projectId": "proj-x", "title": "Missing", "agent": "claude",
+	})
+	if rpcCode(err) != codeInvalidParams {
+		t.Fatalf("session.create with an uninstalled agent error = %v, want invalid params", err)
+	}
+	for _, want := range []string{"Claude Code is not installed", "claude-agent-acp", "claude-code-acp", "npm install -g @agentclientprotocol/claude-agent-acp"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("session.create missing-agent error = %v, want it to mention %q", err, want)
+		}
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionCreate, map[string]string{
+		"projectId": "proj-x", "title": "Unknown", "agent": "nobody",
+	}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("session.create with an unknown agent error = %v, want invalid params", err)
+	}
+
+	for _, command := range []string{"claude-agent-acp", "claude-code-acp"} {
+		t.Run(command, func(t *testing.T) {
+			installed := startTestDaemon(t, nil)
+			installed.daemon.lookPath = acpLookPath(command)
+			var session client.Session
+			call(t, installed, client.MethodSessionCreate, map[string]string{
+				"projectId": "proj-x", "title": "Installed", "agent": "claude",
+			}, &session)
+			if session.Agent != "claude" {
+				t.Fatalf("session.Agent = %q, want claude", session.Agent)
+			}
+			caps, err := installed.daemon.agentFor("claude")
+			if err != nil {
+				t.Fatalf("agentFor(claude) error = %v", err)
+			}
+			if caps.Command != command {
+				t.Fatalf("agentFor(claude).Command = %q, want the installed command %q", caps.Command, command)
+			}
+		})
+	}
+}
+
+func TestAutoAgentAcceptsLegacyCommands(t *testing.T) {
+	d := startTestDaemon(t, func(cfg *Config) { cfg.DefaultAgent = AgentAuto })
+	d.daemon.lookPath = acpLookPath("claude-code-acp")
+	caps, err := d.daemon.agentFor("")
+	if err != nil {
+		t.Fatalf("agentFor(default) error = %v", err)
+	}
+	if caps.ID != "claude" || caps.Command != "claude-code-acp" {
+		t.Fatalf("agentFor(default) = %+v, want legacy claude-code-acp", caps)
+	}
+	chosen, err := d.daemon.firstInstalledAgent()
+	if err != nil || chosen != "claude" {
+		t.Fatalf("firstInstalledAgent() = %q, %v, want claude", chosen, err)
+	}
+}
+
 func TestTwoFoldersOfTheSameNameAreTwoProjects(t *testing.T) {
 	d := startAgentDaemon(t)
 	other := projectFolder(t, "garden")

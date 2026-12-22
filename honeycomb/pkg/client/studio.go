@@ -34,6 +34,10 @@ const (
 	MethodSessionMessages = "session.messages"
 	// MethodSessionSend posts a message to one session.
 	MethodSessionSend = "session.send"
+	// MethodSessionRename changes the title of one session.
+	MethodSessionRename = "session.rename"
+	// MethodSessionDelete removes one session after stopping its agent.
+	MethodSessionDelete = "session.delete"
 	// MethodSessionState returns what the agent of a session is doing.
 	MethodSessionState = "session.state"
 	// MethodSessionCancel stops the running turn of a session.
@@ -143,6 +147,18 @@ type SessionSend struct {
 	Text      string `json:"text"`
 	Author    string `json:"author,omitempty"`
 	Role      string `json:"role,omitempty"`
+}
+
+// SessionRename is the payload of session.rename.
+type SessionRename struct {
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title"`
+}
+
+// SessionDeleteResult acknowledges session.delete.
+type SessionDeleteResult struct {
+	OK bool   `json:"ok"`
+	ID string `json:"id"`
 }
 
 // BotInfo is one domain bot of bot.list.
@@ -608,6 +624,27 @@ func (b *rpcBase) SessionMessages(ctx context.Context, sessionID string) ([]Sess
 func (b *rpcBase) SendMessage(ctx context.Context, send SessionSend) (SessionMessage, error) {
 	var out SessionMessage
 	return out, b.callInto(ctx, MethodSessionSend, send, &out)
+}
+
+// RenameSession changes the title of one session and returns the session.
+func (b *rpcBase) RenameSession(ctx context.Context, rename SessionRename) (Session, error) {
+	if strings.TrimSpace(rename.SessionID) == "" {
+		return Session{}, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(rename.Title) == "" {
+		return Session{}, fmt.Errorf("%w: title is required", ErrInvalidConfig)
+	}
+	var out Session
+	return out, b.callInto(ctx, MethodSessionRename, rename, &out)
+}
+
+// DeleteSession removes one session after stopping its agent.
+func (b *rpcBase) DeleteSession(ctx context.Context, sessionID string) (SessionDeleteResult, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return SessionDeleteResult{}, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
+	}
+	var out SessionDeleteResult
+	return out, b.callInto(ctx, MethodSessionDelete, map[string]string{"sessionId": sessionID}, &out)
 }
 
 // Bots returns the domain bots.

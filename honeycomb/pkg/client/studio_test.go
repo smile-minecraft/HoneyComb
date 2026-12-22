@@ -41,6 +41,8 @@ func stubMethods(t *testing.T, results map[string]string) (*gateway.Server, map[
 // client sends for the ACP and subscription methods, and the results it decodes.
 func TestStudioClientACPAndSubscriptionCalls(t *testing.T) {
 	server, seen := stubMethods(t, map[string]string{
+		MethodSessionRename:         `{"id":"session-1","projectId":"proj-a","title":"Renamed","tier":"standard","running":false,"messageCount":2,"createdAt":"2025-03-04T09:30:00Z","updatedAt":"2025-03-04T09:31:00Z"}`,
+		MethodSessionDelete:         `{"ok":true,"id":"session-1"}`,
 		MethodACPList:               `[{"id":"claude","displayName":"Claude Code","command":"claude-code-acp","installed":true,"source":"builtin","custom":false,"standard":true}]`,
 		MethodACPRegistrySearch:     `[{"id":"my-agent","displayName":"My Agent","command":"my-agent","installed":false,"source":"custom","custom":true,"standard":false}]`,
 		MethodACPRegister:           `{"id":"my-agent","displayName":"My Agent","command":"my-agent","installed":true,"source":"custom","custom":true,"standard":false}`,
@@ -62,6 +64,27 @@ func TestStudioClientACPAndSubscriptionCalls(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = api.Close() })
 	ctx := context.Background()
+
+	renamed, err := api.RenameSession(ctx, SessionRename{SessionID: "session-1", Title: " Renamed "})
+	if err != nil {
+		t.Fatalf("RenameSession() error = %v", err)
+	}
+	if renamed.ID != "session-1" || renamed.Title != "Renamed" || renamed.MessageCount != 2 {
+		t.Fatalf("RenameSession() = %+v, want the renamed session", renamed)
+	}
+	if got := string(seen[MethodSessionRename]); !strings.Contains(got, `"sessionId":"session-1"`) || !strings.Contains(got, `"title":" Renamed "`) {
+		t.Fatalf("session.rename params = %s, want the session id and title", got)
+	}
+	deletedSession, err := api.DeleteSession(ctx, "session-1")
+	if err != nil {
+		t.Fatalf("DeleteSession() error = %v", err)
+	}
+	if !deletedSession.OK || deletedSession.ID != "session-1" {
+		t.Fatalf("DeleteSession() = %+v, want an acknowledgement", deletedSession)
+	}
+	if got := string(seen[MethodSessionDelete]); !strings.Contains(got, `"sessionId":"session-1"`) {
+		t.Fatalf("session.delete params = %s, want the session id", got)
+	}
 
 	agents, err := api.ACPAgents(ctx)
 	if err != nil {
@@ -191,6 +214,9 @@ func TestStudioClientACPAndSubscriptionCalls(t *testing.T) {
 // that names no agent or plan instead of sending an empty identifier.
 func TestStudioClientRejectsAnEmptyIDBeforeCalling(t *testing.T) {
 	server, seen := stubMethods(t, map[string]string{
+		MethodACPList:               `[]`,
+		MethodSessionRename:         `{}`,
+		MethodSessionDelete:         `{"ok":true,"id":""}`,
 		MethodACPRemove:             `{"ok":true,"id":""}`,
 		MethodSubscriptionsDelete:   `{"ok":true,"id":"","workbeeModel":""}`,
 		MethodSubscriptionsDiscover: `[]`,
@@ -212,6 +238,15 @@ func TestStudioClientRejectsAnEmptyIDBeforeCalling(t *testing.T) {
 	}
 	if _, err := api.DiscoverSubscriptionModels(ctx, ""); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("DiscoverSubscriptionModels() without a plan = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := api.RenameSession(ctx, SessionRename{SessionID: "  ", Title: "x"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("RenameSession() without an id = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := api.RenameSession(ctx, SessionRename{SessionID: "s1", Title: "  "}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("RenameSession() without a title = %v, want ErrInvalidConfig", err)
+	}
+	if _, err := api.DeleteSession(ctx, " "); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("DeleteSession() without an id = %v, want ErrInvalidConfig", err)
 	}
 	if len(seen) != 0 {
 		t.Fatalf("the daemon received %d calls, want none", len(seen))

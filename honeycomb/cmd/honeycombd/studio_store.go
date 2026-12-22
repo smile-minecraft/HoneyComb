@@ -103,6 +103,55 @@ func (s *sessionStore) update(id string, change func(*sessionRecord)) error {
 	return nil
 }
 
+// Rename changes one session's title and returns the updated session.
+func (s *sessionStore) Rename(id, title string) (client.Session, error) {
+	id = strings.TrimSpace(id)
+	title = strings.TrimSpace(title)
+	if id == "" || title == "" {
+		return client.Session{}, errors.New("sessionId and title are required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return client.Session{}, fmt.Errorf("%w: %s", errSessionNotFound, id)
+	}
+	previous := s.state.Sessions[index]
+	s.state.Sessions[index].Session.Title = title
+	s.state.Sessions[index].Session.UpdatedAt = s.now().UTC()
+	if err := s.persistLocked(); err != nil {
+		s.state.Sessions[index] = previous
+		return client.Session{}, err
+	}
+	return s.state.Sessions[index].Session, nil
+}
+
+// Delete removes one session and its transcript, returning the session that
+// was removed.
+func (s *sessionStore) Delete(id string) (client.Session, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return client.Session{}, errors.New("sessionId is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return client.Session{}, fmt.Errorf("%w: %s", errSessionNotFound, id)
+	}
+	previous := s.state.Sessions
+	next := make([]sessionRecord, 0, len(previous)-1)
+	next = append(next, previous[:index]...)
+	next = append(next, previous[index+1:]...)
+	removed := previous[index].Session
+	s.state.Sessions = next
+	if err := s.persistLocked(); err != nil {
+		s.state.Sessions = previous
+		return client.Session{}, err
+	}
+	return removed, nil
+}
+
 // List returns the sessions of a project, or every session, oldest first.
 func (s *sessionStore) List(projectID string) []client.Session {
 	s.mu.Lock()

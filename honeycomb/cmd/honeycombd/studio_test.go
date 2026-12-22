@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
@@ -163,6 +164,164 @@ func TestStudioSessionsPersistAndBroadcastMessages(t *testing.T) {
 	call(t, second, client.MethodSessionMessages, map[string]string{"sessionId": session.ID}, &messages)
 	if len(messages) != 1 || messages[0].Text != "繁體中文訊息 hello" {
 		t.Fatalf("session.messages after restart = %+v", messages)
+	}
+}
+
+// TestStudioSessionRenameAndDelete pins session.rename and session.delete:
+// the stored record and its transcript leave sessions.json, both changes land
+// on the event stream, and the project folder is never touched.
+func TestStudioSessionRenameAndDelete(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	root := projectFolder(t, "garden")
+	var project engine.Project
+	call(t, started, client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": root}, &project)
+
+	var doomed, kept client.Session
+	call(t, started, client.MethodSessionCreate, client.SessionCreate{ProjectID: project.ID, Title: "Doomed"}, &doomed)
+	call(t, started, client.MethodSessionCreate, client.SessionCreate{ProjectID: project.ID, Title: "Kept"}, &kept)
+	call(t, started, client.MethodSessionSend, client.SessionSend{SessionID: doomed.ID, Text: "remember me"}, nil)
+
+	var renamed client.Session
+	call(t, started, client.MethodSessionRename, client.SessionRename{SessionID: doomed.ID, Title: "  Renamed  "}, &renamed)
+	if renamed.ID != doomed.ID || renamed.Title != "Renamed" || renamed.ProjectID != project.ID {
+		t.Fatalf("session.rename = %+v, want the trimmed title on the same session", renamed)
+	}
+	var sessions []client.Session
+	call(t, started, client.MethodSessionList, map[string]string{"projectId": project.ID}, &sessions)
+	if len(sessions) != 2 || sessions[0].ID != doomed.ID || sessions[0].Title != "Renamed" {
+		t.Fatalf("session.list after rename = %+v", sessions)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionRename, client.SessionRename{SessionID: doomed.ID, Title: " "}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("session.rename with an empty title error = %v, want invalid params", err)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionRename, client.SessionRename{SessionID: "ghost", Title: "x"}); rpcCode(err) != codeNotFound {
+		t.Fatalf("session.rename of an unknown session error = %v, want not found", err)
+	}
+
+	var deleted client.SessionDeleteResult
+	call(t, started, client.MethodSessionDelete, map[string]string{"sessionId": doomed.ID}, &deleted)
+	if !deleted.OK || deleted.ID != doomed.ID {
+		t.Fatalf("session.delete = %+v, want an acknowledgement", deleted)
+	}
+	sessions = nil
+	call(t, started, client.MethodSessionList, map[string]string{"projectId": project.ID}, &sessions)
+	if len(sessions) != 1 || sessions[0].ID != kept.ID {
+		t.Fatalf("session.list after delete = %+v, want only the kept session", sessions)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionMessages, map[string]string{"sessionId": doomed.ID}); rpcCode(err) != codeNotFound {
+		t.Fatalf("session.messages after delete error = %v, want not found", err)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionDelete, map[string]string{"sessionId": doomed.ID}); rpcCode(err) != codeNotFound {
+		t.Fatalf("second session.delete error = %v, want not found", err)
+	}
+	if _, err := started.client.Call(testContext(t), client.MethodSessionDelete, map[string]string{"sessionId": " "}); rpcCode(err) != codeInvalidParams {
+		t.Fatalf("session.delete without an id error = %v, want invalid params", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(started.dir, sessionsFileName))
+	if err != nil {
+		t.Fatalf("read %s: %v", sessionsFileName, err)
+	}
+	if strings.Contains(string(raw), doomed.ID) || strings.Contains(string(raw), "Renamed") {
+		t.Fatalf("%s still holds the deleted session: %s", sessionsFileName, raw)
+	}
+	if !strings.Contains(string(raw), kept.ID) {
+		t.Fatalf("%s lost the kept session: %s", sessionsFileName, raw)
+	}
+	if roses, err := os.ReadFile(filepath.Join(root, "roses.txt")); err != nil || string(roses) != "red\n" {
+		t.Fatalf("project file after delete = %q, %v, want it untouched", roses, err)
+	}
+
+	events, err := started.client.ListEvents(testContext(t), 0)
+	if err != nil {
+		t.Fatalf("ListEvents error = %v", err)
+	}
+	var sawRenamed, sawDeleted bool
+	for _, event := range events {
+		switch event.Type {
+		case eventSessionRenamed:
+			sawRenamed = true
+			if !strings.Contains(string(event.Payload), `"title":"Renamed"`) || !strings.Contains(string(event.Payload), doomed.ID) {
+				t.Errorf("session.renamed payload = %s, want the session id and new title", event.Payload)
+			}
+		case eventSessionDeleted:
+			sawDeleted = true
+			if !strings.Contains(string(event.Payload), `"sessionId":"`+doomed.ID+`"`) || !strings.Contains(string(event.Payload), `"projectId":"`+project.ID+`"`) {
+				t.Errorf("session.deleted payload = %s, want the session and project ids", event.Payload)
+			}
+		}
+	}
+	if !sawRenamed || !sawDeleted {
+		t.Fatalf("events = %v, want both session.renamed and session.deleted", eventTypes(t, started, 0))
+	}
+}
+
+// TestStudioDeletesARunningSessionAndStopsItsAgent pins that session.delete
+// stops the live agent of a working session before removing the record, while
+// other sessions and the project folder stay as they were.
+func TestStudioDeletesARunningSessionAndStopsItsAgent(t *testing.T) {
+	d := startAgentDaemon(t)
+	roses := filepath.Join(d.root, "roses.txt")
+	before, err := os.ReadFile(roses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doomed, kept client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Doomed"}, &doomed)
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Kept"}, &kept)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": doomed.ID, "text": "hang"}, nil)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var state agentsession.State
+		d.call(client.MethodSessionState, map[string]string{"sessionId": doomed.ID}, &state)
+		if state.Draft != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never started: %+v", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var deleted client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, map[string]string{"sessionId": doomed.ID}, &deleted)
+	if !deleted.OK || deleted.ID != doomed.ID {
+		t.Fatalf("session.delete = %+v, want an acknowledgement", deleted)
+	}
+	if err := d.try(client.MethodSessionState, map[string]string{"sessionId": doomed.ID}, nil); rpcCode(err) != codeNotFound {
+		t.Fatalf("session.state of a deleted session error = %v, want not found", err)
+	}
+	var sessions []client.Session
+	d.call(client.MethodSessionList, map[string]string{"projectId": d.project.ID}, &sessions)
+	if len(sessions) != 1 || sessions[0].ID != kept.ID {
+		t.Fatalf("session.list after delete = %+v, want only the kept session", sessions)
+	}
+	reopened, err := loadSessions(filepath.Join(d.dir, sessionsFileName), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reopened.Find(doomed.ID); ok {
+		t.Fatalf("%s still holds the deleted session %s", sessionsFileName, doomed.ID)
+	}
+	after, err := os.ReadFile(roses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("project file after delete = %q, want unchanged %q", after, before)
+	}
+	if !containsType(eventTypes(t, d.testDaemon, 0), eventSessionDeleted) {
+		t.Fatal("session.delete published no session.deleted event")
+	}
+
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": kept.ID, "text": "say still here"}, nil)
+	if state := d.rest(kept.ID); state.Status != agentsession.StatusIdle {
+		t.Fatalf("kept session state after delete = %+v, want idle", state)
+	}
+	var messages []client.SessionMessage
+	d.call(client.MethodSessionMessages, map[string]string{"sessionId": kept.ID}, &messages)
+	if len(messages) != 2 || !strings.Contains(messages[1].Text, "still here") {
+		t.Fatalf("kept session transcript = %+v", messages)
 	}
 }
 
@@ -404,7 +563,7 @@ func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
 func TestStudioWritesStayOffTheAuthenticatedListener(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	handler := started.daemon.RemoteHandler()
-	for _, method := range []string{client.MethodSessionSend, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate} {
+	for _, method := range []string{client.MethodSessionSend, client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate} {
 		if !remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is served on the authenticated listener", method)
 		}

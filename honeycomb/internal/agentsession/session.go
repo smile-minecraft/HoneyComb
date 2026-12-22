@@ -13,7 +13,6 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -42,11 +41,16 @@ type session struct {
 	wake chan struct{}
 	// working is guarded by the mutex of the manager.
 	working bool
+	// ctx lives as long as the session and is canceled when the session is
+	// dropped; done closes when the worker returns.
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
 
 	mu sync.Mutex
 	// queue holds the accepted messages that have not started. closed is set
 	// once nothing reads it any more.
-	queue  []orchestrator.SessionMessage
+	queue  []queued
 	closed bool
 	status Status
 	err    string
@@ -62,6 +66,32 @@ type session struct {
 
 	// link is the live agent. Only the worker touches it.
 	link *link
+}
+
+// queued is one accepted message and the stored transcript message it came
+// from, so a handoff cuts the conversation by id instead of matching text.
+type queued struct {
+	msg      orchestrator.SessionMessage
+	promptID string
+}
+
+type promptIDKey struct{}
+
+// WithPromptID tags a delivery context with the stored transcript message id
+// the message was written as.
+func WithPromptID(ctx context.Context, id string) context.Context {
+	if id == "" || ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, promptIDKey{}, id)
+}
+
+func promptIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(promptIDKey{}).(string)
+	return id
 }
 
 // link is one agent process with its open conversation.
@@ -103,15 +133,17 @@ type question struct {
 }
 
 func newSession(m *Manager, id string) *session {
+	ctx, cancel := context.WithCancel(m.ctx)
 	return &session{
 		id: id, m: m, status: StatusIdle,
+		ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		wake:      make(chan struct{}, 1),
 		questions: map[string]*question{},
 	}
 }
 
 // enqueue accepts one message, or says why it can not.
-func (s *session) enqueue(msg orchestrator.SessionMessage) error {
+func (s *session) enqueue(msg orchestrator.SessionMessage, promptID string) error {
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -121,7 +153,7 @@ func (s *session) enqueue(msg orchestrator.SessionMessage) error {
 		s.mu.Unlock()
 		return errQueueFull
 	}
-	s.queue = append(s.queue, msg)
+	s.queue = append(s.queue, queued{msg: msg, promptID: promptID})
 	if !s.status.Busy() {
 		// Accepting is what the user waits for, so the session is busy from
 		// here on and not only once the worker picked the message up.
@@ -209,7 +241,7 @@ func (s *session) touch() {
 		s.mu.Lock()
 		s.dirty = false
 		s.mu.Unlock()
-		if s.m.ctx.Err() == nil {
+		if s.ctx.Err() == nil {
 			s.publish(TopicState)
 		}
 	})
@@ -231,13 +263,13 @@ func (s *session) work() {
 	defer s.hangUp()
 	for {
 		select {
-		case <-s.m.ctx.Done():
+		case <-s.ctx.Done():
 			s.close()
 			return
 		case <-idle.C:
 			s.hangUp()
 		case <-s.wake:
-			for s.m.ctx.Err() == nil && s.next() {
+			for s.ctx.Err() == nil && s.next() {
 			}
 			idle.Reset(s.m.cfg.IdleTimeout)
 		}
@@ -255,15 +287,15 @@ func (s *session) close() {
 
 // takeQueue empties the queue. The caller holds the mutex, and settles what it
 // got after letting go of it.
-func (s *session) takeQueue() []orchestrator.SessionMessage {
+func (s *session) takeQueue() []queued {
 	dropped := s.queue
 	s.queue = nil
 	return dropped
 }
 
-func settle(messages []orchestrator.SessionMessage, reason error) {
-	for _, msg := range messages {
-		msg.Settle(reason)
+func settle(messages []queued, reason error) {
+	for _, item := range messages {
+		item.msg.Settle(reason)
 	}
 }
 
@@ -278,14 +310,14 @@ func (s *session) hangUp() {
 
 // next answers the oldest waiting message and reports whether there was one.
 func (s *session) next() bool {
-	ctx, cancel := context.WithCancel(s.m.ctx)
+	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	s.mu.Lock()
 	if len(s.queue) == 0 {
 		s.mu.Unlock()
 		return false
 	}
-	msg := s.queue[0]
+	item := s.queue[0]
 	s.queue = s.queue[1:]
 	current := &turn{
 		id: fmt.Sprintf("%s:%d", s.id, s.m.cfg.Now().UnixNano()), cancel: cancel, moved: make(chan struct{}, 1),
@@ -294,18 +326,18 @@ func (s *session) next() bool {
 	s.status, s.err = StatusStarting, ""
 	s.mu.Unlock()
 	if err := s.m.cfg.Store.SetRunning(s.id, true); err != nil {
-		s.finish(current, msg, err)
+		s.finish(current, item.msg, err)
 		return true
 	}
 	s.publish(TopicUpdated)
 	s.announce(MomentStarted)
-	s.finish(current, msg, s.answer(ctx, current, msg.Text))
+	s.finish(current, item.msg, s.answer(ctx, current, item.msg, item.promptID))
 	return true
 }
 
 // answer runs one turn up to the last word of the agent.
-func (s *session) answer(ctx context.Context, current *turn, text string) error {
-	prompt, err := s.prepare(ctx, text)
+func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.SessionMessage, promptID string) error {
+	prompt, err := s.prepare(ctx, msg.Text, promptID)
 	if err != nil {
 		return err
 	}
@@ -330,7 +362,7 @@ func (s *session) answer(ctx context.Context, current *turn, text string) error 
 }
 
 // prepare brings the agent up and returns the prompt to send.
-func (s *session) prepare(ctx context.Context, text string) (string, error) {
+func (s *session) prepare(ctx context.Context, text, promptID string) (string, error) {
 	stored, ok := s.m.cfg.Store.Session(s.id)
 	if !ok {
 		return "", ErrUnknownSession
@@ -338,14 +370,14 @@ func (s *session) prepare(ctx context.Context, text string) (string, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, s.m.cfg.StartTimeout,
 		fmt.Errorf("the agent was not ready within %s", s.m.cfg.StartTimeout))
 	defer cancel()
-	prompt, err := s.bringUp(ctx, stored, text)
+	prompt, err := s.bringUp(ctx, stored, text, promptID)
 	if err != nil && errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) != nil {
 		return "", context.Cause(ctx)
 	}
 	return prompt, err
 }
 
-func (s *session) bringUp(ctx context.Context, stored Session, text string) (string, error) {
+func (s *session) bringUp(ctx context.Context, stored Session, text, promptID string) (string, error) {
 	caps, err := s.m.cfg.AgentFor(stored.Agent)
 	if err != nil {
 		return "", err
@@ -367,7 +399,7 @@ func (s *session) bringUp(ctx context.Context, stored Session, text string) (str
 	}
 	handoff := ""
 	if s.link == nil {
-		handoff, err = s.connect(ctx, caps, stored, text)
+		handoff, err = s.connect(ctx, caps, stored, promptID)
 		if err != nil {
 			return "", err
 		}
@@ -396,9 +428,9 @@ func checkFolder(root string) error {
 
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
-func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, text string) (handoff string, err error) {
+func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, promptID string) (handoff string, err error) {
 	// The process outlives this turn, so it hangs on a context of its own.
-	life, end := context.WithCancel(s.m.ctx)
+	life, end := context.WithCancel(s.ctx)
 	options := append([]acp.Option{
 		acp.WithClock(s.m.cfg.Now),
 		acp.WithEventHandler(s.observe),
@@ -433,7 +465,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		if live.sessionID, err = client.NewSession(ctx); err != nil {
 			return "", fmt.Errorf("open a conversation with %s: %w", displayName(caps), err)
 		}
-		handoff = s.handoff(stored, text)
+		handoff = s.handoff(stored, promptID)
 	}
 	if err := s.m.cfg.Store.Bind(s.id, caps.ID, live.sessionID); err != nil {
 		return "", err
@@ -442,15 +474,17 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	return handoff, nil
 }
 
-// handoff renders the conversation before the message with text for an agent
-// that does not know it.
-func (s *session) handoff(stored Session, text string) string {
-	// Messages that wait behind this one are in the transcript already.
+// handoff renders the conversation before the message with the given id for
+// an agent that does not know it. The id names the message being answered;
+// messages that wait behind it are in the transcript already.
+func (s *session) handoff(stored Session, promptID string) string {
 	messages := s.m.cfg.Store.Transcript(s.id, handoffMessages+1+queueCapacity)
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == client.SessionRoleUser && messages[i].Text == text {
-			messages = messages[:i]
-			break
+	if promptID != "" {
+		for i := len(messages) - 1; i >= 0; i-- {
+			if messages[i].ID == promptID {
+				messages = messages[:i]
+				break
+			}
 		}
 	}
 	if len(messages) == 0 {
@@ -533,7 +567,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	if stopped && err != nil {
 		err = ErrStopped
 	}
-	if s.m.ctx.Err() != nil {
+	if s.ctx.Err() != nil {
 		err = ErrClosed
 	}
 
@@ -631,7 +665,7 @@ func (s *session) stop() error {
 		current.cancel()
 		return nil
 	}
-	if err := client.Cancel(s.m.ctx, acpSession); err != nil {
+	if err := client.Cancel(s.ctx, acpSession); err != nil {
 		current.cancel()
 		return nil
 	}
