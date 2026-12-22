@@ -135,6 +135,19 @@ func (s *Session) emit(ev Event) {
 }
 
 func (s *Session) run(waitFn func() (int, error)) {
+	// Wait for the process alongside the read loop. On ConPTY the output pipe
+	// stays open after the client exits until the pseudo console is closed,
+	// which the waiter does, so waiting after the read loop would never fire.
+	type waitResult struct {
+		code int
+		err  error
+	}
+	waited := make(chan waitResult, 1)
+	go func() {
+		code, err := waitFn()
+		waited <- waitResult{code: code, err: err}
+	}()
+
 	buf := make([]byte, 4096)
 readLoop:
 	for {
@@ -157,12 +170,12 @@ readLoop:
 			break readLoop
 		}
 	}
-	code, werr := waitFn()
+	res := <-waited
 	s.mu.Lock()
-	s.exitCode = code
-	s.waitErr = werr
+	s.exitCode = res.code
+	s.waitErr = res.err
 	s.mu.Unlock()
-	s.emit(Event{Kind: EventExit, ExitCode: code, Err: werr})
+	s.emit(Event{Kind: EventExit, ExitCode: res.code, Err: res.err})
 	close(s.events)
 	close(s.done)
 }

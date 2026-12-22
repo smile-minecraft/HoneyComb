@@ -2,6 +2,7 @@ package spike
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -177,7 +178,9 @@ func TestRunHeadlessBenchmarksStaysWithinBudget(t *testing.T) {
 		if result.Iterations <= 0 {
 			t.Fatalf("benchmark %s ran %d iterations", result.Name, result.Iterations)
 		}
-		if result.PerOp <= 0 || result.Total <= 0 {
+		// Windows advances its monotonic clock on clock interrupts, so a
+		// benchmark shorter than one tick legitimately measures as 0 there.
+		if runtime.GOOS != "windows" && (result.PerOp <= 0 || result.Total <= 0) {
 			t.Fatalf("benchmark %s reported %s total and %s per op", result.Name, result.Total, result.PerOp)
 		}
 		if !result.WithinBudget {

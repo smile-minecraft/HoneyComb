@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -518,15 +519,29 @@ func dialPTY(t *testing.T, socket, id string) *websocket.Conn {
 	return conn
 }
 
+// ptyTestShell returns the command, arguments and stdin line the PTY test drives:
+// a POSIX shell that reports its size with stty, or on Windows a compiled Go
+// probe that reports the console size ConPTY applied.
+func ptyTestShell(t *testing.T) (command string, args []string, input string) {
+	t.Helper()
+	if goruntime.GOOS != "windows" {
+		return "/bin/sh", nil, "stty size; echo pty-round-trip\n"
+	}
+	out := filepath.Join(t.TempDir(), "consolesize.exe")
+	build := exec.Command("go", "build", "-o", out, "../../internal/pty/testdata/consolesize")
+	if combined, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the console size probe: %v\n%s", err, combined)
+	}
+	return out, nil, "size\r\n"
+}
+
 // TestStudioPTYStreamsInputOutputAndResize starts a real shell on a PTY and
 // drives it over the gateway websocket.
 func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
-	if goruntime.GOOS == "windows" {
-		t.Skip("the PTY round trip uses a POSIX shell")
-	}
 	started := startTestDaemon(t, nil)
+	command, args, input := ptyTestShell(t)
 	var session client.PTYSession
-	call(t, started, client.MethodPTYStart, client.PTYStart{Command: "/bin/sh", Dir: t.TempDir(), Cols: 100, Rows: 30}, &session)
+	call(t, started, client.MethodPTYStart, client.PTYStart{Command: command, Args: args, Dir: t.TempDir(), Cols: 100, Rows: 30}, &session)
 	if session.ID == "" || session.Path != "/pty/"+session.ID || session.Cols != 100 {
 		t.Fatalf("pty.start = %+v", session)
 	}
@@ -536,11 +551,11 @@ func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":120,"rows":40}`)); err != nil {
 		t.Fatalf("resize: %v", err)
 	}
-	if err := conn.Write(ctx, websocket.MessageBinary, []byte("stty size; echo pty-round-trip\n")); err != nil {
+	if err := conn.Write(ctx, websocket.MessageBinary, []byte(input)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	var output strings.Builder
-	for !strings.Contains(output.String(), "40 120") || !strings.Contains(output.String(), "pty-round-trip\r\n") {
+	for !strings.Contains(output.String(), "40 120") || !strings.Contains(output.String(), "pty-round-trip") {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			t.Fatalf("read: %v (output %q)", err, output.String())

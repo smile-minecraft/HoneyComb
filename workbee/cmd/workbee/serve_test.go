@@ -91,9 +91,13 @@ func TestMCPCommandServesTheProtocolOnStdio(t *testing.T) {
 
 func TestACPCommandServesTheProtocolOnStdio(t *testing.T) {
 	clearProviderEnv(t)
+	cwdJSON, err := json.Marshal(t.TempDir())
+	if err != nil {
+		t.Fatalf("encode the session cwd: %v", err)
+	}
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"` + t.TempDir() + `","mcpServers":[]}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":` + string(cwdJSON) + `,"mcpServers":[]}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"session/load","params":{"sessionId":"sess-missing"}}`,
 	}, "\n") + "\n"
 	io0, out, errOut := bufferStreams(input)

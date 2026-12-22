@@ -724,7 +724,7 @@ func TestPaletteHandlesSpaceKeys(t *testing.T) {
 }
 
 func TestShellConnectsToLocalDaemonUDS(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "hc-*")
+	dir, err := os.MkdirTemp("", "hc-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
 	}

@@ -215,8 +215,15 @@ func Resolve(root, rel string) (string, error) {
 	if rel == "" || strings.ContainsRune(rel, 0) {
 		return "", ErrOutsideRoot
 	}
+	// A UI path is slash-separated and relative to root. Both a leading slash
+	// and a Windows rooted or drive path name a location outside root, so they
+	// are refused the same way on every host.
+	if strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
+		return "", ErrOutsideRoot
+	}
 	clean := filepath.Clean(filepath.FromSlash(rel))
-	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	if filepath.IsAbs(clean) || filepath.VolumeName(clean) != "" ||
+		clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", ErrOutsideRoot
 	}
 	rootAbs, err := filepath.Abs(root)

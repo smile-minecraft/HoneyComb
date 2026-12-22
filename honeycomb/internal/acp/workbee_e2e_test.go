@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,9 @@ func buildWorkbeeBinary(t *testing.T) string {
 		t.Fatalf("resolve repository root: %v", err)
 	}
 	bin := filepath.Join(t.TempDir(), "workbee")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	cmd := exec.Command("go", "build", "-o", bin, "./cmd/workbee")
 	cmd.Dir = filepath.Join(root, "workbee")
 	out, err := cmd.CombinedOutput()

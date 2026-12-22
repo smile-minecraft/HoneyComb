@@ -83,6 +83,16 @@ func genuiTestDaemon(t *testing.T, dir string, log *bytes.Buffer) *Daemon {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	// New holds the data directory lock. Close it even when a test forgets to,
+	// so the temporary directory can be removed on hosts that refuse to delete
+	// files another handle still holds (Windows).
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := daemon.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
 	return daemon
 }
 
@@ -105,6 +115,20 @@ func genuiTestClient(t *testing.T, daemon *Daemon) *client.LocalClient {
 
 // closeTestDaemon closes a daemon and fails the test when the close reports an
 // error.
+// cleanupDaemon closes daemon when the test ends, so tests that build one
+// without starting it still release the data directory lock and any files it
+// holds before temporary directories are removed.
+func cleanupDaemon(t *testing.T, daemon *Daemon) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := daemon.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+}
+
 func closeTestDaemon(t *testing.T, daemon *Daemon) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -524,11 +526,17 @@ func TestMigrateSpecialCharacterPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	source := filepath.Join(dir, "legacy#v1?copy%201.db")
+	// A Windows file name cannot contain '?'; the other URI-significant
+	// characters ('#', '%' and a space) stay to exercise the escaping there.
+	suffix := "legacy#v1?copy%201.db"
+	if runtime.GOOS == "windows" {
+		suffix = "legacy#v1 copy%201.db"
+	}
+	source := filepath.Join(dir, suffix)
 	if err := os.WriteFile(source, data, 0o600); err != nil {
 		t.Fatalf("write special source: %v", err)
 	}
-	target := filepath.Join(dir, "target#v1?copy%201.db")
+	target := filepath.Join(dir, strings.Replace(suffix, "legacy", "target", 1))
 
 	dry, err := Migrate(context.Background(), Options{
 		SourcePath: source,
