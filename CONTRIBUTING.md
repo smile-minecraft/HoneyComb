@@ -100,6 +100,7 @@ bash scripts/test.sh              # CGO_ENABLED=0 unit tests across all six modu
 bash scripts/verify.sh            # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
 bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build + checksum + host smoke check
 bash scripts/release-smoke.sh     # CGO_ENABLED=0 build and version/status smoke check for all 7 release CLIs
+bash scripts/vulncheck.sh         # govulncheck across all six modules and three shipped platforms
 ```
 
 `scripts/verify.sh` is the full release gate. Pass stage names when iterating on a single area:
@@ -134,22 +135,22 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `standalone-isolation`, `cross-build`, `release-snapshot`, and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
+CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `test-windows`, `standalone-isolation`, `cross-build`, `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. Merge only when every job is green. Branch protection enforces `check`, `test`, `standalone-isolation`, and `cross-build`.
 
 ## 6. Release Process
 
 - **Tag-triggered draft workflow (`.github/workflows/release.yml`)**: triggers **only** when a root `v*` tag is pushed. Independent Go submodule tags (`hivework/v*`, `workbee/v*`, `honeycomb/v*`) do not trigger this workflow.
-- **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release job.
+- **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release and Studio DMG jobs.
 - **Mandatory release gates**: `.github/workflows/release.yml` runs `bash scripts/verify.sh` and `bash scripts/release-snapshot.sh` before executing `goreleaser release --clean`.
-- **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 21 `.tar.gz` archives (7 binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
+- **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 21 `.tar.gz` archives (7 binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. On macOS `arm64`, the `studio-dmg` job runs `scripts/package-studio.sh --notarize --require-update` to attach the signed and notarized `.dmg`, signed update archive, and `update-darwin-arm64.json`, updating `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
 
-### `v0.1.0` Pre-Release Checklist
+### Pre-Release Checklist
 
-1. `main` CI is green across every job, including the `host-smoke` matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`).
+1. `main` CI is green across every job, including `studio-package-smoke` and the `host-smoke` matrix (`ubuntu-latest`, `macos-latest`, `windows-latest`).
 2. `bash scripts/verify.sh` passes locally (`check`, `race`, `isolation`, `cross-build`).
-3. `bash scripts/release-snapshot.sh` passes locally.
-4. `CHANGELOG.md`, `README.md`, and `README.zh-TW.md` are up to date and aligned with current verification scope and known limitations.
-5. After pushing the approved root `v0.1.0` tag, inspect the generated **draft** GitHub Release to verify all 21 `.tar.gz` archives, `honeycomb_<version>_checksums.txt`, and rendered release notes before publishing.
+3. `bash scripts/release-snapshot.sh` and `bash scripts/vulncheck.sh` pass locally.
+4. `CHANGELOG.md`, `README.md`, `README.zh-TW.md`, and `docs/cli.md` are up to date and aligned with current verification scope and known limitations.
+5. After pushing the approved root `v*` tag, inspect the generated **draft** GitHub Release to verify all 21 `.tar.gz` archives, the signed macOS Studio `.dmg` and update manifest, `honeycomb_<version>_checksums.txt`, and rendered release notes before publishing.
 
 ## 7. Changing This Document
 
