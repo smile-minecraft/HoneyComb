@@ -24,13 +24,13 @@ func TestDefaultMatrixProviders(t *testing.T) {
 		rawType        string
 		expectedKind   protocol.AgentStreamEventKind
 	}{
-		{"claude", "Claude Code", "claude-code-acp", true, true, true, true, "tool_use", protocol.StreamEventToolCall},
-		{"amp", "Amp", "amp", true, true, true, true, "tool_execution", protocol.StreamEventToolCall},
-		{"antigravity", "Antigravity", "antigravity", true, false, true, false, "delegate", protocol.StreamEventSubagentReport},
+		{"claude", "Claude Code", "claude-agent-acp", true, true, true, true, "tool_use", protocol.StreamEventToolCall},
+		{"amp", "Amp", "amp-acp", true, true, true, true, "tool_execution", protocol.StreamEventToolCall},
+		{"antigravity", "Antigravity", "agy", true, false, true, false, "delegate", protocol.StreamEventSubagentReport},
 		{"opencode", "OpenCode", "opencode", true, true, true, false, "file.patch", protocol.StreamEventFileChange},
 		{"omp", "omp", "omp", true, true, true, true, "workspace.patch", protocol.StreamEventFileChange},
 		{"openclaw", "OpenClaw", "openclaw", true, false, true, false, "child_agent_report", protocol.StreamEventSubagentReport},
-		{"pi", "Pi", "pi", false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
+		{"pi", "Pi", "pi-acp", false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
 		{"codex", "Codex", "codex-acp", false, false, true, true, "apply_patch", protocol.StreamEventFileChange},
 		{"workbee", "WorkBee", "workbee", true, true, true, true, "subagent.report", protocol.StreamEventSubagentReport},
 	}

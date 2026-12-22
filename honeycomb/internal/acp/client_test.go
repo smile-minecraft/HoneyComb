@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +63,55 @@ func mockCapabilities(id string, dynamicMCP, sessionLoad bool) ProviderCapabilit
 		SupportsDynamicMCP:     dynamicMCP,
 		SupportsModelSelection: true,
 		SupportsThoughtLevel:   true,
+	}
+}
+
+// TestClientSessionParamsAlwaysCarryMCPServers pins the ACP session/new
+// contract: mcpServers is a required array, so providers without dynamic MCP
+// still receive an empty list while their configured servers stay isolated.
+func TestClientSessionParamsAlwaysCarryMCPServers(t *testing.T) {
+	servers := []protocol.MCPServerSpec{{Name: "broker", Command: "honeycomb-mcp"}}
+	cases := []struct {
+		name    string
+		dynamic bool
+		servers []protocol.MCPServerSpec
+		want    []string
+	}{
+		{"dynamic-with-servers", true, servers, []string{"broker"}},
+		{"dynamic-without-servers", true, nil, []string{}},
+		{"isolated-with-servers", false, servers, []string{}},
+		{"isolated-without-servers", false, nil, []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &Client{
+				caps:    ProviderCapabilities{ID: "probe", SupportsDynamicMCP: tc.dynamic},
+				profile: AgentProfile{ProviderID: "probe", WorkingDir: t.TempDir(), MCPServers: tc.servers},
+			}
+			data, err := json.Marshal(client.sessionParams(""))
+			if err != nil {
+				t.Fatalf("marshal sessionParams: %v", err)
+			}
+			var decoded map[string]json.RawMessage
+			if err := json.Unmarshal(data, &decoded); err != nil {
+				t.Fatalf("decode sessionParams: %v", err)
+			}
+			raw, ok := decoded["mcpServers"]
+			if !ok {
+				t.Fatalf("session/new params = %s, want an explicit mcpServers array", data)
+			}
+			var got []protocol.MCPServerSpec
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("decode mcpServers: %v", err)
+			}
+			names := make([]string, 0, len(got))
+			for _, server := range got {
+				names = append(names, server.Name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("mcpServers = %v, want %v (params %s)", names, tc.want, data)
+			}
+		})
 	}
 }
 

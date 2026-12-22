@@ -185,7 +185,7 @@ func (d *Daemon) handleACPRegister(_ context.Context, params json.RawMessage) (a
 	if err != nil {
 		return nil, internalError(err)
 	}
-	entry.Installed = d.commandInstalled(entry.Command)
+	_, _, entry.Installed = entry.ResolveCommand(d.lookPath)
 	info := acpAgentInfo(state, entry)
 	d.publish(eventACPChanged, acpChangeEvent{Action: acpActionRegistered, ID: entry.ID, Agent: &info})
 	return info, nil

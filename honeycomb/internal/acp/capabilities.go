@@ -330,7 +330,7 @@ func standardProviders() []ProviderCapabilities {
 		{
 			ID:                     "claude",
 			DisplayName:            "Claude Code",
-			Command:                "claude-code-acp",
+			Command:                "claude-agent-acp",
 			SupportsSessionLoad:    true,
 			SupportsDynamicMCP:     true,
 			SupportsModelSelection: true,
@@ -350,8 +350,7 @@ func standardProviders() []ProviderCapabilities {
 		{
 			ID:                     "amp",
 			DisplayName:            "Amp",
-			Command:                "amp",
-			Args:                   []string{"acp"},
+			Command:                "amp-acp",
 			SupportsSessionLoad:    true,
 			SupportsDynamicMCP:     true,
 			SupportsModelSelection: true,
@@ -371,7 +370,7 @@ func standardProviders() []ProviderCapabilities {
 		{
 			ID:                     "antigravity",
 			DisplayName:            "Antigravity",
-			Command:                "antigravity",
+			Command:                "agy",
 			Args:                   []string{"acp"},
 			SupportsSessionLoad:    true,
 			SupportsDynamicMCP:     false,
@@ -455,8 +454,7 @@ func standardProviders() []ProviderCapabilities {
 		{
 			ID:                     "pi",
 			DisplayName:            "Pi",
-			Command:                "pi",
-			Args:                   []string{"acp"},
+			Command:                "pi-acp",
 			SupportsSessionLoad:    false,
 			SupportsDynamicMCP:     false,
 			SupportsModelSelection: false,

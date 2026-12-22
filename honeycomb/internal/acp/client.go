@@ -594,8 +594,9 @@ type sessionResult struct {
 	SessionID string `json:"sessionId"`
 }
 
-// NewSession creates an ACP session using the client profile. When the provider
-// supports dynamic MCP the profile servers travel in the protocol parameters;
+// NewSession creates an ACP session using the client profile. mcpServers is
+// always present because ACP requires the array; when the provider supports
+// dynamic MCP the profile servers travel in the protocol parameters, and
 // otherwise they live in the isolated temporary configuration file.
 func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if err := c.requireInitialized(); err != nil {
@@ -855,13 +856,13 @@ func (c *Client) sessionParams(sessionID string) sessionParams {
 		SessionID: sessionID,
 		Cwd:       c.profile.WorkingDir,
 	}
+	servers := []protocol.MCPServerSpec{}
 	if c.caps.SupportsDynamicMCP {
-		servers := cloneMCPServerSpecs(c.profile.MCPServers)
-		if servers == nil {
-			servers = []protocol.MCPServerSpec{}
+		if dynamic := cloneMCPServerSpecs(c.profile.MCPServers); dynamic != nil {
+			servers = dynamic
 		}
-		params.MCPServers = &servers
 	}
+	params.MCPServers = &servers
 	if c.caps.SupportsModelSelection {
 		params.Model = c.profile.Model
 	}

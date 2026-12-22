@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
@@ -27,6 +28,8 @@ const (
 	eventProjectRegistered   = "project.registered"
 	eventWorkChanged         = "work.changed"
 	eventSessionCreated      = "session.created"
+	eventSessionRenamed      = "session.renamed"
+	eventSessionDeleted      = "session.deleted"
 	eventSessionMessage      = "session.message"
 	eventNotificationCreated = "notification.created"
 	eventNotificationsRead   = "notifications.read"
@@ -62,6 +65,8 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodWorkCreate:        d.handleWorkCreate,
 		client.MethodWorkUpdate:        d.handleWorkUpdate,
 		client.MethodSessionCreate:     d.handleSessionCreate,
+		client.MethodSessionRename:     d.handleSessionRename,
+		client.MethodSessionDelete:     d.handleSessionDelete,
 		client.MethodSessionSend:       d.handleSessionSend,
 		client.MethodNotificationsPush: d.handleNotificationsPush,
 		client.MethodUsageReport:       d.handleUsageReport,
@@ -370,6 +375,64 @@ func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) 
 	return session, nil
 }
 
+// handleSessionRename answers session.rename.
+func (d *Daemon) handleSessionRename(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.SessionRename
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.SessionID)
+	title := strings.TrimSpace(p.Title)
+	if id == "" || title == "" {
+		return nil, invalidParams("sessionId and title are required")
+	}
+	session, err := d.sessions.Rename(id, title)
+	if err != nil {
+		if errors.Is(err, errSessionNotFound) {
+			return nil, notFound("session %q is not found", id)
+		}
+		return nil, internalError(err)
+	}
+	d.publish(eventSessionRenamed, session)
+	return session, nil
+}
+
+// handleSessionDelete answers session.delete. A live agent is stopped and
+// waited for before the stored session and its transcript are removed; the
+// project folder of the session is never touched.
+func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.SessionID)
+	if id == "" {
+		return nil, invalidParams("sessionId is required")
+	}
+	if _, ok := d.sessions.Find(id); !ok {
+		return nil, notFound("session %q is not found", id)
+	}
+	if d.agents != nil {
+		if err := d.agents.CloseSession(ctx, id); err != nil {
+			return nil, internalError(err)
+		}
+	}
+	removed, err := d.sessions.Delete(id)
+	if err != nil {
+		if errors.Is(err, errSessionNotFound) {
+			return nil, notFound("session %q is not found", id)
+		}
+		return nil, internalError(err)
+	}
+	if d.agents != nil {
+		d.agents.ForgetSession(id)
+	}
+	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
+	return client.SessionDeleteResult{OK: true, ID: removed.ID}, nil
+}
+
 // handleSessionMessages answers session.messages.
 func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage) (any, error) {
 	var p struct {
@@ -423,7 +486,7 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 		if !ok {
 			actor = orchestrator.DefaultRouterActor
 		}
-		delivery, err := d.genuiRouter.DeliverAgentMessage(ctx, orchestrator.SessionMessage{
+		delivery, err := d.genuiRouter.DeliverAgentMessage(agentsession.WithPromptID(ctx, message.ID), orchestrator.SessionMessage{
 			SessionID: message.SessionID,
 			ProjectID: d.sessionProject(message.SessionID),
 			Actor:     actor,

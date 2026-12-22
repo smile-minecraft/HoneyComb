@@ -67,12 +67,35 @@ func (d *Daemon) agentFor(id string) (acp.ProviderCapabilities, error) {
 	if err != nil {
 		return acp.ProviderCapabilities{}, fmt.Errorf("the coding agent %q is not known; pick another one in Settings", id)
 	}
-	if !d.commandInstalled(caps.Command) {
+	return d.installedAgent(id, caps)
+}
+
+// installedAgent resolves the executable and arguments of a declared agent.
+// A catalog entry accepts its earlier command names too, so an existing
+// install keeps working after a command rename. A missing agent reports every
+// command that was probed and the catalog's install hint.
+func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.ProviderCapabilities, error) {
+	entry, err := d.acp.registry.Lookup(id)
+	if err == nil {
+		if command, args, ok := entry.ResolveCommand(d.lookPath); ok {
+			caps.Command, caps.Args = command, args
+			return caps, nil
+		}
+		commands := []string{entry.Command}
+		for _, legacy := range entry.LegacyCommands {
+			commands = append(commands, legacy.Command)
+		}
 		hint := ""
-		if entry, err := d.acp.registry.Lookup(id); err == nil && entry.InstallHint != "" {
+		if entry.InstallHint != "" {
 			hint = " " + strings.TrimRight(entry.InstallHint, ".") + "."
 		}
-		return acp.ProviderCapabilities{}, fmt.Errorf("%s is not installed: the command %s was not found.%s", caps.DisplayName, caps.Command, hint)
+		if len(commands) == 1 {
+			return acp.ProviderCapabilities{}, fmt.Errorf("%s is not installed: the command %s was not found.%s", caps.DisplayName, commands[0], hint)
+		}
+		return acp.ProviderCapabilities{}, fmt.Errorf("%s is not installed: none of the commands %s were found.%s", caps.DisplayName, strings.Join(commands, ", "), hint)
+	}
+	if !d.commandInstalled(caps.Command) {
+		return acp.ProviderCapabilities{}, fmt.Errorf("%s is not installed: the command %s was not found", caps.DisplayName, caps.Command)
 	}
 	return caps, nil
 }
@@ -84,7 +107,11 @@ func (d *Daemon) firstInstalledAgent() (string, error) {
 		candidates = append(candidates, entry.ID)
 	}
 	for _, id := range candidates {
-		if caps, err := d.acp.matrix.Lookup(id); err == nil && d.commandInstalled(caps.Command) {
+		caps, err := d.acp.matrix.Lookup(id)
+		if err != nil {
+			continue
+		}
+		if _, err := d.installedAgent(id, caps); err == nil {
 			return id, nil
 		}
 	}
@@ -137,7 +164,7 @@ func (s agentStore) Transcript(id string, limit int) []agentsession.Message {
 	}
 	out := make([]agentsession.Message, 0, len(messages))
 	for _, message := range messages {
-		out = append(out, agentsession.Message{Role: message.Role, Text: message.Text})
+		out = append(out, agentsession.Message{ID: message.ID, Role: message.Role, Text: message.Text})
 	}
 	return out
 }
@@ -256,13 +283,18 @@ func (d *Daemon) handleSessionPermissionRespond(_ context.Context, params json.R
 	return agentOK, agentError(agents.Respond(p.SessionID, p.PermissionID, p.ChoiceID))
 }
 
-// checkSessionAgent refuses a session for an agent nobody declared.
+// checkSessionAgent refuses a session for an agent nobody declared or for an
+// agent this host does not have installed.
 func (d *Daemon) checkSessionAgent(id string) error {
 	if id == "" {
 		return nil
 	}
-	if _, err := d.acp.matrix.Lookup(id); err != nil {
+	caps, err := d.acp.matrix.Lookup(id)
+	if err != nil {
 		return invalidParams("the coding agent %q is not known", id)
+	}
+	if _, err := d.installedAgent(id, caps); err != nil {
+		return invalidParams("%v", err)
 	}
 	return nil
 }
