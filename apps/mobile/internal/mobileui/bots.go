@@ -25,7 +25,7 @@ func (m *Model) botsView() {
 		}
 		m.decisionCards(decisions)
 		if len(rows) == 0 && len(decisions) == 0 {
-			m.emptyState("No bots yet", "Domain and custom bots appear here once the broker lists them.")
+			m.emptyState("No bots yet", "Add a bot adapter on the computer running honeycombd, such as the Discord adapter, and the bots it serves will appear here.")
 			return
 		}
 		for _, row := range rows {
