@@ -411,6 +411,7 @@ func openWindow(model *studio.Model, opts options) error {
 			desk.show()
 		}
 	})
+	installUpdates(model)
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "HoneyComb Studio",
@@ -430,6 +431,7 @@ func openWindow(model *studio.Model, opts options) error {
 		}
 		desk.callForAttention()
 		desk.endDaemonOnQuit()
+		installMenu(desk)
 		window.OnClosed(func() {
 			model.Close()
 			_ = model.Shell().Shutdown()
