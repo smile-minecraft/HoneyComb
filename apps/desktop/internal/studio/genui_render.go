@@ -426,7 +426,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 		bg = "bgSurface"
 		border = "borderHairline"
 	}
-	btn := ui.Row().Label(node.Text).Style(
+	btn := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(node.Text).Style(
 		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok(bg)), s.BorderWidth(1), s.BorderColor(m.tok(border)),
 		s.Cursor(s.CursorPointer),
@@ -437,9 +437,6 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 			return 0.5
 		}()),
 	).OnClick(func() {
-		if !enabled {
-			return
-		}
 		g.dispatchAction(genuiAction{Kind: genuiActionClick, NodeID: nodeID, ActionID: node.ActionID})
 	})
 	if enabled {
@@ -818,7 +815,7 @@ func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus
 // the button is enabled, so a decided card shows a dead control.
 func (g *genuiRender) decisionButton(label string, token string, enabled bool, onClick func()) {
 	m := g.m
-	btn := ui.Row().Label(label).Style(
+	btn := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(label).Style(
 		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)),
 		s.Cursor(s.CursorPointer),
@@ -855,7 +852,7 @@ func (g *genuiRender) tabsNode(node *pluginui.Node) {
 		}
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(g.metrics.gap*0.75)).Children(func() {
-		ui.Row().Style(
+		tabRow().Style(
 			s.Width(s.Fill), s.Gap(16), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			for i, label := range node.Props.Labels {

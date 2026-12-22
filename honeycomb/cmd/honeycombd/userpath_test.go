@@ -35,3 +35,19 @@ func TestMergePathKeepsTheOrderAndAddsWhatIsMissing(t *testing.T) {
 		t.Errorf("mergePath = %q, want %q", got, want)
 	}
 }
+
+func TestOwnDirectoryIsSearchedLast(t *testing.T) {
+	first := t.TempDir()
+	t.Setenv("PATH", first)
+	adoptOwnPath()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := os.Getenv("PATH"), first+string(filepath.ListSeparator)+filepath.Dir(self); got != want {
+		t.Errorf("PATH = %q, want %q", got, want)
+	}
+}

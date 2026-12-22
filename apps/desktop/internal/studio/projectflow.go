@@ -15,7 +15,7 @@ import (
 const maxSessionTitleRunes = 48
 
 // errNoDaemon explains why an action that writes to honeycombd is refused.
-var errNoDaemon = errors.New("honeycombd is not connected. Open Settings, then Services, to start it.")
+var errNoDaemon = errors.New("The background service is not running. Open Settings, then Background & Plugins, to start it.")
 
 // runRailActions carries out the rail actions that reach beyond the shell.
 func (m *Model) runRailActions(actions []rail.Action) {
@@ -75,6 +75,11 @@ func (m *Model) addProject() {
 					return err
 				}
 				m.applyProjectData()
+				if m.shell.Onboarding().IsOpen() {
+					if err := m.shell.CompleteOnboarding(); err != nil {
+						return err
+					}
+				}
 				return m.startNewSession()
 			})
 		}
@@ -93,7 +98,12 @@ func (m *Model) startNewSession() error {
 	if m.shell.Rail().ActiveProjectID() == "" {
 		return errors.New("Add a project first, then start a session in it.")
 	}
-	return m.shell.StartConversation()
+	if err := m.shell.StartConversation(); err != nil {
+		return err
+	}
+	// There is one thing to do in an empty conversation.
+	m.composerFocus.Set(true)
+	return nil
 }
 
 // createSessionWith creates a session for the first message of a new
@@ -105,11 +115,11 @@ func (m *Model) createSessionWith(text string) {
 		m.status.Set("Add a project first, then start a session in it.")
 		return
 	}
-	link := m.live.link
+	link, agent := m.live.link, m.nextAgent().ID
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSession(ctx, project, sessionTitle(text))
+		session, err := link.CreateSession(ctx, project, sessionTitle(text), agent)
 		var snap daemonlink.Snapshot
 		if err == nil {
 			snap, err = link.Load(ctx)

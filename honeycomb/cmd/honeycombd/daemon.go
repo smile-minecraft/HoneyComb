@@ -43,6 +43,8 @@ var (
 // Config configures one honeycombd daemon. Every zero value selects a
 // documented default inside the data directory.
 type Config struct {
+	// Managed tells clients that a desktop shell started the daemon and ends it.
+	Managed bool
 	// DataDir holds settings.json, the HiveWork database, the plugin root and
 	// the default unix socket. Required.
 	DataDir string
@@ -178,6 +180,8 @@ type Daemon struct {
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
 
+	// connectors installs what drives agents that do not speak ACP.
+	connectors *connectorInstalls
 	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
 	// test installs its own probe and never depends on the host toolchain.
 	lookPath func(string) (string, error)
@@ -195,6 +199,9 @@ type Daemon struct {
 
 	bridgeCancel context.CancelFunc
 	errs         chan error
+	// stopAsked closes when a client asked the daemon to end.
+	stopAsked chan struct{}
+	stopOnce  sync.Once
 
 	mu        sync.Mutex
 	started   bool
@@ -285,14 +292,16 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
 			Now: normalized.Now,
 		}),
-		pty:     hpty.NewManager(),
-		plugins: host,
-		acp:     acpState,
-		log:     normalized.Log,
-		logger:  logger,
-		logFile: logFile,
-		errs:    make(chan error, 8),
-		lock:    lock,
+		pty:        hpty.NewManager(),
+		plugins:    host,
+		acp:        acpState,
+		log:        normalized.Log,
+		logger:     logger,
+		logFile:    logFile,
+		errs:       make(chan error, 8),
+		stopAsked:  make(chan struct{}),
+		connectors: newConnectorInstalls(),
+		lock:       lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -421,6 +430,10 @@ func (d *Daemon) Address() string {
 // Errors reports the serving failures of the gateway listeners. A listener
 // that stops while the daemon still runs sends one error.
 func (d *Daemon) Errors() <-chan error { return d.errs }
+
+// StopAsked closes when a trusted client asked the daemon to end. The owner of
+// the daemon then calls Close.
+func (d *Daemon) StopAsked() <-chan struct{} { return d.stopAsked }
 
 // Start opens the runtime, seeds the read models, starts the bot gateway when
 // one is configured, and begins serving the local unix socket plus the optional
@@ -649,6 +662,7 @@ func (d *Daemon) Close(ctx context.Context) error {
 		}
 	}
 
+	d.connectors.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

@@ -65,7 +65,6 @@ const (
 	KeyEscape    = "escape"
 	KeyEnter     = "enter"
 	KeyBackspace = "backspace"
-	KeyTab       = "tab"
 )
 
 // ActionKind names the host-visible effect one stage interaction requests.
@@ -272,7 +271,8 @@ func (c *Controller) Click(p Point) Outcome {
 }
 
 // Key routes a key press to the active view. The digits
-// 1, 2, and 3 jump straight to a view and tab cycles through them.
+// 1, 2, and 3 jump straight to a view. Tab is not among the keys: it moves the
+// focus through the window.
 func (c *Controller) Key(key string) Outcome {
 	switch key {
 	case "1":
@@ -281,8 +281,6 @@ func (c *Controller) Key(key string) Outcome {
 		return c.switchView(ViewKanban)
 	case "3":
 		return c.switchView(ViewConversation)
-	case KeyTab:
-		return c.switchView(stageViews[(viewIndex(c.view)+1)%len(stageViews)])
 	}
 	var out Outcome
 	switch c.view {

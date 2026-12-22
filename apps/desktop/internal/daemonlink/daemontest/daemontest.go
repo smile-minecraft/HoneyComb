@@ -211,9 +211,12 @@ func Start(t testing.TB) *Daemon {
 func StartIn(t testing.TB, binary, dataDir, socket string) *Daemon {
 	t.Helper()
 	// Without an agent, a test never starts a coding agent that happens to be
-	// installed on the machine, and never spends anyone's model allowance.
+	// installed on the machine, and never spends anyone's model allowance. The
+	// short PATH keeps those agents out of the list the daemon reports, and TERM
+	// keeps the daemon from asking the login shell for a longer one.
 	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-agent", "none")
-	cmd.Env = append(os.Environ(), "HONEYCOMB_DATA_DIR="+dataDir, "HONEYCOMB_SOCKET="+socket)
+	cmd.Env = append(os.Environ(), "HONEYCOMB_DATA_DIR="+dataDir, "HONEYCOMB_SOCKET="+socket,
+		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=dumb")
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {

@@ -32,7 +32,6 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          # No go.sum is tracked yet, so there is nothing to key a module cache on.
           cache: false
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@v6
@@ -53,7 +52,7 @@ jobs:
   # installers are not attached: they would need the four helpers bundled and
   # signed, and neither their GUI nor the Windows installer has been verified.
   studio-dmg:
-    name: Studio DMG (macOS arm64, signed and notarized)
+    name: Studio DMG and update (macOS arm64, signed and notarized)
     needs: release
     runs-on: macos-latest
     permissions:
@@ -73,6 +72,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           missing=""
@@ -81,8 +81,10 @@ jobs:
           [ -n "$APPLE_ID" ] || missing="$missing APPLE_ID"
           [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
           [ -n "$APPLE_APP_PASSWORD" ] || missing="$missing APPLE_APP_PASSWORD"
+          # Without this one installed copies would never see the release.
+          [ -n "$MYGO_UPDATER_PRIVATE_KEY" ] || missing="$missing MYGO_UPDATER_PRIVATE_KEY"
           if [ -n "$missing" ]; then
-            echo "::error::Missing release signing secrets:$missing. Refusing to build or upload an unsigned or unnotarized Studio DMG."
+            echo "::error::Missing release signing secrets:$missing. Refusing to build or upload an unsigned or unnotarized Studio DMG or update."
             exit 1
           fi
       - name: Import signing certificate and notary credentials
@@ -114,7 +116,9 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
           echo "NOTARY_PROFILE=$profile" >> "$GITHUB_ENV"
           echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
-      - name: Build, sign and notarize Studio DMG
+      - name: Build, sign and notarize Studio DMG and update
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
@@ -123,24 +127,30 @@ jobs:
             --version "$version" \
             --arch arm64 \
             --out "$out" \
+            --require-update \
             --notarize \
             --notary-profile "$NOTARY_PROFILE" \
             --notary-keychain "$NOTARY_KEYCHAIN"
           test -f "$out/HoneyComb_Studio_${version}_darwin_arm64.dmg"
-      - name: Attach Studio DMG and update draft checksums
+          test -f "$out/honeycomb-studio-${version}-darwin-arm64.tar.gz"
+          test -f "$out/update-darwin-arm64.json"
+      - name: Attach Studio artifacts and update draft checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          dmg="$RUNNER_TEMP/studio-release/HoneyComb_Studio_${version}_darwin_arm64.dmg"
           assets="$RUNNER_TEMP/release-assets"
           mkdir -p "$assets"
           checksum_name="honeycomb_${version}_checksums.txt"
           gh release download "$GITHUB_REF_NAME" --pattern "$checksum_name" --dir "$assets"
-          grep -vF "  HoneyComb_Studio_${version}_darwin_arm64.dmg" \
-            "$assets/$checksum_name" > "$assets/$checksum_name.new" || true
-          (cd "$RUNNER_TEMP/studio-release" && shasum -a 256 "HoneyComb_Studio_${version}_darwin_arm64.dmg") \
-            >> "$assets/$checksum_name.new"
-          mv "$assets/$checksum_name.new" "$assets/$checksum_name"
-          gh release upload "$GITHUB_REF_NAME" "$dmg" "$assets/$checksum_name" --clobber
+          cd "$RUNNER_TEMP/studio-release"
+          files=()
+          for file in *.dmg *.tar.gz *.delta update-*.json; do
+            [ -f "$file" ] || continue
+            files+=("$file")
+            grep -vF "  $file" "$assets/$checksum_name" > "$assets/$checksum_name.new" || true
+            shasum -a 256 "$file" >> "$assets/$checksum_name.new"
+            mv "$assets/$checksum_name.new" "$assets/$checksum_name"
+          done
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$assets/$checksum_name" --clobber

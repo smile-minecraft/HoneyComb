@@ -578,7 +578,7 @@ func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
 func TestStudioWritesStayOffTheAuthenticatedListener(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	handler := started.daemon.RemoteHandler()
-	for _, method := range []string{client.MethodSessionSend, client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate} {
+	for _, method := range []string{client.MethodSessionSend, client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate, client.MethodSystemShutdown} {
 		if !remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is served on the authenticated listener", method)
 		}

@@ -9,50 +9,30 @@ import (
 // OnboardingStep identifies one page of the first run wizard.
 type OnboardingStep string
 
-// The four pages of the wizard, in the order the user walks them.
+// The pages of the first run wizard, in order.
 const (
-	// OnboardingStepServices reports the local service auto-start state so the
-	// first session opens with honeycombd already running.
-	OnboardingStepServices OnboardingStep = "services"
-	// OnboardingStepSubscriptions connects subscription plans and API keys,
-	// including a Magpie gateway, and picks the WorkBee model.
-	OnboardingStepSubscriptions OnboardingStep = "subscriptions"
-	// OnboardingStepAgents detects the eight mainstream agents, searches the ACP
-	// registry and accepts a custom agent.
+	// OnboardingStepAgents shows which coding agents are ready and gets the
+	// others ready.
 	OnboardingStepAgents OnboardingStep = "agents"
-	// OnboardingStepAppearance picks the theme, the interface zoom and the
-	// interface, code and terminal fonts.
-	OnboardingStepAppearance OnboardingStep = "appearance"
+	// OnboardingStepProject opens the folder the agents work in.
+	OnboardingStepProject OnboardingStep = "project"
 )
 
 // ErrUnknownOnboardingStep reports a step that is not part of the wizard.
 var ErrUnknownOnboardingStep = errors.New("app: unknown onboarding step")
 
 // onboardingSteps lists the wizard pages in order.
-var onboardingSteps = []OnboardingStep{
-	OnboardingStepServices,
-	OnboardingStepSubscriptions,
-	OnboardingStepAgents,
-	OnboardingStepAppearance,
-}
+var onboardingSteps = []OnboardingStep{OnboardingStepAgents, OnboardingStepProject}
 
 // onboardingStepCopy is the static title and summary of each page.
 var onboardingStepCopy = map[OnboardingStep]struct{ title, summary string }{
-	OnboardingStepServices: {
-		title:   "Local services",
-		summary: "Start honeycombd and the local model runtime on launch so the first session opens ready to work.",
-	},
-	OnboardingStepSubscriptions: {
-		title:   "Plans and models",
-		summary: "Connect a subscription plan or an API key, including a Magpie gateway, and pick the WorkBee model.",
-	},
 	OnboardingStepAgents: {
 		title:   "Agents",
-		summary: "Detect the eight mainstream agents, search the ACP registry and add a custom agent of your own.",
+		summary: "HoneyComb runs the coding agents you already use, with their own accounts and settings.",
 	},
-	OnboardingStepAppearance: {
-		title:   "Appearance",
-		summary: "Pick the theme, the interface zoom and the interface, code and terminal fonts.",
+	OnboardingStepProject: {
+		title:   "Project",
+		summary: "Choose the folder your agents should work in.",
 	},
 }
 
@@ -77,11 +57,9 @@ type OnboardingSnapshot struct {
 	Steps     []OnboardingStepView `json:"steps"`
 }
 
-// OnboardingController owns the four step first run wizard: the local service
-// auto-start status, the subscription and WorkBee model selection, the agent
-// detection and ACP registry search, and the appearance settings. The completion
-// flag lives in the persisted settings so the wizard opens on a clean install
-// and stays closed afterwards.
+// OnboardingController owns the first run wizard: which page is open and
+// whether it was finished. The completion flag lives in the persisted settings
+// so the wizard opens on a clean install and stays closed afterwards.
 type OnboardingController struct {
 	mu       sync.RWMutex
 	settings *SettingsController

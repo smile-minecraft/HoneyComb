@@ -66,6 +66,9 @@ type Options struct {
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
+	// KeepStarting makes a window that opened without a daemon go on starting
+	// one by itself.
+	KeepStarting bool
 }
 
 // liveState is what a window keeps about its daemon.
@@ -141,6 +144,8 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
+		model.daemon.keepStarting = opts.KeepStarting && opts.StartDaemon != nil
+		model.daemon.busy.Set(model.daemon.keepStarting)
 		if opts.Root != "" {
 			model.setRoot(opts.Root)
 		}
@@ -247,6 +252,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 		}
 	}
 	m.applyProjectData()
+	m.applyAgents(snap)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}
@@ -428,6 +434,12 @@ func (m *Model) sendMessage(text string) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
+		if m.nextAgent().ID == "" {
+			m.restoreDraft(text)
+			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
+			m.openAgentSetup()
+			return
+		}
 		m.createSessionWith(text)
 		return
 	}

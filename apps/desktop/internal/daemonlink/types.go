@@ -43,6 +43,7 @@ const (
 	MethodPTYStart            = "pty.start"
 	MethodPTYClose            = "pty.close"
 	MethodListEvents          = "gateway.listEvents"
+	MethodSystemShutdown      = "system.shutdown"
 )
 
 // JSON-RPC error codes the link reacts to.
@@ -60,6 +61,8 @@ type Health struct {
 	UptimeSeconds   float64    `json:"uptimeSeconds"`
 	StartedAt       *time.Time `json:"startedAt,omitempty"`
 	ListenAddr      string     `json:"listenAddr,omitempty"`
+	// Managed tells that a desktop shell started the daemon and ends it.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // Project is one registered project of project.list.
@@ -102,6 +105,7 @@ type Session struct {
 	Title        string    `json:"title"`
 	Tier         string    `json:"tier"`
 	Running      bool      `json:"running"`
+	Agent        string    `json:"agent,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`

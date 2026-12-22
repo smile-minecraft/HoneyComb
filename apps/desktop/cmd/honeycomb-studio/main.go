@@ -74,7 +74,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if opts.version {
-		fmt.Fprintf(stdout, "HoneyComb Studio %s\n", Version)
+		fmt.Fprintf(stdout, "HoneyComb Studio %s\n", studioVersion())
+		return 0
+	}
+	if opts.sharesDefaults() && !mygo.App.RequestSingleInstanceLock() {
+		// The Studio that runs comes to the front instead: two of them would
+		// end the daemon under each other.
 		return 0
 	}
 	model, err := newModel(opts)
@@ -100,6 +105,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// sharesDefaults reports whether the options lead to the window and the daemon
+// that every plain start of Studio leads to.
+func (o options) sharesDefaults() bool {
+	return o.render == "" && o.dataDir == "" && o.socket == "" && !o.demo
 }
 
 // parseFlags reads the command line.
@@ -147,7 +158,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 // clean empty workspace; -demo is the only way to open the sample workspace.
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
-	link, demoReason := prepareDaemon(opts, dataDir)
+	starter := &daemonStarter{dataDir: dataDir, version: packagedVersion()}
+	link, demoReason := prepareDaemon(opts, starter)
 	config, notice := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
@@ -162,9 +174,10 @@ func newModel(opts options) (*studio.Model, error) {
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
 		PickFolder:   pickProjectFolder,
-		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
-			return startDaemonAndWait(ctx, dataDir)
-		},
+		StartDaemon:  starter.connect,
+		// A daemon that needs longer than the head start, as the first one of
+		// an install does, joins the open window.
+		KeepStarting: opts.render == "" && opts.socket == "" && !opts.demo,
 	}
 	model, err := studio.Open(ctx, openOpts)
 	if err != nil {
@@ -271,19 +284,25 @@ func pickProjectFolder() (string, error) {
 // answers. It returns the link and, when the window stays without a daemon, the
 // reason the Services page and the wizard show. A headless render never starts
 // a daemon, and an explicit -socket names the only daemon a window may use.
-func prepareDaemon(opts options, dataDir string) (*daemonlink.Link, string) {
+func prepareDaemon(opts options, starter *daemonStarter) (*daemonlink.Link, string) {
 	if opts.demo {
 		return nil, "demo mode requested"
 	}
 	if link, reason := discoverDaemon(opts); link != nil {
-		return link, ""
+		if opts.render != "" || opts.socket != "" || !starter.outdated(link) {
+			return link, ""
+		}
+		// The starter replaces it, and may go on doing so in the open window.
+		_ = link.Close()
 	} else if opts.render != "" || opts.socket != "" {
 		return nil, reason
 	}
 	if findHoneycombd() == "" {
 		return nil, "honeycombd was not found beside Studio, in " + envDaemonBin + " or on PATH"
 	}
-	link, err := startDaemonAndWait(context.Background(), dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), daemonHeadStart)
+	defer cancel()
+	link, err := starter.connect(ctx)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -361,7 +380,7 @@ func probeDaemonSocket(sock string, timeout time.Duration) (*daemonlink.Link, st
 		if err != nil {
 			return nil, fmt.Sprintf("honeycombd at %s unavailable: %v", sock, err)
 		}
-		return nil, fmt.Sprintf("honeycombd at %s is not healthy", sock)
+		return nil, fmt.Sprintf("honeycombd at %s is starting or ending", sock)
 	}
 	return link, ""
 }
@@ -408,6 +427,12 @@ func openWindow(model *studio.Model, opts options) error {
 			desk.show()
 		}
 	})
+	mygo.App.OnSecondInstance(func([]string, string) {
+		if desk != nil {
+			desk.show()
+		}
+	})
+	installUpdates(model)
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "HoneyComb Studio",
@@ -426,6 +451,8 @@ func openWindow(model *studio.Model, opts options) error {
 			fmt.Fprintf(os.Stderr, "honeycomb-studio: menu bar item unavailable: %v\n", err)
 		}
 		desk.callForAttention()
+		desk.endDaemonOnQuit()
+		installMenu(desk)
 		window.OnClosed(func() {
 			model.Close()
 			_ = model.Shell().Shutdown()

@@ -97,11 +97,6 @@ func TestPlanTagsAndControlsRender(t *testing.T) {
 	if !containsRenderedText(tt.Texts(), "SAVE AN API KEY") && !hasUpperText(tt.Texts(), "SAVE AN API KEY") {
 		t.Errorf("the API Keys page is missing its heading: %q", tt.Texts())
 	}
-
-	press(t, tt, "Open the Agents & ACP settings page")
-	if !containsRenderedText(tt.Texts(), "OAuth + ACP") || !containsRenderedText(tt.Texts(), "ACP Only") {
-		t.Errorf("the Agents & ACP page legend is missing: %q", tt.Texts())
-	}
 }
 
 // TestBackgroundShowsMagpieAndCCSwitch proves the Background and Plugins page

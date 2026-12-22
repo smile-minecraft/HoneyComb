@@ -19,6 +19,8 @@ const (
 	MethodACPRegistrySearch = "acp.registry.search"
 	// MethodACPRegister registers a custom ACP agent.
 	MethodACPRegister = "acp.register"
+	// MethodACPInstall installs the connector of an agent the user has.
+	MethodACPInstall = "acp.install"
 	// MethodACPRemove removes a custom ACP agent.
 	MethodACPRemove = "acp.remove"
 	// MethodSubscriptionsList lists the stored token plans.
@@ -49,12 +51,21 @@ type ACPAgent struct {
 	Command     string   `json:"command,omitempty"`
 	Args        []string `json:"args,omitempty"`
 	InstallHint string   `json:"installHint,omitempty"`
-	Homepage    string   `json:"homepage,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Featured    bool     `json:"featured,omitempty"`
-	Installed   bool     `json:"installed,omitempty"`
-	Source      string   `json:"source,omitempty"`
+	// NeedsConnector says that Installed is about a separate program which
+	// speaks ACP for the agent, AgentFound that the agent itself is there and
+	// AgentHint how to install it. Installing and InstallError report on
+	// InstallConnector.
+	NeedsConnector bool     `json:"needsConnector,omitempty"`
+	AgentFound     bool     `json:"agentFound,omitempty"`
+	AgentHint      string   `json:"agentHint,omitempty"`
+	Installing     bool     `json:"installing,omitempty"`
+	InstallError   string   `json:"installError,omitempty"`
+	Homepage       string   `json:"homepage,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Category       string   `json:"category,omitempty"`
+	Featured       bool     `json:"featured,omitempty"`
+	Installed      bool     `json:"installed,omitempty"`
+	Source         string   `json:"source,omitempty"`
 }
 
 // Title names the agent for a list row, falling back to its identifier.
@@ -87,6 +98,13 @@ type acpSearchQuery struct {
 	Category      string   `json:"category,omitempty"`
 	InstalledOnly bool     `json:"installedOnly,omitempty"`
 	Limit         int      `json:"limit,omitempty"`
+}
+
+// InstallConnector starts installing the connector of an agent. The outcome
+// comes with the agent list.
+func (l *Link) InstallConnector(ctx context.Context, id string) error {
+	_, err := l.roundTrip(ctx, MethodACPInstall, map[string]string{"id": id})
+	return err
 }
 
 // ACPList lists the ACP agents the daemon can start. An older honeycombd that
