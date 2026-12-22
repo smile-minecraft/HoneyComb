@@ -399,6 +399,15 @@ func openWindow(model *studio.Model, opts options) error {
 	appearance(model.Palette().Dark)
 	model.OnAppearance(appearance)
 	model.OpenOnboardingOnFirstRun()
+	var desk *studioWindow
+	// Registered before the app runs, so a click on a notification of an
+	// earlier run that starts the app is not lost.
+	mygo.App.OnNotificationClick(func(id string) {
+		model.OpenNotification(id)
+		if desk != nil {
+			desk.show()
+		}
+	})
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "HoneyComb Studio",
@@ -412,10 +421,11 @@ func openWindow(model *studio.Model, opts options) error {
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})
-		desk := newStudioWindow(model, window)
+		desk = newStudioWindow(model, window)
 		if err := desk.install(); err != nil {
 			fmt.Fprintf(os.Stderr, "honeycomb-studio: menu bar item unavailable: %v\n", err)
 		}
+		desk.callForAttention()
 		window.OnClosed(func() {
 			model.Close()
 			_ = model.Shell().Shutdown()

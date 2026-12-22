@@ -2,184 +2,146 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// ackSeed is the badge projection the acknowledgement tests start from.
-func ackSeed() protocol.NotificationBadgeState {
-	return protocol.NotificationBadgeState{
-		TotalUnread: 6,
-		BotDMUnread: 2,
-		ByDomain:    map[string]int64{"work": 3, "life": 1},
-		ByProject:   map[string]int64{"proj-a": 4},
-		ByChannel:   map[string]int64{"chan-1": 2},
-		HasAlert:    true,
-		UpdatedAt:   testTime,
+// answerCode is the code a handler that returns err answers with.
+func answerCode(err error) int {
+	var answer *gateway.RPCError
+	if errors.As(err, &answer) {
+		return answer.Code
+	}
+	return 0
+}
+
+// ackFeed has six unread notifications, notification-1 being the oldest.
+func ackFeed(t *testing.T, now func() time.Time) *notificationFeed {
+	t.Helper()
+	feed, err := loadNotifications(filepath.Join(t.TempDir(), notificationsFileName), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []client.NotificationPush{
+		{Title: "1", Domain: "work", ProjectID: "proj-a", Level: client.NotificationError},
+		{Title: "2", Domain: "work", ProjectID: "proj-a", ChannelID: "chan-1"},
+		{Title: "3", Domain: "work", ProjectID: "proj-a"},
+		{Title: "4", Domain: "life", ProjectID: "proj-a", ChannelID: "chan-1"},
+		{Title: "5", Domain: domainBotDM},
+		{Title: "6", Domain: domainBotDM},
+	} {
+		if _, err := feed.Push(in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return feed
+}
+
+func TestBadgeCountsTheUnread(t *testing.T) {
+	badge := ackFeed(t, func() time.Time { return testTime }).Badge()
+	want := protocol.NotificationBadgeState{
+		TotalUnread: 6, BotDMUnread: 2, HasAlert: true, UpdatedAt: testTime.UTC(),
+		ByDomain:  map[string]int64{"work": 3, "life": 1, domainBotDM: 2},
+		ByProject: map[string]int64{"proj-a": 4},
+		ByChannel: map[string]int64{"chan-1": 2},
+	}
+	if !reflect.DeepEqual(badge, want) {
+		t.Errorf("badge = %+v, want %+v", badge, want)
+	}
+	if err := badge.Validate(); err != nil {
+		t.Error(err)
 	}
 }
 
-// TestApplyReadAck pins the acknowledgement arithmetic, including the refusal of
-// an underflow instead of a silent clamp.
-func TestApplyReadAck(t *testing.T) {
-	now := testTime.Add(time.Hour)
+// TestMarkRead names what is unread after an acknowledgement by its title.
+func TestMarkRead(t *testing.T) {
 	cases := []struct {
-		name      string
-		ack       client.ReadAck
-		wantTotal int64
-		wantDM    int64
-		wantWork  int64
-		wantLife  int64
-		wantAlert bool
-		wantErr   bool
+		name   string
+		ack    client.ReadAck
+		unread string
+		refuse bool
 	}{
-		{
-			name:      "an empty ack clears the whole mailbox",
-			ack:       client.ReadAck{},
-			wantTotal: 0,
-			wantDM:    0,
-			wantAlert: false,
-		},
-		{
-			name:      "a domain ack lowers that domain and the total",
-			ack:       client.ReadAck{Count: 2, Domain: "work"},
-			wantTotal: 4,
-			wantDM:    2,
-			wantWork:  1,
-			wantLife:  1,
-			wantAlert: true,
-		},
-		{
-			name:      "a project ack lowers that project and the total",
-			ack:       client.ReadAck{Count: 4, ProjectID: "proj-a"},
-			wantTotal: 2,
-			wantDM:    2,
-			wantWork:  3,
-			wantLife:  1,
-			wantAlert: true,
-		},
-		{
-			name:      "a channel ack lowers that channel and the total",
-			ack:       client.ReadAck{Count: 2, ChannelID: "chan-1"},
-			wantTotal: 4,
-			wantDM:    2,
-			wantWork:  3,
-			wantLife:  1,
-			wantAlert: true,
-		},
-		{
-			name:      "an unscoped ack counts the ids it names",
-			ack:       client.ReadAck{IDs: []string{"n-1", "n-2"}},
-			wantTotal: 4,
-			wantDM:    0,
-			wantWork:  3,
-			wantLife:  1,
-			wantAlert: true,
-		},
-		{
-			name:      "a scoped ack that names nothing leaves the counters alone",
-			ack:       client.ReadAck{Domain: "work"},
-			wantTotal: 6,
-			wantDM:    2,
-			wantWork:  3,
-			wantLife:  1,
-			wantAlert: true,
-		},
-		{
-			name:    "a domain ack beyond the domain count is refused",
-			ack:     client.ReadAck{Count: 4, Domain: "work"},
-			wantErr: true,
-		},
-		{
-			name:    "an ack for an unknown domain is refused",
-			ack:     client.ReadAck{Count: 1, Domain: "study"},
-			wantErr: true,
-		},
-		{
-			name:    "a negative count is refused",
-			ack:     client.ReadAck{Count: -1},
-			wantErr: true,
-		},
-		{
-			name:    "an unscoped ack beyond the total is refused",
-			ack:     client.ReadAck{Count: 7},
-			wantErr: true,
-		},
+		{name: "nothing named reads everything", ack: client.ReadAck{}, unread: ""},
+		{name: "ids read what they name", ack: client.ReadAck{IDs: []string{"notification-1", "notification-5"}}, unread: "2346"},
+		{name: "ids win over a count and a scope", ack: client.ReadAck{IDs: []string{"notification-1"}, Count: 9, Domain: "life"}, unread: "23456"},
+		{name: "ids that are gone need nothing", ack: client.ReadAck{IDs: []string{"notification-99"}}, unread: "123456"},
+		{name: "a count reads the newest", ack: client.ReadAck{Count: 2}, unread: "1234"},
+		{name: "a count in a domain", ack: client.ReadAck{Count: 2, Domain: "work"}, unread: "1456"},
+		{name: "a count in a project", ack: client.ReadAck{Count: 4, ProjectID: "proj-a"}, unread: "56"},
+		{name: "a count in a channel", ack: client.ReadAck{Count: 1, ChannelID: "chan-1"}, unread: "12356"},
+		{name: "a scope alone reads nothing", ack: client.ReadAck{Domain: "work"}, unread: "123456"},
+		{name: "more than the domain has", ack: client.ReadAck{Count: 4, Domain: "work"}, unread: "123456", refuse: true},
+		{name: "a domain nobody has", ack: client.ReadAck{Count: 1, Domain: "study"}, unread: "123456", refuse: true},
+		{name: "more than there are", ack: client.ReadAck{Count: 7}, unread: "123456", refuse: true},
+		{name: "a negative count", ack: client.ReadAck{Count: -1}, unread: "123456", refuse: true},
 	}
-
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			seed := ackSeed()
-			got, err := applyReadAck(seed, tc.ack, now)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("applyReadAck() = %+v, want an error", got)
-				}
-				if !errors.Is(err, ErrNegativeAck) && err.Error() == "" {
-					t.Fatalf("applyReadAck() error = %v, want a described refusal", err)
-				}
-				if seed.TotalUnread != 6 || seed.ByDomain["work"] != 3 {
-					t.Fatalf("the seed projection was mutated: %+v", seed)
-				}
-				return
+			feed := ackFeed(t, time.Now)
+			err := feed.MarkRead(tc.ack)
+			if tc.refuse != (answerCode(err) == codeInvalidParams) || (!tc.refuse && err != nil) {
+				t.Fatalf("MarkRead() error = %v, refused want %v", err, tc.refuse)
 			}
+			stored, err := loadNotifications(feed.path, time.Now)
 			if err != nil {
-				t.Fatalf("applyReadAck() error = %v", err)
+				t.Fatal(err)
 			}
-			if got.TotalUnread != tc.wantTotal {
-				t.Fatalf("TotalUnread = %d, want %d", got.TotalUnread, tc.wantTotal)
-			}
-			if got.BotDMUnread != tc.wantDM {
-				t.Fatalf("BotDMUnread = %d, want %d", got.BotDMUnread, tc.wantDM)
-			}
-			if got.ByDomain["work"] != tc.wantWork || got.ByDomain["life"] != tc.wantLife {
-				t.Fatalf("ByDomain = %+v, want work=%d life=%d", got.ByDomain, tc.wantWork, tc.wantLife)
-			}
-			if got.HasAlert != tc.wantAlert {
-				t.Fatalf("HasAlert = %v, want %v", got.HasAlert, tc.wantAlert)
-			}
-			if !got.UpdatedAt.Equal(now.UTC()) {
-				t.Fatalf("UpdatedAt = %v, want %v", got.UpdatedAt, now.UTC())
-			}
-			if err := got.Validate(); err != nil {
-				t.Fatalf("the acknowledged projection is invalid: %v", err)
-			}
-			// The seed map stays untouched, which is what lets a caller retry.
-			if seed.ByDomain["work"] != 3 {
-				t.Fatalf("the seed projection was mutated: %+v", seed.ByDomain)
+			for _, from := range []*notificationFeed{feed, stored} {
+				var titles strings.Builder
+				for _, item := range from.state.Items {
+					if !item.Read {
+						titles.WriteString(item.Title)
+					}
+				}
+				if titles.String() != tc.unread || from.Badge().TotalUnread != int64(len(tc.unread)) {
+					t.Errorf("unread = %q, counted %d, want %q", titles.String(), from.Badge().TotalUnread, tc.unread)
+				}
 			}
 		})
 	}
 }
 
-// TestApplyReadAckDropsAClearedBucket proves an emptied bucket is removed from
-// the projection instead of lingering as a zero entry.
-func TestApplyReadAckDropsAClearedBucket(t *testing.T) {
-	seed := ackSeed()
-	got, err := applyReadAck(seed, client.ReadAck{Count: 2, ChannelID: "chan-1"}, testTime)
-	if err != nil {
-		t.Fatalf("applyReadAck() error = %v", err)
+// TestMarkReadCanBeSentAgain covers a client whose first answer was lost.
+func TestMarkReadCanBeSentAgain(t *testing.T) {
+	now := testTime
+	feed := ackFeed(t, func() time.Time { return now })
+	now = testTime.Add(time.Hour)
+	ack := client.ReadAck{IDs: []string{"notification-1"}, Count: 1}
+	if err := feed.MarkRead(ack); err != nil {
+		t.Fatal(err)
 	}
-	if got.ByChannel != nil {
-		t.Fatalf("ByChannel = %+v, want the cleared bucket removed", got.ByChannel)
+	first := feed.Badge()
+	if first.TotalUnread != 5 || first.HasAlert || !first.UpdatedAt.Equal(now) {
+		t.Errorf("badge = %+v, want five unread without the alert, as of the acknowledgement", first)
 	}
-	if len(seed.ByChannel) != 1 {
-		t.Fatalf("the seed ByChannel = %+v, want it unchanged", seed.ByChannel)
+	now = now.Add(time.Hour)
+	if err := feed.MarkRead(ack); err != nil {
+		t.Fatal(err)
+	}
+	if again := feed.Badge(); !reflect.DeepEqual(again, first) {
+		t.Errorf("badge after the same acknowledgement = %+v, want %+v", again, first)
 	}
 }
 
-// TestApplyReadAckStampsTheGivenClock proves the projection carries the clock it
-// was handed rather than a wall clock of its own.
-func TestApplyReadAckStampsTheGivenClock(t *testing.T) {
-	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	got, err := applyReadAck(ackSeed(), client.ReadAck{Count: 1}, now)
-	if err != nil {
-		t.Fatalf("applyReadAck() error = %v", err)
+// TestMarkReadThatCanNotBeStoredReadsNothing keeps memory and disk the same.
+func TestMarkReadThatCanNotBeStoredReadsNothing(t *testing.T) {
+	feed := ackFeed(t, time.Now)
+	// A directory in the place of the temporary file.
+	if err := os.Mkdir(feed.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if !got.UpdatedAt.Equal(now) {
-		t.Fatalf("UpdatedAt = %v, want %v", got.UpdatedAt, now)
+	if err := feed.MarkRead(client.ReadAck{}); answerCode(err) != codeInternalError {
+		t.Fatalf("MarkRead() error = %v, want an internal error", err)
+	}
+	if got := feed.Badge().TotalUnread; got != 6 {
+		t.Errorf("unread = %d, want 6", got)
 	}
 }

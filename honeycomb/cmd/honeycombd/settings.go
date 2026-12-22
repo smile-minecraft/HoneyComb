@@ -8,10 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
-	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Files honeycombd keeps inside its data directory.
@@ -76,9 +74,8 @@ type telegramSettings struct {
 
 // settingsState is the on-disk shape of settings.json.
 type settingsState struct {
-	Theme string                           `json:"theme,omitempty"`
-	Badge *protocol.NotificationBadgeState `json:"badge,omitempty"`
-	Bot   botSettings                      `json:"bot,omitempty"`
+	Theme string      `json:"theme,omitempty"`
+	Bot   botSettings `json:"bot,omitempty"`
 	// CustomAgents are the ACP agents the user registered. Every start replays
 	// them into the provider matrix and the agent catalog.
 	CustomAgents []acp.CustomAgentSpec `json:"customAgents,omitempty"`
@@ -94,17 +91,13 @@ type settingsState struct {
 type settingsStore struct {
 	mu    sync.Mutex
 	path  string
-	now   func() time.Time
 	state settingsState
 }
 
 // loadSettings reads settings.json. A missing file yields the defaults, while a
 // corrupt file is reported instead of silently replaced.
-func loadSettings(path string, now func() time.Time) (*settingsStore, error) {
-	if now == nil {
-		now = time.Now
-	}
-	store := &settingsStore{path: path, now: now, state: settingsState{Theme: DefaultThemeID}}
+func loadSettings(path string) (*settingsStore, error) {
+	store := &settingsStore{path: path, state: settingsState{Theme: DefaultThemeID}}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -118,11 +111,6 @@ func loadSettings(path string, now func() time.Time) (*settingsStore, error) {
 	var state settingsState
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("honeycombd: decode settings %s: %w", path, err)
-	}
-	if state.Badge != nil {
-		if verr := state.Badge.Validate(); verr != nil {
-			return nil, fmt.Errorf("honeycombd: settings %s holds an invalid badge: %w", path, verr)
-		}
 	}
 	store.state = state
 	return store, nil
@@ -150,38 +138,6 @@ func (s *settingsStore) SetTheme(id string) error {
 	s.state.Theme = id
 	if err := s.persistLocked(); err != nil {
 		s.state.Theme = previous
-		return err
-	}
-	return nil
-}
-
-// Badge reports the stored badge projection. A data directory without one
-// starts with every counter at zero and an updatedAt of the current time, which
-// is what the read model store validates.
-func (s *settingsStore) Badge() protocol.NotificationBadgeState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Badge != nil {
-		return cloneBadge(*s.state.Badge)
-	}
-	return protocol.NotificationBadgeState{UpdatedAt: s.now().UTC()}
-}
-
-// SetBadge validates state and persists it.
-func (s *settingsStore) SetBadge(state protocol.NotificationBadgeState) error {
-	if err := state.Validate(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	previous := s.state.Badge
-	stored := state
-	stored.ByDomain = copyCounts(state.ByDomain)
-	stored.ByProject = copyCounts(state.ByProject)
-	stored.ByChannel = copyCounts(state.ByChannel)
-	s.state.Badge = &stored
-	if err := s.persistLocked(); err != nil {
-		s.state.Badge = previous
 		return err
 	}
 	return nil
@@ -309,10 +265,6 @@ func (s *settingsStore) persistLocked() error {
 // the previous one back.
 func cloneSettingsState(in settingsState) settingsState {
 	out := in
-	if in.Badge != nil {
-		badge := cloneBadge(*in.Badge)
-		out.Badge = &badge
-	}
 	out.Bot.Discord = cloneDiscordSettings(in.Bot.Discord)
 	out.Bot.Telegram = cloneTelegramSettings(in.Bot.Telegram)
 	out.CustomAgents = cloneCustomAgents(in.CustomAgents)
@@ -353,26 +305,6 @@ func cloneCustomAgents(in []acp.CustomAgentSpec) []acp.CustomAgentSpec {
 			}
 			out[i].Env = env
 		}
-	}
-	return out
-}
-
-// cloneBadge copies the badge projection, including its counter maps.
-func cloneBadge(n protocol.NotificationBadgeState) protocol.NotificationBadgeState {
-	n.ByDomain = copyCounts(n.ByDomain)
-	n.ByProject = copyCounts(n.ByProject)
-	n.ByChannel = copyCounts(n.ByChannel)
-	return n
-}
-
-// copyCounts copies a counter map.
-func copyCounts(in map[string]int64) map[string]int64 {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]int64, len(in))
-	for key, value := range in {
-		out[key] = value
 	}
 	return out
 }

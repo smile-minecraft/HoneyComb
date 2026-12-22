@@ -28,6 +28,7 @@ type Notification struct {
 	ID        string    `json:"id"`
 	ProjectID string    `json:"projectId,omitempty"`
 	ChannelID string    `json:"channelId,omitempty"`
+	SessionID string    `json:"sessionId,omitempty"`
 	Domain    string    `json:"domain,omitempty"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body,omitempty"`
@@ -79,6 +80,9 @@ type NotificationCenter struct {
 	counters    protocol.NotificationBadgeState
 	hasCounters bool
 	open        bool
+	// reported has the entries that were read here and that the daemon does not
+	// list as read yet.
+	reported map[string]bool
 }
 
 // NewNotificationCenter builds an empty centre. A nil clock falls back to
@@ -191,6 +195,16 @@ func (c *NotificationCenter) UnreadItems() []Notification {
 		}
 	}
 	return out
+}
+
+// Find returns one notification of the drawer.
+func (c *NotificationCenter) Find(id string) (Notification, bool) {
+	for _, item := range c.items {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return Notification{}, false
 }
 
 // Unread returns the total unread count across every project and channel.
@@ -334,8 +348,8 @@ func cloneCounters(in map[string]int64) map[string]int64 {
 }
 
 // Sync replaces the itemised list with the daemon's feed and adopts its badge
-// counters as the authoritative totals. The feed carries no read flag of its
-// own, so the newest TotalUnread entries are shown unread and the rest read.
+// counters as the authoritative totals. An entry that was read here stays read
+// until the daemon has heard of it: the feed may be from just before.
 func (c *NotificationCenter) Sync(items []Notification, state protocol.NotificationBadgeState) error {
 	if err := state.Validate(); err != nil {
 		return fmt.Errorf("app: invalid badge state: %w", err)
@@ -354,15 +368,49 @@ func (c *NotificationCenter) Sync(items []Notification, state protocol.Notificat
 		next = append(next, item)
 	}
 	sort.SliceStable(next, func(i, j int) bool { return next[i].CreatedAt.Before(next[j].CreatedAt) })
-	unread := state.TotalUnread
-	for i := len(next) - 1; i >= 0; i-- {
-		next[i].Read = unread <= 0
-		if unread > 0 {
-			unread--
-		}
-	}
 	c.items = next
 	c.counters = cloneBadgeState(state)
 	c.hasCounters = true
+	reported := c.reported
+	c.reported = nil
+	for i := range c.items {
+		if item := &c.items[i]; reported[item.ID] && !item.Read {
+			c.report(item.ID)
+			item.Read = true
+			c.decrement(*item, 1)
+		}
+	}
 	return nil
+}
+
+// Report keeps the entries of an acknowledgement read while the daemon is told.
+func (c *NotificationCenter) Report(ack AckResult) {
+	for _, id := range ack.IDs {
+		c.report(id)
+	}
+}
+
+// report keeps one entry read until the daemon lists it as read.
+func (c *NotificationCenter) report(id string) {
+	if c.reported == nil {
+		c.reported = map[string]bool{}
+	}
+	c.reported[id] = true
+}
+
+// Unack takes back an acknowledgement that did not reach the daemon: its
+// entries are unread again, so the user can read them once more.
+func (c *NotificationCenter) Unack(ack AckResult) {
+	for _, id := range ack.IDs {
+		if !c.reported[id] {
+			continue
+		}
+		delete(c.reported, id)
+		for i := range c.items {
+			if c.items[i].ID == id {
+				c.items[i].Read = false
+				c.bump(c.items[i])
+			}
+		}
+	}
 }

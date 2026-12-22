@@ -134,8 +134,10 @@ type Notification struct {
 	Level     string    `json:"level"`
 	ProjectID string    `json:"projectId,omitempty"`
 	ChannelID string    `json:"channelId,omitempty"`
+	SessionID string    `json:"sessionId,omitempty"`
 	Domain    string    `json:"domain,omitempty"`
 	Alert     bool      `json:"alert,omitempty"`
+	Read      bool      `json:"read,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 

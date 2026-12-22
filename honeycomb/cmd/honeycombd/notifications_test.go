@@ -145,7 +145,9 @@ func TestNotificationsOutliveTheDaemon(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	var first client.NotificationItem
 	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "One", SessionID: "session-1"}, &first)
-	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Two"}, nil)
+	var second client.NotificationItem
+	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Two"}, &second)
+	call(t, started, client.MethodNotificationsMarkRead, client.ReadAck{IDs: []string{second.ID}}, nil)
 	dir := started.dir
 	if err := started.daemon.Close(testContext(t)); err != nil {
 		t.Fatal(err)
@@ -164,8 +166,8 @@ func TestNotificationsOutliveTheDaemon(t *testing.T) {
 	}
 	var badge protocol.NotificationBadgeState
 	call(t, again, client.MethodNotificationBadgeState, nil, &badge)
-	if badge.TotalUnread != 3 {
-		t.Errorf("unread = %d", badge.TotalUnread)
+	if badge.TotalUnread != 2 || !items[1].Read || items[0].Read {
+		t.Errorf("unread = %d in %+v, want all but the one that was read", badge.TotalUnread, items)
 	}
 }
 
@@ -197,41 +199,16 @@ func TestBrokenNotificationsDoNotStopTheDaemon(t *testing.T) {
 // TestUnreadWithoutNotificationsStartsOver opens the data of a version that kept
 // the count alone.
 func TestUnreadWithoutNotificationsStartsOver(t *testing.T) {
-	started := startTestDaemon(t, nil)
-	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Lost"}, nil)
-	dir := started.dir
-	if err := started.daemon.Close(testContext(t)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, notificationsFileName)); err != nil {
-		t.Fatal(err)
-	}
-	again := startTestDaemon(t, func(cfg *Config) { cfg.DataDir = dir })
+	started := startTestDaemon(t, func(cfg *Config) {
+		old := `{"theme":"honeycomb-dark","badge":{"totalUnread":7,"botDmUnread":0,"hasAlert":true,"updatedAt":"2026-01-02T03:04:05Z"}}`
+		if err := os.WriteFile(filepath.Join(cfg.DataDir, settingsFileName), []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
 	var badge protocol.NotificationBadgeState
-	call(t, again, client.MethodNotificationBadgeState, nil, &badge)
-	if badge.TotalUnread != 0 {
-		t.Errorf("unread = %d, want nothing", badge.TotalUnread)
-	}
-}
-
-func TestANotificationThatCanNotBeCountedIsNotListed(t *testing.T) {
-	started := startTestDaemon(t, nil)
-	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Kept"}, nil)
-	settings := started.daemon.settings
-	settings.mu.Lock()
-	path := settings.path
-	// A file in the place of the directory.
-	settings.path = filepath.Join(path, "settings.json")
-	settings.mu.Unlock()
-	if _, err := started.daemon.notify(client.NotificationPush{Title: "Uncounted"}); err == nil {
-		t.Fatal("the count was not stored and nobody was told")
-	}
-	settings.mu.Lock()
-	settings.path = path
-	settings.mu.Unlock()
-	items := started.daemon.notifications.List(0)
-	if len(items) != 1 || items[0].Title != "Kept" || started.daemon.currentBadge().TotalUnread != 1 {
-		t.Errorf("listed = %+v, unread = %d", items, started.daemon.currentBadge().TotalUnread)
+	call(t, started, client.MethodNotificationBadgeState, nil, &badge)
+	if badge.TotalUnread != 0 || badge.HasAlert {
+		t.Errorf("badge = %+v, want nothing", badge)
 	}
 }
 

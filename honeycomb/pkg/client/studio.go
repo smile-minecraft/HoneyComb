@@ -185,8 +185,10 @@ type NotificationItem struct {
 	ChannelID string `json:"channelId,omitempty"`
 	Domain    string `json:"domain,omitempty"`
 	// SessionID names the session the notification is about.
-	SessionID string    `json:"sessionId,omitempty"`
-	Alert     bool      `json:"alert,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Alert     bool   `json:"alert,omitempty"`
+	// Read reports whether the user has seen it.
+	Read      bool      `json:"read,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 

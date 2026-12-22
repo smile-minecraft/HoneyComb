@@ -3,104 +3,109 @@ package main
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// ErrNegativeAck reports a read acknowledgement that would drive a badge
-// counter below zero. The ack is refused instead of clamped, so a client never
-// silently loses a notification.
+// domainBotDM is the notification domain of a bot direct message.
+const domainBotDM = "bot_dm"
+
+// ErrNegativeAck reports a read acknowledgement for more notifications than are
+// unread. The ack is refused instead of clamped, so a client that lost count
+// hears of it.
 var ErrNegativeAck = errors.New("honeycombd: read acknowledgement exceeds the unread count")
 
-// applyReadAck applies one notifications.mark_read acknowledgement to a badge
-// projection and returns the next state. An ack that names nothing marks
-// everything read, which is what a shell sends when the user clears the whole
-// mailbox. A scoped ack decrements that bucket and the total, and an ack that
-// would underflow a counter is refused.
-func applyReadAck(state protocol.NotificationBadgeState, ack client.ReadAck, now time.Time) (protocol.NotificationBadgeState, error) {
-	next := cloneBadge(state)
-	next.UpdatedAt = now.UTC()
-
-	scoped := ack.Domain != "" || ack.ProjectID != "" || ack.ChannelID != ""
-	amount := ack.Count
-	if amount < 0 {
-		return protocol.NotificationBadgeState{}, ErrNegativeAck
+// Badge counts the unread notifications.
+func (f *notificationFeed) Badge() protocol.NotificationBadgeState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	badge := protocol.NotificationBadgeState{UpdatedAt: f.state.UpdatedAt}
+	if badge.UpdatedAt.IsZero() {
+		badge.UpdatedAt = f.now().UTC()
 	}
-	if amount == 0 {
-		amount = int64(len(ack.IDs))
-	}
-	if !scoped && amount == 0 {
-		// Nothing was named: the whole mailbox is read.
-		next.TotalUnread = 0
-		next.BotDMUnread = 0
-		next.ByDomain = nil
-		next.ByProject = nil
-		next.ByChannel = nil
-		next.HasAlert = false
-		return next, nil
-	}
-	if amount == 0 {
-		return next, nil
-	}
-
-	if ack.Domain != "" {
-		if err := decrement(&next.ByDomain, ack.Domain, amount); err != nil {
-			return protocol.NotificationBadgeState{}, fmt.Errorf("byDomain %q: %w", ack.Domain, err)
+	bump := func(counts *map[string]int64, key string) {
+		if key == "" {
+			return
 		}
-	}
-	if ack.ProjectID != "" {
-		if err := decrement(&next.ByProject, ack.ProjectID, amount); err != nil {
-			return protocol.NotificationBadgeState{}, fmt.Errorf("byProject %q: %w", ack.ProjectID, err)
+		if *counts == nil {
+			*counts = map[string]int64{}
 		}
+		(*counts)[key]++
 	}
-	if ack.ChannelID != "" {
-		if err := decrement(&next.ByChannel, ack.ChannelID, amount); err != nil {
-			return protocol.NotificationBadgeState{}, fmt.Errorf("byChannel %q: %w", ack.ChannelID, err)
+	for _, item := range f.state.Items {
+		if item.Read {
+			continue
 		}
+		badge.TotalUnread++
+		if item.Domain == domainBotDM {
+			badge.BotDMUnread++
+		}
+		badge.HasAlert = badge.HasAlert || item.Alert
+		bump(&badge.ByProject, item.ProjectID)
+		bump(&badge.ByChannel, item.ChannelID)
+		bump(&badge.ByDomain, item.Domain)
 	}
-	if next.TotalUnread < amount {
-		return protocol.NotificationBadgeState{}, fmt.Errorf("totalUnread: %w", ErrNegativeAck)
-	}
-	next.TotalUnread -= amount
-	if !scoped {
-		next.BotDMUnread = maxInt64(0, next.BotDMUnread-amount)
-	}
-	if err := next.Validate(); err != nil {
-		return protocol.NotificationBadgeState{}, err
-	}
-	return next, nil
+	return badge
 }
 
-// decrement subtracts amount from one counter of a badge map, dropping the key
-// once it reaches zero, and refuses to go below zero.
-func decrement(counts *map[string]int64, key string, amount int64) error {
-	if *counts == nil {
-		return ErrNegativeAck
+// MarkRead applies one notifications.mark_read acknowledgement:
+//
+//   - with ids, those notifications are read. One that is already read, or that
+//     the feed no longer has, needs nothing, so an ack can be sent again.
+//   - with a count, that many of the newest unread notifications in its scope
+//     are read. More than there are is refused.
+//   - with a scope alone, nothing is read.
+//   - with nothing at all, everything is read.
+func (f *notificationFeed) MarkRead(ack client.ReadAck) error {
+	if ack.Count < 0 {
+		return invalidParams("%v", ErrNegativeAck)
 	}
-	current, ok := (*counts)[key]
-	if !ok {
-		return ErrNegativeAck
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	scoped := ack.Domain != "" || ack.ProjectID != "" || ack.ChannelID != ""
+	named := make(map[string]bool, len(ack.IDs))
+	for _, id := range ack.IDs {
+		named[id] = true
 	}
-	if current < amount {
-		return ErrNegativeAck
-	}
-	if current == amount {
-		delete(*counts, key)
-		if len(*counts) == 0 {
-			*counts = nil
+	left := ack.Count
+	next := notificationFile{NextID: f.state.NextID, UpdatedAt: f.now().UTC()}
+	next.Items = append(make([]client.NotificationItem, 0, len(f.state.Items)), f.state.Items...)
+	changed := false
+	for i := len(next.Items) - 1; i >= 0; i-- {
+		item := &next.Items[i]
+		if item.Read {
+			continue
 		}
+		switch {
+		case len(named) > 0:
+			item.Read = named[item.ID]
+		case ack.Count > 0:
+			if left > 0 && inScope(*item, ack) {
+				item.Read = true
+				left--
+			}
+		default:
+			item.Read = !scoped
+		}
+		changed = changed || item.Read
+	}
+	if len(named) == 0 && left > 0 {
+		return invalidParams("%v", fmt.Errorf("%w: %d more than there are", ErrNegativeAck, left))
+	}
+	if !changed {
 		return nil
 	}
-	(*counts)[key] = current - amount
+	if err := f.write(next); err != nil {
+		return internalError(err)
+	}
+	f.state = next
 	return nil
 }
 
-// maxInt64 reports the larger of a and b.
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
+// inScope reports whether a notification belongs to everything the ack names.
+func inScope(item client.NotificationItem, ack client.ReadAck) bool {
+	return (ack.Domain == "" || item.Domain == ack.Domain) &&
+		(ack.ProjectID == "" || item.ProjectID == ack.ProjectID) &&
+		(ack.ChannelID == "" || item.ChannelID == ack.ChannelID)
 }
