@@ -75,18 +75,24 @@ func TestADamagedKeyIsEnteredAgain(t *testing.T) {
 		t.Fatalf("the page does not tell that the key is lost: status %+v, plans %+v", model.registry.credentials.Peek(), model.registry.plans.Peek())
 	}
 
-	press(t, tt, "Enter the key of kept-plan again")
-	press(t, tt, "Save the key of kept-plan")
+	// The row is below the fold where the fonts are larger.
+	pressPlan := func(name string) {
+		t.Helper()
+		reveal(t, tt, "Settings body", name)
+		press(t, tt, name)
+	}
+	pressPlan("Enter the key of kept-plan again")
+	pressPlan("Save the key of kept-plan")
 	if got := model.registry.notice.Peek(); got != "Enter the key of Kept plan first." {
 		t.Errorf("notice without a key = %q", got)
 	}
-	press(t, tt, "Key of kept-plan")
+	pressPlan("Key of kept-plan")
 	tt.Type("key-entered-again")
 	tt.Frame()
 	if containsRenderedText(tt.Texts(), "key-entered-again") {
 		t.Error("the field shows the key")
 	}
-	press(t, tt, "Save the key of kept-plan")
+	pressPlan("Save the key of kept-plan")
 	waitUntil(t, tt, 5*time.Second, func() bool { return !tt.HasText("The saved key can not be read") }, "the plan has its key again")
 	saved := planByID(t, model.registry.plans.Peek(), "kept-plan")
 	if !saved.HasCredential || saved.BaseURL != plan.BaseURL || saved.Name != plan.Name {
