@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,18 @@ func newTestHarness(t *testing.T, mutate func(*Policy)) testHarness {
 	return testHarness{runner: runner, root: root, spill: spill}
 }
 
+// requireExecutableSandbox skips execution tests on hosts where the sandbox
+// refuses to run commands: on Windows job objects cannot enforce filesystem or
+// network isolation, so Execute reports OS isolation unavailable by design.
+func requireExecutableSandbox(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("workbee sandbox refuses to execute on Windows: job objects cannot enforce filesystem or network isolation")
+	}
+}
+
 func TestExecuteSuccessAndMetadata(t *testing.T) {
+	requireExecutableSandbox(t)
 	h := newTestHarness(t, nil)
 	ctx := context.Background()
 
@@ -351,6 +363,7 @@ func TestNewRunnerNormalizationAndValidation(t *testing.T) {
 }
 
 func TestExecuteTimeoutAndCancellation(t *testing.T) {
+	requireExecutableSandbox(t)
 	ctx := context.Background()
 
 	t.Run("policy timeout kills process group", func(t *testing.T) {
@@ -418,6 +431,7 @@ func TestExecuteTimeoutAndCancellation(t *testing.T) {
 }
 
 func TestExecuteOutputSpill(t *testing.T) {
+	requireExecutableSandbox(t)
 	ctx := context.Background()
 
 	t.Run("stdout spill and cumulative count", func(t *testing.T) {
@@ -608,6 +622,7 @@ func TestExecuteStripsProviderCredentialEnvironment(t *testing.T) {
 }
 
 func TestResolveProgramIgnoresUntrustedPathOverride(t *testing.T) {
+	requireExecutableSandbox(t)
 	h := newTestHarness(t, func(p *Policy) {
 		p.AllowedPresets = append(p.AllowedPresets, "echo")
 	})

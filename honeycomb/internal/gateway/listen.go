@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// ErrPipeUnsupported is returned by ListenLocal for pipe:// addresses until a
-// native Win32 named-pipe listener is wired.
-var ErrPipeUnsupported = errors.New("gateway: pipe:// listener is not supported on this platform")
-
 // ErrAddressInUse is returned by ListenLocal for a unix socket another process
 // serves. It is a refusal to take the socket over, not a stale file: the daemon
 // that already answers on it keeps serving.
@@ -38,11 +34,11 @@ type ListenConfig struct {
 const DefaultListenAddr = "127.0.0.1:0"
 
 // ValidateListenAddr enforces the gateway safety rule: by default only a
-// local Unix socket, loopback TCP address, or pipe:// local syntax is
-// permitted. Wildcard (0.0.0.0, ::) and other non-loopback addresses are
-// rejected unless AllowRemote is set and authentication is enabled. Note that
-// ListenLocal currently returns ErrPipeUnsupported for pipe:// until a native
-// Win32 named-pipe listener is implemented.
+// local unix domain socket or loopback TCP address is permitted. Wildcard
+// (0.0.0.0, ::) and other non-loopback addresses are rejected unless
+// AllowRemote is set and authentication is enabled. Windows serves the same
+// unix domain sockets since Windows 10 1803, so pipe:// is not a listen scheme
+// and is rejected with a message naming the supported forms.
 func ValidateListenAddr(cfg ListenConfig) error {
 	addr := strings.TrimSpace(cfg.Addr)
 	if addr == "" {
@@ -55,10 +51,8 @@ func ValidateListenAddr(cfg ListenConfig) error {
 		return nil
 	}
 	if strings.HasPrefix(addr, "pipe://") {
-		if strings.TrimSpace(strings.TrimPrefix(addr, "pipe://")) == "" {
-			return fmt.Errorf("gateway: pipe listen path is required")
-		}
-		return nil
+		return fmt.Errorf("gateway: pipe:// listen addresses are not supported: %q "+
+			"(use unix://<path> or a loopback TCP address)", addr)
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -105,8 +99,6 @@ func ListenLocal(cfg ListenConfig) (net.Listener, error) {
 			return nil, err
 		}
 		return listenUnixSocket(path)
-	case strings.HasPrefix(cfg.Addr, "pipe://"):
-		return nil, fmt.Errorf("%w: %q", ErrPipeUnsupported, cfg.Addr)
 	default:
 		return net.Listen("tcp", cfg.Addr)
 	}
@@ -147,7 +139,7 @@ func clearStaleSocket(path string) error {
 func probeSocket(path string) error {
 	conn, err := net.DialTimeout("unix", path, socketProbeTimeout)
 	if err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
+		if socketRefused(err) || errors.Is(err, syscall.ENOENT) {
 			return nil
 		}
 		return fmt.Errorf("gateway: probe socket %q: %w", path, err)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -89,8 +90,12 @@ func TestPrepareIsolationTempRootSweepsOnlyStaleLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat the created temp root: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != IsolationTempRootPerm {
-		t.Errorf("temp root mode = %o, want %o", perm, IsolationTempRootPerm)
+	// Windows has no POSIX permission bits; the temp root is a fresh
+	// directory inside the user's temp directory.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != IsolationTempRootPerm {
+			t.Errorf("temp root mode = %o, want %o", perm, IsolationTempRootPerm)
+		}
 	}
 }
 

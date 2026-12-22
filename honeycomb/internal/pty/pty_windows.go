@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -68,10 +70,17 @@ type startupInfoW struct {
 	HStdError       syscall.Handle
 }
 
+// startupInfoExW matches STARTUPINFOEXW: the extended startup info is the base
+// STARTUPINFOW followed directly by the attribute list pointer. Cb carries the
+// full struct size when EXTENDED_STARTUPINFO_PRESENT is set.
 type startupInfoExW struct {
-	StartupInfo       startupInfoW
-	AttributeListSize uintptr
-	AttributeList     uintptr
+	StartupInfo   startupInfoW
+	AttributeList uintptr
+}
+
+// coordValue packs a COORD into the low 32 bits of a syscall argument.
+func coordValue(c coord) uintptr {
+	return uintptr(*(*uint32)(unsafe.Pointer(&c)))
 }
 
 type processInformation struct {
@@ -82,10 +91,13 @@ type processInformation struct {
 }
 
 type conptyHandle struct {
+	mu       sync.Mutex
 	hPC      syscall.Handle
 	inWrite  *os.File
 	outRead  *os.File
 	hProcess syscall.Handle
+	pcClosed bool
+	closed   bool
 }
 
 func (h *conptyHandle) Read(p []byte) (int, error)  { return h.outRead.Read(p) }
@@ -93,9 +105,15 @@ func (h *conptyHandle) Write(p []byte) (int, error) { return h.inWrite.Write(p) 
 
 func (h *conptyHandle) Resize(cols, rows uint16) error {
 	c := coord{X: int16(cols), Y: int16(rows)}
+	// The console goes away with the program in it, which may be right now.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.pcClosed || h.hPC == 0 {
+		return ErrClosed
+	}
 	r1, _, errno := syscall.SyscallN(procResizePseudoConsole.Addr(),
 		uintptr(h.hPC),
-		uintptr(*(*uintptr)(unsafe.Pointer(&c))),
+		coordValue(c),
 	)
 	_ = r1
 	if errno != 0 {
@@ -104,12 +122,31 @@ func (h *conptyHandle) Resize(cols, rows uint16) error {
 	return nil
 }
 
+// closePseudoConsoleLocked closes the pseudo console at most once: the waiter
+// for the end of the process or Close gets there first. Callers hold h.mu.
+func (h *conptyHandle) closePseudoConsoleLocked() {
+	if h.hPC != 0 && !h.pcClosed {
+		_, _, _ = syscall.SyscallN(procClosePseudoConsole.Addr(), uintptr(h.hPC))
+		h.pcClosed = true
+	}
+}
+
 func (h *conptyHandle) Close() error {
-	// TerminateProcess on an already-exited process fails harmlessly.
-	_, _, _ = syscall.SyscallN(procTerminateProcess.Addr(), uintptr(h.hProcess), 1)
-	_, _, _ = syscall.SyscallN(procClosePseudoConsole.Addr(), uintptr(h.hPC))
-	err := h.inWrite.Close()
-	if cerr := h.outRead.Close(); err == nil {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	if h.hProcess != 0 {
+		// TerminateProcess on an already-exited process fails harmlessly.
+		_, _, _ = syscall.SyscallN(procTerminateProcess.Addr(), uintptr(h.hProcess), 1)
+	}
+	h.closePseudoConsoleLocked()
+	inWrite, outRead := h.inWrite, h.outRead
+	h.mu.Unlock()
+	err := inWrite.Close()
+	if cerr := outRead.Close(); err == nil {
 		err = cerr
 	}
 	return err
@@ -183,7 +220,7 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 	var hPC syscall.Handle
 	c := coord{X: int16(cols), Y: int16(rows)}
 	r1, _, errno = syscall.SyscallN(procCreatePseudoConsole.Addr(),
-		*(*uintptr)(unsafe.Pointer(&c)),
+		coordValue(c),
 		uintptr(inRead),
 		uintptr(outWrite),
 		0,
@@ -215,7 +252,6 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 	var attrSize uintptr
 	r1, _, _ = syscall.SyscallN(procInitializeAttributeList.Addr(), 0, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	attrBuf := make([]byte, attrSize)
-	si.AttributeListSize = attrSize
 	si.AttributeList = uintptr(unsafe.Pointer(&attrBuf[0]))
 	r1, _, errno = syscall.SyscallN(procInitializeAttributeList.Addr(),
 		si.AttributeList, 1, 0, uintptr(unsafe.Pointer(&attrSize)),
@@ -265,6 +301,7 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 		uintptr(unsafe.Pointer(&pi)),
 	)
 	_, _, _ = syscall.SyscallN(procDeleteAttributeList.Addr(), si.AttributeList)
+	runtime.KeepAlive(attrBuf)
 	if !boolOK(r1) {
 		cleanup()
 		return nil, nil, fmt.Errorf("CreateProcessW: %w", errno)
@@ -286,8 +323,16 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 		_, _, _ = syscall.SyscallN(procGetExitCodeProcess.Addr(),
 			uintptr(pi.HProcess), uintptr(unsafe.Pointer(&code)),
 		)
-		closeHandle(pi.HProcess)
-		closeHandle(pi.HThread)
+		// The output pipe stays open after the client exits until the pseudo
+		// console is closed, so close it here to let the reader drain the
+		// remaining output and reach EOF.
+		handle.mu.Lock()
+		handle.closePseudoConsoleLocked()
+		hProcess, hThread := handle.hProcess, pi.HThread
+		handle.hProcess = 0
+		handle.mu.Unlock()
+		closeHandle(hProcess)
+		closeHandle(hThread)
 		return int(code), nil
 	}
 	return handle, waitFn, nil

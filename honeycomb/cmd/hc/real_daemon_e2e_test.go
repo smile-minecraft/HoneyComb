@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +52,9 @@ func buildHCBinaries(t *testing.T) (hcPath, daemonPath string) {
 	binDir := t.TempDir()
 	build := func(name, pkg string) string {
 		t.Helper()
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
 		out := filepath.Join(binDir, name)
 		cmd := exec.Command("go", "build", "-o", out, pkg)
 		cmd.Dir = root
