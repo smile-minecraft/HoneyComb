@@ -236,11 +236,20 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 				opts.OnCursorReset(reset)
 			}
 		}
+		told, connected := false, false
+		tell := func(now bool) {
+			if opts.OnConnected == nil || ctx.Err() != nil || (told && connected == now) {
+				return
+			}
+			told, connected = true, now
+			opts.OnConnected(now)
+		}
 		for ctx.Err() == nil {
 			l.alignCursor(ctx, &bootID, &last, notify)
 			conn, err := l.websocketDial(ctx, "/ws?last_seq="+strconv.FormatInt(last, 10))
 			if err == nil {
 				backoff = 100 * time.Millisecond
+				tell(true)
 				for {
 					_, data, rerr := conn.Read(ctx)
 					if rerr != nil {
@@ -276,6 +285,7 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 				}
 				_ = conn.CloseNow()
 			}
+			tell(false)
 			select {
 			case <-ctx.Done():
 				return
