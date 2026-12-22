@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,17 +311,17 @@ func TestRevokeClosesTheDeviceStream(t *testing.T) {
 // slowStore is a device store whose first write waits until it is let go.
 type slowStore struct {
 	*FileDeviceStore
-	once    sync.Once
+	first   atomic.Bool
 	started chan struct{}
 	release chan struct{}
 	written chan struct{}
 }
 
 func (s *slowStore) Save(devices []StoredDevice) error {
-	s.once.Do(func() {
+	if s.first.CompareAndSwap(false, true) {
 		close(s.started)
 		<-s.release
-	})
+	}
 	err := s.FileDeviceStore.Save(devices)
 	s.written <- struct{}{}
 	return err
