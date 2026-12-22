@@ -14,7 +14,7 @@ import (
 func (m *Model) railView() {
 	ui.Column().Label("Project rail").Style(
 		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true),
-		s.Padding(4, 0, statusCardReserve, 0),
+		s.Padding(4, 0, app.UsageHandleHeight, 0),
 	).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {

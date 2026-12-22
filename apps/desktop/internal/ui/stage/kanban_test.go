@@ -3,6 +3,7 @@ package stage
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,14 +36,13 @@ func TestKanbanColumnsOrderAndStyles(t *testing.T) {
 	tests := []struct {
 		status     protocol.WorkStatus
 		wantTitle  string
-		wantBorder Token
 		wantAccent Token
 	}{
-		{status: protocol.WorkStatusOpen, wantTitle: "Open", wantBorder: TokenHairline, wantAccent: TokenTextMuted},
-		{status: protocol.WorkStatusInProgress, wantTitle: "In Progress", wantBorder: TokenBotAccent, wantAccent: TokenBotAccent},
-		{status: protocol.WorkStatusReview, wantTitle: "Review", wantBorder: TokenReview, wantAccent: TokenReview},
-		{status: protocol.WorkStatusBlocked, wantTitle: "Blocked", wantBorder: TokenDanger, wantAccent: TokenDanger},
-		{status: protocol.WorkStatusDone, wantTitle: "Done", wantBorder: TokenHoney, wantAccent: TokenHoney},
+		{status: protocol.WorkStatusOpen, wantTitle: "Open", wantAccent: TokenTextMuted},
+		{status: protocol.WorkStatusInProgress, wantTitle: "In Progress", wantAccent: TokenBotAccent},
+		{status: protocol.WorkStatusReview, wantTitle: "Review", wantAccent: TokenReview},
+		{status: protocol.WorkStatusBlocked, wantTitle: "Blocked", wantAccent: TokenDanger},
+		{status: protocol.WorkStatusDone, wantTitle: "Done", wantAccent: TokenHoney},
 	}
 	palette := testPalette()
 	for _, test := range tests {
@@ -51,10 +51,10 @@ func TestKanbanColumnsOrderAndStyles(t *testing.T) {
 				t.Fatalf("columnTitle(%q) = %q, want %q", test.status, got, test.wantTitle)
 			}
 			style := KanbanColumnStyle(test.status)
-			if style.Status != test.status || style.Border != test.wantBorder || style.Accent != test.wantAccent {
-				t.Fatalf("style = %+v, want border %q and accent %q", style, test.wantBorder, test.wantAccent)
+			if style.Status != test.status || style.Accent != test.wantAccent {
+				t.Fatalf("style = %+v, want accent %q", style, test.wantAccent)
 			}
-			for _, token := range []Token{style.Surface, style.Border, style.Title, style.Accent} {
+			for _, token := range []Token{style.Title, style.Accent} {
 				if !token.Valid() {
 					t.Fatalf("style token %q is not defined", token)
 				}
@@ -126,11 +126,8 @@ func TestKanbanLayoutCollapsesDoneByDefault(t *testing.T) {
 				t.Fatalf("card %q overlaps the previous card or header", card.Item.ID)
 			}
 			previousBottom = card.Rect.Bottom() + kanbanCardGap
-			if len(card.Actions) != 1 || card.Actions[0].Action != ActionLocateInHexMap || card.Actions[0].WorkID != card.Item.ID {
-				t.Fatalf("card %q actions = %+v, want one locate action", card.Item.ID, card.Actions)
-			}
-			if card.Actions[0].Rect.Width <= 0 || !card.Rect.Contains(card.Actions[0].Rect.Center()) {
-				t.Fatalf("card %q action rect %+v must sit inside the card %+v", card.Item.ID, card.Actions[0].Rect, card.Rect)
+			if len(card.Actions) != 0 {
+				t.Fatalf("collapsed card %q offers %+v, want its action only once it is open", card.Item.ID, card.Actions)
 			}
 			if len(card.Acceptance) != 0 {
 				t.Fatalf("card %q has acceptance rows without criteria", card.Item.ID)
@@ -207,7 +204,7 @@ func TestKanbanToggleCardShowsAcceptanceAndReview(t *testing.T) {
 	if !expanded.Expanded {
 		t.Fatalf("expanded card must report Expanded")
 	}
-	wantExtra := kanbanAcceptanceGap + 2*kanbanRowHeight + kanbanReviewLines*kanbanRowHeight
+	wantExtra := kanbanCardRowGap + 2*kanbanRowHeight + kanbanReviewLines*kanbanRowHeight + kanbanCardRowGap + kanbanCardActionHeight
 	if !almostEqual(expanded.Rect.Height-collapsedHeight, wantExtra, 1e-9) {
 		t.Fatalf("expanded height delta = %v, want %v", expanded.Rect.Height-collapsedHeight, wantExtra)
 	}
@@ -240,17 +237,19 @@ func TestKanbanClickLocateAndToggles(t *testing.T) {
 	view := newTestKanban(t)
 
 	card := cardOf(t, view, "task-c")
-	locate := card.Actions[0]
-	out := view.Click(locate.Rect.Center())
-	if !out.Handled || out.Action != ActionLocateInHexMap || out.WorkID != "task-c" {
-		t.Fatalf("locate click outcome = %+v, want locate_in_hex_map task-c", out)
-	}
-
 	if out := view.Click(card.Rect.Center()); !out.Handled || !out.Changed || out.Action != ActionToggleWorkCard || out.WorkID != "task-c" {
 		t.Fatalf("card click outcome = %+v, want toggle_work_card task-c", out)
 	}
 	if !view.Expanded("task-c") {
 		t.Fatalf("card click must expand the card")
+	}
+	card = cardOf(t, view, "task-c")
+	if len(card.Actions) != 1 {
+		t.Fatalf("open card actions = %+v, want one locate action", card.Actions)
+	}
+	assertRectInside(t, "locate action", card.Actions[0].Rect, card.Rect)
+	if out := view.Click(card.Actions[0].Rect.Center()); !out.Handled || out.Action != ActionLocateInHexMap || out.WorkID != "task-c" {
+		t.Fatalf("locate click outcome = %+v, want locate_in_hex_map task-c", out)
 	}
 
 	columns := view.Columns()
@@ -355,8 +354,10 @@ func TestKanbanRenderTokens(t *testing.T) {
 	if len(columns) != 5 {
 		t.Fatalf("rendered %d column surfaces, want 5", len(columns))
 	}
-	if columns[4].Stroke != TokenHoney || columns[1].Stroke != TokenBotAccent || columns[2].Stroke != TokenReview || columns[3].Stroke != TokenDanger {
-		t.Fatalf("column strokes = %q/%q/%q/%q, want in_progress/review/blocked/done accents", columns[1].Stroke, columns[2].Stroke, columns[3].Stroke, columns[4].Stroke)
+	for i, want := range []Token{TokenTextMuted, TokenBotAccent, TokenReview, TokenDanger, TokenHoney} {
+		if columns[i].Fill != want || columns[i].FillOpacity > 0.12 || columns[i].StrokeWidth != 0 {
+			t.Fatalf("column %d = %+v, want a faint %q tray without an outline", i, columns[i], want)
+		}
 	}
 	counts := commandsWithTag(commands, "kanban.column.count")
 	if len(counts) != 5 {
@@ -377,8 +378,8 @@ func TestKanbanRenderTokens(t *testing.T) {
 	if len(cards) != 4 {
 		t.Fatalf("rendered %d cards, want 4 visible cards", len(cards))
 	}
-	if len(commandsWithTag(commands, "kanban.card.action.label")) != 4 {
-		t.Fatalf("every visible card must render its locate action")
+	if len(commandsWithTag(commands, "kanban.card.action.label")) != 1 {
+		t.Fatalf("only the open card must render its locate action")
 	}
 
 	// Expanded cards render acceptance rows and the review block.
@@ -403,8 +404,8 @@ func TestKanbanRenderTokens(t *testing.T) {
 	if notes := commandsWithTag(expanded, "kanban.card.review.note"); len(notes) != 1 || notes[0].Text != "Ship it" {
 		t.Fatalf("review note command = %+v, want Ship it", notes)
 	}
-	if meta := commandsWithTag(expanded, "kanban.card.meta"); len(meta) != 1 || meta[0].Text != "in_progress / normal / feature" {
-		t.Fatalf("card meta = %+v, want in_progress / normal / feature", meta)
+	if kind := commandsWithTag(expanded, "kanban.card.type.label"); len(kind) != 1 || kind[0].Text != "Feature" {
+		t.Fatalf("card type label = %+v, want Feature", kind)
 	}
 }
 
@@ -842,8 +843,12 @@ func TestKanbanRenderGeometryInvariants(t *testing.T) {
 					if !strings.HasPrefix(command.Tag, "kanban.card.") {
 						continue
 					}
-					if !rectInsideAny(command.Rect, cardRects) {
-						t.Fatalf("%s rect %+v escapes every rendered card in the %s state", command.Tag, command.Rect, state.name)
+					box := command.Rect
+					if command.Kind == DrawCircle {
+						box = Rect{X: command.Center.X - command.Radius, Y: command.Center.Y - command.Radius, Width: 2 * command.Radius, Height: 2 * command.Radius}
+					}
+					if !rectInsideAny(box, cardRects) {
+						t.Fatalf("%s rect %+v escapes every rendered card in the %s state", command.Tag, box, state.name)
 					}
 				}
 			}
@@ -878,19 +883,20 @@ func TestKanbanCardRowsNeverOverlap(t *testing.T) {
 	// Card widths produced by the narrow, standard, and wide column widths.
 	for _, width := range []float64{172, 262, 292} {
 		card := kanbanCardFixture()
-		card.Rect = Rect{X: 20, Y: 40, Width: width, Height: kanbanCardHeight(card)}
+		card.Rect = Rect{X: 20, Y: 40, Width: width}
+		card.Rect.Height = kanbanCardHeight(card)
 		layoutKanbanCardActions(&card)
-		commands := kanbanCardCommands(card, TokenBotAccent)
+		commands := kanbanCardCommands(card)
 		assertCommandsUseTokens(t, commands)
 		assertCommandGeometry(t, commands, card.Rect)
 
 		siblings := make([]Rect, 0, 12)
 		for _, command := range commands {
 			switch command.Tag {
-			case "kanban.card.title", "kanban.card.meta", "kanban.card.risk", "kanban.card.owner",
+			case "kanban.card.title", "kanban.card.type", "kanban.card.risk", "kanban.card.owner", "kanban.card.avatar.label",
 				"kanban.card.progress.track", "kanban.card.progress", "kanban.card.action",
 				"kanban.card.acceptance.dot", "kanban.card.acceptance", "kanban.card.acceptance.state",
-				"kanban.card.review", "kanban.card.reviewer", "kanban.card.review.note", "kanban.card.accent":
+				"kanban.card.review", "kanban.card.reviewer", "kanban.card.review.note":
 				siblings = append(siblings, command.Rect)
 			}
 		}
@@ -905,6 +911,7 @@ func TestKanbanCardRowsNeverOverlap(t *testing.T) {
 			inner string
 		}{
 			{"risk label", "kanban.card.risk", "kanban.card.risk.label"},
+			{"type label", "kanban.card.type", "kanban.card.type.label"},
 			{"action label", "kanban.card.action", "kanban.card.action.label"},
 			{"progress fill", "kanban.card.progress.track", "kanban.card.progress.fill"},
 		} {
@@ -941,23 +948,27 @@ func TestKanbanLongTitlesTruncateToCardWidth(t *testing.T) {
 	if contentWidth <= 0 {
 		t.Fatalf("card content width = %v, want a positive slot", contentWidth)
 	}
-	commands := kanbanCardCommands(card, column.Style.Accent)
-	for _, tag := range []string{"kanban.card.title", "kanban.card.meta", "kanban.card.owner", "kanban.card.acceptance", "kanban.card.action.label"} {
-		matched := commandsWithTag(commands, tag)
-		if len(matched) != 1 {
-			t.Fatalf("%s rendered %d times, want 1", tag, len(matched))
+	commands := kanbanCardCommands(card)
+	for _, tag := range []string{"kanban.card.title", "kanban.card.type.label", "kanban.card.owner", "kanban.card.acceptance", "kanban.card.action.label"} {
+		matched, want := commandsWithTag(commands, tag), 1
+		if tag == "kanban.card.title" {
+			want = kanbanCardTitleLines
 		}
-		command := matched[0]
-		if command.Rect.X < contentX-kanbanGeometryEpsilon || command.Rect.Right() > contentX+contentWidth+kanbanGeometryEpsilon {
-			t.Fatalf("%s rect %+v escapes the card content slot [%v, %v]", tag, command.Rect, contentX, contentX+contentWidth)
+		if len(matched) != want {
+			t.Fatalf("%s rendered %d times, want %d", tag, len(matched), want)
 		}
-		if measured := textWidth(command.Text, command.FontSize); measured > command.Rect.Width+kanbanGeometryEpsilon {
-			t.Fatalf("%s = %q measures %v, wider than its slot %v", tag, command.Text, measured, command.Rect.Width)
+		for _, command := range matched {
+			if command.Rect.X < contentX-kanbanGeometryEpsilon || command.Rect.Right() > contentX+contentWidth+kanbanGeometryEpsilon {
+				t.Fatalf("%s rect %+v escapes the card content slot [%v, %v]", tag, command.Rect, contentX, contentX+contentWidth)
+			}
+			if measured := textWidth(command.Text, command.FontSize); measured > command.Rect.Width+kanbanGeometryEpsilon {
+				t.Fatalf("%s = %q measures %v, wider than its slot %v", tag, command.Text, measured, command.Rect.Width)
+			}
 		}
 	}
 	titles := commandsWithTag(commands, "kanban.card.title")
-	if !strings.HasSuffix(titles[0].Text, "...") {
-		t.Fatalf("a long CJK title = %q, want it truncated with an ellipsis", titles[0].Text)
+	if strings.HasSuffix(titles[0].Text, "...") || !strings.HasSuffix(titles[1].Text, "...") {
+		t.Fatalf("a long CJK title = %q, %q, want a full first line and an ellipsis on the last", titles[0].Text, titles[1].Text)
 	}
 }
 
@@ -1008,13 +1019,11 @@ func TestKanbanEmptyColumnPlaceholder(t *testing.T) {
 	if len(placeholders) != 3 {
 		t.Fatalf("rendered %d empty column placeholders, want 3", len(placeholders))
 	}
-	labels := commandsWithTag(commands, "kanban.column.empty.label")
-	if len(labels) != len(placeholders) || labels[0].Text != "No work items" {
-		t.Fatalf("empty column labels = %+v, want one No work items caption per placeholder", labels)
-	}
 	for i, command := range placeholders {
+		if command.Text != "No work items" {
+			t.Fatalf("empty column %d says %q, want No work items", i, command.Text)
+		}
 		assertRectInside(t, fmt.Sprintf("empty placeholder %d", i), command.Rect, columns[i+1].Rect)
-		assertRectInside(t, fmt.Sprintf("empty caption %d", i), labels[i].Rect, command.Rect)
 	}
 	open := columnOfStatus(t, columns, protocol.WorkStatusOpen)
 	if open.Count != 1 || len(open.Cards) != 1 {
@@ -1043,9 +1052,8 @@ func TestKanbanCollapsedRailStaysInsideItsColumn(t *testing.T) {
 	for _, command := range inside {
 		tags[command.Tag]++
 		switch command.Tag {
-		case "kanban.column", "kanban.column.count.pill", "kanban.column.toggle":
-			// The column surface holds every rail primitive, and a pill or
-			// toggle background holds its own caption by design.
+		case "kanban.column":
+			// The tray of the column holds every rail primitive.
 			continue
 		}
 		switch command.Kind {
@@ -1146,5 +1154,75 @@ func TestKanbanReviewRegressions(t *testing.T) {
 	if filtered.ScrollY(protocol.WorkStatusInProgress) != 0 || filtered.MaxScrollY(protocol.WorkStatusInProgress) != 0 {
 		t.Fatalf("hidden column retained scroll state: scrollY=%v maxScrollY=%v",
 			filtered.ScrollY(protocol.WorkStatusInProgress), filtered.MaxScrollY(protocol.WorkStatusInProgress))
+	}
+}
+
+// TestKanbanMarginsAreEven pins the rhythm of the board: the same margin at
+// every edge and between the columns, the same gutter around the cards of a
+// column, and the same padding on both sides of what a card and a header say.
+func TestKanbanMarginsAreEven(t *testing.T) {
+	for _, width := range []float64{420, 680, 780, 1000, 1200, 1448} {
+		t.Run(fmt.Sprintf("width %.0f", width), func(t *testing.T) {
+			bounds := Rect{X: 5, Y: 48, Width: width, Height: 700}
+			view := NewKanbanView()
+			view.SetBounds(bounds)
+			view.Apply(kanbanStressItems())
+			columns := view.Columns()
+			near := func(what string, got, want float64) {
+				t.Helper()
+				if !almostEqual(got, want, kanbanGeometryEpsilon) {
+					t.Errorf("%s = %v, want %v", what, got, want)
+				}
+			}
+			near("left margin", columns[0].Rect.X-bounds.X, kanbanPadding)
+			near("top margin", columns[0].Rect.Y-bounds.Y, kanbanPadding)
+			near("bottom margin", bounds.Bottom()-columns[0].Rect.Bottom(), kanbanPadding)
+			lastInView := columns[0]
+			for i, column := range columns {
+				if i > 0 {
+					near("gap before "+column.Title, column.Rect.X-columns[i-1].Rect.Right(), kanbanPadding)
+				}
+				if column.Rect.X < bounds.Right()-kanbanGeometryEpsilon {
+					lastInView = column
+				}
+				for _, card := range column.Cards {
+					near("left gutter of "+column.Title, card.Rect.X-column.Rect.X, kanbanGutter)
+					near("right gutter of "+column.Title, column.Rect.Right()-card.Rect.Right(), kanbanGutter)
+				}
+				near("bottom gutter of "+column.Title, column.Rect.Bottom()-column.ViewportRect.Bottom(), kanbanGutter)
+			}
+			near("right margin", bounds.Right()-lastInView.Rect.Right(), kanbanPadding)
+
+			column := columns[1]
+			textLeft, textWidth := kanbanCardContent(column.Cards[0].Rect)
+			header := kanbanColumnHeaderCommands(column)
+			near("header left edge", header[0].Center.X-header[0].Radius, textLeft)
+			near("header right edge", header[len(header)-1].Rect.Right(), textLeft+textWidth)
+		})
+	}
+}
+
+func TestWrapTextWidth(t *testing.T) {
+	tests := []struct {
+		name  string
+		text  string
+		width float64
+		want  []string
+	}{
+		{name: "fits", text: "Short title", width: 200, want: []string{"Short title"}},
+		{name: "breaks between words", text: "Highlight files in the deck", width: 110, want: []string{"Highlight files in", "the deck"}},
+		{name: "breaks between CJK characters", text: "修復看板破圖", width: 60, want: []string{"修復看板", "破圖"}},
+		{name: "breaks a word that is longer than a line", text: "abcdefghijklmnop", width: 80, want: []string{"abcdefghijkl", "mnop"}},
+		{name: "collapses blanks", text: "  a \n b  ", width: 200, want: []string{"a b"}},
+		{name: "empty", text: "   ", width: 200},
+		{name: "no room", text: "title", width: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := wrapTextWidth(test.text, test.width, FontSizeBody, 2)
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("wrapTextWidth = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

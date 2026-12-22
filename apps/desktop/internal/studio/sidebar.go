@@ -6,6 +6,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
@@ -13,22 +14,25 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
 )
 
+// sidebarInset is the left edge every line of the sidebar shares.
+const sidebarInset = 16
+
 // sidebarView draws the channel column from sidebar.Controller: the search
 // entrance, then the project overview channels, the plugin channels and the
 // agent sessions in project mode, or the bot list in bot mode.
 func (m *Model) sidebarView() {
 	ui.Column().Label("Sidebar").Hidden(func() bool { return !m.read().SidebarVisible() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Sidebar().Width())) }),
-		s.Height(s.Fill), s.NoShrink(true), s.Padding(0, 0, statusCardReserve, 0),
+		s.Height(s.Fill), s.NoShrink(true), s.Padding(0, 0, app.UsageHandleHeight, 0),
 		s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
 		ui.Row().Style(
-			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8),
+			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
-			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill)).Children(func() {
+			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
 				ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill))
 			})
 		})
@@ -73,9 +77,9 @@ func (m *Model) sidebarTitle() string {
 // sidebarSection draws one section header and its rows. The first section of a
 // project is the overview, which needs no header to be understood.
 func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
-	ui.Column().Style(s.Gap(2), s.Padding(0, 8, 12, 8)).Children(func() {
+	ui.Column().Style(s.Padding(0, 0, 12, 0)).Children(func() {
 		if !first || section.Section != sidebar.SectionOverview {
-			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, 0, 0, 8)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
 				ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
 					m.newSessionButton()
@@ -91,9 +95,9 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 // newSessionButton opens an empty conversation in the active project.
 func (m *Model) newSessionButton() {
 	button := ui.Row().Label("New session").Style(
-		s.Width(24), s.Height(24), s.Radius(6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(24), s.Height(24), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() { m.act(m.startNewSession) })
-	m.hoverFill(button, 6)
+	m.hoverFill(button, cornerControl)
 	button.Children(func() { m.iconView("plus", 14, "textSecondary") })
 }
 
@@ -101,8 +105,13 @@ func (m *Model) newSessionButton() {
 // click to app.Shell.SelectChannel.
 func (m *Model) sidebarRow(row sidebar.Row) {
 	id := row.ID
+	height := float32(sidebar.RowHeight)
+	if row.Detail != "" && row.Kind == sidebar.RowKindBot {
+		// A bot has a second line that says what it does.
+		height = 44
+	}
 	el := ui.Row().Label(row.Title).Style(
-		s.Height(sidebar.RowHeight), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Cursor(s.CursorPointer),
+		s.Height(height), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if row.Selected {
 				return m.pal.Get().Token(row.Background)
@@ -118,7 +127,7 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 			return err
 		})
 	})
-	m.hoverFill(el, 6)
+	m.hoverFill(el, 0)
 	el.Children(func() {
 		icon := row.Icon
 		if icon == "" {
@@ -152,8 +161,8 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 
 // usageSection draws one drawer section.
 func (m *Model) usageSection(section usage.SectionView) {
-	ui.Column().Style(s.Gap(2), s.Padding(2, 8, 8, 8)).Children(func() {
-		ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 6), s.TextColor(m.tok("textMuted")))
+	ui.Column().Style(s.Padding(2, 0, 8, 0)).Children(func() {
+		ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, sidebarInset), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.usageRow(row)
 		}
@@ -164,7 +173,7 @@ func (m *Model) usageSection(section usage.SectionView) {
 func (m *Model) usageRow(row usage.Row) {
 	id := row.ID
 	el := ui.Column().Label(row.Title).Style(
-		s.Padding(5, 8), s.Gap(4), s.Radius(6), s.Cursor(s.CursorPointer),
+		s.Padding(6, sidebarInset), s.Gap(4), s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
 			if row.Disabled {
 				return 0.5
@@ -196,7 +205,7 @@ func (m *Model) usageRow(row usage.Row) {
 			return nil
 		})
 	})
-	m.hoverFill(el, 6)
+	m.hoverFill(el, 0)
 	el.Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			m.iconView(row.Icon, 14, firstToken(row.Foreground, "textSecondary"))

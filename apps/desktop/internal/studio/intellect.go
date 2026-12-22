@@ -291,9 +291,9 @@ func (m *Model) intellectSuggestionStripView() {
 		_, ok := suggestion()
 		return ok
 	}, func() {
-		ui.Row().Label("Intellect suggestion").Style(
-			s.Position(s.Absolute), s.Left(16), s.MaxWidth(s.Percent(72)), s.Height(30),
-			s.Padding(0, 10), s.Radius(8), s.Gap(8),
+		ui.Column().Label("Intellect suggestion").Style(
+			s.Position(s.Absolute), s.Left(16), s.Width(320), s.MaxWidth(s.Percent(72)),
+			s.Padding(10, 12), s.Radius(cornerPanel), s.Gap(8),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Bottom(func() s.Length {
 				// The conversation view is native, so the composer owns the
@@ -307,15 +307,17 @@ func (m *Model) intellectSuggestionStripView() {
 			ui.Text(func() string {
 				d, _ := suggestion()
 				return d.Reason
-			}).Style(m.metaText(), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			ui.Show(func() bool {
-				d, ok := suggestion()
-				return ok && intellectHasSurface(d)
-			}, func() {
-				m.pill("Open", func() bool { return false }, m.openIntellectSuggestions).Label("Open the suggested surface")
+			}).Style(m.uiText(12, s.SingleLine(false)), s.MaxLines(2), s.TextColor(m.tok("textPrimary")))
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				ui.Show(func() bool {
+					d, ok := suggestion()
+					return ok && intellectHasSurface(d)
+				}, func() {
+					m.textButton("Open", func() bool { return false }, m.openIntellectSuggestions).Label("Open the suggested surface")
+				})
+				m.textButton("Ignore", func() bool { return false }, m.dismissIntellectSuggestion).Label("Ignore the suggestion")
+				m.textButton("Silence", func() bool { return false }, m.toggleIntellectMute).Label("Silence every Intellect finding")
 			})
-			m.pill("Ignore", func() bool { return false }, m.dismissIntellectSuggestion).Label("Ignore the suggestion")
-			m.pill("Silence", func() bool { return false }, m.toggleIntellectMute).Label("Silence every Intellect finding")
 		})
 	})
 }
@@ -360,9 +362,8 @@ func (m *Model) intellectUsageHintView() {
 // caller hands over.
 func (m *Model) intellectHintLine(label string, hint func() (protocol.IntellectDirective, bool), position ...s.Attr) {
 	attrs := []s.Attr{
-		s.Position(s.Absolute), s.MaxWidth(s.Percent(80)), s.Height(24),
-		s.Padding(0, 8), s.Radius(7),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Position(s.Absolute), s.MaxWidth(s.Percent(80)), s.Height(20), s.Align(s.Center),
+		s.Padding(0, 6), s.Radius(4), s.Background(m.tok("bgSurface")),
 	}
 	ui.Row().Label(label).Style(append(attrs, position...)...).Children(func() {
 		ui.Text(func() string {
@@ -486,35 +487,17 @@ func lensDataEqual(a, b stage.LensData) bool {
 		maps.EqualFunc(a.DependsOn, b.DependsOn, slices.Equal) && maps.Equal(a.Tokens, b.Tokens)
 }
 
-// hexLensPillsView draws the four projection lenses of the hex map. The user
-// switches them and only the user: an Intellect finding never changes the lens
-// nor the view the user picked.
-func (m *Model) hexLensPillsView() {
-	ui.Show(func() bool {
-		return m.read().Stage().View() == stage.ViewHexMap
-	}, func() {
-		ui.Row().Label("Hex map lens").Style(
-			s.Position(s.Absolute), s.Right(12), s.Top(stage.HeaderHeight+10), s.Padding(3), s.Gap(2), s.Radius(9),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			ui.Dynamic(func() {
-				hexMap := m.read().Stage().HexMap()
-				for _, lens := range stage.LensValues() {
-					selected := hexMap.Lens() == lens
-					fill, color := s.Transparent, m.pal.Get().TextSecondary
-					if selected {
-						fill, color = m.pal.Get().Active, m.pal.Get().Text
-					}
-					segment := ui.Row().Label("Hex map lens "+lens.Label()).Style(
-						s.Height(24), s.Padding(0, 9), s.Radius(6), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(fill),
-					).OnClick(func() { m.act(func() error { return hexMap.SetLens(lens) }) })
-					m.hoverFill(segment, 6)
-					segment.Children(func() {
-						ui.Text(lens.Label()).Style(m.uiText(12, s.SingleLine(true)), s.TextColor(color))
-					})
-				}
-			})
-		})
+// hexLensTabs draws the four projection lenses of the hex map beside the title
+// of the stage. The user switches them and only the user: an Intellect finding
+// never changes the lens nor the view the user picked.
+func (m *Model) hexLensTabs() {
+	hexMap := m.read().Stage().HexMap()
+	ui.Row().Label("Hex map lens").Style(s.Gap(14), s.NoShrink(true), s.Margin(0, 0, 0, 8)).Children(func() {
+		for _, lens := range stage.LensValues() {
+			m.tab(lens.Label(), func() bool { return hexMap.Lens() == lens }, func() {
+				m.act(func() error { return hexMap.SetLens(lens) })
+			}).Label("Hex map lens " + lens.Label()).Style(s.Height(stage.HeaderHeight))
+		}
 	})
 }
 

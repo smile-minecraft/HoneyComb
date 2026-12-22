@@ -93,13 +93,13 @@ func (m *Model) stageSpotWidgetView() {
 	ui.Column().Label("Spot widget").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
-		s.Padding(12), s.Gap(8), s.Radius(12), s.Overflow(s.Clip),
+		s.Padding(12), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
 	).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Text(artifact.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary"))))
-			m.pill("Close", func() bool { return false }, m.clearSpotWidget).Label("Close spot widget")
+			m.textButton("Close", func() bool { return false }, m.clearSpotWidget).Label("Close spot widget")
 		})
 		ui.ScrollView().Label("Spot widget card").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			m.genuiSurfaceCard(artifact, genuiDensityCompact)

@@ -32,27 +32,56 @@ func box(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 	return found
 }
 
+// sessionNamed returns the id of the session with that title.
+func sessionNamed(t *testing.T, model *Model, title string) string {
+	t.Helper()
+	for _, session := range model.Shell().Sessions() {
+		if session.Title == title {
+			return session.ID
+		}
+	}
+	t.Fatalf("no session is called %q", title)
+	return ""
+}
+
 func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 	for _, collapsed := range []bool{false, true} {
 		for _, width := range []float32{960, 1100, 1200, 1366, 1512, 1920} {
 			t.Run(fmt.Sprintf("width %v deck collapsed %t", width, collapsed), func(t *testing.T) {
 				model, tt := sizedWindow(t, width, 800)
-				model.act(func() error { _, err := model.Shell().SelectChannel("theme-engine-review"); return err })
 				if collapsed {
 					click(t, tt, "Deck")
 				}
 				tt.Frame()
 				header := box(t, tt, "Stage header")
-				edge := box(t, tt, "Stage title").X + box(t, tt, "Stage title").W
-				for _, name := range []string{"Auto-follow toggle", "Mute Intellect", "Deck"} {
-					button := box(t, tt, name)
-					if button.X < edge {
-						t.Errorf("%s starts at %v, over what ends at %v", name, button.X, edge)
-					}
-					if edge = button.X + button.W; edge > header.X+header.W {
-						t.Errorf("%s ends at %v, outside the header that ends at %v", name, edge, header.X+header.W)
+				inOrder := func(edge float32, names ...string) {
+					t.Helper()
+					for _, name := range names {
+						button := box(t, tt, name)
+						if button.X < edge {
+							t.Errorf("%s starts at %v, over what ends at %v", name, button.X, edge)
+						}
+						if edge = button.X + button.W; edge > header.X+header.W {
+							t.Errorf("%s ends at %v, outside the header that ends at %v", name, edge, header.X+header.W)
+						}
 					}
 				}
+				buttons := []string{"Auto-follow toggle", "Mute Intellect", "Deck"}
+				var lenses []string
+				for _, lens := range stage.LensValues() {
+					lenses = append(lenses, "Hex map lens "+lens.Label())
+				}
+				inOrder(header.X, append(lenses, buttons...)...)
+				model.act(func() error {
+					_, err := model.Shell().SelectChannel(sessionNamed(t, model, "theme-engine-review"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return err
+				})
+				tt.Frame()
+				title := box(t, tt, "Stage title")
+				inOrder(title.X+title.W, buttons...)
 			})
 		}
 	}

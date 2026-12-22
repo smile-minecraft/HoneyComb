@@ -131,6 +131,9 @@ func TestControllerCrossViewLocateFromBoard(t *testing.T) {
 		t.Fatalf("SetView error = %v", err)
 	}
 
+	if !ctrl.Kanban().ToggleCard("task-c") {
+		t.Fatal("task-c is not on the board")
+	}
 	var locate Button
 	found := false
 	for _, column := range ctrl.Kanban().Columns() {

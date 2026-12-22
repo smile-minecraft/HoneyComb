@@ -28,9 +28,13 @@ const (
 	conversationStreamGap     = 16
 	// conversationAvatar and the gap beside it make the gutter every entry
 	// keeps free, so names, text, steps and cards share one left edge.
-	conversationAvatar        = 36
-	conversationAvatarGap     = 12
-	conversationGutter        = conversationAvatar + conversationAvatarGap
+	conversationAvatar    = 36
+	conversationAvatarGap = 12
+	conversationGutter    = conversationAvatar + conversationAvatarGap
+	// conversationStepIcon and the gap beside it line the steps of a work
+	// group up under its title.
+	conversationStepIcon      = 14
+	conversationStepGap       = 8
 	conversationComposerInset = 16
 	conversationComposerField = 46
 	// conversationComposerLines is how far the composer grows before it
@@ -360,10 +364,7 @@ func (m *Model) conversationStreamContent() {
 func (m *Model) emptyConversationView() {
 	icon, title := m.stageTitle()
 	ui.Column().Style(s.Gap(6), s.Padding(0, 0, 6, 0), s.MaxWidth(560)).Children(func() {
-		ui.Row().Style(
-			s.Width(52), s.Height(52), s.Radius(16), s.Align(s.Center), s.Justify(s.Center), s.Margin(0, 0, 6, 0),
-			s.Background(m.tok("bgElevated")),
-		).Children(func() { m.iconView(icon, 26, "accentHoney") })
+		ui.Row().Children(func() { m.iconView(icon, 32, "accentHoney") })
 		ui.Text(title).Style(m.uiText(22, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
 		ui.Text(m.emptyConversationText()).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 	})
@@ -495,7 +496,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 			fill, ink = firstToken(string(message.Avatar), string(stage.TokenAvatarBot)), "bgCanvas"
 		}
 		ui.Row().Style(
-			s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(11),
+			s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(conversationAvatar/2),
 			s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok(fill)),
 		).Children(func() {
 			ui.Text(genuiInitial(message.Author)).Style(
@@ -534,8 +535,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	statusToken := conversationGroupToken(group.Status)
 	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
 		capsule := ui.Row().Label(stage.CapsuleLabel(group)).Style(
-			s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Gap(8), s.Radius(9), s.Align(s.Center),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
 			m.act(func() error {
@@ -543,13 +543,12 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 				return nil
 			})
 		})
-		m.hoverFill(capsule, 9)
 		capsule.Children(func() {
 			chevron := "chevron-right"
 			if !group.Collapsed {
 				chevron = "chevron-down"
 			}
-			m.iconView(chevron, 14, "textMuted")
+			m.iconView(chevron, conversationStepIcon, "textMuted")
 			ui.Text(stage.CapsuleLabel(group)).Style(
 				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(statusToken))),
 			)
@@ -561,8 +560,10 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 			return
 		}
 		for _, step := range group.Steps {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(0, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok(conversationStepToken(step.Status))))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(conversationStepIcon), s.NoShrink(true), s.Justify(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok(conversationStepToken(step.Status))))
+				})
 				ui.Text(step.Label).Style(
 					m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
 				)
@@ -591,8 +592,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 		meta += " / " + model
 	}
 	ui.Column().Label("Subagent result "+result.Title).Style(
-		s.Width(s.Fill), s.Padding(10), s.Gap(3), s.Radius(9),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.Padding(6, 0, 2, conversationStepIcon+conversationStepGap), s.Gap(3),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(result.Title).Style(
@@ -637,15 +637,15 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 // conversationArtifactCard is the card itself.
 func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title string, artifact protocol.UIArtifact, held bool) {
 	ui.Column().Label("GenUI card "+entry.ArtifactID).Style(
-		s.Grow(1), s.MinWidth(0), s.Padding(12), s.Gap(10), s.Radius(10),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Grow(1), s.MinWidth(0), s.Padding(14), s.Gap(10), s.Radius(cornerControl),
+		s.Background(m.tok("bgSurface")),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(
 				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					s.TextColor(m.tok("textPrimary"))),
 			)
-			m.conversationChip(fmt.Sprintf("Rev %d", entry.Revision), "textMuted")
+			ui.Text(fmt.Sprintf("Rev %d", entry.Revision)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		if !held {
 			ui.Text("The host no longer serves this card.").Style(
@@ -672,11 +672,11 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 // revision.
 func (m *Model) conversationChip(label, token string) {
 	ui.Row().Label(label).Style(
-		s.Height(16), s.Padding(0, 5), s.Radius(5), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
-		s.Background(func() s.Color { return m.pal.Get().Token(token).Alpha(0.16) }),
+		s.Height(16), s.Padding(0, 5), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+		s.Background(m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(
-			m.uiText(10, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok(token))),
+			m.uiText(10, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
 		)
 	})
 }
@@ -715,7 +715,7 @@ func (m *Model) conversationComposerView() {
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
 	).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(6, 6, 6, 14), s.Gap(8), s.Radius(12), s.Align(s.End),
+			s.Width(s.Fill), s.Padding(6, 6, 6, 14), s.Gap(8), s.Radius(cornerControl), s.Align(s.End),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
 			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)

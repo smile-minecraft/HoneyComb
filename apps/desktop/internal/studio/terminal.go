@@ -490,7 +490,7 @@ func (m *Model) terminalPane() {
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
 		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
-		m.pill("Restart", func() bool { return false }, func() {
+		m.textButton("Restart", func() bool { return false }, func() {
 			term.close()
 			term.setStatus(termIdle, "")
 			term.start()

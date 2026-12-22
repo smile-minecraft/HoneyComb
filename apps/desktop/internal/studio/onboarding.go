@@ -17,7 +17,7 @@ func (m *Model) onboardingView() {
 	ui.Dialog(m.wizardOpen, func(panel ui.Element) {
 		panel.Label("Setup wizard").Style(
 			s.Width(660), s.MaxWidth(s.Percent(94)), s.Height(560), s.MaxHeight(s.Percent(90)),
-			s.Padding(16), s.Gap(12), s.Radius(16),
+			s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 12, Blur: 34, Color: s.RGBA(0, 0, 0, 0.4)}),
 		)
@@ -73,7 +73,7 @@ func (m *Model) wizardProgress() {
 					}
 				}
 				row := ui.Row().Label("Wizard step "+title).Style(
-					s.Padding(4, 8), s.Radius(8), s.Gap(6), s.Align(s.Center),
+					s.Padding(4, 8), s.Radius(cornerControl), s.Gap(6), s.Align(s.Center),
 					s.Background(func() s.Color {
 						if current {
 							return m.pal.Get().Active
@@ -154,7 +154,7 @@ func (m *Model) wizardServicesStep() {
 				ui.Text(m.ServiceDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			})
 			if m.CanStartDaemon() {
-				m.pill("Retry Start Daemon", func() bool { return false }, func() {
+				m.textButton("Retry Start Daemon", func() bool { return false }, func() {
 					m.retryDaemon()
 				}).Label("Retry starting honeycombd")
 			}
@@ -172,7 +172,7 @@ func (m *Model) wizardServicesStep() {
 				ui.Text("Stay in the menu bar when the window closes").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("Closing the window hides it and keeps honeycombd running; Quit from the menu bar ends both.")
 			})
-			m.pill("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
+			m.textButton("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
 				m.act(func() error {
 					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
 					return err
@@ -211,7 +211,7 @@ func (m *Model) wizardSubscriptionsStep() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range subscriptionVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
+				m.textButton(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
 					m.registry.subVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
@@ -227,13 +227,13 @@ func (m *Model) wizardSubscriptionsStep() {
 				})
 			}).Label("Subscription document").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.pill("Save subscription", func() bool { return false }, func() {
+			m.textButton("Save subscription", func() bool { return false }, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
 				})
 			}).Label("Save the subscription")
-			m.pill("Discover models", func() bool { return false }, func() {
+			m.textButton("Discover models", func() bool { return false }, func() {
 				m.act(func() error {
 					m.discoverModels()
 					return nil
@@ -247,7 +247,7 @@ func (m *Model) wizardSubscriptionsStep() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range apiKeyVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
+				m.textButton(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
 					m.registry.keyVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
@@ -256,13 +256,13 @@ func (m *Model) wizardSubscriptionsStep() {
 			Label("API key base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.apiKey).Placeholder("API key").Label("API key").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.pill("Save API key", func() bool { return false }, func() {
+			m.textButton("Save API key", func() bool { return false }, func() {
 				m.act(func() error {
 					m.saveAPIKey()
 					return nil
 				})
 			}).Label("Save the API key")
-			m.pill("Discover models", func() bool { return false }, func() {
+			m.textButton("Discover models", func() bool { return false }, func() {
 				m.act(func() error {
 					m.discoverModels()
 					return nil
@@ -299,7 +299,7 @@ func (m *Model) wizardAgentsStep() {
 						return nil
 					})
 				}).Label("ACP registry search").Style(s.Grow(1), s.MinWidth(0))
-			m.pill("Search", func() bool { return false }, func() {
+			m.textButton("Search", func() bool { return false }, func() {
 				m.act(func() error {
 					m.searchAgents()
 					return nil
@@ -313,7 +313,7 @@ func (m *Model) wizardAgentsStep() {
 		ui.TextInput(m.registry.customCMD).Placeholder("Command, for example my-agent").Label("Custom ACP agent command").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.customArg).Placeholder("Arguments, for example --stdio").Label("Custom ACP agent arguments").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.pill("Register agent", func() bool { return false }, func() {
+			m.textButton("Register agent", func() bool { return false }, func() {
 				m.act(func() error {
 					m.registerCustomAgent()
 					return nil
@@ -331,7 +331,7 @@ func (m *Model) wizardAppearanceStep() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, option := range m.read().Settings().Themes() {
 				id := option.ID
-				m.pill(option.Name, func() bool { return m.read().Themes().Active().ID == id }, func() {
+				m.textButton(option.Name, func() bool { return m.read().Themes().Active().ID == id }, func() {
 					m.act(func() error {
 						_, err := m.shell.SelectTheme(id)
 						return err
@@ -342,11 +342,11 @@ func (m *Model) wizardAppearanceStep() {
 	})
 	m.settingsCard("Interface zoom", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.pill("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
+			m.textButton("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.appearance().UIScale*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)), s.TextColor(m.tok("textPrimary")))
-			m.pill("Zoom in", func() bool { return false }, func() { m.adjustZoom(1) }).Label("Zoom in")
-			m.pill("Reset", func() bool { return false }, func() {
+			m.textButton("Zoom in", func() bool { return false }, func() { m.adjustZoom(1) }).Label("Zoom in")
+			m.textButton("Reset", func() bool { return false }, func() {
 				m.act(func() error {
 					_, err := m.shell.ZoomReset()
 					return err
@@ -371,7 +371,7 @@ func (m *Model) fontQuickRow(title, role string, current func() string) {
 					continue
 				}
 				family := option.Family
-				m.pill(option.Label, func() bool { return current() == family }, func() {
+				m.textButton(option.Label, func() bool { return current() == family }, func() {
 					m.setFontFamily(role, family)
 				}).Label("Use " + option.Label + " for " + title)
 			}
@@ -384,7 +384,7 @@ func (m *Model) wizardFooter() {
 	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center)).Children(func() {
 		ui.Dynamic(func() {
 			snapshot := m.wizardSnapshot()
-			m.pill("Skip", func() bool { return false }, func() {
+			m.textButton("Skip", func() bool { return false }, func() {
 				m.act(func() error {
 					m.shell.SkipOnboarding()
 					return nil
@@ -392,7 +392,7 @@ func (m *Model) wizardFooter() {
 			}).Label("Skip the setup wizard")
 			ui.Box().Style(s.Grow(1))
 			if snapshot.Index > 0 {
-				m.pill("Back", func() bool { return false }, func() {
+				m.textButton("Back", func() bool { return false }, func() {
 					m.act(func() error {
 						m.shell.Onboarding().Prev()
 						return nil
@@ -403,7 +403,7 @@ func (m *Model) wizardFooter() {
 			if snapshot.Index >= snapshot.Total-1 {
 				label = "Finish Setup"
 			}
-			m.pill(label, func() bool { return false }, func() {
+			m.textButton(label, func() bool { return false }, func() {
 				m.act(func() error {
 					m.shell.Onboarding().Next()
 					return nil

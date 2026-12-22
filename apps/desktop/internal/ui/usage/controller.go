@@ -347,7 +347,7 @@ func (c *Controller) toolsRows() []Row {
 			ID:         RowAddScript,
 			Kind:       RowKindAction,
 			Section:    SectionTools,
-			Title:      "+ Add project script",
+			Title:      "Add project script",
 			Icon:       IconPlus,
 			Background: TokenBgDeck,
 			Foreground: TokenTextPrimary,

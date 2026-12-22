@@ -13,15 +13,22 @@ import (
 
 // Geometry of the window frame.
 const (
-	// sheetRadius rounds the corner where the sheet meets the title bar and
-	// the rail.
-	sheetRadius = 12
+	// Round corners belong to what stands on its own. A row, a tab or a bar
+	// that runs the width of its column is flat: a rounded box stretched that
+	// far reads as a long pill.
+
+	// cornerControl rounds a button, a field and a small block of content.
+	cornerControl = 5
+	// cornerPanel rounds what floats above the window, and the corner where
+	// the sheet meets the title bar and the rail.
+	cornerPanel = 8
+	// tabHeight is the hit area of one tab of a row of tabs.
+	tabHeight = 28
 	// iconButtonSize is the hit area of a header button.
 	iconButtonSize = 32
-	// statusCardInset is the room around the status card at the bottom left.
-	statusCardInset = 8
-	// statusCardReserve is what the rail and the sidebar keep free for it.
-	statusCardReserve = app.UsageHandleHeight + 2*statusCardInset
+	// stageTitleMinWidth is the stage width below which the header keeps only
+	// the icon of a view that has tabs, so the tabs fit beside the buttons.
+	stageTitleMinWidth = 560
 )
 
 func never() bool { return false }
@@ -43,7 +50,7 @@ func (m *Model) titleBarView() {
 					reason += ": " + detail
 				}
 				ui.Text("Demo").Label(reason).Tooltip(reason).Style(
-					m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 6), s.Radius(5),
+					m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
 					s.Background(m.tok("bgActive")), s.TextColor(m.tok("accentHoney")),
 				)
 			}
@@ -68,7 +75,7 @@ func (m *Model) bellButton() {
 			for _, slot := range shell.Rail().Slots(0) {
 				if slot.Kind == rail.KindNotificationBell && slot.Badge.Visible {
 					m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
-						Style(s.Position(s.Absolute), s.Right(-5), s.Top(-3), s.MinWidth(16), s.Height(16), s.Padding(0, 3))
+						Style(s.Position(s.Absolute), s.Right(-3), s.Top(-1), s.MinWidth(15), s.Height(15), s.Padding(0, 3), s.BorderWidth(0))
 				}
 			}
 			if m.notificationsHintDot() {
@@ -97,12 +104,11 @@ func (m *Model) searchButton() {
 		shortcut = "Cmd K"
 	}
 	button := ui.Row().Label("Command palette  "+shortcut).Style(
-		s.Width(s.Fill), s.Height(32), s.Padding(0, 10), s.Gap(8), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(m.tok("bgSurface")),
+		s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(m.openPalette)
-	m.hoverFill(button, 8)
+	m.hoverFill(button, 0)
 	button.Children(func() {
-		m.iconView("search", 14, "textMuted")
+		m.iconView("search", 16, "textMuted")
 		ui.Text("Search or jump to").Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
 		ui.Text(shortcut).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 	})
@@ -127,7 +133,14 @@ func (m *Model) stageHeaderView() {
 		ui.Dynamic(func() {
 			icon, title := m.stageTitle()
 			m.iconView(icon, 18, "textMuted")
-			ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+			shell := m.read()
+			hexMap := shell.Stage().View() == stage.ViewHexMap
+			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
+				ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+			}
+			if hexMap {
+				m.hexLensTabs()
+			}
 		})
 		ui.Spacer()
 		m.stageInspectPill()
@@ -164,15 +177,15 @@ func (m *Model) stageTitle() (icon, title string) {
 	return sidebar.IconSession, "New session"
 }
 
-// statusCardView is the card at the bottom left of the window: what the agents
+// statusCardView is the bar at the bottom left of the window: what the agents
 // have used, the branch they work on, and the settings. It grows upwards into
 // the usage drawer.
 func (m *Model) statusCardView() {
 	ui.Column().Label("Usage drawer").Style(
-		s.Position(s.Absolute), s.Left(statusCardInset), s.Bottom(statusCardInset),
+		s.Position(s.Absolute), s.Left(0), s.Bottom(0),
 		s.Width(func() s.Length {
 			width := float32(m.read().Layout().SidebarWidth)
-			return s.Px(app.RailWidth + width - 2*statusCardInset)
+			return s.Px(app.RailWidth + width)
 		}),
 		s.Height(func() s.Length {
 			if m.usageOpen() {
@@ -180,8 +193,8 @@ func (m *Model) statusCardView() {
 			}
 			return s.Px(app.UsageHandleHeight)
 		}),
-		s.Radius(10), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
+		s.BorderWidth(1, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.ScrollView().Hidden(func() bool { return !m.usageOpen() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
 			ui.Dynamic(func() {
@@ -196,7 +209,7 @@ func (m *Model) statusCardView() {
 		ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
 			s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
 		ui.Row().Style(
-			s.Height(app.UsageHandleHeight-2), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8, 0, 6), s.Gap(4),
+			s.Height(app.UsageHandleHeight-1), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(0, 15, 0, 0), s.Gap(8),
 		).Children(func() {
 			ui.Show(func() bool { return m.read().SidebarVisible() }, m.usageBar)
 			m.iconButton("settings", "Settings", func() bool { return m.read().SettingsOpen() }, func() {
@@ -220,7 +233,7 @@ func (m *Model) usageOpen() bool {
 // full the context is.
 func (m *Model) usageBar() {
 	bar := ui.Column().Label("Toggle usage drawer").Style(
-		s.Grow(1), s.MinWidth(0), s.Height(iconButtonSize+6), s.Padding(0, 8), s.Gap(5), s.Radius(8),
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 0, 0, sidebarInset), s.Gap(5),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.act(func() error {
@@ -228,7 +241,7 @@ func (m *Model) usageBar() {
 			return err
 		})
 	})
-	m.hoverFill(bar, 8)
+	m.hoverFill(bar, 0)
 	bar.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			m.iconView("git-branch", 13, "textMuted")

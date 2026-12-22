@@ -57,7 +57,6 @@ func (m *Model) stageView() {
 		return m.stageKey(k)
 	}).Children(func() {
 		m.stageHeaderView()
-		m.hexLensPillsView()
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
@@ -69,8 +68,8 @@ func (m *Model) stageView() {
 		ui.Text(m.status).Hidden(func() bool {
 			return m.status.Get() == "" || m.read().Stage().View() == stage.ViewConversation
 		}).Style(
-			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.Padding(6, 10), s.Radius(6),
-			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
+			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.MaxWidth(420), s.Padding(6, 10), s.Radius(cornerControl),
+			m.metaText(), s.SingleLine(false), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
 	ui.Effect(func() {

@@ -106,7 +106,7 @@ func (m *Model) runStatusRow(run daemonlink.SessionRun) {
 // permissionCard shows one question of the agent with the answers it offers.
 func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 	ui.Column().Label("Permission "+prompt.ID).Style(
-		s.Width(s.Fill), s.Padding(10), s.Gap(8), s.Radius(8),
+		s.Width(s.Fill), s.Padding(10), s.Gap(8), s.Radius(cornerControl),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("accentHoney")),
 	).Children(func() {
 		ui.Text(prompt.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary"))))
@@ -170,7 +170,7 @@ func (m *Model) changesReview() {
 			}
 		})
 		ui.Box().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Radius(7), s.Overflow(s.Clip),
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Radius(cornerControl), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Background(m.tok("bgElevated")),
 		).Children(func() {
 			m.changedFileDiff(open)
@@ -191,7 +191,7 @@ func (m *Model) changedFileRow(index int, file daemonlink.SessionFileChange, ope
 		token = "signalRed"
 	}
 	row := ui.Row().Label("Changed file "+file.Path).Style(
-		s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Gap(8), s.Radius(6), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if open {
 				return m.pal.Get().Active
@@ -202,7 +202,7 @@ func (m *Model) changedFileRow(index int, file daemonlink.SessionFileChange, ope
 		m.run.file = index
 		m.refresh()
 	})
-	m.hoverFill(row, 6)
+	m.hoverFill(row, 0)
 	row.Children(func() {
 		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(m.tok(token)))
 		ui.Text(file.Path).Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))))
@@ -242,12 +242,12 @@ func (m *Model) runButton(label, token string, enabled bool, onClick func()) {
 		opacity = 0.45
 	}
 	button := ui.Row().Label(label).Style(
-		s.Height(runPanelButton), s.Padding(0, 12), s.Radius(7), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(runPanelButton), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)), s.Opacity(opacity),
 	)
 	if enabled {
 		button.Style(s.Cursor(s.CursorPointer)).OnClick(onClick)
-		m.hoverFill(button, 7)
+		m.hoverFill(button, cornerControl)
 	}
 	button.Children(func() {
 		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(token))))

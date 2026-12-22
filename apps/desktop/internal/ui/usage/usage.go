@@ -256,7 +256,7 @@ func (e Editor) Validate() error {
 	return nil
 }
 
-// ProjectScript is one entry of the "+ Add project script" list.
+// ProjectScript is one entry of the "Add project script" list.
 type ProjectScript struct {
 	ID      string
 	Name    string

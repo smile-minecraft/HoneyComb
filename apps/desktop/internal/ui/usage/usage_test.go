@@ -433,8 +433,8 @@ func TestToolsRows(t *testing.T) {
 	}
 
 	addScript := rowByID(t, tools, RowAddScript)
-	if addScript.Title != "+ Add project script" {
-		t.Errorf("add script title = %q, want %q", addScript.Title, "+ Add project script")
+	if addScript.Title != "Add project script" {
+		t.Errorf("add script title = %q, want %q", addScript.Title, "Add project script")
 	}
 	if addScript.Border != TokenBorderDefault || addScript.Icon != IconPlus {
 		t.Errorf("add script row = %+v, want the default border token and plus icon", addScript)

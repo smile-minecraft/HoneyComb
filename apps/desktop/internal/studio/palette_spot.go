@@ -59,7 +59,7 @@ func (m *Model) acceptSpotWidgetFirst() bool {
 func (m *Model) spotWidgetRow(artifact protocol.UIArtifact, active bool) {
 	artifactID := artifact.ID
 	row := ui.Row().Label("Spot widget: "+artifact.Title).Style(
-		s.Height(34), s.Padding(0, 10), s.Gap(10), s.Radius(8), s.Cursor(s.CursorPointer),
+		s.Height(34), s.Padding(0, 16), s.Gap(10), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
 				return m.pal.Get().Active
@@ -67,7 +67,7 @@ func (m *Model) spotWidgetRow(artifact protocol.UIArtifact, active bool) {
 			return s.Transparent
 		}),
 	).OnClick(func() { m.openSpotWidget(artifactID) })
-	m.hoverFill(row, 8)
+	m.hoverFill(row, 0)
 	row.Children(func() {
 		ui.Text(artifact.Title).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary")))
 		if artifact.WorkID != "" {

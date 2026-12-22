@@ -348,7 +348,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 		if m.mode == ModeDemo {
 			ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 		}
-		m.pill("Reload", func() bool { return false }, func() {
+		m.textButton("Reload", func() bool { return false }, func() {
 			m.loadPluginSurface(tab.SurfaceID, nil)
 			m.refresh()
 		}).Label("Reload plugin surface")
@@ -365,7 +365,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 			}
 			if sf.err != "" {
 				ui.Column().Style(
-					s.Padding(10), s.Radius(8), s.Gap(4),
+					s.Padding(10), s.Radius(cornerControl), s.Gap(4),
 					s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 				).Children(func() {
 					ui.Text("Plugin UI error").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
