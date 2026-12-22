@@ -24,15 +24,20 @@ func MakeDataDir(dir string) error {
 }
 
 // brokenLink describes the link in path that leads nowhere, or is nil when
-// there is none.
+// there is none. Readlink also knows the junctions of Windows, which the file
+// mode does not tell from other special files.
 func brokenLink(path string) error {
 	for {
-		if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			var missing *fs.PathError
-			if _, err := filepath.EvalSymlinks(path); errors.Is(err, fs.ErrNotExist) && errors.As(err, &missing) {
-				return fmt.Errorf("%s is a link to a place that is not there: %s is missing. Connect the drive it is on, or change the link: %w", path, missing.Path, fs.ErrNotExist)
+		if target, ok := linkTarget(path); ok {
+			if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+				return nil
 			}
-			return nil
+			// A link to a link: what is missing is behind the last one. They end,
+			// because links in a circle are another error of Stat.
+			for next, more := linkTarget(target); more; next, more = linkTarget(target) {
+				target = next
+			}
+			return fmt.Errorf("%s is a link to %s, which is not there. Connect the drive it is on, or change the link: %w", path, target, fs.ErrNotExist)
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
@@ -40,4 +45,16 @@ func brokenLink(path string) error {
 		}
 		path = parent
 	}
+}
+
+// linkTarget reports where path leads when it is a link.
+func linkTarget(path string) (string, bool) {
+	target, err := os.Readlink(path)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return target, true
 }

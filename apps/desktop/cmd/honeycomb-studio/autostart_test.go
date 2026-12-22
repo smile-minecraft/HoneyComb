@@ -178,7 +178,7 @@ func TestStudioNamesABrokenDataDirectoryLink(t *testing.T) {
 	if err := os.Symlink(missing, linked); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
-	want := linked + " is a link to a place that is not there"
+	want := linked + " is a link to " + missing
 	if _, err := startDaemon(filepath.Join(root, daemonBinaryName()), linked); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("startDaemon = %v, want it to say %q", err, want)
 	}

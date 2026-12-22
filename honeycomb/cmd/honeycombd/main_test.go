@@ -60,7 +60,7 @@ func TestRunNamesABrokenDataDirectoryLink(t *testing.T) {
 	if code := run([]string{"--data-dir", linked}, &stdout, &stderr); code != 1 {
 		t.Fatalf("run = %d, want 1", code)
 	}
-	if !strings.Contains(stderr.String(), linked+" is a link to a place that is not there") {
+	if !strings.Contains(stderr.String(), linked+" is a link to "+missing) {
 		t.Errorf("stderr = %q, want the link", stderr.String())
 	}
 	if _, err := os.Lstat(missing); !os.IsNotExist(err) {

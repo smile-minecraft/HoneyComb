@@ -37,32 +37,32 @@ func TestMakeDataDirCreatesAndKeepsAFolder(t *testing.T) {
 // not connected: the error names the link and what is missing, and nothing is
 // created in its place.
 func TestMakeDataDirNamesABrokenLink(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
 	drive := filepath.Join(root, "drive")
+	missing := filepath.Join(drive, "data")
 	linked := filepath.Join(root, "linked")
-	link(t, filepath.Join(drive, "data"), linked)
+	link(t, missing, linked)
 	second := filepath.Join(root, "second")
 	link(t, linked, second)
-	for path, named := range map[string]string{
-		linked:                          linked,
-		filepath.Join(linked, "deeper"): linked,
-		second:                          second,
-	} {
-		err := MakeDataDir(path)
-		if !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("MakeDataDir(%s) = %v, want a missing target", path, err)
-		}
-		for _, want := range []string{named + " is a link", drive + " is missing"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("MakeDataDir(%s) = %q, want it to say %q", path, err, want)
-			}
-		}
-	}
+	relative := filepath.Join(root, "relative")
+	link(t, filepath.Join("drive", "data"), relative)
+	expectBrokenLink(t, linked, linked, missing)
+	expectBrokenLink(t, filepath.Join(linked, "deeper"), linked, missing)
+	expectBrokenLink(t, second, second, missing)
+	expectBrokenLink(t, relative, relative, missing)
 	if _, err := os.Lstat(drive); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the missing folder was created: %v", err)
+	}
+}
+
+// expectBrokenLink checks that the data directory path is refused because
+// linked leads to missing.
+func expectBrokenLink(t *testing.T, path, linked, missing string) {
+	t.Helper()
+	err := MakeDataDir(path)
+	want := linked + " is a link to " + missing + ", which is not there"
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), want) {
+		t.Errorf("MakeDataDir(%s) = %v, want it to say %q", path, err, want)
 	}
 }
 
@@ -76,7 +76,7 @@ func TestMakeDataDirKeepsOtherReasons(t *testing.T) {
 	}
 	loop := filepath.Join(t.TempDir(), "loop")
 	link(t, loop, loop)
-	if err := MakeDataDir(loop); err == nil || strings.Contains(err.Error(), "not there") {
+	if err := MakeDataDir(loop); err == nil || strings.Contains(err.Error(), "is a link to") {
 		t.Errorf("MakeDataDir over a loop = %v, want the plain reason", err)
 	}
 }
