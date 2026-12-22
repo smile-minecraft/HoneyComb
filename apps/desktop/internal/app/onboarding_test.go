@@ -6,23 +6,18 @@ import (
 	"testing"
 )
 
-func TestOnboardingStateMachineWalksTheFourSteps(t *testing.T) {
+func TestOnboardingWalksThePages(t *testing.T) {
 	controller := NewOnboardingController(nil)
 	if controller.Completed() {
 		t.Fatal("a new wizard starts incomplete")
 	}
 	snapshot := controller.Open()
-	if !snapshot.Open || snapshot.Index != 0 || snapshot.Step != OnboardingStepServices {
-		t.Fatalf("Open returned %+v, want the services page", snapshot)
+	if !snapshot.Open || snapshot.Index != 0 || snapshot.Step != OnboardingStepAgents {
+		t.Fatalf("Open returned %+v, want the agents page", snapshot)
 	}
-	if snapshot.Total != 4 || len(snapshot.Steps) != 4 {
-		t.Fatalf("the wizard must have four pages, got %d and %d", snapshot.Total, len(snapshot.Steps))
-	}
-	wantedOrder := []OnboardingStep{
-		OnboardingStepServices,
-		OnboardingStepSubscriptions,
-		OnboardingStepAgents,
-		OnboardingStepAppearance,
+	wantedOrder := []OnboardingStep{OnboardingStepAgents, OnboardingStepProject}
+	if snapshot.Total != len(wantedOrder) || len(snapshot.Steps) != len(wantedOrder) {
+		t.Fatalf("the wizard has %d and %d pages, want %d", snapshot.Total, len(snapshot.Steps), len(wantedOrder))
 	}
 	for i, step := range wantedOrder {
 		if snapshot.Steps[i].ID != step {
@@ -37,43 +32,22 @@ func TestOnboardingStateMachineWalksTheFourSteps(t *testing.T) {
 	}
 
 	snapshot = controller.Next()
-	if snapshot.Step != OnboardingStepSubscriptions || snapshot.Index != 1 {
-		t.Fatalf("the second page must be the subscription and model page, got %+v", snapshot)
+	if snapshot.Step != OnboardingStepProject || snapshot.Index != 1 || controller.Step() != OnboardingStepProject {
+		t.Fatalf("the second page must open the project, got %+v", snapshot)
 	}
 	if !snapshot.Steps[0].Toured || snapshot.Steps[1].Toured {
 		t.Fatalf("pages behind the wizard count as toured, got %+v", snapshot.Steps)
 	}
-	snapshot = controller.Next()
-	if snapshot.Step != OnboardingStepAgents || snapshot.Index != 2 {
-		t.Fatalf("the third page must detect the agents, got %+v", snapshot)
-	}
-	snapshot = controller.Next()
-	if snapshot.Step != OnboardingStepAppearance || snapshot.Index != 3 {
-		t.Fatalf("the fourth page must be the appearance page, got %+v", snapshot)
-	}
-	if controller.Step() != OnboardingStepAppearance {
-		t.Fatalf("Step = %q, want %q", controller.Step(), OnboardingStepAppearance)
-	}
-	snapshot = controller.Prev()
-	if snapshot.Step != OnboardingStepAgents || snapshot.Index != 2 {
-		t.Fatalf("Prev must step back one page, got %+v", snapshot)
-	}
-	for i := 0; i < 4; i++ {
+	for range 3 {
 		snapshot = controller.Prev()
 	}
-	if snapshot.Index != 0 || snapshot.Step != OnboardingStepServices {
+	if snapshot.Index != 0 || snapshot.Step != OnboardingStepAgents {
 		t.Fatalf("Prev must stop at the first page, got %+v", snapshot)
 	}
 	if controller.Completed() {
 		t.Fatal("walking the pages without finishing keeps the wizard incomplete")
 	}
 
-	if _, err := controller.GoTo(OnboardingStepAppearance); err != nil {
-		t.Fatalf("GoTo(appearance) failed: %v", err)
-	}
-	if controller.Step() != OnboardingStepAppearance {
-		t.Fatalf("GoTo left the wizard on %q", controller.Step())
-	}
 	if _, err := controller.GoTo(OnboardingStep("bee-facts")); !errors.Is(err, ErrUnknownOnboardingStep) {
 		t.Fatalf("GoTo with an unknown page returned %v, want %v", err, ErrUnknownOnboardingStep)
 	}
@@ -81,7 +55,7 @@ func TestOnboardingStateMachineWalksTheFourSteps(t *testing.T) {
 	if snapshot.Open || !snapshot.Completed {
 		t.Fatalf("Complete must close the wizard and mark it done, got %+v", snapshot)
 	}
-	if snapshot.Step != OnboardingStepAppearance {
+	if snapshot.Step != OnboardingStepProject {
 		t.Fatalf("Complete must show the last page, got %q", snapshot.Step)
 	}
 	if !controller.Completed() {
@@ -92,8 +66,8 @@ func TestOnboardingStateMachineWalksTheFourSteps(t *testing.T) {
 func TestOnboardingNextOnTheLastPageCompletesTheWizard(t *testing.T) {
 	controller := NewOnboardingController(nil)
 	controller.Open()
-	if _, err := controller.GoTo(OnboardingStepAppearance); err != nil {
-		t.Fatalf("GoTo(appearance) failed: %v", err)
+	if _, err := controller.GoTo(OnboardingStepProject); err != nil {
+		t.Fatalf("GoTo(project) failed: %v", err)
 	}
 	snapshot := controller.Next()
 	if snapshot.Open || !snapshot.Completed {
@@ -109,7 +83,7 @@ func TestOnboardingSkipCountsAsCompleted(t *testing.T) {
 	if snapshot.Open || !snapshot.Completed || !snapshot.Skipped {
 		t.Fatalf("Skip must close the wizard and mark it skipped, got %+v", snapshot)
 	}
-	if snapshot.Step != OnboardingStepSubscriptions {
+	if snapshot.Step != OnboardingStepProject {
 		t.Fatalf("Skip must not move the page, got %q", snapshot.Step)
 	}
 	if !controller.Skipped() || !controller.Completed() {
@@ -161,8 +135,8 @@ func TestShellOpensTheWizardOnACleanInstallAndRemembersCompletion(t *testing.T) 
 		t.Fatal("a fresh install must open the welcome wizard")
 	}
 	snapshot := wizard.Snapshot()
-	if snapshot.Step != OnboardingStepServices {
-		t.Fatalf("the wizard must start on the services page, got %q", snapshot.Step)
+	if snapshot.Step != OnboardingStepAgents {
+		t.Fatalf("the wizard must start on the agents page, got %q", snapshot.Step)
 	}
 	if snapshot.Completed {
 		t.Fatal("the wizard must not report itself completed on a fresh install")

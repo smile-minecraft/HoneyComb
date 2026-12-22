@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
@@ -155,11 +156,17 @@ func eventBootID(ctx context.Context, call func(context.Context, string, any) (j
 	return ping.BootID, nil
 }
 
-// dial opens one event stream connection that resumes after lastSeq.
+// dial opens one event stream connection that resumes after lastSeq. A refused
+// handshake is reported as ErrUnauthorized, so a caller can tell a credential
+// the daemon no longer accepts from a connection that merely failed and may
+// work on the next attempt.
 func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, error) {
 	opts := &websocket.DialOptions{HTTPClient: s.httpClient, HTTPHeader: s.header}
-	conn, _, err := websocket.Dial(ctx, s.url+"?last_seq="+strconv.FormatInt(lastSeq, 10), opts)
+	conn, resp, err := websocket.Dial(ctx, s.url+"?last_seq="+strconv.FormatInt(lastSeq, 10), opts)
 	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return nil, fmt.Errorf("%w: the daemon refused the event stream (status %d)", ErrUnauthorized, resp.StatusCode)
+		}
 		return nil, err
 	}
 	return conn, nil
@@ -179,6 +186,12 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 		}
 		received, err := readStream(ctx, out, src, resume, observe, guard)
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, ErrUnauthorized) {
+			// A refused credential is not a connection that failed: the same
+			// token would be refused again, so the stream ends and the caller
+			// learns from its next call that the phone has to pair again.
 			return
 		}
 		if errors.Is(err, errStreamBootChanged) {

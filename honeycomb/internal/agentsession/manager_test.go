@@ -424,6 +424,15 @@ func TestAFailureIsExplainedAndTheNextMessageRetries(t *testing.T) {
 	}
 }
 
+func TestASignedOutAgentIsSentToSignIn(t *testing.T) {
+	b := newBench(t, nil)
+	t.Setenv(agenttest.EnvSignedOut, "1")
+	want := "Test Agent is not signed in. Open it in a terminal to sign in, then send the message again."
+	if state := b.ask("s1", "say hi"); state.Status != StatusFailed || state.Error != want {
+		t.Errorf("state = %+v, want %q", state, want)
+	}
+}
+
 func TestProblemsBeforeTheAgentStarts(t *testing.T) {
 	b := newBench(t, func(cfg *Config) {
 		cfg.AgentFor = func(string) (acp.ProviderCapabilities, error) {

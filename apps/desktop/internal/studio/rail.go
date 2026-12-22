@@ -18,7 +18,7 @@ func (m *Model) railView() {
 	).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Gap(rail.ButtonGap), s.Align(s.Center), s.Padding(0, 0, 8, 0)).Children(func() {
+				ui.Column().FocusGroup(ui.Vertical).Style(s.Width(s.Fill), s.Gap(rail.ButtonGap), s.Align(s.Center), s.Padding(0, 0, 8, 0)).Children(func() {
 					for _, slot := range m.read().Rail().Slots(0) {
 						if slot.Kind == rail.KindNotificationBell || slot.Kind == rail.KindSettings {
 							continue
@@ -63,7 +63,7 @@ func (m *Model) railSlot(slot rail.Slot) {
 			p.Fill(ui.Rect{X: r.X - 4, Y: r.Y + (r.H-height)/2, W: 8, H: height}, m.pal.Peek().Text, 4)
 		}
 	}).Children(func() {
-		button := ui.Box().Label(slot.Label).Tooltip(slot.Label).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
+		button := asButton(ui.Box()).Current(current(active)).Label(slot.Label).Tooltip(slot.Label).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
 			s.Width(rail.ButtonSize), s.Height(rail.ButtonSize), s.NoShrink(true),
 			s.Radius(rail.ButtonRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Background(func() s.Color {

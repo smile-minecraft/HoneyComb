@@ -81,6 +81,9 @@ func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.P
 			caps.Command, caps.Args = command, args
 			return caps, nil
 		}
+		if entry.Connector != nil && d.commandInstalled(entry.Connector.CLI) {
+			return acp.ProviderCapabilities{}, fmt.Errorf("%s is installed, but its connector is missing; install it in Settings, under Agents", caps.DisplayName)
+		}
 		commands := []string{entry.Command}
 		for _, legacy := range entry.LegacyCommands {
 			commands = append(commands, legacy.Command)
@@ -189,25 +192,21 @@ func (s agentStore) add(in client.SessionSend) error {
 	return nil
 }
 
-// registerAgentMethods installs the methods of the live agents. What an agent
-// does can be read by a paired device; steering it stays on the trusted local
-// socket.
+// registerAgentMethods installs the methods of the live agents. A paired
+// device may read what the agent does, answer the question it asked and stop
+// the turn it runs; steering it - posting a message, opening a session - stays
+// on the trusted local socket (and off the remote allow-list).
 func (d *Daemon) registerAgentMethods() error {
-	reads := map[string]gateway.RPCHandlerFunc{
-		client.MethodSessionState: d.handleSessionState,
-	}
-	writes := map[string]gateway.RPCHandlerFunc{
+	methods := map[string]gateway.RPCHandlerFunc{
+		client.MethodSessionState:             d.handleSessionState,
 		client.MethodSessionCancel:            d.handleSessionCancel,
 		client.MethodSessionPermissionRespond: d.handleSessionPermissionRespond,
 	}
-	for name, handler := range reads {
-		if err := d.remote.RegisterMethod(name, handler); err != nil {
+	for name, handler := range methods {
+		if err := d.local.RegisterMethod(name, handler); err != nil {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
-		writes[name] = handler
-	}
-	for name, handler := range writes {
-		if err := d.local.RegisterMethod(name, handler); err != nil {
+		if err := d.remote.RegisterMethod(name, handler); err != nil {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}

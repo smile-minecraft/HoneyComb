@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -166,11 +165,12 @@ func remoteGenUICall(t *testing.T, baseURL, token, method string, params any) re
 	return answer
 }
 
-// TestRemoteDeviceDispatchesAGenUIActionOverTCPLoopback is the end to end path
-// of a paired phone: the authenticated listener of honeycombd serves
-// genui.dispatchAction over TCP loopback, the device presents the token of its
-// pairing, and the answer is the acknowledgement of the GenUI runtime.
-func TestRemoteDeviceDispatchesAGenUIActionOverTCPLoopback(t *testing.T) {
+// TestRemoteDeviceReadsGenUIAndIsRefusedActionsOverTCPLoopback is the end to
+// end path of a paired phone: the authenticated listener of honeycombd serves
+// genui.snapshot to the device that presents the token of its pairing, while
+// genui.dispatchAction is refused like a method that does not exist, because a
+// paired device may not act on a surface. The local operator keeps its actions.
+func TestRemoteDeviceReadsGenUIAndIsRefusedActionsOverTCPLoopback(t *testing.T) {
 	ctx := testContext(t)
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
@@ -182,7 +182,16 @@ func TestRemoteDeviceDispatchesAGenUIActionOverTCPLoopback(t *testing.T) {
 	}
 
 	remote := remoteGenUIClient(t, server.URL, device.token)
-	ack, err := remote.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+	snapshot, err := remote.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{})
+	if err != nil {
+		t.Fatalf("GenUISnapshot() of the paired device error = %v", err)
+	}
+	if len(snapshot.Artifacts) != 1 || snapshot.Artifacts[0].ID != remoteGenUIArtifactID {
+		t.Fatalf("snapshot artifacts = %+v, want the rendered %s", snapshot.Artifacts, remoteGenUIArtifactID)
+	}
+
+	settledSeq := daemon.events.LastSeq()
+	_, err = remote.DispatchGenUIAction(ctx, protocol.UIActionEvent{
 		RequestID:       "req_remote_click",
 		ArtifactID:      remoteGenUIArtifactID,
 		ArtifactVersion: rendered.Revision,
@@ -192,75 +201,42 @@ func TestRemoteDeviceDispatchesAGenUIActionOverTCPLoopback(t *testing.T) {
 		Actor:           "human:operator",
 		Timestamp:       testTime,
 	})
-	if err != nil {
-		t.Fatalf("DispatchGenUIAction() over the authenticated listener error = %v", err)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != -32601 {
+		t.Fatalf("DispatchGenUIAction() over the authenticated listener error = %v, want method not found -32601", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("device ack = %+v, want the delivered navigation", ack)
+	// The refusal never reached the runtime: no audit record and no event.
+	if after := daemon.events.LastSeq(); after != settledSeq {
+		t.Fatalf("event log last seq = %d, want the %d the refusal left behind", after, settledSeq)
 	}
-	if ack.RequestID != "req_remote_click" {
-		t.Fatalf("device ack request id = %q, want the request id it sent", ack.RequestID)
-	}
-}
-
-// TestRemoteDeviceActionIsRecordedUnderTheDeviceIdentity checks that the actor
-// of a device action is the identity the gateway authenticated: the actor the
-// event claims for itself is overwritten, and the audit trail names the device.
-func TestRemoteDeviceActionIsRecordedUnderTheDeviceIdentity(t *testing.T) {
-	ctx := testContext(t)
-	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
-	t.Cleanup(func() { closeTestDaemon(t, daemon) })
-	device := pairRemoteGenUIDevice(t, daemon, "phone")
-	server := remoteGenUIServer(t, daemon)
-	rendered, err := daemon.GenUI().Render(ctx, remoteGenUINavigateArtifact(remoteGenUISessionID, remoteGenUIArtifactID))
-	if err != nil {
-		t.Fatalf("Render() error = %v", err)
+	if audit := genuiAuditRecords(t, daemon.events); len(audit) != 0 {
+		t.Fatalf("audit records = %+v, want none for a refused device action", audit)
 	}
 
-	remote := remoteGenUIClient(t, server.URL, device.token)
-	if _, err := remote.DispatchGenUIAction(ctx, protocol.UIActionEvent{
-		RequestID:       "req_remote_identity",
+	// The trusted local operator still dispatches the same action.
+	local := genuiTestClient(t, daemon)
+	ack, err := local.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+		RequestID:       "req_local_click",
 		ArtifactID:      remoteGenUIArtifactID,
 		ArtifactVersion: rendered.Revision,
 		NodeID:          remoteGenUIButtonID,
 		ActionID:        remoteGenUIActionID,
 		Target:          protocol.UIActionTargetUINavigate,
-		Actor:           "local",
-		Timestamp:       testTime,
-	}); err != nil {
-		t.Fatalf("DispatchGenUIAction() error = %v", err)
-	}
-
-	audit := genuiAuditRecords(t, daemon.events)
-	if len(audit) != 1 {
-		t.Fatalf("audit records = %d, want the one device action", len(audit))
-	}
-	if want := "device:" + device.deviceID; audit[0].Actor != want {
-		t.Fatalf("audit actor = %q, want the paired device identity %q", audit[0].Actor, want)
-	}
-	if audit[0].Actor == "local" || audit[0].Actor == "human:operator" {
-		t.Fatalf("audit actor = %q, want the device identity instead of the claimed actor", audit[0].Actor)
-	}
-}
-
-// remoteGenUIDispatchEvent is the tap a device raises on the fixture card.
-func remoteGenUIDispatchEvent(requestID string, version int) protocol.UIActionEvent {
-	return protocol.UIActionEvent{
-		RequestID:       requestID,
-		ArtifactID:      remoteGenUIArtifactID,
-		ArtifactVersion: version,
-		NodeID:          remoteGenUIButtonID,
-		ActionID:        remoteGenUIActionID,
-		Target:          protocol.UIActionTargetUINavigate,
 		Actor:           "human:operator",
 		Timestamp:       testTime,
+	})
+	if err != nil {
+		t.Fatalf("local DispatchGenUIAction() error = %v", err)
+	}
+	if ack.Status != protocol.UIActionAckDelivered {
+		t.Fatalf("local ack = %+v, want the delivered navigation", ack)
 	}
 }
 
 // TestRemoteGatewayRefusesUnverifiedAndRevokedDeviceTokens proves the device
 // boundary: a request without a token, with a token the daemon never issued and
-// with the token of a revoked device are all refused before the GenUI runtime
-// sees them.
+// with the token of a revoked device are all refused before any gateway method
+// runs.
 func TestRemoteGatewayRefusesUnverifiedAndRevokedDeviceTokens(t *testing.T) {
 	ctx := testContext(t)
 	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
@@ -271,8 +247,7 @@ func TestRemoteGatewayRefusesUnverifiedAndRevokedDeviceTokens(t *testing.T) {
 	if err := daemon.Pairing().Revoke(revoked.deviceID); err != nil {
 		t.Fatalf("Revoke() error = %v", err)
 	}
-	rendered, err := daemon.GenUI().Render(ctx, remoteGenUINavigateArtifact(remoteGenUISessionID, remoteGenUIArtifactID))
-	if err != nil {
+	if _, err := daemon.GenUI().Render(ctx, remoteGenUINavigateArtifact(remoteGenUISessionID, remoteGenUIArtifactID)); err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
 	settledSeq := daemon.events.LastSeq()
@@ -287,8 +262,7 @@ func TestRemoteGatewayRefusesUnverifiedAndRevokedDeviceTokens(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			answer := remoteGenUICall(t, server.URL, tc.token, client.MethodGenUIDispatchAction,
-				remoteGenUIDispatchEvent("req_refused_"+strings.ReplaceAll(tc.name, " ", "_"), rendered.Revision))
+			answer := remoteGenUICall(t, server.URL, tc.token, client.MethodGenUISnapshot, protocol.GenUISnapshotRequest{})
 			if answer.HTTPStatus != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401 for %s", answer.HTTPStatus, tc.name)
 			}
@@ -299,94 +273,20 @@ func TestRemoteGatewayRefusesUnverifiedAndRevokedDeviceTokens(t *testing.T) {
 	}
 
 	// None of the refused requests reached the runtime: no event of the log was
-	// written and no audit record exists.
+	// written.
 	if after := daemon.events.LastSeq(); after != settledSeq {
 		t.Fatalf("event log last seq = %d, want the %d the refusals left behind", after, settledSeq)
-	}
-	if audit := genuiAuditRecords(t, daemon.events); len(audit) != 0 {
-		t.Fatalf("audit records = %d, want none for refused devices", len(audit))
 	}
 	// The device of the same pairing that was not revoked still gets through, so
 	// the refusals are the revoked token and not the listener.
 	remote := remoteGenUIClient(t, server.URL, paired.token)
-	ack, err := remote.DispatchGenUIAction(ctx, remoteGenUIDispatchEvent("req_paired_click", rendered.Revision))
+	snapshot, err := remote.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{})
 	if err != nil {
-		t.Fatalf("DispatchGenUIAction() of the paired device error = %v", err)
+		t.Fatalf("GenUISnapshot() of the paired device error = %v", err)
 	}
-	if ack.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("paired device ack = %+v, want delivered", ack)
+	if len(snapshot.Artifacts) != 1 || snapshot.Artifacts[0].ID != remoteGenUIArtifactID {
+		t.Fatalf("snapshot artifacts = %+v, want the rendered %s", snapshot.Artifacts, remoteGenUIArtifactID)
 	}
-}
-
-// TestRemoteDeviceActionFollowsTheRuntimeRulesOfALocalOperator proves a device
-// action is not a shortcut: the repeat of one requestId replays the first ack,
-// a target that does not match the resolved action is denied, an artifact
-// version ahead of the current revision is an error ack, and a decision on a
-// card that already left pending answers already_resolved. Every answer is the
-// one the local operator gets for the same event.
-func TestRemoteDeviceActionFollowsTheRuntimeRulesOfALocalOperator(t *testing.T) {
-	ctx := testContext(t)
-	daemon := genuiTestDaemon(t, t.TempDir(), &bytes.Buffer{})
-	t.Cleanup(func() { closeTestDaemon(t, daemon) })
-	server := remoteGenUIServer(t, daemon)
-	device := pairRemoteGenUIDevice(t, daemon, "phone")
-	remote := remoteGenUIClient(t, server.URL, device.token)
-	local := genuiTestClient(t, daemon)
-	rendered, err := daemon.GenUI().Render(ctx, remoteGenUINavigateArtifact(remoteGenUISessionID, remoteGenUIArtifactID))
-	if err != nil {
-		t.Fatalf("Render() error = %v", err)
-	}
-
-	click := remoteGenUIDispatchEvent("req_remote_rules", rendered.Revision)
-	first, err := remote.DispatchGenUIAction(ctx, click)
-	if err != nil {
-		t.Fatalf("DispatchGenUIAction() of the device error = %v", err)
-	}
-	if first.Status != protocol.UIActionAckDelivered {
-		t.Fatalf("device ack = %+v, want delivered", first)
-	}
-	replayed, err := remote.DispatchGenUIAction(ctx, click)
-	if err != nil {
-		t.Fatalf("the repeated device dispatch error = %v", err)
-	}
-	if replayed != first {
-		t.Fatalf("the repeated requestId answered %+v, want the %+v it answered first", replayed, first)
-	}
-	if audit := genuiAuditRecords(t, daemon.events); len(audit) != 1 {
-		t.Fatalf("audit records = %d, want the repeat not to route a second time", len(audit))
-	}
-
-	claimed := remoteGenUIDispatchEvent("req_remote_claim", rendered.Revision)
-	claimed.Target = protocol.UIActionTargetAgentReply
-	deviceDenied, err := remote.DispatchGenUIAction(ctx, claimed)
-	if err != nil {
-		t.Fatalf("the mismatched target dispatch error = %v", err)
-	}
-	localClaimed := claimed
-	localClaimed.RequestID = "req_local_claim"
-	operatorDenied, err := local.DispatchGenUIAction(ctx, localClaimed)
-	if err != nil {
-		t.Fatalf("the local mismatched target dispatch error = %v", err)
-	}
-	if deviceDenied.Status != protocol.UIActionAckDenied || operatorDenied.Status != protocol.UIActionAckDenied {
-		t.Fatalf("mismatched target answered device %+v and local %+v, want both denied", deviceDenied, operatorDenied)
-	}
-
-	ahead := remoteGenUIDispatchEvent("req_remote_ahead", rendered.Revision+5)
-	deviceAhead, err := remote.DispatchGenUIAction(ctx, ahead)
-	if err != nil {
-		t.Fatalf("the stale version dispatch error = %v", err)
-	}
-	localAhead := ahead
-	localAhead.RequestID = "req_local_ahead"
-	operatorAhead, err := local.DispatchGenUIAction(ctx, localAhead)
-	if err != nil {
-		t.Fatalf("the local stale version dispatch error = %v", err)
-	}
-	if deviceAhead.Status != protocol.UIActionAckError || operatorAhead.Status != protocol.UIActionAckError {
-		t.Fatalf("a version ahead answered device %+v and local %+v, want both an error ack", deviceAhead, operatorAhead)
-	}
-
 }
 
 // TestRemoteGatewayKeepsClosingASurfaceOnTheTrustedSocket proves the boundary
@@ -430,12 +330,11 @@ func TestRemoteGatewayKeepsClosingASurfaceOnTheTrustedSocket(t *testing.T) {
 	}
 }
 
-// TestRemoteDeviceDecisionOnAnAlreadyResolvedCardAnswersAlreadyResolved seeds a
-// card that a runtime with an applying router decided, reopens the daemon on the
-// same store and raises the same decision from a paired device. The answer is
-// already_resolved and the card stays approved, exactly as for the local
-// operator, so a phone cannot approve a card a second time.
-func TestRemoteDeviceDecisionOnAnAlreadyResolvedCardAnswersAlreadyResolved(t *testing.T) {
+// TestDecidedCardAnswersAlreadyResolved seeds a card that a runtime with an
+// applying router decided, reopens the daemon on the same store and raises the
+// same decision from the local operator again. The answer is already_resolved
+// and the card stays approved, so a card is approved at most once.
+func TestDecidedCardAnswersAlreadyResolved(t *testing.T) {
 	ctx := testContext(t)
 	dir := t.TempDir()
 	store, err := genui.NewFileStore(filepath.Join(dir, genuiDirName))
@@ -471,9 +370,6 @@ func TestRemoteDeviceDecisionOnAnAlreadyResolvedCardAnswersAlreadyResolved(t *te
 
 	daemon := genuiTestDaemon(t, dir, &bytes.Buffer{})
 	t.Cleanup(func() { closeTestDaemon(t, daemon) })
-	server := remoteGenUIServer(t, daemon)
-	device := pairRemoteGenUIDevice(t, daemon, "phone")
-	remote := remoteGenUIClient(t, server.URL, device.token)
 	local := genuiTestClient(t, daemon)
 	decision := func(requestID, actor string) protocol.UIActionEvent {
 		return protocol.UIActionEvent{
@@ -488,16 +384,6 @@ func TestRemoteDeviceDecisionOnAnAlreadyResolvedCardAnswersAlreadyResolved(t *te
 		}
 	}
 
-	deviceAgain, err := remote.DispatchGenUIAction(ctx, decision("req_remote_decided_twice", "human:operator"))
-	if err != nil {
-		t.Fatalf("the device decision on a decided card error = %v", err)
-	}
-	if deviceAgain.Status != protocol.UIActionAckAlreadyResolved {
-		t.Fatalf("device decision ack = %+v, want already_resolved", deviceAgain)
-	}
-	if deviceAgain.UpdatedRevision != 0 {
-		t.Fatalf("device decision updated revision = %d, want 0", deviceAgain.UpdatedRevision)
-	}
 	operatorAgain, err := local.DispatchGenUIAction(ctx, decision("req_local_decided_twice", "local"))
 	if err != nil {
 		t.Fatalf("the local decision on a decided card error = %v", err)
@@ -509,11 +395,11 @@ func TestRemoteDeviceDecisionOnAnAlreadyResolvedCardAnswersAlreadyResolved(t *te
 		t.Fatalf("audit records = %+v, want none: a resolved approval never reaches the router", records)
 	}
 
-	snapshot, err := remote.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
+	snapshot, err := local.GenUISnapshot(ctx, protocol.GenUISnapshotRequest{SessionID: genuiTestSessionID})
 	if err != nil {
 		t.Fatalf("GenUISnapshot() error = %v", err)
 	}
 	if got := approvalStatusOf(t, artifactByID(t, snapshot, genuiTestArtifactID)); got != protocol.ApprovalStatusApproved {
-		t.Fatalf("approval status after the device decision = %q, want the card still approved", got)
+		t.Fatalf("approval status after the repeated decision = %q, want the card still approved", got)
 	}
 }

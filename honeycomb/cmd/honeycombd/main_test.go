@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // TestRunPrintsTheBuildVersion pins the version probe of the daemon, which is
@@ -85,6 +89,44 @@ func TestDefaultDataDirHonoursTheEnvironment(t *testing.T) {
 
 // TestRunRefusesAServedSocket proves the binary exits with a described failure
 // when another process already serves the socket, instead of taking it over.
+// TestAClientCanEndTheDaemon starts a daemon the way a desktop shell does and
+// asks it to end.
+func TestAClientCanEndTheDaemon(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), testSocketName)
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run([]string{"-data-dir", t.TempDir(), "-socket", socket, "-agent", "none", "-managed"}, io.Discard, io.Discard)
+	}()
+	local, err := client.NewLocalClient(client.LocalConfig{SocketPath: socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = local.Close() }()
+	ctx := testContext(t)
+	health, err := local.Health(ctx)
+	for err != nil && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		health, err = local.Health(ctx)
+	}
+	if err != nil || !health.Managed {
+		t.Fatalf("health = %+v, %v; want a managed daemon", health, err)
+	}
+	if _, err := local.Call(ctx, client.MethodSystemShutdown, nil); err != nil {
+		t.Fatalf("system.shutdown: %v", err)
+	}
+	select {
+	case code := <-exit:
+		if code != 0 {
+			t.Errorf("exit code = %d", code)
+		}
+	case <-ctx.Done():
+		t.Fatal("the daemon goes on")
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Errorf("the socket is still there: %v", err)
+	}
+}
+
 func TestRunRefusesAServedSocket(t *testing.T) {
 	socket := filepath.Join(shortSocketDir(t), testSocketName)
 	live, err := net.Listen("unix", socket)

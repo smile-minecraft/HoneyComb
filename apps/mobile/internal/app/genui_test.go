@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -59,13 +60,13 @@ func genuiDecisionArtifact(t *testing.T, id, title string, surface protocol.UISu
 }
 
 // genuiStreamEvent wraps a payload into one GenUI stream event.
-func genuiStreamEvent(t *testing.T, kind string, payload any) protocol.Event {
+func genuiStreamEvent(t *testing.T, eventType string, payload any) client.Event {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		t.Fatalf("marshal %s payload: %v", kind, err)
+		t.Fatalf("marshal %s payload: %v", eventType, err)
 	}
-	return protocol.Event{Seq: 1, EventID: "ev_" + kind, Kind: kind, Payload: raw, CreatedAt: genuiTestTime}
+	return client.Event{Seq: 1, Type: eventType, Payload: raw, Timestamp: genuiTestTime}
 }
 
 // TestControllerAppliesGenUISnapshotAndEvents checks that the controller routes
@@ -117,32 +118,35 @@ func TestControllerRejectsInvalidGenUIArtifact(t *testing.T) {
 // is reported to the caller instead of panicking the stream.
 func TestControllerReportsAnUnreadableGenUIPayload(t *testing.T) {
 	controller := NewController(testTheme(t), nil)
-	event := protocol.Event{Seq: 1, EventID: "ev_bad", Kind: string(protocol.GenUIEventArtifactPatched), Payload: []byte(`{"artifactId":"art_one"}`), CreatedAt: genuiTestTime}
+	event := client.Event{Seq: 1, Type: string(protocol.GenUIEventArtifactPatched), Payload: []byte(`{"artifactId":"art_one"}`), Timestamp: genuiTestTime}
 	if err := controller.ApplyEvent(event); err == nil {
 		t.Fatal("ApplyEvent() accepted a patch without a patch body")
 	}
 }
 
-// TestApprovalBadgeCountsTheGenUIDecisionCards checks that a card which waits
-// for a human reaches the Approvals badge, so the operator sees it from any tab.
-func TestApprovalBadgeCountsTheGenUIDecisionCards(t *testing.T) {
+// TestAgentBadgeCountsTheGenUIDecisionCards checks that a card which waits for
+// a human reaches the Agent badge next to the questions the agents asked, so the
+// operator sees it from any tab.
+func TestAgentBadgeCountsTheGenUIDecisionCards(t *testing.T) {
 	controller := NewController(testTheme(t), nil)
-	if err := controller.Approvals().ApplyCards([]protocol.ApprovalCard{
-		testApprovalCard("approval-1", protocol.ApprovalStatusPending, ""),
-	}); err != nil {
-		t.Fatalf("ApplyCards() error = %v", err)
+	controller.Agent().SetSessions([]client.Session{testSession("session-core", "Roses")})
+	if err := controller.Agent().SelectSession("session-core"); err != nil {
+		t.Fatalf("SelectSession() error = %v", err)
+	}
+	if err := controller.Agent().SetState(testState("session-core", client.SessionStatusAwaitingPermission, testQuestion("ask-1"))); err != nil {
+		t.Fatalf("SetState() error = %v", err)
 	}
 	badge := func() int64 {
 		for _, item := range controller.TabItems() {
-			if item.Tab == TabApprovals {
+			if item.Tab == TabAgent {
 				return item.Badge
 			}
 		}
-		t.Fatal("TabApprovals is missing from the tab items")
+		t.Fatal("TabAgent is missing from the tab items")
 		return 0
 	}
 	if got := badge(); got != 1 {
-		t.Fatalf("Approvals badge = %d, want 1", got)
+		t.Fatalf("Agent badge = %d, want 1", got)
 	}
 	snapshot := protocol.GenUISnapshot{
 		BootID: "boot-a", LastSeq: 1,
@@ -155,13 +159,13 @@ func TestApprovalBadgeCountsTheGenUIDecisionCards(t *testing.T) {
 		t.Fatalf("ApplyGenUISnapshot() error = %v", err)
 	}
 	if got := badge(); got != 3 {
-		t.Fatalf("Approvals badge = %d, want 3 (one card and two decisions)", got)
+		t.Fatalf("Agent badge = %d, want 3 (one question and two decisions)", got)
 	}
 	if err := controller.ApplyGenUISnapshot(protocol.GenUISnapshot{BootID: "boot-b", LastSeq: 1}); err != nil {
 		t.Fatalf("ApplyGenUISnapshot(empty) error = %v", err)
 	}
 	if got := badge(); got != 1 {
-		t.Fatalf("Approvals badge = %d after an empty snapshot, want 1", got)
+		t.Fatalf("Agent badge = %d after an empty snapshot, want 1", got)
 	}
 }
 

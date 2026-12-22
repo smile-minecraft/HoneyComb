@@ -129,7 +129,7 @@ func (m *Model) deckView() {
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			ui.Row().Style(s.Height(s.Fill), s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
+			tabRow().Label("Deck tabs").Style(s.Height(s.Fill), s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
 				ui.Dynamic(func() {
 					shell := m.read()
 					active := shell.Deck().Active()
@@ -175,7 +175,7 @@ func (m *Model) deckContentKey() deckKey {
 // long their titles are and however wide the typeface draws them.
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
-	el := ui.Row().Label(tab.Title).Style(
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Style(
 		s.Height(s.Fill), s.Padding(0, 6), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		// A tab shrinks down to its icon and the padding around it, and no
 		// further, so the icon is never painted outside the tab it belongs to.
@@ -223,7 +223,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 		ui.Text("Open a surface").Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 14, 6, 14), s.TextColor(m.tok("textMuted")))
 		for _, entry := range m.shell.Deck().Surfaces().Entries() {
 			id := entry.ID
-			row := ui.Row().Label(entry.Title).Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
+			row := asButton(ui.Row()).Label(entry.Title).Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
 				OnClick(func() {
 					open.Set(false)
 					m.act(func() error {
@@ -248,7 +248,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 			// surface menu offers the release gates surface the demo host
 			// opened, the way a live menu offers the plugin surfaces mounted on
 			// it.
-			row := ui.Row().Label("Open release gates surface").Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
+			row := asButton(ui.Row()).Label("Open release gates surface").Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
 				OnClick(func() {
 					open.Set(false)
 					m.openDemoSurface()
@@ -311,9 +311,11 @@ func (m *Model) filesPane() {
 				ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
 				return
 			}
-			for _, row := range rows {
-				m.fileRow(row, row.Path == selected)
-			}
+			ui.Column().FocusGroup(ui.Vertical).Children(func() {
+				for _, row := range rows {
+					m.fileRow(row, row.Path == selected)
+				}
+			})
 		})
 	})
 	ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
@@ -363,7 +365,7 @@ func (m *Model) filesPane() {
 // fileRow draws one tree row: a click previews, a double click opens.
 func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	path := row.Path
-	el := ui.Row().Label(row.Name).Style(
+	el := asButton(ui.Row()).Label(row.Name).Style(
 		s.Height(26), s.Padding(0, 16, 0, float32(16+row.Depth*14)), s.Gap(6), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected {
@@ -389,6 +391,9 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 		}
 	})
 	m.hoverFill(el, 0)
+	if row.IsDir {
+		el.Expanded(row.Expanded)
+	}
 	el.Children(func() {
 		switch {
 		case row.IsDir && row.Expanded:
@@ -663,7 +668,7 @@ func (m *Model) pullRequestPane() {
 				for _, item := range m.ws.prs {
 					pr := item
 					selected := pr.Number == selectedNum
-					card := ui.Column().Label(fmt.Sprintf("PR #%d %s", pr.Number, pr.Title)).Style(
+					card := asButton(ui.Column()).Current(current(selected)).Label(fmt.Sprintf("PR #%d %s", pr.Number, pr.Title)).Style(
 						s.Padding(10, 12), s.Gap(4), s.Cursor(s.CursorPointer),
 						s.Background(func() s.Color {
 							if selected {
@@ -740,7 +745,7 @@ func (m *Model) linkedItemsPane() {
 			ui.Column().Children(func() {
 				for _, it := range items {
 					item := it
-					row := ui.Row().Label(item.Title).Style(
+					row := asButton(ui.Row()).Label(item.Title).Style(
 						s.Padding(9, 12), s.Gap(8), s.Cursor(s.CursorPointer),
 						s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 					).OnClick(func() {

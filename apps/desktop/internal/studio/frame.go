@@ -103,7 +103,7 @@ func (m *Model) searchButton() {
 	if m.shell.Platform() == app.PlatformMacOS {
 		shortcut = "Cmd K"
 	}
-	button := ui.Row().Label("Command palette  "+shortcut).Style(
+	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(m.openPalette)
 	m.hoverFill(button, 0)
@@ -232,7 +232,7 @@ func (m *Model) usageOpen() bool {
 // usageBar is the part of the card that opens the drawer: the branch, and how
 // full the context is.
 func (m *Model) usageBar() {
-	bar := ui.Column().Label("Toggle usage drawer").Style(
+	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 0, 0, sidebarInset), s.Gap(5),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {

@@ -66,6 +66,9 @@ type Options struct {
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
+	// KeepStarting makes a window that opened without a daemon go on starting
+	// one by itself.
+	KeepStarting bool
 }
 
 // liveState is what a window keeps about its daemon.
@@ -74,8 +77,10 @@ type liveState struct {
 	link     *daemonlink.Link
 	snapshot daemonlink.Snapshot
 	lastSeq  int64
-	cancel   context.CancelFunc
-	started  bool
+	// ctx ends when the window stops following the daemon.
+	ctx     context.Context
+	cancel  context.CancelFunc
+	started bool
 	// genuiStarted guards the GenUI stream, and genuiCancel stops it when the
 	// window closes.
 	genuiStarted bool
@@ -141,6 +146,8 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
+		model.daemon.keepStarting = opts.KeepStarting && opts.StartDaemon != nil
+		model.daemon.busy.Set(model.daemon.keepStarting)
 		if opts.Root != "" {
 			model.setRoot(opts.Root)
 		}
@@ -247,6 +254,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 		}
 	}
 	m.applyProjectData()
+	m.applyAgents(snap)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}
@@ -428,6 +436,12 @@ func (m *Model) sendMessage(text string) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
+		if m.nextAgent().ID == "" {
+			m.restoreDraft(text)
+			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
+			m.openAgentSetup()
+			return
+		}
 		m.createSessionWith(text)
 		return
 	}
@@ -484,7 +498,7 @@ func (m *Model) startLive(c *ui.Context) {
 	}
 	m.live.started = true
 	ctx, cancel := context.WithCancel(context.Background())
-	m.live.cancel = cancel
+	m.live.ctx, m.live.cancel = ctx, cancel
 	link := m.live.link
 	// The GenUI feed follows its own stream on the same link: artifacts,
 	// patches, closes and resolved actions reach the transcript from there.
@@ -492,13 +506,22 @@ func (m *Model) startLive(c *ui.Context) {
 	// A daemon that started again tells its events from the beginning, but not
 	// what changed on its way down, so the window reads everything again.
 	restarted := make(chan struct{}, 1)
+	readAgain := func() {
+		select {
+		case restarted <- struct{}{}:
+		default:
+		}
+	}
+	wasDown := false
 	events := link.SubscribeStream(ctx, daemonlink.StreamOptions{
-		AfterSeq: m.live.lastSeq,
-		OnCursorReset: func(daemonlink.EventCursorReset) {
-			select {
-			case restarted <- struct{}{}:
-			default:
+		AfterSeq:      m.live.lastSeq,
+		OnCursorReset: func(daemonlink.EventCursorReset) { readAgain() },
+		OnConnected: func(up bool) {
+			if up && wasDown {
+				readAgain()
 			}
+			wasDown = !up
+			c.Post(func() { m.noteConnection(ctx, up) })
 		},
 	})
 	go func() {
@@ -696,12 +719,7 @@ func (m *Model) syncThemeToDaemon() {
 
 // Close stops following the daemon and closes the terminal.
 func (m *Model) Close() {
-	if m.live.genuiCancel != nil {
-		m.live.genuiCancel()
-	}
-	if m.live.cancel != nil {
-		m.live.cancel()
-	}
+	m.StopFollowing()
 	m.closeTerminal()
 	if m.live.link != nil {
 		_ = m.live.link.Close()

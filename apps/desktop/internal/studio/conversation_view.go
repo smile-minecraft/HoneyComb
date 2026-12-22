@@ -37,7 +37,7 @@ const (
 	conversationStepIcon      = 14
 	conversationStepGap       = 8
 	conversationComposerInset = 16
-	conversationComposerField = 46
+	conversationComposerField = 78
 	// conversationComposerLines is how far the composer grows before it
 	// scrolls.
 	conversationComposerLines = 8
@@ -535,7 +535,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	groupID := group.ID
 	statusToken := conversationGroupToken(group.Status)
 	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
-		capsule := ui.Row().Label(stage.CapsuleLabel(group)).Style(
+		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(stage.CapsuleLabel(group)).Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
@@ -705,18 +705,25 @@ func (m *Model) conversationComposerView() {
 		if strings.TrimSpace(draft.Peek()) == "" {
 			return
 		}
-		m.act(func() error {
-			outcome, err := m.shell.KeyStage(stage.KeyEnter)
-			m.echoSent(outcome)
+		var outcome stage.Outcome
+		m.act(func() (err error) {
+			outcome, err = m.shell.KeyStage(stage.KeyEnter)
 			return err
 		})
+		// The field is empty before the message goes out, so that a message
+		// which can not be sent comes back into it.
 		draft.Set("")
+		m.act(func() error {
+			m.echoSent(outcome)
+			return nil
+		})
+		m.composerFocus.Set(true)
 	}
 	ui.Row().Label("Conversation composer").Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
 	).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(6, 6, 6, 14), s.Gap(8), s.Radius(cornerControl), s.Align(s.End),
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(8, 8, 6, 14), s.Gap(2), s.Radius(cornerControl),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
 			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)
@@ -729,22 +736,30 @@ func (m *Model) conversationComposerView() {
 				submit()
 				return true
 			})
-			area.Label("Message composer").Style(
-				m.uiText(14), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(6, 0), s.TextColor(m.tok("textPrimary")),
+			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
+				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
-			send := m.iconButton("send", "Send message", func() bool { return strings.TrimSpace(draft.Get()) != "" }, submit)
-			send.Style(s.Background(func() s.Color {
-				if strings.TrimSpace(draft.Get()) != "" {
-					return m.pal.Get().Honey.Alpha(0.22)
-				}
-				return s.Transparent
-			}))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Dynamic(func() {
+					m.read()
+					m.agentPicker()
+				})
+				ui.Spacer()
+				send := m.iconButton("send", "Send message", func() bool { return strings.TrimSpace(draft.Get()) != "" }, submit)
+				send.Style(s.Background(func() s.Color {
+					if strings.TrimSpace(draft.Get()) != "" {
+						return m.pal.Get().Honey.Alpha(0.22)
+					}
+					return s.Transparent
+				}))
+			})
 		})
 	})
 }
 
 // composerPlaceholder says where a message goes.
 func (m *Model) composerPlaceholder() string {
+	m.read()
 	if m.shell.Sidebar().SelectedID() == "" {
 		return "Describe what you want changed"
 	}

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -70,6 +69,8 @@ const (
 	MethodACPRegistrySearch = "acp.registry.search"
 	// MethodACPRegister registers one custom ACP agent.
 	MethodACPRegister = "acp.register"
+	// MethodACPInstall installs the connector of an agent the user has.
+	MethodACPInstall = "acp.install"
 	// MethodACPRemove removes one custom ACP agent.
 	MethodACPRemove = "acp.remove"
 	// MethodSubscriptionsList returns every stored subscription plan with its
@@ -262,6 +263,17 @@ type ACPAgentInfo struct {
 	Args []string `json:"args,omitempty"`
 	// InstallHint describes how to install the agent CLI.
 	InstallHint string `json:"installHint,omitempty"`
+	// NeedsConnector reports that Command is a separate program which speaks ACP
+	// for the agent. Installed is about that program.
+	NeedsConnector bool `json:"needsConnector,omitempty"`
+	// AgentFound reports whether the agent behind the connector is installed.
+	AgentFound bool `json:"agentFound,omitempty"`
+	// AgentHint is the command that installs the agent behind the connector.
+	AgentHint string `json:"agentHint,omitempty"`
+	// Installing reports that acp.install is at work on the connector.
+	Installing bool `json:"installing,omitempty"`
+	// InstallError says why the last acp.install failed.
+	InstallError string `json:"installError,omitempty"`
 	// Homepage is the project URL.
 	Homepage string `json:"homepage,omitempty"`
 	// Tags are the keywords the agent matches in a registry search.
@@ -601,8 +613,8 @@ func (b *rpcBase) CredentialsStatus(ctx context.Context) (CredentialStoreStatus,
 }
 
 // Projects returns every registered project.
-func (b *rpcBase) Projects(ctx context.Context) ([]engine.Project, error) {
-	var out []engine.Project
+func (b *rpcBase) Projects(ctx context.Context) ([]Project, error) {
+	var out []Project
 	return out, b.callInto(ctx, MethodProjectList, nil, &out)
 }
 

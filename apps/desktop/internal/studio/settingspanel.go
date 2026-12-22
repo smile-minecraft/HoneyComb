@@ -2,6 +2,7 @@ package studio
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -58,7 +59,7 @@ const settingsInset = 16
 // open page, and the plugin and data source rows the background page shows.
 func (m *Model) settingsView() {
 	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
-		ui.Column().Label("Settings").Style(
+		m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
 			s.Position(s.Absolute), s.Left(8), s.Bottom(app.UsageHandleHeight+8), s.Width(600), s.Height(592), s.MaxHeight(s.Percent(88)),
 			s.Padding(14, 0), s.Gap(10), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
@@ -93,7 +94,7 @@ func (m *Model) settingsView() {
 
 // settingsTabRow draws the page tabs, wrapping the row across the panel width.
 func (m *Model) settingsTabRow() {
-	ui.Row().Label("Settings tabs").Style(
+	tabRow().Label("Settings tabs").Style(
 		s.Gap(16), s.NoShrink(true), s.Wrap(true), s.Padding(0, settingsInset),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
@@ -172,7 +173,7 @@ func (m *Model) settingsAppearancePage() {
 	})
 	m.settingsHeading("Colour theme")
 	ui.Dynamic(func() {
-		ui.Column().Children(func() {
+		ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Colour themes").Children(func() {
 			for _, option := range m.read().Settings().Themes() {
 				m.themeRow(option)
 			}
@@ -468,7 +469,7 @@ func (m *Model) modelsSection() {
 		m.settingsHint("No models discovered yet. Save a subscription or an API key and discover its models.")
 		return
 	}
-	ui.Column().Style(s.Gap(4)).Children(func() {
+	ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Models").Style(s.Gap(4)).Children(func() {
 		for _, model := range models {
 			id := model.ID
 			if id == "" {
@@ -479,7 +480,7 @@ func (m *Model) modelsSection() {
 			if model.PlanName != "" {
 				subtitle += "  ·  " + model.PlanName
 			}
-			row := ui.Row().Label("Model "+id).Style(
+			row := asChoice(ui.Row(), m.registry.workbee.Peek() == id).Label("Model "+id).Style(
 				s.Padding(6, settingsInset), s.Margin(0, -settingsInset), s.Gap(8), s.Cursor(s.CursorPointer),
 				s.Background(func() s.Color {
 					if m.registry.workbee.Get() == id {
@@ -564,7 +565,6 @@ func (m *Model) settingsAgentsPage() {
 	})
 	m.settingsHeading("ACP agents")
 	m.settingsCard("Agent inventory", func() {
-		m.authPolicyLegend()
 		ui.Dynamic(func() { m.agentRows() })
 	})
 	m.settingsHeading("ACP registry")
@@ -602,29 +602,17 @@ func (m *Model) settingsAgentsPage() {
 	})
 }
 
-// agentRows draws the agent inventory: the mainstream agents plus every agent
-// the daemon reported.
+// agentRows draws every agent the daemon knows.
 func (m *Model) agentRows() {
-	agents := m.agentInventory()
+	agents := slices.Clone(m.registry.agents.Get())
 	if len(agents) == 0 {
-		m.settingsHint("No ACP agent is available yet.")
+		m.settingsHint("The agents show here once the background service runs.")
 		return
 	}
-	ui.Column().Style(s.Gap(4)).Children(func() {
+	m.sortAgents(agents)
+	ui.Column().Children(func() {
 		for _, agent := range agents {
-			id := agent.ID
-			ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(agent.Title()).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-					if agent.Description != "" {
-						ui.Text(agent.Description).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-					}
-				})
-				m.agentBadge(agent)
-				if agent.Source == "custom" {
-					m.textButton("Remove", func() bool { return false }, func() { m.removeCustomAgent(id) }).Label("Remove the " + id + " agent")
-				}
-			})
+			m.agentRow(agent)
 		}
 	})
 }
@@ -669,6 +657,16 @@ func (m *Model) registryResults() {
 // settingsBackgroundPage holds the background running switch, the plugins and
 // the data source row.
 func (m *Model) settingsBackgroundPage() {
+	m.settingsHeading("Background service")
+	m.settingsCard("Service", func() {
+		ui.Dynamic(func() {
+			m.read()
+			m.serviceRow("")
+			if dir := strings.TrimSpace(m.DataDir()); dir != "" {
+				ui.Text("Data directory: "+dir).Style(m.monoText(), s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
+			}
+		})
+	})
 	m.settingsHeading("Background running")
 	m.settingsCard("Menu bar presence", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -684,6 +682,7 @@ func (m *Model) settingsBackgroundPage() {
 			}).Label("Toggle background running")
 		})
 	})
+	m.updatesSection()
 	m.settingsHeading("Plugins")
 	ui.Dynamic(func() {
 		m.read()
@@ -715,6 +714,4 @@ func (m *Model) settingsBackgroundPage() {
 	m.settingsCard("CC Switch", func() {
 		ui.Dynamic(func() { m.ccswitchSection() })
 	})
-	m.settingsHeading("Data source")
-	ui.Text(m.ModeDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 }

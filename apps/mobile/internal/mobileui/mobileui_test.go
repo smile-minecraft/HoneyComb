@@ -1,15 +1,18 @@
 package mobileui
 
 import (
+	"errors"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
-	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/session"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 func TestNewModelRequiresController(t *testing.T) {
@@ -31,8 +34,9 @@ func TestTabBarSwitchesThroughController(t *testing.T) {
 	h.wantText("Companion rollout")
 	h.wantNoText("No bots yet")
 
-	h.selectTab(app.TabApprovals)
-	h.wantText("Nothing to approve")
+	h.selectTab(app.TabAgent)
+	h.wantText(AgentEmptyTitle)
+	h.wantText(AgentEmptyDetail)
 
 	h.selectTab(app.TabUsage)
 	h.wantText("Claude Max")
@@ -56,20 +60,29 @@ func TestTabBarSwitchesThroughController(t *testing.T) {
 
 func TestTabBarShowsControllerBadges(t *testing.T) {
 	h := newHarness(t)
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", ""))
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-2", "Merge usage meters", ""))
+	h.applyAgent(testSessions()...)
+	h.selectAgent("session-core", testSessionState("session-core"))
 	items := h.ctl.TabItems()
-	if items[2].Badge != 2 {
-		t.Fatalf("approvals badge = %d, want 2", items[2].Badge)
+	if items[2].Badge != 1 {
+		t.Fatalf("agent badge = %d, want 1", items[2].Badge)
 	}
-	h.wantText("2")
-	h.selectTab(app.TabApprovals)
-	h.click("Approve Merge companion shell")
-	if got := h.ctl.TabItems()[2].Badge; got != 1 {
-		t.Fatalf("approvals badge after approving = %d, want 1", got)
+	h.wantText("1")
+	h.selectTab(app.TabAgent)
+	h.afterAnswer = func(req app.AnswerRequest) {
+		state := testSessionState("session-core")
+		state.Permissions = nil
+		state.Status = client.SessionStatusRunning
+		if err := h.ctl.Agent().SetState(state); err != nil {
+			h.t.Errorf("SetState: %v", err)
+		}
+		h.model.Changed()
 	}
-	if !h.tt.HasExactText("1") {
-		t.Fatalf("tab bar badge did not drop to 1; texts %q", h.tt.Texts())
+	h.click("Answer Run the test suite? with Allow this time")
+	if got := h.ctl.TabItems()[2].Badge; got != 0 {
+		t.Fatalf("agent badge after answering = %d, want 0", got)
+	}
+	if h.tt.HasExactText("1") {
+		t.Fatalf("tab bar badge did not drop; texts %q", h.tt.Texts())
 	}
 }
 
@@ -89,147 +102,149 @@ func TestBotsListSelectsThroughController(t *testing.T) {
 	}
 }
 
-func TestApprovalCardsApproveAndReject(t *testing.T) {
+func TestAgentTabListsSessionsAndSelects(t *testing.T) {
 	h := newHarness(t)
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", ""))
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-2", "Merge usage meters", ""))
-	h.selectTab(app.TabApprovals)
-	h.wantText("2 pending")
-	h.wantText("Merge companion shell")
-	h.wantText("Merge usage meters")
+	h.applyAgent(testSessions()...)
+	h.selectTab(app.TabAgent)
+	h.wantText("Core refactor")
+	h.wantText("Docs pass")
+	h.wantText("opencode / Running")
+	h.wantText("agy-1 / Idle")
+	h.wantText(AgentNoSelectionHint)
 
-	h.click("Approve Merge companion shell")
-	if got := h.ctl.Approvals().Pending(); got != 1 {
-		t.Fatalf("pending after approve = %d, want 1", got)
-	}
-	h.wantNoText("Merge companion shell")
-	h.wantText("1 pending")
-
-	h.click("Reject Merge usage meters")
-	if got := h.ctl.Approvals().Pending(); got != 0 {
-		t.Fatalf("pending after reject = %d, want 0", got)
-	}
-	h.wantText("Nothing to approve")
-
-	want := []app.ApprovalDecision{
-		{CardID: "approval-1", Action: app.ApprovalApprove},
-		{CardID: "approval-2", Action: app.ApprovalReject},
-	}
-	if got := h.ctl.Approvals().Decisions(); !equalDecisions(got, want) {
-		t.Fatalf("controller decisions = %+v, want %+v", got, want)
-	}
-	if !equalDecisions(h.decisions, want) {
-		t.Fatalf("hook decisions = %+v, want %+v", h.decisions, want)
-	}
-}
-
-func TestApprovalSwipeActionsResolveCards(t *testing.T) {
-	h := newHarness(t)
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", ""))
-	h.selectTab(app.TabApprovals)
-	card, ok := h.tt.Find("Approval Merge companion shell")
-	if !ok {
-		t.Fatalf("approval card not found; texts %q", h.tt.Texts())
-	}
-	rejects := func() int {
-		n := 0
-		for _, text := range h.tt.Texts() {
-			if text == "Reject" {
-				n++
-			}
+	h.afterSelect = func(id string) {
+		if err := h.ctl.Agent().SelectSession(id); err != nil {
+			t.Errorf("SelectSession %s: %v", id, err)
+			return
 		}
-		return n
+		h.ctl.Agent().SetMessages(id, testSessionMessages(id))
+		if err := h.ctl.Agent().SetState(testSessionState(id)); err != nil {
+			t.Errorf("SetState %s: %v", id, err)
+		}
 	}
-	if got := rejects(); got != 1 {
-		t.Fatalf("at rest the card shows %d Reject texts, want only its button", got)
+	h.click("Session Core refactor")
+	if len(h.selected) != 1 || h.selected[0] != "session-core" {
+		t.Fatalf("host received select %q, want session-core", h.selected)
 	}
-	from := ui.Point{X: card.X + card.W - 20, Y: card.Y + card.H/2}
-	h.tt.FingerDown(from)
-	for i := 1; i <= 8; i++ {
-		h.tt.FingerMove(ui.Point{X: from.X - float32(i)*25, Y: from.Y})
-	}
-	h.tt.FingerUp(ui.Point{X: from.X - 200, Y: from.Y})
-	h.tt.Advance(time.Second)
-	if got := rejects(); got != 2 {
-		t.Fatalf("after the swipe the card shows %d Reject texts, want the revealed action too", got)
-	}
-	if got := h.ctl.Approvals().Pending(); got != 1 {
-		t.Fatalf("the swipe alone resolved the card: pending %d", got)
-	}
-	// Tap the revealed action at the trailing edge, where the finger lifted.
-	tap := ui.Point{X: card.X + card.W - 30, Y: card.Y + card.H/2}
-	h.tt.FingerDown(tap)
-	h.tt.FingerUp(tap)
-	h.tt.Advance(time.Second)
-	if got := h.ctl.Approvals().Decisions(); len(got) != 1 || got[0].Action != app.ApprovalReject {
-		t.Fatalf("decisions after swipe reject = %+v", got)
-	}
-	h.wantText("Nothing to approve")
+	h.wantNoText(AgentNoSelectionHint)
+	h.wantText("OpenCode")
+	h.wantText("Waiting for you")
+	h.wantText("Update the mobile UI")
+	h.wantText("Draft")
+	h.wantText("I will start with the tab bar.")
+	h.wantText("Run the mobile tests please.")
+	h.wantText("The mobile suite is green.")
+	h.wantText("Operator")
 }
 
-func TestDiffSheetShowsDownloadedPatch(t *testing.T) {
+func TestAgentQuestionAnswerSendsChoiceIDs(t *testing.T) {
 	h := newHarness(t)
-	h.diffs.text = testPatch
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", "https://broker.example/diff/1"))
-	h.selectTab(app.TabApprovals)
-
-	h.click("View diff Merge companion shell")
-	if sheet := h.ctl.Approvals().Sheet(); !sheet.Open || sheet.CardID != "approval-1" {
-		t.Fatalf("controller sheet = %+v", sheet)
+	h.applyAgent(testSessions()...)
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.selectTab(app.TabAgent)
+	h.wantText(AgentQuestionsHeading)
+	h.wantText("Run the test suite?")
+	h.wantText("The agent wants to run go test in the workspace.")
+	h.wantText("Allow this time")
+	h.wantText("Allow for this session")
+	h.wantText("No thanks")
+	// The phone renders the agent's own choices; it invents no approve or
+	// reject of its own.
+	if _, ok := h.tt.Find("Approve"); ok {
+		t.Fatal("question card shows an invented Approve control")
 	}
-	if len(h.diffs.asked) != 1 || h.diffs.asked[0] != "https://broker.example/diff/1" {
-		t.Fatalf("diff source asked for %q", h.diffs.asked)
+	if _, ok := h.tt.Find("Reject"); ok {
+		t.Fatal("question card shows an invented Reject control")
 	}
-	h.wantText("apps/mobile/main.go")
-	h.wantText("README.md")
-	h.wantText("+2")
-	h.wantText("-1")
-	if _, ok := h.tt.Find("Diff of apps/mobile/main.go"); !ok {
-		t.Fatalf("diff viewer not shown; texts %q", h.tt.Texts())
+	h.click("Answer Run the test suite? with Allow for this session")
+	want := app.AnswerRequest{
+		SessionID:    "session-core",
+		PermissionID: "perm-run-tests",
+		ChoiceID:     "choice-allow-session",
 	}
-
-	h.click("Close diff")
-	if h.ctl.Approvals().Sheet().Open {
-		t.Fatal("closing the sheet left the controller sheet open")
-	}
-	h.wantNoText("apps/mobile/main.go")
-
-	// A broker update that resolves the card closes the open sheet.
-	h.click("View diff Merge companion shell")
-	h.wantText("README.md")
-	resolved := testApprovalCard("approval-1", "Merge companion shell", "https://broker.example/diff/1")
-	resolved.Status = protocol.ApprovalStatusApproved
-	resolvedAt := testTime.Add(time.Minute)
-	resolved.ResolvedAt = &resolvedAt
-	h.apply(app.KindApprovalUpdated, resolved)
-	h.tt.Advance(time.Second)
-	if h.ctl.Approvals().Sheet().Open {
-		t.Fatal("controller kept the sheet of a resolved card")
-	}
-	h.wantNoText("README.md")
-	h.wantText("Nothing to approve")
-}
-
-func TestDiffSheetReportsDownloadFailure(t *testing.T) {
-	h := newHarness(t)
-	h.diffs.err = errDiffUnavailable
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", "https://broker.example/diff/1"))
-	h.selectTab(app.TabApprovals)
-	h.click("View diff Merge companion shell")
-	h.wantText("Could not load the diff: broker answered 503")
-	h.click("Close diff")
-	if h.ctl.Approvals().Sheet().Open {
-		t.Fatal("sheet stayed open")
+	if len(h.answered) != 1 || h.answered[0] != want {
+		t.Fatalf("host received answers %+v, want [%+v]", h.answered, want)
 	}
 }
 
-func TestDiffButtonHiddenWithoutDiffLink(t *testing.T) {
+func TestAgentStopButtonOnlyWorksWhileRunning(t *testing.T) {
 	h := newHarness(t)
-	h.apply(app.KindApprovalUpdated, testApprovalCard("approval-1", "Merge companion shell", ""))
-	h.selectTab(app.TabApprovals)
-	if _, ok := h.tt.Find("View diff Merge companion shell"); ok {
-		t.Fatal("a card without a diff link offers a diff")
+	h.applyAgent(testSessions()...)
+	running := testSessionState("session-core")
+	running.Status = client.SessionStatusRunning
+	running.Permissions = nil
+	h.selectAgent("session-core", running)
+	h.selectTab(app.TabAgent)
+
+	if _, ok := h.tt.Find(AgentStopActionLabel); !ok {
+		t.Fatalf("running agent shows no stop button; texts %q", h.tt.Texts())
 	}
+	h.afterStop = func(req app.StopRequest) {
+		idle := running
+		idle.Status = client.SessionStatusIdle
+		if err := h.ctl.Agent().SetState(idle); err != nil {
+			h.t.Errorf("SetState: %v", err)
+		}
+		h.model.Changed()
+	}
+	h.click(AgentStopActionLabel)
+	want := app.StopRequest{SessionID: "session-core"}
+	if len(h.stopped) != 1 || h.stopped[0] != want {
+		t.Fatalf("host received stops %+v, want [%+v]", h.stopped, want)
+	}
+	h.wantText("Idle")
+
+	// Once the agent rests the button is still shown, but disabled, and a tap
+	// sends nothing.
+	h.stopped = nil
+	h.click(AgentStopActionLabel)
+	if len(h.stopped) != 0 {
+		t.Fatalf("a disabled stop button sent %+v", h.stopped)
+	}
+}
+
+func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
+	h := newHarness(t)
+	h.applyAgent(testSessions()...)
+	failed := testSessionState("session-core")
+	failed.Status = client.SessionStatusFailed
+	failed.Permissions = nil
+	failed.Error = "the agent process exited"
+	h.selectAgent("session-core", failed)
+	h.selectTab(app.TabAgent)
+	h.wantText("Failed")
+	h.wantText("the agent process exited")
+
+	// An answer the agent is no longer waiting on shows its own line.
+	h.ctl.Agent().SetState(func() client.SessionState {
+		state := testSessionState("session-core")
+		return state
+	}())
+	h.model.Changed()
+	h.tt.Frame()
+	h.answerErr = app.ErrNoQuestion
+	h.click("Answer Run the test suite? with Allow this time")
+	h.wantText(AgentNoQuestionNotice)
+
+	// A stop failure keeps the internal error text off the screen.
+	running := testSessionState("session-core")
+	running.Status = client.SessionStatusRunning
+	running.Permissions = nil
+	if err := h.ctl.Agent().SetState(running); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	h.stopErr = errors.New("dial tcp 10.0.0.1:7727: connection refused")
+	h.click(AgentStopActionLabel)
+	h.wantText(AgentStopFailedNotice)
+	h.wantNoText("dial tcp 10.0.0.1:7727: connection refused")
+
+	// A session that could not be opened says so without the host error.
+	h.selectErr = errors.New("rpc error 503: broker unavailable")
+	h.click("Session Docs pass")
+	h.wantText(AgentSelectFailedNotice)
+	h.wantNoText("rpc error 503: broker unavailable")
 }
 
 func TestKillSwitchConfirmAndCancel(t *testing.T) {
@@ -391,13 +406,17 @@ func TestThemeAppliesToTheWindow(t *testing.T) {
 
 func TestChangedFromAnotherGoroutineRefreshesView(t *testing.T) {
 	h := newHarness(t)
-	h.selectTab(app.TabApprovals)
+	h.selectTab(app.TabAgent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		card := testApprovalCard("approval-9", "Merge from the stream", "")
-		if err := h.ctl.Approvals().Upsert(card); err != nil {
-			t.Errorf("Upsert: %v", err)
+		h.ctl.Agent().SetSessions(testSessions())
+		if err := h.ctl.Agent().SelectSession("session-core"); err != nil {
+			t.Errorf("SelectSession: %v", err)
+		}
+		h.ctl.Agent().SetMessages("session-core", testSessionMessages("session-core"))
+		if err := h.ctl.Agent().SetState(testSessionState("session-core")); err != nil {
+			t.Errorf("SetState: %v", err)
 		}
 		h.model.Changed()
 		h.model.SetLink(LinkState{Label: "Connected", Online: true})
@@ -405,7 +424,8 @@ func TestChangedFromAnotherGoroutineRefreshesView(t *testing.T) {
 	}()
 	<-done
 	h.tt.Frame()
-	h.wantText("Merge from the stream")
+	h.wantText("Core refactor")
+	h.wantText("The mobile suite is green.")
 	h.wantText("Connected")
 	h.wantText("stream resumed")
 	h.click("Dismiss")
@@ -474,34 +494,16 @@ func assertPixel(t *testing.T, tt *ui.Tester, x, y int, want color.RGBA) {
 	}
 }
 
-// equalDecisions compares two decision lists.
-func equalDecisions(a, b []app.ApprovalDecision) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func TestPairingSheetHandsCredentialsToHost(t *testing.T) {
+// pairingView builds a phone sized view whose host pairing callback records
+// the requests and fails with fail.
+func pairingView(t *testing.T, connect func(PairRequest) error) (*Model, *ui.Tester) {
+	t.Helper()
 	theme, err := DefaultTheme()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctl := app.NewController(theme, nil)
-	var got []PairRequest
-	fail := true
-	model, err := NewModel(ctl, Options{Connect: func(req PairRequest) error {
-		got = append(got, req)
-		if fail {
-			return errDiffUnavailable
-		}
-		return nil
-	}})
+	model, err := NewModel(ctl, Options{Connect: connect})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,41 +513,125 @@ func TestPairingSheetHandsCredentialsToHost(t *testing.T) {
 		t.Fatalf("pair button: %v (texts %q)", err, tt.Texts())
 	}
 	tt.Advance(time.Second)
-	fill := func(label, text string) {
-		t.Helper()
-		if err := tt.Focus(label + " field"); err != nil {
-			t.Fatalf("focus %q: %v (texts %q)", label, err, tt.Texts())
-		}
-		tt.Type(text)
+	return model, tt
+}
+
+// fillPairingField focuses one field of the pairing sheet and types text into
+// it.
+func fillPairingField(t *testing.T, tt *ui.Tester, label, text string) {
+	t.Helper()
+	if err := tt.Focus(label + " field"); err != nil {
+		t.Fatalf("focus %q: %v (texts %q)", label, err, tt.Texts())
 	}
-	fill("Broker address", "wss://hive.example.ts.net/companion/events")
-	fill("Pairing session", "pair-1")
-	fill("Pairing code", "secret-1")
-	if err := tt.Click("Connect"); err != nil {
+	tt.Type(text)
+}
+
+// textsContain reports whether any shown text contains want.
+func textsContain(tt *ui.Tester, want string) bool {
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestPairingValidatesInputLocally(t *testing.T) {
+	const pairingCode = "pair-code-4f21"
+	cases := []struct {
+		name     string
+		endpoint string
+		code     string
+		device   string
+		want     string
+	}{
+		{name: "missing endpoint", code: pairingCode, device: "My Phone", want: PairMissingEndpointNotice},
+		{name: "insecure endpoint", endpoint: "http://broker.example", code: pairingCode, device: "My Phone", want: PairInsecureAddressNotice},
+		{name: "invalid endpoint", endpoint: "mailto:broker@example", code: pairingCode, device: "My Phone", want: PairInvalidAddressNotice},
+		{name: "missing code", endpoint: "https://broker.example", device: "My Phone", want: PairMissingCodeNotice},
+		{name: "missing device", endpoint: "https://broker.example", code: pairingCode, want: PairMissingDeviceNotice},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			model, tt := pairingView(t, func(req PairRequest) error {
+				calls++
+				return nil
+			})
+			if tc.endpoint != "" {
+				fillPairingField(t, tt, PairEndpointLabel, tc.endpoint)
+			}
+			if tc.code != "" {
+				fillPairingField(t, tt, PairCodeLabel, tc.code)
+			}
+			if tc.device != "" {
+				fillPairingField(t, tt, PairDeviceLabel, tc.device)
+			}
+			if err := tt.Click("Connect to broker"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if calls != 0 {
+				t.Fatalf("host was asked to pair despite %s", tc.name)
+			}
+			if !tt.HasText(tc.want) {
+				t.Fatalf("error %q not shown; texts %q", tc.want, tt.Texts())
+			}
+			if model.pair.code.Peek() != "" {
+				t.Fatal("the pairing code stayed in its field")
+			}
+			if textsContain(tt, pairingCode) {
+				t.Fatalf("the pairing code is shown on screen; texts %q", tt.Texts())
+			}
+		})
+	}
+}
+
+func TestPairingSheetHandsCredentialsToHost(t *testing.T) {
+	var got []PairRequest
+	fail := true
+	model, tt := pairingView(t, func(req PairRequest) error {
+		got = append(got, req)
+		if fail {
+			return session.ErrNeedsPairing
+		}
+		return nil
+	})
+	fillPairingField(t, tt, PairEndpointLabel, "wss://hive.example.ts.net/companion/events")
+	fillPairingField(t, tt, PairCodeLabel, "pair-code-4f21")
+	fillPairingField(t, tt, PairDeviceLabel, "My Phone")
+	if err := tt.Click("Connect to broker"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	want := PairRequest{Endpoint: "wss://hive.example.ts.net/companion/events", SessionID: "pair-1", Secret: "secret-1"}
+	want := PairRequest{
+		Endpoint:   "wss://hive.example.ts.net/companion/events",
+		Code:       "pair-code-4f21",
+		DeviceName: "My Phone",
+	}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("host received %+v, want %+v", got, want)
 	}
-	if !tt.HasText("broker answered 503") {
-		t.Fatalf("pairing error not shown; texts %q", tt.Texts())
+	if !tt.HasText(PairNeedsPairingNotice) {
+		t.Fatalf("pairing refusal not shown; texts %q", tt.Texts())
 	}
-	if model.pair.secret.Peek() != "" {
+	if model.pair.code.Peek() != "" {
 		t.Fatal("the pairing code stayed in its field after a connect attempt")
+	}
+	if textsContain(tt, "pair-code-4f21") {
+		t.Fatalf("the pairing code is shown on screen; texts %q", tt.Texts())
 	}
 
 	fail = false
-	fill("Pairing code", "secret-2")
-	if err := tt.Click("Connect"); err != nil {
+	fillPairingField(t, tt, PairCodeLabel, "secret-2")
+	if err := tt.Click("Connect to broker"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if len(got) != 2 || got[1].Secret != "secret-2" {
+	if len(got) != 2 || got[1].Code != "secret-2" || got[1].Endpoint != want.Endpoint || got[1].DeviceName != want.DeviceName {
 		t.Fatalf("second attempt = %+v", got)
 	}
-	if model.pair.open.Peek() || tt.HasText("Pair with honeycombd") {
+	if model.pair.open.Peek() || tt.HasText(PairSheetTitle) {
 		t.Fatal("a successful pairing left the sheet open")
 	}
 
@@ -554,6 +640,30 @@ func TestPairingSheetHandsCredentialsToHost(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Pair with broker"); ok {
 		t.Fatal("the pair button shows while connected")
+	}
+}
+
+func TestPairingSheetShowsFallbackForHostFailure(t *testing.T) {
+	calls := 0
+	_, tt := pairingView(t, func(req PairRequest) error {
+		calls++
+		return errors.New("rpc error 500: broker failed with secret pair-code-4f21")
+	})
+	fillPairingField(t, tt, PairEndpointLabel, "https://broker.example")
+	fillPairingField(t, tt, PairCodeLabel, "pair-code-4f21")
+	fillPairingField(t, tt, PairDeviceLabel, "My Phone")
+	if err := tt.Click("Connect to broker"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if calls != 1 {
+		t.Fatalf("host calls = %d, want 1", calls)
+	}
+	if !tt.HasText(PairFailedNotice) {
+		t.Fatalf("fallback pairing error not shown; texts %q", tt.Texts())
+	}
+	if textsContain(tt, "broker failed") || textsContain(tt, "pair-code-4f21") {
+		t.Fatalf("host error text reached the screen; texts %q", tt.Texts())
 	}
 }
 

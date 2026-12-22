@@ -58,7 +58,7 @@ func (m *Model) acceptSpotWidgetFirst() bool {
 // parameter card of the artifact over the stage.
 func (m *Model) spotWidgetRow(artifact protocol.UIArtifact, active bool) {
 	artifactID := artifact.ID
-	row := ui.Row().Label("Spot widget: "+artifact.Title).Style(
+	row := asButton(ui.Row()).Label("Spot widget: "+artifact.Title).Style(
 		s.Height(34), s.Padding(0, 16), s.Gap(10), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {

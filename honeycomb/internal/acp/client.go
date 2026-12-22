@@ -48,6 +48,7 @@ const (
 	defaultEventBuffer     = 64
 	defaultCloseTimeout    = 5 * time.Second
 	defaultStderrTailBytes = 4096
+	processWaitDelay       = 3 * time.Second
 	clientInfoName         = "honeycomb"
 	// stderrSnippetBytes bounds the provider stderr tail quoted in errors.
 	stderrSnippetBytes = 512
@@ -114,6 +115,8 @@ type processTransport struct {
 	stdout io.ReadCloser
 	cmd    *exec.Cmd
 
+	killOnce sync.Once
+	killErr  error
 	waitOnce sync.Once
 	waitErr  error
 }
@@ -129,20 +132,33 @@ func (t *processTransport) Close() error {
 		}
 	}
 	if t.cmd != nil && t.cmd.Process != nil {
-		if err := t.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := t.kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			errs = append(errs, fmt.Errorf("killing provider process: %w", err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
+// kill ends the provider and what it started. It does so once, and not after
+// the provider was reaped: its id may belong to another process by then.
+func (t *processTransport) kill() error {
+	t.killOnce.Do(func() { t.killErr = killGroup(t.cmd.Process) })
+	return t.killErr
+}
+
 // wait reaps the provider process and is idempotent, because both the read loop
-// and shutdown may need its exit status.
+// and shutdown may need its exit status. A provider that ends by itself may
+// leave children behind, which are of no use without it.
 func (t *processTransport) wait() error {
 	if t.cmd == nil {
 		return nil
 	}
-	t.waitOnce.Do(func() { t.waitErr = t.cmd.Wait() })
+	t.waitOnce.Do(func() {
+		if err := t.cmd.Wait(); !errors.Is(err, exec.ErrWaitDelay) {
+			t.waitErr = err
+		}
+		t.killOnce.Do(func() { killOrphans(t.cmd.Process) })
+	})
 	return t.waitErr
 }
 
@@ -401,6 +417,9 @@ func Start(ctx context.Context, caps ProviderCapabilities, profile AgentProfile,
 	cmd := exec.CommandContext(ctx, caps.Command, caps.Args...)
 	cmd.Dir = profile.WorkingDir
 	cmd.Env = client.processEnv()
+	ownGroup(cmd)
+	// A child that keeps stderr open must not hold up the end of the provider.
+	cmd.WaitDelay = processWaitDelay
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		client.releaseIsolation()
@@ -412,11 +431,13 @@ func Start(ctx context.Context, caps ProviderCapabilities, profile AgentProfile,
 		return nil, fmt.Errorf("%w: opening provider stdout: %w", ErrTransport, err)
 	}
 	cmd.Stderr = client.stderr
+	transport := &processTransport{stdin: stdin, stdout: stdout, cmd: cmd}
+	cmd.Cancel = transport.kill
 	if err := cmd.Start(); err != nil {
 		client.releaseIsolation()
 		return nil, fmt.Errorf("%w: starting provider %q: %w", ErrTransport, caps.ID, err)
 	}
-	client.transport = &processTransport{stdin: stdin, stdout: stdout, cmd: cmd}
+	client.transport = transport
 	client.encoder = json.NewEncoder(client.transport)
 	client.start()
 	return client, nil

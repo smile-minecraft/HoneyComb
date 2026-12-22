@@ -31,6 +31,7 @@ import (
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
@@ -45,6 +46,8 @@ var (
 // Config configures one honeycombd daemon. Every zero value selects a
 // documented default inside the data directory.
 type Config struct {
+	// Managed tells clients that a desktop shell started the daemon and ends it.
+	Managed bool
 	// DataDir holds settings.json, the HiveWork database, the plugin root and
 	// the default unix socket. Required.
 	DataDir string
@@ -184,6 +187,8 @@ type Daemon struct {
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
 
+	// connectors installs what drives agents that do not speak ACP.
+	connectors *connectorInstalls
 	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
 	// test installs its own probe and never depends on the host toolchain.
 	lookPath func(string) (string, error)
@@ -201,6 +206,9 @@ type Daemon struct {
 
 	bridgeCancel context.CancelFunc
 	errs         chan error
+	// stopAsked closes when a client asked the daemon to end.
+	stopAsked chan struct{}
+	stopOnce  sync.Once
 
 	mu        sync.Mutex
 	started   bool
@@ -282,6 +290,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		return nil, err
 	}
 
+	pairing, err := gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
+		Now:   normalized.Now,
+		Store: gateway.NewFileDeviceStore(filepath.Join(normalized.DataDir, devicesFileName)),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: open paired devices: %w", err)
+	}
+
 	d := &Daemon{
 		cfg:           normalized,
 		now:           normalized.Now,
@@ -291,17 +307,17 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
 		readModels:    gateway.NewReadModelStore(),
-		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
-			Now: normalized.Now,
-		}),
-		pty:     hpty.NewManager(),
-		plugins: host,
-		acp:     acpState,
-		log:     normalized.Log,
-		logger:  logger,
-		logFile: logFile,
-		errs:    make(chan error, 8),
-		lock:    lock,
+		pairing:       pairing,
+		pty:           hpty.NewManager(),
+		plugins:       host,
+		acp:           acpState,
+		log:           normalized.Log,
+		logger:        logger,
+		logFile:       logFile,
+		errs:          make(chan error, 8),
+		stopAsked:     make(chan struct{}),
+		connectors:    newConnectorInstalls(),
+		lock:          lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -386,9 +402,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		Events:      d.events,
 		Pairing:     d.pairing,
 		ReadModels:  d.readModels,
-		PTY:         d.pty,
 		RequireAuth: true,
-		Log:         logger,
+		// No PTY: a terminal is a shell of the person at the computer, and its
+		// stream takes input, so it stays on the local socket.
+		//
+		// A paired device is held to the explicit allow-list of what it may
+		// do: read, answer a question the agent asked, and stop its turn.
+		AllowedMethods: client.PairedDeviceMethods(),
+		Log:            logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build authenticated gateway: %w", err)
@@ -401,6 +422,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	}
 	return d, nil
 }
+
+// devicesFileName holds the paired devices of the remote gateway. Only the
+// SHA-256 of every device token is kept, in a file only the owner may read.
+const devicesFileName = "devices.json"
 
 // SocketPath reports the unix socket the daemon serves on.
 func (d *Daemon) SocketPath() string { return d.cfg.SocketPath }
@@ -430,6 +455,10 @@ func (d *Daemon) Address() string {
 // Errors reports the serving failures of the gateway listeners. A listener
 // that stops while the daemon still runs sends one error.
 func (d *Daemon) Errors() <-chan error { return d.errs }
+
+// StopAsked closes when a trusted client asked the daemon to end. The owner of
+// the daemon then calls Close.
+func (d *Daemon) StopAsked() <-chan struct{} { return d.stopAsked }
 
 // Start opens the runtime, seeds the read models, starts the bot gateway when
 // one is configured, and begins serving the local unix socket plus the optional
@@ -659,6 +688,7 @@ func (d *Daemon) Close(ctx context.Context) error {
 		}
 	}
 
+	d.connectors.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

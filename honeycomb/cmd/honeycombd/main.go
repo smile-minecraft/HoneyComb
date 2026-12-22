@@ -57,6 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
 	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
 	credentialKey := fs.String("credential-key", credentialKeyKeychain, "where the key of the stored credentials lives: keychain, or file for a host without one")
+	managed := fs.Bool("managed", false, "the desktop shell that starts this daemon also ends it")
 	showVersion := fs.Bool("version", false, "print the build version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -77,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	adoptUserPath()
+	adoptOwnPath()
+	adoptConnectors(*dataDir)
 	daemon, err := New(Config{
 		DataDir:    *dataDir,
 		SocketPath: *socketPath,
@@ -87,6 +90,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 		DefaultAgent: *agent,
 		SecretStore:  secrets,
+		Managed:      *managed,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycombd: %v\n", err)
@@ -109,6 +113,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	select {
 	case <-ctx.Done():
 		fmt.Fprintln(stderr, "honeycombd: shutting down")
+	case <-daemon.StopAsked():
+		fmt.Fprintln(stderr, "honeycombd: shutting down, a client asked for it")
 	case err := <-daemon.Errors():
 		if err != nil {
 			fmt.Fprintf(stderr, "honeycombd: %v\n", err)

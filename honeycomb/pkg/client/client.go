@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -15,6 +14,9 @@ import (
 const (
 	// MethodSystemHealth reports the daemon health summary.
 	MethodSystemHealth = "system.health"
+	// MethodSystemShutdown asks the daemon to end. Only the trusted local socket
+	// has it. The daemon answers first and stops its agents on the way down.
+	MethodSystemShutdown = "system.shutdown"
 	// MethodNotificationBadgeState returns the notification badge projection.
 	MethodNotificationBadgeState = "notifications.badge_state"
 	// MethodNotificationsMarkRead acknowledges read notifications.
@@ -99,6 +101,9 @@ type HealthStatus struct {
 	// BootID names the daemon boot the answer came from. A client compares it
 	// with the boot of its event cursor to learn whether the daemon restarted.
 	BootID string `json:"bootId,omitempty"`
+	// Managed tells that a desktop shell started the daemon and ends it when it
+	// quits. One that the user started goes on without the shell.
+	Managed bool `json:"managed,omitempty"`
 }
 
 // Healthy reports whether the daemon answered as healthy.
@@ -150,7 +155,7 @@ type HoneyCombClient interface {
 	// MarkRead acknowledges read notifications.
 	MarkRead(ctx context.Context, ack ReadAck) error
 	// WorkList returns the work items matching the filter.
-	WorkList(ctx context.Context, filter WorkFilter) ([]engine.Work, error)
+	WorkList(ctx context.Context, filter WorkFilter) ([]Work, error)
 	// UsageSnapshot returns the usage projection of one session.
 	UsageSnapshot(ctx context.Context, sessionID string) (protocol.UsageAndContextSnapshot, error)
 	// PlanHexMap returns the hex map projection of one plan.
@@ -220,12 +225,12 @@ func (b *rpcBase) MarkRead(ctx context.Context, ack ReadAck) error {
 }
 
 // WorkList returns the work items matching the filter.
-func (b *rpcBase) WorkList(ctx context.Context, filter WorkFilter) ([]engine.Work, error) {
+func (b *rpcBase) WorkList(ctx context.Context, filter WorkFilter) ([]Work, error) {
 	raw, err := b.Call(ctx, MethodWorkList, filter)
 	if err != nil {
 		return nil, err
 	}
-	var items []engine.Work
+	var items []Work
 	if err := decodeResult(raw, &items); err != nil {
 		return nil, err
 	}
