@@ -10,6 +10,12 @@
 // files. The index, the HEAD and the branches of the project never change, and
 // hooks of the project never run.
 //
+// Two things are git's to decide. A submodule is an empty directory in the
+// copy, and work inside one, or inside a repository the agent created, can be
+// discarded but not applied. And a change git itself would not record, such as
+// nothing but line endings that the attributes of the project normalise, is not
+// reported as one.
+//
 // The copy keeps an honest agent's work apart; it is not a sandbox. An agent
 // process runs as the user and can still write elsewhere by absolute path.
 package sessionworkspace

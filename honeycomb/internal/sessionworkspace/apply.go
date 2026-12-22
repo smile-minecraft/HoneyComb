@@ -28,7 +28,7 @@ func conflict(paths []string) error {
 // unapplied compares the project with the base of the copy and returns the
 // changes the project does not hold yet. A project file that is neither the
 // one the agent started from nor the one it produced is a conflict.
-func (m *Manager) unapplied(ctx context.Context, home string, st state, tree string, deltas []delta) ([]delta, error) {
+func (m *Manager) unapplied(ctx context.Context, home string, st state, deltas []delta) ([]delta, error) {
 	project, err := m.snapshotProject(ctx, home, st.Repository)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func (m *Manager) free(repository, path string, deleted map[string]bool) bool {
 		if err != nil {
 			return false
 		}
-		if deleted[partial] {
+		if deleted[partial] || renamed(repository, partial, deleted) {
 			return true
 		}
 		if i < len(parts) && info.IsDir() {
@@ -101,6 +101,17 @@ func (m *Manager) free(repository, path string, deleted map[string]bool) bool {
 		return i == len(parts) && info.IsDir() && emptied(repository, partial, deleted)
 	}
 	return true
+}
+
+// renamed reports whether the file at path is one the same change deletes under
+// a name that differs only in upper and lower case.
+func renamed(repository, path string, deleted map[string]bool) bool {
+	for old := range deleted {
+		if strings.EqualFold(old, path) && sameNode(projectPath(repository, old), projectPath(repository, path)) {
+			return true
+		}
+	}
+	return false
 }
 
 // emptied reports whether a directory holds nothing but files the change
@@ -130,7 +141,7 @@ func emptied(repository, dir string, deleted map[string]bool) bool {
 // write moves the changes into the project. Everything that can fail without
 // touching the project happens first, and a failure after that puts back what
 // was already written.
-func (m *Manager) write(ctx context.Context, home string, st state, tree string, changes []delta) (err error) {
+func (m *Manager) write(ctx context.Context, home string, st state, now snapshot, changes []delta) (err error) {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -140,7 +151,7 @@ func (m *Manager) write(ctx context.Context, home string, st state, tree string,
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	staged, backup := filepath.Join(scratch, "staged"), filepath.Join(scratch, "backup")
-	if err := m.stage(ctx, scratch, staged, st, tree, changes); err != nil {
+	if err := m.stage(ctx, home, staged, st, now, changes); err != nil {
 		return err
 	}
 
@@ -152,7 +163,10 @@ func (m *Manager) write(ctx context.Context, home string, st state, tree string,
 		if !change.before.exists() {
 			continue
 		}
-		if err := copyNode(projectPath(backup, change.path), projectPath(st.Repository, change.path)); err != nil {
+		err := copyNode(projectPath(backup, change.path), projectPath(st.Repository, change.path))
+		// A file outside a sparse checkout is part of the project but not on
+		// disk. Without a backup, undoing means deleting it again.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("back up %s: %w", change.path, err)
 		}
 	}
@@ -193,32 +207,44 @@ func (m *Manager) write(ctx context.Context, home string, st state, tree string,
 
 func projectPath(root, path string) string { return filepath.Join(root, filepath.FromSlash(path)) }
 
-// stage checks the new files out of the reviewed tree, so what reaches the
-// project is what the digest names even if the copy changes meanwhile.
-func (m *Manager) stage(ctx context.Context, scratch, staged string, st state, tree string, changes []delta) error {
-	index := filepath.Join(scratch, indexFile)
-	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", tree); err != nil {
-		return err
-	}
-	var paths strings.Builder
+// stage takes the new files out of the copy byte for byte: git would convert
+// line endings on the way, and the project would receive something else than
+// the agent wrote and tested. The copy is read once more afterwards, so what
+// reaches the project is what the digest names.
+func (m *Manager) stage(ctx context.Context, home, staged string, st state, now snapshot, changes []delta) error {
 	for _, change := range changes {
-		if change.after.exists() {
-			paths.WriteString(change.path)
-			paths.WriteByte(0)
+		if !change.after.exists() {
+			continue
+		}
+		target := projectPath(staged, change.path)
+		if err := copyNode(target, projectPath(st.Tree, change.path)); err != nil {
+			return fmt.Errorf("read %s from the working copy: %w", change.path, err)
+		}
+		if change.after.mode == modeSymlink {
+			continue
+		}
+		info, err := os.Lstat(target)
+		if err != nil {
+			return err
+		}
+		// The executable bit is the reviewed one, also where git ignores the
+		// one on disk.
+		mode := info.Mode().Perm() &^ 0o111
+		if change.after.mode == modeExecutable {
+			mode |= mode >> 2 & 0o111
+		}
+		if err := os.Chmod(target, mode); err != nil {
+			return err
 		}
 	}
-	if paths.Len() == 0 {
-		return nil
-	}
-	if err := os.MkdirAll(staged, dirMode); err != nil {
+	again, err := m.snapshotCopy(ctx, home, st)
+	if err != nil {
 		return err
 	}
-	_, _, err := m.git.run(ctx, gitCall{
-		dir: st.Tree, index: index, stdin: paths.String(),
-		args: []string{"checkout-index", "--force", "--ignore-skip-worktree-bits", "-z", "--stdin",
-			"--prefix=" + filepath.ToSlash(staged) + "/"},
-	})
-	return err
+	if !again.same(now) {
+		return ErrStale
+	}
+	return nil
 }
 
 // restore undoes the given changes, last one first.
@@ -227,8 +253,9 @@ func restore(repository, backup string, changes []delta) error {
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
 		target := projectPath(repository, change.path)
-		if change.before.exists() {
-			if err := replaceNode(target, projectPath(backup, change.path)); err != nil {
+		saved := projectPath(backup, change.path)
+		if _, err := os.Lstat(saved); err == nil {
+			if err := replaceNode(target, saved); err != nil {
 				failures = append(failures, err)
 			}
 			continue

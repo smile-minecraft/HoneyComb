@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,6 +24,9 @@ const (
 	StatusAdded    Status = "added"
 	StatusModified Status = "modified"
 	StatusDeleted  Status = "deleted"
+	// StatusNested marks a submodule or nested repository. Such changes can be
+	// discarded but not applied.
+	StatusNested Status = "nested"
 )
 
 // FileChange is one changed file. Path is relative to the repository and uses
@@ -70,9 +74,16 @@ type delta struct {
 	after  entry
 }
 
-// digestOf names the step from one tree to another in one repository.
-func digestOf(st state, tree string) string {
-	sum := sha256.Sum256([]byte(st.Repository + "\x00" + st.Base + "\x00" + tree))
+// repository reports whether the change is about a submodule or nested
+// repository and not about a file.
+func (d delta) repository() bool {
+	return d.before.mode == modeRepository || d.after.mode == modeRepository
+}
+
+// digestOf names the step from the base to a snapshot in one repository.
+func digestOf(st state, now snapshot) string {
+	parts := append([]string{st.Repository, st.Base, now.tree}, now.nested...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -83,13 +94,14 @@ func (m *Manager) Changes(ctx context.Context, sessionID string) (Changes, error
 	if err != nil {
 		return Changes{}, err
 	}
-	tree, err := m.snapshotCopy(ctx, home, st)
+	now, err := m.snapshotCopy(ctx, home, st)
 	if err != nil {
 		return Changes{}, err
 	}
-	if tree == st.Base {
+	if now.unchanged(st) {
 		return Changes{}, nil
 	}
+	tree := now.tree
 	deltas, err := m.compare(ctx, st.Tree, st.Base, tree)
 	if err != nil {
 		return Changes{}, err
@@ -98,11 +110,18 @@ func (m *Manager) Changes(ctx context.Context, sessionID string) (Changes, error
 	if err != nil {
 		return Changes{}, err
 	}
-	out := Changes{Digest: digestOf(st, tree), Files: make([]FileChange, 0, len(deltas))}
+	out := Changes{Digest: digestOf(st, now), Files: make([]FileChange, 0, len(deltas)+len(now.nested))}
+	for _, path := range now.nested {
+		if !slices.ContainsFunc(deltas, func(d delta) bool { return d.path == path }) {
+			out.Files = append(out.Files, FileChange{Path: path, Status: StatusNested})
+		}
+	}
 	for _, change := range deltas {
 		file := counts[change.path]
 		file.Path = change.path
 		switch {
+		case change.repository():
+			file = FileChange{Path: change.path, Status: StatusNested}
 		case !change.before.exists():
 			file.Status = StatusAdded
 		case !change.after.exists():
@@ -193,18 +212,18 @@ func (m *Manager) countLines(ctx context.Context, dir, from, to string) (map[str
 
 // pending reads the changes a decision is about and checks that they are the
 // reviewed ones.
-func (m *Manager) pending(ctx context.Context, home string, st state, digest string) (string, error) {
-	tree, err := m.snapshotCopy(ctx, home, st)
+func (m *Manager) pending(ctx context.Context, home string, st state, digest string) (snapshot, error) {
+	now, err := m.snapshotCopy(ctx, home, st)
 	if err != nil {
-		return "", err
+		return snapshot{}, err
 	}
-	if tree == st.Base {
-		return "", ErrNoChanges
+	if now.unchanged(st) {
+		return snapshot{}, ErrNoChanges
 	}
-	if digest != digestOf(st, tree) {
-		return "", ErrStale
+	if digest != digestOf(st, now) {
+		return snapshot{}, ErrStale
 	}
-	return tree, nil
+	return now, nil
 }
 
 // Discard drops the reviewed changes: the copy returns to its base.
@@ -214,11 +233,38 @@ func (m *Manager) Discard(ctx context.Context, sessionID, digest string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := m.pending(ctx, home, st, digest); err != nil {
+	now, err := m.pending(ctx, home, st, digest)
+	if err != nil {
 		return err
 	}
-	if _, err := m.git.indexed(ctx, st.Tree, filepath.Join(home, indexFile), "read-tree", "--reset", "-u", st.Base); err != nil {
+	deltas, err := m.compare(ctx, st.Tree, st.Base, now.tree)
+	if err != nil {
+		return err
+	}
+	// Git leaves the files of a nested repository alone, so they go first.
+	nested := now.nested
+	for _, change := range deltas {
+		if change.after.mode == modeRepository {
+			nested = append(nested, change.path)
+		}
+	}
+	for _, path := range nested {
+		if err := os.RemoveAll(projectPath(st.Tree, path)); err != nil {
+			return fmt.Errorf("restore the working copy: %w", err)
+		}
+	}
+	index := filepath.Join(home, indexFile)
+	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", "--reset", "-u", st.Base); err != nil {
 		return fmt.Errorf("restore the working copy: %w", err)
+	}
+	links, err := m.repositories(ctx, st.Tree, index)
+	if err != nil {
+		return err
+	}
+	for _, link := range links {
+		if err := os.MkdirAll(projectPath(st.Tree, link), 0o755); err != nil {
+			return err
+		}
 	}
 	return os.MkdirAll(st.workspace().Path, dirMode)
 }
@@ -237,28 +283,33 @@ func (m *Manager) Apply(ctx context.Context, sessionID, digest string) error {
 		return err
 	}
 	defer m.lock("repository:" + st.Repository)()
-	tree, err := m.pending(ctx, home, st, digest)
+	now, err := m.pending(ctx, home, st, digest)
 	if err != nil {
 		return err
 	}
-	deltas, err := m.compare(ctx, st.Tree, st.Base, tree)
+	deltas, err := m.compare(ctx, st.Tree, st.Base, now.tree)
 	if err != nil {
 		return err
 	}
+	nested := now.nested
 	for _, change := range deltas {
-		if change.after.mode == modeRepository || change.before.mode == modeRepository {
-			return fmt.Errorf("%w: %s", ErrNestedRepository, change.path)
+		if change.repository() {
+			nested = append(nested, change.path)
 		}
 	}
-	open, err := m.unapplied(ctx, home, st, tree, deltas)
+	if len(nested) > 0 {
+		slices.Sort(nested)
+		return fmt.Errorf("%w: %s", ErrNestedRepository, strings.Join(slices.Compact(nested), ", "))
+	}
+	open, err := m.unapplied(ctx, home, st, deltas)
 	if err != nil {
 		return err
 	}
-	if err := m.write(ctx, home, st, tree, open); err != nil {
+	if err := m.write(ctx, home, st, now, open); err != nil {
 		return err
 	}
 	// The project holds the changes now, so they are the new base.
-	if err := m.rebase(ctx, &st, tree); err != nil {
+	if err := m.rebase(ctx, &st, now.tree); err != nil {
 		return err
 	}
 	return m.save(home, st)
