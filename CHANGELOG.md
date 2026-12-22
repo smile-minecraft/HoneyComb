@@ -16,7 +16,7 @@ All notable changes to HoneyComb are documented in this file.
 - Studio restarts its managed `honeycombd` service automatically if it stops unexpectedly and offers a restart button for user-started daemons.
 - Conversations, deck panels, and overlays render interactive GenUI cards and degrade them into signed cards for Discord and Telegram adapters.
 - Hex Map adds Status, Risk, Token Cost, and Critical Path lenses, while Studio adds a single-line suggestion strip with auto-follow and mute toggles.
-- Settings separate Subscriptions and API Keys with Models.dev catalog lookup, Codex OAuth sign-in, OpenAI Responses API support, and Magpie and CC Switch integrations.
+- Settings separate Subscriptions and API Keys, look models up in the Models.dev catalog, support the OpenAI Responses API, and integrate with Magpie and CC Switch.
 - Interface zoom shortcuts (`Cmd+=`, `Cmd+-`, `Cmd+0`), custom UI/code/terminal font selectors, and a WorkBee menu bar item are available in Studio.
 - Windows runtime support covers `honeycombd` socket handling, ConPTY terminals, data locks, and live Studio automated tests.
 - The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, stopping active turns, and reconnecting to the same computer after a restart or a lost connection.
@@ -34,7 +34,8 @@ All notable changes to HoneyComb are documented in this file.
 - Running a second `honeycombd` against an active socket or data directory is refused cleanly instead of hijacking the running daemon's socket.
 - Failed message sends return the draft to the composer, agent rows no longer shift while a connector installs, and child processes exit when an agent session closes.
 - Notification read states persist across daemon restarts, and stale usage responses no longer overwrite the active conversation.
-- Fixed kanban board horizontal scrolling, daily cleanup of expired spill logs, and duplicate redirects on OAuth callbacks.
+- Fixed kanban board horizontal scrolling and daily cleanup of expired spill logs.
+- Starting on a data directory that links to a missing place, such as a drive that is not connected, says which link is broken. `honeycombd version` prints the version, and other extra arguments are refused instead of starting the service.
 - A background service that is busy for a moment no longer looks lost to Studio.
 - The model, plan, and credential selected in Settings are the ones WorkBee runs with.
 - Upgraded Go and workspace dependencies to resolve reported vulnerabilities and added `govulncheck` scanning to CI.

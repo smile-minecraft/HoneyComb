@@ -90,7 +90,7 @@ HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資�
 
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 
-- 你設定的代理、模型供應商與 Bot：代理透過你自己的帳號連線各自服務；若設定 WorkBee 模型、OAuth 登入（例如 Codex OAuth）或 Discord／Telegram Bot，則連線至你指定的服務端點。
+- 你設定的代理、模型供應商與 Bot：代理透過你自己的帳號連線各自服務；若設定 WorkBee 模型或 Discord／Telegram Bot，則連線至你指定的服務端點。
 - 一鍵安裝 ACP 銜接程式：在精靈或設定點擊安裝時，會呼叫本機 `npm` 執行 `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund`。
 - 自動更新檢查：已簽章打包的 macOS Studio 啟用自動檢查時，每日會向 GitHub Releases（`smile-minecraft/HoneyComb`）查詢最新版本，不傳送任何使用者資訊。
 - Pull Request 面板：檢視 PR 時會執行你本機已安裝的 `gh` CLI。
@@ -120,16 +120,16 @@ HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在�
 HoneyComb 需要 Go 1.27.5 以上版本，全專案以 `CGO_ENABLED=0` 編譯，分為六個 Go Workspace 模組：
 
 ```sh
-# 直接從原始碼啟動 Studio
-go run ./apps/desktop/cmd/honeycomb-studio
-
-# 開啟內建示範工作區
-go run ./apps/desktop/cmd/honeycomb-studio -demo
-
-# 編譯獨立執行檔
+# 編譯 Studio、它會啟動的背景服務與 hc 命令列工具
 CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
 CGO_ENABLED=0 go build ./honeycomb/cmd/honeycombd
 CGO_ENABLED=0 go build ./honeycomb/cmd/hc
+
+# 啟動 Studio，它會使用同一個資料夾裡的 honeycombd
+./honeycomb-studio
+
+# 或開啟內建示範工作區，不需要背景服務
+go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
 專案包含以下七支執行檔：
@@ -137,8 +137,8 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 - `honeycomb-studio`：原生桌面工作台。
 - `honeycomb-desktop`：無頭狀態與設定檢查工具（`--check`、`--headless`）。
 - `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
-- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`）。
-- `hivework`：可獨立建置的任務治理、驗證閘門、三層記憶庫與評分卡 CLI 及 stdio MCP 伺服器。
+- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`version`）。
+- `hivework`：可獨立建置的任務治理、驗證閘門、三層知識庫與評分卡 CLI 及 stdio MCP 伺服器。
 - `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`）。
 - `honeycomb-mobile`：行動端連線政策與無頭狀態檢查 CLI。
 

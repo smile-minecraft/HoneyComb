@@ -84,13 +84,13 @@ Open and collapse workspace panels on the right side of the window:
 
 ## Data and Privacy
 
-HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
+HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors (`connectors/`) under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
 
 API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them. When the saved keys can not be read, Settings says why and lets you enter them again.
 
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
-- Coding agents, model providers, and bots: Agents you run use their own CLI accounts and endpoints. WorkBee models, OAuth logins (such as Codex OAuth), and optional Discord or Telegram bots connect to the providers you configure.
+- Coding agents, model providers, and bots: Agents you run use their own CLI accounts and endpoints. WorkBee models and optional Discord or Telegram bots connect to the providers you configure.
 - One-click connector install: Clicking to install a missing ACP connector runs `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund` via your local `npm`.
 - Update checks: Packaged macOS Studio builds with an updater key query GitHub Releases (`smile-minecraft/HoneyComb`) daily when automatic update checks are enabled, sending no user data.
 - GitHub Pull Request panel: Invokes your local `gh` CLI when you view pull requests.
@@ -120,16 +120,16 @@ See [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-
 HoneyComb requires Go 1.27.5 or newer and compiles with `CGO_ENABLED=0` across six Go workspace modules:
 
 ```sh
-# Launch Studio directly from source
-go run ./apps/desktop/cmd/honeycomb-studio
-
-# Launch the built-in demo workspace
-go run ./apps/desktop/cmd/honeycomb-studio -demo
-
-# Build standalone binaries
+# Build Studio, the background service it starts, and the hc CLI
 CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
 CGO_ENABLED=0 go build ./honeycomb/cmd/honeycombd
 CGO_ENABLED=0 go build ./honeycomb/cmd/hc
+
+# Launch Studio; it finds the honeycombd beside it
+./honeycomb-studio
+
+# Or look at the built-in demo workspace, which needs no service
+go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
 Included binaries:
@@ -137,8 +137,8 @@ Included binaries:
 - `honeycomb-studio`: Native desktop GUI application.
 - `honeycomb-desktop`: Headless shell diagnostics (`--check`, `--headless`).
 - `honeycombd`: Background daemon serving local Unix socket JSON-RPC, ACP sessions, HiveWork, WorkBee, PTYs, plugins, and bot adapters.
-- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`).
-- `hivework`: Standalone task, verification gate, hybrid memory, and scorecard CLI and stdio MCP server.
+- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `version`).
+- `hivework`: Standalone task, verification gate, three-layer knowledge store, and scorecard CLI and stdio MCP server.
 - `workbee`: Standalone sandboxed worker and reviewer CLI (`run`, `acp`, `mcp`, `doctor`).
 - `honeycomb-mobile`: Headless mobile policy and status CLI.
 

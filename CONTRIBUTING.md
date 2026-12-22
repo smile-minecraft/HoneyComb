@@ -135,7 +135,7 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `standalone-isolation`, `cross-build`, `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. All jobs are required to pass before merge.
+CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `test-windows`, `standalone-isolation`, `cross-build`, `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. Merge only when every job is green. Branch protection enforces `check`, `test`, `standalone-isolation`, and `cross-build`.
 
 ## 6. Release Process
 

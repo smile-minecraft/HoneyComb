@@ -6,14 +6,21 @@ This document covers building HoneyComb from source, running its seven binaries,
 
 HoneyComb is a pure-Go multi-module workspace (`go.work`) requiring Go 1.27.5 or newer. Every module compiles with `CGO_ENABLED=0` and cross-compiles for `darwin/arm64`, `linux/amd64`, and `windows/amd64`.
 
-Launch HoneyComb Studio directly:
+Studio starts the `honeycombd` that lies beside it, or the one on your `PATH`, so build both into the same directory:
 
 ```sh
-go run ./apps/desktop/cmd/honeycomb-studio
+CGO_ENABLED=0 go build ./honeycomb/cmd/honeycombd
+CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
+./honeycomb-studio
+```
+
+The demo workspace needs no `honeycombd`:
+
+```sh
 go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
-Build standalone binaries into your current directory:
+Build every standalone binary into your current directory:
 
 ```sh
 CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
@@ -136,8 +143,10 @@ When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data
 `honeycomb-companion` runs the phone-sized (`390x844` DIP) development window on desktop or builds for iOS/Android via the `mygo` CLI:
 
 ```sh
-go run ./apps/mobile/cmd/honeycomb-companion [-endpoint <url>] [-session <id>] [-allow-insecure-loopback] [-render <file>] [-tab <name>] [-theme <id>] [-width <int>] [-height <int>] [-scale <float>] [-version]
+HONEYCOMB_PAIRING_SECRET=<code> go run ./apps/mobile/cmd/honeycomb-companion [-endpoint <url>] [-device <name>] [-allow-insecure-loopback] [-render <file>] [-tab <name>] [-theme <id>] [-width <int>] [-height <int>] [-scale <float>] [-version]
 ```
+
+The pairing code comes only from `HONEYCOMB_PAIRING_SECRET`, never from a flag. Leave it out to type the code in the app, or when you only render a frame.
 
 `honeycomb-mobile` checks endpoint policies and prints headless status:
 
