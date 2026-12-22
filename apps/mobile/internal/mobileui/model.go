@@ -144,6 +144,9 @@ func (m *Model) SetNotice(text string) {
 // Notice returns the notice line the header shows, empty when it shows none.
 func (m *Model) Notice() string { return m.notice.Peek() }
 
+// Link returns the broker connection status the header shows.
+func (m *Model) Link() LinkState { return m.link.Peek() }
+
 // SelectTab switches the bottom tab bar through the controller.
 func (m *Model) SelectTab(tab app.Tab) error {
 	if err := m.ctl.SelectTab(tab); err != nil {

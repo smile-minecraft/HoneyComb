@@ -90,8 +90,15 @@ func main() {
 }
 
 // run parses the flags and either renders one frame to a PNG file or opens
-// the app and blocks until it quits.
+// the app and blocks until it quits. The device credential is kept in the
+// platform secure store.
 func run(args []string, secret string, stdout, stderr io.Writer) int {
+	return runWithSecrets(args, secret, stdout, stderr, mygoSecretStore{})
+}
+
+// runWithSecrets is run over an injected secret store. Tests pass a fake one so
+// they never read or write the platform keychain.
+func runWithSecrets(args []string, secret string, stdout, stderr io.Writer, store secretStore) int {
 	opts, err := parseFlags(args, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -103,7 +110,7 @@ func run(args []string, secret string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "honeycomb-companion %s (protocol=%s)\n", Version, protocol.Version)
 		return 0
 	}
-	c, err := newCompanion(opts, log.New(stderr, "honeycomb-companion: ", 0))
+	c, err := newCompanionWithSecrets(opts, log.New(stderr, "honeycomb-companion: ", 0), store)
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycomb-companion: %v\n", err)
 		return 1
@@ -159,6 +166,9 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	if _, ok := builtinPalette(opts.theme); !ok {
 		fmt.Fprintf(stderr, "honeycomb-companion: unknown theme %q\n", opts.theme)
 		return options{}, errors.New("unknown theme")
+	}
+	if opts.deviceName = strings.TrimSpace(opts.deviceName); opts.deviceName == "" {
+		opts.deviceName = defaultDeviceName
 	}
 	if opts.width < 280 || opts.height < 480 {
 		fmt.Fprintf(stderr, "honeycomb-companion: window must be at least 280x480\n")
