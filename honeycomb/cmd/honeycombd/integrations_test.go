@@ -126,6 +126,19 @@ func TestDynamicProviderPlansAndAuthPolicy(t *testing.T) {
 	if acpOnly.HasCredential {
 		t.Errorf("google-ai-plan has a credential, want none")
 	}
+	if err := started.daemon.settings.Update(func(state *settingsState) error {
+		for i := range state.Subscriptions {
+			if state.Subscriptions[i].ID == "google-plan" {
+				state.Subscriptions[i].Models = []storedModelDescriptor{{ID: "gemini-plan"}}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := started.client.SetWorkBeeModel(ctx, "google-plan/gemini-plan"); rpcCode(err) != codeInvalidParams || !strings.Contains(err.Error(), "no API key") {
+		t.Errorf("workbee.model.set on a plan without a key = %v, want invalid params that say so", err)
+	}
 	if _, err := started.client.Call(ctx, client.MethodSubscriptionsUpsert, client.SubscriptionUpsertParams{
 		ID: "google-oauth", Kind: "google-ai-plan", AccessToken: "google-oauth-token",
 	}); rpcCode(err) != codeInvalidParams || !strings.Contains(err.Error(), "ACP only") {

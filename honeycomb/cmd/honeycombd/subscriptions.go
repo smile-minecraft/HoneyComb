@@ -1006,6 +1006,10 @@ func (d *Daemon) handleWorkBeeModelSet(_ context.Context, params json.RawMessage
 			rpcErr = invalidParams("model %q is not offered by an enabled subscription", selection)
 			return rpcErr
 		}
+		if plan.AuthPolicy == subscriptionAuthPolicyACPOnly {
+			rpcErr = invalidParams("%s has no API key for WorkBee: the plan only works with its own agent", plan.Name)
+			return rpcErr
+		}
 		state.WorkBeeModel = selection
 		modelState = client.WorkBeeModelState{Model: selection, PlanID: plan.ID}
 		return nil
