@@ -178,7 +178,9 @@ func Start(t testing.TB) *Daemon {
 // StartIn runs a honeycombd over an existing data directory and socket path.
 func StartIn(t testing.TB, binary, dataDir, socket string) *Daemon {
 	t.Helper()
-	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket)
+	// Without an agent, a test never starts a coding agent that happens to be
+	// installed on the machine, and never spends anyone's model allowance.
+	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-agent", "none")
 	cmd.Env = append(os.Environ(), "HONEYCOMB_DATA_DIR="+dataDir, "HONEYCOMB_SOCKET="+socket)
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out

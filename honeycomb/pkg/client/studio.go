@@ -34,6 +34,18 @@ const (
 	MethodSessionMessages = "session.messages"
 	// MethodSessionSend posts a message to one session.
 	MethodSessionSend = "session.send"
+	// MethodSessionState returns what the agent of a session is doing.
+	MethodSessionState = "session.state"
+	// MethodSessionCancel stops the running turn of a session.
+	MethodSessionCancel = "session.cancel"
+	// MethodSessionPermissionRespond answers a question of the agent.
+	MethodSessionPermissionRespond = "session.permission.respond"
+	// MethodSessionChanges returns the changes that wait for approval.
+	MethodSessionChanges = "session.changes"
+	// MethodSessionChangesApply writes the reviewed changes into the project.
+	MethodSessionChangesApply = "session.changes.apply"
+	// MethodSessionChangesDiscard drops the reviewed changes.
+	MethodSessionChangesDiscard = "session.changes.discard"
 	// MethodBotList returns the domain bots and whether an adapter serves them.
 	MethodBotList = "bot.list"
 	// MethodNotificationsList returns the notification feed, newest first.
@@ -95,11 +107,13 @@ const (
 
 // Session is one agent session of the Studio sidebar.
 type Session struct {
-	ID           string    `json:"id"`
-	ProjectID    string    `json:"projectId"`
-	Title        string    `json:"title"`
-	Tier         string    `json:"tier"`
-	Running      bool      `json:"running"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title"`
+	Tier      string `json:"tier"`
+	Running   bool   `json:"running"`
+	// Agent is the coding agent of the session, empty until its first turn.
+	Agent        string    `json:"agent,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
@@ -112,6 +126,29 @@ type SessionCreate struct {
 	Title     string `json:"title"`
 	Tier      string `json:"tier,omitempty"`
 	Running   bool   `json:"running,omitempty"`
+	// Agent is the coding agent the session uses. Empty selects the default.
+	Agent string `json:"agent,omitempty"`
+}
+
+// SessionFileChange is one file of SessionChanges. Status is added, modified or
+// deleted.
+type SessionFileChange struct {
+	Path      string `json:"path"`
+	Status    string `json:"status"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Binary    bool   `json:"binary,omitempty"`
+}
+
+// SessionChanges is the answer of session.changes: what the agent changed in
+// its own copy and the project has not received. Apply and discard send Digest
+// back, so a decision covers exactly the content that was shown.
+type SessionChanges struct {
+	SessionID string              `json:"sessionId"`
+	Digest    string              `json:"digest,omitempty"`
+	Files     []SessionFileChange `json:"files"`
+	Diff      string              `json:"diff,omitempty"`
+	Truncated bool                `json:"truncated,omitempty"`
 }
 
 // SessionMessage is one entry of a session transcript.

@@ -1,0 +1,263 @@
+// Package agenttest is a coding agent for tests: a process that speaks the
+// Agent Client Protocol on stdio and does exactly what the prompt says. A test
+// binary runs itself as the agent, so the whole path from the daemon to a real
+// child process is exercised without any installed agent or model.
+package agenttest
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// Environment variables of the agent process.
+const (
+	envAgent = "HONEYCOMB_TEST_AGENT"
+	envLog   = "HONEYCOMB_TEST_AGENT_LOG"
+)
+
+// ReplayedText is what the agent replays when a conversation is resumed.
+const ReplayedText = "replayed history"
+
+// RunIfAgent turns the process into the agent when it was started as one.
+// TestMain calls it first.
+func RunIfAgent() {
+	if os.Getenv(envAgent) == "" {
+		return
+	}
+	(&agent{out: json.NewEncoder(os.Stdout), answers: map[string]chan json.RawMessage{}}).serve(os.Stdin)
+	os.Exit(0)
+}
+
+// Capabilities describes the test binary as an agent. Every prompt it gets is
+// appended to log. The variables reach the process through its environment, so
+// the caller sets them with Env.
+func Capabilities(id string) (acp.ProviderCapabilities, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return acp.ProviderCapabilities{}, err
+	}
+	return acp.ProviderCapabilities{
+		ID: id, DisplayName: "Test Agent", Command: self, SupportsSessionLoad: true, SupportsDynamicMCP: true,
+		StreamingEventMap: map[string]protocol.AgentStreamEventKind{
+			"agent_message_chunk": protocol.StreamEventText,
+			"tool_call":           protocol.StreamEventToolCall,
+			"tool_call_update":    protocol.StreamEventToolResult,
+		},
+	}, nil
+}
+
+// Env returns the variables that turn a child of this process into the agent.
+func Env(log string) map[string]string { return map[string]string{envAgent: "1", envLog: log} }
+
+type message struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   any             `json:"error,omitempty"`
+}
+
+type agent struct {
+	mu       sync.Mutex
+	out      *json.Encoder
+	cwd      string
+	cancel   chan struct{}
+	asked    int
+	answers  map[string]chan json.RawMessage
+	sessions int
+}
+
+func (a *agent) send(m message) {
+	m.JSONRPC = "2.0"
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.out.Encode(m)
+}
+
+func (a *agent) reply(id json.RawMessage, result any) { a.send(message{ID: id, Result: result}) }
+
+func (a *agent) fail(id json.RawMessage, text string) {
+	a.send(message{ID: id, Error: map[string]any{"code": -32000, "message": text}})
+}
+
+func (a *agent) update(session string, update map[string]any) {
+	raw, _ := json.Marshal(map[string]any{"sessionId": session, "update": update})
+	a.send(message{Method: "session/update", Params: raw})
+}
+
+func (a *agent) say(session, text string) {
+	a.update(session, map[string]any{
+		"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": text},
+	})
+}
+
+func (a *agent) serve(in io.Reader) {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(nil, 16<<20)
+	for scanner.Scan() {
+		var request struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Result json.RawMessage `json:"result"`
+			Params struct {
+				Cwd       string `json:"cwd"`
+				SessionID string `json:"sessionId"`
+				Prompt    []struct {
+					Text string `json:"text"`
+				} `json:"prompt"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+			continue
+		}
+		p := request.Params
+		switch request.Method {
+		case "":
+			a.mu.Lock()
+			waiting := a.answers[strings.Trim(string(request.ID), `"`)]
+			a.mu.Unlock()
+			if waiting != nil {
+				waiting <- request.Result
+			}
+		case "initialize":
+			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
+		case "session/new":
+			a.cwd = p.Cwd
+			a.sessions++
+			a.reply(request.ID, map[string]any{"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions)})
+		case "session/load":
+			if strings.HasPrefix(p.SessionID, "lost") {
+				a.fail(request.ID, "no such conversation")
+				continue
+			}
+			a.cwd = p.Cwd
+			a.say(p.SessionID, ReplayedText)
+			a.reply(request.ID, map[string]any{})
+		case "session/cancel":
+			a.mu.Lock()
+			if a.cancel != nil {
+				close(a.cancel)
+				a.cancel = nil
+			}
+			a.mu.Unlock()
+		case "session/prompt":
+			cancel := make(chan struct{})
+			a.mu.Lock()
+			a.cancel = cancel
+			a.mu.Unlock()
+			go func() {
+				reason := a.act(p.SessionID, p.Prompt[0].Text, cancel)
+				a.mu.Lock()
+				a.cancel = nil
+				a.mu.Unlock()
+				a.reply(request.ID, map[string]any{"stopReason": reason})
+			}()
+		default:
+			if len(request.ID) > 0 {
+				a.fail(request.ID, "unknown method "+request.Method)
+			}
+		}
+	}
+}
+
+// act carries out the last line of the prompt:
+//
+//	say TEXT          write a reply
+//	echo              write the whole prompt back
+//	write FILE TEXT   write a file of the copy, with a tool call around it
+//	remove FILE       delete a file of the copy
+//	ask               ask for permission and say what the answer was
+//	hang              stream a word and wait to be stopped
+//	deaf              wait forever and ignore being stopped
+//	crash             write to stderr and die
+//	quiet             finish without a word
+func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
+	if path := os.Getenv(envLog); path != "" {
+		if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_, _ = fmt.Fprintf(file, "%d %s %q\n", os.Getpid(), session, prompt)
+			_ = file.Close()
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(prompt), "\n")
+	verb, rest, _ := strings.Cut(lines[len(lines)-1], " ")
+	switch verb {
+	case "say":
+		for _, word := range strings.SplitAfter(rest, " ") {
+			a.say(session, word)
+		}
+	case "echo":
+		a.say(session, prompt)
+	case "write", "remove":
+		name, content, _ := strings.Cut(rest, " ")
+		a.say(session, "Editing "+name+".")
+		a.update(session, map[string]any{
+			"sessionUpdate": "tool_call", "toolCallId": "call-1", "title": verb + " " + name, "kind": "edit", "status": "pending",
+			"rawInput": map[string]string{"path": name},
+		})
+		path := filepath.Join(a.cwd, filepath.FromSlash(name))
+		var err error
+		if verb == "write" {
+			if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+				err = os.WriteFile(path, []byte(content+"\n"), 0o644)
+			}
+		} else {
+			err = os.Remove(path)
+		}
+		status := "completed"
+		if err != nil {
+			status = "failed"
+		}
+		a.update(session, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status})
+		a.say(session, "Done.")
+	case "ask":
+		a.mu.Lock()
+		a.asked++
+		id := fmt.Sprintf("ask-%d", a.asked)
+		answer := make(chan json.RawMessage, 1)
+		a.answers[id] = answer
+		a.mu.Unlock()
+		params, _ := json.Marshal(map[string]any{
+			"sessionId": session,
+			"toolCall": map[string]any{
+				"toolCallId": "call-ask", "title": "Run a command", "kind": "execute", "rawInput": map[string]string{"command": "make deploy"},
+			},
+			"options": []map[string]string{
+				{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+				{"optionId": "never", "name": "Reject", "kind": "reject_once"},
+			},
+		})
+		a.send(message{ID: json.RawMessage(`"` + id + `"`), Method: "session/request_permission", Params: params})
+		var result struct {
+			Outcome struct {
+				Outcome  string `json:"outcome"`
+				OptionID string `json:"optionId"`
+			} `json:"outcome"`
+		}
+		_ = json.Unmarshal(<-answer, &result)
+		if result.Outcome.Outcome == "cancelled" {
+			return "cancelled"
+		}
+		a.say(session, "answer: "+result.Outcome.OptionID)
+	case "hang":
+		a.say(session, "Thinking")
+		<-cancel
+		return "cancelled"
+	case "deaf":
+		a.say(session, "Not listening")
+		select {}
+	case "crash":
+		_, _ = fmt.Fprintln(os.Stderr, "the model provider refused the key")
+		os.Exit(3)
+	}
+	return "end_turn"
+}
