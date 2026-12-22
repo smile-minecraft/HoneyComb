@@ -284,6 +284,53 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 	}
 }
 
+// TestApplyEventSessionDeletedForgetsTheConversation covers a conversation the
+// operator deleted on another surface: its row, its transcript and its live
+// state leave the phone, so no later event of that session renders a line of a
+// conversation the broker no longer holds.
+func TestApplyEventSessionDeletedForgetsTheConversation(t *testing.T) {
+	controller := NewController(testTheme(t), nil)
+	agent := controller.Agent()
+	agent.SetSessions([]client.Session{
+		testSession("session-core", "Roses"),
+		testSession("session-keep", "Tulips"),
+	})
+	if err := agent.SelectSession("session-core"); err != nil {
+		t.Fatalf("SelectSession: %v", err)
+	}
+	agent.SetMessages("session-core", []client.SessionMessage{testMessage("message-1", "session-core", "hello")})
+	agent.SetMessages("session-keep", []client.SessionMessage{testMessage("message-2", "session-keep", "hello")})
+	if err := agent.SetState(testState("session-core", client.SessionStatusAwaitingPermission, testQuestion("ask-1"))); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+
+	if err := controller.ApplyEvent(testEvent(t, KindSessionDeleted, map[string]string{
+		"sessionId": "session-core",
+		"projectId": "project-core",
+	})); err != nil {
+		t.Fatalf("ApplyEvent(session.deleted): %v", err)
+	}
+
+	if got := agent.Sessions(); len(got) != 1 || got[0].ID != "session-keep" {
+		t.Fatalf("Sessions = %+v after the deletion, want only session-keep", got)
+	}
+	if got := agent.MessagesOf("session-core"); len(got) != 0 {
+		t.Fatalf("MessagesOf(deleted) = %+v, want an empty transcript", got)
+	}
+	if got := agent.MessagesOf("session-keep"); len(got) != 1 {
+		t.Fatalf("MessagesOf(kept) = %+v, want the untouched transcript", got)
+	}
+	if _, ok := agent.StateOf("session-core"); ok {
+		t.Fatal("the deleted session still holds a live state")
+	}
+	if got := agent.SelectedSessionID(); got != "" {
+		t.Fatalf("SelectedSessionID = %q after the deletion, want none", got)
+	}
+	if got := agent.PendingQuestions(); got != 0 {
+		t.Fatalf("PendingQuestions = %d after the deletion, want 0", got)
+	}
+}
+
 func TestApplyEventRejectsMalformedPayload(t *testing.T) {
 	controller := NewController(testTheme(t), nil)
 	broken := client.Event{Seq: 1, Type: KindBadgeUpdated, Payload: json.RawMessage("{"), Timestamp: testTime}
@@ -305,6 +352,15 @@ func TestApplyEventRejectsMalformedPayload(t *testing.T) {
 	}
 	if got := len(controller.Hive().Layout().Tiles); got != 0 {
 		t.Fatalf("hive tiles = %d after a rejected snapshot, want 0", got)
+	}
+	nameless := client.Event{
+		Seq:       4,
+		Type:      KindSessionDeleted,
+		Payload:   json.RawMessage(`{"projectId":"project-core"}`),
+		Timestamp: testTime,
+	}
+	if err := controller.ApplyEvent(nameless); !errors.Is(err, ErrEmptyPayload) {
+		t.Fatalf("ApplyEvent(session.deleted without a session) = %v, want %v", err, ErrEmptyPayload)
 	}
 }
 

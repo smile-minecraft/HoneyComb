@@ -225,6 +225,34 @@ func TestSessionEventsRefillTheReadModels(t *testing.T) {
 	})
 }
 
+// TestDeletedSessionLeavesThePhoneRightAway proves a conversation deleted on
+// another surface leaves this phone with the event itself: its row, its
+// transcript and its live state are dropped instead of waiting for the list to
+// be read again.
+func TestDeletedSessionLeavesThePhoneRightAway(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"), testSession("session-b", "Tulips"))
+	gw.setMessages("session-a", testMessage("message-1", "session-a", "first line"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	waitFor(t, "the selected transcript", func() bool {
+		return len(controller.Agent().Messages()) == 1
+	})
+
+	gw.publish(app.KindSessionDeleted, map[string]string{"sessionId": "session-a", "projectId": "project-core"})
+	waitFor(t, "the deleted conversation to leave the phone", func() bool {
+		return controller.Agent().SelectedSessionID() == "" && len(controller.Agent().MessagesOf("session-a")) == 0
+	})
+	if got := controller.Agent().PendingQuestions(); got != 0 {
+		t.Fatalf("PendingQuestions = %d after the deletion, want 0", got)
+	}
+	if got := controller.Agent().Sessions(); len(got) != 1 || got[0].ID != "session-b" {
+		t.Fatalf("Sessions = %+v after the deletion, want only session-b", got)
+	}
+}
+
 // TestTranscriptOfAnotherSessionStaysOffScreen proves a message event of a
 // session the operator is not looking at never mixes two transcripts.
 func TestTranscriptOfAnotherSessionStaysOffScreen(t *testing.T) {
@@ -503,6 +531,95 @@ func TestStopOnlyStopsATurnThatIsRunning(t *testing.T) {
 	}
 	if got := gw.recordedCancels(); len(got) != 1 {
 		t.Fatalf("the broker was asked to stop %+v, want the one stop", got)
+	}
+}
+
+// TestAnAcceptedAnswerIsNotAFailureWhenTheStateCannotBeRead proves the write and
+// the refetch are judged apart: once the broker took the answer, a state that
+// cannot be read again is a stale screen reported to the host, not an answer the
+// operator has to send twice.
+func TestAnAcceptedAnswerIsNotAFailureWhenTheStateCannotBeRead(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeInternalError)
+	if err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once",
+	}); err != nil {
+		t.Fatalf("Answer() after the broker accepted it = %v, want nil", err)
+	}
+	if got := gw.recordedAnswers(); len(got) != 1 {
+		t.Fatalf("the broker was sent %+v, want the one answer", got)
+	}
+	if got := recorder.applyErrorCount(); got != 1 {
+		t.Fatalf("the failed refetch was reported %d times, want 1", got)
+	}
+	// The screen is stale, not wrong: the question the broker closed is still on
+	// it until a state is read again.
+	if state, ok := controller.Agent().State(); !ok || len(state.Permissions) != 1 {
+		t.Fatalf("the state after the failed refetch = %+v (ok=%t)", state, ok)
+	}
+
+	gw.clearFailure()
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if state, ok := controller.Agent().State(); !ok || len(state.Permissions) != 0 {
+		t.Fatalf("the state after the next refresh = %+v (ok=%t)", state, ok)
+	}
+}
+
+// TestAnAcceptedStopIsNotAFailureWhenTheStateCannotBeRead pins the same rule for
+// the stop button.
+func TestAnAcceptedStopIsNotAFailureWhenTheStateCannotBeRead(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeInternalError)
+	if err := sess.Stop(context.Background(), app.StopRequest{SessionID: "session-a"}); err != nil {
+		t.Fatalf("Stop() after the broker accepted it = %v, want nil", err)
+	}
+	if got := gw.recordedCancels(); len(got) != 1 {
+		t.Fatalf("the broker was asked to stop %+v, want the one stop", got)
+	}
+	if got := recorder.applyErrorCount(); got != 1 {
+		t.Fatalf("the failed refetch was reported %d times, want 1", got)
+	}
+	// The agent is still shown as working until the state is read again, so the
+	// tab offers no second stop for a turn the broker already ended.
+	if state, ok := controller.Agent().State(); !ok || !state.Busy() {
+		t.Fatalf("the state after the failed refetch = %+v (ok=%t)", state, ok)
+	}
+}
+
+// TestARefusedCredentialOnTheRefetchStillReachesTheCaller keeps one failure
+// visible after an accepted write: a credential the broker refuses means the
+// phone has to pair again, whatever the write did.
+func TestARefusedCredentialOnTheRefetchStillReachesTheCaller(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	storage := memoryTokens()
+	sess, _ := openSession(t, gw, gw.config(storage, "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeUnauthorized)
+	err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once",
+	})
+	if !errors.Is(err, ErrNeedsPairing) {
+		t.Fatalf("Answer() with a refused credential on the refetch = %v, want %v", err, ErrNeedsPairing)
+	}
+	if _, err := storage.Load(); !errors.Is(err, remote.ErrMissingToken) {
+		t.Fatalf("the refused credential is still stored: %v", err)
 	}
 }
 

@@ -193,15 +193,89 @@ func TestAgentStateRecordsLiveState(t *testing.T) {
 		t.Fatalf("PendingQuestions = %d, want 2", got)
 	}
 
-	// The state of a session that is not selected never becomes the shown one.
+	// The state of a session that is not selected never becomes the shown one,
+	// but its question still reaches the badge: an agent somewhere is waiting.
 	if err := state.SetState(testState("session-b", client.SessionStatusRunning, testQuestion("ask-9"))); err != nil {
 		t.Fatalf("SetState(session-b): %v", err)
 	}
-	if got := state.PendingQuestions(); got != 2 {
-		t.Fatalf("PendingQuestions = %d after another session started working, want 2", got)
+	if got := state.PendingQuestions(); got != 3 {
+		t.Fatalf("PendingQuestions = %d after another session asked, want 3", got)
 	}
 	if got := state.Questions(); len(got) != 2 || got[0].ID != "ask-1" {
 		t.Fatalf("Questions = %+v after another session changed", got)
+	}
+}
+
+// TestRemoveSessionForgetsOneConversation covers the deletion of a conversation:
+// its row, its transcript and its live state leave the tab, and the conversation
+// the operator is reading survives untouched.
+func TestRemoveSessionForgetsOneConversation(t *testing.T) {
+	state := NewAgentState()
+	state.RemoveSession("")
+	state.RemoveSession("session-never-seen")
+	state.SetSessions([]client.Session{testSession("session-a", "Roses"), testSession("session-b", "Tulips")})
+	state.SetMessages("session-a", []client.SessionMessage{testMessage("message-1", "session-a", "hello")})
+	state.SetMessages("session-b", []client.SessionMessage{testMessage("message-2", "session-b", "hello")})
+	if err := state.SetState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1"))); err != nil {
+		t.Fatalf("SetState(session-a): %v", err)
+	}
+	if err := state.SetState(testState("session-b", client.SessionStatusRunning)); err != nil {
+		t.Fatalf("SetState(session-b): %v", err)
+	}
+	if err := state.SelectSession("session-b"); err != nil {
+		t.Fatalf("SelectSession: %v", err)
+	}
+
+	state.RemoveSession("session-a")
+	if got := state.Sessions(); len(got) != 1 || got[0].ID != "session-b" {
+		t.Fatalf("Sessions = %+v, want only session-b", got)
+	}
+	if got := state.MessagesOf("session-a"); len(got) != 0 {
+		t.Fatalf("the deleted transcript = %+v, want it forgotten", got)
+	}
+	if _, ok := state.StateOf("session-a"); ok {
+		t.Fatal("the deleted session still holds a live state")
+	}
+	if got := state.PendingQuestions(); got != 0 {
+		t.Fatalf("PendingQuestions = %d, want 0 once the asking session is gone", got)
+	}
+	// The conversation on screen is not disturbed by a deletion elsewhere.
+	if got := state.SelectedSessionID(); got != "session-b" {
+		t.Fatalf("SelectedSessionID = %q, want session-b", got)
+	}
+	if got := state.MessagesOf("session-b"); len(got) != 1 {
+		t.Fatalf("the kept transcript = %+v", got)
+	}
+
+	state.RemoveSession("session-b")
+	if got := state.SelectedSessionID(); got != "" {
+		t.Fatalf("SelectedSessionID = %q after the shown session was deleted, want none", got)
+	}
+}
+
+// TestPendingQuestionsCountsEveryWaitingSession pins the Agent badge: an agent
+// waiting on an answer somewhere in the list is a question to answer, whether or
+// not its conversation is on screen.
+func TestPendingQuestionsCountsEveryWaitingSession(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses"), testSession("session-b", "Tulips")})
+	if err := state.SelectSession("session-a"); err != nil {
+		t.Fatalf("SelectSession: %v", err)
+	}
+	if err := state.SetState(testState("session-b", client.SessionStatusAwaitingPermission, testQuestion("ask-b1"), testQuestion("ask-b2"))); err != nil {
+		t.Fatalf("SetState(session-b): %v", err)
+	}
+	if got := state.PendingQuestions(); got != 2 {
+		t.Fatalf("PendingQuestions = %d, want the 2 questions of the session that is not on screen", got)
+	}
+	if got := state.Questions(); len(got) != 0 {
+		t.Fatalf("Questions = %+v, want the questions of the selected session only", got)
+	}
+	if err := state.SetState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-a1"))); err != nil {
+		t.Fatalf("SetState(session-a): %v", err)
+	}
+	if got := state.PendingQuestions(); got != 3 {
+		t.Fatalf("PendingQuestions = %d, want every waiting question", got)
 	}
 }
 

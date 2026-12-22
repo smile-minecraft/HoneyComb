@@ -419,9 +419,10 @@ func (s *Session) Snapshot(ctx context.Context) error {
 // Answer sends the option the operator chose for one of the agent's own
 // permission questions and refreshes that session's state. The answer is
 // checked against the question the phone holds, so an option the agent never
-// offered never reaches the broker. A state the broker accepts the answer for
-// but refuses to report again is still an error: the tab cannot show what the
-// agent does next until the state is read.
+// offered never reaches the broker. Once the broker accepted the answer it
+// stands: a state that cannot be read again leaves a stale screen, which the
+// next session.state event or a reconnect refills, so it is reported as a failed
+// refetch rather than as a failed answer.
 func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 	valid, err := s.ctl.Agent().Answer(request.SessionID, request.PermissionID, request.ChoiceID)
 	if err != nil {
@@ -433,7 +434,7 @@ func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 		return s.fail(fmt.Errorf("session: answer the agent's question: %w", err))
 	}
 	if err := s.refreshState(ctx, valid.SessionID); err != nil {
-		return err
+		return s.afterAcceptedWrite(err)
 	}
 	s.notifyApplied()
 	return nil
@@ -441,7 +442,8 @@ func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 
 // Stop cancels the running turn of one session and refreshes its state. Only a
 // turn the phone sees running is stopped, so the broker is never asked to stop
-// an agent that rests.
+// an agent that rests. As with an answer, a stop the broker accepted does not
+// become a failure because the state could not be read again.
 func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 	valid, err := s.ctl.Agent().Stop(request.SessionID)
 	if err != nil {
@@ -453,9 +455,25 @@ func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 		return s.fail(fmt.Errorf("session: stop the agent: %w", err))
 	}
 	if err := s.refreshState(ctx, valid.SessionID); err != nil {
-		return err
+		return s.afterAcceptedWrite(err)
 	}
 	s.notifyApplied()
+	return nil
+}
+
+// afterAcceptedWrite classifies a refresh that failed after the broker already
+// took the write. The write stands, so the caller is not told it failed: the
+// failure is reported as a refetch through the hooks, and the next event or
+// reconnect reads the state again. A refused credential is the one failure that
+// still reaches the caller, because the phone has to pair again.
+func (s *Session) afterAcceptedWrite(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrNeedsPairing) {
+		return err
+	}
+	s.reportApplyError(refreshEvent, err)
 	return nil
 }
 

@@ -36,6 +36,9 @@ const (
 	// KindSessionUpdated reports that a stored session changed. The payload
 	// names the session; the host refetches session.list.
 	KindSessionUpdated = "session.updated"
+	// KindSessionDeleted reports that a session is gone. The payload names the
+	// session, whose transcript and live state the companion forgets.
+	KindSessionDeleted = "session.deleted"
 )
 
 // Controller is the headless companion client: the active bottom tab plus the
@@ -173,6 +176,18 @@ func (c *Controller) ApplyEvent(event client.Event) error {
 			return err
 		}
 		c.agent.UpsertSession(session)
+		return nil
+	case KindSessionDeleted:
+		var deleted struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := decodePayload(event, &deleted); err != nil {
+			return err
+		}
+		if deleted.SessionID == "" {
+			return fmt.Errorf("%w: %s event names no session", ErrEmptyPayload, event.Type)
+		}
+		c.agent.RemoveSession(deleted.SessionID)
 		return nil
 	case KindSessionState, KindSessionUpdated:
 		// The payload names the session; the host refetches its state or the

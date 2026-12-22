@@ -164,6 +164,29 @@ func (s *AgentState) ApplyMessage(message client.SessionMessage) {
 	s.messages[message.SessionID] = append(held, message)
 }
 
+// RemoveSession forgets a session the broker deleted: its row, its transcript
+// and its live state. A conversation that was showing leaves the tab without a
+// selection, so the next event of the deleted session never renders a line of a
+// conversation that no longer exists.
+func (s *AgentState) RemoveSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, session := range s.sessions {
+		if session.ID == sessionID {
+			s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
+			break
+		}
+	}
+	delete(s.messages, sessionID)
+	delete(s.states, sessionID)
+	if s.selected == sessionID {
+		s.selected = ""
+	}
+}
+
 // Messages returns the transcript of the selected session.
 func (s *AgentState) Messages() []client.SessionMessage {
 	s.mu.RLock()
@@ -203,6 +226,14 @@ func (s *AgentState) State() (client.SessionState, bool) {
 	return state, ok
 }
 
+// StateOf returns the live state of one session, whether or not it is selected.
+func (s *AgentState) StateOf(sessionID string) (client.SessionState, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	state, ok := s.states[sessionID]
+	return state, ok
+}
+
 // Questions returns the questions the agent of the selected session waits on
 // right now, in the order the agent asked them.
 func (s *AgentState) Questions() []client.SessionPermission {
@@ -215,10 +246,18 @@ func (s *AgentState) Questions() []client.SessionPermission {
 	return out
 }
 
-// PendingQuestions reports how many questions wait for an answer, which is the
-// badge of the Agent tab.
+// PendingQuestions reports how many questions wait for an answer across every
+// session, which is the badge of the Agent tab. A question of a conversation the
+// operator is not looking at still blocks that agent, so it is counted too: the
+// badge is what tells them there is an answer to give somewhere.
 func (s *AgentState) PendingQuestions() int {
-	return len(s.Questions())
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	total := 0
+	for _, state := range s.states {
+		total += len(state.Permissions)
+	}
+	return total
 }
 
 // Answer checks one answer against the questions the agent waits on right now
