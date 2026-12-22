@@ -1098,8 +1098,8 @@ func TestClaudeSubscriptionGuidanceNamesACP(t *testing.T) {
 	if classification.Policy != AuthPolicyACPOnly {
 		t.Fatalf("policy = %q, want %q", classification.Policy, AuthPolicyACPOnly)
 	}
-	if !strings.Contains(classification.Guidance, "claude-code-acp") {
-		t.Fatalf("guidance = %q, want it to name claude-code-acp", classification.Guidance)
+	if !strings.Contains(classification.Guidance, "claude-agent-acp") {
+		t.Fatalf("guidance = %q, want it to name claude-agent-acp", classification.Guidance)
 	}
 	if !strings.Contains(classification.Guidance, "ACP") {
 		t.Fatalf("guidance = %q, want it to name ACP", classification.Guidance)
@@ -1264,7 +1264,7 @@ func TestBuildImportBundleDefaultsToNoSecrets(t *testing.T) {
 			t.Fatalf("skipped %s has no guidance", skipped.ID)
 		}
 	}
-	if got := findSkipped(t, bundle, "cc-switch.claude.claude-official"); !strings.Contains(got.Guidance, "claude-code-acp") {
+	if got := findSkipped(t, bundle, "cc-switch.claude.claude-official"); !strings.Contains(got.Guidance, "claude-agent-acp") {
 		t.Fatalf("claude subscription guidance = %q", got.Guidance)
 	}
 	if got, want := findBundleProvider(t, bundle, "cc-switch.codex.codex-official").Policy, AuthPolicyOAuthDirectAndACP; got != want {

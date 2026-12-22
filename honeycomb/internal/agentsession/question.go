@@ -1,6 +1,7 @@
 package agentsession
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"path/filepath"
@@ -37,10 +38,26 @@ var (
 // detail, so an answer never covers something the user could not see.
 func describe(request acp.PermissionRequest, root string) (title, detail string) {
 	var call toolCall
-	if json.Unmarshal(request.Payload, &call) != nil {
-		call = toolCall{}
+	if err := json.Unmarshal(request.Payload, &call); err != nil {
+		// A payload this display does not understand is still shown as it
+		// arrived, so an answer never covers input the user can not see.
+		return questionTitle(request, "", root), rawDetail(request.Payload)
 	}
 	return questionTitle(request, call.Kind, root), questionDetail(call, root)
+}
+
+// rawDetail shows the payload as it arrived when it can not be read as a
+// tool call.
+func rawDetail(payload json.RawMessage) string {
+	raw := strings.TrimSpace(string(payload))
+	if raw == "" {
+		return ""
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, []byte(raw), "", "  ") == nil {
+		raw = pretty.String()
+	}
+	return cutDetail(raw)
 }
 
 func questionTitle(request acp.PermissionRequest, kind, root string) string {
@@ -51,17 +68,30 @@ func questionTitle(request acp.PermissionRequest, kind, root string) string {
 	if title == "" {
 		return "The agent asks for permission"
 	}
-	if !filepath.IsAbs(title) {
+	if !looksLikePath(title) {
 		return title
 	}
 	verb := toolVerbs[kind]
 	if verb == "" {
 		verb = oneLine(request.ToolName)
 	}
-	if verb == "" || verb == title {
+	if verb == "" || verb == title || hasVerbPrefix(title, verb) {
 		return title
 	}
-	return verb + " " + inProject(title, root)
+	if filepath.IsAbs(title) {
+		title = inProject(title, root)
+	}
+	return verb + " " + title
+}
+
+// looksLikePath reports a title that names a file rather than a phrase. A
+// relative path needs the same verb as an absolute one.
+func looksLikePath(value string) bool {
+	return filepath.IsAbs(value) || strings.ContainsAny(value, `/\`) || filepath.Ext(value) != ""
+}
+
+func hasVerbPrefix(title, verb string) bool {
+	return strings.HasPrefix(strings.ToLower(title), strings.ToLower(verb)+" ")
 }
 
 // inProject shortens a path inside the project; any other path stays whole,
@@ -95,7 +125,7 @@ func questionDetail(call toolCall, root string) string {
 			text, ok := value.(string)
 			switch {
 			case !ok:
-			case pathInputs[name] && text == content.Path,
+			case pathInputs[name] && samePath(text, content.Path, root),
 				textInputs[name] && (strings.Contains(content.OldText, text) || strings.Contains(content.NewText, text)):
 				delete(rest, name)
 			}
@@ -106,7 +136,29 @@ func questionDetail(call toolCall, root string) string {
 			parts = append(parts, string(raw))
 		}
 	}
-	detail := strings.Join(parts, "\n")
+	return cutDetail(strings.Join(parts, "\n"))
+}
+
+// samePath reports two spellings of one path: the raw input may be relative to
+// the project while the diff carries the full path, or the other way round.
+func samePath(a, b, root string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	if a == b || filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	abs := func(path string) string {
+		path = filepath.Clean(path)
+		if root != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		return path
+	}
+	return abs(a) == abs(b)
+}
+
+func cutDetail(detail string) string {
 	if len(detail) > maxDetailBytes {
 		detail = strings.ToValidUTF8(detail[:maxDetailBytes], "") + "\n(cut: the request is longer than what is shown)"
 	}
@@ -123,12 +175,20 @@ func changedLines(before, after string) string {
 	for len(old) > 0 && len(now) > 0 && old[len(old)-1] == now[len(now)-1] {
 		old, now = old[:len(old)-1], now[:len(now)-1]
 	}
-	lines := make([]string, 0, len(old)+len(now))
+	lines := make([]string, 0, len(old)+len(now)+1)
 	for _, line := range old {
 		lines = append(lines, "- "+line)
 	}
 	for _, line := range now {
 		lines = append(lines, "+ "+line)
+	}
+	if strings.HasSuffix(before, "\n") != strings.HasSuffix(after, "\n") {
+		// The lines read the same, but the file ends differently.
+		if strings.HasSuffix(before, "\n") {
+			lines = append(lines, "- (newline at end of file)")
+		} else {
+			lines = append(lines, "+ (newline at end of file)")
+		}
 	}
 	if len(lines) == 0 {
 		return "(no line changes)"

@@ -175,6 +175,16 @@ func (s CustomAgentSpec) clone() CustomAgentSpec {
 	return out
 }
 
+// LegacyCommand is an earlier entrypoint of an agent that is still accepted
+// when it is installed under its old name. Args replaces the entry's current
+// Args when launching through this command.
+type LegacyCommand struct {
+	// Command is the earlier executable name.
+	Command string `json:"command"`
+	// Args are the arguments of that executable.
+	Args []string `json:"args,omitempty"`
+}
+
 // RegistryEntry describes one ACP agent in the discovery catalog.
 type RegistryEntry struct {
 	// ID is the stable agent identifier, matching ProviderCapabilities.ID.
@@ -185,6 +195,9 @@ type RegistryEntry struct {
 	Description string `json:"description,omitempty"`
 	// Command is the executable that speaks ACP on stdio.
 	Command string `json:"command"`
+	// LegacyCommands are earlier commands still accepted as an installed
+	// agent, so existing installs remain usable after a command rename.
+	LegacyCommands []LegacyCommand `json:"legacyCommands,omitempty"`
 	// Args are the arguments passed to Command to start ACP mode.
 	Args []string `json:"args,omitempty"`
 	// InstallHint describes how a user installs the agent CLI.
@@ -222,6 +235,10 @@ func (e RegistryEntry) Validate() error {
 // clone returns a deep copy of the entry.
 func (e RegistryEntry) clone() RegistryEntry {
 	out := e
+	out.LegacyCommands = make([]LegacyCommand, len(e.LegacyCommands))
+	for i, legacy := range e.LegacyCommands {
+		out.LegacyCommands[i] = LegacyCommand{Command: legacy.Command, Args: append([]string(nil), legacy.Args...)}
+	}
 	out.Args = append([]string(nil), e.Args...)
 	out.Tags = append([]string(nil), e.Tags...)
 	return out
@@ -236,6 +253,14 @@ func (e RegistryEntry) normalized() RegistryEntry {
 		out.DisplayName = out.ID
 	}
 	out.Command = strings.TrimSpace(out.Command)
+	legacy := make([]LegacyCommand, 0, len(out.LegacyCommands))
+	for _, command := range out.LegacyCommands {
+		command.Command = strings.TrimSpace(command.Command)
+		if command.Command != "" {
+			legacy = append(legacy, command)
+		}
+	}
+	out.LegacyCommands = legacy
 	out.Category = strings.TrimSpace(out.Category)
 	out.Source = strings.TrimSpace(out.Source)
 	return out
@@ -602,9 +627,32 @@ func decodeRegistryEntries(body []byte) ([]RegistryEntry, error) {
 	return envelope.Entries, nil
 }
 
+// ResolveCommand returns the command and arguments to launch the entry with.
+// The current command wins when the host has it; otherwise the first installed
+// legacy command is used with its own arguments. A nil lookPath uses
+// exec.LookPath.
+func (e RegistryEntry) ResolveCommand(lookPath func(string) (string, error)) (string, []string, bool) {
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	norm := e.normalized()
+	if norm.Command != "" {
+		if _, err := lookPath(norm.Command); err == nil {
+			return norm.Command, append([]string(nil), norm.Args...), true
+		}
+	}
+	for _, legacy := range norm.LegacyCommands {
+		if _, err := lookPath(legacy.Command); err == nil {
+			return legacy.Command, append([]string(nil), legacy.Args...), true
+		}
+	}
+	return "", nil, false
+}
+
 // DetectInstalled probes every catalog entry with lookPath, stores the result
 // on the cached entries, and returns the agents that were found in sorted id
-// order. A nil lookPath uses exec.LookPath.
+// order. An entry counts as installed when its current command or any legacy
+// command resolves on the host. A nil lookPath uses exec.LookPath.
 func (r *Registry) DetectInstalled(lookPath func(string) (string, error)) []RegistryEntry {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -612,8 +660,7 @@ func (r *Registry) DetectInstalled(lookPath func(string) (string, error)) []Regi
 	probed := r.Entries()
 	found := make([]RegistryEntry, 0, len(probed))
 	for i := range probed {
-		_, err := lookPath(probed[i].Command)
-		probed[i].Installed = err == nil
+		_, _, probed[i].Installed = probed[i].ResolveCommand(lookPath)
 		if probed[i].Installed {
 			found = append(found, probed[i])
 		}
@@ -704,47 +751,48 @@ func DefaultRegistryEntries() []RegistryEntry {
 		{
 			ID:          "amp",
 			DisplayName: "Amp",
-			Description: "Sourcegraph Amp agent with ACP mode for tool calling and file edits.",
-			Command:     "amp",
-			Args:        []string{"acp"},
-			InstallHint: "See https://ampcode.com for installation instructions",
-			Homepage:    "https://ampcode.com",
+			Description: "Sourcegraph Amp exposed over ACP by the community amp-acp adapter (requires the Amp CLI).",
+			Command:     "amp-acp",
+			InstallHint: "Install the Amp CLI from https://ampcode.com/manual#get-started, then: npm install -g amp-acp",
+			Homepage:    "https://github.com/tao12345666333/amp-acp",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCore,
 			Featured:    true,
 			Source:      RegistrySourceBuiltin,
 		},
 		{
-			ID:          "antigravity",
-			DisplayName: "Antigravity",
-			Description: "Google Antigravity agent reachable through its ACP subcommand.",
-			Command:     "antigravity",
-			Args:        []string{"acp"},
-			InstallHint: "Install Antigravity from its official download page",
-			Homepage:    "https://antigravity.google",
-			Tags:        []string{"acp", "coding", "cli"},
-			Category:    RegistryCategoryCore,
-			Source:      RegistrySourceBuiltin,
+			ID:             "antigravity",
+			DisplayName:    "Antigravity",
+			Description:    "Google Antigravity CLI exposed over ACP through agy acp.",
+			Command:        "agy",
+			LegacyCommands: []LegacyCommand{{Command: "antigravity", Args: []string{"acp"}}},
+			Args:           []string{"acp"},
+			InstallHint:    "Install the Antigravity CLI from https://antigravity.google/docs/cli/acp/",
+			Homepage:       "https://antigravity.google",
+			Tags:           []string{"acp", "coding", "cli"},
+			Category:       RegistryCategoryCore,
+			Source:         RegistrySourceBuiltin,
 		},
 		{
-			ID:          "claude",
-			DisplayName: "Claude Code",
-			Description: "Anthropic Claude Code exposed over ACP by the Zed bridge adapter.",
-			Command:     "claude-code-acp",
-			InstallHint: "npm install -g @zed-industries/claude-code-acp",
-			Homepage:    "https://github.com/zed-industries/claude-code-acp",
-			Tags:        []string{"acp", "coding", "anthropic", "cli"},
-			Category:    RegistryCategoryCore,
-			Featured:    true,
-			Source:      RegistrySourceBuiltin,
+			ID:             "claude",
+			DisplayName:    "Claude Code",
+			Description:    "Anthropic Claude Code exposed over ACP by the official claude-agent-acp adapter.",
+			Command:        "claude-agent-acp",
+			LegacyCommands: []LegacyCommand{{Command: "claude-code-acp"}},
+			InstallHint:    "npm install -g @agentclientprotocol/claude-agent-acp",
+			Homepage:       "https://github.com/agentclientprotocol/claude-agent-acp",
+			Tags:           []string{"acp", "coding", "anthropic", "cli"},
+			Category:       RegistryCategoryCore,
+			Featured:       true,
+			Source:         RegistrySourceBuiltin,
 		},
 		{
 			ID:          "codex",
 			DisplayName: "Codex",
-			Description: "OpenAI Codex CLI exposed over ACP by the Zed bridge adapter.",
+			Description: "OpenAI Codex CLI exposed over ACP by the official codex-acp adapter.",
 			Command:     "codex-acp",
-			InstallHint: "npm install -g @zed-industries/codex-acp",
-			Homepage:    "https://github.com/zed-industries/codex-acp",
+			InstallHint: "npm install -g @agentclientprotocol/codex-acp",
+			Homepage:    "https://github.com/agentclientprotocol/codex-acp",
 			Tags:        []string{"acp", "coding", "openai", "cli"},
 			Category:    RegistryCategoryCore,
 			Featured:    true,
@@ -753,11 +801,11 @@ func DefaultRegistryEntries() []RegistryEntry {
 		{
 			ID:          "omp",
 			DisplayName: "omp",
-			Description: "omp terminal coding agent speaking ACP.",
+			Description: "oh-my-pi terminal coding agent with a built-in ACP mode (omp acp).",
 			Command:     "omp",
 			Args:        []string{"acp"},
-			InstallHint: "See the omp repository for installation instructions",
-			Homepage:    "https://github.com/oh-my-pi/omp",
+			InstallHint: "npm install -g @oh-my-pi/pi-coding-agent",
+			Homepage:    "https://github.com/can1357/oh-my-pi",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCore,
 			Source:      RegistrySourceBuiltin,
@@ -790,11 +838,10 @@ func DefaultRegistryEntries() []RegistryEntry {
 		{
 			ID:          "pi",
 			DisplayName: "Pi",
-			Description: "Pi coding agent with an ACP entry point.",
-			Command:     "pi",
-			Args:        []string{"acp"},
-			InstallHint: "See the Pi repository for installation instructions",
-			Homepage:    "https://github.com/badlogic/pi-mono",
+			Description: "Pi coding agent exposed over ACP by the community pi-acp adapter.",
+			Command:     "pi-acp",
+			InstallHint: "npm install -g @earendil-works/pi-coding-agent pi-acp",
+			Homepage:    "https://github.com/svkozak/pi-acp",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCore,
 			Source:      RegistrySourceBuiltin,
@@ -813,18 +860,6 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Source:      RegistrySourceBuiltin,
 		},
 		{
-			ID:          "aider",
-			DisplayName: "Aider",
-			Description: "Aider pair programming agent in the terminal.",
-			Command:     "aider",
-			Args:        []string{"--acp"},
-			InstallHint: "python3 -m pip install aider-chat",
-			Homepage:    "https://aider.chat",
-			Tags:        []string{"acp", "coding", "cli", "open-source", "python"},
-			Category:    RegistryCategoryCommunity,
-			Source:      RegistrySourceBuiltin,
-		},
-		{
 			ID:          "cline",
 			DisplayName: "Cline",
 			Description: "Cline autonomous coding agent with an ACP mode.",
@@ -839,11 +874,11 @@ func DefaultRegistryEntries() []RegistryEntry {
 		{
 			ID:          "cursor-agent",
 			DisplayName: "Cursor Agent",
-			Description: "Cursor command line agent exposed over ACP.",
+			Description: "Cursor command line agent exposed over ACP through cursor-agent acp.",
 			Command:     "cursor-agent",
 			Args:        []string{"acp"},
 			InstallHint: "curl https://cursor.com/install -fsS | bash",
-			Homepage:    "https://cursor.com/cli",
+			Homepage:    "https://cursor.com/docs/cli/acp",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
@@ -851,9 +886,9 @@ func DefaultRegistryEntries() []RegistryEntry {
 		{
 			ID:          "gemini",
 			DisplayName: "Gemini CLI",
-			Description: "Google Gemini CLI in experimental ACP mode.",
+			Description: "Google Gemini CLI with a built-in ACP mode (--acp).",
 			Command:     "gemini",
-			Args:        []string{"--experimental-acp"},
+			Args:        []string{"--acp"},
 			InstallHint: "npm install -g @google/gemini-cli",
 			Homepage:    "https://github.com/google-gemini/gemini-cli",
 			Tags:        []string{"acp", "coding", "google", "cli", "open-source"},
@@ -874,75 +909,40 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Source:      RegistrySourceBuiltin,
 		},
 		{
-			ID:          "iflow",
-			DisplayName: "iFlow CLI",
-			Description: "iFlow CLI agent in experimental ACP mode.",
-			Command:     "iflow",
-			Args:        []string{"--experimental-acp"},
-			InstallHint: "npm install -g @iflow-ai/iflow-cli",
-			Homepage:    "https://github.com/iflow-ai/iflow-cli",
-			Tags:        []string{"acp", "coding", "cli", "open-source"},
-			Category:    RegistryCategoryCommunity,
-			Source:      RegistrySourceBuiltin,
-		},
-		{
 			ID:          "kimi",
-			DisplayName: "Kimi CLI",
-			Description: "Moonshot Kimi command line agent with ACP mode.",
+			DisplayName: "Kimi Code",
+			Description: "Moonshot Kimi Code CLI agent with a built-in ACP mode (kimi acp).",
 			Command:     "kimi",
 			Args:        []string{"acp"},
-			InstallHint: "uv tool install kimi-cli",
-			Homepage:    "https://github.com/MoonshotAI/kimi-cli",
+			InstallHint: "npm install -g @moonshot-ai/kimi-code",
+			Homepage:    "https://github.com/MoonshotAI/kimi-code",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
 		},
 		{
-			ID:          "kiro",
-			DisplayName: "Kiro",
-			Description: "Kiro agentic IDE agent reachable through ACP.",
-			Command:     "kiro",
-			Args:        []string{"acp"},
-			InstallHint: "Install the Kiro CLI from its download page",
-			Homepage:    "https://kiro.dev",
-			Tags:        []string{"acp", "coding", "cli"},
-			Category:    RegistryCategoryCommunity,
-			Source:      RegistrySourceBuiltin,
+			ID:             "kiro",
+			DisplayName:    "Kiro",
+			Description:    "Kiro CLI agent exposed over ACP through kiro-cli acp.",
+			Command:        "kiro-cli",
+			LegacyCommands: []LegacyCommand{{Command: "kiro", Args: []string{"acp"}}},
+			Args:           []string{"acp"},
+			InstallHint:    "Install the Kiro CLI from https://kiro.dev/docs/cli/acp/",
+			Homepage:       "https://kiro.dev",
+			Tags:           []string{"acp", "coding", "cli"},
+			Category:       RegistryCategoryCommunity,
+			Source:         RegistrySourceBuiltin,
 		},
 		{
 			ID:          "qwen",
 			DisplayName: "Qwen Code",
-			Description: "Qwen Code CLI agent in experimental ACP mode.",
+			Description: "Qwen Code CLI agent with a built-in ACP mode (--acp).",
 			Command:     "qwen",
-			Args:        []string{"--experimental-acp"},
+			Args:        []string{"--acp"},
 			InstallHint: "npm install -g @qwen-code/qwen-code",
 			Homepage:    "https://github.com/QwenLM/qwen-code",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
-			Source:      RegistrySourceBuiltin,
-		},
-		{
-			ID:          "roo",
-			DisplayName: "Roo Code",
-			Description: "Roo Code autonomous coding agent with an ACP mode.",
-			Command:     "roo",
-			Args:        []string{"--acp"},
-			InstallHint: "npm install -g @roocode/cli",
-			Homepage:    "https://roocode.com",
-			Tags:        []string{"acp", "coding", "cli", "open-source"},
-			Category:    RegistryCategoryCommunity,
-			Source:      RegistrySourceBuiltin,
-		},
-		{
-			ID:          "zed",
-			DisplayName: "Zed",
-			Description: "Zed editor agent panel exposed over ACP.",
-			Command:     "zed",
-			Args:        []string{"acp"},
-			InstallHint: "Install Zed from https://zed.dev/download",
-			Homepage:    "https://zed.dev",
-			Tags:        []string{"acp", "editor", "coding"},
-			Category:    RegistryCategoryEditor,
 			Source:      RegistrySourceBuiltin,
 		},
 	}
