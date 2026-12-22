@@ -48,3 +48,99 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: goreleaser release --clean
+
+  # Studio packaging covers macOS arm64 only for now. Linux and Windows Studio
+  # installers are not attached: they would need the four helpers bundled and
+  # signed, and neither their GUI nor the Windows installer has been verified.
+  studio-dmg:
+    name: Studio DMG (macOS arm64, signed and notarized)
+    needs: release
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Check release signing secrets
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$MACOS_CERTIFICATE" ] || missing="$missing MACOS_CERTIFICATE"
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || missing="$missing MACOS_CERTIFICATE_PASSWORD"
+          [ -n "$APPLE_ID" ] || missing="$missing APPLE_ID"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          [ -n "$APPLE_APP_PASSWORD" ] || missing="$missing APPLE_APP_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing release signing secrets:$missing. Refusing to build or upload an unsigned or unnotarized Studio DMG."
+            exit 1
+          fi
+      - name: Import signing certificate and notary credentials
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/honeycomb-signing"
+          mkdir -p "$work"
+          chmod 700 "$work"
+          keychain="$work/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          cert="$work/certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$cert"
+          chmod 600 "$cert"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          profile="honeycomb-release-notary"
+          xcrun notarytool store-credentials "$profile" --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          echo "NOTARY_PROFILE=$profile" >> "$GITHUB_ENV"
+          echo "NOTARY_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - name: Build, sign and notarize Studio DMG
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          out="$RUNNER_TEMP/studio-release"
+          bash scripts/package-studio.sh \
+            --version "$version" \
+            --arch arm64 \
+            --out "$out" \
+            --notarize \
+            --notary-profile "$NOTARY_PROFILE" \
+            --notary-keychain "$NOTARY_KEYCHAIN"
+          test -f "$out/HoneyComb_Studio_${version}_darwin_arm64.dmg"
+      - name: Attach Studio DMG and update draft checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          dmg="$RUNNER_TEMP/studio-release/HoneyComb_Studio_${version}_darwin_arm64.dmg"
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir -p "$assets"
+          checksum_name="honeycomb_${version}_checksums.txt"
+          gh release download "$GITHUB_REF_NAME" --pattern "$checksum_name" --dir "$assets"
+          grep -vF "  HoneyComb_Studio_${version}_darwin_arm64.dmg" \
+            "$assets/$checksum_name" > "$assets/$checksum_name.new" || true
+          (cd "$RUNNER_TEMP/studio-release" && shasum -a 256 "HoneyComb_Studio_${version}_darwin_arm64.dmg") \
+            >> "$assets/$checksum_name.new"
+          mv "$assets/$checksum_name.new" "$assets/$checksum_name"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" "$assets/$checksum_name" --clobber

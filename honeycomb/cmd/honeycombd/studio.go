@@ -145,14 +145,18 @@ type capabilitiesResult struct {
 
 // handleCapabilities answers system.capabilities.
 func (d *Daemon) handleCapabilities(_ context.Context, _ json.RawMessage) (any, error) {
-	return capabilitiesResult{
+	out := capabilitiesResult{
 		Version: d.cfg.Version,
 		Features: []string{
 			"projects", "work", "sessions", "bots", "notifications", "usage", "plugins", "pty", "events",
 			"acp", "subscriptions", "workbee_model",
 		},
 		PTY: d.pty != nil,
-	}, nil
+	}
+	if d.agents != nil {
+		out.Features = append(out.Features, "agent_sessions")
+	}
+	return out, nil
 }
 
 // handleProjectList answers project.list with every registered project.
@@ -211,8 +215,14 @@ func (d *Daemon) handleProjectRegister(ctx context.Context, params json.RawMessa
 	if err != nil {
 		return nil, internalError(err)
 	}
+	id := strings.TrimSpace(p.ID)
+	if id == "" {
+		if id, err = freeProjectID(ctx, hive, name, abs); err != nil {
+			return nil, internalError(err)
+		}
+	}
 	project, err := hive.RegisterProject(ctx, engine.RegisterProjectInput{
-		ProjectID: strings.TrimSpace(p.ID),
+		ProjectID: id,
 		DomainID:  domain.ID,
 		RootPath:  abs,
 		CommonDir: abs,
@@ -223,6 +233,29 @@ func (d *Daemon) handleProjectRegister(ctx context.Context, params json.RawMessa
 	}
 	d.publish(eventProjectRegistered, map[string]string{"projectId": project.ID})
 	return project, nil
+}
+
+// freeProjectID picks the id of a project registered without one. A directory
+// that is registered already keeps its project, and two directories of the same
+// name get two projects instead of the second one replacing the first.
+func freeProjectID(ctx context.Context, hive engine.Engine, name, root string) (string, error) {
+	projects, err := hive.ListProjects(ctx)
+	if err != nil {
+		return "", err
+	}
+	taken := make(map[string]bool, len(projects))
+	for _, project := range projects {
+		if project.RootPath == root {
+			return project.ID, nil
+		}
+		taken[project.ID] = true
+	}
+	base := "proj-" + name
+	id := base
+	for n := 2; taken[id]; n++ {
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+	return id, nil
 }
 
 // displayName capitalises a slug for a display title.
@@ -325,6 +358,10 @@ func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) 
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
+	p.Agent = strings.TrimSpace(p.Agent)
+	if err := d.checkSessionAgent(p.Agent); err != nil {
+		return nil, err
+	}
 	session, err := d.sessions.Create(p)
 	if err != nil {
 		return nil, invalidParams("%v", err)
@@ -386,13 +423,22 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 		if !ok {
 			actor = orchestrator.DefaultRouterActor
 		}
-		if _, err := d.genuiRouter.DeliverAgentMessage(ctx, orchestrator.SessionMessage{
+		delivery, err := d.genuiRouter.DeliverAgentMessage(ctx, orchestrator.SessionMessage{
 			SessionID: message.SessionID,
 			ProjectID: d.sessionProject(message.SessionID),
 			Actor:     actor,
 			Text:      message.Text,
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, internalError(err)
+		}
+		if d.agents != nil && delivery.State == orchestrator.DeliveryDenied {
+			// The message is in the transcript already, so the refusal goes
+			// right below it instead of making the caller send it twice.
+			notice := "The agent did not get this message: " + delivery.Message + "."
+			if err := (agentStore{d: d}).Notice(message.SessionID, notice); err != nil {
+				return nil, internalError(err)
+			}
 		}
 	}
 	return message, nil

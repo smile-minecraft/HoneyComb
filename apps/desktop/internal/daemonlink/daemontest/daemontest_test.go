@@ -57,6 +57,30 @@ func TestReserveBuildPathIsUniqueAndInDir(t *testing.T) {
 	}
 }
 
+func TestEveryCheckoutHasItsOwnBinary(t *testing.T) {
+	shared := t.TempDir()
+	one, two := workspaceDir(shared, "/a/go.work"), workspaceDir(shared, "/b/go.work")
+	if one == two || one != workspaceDir(shared, "/a/go.work") {
+		t.Fatalf("directories %s and %s", one, two)
+	}
+	for _, dir := range []string{one, two} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-staleWorkspaceAge - time.Hour)
+	if err := os.Chtimes(one, old, old); err != nil {
+		t.Fatal(err)
+	}
+	removeStaleWorkspaces(shared)
+	if _, err := os.Stat(one); !os.IsNotExist(err) {
+		t.Errorf("the stale directory still exists: %v", err)
+	}
+	if _, err := os.Stat(two); err != nil {
+		t.Errorf("the fresh directory is gone: %v", err)
+	}
+}
+
 func writeTemp(t *testing.T, dir, name string, age time.Duration) string {
 	t.Helper()
 	path := filepath.Join(dir, name)

@@ -36,6 +36,20 @@ const (
 // environment variable is given.
 const defaultModel = "claude-sonnet-4-5"
 
+// version is the CLI release version, replaced at build time through
+// -ldflags "-X main.version=...". When it is empty, the CLI reports the
+// linked swarm package version instead.
+var version = ""
+
+// reportedVersion is the version the CLI prints: the injected build version
+// when there is one, else the swarm package version.
+func reportedVersion() string {
+	if version != "" {
+		return version
+	}
+	return swarm.Version
+}
+
 // Environment variables read by the binary.
 const (
 	dataDirEnv = "WORKBEE_DATA_DIR"
@@ -98,7 +112,7 @@ func dispatch(args []string, io0 streams) int {
 
 // usage writes the command overview.
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "%s %s (protocol %s)\n\n", swarm.Name, swarm.Version, protocol.Version)
+	fmt.Fprintf(w, "%s %s (protocol %s)\n\n", swarm.Name, reportedVersion(), protocol.Version)
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  workbee <command> [flags]")
 	fmt.Fprintln(w)
@@ -117,7 +131,7 @@ func versionCommand(ctx context.Context, args []string, io0 streams) int {
 	if err := flags.Parse(args); err != nil {
 		return flagError(io0, "version", err)
 	}
-	fmt.Fprintf(io0.out, "%s %s (protocol %s)\n", swarm.Name, swarm.Version, protocol.Version)
+	fmt.Fprintf(io0.out, "%s %s (protocol %s)\n", swarm.Name, reportedVersion(), protocol.Version)
 	return exitOK
 }
 

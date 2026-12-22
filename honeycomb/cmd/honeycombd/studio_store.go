@@ -31,7 +31,9 @@ var errSessionNotFound = errors.New("honeycombd: session not found")
 
 // sessionRecord is one session with its transcript, as persisted.
 type sessionRecord struct {
-	Session  client.Session          `json:"session"`
+	Session client.Session `json:"session"`
+	// ResumeID is the agent's own id of the conversation.
+	ResumeID string                  `json:"resumeId,omitempty"`
 	Messages []client.SessionMessage `json:"messages"`
 }
 
@@ -67,7 +69,42 @@ func loadSessions(path string, now func() time.Time) (*sessionStore, error) {
 	if err := json.Unmarshal(raw, &store.state); err != nil {
 		return nil, fmt.Errorf("honeycombd: decode sessions %s: %w", path, err)
 	}
+	// No agent survives its daemon, so a session that was working when an
+	// earlier one died is not working now.
+	for i := range store.state.Sessions {
+		store.state.Sessions[i].Session.Running = false
+	}
 	return store, nil
+}
+
+// Find returns one session without its messages.
+func (s *sessionStore) Find(id string) (sessionRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return sessionRecord{}, false
+	}
+	record := s.state.Sessions[index]
+	record.Messages = nil
+	return record, true
+}
+
+// update changes one session and persists it.
+func (s *sessionStore) update(id string, change func(*sessionRecord)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return fmt.Errorf("%w: %s", errSessionNotFound, id)
+	}
+	previous := s.state.Sessions[index]
+	change(&s.state.Sessions[index])
+	if err := s.persistLocked(); err != nil {
+		s.state.Sessions[index] = previous
+		return err
+	}
+	return nil
 }
 
 // List returns the sessions of a project, or every session, oldest first.
@@ -107,7 +144,7 @@ func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
 	}
 	stamp := s.now().UTC()
 	session := client.Session{
-		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running,
+		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent,
 		CreatedAt: stamp, UpdatedAt: stamp,
 	}
 	s.state.Sessions = append(s.state.Sessions, sessionRecord{Session: session, Messages: []client.SessionMessage{}})

@@ -10,6 +10,7 @@ require (
 	github.com/smile-minecraft/HoneyComb/hivework v0.0.0
 	github.com/smile-minecraft/HoneyComb/pkg/protocol v0.0.0
 	github.com/smile-minecraft/HoneyComb/workbee v0.0.0
+	golang.org/x/sys v0.49.0
 )
 
 require (
@@ -20,6 +21,5 @@ require (
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )

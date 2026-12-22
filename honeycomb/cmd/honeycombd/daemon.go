@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
@@ -58,6 +59,11 @@ type Config struct {
 	// Bot is the optional bot gateway. Nil keeps the daemon bot-free, which is
 	// the default: a daemon without bot tokens starts fully offline.
 	Bot *bot.Gateway
+	// DefaultAgent is the coding agent of a session that names none: an agent
+	// id, AgentAuto for the first installed one, or AgentNone. Empty selects
+	// AgentNone, so embedding a daemon never starts a program by surprise; the
+	// command line asks for AgentAuto.
+	DefaultAgent string
 	// EventBuffer sizes the runtime event subscription. Zero selects 256.
 	EventBuffer int
 	// Log receives the daemon's structured warning lines, such as a GenUI
@@ -105,6 +111,9 @@ func (c Config) normalized() (Config, error) {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if c.DefaultAgent = strings.TrimSpace(c.DefaultAgent); c.DefaultAgent == "" {
+		c.DefaultAgent = AgentNone
+	}
 	if strings.TrimSpace(c.Version) == "" {
 		c.Version = "dev"
 	}
@@ -136,6 +145,9 @@ type Daemon struct {
 	rt            *runtime.Runtime
 	bots          *bot.Gateway
 	acp           *acpState
+	// agents runs the coding agent of every session. Nil keeps sessions plain
+	// transcripts.
+	agents *agentsession.Manager
 
 	// genui is the presentation runtime of this boot: its store lives in the
 	// genui/ directory of the data directory, it publishes into the event log and
@@ -178,17 +190,22 @@ type Daemon struct {
 	bridgeCancel context.CancelFunc
 	errs         chan error
 
-	mu         sync.Mutex
-	started    bool
-	closed     bool
-	ownsSocket bool
-	startedAt  time.Time
-	badge      protocol.NotificationBadgeState
+	mu        sync.Mutex
+	started   bool
+	closed    bool
+	startedAt time.Time
+	badge     protocol.NotificationBadgeState
+
+	// lock is the hold this daemon took on its data directory in New and gives up
+	// in Close, so a second daemon in the same directory is refused before it
+	// opens the settings, the database or the plugin root.
+	lock *dataDirLock
 }
 
-// New validates cfg and builds a daemon that is not serving yet. It creates the
-// data directory, loads the persisted settings, and wires the gateway, the PTY
-// manager and the plugin host; the runtime itself opens in Start.
+// New validates cfg, claims its data directory and builds a daemon that is not
+// serving yet. One data directory belongs to one daemon, so the lock is taken
+// before anything inside it is read or written; the runtime itself opens in
+// Start.
 func New(cfg Config) (*Daemon, error) {
 	normalized, err := cfg.normalized()
 	if err != nil {
@@ -197,6 +214,23 @@ func New(cfg Config) (*Daemon, error) {
 	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
+	lock, err := acquireDataDirLock(normalized.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	d, err := buildDaemon(normalized, lock)
+	if err != nil {
+		if releaseErr := lock.release(); releaseErr != nil {
+			return nil, errors.Join(err, releaseErr)
+		}
+		return nil, err
+	}
+	return d, nil
+}
+
+// buildDaemon loads the persisted state of a claimed data directory, creates
+// what is missing, and wires the gateway, the PTY manager and the plugin host.
+func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), normalized.Now)
 	if err != nil {
 		return nil, err
@@ -233,6 +267,7 @@ func New(cfg Config) (*Daemon, error) {
 		log:     normalized.Log,
 		errs:    make(chan error, 8),
 		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
+		lock:    lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -268,7 +303,16 @@ func New(cfg Config) (*Daemon, error) {
 	// of the tree it already resolves lazily. A bot registers the mailbox of the
 	// ACP session it opens and detaches it when that session ends; a message for
 	// a session that holds no mailbox stays on the L1 bot path.
-	d.genuiRouter.MountMailbox(orchestrator.NewSupervisorMailboxes(supervisor))
+	// A Studio session with an agent of its own comes first; it is the one the
+	// user sees working.
+	if err := d.openAgentSessions(); err != nil {
+		return nil, err
+	}
+	if d.agents != nil {
+		d.genuiRouter.MountMailbox(orchestrator.JoinMailboxes(d.agents, orchestrator.NewSupervisorMailboxes(supervisor)))
+	} else {
+		d.genuiRouter.MountMailbox(orchestrator.NewSupervisorMailboxes(supervisor))
+	}
 	genuiRuntime, err := newGenUIRuntime(filepath.Join(normalized.DataDir, genuiDirName), normalized.Now, d.events, d.genuiRouter)
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build GenUI runtime: %w", err)
@@ -450,7 +494,6 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	d.mu.Lock()
 	d.localLn = localLn
-	d.ownsSocket = true
 	d.mu.Unlock()
 	d.localHTTP = d.httpServer(d.local.Handler())
 	go d.serve("local", d.localHTTP, localLn)
@@ -549,8 +592,8 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 	d.closed = true
 	d.started = false
-	ownsSocket := d.ownsSocket
-	d.ownsSocket = false
+	lock := d.lock
+	d.lock = nil
 	rt, bots, bridgeCancel := d.rt, d.bots, d.bridgeCancel
 	d.rt = nil
 	d.startedAt = time.Time{}
@@ -563,6 +606,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 		}
 	}
 
+	// The agents write into the project copies and the transcript, so they stop
+	// before anything they report to.
+	if d.agents != nil {
+		record(d.agents.Close(ctx))
+	}
 	if rt != nil {
 		if sup := rt.Supervisor(); sup != nil {
 			record(sup.Close(ctx))
@@ -595,13 +643,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if d.genuiRouter != nil {
 		record(d.genuiRouter.Close(ctx))
 	}
-	if ownsSocket {
-		if path := d.cfg.SocketPath; path != "" {
-			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-				_ = os.Remove(path)
-			}
-		}
-	}
+	// The data directory is the last thing the daemon gives up: everything that
+	// could still write inside it has stopped by here.
+	record(lock.release())
 	return firstErr
 }
 

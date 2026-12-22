@@ -18,6 +18,7 @@ const (
 	mockServerEnv      = "HONEYCOMB_ACP_TEST_SERVER"
 	mockLoadSessionEnv = "HONEYCOMB_ACP_TEST_SESSION_LOAD"
 	mockBlockPromptEnv = "HONEYCOMB_ACP_TEST_BLOCK_PROMPT"
+	mockFailEnv        = "HONEYCOMB_ACP_TEST_FAIL_START"
 )
 
 // mockConfig controls the behaviour of the mock ACP agent.
@@ -32,6 +33,11 @@ type mockConfig struct {
 // environment switch is set, which is how the subprocess transport test runs.
 func TestMain(m *testing.M) {
 	if os.Getenv(mockServerEnv) == "1" {
+		if os.Getenv(mockFailEnv) == "1" {
+			fmt.Fprintln(os.Stderr, "mock agent: missing credentials for provider")
+			fmt.Fprintln(os.Stderr, "mock agent: set MOCK_API_KEY and retry")
+			os.Exit(1)
+		}
 		cfg := mockConfig{
 			LoadSession: os.Getenv(mockLoadSessionEnv) == "1",
 			BlockPrompt: os.Getenv(mockBlockPromptEnv) == "1",

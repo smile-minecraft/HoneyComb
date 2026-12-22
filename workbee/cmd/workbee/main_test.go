@@ -72,6 +72,21 @@ func TestVersionCommandReportsTheBuild(t *testing.T) {
 	}
 }
 
+func TestVersionCommandReportsInjectedVersion(t *testing.T) {
+	previous := version
+	version = "9.8.7-test"
+	defer func() { version = previous }()
+
+	io0, out, _ := bufferStreams("")
+
+	if code := dispatch([]string{"version"}, io0); code != exitOK {
+		t.Fatalf("exit code = %d, want %d", code, exitOK)
+	}
+	if !strings.Contains(out.String(), "workbee 9.8.7-test ") {
+		t.Fatalf("stdout = %q, want the injected version", out.String())
+	}
+}
+
 func TestStringListCollectsRepeatedAndCommaSeparatedValues(t *testing.T) {
 	var list stringList
 	for _, value := range []string{"workbee/pkg/**", "workbee/cmd/**, workbee/internal/**", "  ", ""} {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,5 +70,47 @@ func TestDefaultDataDirHonoursTheEnvironment(t *testing.T) {
 	t.Setenv(dataDirEnv, dir)
 	if got := defaultDataDir(); got != dir {
 		t.Fatalf("defaultDataDir() = %q, want %q", got, dir)
+	}
+}
+
+// TestRunRefusesAServedSocket proves the binary exits with a described failure
+// when another process already serves the socket, instead of taking it over.
+func TestRunRefusesAServedSocket(t *testing.T) {
+	socket := filepath.Join(shortSocketDir(t), testSocketName)
+	live, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("serve the socket a second daemon must not take over: %v", err)
+	}
+	defer func() { _ = live.Close() }()
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--data-dir", t.TempDir(), "--socket", socket}, &stdout, &stderr); code != 1 {
+		t.Fatalf("run() on a served socket = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "served by another process") {
+		t.Fatalf("stderr = %q, want the refusal of the served socket", stderr.String())
+	}
+	if _, err := os.Lstat(socket); err != nil {
+		t.Fatalf("stat the served socket after the refused start: %v", err)
+	}
+}
+
+// TestRunRefusesAHeldDataDir proves the binary exits with a described failure
+// while another daemon holds its data directory.
+func TestRunRefusesAHeldDataDir(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := acquireDataDirLock(dir)
+	if err != nil {
+		t.Fatalf("acquire the data directory lock: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.release() })
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--data-dir", dir, "--socket", filepath.Join(shortSocketDir(t), testSocketName)}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("run() in a held data directory = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), dir) {
+		t.Fatalf("stderr = %q, want it to name the held data directory", stderr.String())
 	}
 }

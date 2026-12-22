@@ -91,6 +91,15 @@ type SessionMessage struct {
 	settle func(error)
 }
 
+// Settle reports the terminal outcome of a message a mailbox outside this
+// package took: nil once its agent finished the turn, or the error the turn
+// failed with. A mailbox calls it exactly once per message it queued.
+func (m SessionMessage) Settle(err error) {
+	if m.settle != nil {
+		m.settle(err)
+	}
+}
+
 // fromAction reports whether the message came from a GenUI action, which is
 // what decides whether the router publishes a terminal genui.action.resolved.
 func (m SessionMessage) fromAction() bool {

@@ -27,8 +27,9 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 )
 
-// version is the CLI release version.
-const version = "1.0.0"
+// version is the CLI release version, replaced at build time through
+// -ldflags "-X main.version=...".
+var version = "dev"
 
 // Environment and layout names the CLI reads.
 const (
