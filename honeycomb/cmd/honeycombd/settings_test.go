@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -66,8 +67,13 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat %s: %v", path, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("settings mode = %v, want 0600", perm)
+	// Windows synthesises file modes from the read-only bit only; the file
+	// lives in the user's data directory, whose ACL grants other accounts no
+	// access.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("settings mode = %v, want 0600", perm)
+		}
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("stat %s.tmp = %v, want no temporary file left behind", path, err)

@@ -28,13 +28,26 @@ func validateSocketPath(path string) (string, error) {
 	if trimmed == "" {
 		return "", fmt.Errorf("%w: socket path is required", ErrInvalidConfig)
 	}
-	if !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "\\") {
+	if !isAbsoluteSocketPath(trimmed) {
 		return "", fmt.Errorf("%w: socket path %q must be absolute", ErrInvalidConfig, path)
 	}
 	if len(trimmed) > 200 {
 		return "", fmt.Errorf("%w: socket path is too long", ErrInvalidConfig)
 	}
 	return trimmed, nil
+}
+
+// isAbsoluteSocketPath reports a socket path that names a place on this host:
+// a POSIX path, or on Windows a drive path, a rooted path or a UNC share.
+func isAbsoluteSocketPath(path string) bool {
+	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
+		return true
+	}
+	if len(path) >= 3 && path[1] == ':' && path[2] == '\\' {
+		c := path[0]
+		return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+	}
+	return false
 }
 
 // isLoopbackHost reports whether a host names this machine.

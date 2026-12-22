@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,15 @@ import (
 // runtime test.
 var mockPluginBinaryPath string
 
+// mockPluginBinaryName is the file name of the mock plugin entry. Windows only
+// starts a PE image whose name carries an executable extension.
+func mockPluginBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "plugin.exe"
+	}
+	return "plugin"
+}
+
 // TestMain builds the mock plugin once so each test only copies a binary.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "honeycomb-mockplugin-")
@@ -26,7 +36,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "creating mock plugin directory: %v\n", err)
 		os.Exit(1)
 	}
-	binary := filepath.Join(dir, "plugin")
+	binary := filepath.Join(dir, mockPluginBinaryName())
 	build := exec.Command("go", "build", "-o", binary, "./testdata/mockplugin")
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "building the mock plugin: %v\n%s\n", err, out)
@@ -91,7 +101,9 @@ func writeProcessPlugin(t *testing.T, id string, behavior processBehavior) proce
 // host test can place it in the project or the user plugin directory.
 func writeProcessPluginIn(t *testing.T, root, id string, behavior processBehavior) processFixture {
 	t.Helper()
-	dir := writePlugin(t, root, id, strings.Replace(processManifestTemplate, "com.example.proc", id, 1), map[string]string{
+	manifestText := strings.Replace(processManifestTemplate, "com.example.proc", id, 1)
+	manifestText = strings.ReplaceAll(manifestText, "bin/plugin", "bin/"+mockPluginBinaryName())
+	dir := writePlugin(t, root, id, manifestText, map[string]string{
 		"assets/icon.svg": iconAssetSVG,
 	})
 	binary, err := os.ReadFile(mockPluginBinaryPath)
@@ -102,7 +114,7 @@ func writeProcessPluginIn(t *testing.T, root, id string, behavior processBehavio
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatalf("creating the bin directory: %v", err)
 	}
-	entry := filepath.Join(binDir, "plugin")
+	entry := filepath.Join(binDir, mockPluginBinaryName())
 	if err := os.WriteFile(entry, binary, 0o755); err != nil {
 		t.Fatalf("installing the mock plugin: %v", err)
 	}

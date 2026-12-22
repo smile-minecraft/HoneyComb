@@ -1,0 +1,6 @@
+# Keep text files checked out with LF on every host so golden fixtures,
+# shell scripts and Go sources behave the same on Windows runners.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

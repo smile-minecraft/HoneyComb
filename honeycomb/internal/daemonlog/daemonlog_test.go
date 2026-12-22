@@ -67,6 +67,8 @@ func TestTheLogGoesOnAfterARestart(t *testing.T) {
 		t.Errorf("log = %q", raw)
 	}
 	if runtime.GOOS == "windows" {
+		// Windows has no POSIX permission bits; the log is a private file in
+		// the user's data directory whose ACL carries the protection.
 		return
 	}
 	for name, want := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700} {

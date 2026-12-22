@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -125,9 +124,6 @@ func makeGitProject(t *testing.T) string {
 
 func startSeededDaemon(t *testing.T, withPlugin bool) (*daemontest.Daemon, *daemonlink.Link, daemonlink.Project, daemonlink.Session, string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix socket daemon tests require POSIX")
-	}
 	bin := daemontest.Binary(t)
 	dataDir := t.TempDir()
 	if withPlugin {

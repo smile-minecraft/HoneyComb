@@ -88,10 +88,21 @@ func findHoneycombdIn(exeDir string, getenv func(string) string, lookPath func(s
 }
 
 // isExecutableFile reports whether path names a regular executable file.
+// Windows has no execute permission bit on a file: a regular file is runnable
+// when its name carries an executable extension, which is what the daemon
+// binary name already does there.
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".exe", ".com":
+			return true
+		default:
+			return false
+		}
 	}
 	return info.Mode().Perm()&0o111 != 0
 }
