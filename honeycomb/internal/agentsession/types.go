@@ -16,8 +16,9 @@ var (
 	// ErrUnknownPermission reports an answer to a question that is not open, or
 	// a choice the question does not offer.
 	ErrUnknownPermission = errors.New("the agent is not waiting for this answer")
-	// ErrStopped reports a turn the user stopped.
-	ErrStopped = errors.New("stopped by the user")
+	// ErrStopped reports a turn that was cut short, by the user or by the
+	// agent itself.
+	ErrStopped = errors.New("the turn was stopped")
 	// ErrClosed reports a manager that is shutting down.
 	ErrClosed = errors.New("the agent sessions are closed")
 )

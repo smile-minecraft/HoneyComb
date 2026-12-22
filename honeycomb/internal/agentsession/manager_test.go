@@ -602,3 +602,18 @@ func TestStreamingUpdatesAreSpaced(t *testing.T) {
 		t.Errorf("topics = %v", b.topics)
 	}
 }
+
+func TestAnAgentThatGivesUpIsNotSaidToBeStoppedByTheUser(t *testing.T) {
+	b := newBench(t, nil)
+	b.send("s1", "ask strict")
+	state := b.wait("s1", "the question", func(s State) bool { return len(s.Permissions) == 1 })
+	if err := b.m.Respond("s1", state.Permissions[0].ID, "never"); err != nil {
+		t.Fatal(err)
+	}
+	b.rest("s1")
+	b.send("s1", "quit")
+	b.rest("s1")
+	if got := fmt.Sprint(b.store.replies("s1")); got != "[Test Agent ended its turn after you said no. Test Agent ended its turn.]" {
+		t.Errorf("transcript = %s", got)
+	}
+}
