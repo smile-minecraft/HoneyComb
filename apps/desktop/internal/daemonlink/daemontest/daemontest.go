@@ -214,8 +214,9 @@ func Start(t testing.TB) *Daemon {
 func StartIn(t testing.TB, binary, dataDir, socket string) *Daemon {
 	t.Helper()
 	// Without an agent, a test never starts a coding agent that happens to be
-	// installed on the machine, and never spends anyone's model allowance.
-	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-agent", "none")
+	// installed on the machine, and never spends anyone's model allowance. The
+	// keychain of whoever runs the tests is not touched either.
+	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-agent", "none", "-credential-key", "file")
 	cmd.Env = append(os.Environ(), "HONEYCOMB_DATA_DIR="+dataDir, "HONEYCOMB_SOCKET="+socket)
 	out := &bytes.Buffer{}
 	cmd.Stdout, cmd.Stderr = out, out

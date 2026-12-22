@@ -196,6 +196,9 @@ func TestStoreFallsBackToKeyFileAndCleansUpStaleKeyFile(t *testing.T) {
 	kr.getErr = errors.New("keyring unavailable")
 	kr.setErr = errors.New("keyring unavailable")
 	store := openTestStore(t, dir, kr, time.Second)
+	if err := store.Set("plan/a", "fallback-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
 	status := store.Status()
 	if !status.Ready || status.Backend != BackendKeyFile || !status.Fallback {
 		t.Fatalf("fallback status = %+v, want ready key_file with fallback", status)
@@ -206,9 +209,6 @@ func TestStoreFallsBackToKeyFileAndCleansUpStaleKeyFile(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Errorf("credentials.key mode = %o, want 600", perm)
-	}
-	if err := store.Set("plan/a", "fallback-secret"); err != nil {
-		t.Fatalf("Set() error = %v", err)
 	}
 	reloaded := openTestStore(t, dir, kr, time.Second)
 	if got, err := reloaded.Get("plan/a"); err != nil || got != "fallback-secret" {
@@ -259,7 +259,7 @@ func TestStoreRemovesStaleKeyFileWhenKeyringKeyDecrypts(t *testing.T) {
 	}
 }
 
-func TestStoreKeyringTimeoutFallsBackWithoutBlockingOpen(t *testing.T) {
+func TestStoreKeyringTimeoutFallsBackWithoutBlocking(t *testing.T) {
 	dir := t.TempDir()
 	block := make(chan struct{})
 	started := make(chan struct{}, 1)
@@ -268,13 +268,17 @@ func TestStoreKeyringTimeoutFallsBackWithoutBlockingOpen(t *testing.T) {
 	kr.getStarted = started
 	start := time.Now()
 	store, err := Open(dir, Options{Keyring: kr, KeyringTimeout: 40 * time.Millisecond})
-	elapsed := time.Since(start)
-	close(block)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
+	err = store.Set("plan/a", "timeout-secret")
+	elapsed := time.Since(start)
+	close(block)
+	if err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
 	if elapsed > time.Second {
-		t.Fatalf("Open() took %s, want a bounded keyring timeout", elapsed)
+		t.Fatalf("the first secret took %s, want a bounded keyring timeout", elapsed)
 	}
 	select {
 	case <-started:
@@ -284,9 +288,6 @@ func TestStoreKeyringTimeoutFallsBackWithoutBlockingOpen(t *testing.T) {
 	status := store.Status()
 	if !status.Ready || status.Backend != BackendKeyFile || !status.Fallback {
 		t.Fatalf("status after get timeout = %+v, want ready key_file fallback", status)
-	}
-	if err := store.Set("plan/a", "timeout-secret"); err != nil {
-		t.Fatalf("Set() error = %v", err)
 	}
 	if got, err := store.Get("plan/a"); err != nil || got != "timeout-secret" {
 		t.Fatalf("Get() = %q, %v", got, err)
@@ -301,13 +302,17 @@ func TestStoreKeyringTimeoutFallsBackWithoutBlockingOpen(t *testing.T) {
 	kr2.setStarted = setStarted
 	start = time.Now()
 	store2, err := Open(dir2, Options{Keyring: kr2, KeyringTimeout: 40 * time.Millisecond})
-	elapsed = time.Since(start)
-	close(blockSet)
 	if err != nil {
 		t.Fatalf("Open(second) error = %v", err)
 	}
+	err = store2.Set("plan/a", "timeout-secret")
+	elapsed = time.Since(start)
+	close(blockSet)
+	if err != nil {
+		t.Fatalf("Set(second) error = %v", err)
+	}
 	if elapsed > time.Second {
-		t.Fatalf("Open(second) took %s, want a bounded keyring set timeout", elapsed)
+		t.Fatalf("the first secret took %s, want a bounded keyring set timeout", elapsed)
 	}
 	select {
 	case <-setStarted:
@@ -847,5 +852,45 @@ func TestStoreRecoverLeavesAnUnreadableKeyringAlone(t *testing.T) {
 	}
 	if err := decryptAll(archived, old); err != nil {
 		t.Errorf("the kept key does not open the archived file: %v", err)
+	}
+}
+
+// TestStoreWithoutSecretsLeavesTheKeyringAlone proves that HoneyComb puts
+// nothing into the keyring of a user who stores no credential.
+func TestStoreWithoutSecretsLeavesTheKeyringAlone(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	store := openTestStore(t, dir, kr, time.Second)
+	if _, err := store.Get("plan/a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get() error = %v, want ErrNotFound", err)
+	}
+	if err := store.Delete("plan/a"); err != nil {
+		t.Errorf("Delete() error = %v", err)
+	}
+	if status := store.Status(); !status.Ready || status.Backend != BackendKeychain {
+		t.Errorf("status = %+v, want ready", status)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kr.count() != 0 || len(files) != 0 {
+		t.Errorf("keyring entries = %d, files = %v, want none", kr.count(), files)
+	}
+}
+
+func TestStoreWithoutAKeyringUsesTheKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	for _, want := range []string{"first", "second"} {
+		store := openTestStoreOptions(t, dir, Options{Keyring: NoKeyring{}})
+		if err := store.Set("plan/a", want); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := store.Get("plan/a"); err != nil || got != want {
+			t.Errorf("Get() = %q, %v, want %q", got, err, want)
+		}
+		if status := store.Status(); status.Backend != BackendKeyFile {
+			t.Errorf("status = %+v, want the key file", status)
+		}
 	}
 }

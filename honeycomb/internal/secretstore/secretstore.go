@@ -99,6 +99,21 @@ type Options struct {
 	Service string
 }
 
+// NoKeyring is for a host without a keyring, or one that must not be touched:
+// the master key lives in the key file.
+type NoKeyring struct{}
+
+var errNoKeyring = errors.New("secretstore: no keyring in use")
+
+// Get implements Keyring.
+func (NoKeyring) Get(string, string) (string, error) { return "", errNoKeyring }
+
+// Set implements Keyring.
+func (NoKeyring) Set(string, string, string) error { return errNoKeyring }
+
+// Delete implements Keyring.
+func (NoKeyring) Delete(string, string) error { return errNoKeyring }
+
 type osKeyring struct{}
 
 func (osKeyring) Get(service, user string) (string, error) {
@@ -183,7 +198,7 @@ func Open(dataDir string, opts Options) (*Store, error) {
 		now:           time.Now,
 	}
 	store.lastLoad = store.now()
-	if err := store.loadLocked(); err != nil {
+	if err := store.loadLocked(false); err != nil {
 		return nil, err
 	}
 	return store, nil
@@ -230,10 +245,19 @@ func keyringAccount(dataDir string) string {
 	return "master-key-" + hex.EncodeToString(sum[:])
 }
 
-func (s *Store) loadLocked() error {
+// loadLocked finds the master key of the credential file. Without a file there
+// is nothing to read, and unless create is set the keyring is left alone: a
+// user who never stores a credential gets no entry in it.
+func (s *Store) loadLocked(create bool) error {
 	encExists, err := fileExists(s.filePath)
 	if err != nil {
 		return fmt.Errorf("secretstore: stat credential file: %w", err)
+	}
+	if !encExists && !create {
+		s.key = nil
+		s.dead = nil
+		s.status = Status{Backend: BackendKeychain, State: StateReady, Ready: true}
+		return nil
 	}
 	keyFileExists, err := fileExists(s.keyFilePath)
 	if err != nil {
@@ -463,6 +487,14 @@ func (s *Store) PutMany(values map[string]string) error {
 	if err := s.readyErrLocked(); err != nil {
 		return err
 	}
+	if s.key == nil {
+		if err := s.loadLocked(true); err != nil {
+			return err
+		}
+		if err := s.readyErrLocked(); err != nil {
+			return err
+		}
+	}
 	entries := map[string]entry{}
 	payload, err := readFile(s.filePath)
 	if err == nil {
@@ -574,7 +606,7 @@ func (s *Store) Recover() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastLoad = s.now()
-	if err := s.loadLocked(); err != nil {
+	if err := s.loadLocked(false); err != nil {
 		return false, err
 	}
 	if s.isReadyLocked() {
@@ -677,7 +709,7 @@ func keyFingerprint(key []byte) string {
 }
 
 func (s *Store) isReadyLocked() bool {
-	return s.dead == nil && s.key != nil && s.status.Ready
+	return s.dead == nil && s.status.Ready
 }
 
 func (s *Store) retryLoadLocked() bool {
@@ -689,7 +721,7 @@ func (s *Store) retryLoadLocked() bool {
 		return false
 	}
 	s.lastLoad = now
-	if err := s.loadLocked(); err != nil {
+	if err := s.loadLocked(false); err != nil {
 		return false
 	}
 	return s.isReadyLocked()
