@@ -6,60 +6,31 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
 )
 
-// sidebarView draws the 248 DIP channel column from sidebar.Controller: the
-// project overview channels, the agent sessions and plugin channels in
-// project mode, the bot search and bot list in bot mode, and the usage
-// drawer pinned to the bottom.
+// sidebarView draws the channel column from sidebar.Controller: the search
+// entrance, then the project overview channels, the plugin channels and the
+// agent sessions in project mode, or the bot list in bot mode.
 func (m *Model) sidebarView() {
-	ui.Column().Label("Sidebar").Hidden(func() bool { return m.read().Sidebar().Collapsed() }).Style(
+	ui.Column().Label("Sidebar").Hidden(func() bool { return !m.read().SidebarVisible() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Sidebar().Width())) }),
-		s.Height(s.Fill), s.NoShrink(true),
+		s.Height(s.Fill), s.NoShrink(true), s.Padding(0, 0, statusCardReserve, 0),
 		s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
+		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
 		ui.Row().Style(
-			s.Height(52), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
+			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			ui.Text(func() string { return m.sidebarTitle() }).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			ui.Text(func() string {
-				if m.mode == ModeLive {
-					return "LIVE"
-				}
-				return "DEMO"
-			}).Style(
-				m.metaText(), s.FontWeight(s.Semibold), s.Padding(2, 6), s.Radius(4),
-				s.Background(m.tok("bgElevated")),
-				s.TextColor(func() s.Color {
-					if m.mode == ModeLive {
-						return m.pal.Get().Success
-					}
-					return m.pal.Get().Honey
-				}),
-			)
-			ui.Text(func() string {
-				if m.read().Rail().Mode() == rail.ModeBotDM {
-					return "BOT"
-				}
-				return "PROJECT"
-			}).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("textMuted")))
-		})
-		if m.mode == ModeDemo {
-			ui.Row().Label("Demo mode banner").Style(
-				s.NoShrink(true), s.Padding(6, 14), s.Gap(6),
-				s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-			).Children(func() {
-				ui.Text("Demo mode: "+m.ModeDetail()).Style(m.metaText(), s.SingleLine(false), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			ui.Show(func() bool { return !botMode() }, m.searchButton)
+			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill)).Children(func() {
+				ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill))
 			})
-		}
-		ui.Box().Hidden(func() bool { return m.read().Rail().Mode() != rail.ModeBotDM }).Style(s.Padding(10, 10, 4, 10)).Children(func() {
-			ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill))
 		})
 		ui.Watch(m.botQuery.Get, func(query, _ string) {
 			if m.shell.Sidebar().Query() == strings.TrimSpace(query) {
@@ -76,12 +47,11 @@ func (m *Model) sidebarView() {
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
 			ui.Dynamic(func() {
-				for _, section := range m.read().Sidebar().Sections() {
-					m.sidebarSection(section)
+				for i, section := range m.read().Sidebar().Sections() {
+					m.sidebarSection(section, i == 0)
 				}
 			})
 		})
-		m.usageView()
 	})
 }
 
@@ -100,15 +70,18 @@ func (m *Model) sidebarTitle() string {
 	return "HoneyComb"
 }
 
-// sidebarSection draws one section header and its rows.
-func (m *Model) sidebarSection(section sidebar.SectionView) {
-	ui.Column().Style(s.Gap(2), s.Padding(4, 8, 10, 8)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-			ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(6, 8), s.Grow(1), s.TextColor(m.tok("textMuted")))
-			if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
-				m.newSessionButton()
-			}
-		})
+// sidebarSection draws one section header and its rows. The first section of a
+// project is the overview, which needs no header to be understood.
+func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
+	ui.Column().Style(s.Gap(2), s.Padding(0, 8, 12, 8)).Children(func() {
+		if !first || section.Section != sidebar.SectionOverview {
+			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, 0, 0, 8)).Children(func() {
+				ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
+					m.newSessionButton()
+				}
+			})
+		}
 		for _, row := range section.Rows {
 			m.sidebarRow(row)
 		}
@@ -177,73 +150,10 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 	})
 }
 
-// usageView draws the usage drawer from usage.Controller: the always-visible
-// context bar, and above it, while expanded, the tools, git and meters
-// sections whose rows run app.Shell.ActivateUsageRow.
-func (m *Model) usageView() {
-	ui.Column().Label("Usage drawer").Style(
-		s.Height(func() s.Length {
-			if m.read().Usage().Expanded() {
-				return s.Px(app.UsageDrawerHeight)
-			}
-			return s.Px(app.UsageHandleHeight)
-		}),
-		s.NoShrink(true), s.Position(s.Relative), s.Background(m.tok("bgDeck")),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
-	).Children(func() {
-		ui.ScrollView().Hidden(func() bool { return !m.read().Usage().Expanded() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(6, 0)).Children(func() {
-			ui.Dynamic(func() {
-				shell := m.read()
-				if !shell.Usage().Expanded() {
-					return
-				}
-				for _, section := range shell.Usage().Sections() {
-					m.usageSection(section)
-				}
-			})
-		})
-		m.usageBar()
-		// The usage hint is an ambient tier 0 marker anchored to the top of the
-		// handle, so the drawer keeps its height while a finding is visible.
-		m.intellectUsageHintView()
-	})
-}
-
-// usageBar draws the collapsed context strip that toggles the drawer.
-func (m *Model) usageBar() {
-	bar := ui.Row().Label("Toggle usage drawer").Style(
-		s.Height(app.UsageHandleHeight), s.NoShrink(true), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer),
-	).OnClick(func() {
-		m.act(func() error {
-			_, err := m.shell.ToggleUsage()
-			return err
-		})
-	})
-	m.hoverFill(bar, 0)
-	bar.Children(func() {
-		m.meterTrack(func() usage.Meter {
-			b := m.read().Usage().Bar()
-			return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
-		}, 56)
-		ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(s.FontSize(11), s.NoWrap(true), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
-		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(5), s.Justify(s.End)).Children(func() {
-			m.iconView("git-branch", 13, "textMuted")
-			ui.Text(func() string { return m.read().Usage().Bar().Branch }).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
-		})
-		ui.Dynamic(func() {
-			icon := "chevron-down"
-			if !m.read().Usage().Expanded() {
-				icon = "chevron-right"
-			}
-			m.iconView(icon, 12, "textSecondary")
-		})
-	})
-}
-
 // usageSection draws one drawer section.
 func (m *Model) usageSection(section usage.SectionView) {
 	ui.Column().Style(s.Gap(2), s.Padding(2, 8, 8, 8)).Children(func() {
-		ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(4, 6), s.TextColor(m.tok("textMuted")))
+		ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 6), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.usageRow(row)
 		}

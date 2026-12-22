@@ -8,85 +8,86 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 )
 
-// railView draws the 64 DIP server rail from rail.Controller.Slots: the bot
-// mode toggle, the project squircles with their unread badges, the add
-// project slot, and the bell and settings cluster at the bottom.
+// railView draws the rail: the bot inbox, the projects with their unread
+// badges, and the add project slot. The bell of the rail controller lives in
+// the title bar and its settings in the status card.
 func (m *Model) railView() {
 	ui.Column().Label("Project rail").Style(
-		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(rail.TopInset, 0), s.Gap(rail.ButtonGap),
-		s.Background(m.tok("bgRail")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
+		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.Padding(4, 0, statusCardReserve, 0),
 	).Children(func() {
-		ui.Dynamic(func() {
-			for _, slot := range m.read().Rail().Slots(0) {
-				if slot.Kind == rail.KindNotificationBell || slot.Kind == rail.KindSettings {
-					continue
-				}
-				m.railSlot(slot)
-			}
-		})
-		ui.Spacer()
-		ui.Dynamic(func() {
-			for _, slot := range m.read().Rail().Slots(0) {
-				if slot.Kind == rail.KindNotificationBell || slot.Kind == rail.KindSettings {
-					m.railSlot(slot)
-				}
-			}
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(rail.ButtonGap), s.Align(s.Center), s.Padding(0, 0, 8, 0)).Children(func() {
+					for _, slot := range m.read().Rail().Slots(0) {
+						if slot.Kind == rail.KindNotificationBell || slot.Kind == rail.KindSettings {
+							continue
+						}
+						m.railSlot(slot)
+					}
+				})
+			})
 		})
 	})
 }
 
-// railSlot draws one rail slot and wires its click to app.Shell.ClickRail.
+// Heights of the mark at the window edge beside a rail slot.
+const (
+	railMarkActive = 32
+	railMarkHover  = 18
+	railMarkUnread = 8
+)
+
+// railSlot draws one rail slot. The mark at the window edge says which one is
+// open, which one the pointer is over and which one has something unread, so
+// the tiles themselves need no outline.
 func (m *Model) railSlot(slot rail.Slot) {
 	if slot.Kind == rail.KindDivider {
-		ui.Box().Style(s.Width(rail.DividerWidth), s.Height(rail.DividerHeight), s.NoShrink(true), s.Background(m.tok(slot.Background)))
+		ui.Box().Style(s.Width(rail.DividerWidth), s.Height(rail.DividerHeight), s.NoShrink(true), s.Background(m.tok("borderDefault")))
 		return
 	}
 	kind, id := slot.Kind, slot.ID
-	button := ui.Box().Label(slot.Label).Style(
-		s.Width(rail.ButtonSize), s.Height(rail.ButtonSize), s.NoShrink(true),
-		s.Radius(rail.ButtonRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(m.tok(slot.Background)), s.BorderWidth(1), s.BorderColor(m.tok(slot.Border)),
-	).OnClick(func() {
-		m.act(func() error {
-			actions, err := m.shell.ClickRail(kind, id)
-			if err != nil {
-				return err
-			}
-			m.runRailActions(actions)
-			return nil
-		})
-	})
-	m.hoverFill(button, rail.ButtonRadius)
-	button.Children(func() {
-		if slot.Kind == rail.KindProject {
-			accent := slot.Accent
-			if accent == "" {
-				accent = slot.Foreground
-			}
+	active, unread := slot.Active && kind != rail.KindAddProject, slot.Badge.Visible
+	ui.Row().Style(s.Width(s.Fill), s.Height(rail.ButtonSize), s.NoShrink(true), s.Justify(s.Center)).Draw(func(p *ui.Painter, r ui.Rect) {
+		height := float32(0)
+		switch hovered := p.Hovered(); {
+		case active:
+			height = railMarkActive
+		case hovered:
+			height = railMarkHover
+		case unread:
+			height = railMarkUnread
+		}
+		if height > 0 {
+			// Half of the mark is outside the window, which rounds one side.
+			p.Fill(ui.Rect{X: r.X - 4, Y: r.Y + (r.H-height)/2, W: 8, H: height}, m.pal.Peek().Text, 4)
+		}
+	}).Children(func() {
+		button := ui.Box().Label(slot.Label).Tooltip(slot.Label).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
+			s.Width(rail.ButtonSize), s.Height(rail.ButtonSize), s.NoShrink(true),
+			s.Radius(rail.ButtonRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(func() s.Color {
+				if active {
+					return m.pal.Get().Elevated
+				}
+				return m.pal.Get().Surface
+			}),
+		).OnClick(func() { m.clickRail(kind, id) })
+		m.hoverFill(button, rail.ButtonRadius)
+		button.Children(func() {
 			fg := slot.Foreground
-			if slot.Active {
-				fg = accent
+			if active {
+				fg = firstToken(slot.Accent, slot.Foreground)
 			}
-			ui.Text(initials(slot.Label)).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
-		} else {
-			m.iconView(slot.Icon, 20, slot.Foreground)
-		}
-		if slot.Active && slot.Kind == rail.KindProject {
-			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(-rail.Padding), s.Top(11), s.Width(4), s.Height(20),
-				s.Radius(0, 2, 2, 0), s.Background(m.tok("textPrimary")),
-			)
-		}
-		if slot.Badge.Visible {
-			m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
-				Style(s.Position(s.Absolute), s.Right(-6), s.Bottom(-6))
-		}
-		// The bell is the entrance to the notification drawer, so a tier 0
-		// Intellect hint for the notifications area marks it here, without a
-		// badge of its own and without opening anything.
-		if kind == rail.KindNotificationBell && m.notificationsHintDot() {
-			m.hintDot("Notifications hint").Style(s.Position(s.Absolute), s.Left(5), s.Top(5))
-		}
+			if kind == rail.KindProject {
+				ui.Text(initials(slot.Label)).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
+			} else {
+				m.iconView(slot.Icon, 20, fg)
+			}
+			if slot.Badge.Visible {
+				m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
+					Style(s.Position(s.Absolute), s.Right(-6), s.Bottom(-4))
+			}
+		})
 	})
 }

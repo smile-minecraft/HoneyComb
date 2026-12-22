@@ -156,11 +156,11 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	})
 }
 
-// notificationsView draws the notification drawer the rail bell opens.
+// notificationsView draws the notification drawer the bell opens.
 func (m *Model) notificationsView() {
 	ui.Show(func() bool { return m.read().Notifications().IsOpen() }, func() {
 		ui.Column().Label("Notification center").Style(
-			s.Position(s.Absolute), s.Left(app.RailWidth+10), s.Bottom(14), s.Width(360), s.MaxHeight(460),
+			s.Position(s.Absolute), s.Right(10), s.Top(app.TitleBarHeight+6), s.Width(360), s.MaxHeight(460),
 			s.Padding(10), s.Gap(4), s.Radius(12),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),

@@ -214,7 +214,7 @@ func TestAddProjectOpensItWithAnEmptyConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Type("Plant three roses")
-	click(t, tt, "Send")
+	click(t, tt, "Send message")
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		messages := model.Shell().Stage().Conversation().Messages()
 		return len(messages) == 1 && messages[0].Text == "Plant three roses"

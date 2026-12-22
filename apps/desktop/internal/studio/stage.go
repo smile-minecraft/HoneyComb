@@ -26,7 +26,7 @@ const stageFrameRate = 30
 //
 // The conversation view is the exception: its stream is a native MyGo widget
 // tree laid over the same canvas rectangle, so the canvas keeps painting the
-// background and the view switcher and nothing else.
+// background and nothing else.
 func (m *Model) stageView() {
 	// The composer is the text input of the stage: every keystroke cools the
 	// Intellect down, so no suggestion and no automatic follow interrupts a
@@ -56,17 +56,7 @@ func (m *Model) stageView() {
 	}).OnKey(func(k ui.KeyEvent) bool {
 		return m.stageKey(k)
 	}).Children(func() {
-		ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Right(12), s.Gap(8)).Children(func() {
-			m.stagePalettePill()
-			m.stageInspectPill()
-			m.pill("Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
-				m.act(func() error {
-					_, err := m.shell.ToggleDeck()
-					return err
-				})
-			})
-			ui.Show(func() bool { return m.chromeDensity() <= stage.ChromeCompact }, m.intellectStagePills)
-		})
+		m.stageHeaderView()
 		m.hexLensPillsView()
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
@@ -94,35 +84,9 @@ func (m *Model) stageView() {
 	})
 }
 
-// chromeDensity tracks how much the bar at the top of the stage can show.
-func (m *Model) chromeDensity() stage.ChromeDensity {
-	return m.read().Stage().ChromeDensity()
-}
-
-// stagePalettePill opens the command palette. It shortens to its shortcut and
-// then leaves the bar as the canvas gets narrow; the shortcut always works.
-func (m *Model) stagePalettePill() {
-	shortcut := "Ctrl K"
-	if m.shell.Platform() == app.PlatformMacOS {
-		shortcut = "Cmd K"
-	}
-	full := "Command palette  " + shortcut
-	inactive := func() bool { return false }
-	ui.Show(func() bool { return m.chromeDensity() == stage.ChromeFull }, func() {
-		m.pill(full, inactive, m.openPalette)
-	})
-	ui.Show(func() bool {
-		density := m.chromeDensity()
-		return density == stage.ChromeCompact || density == stage.ChromeTight
-	}, func() {
-		m.pill(shortcut, inactive, m.openPalette).Label(full)
-	})
-}
-
 // clickStage forwards a press at x, y of the canvas box to the shell. While
-// the conversation view is native, the canvas owns nothing but the view
-// switcher, so a press there never reaches the transcript the widget tree
-// already handled.
+// the conversation view is native, the canvas owns nothing, so a press there
+// never reaches the transcript the widget tree already handled.
 func (m *Model) clickStage(x, y float32) {
 	// A native overlay owns the presses over it: a press inside its panel is
 	// swallowed, and a press on the blank stage closes it instead of reaching
@@ -133,10 +97,6 @@ func (m *Model) clickStage(x, y float32) {
 	bounds := m.shell.Stage().Bounds()
 	point := stage.Point{X: bounds.X + float64(x), Y: bounds.Y + float64(y)}
 	if m.shell.Stage().View() == stage.ViewConversation {
-		m.act(func() error {
-			m.shell.Stage().ClickChrome(point)
-			return nil
-		})
 		return
 	}
 	m.act(func() error {
@@ -345,10 +305,10 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 		timeMs = 0
 	}
 	// The conversation stream is a native widget tree, so its canvas only
-	// carries the background and the view switcher the stream leaves visible.
+	// carries the background.
 	commands := controller.Render(timeMs)
 	if controller.View() == stage.ViewConversation {
-		commands = controller.RenderChrome()
+		commands = controller.RenderCanvas()
 	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })
 	pal := m.pal.Peek()

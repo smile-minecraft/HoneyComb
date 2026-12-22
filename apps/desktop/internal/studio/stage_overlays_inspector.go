@@ -21,7 +21,7 @@ const inspectorWidth = 340
 // once a card is expanded and opens the single native Inspector for that card.
 func (m *Model) stageInspectPill() {
 	ui.Show(func() bool {
-		if m.read().Stage().View() != stage.ViewKanban || m.chromeDensity() == stage.ChromeMinimal {
+		if m.read().Stage().View() != stage.ViewKanban {
 			return false
 		}
 		_, ok := m.shell.Stage().Kanban().ExpandedCard()
@@ -32,7 +32,7 @@ func (m *Model) stageInspectPill() {
 			return
 		}
 		workID := card.Item.ID
-		m.pill("Inspect", func() bool { return m.inspectorWorkID.Get() == workID }, func() {
+		m.iconButton("inspect", "Inspect", func() bool { return m.inspectorWorkID.Get() == workID }, func() {
 			m.openInspector(workID)
 		})
 	})
@@ -52,7 +52,7 @@ func (m *Model) inspectorOpenWorkID() string {
 }
 
 // inspectorRect returns the placement of the Inspector drawer in canvas
-// coordinates: a right hand drawer of the stage below the view switcher, and
+// coordinates: a right hand drawer of the stage below its header, and
 // whether the Inspector is open on a card the board still holds.
 func (m *Model) inspectorRect() (stage.Rect, bool) {
 	workID := m.inspectorOpenWorkID()
@@ -64,7 +64,7 @@ func (m *Model) inspectorRect() (stage.Rect, bool) {
 	}
 	canvas := m.stageCanvasBounds()
 	width := math.Min(inspectorWidth, canvas.Width-2*overlayMargin)
-	top := canvas.Y + overlayMargin + float64(stage.SwitcherHeight)
+	top := canvas.Y + overlayMargin + float64(stage.HeaderHeight)
 	height := canvas.Y + canvas.Height - overlayMargin - top
 	if width <= 0 || height <= 0 {
 		return stage.Rect{}, false

@@ -364,6 +364,8 @@ func openWindow(model *studio.Model, opts options) error {
 			MinWidth:        studio.MinWindowWidth,
 			MinHeight:       studio.MinWindowHeight,
 			BackgroundColor: background,
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  app.TitleBarHeight,
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})

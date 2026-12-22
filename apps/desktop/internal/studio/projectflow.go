@@ -10,8 +10,6 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
 // maxSessionTitleRunes bounds a session title derived from a first message.
@@ -114,10 +112,7 @@ func (m *Model) startNewSession() error {
 	if m.shell.Rail().ActiveProjectID() == "" {
 		return errors.New("Add a project first, then start a session in it.")
 	}
-	if _, err := m.shell.SelectChannel(sidebar.ChannelHexMapID); err != nil {
-		return err
-	}
-	return m.shell.SetStageView(stage.ViewConversation)
+	return m.shell.StartConversation()
 }
 
 // createSessionWith creates a session for the first message of a new

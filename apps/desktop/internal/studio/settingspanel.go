@@ -51,12 +51,12 @@ func newTypographyState() typographyState {
 	}
 }
 
-// settingsView draws the settings panel the rail gear opens: the tab row, the
+// settingsView draws the settings panel the gear opens: the tab row, the
 // open page, and the plugin and data source rows the background page shows.
 func (m *Model) settingsView() {
 	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
 		ui.Column().Label("Settings").Style(
-			s.Position(s.Absolute), s.Left(app.RailWidth+10), s.Bottom(64), s.Width(444), s.Height(592), s.MaxHeight(s.Percent(88)),
+			s.Position(s.Absolute), s.Left(statusCardInset), s.Bottom(statusCardReserve), s.Width(444), s.Height(592), s.MaxHeight(s.Percent(88)),
 			s.Padding(14), s.Gap(10), s.Radius(14),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),

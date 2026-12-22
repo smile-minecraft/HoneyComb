@@ -48,7 +48,7 @@ func (m *Model) clearSpotWidget() {
 
 // spotWidgetRect returns the placement of the spot widget card in canvas
 // coordinates, and whether the card is up at all. The card is centered under the
-// view switcher and clamped to the stage, so every control in it stays inside
+// header and clamped to the stage, so every control in it stays inside
 // the canvas on a wide font.
 func (m *Model) spotWidgetRect() (stage.Rect, bool) {
 	artifactID := m.spotWidgetID.Peek()
@@ -61,7 +61,7 @@ func (m *Model) spotWidgetRect() (stage.Rect, bool) {
 	}
 	canvas := m.stageCanvasBounds()
 	width := math.Min(spotWidgetWidth, canvas.Width-2*overlayMargin)
-	top := canvas.Y + overlayMargin + float64(stage.SwitcherHeight)
+	top := canvas.Y + overlayMargin + float64(stage.HeaderHeight)
 	height := canvas.Y + canvas.Height - overlayMargin - top
 	if width <= 0 || height <= 0 {
 		return stage.Rect{}, false

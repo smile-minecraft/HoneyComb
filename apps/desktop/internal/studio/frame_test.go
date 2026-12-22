@@ -1,0 +1,183 @@
+package studio
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+)
+
+func sizedWindow(t *testing.T, width, height float32) (*Model, *ui.Tester) {
+	t.Helper()
+	model, err := NewDemoModel(fixedNow, app.PlatformMacOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(model.Close)
+	tt := ui.NewTesterWith(model.View, width, height, ui.TesterOptions{Dark: true, Now: fixedNow()})
+	t.Cleanup(tt.Close)
+	return model, tt
+}
+
+func box(t *testing.T, tt *ui.Tester, name string) ui.Rect {
+	t.Helper()
+	found, ok := tt.Find(name)
+	if !ok {
+		t.Fatalf("%q is not on screen", name)
+	}
+	return found
+}
+
+func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
+	for _, collapsed := range []bool{false, true} {
+		for _, width := range []float32{960, 1100, 1200, 1366, 1512, 1920} {
+			t.Run(fmt.Sprintf("width %v deck collapsed %t", width, collapsed), func(t *testing.T) {
+				model, tt := sizedWindow(t, width, 800)
+				model.act(func() error { _, err := model.Shell().SelectChannel("theme-engine-review"); return err })
+				if collapsed {
+					click(t, tt, "Deck")
+				}
+				tt.Frame()
+				header := box(t, tt, "Stage header")
+				edge := box(t, tt, "Stage title").X + box(t, tt, "Stage title").W
+				for _, name := range []string{"Auto-follow toggle", "Mute Intellect", "Deck"} {
+					button := box(t, tt, name)
+					if button.X < edge {
+						t.Errorf("%s starts at %v, over what ends at %v", name, button.X, edge)
+					}
+					if edge = button.X + button.W; edge > header.X+header.W {
+						t.Errorf("%s ends at %v, outside the header that ends at %v", name, edge, header.X+header.W)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTitleBarKeepsClearOfTheWindowControls(t *testing.T) {
+	model, tt := sizedWindow(t, 1200, 800)
+	tt.SetTitleBar(ui.TitleBar{Height: 36, Right: 138})
+	tt.Frame()
+	if bell := box(t, tt, "Notifications"); bell.X+bell.W > 1200-138 {
+		t.Errorf("the bell ends at %v, under the window buttons", bell.X+bell.W)
+	}
+	tt.ClickAt(ui.Point{X: 400, Y: 12})
+	if tt.WindowDrags() != 1 {
+		t.Errorf("a press on the title bar moved the window %d times, want 1", tt.WindowDrags())
+	}
+	click(t, tt, "Notifications")
+	if !model.Shell().Notifications().IsOpen() {
+		t.Error("the bell does not open the notifications")
+	}
+}
+
+func TestStatusCardStaysReachableNextToACollapsedSidebar(t *testing.T) {
+	model, tt := sizedWindow(t, 1200, 800)
+	click(t, tt, "Toggle usage drawer")
+	tt.Key(ui.Cmd, ui.KeyB)
+	card := box(t, tt, "Usage drawer")
+	if card.X+card.W > app.RailWidth || card.H != app.UsageHandleHeight {
+		t.Errorf("status card = %+v, want it inside the rail", card)
+	}
+	click(t, tt, "Settings")
+	if !model.Shell().SettingsOpen() {
+		t.Error("settings do not open while the sidebar is collapsed")
+	}
+}
+
+// The sidebar is the only view switcher, so its selection has to follow the
+// stage however the view changed.
+func TestSidebarNamesWhatTheStageShows(t *testing.T) {
+	model, tt := newTestWindow(t)
+	selected := func() string { return model.Shell().Sidebar().SelectedID() }
+	click(t, tt, "hivework-events")
+	click(t, tt, "Stage title")
+	for _, step := range []struct {
+		key   ui.Key
+		view  stage.View
+		row   string
+		title string
+	}{
+		{ui.Key1, stage.ViewHexMap, sidebar.ChannelHexMapID, "Hex Map"},
+		{ui.Key2, stage.ViewKanban, sidebar.ChannelTaskBoardID, "Task Board"},
+		{ui.Key3, stage.ViewConversation, "hivework-events", "hivework-events"},
+	} {
+		if err := tt.Focus("Stage"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, step.key)
+		if model.Shell().Stage().View() != step.view || selected() != step.row {
+			t.Errorf("shows %q with row %q, want %q with %q", model.Shell().Stage().View(), selected(), step.view, step.row)
+		}
+		if _, title := model.stageTitle(); title != step.title {
+			t.Errorf("header says %q, want %q", title, step.title)
+		}
+	}
+
+	// An empty conversation has no row, and every row leaves it again.
+	model.act(model.startNewSession)
+	tt.Frame()
+	if model.Shell().Stage().View() != stage.ViewConversation || selected() != "" {
+		t.Fatalf("new session shows %q with row %q", model.Shell().Stage().View(), selected())
+	}
+	click(t, tt, "Hex Map")
+	if got := model.Shell().Stage().View(); got != stage.ViewHexMap {
+		t.Errorf("Hex Map opened %q", got)
+	}
+}
+
+func TestComposerGrowsAndSendsOnEnter(t *testing.T) {
+	model, tt := newTestWindow(t)
+	click(t, tt, "studio-native-app")
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatal(err)
+	}
+	low := box(t, tt, "Message composer").H
+	tt.Type("first")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("second")
+	if got := model.composerDraft.Peek(); got != "first\nsecond" {
+		t.Fatalf("draft = %q, want two lines", got)
+	}
+	if high := box(t, tt, "Message composer").H; high <= low {
+		t.Errorf("composer is %v high with two lines and %v with one", high, low)
+	}
+	before := len(model.Shell().Stage().Conversation().Entries())
+	tt.Key(0, ui.KeyEnter)
+	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+1 {
+		t.Errorf("Enter left %d entries, want %d", got, before+1)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if got := len(model.Shell().Stage().Conversation().Entries()); got != before+1 {
+		t.Error("an empty composer sent a message")
+	}
+}
+
+// Four panes do not fit into a small window. The stage keeps its room, and the
+// sidebar comes back without the user having to know a shortcut.
+func TestNarrowWindowKeepsTheStageReadable(t *testing.T) {
+	model, tt := sizedWindow(t, 960, 700)
+	if got := box(t, tt, "Stage").W; got < app.StageMinWidth {
+		t.Errorf("stage is %v wide next to the deck, want at least %d", got, app.StageMinWidth)
+	}
+	if tt.HasText("Task Board") {
+		t.Error("the sidebar takes room the stage needs")
+	}
+	click(t, tt, "Show sidebar")
+	if !tt.HasText("Task Board") || !model.Shell().Deck().Collapsed() {
+		t.Error("the sidebar did not come back in place of the deck")
+	}
+	click(t, tt, "Deck")
+	if tt.HasText("Task Board") || !tt.HasText("Workspace deck") {
+		t.Error("the deck did not take the place of the sidebar")
+	}
+
+	_, wide := sizedWindow(t, 1200, 700)
+	if !wide.HasText("Task Board") || !wide.HasText("Workspace deck") {
+		t.Error("a window with room for everything hides a pane")
+	}
+}

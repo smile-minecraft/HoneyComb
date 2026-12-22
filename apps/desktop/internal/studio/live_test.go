@@ -214,7 +214,7 @@ func TestDemoFallbackWhenDaemonUnavailable(t *testing.T) {
 	tt := ui.NewTesterWith(model.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
 	defer tt.Close()
 
-	if !tt.HasText("DEMO") || !tt.HasText("Demo mode: unix socket not found") {
+	if !tt.HasText("Demo") || !tt.HasText("Demo mode: unix socket not found") {
 		t.Fatalf("demo mode indicators missing from texts: %q", tt.Texts())
 	}
 }
@@ -240,10 +240,13 @@ func TestLiveOpenLoadsRealDaemonAndReceivesEvents(t *testing.T) {
 	tt := ui.NewTesterWith(model.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true, Now: fixedNow()})
 	t.Cleanup(tt.Close)
 
-	for _, want := range []string{"LIVE", "HoneyComb Live", "live-session", "Scorecard", "main.go"} {
+	for _, want := range []string{"HoneyComb Live", "live-session", "Scorecard", "main.go"} {
 		if !tt.HasText(want) {
 			t.Errorf("live window missing %q", want)
 		}
+	}
+	if tt.HasText("Demo") {
+		t.Error("a live window calls itself a demo")
 	}
 
 	// Switch to session conversation and verify live event streaming on message send.

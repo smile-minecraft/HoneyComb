@@ -8,6 +8,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -146,7 +147,7 @@ func (m *Model) showStageView(view stage.View) bool {
 	if m.shell.Stage().View() == view {
 		return false
 	}
-	return m.shell.Stage().SetView(view) == nil
+	return m.shell.SetStageView(view) == nil
 }
 
 // intellectDeckSurface maps the deck action the daemon published onto the deck
@@ -259,18 +260,17 @@ func (m *Model) disarmIntellectWakeup() {
 	m.intellectWakeAt = time.Time{}
 }
 
-// intellectStagePills draws the two switches of the Intellect UI: the
-// automatic follow and the one-click mute. Both stay reachable whether or not a
-// finding is on screen, so the user never has to wait for one to silence it.
-func (m *Model) intellectStagePills() {
+// intellectStageButtons draws the two switches of the Intellect: whether the
+// window follows what the agents do, and whether it shows hints at all.
+func (m *Model) intellectStageButtons() {
+	m.iconButton("follow", "Auto-follow toggle", func() bool { return m.read().Intellect().AutoFollow() }, m.toggleIntellectAutoFollow).
+		Tooltip("Follow what the agents do")
 	ui.Dynamic(func() {
-		ctrl := m.read().Intellect()
-		m.pill("Auto-follow", ctrl.AutoFollow, m.toggleIntellectAutoFollow).Label("Auto-follow toggle")
-		if muted := ctrl.Muted(); muted {
-			m.pill("Muted", func() bool { return true }, m.toggleIntellectMute).Label("Unmute Intellect")
+		if m.read().Intellect().Muted() {
+			m.iconButton("hints-off", "Unmute Intellect", never, m.toggleIntellectMute).Tooltip("Hints are off")
 			return
 		}
-		m.pill("Mute", func() bool { return false }, m.toggleIntellectMute).Label("Mute Intellect")
+		m.iconButton("hints", "Mute Intellect", never, m.toggleIntellectMute).Tooltip("Hints are on")
 	})
 }
 
@@ -338,7 +338,7 @@ func (m *Model) intellectStageHintView() {
 		_, ok := hint()
 		return ok
 	}, func() {
-		m.intellectHintLine("Stage hint", hint, s.Top(52), s.Left(16))
+		m.intellectHintLine("Stage hint", hint, s.Top(stage.HeaderHeight+10), s.Left(16))
 	})
 }
 
@@ -352,7 +352,7 @@ func (m *Model) intellectUsageHintView() {
 		_, ok := hint()
 		return ok
 	}, func() {
-		m.intellectHintLine("Usage hint", hint, s.Bottom(34), s.Left(8))
+		m.intellectHintLine("Usage hint", hint, s.Bottom(app.UsageHandleHeight-8), s.Left(8))
 	})
 }
 
@@ -494,15 +494,24 @@ func (m *Model) hexLensPillsView() {
 		return m.read().Stage().View() == stage.ViewHexMap
 	}, func() {
 		ui.Row().Label("Hex map lens").Style(
-			s.Position(s.Absolute), s.Right(12), s.Top(42), s.Gap(6),
+			s.Position(s.Absolute), s.Right(12), s.Top(stage.HeaderHeight+10), s.Padding(3), s.Gap(2), s.Radius(9),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Dynamic(func() {
 				hexMap := m.read().Stage().HexMap()
 				for _, lens := range stage.LensValues() {
-					lens := lens
-					m.pill(lens.Label(), func() bool { return hexMap.Lens() == lens }, func() {
-						m.act(func() error { return hexMap.SetLens(lens) })
-					}).Label("Hex map lens " + lens.Label())
+					selected := hexMap.Lens() == lens
+					fill, color := s.Transparent, m.pal.Get().TextSecondary
+					if selected {
+						fill, color = m.pal.Get().Active, m.pal.Get().Text
+					}
+					segment := ui.Row().Label("Hex map lens "+lens.Label()).Style(
+						s.Height(24), s.Padding(0, 9), s.Radius(6), s.Align(s.Center), s.Cursor(s.CursorPointer), s.Background(fill),
+					).OnClick(func() { m.act(func() error { return hexMap.SetLens(lens) }) })
+					m.hoverFill(segment, 6)
+					segment.Children(func() {
+						ui.Text(lens.Label()).Style(m.uiText(12, s.SingleLine(true)), s.TextColor(color))
+					})
 				}
 			})
 		})

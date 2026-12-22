@@ -14,6 +14,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -124,7 +125,7 @@ func (m *Model) deckView() {
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Row().Style(
-			s.Height(52), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
+			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Row().Style(s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
@@ -137,13 +138,7 @@ func (m *Model) deckView() {
 					}
 				})
 			})
-			m.pill("+", func() bool { return surfaceMenu.Get() }, func() { surfaceMenu.Set(!surfaceMenu.Peek()) }).Label("Open a surface")
-			m.pill("Hide", func() bool { return false }, func() {
-				m.act(func() error {
-					_, err := m.shell.ToggleDeck()
-					return err
-				})
-			}).Label("Hide deck")
+			m.iconButton("plus", "Open a surface", surfaceMenu.Get, func() { surfaceMenu.Set(!surfaceMenu.Peek()) })
 		})
 		ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.DynamicOn(m.deckContentKey, func(key deckKey) {
