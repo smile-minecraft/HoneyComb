@@ -235,6 +235,18 @@ func TestApplyEventUpdatesMatchingDestination(t *testing.T) {
 			},
 		},
 		{
+			name: "session renamed",
+			event: func(t *testing.T) client.Event {
+				return testEvent(t, KindSessionRenamed, testSession("session-core", "Roses again"))
+			},
+			verify: func(t *testing.T, controller *Controller) {
+				sessions := controller.Agent().Sessions()
+				if len(sessions) != 1 || sessions[0].Title != "Roses again" {
+					t.Fatalf("Sessions = %+v, want the renamed session", sessions)
+				}
+			},
+		},
+		{
 			name: "session message",
 			event: func(t *testing.T) client.Event {
 				return testEvent(t, KindSessionMessage, testMessage("message-1", "session-core", "hello"))
@@ -353,8 +365,17 @@ func TestApplyEventRejectsMalformedPayload(t *testing.T) {
 	if got := len(controller.Hive().Layout().Tiles); got != 0 {
 		t.Fatalf("hive tiles = %d after a rejected snapshot, want 0", got)
 	}
-	nameless := client.Event{
+	unnamed := client.Event{
 		Seq:       4,
+		Type:      KindSessionRenamed,
+		Payload:   json.RawMessage(`{"title":"Roses again"}`),
+		Timestamp: testTime,
+	}
+	if err := controller.ApplyEvent(unnamed); !errors.Is(err, ErrEmptyPayload) {
+		t.Fatalf("ApplyEvent(session.renamed without a session) = %v, want %v", err, ErrEmptyPayload)
+	}
+	nameless := client.Event{
+		Seq:       5,
 		Type:      KindSessionDeleted,
 		Payload:   json.RawMessage(`{"projectId":"project-core"}`),
 		Timestamp: testTime,

@@ -39,6 +39,9 @@ const (
 	// KindSessionDeleted reports that a session is gone. The payload names the
 	// session, whose transcript and live state the companion forgets.
 	KindSessionDeleted = "session.deleted"
+	// KindSessionRenamed carries the renamed client.Session, the way
+	// KindSessionCreated carries a new one.
+	KindSessionRenamed = "session.renamed"
 )
 
 // Controller is the headless companion client: the active bottom tab plus the
@@ -170,10 +173,13 @@ func (c *Controller) ApplyEvent(event client.Event) error {
 		}
 		c.agent.ApplyMessage(message)
 		return nil
-	case KindSessionCreated:
+	case KindSessionCreated, KindSessionRenamed:
 		var session client.Session
 		if err := decodePayload(event, &session); err != nil {
 			return err
+		}
+		if session.ID == "" {
+			return fmt.Errorf("%w: %s event names no session", ErrEmptyPayload, event.Type)
 		}
 		c.agent.UpsertSession(session)
 		return nil

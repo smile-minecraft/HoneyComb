@@ -223,6 +223,18 @@ func TestSessionEventsRefillTheReadModels(t *testing.T) {
 	waitFor(t, "the pushed message", func() bool {
 		return len(controller.Agent().Messages()) == 2
 	})
+
+	// A conversation renamed elsewhere carries the renamed session itself, so
+	// the list shows the new title without another read of the broker.
+	gw.publish(app.KindSessionRenamed, testSession("session-a", "Roses again"))
+	waitFor(t, "the renamed session", func() bool {
+		for _, session := range controller.Agent().Sessions() {
+			if session.ID == "session-a" && session.Title == "Roses again" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // TestDeletedSessionLeavesThePhoneRightAway proves a conversation deleted on
