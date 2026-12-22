@@ -1,14 +1,18 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,7 +63,7 @@ func TestPairedDevicesSurviveARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat device file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("device file mode = %o, want 600", perm)
 	}
 	raw, err := os.ReadFile(path)
@@ -301,5 +305,161 @@ func TestRevokeClosesTheDeviceStream(t *testing.T) {
 	defer readCancel()
 	if _, _, err := conn.Read(readCtx); err == nil {
 		t.Fatal("a revoked device kept its event stream open")
+	}
+}
+
+// slowStore is a device store whose first write waits until it is let go.
+type slowStore struct {
+	*FileDeviceStore
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+	written chan struct{}
+}
+
+func (s *slowStore) Save(devices []StoredDevice) error {
+	s.once.Do(func() {
+		close(s.started)
+		<-s.release
+	})
+	err := s.FileDeviceStore.Save(devices)
+	s.written <- struct{}{}
+	return err
+}
+
+// TestASlowPairingNeverRestoresARevokedDevice revokes a device while the write
+// that pairs it is still under way. Whatever order the two writes land in, the
+// device has to stay revoked after a restart.
+func TestASlowPairingNeverRestoresARevokedDevice(t *testing.T) {
+	path := storePath(t)
+	store := &slowStore{
+		FileDeviceStore: NewFileDeviceStore(path),
+		started:         make(chan struct{}),
+		release:         make(chan struct{}),
+		written:         make(chan struct{}, 2),
+	}
+	manager, err := NewPairingManagerWithOptions(PairingOptions{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := manager.CreatePairingCode("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type paired struct {
+		token string
+		err   error
+	}
+	pairing := make(chan paired, 1)
+	go func() {
+		token, _, err := manager.Exchange(code, "")
+		pairing <- paired{token, err}
+	}()
+	<-store.started
+
+	devices := manager.ListDevices()
+	if len(devices) != 1 {
+		t.Fatalf("ListDevices() = %+v, want the device being paired", devices)
+	}
+	revoking := make(chan error, 1)
+	go func() { revoking <- manager.Revoke(devices[0].ID) }()
+	// Give a revocation that does not wait its turn the time to write first.
+	select {
+	case <-store.written:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(store.release)
+	got := <-pairing
+	if got.err != nil {
+		t.Fatalf("exchange: %v", got.err)
+	}
+	if err := <-revoking; err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+
+	next, err := NewPairingManagerWithOptions(PairingOptions{Store: NewFileDeviceStore(path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Authenticate(got.token); !errors.Is(err, ErrRevokedToken) {
+		t.Fatalf("authenticate after a restart error = %v, want ErrRevokedToken", err)
+	}
+}
+
+// TestADeviceWithoutANameSurvivesARestart pairs a device nobody named.
+func TestADeviceWithoutANameSurvivesARestart(t *testing.T) {
+	path := storePath(t)
+	manager, err := NewPairingManagerWithOptions(PairingOptions{Store: NewFileDeviceStore(path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := manager.CreatePairingCode("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := manager.Exchange(code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := NewPairingManagerWithOptions(PairingOptions{Store: NewFileDeviceStore(path)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Authenticate(token); err != nil {
+		t.Fatalf("authenticate after a restart error = %v", err)
+	}
+}
+
+// hijackHook runs a function right before the connection of a websocket is
+// taken over, which is after the server checked the credential.
+type hijackHook struct {
+	http.ResponseWriter
+	before func()
+}
+
+func (h hijackHook) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h.before()
+	return http.NewResponseController(h.ResponseWriter).Hijack()
+}
+
+// TestRevokeDuringTheHandshakeEndsTheStream revokes a device after its stream
+// passed the credential check and before the server keeps track of it.
+func TestRevokeDuringTheHandshakeEndsTheStream(t *testing.T) {
+	pm := NewPairingManager()
+	srv, err := NewServer(ServerConfig{Events: NewMemoryEventSource(), Pairing: pm, RequireAuth: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := pm.CreatePairingCode("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, device, err := pm.Exchange(code, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(hijackHook{ResponseWriter: w, before: func() {
+			if err := pm.Revoke(device.ID); err != nil {
+				t.Errorf("revoke: %v", err)
+			}
+		}}, r)
+	}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	readCtx, readCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer readCancel()
+	if _, _, err := conn.Read(readCtx); err == nil || readCtx.Err() != nil {
+		t.Fatalf("a device revoked during the handshake kept its stream: %v", err)
 	}
 }

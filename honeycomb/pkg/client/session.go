@@ -197,7 +197,7 @@ func (b *rpcBase) PairingExchange(ctx context.Context, code, deviceName string) 
 	}, &out)
 }
 
-// GetAllSessions returns every agent session.
+// SessionList returns every agent session.
 func (b *rpcBase) SessionList(ctx context.Context) ([]Session, error) {
 	return b.Sessions(ctx, "")
 }

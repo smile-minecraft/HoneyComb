@@ -852,6 +852,11 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	release := s.trackDeviceStream(identity, cancel)
 	defer release()
+	if _, err := s.authorize(r); err != nil {
+		// Revoked between the first check and the tracking: the revocation did
+		// not see this stream, so it ends here.
+		return
+	}
 	stream, err := s.events.Subscribe(ctx, s.rewindStaleCursor(ctx, after))
 	if err != nil {
 		return
@@ -911,6 +916,11 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	release := s.trackDeviceStream(identity, cancel)
 	defer release()
+	if _, err := s.authorize(r); err != nil {
+		// Revoked between the first check and the tracking: the revocation did
+		// not see this stream, so it ends here.
+		return
+	}
 	done := make(chan struct{}, 2)
 
 	// Session -> client: binary output frames, text title/exit frames.

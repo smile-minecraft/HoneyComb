@@ -217,9 +217,9 @@ func (s *Session) Run(ctx context.Context) error {
 			s.reportApplyError(refreshEvent, err)
 		}
 		if live {
-			// The broker accepted the stream, so a later drop is a new problem and
-			// starts the backoff again from the shortest delay, however long the
-			// previous outage grew it.
+			// The connection worked, so a later drop is a new problem and starts
+			// the backoff again from the shortest delay, however long the previous
+			// outage grew it.
 			delay = minDelay
 		}
 		if !waitContext(ctx, delay) {
@@ -230,9 +230,10 @@ func (s *Session) Run(ctx context.Context) error {
 }
 
 // stream keeps one subscription open and applies its events until it ends, ctx
-// is cancelled or the credential is refused. It reports whether the broker
-// accepted the subscription, so the caller knows which backoff step it is on,
-// and the error that ended it.
+// is cancelled or the credential is refused. It reports whether the connection
+// was good, which takes an accepted subscription and one full refetch, so a
+// broker that keeps refusing a read is asked less and less often, and the error
+// that ended it.
 func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -241,7 +242,7 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 		return false, s.fail(err)
 	}
 	if err := s.Refresh(ctx); err != nil {
-		return true, err
+		return false, err
 	}
 	if !*connected {
 		*connected = true

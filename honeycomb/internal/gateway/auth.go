@@ -94,6 +94,11 @@ type PairingManager struct {
 	attempts     int
 	attemptStart time.Time
 
+	// saveMu orders the writes of the store. It is taken before mu, so the
+	// devices a write carries are never older than those of the write before it:
+	// a pairing that saves late cannot bring a revoked device back.
+	saveMu sync.Mutex
+
 	codes   map[string]*pendingCode // keyed by SHA-256 of the code
 	devices map[string]*Device      // keyed by device ID
 	byHash  map[string]string       // token SHA-256 hex -> device ID
@@ -282,10 +287,10 @@ func (m *PairingManager) Exchange(code, deviceName string) (string, Device, erro
 	m.mu.Lock()
 	m.devices[dev.ID] = dev
 	m.byHash[dev.tokenHash] = dev.ID
-	records := m.records()
+	paired := *dev
 	m.mu.Unlock()
 
-	if err := m.persist(records); err != nil {
+	if err := m.persist(); err != nil {
 		// A credential that is not on disk would stop working on the next boot
 		// without the operator knowing, so the device is forgotten again.
 		m.mu.Lock()
@@ -294,7 +299,7 @@ func (m *PairingManager) Exchange(code, deviceName string) (string, Device, erro
 		m.mu.Unlock()
 		return "", Device{}, err
 	}
-	return token, *dev, nil
+	return token, paired, nil
 }
 
 // records snapshots the paired devices for the store. The caller holds the lock.
@@ -313,11 +318,17 @@ func (m *PairingManager) records() []StoredDevice {
 	return records
 }
 
-// persist writes the records when a store is configured.
-func (m *PairingManager) persist(records []StoredDevice) error {
+// persist writes the devices as they are now when a store is configured. The
+// caller does not hold the lock.
+func (m *PairingManager) persist() error {
 	if m.store == nil {
 		return nil
 	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	m.mu.Lock()
+	records := m.records()
+	m.mu.Unlock()
 	return m.store.Save(records)
 }
 
@@ -382,11 +393,10 @@ func (m *PairingManager) Revoke(deviceID string) error {
 		return ErrDeviceNotFound
 	}
 	dev.Revoked = true
-	records := m.records()
 	listener := m.onRevoke
 	m.mu.Unlock()
 
-	persistErr := m.persist(records)
+	persistErr := m.persist()
 	if listener != nil {
 		listener(deviceID)
 	}

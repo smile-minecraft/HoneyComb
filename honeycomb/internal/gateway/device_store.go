@@ -100,11 +100,11 @@ func (s *FileDeviceStore) Load() ([]StoredDevice, error) {
 	return devices, nil
 }
 
-// validStoredDevice reports whether a persisted record carries the identifiers
-// and the hash a device needs to authenticate. A token hash that is not a
+// validStoredDevice reports whether a persisted record carries the id and
+// the hash a device needs to authenticate. A token hash that is not a
 // SHA-256 digest could never match a token, so such a record is refused.
 func validStoredDevice(stored StoredDevice) bool {
-	if strings.TrimSpace(stored.ID) == "" || strings.TrimSpace(stored.Name) == "" {
+	if strings.TrimSpace(stored.ID) == "" {
 		return false
 	}
 	raw, err := hex.DecodeString(strings.TrimSpace(stored.TokenHash))

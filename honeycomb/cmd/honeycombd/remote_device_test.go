@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -342,6 +343,9 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 	}{
 		{client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "say hi"}},
 		{client.MethodSessionCreate, map[string]string{"projectId": project.ID, "title": "x"}},
+		{client.MethodSessionRename, map[string]string{"sessionId": session.ID, "title": "x"}},
+		{client.MethodSessionDelete, map[string]string{"sessionId": session.ID}},
+		{client.MethodSystemShutdown, nil},
 		{client.MethodProjectRegister, map[string]string{"name": "evil", "rootPath": root}},
 		{client.MethodWorkCreate, map[string]any{"projectId": project.ID, "title": "x"}},
 		{client.MethodWorkUpdate, map[string]any{"id": "work-1", "status": "done"}},
@@ -514,4 +518,31 @@ func dialDeviceStream(t *testing.T, address, token string) *websocket.Conn {
 		t.Fatalf("dial the device event stream: %v", err)
 	}
 	return conn
+}
+
+// TestPairedDeviceCannotReachATerminal keeps a paired device away from the
+// terminals of the person at the computer: the stream of a terminal takes
+// input, so attaching to one would be a shell for whoever holds the phone.
+func TestPairedDeviceCannotReachATerminal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the terminal of this test is a POSIX shell")
+	}
+	h := newRemoteHarness(t, t.TempDir())
+	ctx := testContext(t)
+	terminal, err := h.local.StartPTY(ctx, client.PTYStart{Command: "/bin/sh", Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("pty.start on the local socket error = %v", err)
+	}
+	paired, _ := h.pair("phone")
+
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+paired.Token)
+	conn, resp, err := websocket.Dial(ctx, "ws://"+h.address+"/pty/"+terminal.ID, &websocket.DialOptions{HTTPHeader: header})
+	if err == nil {
+		_ = conn.CloseNow()
+		t.Fatal("a paired device attached to a terminal of the computer")
+	}
+	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("attaching to a terminal answered %+v, want 503", resp)
+	}
 }
