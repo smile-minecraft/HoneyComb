@@ -484,9 +484,13 @@ func (s *Store) Set(id, value string) error {
 // PutMany merges secrets into the encrypted file in one atomic write and reads
 // them back to verify the round trip.
 func (s *Store) PutMany(values map[string]string) error {
-	if len(values) == 0 {
-		return nil
-	}
+	return s.Replace(values, nil)
+}
+
+// Replace drops the entries remove names and writes values, in one atomic write,
+// and reads the values back. It touches neither the file nor the keyring
+// when there is nothing to change.
+func (s *Store) Replace(values map[string]string, remove func(id string) bool) error {
 	for id := range values {
 		if strings.TrimSpace(id) == "" {
 			return errors.New("secretstore: secret id is required")
@@ -497,7 +501,7 @@ func (s *Store) PutMany(values map[string]string) error {
 	if err := s.readyErrLocked(); err != nil {
 		return err
 	}
-	if s.key == nil {
+	if s.key == nil && len(values) > 0 {
 		if err := s.loadLocked(true); err != nil {
 			return err
 		}
@@ -512,6 +516,16 @@ func (s *Store) PutMany(values map[string]string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		s.markCorruptLocked(err)
 		return fmt.Errorf("%w: %v", ErrCorrupt, err)
+	}
+	dropped := false
+	for id := range entries {
+		if remove != nil && remove(id) {
+			delete(entries, id)
+			dropped = true
+		}
+	}
+	if len(values) == 0 && !dropped {
+		return nil
 	}
 	for id, value := range values {
 		item, encErr := encryptEntry(id, value, s.key)

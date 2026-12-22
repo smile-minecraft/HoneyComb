@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -85,6 +86,10 @@ type settingsState struct {
 	// WorkBeeModel is the subscription model WorkBee runs with. Empty means no
 	// selection.
 	WorkBeeModel string `json:"workbeeModel,omitempty"`
+	// RemovedCredentials names the credentials the user removed or replaced
+	// while the encrypted store could not be written. It still holds them, and
+	// they must not come back once it can be read.
+	RemovedCredentials []string `json:"removedCredentials,omitempty"`
 }
 
 // settingsStore owns settings.json. Every write goes through a temporary file
@@ -164,34 +169,39 @@ func (s *settingsStore) hydrateSecrets(state *settingsState) error {
 	if s.secrets == nil || !s.secrets.Status().Ready {
 		return nil
 	}
-	s.absorbed = s.absorbStoredSecrets(state, settingsState{})
+	s.absorbed = s.absorbStoredSecrets(state)
 	if !s.secrets.Status().Ready {
 		return nil
 	}
-	if s.plaintext {
-		// PutMany reads back what it wrote before the plaintext goes.
-		if err := s.secrets.PutMany(collectStateSecrets(*state)); err != nil {
-			return fmt.Errorf("honeycombd: migrate credentials: %w", err)
-		}
-		if err := writeSettingsFile(s.path, sanitizeSettingsState(*state)); err != nil {
-			return err
-		}
-		s.plaintext = false
-		for i := range state.Subscriptions {
-			if state.Subscriptions[i].credential() != "" {
-				state.Subscriptions[i].CredentialStored = true
-			}
+	if !s.plaintext && len(state.RemovedCredentials) == 0 {
+		s.pruneOrphanPlanSecrets(*state)
+		return nil
+	}
+	// The store reads back what it wrote before the plaintext goes.
+	if err := s.replaceStoredSecrets(state); err != nil {
+		return fmt.Errorf("honeycombd: migrate credentials: %w", err)
+	}
+	if err := writeSettingsFile(s.path, sanitizeSettingsState(*state)); err != nil {
+		return err
+	}
+	s.plaintext = false
+	for i := range state.Subscriptions {
+		if state.Subscriptions[i].credential() != "" {
+			state.Subscriptions[i].CredentialStored = true
 		}
 	}
-	s.pruneOrphanPlanSecrets(*state)
 	return nil
 }
 
 // absorbStoredSecrets takes the credentials of the store that state does not
 // have into it, and reports whether it could read them all. What memory holds is
-// newer than the store: a credential that previous has and state does not was
-// removed, and stays removed. The caller ensures the store is ready.
-func (s *settingsStore) absorbStoredSecrets(state *settingsState, previous settingsState) bool {
+// newer than the store, and what the user removed stays removed. The caller
+// ensures the store is ready.
+func (s *settingsStore) absorbStoredSecrets(state *settingsState) bool {
+	removed := map[string]bool{}
+	for _, name := range state.RemovedCredentials {
+		removed[name] = true
+	}
 	complete := true
 	take := func(id string, apply func(raw string) error) {
 		raw, err := s.secrets.Get(id)
@@ -206,16 +216,10 @@ func (s *settingsStore) absorbStoredSecrets(state *settingsState, previous setti
 	}
 	for i := range state.Subscriptions {
 		plan := &state.Subscriptions[i]
-		before := storedSubscriptionPlan{}
-		for _, candidate := range previous.Subscriptions {
-			if candidate.ID == plan.ID {
-				before = candidate
-			}
-		}
-		take(planSecretID(plan.ID), func(raw string) error { return applyPlanSecret(plan, before, raw) })
+		take(planSecretID(plan.ID), func(raw string) error { return applyPlanSecret(plan, removed, raw) })
 	}
-	takeToken := func(id string, token *string, before string) {
-		if *token != "" || before != "" {
+	takeToken := func(id string, token *string) {
+		if *token != "" || removed[id] {
 			return
 		}
 		take(id, func(raw string) error {
@@ -223,9 +227,111 @@ func (s *settingsStore) absorbStoredSecrets(state *settingsState, previous setti
 			return nil
 		})
 	}
-	takeToken(botDiscordSecretID, &state.Bot.Discord.Token, previous.Bot.Discord.Token)
-	takeToken(botTelegramSecretID, &state.Bot.Telegram.Token, previous.Bot.Telegram.Token)
+	takeToken(botDiscordSecretID, &state.Bot.Discord.Token)
+	takeToken(botTelegramSecretID, &state.Bot.Telegram.Token)
 	return complete
+}
+
+// The credential fields of a plan, as RemovedCredentials names them.
+const (
+	fieldAPIKey       = "#apiKey"
+	fieldAccessToken  = "#accessToken"
+	fieldExtraHeaders = "#extraHeaders"
+)
+
+// missingCredentialFields names the credential fields plan does not have.
+func missingCredentialFields(plan storedSubscriptionPlan) []string {
+	var out []string
+	if plan.APIKey == "" {
+		out = append(out, planSecretID(plan.ID)+fieldAPIKey)
+	}
+	if plan.AccessToken == "" {
+		out = append(out, planSecretID(plan.ID)+fieldAccessToken)
+	}
+	if len(plan.ExtraHeaders) == 0 {
+		out = append(out, planSecretID(plan.ID)+fieldExtraHeaders)
+	}
+	return out
+}
+
+// importPlan stores a complete plan. It takes the place of a plan with its id,
+// so a credential it does not have is gone, even one that only the encrypted
+// store knows.
+func (s *settingsState) importPlan(plan storedSubscriptionPlan) {
+	s.Subscriptions = replaceStoredPlan(s.Subscriptions, plan)
+	s.RemovedCredentials = append(s.RemovedCredentials, missingCredentialFields(plan)...)
+}
+
+// noteRemovedCredentials records in next what the user removed or replaced
+// since previous.
+func noteRemovedCredentials(previous settingsState, next *settingsState) {
+	removed := next.RemovedCredentials
+	for _, before := range previous.Subscriptions {
+		index, ok := findStoredPlan(next.Subscriptions, before.ID)
+		if !ok {
+			removed = append(removed, missingCredentialFields(storedSubscriptionPlan{ID: before.ID})...)
+			continue
+		}
+		plan := &next.Subscriptions[index]
+		missing := missingCredentialFields(before)
+		for _, field := range missingCredentialFields(*plan) {
+			if !slices.Contains(missing, field) {
+				removed = append(removed, field)
+			}
+		}
+		// A new key takes the place of a token, and the other way round.
+		if plan.credential() != "" && (plan.APIKey != before.APIKey || plan.AccessToken != before.AccessToken) {
+			for _, field := range missingCredentialFields(*plan) {
+				if !strings.HasSuffix(field, fieldExtraHeaders) {
+					removed = append(removed, field)
+				}
+			}
+		}
+		if before.credential() != "" && plan.credential() == "" {
+			plan.CredentialStored = false
+		}
+	}
+	for _, plan := range next.Subscriptions {
+		// A new plan has nothing to do with an old one of the same name.
+		if _, known := findStoredPlan(previous.Subscriptions, plan.ID); !known {
+			removed = append(removed, missingCredentialFields(plan)...)
+		}
+	}
+	if previous.Bot.Discord.Token != "" && next.Bot.Discord.Token == "" {
+		removed = append(removed, botDiscordSecretID)
+	}
+	if previous.Bot.Telegram.Token != "" && next.Bot.Telegram.Token == "" {
+		removed = append(removed, botTelegramSecretID)
+	}
+	slices.Sort(removed)
+	next.RemovedCredentials = slices.Compact(removed)
+}
+
+// replaceStoredSecrets makes the store hold every credential of state and none
+// the user removed, in one write. An entry nobody could read stays.
+func (s *settingsStore) replaceStoredSecrets(state *settingsState) error {
+	gone := map[string]bool{}
+	for _, name := range state.RemovedCredentials {
+		id, _, _ := strings.Cut(name, "#")
+		gone[id] = true
+	}
+	if err := s.secrets.Replace(collectStateSecrets(*state), func(id string) bool {
+		return gone[id] || orphanPlanSecret(*state, id)
+	}); err != nil {
+		return err
+	}
+	state.RemovedCredentials = nil
+	return nil
+}
+
+// orphanPlanSecret reports whether id is the entry of a plan that is gone.
+func orphanPlanSecret(state settingsState, id string) bool {
+	planID, ok := strings.CutPrefix(id, planSecretPrefix)
+	if !ok {
+		return false
+	}
+	_, known := findStoredPlan(state.Subscriptions, planID)
+	return !known
 }
 
 // refreshSecretsLocked retries loading the credential store when the master key
@@ -235,7 +341,7 @@ func (s *settingsStore) refreshSecretsLocked() error {
 	if s.secrets == nil || (!s.secrets.Status().Ready && !s.secrets.Refresh()) {
 		return nil
 	}
-	if s.absorbed && !s.plaintext {
+	if s.absorbed && !s.plaintext && len(s.state.RemovedCredentials) == 0 {
 		return nil
 	}
 	return s.hydrateSecrets(&s.state)
@@ -248,7 +354,7 @@ func (s *settingsStore) refreshStoredSecretsLocked() {
 		return
 	}
 	if !s.absorbed {
-		s.absorbed = s.absorbStoredSecrets(&s.state, settingsState{})
+		s.absorbed = s.absorbStoredSecrets(&s.state)
 	}
 }
 
@@ -263,22 +369,7 @@ func (s *settingsStore) RefreshSecrets() error {
 // pruneOrphanPlanSecrets removes encrypted entries whose plan is gone. It is
 // best effort and only runs when the store is healthy.
 func (s *settingsStore) pruneOrphanPlanSecrets(state settingsState) {
-	ids, err := s.secrets.IDs()
-	if err != nil {
-		return
-	}
-	known := make(map[string]string, len(state.Subscriptions))
-	for _, plan := range state.Subscriptions {
-		known[planSecretID(plan.ID)] = plan.ID
-	}
-	for _, id := range ids {
-		if !strings.HasPrefix(id, planSecretPrefix) {
-			continue
-		}
-		if _, ok := known[id]; !ok {
-			_ = s.secrets.Delete(id)
-		}
-	}
+	_ = s.secrets.Replace(nil, func(id string) bool { return orphanPlanSecret(state, id) })
 }
 
 const (
@@ -316,18 +407,21 @@ func encodePlanSecret(plan storedSubscriptionPlan) (string, bool) {
 	return string(raw), true
 }
 
-// applyPlanSecret adds the stored credential payload to a plan. What the plan
-// already has stays, and what it had before and lost does not come back.
-func applyPlanSecret(plan *storedSubscriptionPlan, before storedSubscriptionPlan, raw string) error {
+// applyPlanSecret adds the stored credential payload to a plan, field by field.
+// What the plan already has stays, and what the user removed does not come back.
+func applyPlanSecret(plan *storedSubscriptionPlan, removed map[string]bool, raw string) error {
 	var secret planSecret
 	if err := json.Unmarshal([]byte(raw), &secret); err != nil {
 		return err
 	}
-	if plan.credential() == "" && before.credential() == "" {
+	id := planSecretID(plan.ID)
+	if plan.APIKey == "" && !removed[id+fieldAPIKey] {
 		plan.APIKey = secret.APIKey
+	}
+	if plan.AccessToken == "" && !removed[id+fieldAccessToken] {
 		plan.AccessToken = secret.AccessToken
 	}
-	if len(plan.ExtraHeaders) == 0 && len(before.ExtraHeaders) == 0 {
+	if len(plan.ExtraHeaders) == 0 && !removed[id+fieldExtraHeaders] {
 		plan.ExtraHeaders = copyStringMap(secret.ExtraHeaders)
 	}
 	if plan.credential() != "" {
@@ -508,20 +602,14 @@ func (s *settingsStore) persistLocked() error {
 // One rule keeps them from getting lost: settings.json leaves its credentials
 // out only once the encrypted store holds every credential of memory. Each write
 // stores them all, not only the changed ones, so it does not matter how the
-// store came to be readable or what it held. Credentials that are gone leave the
-// store after settings.json no longer refers to them.
+// store came to be readable or what it held. Credentials the user removed leave
+// it in the same write, and are remembered in settings.json until then.
 func (s *settingsStore) persistTransition(previous settingsState, next *settingsState) error {
 	if s.secrets == nil {
 		return writeSettingsFile(s.path, sanitizeSettingsState(*next))
 	}
-	before := collectStateSecrets(previous)
-	entered := false
-	for id, value := range collectStateSecrets(*next) {
-		if old, ok := before[id]; !ok || old != value {
-			entered = true
-		}
-	}
-	stored, complete, err := s.storeSecrets(previous, next, entered)
+	noteRemovedCredentials(previous, next)
+	stored, complete, err := s.storeSecrets(next, enteredCredential(previous, *next))
 	if err != nil {
 		return err
 	}
@@ -539,21 +627,44 @@ func (s *settingsStore) persistTransition(previous settingsState, next *settings
 	s.plaintext = plaintext
 	if stored {
 		s.absorbed = complete
-		s.dropStoredSecrets(before, *next)
 	}
 	return nil
+}
+
+// enteredCredential reports whether next has a credential previous did not have.
+// Removing one is not entering one.
+func enteredCredential(previous, next settingsState) bool {
+	differs := func(value, before string) bool { return value != "" && value != before }
+	for _, plan := range next.Subscriptions {
+		before := storedSubscriptionPlan{}
+		if index, ok := findStoredPlan(previous.Subscriptions, plan.ID); ok {
+			before = previous.Subscriptions[index]
+		}
+		if differs(plan.APIKey, before.APIKey) || differs(plan.AccessToken, before.AccessToken) {
+			return true
+		}
+		for name, value := range plan.ExtraHeaders {
+			if differs(value, before.ExtraHeaders[name]) {
+				return true
+			}
+		}
+	}
+	return differs(next.Bot.Discord.Token, previous.Bot.Discord.Token) ||
+		differs(next.Bot.Telegram.Token, previous.Bot.Telegram.Token)
 }
 
 // storeSecrets completes next with what only the store has, and writes every
 // credential of next to it. stored is false when the store can not be read and
 // giving up on what it holds might lose something; complete is whether next has
 // everything the store held.
-func (s *settingsStore) storeSecrets(previous settingsState, next *settingsState, entered bool) (stored, complete bool, err error) {
+func (s *settingsStore) storeSecrets(next *settingsState, entered bool) (stored, complete bool, err error) {
 	for attempt := 0; ; attempt++ {
 		if s.secrets.Status().Ready {
-			complete = s.absorbStoredSecrets(next, previous)
-			if err = s.secrets.PutMany(collectStateSecrets(*next)); err == nil && s.secrets.Status().Ready {
-				return true, complete, nil
+			complete = s.absorbStoredSecrets(next)
+			if s.secrets.Status().Ready {
+				if err = s.replaceStoredSecrets(next); err == nil {
+					return true, complete, nil
+				}
 			}
 		}
 		status := s.secrets.Status()
@@ -570,19 +681,6 @@ func (s *settingsStore) storeSecrets(previous settingsState, next *settingsState
 			return false, false, fmt.Errorf("honeycombd: recover credential store: %w", err)
 		}
 	}
-}
-
-// dropStoredSecrets removes the credentials from the store that memory gave up,
-// and the ones of plans that are gone. An entry nobody could read stays. It is
-// best effort: the next start removes what is left of a plan.
-func (s *settingsStore) dropStoredSecrets(before map[string]string, state settingsState) {
-	held := collectStateSecrets(state)
-	for id := range before {
-		if _, ok := held[id]; !ok {
-			_ = s.secrets.Delete(id)
-		}
-	}
-	s.pruneOrphanPlanSecrets(state)
 }
 
 // writeSettingsFile atomically replaces settings.json with the given state.
@@ -649,6 +747,7 @@ func cloneSettingsState(in settingsState) settingsState {
 	out.Bot.Telegram = cloneTelegramSettings(in.Bot.Telegram)
 	out.CustomAgents = cloneCustomAgents(in.CustomAgents)
 	out.Subscriptions = cloneStoredPlans(in.Subscriptions)
+	out.RemovedCredentials = append([]string(nil), in.RemovedCredentials...)
 	return out
 }
 

@@ -859,12 +859,10 @@ func (d *Daemon) handleSubscriptionImport(_ context.Context, params json.RawMess
 	}
 	var out []client.SubscriptionPlanInfo
 	if err := d.settings.Update(func(state *settingsState) error {
-		plans := state.Subscriptions
 		for _, plan := range normalized {
-			plans = replaceStoredPlan(plans, plan)
+			state.importPlan(plan)
 		}
-		state.Subscriptions = plans
-		out = subscriptionPlanInfos(plans)
+		out = subscriptionPlanInfos(state.Subscriptions)
 		return nil
 	}); err != nil {
 		return nil, internalError(err)

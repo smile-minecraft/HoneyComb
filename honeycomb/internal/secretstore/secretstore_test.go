@@ -1,11 +1,13 @@
 package secretstore
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -941,5 +943,42 @@ func TestStoreReadsAFileThatCameLater(t *testing.T) {
 	}
 	if got, err := opened.Get("plan/a"); err != nil || got != "value" {
 		t.Errorf("Get() = %q, %v, want the restored value", got, err)
+	}
+}
+
+func TestStoreReplaceDropsAndWritesInOneStep(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	store := openTestStore(t, dir, kr, time.Second)
+	never := func(string) bool { return false }
+	if err := store.Replace(nil, never); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || kr.count() != 0 || len(files) != 0 {
+		t.Fatalf("nothing to store left %d keyring entries and %v (%v)", kr.count(), files, err)
+	}
+	if err := store.PutMany(map[string]string{"a": "1", "b": "2", "c": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Replace(nil, never); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, FileName)); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("a Replace that changes nothing rewrote the file (%v)", err)
+	}
+	// A value wins over the request to remove its entry.
+	if err := store.Replace(map[string]string{"a": "new"}, func(id string) bool { return id != "c" }); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, dir, kr, time.Second)
+	if ids, err := reopened.IDs(); err != nil || !slices.Equal(ids, []string{"a", "c"}) {
+		t.Errorf("IDs() = %v, %v, want a and c", ids, err)
+	}
+	if got, err := reopened.Get("a"); err != nil || got != "new" {
+		t.Errorf("Get(a) = %q, %v", got, err)
 	}
 }

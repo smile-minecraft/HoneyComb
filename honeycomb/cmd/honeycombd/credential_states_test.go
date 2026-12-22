@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 const (
@@ -235,6 +239,15 @@ func TestNoStateOfTheTwoFilesLosesACredential(t *testing.T) {
 						t.Fatal(err)
 					}
 
+					noPlaintext := func() {
+						t.Helper()
+						if !file.unwriteable || edit.enters {
+							assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken, legacyDiscord,
+								storeAPIKey, storeAccessToken, storeDiscord, reenteredAPIKey)
+						}
+					}
+					// The running daemon has to clean up, not the next start.
+					noPlaintext()
 					want := edit.want(held.orElse(file.readable))
 					if running := credentialsOf(settings); running != want && (edit.enters || !file.unwriteable) {
 						t.Errorf("running daemon has %+v, want %+v", running, want)
@@ -252,11 +265,7 @@ func TestNoStateOfTheTwoFilesLosesACredential(t *testing.T) {
 					if got := credentialsOf(again); got != want {
 						t.Errorf("after a restart: %+v, want %+v", got, want)
 					}
-
-					if !file.unwriteable || edit.enters {
-						assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken, legacyDiscord,
-							storeAPIKey, storeAccessToken, storeDiscord, reenteredAPIKey)
-					}
+					noPlaintext()
 				})
 			}
 		}
@@ -299,5 +308,290 @@ func TestRemovedCredentialsStayRemoved(t *testing.T) {
 	}
 	if ids, err := store.IDs(); err != nil || len(ids) != 1 {
 		t.Errorf("the store holds %v (%v), want only the key that is left", ids, err)
+	}
+}
+
+// gatewayCredentials reads every credential of plan-gateway.
+func gatewayCredentials(t *testing.T, settings *settingsStore) credentials {
+	t.Helper()
+	plans := settings.Subscriptions()
+	index, ok := findStoredPlan(plans, "plan-gateway")
+	if !ok {
+		return credentials{}
+	}
+	plan := plans[index]
+	return credentials{apiKey: plan.APIKey, header: plan.ExtraHeaders["X-Tenant"], accessToken: plan.AccessToken}
+}
+
+// TestCredentialsOfOnePlanInBothFiles starts with a plan whose credentials are
+// split between settings.json and the encrypted file.
+func TestCredentialsOfOnePlanInBothFiles(t *testing.T) {
+	all := credentials{apiKey: "sk-split", header: "tenant-split", accessToken: "token-split"}
+	withGateway := func(c credentials) settingsState {
+		state := credentials{}.state()
+		plan := &state.Subscriptions[1]
+		plan.APIKey, plan.AccessToken = c.apiKey, c.accessToken
+		if c.header != "" {
+			plan.ExtraHeaders = map[string]string{"X-Tenant": c.header}
+		}
+		return state
+	}
+	for name, plaintext := range map[string]credentials{
+		"key in settings":     {apiKey: all.apiKey},
+		"token in settings":   {accessToken: all.accessToken},
+		"headers in settings": {header: all.header},
+	} {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/readable later %v", name, later), func(t *testing.T) {
+				encrypted := all
+				if plaintext.apiKey != "" {
+					encrypted.apiKey = ""
+				}
+				if plaintext.accessToken != "" {
+					encrypted.accessToken = ""
+				}
+				if plaintext.header != "" {
+					encrypted.header = ""
+				}
+				dir := t.TempDir()
+				path := filepath.Join(dir, settingsFileName)
+				kr := newCredentialFakeKeyring()
+				if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(withGateway(encrypted))); err != nil {
+					t.Fatal(err)
+				}
+				writeLegacySettings(t, dir, withGateway(plaintext))
+				kr.setUnavailable(later)
+				settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A change of something else while the store is away.
+				if err := settings.SetCustomAgents([]acp.CustomAgentSpec{{ID: "mine", Command: "mine"}}); err != nil {
+					t.Fatal(err)
+				}
+				kr.setUnavailable(false)
+				again, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := gatewayCredentials(t, again); got != all {
+					t.Errorf("after a restart: %+v, want %+v", got, all)
+				}
+				assertNoPlaintextUnder(t, dir, all.apiKey, all.header, all.accessToken)
+			})
+		}
+	}
+}
+
+// TestRemovedWhileTheKeyringIsAway removes credentials that only the encrypted
+// file has while nobody can read it. They must not come back with the keyring,
+// neither in the same daemon nor after a restart.
+func TestRemovedWhileTheKeyringIsAway(t *testing.T) {
+	importPlan := func(t *testing.T, local *client.LocalClient, id string) {
+		t.Helper()
+		document := `{"subscriptions":[{"id":"` + id + `","name":"Imported","kind":"google","authType":"subscription",` +
+			`"authPolicy":"acp_only","models":[{"id":"gemini-plan"}],"enabled":true}]}`
+		if _, err := local.ImportSubscriptions(testContext(t), document); err != nil {
+			t.Fatalf("ImportSubscriptions() = %v", err)
+		}
+	}
+	remove := func(t *testing.T, local *client.LocalClient, id string) {
+		t.Helper()
+		if _, err := local.DeleteSubscription(testContext(t), id); err != nil {
+			t.Fatalf("DeleteSubscription() = %v", err)
+		}
+	}
+	for _, test := range []struct {
+		name string
+		// headersOnly leaves the gateway plan without a key or token.
+		headersOnly bool
+		change      func(*testing.T, *client.LocalClient)
+		gone        []string
+	}{
+		{name: "import without a credential", change: func(t *testing.T, local *client.LocalClient) {
+			importPlan(t, local, "plan-gateway")
+		}, gone: []string{planSecretID("plan-gateway")}},
+		{name: "import over a plan with headers only", headersOnly: true, change: func(t *testing.T, local *client.LocalClient) {
+			importPlan(t, local, "plan-gateway")
+		}, gone: []string{planSecretID("plan-gateway")}},
+		{name: "delete", change: func(t *testing.T, local *client.LocalClient) {
+			remove(t, local, "plan-gateway")
+		}, gone: []string{planSecretID("plan-gateway")}},
+		{name: "delete and add one of the same name", change: func(t *testing.T, local *client.LocalClient) {
+			remove(t, local, "plan-gateway")
+			importPlan(t, local, "plan-gateway")
+		}, gone: []string{planSecretID("plan-gateway")}},
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/restart %v", test.name, restart), func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, settingsFileName)
+				kr := newCredentialFakeKeyring()
+				stored := credentials{storeAPIKey, "stored", storeAccessToken, storeDiscord}.state()
+				stored.Subscriptions[1].ExtraHeaders = map[string]string{"X-Tenant": "gateway-tenant"}
+				if test.headersOnly {
+					stored.Subscriptions[1].AccessToken = ""
+				}
+				stored.Bot.Discord.Enabled = false
+				if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(stored)); err != nil {
+					t.Fatal(err)
+				}
+				for i := range stored.Subscriptions {
+					stored.Subscriptions[i].CredentialStored = stored.Subscriptions[i].credential() != ""
+				}
+				writeLegacySettings(t, dir, sanitizeSettingsState(stored))
+
+				kr.setUnavailable(true)
+				opts := credentialStoreOptions(kr)
+				opts.RetryInterval = time.Nanosecond
+				td, stop := startCredentialDaemon(t, dir, opts)
+				test.change(t, td.client)
+				kr.setUnavailable(false)
+				settings := td.daemon.settings
+				if restart {
+					stop()
+					var err error
+					if settings, err = loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr))); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := settings.RefreshSecrets(); err != nil {
+					t.Fatal(err)
+				}
+
+				if got := gatewayCredentials(t, settings); got != (credentials{}) {
+					t.Errorf("the removed credentials came back: %+v", got)
+				}
+				want := credentials{apiKey: storeAPIKey, header: "stored", discord: storeDiscord}
+				if got := credentialsOf(settings); got != want {
+					t.Errorf("credentials = %+v, want %+v", got, want)
+				}
+				stop()
+				ids, err := openCredentialStore(t, dir, kr).IDs()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range test.gone {
+					if slices.Contains(ids, id) {
+						t.Errorf("the encrypted file still has %s", id)
+					}
+				}
+				if raw, err := os.ReadFile(path); err != nil || bytes.Contains(raw, []byte("removedCredentials")) {
+					t.Errorf("settings.json still lists what was removed (%v): %s", err, raw)
+				}
+			})
+		}
+	}
+}
+
+// TestPlaintextRemovedWhileTheKeyringIsAway clears and replaces credentials the
+// daemon has in memory while the encrypted file, which has older ones in the
+// same places, can not be read.
+func TestPlaintextRemovedWhileTheKeyringIsAway(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, settingsFileName)
+	kr := newCredentialFakeKeyring()
+	inStore := credentials{storeAPIKey, "stored", storeAccessToken, storeDiscord}
+	if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(inStore.state())); err != nil {
+		t.Fatal(err)
+	}
+	// Only the encrypted file has the key of the first plan.
+	writeLegacySettings(t, dir, credentials{"", "smile", legacyAccessToken, legacyDiscord}.state())
+	kr.setUnavailable(true)
+	settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Update(func(state *settingsState) error {
+		state.Subscriptions[0].ExtraHeaders = nil
+		state.Subscriptions[1].AccessToken = ""
+		state.Bot.Discord.Token = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kr.setUnavailable(false)
+	store := openCredentialStore(t, dir, kr)
+	again, err := loadSettings(path, withSecretStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := credentialsOf(again), (credentials{apiKey: storeAPIKey}); got != want {
+		t.Errorf("after the keyring came back: %+v, want %+v", got, want)
+	}
+	if ids, err := store.IDs(); err != nil || !slices.Equal(ids, []string{planSecretID("plan-openai")}) {
+		t.Errorf("the store holds %v (%v), want only the key that is left", ids, err)
+	}
+}
+
+// TestNewTokenReplacesAKeyNobodyCouldRead enters a token for a plan whose key
+// is in a store that becomes readable during that change.
+func TestNewTokenReplacesAKeyNobodyCouldRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, settingsFileName)
+	kr := newCredentialFakeKeyring()
+	stored := credentials{storeAPIKey, "stored", storeAccessToken, storeDiscord}.state()
+	if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(stored)); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacySettings(t, dir, sanitizeSettingsState(stored))
+	kr.setUnavailable(true)
+	settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Update(func(state *settingsState) error {
+		kr.setUnavailable(false)
+		plan, err := subscriptionPlanFromUpsert(state.Subscriptions, "plan-openai",
+			client.SubscriptionUpsertParams{ID: "plan-openai", AccessToken: "token-entered"})
+		if err != nil {
+			return err
+		}
+		state.Subscriptions = replaceStoredPlan(state.Subscriptions, plan)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*settingsStore{"running": settings, "restarted": again} {
+		plan := s.Subscriptions()[0]
+		if plan.APIKey != "" || plan.AccessToken != "token-entered" || plan.ExtraHeaders["X-Tenant"] != "stored" {
+			t.Errorf("%s: key %q, token %q, headers %v, want only the new token with the stored headers",
+				name, plan.APIKey, plan.AccessToken, plan.ExtraHeaders)
+		}
+		if got := credentialsOf(s); got.accessToken != storeAccessToken || got.discord != storeDiscord {
+			t.Errorf("%s: the other credentials are gone: %+v", name, got)
+		}
+	}
+}
+
+// TestNewPlanDoesNotInheritALeftoverCredential adds a plan whose name the
+// encrypted file still knows from a plan that is long gone.
+func TestNewPlanDoesNotInheritALeftoverCredential(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, settingsFileName)
+	kr := newCredentialFakeKeyring()
+	plans := credentials{accessToken: storeAccessToken}.state().Subscriptions
+	leftover := settingsState{Subscriptions: plans[1:]}
+	if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(leftover)); err != nil {
+		t.Fatal(err)
+	}
+	kr.setUnavailable(true)
+	settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.SetSubscriptions(sanitizeSettingsState(leftover).Subscriptions); err != nil {
+		t.Fatal(err)
+	}
+	kr.setUnavailable(false)
+	again, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gatewayCredentials(t, again); got != (credentials{}) {
+		t.Errorf("the new plan got an old credential: %+v", got)
 	}
 }
