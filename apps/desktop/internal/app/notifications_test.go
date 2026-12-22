@@ -1,7 +1,11 @@
 package app
 
 import (
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // notificationFixture builds a centre seeded with the daemon badge state.
@@ -205,4 +209,62 @@ func TestNotificationDrawerTogglesAndKeepsTimestamps(t *testing.T) {
 	if !state.UpdatedAt.Equal(fixedClock().UTC()) {
 		t.Fatalf("UpdatedAt = %v, want %v", state.UpdatedAt, fixedClock().UTC())
 	}
+}
+
+// TestSyncKeepsWhatIsBeingReported proves a feed from before the daemon heard
+// of an acknowledgement does not bring the entry back.
+func TestSyncKeepsWhatIsBeingReported(t *testing.T) {
+	at := fixedClock()
+	centre := NewNotificationCenter(fixedClock)
+	sync := func(read ...string) {
+		t.Helper()
+		badge := protocol.NotificationBadgeState{UpdatedAt: at}
+		var items []Notification
+		for i, id := range []string{"old", "older-unread", "newest"} {
+			item := Notification{ID: id, Title: id, Severity: SeverityInfo, CreatedAt: at.Add(time.Duration(i) * time.Minute)}
+			item.Read = slices.Contains(read, id)
+			if !item.Read {
+				badge.TotalUnread++
+			}
+			items = append(items, item)
+		}
+		if err := centre.Sync(items, badge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, item := range centre.UnreadItems() {
+			got = append(got, item.ID)
+		}
+		if !slices.Equal(got, want) || centre.Unread() != int64(len(want)) {
+			t.Errorf("%s: unread = %v, counted %d, want %v", when, got, centre.Unread(), want)
+		}
+	}
+
+	sync("old")
+	expect("the daemon knows which one was read", "older-unread", "newest")
+	ack, err := centre.Ack("older-unread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	centre.Report(ack)
+	sync("old")
+	sync("old")
+	expect("before the daemon heard", "newest")
+	sync("old", "older-unread")
+	expect("after the daemon heard", "newest")
+
+	centre.Unack(ack)
+	expect("a late failure of something the daemon lists as read", "newest")
+
+	ack = centre.AckAll()
+	centre.Report(ack)
+	sync("old", "older-unread")
+	expect("everything read")
+	centre.Unack(ack)
+	expect("the daemon did not hear", "newest")
+	sync("old", "older-unread")
+	expect("the next look", "newest")
 }

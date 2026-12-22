@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,7 +49,7 @@ func acpAgentByID(agents []client.ACPAgentInfo, id string) (client.ACPAgentInfo,
 // standard, and only the executables the probe finds are installed.
 func TestACPListCoversEveryStandardProvider(t *testing.T) {
 	started := startTestDaemon(t, nil)
-	started.daemon.lookPath = acpLookPath("claude-code-acp", "workbee")
+	started.daemon.lookPath = acpLookPath("claude-agent-acp", "workbee")
 
 	var agents []client.ACPAgentInfo
 	call(t, started, client.MethodACPList, nil, &agents)
@@ -77,8 +78,40 @@ func TestACPListCoversEveryStandardProvider(t *testing.T) {
 		t.Fatalf("installed agents = %v, want only claude and workbee", installed)
 	}
 	claude, _ := acpAgentByID(agents, "claude")
-	if claude.Command != "claude-code-acp" || !claude.SupportsSessionLoad {
+	if claude.Command != "claude-agent-acp" || !claude.SupportsSessionLoad {
 		t.Fatalf("acp.list claude = %+v, want its command and capabilities", claude)
+	}
+}
+
+// TestACPListAcceptsLegacyCommands pins that an agent installed under an
+// earlier command name is still listed as installed, and that resolving the
+// agent for a session falls back to the command and arguments that exist.
+func TestACPListAcceptsLegacyCommands(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	started.daemon.lookPath = acpLookPath("claude-code-acp", "antigravity")
+
+	var agents []client.ACPAgentInfo
+	call(t, started, client.MethodACPList, nil, &agents)
+	for _, id := range []string{"claude", "antigravity"} {
+		agent, ok := acpAgentByID(agents, id)
+		if !ok || !agent.Installed {
+			t.Fatalf("acp.list %q = %+v, want installed through its legacy command", id, agent)
+		}
+	}
+
+	caps, err := started.daemon.agentFor("claude")
+	if err != nil {
+		t.Fatalf("agentFor(claude) error = %v", err)
+	}
+	if caps.Command != "claude-code-acp" || len(caps.Args) != 0 {
+		t.Fatalf("agentFor(claude) = %q %v, want the installed legacy command with no args", caps.Command, caps.Args)
+	}
+	caps, err = started.daemon.agentFor("antigravity")
+	if err != nil {
+		t.Fatalf("agentFor(antigravity) error = %v", err)
+	}
+	if caps.Command != "antigravity" || !slices.Equal(caps.Args, []string{"acp"}) {
+		t.Fatalf("agentFor(antigravity) = %q %v, want the legacy command with its own args", caps.Command, caps.Args)
 	}
 }
 
@@ -241,7 +274,7 @@ func TestACPCustomAgentOverridingAStandardProvider(t *testing.T) {
 	agents := []client.ACPAgentInfo{}
 	call(t, started, client.MethodACPList, nil, &agents)
 	restored, ok := acpAgentByID(agents, "claude")
-	if !ok || restored.Custom || restored.Command != "claude-code-acp" {
+	if !ok || restored.Custom || restored.Command != "claude-agent-acp" {
 		t.Fatalf("acp.list after removing the override = %+v, want the standard declaration", restored)
 	}
 }

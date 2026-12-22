@@ -1,9 +1,10 @@
 package studio
 
 import (
-	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -192,7 +193,7 @@ func (m *Model) notificationsView() {
 					if len(items) == 0 {
 						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10, 14), s.TextColor(m.tok("textMuted")))
 					}
-					for _, item := range items {
+					for _, item := range slices.Backward(items) {
 						m.notificationRow(item)
 					}
 				})
@@ -201,7 +202,8 @@ func (m *Model) notificationsView() {
 	})
 }
 
-// notificationRow draws one notification; a click acknowledges it.
+// notificationRow draws one notification; a click reads it and opens the
+// conversation it is about.
 func (m *Model) notificationRow(item app.Notification) {
 	id := item.ID
 	severity := "statusReview"
@@ -217,16 +219,7 @@ func (m *Model) notificationRow(item app.Notification) {
 		}
 		return 1
 	}())).OnClick(func() {
-		if item.Read {
-			return
-		}
-		m.act(func() error {
-			ack, err := m.shell.AcknowledgeNotification(id)
-			if err == nil {
-				m.markReadOnDaemon(ack)
-			}
-			return err
-		})
+		m.OpenNotification(id)
 	})
 	m.hoverFill(row, 0)
 	row.Children(func() {
@@ -236,7 +229,7 @@ func (m *Model) notificationRow(item app.Notification) {
 			if item.Body != "" {
 				ui.Text(item.Body).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
-			ui.Text(item.CreatedAt.Format("15:04")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(sinceWhen(item.CreatedAt, time.Now())).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			// A high priority alert carries the micro actions the host bound to
 			// it, so it is answered from the drawer without leaving the alert.
 			m.notificationGenuiBlock(item)
@@ -244,18 +237,14 @@ func (m *Model) notificationRow(item app.Notification) {
 	})
 }
 
-// markReadOnDaemon reports notification acknowledgements back to honeycombd.
-func (m *Model) markReadOnDaemon(ack app.AckResult) {
-	if m.mode != ModeLive || m.live.link == nil || ack.Count <= 0 {
-		return
+// sinceWhen says when something happened on the clock of the user, with the day
+// when it was not today.
+func sinceWhen(at, now time.Time) string {
+	at, now = at.Local(), now.Local()
+	if at.YearDay() == now.YearDay() && at.Year() == now.Year() {
+		return at.Format("15:04")
 	}
-	link := m.live.link
-	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
-		defer cancel()
-		_ = link.MarkRead(ctx, ack)
-		return nil
-	})
+	return at.Format("Jan 2, 15:04")
 }
 
 func (m *Model) livePluginRow(plugin daemonlink.Plugin) {

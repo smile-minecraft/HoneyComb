@@ -119,9 +119,14 @@ func TestDefaultRegistryEntriesCatalog(t *testing.T) {
 			t.Errorf("standard provider %q is missing from the registry snapshot", id)
 		}
 	}
-	for _, id := range []string{"gemini", "goose", "cline", "aider", "kiro", "roo", "cursor-agent", "zed"} {
+	for _, id := range []string{"gemini", "goose", "cline", "kiro", "cursor-agent"} {
 		if !seen[id] {
 			t.Errorf("community agent %q is missing from the registry snapshot", id)
+		}
+	}
+	for _, id := range []string{"aider", "roo", "zed", "iflow"} {
+		if seen[id] {
+			t.Errorf("removed agent %q is still in the registry snapshot", id)
 		}
 	}
 
@@ -139,8 +144,12 @@ func TestRegistryLookupAndRegister(t *testing.T) {
 		t.Fatalf("DefaultRegistry().Len() = %d, want at least 15", registry.Len())
 	}
 
-	if entry, err := registry.Lookup("claude"); err != nil || entry.Command != "claude-code-acp" {
-		t.Fatalf("Lookup(claude) = (%+v, %v), want command claude-code-acp", entry, err)
+	if entry, err := registry.Lookup("claude"); err != nil || entry.Command != "claude-agent-acp" {
+		t.Fatalf("Lookup(claude) = (%+v, %v), want command claude-agent-acp", entry, err)
+	}
+	if entry, err := registry.Lookup("claude"); err != nil || len(entry.LegacyCommands) != 1 ||
+		entry.LegacyCommands[0].Command != "claude-code-acp" || len(entry.LegacyCommands[0].Args) != 0 {
+		t.Fatalf("Lookup(claude) = (%+v, %v), want legacy command claude-code-acp", entry, err)
 	}
 	if _, err := registry.Lookup("does-not-exist"); !errors.Is(err, ErrUnknownRegistryEntry) {
 		t.Fatalf("Lookup(unknown) error = %v, want ErrUnknownRegistryEntry", err)
@@ -238,31 +247,39 @@ func TestRegistrySearchRanking(t *testing.T) {
 func TestRegistrySearchFilters(t *testing.T) {
 	registry := DefaultRegistry()
 
-	byTag := registry.Search("", SearchOptions{Tags: []string{"python"}})
-	if len(byTag) != 1 || byTag[0].ID != "aider" {
-		t.Fatalf("Search(tags=python) = %+v, want only aider", byTag)
+	byTag := registry.Search("", SearchOptions{Tags: []string{"anthropic"}})
+	if len(byTag) != 1 || byTag[0].ID != "claude" {
+		t.Fatalf("Search(tags=anthropic) = %+v, want only claude", byTag)
 	}
-	byTagUpper := registry.Search("", SearchOptions{Tags: []string{"PYTHON", "Open-Source"}})
-	if len(byTagUpper) != 1 || byTagUpper[0].ID != "aider" {
-		t.Fatalf("Search(tags=PYTHON,Open-Source) = %+v, want only aider", byTagUpper)
+	byTagUpper := registry.Search("", SearchOptions{Tags: []string{"ANTHROPIC", "CLI"}})
+	if len(byTagUpper) != 1 || byTagUpper[0].ID != "claude" {
+		t.Fatalf("Search(tags=ANTHROPIC,CLI) = %+v, want only claude", byTagUpper)
 	}
-	if none := registry.Search("", SearchOptions{Tags: []string{"python", "google"}}); len(none) != 0 {
-		t.Fatalf("Search(tags=python,google) = %+v, want no results", none)
+	if none := registry.Search("", SearchOptions{Tags: []string{"anthropic", "google"}}); len(none) != 0 {
+		t.Fatalf("Search(tags=anthropic,google) = %+v, want no results", none)
+	}
+	if none := registry.Search("", SearchOptions{Tags: []string{"python"}}); len(none) != 0 {
+		t.Fatalf("Search(tags=python) = %+v, want no results after removing aider", none)
 	}
 
-	byCategory := registry.Search("", SearchOptions{Category: "editor"})
-	if len(byCategory) != 1 || byCategory[0].ID != "zed" {
-		t.Fatalf("Search(category=editor) = %+v, want only zed", byCategory)
+	if byCategory := registry.Search("", SearchOptions{Category: "editor"}); len(byCategory) != 0 {
+		t.Fatalf("Search(category=editor) = %+v, want no results after removing zed", byCategory)
 	}
-	if byCategoryUpper := registry.Search("", SearchOptions{Category: "EDITOR"}); len(byCategoryUpper) != 1 {
-		t.Fatalf("Search(category=EDITOR) len = %d, want 1", len(byCategoryUpper))
+	byCategory := registry.Search("", SearchOptions{Category: "COMMUNITY"})
+	if len(byCategory) == 0 {
+		t.Fatal("Search(category=COMMUNITY) returned no entries")
+	}
+	for _, entry := range byCategory {
+		if entry.Category != "community" {
+			t.Fatalf("Search(category=COMMUNITY) returned %q with category %q", entry.ID, entry.Category)
+		}
 	}
 
 	if installed := registry.Search("", SearchOptions{InstalledOnly: true}); len(installed) != 0 {
 		t.Fatalf("Search(installedOnly) before probing = %+v, want no results", installed)
 	}
 	registry.DetectInstalled(func(name string) (string, error) {
-		if name == "claude-code-acp" || name == "workbee" {
+		if name == "claude-agent-acp" || name == "workbee" {
 			return "/usr/local/bin/" + name, nil
 		}
 		return "", errors.New("not found")
@@ -286,8 +303,8 @@ func TestRegistryFetchRemoteArrayPayload(t *testing.T) {
 	registry := DefaultRegistry()
 	baseLen := registry.Len()
 	registry.DetectInstalled(func(name string) (string, error) {
-		if name == "claude-code-acp" {
-			return "/usr/local/bin/claude-code-acp", nil
+		if name == "claude-agent-acp" {
+			return "/usr/local/bin/claude-agent-acp", nil
 		}
 		return "", errors.New("not found")
 	})
@@ -528,11 +545,44 @@ func TestRegistryFetchRemoteErrors(t *testing.T) {
 	})
 }
 
+func TestRegistryEntryResolveCommand(t *testing.T) {
+	entry := RegistryEntry{
+		ID:             "antigravity",
+		Command:        "agy",
+		Args:           []string{"acp", "--process-per-session"},
+		LegacyCommands: []LegacyCommand{{Command: "antigravity", Args: []string{"acp"}}},
+	}
+
+	command, args, ok := entry.ResolveCommand(func(name string) (string, error) {
+		if name == "antigravity" {
+			return "/usr/local/bin/antigravity", nil
+		}
+		return "", errors.New("not found")
+	})
+	if !ok || command != "antigravity" || !slices.Equal(args, []string{"acp"}) {
+		t.Fatalf("ResolveCommand(legacy) = (%q, %v, %v), want antigravity [acp] true", command, args, ok)
+	}
+
+	command, args, ok = entry.ResolveCommand(func(name string) (string, error) {
+		if name == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", errors.New("not found")
+	})
+	if !ok || command != "agy" || !slices.Equal(args, []string{"acp", "--process-per-session"}) {
+		t.Fatalf("ResolveCommand(current) = (%q, %v, %v), want agy with its current args", command, args, ok)
+	}
+
+	if command, args, ok := entry.ResolveCommand(neverFoundLookPath); ok || command != "" || args != nil {
+		t.Fatalf("ResolveCommand(missing) = (%q, %v, %v), want no command", command, args, ok)
+	}
+}
+
 func TestRegistryDetectInstalled(t *testing.T) {
 	registry := NewRegistry(
 		RegistryEntry{ID: "workbee", DisplayName: "WorkBee", Command: "workbee", Args: []string{"acp"}},
-		RegistryEntry{ID: "claude", DisplayName: "Claude Code", Command: "claude-code-acp"},
-		RegistryEntry{ID: "pi", DisplayName: "Pi", Command: "pi", Args: []string{"acp"}},
+		RegistryEntry{ID: "claude", DisplayName: "Claude Code", Command: "claude-agent-acp", LegacyCommands: []LegacyCommand{{Command: "claude-code-acp"}}},
+		RegistryEntry{ID: "pi", DisplayName: "Pi", Command: "pi-acp"},
 	)
 	probed := make(map[string]int)
 	found := registry.DetectInstalled(func(name string) (string, error) {
@@ -551,7 +601,7 @@ func TestRegistryDetectInstalled(t *testing.T) {
 			t.Fatalf("entry %q is not marked installed", entry.ID)
 		}
 	}
-	for _, name := range []string{"claude-code-acp", "workbee", "pi"} {
+	for _, name := range []string{"claude-agent-acp", "claude-code-acp", "workbee", "pi-acp"} {
 		if probed[name] != 1 {
 			t.Errorf("command %q probed %d times, want 1", name, probed[name])
 		}
@@ -591,7 +641,7 @@ func TestRegistryDetectInstalledDefaultLookPath(t *testing.T) {
 
 	registry := NewRegistry(
 		RegistryEntry{ID: "workbee", DisplayName: "WorkBee", Command: "workbee", Args: []string{"acp"}},
-		RegistryEntry{ID: "claude", DisplayName: "Claude Code", Command: "claude-code-acp"},
+		RegistryEntry{ID: "claude", DisplayName: "Claude Code", Command: "claude-agent-acp"},
 	)
 	found := registry.DetectInstalled(nil)
 	if len(found) != 1 || found[0].ID != "workbee" {
@@ -707,7 +757,7 @@ func TestRegistryCustomAgents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lookup(claude) after removal error: %v", err)
 	}
-	if restored.Command != "claude-code-acp" || restored.Source != RegistrySourceBuiltin {
+	if restored.Command != "claude-agent-acp" || restored.Source != RegistrySourceBuiltin {
 		t.Fatalf("restored claude = %+v, want the bundled declaration", restored)
 	}
 	if restored.DisplayName != "Claude Code" {
@@ -818,7 +868,7 @@ func TestRegistryEntryCustomSpec(t *testing.T) {
 		t.Fatalf("CustomSpec() args = %v, want %v", spec.Args, entry.Args)
 	}
 	spec.Args[0] = "--mutated"
-	if entry.Args[0] != "--experimental-acp" {
+	if entry.Args[0] != "--acp" {
 		t.Fatal("mutating the converted spec leaked into the catalog entry")
 	}
 }
@@ -955,7 +1005,7 @@ func TestMatrixRegisterCustomAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lookup(claude) after removal error: %v", err)
 	}
-	if restored.Command != "claude-code-acp" || restored.DisplayName != "Claude Code" {
+	if restored.Command != "claude-agent-acp" || restored.DisplayName != "Claude Code" {
 		t.Fatalf("restored claude = %+v, want the standard declaration", restored)
 	}
 	if _, ok := restored.EventKind("tool_use"); !ok {

@@ -55,11 +55,11 @@ func (p AuthPolicy) AllowsDirectCredentials() bool {
 }
 
 // Subscription policies per tool. Claude consumer subscriptions stay behind ACP
-// (claude-code-acp); Codex subscriptions may also be used directly.
+// (claude-agent-acp); Codex subscriptions may also be used directly.
 const (
 	// acpRuntimeClaude is the ACP runtime Claude subscription logins are routed
 	// to.
-	acpRuntimeClaude = "claude-code-acp"
+	acpRuntimeClaude = "claude-agent-acp"
 	// maskMarker replaces the hidden part of a credential.
 	maskMarker = "****"
 )

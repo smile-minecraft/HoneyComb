@@ -876,6 +876,13 @@ func (s *Shell) AcknowledgeAll() (AckResult, error) {
 	return result, nil
 }
 
+// RetractAcknowledgement makes the entries of an acknowledgement unread again,
+// because the daemon never heard of it.
+func (s *Shell) RetractAcknowledgement(ack AckResult) error {
+	s.notifications.Unack(ack)
+	return s.syncBadges()
+}
+
 // SelectTheme hot swaps the active theme and repaints every pane.
 func (s *Shell) SelectTheme(id string) (ThemeUpdate, error) {
 	update, err := s.settings.SelectTheme(id)

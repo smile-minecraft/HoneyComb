@@ -158,8 +158,8 @@ func (d *Daemon) handleBadgeState(_ context.Context, _ json.RawMessage) (any, er
 	return state, nil
 }
 
-// handleMarkRead answers notifications.mark_read: it applies the acknowledgement
-// to the badge projection, persists it, and reports the new total.
+// handleMarkRead answers notifications.mark_read: it marks the acknowledged
+// notifications read and reports how many are left.
 func (d *Daemon) handleMarkRead(_ context.Context, params json.RawMessage) (any, error) {
 	var ack client.ReadAck
 	if len(params) > 0 && string(params) != "null" {
@@ -167,11 +167,12 @@ func (d *Daemon) handleMarkRead(_ context.Context, params json.RawMessage) (any,
 			return nil, &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
 		}
 	}
-	next, err := d.updateBadge(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
-		return applyReadAck(state, ack, d.now())
-	})
-	if err != nil {
+	if err := d.notifications.MarkRead(ack); err != nil {
 		return nil, err
+	}
+	next, err := d.syncBadge()
+	if err != nil {
+		return nil, internalError(err)
 	}
 	d.publish(eventNotificationsRead, next)
 	return markReadResult{OK: true, TotalUnread: next.TotalUnread}, nil

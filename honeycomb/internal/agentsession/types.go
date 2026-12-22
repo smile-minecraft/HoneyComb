@@ -84,6 +84,7 @@ type Session struct {
 // Message is one stored transcript entry, used to brief an agent that cannot
 // resume its own conversation.
 type Message struct {
+	ID   string
 	Role string
 	Text string
 }
