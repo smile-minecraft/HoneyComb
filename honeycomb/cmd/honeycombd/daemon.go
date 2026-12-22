@@ -30,7 +30,9 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
 // Errors the daemon reports.
@@ -75,6 +77,9 @@ type Config struct {
 	// ownership index conflict the runtime worked around. Nil selects os.Stderr,
 	// so an operator running the daemon on a terminal still sees them.
 	Log io.Writer
+	// SecretStore overrides how the daemon opens its credential store. Nil uses
+	// the operating system keyring with a 0600 key file fallback inside DataDir.
+	SecretStore *secretstore.Options
 }
 
 // defaultEventBuffer is how many runtime events the daemon buffers before the
@@ -140,6 +145,7 @@ type Daemon struct {
 	now func() time.Time
 
 	settings      *settingsStore
+	secrets       *secretstore.Store
 	sessions      *sessionStore
 	notifications *notificationFeed
 	events        *gateway.MemoryEventSource
@@ -226,13 +232,14 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	// POSIX hosts get 0750 on the data directory, so other accounts cannot
-	// reach the socket or data files inside it. Windows ignores the mode; the
+	// Only the owner gets into the data directory, so other accounts cannot
+	// reach the socket or data files inside it. Not even the group may: on macOS
+	// every account is in the group of the home directory. Windows ignores the mode; the
 	// default data directory is %USERPROFILE%\.honeycomb, which inherits the
 	// profile ACL granting access only to that user, SYSTEM and Administrators,
 	// so other interactive users cannot connect to the socket and no explicit
 	// DACL on the socket file is needed.
-	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
+	if err := os.MkdirAll(normalized.DataDir, dataDirMode); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
 	lock, err := acquireDataDirLock(normalized.DataDir)
@@ -253,13 +260,26 @@ func New(cfg Config) (*Daemon, error) {
 // what is missing, and wires the gateway, the PTY manager and the plugin host.
 func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err error) {
 	logger, logFile := openLog(normalized)
+	// Earlier versions let the group in. A file system without permissions is no
+	// reason not to start.
+	if err := os.Chmod(normalized.DataDir, dataDirMode); err != nil {
+		logger.Warn("data directory not protected", daemonlog.ErrorKey, err)
+	}
 	defer func() {
 		if err != nil {
 			logger.Error("daemon not built", daemonlog.ErrorKey, err)
 			_ = logFile.Close()
 		}
 	}()
-	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName))
+	var secretOptions secretstore.Options
+	if normalized.SecretStore != nil {
+		secretOptions = *normalized.SecretStore
+	}
+	secrets, err := secretstore.Open(normalized.DataDir, secretOptions)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), withSecretStore(secrets))
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +314,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		cfg:           normalized,
 		now:           normalized.Now,
 		settings:      settings,
+		secrets:       secrets,
 		sessions:      sessions,
 		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
@@ -504,12 +525,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fail(fmt.Errorf("honeycombd: create the ACP isolation temp root: %w", err))
 	}
 	rt, err := runtime.Open(ctx, runtime.Config{
-		DBPath:     d.cfg.DBPath,
-		DataDir:    brokerDir,
-		Now:        d.now,
-		Firewall:   d.firewall,
-		VirtualMCP: d.virtualMCP,
-		Supervisor: runtime.SupervisorConfig{WorktreeRoot: d.WorktreeRoot()},
+		DBPath:        d.cfg.DBPath,
+		DataDir:       brokerDir,
+		Now:           d.now,
+		Firewall:      d.firewall,
+		VirtualMCP:    d.virtualMCP,
+		Supervisor:    runtime.SupervisorConfig{WorktreeRoot: d.WorktreeRoot()},
+		BrokerBuilder: d.newWorkBeeBroker,
 	})
 	if err != nil {
 		return fail(fmt.Errorf("honeycombd: open the runtime: %w", err))
@@ -563,6 +585,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 		"os", goruntime.GOOS, "arch", goruntime.GOARCH, "socket", d.cfg.SocketPath, "address", d.Address())
 	return nil
 }
+
+// dataDirMode keeps everybody but the owner out of the data directory.
+const dataDirMode = 0o700
 
 // The log file inside the data directory.
 const (
@@ -812,4 +837,89 @@ func (d *Daemon) Uptime() float64 {
 		return 0
 	}
 	return uptime
+}
+
+// workbeeProcessEnv injects the selected WorkBee provider settings into the
+// WorkBee ACP process. Third-party providers never receive these variables, and
+// a host value with the same name is removed from their environment.
+func (d *Daemon) workbeeProcessEnv(profile acp.AgentProfile) acp.ProcessEnv {
+	managed := []string{
+		bee.WorkBeeModelEnv,
+		bee.WorkBeeProviderEnv,
+		bee.WorkBeeBaseURLEnv,
+		bee.WorkBeeAPIKeyEnv,
+		bee.WorkBeeExtraHeadersEnv,
+	}
+	if profile.ProviderID != "workbee" {
+		return acp.ProcessEnv{Unset: managed}
+	}
+	plan, model, ok := d.settings.WorkBeeTarget()
+	if !ok {
+		return acp.ProcessEnv{}
+	}
+	headers := make(map[string]string, len(plan.ExtraHeaders))
+	for name, value := range plan.ExtraHeaders {
+		headers[name] = value
+	}
+	rawHeaders, err := json.Marshal(headers)
+	if err != nil {
+		rawHeaders = []byte("{}")
+	}
+	return acp.ProcessEnv{Set: map[string]string{
+		bee.WorkBeeModelEnv:        model,
+		bee.WorkBeeProviderEnv:     plan.wireProtocol(),
+		bee.WorkBeeBaseURLEnv:      strings.TrimSpace(plan.BaseURL),
+		bee.WorkBeeAPIKeyEnv:       plan.credential(),
+		bee.WorkBeeExtraHeadersEnv: string(rawHeaders),
+	}}
+}
+
+// workBeeModelBroker rewrites the model of every spawned bee to the WorkBee
+// model selected in the settings before the run is queued.
+type workBeeModelBroker struct {
+	bee.Broker
+	model func() (string, bool)
+}
+
+// Spawn applies the selected model and delegates the spawn to the inner broker.
+func (b *workBeeModelBroker) Spawn(ctx context.Context, spec bee.RunSpec) (bee.RunHandle, error) {
+	if b.model != nil {
+		if model, ok := b.model(); ok && strings.TrimSpace(model) != "" {
+			spec.Model = model
+		}
+	}
+	return b.Broker.Spawn(ctx, spec)
+}
+
+// newWorkBeeBroker builds the WorkBee broker of the daemon and connects its
+// model client to the selected subscription plan. Without a selection the
+// broker keeps the existing environment driven WorkBee behaviour.
+func (d *Daemon) newWorkBeeBroker(cfg bee.Config) (bee.Broker, error) {
+	cfg.LLMFactory = bee.LLMFactoryFrom(func(bee.RunSpec) (bee.ProviderConfig, bool, error) {
+		plan, _, ok := d.settings.WorkBeeTarget()
+		if !ok {
+			return bee.ProviderConfig{}, false, nil
+		}
+		headers := make(map[string]string, len(plan.ExtraHeaders))
+		for name, value := range plan.ExtraHeaders {
+			headers[name] = value
+		}
+		return bee.ProviderConfig{
+			Provider:     plan.wireProtocol(),
+			BaseURL:      strings.TrimSpace(plan.BaseURL),
+			APIKey:       plan.credential(),
+			ExtraHeaders: headers,
+		}, true, nil
+	})
+	broker, err := bee.NewBroker(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &workBeeModelBroker{
+		Broker: broker,
+		model: func() (string, bool) {
+			_, model, ok := d.settings.WorkBeeTarget()
+			return model, ok
+		},
+	}, nil
 }

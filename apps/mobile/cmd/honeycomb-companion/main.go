@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -47,6 +48,11 @@ const SecretEnv = "HONEYCOMB_PAIRING_SECRET"
 // credentialKey is the key the device credential is kept under in the
 // platform secure store.
 const credentialKey = "device-credential"
+
+// settingsKey is the key the broker address and the device name are kept
+// under in the same platform secure store as the device credential, so a
+// phone that was paired reconnects after a restart without asking again.
+const settingsKey = "broker-settings"
 
 // defaultDeviceName is the name this phone shows in the broker's device list
 // when the command line does not set one.
@@ -121,6 +127,10 @@ func runWithSecrets(args []string, secret string, stdout, stderr io.Writer, stor
 			fmt.Fprintf(stderr, "honeycomb-companion: %v\n", err)
 			return 1
 		}
+	} else if opts.render == "" {
+		// The -render path stays offline and touches nothing but the secure
+		// store it was given: it neither reads saved settings nor connects.
+		c.restoreStored()
 	}
 	if opts.render != "" {
 		if err := renderPNG(c.model, opts); err != nil {
@@ -208,6 +218,7 @@ type companion struct {
 	ctl     *app.Controller
 	model   *mobileui.Model
 	storage *remote.SecureTokenStorage
+	secrets secretStore
 
 	mu      sync.Mutex
 	current *session.Session
@@ -302,6 +313,7 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		logf:    logger.Printf,
 		ctl:     app.NewController(theme, nil),
 		storage: remote.NewSecureTokenStorage(secretBackend{store: store}, credentialKey),
+		secrets: store,
 	}
 	c.model, err = mobileui.NewModel(c.ctl, mobileui.Options{
 		GenUI:         c,
@@ -344,6 +356,8 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 		c.logf("the platform secure store is unavailable: the pairing is kept in memory only")
 		c.model.SetNotice(secureStoreUnavailableNotice)
 	}
+	c.saveSettings(req.Endpoint, req.DeviceName)
+	c.model.SetPairingDefaults(req.Endpoint, req.DeviceName)
 	c.stop()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -393,12 +407,104 @@ func (c *companion) sessionHooks() session.Hooks {
 			c.model.SetLink(mobileui.LinkState{Label: "Connected", Online: true})
 			c.model.Changed()
 		},
+		OnReconnecting: func() {
+			c.model.SetLink(mobileui.LinkState{Label: "Reconnecting"})
+		},
+		OnReconnected: func() {
+			c.model.SetLink(mobileui.LinkState{Label: "Connected", Online: true})
+			c.model.Changed()
+		},
 		OnDisconnected: func(err error) {
 			if err != nil {
 				c.logf("the broker stream ended: %v", err)
 			}
 			c.model.SetLink(mobileui.LinkState{Label: "Offline"})
 		},
+	}
+}
+
+// storedSettings is the broker address and device name saved beside the
+// device credential in the platform secure store. It never holds the
+// credential itself.
+type storedSettings struct {
+	Endpoint   string `json:"endpoint"`
+	DeviceName string `json:"deviceName"`
+}
+
+// loadSettings reads the saved broker address and device name. A missing or
+// unreadable entry reports ok false; the platform keychain is only ever read
+// through the injected store.
+func (c *companion) loadSettings() (storedSettings, bool) {
+	raw, ok, err := (secretBackend{store: c.secrets}).Get(settingsKey)
+	if err != nil {
+		if !errors.Is(err, remote.ErrSecretStoreUnavailable) {
+			c.logf("read the saved broker settings: %v", err)
+		}
+		return storedSettings{}, false
+	}
+	if !ok {
+		return storedSettings{}, false
+	}
+	var settings storedSettings
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		c.logf("read the saved broker settings: %v", err)
+		return storedSettings{}, false
+	}
+	settings.Endpoint = strings.TrimSpace(settings.Endpoint)
+	settings.DeviceName = strings.TrimSpace(settings.DeviceName)
+	if settings.Endpoint == "" {
+		return storedSettings{}, false
+	}
+	return settings, true
+}
+
+// saveSettings keeps the broker address and device name beside the device
+// credential, so the next launch can reconnect without asking for them again.
+func (c *companion) saveSettings(endpoint, deviceName string) {
+	endpoint = strings.TrimSpace(endpoint)
+	deviceName = strings.TrimSpace(deviceName)
+	if endpoint == "" {
+		return
+	}
+	raw, err := json.Marshal(storedSettings{Endpoint: endpoint, DeviceName: deviceName})
+	if err != nil {
+		c.logf("save the broker settings: %v", err)
+		return
+	}
+	if err := (secretBackend{store: c.secrets}).Set(settingsKey, raw); err != nil {
+		if errors.Is(err, remote.ErrSecretStoreUnavailable) {
+			return
+		}
+		c.logf("save the broker settings: %v", err)
+	}
+}
+
+// restoreStored prefills the pairing sheet with the saved broker address and
+// device name, and reconnects with the stored credential when there is one.
+// The credential is left to the session, which clears only the credential when
+// the broker refuses it; the address and device name stay for pairing again.
+func (c *companion) restoreStored() {
+	settings, ok := c.loadSettings()
+	endpoint := ""
+	deviceName := c.opts.deviceName
+	if ok {
+		endpoint = settings.Endpoint
+		if settings.DeviceName != "" {
+			deviceName = settings.DeviceName
+		}
+	}
+	c.model.SetPairingDefaults(endpoint, deviceName)
+	if endpoint == "" {
+		return
+	}
+	if _, err := c.storage.Load(); err != nil {
+		if !errors.Is(err, remote.ErrMissingToken) {
+			c.logf("read the stored pairing credential: %v", err)
+		}
+		return
+	}
+	if err := c.connect(mobileui.PairRequest{Endpoint: endpoint, DeviceName: deviceName}); err != nil {
+		c.logf("reconnect to the saved broker failed: %v", err)
 	}
 }
 
@@ -483,6 +589,14 @@ func openWindow(c *companion, opts options) error {
 		mygo.Theme.SetSource(mygo.ThemeLight)
 	}
 	background, _ := builtinPalette(opts.theme)
+	// Coming back to the foreground wakes the stream out of its reconnect
+	// backoff at once instead of waiting out a long delay.
+	offResume := mygo.Power.OnResume(func() {
+		if s := c.currentSession(); s != nil {
+			s.RetryNow()
+		}
+	})
+	defer offResume()
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "HoneyComb",

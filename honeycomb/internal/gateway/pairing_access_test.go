@@ -303,8 +303,8 @@ func TestRevokeClosesTheDeviceStream(t *testing.T) {
 	// the next event.
 	readCtx, readCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer readCancel()
-	if _, _, err := conn.Read(readCtx); err == nil {
-		t.Fatal("a revoked device kept its event stream open")
+	if _, _, err := conn.Read(readCtx); err == nil || readCtx.Err() != nil {
+		t.Fatalf("a revoked device kept its event stream open: %v", err)
 	}
 }
 

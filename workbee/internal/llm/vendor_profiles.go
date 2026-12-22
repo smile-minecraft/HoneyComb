@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"unicode"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 // Vendor endpoints, environment variable names and header names shared by the
@@ -26,10 +28,10 @@ const (
 	openKodoModelDiscoveryURL = defaultOpenKodoBaseURL + "/models"
 
 	// Environment variables read by the vendor detection helpers.
-	envCommandCodeAPIKey          = "CMD_API_KEY"
-	envCommandCodeAPIKeyAlternate = "COMMAND_CODE_API_KEY"
+	envCommandCodeAPIKey          = childenv.CommandCodeAPIKey
+	envCommandCodeAPIKeyAlternate = childenv.CommandCodeAPIKeyAlternate
 	envCommandCodeZDR             = "CMD_ZDR"
-	envOpenKodoAPIKey             = "OPENKODO_API_KEY"
+	envOpenKodoAPIKey             = childenv.OpenKodoAPIKey
 
 	// CommandCodeZDRHeader marks a request that asks for zero data retention.
 	CommandCodeZDRHeader = "X-Command-Code-ZDR"

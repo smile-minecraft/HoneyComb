@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 const (
@@ -88,7 +90,7 @@ func runLinuxHelper() error {
 	env := make([]string, 0, len(os.Environ()))
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == linuxHelperEnv || key == linuxHelperConfigEnv {
+		if key == linuxHelperEnv || key == linuxHelperConfigEnv || childenv.IsSecret(key) {
 			continue
 		}
 		env = append(env, entry)
@@ -306,7 +308,7 @@ func (l *linuxIsolation) wrap(cmd *exec.Cmd) error {
 	filtered := make([]string, 0, len(cmd.Env)+2)
 	for _, entry := range cmd.Env {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == linuxHelperEnv || key == linuxHelperConfigEnv {
+		if key == linuxHelperEnv || key == linuxHelperConfigEnv || childenv.IsSecret(key) {
 			continue
 		}
 		filtered = append(filtered, entry)

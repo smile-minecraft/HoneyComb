@@ -303,3 +303,52 @@ func TestOnlyPlainStartsShareOneWindow(t *testing.T) {
 		}
 	}
 }
+
+// TestABusyDaemonIsNotLost finds a daemon that answers the probe at once and
+// then needs longer for a call than the probe may take.
+func TestABusyDaemonIsNotLost(t *testing.T) {
+	listener, err := net.Listen("unix", filepath.Join(shortDir(t), "honeycombd.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		if request.Method != daemonlink.MethodHealth {
+			time.Sleep(autoProbeTimeout + 200*time.Millisecond)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": map[string]any{"ok": true}})
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	link, reason := probeDaemonSocket(listener.Addr().String(), autoProbeTimeout)
+	if link == nil {
+		t.Fatal(reason)
+	}
+	defer func() { _ = link.Close() }()
+	if err := link.Call(daemontest.Context(t), daemonlink.MethodProjectList, nil, nil); err != nil {
+		t.Errorf("a slow answer counts as a lost daemon: %v", err)
+	}
+}
+
+// TestTheProbeStaysShort asks a daemon that never answers.
+func TestTheProbeStaysShort(t *testing.T) {
+	listener, err := net.Listen("unix", filepath.Join(shortDir(t), "honeycombd.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	start := time.Now()
+	link, _ := probeDaemonSocket(listener.Addr().String(), autoProbeTimeout)
+	if link != nil {
+		_ = link.Close()
+		t.Fatal("a silent daemon counts as healthy")
+	}
+	if elapsed := time.Since(start); elapsed > 5*autoProbeTimeout {
+		t.Errorf("the probe took %s", elapsed)
+	}
+}

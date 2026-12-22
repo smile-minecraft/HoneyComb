@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +254,173 @@ func TestRemoteClientResumesAfterReconnect(t *testing.T) {
 	}
 	if seqs[1] != "1" {
 		t.Fatalf("retry last_seq = %q, want 1", seqs[1])
+	}
+}
+
+// TestRemoteClientReportsConnectionChanges proves the connection handler hears
+// each drop and reconnect once, and only on a change.
+func TestRemoteClientReportsConnectionChanges(t *testing.T) {
+	fake := &reconnectServer{total: 2}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Reconnect: ReconnectPolicy{
+			MinDelay:    5 * time.Millisecond,
+			MaxDelay:    20 * time.Millisecond,
+			MaxAttempts: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	var mu sync.Mutex
+	var states []bool
+	client.SetConnectionHandler(func(connected bool) {
+		mu.Lock()
+		states = append(states, connected)
+		mu.Unlock()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	for _, want := range []int64{1, 2} {
+		if ev := waitEvent(t, stream); ev.Seq != want {
+			t.Fatalf("streamed event = %d, want %d", ev.Seq, want)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		got := append([]bool(nil), states...)
+		mu.Unlock()
+		if len(got) >= 3 {
+			if len(got) != 3 || !got[0] || got[1] || !got[2] {
+				t.Fatalf("connection states = %v, want [true false true]", got)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connection states = %v, want [true false true]", got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	client.SetConnectionHandler(nil)
+}
+
+// TestRemoteClientRetryNowSkipsTheBackoff proves a caller returning to the
+// foreground does not wait out the retry delay: RetryNow dials at once.
+func TestRemoteClientRetryNowSkipsTheBackoff(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ws" {
+			http.NotFound(w, r)
+			return
+		}
+		if attempts.Add(1) == 1 {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
+		data, _ := json.Marshal(Event{Seq: 1, Type: "work.updated", Timestamp: testTime})
+		_ = c.Write(r.Context(), websocket.MessageText, data)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Reconnect:             ReconnectPolicy{MinDelay: time.Hour, MaxDelay: time.Hour},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for attempts.Load() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the stream never tried its first connection")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	client.RetryNow()
+	select {
+	case ev := <-stream:
+		if ev.Seq != 1 {
+			t.Fatalf("streamed event = %d, want 1", ev.Seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RetryNow did not wake the stream out of its backoff")
+	}
+}
+
+// TestRemoteClientDoesNotRepeatTheDropOnFailedRetries proves the connection
+// handler is only told about a change: repeated failed dials stay quiet.
+func TestRemoteClientDoesNotRepeatTheDropOnFailedRetries(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Reconnect:             ReconnectPolicy{MinDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond, MaxAttempts: 3},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	var mu sync.Mutex
+	var states []bool
+	client.SetConnectionHandler(func(connected bool) {
+		mu.Lock()
+		states = append(states, connected)
+		mu.Unlock()
+	})
+	stream, err := client.Subscribe(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case _, ok := <-stream:
+			if !ok {
+				mu.Lock()
+				got := append([]bool(nil), states...)
+				mu.Unlock()
+				if len(got) != 0 {
+					t.Fatalf("connection states after failed dials = %v, want none", got)
+				}
+				if attempts.Load() < 2 {
+					t.Fatalf("dial attempts = %d, want the stream to retry", attempts.Load())
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("the stream kept retrying past MaxAttempts")
+		}
 	}
 }
 

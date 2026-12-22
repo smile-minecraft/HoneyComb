@@ -216,7 +216,7 @@ func (s *telegramStandIn) handle(w http.ResponseWriter, r *http.Request) {
 // startRealDaemon starts the built honeycombd binary and waits until it serves.
 func startRealDaemon(t *testing.T, binary, dataDir, socketPath string, extraEnv []string) (stop func()) {
 	t.Helper()
-	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socketPath)
+	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socketPath, "-credential-key", "file")
 	cmd.Env = append(os.Environ(), extraEnv...)
 	stderr := &lockedBuffer{}
 	cmd.Stderr = stderr

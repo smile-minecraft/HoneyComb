@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 // GitResult captures the outcome of a single git invocation.
@@ -69,7 +71,7 @@ type CLIGit struct {
 func (g CLIGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), g.Env...)
+	cmd.Env = childenv.Strip(append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), g.Env...))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 const sandboxExecPath = "/usr/bin/sandbox-exec"
@@ -39,6 +41,7 @@ func probeSeatbelt() error {
 	defer cancel()
 	const profile = "(version 1)\n(deny default)\n(allow process-exec)\n(allow process-fork)\n(allow sysctl-read)\n(allow mach-lookup)\n(allow file-read*)\n"
 	cmd := exec.CommandContext(ctx, sandboxExecPath, "-p", profile, "/usr/bin/true")
+	cmd.Env = childenv.Strip(os.Environ())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("sandbox: seatbelt probe failed: %w: %s", err, strings.TrimSpace(string(out)))

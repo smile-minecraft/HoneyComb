@@ -109,7 +109,7 @@ func resolveStartConfig(dataDir, socket, db, addr string) (startConfig, error) {
 // data directory, which is what the daemon does anyway, so the remaining checks
 // run against real paths.
 func (c *cli) checkStartConfig(cfg startConfig) error {
-	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("prepare the data directory %s: %w", cfg.DataDir, err)
 	}
 	info, err := os.Stat(cfg.DataDir)

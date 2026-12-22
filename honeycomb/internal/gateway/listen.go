@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -168,6 +169,15 @@ func listenUnixSocket(path string) (net.Listener, error) {
 	if err != nil {
 		_ = unixLn.Close()
 		return nil, fmt.Errorf("gateway: stat the new socket %q: %w", path, err)
+	}
+	// Whoever can connect is the local operator, so only the owner may, wherever
+	// the socket is and whatever the umask says. Windows goes by the ACL of the
+	// directory.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o600); err != nil {
+			_ = unixLn.Close()
+			return nil, fmt.Errorf("gateway: protect the new socket %q: %w", path, err)
+		}
 	}
 	unixLn.SetUnlinkOnClose(false)
 	return &unixSocketListener{UnixListener: unixLn, path: path, info: info}, nil

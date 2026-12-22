@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 // Config configures a Runner.
@@ -336,7 +338,7 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 
 func (r *Runner) buildEnv(overrides map[string]string) []string {
 	values := make(map[string]string)
-	for _, entry := range os.Environ() {
+	for _, entry := range childenv.Strip(os.Environ()) {
 		if key, value, ok := strings.Cut(entry, "="); ok {
 			values[key] = value
 		}
@@ -347,7 +349,7 @@ func (r *Runner) buildEnv(overrides map[string]string) []string {
 		values["TMP"] = r.policy.SpillDir
 	}
 	for key, value := range overrides {
-		if key == "" || strings.ContainsAny(key, "=\x00") {
+		if key == "" || strings.ContainsAny(key, "=\x00") || childenv.IsSecret(key) {
 			continue
 		}
 		if strings.EqualFold(key, "PATH") {

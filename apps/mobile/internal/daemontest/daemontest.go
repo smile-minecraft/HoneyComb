@@ -183,8 +183,9 @@ func StartIn(t testing.TB, binary string, cfg Config) *Daemon {
 		t.Fatal(err)
 	}
 	// Without an agent, a test never starts a coding agent that happens to be
-	// installed on the machine, and never spends anyone's model allowance.
-	args := []string{"-data-dir", dataDir, "-socket", socket, "-agent", "none"}
+	// installed on the machine, and never spends anyone's model allowance. The
+	// keychain of whoever runs the tests is not touched either.
+	args := []string{"-data-dir", dataDir, "-socket", socket, "-agent", "none", "-credential-key", "file"}
 	if cfg.Addr != "" {
 		args = append(args, "-addr", cfg.Addr)
 	}

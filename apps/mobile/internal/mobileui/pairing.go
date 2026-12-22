@@ -42,6 +42,9 @@ const (
 	// reason the screen can not name. Internal error text never reaches the
 	// operator.
 	PairFailedNotice = "Could not pair with the broker. Check the broker address and pairing code."
+	// PairTooManyAttemptsNotice explains the broker's lockout after too many
+	// wrong pairing codes, and what the operator can do about it.
+	PairTooManyAttemptsNotice = "Too many wrong pairing codes. Wait about five minutes and try again with a new code."
 )
 
 // PairRequest is what the operator typed into the pairing sheet: the broker
@@ -61,6 +64,7 @@ type pairing struct {
 	code       *ui.Signal[string]
 	deviceName *ui.Signal[string]
 	err        *ui.Signal[string]
+	busy       *ui.Signal[bool]
 }
 
 func newPairing() *pairing {
@@ -70,7 +74,30 @@ func newPairing() *pairing {
 		code:       ui.NewSignal(""),
 		deviceName: ui.NewSignal(""),
 		err:        ui.NewSignal(""),
+		busy:       ui.NewSignal(false),
 	}
+}
+
+// PairingDefaults returns the broker address and device name currently in
+// the pairing sheet.
+func (m *Model) PairingDefaults() (endpoint, deviceName string) {
+	return m.pair.endpoint.Peek(), m.pair.deviceName.Peek()
+}
+
+// SetPairingDefaults prefills the broker address and device name of the
+// pairing sheet when the fields are still empty, for example with the broker
+// the phone paired with last time. It is safe to call from any goroutine.
+func (m *Model) SetPairingDefaults(endpoint, deviceName string) {
+	endpoint = strings.TrimSpace(endpoint)
+	deviceName = strings.TrimSpace(deviceName)
+	m.onUI(func() {
+		if endpoint != "" && strings.TrimSpace(m.pair.endpoint.Peek()) == "" {
+			m.pair.endpoint.Set(endpoint)
+		}
+		if deviceName != "" && strings.TrimSpace(m.pair.deviceName.Peek()) == "" {
+			m.pair.deviceName.Set(deviceName)
+		}
+	})
 }
 
 // OpenPairing presents the pairing sheet, when the host can connect.
@@ -92,10 +119,15 @@ func (m *Model) pairButton() {
 	})
 }
 
-// connect validates the typed pairing and hands it to the host. The code
-// field is cleared either way, so it never lingers on screen, and no error
-// line repeats it.
+// connect validates the typed pairing and hands it to the host on a worker so
+// the sheet stays responsive while the broker answers. The code field is
+// cleared either way, so it never lingers on screen, and no error line repeats
+// it. While a pairing is in flight the button shows Pairing... and a second
+// tap is ignored.
 func (m *Model) connect() {
+	if m.pair.busy.Peek() {
+		return
+	}
 	req := PairRequest{
 		Endpoint:   strings.TrimSpace(m.pair.endpoint.Peek()),
 		Code:       strings.TrimSpace(m.pair.code.Peek()),
@@ -106,16 +138,24 @@ func (m *Model) connect() {
 		m.pair.err.Set(msg)
 		return
 	}
-	if err := m.opts.Connect(req); err != nil {
-		if errors.Is(err, session.ErrNeedsPairing) {
-			m.pair.err.Set(PairNeedsPairingNotice)
-			return
-		}
-		m.pair.err.Set(pairErrorNotice(err))
-		return
-	}
 	m.pair.err.Set("")
-	m.pair.open.Set(false)
+	m.pair.busy.Set(true)
+	m.opts.Async(func() {
+		err := m.opts.Connect(req)
+		m.onUI(func() {
+			m.pair.busy.Set(false)
+			if err != nil {
+				if errors.Is(err, session.ErrNeedsPairing) {
+					m.pair.err.Set(PairNeedsPairingNotice)
+					return
+				}
+				m.pair.err.Set(pairErrorNotice(err))
+				return
+			}
+			m.pair.err.Set("")
+			m.pair.open.Set(false)
+		})
+	})
 }
 
 // validatePairRequest checks the three fields before the host contacts the
@@ -146,6 +186,8 @@ func pairErrorNotice(err error) string {
 	switch {
 	case errors.Is(err, session.ErrNeedsPairing):
 		return PairNeedsPairingNotice
+	case errors.Is(err, remote.ErrTooManyAttempts):
+		return PairTooManyAttemptsNotice
 	case errors.Is(err, remote.ErrInsecureEndpoint):
 		return PairInsecureAddressNotice
 	case errors.Is(err, remote.ErrInvalidEndpoint):
@@ -184,8 +226,19 @@ func (m *Model) pairingSheet() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
 				ui.Button("Cancel").Label("Cancel pairing").Style(s.MinHeight(44)).OnClick(func() { m.pair.open.Set(false) })
 				ui.Box().Style(s.Grow(1))
-				ui.Button("Connect").
-					Label("Connect to broker").
+				ui.Button(func() string {
+					if m.pair.busy.Get() {
+						return "Pairing..."
+					}
+					return "Connect"
+				}).
+					Label(func() string {
+						if m.pair.busy.Get() {
+							return "Pairing..."
+						}
+						return "Connect to broker"
+					}).
+					Disabled(func() bool { return m.pair.busy.Get() }).
 					Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
 					OnClick(m.connect)
 			})

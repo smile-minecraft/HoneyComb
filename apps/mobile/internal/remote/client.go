@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -49,6 +50,9 @@ func Pair(ctx context.Context, opts PairOptions) (AuthToken, client.PairingResul
 		Timeout:               opts.Timeout,
 	})
 	if err != nil {
+		if isTooManyAttempts(err) {
+			return AuthToken{}, client.PairingResult{}, fmt.Errorf("%w: %w", ErrTooManyAttempts, err)
+		}
 		return AuthToken{}, client.PairingResult{}, err
 	}
 	token, err := NewAuthToken(result.Token)
@@ -95,6 +99,18 @@ func NewClient(opts DialOptions) (*client.RemoteClient, error) {
 		HTTPClient:            httpClient,
 		Reconnect:             opts.Reconnect,
 	})
+}
+
+// gatewayTooManyAttempts is the message honeycombd answers when a device has
+// guessed too many wrong pairing codes inside one attempt window. The gateway
+// reports it as an unauthorized RPC error, so the text is what tells the
+// lockout apart from a wrong code.
+const gatewayTooManyAttempts = "too many wrong pairing codes"
+
+// isTooManyAttempts reports whether err is the gateway lockout of a device
+// that tried too many wrong pairing codes.
+func isTooManyAttempts(err error) bool {
+	return errors.Is(err, client.ErrUnauthorized) && strings.Contains(err.Error(), gatewayTooManyAttempts)
 }
 
 // insecureLoopbackAllowed reports whether the client may dial the plaintext
