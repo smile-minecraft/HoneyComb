@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -281,5 +284,27 @@ func TestTwoFoldersOfTheSameNameAreTwoProjects(t *testing.T) {
 	d.call(client.MethodProjectList, nil, &projects)
 	if len(projects) != 2 {
 		t.Errorf("projects = %+v", projects)
+	}
+}
+
+// TestRefusalsKeepTheirReason pins that a refusal the user can act on reaches
+// them as one, not as an internal error.
+func TestRefusalsKeepTheirReason(t *testing.T) {
+	for _, reason := range []error{
+		sessionworkspace.ErrStale,
+		sessionworkspace.ErrConflict,
+		sessionworkspace.ErrNoChanges,
+		sessionworkspace.ErrNotFound,
+		sessionworkspace.ErrNestedRepository,
+		sessionworkspace.ErrOutsideCheckout,
+		sessionworkspace.ErrGitMissing,
+		sessionworkspace.ErrNotRepository,
+		sessionworkspace.ErrNoCommits,
+	} {
+		err := fmt.Errorf("%w: docs/guide.md", reason)
+		var answer *gateway.RPCError
+		if !errors.As(agentError(err), &answer) || answer.Code != codeRefused || answer.Message != err.Error() {
+			t.Errorf("agentError(%v) = %v, want a refusal with its reason", err, agentError(err))
+		}
 	}
 }

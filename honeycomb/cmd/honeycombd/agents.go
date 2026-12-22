@@ -233,7 +233,9 @@ func agentError(err error) error {
 		errors.Is(err, agentsession.ErrUnknownPermission), errors.Is(err, agentsession.ErrClosed),
 		errors.Is(err, sessionworkspace.ErrStale), errors.Is(err, sessionworkspace.ErrConflict),
 		errors.Is(err, sessionworkspace.ErrNoChanges), errors.Is(err, sessionworkspace.ErrNotFound),
-		errors.Is(err, sessionworkspace.ErrNestedRepository):
+		errors.Is(err, sessionworkspace.ErrNestedRepository), errors.Is(err, sessionworkspace.ErrOutsideCheckout),
+		errors.Is(err, sessionworkspace.ErrGitMissing), errors.Is(err, sessionworkspace.ErrNotRepository),
+		errors.Is(err, sessionworkspace.ErrNoCommits):
 		return &gateway.RPCError{Code: codeRefused, Message: err.Error()}
 	}
 	return internalError(err)
