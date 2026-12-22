@@ -279,10 +279,21 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 	}
 	s.finishReconnect()
 	s.notifyApplied()
+	minDelay, maxDelay := reconnectBounds(s.reconn)
+	delay := minDelay
+	// again asks for the refetch once more after it failed. Without it, a
+	// stream that came back would keep the screen reconnecting for good.
+	var again <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return true, nil
+		case <-again:
+			again = nil
+			select {
+			case s.resets <- struct{}{}:
+			default:
+			}
 		case <-s.resets:
 			// The daemon restarted under the cursor or the stream came back
 			// after a drop. Every read model is read again instead of trusting
@@ -292,8 +303,11 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 					return true, err
 				}
 				s.reportApplyError(refreshEvent, err)
+				again = time.After(delay)
+				delay = nextDelay(delay, maxDelay)
 				continue
 			}
+			again, delay = nil, minDelay
 			s.finishReconnect()
 			s.notifyApplied()
 		case event, ok := <-events:

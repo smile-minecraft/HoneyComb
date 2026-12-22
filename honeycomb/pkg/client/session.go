@@ -106,7 +106,8 @@ type PairingResult struct {
 // a paired device until it is named here.
 func PairedDeviceMethods() []string {
 	return []string{
-		// Handshake.
+		// Handshake and liveness.
+		MethodPing,
 		MethodPairingExchange,
 		MethodSystemHealth,
 		MethodSystemCapabilities,

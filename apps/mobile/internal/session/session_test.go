@@ -798,6 +798,33 @@ func TestStreamDropShowsReconnectingAndRefetchesOnReconnect(t *testing.T) {
 	}
 }
 
+// TestAFailedRefetchAfterAReconnectIsTriedAgain covers a stream that comes back
+// to a broker that can not answer yet. Without another try the screen would say
+// that it reconnects until the stream drops once more.
+func TestAFailedRefetchAfterAReconnectIsTriedAgain(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	rec := &recorder{}
+	sess, _ := openSession(t, gw, gw.config(memoryTokens(), "123456"), rec.hooks())
+	runSession(t, sess)
+	waitFor(t, "the first connection", func() bool {
+		return rec.connectedCount() == 1
+	})
+
+	gw.failRPC(client.MethodSessionList, client.CodeInternalError)
+	gw.disconnect()
+	waitFor(t, "the refetch to fail more than once", func() bool {
+		return rec.applyErrorCount() >= 2
+	})
+	if got := rec.reconnectedCount(); got != 0 {
+		t.Fatalf("OnReconnected ran %d times before a refetch succeeded", got)
+	}
+	gw.clearFailure()
+	waitFor(t, "the reconnect after the broker recovered", func() bool {
+		return rec.reconnectedCount() == 1
+	})
+}
+
 // TestRetryNowSkipsTheBackoff proves a foreground resume does not wait out a
 // long reconnect delay: the stream dials again as soon as RetryNow is called.
 func TestRetryNowSkipsTheBackoff(t *testing.T) {
