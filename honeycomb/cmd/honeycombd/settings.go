@@ -497,7 +497,7 @@ func (s *settingsStore) Update(mutate func(*settingsState) error) error {
 	if err := mutate(&next); err != nil {
 		return err
 	}
-	if err := s.persistTransition(previous, next); err != nil {
+	if err := s.persistTransition(previous, &next); err != nil {
 		return err
 	}
 	s.state = next
@@ -506,16 +506,17 @@ func (s *settingsStore) Update(mutate func(*settingsState) error) error {
 
 // persistLocked writes the state atomically. Callers must hold s.mu.
 func (s *settingsStore) persistLocked() error {
-	return s.persistTransition(s.state, s.state)
+	return s.persistTransition(s.state, &s.state)
 }
 
 // persistTransition stores changed secrets before replacing settings.json and
 // removes deleted secrets only after the settings file no longer references
-// them, so an interrupted write never loses a credential.
-func (s *settingsStore) persistTransition(previous, next settingsState) error {
+// them, so an interrupted write never loses a credential. When the store turns
+// out to be readable again on the way, next takes back what it holds.
+func (s *settingsStore) persistTransition(previous settingsState, next *settingsState) error {
 	if s.secrets != nil {
 		previousSecrets := collectStateSecrets(previous)
-		nextSecrets := collectStateSecrets(next)
+		nextSecrets := collectStateSecrets(*next)
 		changed := map[string]string{}
 		for id, value := range nextSecrets {
 			if old, ok := previousSecrets[id]; !ok || old != value {
@@ -523,32 +524,33 @@ func (s *settingsStore) persistTransition(previous, next settingsState) error {
 			}
 		}
 		if len(changed) > 0 {
-			if !s.secrets.Status().Ready {
-				// Retry before recovering: a master key that became readable
-				// again must not be replaced.
-				if !s.secrets.Refresh() {
-					if err := s.secrets.Recover(); err != nil {
-						return fmt.Errorf("honeycombd: recover credential store: %w", err)
-					}
-					// A fresh store has no entries, so keep every credential
-					// still held in memory instead of only the changed ones.
-					changed = nextSecrets
+			recovering := !s.secrets.Status().Ready
+			fresh := false
+			if recovering {
+				var err error
+				if fresh, err = s.secrets.Recover(); err != nil {
+					return fmt.Errorf("honeycombd: recover credential store: %w", err)
 				}
+			}
+			if fresh {
+				// A fresh store has no entries, so keep every credential still
+				// held in memory instead of only the changed ones.
+				changed = nextSecrets
 			}
 			if err := s.secrets.PutMany(changed); err != nil {
 				return fmt.Errorf("honeycombd: store credentials: %w", err)
 			}
+			if recovering && !fresh {
+				// The old store came back after this update was prepared, and
+				// memory never held what it has.
+				s.restoreStoredSecrets(next)
+				nextSecrets = collectStateSecrets(*next)
+			}
 		}
 		ready := s.secrets.Status().Ready
-		if ready {
-			// A retried load may have brought the master key back after this
-			// update was prepared, so restore every credential still stored.
-			s.restoreStoredSecrets(&next)
-			nextSecrets = collectStateSecrets(next)
-		}
-		toWrite := next
+		toWrite := *next
 		if ready || len(nextSecrets) == 0 {
-			toWrite = sanitizeSettingsState(next)
+			toWrite = sanitizeSettingsState(*next)
 		}
 		if err := writeSettingsFile(s.path, toWrite); err != nil {
 			return err
@@ -567,7 +569,7 @@ func (s *settingsStore) persistTransition(previous, next settingsState) error {
 		}
 		return nil
 	}
-	return writeSettingsFile(s.path, sanitizeSettingsState(next))
+	return writeSettingsFile(s.path, sanitizeSettingsState(*next))
 }
 
 // writeSettingsFile atomically replaces settings.json with the given state.

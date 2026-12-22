@@ -357,7 +357,7 @@ func TestStoreMissingKeyPreservesFileAndRecoversOnExplicitReset(t *testing.T) {
 		t.Fatalf("missing key created a new keyring entry: count = %d", kr.count())
 	}
 
-	if err := reopened.Recover(); err != nil {
+	if fresh, err := reopened.Recover(); err != nil || !fresh {
 		t.Fatalf("Recover() error = %v", err)
 	}
 	if status := reopened.Status(); !status.Ready || status.State != StateReady {
@@ -632,7 +632,7 @@ func TestStoreRecoverReloadsBeforeReplacing(t *testing.T) {
 	kr.mu.Lock()
 	kr.getErr = nil
 	kr.mu.Unlock()
-	if err := store.Recover(); err != nil {
+	if fresh, err := store.Recover(); err != nil || fresh {
 		t.Fatalf("Recover() error = %v", err)
 	}
 	if status := store.Status(); !status.Ready || status.State != StateReady {
@@ -682,7 +682,7 @@ func TestStoreRecoverArchivesOldKeyringKeyWithLostFile(t *testing.T) {
 	if status := reopened.Status(); status.State != StateCorrupt {
 		t.Fatalf("status = %+v, want corrupt", status)
 	}
-	if err := reopened.Recover(); err != nil {
+	if fresh, err := reopened.Recover(); err != nil || !fresh {
 		t.Fatalf("Recover() error = %v", err)
 	}
 	archivedFile, err := os.ReadFile(path + ".lost")
@@ -732,7 +732,7 @@ func TestStoreRecoverArchivesOldKeyFileWithLostFile(t *testing.T) {
 	if status := reopened.Status(); status.State != StateCorrupt {
 		t.Fatalf("status = %+v, want corrupt", status)
 	}
-	if err := reopened.Recover(); err != nil {
+	if fresh, err := reopened.Recover(); err != nil || !fresh {
 		t.Fatalf("Recover() error = %v", err)
 	}
 	archivedKeyPath := keyPath + ".lost"
@@ -799,4 +799,53 @@ func TestStoreCorruptKeyringKeyOnFreshStoreIsReplaced(t *testing.T) {
 
 func jsonMarshalPayload(payload filePayload) ([]byte, error) {
 	return json.Marshal(payload)
+}
+
+// TestStoreRecoverLeavesAnUnreadableKeyringAlone enters a new credential while
+// the keyring only takes writes. The key in it still opens the archived file
+// once the keyring answers again.
+func TestStoreRecoverLeavesAnUnreadableKeyringAlone(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	store := openTestStore(t, dir, kr, time.Second)
+	if err := store.Set("plan/a", "old-secret"); err != nil {
+		t.Fatal(err)
+	}
+	account := kr.key(DefaultKeyringService, store.account)
+	oldKey := kr.values[account]
+
+	kr.getErr = errors.New("keyring locked")
+	locked := openTestStore(t, dir, kr, time.Second)
+	if fresh, err := locked.Recover(); err != nil || !fresh {
+		t.Fatalf("Recover() = %v, %v, want a fresh store", fresh, err)
+	}
+	if err := locked.Set("plan/a", "new-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if status := locked.Status(); status.Backend != BackendKeyFile || !status.Fallback {
+		t.Errorf("status = %+v, want the key file", status)
+	}
+	if kr.values[account] != oldKey {
+		t.Fatal("the key in the locked keyring was replaced")
+	}
+
+	kr.getErr = nil
+	reopened := openTestStore(t, dir, kr, time.Second)
+	if got, err := reopened.Get("plan/a"); err != nil || got != "new-secret" {
+		t.Errorf("Get() = %q, %v, want new-secret", got, err)
+	}
+	old, err := decodeKey(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kr.values[account+".lost-"+keyFingerprint(old)] != oldKey {
+		t.Error("the old key is gone after the new one moved into the keyring")
+	}
+	archived, err := readFile(filepath.Join(dir, FileName+".lost"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decryptAll(archived, old); err != nil {
+		t.Errorf("the kept key does not open the archived file: %v", err)
+	}
 }

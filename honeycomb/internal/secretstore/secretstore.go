@@ -355,7 +355,13 @@ func (s *Store) loadLocked() error {
 			fallback = true
 		} else {
 			// The keyring is reachable again; migrate the fallback key so the
-			// stale key file can be removed.
+			// stale key file can be removed. A key it replaces may still open
+			// an archived credential file.
+			if keyringKeyValid {
+				if err := s.archiveKeyLocked(keyringKey, ".lost-"+keyFingerprint(keyringKey)); err != nil {
+					return err
+				}
+			}
 			if setErr := s.setInKeyring(encodeKey(key)); setErr != nil {
 				fallback = true
 			} else if rmErr := removeKeyFile(s.keyFilePath); rmErr != nil {
@@ -563,58 +569,61 @@ func (s *Store) Refresh() bool {
 // it archives the encrypted file together with the old master key, then starts
 // a fresh store with a new master key. Callers use this only after the user
 // explicitly supplies a new credential, so an old file is never silently
-// discarded.
-func (s *Store) Recover() error {
+// discarded. It reports whether the store starts afresh.
+func (s *Store) Recover() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastLoad = s.now()
 	if err := s.loadLocked(); err != nil {
-		return err
+		return false, err
 	}
 	if s.isReadyLocked() {
-		return nil
+		return false, nil
 	}
 	exists, err := fileExists(s.filePath)
 	if err != nil {
-		return err
+		return false, err
 	}
+	keyringReadable := true
 	if exists {
 		suffix := ".lost"
 		for i := 1; ; i++ {
 			archiveTaken, statErr := fileExists(s.filePath + suffix)
 			if statErr != nil {
-				return statErr
+				return false, statErr
 			}
 			keyArchiveTaken, statErr := fileExists(s.keyFilePath + suffix)
 			if statErr != nil {
-				return statErr
+				return false, statErr
 			}
 			if !archiveTaken && !keyArchiveTaken {
 				break
 			}
 			suffix = fmt.Sprintf(".lost-%d", i)
 		}
-		if err := s.archiveMasterKeyLocked(suffix); err != nil {
-			return err
+		if keyringReadable, err = s.archiveMasterKeyLocked(suffix); err != nil {
+			return false, err
 		}
 		if err := os.Rename(s.filePath, s.filePath+suffix); err != nil {
-			return fmt.Errorf("secretstore: archive unrecoverable credential file: %w", err)
+			return false, fmt.Errorf("secretstore: archive unrecoverable credential file: %w", err)
 		}
 	}
 	newKey, err := randomKey()
 	if err != nil {
-		return fmt.Errorf("secretstore: generate master key: %w", err)
+		return false, fmt.Errorf("secretstore: generate master key: %w", err)
 	}
 	backend := BackendKeychain
 	fallback := false
-	if setErr := s.setInKeyring(encodeKey(newKey)); setErr != nil {
+	// A keyring that can not be read may still hold the key of the archived
+	// file, so nothing is written over it.
+	if !keyringReadable || s.setInKeyring(encodeKey(newKey)) != nil {
 		if keyErr := writeKeyFile(s.keyFilePath, newKey); keyErr != nil {
-			return keyErr
+			return false, keyErr
 		}
 		backend = BackendKeyFile
 		fallback = true
 	} else if rmErr := removeKeyFile(s.keyFilePath); rmErr != nil {
-		return rmErr
+		return false, rmErr
 	}
 	s.key = newKey
 	s.dead = nil
@@ -624,45 +633,47 @@ func (s *Store) Recover() error {
 		State:    StateReady,
 		Ready:    true,
 	}
-	return nil
+	return true, nil
 }
 
 // archiveMasterKeyLocked preserves every old master key that is still
-// available under a name paired with the archived credential file suffix.
-func (s *Store) archiveMasterKeyLocked(suffix string) error {
-	var oldKey []byte
-	if encoded, getErr := s.getFromKeyring(); getErr == nil && strings.TrimSpace(encoded) != "" {
-		if decoded, decodeErr := decodeKey(encoded); decodeErr == nil {
-			oldKey = decoded
-			if err := s.setInKeyringFor(s.account+suffix, encodeKey(oldKey)); err != nil {
-				return fmt.Errorf("secretstore: archive master key in keyring: %w", err)
+// available under a name paired with the archived credential file suffix. It
+// reports whether the keyring could be read.
+func (s *Store) archiveMasterKeyLocked(suffix string) (bool, error) {
+	encoded, err := s.getFromKeyring()
+	readable := err == nil || errors.Is(err, keyring.ErrNotFound) || errors.Is(err, ErrNotFound)
+	if err == nil {
+		if old, decodeErr := decodeKey(encoded); decodeErr == nil {
+			if err := s.archiveKeyLocked(old, suffix); err != nil {
+				return readable, err
 			}
 		}
 	}
-	keyFileExists, err := fileExists(s.keyFilePath)
+	raw, err := os.ReadFile(s.keyFilePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return readable, nil
+	}
 	if err != nil {
-		return fmt.Errorf("secretstore: stat master key file for archive: %w", err)
+		return readable, fmt.Errorf("secretstore: read master key file for archive: %w", err)
 	}
-	if keyFileExists {
-		raw, readErr := os.ReadFile(s.keyFilePath)
-		if readErr != nil {
-			return fmt.Errorf("secretstore: read master key file for archive: %w", readErr)
-		}
-		if err := atomicWriteFile(s.keyFilePath+suffix, raw, 0o600); err != nil {
-			return fmt.Errorf("secretstore: archive master key file: %w", err)
-		}
-		if len(oldKey) == 0 {
-			if decoded, decodeErr := decodeKey(string(raw)); decodeErr == nil {
-				oldKey = decoded
-			}
-		}
+	if err := atomicWriteFile(s.keyFilePath+suffix, raw, 0o600); err != nil {
+		return readable, fmt.Errorf("secretstore: archive master key file: %w", err)
 	}
-	if len(oldKey) == 0 && len(s.key) > 0 {
-		if err := s.setInKeyringFor(s.account+suffix, encodeKey(s.key)); err == nil {
-			oldKey = s.key
-		}
+	return readable, nil
+}
+
+// archiveKeyLocked keeps an old keyring key under another account.
+func (s *Store) archiveKeyLocked(key []byte, suffix string) error {
+	if err := s.setInKeyringFor(s.account+suffix, encodeKey(key)); err != nil {
+		return fmt.Errorf("secretstore: archive master key in keyring: %w", err)
 	}
 	return nil
+}
+
+// keyFingerprint names a key without giving it away.
+func keyFingerprint(key []byte) string {
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:4])
 }
 
 func (s *Store) isReadyLocked() bool {

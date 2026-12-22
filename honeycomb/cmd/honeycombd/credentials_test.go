@@ -956,3 +956,50 @@ func TestNewWorkBeeBrokerUsesSelectedPlanForRuns(t *testing.T) {
 		t.Errorf("request body = %s, want the selected WorkBee model", first.Body)
 	}
 }
+
+// TestStoreThatReturnsDuringAnEditKeepsTheOtherCredentials enters one credential
+// at the moment the keyring answers again: the others were never in memory, and
+// must be there afterwards.
+func TestStoreThatReturnsDuringAnEditKeepsTheOtherCredentials(t *testing.T) {
+	dir := t.TempDir()
+	kr := newCredentialFakeKeyring()
+	store := openCredentialStore(t, dir, kr)
+	state := legacyState()
+	for _, plan := range state.Subscriptions {
+		raw, _ := encodePlanSecret(plan)
+		if err := store.Set(planSecretID(plan.ID), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Set(botDiscordSecretID, legacyDiscord); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacySettings(t, dir, sanitizeSettingsState(state))
+
+	kr.setUnavailable(true)
+	opts := credentialStoreOptions(kr)
+	opts.RetryInterval = time.Hour
+	locked, err := secretstore.Open(dir, *opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(locked))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kr.setUnavailable(false)
+	if err := settings.Update(func(state *settingsState) error {
+		state.Subscriptions[0].APIKey = reenteredAPIKey
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	plans := settings.Subscriptions()
+	if plans[0].credential() != reenteredAPIKey || plans[1].credential() != legacyAccessToken {
+		t.Errorf("credentials = %q and %q, want the new one and the kept one", plans[0].credential(), plans[1].credential())
+	}
+	if got := settings.Bot().Discord.Token; got != legacyDiscord {
+		t.Errorf("bot token = %q, want the kept one", got)
+	}
+	assertNoPlaintextUnder(t, dir, reenteredAPIKey, legacyAccessToken, legacyDiscord)
+}
