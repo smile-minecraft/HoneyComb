@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -23,12 +21,8 @@ const (
 	AgentAuto = "auto"
 )
 
-// workspacesDirName is the directory of the data directory that holds the
-// working copy of every session.
-const workspacesDirName = "workspaces"
-
 // codeRefused answers a call that is valid and cannot be done right now: the
-// agent is busy, the changes moved on, or the project conflicts with them.
+// agent is not working, or does not wait for this answer.
 const codeRefused = -32010
 
 // agentPreference is the order AgentAuto looks for an agent in. An agent that
@@ -41,14 +35,9 @@ func (d *Daemon) openAgentSessions() error {
 	if d.cfg.DefaultAgent == AgentNone {
 		return nil
 	}
-	workspaces, err := sessionworkspace.NewManager(filepath.Join(d.cfg.DataDir, workspacesDirName))
-	if err != nil {
-		return fmt.Errorf("honeycombd: %w", err)
-	}
-	d.agents, err = agentsession.New(agentsession.Config{
-		Store:      agentStore{d: d},
-		Workspaces: workspaces,
-		AgentFor:   d.agentFor,
+	agents, err := agentsession.New(agentsession.Config{
+		Store:    agentStore{d: d},
+		AgentFor: d.agentFor,
 		Publish: func(topic agentsession.Topic, sessionID string) {
 			d.publish(string(topic), map[string]string{"sessionId": sessionID})
 		},
@@ -57,6 +46,7 @@ func (d *Daemon) openAgentSessions() error {
 	if err != nil {
 		return fmt.Errorf("honeycombd: %w", err)
 	}
+	d.agents = agents
 	return nil
 }
 
@@ -172,18 +162,15 @@ func (s agentStore) add(in client.SessionSend) error {
 }
 
 // registerAgentMethods installs the methods of the live agents. What an agent
-// does can be read by a paired device; steering it and deciding about its
-// changes stays on the trusted local socket.
+// does can be read by a paired device; steering it stays on the trusted local
+// socket.
 func (d *Daemon) registerAgentMethods() error {
 	reads := map[string]gateway.RPCHandlerFunc{
-		client.MethodSessionState:   d.handleSessionState,
-		client.MethodSessionChanges: d.handleSessionChanges,
+		client.MethodSessionState: d.handleSessionState,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionCancel:            d.handleSessionCancel,
 		client.MethodSessionPermissionRespond: d.handleSessionPermissionRespond,
-		client.MethodSessionChangesApply:      d.handleSessionChangesApply,
-		client.MethodSessionChangesDiscard:    d.handleSessionChangesDiscard,
 	}
 	for name, handler := range reads {
 		if err := d.remote.RegisterMethod(name, handler); err != nil {
@@ -204,7 +191,6 @@ type agentParams struct {
 	SessionID    string `json:"sessionId"`
 	PermissionID string `json:"permissionId"`
 	ChoiceID     string `json:"choiceId"`
-	Digest       string `json:"digest"`
 }
 
 // agentCall decodes the params of one call and finds the manager.
@@ -229,13 +215,8 @@ func agentError(err error) error {
 		return nil
 	case errors.Is(err, agentsession.ErrUnknownSession):
 		return notFound("%v", err)
-	case errors.Is(err, agentsession.ErrBusy), errors.Is(err, agentsession.ErrNoTurn),
-		errors.Is(err, agentsession.ErrUnknownPermission), errors.Is(err, agentsession.ErrClosed),
-		errors.Is(err, sessionworkspace.ErrStale), errors.Is(err, sessionworkspace.ErrConflict),
-		errors.Is(err, sessionworkspace.ErrNoChanges), errors.Is(err, sessionworkspace.ErrNotFound),
-		errors.Is(err, sessionworkspace.ErrNestedRepository), errors.Is(err, sessionworkspace.ErrOutsideCheckout),
-		errors.Is(err, sessionworkspace.ErrGitMissing), errors.Is(err, sessionworkspace.ErrNotRepository),
-		errors.Is(err, sessionworkspace.ErrNoCommits):
+	case errors.Is(err, agentsession.ErrNoTurn), errors.Is(err, agentsession.ErrUnknownPermission),
+		errors.Is(err, agentsession.ErrClosed):
 		return &gateway.RPCError{Code: codeRefused, Message: err.Error()}
 	}
 	return internalError(err)
@@ -272,46 +253,6 @@ func (d *Daemon) handleSessionPermissionRespond(_ context.Context, params json.R
 		return nil, err
 	}
 	return agentOK, agentError(agents.Respond(p.SessionID, p.PermissionID, p.ChoiceID))
-}
-
-// handleSessionChanges answers session.changes.
-func (d *Daemon) handleSessionChanges(ctx context.Context, params json.RawMessage) (any, error) {
-	p, agents, err := d.agentCall(params)
-	if err != nil {
-		return nil, err
-	}
-	changes, err := agents.Changes(ctx, p.SessionID)
-	if err != nil {
-		return nil, agentError(err)
-	}
-	out := client.SessionChanges{
-		SessionID: p.SessionID, Digest: changes.Digest, Diff: changes.Diff, Truncated: changes.Truncated,
-		Files: make([]client.SessionFileChange, 0, len(changes.Files)),
-	}
-	for _, file := range changes.Files {
-		out.Files = append(out.Files, client.SessionFileChange{
-			Path: file.Path, Status: string(file.Status), Additions: file.Additions, Deletions: file.Deletions, Binary: file.Binary,
-		})
-	}
-	return out, nil
-}
-
-// handleSessionChangesApply answers session.changes.apply.
-func (d *Daemon) handleSessionChangesApply(ctx context.Context, params json.RawMessage) (any, error) {
-	p, agents, err := d.agentCall(params)
-	if err != nil {
-		return nil, err
-	}
-	return agentOK, agentError(agents.Apply(ctx, p.SessionID, p.Digest))
-}
-
-// handleSessionChangesDiscard answers session.changes.discard.
-func (d *Daemon) handleSessionChangesDiscard(ctx context.Context, params json.RawMessage) (any, error) {
-	p, agents, err := d.agentCall(params)
-	if err != nil {
-		return nil, err
-	}
-	return agentOK, agentError(agents.Discard(ctx, p.SessionID, p.Digest))
 }
 
 // checkSessionAgent refuses a session for an agent nobody declared.

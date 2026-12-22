@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,8 +13,6 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -54,7 +50,7 @@ func declareTestAgent(t *testing.T, d *Daemon) {
 	}
 }
 
-func gitProject(t *testing.T, name string) string {
+func projectFolder(t *testing.T, name string) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), name)
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -63,16 +59,6 @@ func gitProject(t *testing.T, name string) string {
 	if err := os.WriteFile(filepath.Join(root, "roses.txt"), []byte("red\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"init", "--quiet"}, {"add", "-A"},
-		{"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "first"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 	return root
 }
 
@@ -80,7 +66,7 @@ func startAgentDaemon(t *testing.T) *agentDaemon {
 	t.Helper()
 	d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, useTestAgent(t))}
 	declareTestAgent(t, d.daemon)
-	d.root = gitProject(t, "garden")
+	d.root = projectFolder(t, "garden")
 	d.call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": d.root}, &d.project)
 	return d
 }
@@ -116,10 +102,9 @@ func (d *agentDaemon) rest(id string) agentsession.State {
 	}
 }
 
-// TestAMessageBecomesAnApprovedChange is the main line of the product: a user
-// writes to a session, a real agent process edits, and the project changes when
-// the user approves and not before.
-func TestAMessageBecomesAnApprovedChange(t *testing.T) {
+// TestAMessageBecomesAChange is the main line of the product: a user writes to a
+// session, and a real agent process answers and edits the project.
+func TestAMessageBecomesAChange(t *testing.T) {
 	d := startAgentDaemon(t)
 	var session client.Session
 	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Roses"}, &session)
@@ -136,23 +121,8 @@ func TestAMessageBecomesAnApprovedChange(t *testing.T) {
 		t.Fatalf("transcript = %+v", messages)
 	}
 	roses := filepath.Join(d.root, "roses.txt")
-	if raw, _ := os.ReadFile(roses); string(raw) != "red\n" {
-		t.Fatalf("the project changed without an approval: %q", raw)
-	}
-	var changes client.SessionChanges
-	d.call(client.MethodSessionChanges, map[string]string{"sessionId": session.ID}, &changes)
-	if len(changes.Files) != 1 || changes.Files[0] != (client.SessionFileChange{Path: "roses.txt", Status: "modified", Additions: 1, Deletions: 1}) ||
-		!strings.Contains(changes.Diff, "+white") {
-		t.Fatalf("changes = %+v", changes)
-	}
-
-	err := d.try(client.MethodSessionChangesApply, map[string]string{"sessionId": session.ID, "digest": "old"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "different from the ones that were reviewed") {
-		t.Errorf("approving something else = %v", err)
-	}
-	d.call(client.MethodSessionChangesApply, map[string]string{"sessionId": session.ID, "digest": changes.Digest}, nil)
 	if raw, _ := os.ReadFile(roses); string(raw) != "white\n" {
-		t.Errorf("project after the approval = %q", raw)
+		t.Errorf("project after the turn = %q", raw)
 	}
 
 	topics := map[string]int{}
@@ -163,7 +133,7 @@ func TestAMessageBecomesAnApprovedChange(t *testing.T) {
 	for _, event := range events {
 		topics[event.Type]++
 	}
-	for _, topic := range []string{"session.updated", "session.changes", "session.message"} {
+	for _, topic := range []string{"session.updated", "session.message"} {
 		if topics[topic] == 0 {
 			t.Errorf("no %s event: %v", topic, topics)
 		}
@@ -226,10 +196,7 @@ func TestAgentCallsThatCannotWork(t *testing.T) {
 
 func TestSteeringAnAgentStaysOnTheLocalSocket(t *testing.T) {
 	d := startAgentDaemon(t)
-	for _, method := range []string{
-		client.MethodSessionCancel, client.MethodSessionPermissionRespond,
-		client.MethodSessionChangesApply, client.MethodSessionChangesDiscard,
-	} {
+	for _, method := range []string{client.MethodSessionCancel, client.MethodSessionPermissionRespond} {
 		if err := d.daemon.local.RegisterMethod(method, d.daemon.handleHealth); err == nil {
 			t.Errorf("%s is missing on the local socket", method)
 		}
@@ -270,7 +237,7 @@ func TestDefaultAgentIsTheFirstInstalledOne(t *testing.T) {
 
 func TestTwoFoldersOfTheSameNameAreTwoProjects(t *testing.T) {
 	d := startAgentDaemon(t)
-	other := gitProject(t, "garden")
+	other := projectFolder(t, "garden")
 	var second, again engine.Project
 	d.call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": other}, &second)
 	if second.ID == d.project.ID || second.RootPath != other {
@@ -284,27 +251,5 @@ func TestTwoFoldersOfTheSameNameAreTwoProjects(t *testing.T) {
 	d.call(client.MethodProjectList, nil, &projects)
 	if len(projects) != 2 {
 		t.Errorf("projects = %+v", projects)
-	}
-}
-
-// TestRefusalsKeepTheirReason pins that a refusal the user can act on reaches
-// them as one, not as an internal error.
-func TestRefusalsKeepTheirReason(t *testing.T) {
-	for _, reason := range []error{
-		sessionworkspace.ErrStale,
-		sessionworkspace.ErrConflict,
-		sessionworkspace.ErrNoChanges,
-		sessionworkspace.ErrNotFound,
-		sessionworkspace.ErrNestedRepository,
-		sessionworkspace.ErrOutsideCheckout,
-		sessionworkspace.ErrGitMissing,
-		sessionworkspace.ErrNotRepository,
-		sessionworkspace.ErrNoCommits,
-	} {
-		err := fmt.Errorf("%w: docs/guide.md", reason)
-		var answer *gateway.RPCError
-		if !errors.As(agentError(err), &answer) || answer.Code != codeRefused || answer.Message != err.Error() {
-			t.Errorf("agentError(%v) = %v, want a refusal with its reason", err, agentError(err))
-		}
 	}
 }

@@ -606,8 +606,8 @@ func (d *Daemon) Close(ctx context.Context) error {
 		}
 	}
 
-	// The agents write into the project copies and the transcript, so they stop
-	// before anything they report to.
+	// The agents write into the transcript, so they stop before anything they
+	// report to.
 	if d.agents != nil {
 		record(d.agents.Close(ctx))
 	}
