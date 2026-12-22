@@ -236,6 +236,7 @@ type AgentStreamEvent struct {
 	Title       string               `json:"title,omitempty"`
 	Text        string               `json:"text,omitempty"`
 	ToolName    string               `json:"toolName,omitempty"`
+	ToolCallID  string               `json:"toolCallId,omitempty"`
 	ToolInput   json.RawMessage      `json:"toolInput,omitempty"`
 	ToolOutput  string               `json:"toolOutput,omitempty"`
 	FilePath    string               `json:"filePath,omitempty"`

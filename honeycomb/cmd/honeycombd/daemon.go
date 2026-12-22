@@ -178,17 +178,22 @@ type Daemon struct {
 	bridgeCancel context.CancelFunc
 	errs         chan error
 
-	mu         sync.Mutex
-	started    bool
-	closed     bool
-	ownsSocket bool
-	startedAt  time.Time
-	badge      protocol.NotificationBadgeState
+	mu        sync.Mutex
+	started   bool
+	closed    bool
+	startedAt time.Time
+	badge     protocol.NotificationBadgeState
+
+	// lock is the hold this daemon took on its data directory in New and gives up
+	// in Close, so a second daemon in the same directory is refused before it
+	// opens the settings, the database or the plugin root.
+	lock *dataDirLock
 }
 
-// New validates cfg and builds a daemon that is not serving yet. It creates the
-// data directory, loads the persisted settings, and wires the gateway, the PTY
-// manager and the plugin host; the runtime itself opens in Start.
+// New validates cfg, claims its data directory and builds a daemon that is not
+// serving yet. One data directory belongs to one daemon, so the lock is taken
+// before anything inside it is read or written; the runtime itself opens in
+// Start.
 func New(cfg Config) (*Daemon, error) {
 	normalized, err := cfg.normalized()
 	if err != nil {
@@ -197,6 +202,23 @@ func New(cfg Config) (*Daemon, error) {
 	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
+	lock, err := acquireDataDirLock(normalized.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	d, err := buildDaemon(normalized, lock)
+	if err != nil {
+		if releaseErr := lock.release(); releaseErr != nil {
+			return nil, errors.Join(err, releaseErr)
+		}
+		return nil, err
+	}
+	return d, nil
+}
+
+// buildDaemon loads the persisted state of a claimed data directory, creates
+// what is missing, and wires the gateway, the PTY manager and the plugin host.
+func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), normalized.Now)
 	if err != nil {
 		return nil, err
@@ -233,6 +255,7 @@ func New(cfg Config) (*Daemon, error) {
 		log:     normalized.Log,
 		errs:    make(chan error, 8),
 		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
+		lock:    lock,
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does
@@ -450,7 +473,6 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	d.mu.Lock()
 	d.localLn = localLn
-	d.ownsSocket = true
 	d.mu.Unlock()
 	d.localHTTP = d.httpServer(d.local.Handler())
 	go d.serve("local", d.localHTTP, localLn)
@@ -549,8 +571,8 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 	d.closed = true
 	d.started = false
-	ownsSocket := d.ownsSocket
-	d.ownsSocket = false
+	lock := d.lock
+	d.lock = nil
 	rt, bots, bridgeCancel := d.rt, d.bots, d.bridgeCancel
 	d.rt = nil
 	d.startedAt = time.Time{}
@@ -595,13 +617,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if d.genuiRouter != nil {
 		record(d.genuiRouter.Close(ctx))
 	}
-	if ownsSocket {
-		if path := d.cfg.SocketPath; path != "" {
-			if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-				_ = os.Remove(path)
-			}
-		}
-	}
+	// The data directory is the last thing the daemon gives up: everything that
+	// could still write inside it has stopped by here.
+	record(lock.release())
 	return firstErr
 }
 
