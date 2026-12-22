@@ -111,7 +111,8 @@ func (h HealthStatus) Healthy() bool {
 type ReadAck struct {
 	// IDs names the notification ids that were read.
 	IDs []string `json:"ids,omitempty"`
-	// Count is how many notifications were read.
+	// Count is how many of the newest unread notifications were read, for a
+	// client that knows no ids. It is ignored next to IDs.
 	Count int64 `json:"count,omitempty"`
 	// ProjectID restricts the ack to one project.
 	ProjectID string `json:"projectId,omitempty"`

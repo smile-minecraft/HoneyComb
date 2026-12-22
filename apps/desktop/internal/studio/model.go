@@ -66,6 +66,8 @@ type Model struct {
 	post func(func())
 	// run is the live agent of the open session and the changes it left.
 	run sessionRunState
+	// attention is what the window told the user outside of itself.
+	attention attentionState
 	// pickFolder opens the native folder dialog; nil in a headless window.
 	pickFolder func() (string, error)
 	// pickingFolder reports whether that dialog is open.
@@ -244,6 +246,7 @@ func (m *Model) act(action func() error) {
 	if m.shell.Themes().Active().ID != theme {
 		m.syncThemeToDaemon()
 	}
+	m.attend()
 	m.refresh()
 }
 

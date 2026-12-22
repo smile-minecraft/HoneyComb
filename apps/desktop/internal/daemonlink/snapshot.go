@@ -24,6 +24,10 @@ type Snapshot struct {
 	Missing       []string
 }
 
+// allNotifications is as many as the daemon keeps. The window lists all of
+// them, so that everything it counts as unread can be read.
+const allNotifications = 500
+
 // Load reads every Studio read model. Health and the work list are required;
 // any other read model an older daemon does not serve is recorded in Missing.
 func (l *Link) Load(ctx context.Context) (Snapshot, error) {
@@ -52,16 +56,16 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 	}
 	for _, step := range []struct {
 		name, method string
-		out          any
+		params, out  any
 	}{
-		{"sessions", MethodSessionList, &snap.Sessions},
-		{"bots", MethodBotList, &snap.Bots},
-		{"notifications", MethodNotificationsList, &snap.Notifications},
-		{"badge", MethodBadgeState, &snap.Badge},
-		{"plugins", MethodPluginContributions, &snap.Plugins},
-		{"theme", MethodThemeGet, &snap.Theme},
+		{"sessions", MethodSessionList, nil, &snap.Sessions},
+		{"bots", MethodBotList, nil, &snap.Bots},
+		{"notifications", MethodNotificationsList, map[string]int{"limit": allNotifications}, &snap.Notifications},
+		{"badge", MethodBadgeState, nil, &snap.Badge},
+		{"plugins", MethodPluginContributions, nil, &snap.Plugins},
+		{"theme", MethodThemeGet, nil, &snap.Theme},
 	} {
-		if err := optional(step.name, step.method, nil, step.out); err != nil {
+		if err := optional(step.name, step.method, step.params, step.out); err != nil {
 			return snap, err
 		}
 	}

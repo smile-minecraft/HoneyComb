@@ -181,16 +181,18 @@ func writeTestSettings(t *testing.T, dir string, state settingsState) {
 	if err := os.WriteFile(filepath.Join(dir, settingsFileName), raw, 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
-	if state.Badge == nil {
-		return
-	}
-	// What is unread is listed, as in every directory a daemon wrote.
+}
+
+// writeTestNotifications leaves unread notifications behind, as an earlier
+// daemon would.
+func writeTestNotifications(t *testing.T, dir string, unread ...client.NotificationPush) {
+	t.Helper()
 	feed, err := loadNotifications(filepath.Join(dir, notificationsFileName), time.Now)
 	if err != nil {
 		t.Fatalf("loadNotifications() error = %v", err)
 	}
-	for i := int64(0); i < state.Badge.TotalUnread; i++ {
-		if _, err := feed.Push(client.NotificationPush{Title: "Unread"}); err != nil {
+	for _, in := range unread {
+		if _, err := feed.Push(in); err != nil {
 			t.Fatalf("Push() error = %v", err)
 		}
 	}
@@ -201,14 +203,9 @@ func writeTestSettings(t *testing.T, dir string, state settingsState) {
 func TestDaemonServesTheDesktopControlPlaneOverAUnixSocket(t *testing.T) {
 	ctx := testContext(t)
 	dir := t.TempDir()
-	writeTestSettings(t, dir, settingsState{
-		Theme: DefaultThemeID,
-		Badge: &protocol.NotificationBadgeState{
-			TotalUnread: 4,
-			ByDomain:    map[string]int64{"work": 3, "life": 1},
-			UpdatedAt:   testTime,
-		},
-	})
+	writeTestNotifications(t, dir,
+		client.NotificationPush{Title: "One", Domain: "work"}, client.NotificationPush{Title: "Two", Domain: "work"},
+		client.NotificationPush{Title: "Three", Domain: "work"}, client.NotificationPush{Title: "Four", Domain: "life"})
 	daemon, err := New(Config{
 		DataDir:    dir,
 		SocketPath: filepath.Join(shortSocketDir(t), testSocketName),
@@ -293,15 +290,12 @@ func TestDaemonServesTheDesktopControlPlaneOverAUnixSocket(t *testing.T) {
 	}
 }
 
-// TestMarkReadPersistsAcrossRestart proves the badge projection survives a
+// TestMarkReadPersistsAcrossRestart proves an acknowledgement survives a
 // daemon restart, which is what makes the desktop badge stable.
 func TestMarkReadPersistsAcrossRestart(t *testing.T) {
 	ctx := testContext(t)
 	dir := t.TempDir()
-	writeTestSettings(t, dir, settingsState{
-		Theme: DefaultThemeID,
-		Badge: &protocol.NotificationBadgeState{TotalUnread: 2, UpdatedAt: testTime},
-	})
+	writeTestNotifications(t, dir, client.NotificationPush{Title: "One"}, client.NotificationPush{Title: "Two"})
 
 	socket := filepath.Join(shortSocketDir(t), testSocketName)
 	first, err := New(Config{DataDir: dir, SocketPath: socket})
@@ -335,10 +329,6 @@ func TestMarkReadPersistsAcrossRestart(t *testing.T) {
 	badge := second.currentBadge()
 	if badge.TotalUnread != 0 {
 		t.Fatalf("badge after restart = %+v, want no unread notification", badge)
-	}
-	stored := second.settings.Badge()
-	if stored.TotalUnread != 0 {
-		t.Fatalf("stored badge after restart = %+v, want the acknowledged state", stored)
 	}
 }
 

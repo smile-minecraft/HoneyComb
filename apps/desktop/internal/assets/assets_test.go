@@ -277,3 +277,17 @@ func normalizeGeometry(svg string) string {
 	out = colourAttrPattern.ReplaceAllString(out, `$1="X"`)
 	return strings.Join(strings.Fields(out), " ")
 }
+
+func TestWithoutEmoji(t *testing.T) {
+	bee, heart := string(rune(0x1F41D)), string([]rune{0x2764, 0xFE0F})
+	cases := map[string]string{
+		"Fix the parser  twice": "Fix the parser  twice",
+		"修好 " + bee + " 標誌":     "修好 標誌",
+		heart + bee:             "",
+	}
+	for in, want := range cases {
+		if got := WithoutEmoji(in); got != want {
+			t.Errorf("WithoutEmoji(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
