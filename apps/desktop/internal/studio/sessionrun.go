@@ -59,7 +59,7 @@ func (m *Model) loadSessionRun() {
 	m.run.loading = true
 	id, link := m.run.session, m.live.link
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.WorkTimeout)
 		defer cancel()
 		run, err := link.SessionRun(ctx, id)
 		var changes daemonlink.SessionChanges
@@ -78,7 +78,7 @@ func (m *Model) loadSessionRun() {
 				// An older daemon stores messages and runs no agent.
 				return
 			case err != nil:
-				m.run.readError = err.Error()
+				m.run.readError = sentence(err)
 			default:
 				m.run.readError = ""
 				m.applySessionRun(run, changes)
@@ -178,7 +178,7 @@ func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, ses
 	id, link := m.run.session, m.live.link
 	m.refresh()
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.WorkTimeout)
 		defer cancel()
 		err := send(ctx, link, id)
 		return func() {
@@ -188,7 +188,7 @@ func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, ses
 			m.run.deciding = false
 			m.run.confirmDiscard = false
 			if err != nil {
-				m.run.notice = err.Error()
+				m.run.notice = sentence(err)
 			}
 			m.invalidateWorkspace()
 			m.refresh()

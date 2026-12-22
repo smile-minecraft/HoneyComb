@@ -2,6 +2,7 @@ package studio
 
 import (
 	"fmt"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -130,6 +131,7 @@ func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 func (m *Model) changesBar() {
 	changes := m.run.changes
 	additions, deletions := changes.Totals()
+	nested := changes.Nested()
 	noun := "files"
 	if len(changes.Files) == 1 {
 		noun = "file"
@@ -155,8 +157,12 @@ func (m *Model) changesBar() {
 			discard = "Discard for good?"
 		}
 		m.runButton(discard, "signalRed", enabled, m.discardChanges)
-		m.runButton("Approve", "accentHoney", enabled, m.approveChanges)
+		m.runButton("Approve", "accentHoney", enabled && len(nested) == 0, m.approveChanges)
 	})
+	if len(nested) > 0 {
+		m.runLine("These are Git repositories of their own and cannot be approved here: "+strings.Join(nested, ", ")+
+			". Commit inside them yourself, or discard the changes.", "signalRed")
+	}
 }
 
 // changesReview lists the changed files beside the diff of the open one.
@@ -187,7 +193,7 @@ func (m *Model) changedFileRow(index int, file daemonlink.SessionFileChange, ope
 	switch file.Status {
 	case "added":
 		token = "statusSuccess"
-	case "deleted":
+	case "deleted", "nested":
 		token = "signalRed"
 	}
 	row := ui.Row().Label("Changed file "+file.Path).Style(
@@ -215,6 +221,8 @@ func (m *Model) changedFileDiff(index int) {
 	if index >= len(m.run.diffs) || (m.run.diffs[index].Old == "" && m.run.diffs[index].New == "") {
 		text := "No text to compare: only the file itself or its mode changed."
 		switch {
+		case file.Nested():
+			text = "A Git repository of its own. Its files are not part of this project."
 		case file.Binary:
 			text = "Binary file. There is no text diff to show."
 		case m.run.changes.Truncated:

@@ -2,8 +2,11 @@ package daemonlink_test
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -309,5 +312,39 @@ func TestPTYProtocolAgainstAFakeGateway(t *testing.T) {
 	}
 	if err := pty.Resize(0, 10); err == nil {
 		t.Fatal("a zero-column resize was accepted")
+	}
+}
+
+// TestACallMayOutliveTheDefaultTimeout pins that a caller who grants more time
+// gets it, and one who names none is still bounded.
+func TestACallMayOutliveTheDefaultTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	t.Cleanup(server.Close)
+	hostname, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := daemonlink.Dial(app.Endpoint{Host: hostname, Port: number}, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = link.Close() })
+	if err := link.Call(context.Background(), "slow", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a call without a deadline = %v, want the timeout of the link", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := link.Call(ctx, "slow", nil, nil); err != nil {
+		t.Errorf("a call with time left = %v", err)
 	}
 }

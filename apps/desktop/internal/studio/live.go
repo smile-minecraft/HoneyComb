@@ -368,7 +368,7 @@ func (m *Model) loadActiveSession() {
 				return
 			}
 			if err != nil {
-				m.status.Set("Could not load the session: " + err.Error())
+				m.status.Set("Could not load the session: " + reason(err))
 				return
 			}
 			conversation := m.shell.Stage().Conversation()
@@ -434,7 +434,7 @@ func (m *Model) postMessage(sessionID, text string) {
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
-				m.status.Set("Message not sent: " + err.Error())
+				m.status.Set("Message not sent: " + reason(err))
 				m.refresh()
 				return
 			}
@@ -530,7 +530,7 @@ func (m *Model) startLive(c *ui.Context) {
 // applyEvents applies one coalesced batch of daemon events on the main thread.
 func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, err error) {
 	if err != nil {
-		m.status.Set("honeycombd update failed: " + err.Error())
+		m.status.Set("Could not refresh the window: " + reason(err))
 		return
 	}
 	m.live.mu.Lock()

@@ -339,9 +339,29 @@ func TestRefusedApprovalSaysWhyAndShowsTheNewChanges(t *testing.T) {
 	stub.set(daemonlink.SessionRun{}, next)
 	click(t, tt, "Approve")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.run.changes.Digest == "digest-2" }, "the new changes are read")
-	if !tt.HasText("1 file changed") || !tt.HasText("the changes moved on since you looked") {
+	if !tt.HasText("1 file changed") || !tt.HasText("The changes moved on since you looked") {
 		t.Errorf("window hides the refusal or the new changes: %q", tt.Texts())
 	}
+}
+
+func TestNestedRepositoriesCanOnlyBeDiscarded(t *testing.T) {
+	stub := &agentStub{}
+	changes := reviewChanges()
+	changes.Files = append(changes.Files, daemonlink.SessionFileChange{Path: "vendor/lib", Status: "nested"})
+	stub.set(daemonlink.SessionRun{}, changes)
+	model, tt, _ := openAgentWindow(t, stub)
+	if !tt.HasText("These are Git repositories of their own and cannot be approved here: vendor/lib. Commit inside them yourself, or discard the changes.") {
+		t.Fatalf("the window does not say why approving is off: %q", tt.Texts())
+	}
+	click(t, tt, "Approve")
+	tt.Frame()
+	if model.run.deciding || stub.called("apply digest-1") {
+		t.Error("a change the daemon refuses was sent for approval")
+	}
+	click(t, tt, "Discard")
+	tt.Frame()
+	click(t, tt, "Discard for good?")
+	waitUntil(t, tt, 5*time.Second, func() bool { return stub.called("discard digest-1") }, "the changes were dropped")
 }
 
 func TestStateEventsNeverReloadTheWholeWindow(t *testing.T) {

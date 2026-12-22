@@ -64,7 +64,7 @@ func (m *Model) addProject() {
 		return func() {
 			m.pickingFolder = false
 			if err != nil {
-				m.status.Set("Could not add the project: " + err.Error())
+				m.status.Set("Could not add the project: " + reason(err))
 				m.refresh()
 				return
 			}
@@ -136,7 +136,7 @@ func (m *Model) createSessionWith(text string) {
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
-				m.status.Set("Could not start the session: " + err.Error())
+				m.status.Set("Could not start the session: " + reason(err))
 				m.refresh()
 				return
 			}

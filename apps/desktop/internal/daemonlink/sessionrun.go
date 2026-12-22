@@ -91,6 +91,10 @@ type SessionFileChange struct {
 	Binary    bool   `json:"binary,omitempty"`
 }
 
+// Nested reports a submodule or a repository inside the project. Its content
+// belongs to that repository, so the daemon never applies it.
+func (c SessionFileChange) Nested() bool { return c.Status == "nested" }
+
 // SessionChanges is the answer of session.changes: what the agent changed in
 // its working copy and the project has not received yet.
 type SessionChanges struct {
@@ -101,6 +105,17 @@ type SessionChanges struct {
 	Files     []SessionFileChange `json:"files"`
 	Diff      string              `json:"diff,omitempty"`
 	Truncated bool                `json:"truncated,omitempty"`
+}
+
+// Nested lists the changes that keep the rest from being applied.
+func (c SessionChanges) Nested() []string {
+	var paths []string
+	for _, file := range c.Files {
+		if file.Nested() {
+			paths = append(paths, file.Path)
+		}
+	}
+	return paths
 }
 
 // Totals sums the added and removed lines.
