@@ -35,7 +35,7 @@ func (m *Model) updatesSection() {
 		ui.Dynamic(func() {
 			m.read()
 			if !host.Enabled() {
-				ui.Text("HoneyComb Studio " + host.Version).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+				ui.Text("HoneyComb Studio "+host.Version).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("This copy does not update itself. Get a new version where you got this one.")
 				return
 			}

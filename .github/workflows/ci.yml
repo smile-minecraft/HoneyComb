@@ -165,12 +165,12 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --verify --deep --strict --verbose=2 "$dmg"
           for helper in honeycombd hc hivework workbee; do
-            test -x "$app/Contents/MacOS/$helper"
+            test -x "$app/Contents/Resources/bin/$helper"
           done
-          "$app/Contents/MacOS/honeycombd" --version | grep -Fq -- "$version"
-          "$app/Contents/MacOS/hc" version | grep -Fq -- "$version"
-          "$app/Contents/MacOS/hivework" --version | grep -Fq -- "$version"
-          "$app/Contents/MacOS/workbee" version | grep -Fq -- "$version"
+          "$app/Contents/Resources/bin/honeycombd" --version | grep -Fq -- "$version"
+          "$app/Contents/Resources/bin/hc" version | grep -Fq -- "$version"
+          "$app/Contents/Resources/bin/hivework" --version | grep -Fq -- "$version"
+          "$app/Contents/Resources/bin/workbee" version | grep -Fq -- "$version"
 
   host-smoke:
     name: Host smoke (${{ matrix.os }}, release CLIs)
