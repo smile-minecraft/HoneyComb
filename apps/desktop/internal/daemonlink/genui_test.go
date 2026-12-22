@@ -706,3 +706,22 @@ func TestSubscribeStreamOnCursorResetRunsOnStreamGoroutine(t *testing.T) {
 		t.Fatalf("OnCursorReset never finished")
 	}
 }
+
+// TestSubscribeStreamPassesOnMissingEvents checks the notice about events the
+// daemon no longer holds: it carries the cursor it answers, reaches the host all
+// the same, and leaves the cursor alone.
+func TestSubscribeStreamPassesOnMissingEvents(t *testing.T) {
+	gateway := newFakeGateway(t, []map[string]any{
+		eventOf(5, "boot-a", protocol.EventLogTruncatedType),
+		eventOf(5, "boot-a", "work.changed"),
+		eventOf(9, "boot-a", "work.changed"),
+	})
+	link := gateway.link(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	events := collect(t, link.SubscribeStream(ctx, daemonlink.StreamOptions{AfterSeq: 5}), 2)
+	if events[0].Type != protocol.EventLogTruncatedType || events[1].Seq != 9 {
+		t.Fatalf("events = %+v, want the notice and then event 9", events)
+	}
+}

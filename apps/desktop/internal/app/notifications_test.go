@@ -1,7 +1,11 @@
 package app
 
 import (
+	"reflect"
 	"testing"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // notificationFixture builds a centre seeded with the daemon badge state.
@@ -204,5 +208,44 @@ func TestNotificationDrawerTogglesAndKeepsTimestamps(t *testing.T) {
 	state, _ := centre.BadgeState()
 	if !state.UpdatedAt.Equal(fixedClock().UTC()) {
 		t.Fatalf("UpdatedAt = %v, want %v", state.UpdatedAt, fixedClock().UTC())
+	}
+}
+
+// TestSyncKeepsWhatWasReadHere proves a count from before the daemon heard of
+// an acknowledgement neither brings the entry back nor marks another one.
+func TestSyncKeepsWhatWasReadHere(t *testing.T) {
+	at := fixedClock()
+	items := []Notification{
+		{ID: "old", Title: "Old", Severity: SeverityInfo, CreatedAt: at},
+		{ID: "older-unread", Title: "Waiting", Severity: SeverityInfo, CreatedAt: at.Add(time.Minute)},
+		{ID: "newest", Title: "Done", Severity: SeverityInfo, CreatedAt: at.Add(2 * time.Minute)},
+	}
+	centre := NewNotificationCenter(fixedClock)
+	sync := func(unread int64) {
+		t.Helper()
+		if err := centre.Sync(items, protocol.NotificationBadgeState{TotalUnread: unread, UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unread := func() []string {
+		var ids []string
+		for _, item := range centre.UnreadItems() {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+	sync(2)
+	if _, err := centre.Ack("older-unread"); err != nil {
+		t.Fatal(err)
+	}
+	for _, count := range []int64{2, 1} {
+		sync(count)
+		if got := unread(); !reflect.DeepEqual(got, []string{"newest"}) {
+			t.Errorf("unread after a count of %d = %v, want only the newest", count, got)
+		}
+	}
+	sync(0)
+	if got := unread(); got != nil {
+		t.Errorf("unread = %v, want none", got)
 	}
 }
