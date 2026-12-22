@@ -714,6 +714,9 @@ func acceptanceCheckRestartGolden(t *testing.T, snapshot protocol.GenUISnapshot)
 	if err != nil {
 		t.Fatalf("read the shared restart snapshot %s: %v\nthe restarted daemon serves:\n%s", acceptanceRestartGoldenPath, err, got)
 	}
+	// A checkout without line-ending conversion may hand the fixture over with
+	// CRLF line endings; the snapshot itself is the same JSON either way.
+	want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 	if !bytes.Equal(got, want) {
 		t.Fatalf("the restarted snapshot differs from %s; regenerate it with -update\nthe restarted daemon serves:\n%s", acceptanceRestartGoldenPath, got)
 	}
