@@ -63,7 +63,7 @@ cd apps/mobile/cmd/honeycomb-companion
 mygo doctor                          # checks Xcode, the Android SDK, NDK and JDK
 mygo dev -platform ios               # booted iOS simulator
 mygo dev -platform android           # device or emulator that adb reaches
-mygo build -platform ios/simulator   # dist/ios-simulator/HoneyComb.app
+mygo build -platform ios/simulator   # build/ios-simulator/HoneyComb.app
 mygo build -platform ios             # signed .ipa (needs ios.team and a profile)
 mygo build -platform android         # .apk and .aab (debug key unless android.keystore)
 ```
@@ -116,17 +116,24 @@ Verified in this repository, on every run of `go test ./apps/mobile/...`:
   the broker refusing a replayed code, a revoked device and every method that is
   not on the paired-device allow-list.
 
+Verified by hand on the iOS Simulator (iPhone 17, iOS 27.2) against a real
+`honeycombd` behind a local HTTPS proxy, with a scripted ACP agent:
+
+- Pairing with a typed code, the credential kept in the simulator's Keychain
+  and used again after the app was relaunched.
+- Reading a session and its live draft, answering a question both ways, and
+  stopping a turn.
+- Reconnecting by itself after `honeycombd` was restarted.
+- The header under the status bar and the camera cutout, the tab bar above the
+  home indicator, and the pairing sheet with the on-screen keyboard up.
+
 Not verified here:
 
-- No run on an iOS simulator, an Android emulator or a physical device. The
-  app builds for the iOS simulator with `mygo build -platform ios/simulator`;
-  phones need Xcode or the Android SDK and NDK, which this repository's checks
-  do not use. Safe areas, the
-  software keyboard over the pairing sheet, gestures with real fingers and
-  platform font rendering are therefore unverified on phones.
+- No run on a physical iPhone, an Android emulator or an Android phone. No CI
+  check builds for a phone: that needs Xcode, or the Android SDK and NDK.
 - The platform secure store itself (`mygo.Secrets`) is exercised through a fake
-  in the tests: the real Keychain and Keystore only run on a device or a signed
-  desktop build.
+  in the tests. The Keychain was used in the simulator run above; the Android
+  Keystore was not.
 - A paired phone reads the GenUI decision cards but may not dispatch their
   actions; the broker refuses that method, so the app explains the refusal and
   rolls the card back.

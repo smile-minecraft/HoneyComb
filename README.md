@@ -105,7 +105,7 @@ HoneyComb sends no telemetry or usage analytics. Outbound network connections ha
 
 ## Mobile Companion (Source Preview)
 
-`apps/mobile` (`honeycomb-companion`) is a source-only preview with no App Store release, Play Store release, or prebuilt mobile installer. It has not been tested on a physical phone, iOS Simulator, or Android Emulator.
+`apps/mobile` (`honeycomb-companion`) is a source-only preview with no App Store release, Play Store release, or prebuilt mobile installer. It has been run on the iOS Simulator (iPhone 17, iOS 27.2) against a real `honeycombd`: pairing, reading a conversation, answering a question, stopping a turn, and reconnecting. It has not been tested on a physical phone or an Android Emulator.
 
 The companion pairs with a one-time code to follow live conversations, answer the questions of an agent, and stop an active turn. It reconnects to the same computer when you open it again. To connect a mobile build to your computer:
 

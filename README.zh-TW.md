@@ -105,7 +105,7 @@ HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在�
 
 ## 手機伴侶端（原始碼預覽）
 
-`apps/mobile`（`honeycomb-companion`）目前僅提供原始碼預覽，沒有上架商店、沒有預先建置的手機安裝檔，也尚未在實體手機、iOS Simulator 或 Android Emulator 上測試過。
+`apps/mobile`（`honeycomb-companion`）目前僅提供原始碼預覽，沒有上架商店、沒有預先建置的手機安裝檔，已在 iOS Simulator（iPhone 17、iOS 27.2）上搭配真的 `honeycombd` 實際跑過配對、看對話、回答詢問、停止回合與自動重連，但尚未在實體手機或 Android Emulator 上測試過。
 
 手機端以一次性配對碼連線，可以即時查看對話、回答代理的詢問，以及停止進行中的回合；重新開啟時會自動連回同一台電腦。電腦端需自行執行以下步驟：
 

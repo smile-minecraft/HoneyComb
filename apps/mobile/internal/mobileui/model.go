@@ -263,15 +263,7 @@ func (m *Model) View() {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	).Children(func() {
-		ui.DynamicOn(func() headerKey {
-			return headerKey{tab: m.tab.Get(), pal: m.pal.Get()}
-		}, func(k headerKey) {
-			mobile.TopBar(mobile.TopBarOptions{
-				Title:      tabTitle(k.tab),
-				Background: k.pal.Color(app.TokenBgRail),
-				Trailing:   m.linkView,
-			})
-		})
+		m.header()
 		m.noticeView()
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 24, 16), s.Gap(12)).Children(func() {
@@ -294,15 +286,35 @@ func (m *Model) View() {
 	m.pairingSheet()
 }
 
-// headerKey remakes the header when the tab or the theme changes.
-type headerKey struct {
-	tab int
-	pal *Palette
+// headerHeight leaves room around the 44 DIP pair button.
+const headerHeight = 56
+
+// header shows the title of the tab and the broker connection. The title
+// starts at the left edge of the content, because centred between the ends of
+// the bar it would sit beside the middle of the screen, and the connection
+// text would push it further with every state.
+func (m *Model) header() {
+	safe := ui.Current().SafeArea()
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Align(s.Center),
+		s.Padding(0, 16), s.Gap(12), s.Background(m.tok(app.TokenBgRail)),
+	).Children(func() {
+		// The bar goes on under the status bar and the camera cutout: the
+		// root of the window keeps the header itself below them.
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(s.Percent(100)),
+				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
+		}))
+		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
+			s.FontSize(20), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1),
+		)
+		m.linkView()
+	})
 }
 
 // linkView shows the broker connection status in the header.
 func (m *Model) linkView() {
-	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Padding(0, 12)).Children(func() {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color {
 			if m.link.Get().Online {
 				return m.pal.Get().Color(app.TokenStatusSuccess)
@@ -409,6 +421,6 @@ func (m *Model) sectionLabel(text string) {
 func (m *Model) emptyState(title, detail string) {
 	ui.Column().Style(s.Width(s.Fill), s.Padding(32, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
 		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
-		ui.Text(detail).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
+		ui.Text(detail).Style(s.FontSize(13), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextMuted)))
 	})
 }

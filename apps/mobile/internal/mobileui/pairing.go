@@ -202,46 +202,65 @@ func (m *Model) pairingSheet() {
 	if m.opts.Connect == nil {
 		return
 	}
-	mobile.Sheet(m.pair.open, mobile.SheetOptions{Detents: []float32{0.8}, Label: "Pairing"}, func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(4, 16, 16, 16), s.Gap(10)).Children(func() {
-			ui.Text(PairSheetTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-			ui.Text(PairSheetHelp).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
-			field := func(label, placeholder string, value *ui.Signal[string], secret bool, keyboard ui.KeyboardKind) {
-				ui.Text(label).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-				ui.TextInput(value).
-					Placeholder(placeholder).
-					Password(secret).
-					Keyboard(keyboard).
-					Capitalize(ui.CapitalizeNone).
-					Autocorrect(false).
-					Label(label+" field").
-					Style(s.Width(s.Fill), s.MinHeight(44))
-			}
-			field(PairEndpointLabel, "https://hive.example.ts.net", m.pair.endpoint, false, ui.KeyboardURL)
-			field(PairCodeLabel, "code shown by honeycombd", m.pair.code, true, ui.KeyboardDefault)
-			field(PairDeviceLabel, "My Phone", m.pair.deviceName, false, ui.KeyboardDefault)
-			ui.Show(func() bool { return m.pair.err.Get() != "" }, func() {
-				ui.Text(m.pair.err).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenSignalRed)))
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
-				ui.Button("Cancel").Label("Cancel pairing").Style(s.MinHeight(44)).OnClick(func() { m.pair.open.Set(false) })
-				ui.Box().Style(s.Grow(1))
-				ui.Button(func() string {
-					if m.pair.busy.Get() {
-						return "Pairing..."
-					}
-					return "Connect"
-				}).
-					Label(func() string {
-						if m.pair.busy.Get() {
-							return "Pairing..."
-						}
-						return "Connect to broker"
-					}).
-					Disabled(func() bool { return m.pair.busy.Get() }).
-					Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
-					OnClick(m.connect)
-			})
+	mobile.Sheet(m.pair.open, mobile.SheetOptions{Detents: []float32{0.85}, Label: "Pairing"}, func() {
+		// The fields scroll and the buttons do not: the keyboard takes about
+		// half of the sheet, and Connect has to stay in reach.
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(m.pairingFields)
+			// A press on a button would take the focus and with it the
+			// keyboard, and the button would move away under the finger.
+			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 16, 16, 16), s.Gap(8)).
+				KeepFocus().Children(m.pairingActions)
 		})
+	})
+}
+
+// pairingFields are the texts and the inputs of the pairing sheet.
+func (m *Model) pairingFields() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 16, 8, 16), s.Gap(10)).Children(func() {
+		ui.Text(PairSheetTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
+		ui.Text(PairSheetHelp).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+		field := func(label, placeholder string, value *ui.Signal[string], secret bool, keyboard ui.KeyboardKind) {
+			ui.Text(label).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			ui.TextInput(value).
+				Placeholder(placeholder).
+				Password(secret).
+				Keyboard(keyboard).
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false).
+				Label(label+" field").
+				Style(s.Width(s.Fill), s.MinHeight(44))
+		}
+		// iOS keeps a Chinese or Japanese keyboard up for a URL field. An
+		// address is ASCII, so ask for the keyboard that can type it.
+		field(PairEndpointLabel, "https://hive.example.ts.net", m.pair.endpoint, false, ui.KeyboardASCII)
+		field(PairCodeLabel, "8 digits shown by honeycombd", m.pair.code, true, ui.KeyboardNumber)
+		field(PairDeviceLabel, "My Phone", m.pair.deviceName, false, ui.KeyboardDefault)
+	})
+}
+
+// pairingActions are the last error and the buttons of the pairing sheet.
+func (m *Model) pairingActions() {
+	ui.Show(func() bool { return m.pair.err.Get() != "" }, func() {
+		ui.Text(m.pair.err).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenSignalRed)))
+	})
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Button("Cancel").Label("Cancel pairing").Style(s.MinHeight(44)).OnClick(func() { m.pair.open.Set(false) })
+		ui.Box().Style(s.Grow(1))
+		ui.Button(func() string {
+			if m.pair.busy.Get() {
+				return "Pairing..."
+			}
+			return "Connect"
+		}).
+			Label(func() string {
+				if m.pair.busy.Get() {
+					return "Pairing..."
+				}
+				return "Connect to broker"
+			}).
+			Disabled(func() bool { return m.pair.busy.Get() }).
+			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
+			OnClick(m.connect)
 	})
 }
