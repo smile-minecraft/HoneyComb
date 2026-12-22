@@ -331,6 +331,12 @@ type ServerConfig struct {
 	// RequireAuth demands a valid device token on every method except
 	// pairing.exchange. It needs a Pairing manager.
 	RequireAuth bool
+	// AllowedMethods, when not nil, is the complete list of methods this server
+	// serves. Every other registered method is refused as if it did not exist,
+	// which is how a paired device is held to the allow-list of what it may do
+	// instead of trusting every method a daemon happens to register. A nil slice
+	// serves every registered method, and an empty non-nil slice serves none.
+	AllowedMethods []string
 	// Log records every call that failed inside the daemon: the method and the
 	// error, never the params, which carry conversations and credentials. Nil
 	// records nothing.
@@ -344,10 +350,22 @@ type Server struct {
 	readModels  *ReadModelStore
 	pty         PTYProvider
 	requireAuth bool
+	allowed     map[string]struct{}
 	log         *slog.Logger
 
 	mu       sync.RWMutex
 	handlers map[string]RPCHandlerFunc
+
+	// streamsMu guards the live streams opened by paired devices, so a revoked
+	// device loses its event and terminal streams the moment the revocation is
+	// recorded instead of when the connection happens to notice.
+	streamsMu sync.Mutex
+	streams   map[string]map[*deviceStream]struct{}
+}
+
+// deviceStream is one open stream of a paired device.
+type deviceStream struct {
+	cancel context.CancelFunc
 }
 
 // NewServer builds a Server with its built-in methods registered.
@@ -361,8 +379,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		readModels:  cfg.ReadModels,
 		pty:         cfg.PTY,
 		requireAuth: cfg.RequireAuth,
+		allowed:     allowedMethodSet(cfg.AllowedMethods),
 		log:         cfg.Log,
 		handlers:    make(map[string]RPCHandlerFunc),
+		streams:     make(map[string]map[*deviceStream]struct{}),
 	}
 	if s.events == nil {
 		s.events = NewMemoryEventSource()
@@ -373,8 +393,75 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if s.readModels == nil {
 		s.readModels = NewReadModelStore()
 	}
+	// A revoked device has to lose the streams it holds now, not on its next
+	// reconnect attempt.
+	s.pairing.AddRevokeListener(s.closeDeviceStreams)
 	s.registerBuiltins()
 	return s, nil
+}
+
+// allowedMethodSet turns the configured allow-list into a lookup set. A nil
+// slice keeps the zero set, which is what serves every registered method.
+func allowedMethodSet(methods []string) map[string]struct{} {
+	if methods == nil {
+		return nil
+	}
+	set := make(map[string]struct{}, len(methods))
+	for _, name := range methods {
+		set[name] = struct{}{}
+	}
+	return set
+}
+
+// methodAllowed reports whether the server serves method at all.
+func (s *Server) methodAllowed(method string) bool {
+	if s.allowed == nil {
+		return true
+	}
+	_, ok := s.allowed[method]
+	return ok
+}
+
+// trackDeviceStream registers the cancel function of one open stream of a
+// paired device and returns the function that releases it. The local transport
+// has no device to revoke, so its streams are left alone.
+func (s *Server) trackDeviceStream(identity Identity, cancel context.CancelFunc) func() {
+	if identity.Kind() != IdentityKindDevice {
+		return func() {}
+	}
+	entry := &deviceStream{cancel: cancel}
+	s.streamsMu.Lock()
+	if s.streams == nil {
+		s.streams = make(map[string]map[*deviceStream]struct{})
+	}
+	if s.streams[identity.DeviceID()] == nil {
+		s.streams[identity.DeviceID()] = make(map[*deviceStream]struct{})
+	}
+	s.streams[identity.DeviceID()][entry] = struct{}{}
+	s.streamsMu.Unlock()
+	return func() {
+		s.streamsMu.Lock()
+		defer s.streamsMu.Unlock()
+		if set := s.streams[identity.DeviceID()]; set != nil {
+			delete(set, entry)
+			if len(set) == 0 {
+				delete(s.streams, identity.DeviceID())
+			}
+		}
+	}
+}
+
+// closeDeviceStreams cancels every live stream of one revoked device.
+func (s *Server) closeDeviceStreams(deviceID string) {
+	s.streamsMu.Lock()
+	entries := make([]*deviceStream, 0, len(s.streams[deviceID]))
+	for entry := range s.streams[deviceID] {
+		entries = append(entries, entry)
+	}
+	s.streamsMu.Unlock()
+	for _, entry := range entries {
+		entry.cancel()
+	}
 }
 
 func (s *Server) registerBuiltins() {
@@ -544,10 +631,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// authorize enforces the device token when RequireAuth is set.
-func (s *Server) authorize(r *http.Request) error {
-	_, err := s.authenticate(r)
-	return err
+// authorize enforces the device token when RequireAuth is set and reports the
+// authenticated caller.
+func (s *Server) authorize(r *http.Request) (Identity, error) {
+	return s.authenticate(r)
 }
 
 // authenticate resolves the trusted caller of one request. On the trusted local
@@ -649,7 +736,10 @@ func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest)
 	s.mu.RLock()
 	handler, ok := s.handlers[req.Method]
 	s.mu.RUnlock()
-	if !ok {
+	if !ok || !s.methodAllowed(req.Method) {
+		// A method outside the allow-list is answered exactly like one that does
+		// not exist, so a paired device learns nothing about what honeycombd
+		// could do on its local socket.
 		resp.Error = &RPCError{Code: codeMethodNotFound, Message: "method not found: " + req.Method}
 		return resp
 	}
@@ -720,7 +810,7 @@ func (s *Server) rewindStaleCursor(ctx context.Context, after int64) int64 {
 }
 
 func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
-	if err := s.authorize(r); err != nil {
+	if _, err := s.authorize(r); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -742,7 +832,8 @@ func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
-	if err := s.authorize(r); err != nil {
+	identity, err := s.authorize(r)
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -759,6 +850,13 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	release := s.trackDeviceStream(identity, cancel)
+	defer release()
+	if _, err := s.authorize(r); err != nil {
+		// Revoked between the first check and the tracking: the revocation did
+		// not see this stream, so it ends here.
+		return
+	}
 	stream, err := s.events.Subscribe(ctx, s.rewindStaleCursor(ctx, after))
 	if err != nil {
 		return
@@ -789,7 +887,8 @@ type ptyControl struct {
 }
 
 func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
-	if err := s.authorize(r); err != nil {
+	identity, err := s.authorize(r)
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -815,6 +914,13 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	release := s.trackDeviceStream(identity, cancel)
+	defer release()
+	if _, err := s.authorize(r); err != nil {
+		// Revoked between the first check and the tracking: the revocation did
+		// not see this stream, so it ends here.
+		return
+	}
 	done := make(chan struct{}, 2)
 
 	// Session -> client: binary output frames, text title/exit frames.

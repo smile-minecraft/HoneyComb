@@ -14,6 +14,19 @@ const (
 	loopbackIPv6 = "::1"
 )
 
+// Routes of the honeycombd gateway the companion talks to. The pairing
+// endpoint already names the broker origin, so every route is resolved on that
+// same origin and inherits its TLS policy: a plaintext endpoint is refused here
+// exactly as it is for the event stream.
+const (
+	// RPCPath is the JSON-RPC route of the honeycombd gateway.
+	RPCPath = "/rpc"
+	// BootPath is the liveness probe that names the broker boot.
+	BootPath = "/healthz"
+	// SocketPath is the websocket event stream of the gateway.
+	SocketPath = "/ws"
+)
+
 // Policy decides which companion endpoints the mobile client accepts. The zero
 // value is the shipping default and rejects every plaintext endpoint.
 type Policy struct {
@@ -52,7 +65,7 @@ func ValidateEndpoint(raw string, policy Policy) (Endpoint, error) {
 		return Endpoint{}, fmt.Errorf("%w: %q has no host", ErrInvalidEndpoint, trimmed)
 	}
 	if parsed.User != nil {
-		return Endpoint{}, fmt.Errorf("%w: %q must not embed credentials", ErrInvalidEndpoint, trimmed)
+		return Endpoint{}, fmt.Errorf("%w: the address must not embed credentials", ErrInvalidEndpoint)
 	}
 
 	scheme := strings.ToLower(parsed.Scheme)
@@ -86,18 +99,45 @@ func (e Endpoint) String() string { return e.URL.String() }
 // IsZero reports whether the endpoint is unset.
 func (e Endpoint) IsZero() bool { return e.URL.String() == "" }
 
-// StreamURL returns the request URL of the event stream. The wss and ws
-// schemes map to https and http because the companion stream is a server-sent
-// event stream carried over HTTP. When lastSeq is greater than zero it is
-// attached as the last_seq query parameter so the broker replays every event
-// after that sequence number.
-func (e Endpoint) StreamURL(lastSeq int64) url.URL {
+// GatewayURL returns the route path on the broker origin. The wss and ws
+// schemes map to https and http, because the gateway serves HTTP on the origin
+// the stream is reached through. Credentials, query and fragment of the
+// configured address never travel to another route.
+func (e Endpoint) GatewayURL(path string) url.URL {
 	target := e.URL
 	switch strings.ToLower(target.Scheme) {
 	case "wss":
 		target.Scheme = "https"
 	case "ws":
 		target.Scheme = "http"
+	}
+	target.Path = path
+	target.RawQuery = ""
+	target.Fragment = ""
+	target.User = nil
+	return target
+}
+
+// HTTPBase returns the origin of the broker gateway, which is the base URL of
+// the honeycombd client.
+func (e Endpoint) HTTPBase() string {
+	base := e.GatewayURL("")
+	return base.String()
+}
+
+// RPCURL returns the gateway RPC route of the broker origin.
+func (e Endpoint) RPCURL() url.URL { return e.GatewayURL(RPCPath) }
+
+// SocketURL returns the websocket event stream address. When lastSeq is
+// greater than zero it is attached as the last_seq query parameter, so the
+// broker replays every event after that sequence number.
+func (e Endpoint) SocketURL(lastSeq int64) url.URL {
+	target := e.GatewayURL(SocketPath)
+	switch strings.ToLower(e.URL.Scheme) {
+	case "wss", "https":
+		target.Scheme = "wss"
+	case "ws", "http":
+		target.Scheme = "ws"
 	}
 	if lastSeq > 0 {
 		query := target.Query()

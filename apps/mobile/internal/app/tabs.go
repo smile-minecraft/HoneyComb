@@ -7,17 +7,17 @@ type Tab string
 
 // Bottom tab bar destinations.
 const (
-	TabBots      Tab = "bots"
-	TabHive      Tab = "hive"
-	TabApprovals Tab = "approvals"
-	TabUsage     Tab = "usage"
+	TabBots  Tab = "bots"
+	TabHive  Tab = "hive"
+	TabAgent Tab = "agent"
+	TabUsage Tab = "usage"
 )
 
 // ErrUnknownTab reports a tab that is not part of the bottom tab bar.
 var ErrUnknownTab = errors.New("app: unknown tab")
 
 // tabOrder is the bottom tab bar order.
-var tabOrder = []Tab{TabBots, TabHive, TabApprovals, TabUsage}
+var tabOrder = []Tab{TabBots, TabHive, TabAgent, TabUsage}
 
 // TabValues returns the bottom tab bar order.
 func TabValues() []Tab {
@@ -43,8 +43,8 @@ func (t Tab) Title() string {
 		return "Bots"
 	case TabHive:
 		return "Hive"
-	case TabApprovals:
-		return "Approvals"
+	case TabAgent:
+		return "Agent"
 	case TabUsage:
 		return "Usage"
 	}

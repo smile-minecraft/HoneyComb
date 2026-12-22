@@ -8,7 +8,7 @@ import (
 )
 
 // MaxDecisionCards is the number of decision cards the phone aggregates. The
-// Approvals and Bots screens show the most urgent cards a human has to settle,
+// Bots and Agent screens show the most urgent cards a human has to settle,
 // never more than this.
 const MaxDecisionCards = 3
 

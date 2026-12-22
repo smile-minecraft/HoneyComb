@@ -51,7 +51,7 @@ const (
 
 // decisionCards renders the agent generated cards that wait for a human
 // decision. The controller aggregates the most urgent one to three of them, so
-// the Approvals and Bots screens open on what needs a person.
+// the Agent and Bots screens open on what needs a person.
 func (m *Model) decisionCards(cards []genui.DecisionCard) {
 	if len(cards) == 0 {
 		return

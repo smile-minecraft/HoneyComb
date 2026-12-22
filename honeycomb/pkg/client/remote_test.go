@@ -117,6 +117,42 @@ func TestRemoteClientRejectsWrongDeviceToken(t *testing.T) {
 	}
 }
 
+// TestRemoteClientEndsTheStreamOnARefusedCredential covers the stream of a
+// device whose credential was revoked: every dial of the event stream is
+// answered with a 401, which the same token can never pass, so the stream ends
+// instead of retrying for as long as the client lives. The caller learns from
+// the closed channel and reports the refused credential on its next call.
+func TestRemoteClientEndsTheStreamOnARefusedCredential(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "the device credential was revoked", http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "revoked-device-token",
+		AllowInsecureLoopback: true,
+		// A retry delay longer than the test itself proves the stream did not
+		// wait out the backoff of a connection that failed.
+		Reconnect: ReconnectPolicy{MinDelay: time.Hour, MaxDelay: time.Hour},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	stream, err := client.Subscribe(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	select {
+	case _, ok := <-stream:
+		if ok {
+			t.Fatal("the stream delivered an event after the credential was refused")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream kept retrying with a refused credential")
+	}
+}
+
 // reconnectServer drops the first event stream connection after one event and
 // replays the rest from the last_seq the client sends.
 type reconnectServer struct {

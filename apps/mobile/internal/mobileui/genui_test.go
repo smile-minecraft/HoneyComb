@@ -71,10 +71,9 @@ func newGenUIView(t *testing.T, sender GenUISender) *genuiView {
 		t.Fatalf("DefaultTheme: %v", err)
 	}
 	v := &genuiView{sender: sender}
-	h := &harness{t: t, clock: newTestClock(), diffs: &fakeDiffs{}}
+	h := &harness{t: t, clock: newTestClock()}
 	h.ctl = app.NewController(theme, h.clock.Now)
 	h.model, err = NewModel(h.ctl, Options{
-		Diffs: h.diffs,
 		Async: func(fn func()) { v.queue = append(v.queue, fn) },
 		Now:   h.clock.Now,
 		GenUI: sender,
@@ -309,10 +308,10 @@ func genuiSubsetArtifact(t *testing.T, id, title string) protocol.UIArtifact {
 	return artifact
 }
 
-// TestDecisionCardsAggregateOnApprovalsAndBots checks that both screens open on
+// TestDecisionCardsAggregateOnBotsAndAgent checks that both screens open on
 // the one to three agent generated cards that need a person, the most urgent
 // first, and never more than three of them.
-func TestDecisionCardsAggregateOnApprovalsAndBots(t *testing.T) {
+func TestDecisionCardsAggregateOnBotsAndAgent(t *testing.T) {
 	v := newGenUIView(t, &fakeGenUISender{})
 	high := genuiDecisionCardArtifact(t, "art_high", "High risk rollout", protocol.ApprovalRiskHigh)
 	medium := genuiDecisionCardArtifact(t, "art_medium", "Medium risk cleanup", protocol.ApprovalRiskMedium)
@@ -331,11 +330,12 @@ func TestDecisionCardsAggregateOnApprovalsAndBots(t *testing.T) {
 	v.wantText("Low risk tidy")
 	v.wantNoText("Low risk drop")
 
-	v.selectTab(app.TabApprovals)
+	v.selectTab(app.TabAgent)
 	v.wantText(GenUIDecisionsHeading)
 	v.wantText("High risk rollout")
 	v.wantText("High risk")
 	v.wantText("Waiting for you")
+	v.wantText(AgentEmptyTitle)
 	v.wantNoText("Low risk drop")
 }
 

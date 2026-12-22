@@ -1,7 +1,7 @@
 // Package mobileui is the MyGo native interface of the HoneyComb mobile
-// companion: a header with the broker link, the Bots, Hive, Approvals and
-// Usage screens, the bottom tab bar, the diff sheet and the pairing sheet,
-// built with ui and ui/mobile.
+// companion: a header with the broker link, the Bots, Hive, Agent and Usage
+// screens, the bottom tab bar and the pairing sheet, built with ui and
+// ui/mobile.
 //
 // The package keeps no companion state of its own. Every screen reads the
 // internal/app controller and every tap calls a controller method; Model only
