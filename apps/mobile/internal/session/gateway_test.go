@@ -30,6 +30,7 @@ type gateway struct {
 	seq         int64
 	events      []client.Event
 	sessions    []client.Session
+	bots        []client.BotInfo
 	messages    map[string][]client.SessionMessage
 	states      map[string]client.SessionState
 	badge       protocol.NotificationBadgeState
@@ -171,6 +172,11 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 			return []client.Session{}, nil
 		}
 		return g.sessions, nil
+	case client.MethodBotList:
+		if g.bots == nil {
+			return []client.BotInfo{}, nil
+		}
+		return g.bots, nil
 	case client.MethodSessionMessages:
 		var in struct {
 			SessionID string `json:"sessionId"`
@@ -344,6 +350,14 @@ func (g *gateway) publish(eventType string, payload any) client.Event {
 	g.seq++
 	event := client.Event{Seq: g.seq, BootID: g.bootID, Type: eventType, Payload: raw, Timestamp: time.Now().UTC()}
 	g.events = append(g.events, event)
+	if eventType == eventSessionMessage {
+		// A real daemon stores the message before it announces it, so a full
+		// refetch after a reconnect sees it as well as the event stream does.
+		var message client.SessionMessage
+		if err := json.Unmarshal(raw, &message); err == nil && message.SessionID != "" {
+			g.messages[message.SessionID] = append(g.messages[message.SessionID], message)
+		}
+	}
 	subs := make([]chan client.Event, 0, len(g.subs))
 	if !g.holds {
 		for sub := range g.subs {
@@ -434,6 +448,13 @@ func (g *gateway) setState(state client.SessionState) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.states[state.SessionID] = state
+}
+
+// setBots replaces the bot list the gateway serves.
+func (g *gateway) setBots(bots ...client.BotInfo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.bots = bots
 }
 
 // setBadge replaces the badge the gateway serves.

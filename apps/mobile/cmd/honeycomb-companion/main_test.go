@@ -291,6 +291,152 @@ func TestConnectStreamsIntoController(t *testing.T) {
 	})
 }
 
+// TestStoredSettingsReconnectAndPrefillTheSheet proves the launch after a
+// pairing keeps the broker address and device name beside the credential in
+// the platform secure store: the app reconnects without a code and the pairing
+// sheet opens with both fields already filled.
+func TestStoredSettingsReconnectAndPrefillTheSheet(t *testing.T) {
+	broker := newFakeBroker(t)
+	broker.setSessions(testSession("session-a", "Roses"))
+	secrets := newFakeSecrets()
+	_ = secrets.Set(credentialKey, []byte(broker.token))
+	raw, err := json.Marshal(storedSettings{Endpoint: broker.URL(), DeviceName: "Smile's phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set(settingsKey, raw)
+
+	c := newTestCompanion(t, secrets)
+	t.Cleanup(c.stop)
+	c.restoreStored()
+	waitFor(t, "the session list of the saved broker", func() bool {
+		return len(c.ctl.Agent().Sessions()) == 1
+	})
+	waitFor(t, "the connected status of the saved broker", func() bool {
+		return c.model.Link().Online && c.model.Link().Label == "Connected"
+	})
+	if got := broker.authorization(); got != "Bearer "+broker.token {
+		t.Fatalf("the broker saw Authorization %q, want the stored credential", got)
+	}
+	if endpoint, device := c.model.PairingDefaults(); endpoint != broker.URL() || device != "Smile's phone" {
+		t.Fatalf("the pairing sheet defaults = %q / %q", endpoint, device)
+	}
+}
+
+// TestRestoreStoredPrefillsWithoutACredential proves a saved address and
+// device name are offered again even after the credential is gone, without
+// connecting on its own.
+func TestRestoreStoredPrefillsWithoutACredential(t *testing.T) {
+	broker := newFakeBroker(t)
+	secrets := newFakeSecrets()
+	raw, err := json.Marshal(storedSettings{Endpoint: broker.URL(), DeviceName: "Smile's phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set(settingsKey, raw)
+
+	c := newTestCompanion(t, secrets)
+	t.Cleanup(c.stop)
+	c.restoreStored()
+	if c.currentSession() != nil {
+		t.Fatal("restoreStored connected without a stored credential")
+	}
+	if got := broker.authorization(); got != "" {
+		t.Fatalf("the broker saw Authorization %q before pairing", got)
+	}
+	if endpoint, device := c.model.PairingDefaults(); endpoint != broker.URL() || device != "Smile's phone" {
+		t.Fatalf("the pairing sheet defaults = %q / %q", endpoint, device)
+	}
+}
+
+// TestRefusedCredentialClearsOnlyTheCredential proves a revoked credential
+// leaves the saved broker address and device name in place and puts the screen
+// in its Needs pairing state instead of Offline.
+func TestRefusedCredentialClearsOnlyTheCredential(t *testing.T) {
+	broker := newFakeBroker(t)
+	broker.refuse = true
+	secrets := newFakeSecrets()
+	_ = secrets.Set(credentialKey, []byte(broker.token))
+	raw, err := json.Marshal(storedSettings{Endpoint: broker.URL(), DeviceName: "Smile's phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set(settingsKey, raw)
+
+	c := newTestCompanion(t, secrets)
+	t.Cleanup(c.stop)
+	c.restoreStored()
+	waitFor(t, "the Needs pairing status after a refused credential", func() bool {
+		return c.model.Link().Label == "Needs pairing" && !c.model.Link().Online
+	})
+	if got := secrets.stored(credentialKey); got != "" {
+		t.Fatalf("the refused credential stayed in the store as %q", got)
+	}
+	if got := secrets.stored(settingsKey); got == "" {
+		t.Fatal("the refused credential cleared the saved broker address too")
+	}
+	var settings storedSettings
+	if err := json.Unmarshal([]byte(secrets.stored(settingsKey)), &settings); err != nil {
+		t.Fatalf("saved settings = %v", err)
+	}
+	if settings.Endpoint != broker.URL() || settings.DeviceName != "Smile's phone" {
+		t.Fatalf("saved settings after refusal = %+v", settings)
+	}
+}
+
+// TestRenderTouchesNothingButItsFrame proves -render without -endpoint neither
+// reads saved settings nor connects, even when the store holds a credential.
+func TestRenderTouchesNothingButItsFrame(t *testing.T) {
+	secrets := newFakeSecrets()
+	_ = secrets.Set(credentialKey, []byte("stored-token"))
+	raw, err := json.Marshal(storedSettings{Endpoint: "https://broker.example", DeviceName: "Smile's phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = secrets.Set(settingsKey, raw)
+	path := filepath.Join(t.TempDir(), "frame.png")
+	var stdout, stderr bytes.Buffer
+	if code := runWithSecrets([]string{"-render", path}, "", &stdout, &stderr, secrets); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("render produced no frame: %v", err)
+	}
+	if got := secrets.gets(); got != 0 {
+		t.Fatalf("the store was read %d times during -render", got)
+	}
+}
+
+// TestConnectSavesSettingsBesideTheCredential proves a successful pairing
+// stores the broker address and device name under their own key in the same
+// secure store, without repeating the credential there.
+func TestConnectSavesSettingsBesideTheCredential(t *testing.T) {
+	broker := newFakeBroker(t)
+	secrets := newFakeSecrets()
+	c := newTestCompanion(t, secrets)
+	t.Cleanup(c.stop)
+	if err := c.connect(mobileui.PairRequest{
+		Endpoint:   broker.URL(),
+		Code:       broker.code,
+		DeviceName: "Smile's phone",
+	}); err != nil {
+		t.Fatalf("connect() error = %v", err)
+	}
+	waitFor(t, "the connected status", func() bool {
+		return c.model.Link().Online
+	})
+	var settings storedSettings
+	if err := json.Unmarshal([]byte(secrets.stored(settingsKey)), &settings); err != nil {
+		t.Fatalf("saved settings = %q (%v)", secrets.stored(settingsKey), err)
+	}
+	if settings.Endpoint != broker.URL() || settings.DeviceName != "Smile's phone" {
+		t.Fatalf("saved settings = %+v", settings)
+	}
+	if strings.Contains(secrets.stored(settingsKey), broker.token) {
+		t.Fatal("the saved settings repeat the device credential")
+	}
+}
+
 // TestConnectUsesTheStoredCredentialWithoutACode is the launch after a pairing:
 // the credential the platform store kept is used, no code travels to the
 // broker, and the phone is connected straight away.
@@ -620,6 +766,7 @@ type fakeBroker struct {
 	seq      int64
 	events   []client.Event
 	sessions []client.Session
+	bots     []client.BotInfo
 	messages map[string][]client.SessionMessage
 	states   map[string]client.SessionState
 	badge    protocol.NotificationBadgeState
@@ -630,6 +777,8 @@ type fakeBroker struct {
 	subs     map[chan client.Event]struct{}
 	conns    map[*websocket.Conn]struct{}
 	closed   bool
+	// refuse makes every RPC answer 401, as a revoked device credential does.
+	refuse bool
 }
 
 // newFakeBroker starts one fake honeycombd that accepts its code and issues its
@@ -684,7 +833,12 @@ func (b *fakeBroker) serveRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	b.auth = append(b.auth, r.Header.Get("Authorization"))
+	refuse := b.refuse
 	b.mu.Unlock()
+	if refuse {
+		http.Error(w, "the device credential was revoked", http.StatusUnauthorized)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	result, rpcErr := b.answer(request.Method, request.Params)
 	if rpcErr != nil {
@@ -722,6 +876,11 @@ func (b *fakeBroker) answer(method string, params json.RawMessage) (any, *client
 			return []client.Session{}, nil
 		}
 		return b.sessions, nil
+	case client.MethodBotList:
+		if b.bots == nil {
+			return []client.BotInfo{}, nil
+		}
+		return b.bots, nil
 	case client.MethodSessionMessages:
 		var in struct {
 			SessionID string `json:"sessionId"`
@@ -871,6 +1030,12 @@ func (b *fakeBroker) publish(eventType string, payload any) client.Event {
 	b.seq++
 	event := client.Event{Seq: b.seq, BootID: b.bootID, Type: eventType, Payload: raw, Timestamp: testTime}
 	b.events = append(b.events, event)
+	if eventType == app.KindSessionMessage {
+		var message client.SessionMessage
+		if err := json.Unmarshal(raw, &message); err == nil && message.SessionID != "" {
+			b.messages[message.SessionID] = append(b.messages[message.SessionID], message)
+		}
+	}
 	subs := make([]chan client.Event, 0, len(b.subs))
 	for sub := range b.subs {
 		subs = append(subs, sub)
