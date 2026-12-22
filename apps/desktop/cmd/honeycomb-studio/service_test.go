@@ -27,9 +27,6 @@ import (
 // useDaemonBinary makes the build of this checkout the daemon Studio starts.
 func useDaemonBinary(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the daemon serves a unix socket")
-	}
 	t.Setenv(envDaemonBin, daemontest.Binary(t))
 	t.Setenv("HONEYCOMB_SOCKET", "")
 	// Keeps the shell and its coding agents out of the test.
@@ -151,6 +148,9 @@ func TestQuittingAsksWhileAnAgentWorks(t *testing.T) {
 // the returned file with every start.
 func scriptDaemon(t *testing.T, script string) (starts string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script plays the daemon")
+	}
 	useDaemonBinary(t)
 	dir := t.TempDir()
 	starts = filepath.Join(dir, "starts")
