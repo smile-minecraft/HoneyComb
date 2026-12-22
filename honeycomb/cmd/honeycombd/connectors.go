@@ -193,8 +193,10 @@ func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (an
 		} else {
 			d.logger.Info("connector installed", "agent", entry.ID)
 		}
-		_, _, entry.Installed = entry.ResolveCommand(d.lookPath)
-		info := d.acpAgentInfo(state, entry)
+		// Its own copy: the answer to the request still reads entry.
+		installed := entry
+		_, _, installed.Installed = installed.ResolveCommand(d.lookPath)
+		info := d.acpAgentInfo(state, installed)
 		event.Agent = &info
 		d.publish(eventACPChanged, event)
 	})
