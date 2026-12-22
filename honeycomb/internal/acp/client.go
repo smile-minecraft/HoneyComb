@@ -1209,7 +1209,7 @@ func (c *Client) handleAgentRequest(message *rpcMessage) {
 func (c *Client) handlePermissionRequest(message *rpcMessage) {
 	request := decodePermissionRequest(message.Params)
 	request.ID = permissionIDPrefix + strconv.FormatInt(c.permSeq.Add(1), 10)
-	c.ingest(RawEvent{
+	event := RawEvent{
 		Type:       "permission_request",
 		SessionID:  request.SessionID,
 		Title:      permissionEventTitle(request),
@@ -1217,8 +1217,9 @@ func (c *Client) handlePermissionRequest(message *rpcMessage) {
 		ToolCallID: request.ToolCallID,
 		ToolInput:  request.Payload,
 		Text:       permissionEventText(request),
-	})
+	}
 	if c.cfg.permissionHandler == nil {
+		c.ingest(event)
 		c.respondPermissionCancelled(message.ID)
 		return
 	}
@@ -1230,6 +1231,9 @@ func (c *Client) handlePermissionRequest(message *rpcMessage) {
 		answerTo:  message.ID,
 		cancel:    cancel,
 	}
+	// The request counts as open before anyone hears about it. A host that
+	// closes the client in reaction to the event would otherwise tear the
+	// transport down while the request is still unanswered.
 	c.permMu.Lock()
 	if c.permStopped {
 		// Close is already collecting the handlers, so answer immediately.
@@ -1241,6 +1245,7 @@ func (c *Client) handlePermissionRequest(message *rpcMessage) {
 	c.perms[pending.id] = pending
 	c.handlers.Add(1)
 	c.permMu.Unlock()
+	c.ingest(event)
 	go c.runPermissionHandler(ctx, pending)
 }
 
