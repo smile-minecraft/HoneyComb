@@ -922,3 +922,24 @@ func TestStoreOpensNextToAKeyFileThatStays(t *testing.T) {
 		}
 	}
 }
+
+// TestStoreReadsAFileThatCameLater covers a credential file somebody restored
+// while the store was open.
+func TestStoreReadsAFileThatCameLater(t *testing.T) {
+	dir := t.TempDir()
+	kr := newFakeKeyring()
+	opened, err := Open(dir, Options{Keyring: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(dir, Options{Keyring: kr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Set("plan/a", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := opened.Get("plan/a"); err != nil || got != "value" {
+		t.Errorf("Get() = %q, %v, want the restored value", got, err)
+	}
+}

@@ -451,6 +451,15 @@ func (s *Store) Get(id string) (string, error) {
 		s.markCorruptLocked(err)
 		return "", fmt.Errorf("%w: %v", ErrCorrupt, err)
 	}
+	if s.key == nil {
+		// The file came after the store was opened, so its key was never read.
+		if err := s.loadLocked(false); err != nil {
+			return "", err
+		}
+		if err := s.readyErrLocked(); err != nil {
+			return "", err
+		}
+	}
 	item, ok := payload.Entries[id]
 	if !ok {
 		return "", ErrNotFound
@@ -655,8 +664,10 @@ func (s *Store) Recover() (bool, error) {
 		}
 		backend = BackendKeyFile
 		fallback = true
-	} else if rmErr := removeKeyFile(s.keyFilePath); rmErr != nil {
-		return false, rmErr
+	} else {
+		// The old key is archived. A key file that can not be removed does no
+		// harm: the key in the keyring opens the new store.
+		_ = removeKeyFile(s.keyFilePath)
 	}
 	s.key = newKey
 	s.dead = nil

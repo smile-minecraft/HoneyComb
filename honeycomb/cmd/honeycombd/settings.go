@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -101,6 +100,9 @@ type settingsStore struct {
 	// older version wrote them, and the encrypted store could not take them
 	// over yet. Until it does, the file is their only copy.
 	plaintext bool
+	// absorbed is whether memory took over what the encrypted store holds, so
+	// reading a setting does not read the store again.
+	absorbed bool
 }
 
 // settingsLoadOptions collects optional dependencies of loadSettings.
@@ -155,37 +157,21 @@ func loadSettings(path string, options ...settingsOption) (*settingsStore, error
 	return store, nil
 }
 
-// hydrateSecrets migrates plaintext credentials into the encrypted store and
-// loads stored credentials back into memory. It never writes an encrypted file
-// or replaces plaintext credentials when the master key is unavailable.
+// hydrateSecrets loads the stored credentials into memory and moves plaintext
+// ones into the encrypted store. It leaves both files alone while the store can
+// not be read: the settings may hold the only copy of the credentials.
 func (s *settingsStore) hydrateSecrets(state *settingsState) error {
-	if s.secrets == nil {
+	if s.secrets == nil || !s.secrets.Status().Ready {
 		return nil
 	}
-	plaintext := collectStateSecrets(*state)
-	if len(plaintext) > 0 {
-		status := s.secrets.Status()
-		if !status.Ready {
-			// Keep both files untouched so a later start can still recover the
-			// only copy of the credentials.
-			return nil
-		}
-		if err := s.secrets.PutMany(plaintext); err != nil {
+	s.absorbed = s.absorbStoredSecrets(state, settingsState{})
+	if !s.secrets.Status().Ready {
+		return nil
+	}
+	if s.plaintext {
+		// PutMany reads back what it wrote before the plaintext goes.
+		if err := s.secrets.PutMany(collectStateSecrets(*state)); err != nil {
 			return fmt.Errorf("honeycombd: migrate credentials: %w", err)
-		}
-		ids := make([]string, 0, len(plaintext))
-		for id := range plaintext {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
-			got, err := s.secrets.Get(id)
-			if err != nil {
-				return fmt.Errorf("honeycombd: verify migrated credential %q: %w", id, err)
-			}
-			if got != plaintext[id] {
-				return fmt.Errorf("honeycombd: verify migrated credential %q: value mismatch", id)
-			}
 		}
 		if err := writeSettingsFile(s.path, sanitizeSettingsState(*state)); err != nil {
 			return err
@@ -196,73 +182,74 @@ func (s *settingsStore) hydrateSecrets(state *settingsState) error {
 				state.Subscriptions[i].CredentialStored = true
 			}
 		}
-		s.pruneOrphanPlanSecrets(*state)
-		return nil
 	}
-	if !s.secrets.Status().Ready {
-		return nil
-	}
-	s.restoreStoredSecrets(state)
 	s.pruneOrphanPlanSecrets(*state)
 	return nil
 }
 
-// restoreStoredSecrets loads every stored plan and bot credential back into
-// memory. The caller ensures the store is ready.
-func (s *settingsStore) restoreStoredSecrets(state *settingsState) {
+// absorbStoredSecrets takes the credentials of the store that state does not
+// have into it, and reports whether it could read them all. What memory holds is
+// newer than the store: a credential that previous has and state does not was
+// removed, and stays removed. The caller ensures the store is ready.
+func (s *settingsStore) absorbStoredSecrets(state *settingsState, previous settingsState) bool {
+	complete := true
+	take := func(id string, apply func(raw string) error) {
+		raw, err := s.secrets.Get(id)
+		if err == nil {
+			err = apply(raw)
+		}
+		if err != nil && !errors.Is(err, secretstore.ErrNotFound) {
+			// A damaged entry must not stop the daemon from starting; the plan
+			// keeps its needs-reentry marker instead.
+			complete = false
+		}
+	}
 	for i := range state.Subscriptions {
 		plan := &state.Subscriptions[i]
-		raw, err := s.secrets.Get(planSecretID(plan.ID))
-		if err != nil {
-			if errors.Is(err, secretstore.ErrNotFound) {
-				continue
+		before := storedSubscriptionPlan{}
+		for _, candidate := range previous.Subscriptions {
+			if candidate.ID == plan.ID {
+				before = candidate
 			}
-			// A damaged entry must not stop the daemon from starting; the
-			// plan keeps its needs-reentry marker instead.
-			continue
 		}
-		if err := applyPlanSecret(plan, raw); err != nil {
-			continue
+		take(planSecretID(plan.ID), func(raw string) error { return applyPlanSecret(plan, before, raw) })
+	}
+	takeToken := func(id string, token *string, before string) {
+		if *token != "" || before != "" {
+			return
 		}
+		take(id, func(raw string) error {
+			*token = raw
+			return nil
+		})
 	}
-	if raw, err := s.secrets.Get(botDiscordSecretID); err == nil && raw != "" {
-		state.Bot.Discord.Token = raw
-	}
-	if raw, err := s.secrets.Get(botTelegramSecretID); err == nil && raw != "" {
-		state.Bot.Telegram.Token = raw
-	}
+	takeToken(botDiscordSecretID, &state.Bot.Discord.Token, previous.Bot.Discord.Token)
+	takeToken(botTelegramSecretID, &state.Bot.Telegram.Token, previous.Bot.Telegram.Token)
+	return complete
 }
 
-// refreshSecretsLocked retries loading the credential store when the master
-// key was missing and hydrates memory once it becomes readable. Callers must
-// hold s.mu and have a writable settings store.
+// refreshSecretsLocked retries loading the credential store when the master key
+// was missing, and takes over what became readable. Callers must hold s.mu and
+// have a writable settings store.
 func (s *settingsStore) refreshSecretsLocked() error {
-	if s.secrets == nil || s.secrets.Status().Ready {
+	if s.secrets == nil || (!s.secrets.Status().Ready && !s.secrets.Refresh()) {
 		return nil
 	}
-	if !s.secrets.Refresh() {
+	if s.absorbed && !s.plaintext {
 		return nil
 	}
 	return s.hydrateSecrets(&s.state)
 }
 
-// refreshStoredSecretsLocked is the read-only variant of
-// refreshSecretsLocked: it refreshes the store and restores credentials into
-// memory without migrating or writing settings. Plaintext state already holds
-// its credentials, so it is left for Update or credentials.status to migrate.
+// refreshStoredSecretsLocked is the read-only variant of refreshSecretsLocked:
+// it writes no file.
 func (s *settingsStore) refreshStoredSecretsLocked() {
-	if s.secrets == nil || s.secrets.Status().Ready {
+	if s.secrets == nil || (!s.secrets.Status().Ready && !s.secrets.Refresh()) {
 		return
 	}
-	if len(collectStateSecrets(s.state)) > 0 {
-		// Plaintext state still holds its credentials; leave it for
-		// Update or credentials.status to migrate safely.
-		return
+	if !s.absorbed {
+		s.absorbed = s.absorbStoredSecrets(&s.state, settingsState{})
 	}
-	if !s.secrets.Refresh() {
-		return
-	}
-	s.restoreStoredSecrets(&s.state)
 }
 
 // RefreshSecrets retries loading a missing master key and hydrates stored
@@ -329,15 +316,20 @@ func encodePlanSecret(plan storedSubscriptionPlan) (string, bool) {
 	return string(raw), true
 }
 
-// applyPlanSecret restores the credential payload into a plan.
-func applyPlanSecret(plan *storedSubscriptionPlan, raw string) error {
+// applyPlanSecret adds the stored credential payload to a plan. What the plan
+// already has stays, and what it had before and lost does not come back.
+func applyPlanSecret(plan *storedSubscriptionPlan, before storedSubscriptionPlan, raw string) error {
 	var secret planSecret
 	if err := json.Unmarshal([]byte(raw), &secret); err != nil {
 		return err
 	}
-	plan.APIKey = secret.APIKey
-	plan.AccessToken = secret.AccessToken
-	plan.ExtraHeaders = copyStringMap(secret.ExtraHeaders)
+	if plan.credential() == "" && before.credential() == "" {
+		plan.APIKey = secret.APIKey
+		plan.AccessToken = secret.AccessToken
+	}
+	if len(plan.ExtraHeaders) == 0 && len(before.ExtraHeaders) == 0 {
+		plan.ExtraHeaders = copyStringMap(secret.ExtraHeaders)
+	}
 	if plan.credential() != "" {
 		plan.CredentialStored = true
 	}
@@ -511,71 +503,86 @@ func (s *settingsStore) persistLocked() error {
 	return s.persistTransition(s.state, &s.state)
 }
 
-// persistTransition stores changed secrets before replacing settings.json and
-// removes deleted secrets only after the settings file no longer references
-// them, so an interrupted write never loses a credential. When the store turns
-// out to be readable again on the way, next takes back what it holds.
+// persistTransition writes settings.json, and the credentials next to it.
+//
+// One rule keeps them from getting lost: settings.json leaves its credentials
+// out only once the encrypted store holds every credential of memory. Each write
+// stores them all, not only the changed ones, so it does not matter how the
+// store came to be readable or what it held. Credentials that are gone leave the
+// store after settings.json no longer refers to them.
 func (s *settingsStore) persistTransition(previous settingsState, next *settingsState) error {
-	if s.secrets != nil {
-		previousSecrets := collectStateSecrets(previous)
-		nextSecrets := collectStateSecrets(*next)
-		changed := map[string]string{}
-		for id, value := range nextSecrets {
-			if old, ok := previousSecrets[id]; !ok || old != value {
-				changed[id] = value
-			}
-		}
-		if len(changed) > 0 {
-			recovering := !s.secrets.Status().Ready
-			fresh := false
-			if recovering {
-				var err error
-				if fresh, err = s.secrets.Recover(); err != nil {
-					return fmt.Errorf("honeycombd: recover credential store: %w", err)
-				}
-			}
-			if fresh {
-				// A fresh store has no entries, so keep every credential still
-				// held in memory instead of only the changed ones.
-				changed = nextSecrets
-			}
-			if err := s.secrets.PutMany(changed); err != nil {
-				return fmt.Errorf("honeycombd: store credentials: %w", err)
-			}
-			if recovering && !fresh {
-				// The old store came back after this update was prepared, and
-				// memory never held what it has.
-				s.restoreStoredSecrets(next)
-				nextSecrets = collectStateSecrets(*next)
-			}
-		}
-		ready := s.secrets.Status().Ready
-		// A store that broke while the daemon runs leaves credentials in
-		// memory. They came from the encrypted file and must not reach this one.
-		plaintext := s.plaintext && !ready && len(nextSecrets) > 0
-		toWrite := sanitizeSettingsState(*next)
-		if plaintext {
-			toWrite = *next
-		}
-		if err := writeSettingsFile(s.path, toWrite); err != nil {
-			return err
-		}
-		s.plaintext = plaintext
-		if ready {
-			removed := make([]string, 0)
-			for id := range previousSecrets {
-				if _, ok := nextSecrets[id]; !ok {
-					removed = append(removed, id)
-				}
-			}
-			sort.Strings(removed)
-			for _, id := range removed {
-				_ = s.secrets.Delete(id)
-			}
-		}
-		return nil
+	if s.secrets == nil {
+		return writeSettingsFile(s.path, sanitizeSettingsState(*next))
 	}
-	return writeSettingsFile(s.path, sanitizeSettingsState(*next))
+	before := collectStateSecrets(previous)
+	entered := false
+	for id, value := range collectStateSecrets(*next) {
+		if old, ok := before[id]; !ok || old != value {
+			entered = true
+		}
+	}
+	stored, complete, err := s.storeSecrets(previous, next, entered)
+	if err != nil {
+		return err
+	}
+	toWrite := sanitizeSettingsState(*next)
+	// A store that can not be written leaves credentials in memory. The ones
+	// that came from settings.json have no other copy and stay there; the ones
+	// that came from the encrypted file must not reach it.
+	plaintext := s.plaintext && !stored && len(collectStateSecrets(*next)) > 0
+	if plaintext {
+		toWrite = *next
+	}
+	if err := writeSettingsFile(s.path, toWrite); err != nil {
+		return err
+	}
+	s.plaintext = plaintext
+	if stored {
+		s.absorbed = complete
+		s.dropStoredSecrets(before, *next)
+	}
+	return nil
+}
+
+// storeSecrets completes next with what only the store has, and writes every
+// credential of next to it. stored is false when the store can not be read and
+// giving up on what it holds might lose something; complete is whether next has
+// everything the store held.
+func (s *settingsStore) storeSecrets(previous settingsState, next *settingsState, entered bool) (stored, complete bool, err error) {
+	for attempt := 0; ; attempt++ {
+		if s.secrets.Status().Ready {
+			complete = s.absorbStoredSecrets(next, previous)
+			if err = s.secrets.PutMany(collectStateSecrets(*next)); err == nil && s.secrets.Status().Ready {
+				return true, complete, nil
+			}
+		}
+		status := s.secrets.Status()
+		if status.Ready || attempt > 0 {
+			return false, false, fmt.Errorf("honeycombd: store credentials: %w", err)
+		}
+		// The store is unreadable, maybe only since now. A credential somebody
+		// enters is a reason to start a new one, and so is a damaged file whose
+		// credentials are all in memory.
+		if !entered && (!s.absorbed || status.State != secretstore.StateCorrupt) {
+			return false, false, nil
+		}
+		if _, err := s.secrets.Recover(); err != nil {
+			return false, false, fmt.Errorf("honeycombd: recover credential store: %w", err)
+		}
+	}
+}
+
+// dropStoredSecrets removes the credentials from the store that memory gave up,
+// and the ones of plans that are gone. An entry nobody could read stays. It is
+// best effort: the next start removes what is left of a plan.
+func (s *settingsStore) dropStoredSecrets(before map[string]string, state settingsState) {
+	held := collectStateSecrets(state)
+	for id := range before {
+		if _, ok := held[id]; !ok {
+			_ = s.secrets.Delete(id)
+		}
+	}
+	s.pruneOrphanPlanSecrets(state)
 }
 
 // writeSettingsFile atomically replaces settings.json with the given state.

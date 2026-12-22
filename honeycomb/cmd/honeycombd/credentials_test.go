@@ -1024,6 +1024,9 @@ func TestCredentialsNeverReachSettingsWhenTheStoreBreaks(t *testing.T) {
 	if _, err := store.IDs(); !errors.Is(err, secretstore.ErrCorrupt) {
 		t.Fatalf("IDs() = %v, want a broken store", err)
 	}
+	// It broke before the daemon had read all of it, so the daemon does not
+	// replace it.
+	settings.absorbed = false
 	if err := settings.SetCustomAgents([]acp.CustomAgentSpec{{ID: "mine", Command: "mine"}}); err != nil {
 		t.Fatal(err)
 	}
