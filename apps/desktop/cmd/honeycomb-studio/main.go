@@ -369,9 +369,11 @@ func candidateSockets(dataDirFlag string) []string {
 	return candidates
 }
 
-// probeDaemonSocket dials sock and verifies system.health returns OK.
+// probeDaemonSocket dials sock and verifies system.health returns OK within
+// timeout. The link outlives the probe, so its own calls get the usual time: a
+// daemon that is busy for a moment is not gone.
 func probeDaemonSocket(sock string, timeout time.Duration) (*daemonlink.Link, string) {
-	link, err := daemonlink.Dial(app.Endpoint{SocketPath: sock}, timeout)
+	link, err := daemonlink.Dial(app.Endpoint{SocketPath: sock}, daemonlink.DefaultTimeout)
 	if err != nil {
 		return nil, fmt.Sprintf("honeycombd at %s unavailable: %v", sock, err)
 	}
