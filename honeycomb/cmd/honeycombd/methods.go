@@ -167,17 +167,12 @@ func (d *Daemon) handleMarkRead(_ context.Context, params json.RawMessage) (any,
 			return nil, &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
 		}
 	}
-	next, err := applyReadAck(d.currentBadge(), ack, d.now())
+	next, err := d.updateBadge(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
+		return applyReadAck(state, ack, d.now())
+	})
 	if err != nil {
-		return nil, &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
+		return nil, err
 	}
-	if err := d.settings.SetBadge(next); err != nil {
-		return nil, &gateway.RPCError{Code: codeInternalError, Message: err.Error()}
-	}
-	if err := d.readModels.SetNotificationBadge(next); err != nil {
-		return nil, &gateway.RPCError{Code: codeInternalError, Message: err.Error()}
-	}
-	d.setBadge(next)
 	d.publish(eventNotificationsRead, next)
 	return markReadResult{OK: true, TotalUnread: next.TotalUnread}, nil
 }

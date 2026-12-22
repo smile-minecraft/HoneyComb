@@ -114,5 +114,23 @@ const (
 	TopicUpdated Topic = "session.updated"
 )
 
+// Moment is a point of a turn somebody who is not looking wants to know about.
+type Moment string
+
+// The moments of a turn. Every turn starts once and ends with one of the last
+// three.
+const (
+	MomentStarted Moment = "started"
+	// MomentWaiting means the agent asked a question and waits for the answer.
+	MomentWaiting Moment = "waiting"
+	MomentDone    Moment = "done"
+	// MomentFailed means the turn ended before the agent was done, and nobody
+	// asked for that.
+	MomentFailed Moment = "failed"
+	// MomentStopped means the turn ended early because of the user, or because
+	// the daemon is shutting down.
+	MomentStopped Moment = "stopped"
+)
+
 // AgentFor resolves the agent of a session. An empty id asks for the default.
 type AgentFor func(id string) (acp.ProviderCapabilities, error)

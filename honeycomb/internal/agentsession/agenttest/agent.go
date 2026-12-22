@@ -180,6 +180,7 @@ func (a *agent) serve(in io.Reader) {
 //	ask strict        the same, but give the turn up when the answer is no
 //	quit              give the turn up right away
 //	hang              stream a word and wait to be stopped
+//	late              stream a word, and finish normally when it is stopped
 //	deaf              wait forever and ignore being stopped
 //	crash             write to stderr and die
 //	quiet             finish without a word
@@ -256,6 +257,9 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 		a.say(session, "Thinking")
 		<-cancel
 		return "cancelled"
+	case "late":
+		a.say(session, "Almost")
+		<-cancel
 	case "deaf":
 		a.say(session, "Not listening")
 		select {}

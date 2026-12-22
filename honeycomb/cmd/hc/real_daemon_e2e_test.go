@@ -370,6 +370,18 @@ func writeDaemonSettings(t *testing.T, dataDir string) {
 	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), raw, 0o600); err != nil {
 		t.Fatalf("write settings.json: %v", err)
 	}
+	// What is unread is listed, as in every directory a daemon wrote.
+	var items []client.NotificationItem
+	for i := 1; i <= 5; i++ {
+		items = append(items, client.NotificationItem{ID: fmt.Sprintf("notification-%d", i), Title: "Unread", Level: client.NotificationInfo})
+	}
+	raw, err = json.Marshal(map[string]any{"items": items, "nextId": len(items)})
+	if err != nil {
+		t.Fatalf("encode notifications: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "notifications.json"), raw, 0o600); err != nil {
+		t.Fatalf("write notifications.json: %v", err)
+	}
 }
 
 // TestHCAgainstRealHoneycombd drives the built hc binary against a real

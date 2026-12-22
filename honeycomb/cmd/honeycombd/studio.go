@@ -504,19 +504,10 @@ func (d *Daemon) handleNotificationsPush(_ context.Context, params json.RawMessa
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	item, err := d.notifications.Push(p)
+	item, err := d.notify(p)
 	if err != nil {
-		return nil, invalidParams("%v", err)
+		return nil, err
 	}
-	next := countUnread(d.currentBadge(), item, d.now())
-	if err := d.settings.SetBadge(next); err != nil {
-		return nil, internalError(err)
-	}
-	if err := d.readModels.SetNotificationBadge(next); err != nil {
-		return nil, internalError(err)
-	}
-	d.setBadge(next)
-	d.publish(eventNotificationCreated, item)
 	return item, nil
 }
 

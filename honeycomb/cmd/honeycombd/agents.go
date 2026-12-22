@@ -41,6 +41,7 @@ func (d *Daemon) openAgentSessions() error {
 		Publish: func(topic agentsession.Topic, sessionID string) {
 			d.publish(string(topic), map[string]string{"sessionId": sessionID})
 		},
+		Announce:      d.announceTurn,
 		ClientOptions: d.acpClientOptions(),
 	})
 	if err != nil {

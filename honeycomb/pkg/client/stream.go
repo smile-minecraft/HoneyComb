@@ -177,7 +177,7 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 		if ctx.Err() != nil {
 			return
 		}
-		err := readStream(ctx, out, src, resume, observe, guard)
+		received, err := readStream(ctx, out, src, resume, observe, guard)
 		if ctx.Err() != nil {
 			return
 		}
@@ -187,6 +187,11 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 			// backoff a failing connection earns.
 			attempt = 0
 			continue
+		}
+		if received {
+			// The connection worked. What ended it is a new problem, not one more
+			// failure of the last one.
+			attempt = 0
 		}
 		attempt++
 		if policy.exhausted(attempt) {
@@ -204,8 +209,9 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 
 // readStream reads one connection until it closes or ctx is done. It reports the
 // transport error, errStreamBootChanged when the daemon answered with another
-// boot than the cursor belongs to, or nil when the stream ended cleanly.
-func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard) error {
+// boot than the cursor belongs to, or nil when the stream ended cleanly. received
+// tells whether the connection delivered anything.
+func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard) (received bool, err error) {
 	if guard != nil && resume.Load() > 0 {
 		// A cursor of a previous boot must not be handed to a restarted daemon:
 		// its sequence numbers start at 1 again, so last_seq of the old boot
@@ -217,7 +223,7 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 	}
 	conn, err := src.dial(ctx, resume.Load())
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The connection is dropped, not closed politely: a graceful close waits for
 	// the peer to answer the closing handshake, and a stream that is being
@@ -227,8 +233,9 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			return err
+			return received, err
 		}
+		received = true
 		var ev Event
 		if jerr := json.Unmarshal(data, &ev); jerr != nil {
 			continue
@@ -242,8 +249,15 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 			if reset, ok := guard.observe(ev.BootID); ok {
 				rewind(resume, observe)
 				guard.notify(reset)
-				return errStreamBootChanged
+				return received, errStreamBootChanged
 			}
+		}
+		if ev.Type == protocol.EventLogTruncatedType {
+			// It carries the cursor it answers, which is not a repetition.
+			if !sendEvent(ctx, out, ev) {
+				return received, nil
+			}
+			continue
 		}
 		if ev.Seq <= resume.Load() {
 			continue
@@ -253,7 +267,7 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 			advanceSeq(observe, ev.Seq)
 		}
 		if !sendEvent(ctx, out, ev) {
-			return nil
+			return received, nil
 		}
 	}
 }

@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
@@ -163,7 +166,11 @@ type Daemon struct {
 	// counts the index conflicts already reported, so a second look never
 	// repeats a line an operator has read. Every GenUI handler reports on its own
 	// connection, so logMu covers both the counter and the writes.
-	log             io.Writer
+	log io.Writer
+	// logger writes the log file of the data directory, which a user can pass on
+	// with a problem report. See daemonlog for what may be written to it.
+	logger          *slog.Logger
+	logFile         io.Closer
 	logMu           sync.Mutex
 	conflictsLogged int
 	// firewall and virtualMCP are the capability broker pieces the runtime
@@ -195,6 +202,8 @@ type Daemon struct {
 	closed    bool
 	startedAt time.Time
 	badge     protocol.NotificationBadgeState
+	// badgeMu makes one step of reading, changing and storing the badge.
+	badgeMu sync.Mutex
 
 	// lock is the hold this daemon took on its data directory in New and gives up
 	// in Close, so a second daemon in the same directory is refused before it
@@ -230,7 +239,14 @@ func New(cfg Config) (*Daemon, error) {
 
 // buildDaemon loads the persisted state of a claimed data directory, creates
 // what is missing, and wires the gateway, the PTY manager and the plugin host.
-func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
+func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err error) {
+	logger, logFile := openLog(normalized)
+	defer func() {
+		if err != nil {
+			logger.Error("daemon not built", daemonlog.ErrorKey, err)
+			_ = logFile.Close()
+		}
+	}()
 	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), normalized.Now)
 	if err != nil {
 		return nil, err
@@ -238,6 +254,17 @@ func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 	sessions, err := loadSessions(filepath.Join(normalized.DataDir, sessionsFileName), normalized.Now)
 	if err != nil {
 		return nil, err
+	}
+	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
+	if err != nil {
+		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
+	}
+	if notifications.Empty() && settings.Badge().TotalUnread != 0 {
+		// What is counted as unread must be there to be read. An earlier version
+		// kept the count but not the notifications.
+		if err := settings.SetBadge(protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()}); err != nil {
+			return nil, err
+		}
 	}
 	host, err := plugins.NewHost(plugins.Options{
 		UserRoot: filepath.Join(normalized.DataDir, pluginsDirName),
@@ -255,7 +282,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 		now:           normalized.Now,
 		settings:      settings,
 		sessions:      sessions,
-		notifications: newNotificationFeed(normalized.Now),
+		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
 		readModels:    gateway.NewReadModelStore(),
 		pairing: gateway.NewPairingManagerWithOptions(gateway.PairingOptions{
@@ -265,6 +292,8 @@ func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 		plugins: host,
 		acp:     acpState,
 		log:     normalized.Log,
+		logger:  logger,
+		logFile: logFile,
 		errs:    make(chan error, 8),
 		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
 		lock:    lock,
@@ -343,6 +372,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 		Pairing:    d.pairing,
 		ReadModels: d.readModels,
 		PTY:        d.pty,
+		Log:        logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build local gateway: %w", err)
@@ -353,6 +383,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (*Daemon, error) {
 		ReadModels:  d.readModels,
 		PTY:         d.pty,
 		RequireAuth: true,
+		Log:         logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build authenticated gateway: %w", err)
@@ -416,6 +447,7 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.mu.Unlock()
 
 	fail := func(err error) error {
+		d.logger.Error("daemon not started", daemonlog.ErrorKey, err)
 		if closeErr := d.Close(context.WithoutCancel(ctx)); closeErr != nil {
 			return errors.Join(err, closeErr)
 		}
@@ -507,7 +539,26 @@ func (d *Daemon) Start(ctx context.Context) error {
 		d.remoteHTTP = d.httpServer(d.remote.Handler())
 		go d.serve("remote", d.remoteHTTP, remoteLn)
 	}
+	d.logger.Info("daemon started", "version", d.cfg.Version, "pid", os.Getpid(),
+		"os", goruntime.GOOS, "arch", goruntime.GOARCH, "socket", d.cfg.SocketPath, "address", d.Address())
 	return nil
+}
+
+// The log file inside the data directory.
+const (
+	logsDirName = "logs"
+	logFileName = "honeycombd.log"
+)
+
+// openLog opens the log file. A daemon without one still works, so a failure is
+// only reported.
+func openLog(cfg Config) (*slog.Logger, io.Closer) {
+	logger, file, err := daemonlog.Open(filepath.Join(cfg.DataDir, logsDirName, logFileName), daemonlog.Options{})
+	if err != nil {
+		fmt.Fprintf(cfg.Log, "honeycombd: running without a log file: %v\n", err)
+		return daemonlog.Discard(), io.NopCloser(nil)
+	}
+	return logger, file
 }
 
 // httpServer wraps one gateway handler. The gateway itself serves through
@@ -526,6 +577,7 @@ func (d *Daemon) serve(name string, srv *http.Server, ln net.Listener) {
 	if err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return
 	}
+	d.logger.Error("listener stopped", "listener", name, daemonlog.ErrorKey, err)
 	select {
 	case d.errs <- fmt.Errorf("honeycombd: %s gateway stopped: %w", name, err):
 	default:
@@ -643,6 +695,12 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if d.genuiRouter != nil {
 		record(d.genuiRouter.Close(ctx))
 	}
+	if firstErr != nil {
+		d.logger.Error("daemon stopped", daemonlog.ErrorKey, firstErr)
+	} else {
+		d.logger.Info("daemon stopped")
+	}
+	record(d.logFile.Close())
 	// The data directory is the last thing the daemon gives up: everything that
 	// could still write inside it has stopped by here.
 	record(lock.release())

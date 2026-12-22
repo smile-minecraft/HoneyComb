@@ -136,7 +136,10 @@ type HoneyCombClient interface {
 	Health(ctx context.Context) (HealthStatus, error)
 	// Call sends one JSON-RPC request and returns the raw result payload.
 	Call(ctx context.Context, method string, params any) (json.RawMessage, error)
-	// ListEvents returns every event after afterSeq.
+	// ListEvents returns every event after afterSeq. When the daemon no longer
+	// holds all of them, the first one is of protocol.EventLogTruncatedType and
+	// whatever was built from the events has to be read again. The same goes for
+	// Subscribe, where the notice can arrive after a reconnect.
 	ListEvents(ctx context.Context, afterSeq int64) ([]Event, error)
 	// Subscribe streams every event after afterSeq until ctx is cancelled or
 	// the client is closed.
