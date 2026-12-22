@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -32,8 +34,11 @@ type gitCall struct {
 // name is the git command without the settings in front of it.
 func (c gitCall) name() string {
 	args := c.args
-	for len(args) > 2 && args[0] == "-c" {
-		args = args[2:]
+	for len(args) > 1 && strings.HasPrefix(args[0], "-") {
+		if args[0] == "-c" {
+			args = args[1:]
+		}
+		args = args[1:]
 	}
 	return args[0]
 }
@@ -240,9 +245,10 @@ func (g git) recordCase(ctx context.Context, dir, index string) error {
 		byFold[strings.ToLower(path)] = path
 	}
 	var before, after []string
+	names := spelling{root: dir}
 	for _, path := range others {
 		old, ok := byFold[strings.ToLower(path)]
-		if ok && sameNode(projectPath(dir, old), projectPath(dir, path)) {
+		if ok && sameNode(projectPath(dir, old), projectPath(dir, path)) && !names.has(old) {
 			before, after = append(before, old), append(after, path)
 		}
 	}
@@ -259,6 +265,44 @@ func sameNode(a, b string) bool {
 	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
 }
 
+// spelling tells how the names below a directory are written on disk, which a
+// file system that ignores case does not say when it is asked for one path.
+type spelling struct {
+	root string
+	dirs map[string]map[string]bool
+}
+
+// has reports whether path is on disk with exactly this spelling.
+func (s *spelling) has(path string) bool {
+	dir := s.root
+	for _, name := range strings.Split(path, "/") {
+		names, ok := s.dirs[dir]
+		if !ok {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return false
+			}
+			names = make(map[string]bool, len(entries))
+			for _, entry := range entries {
+				names[entry.Name()] = true
+			}
+			if s.dirs == nil {
+				s.dirs = map[string]map[string]bool{}
+			}
+			s.dirs[dir] = names
+		}
+		if !names[name] {
+			return false
+		}
+		dir = filepath.Join(dir, name)
+	}
+	return true
+}
+
+// noCommit matches what git says about a nested repository without a commit.
+// The name comes as it is on disk, so it can hold line breaks.
+var noCommit = regexp.MustCompile(`(?s)error: '(.+?)/?' does not have a commit checked out\n(?:error: unable to index file '.+?/'(?:\n|$))?`)
+
 // addAll records every file below dir in a private index. A nested repository
 // that has no commit yet cannot be recorded by git at all; its directory is
 // returned instead, so the caller decides whether it may be left out.
@@ -271,23 +315,13 @@ func (g git) addAll(ctx context.Context, dir, index string) (skipped []string, e
 	if !errors.As(err, &failure) {
 		return nil, err
 	}
-	for _, line := range strings.Split(failure.stderr, "\n") {
-		message, isError := strings.CutPrefix(strings.TrimSpace(line), "error: ")
-		if !isError {
-			if strings.HasPrefix(line, "fatal: ") {
-				return nil, err
-			}
-			continue
+	for _, match := range noCommit.FindAllStringSubmatch(failure.stderr, -1) {
+		skipped = append(skipped, match[1])
+	}
+	for _, line := range strings.Split(noCommit.ReplaceAllString(failure.stderr, ""), "\n") {
+		if strings.HasPrefix(line, "error: ") || strings.HasPrefix(line, "fatal: ") {
+			return nil, err
 		}
-		if path, ok := strings.CutSuffix(message, "' does not have a commit checked out"); ok {
-			skipped = append(skipped, strings.TrimPrefix(path, "'"))
-			continue
-		}
-		// The line git adds after each of the ones above.
-		if strings.HasPrefix(message, "unable to index file '") && strings.HasSuffix(message, "/'") {
-			continue
-		}
-		return nil, err
 	}
 	if len(skipped) == 0 {
 		return nil, err

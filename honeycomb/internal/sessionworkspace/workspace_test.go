@@ -1026,3 +1026,219 @@ func TestSessionIDsStayInsideTheRoot(t *testing.T) {
 		t.Errorf("the empty hooks directory is gone: %v", err)
 	}
 }
+
+// entryNames lists the names in the root of a project as the disk spells them.
+func entryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func TestFailedApplyRestoresTheSpellingOfNames(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs directory permissions that bind")
+	}
+	p := newProject(t)
+	p.write("sealed/keep.txt", "keep\n")
+	m := newManager(t)
+	ws := open(t, m, p)
+	for _, step := range [][2]string{{"main.go", "Main.go"}, {"docs", "Docs"}} {
+		if err := os.Rename(filepath.Join(ws.Path, step[0]), filepath.Join(ws.Path, step[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeIn(t, ws.Path, "sealed/keep.txt", "agent\n")
+	digest := changes(t, m).Digest
+	sealed := filepath.Join(p.root, "sealed")
+	if err := os.Chmod(sealed, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sealed, 0o755) })
+	names, before := entryNames(t, p.root), files(t, p.root)
+	err := m.Apply(t.Context(), "session-1", digest)
+	if err == nil {
+		t.Fatal("Apply wrote into a read-only directory")
+	}
+	if strings.Contains(err.Error(), "could not be put back") {
+		t.Errorf("Apply = %v, but everything was put back", err)
+	}
+	if got := entryNames(t, p.root); !slices.Equal(got, names) {
+		t.Errorf("project = %v, want %v", got, names)
+	}
+	sameFiles(t, "project", files(t, p.root), before)
+}
+
+func TestDeletionsOutsideASparseCheckoutAreRefused(t *testing.T) {
+	for name, edit := range map[string]func(t *testing.T, root string){
+		"deleted": func(t *testing.T, root string) { removeIn(t, root, "docs/guide.md") },
+		"renamed": func(t *testing.T, root string) {
+			if err := os.Rename(filepath.Join(root, "docs", "guide.md"), filepath.Join(root, "docs", "manual.md")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProject(t)
+			p.write("web/index.html", "<p>\n")
+			p.git("add", "-A")
+			p.git("commit", "--quiet", "-m", "web")
+			p.git("sparse-checkout", "set", "--cone", "web")
+			m := newManager(t)
+			ws := open(t, m, p)
+			edit(t, ws.Path)
+			writeIn(t, ws.Path, "web/index.html", "<h1>\n")
+			got := changes(t, m)
+			before := files(t, p.root)
+			err := m.Apply(t.Context(), "session-1", got.Digest)
+			if !errors.Is(err, ErrOutsideCheckout) || !strings.Contains(err.Error(), "docs/guide.md") {
+				t.Fatalf("Apply = %v, want ErrOutsideCheckout naming docs/guide.md", err)
+			}
+			sameFiles(t, "project", files(t, p.root), before)
+			// The way out the message names.
+			p.git("sparse-checkout", "add", "docs")
+			if err := m.Apply(t.Context(), "session-1", got.Digest); err != nil {
+				t.Fatal(err)
+			}
+			if moved, err := m.Refresh(t.Context(), "session-1"); moved || err != nil {
+				t.Errorf("Refresh = %v, %v, want nothing to do", moved, err)
+			}
+			if _, err := os.Lstat(filepath.Join(ws.Path, "docs", "guide.md")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the deleted file came back: %v", err)
+			}
+		})
+	}
+}
+
+// What reaches the project is checked itself: the copy can change between any
+// two looks at it, and change back.
+func TestStagedFilesAreTheReviewedOnes(t *testing.T) {
+	p := newProject(t)
+	p.write(".gitattributes", "*.txt text eol=crlf\n")
+	m := newManager(t)
+	ws := open(t, m, p)
+	writeIn(t, ws.Path, "big.bin", "A\x00")
+	writeIn(t, ws.Path, "old.txt", "reviewed\n")
+	if err := os.Chmod(filepath.Join(ws.Path, "main.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home, st, err := m.load("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := m.snapshotCopy(t.Context(), home, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deltas, err := m.compare(t.Context(), st.Tree, st.Base, now.tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := func() error {
+		scratch := t.TempDir()
+		return m.stage(t.Context(), scratch, filepath.Join(scratch, "staged"), st, now.tree, deltas)
+	}
+	if err := stage(); err != nil {
+		t.Fatalf("the reviewed files: %v", err)
+	}
+	for path, content := range map[string]string{"big.bin": "B\x00", "old.txt": "unread\n"} {
+		reviewed := readIn(t, ws.Path, path)
+		writeIn(t, ws.Path, path, content)
+		if err := stage(); !errors.Is(err, ErrStale) {
+			t.Errorf("%s changed after the review: %v, want ErrStale", path, err)
+		}
+		writeIn(t, ws.Path, path, reviewed)
+	}
+}
+
+func TestALockOfAKilledGitDoesNotBlockTheSession(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	home, _, err := m.load("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := func() { writeIn(t, home, indexFile+".lock", "") }
+	writeIn(t, ws.Path, "main.go", "agent\n")
+	lock()
+	digest := changes(t, m).Digest
+	lock()
+	if err := m.Discard(t.Context(), "session-1", digest); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	p.write("main.go", "user\n")
+	lock()
+	if moved, err := m.Refresh(t.Context(), "session-1"); !moved || err != nil {
+		t.Fatalf("Refresh = %v, %v", moved, err)
+	}
+	writeIn(t, ws.Path, "main.go", "agent\n")
+	digest = changes(t, m).Digest
+	lock()
+	if err := m.Apply(t.Context(), "session-1", digest); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+}
+
+func TestLeftoversOfADeadDaemonAreSwept(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	home, _, err := m.load("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeIn(t, home, snapshotPrefix+"1/index", "x")
+	writeIn(t, home, applyPrefix+"1/staged/main.go", "x")
+	open(t, m, p)
+	for _, name := range entryNames(t, home) {
+		if strings.HasPrefix(name, snapshotPrefix) || strings.HasPrefix(name, applyPrefix) {
+			t.Errorf("%s is still there", name)
+		}
+	}
+	writeIn(t, ws.Path, "docs/guide.md", "agent\n")
+	digest := changes(t, m).Digest
+	p.write("docs/"+scratchPrefix+"1/new", "half\n")
+	if err := m.Apply(t.Context(), "session-1", digest); err != nil {
+		t.Fatal(err)
+	}
+	if got := entryNames(t, filepath.Join(p.root, "docs")); !slices.Equal(got, []string{"guide.md"}) {
+		t.Errorf("docs = %v, want only the guide", got)
+	}
+}
+
+func TestNestedRepositoryWithALineBreakInItsName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("such names do not exist here")
+	}
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	name := "line\nerror: break"
+	writeIn(t, ws.Path, name+"/x", "x\n")
+	gitIn(t, filepath.Join(ws.Path, name), "init", "--quiet")
+	refusedThenDiscarded(t, m, p, ws, name)
+}
+
+func TestLinksWhoseNamesDifferInCaseAreTwoFiles(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	if err := os.Link(filepath.Join(ws.Path, "main.go"), filepath.Join(ws.Path, "Main.go")); err != nil {
+		t.Skipf("the file system has one name for both: %v", err)
+	}
+	got := changes(t, m)
+	if len(got.Files) != 1 || got.Files[0].Path != "Main.go" || got.Files[0].Status != StatusAdded {
+		t.Fatalf("files = %+v, want Main.go added", got.Files)
+	}
+	if err := m.Apply(t.Context(), "session-1", got.Digest); err != nil {
+		t.Fatal(err)
+	}
+	sameFiles(t, "project", files(t, p.root), files(t, ws.Path))
+}
