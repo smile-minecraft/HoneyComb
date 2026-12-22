@@ -174,6 +174,11 @@ func TestWorktreePoolDirRejectsAnEmptyRepository(t *testing.T) {
 }
 
 func TestResolveRejectsAnUnmountedVolumeOnDarwin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// On Windows a rooted /Volumes path resolves to the current drive,
+		// so the macOS absolute path form cannot be exercised there.
+		t.Skip("the macOS /Volumes path form is only absolute on Unix hosts")
+	}
 	volume := filepath.Join(volumesRoot, "workbee-unmounted-test-volume")
 	root := filepath.Join(volume, "data")
 	layout, err := ResolveWith(root, Options{
@@ -195,6 +200,11 @@ func TestResolveRejectsAnUnmountedVolumeOnDarwin(t *testing.T) {
 }
 
 func TestResolveAcceptsAMountedVolumeOnDarwin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// On Windows a rooted /Volumes path resolves to the current drive,
+		// so the macOS absolute path form cannot be exercised there.
+		t.Skip("the macOS /Volumes path form is only absolute on Unix hosts")
+	}
 	volume := filepath.Join(volumesRoot, "workbee-mounted-test-volume")
 	var probed string
 	layout, err := ResolveWith(filepath.Join(volume, "data"), Options{
@@ -216,6 +226,11 @@ func TestResolveAcceptsAMountedVolumeOnDarwin(t *testing.T) {
 }
 
 func TestResolvePropagatesAMountProbeFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// On Windows a rooted /Volumes path resolves to the current drive,
+		// so the macOS absolute path form cannot be exercised there.
+		t.Skip("the macOS /Volumes path form is only absolute on Unix hosts")
+	}
 	probeErr := errors.New("stat failed")
 	_, err := ResolveWith(filepath.Join(volumesRoot, "workbee-probe-error", "data"), Options{
 		GOOS:          "darwin",

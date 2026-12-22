@@ -65,9 +65,6 @@ var (
 // place atomically so a parallel suite never sees a half-written binary.
 func Binary(t testing.TB) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the end-to-end daemon tests run the daemon on a unix socket")
-	}
 	buildOnce.Do(func() {
 		buildPath, buildErr = buildBinary()
 	})
@@ -104,6 +101,9 @@ func buildBinary() (string, error) {
 		return "", err
 	}
 	final := filepath.Join(dir, "honeycombd")
+	if runtime.GOOS == "windows" {
+		final += ".exe"
+	}
 	cmd := exec.Command(goTool, "build", "-o", path, daemonPackage)
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	var out bytes.Buffer
@@ -253,7 +253,13 @@ func (d *Daemon) Stop() {
 		return
 	default:
 	}
-	_ = d.cmd.Process.Signal(os.Interrupt)
+	if runtime.GOOS == "windows" {
+		// Windows cannot deliver os.Interrupt to another process; Kill ends the
+		// daemon at once and the next start takes over its stale socket file.
+		_ = d.cmd.Process.Kill()
+	} else {
+		_ = d.cmd.Process.Signal(os.Interrupt)
+	}
 	select {
 	case <-d.done:
 	case <-time.After(10 * time.Second):

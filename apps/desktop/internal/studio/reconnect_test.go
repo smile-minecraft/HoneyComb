@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -31,9 +30,6 @@ type followedDaemon struct {
 
 func followDaemon(t *testing.T, flags ...string) *followedDaemon {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix socket daemon tests require POSIX")
-	}
 	socketDir, err := os.MkdirTemp("", "hcs-lost-")
 	if err != nil {
 		t.Fatal(err)

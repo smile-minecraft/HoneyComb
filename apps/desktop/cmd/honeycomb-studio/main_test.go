@@ -86,9 +86,6 @@ func TestDemoFlagAndMissingSocketFallback(t *testing.T) {
 }
 
 func TestLiveDaemonRenderViaSocketFlag(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix socket test requires POSIX")
-	}
 	daemon := daemontest.Start(t)
 	link, err := daemonlink.Dial(app.Endpoint{SocketPath: daemon.Socket}, 0)
 	if err != nil {
@@ -161,8 +158,11 @@ func TestTheWindowOpensWithoutAPlaceForItsSettings(t *testing.T) {
 	if got, notice := configPath(options{}, blocked); got != "" || notice == "" {
 		t.Errorf("configPath = %q, %q", got, notice)
 	}
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		return
+	if runtime.GOOS == "windows" {
+		t.Skip("a directory's write permission bit does not restrict writes on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permission bits")
 	}
 	locked := t.TempDir()
 	if err := os.Chmod(locked, 0o500); err != nil {

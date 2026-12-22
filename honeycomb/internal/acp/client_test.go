@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -396,8 +397,12 @@ func TestClientUsesIsolatedMCPConfigWhenDynamicMCPUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat config: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("config mode = %o, want 600", perm)
+	// Windows has no POSIX permission bits; the config lives under the
+	// per-user temp root.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("config mode = %o, want 600", perm)
+		}
 	}
 	content, err := os.ReadFile(configPath)
 	if err != nil {

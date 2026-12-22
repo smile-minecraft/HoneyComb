@@ -4,6 +4,10 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -176,6 +180,37 @@ func TestLinkReconnectsAfterADaemonRestart(t *testing.T) {
 	}
 }
 
+// ptyShell returns the interactive command the PTY round trip drives: the
+// system shell on POSIX hosts and a compiled Go probe on Windows, whose
+// console API reports the size ConPTY applied.
+func ptyShell(t *testing.T) (string, []string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return "/bin/sh", nil
+	}
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "consolesize.exe")
+	build := exec.Command("go", "build", "-o", out, "./testdata/consolesize")
+	if combined, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the console size probe: %v\n%s", err, combined)
+	}
+	return out, nil
+}
+
+func ptySizeCommand() string {
+	if runtime.GOOS == "windows" {
+		return "size\r\n"
+	}
+	return "stty size; printf 'pty-%s\\n' ok\n"
+}
+
+func ptyExitCommand(code int) string {
+	if runtime.GOOS == "windows" {
+		return "exit " + strconv.Itoa(code) + "\r\n"
+	}
+	return "exit " + strconv.Itoa(code) + "\n"
+}
+
 // TestPTYRoundTripOnTheRealDaemon opens a shell through pty.start and the
 // gateway /pty socket, types into it, resizes it and reads it back through
 // the terminal screen model.
@@ -185,7 +220,8 @@ func TestPTYRoundTripOnTheRealDaemon(t *testing.T) {
 	var mu sync.Mutex
 	var out strings.Builder
 	exited := make(chan int, 1)
-	pty, session, err := link.StartPTY(daemontest.Context(t), daemonlink.PTYStart{Command: "/bin/sh", Dir: t.TempDir(), Cols: 80, Rows: 24}, daemonlink.PTYHandlers{
+	command, args := ptyShell(t)
+	pty, session, err := link.StartPTY(daemontest.Context(t), daemonlink.PTYStart{Command: command, Args: args, Dir: t.TempDir(), Cols: 80, Rows: 24}, daemonlink.PTYHandlers{
 		Output: func(b []byte) {
 			mu.Lock()
 			out.Write(b)
@@ -203,7 +239,7 @@ func TestPTYRoundTripOnTheRealDaemon(t *testing.T) {
 	if err := pty.Resize(132, 43); err != nil {
 		t.Fatalf("Resize: %v", err)
 	}
-	if err := pty.Write([]byte("stty size; printf 'pty-%s\\n' ok\n")); err != nil {
+	if err := pty.Write([]byte(ptySizeCommand())); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -219,7 +255,7 @@ func TestPTYRoundTripOnTheRealDaemon(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if err := pty.Write([]byte("exit 3\n")); err != nil {
+	if err := pty.Write([]byte(ptyExitCommand(3))); err != nil {
 		t.Fatalf("Write exit: %v", err)
 	}
 	select {

@@ -197,9 +197,6 @@ type Daemon struct {
 // socket accepts connections. The daemon stops when the test ends.
 func Start(t testing.TB) *Daemon {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the end-to-end daemon tests use a unix socket")
-	}
 	binary := Binary(t)
 	dataDir := t.TempDir()
 	socketDir, err := os.MkdirTemp("", "hcs-")
@@ -259,7 +256,13 @@ func (d *Daemon) Stop() {
 		return
 	default:
 	}
-	_ = d.cmd.Process.Signal(os.Interrupt)
+	if runtime.GOOS == "windows" {
+		// Windows cannot deliver os.Interrupt to another process; Kill ends the
+		// daemon at once and the next start takes over its stale socket file.
+		_ = d.cmd.Process.Kill()
+	} else {
+		_ = d.cmd.Process.Signal(os.Interrupt)
+	}
 	select {
 	case <-d.done:
 	case <-time.After(10 * time.Second):

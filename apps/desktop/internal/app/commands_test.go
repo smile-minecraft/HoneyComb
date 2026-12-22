@@ -134,25 +134,35 @@ func TestPaletteSearchStaysUnderFiveMilliseconds(t *testing.T) {
 			t.Fatalf("query %q must match at least one command", query)
 		}
 	}
-	const iterations = 25
-	var slowest time.Duration
+	// Measure batches instead of single calls and keep the fastest batch: the
+	// clock on Windows advances on clock interrupts, and a shared runner can be
+	// preempted mid-call, so single-call timings pick up scheduling noise that
+	// says nothing about the filtering cost itself. The 5ms budget per query
+	// is unchanged.
+	const iterations = 100
+	const batches = 3
+	var slowestAverage time.Duration
 	for _, query := range queries {
-		var total time.Duration
-		for i := 0; i < iterations; i++ {
+		best := time.Duration(0)
+		for b := 0; b < batches; b++ {
 			start := time.Now()
-			palette.Search(query, 20)
+			for i := 0; i < iterations; i++ {
+				palette.Search(query, 20)
+			}
 			elapsed := time.Since(start)
-			total += elapsed
-			if elapsed > slowest {
-				slowest = elapsed
+			if best == 0 || elapsed < best {
+				best = elapsed
 			}
 		}
-		average := total / iterations
+		average := best / iterations
+		if average > slowestAverage {
+			slowestAverage = average
+		}
 		if budget := paletteSearchBudget(); average > budget {
 			t.Fatalf("query %q averaged %v over %d filtered runs, want under %v", query, average, iterations, budget)
 		}
 	}
-	t.Logf("filtering %d commands stayed under the %v budget; slowest single query took %v", total, paletteSearchBudget(), slowest)
+	t.Logf("filtering %d commands stayed under the %v budget; slowest per-query average across %d filtered runs was %v", total, paletteSearchBudget(), iterations, slowestAverage)
 }
 
 func BenchmarkPaletteSearch1000Commands(b *testing.B) {

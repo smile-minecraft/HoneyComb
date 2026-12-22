@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"path/filepath"
+	pathpkg "path"
+	"runtime"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
@@ -78,7 +79,7 @@ func questionTitle(request acp.PermissionRequest, kind, root string) string {
 	if verb == "" || verb == title || hasVerbPrefix(title, verb) {
 		return title
 	}
-	if filepath.IsAbs(title) {
+	if isAbsPath(title) {
 		title = inProject(title, root)
 	}
 	return verb + " " + title
@@ -87,7 +88,36 @@ func questionTitle(request acp.PermissionRequest, kind, root string) string {
 // looksLikePath reports a title that names a file rather than a phrase. A
 // relative path needs the same verb as an absolute one.
 func looksLikePath(value string) bool {
-	return filepath.IsAbs(value) || strings.ContainsAny(value, `/\`) || filepath.Ext(value) != ""
+	return isAbsPath(value) || strings.ContainsAny(value, `/\`) || pathpkg.Ext(slashPath(value)) != ""
+}
+
+// slashPath normalises a path as an agent reports it, which uses forward
+// slashes on every host, without consulting the local filesystem.
+func slashPath(value string) string {
+	return strings.ReplaceAll(value, `\`, "/")
+}
+
+// isAbsPath reports an absolute path in either slash style: a POSIX root, a
+// Windows drive path or a UNC share.
+func isAbsPath(value string) bool {
+	v := slashPath(value)
+	if strings.HasPrefix(v, "/") {
+		return true
+	}
+	return len(v) >= 3 && isASCIILetter(v[0]) && v[1] == ':' && v[2] == '/'
+}
+
+func isASCIILetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// samePathText compares two normalised paths, folding case on Windows where
+// the filesystem does.
+func samePathText(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func hasVerbPrefix(title, verb string) bool {
@@ -100,11 +130,19 @@ func inProject(path, root string) string {
 	if root == "" {
 		return path
 	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(rel) {
+	cleanPath := pathpkg.Clean(slashPath(path))
+	cleanRoot := pathpkg.Clean(slashPath(root))
+	if samePathText(cleanPath, cleanRoot) {
+		return "."
+	}
+	prefix := cleanRoot
+	if !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	if len(cleanPath) <= len(prefix) || !samePathText(cleanPath[:len(prefix)], prefix) {
 		return path
 	}
-	return rel
+	return cleanPath[len(prefix):]
 }
 
 func questionDetail(call toolCall, root string) string {
@@ -145,17 +183,18 @@ func samePath(a, b, root string) bool {
 	if a == "" || b == "" {
 		return a == b
 	}
-	if a == b || filepath.Clean(a) == filepath.Clean(b) {
+	cleanA, cleanB := pathpkg.Clean(slashPath(a)), pathpkg.Clean(slashPath(b))
+	if samePathText(cleanA, cleanB) {
 		return true
 	}
-	abs := func(path string) string {
-		path = filepath.Clean(path)
-		if root != "" && !filepath.IsAbs(path) {
-			path = filepath.Join(root, path)
+	abs := func(value string) string {
+		value = pathpkg.Clean(slashPath(value))
+		if root != "" && !isAbsPath(value) {
+			value = pathpkg.Clean(slashPath(root) + "/" + value)
 		}
-		return path
+		return value
 	}
-	return abs(a) == abs(b)
+	return samePathText(abs(cleanA), abs(cleanB))
 }
 
 func cutDetail(detail string) string {

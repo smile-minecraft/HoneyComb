@@ -125,9 +125,6 @@ func makeGitProject(t *testing.T) string {
 
 func startSeededDaemon(t *testing.T, withPlugin bool) (*daemontest.Daemon, *daemonlink.Link, daemonlink.Project, daemonlink.Session, string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("unix socket daemon tests require POSIX")
-	}
 	bin := daemontest.Binary(t)
 	dataDir := t.TempDir()
 	if withPlugin {
@@ -359,7 +356,7 @@ func TestRealWorkspaceDeckFilesDiffPreviewPRAndTerminal(t *testing.T) {
 	if got := model.Terminal().Composing(); got != "繁" {
 		t.Fatalf("terminal composing = %q, want 繁", got)
 	}
-	tt.Type("printf 'pty-%s\\n' 繁體中文\r")
+	tt.Type(ptyEchoCommand())
 	if got := model.Terminal().Composing(); got != "" {
 		t.Fatalf("composing did not clear after commit: %q", got)
 	}
@@ -372,6 +369,15 @@ func TestRealWorkspaceDeckFilesDiffPreviewPRAndTerminal(t *testing.T) {
 		}
 		return false
 	}, "PTY echoes committed Traditional Chinese command")
+}
+
+// ptyEchoCommand is the line typed into the interactive terminal: a POSIX
+// shell runs printf, while cmd.exe on Windows only knows echo.
+func ptyEchoCommand() string {
+	if runtime.GOOS == "windows" {
+		return "echo pty-繁體中文\r"
+	}
+	return "printf 'pty-%s\\n' 繁體中文\r"
 }
 
 func TestVSCodeThemeImportJSONCAndHotSwitchPerformance(t *testing.T) {

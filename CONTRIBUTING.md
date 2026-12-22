@@ -81,7 +81,7 @@ These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 
 ## 4. Security and Git Hygiene
 
-- **Local-only listener**: `honeycombd` binds to a Unix domain socket, a Windows named pipe, or `127.0.0.1` by default. Binding any other interface requires explicit user opt-in, authentication, documentation, and security review.
+- **Local-only listener**: `honeycombd` binds to a Unix domain socket (Windows serves the same unix domain sockets) or `127.0.0.1` by default. Binding any other interface requires explicit user opt-in, authentication, documentation, and security review.
 - **Secrets**: never commit `.env`, tokens, private keys, cookies, or credentials. `.env.example` is the only credential-adjacent file that may be tracked.
 - **Local data stays local**: databases (`*.db`, `*.sqlite*`), caches, logs, and build output are gitignored and additionally blocked by `scripts/check.sh`.
 - **Internal documents stay out of Git**: design drafts, specifications, and internal notes live outside the tracked tree and are never pushed. `scripts/check.sh` rejects tracked internal-document directories and local-only files.

@@ -1792,7 +1792,7 @@ func TestFileCodexTokenStoreRejectsLoosePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// Windows only models the read only bit, so a 0644 file cannot be told
 		// apart from 0600 and the store skips the permission check there.
-		return
+		t.Skip("Windows only models the read-only bit, so the store skips the POSIX permission check")
 	}
 
 	path := filepath.Join(t.TempDir(), "codex-token.json")
