@@ -928,7 +928,7 @@ func (d *Daemon) storeImportedPlans(plans []storedSubscriptionPlan) ([]client.Su
 	stored := make([]storedSubscriptionPlan, 0, len(plans))
 	if err := d.settings.Update(func(state *settingsState) error {
 		for _, plan := range plans {
-			state.Subscriptions = replaceStoredPlan(state.Subscriptions, plan)
+			state.importPlan(plan)
 			stored = append(stored, plan)
 		}
 		return nil

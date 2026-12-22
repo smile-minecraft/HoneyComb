@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 )
 
 // version is the build version reported by system.health. It is replaced at
@@ -33,6 +35,12 @@ const (
 	socketEnv  = "HONEYCOMB_SOCKET"
 )
 
+// The values of the credential-key flag.
+const (
+	credentialKeyKeychain = "keychain"
+	credentialKeyFile     = "file"
+)
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -48,6 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dbPath := fs.String("db", "", "HiveWork database file (default <data-dir>/honeycomb.db)")
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
 	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
+	credentialKey := fs.String("credential-key", credentialKeyKeychain, "where the key of the stored credentials lives: keychain, or file for a host without one")
 	managed := fs.Bool("managed", false, "the desktop shell that starts this daemon also ends it")
 	showVersion := fs.Bool("version", false, "print the build version and exit")
 	if err := fs.Parse(args); err != nil {
@@ -56,6 +65,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *showVersion {
 		fmt.Fprintf(stdout, "honeycombd %s\n", version)
 		return 0
+	}
+
+	var secrets *secretstore.Options
+	switch *credentialKey {
+	case credentialKeyKeychain:
+	case credentialKeyFile:
+		secrets = &secretstore.Options{Keyring: secretstore.NoKeyring{}}
+	default:
+		fmt.Fprintf(stderr, "honeycombd: -credential-key is %s or %s, not %q\n", credentialKeyKeychain, credentialKeyFile, *credentialKey)
+		return 2
 	}
 
 	adoptUserPath()
@@ -70,6 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Log:        stderr,
 
 		DefaultAgent: *agent,
+		SecretStore:  secrets,
 		Managed:      *managed,
 	})
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
@@ -140,7 +141,9 @@ func checkGit(ctx context.Context) doctorCheck {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, path, "--version").Output()
+	probe := exec.CommandContext(probeCtx, path, "--version")
+	probe.Env = childenv.Strip(os.Environ())
+	out, err := probe.Output()
 	if err != nil {
 		return doctorCheck{OK: false, Detail: fmt.Sprintf("git at %s did not answer: %v", path, err)}
 	}
@@ -219,9 +222,9 @@ func checkCredentials() []doctorCredential {
 		keyEnv string
 		uriEnv string
 	}{
-		{name: "anthropic", keyEnv: "ANTHROPIC_API_KEY", uriEnv: "ANTHROPIC_BASE_URL"},
-		{name: "openai", keyEnv: "OPENAI_API_KEY", uriEnv: "OPENAI_BASE_URL"},
-		{name: "gemini", keyEnv: "GEMINI_API_KEY", uriEnv: "GEMINI_BASE_URL"},
+		{name: "anthropic", keyEnv: childenv.AnthropicAPIKey, uriEnv: "ANTHROPIC_BASE_URL"},
+		{name: "openai", keyEnv: childenv.OpenAIAPIKey, uriEnv: "OPENAI_BASE_URL"},
+		{name: "gemini", keyEnv: childenv.GeminiAPIKey, uriEnv: "GEMINI_BASE_URL"},
 	}
 	credentials := make([]doctorCredential, 0, len(providers))
 	for _, provider := range providers {

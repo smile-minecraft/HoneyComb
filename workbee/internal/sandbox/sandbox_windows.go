@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"syscall"
 	"unsafe"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 const (
@@ -131,6 +133,7 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 }
 
 func (w *windowsIsolation) wrap(cmd *exec.Cmd) error {
+	cmd.Env = childenv.Strip(cmd.Env)
 	current, _, _ := procGetCurrentProcess.Call()
 	var base syscall.Token
 	access := uint32(tokenAssignPrimary | tokenDuplicate | tokenQuery)

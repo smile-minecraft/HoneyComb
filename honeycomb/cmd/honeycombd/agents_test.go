@@ -14,9 +14,11 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/zalando/go-keyring"
 )
 
 func TestMain(m *testing.M) {
+	keyring.MockInit()
 	agenttest.RunIfAgent()
 	os.Exit(m.Run())
 }
