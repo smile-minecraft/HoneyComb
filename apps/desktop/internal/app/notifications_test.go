@@ -213,6 +213,28 @@ func TestNotificationDrawerTogglesAndKeepsTimestamps(t *testing.T) {
 
 // TestSyncKeepsWhatIsBeingReported proves a feed from before the daemon heard
 // of an acknowledgement does not bring the entry back.
+// TestSyncKeepsTheOrderOfOneMoment covers entries that share a timestamp, which
+// the coarse clock of Windows gives to notifications in quick succession.
+func TestSyncKeepsTheOrderOfOneMoment(t *testing.T) {
+	at := fixedClock()
+	centre := NewNotificationCenter(fixedClock)
+	var feed []Notification
+	for _, id := range []string{"newest", "second", "first"} {
+		feed = append(feed, Notification{ID: id, Title: id, Severity: SeverityInfo, CreatedAt: at})
+	}
+	feed = append(feed, Notification{ID: "earlier", Title: "earlier", Severity: SeverityInfo, CreatedAt: at.Add(-time.Minute)})
+	if err := centre.Sync(feed, protocol.NotificationBadgeState{TotalUnread: 4, UpdatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range centre.Items() {
+		got = append(got, item.ID)
+	}
+	if want := []string{"earlier", "first", "second", "newest"}; !slices.Equal(got, want) {
+		t.Errorf("items = %v, want %v", got, want)
+	}
+}
+
 func TestSyncKeepsWhatIsBeingReported(t *testing.T) {
 	at := fixedClock()
 	centre := NewNotificationCenter(fixedClock)
