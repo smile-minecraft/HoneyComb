@@ -85,6 +85,9 @@ const (
 	MethodWorkBeeModelGet = "workbee.model.get"
 	// MethodWorkBeeModelSet selects the WorkBee model.
 	MethodWorkBeeModelSet = "workbee.model.set"
+	// MethodCredentialsStatus reports where the daemon keeps plan credentials
+	// and whether they need to be entered again.
+	MethodCredentialsStatus = "credentials.status"
 )
 
 // Session roles of a SessionMessage.
@@ -407,6 +410,37 @@ type SubscriptionPlanInfo struct {
 	// CredentialPreview is a masked hint of the stored credential, for example
 	// "sk-...abcd", never the credential itself.
 	CredentialPreview string `json:"credentialPreview,omitempty"`
+	// CredentialState tells the desktop whether the plan credential is usable,
+	// needs to be entered again because the master key is unavailable, or is
+	// absent (for example a plan that authenticates through its own ACP login).
+	CredentialState string `json:"credentialState,omitempty"`
+}
+
+// Credential states a subscription plan read model reports.
+const (
+	CredentialStateNone         = "none"
+	CredentialStateStored       = "stored"
+	CredentialStateNeedsReentry = "needs_reentry"
+)
+
+// CredentialStoreStatus is the response of credentials.status. It tells the
+// desktop whether the master key lives in the OS keychain or fell back to the
+// local key file, and whether stored credentials need to be entered again.
+type CredentialStoreStatus struct {
+	// Backend is "keychain" or "key_file".
+	Backend string `json:"backend"`
+	// Fallback is true when the OS keychain was unavailable and the daemon uses
+	// the local 0600 key file instead.
+	Fallback bool `json:"fallback"`
+	// State is "ready", "key_missing" or "corrupt".
+	State string `json:"state"`
+	// Ready reports whether the encrypted credential file can be read.
+	Ready bool `json:"ready"`
+	// NeedsReentry reports that stored credentials cannot be decrypted until
+	// the master key is restored or the user enters them again.
+	NeedsReentry bool `json:"needsReentry"`
+	// Message is a diagnostic hint, empty when the store is ready.
+	Message string `json:"message,omitempty"`
 }
 
 // SubscriptionUpsertParams is the payload of subscriptions.upsert. Fields left
@@ -539,6 +573,13 @@ func (b *rpcBase) WorkBeeModel(ctx context.Context) (WorkBeeModelState, error) {
 func (b *rpcBase) SetWorkBeeModel(ctx context.Context, model string) (WorkBeeModelState, error) {
 	var out WorkBeeModelState
 	return out, b.callInto(ctx, MethodWorkBeeModelSet, map[string]string{"model": model}, &out)
+}
+
+// CredentialsStatus reports where plan credentials are stored and whether the
+// encrypted file needs the credentials to be entered again.
+func (b *rpcBase) CredentialsStatus(ctx context.Context) (CredentialStoreStatus, error) {
+	var out CredentialStoreStatus
+	return out, b.callInto(ctx, MethodCredentialsStatus, nil, &out)
 }
 
 // Projects returns every registered project.

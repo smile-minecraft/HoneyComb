@@ -70,7 +70,10 @@ func newACPState(custom []acp.CustomAgentSpec) (*acpState, error) {
 // mcpServers over the protocol is written below the data directory, so a running
 // daemon leaves no provider state on the system disk.
 func (d *Daemon) acpClientOptions() []acp.Option {
-	return []acp.Option{acp.WithTempRoot(d.ACPIsolationTempDir())}
+	return []acp.Option{
+		acp.WithTempRoot(d.ACPIsolationTempDir()),
+		acp.WithProcessEnv(d.workbeeProcessEnv),
+	}
 }
 
 // registerACPMethods installs the ACP reads on both listeners and the custom

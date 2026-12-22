@@ -19,6 +19,9 @@ const (
 	mockLoadSessionEnv = "HONEYCOMB_ACP_TEST_SESSION_LOAD"
 	mockBlockPromptEnv = "HONEYCOMB_ACP_TEST_BLOCK_PROMPT"
 	mockFailEnv        = "HONEYCOMB_ACP_TEST_FAIL_START"
+	// mockEnvProbeEnv carries a comma-separated list of environment names the
+	// mock agent reports back as a JSON object in the session echo.
+	mockEnvProbeEnv = "HONEYCOMB_ACP_TEST_ENV_PROBE"
 )
 
 // mockConfig controls the behaviour of the mock ACP agent.
@@ -285,6 +288,23 @@ func mockSessionEcho(params json.RawMessage) string {
 	}
 	if payload.ThoughtLevel != "" {
 		parts = append(parts, "thought="+payload.ThoughtLevel)
+	}
+	if probe := os.Getenv(mockEnvProbeEnv); probe != "" {
+		reported := make(map[string]string)
+		for _, name := range strings.Split(probe, ",") {
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			value, ok := os.LookupEnv(name)
+			if !ok {
+				value = "<unset>"
+			}
+			reported[name] = value
+		}
+		if raw, err := json.Marshal(reported); err == nil {
+			parts = append(parts, "probe="+string(raw))
+		}
 	}
 	return strings.Join(parts, ";")
 }

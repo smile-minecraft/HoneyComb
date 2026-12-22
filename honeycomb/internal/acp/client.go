@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,6 +234,16 @@ type clientConfig struct {
 	tempRoot          string
 	closeTimeout      time.Duration
 	permissionHandler func(context.Context, PermissionRequest) PermissionDecision
+	processEnv        func(AgentProfile) ProcessEnv
+}
+
+// ProcessEnv describes the environment adjustments a host applies to one
+// provider process. Set entries override inherited and profile values; Unset
+// names are removed from the inherited environment before profile and Set
+// values are applied.
+type ProcessEnv struct {
+	Set   map[string]string
+	Unset []string
 }
 
 // Option configures a Client.
@@ -267,6 +278,13 @@ func WithTempRoot(dir string) Option {
 // WithCloseTimeout bounds how long Close waits for the read loop to stop.
 func WithCloseTimeout(timeout time.Duration) Option {
 	return func(cfg *clientConfig) { cfg.closeTimeout = timeout }
+}
+
+// WithProcessEnv registers a callback that adjusts the environment of the
+// provider process. The callback receives the provider profile and runs once
+// when the process starts; it is never called for an in-memory transport.
+func WithProcessEnv(fn func(AgentProfile) ProcessEnv) Option {
+	return func(cfg *clientConfig) { cfg.processEnv = fn }
 }
 
 // WithPermissionHandler registers the host policy for agent permission
@@ -957,23 +975,51 @@ func (c *Client) releaseIsolation() {
 	_ = c.cleanupIsolation()
 }
 
-// processEnv builds the provider process environment: the host environment, the
-// profile overrides, and the isolation pointer when one exists. Entries are
-// sorted by key so the result is deterministic.
+// processEnv builds the provider process environment: the host environment,
+// the host callback adjustments, the profile overrides, and the isolation
+// pointer when one exists. Entries are sorted by key so the result is
+// deterministic.
 func (c *Client) processEnv() []string {
-	env := os.Environ()
-	keys := make([]string, 0, len(c.profile.Env))
-	for key := range c.profile.Env {
+	env := make(map[string]string)
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			env[key] = value
+		}
+	}
+	var adjusted ProcessEnv
+	if c.cfg.processEnv != nil {
+		adjusted = c.cfg.processEnv(c.profile)
+	}
+	for _, key := range adjusted.Unset {
+		delete(env, key)
+		if runtime.GOOS == "windows" {
+			for existing := range env {
+				if strings.EqualFold(existing, key) {
+					delete(env, existing)
+				}
+			}
+		}
+	}
+	for key, value := range c.profile.Env {
+		env[key] = value
+	}
+	for key, value := range adjusted.Set {
+		env[key] = value
+	}
+	if path := c.IsolatedMCPConfigPath(); path != "" {
+		env[MCPConfigEnvVar] = path
+	}
+	keys := make([]string, 0, len(env))
+	for key := range env {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
 	for _, key := range keys {
-		env = append(env, key+"="+c.profile.Env[key])
+		out = append(out, key+"="+env[key])
 	}
-	if path := c.IsolatedMCPConfigPath(); path != "" {
-		env = append(env, MCPConfigEnvVar+"="+path)
-	}
-	return env
+	return out
 }
 
 // call performs a JSON-RPC request and waits for its response.

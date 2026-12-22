@@ -174,13 +174,18 @@ func closeBroker(broker swarm.Broker) {
 // checkProviderCredentials reports why a bee cannot reach the provider of a
 // model, before a run is spawned.
 func checkProviderCredentials(model string) error {
-	provider := swarm.ProviderFromModel(model)
-	apiKey, baseURL := swarm.ProviderEnv(provider)
-	if apiKey != "" || baseURL != "" {
+	settings, err := swarm.ResolveProviderSettings(model)
+	if err != nil {
+		return err
+	}
+	if settings.APIKey != "" || settings.BaseURL != "" {
 		return nil
 	}
-	keyEnv, baseURLEnv := providerEnvNames(provider)
-	return fmt.Errorf("no API key configured for provider %q: set %s or point %s at a compatible endpoint", provider, keyEnv, baseURLEnv)
+	if settings.FromEnv {
+		return fmt.Errorf("no API key configured for provider %q: set %s or point %s at a compatible endpoint", settings.Provider, swarm.WorkBeeAPIKeyEnv, swarm.WorkBeeBaseURLEnv)
+	}
+	keyEnv, baseURLEnv := providerEnvNames(settings.Provider)
+	return fmt.Errorf("no API key configured for provider %q: set %s or point %s at a compatible endpoint", settings.Provider, keyEnv, baseURLEnv)
 }
 
 // providerEnvNames reports the credential and endpoint variables of a provider.

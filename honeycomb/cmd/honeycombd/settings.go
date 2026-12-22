@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -90,21 +92,51 @@ type settingsState struct {
 }
 
 // settingsStore owns settings.json. Every write goes through a temporary file
-// and a rename, so a crash leaves either the old file or the new one.
+// and a rename, so a crash leaves either the old file or the new one. Provider
+// credentials and bot tokens live in the encrypted secret store instead of the
+// JSON file.
 type settingsStore struct {
-	mu    sync.Mutex
-	path  string
-	now   func() time.Time
-	state settingsState
+	mu      sync.Mutex
+	path    string
+	now     func() time.Time
+	state   settingsState
+	secrets *secretstore.Store
+}
+
+// settingsLoadOptions collects optional dependencies of loadSettings.
+type settingsLoadOptions struct {
+	secrets *secretstore.Store
+}
+
+// settingsOption configures loadSettings without changing existing callers.
+type settingsOption func(*settingsLoadOptions)
+
+// withSecretStore wires the encrypted credential store into settings loading.
+func withSecretStore(store *secretstore.Store) settingsOption {
+	return func(options *settingsLoadOptions) {
+		options.secrets = store
+	}
 }
 
 // loadSettings reads settings.json. A missing file yields the defaults, while a
-// corrupt file is reported instead of silently replaced.
-func loadSettings(path string, now func() time.Time) (*settingsStore, error) {
+// corrupt file is reported instead of silently replaced. When a secret store is
+// supplied, plaintext credentials are migrated into it before returning.
+func loadSettings(path string, now func() time.Time, options ...settingsOption) (*settingsStore, error) {
 	if now == nil {
 		now = time.Now
 	}
-	store := &settingsStore{path: path, now: now, state: settingsState{Theme: DefaultThemeID}}
+	loadOptions := settingsLoadOptions{}
+	for _, option := range options {
+		if option != nil {
+			option(&loadOptions)
+		}
+	}
+	store := &settingsStore{
+		path:    path,
+		now:     now,
+		state:   settingsState{Theme: DefaultThemeID},
+		secrets: loadOptions.secrets,
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -124,8 +156,193 @@ func loadSettings(path string, now func() time.Time) (*settingsStore, error) {
 			return nil, fmt.Errorf("honeycombd: settings %s holds an invalid badge: %w", path, verr)
 		}
 	}
+	if err := store.hydrateSecrets(&state, true); err != nil {
+		return nil, err
+	}
 	store.state = state
 	return store, nil
+}
+
+// hydrateSecrets migrates plaintext credentials into the encrypted store and
+// loads stored credentials back into memory. It never writes an encrypted file
+// or replaces plaintext credentials when the master key is unavailable.
+func (s *settingsStore) hydrateSecrets(state *settingsState, settingsPresent bool) error {
+	if s.secrets == nil {
+		return nil
+	}
+	plaintext := collectStateSecrets(*state)
+	if len(plaintext) > 0 {
+		status := s.secrets.Status()
+		if !status.Ready {
+			// Keep both files untouched so a later start can still recover the
+			// only copy of the credentials.
+			return nil
+		}
+		if err := s.secrets.PutMany(plaintext); err != nil {
+			return fmt.Errorf("honeycombd: migrate credentials: %w", err)
+		}
+		ids := make([]string, 0, len(plaintext))
+		for id := range plaintext {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			got, err := s.secrets.Get(id)
+			if err != nil {
+				return fmt.Errorf("honeycombd: verify migrated credential %q: %w", id, err)
+			}
+			if got != plaintext[id] {
+				return fmt.Errorf("honeycombd: verify migrated credential %q: value mismatch", id)
+			}
+		}
+		if err := writeSettingsFile(s.path, sanitizeSettingsState(*state)); err != nil {
+			return err
+		}
+		for i := range state.Subscriptions {
+			if state.Subscriptions[i].credential() != "" {
+				state.Subscriptions[i].CredentialStored = true
+			}
+		}
+		if settingsPresent {
+			s.pruneOrphanPlanSecrets(*state)
+		}
+		return nil
+	}
+	if !s.secrets.Status().Ready {
+		return nil
+	}
+	for i := range state.Subscriptions {
+		plan := &state.Subscriptions[i]
+		raw, err := s.secrets.Get(planSecretID(plan.ID))
+		if err != nil {
+			if errors.Is(err, secretstore.ErrNotFound) {
+				continue
+			}
+			// A damaged entry must not stop the daemon from starting; the
+			// plan keeps its needs-reentry marker instead.
+			continue
+		}
+		if err := applyPlanSecret(plan, raw); err != nil {
+			continue
+		}
+	}
+	if raw, err := s.secrets.Get(botDiscordSecretID); err == nil && raw != "" {
+		state.Bot.Discord.Token = raw
+	}
+	if raw, err := s.secrets.Get(botTelegramSecretID); err == nil && raw != "" {
+		state.Bot.Telegram.Token = raw
+	}
+	if settingsPresent {
+		s.pruneOrphanPlanSecrets(*state)
+	}
+	return nil
+}
+
+// pruneOrphanPlanSecrets removes encrypted entries whose plan is gone. It is
+// best effort and only runs when the store is healthy.
+func (s *settingsStore) pruneOrphanPlanSecrets(state settingsState) {
+	ids, err := s.secrets.IDs()
+	if err != nil {
+		return
+	}
+	known := make(map[string]string, len(state.Subscriptions))
+	for _, plan := range state.Subscriptions {
+		known[planSecretID(plan.ID)] = plan.ID
+	}
+	for _, id := range ids {
+		if !strings.HasPrefix(id, planSecretPrefix) {
+			continue
+		}
+		if _, ok := known[id]; !ok {
+			_ = s.secrets.Delete(id)
+		}
+	}
+}
+
+const (
+	planSecretPrefix    = "plan/"
+	botDiscordSecretID  = "bot/discord"
+	botTelegramSecretID = "bot/telegram"
+)
+
+// planSecretID returns the encrypted entry id of one subscription plan.
+func planSecretID(planID string) string {
+	return planSecretPrefix + planID
+}
+
+// planSecret is the encrypted payload of one subscription plan.
+type planSecret struct {
+	APIKey       string            `json:"apiKey,omitempty"`
+	AccessToken  string            `json:"accessToken,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+}
+
+// encodePlanSecret returns the serialized credential payload of a plan when it
+// carries any secret material.
+func encodePlanSecret(plan storedSubscriptionPlan) (string, bool) {
+	if strings.TrimSpace(plan.APIKey) == "" && strings.TrimSpace(plan.AccessToken) == "" && len(plan.ExtraHeaders) == 0 {
+		return "", false
+	}
+	raw, err := json.Marshal(planSecret{
+		APIKey:       plan.APIKey,
+		AccessToken:  plan.AccessToken,
+		ExtraHeaders: copyStringMap(plan.ExtraHeaders),
+	})
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// applyPlanSecret restores the credential payload into a plan.
+func applyPlanSecret(plan *storedSubscriptionPlan, raw string) error {
+	var secret planSecret
+	if err := json.Unmarshal([]byte(raw), &secret); err != nil {
+		return err
+	}
+	plan.APIKey = secret.APIKey
+	plan.AccessToken = secret.AccessToken
+	plan.ExtraHeaders = copyStringMap(secret.ExtraHeaders)
+	if plan.credential() != "" {
+		plan.CredentialStored = true
+	}
+	return nil
+}
+
+// collectStateSecrets gathers every secret that must live only in the
+// encrypted file.
+func collectStateSecrets(state settingsState) map[string]string {
+	out := map[string]string{}
+	for _, plan := range state.Subscriptions {
+		if raw, ok := encodePlanSecret(plan); ok {
+			out[planSecretID(plan.ID)] = raw
+		}
+	}
+	if token := state.Bot.Discord.Token; token != "" {
+		out[botDiscordSecretID] = token
+	}
+	if token := state.Bot.Telegram.Token; token != "" {
+		out[botTelegramSecretID] = token
+	}
+	return out
+}
+
+// sanitizeSettingsState returns a copy safe to write to settings.json: no
+// API keys, access tokens, extra credential headers or bot tokens.
+func sanitizeSettingsState(in settingsState) settingsState {
+	out := cloneSettingsState(in)
+	for i := range out.Subscriptions {
+		plan := &out.Subscriptions[i]
+		if plan.credential() != "" {
+			plan.CredentialStored = true
+		}
+		plan.APIKey = ""
+		plan.AccessToken = ""
+		plan.ExtraHeaders = nil
+	}
+	out.Bot.Discord.Token = ""
+	out.Bot.Telegram.Token = ""
+	return out
 }
 
 // Theme reports the active theme id, falling back to DefaultThemeID when the
@@ -274,35 +491,122 @@ func (s *settingsStore) Update(mutate func(*settingsState) error) error {
 	if err := mutate(&next); err != nil {
 		return err
 	}
-	s.state = next
-	if err := s.persistLocked(); err != nil {
-		s.state = previous
+	if err := s.persistTransition(previous, next); err != nil {
 		return err
 	}
+	s.state = next
 	return nil
 }
 
 // persistLocked writes the state atomically. Callers must hold s.mu.
 func (s *settingsStore) persistLocked() error {
-	if dir := filepath.Dir(s.path); dir != "" {
+	return s.persistTransition(s.state, s.state)
+}
+
+// persistTransition stores changed secrets before replacing settings.json and
+// removes deleted secrets only after the settings file no longer references
+// them, so an interrupted write never loses a credential.
+func (s *settingsStore) persistTransition(previous, next settingsState) error {
+	if s.secrets != nil {
+		previousSecrets := collectStateSecrets(previous)
+		nextSecrets := collectStateSecrets(next)
+		changed := map[string]string{}
+		for id, value := range nextSecrets {
+			if old, ok := previousSecrets[id]; !ok || old != value {
+				changed[id] = value
+			}
+		}
+		if len(changed) > 0 {
+			if !s.secrets.Status().Ready {
+				if err := s.secrets.Recover(); err != nil {
+					return fmt.Errorf("honeycombd: recover credential store: %w", err)
+				}
+				// The fresh store has no entries, so keep every credential
+				// still held in memory instead of only the changed ones.
+				changed = nextSecrets
+			}
+			if err := s.secrets.PutMany(changed); err != nil {
+				return fmt.Errorf("honeycombd: store credentials: %w", err)
+			}
+		}
+		ready := s.secrets.Status().Ready
+		toWrite := next
+		if ready || len(nextSecrets) == 0 {
+			toWrite = sanitizeSettingsState(next)
+		}
+		if err := writeSettingsFile(s.path, toWrite); err != nil {
+			return err
+		}
+		if ready {
+			removed := make([]string, 0)
+			for id := range previousSecrets {
+				if _, ok := nextSecrets[id]; !ok {
+					removed = append(removed, id)
+				}
+			}
+			sort.Strings(removed)
+			for _, id := range removed {
+				_ = s.secrets.Delete(id)
+			}
+		}
+		return nil
+	}
+	return writeSettingsFile(s.path, sanitizeSettingsState(next))
+}
+
+// writeSettingsFile atomically replaces settings.json with the given state.
+func writeSettingsFile(path string, state settingsState) error {
+	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("honeycombd: create settings directory: %w", err)
 		}
 	}
-	raw, err := json.MarshalIndent(s.state, "", "  ")
+	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("honeycombd: encode settings: %w", err)
 	}
 	raw = append(raw, '\n')
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp := path + ".tmp"
+	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
 		return fmt.Errorf("honeycombd: write settings: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("honeycombd: write settings: %w", err)
+	}
+	if _, err := file.Write(raw); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("honeycombd: write settings: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("honeycombd: write settings: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("honeycombd: write settings: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("honeycombd: replace settings: %w", err)
 	}
 	return nil
+}
+
+// WorkBeeTarget reports the enabled subscription plan and concrete model id
+// selected for WorkBee. The plan carries its loaded credential in memory.
+func (s *settingsStore) WorkBeeTarget() (storedSubscriptionPlan, string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	plan, model, ok := resolveSubscriptionModel(s.state.Subscriptions, s.state.WorkBeeModel)
+	if !ok {
+		return storedSubscriptionPlan{}, "", false
+	}
+	return plan.clone(), model.ID, true
 }
 
 // cloneSettingsState copies the whole stored state, so a failed write can put

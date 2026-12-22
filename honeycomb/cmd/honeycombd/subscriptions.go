@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -134,6 +135,10 @@ type storedSubscriptionPlan struct {
 	Models       []storedModelDescriptor `json:"models,omitempty"`
 	Enabled      bool                    `json:"enabled,omitempty"`
 	DefaultModel string                  `json:"defaultModel,omitempty"`
+	// CredentialStored records that settings.json expects the credential of
+	// this plan in the encrypted credential store. It carries no secret and
+	// lets reads flag needs_reentry when the master key is unavailable.
+	CredentialStored bool `json:"credentialStored,omitempty"`
 }
 
 // credential returns the credential the plan authenticates with.
@@ -434,6 +439,9 @@ func normalizeSubscriptionPlan(plan storedSubscriptionPlan) (storedSubscriptionP
 		models = append(models, descriptor)
 	}
 	out.Models = models
+	if out.credential() != "" {
+		out.CredentialStored = true
+	}
 	return out, nil
 }
 
@@ -473,6 +481,12 @@ func maskCredential(credential string) string {
 // leaves the daemon: only HasCredential and a masked preview are reported.
 func subscriptionPlanInfo(plan storedSubscriptionPlan) client.SubscriptionPlanInfo {
 	credential := plan.credential()
+	credentialState := client.CredentialStateNone
+	if credential != "" {
+		credentialState = client.CredentialStateStored
+	} else if plan.CredentialStored {
+		credentialState = client.CredentialStateNeedsReentry
+	}
 	return client.SubscriptionPlanInfo{
 		ID:                plan.ID,
 		Name:              plan.Name,
@@ -488,6 +502,7 @@ func subscriptionPlanInfo(plan storedSubscriptionPlan) client.SubscriptionPlanIn
 		DefaultModel:      plan.DefaultModel,
 		HasCredential:     credential != "",
 		CredentialPreview: maskCredential(credential),
+		CredentialState:   credentialState,
 	}
 }
 
@@ -639,6 +654,7 @@ func (d *Daemon) registerSubscriptionMethods() error {
 		client.MethodSubscriptionsList:   d.handleSubscriptionsList,
 		client.MethodSubscriptionsModels: d.handleSubscriptionModels,
 		client.MethodWorkBeeModelGet:     d.handleWorkBeeModelGet,
+		client.MethodCredentialsStatus:   d.handleCredentialsStatus,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodSubscriptionsUpsert:   d.handleSubscriptionUpsert,
@@ -667,6 +683,27 @@ func (d *Daemon) registerSubscriptionMethods() error {
 // id order, each credential masked.
 func (d *Daemon) handleSubscriptionsList(_ context.Context, _ json.RawMessage) (any, error) {
 	return subscriptionPlanInfos(d.settings.Subscriptions()), nil
+}
+
+// handleCredentialsStatus answers credentials.status: where the master key is
+// stored and whether stored credentials need to be entered again.
+func (d *Daemon) handleCredentialsStatus(_ context.Context, _ json.RawMessage) (any, error) {
+	if d.secrets == nil {
+		return client.CredentialStoreStatus{
+			Backend: string(secretstore.BackendKeychain),
+			State:   string(secretstore.StateReady),
+			Ready:   true,
+		}, nil
+	}
+	status := d.secrets.Status()
+	return client.CredentialStoreStatus{
+		Backend:      string(status.Backend),
+		Fallback:     status.Fallback,
+		State:        string(status.State),
+		Ready:        status.Ready,
+		NeedsReentry: status.NeedsReentry,
+		Message:      status.Message,
+	}, nil
 }
 
 // handleSubscriptionUpsert answers subscriptions.upsert: it validates and stores
