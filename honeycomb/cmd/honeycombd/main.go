@@ -60,6 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	adoptUserPath()
 	adoptOwnPath()
+	adoptConnectors(*dataDir)
 	daemon, err := New(Config{
 		DataDir:    *dataDir,
 		SocketPath: *socketPath,
