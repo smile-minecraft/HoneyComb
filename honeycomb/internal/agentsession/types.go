@@ -1,11 +1,9 @@
 package agentsession
 
 import (
-	"context"
 	"errors"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -13,9 +11,6 @@ import (
 var (
 	// ErrUnknownSession reports a session the daemon does not know.
 	ErrUnknownSession = errors.New("the session does not exist")
-	// ErrBusy reports a decision about changes while the agent still works on
-	// them.
-	ErrBusy = errors.New("the agent is still working; stop it or wait until it is done")
 	// ErrNoTurn reports a stop without a running turn.
 	ErrNoTurn = errors.New("the agent is not working on anything")
 	// ErrUnknownPermission reports an answer to a question that is not open, or
@@ -108,24 +103,14 @@ type Store interface {
 	SetRunning(id string, running bool) error
 }
 
-// Workspaces is the part of sessionworkspace.Manager the sessions use.
-type Workspaces interface {
-	Open(ctx context.Context, sessionID, projectRoot string) (sessionworkspace.Workspace, error)
-	Refresh(ctx context.Context, sessionID string) (bool, error)
-	Changes(ctx context.Context, sessionID string) (sessionworkspace.Changes, error)
-	Apply(ctx context.Context, sessionID, digest string) error
-	Discard(ctx context.Context, sessionID, digest string) error
-}
-
 // Topic names what an update is about.
 type Topic string
 
 // The updates a manager reports. TopicState can fire several times a second
-// while an agent streams; the other two mark a step.
+// while an agent streams; the other one marks a step.
 const (
 	TopicState   Topic = "session.state"
 	TopicUpdated Topic = "session.updated"
-	TopicChanges Topic = "session.changes"
 )
 
 // AgentFor resolves the agent of a session. An empty id asks for the default.

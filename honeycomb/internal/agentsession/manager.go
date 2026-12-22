@@ -10,7 +10,6 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 )
 
 // Defaults of a manager.
@@ -30,9 +29,8 @@ const (
 
 // Config wires a manager.
 type Config struct {
-	Store      Store
-	Workspaces Workspaces
-	AgentFor   AgentFor
+	Store    Store
+	AgentFor AgentFor
 	// Publish reports an update. It must not block.
 	Publish func(topic Topic, sessionID string)
 	// ClientOptions are the options every agent client carries.
@@ -58,8 +56,8 @@ type Manager struct {
 
 // New builds a manager. No agent starts before a message asks for one.
 func New(cfg Config) (*Manager, error) {
-	if cfg.Store == nil || cfg.Workspaces == nil || cfg.AgentFor == nil {
-		return nil, errors.New("agent sessions need a store, workspaces and an agent resolver")
+	if cfg.Store == nil || cfg.AgentFor == nil {
+		return nil, errors.New("agent sessions need a store and an agent resolver")
 	}
 	if cfg.Publish == nil {
 		cfg.Publish = func(Topic, string) {}
@@ -148,54 +146,6 @@ func (m *Manager) Respond(id, permissionID, choiceID string) error {
 		return err
 	}
 	return live.respond(permissionID, choiceID)
-}
-
-// Changes reports what waits for the user's decision. While the agent works
-// there is nothing to decide yet, so there are no changes to report.
-func (m *Manager) Changes(ctx context.Context, id string) (sessionworkspace.Changes, error) {
-	live, err := m.session(id, false)
-	if err != nil {
-		return sessionworkspace.Changes{}, err
-	}
-	if live.busy() {
-		return sessionworkspace.Changes{}, nil
-	}
-	changes, err := m.cfg.Workspaces.Changes(ctx, id)
-	if errors.Is(err, sessionworkspace.ErrNotFound) {
-		return sessionworkspace.Changes{}, nil
-	}
-	return changes, err
-}
-
-// Apply writes the reviewed changes into the project.
-func (m *Manager) Apply(ctx context.Context, id, digest string) error {
-	return m.decide(ctx, id, digest, m.cfg.Workspaces.Apply, "")
-}
-
-// Discard drops the reviewed changes from the copy.
-func (m *Manager) Discard(ctx context.Context, id, digest string) error {
-	return m.decide(ctx, id, digest, m.cfg.Workspaces.Discard,
-		"The user discarded your last changes. The files are back to what they were before them.")
-}
-
-// decide runs one decision about the changes of an idle session. The digest
-// guards the content itself, so a turn that starts meanwhile is harmless.
-func (m *Manager) decide(ctx context.Context, id, digest string, act func(context.Context, string, string) error, note string) error {
-	live, err := m.session(id, false)
-	if err != nil {
-		return err
-	}
-	if live.busy() {
-		return ErrBusy
-	}
-	if err := act(ctx, id, digest); err != nil {
-		return err
-	}
-	if note != "" {
-		live.brief(note)
-	}
-	m.cfg.Publish(TopicChanges, id)
-	return nil
 }
 
 // Close stops every agent and waits for the workers, or gives up with ctx.

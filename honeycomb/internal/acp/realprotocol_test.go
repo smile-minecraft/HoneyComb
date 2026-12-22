@@ -174,7 +174,12 @@ func TestClientRealOpencodeTurn(t *testing.T) {
 		t.Fatal("TurnID is empty, want the turn the prompt opened")
 	}
 
+	// The answer to the prompt can overtake the last update.
 	events := collector.snapshot()
+	for len(events) < 5 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+		events = collector.snapshot()
+	}
 	if len(events) != 5 {
 		t.Fatalf("events = %d, want only the 5 mapped updates: %+v", len(events), events)
 	}

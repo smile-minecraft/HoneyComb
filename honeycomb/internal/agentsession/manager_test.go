@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,7 +14,6 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworkspace"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -90,7 +88,7 @@ func (s *memoryStore) replies(id string) []string {
 	return out
 }
 
-// bench is a manager over real git copies and a real agent process.
+// bench is a manager over a real folder and a real agent process.
 type bench struct {
 	t       *testing.T
 	m       *Manager
@@ -118,16 +116,6 @@ func newBench(t *testing.T, adjust func(*Config)) *bench {
 	if err := os.WriteFile(filepath.Join(b.project, "roses.txt"), []byte("red\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"init", "--quiet"}, {"add", "-A"},
-		{"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "first"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = b.project
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 	b.store = &memoryStore{
 		sessions: map[string]Session{}, messages: map[string][]Message{}, running: map[string]bool{},
 	}
@@ -141,12 +129,8 @@ func newBench(t *testing.T, adjust func(*Config)) *bench {
 // start builds a manager over the data of the bench, as a new daemon would.
 func (b *bench) start(adjust func(*Config)) {
 	b.t.Helper()
-	workspaces, err := sessionworkspace.NewManager(filepath.Join(b.data, "workspaces"))
-	if err != nil {
-		b.t.Fatal(err)
-	}
 	cfg := Config{
-		Store: b.store, Workspaces: workspaces,
+		Store:    b.store,
 		AgentFor: func(string) (acp.ProviderCapabilities, error) { return agenttest.Capabilities("tester") },
 		Publish: func(topic Topic, _ string) {
 			b.mu.Lock()
@@ -242,7 +226,7 @@ func (b *bench) read(path string) string {
 	return string(raw)
 }
 
-func TestAnAgentEditsAndTheUserApproves(t *testing.T) {
+func TestAnAgentEditsTheProject(t *testing.T) {
 	b := newBench(t, nil)
 	state := b.ask("s1", "write roses.txt white")
 	if state.Status != StatusIdle || state.AgentName != "Test Agent" || state.Draft != "" {
@@ -257,50 +241,11 @@ func TestAnAgentEditsAndTheUserApproves(t *testing.T) {
 	if err := state.Turn.Validate(); err != nil {
 		t.Errorf("turn: %v", err)
 	}
-	if got := b.read("roses.txt"); got != "red\n" {
-		t.Fatalf("the project changed before the approval: %q", got)
-	}
-	changes, err := b.m.Changes(t.Context(), "s1")
-	if err != nil || len(changes.Files) != 1 {
-		t.Fatalf("changes = %+v, %v", changes, err)
-	}
-	if err := b.m.Apply(t.Context(), "s1", "something else"); !errors.Is(err, sessionworkspace.ErrStale) {
-		t.Errorf("Apply with a wrong digest = %v", err)
-	}
-	if err := b.m.Apply(t.Context(), "s1", changes.Digest); err != nil {
-		t.Fatal(err)
-	}
 	if got := b.read("roses.txt"); got != "white\n" {
 		t.Errorf("project file = %q", got)
 	}
 	if b.store.running["s1"] {
 		t.Error("the session is still marked as running")
-	}
-}
-
-func TestDiscardedWorkIsMentionedToTheAgent(t *testing.T) {
-	b := newBench(t, nil)
-	b.ask("s1", "write roses.txt white")
-	changes, err := b.m.Changes(t.Context(), "s1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.m.Discard(t.Context(), "s1", changes.Digest); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(b.project, "tulips.txt"), []byte("yellow\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	b.ask("s1", "echo")
-	replies := b.store.replies("s1")
-	last := replies[len(replies)-1]
-	if !strings.Contains(last, "discarded your last changes") || !strings.Contains(last, "changed files in the project") {
-		t.Errorf("prompt = %q", last)
-	}
-	b.ask("s1", "echo")
-	replies = b.store.replies("s1")
-	if last := replies[len(replies)-1]; last != "echo" {
-		t.Errorf("the notes are repeated: %q", last)
 	}
 }
 
@@ -310,12 +255,6 @@ func TestAReplyStreamsWhileTheAgentWorks(t *testing.T) {
 	state := b.wait("s1", "the first word", func(s State) bool { return s.Draft != "" })
 	if state.Status != StatusRunning || state.Draft != "Thinking" {
 		t.Errorf("state = %+v", state)
-	}
-	if changes, err := b.m.Changes(t.Context(), "s1"); err != nil || changes.Digest != "" {
-		t.Errorf("changes of a working agent = %+v, %v", changes, err)
-	}
-	if err := b.m.Apply(t.Context(), "s1", "x"); !errors.Is(err, ErrBusy) {
-		t.Errorf("Apply while the agent works = %v, want ErrBusy", err)
 	}
 	if err := b.m.Cancel("s1"); err != nil {
 		t.Fatal(err)
@@ -484,9 +423,15 @@ func TestProblemsBeforeTheAgentStarts(t *testing.T) {
 		t.Errorf("state = %+v", state)
 	}
 	b = newBench(t, nil)
-	b.store.sessions["s1"] = Session{ID: "s1", ProjectRoot: t.TempDir()}
-	if state := b.ask("s1", "say hi"); state.Status != StatusFailed || !strings.Contains(state.Error, "not a Git repository") {
-		t.Errorf("state = %+v", state)
+	for root, want := range map[string]string{
+		"":                                    "not registered any more",
+		filepath.Join(b.project, "gone"):      "can not be opened",
+		filepath.Join(b.project, "roses.txt"): "is not a folder",
+	} {
+		b.store.sessions["s1"] = Session{ID: "s1", ProjectRoot: root}
+		if state := b.ask("s1", "say hi"); state.Status != StatusFailed || !strings.Contains(state.Error, want) {
+			t.Errorf("project folder %q: state = %+v, want %q", root, state, want)
+		}
 	}
 	if _, err := b.m.Deliver(t.Context(), orchestrator.SessionMessage{SessionID: "nobody", Text: "x"}); !errors.Is(err, orchestrator.ErrSessionInactive) {
 		t.Errorf("message for an unknown session = %v", err)
@@ -529,10 +474,6 @@ func TestAConversationSurvivesARestart(t *testing.T) {
 	conversation := b.store.sessions["s1"].ResumeID
 	b.stop(b.m)
 	b.start(nil)
-	changes, err := b.m.Changes(t.Context(), "s1")
-	if err != nil || len(changes.Files) != 1 {
-		t.Fatalf("changes after the restart = %+v, %v", changes, err)
-	}
 	state := b.ask("s1", "say hello again")
 	if got := b.store.replies("s1"); got[len(got)-1] != "hello again" {
 		t.Errorf("transcript = %q, the replay must stay out of it", got)
@@ -657,7 +598,7 @@ func TestStreamingUpdatesAreSpaced(t *testing.T) {
 	if b.topics[TopicState] == 0 || b.topics[TopicState] > 40 {
 		t.Errorf("%d state updates for 2000 words", b.topics[TopicState])
 	}
-	if b.topics[TopicChanges] == 0 || b.topics[TopicUpdated] == 0 {
+	if b.topics[TopicUpdated] == 0 {
 		t.Errorf("topics = %v", b.topics)
 	}
 }

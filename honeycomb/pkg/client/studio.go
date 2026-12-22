@@ -40,12 +40,6 @@ const (
 	MethodSessionCancel = "session.cancel"
 	// MethodSessionPermissionRespond answers a question of the agent.
 	MethodSessionPermissionRespond = "session.permission.respond"
-	// MethodSessionChanges returns the changes that wait for approval.
-	MethodSessionChanges = "session.changes"
-	// MethodSessionChangesApply writes the reviewed changes into the project.
-	MethodSessionChangesApply = "session.changes.apply"
-	// MethodSessionChangesDiscard drops the reviewed changes.
-	MethodSessionChangesDiscard = "session.changes.discard"
 	// MethodBotList returns the domain bots and whether an adapter serves them.
 	MethodBotList = "bot.list"
 	// MethodNotificationsList returns the notification feed, newest first.
@@ -128,28 +122,6 @@ type SessionCreate struct {
 	Running   bool   `json:"running,omitempty"`
 	// Agent is the coding agent the session uses. Empty selects the default.
 	Agent string `json:"agent,omitempty"`
-}
-
-// SessionFileChange is one file of SessionChanges. Status is added, modified,
-// deleted or nested: a submodule or a repository inside the copy, whose changes
-// can be discarded but not applied.
-type SessionFileChange struct {
-	Path      string `json:"path"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Binary    bool   `json:"binary,omitempty"`
-}
-
-// SessionChanges is the answer of session.changes: what the agent changed in
-// its own copy and the project has not received. Apply and discard send Digest
-// back, so a decision covers exactly the content that was shown.
-type SessionChanges struct {
-	SessionID string              `json:"sessionId"`
-	Digest    string              `json:"digest,omitempty"`
-	Files     []SessionFileChange `json:"files"`
-	Diff      string              `json:"diff,omitempty"`
-	Truncated bool                `json:"truncated,omitempty"`
 }
 
 // SessionMessage is one entry of a session transcript.

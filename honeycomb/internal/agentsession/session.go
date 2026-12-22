@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -56,7 +57,6 @@ type session struct {
 	// a stop finds every accepted message in one place or the other.
 	turn      *turn
 	active    bool
-	notes     []string
 	questions map[string]*question
 	nextAsk   int
 	dirty     bool
@@ -133,24 +133,6 @@ func (s *session) enqueue(msg orchestrator.SessionMessage) error {
 	}
 	s.publish(TopicUpdated)
 	return nil
-}
-
-// brief adds a line the next prompt starts with.
-func (s *session) brief(note string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, known := range s.notes {
-		if known == note {
-			return
-		}
-	}
-	s.notes = append(s.notes, note)
-}
-
-func (s *session) busy() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.status.Busy()
 }
 
 // state copies the live side for a reader.
@@ -321,7 +303,7 @@ func (s *session) answer(ctx context.Context, current *turn, text string) error 
 	return nil
 }
 
-// prepare brings the copy and the agent up and returns the prompt to send.
+// prepare brings the agent up and returns the prompt to send.
 func (s *session) prepare(ctx context.Context, text string) (string, error) {
 	stored, ok := s.m.cfg.Store.Session(s.id)
 	if !ok {
@@ -346,16 +328,8 @@ func (s *session) bringUp(ctx context.Context, stored Session, text string) (str
 	s.agent = caps
 	s.mu.Unlock()
 
-	workspace, err := s.m.cfg.Workspaces.Open(ctx, s.id, stored.ProjectRoot)
-	if err != nil {
+	if err := checkFolder(stored.ProjectRoot); err != nil {
 		return "", err
-	}
-	refreshed, err := s.m.cfg.Workspaces.Refresh(ctx, s.id)
-	if err != nil {
-		return "", err
-	}
-	if refreshed {
-		s.brief("The user changed files in the project since your last turn. Read a file again before you rely on it.")
 	}
 
 	if s.link != nil {
@@ -367,31 +341,36 @@ func (s *session) bringUp(ctx context.Context, stored Session, text string) (str
 	}
 	handoff := ""
 	if s.link == nil {
-		handoff, err = s.connect(ctx, caps, stored, workspace.Path, text)
+		handoff, err = s.connect(ctx, caps, stored, text)
 		if err != nil {
 			return "", err
 		}
 	}
 
-	s.mu.Lock()
-	notes := s.notes
-	s.notes = nil
-	s.mu.Unlock()
-	var prompt strings.Builder
-	prompt.WriteString(handoff)
-	for _, note := range notes {
-		prompt.WriteString("[HoneyComb] " + note + "\n")
+	if handoff != "" {
+		handoff += "\n"
 	}
-	if prompt.Len() > 0 {
-		prompt.WriteString("\n")
+	return handoff + text, nil
+}
+
+// checkFolder reports a project whose folder an agent can not work in.
+func checkFolder(root string) error {
+	if root == "" {
+		return errors.New("the project of this session is not registered any more")
 	}
-	prompt.WriteString(text)
-	return prompt.String(), nil
+	info, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("the project folder can not be opened: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("the project folder can not be opened: %s is not a folder", root)
+	}
+	return nil
 }
 
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
-func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, dir, text string) (handoff string, err error) {
+func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, text string) (handoff string, err error) {
 	// The process outlives this turn, so it hangs on a context of its own.
 	life, end := context.WithCancel(s.m.ctx)
 	options := append([]acp.Option{
@@ -399,7 +378,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		acp.WithEventHandler(s.observe),
 		acp.WithPermissionHandler(s.ask),
 	}, s.m.cfg.ClientOptions...)
-	client, err := acp.Start(life, caps, acp.AgentProfile{ProviderID: caps.ID, WorkingDir: dir}, options...)
+	client, err := acp.Start(life, caps, acp.AgentProfile{ProviderID: caps.ID, WorkingDir: stored.ProjectRoot}, options...)
 	if err != nil {
 		end()
 		return "", fmt.Errorf("start %s: %w", displayName(caps), err)
@@ -563,7 +542,6 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	s.mu.Unlock()
 	msg.Settle(err)
 	s.publish(TopicUpdated)
-	s.publish(TopicChanges)
 }
 
 // sentence renders an error the way a person reads it.
