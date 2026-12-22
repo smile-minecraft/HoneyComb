@@ -68,6 +68,7 @@ type Model struct {
 	run sessionRunState
 	// attention is what the window told the user outside of itself.
 	attention attentionState
+	updates   *UpdateHost
 	// pickFolder opens the native folder dialog; nil in a headless window.
 	pickFolder func() (string, error)
 	// pickingFolder reports whether that dialog is open.

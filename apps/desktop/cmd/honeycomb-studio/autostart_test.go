@@ -65,6 +65,17 @@ func TestFindHoneycombdPrefersThisExecutablesDirectory(t *testing.T) {
 	if got := findHoneycombdIn(bundle, getenv, lookPath); got != beside {
 		t.Errorf("beside Studio = %q, want %q", got, beside)
 	}
+	app := filepath.Join(t.TempDir(), "Contents")
+	if err := os.MkdirAll(filepath.Join(app, "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app, "Resources", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resource := executableIn(t, filepath.Join(app, "Resources", "bin"), daemonBinaryName(), "")
+	if got := findHoneycombdIn(filepath.Join(app, "MacOS"), getenv, lookPath); got != resource {
+		t.Errorf("in an app bundle = %q, want %q", got, resource)
+	}
 	if got := findHoneycombdIn(t.TempDir(), getenv, lookPath); got != configured {
 		t.Errorf("with no daemon beside Studio = %q, want the %s value %q", got, envDaemonBin, configured)
 	}
@@ -106,7 +117,7 @@ func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
 	}
 	dataDir := filepath.Join(t.TempDir(), "data")
 	binary := executableIn(t, t.TempDir(), daemonBinaryName(), "#!/bin/sh\necho \"honeycombd started with $*\"\n")
-	if err := startDaemon(binary, dataDir); err != nil {
+	if _, err := startDaemon(binary, dataDir); err != nil {
 		t.Fatalf("startDaemon: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -125,19 +136,19 @@ func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
 // TestStartDaemonRejectsAMissingBinary proves the start reports what is wrong
 // instead of launching nothing.
 func TestStartDaemonRejectsAMissingBinary(t *testing.T) {
-	if err := startDaemon("  ", t.TempDir()); err == nil {
+	if _, err := startDaemon("  ", t.TempDir()); err == nil {
 		t.Error("startDaemon with no binary = nil, want an error")
 	}
 	missing := filepath.Join(t.TempDir(), daemonBinaryName())
-	if err := startDaemon(missing, t.TempDir()); err == nil {
+	if _, err := startDaemon(missing, t.TempDir()); err == nil {
 		t.Error("startDaemon with a missing binary = nil, want an error")
 	}
 }
 
-// TestStartDaemonAndWaitReportsWhenNoDaemonCanBeFound proves a machine without
+// TestConnectReportsWhenNoDaemonCanBeFound proves a machine without
 // honeycombd gets a reason it can show the user, and that the wait does not
 // spend its whole timeout when there is nothing to start.
-func TestStartDaemonAndWaitReportsWhenNoDaemonCanBeFound(t *testing.T) {
+func TestConnectReportsWhenNoDaemonCanBeFound(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv(envDataDir, dataDir)
 	t.Setenv("HONEYCOMB_SOCKET", "")
@@ -147,13 +158,13 @@ func TestStartDaemonAndWaitReportsWhenNoDaemonCanBeFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	start := time.Now()
-	link, err := startDaemonAndWait(ctx, dataDir)
+	link, err := (&daemonStarter{dataDir: dataDir}).connect(ctx)
 	if link != nil {
 		_ = link.Close()
 		t.Fatal("a daemon answered although none was installed")
 	}
 	if err == nil {
-		t.Fatal("startDaemonAndWait = nil, want a reason the daemon is missing")
+		t.Fatal("connect = nil, want a reason the daemon is missing")
 	}
 	if !strings.Contains(err.Error(), "honeycombd") {
 		t.Errorf("error = %q, want it to name honeycombd", err)

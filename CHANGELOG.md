@@ -2,7 +2,7 @@
 
 All notable changes to HoneyComb are documented in this file.
 
-## v0.1.0
+## [0.1.0]
 
 Initial release baseline for HoneyComb. Pushing a root `v0.1.0` tag triggers `.github/workflows/release.yml` to build and attach artifacts to a **draft** GitHub Release for manual review; no `v0.1.0` tag has been pushed and no release has been published yet.
 
