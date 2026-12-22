@@ -32,7 +32,13 @@ const (
 	eventSessionMessage      = "session.message"
 	eventNotificationCreated = "notification.created"
 	eventNotificationsRead   = "notifications.read"
+	// eventRefresh names the refetch of every read model in a report: a failure
+	// there belongs to no single daemon event.
+	eventRefresh = "session.refresh"
 )
+
+// refreshEvent is the event a whole-refetch failure is reported under.
+var refreshEvent = client.Event{Type: eventRefresh}
 
 // ErrNeedsPairing reports that honeycombd refused the stored device
 // credential. The credential has been cleared and the operator has to pair
@@ -66,7 +72,9 @@ type Hooks struct {
 	// changed, so a renderer can repaint.
 	OnApplied func()
 	// OnApplyError reports one event that could not be applied. The
-	// subscription stays up; later events or a reconnect refill the reads.
+	// subscription stays up; later events or a reconnect refill the reads. A
+	// failure of a whole refetch belongs to no single event and is reported
+	// under the synthetic session.refresh event.
 	OnApplyError func(event client.Event, err error)
 	// OnSnapshot receives every GenUI snapshot the session applied.
 	OnSnapshot func(snapshot protocol.GenUISnapshot)
@@ -82,6 +90,13 @@ type Hooks struct {
 }
 
 // Session is one paired phone's view of one honeycombd broker.
+//
+// Every exported method is safe for concurrent use: the read models behind the
+// Controller serialize their own state, so an event Run applies can never race
+// with the answer an operator sends, and a transcript is always stored per
+// session, so switching the selection while a read is in flight never lets the
+// previous conversation overwrite the new one. Hooks run on whichever goroutine
+// caused the effect, so they have to be safe for concurrent use themselves.
 type Session struct {
 	ctl    *app.Controller
 	rc     *client.RemoteClient
@@ -158,22 +173,18 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 }
 
 // Run subscribes to the broker's event stream and keeps the read models
-// filled until ctx is cancelled. A dropped subscription is retried with
-// exponential backoff. Rebuilding the subscription, a daemon restart (cursor
-// reset) and an events.truncated notice all refetch every read model, because
-// events alone cannot prove what changed while the phone was away.
+// filled until ctx is cancelled. The client re-dials a dropped stream itself;
+// this loop covers the subscription the broker refused outright and the stream
+// that ended, retrying with exponential backoff that starts over from the
+// shortest delay once a connection was accepted. Rebuilding the subscription,
+// a daemon restart (cursor reset) and an events.truncated notice all refetch
+// every read model, because events alone cannot prove what changed while the
+// phone was away.
 func (s *Session) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.rc.SetCursorResetHandler(func(reset client.CursorReset) {
-		s.cursor.Store(0)
-		s.ctl.ResetGenUIBoot(reset.BootID)
-		select {
-		case s.resets <- struct{}{}:
-		default:
-		}
-	})
+	s.rc.SetCursorResetHandler(s.adoptNewBoot)
 	defer s.rc.SetCursorResetHandler(nil)
 	defer func() { _ = s.rc.Close() }()
 
@@ -191,99 +202,114 @@ func (s *Session) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		subCtx, cancel := context.WithCancel(ctx)
-		events, err := s.rc.Subscribe(subCtx, s.cursor.Load())
-		if err == nil {
-			if refreshErr := s.Refresh(ctx); refreshErr != nil {
-				cancel()
-				if errors.Is(refreshErr, ErrNeedsPairing) {
-					runErr = refreshErr
-					return runErr
-				}
-				s.reportApplyError(client.Event{Type: "session.refresh"}, refreshErr)
-			} else {
-				if !connected {
-					connected = true
-					if s.hooks.OnConnected != nil {
-						s.hooks.OnConnected()
-					}
-				}
-				s.notifyApplied()
-			}
-		} else if errors.Is(err, client.ErrClosed) {
-			cancel()
+		live, err := s.stream(ctx, &connected)
+		switch {
+		case ctx.Err() != nil:
+			// The caller stopped the session; whatever ended the stream is a
+			// consequence of that.
 			return nil
-		} else if errors.Is(err, client.ErrUnauthorized) {
-			cancel()
-			runErr = s.fail(err)
-			return runErr
-		} else {
-			cancel()
-			s.reportApplyError(client.Event{Type: "session.refresh"}, err)
-		}
-
-		if err == nil {
-			open := true
-			for open {
-				select {
-				case <-ctx.Done():
-					cancel()
-					return nil
-				case <-s.resets:
-					if err := s.Refresh(ctx); err != nil {
-						if errors.Is(err, ErrNeedsPairing) {
-							cancel()
-							runErr = err
-							return err
-						}
-						s.reportApplyError(client.Event{Type: eventSessionUpdated}, err)
-					} else {
-						s.notifyApplied()
-					}
-				case ev, ok := <-events:
-					if !ok {
-						open = false
-						break
-					}
-					delay = minDelay
-					if ev.Type != protocol.EventLogTruncatedType {
-						for {
-							cur := s.cursor.Load()
-							if ev.Seq <= cur {
-								break
-							}
-							if s.cursor.CompareAndSwap(cur, ev.Seq) {
-								break
-							}
-						}
-					}
-					if err := s.applyEvent(ctx, ev); err != nil {
-						if errors.Is(err, ErrNeedsPairing) {
-							cancel()
-							runErr = err
-							return err
-						}
-						s.reportApplyError(ev, err)
-						continue
-					}
-					s.notifyApplied()
-				}
-			}
-		}
-		cancel()
-		if ctx.Err() != nil {
+		case errors.Is(err, client.ErrClosed):
 			return nil
+		case errors.Is(err, ErrNeedsPairing):
+			runErr = err
+			return err
+		case err != nil:
+			s.reportApplyError(refreshEvent, err)
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+		if live {
+			// The broker accepted the stream, so a later drop is a new problem and
+			// starts the backoff again from the shortest delay, however long the
+			// previous outage grew it.
+			delay = minDelay
+		}
+		if !waitContext(ctx, delay) {
 			return nil
 		}
 		delay = nextDelay(delay, maxDelay)
+	}
+}
+
+// stream keeps one subscription open and applies its events until it ends, ctx
+// is cancelled or the credential is refused. It reports whether the broker
+// accepted the subscription, so the caller knows which backoff step it is on,
+// and the error that ended it.
+func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events, err := s.rc.Subscribe(subCtx, s.cursor.Load())
+	if err != nil {
+		return false, s.fail(err)
+	}
+	if err := s.Refresh(ctx); err != nil {
+		return true, err
+	}
+	if !*connected {
+		*connected = true
+		if s.hooks.OnConnected != nil {
+			s.hooks.OnConnected()
+		}
+	}
+	s.notifyApplied()
+	for {
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-s.resets:
+			// The daemon restarted under the cursor. Every read model is read
+			// again instead of trusting what the events of the new boot say.
+			if err := s.Refresh(ctx); err != nil {
+				if errors.Is(err, ErrNeedsPairing) {
+					return true, err
+				}
+				s.reportApplyError(refreshEvent, err)
+				continue
+			}
+			s.notifyApplied()
+		case event, ok := <-events:
+			if !ok {
+				return true, nil
+			}
+			s.advanceCursor(event)
+			if err := s.applyEvent(ctx, event); err != nil {
+				if errors.Is(err, ErrNeedsPairing) {
+					return true, err
+				}
+				s.reportApplyError(event, err)
+				continue
+			}
+			s.notifyApplied()
+		}
+	}
+}
+
+// adoptNewBoot takes over a daemon boot that replaced the one the event cursor
+// belonged to. It runs on the stream goroutine, which is why it only drops what
+// belongs to the boot that is gone and wakes the read loop: the refetch itself
+// happens there, one read model at a time.
+func (s *Session) adoptNewBoot(reset client.CursorReset) {
+	s.cursor.Store(0)
+	s.ctl.ResetGenUIBoot(reset.BootID)
+	select {
+	case s.resets <- struct{}{}:
+	default:
+	}
+}
+
+// advanceCursor records the highest event the session applied, which is where
+// a reconnected stream resumes. The truncation notice carries the cursor it
+// answers rather than a new one, so it never moves the resume point.
+func (s *Session) advanceCursor(event client.Event) {
+	if event.Type == protocol.EventLogTruncatedType || event.Seq <= 0 {
+		return
+	}
+	for {
+		current := s.cursor.Load()
+		if event.Seq <= current {
+			return
+		}
+		if s.cursor.CompareAndSwap(current, event.Seq) {
+			return
+		}
 	}
 }
 
@@ -391,7 +417,11 @@ func (s *Session) Snapshot(ctx context.Context) error {
 }
 
 // Answer sends the option the operator chose for one of the agent's own
-// permission questions and refreshes that session's state.
+// permission questions and refreshes that session's state. The answer is
+// checked against the question the phone holds, so an option the agent never
+// offered never reaches the broker. A state the broker accepts the answer for
+// but refuses to report again is still an error: the tab cannot show what the
+// agent does next until the state is read.
 func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 	valid, err := s.ctl.Agent().Answer(request.SessionID, request.PermissionID, request.ChoiceID)
 	if err != nil {
@@ -409,7 +439,9 @@ func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 	return nil
 }
 
-// Stop cancels the running turn of one session and refreshes its state.
+// Stop cancels the running turn of one session and refreshes its state. Only a
+// turn the phone sees running is stopped, so the broker is never asked to stop
+// an agent that rests.
 func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 	valid, err := s.ctl.Agent().Stop(request.SessionID)
 	if err != nil {
@@ -491,6 +523,12 @@ func (s *Session) snapshot(ctx context.Context) error {
 	if err != nil {
 		return s.fail(fmt.Errorf("session: read the GenUI snapshot: %w", err))
 	}
+	if boot := s.rc.BootID(); boot != "" && snapshot.BootID != boot {
+		// A snapshot of a boot the stream already left behind. Applying it would
+		// put the surfaces of a dead boot back on screen; the refetch the reset
+		// woke reads the snapshot of the boot the stream follows now.
+		return nil
+	}
 	if err := s.ctl.ApplyGenUISnapshot(snapshot); err != nil {
 		if s.hooks.OnSnapshotError != nil {
 			s.hooks.OnSnapshotError(err)
@@ -541,6 +579,18 @@ func rpcContext(ctx context.Context) (context.Context, context.CancelFunc) {
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, rpcTimeout)
+}
+
+// waitContext sleeps for delay and reports false when ctx ended first.
+func waitContext(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func reconnectBounds(policy client.ReconnectPolicy) (time.Duration, time.Duration) {
