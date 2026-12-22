@@ -130,8 +130,9 @@ type SessionCreate struct {
 	Agent string `json:"agent,omitempty"`
 }
 
-// SessionFileChange is one file of SessionChanges. Status is added, modified or
-// deleted.
+// SessionFileChange is one file of SessionChanges. Status is added, modified,
+// deleted or nested: a submodule or a repository inside the copy, whose changes
+// can be discarded but not applied.
 type SessionFileChange struct {
 	Path      string `json:"path"`
 	Status    string `json:"status"`
