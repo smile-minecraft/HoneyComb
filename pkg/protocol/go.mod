@@ -1,3 +1,3 @@
 module github.com/smile-minecraft/HoneyComb/pkg/protocol
 
-go 1.27.1
+go 1.27.5
