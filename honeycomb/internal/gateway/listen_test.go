@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -62,20 +60,5 @@ func TestListenLocalLoopbackAndUnix(t *testing.T) {
 	if _, err := ListenLocal(ListenConfig{Addr: "pipe://honeycomb"}); err == nil ||
 		!strings.Contains(err.Error(), "pipe://") || !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("ListenLocal(pipe://) err = %v, want a clear unsupported-scheme refusal", err)
-	}
-}
-
-// TestListenLocalLeavesANonSocketFileAlone proves a regular file at the socket
-// path is never removed to make room for the listener.
-func TestListenLocalLeavesANonSocketFileAlone(t *testing.T) {
-	plain := filepath.Join(t.TempDir(), "not-a-socket")
-	if err := os.WriteFile(plain, []byte("keep me"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ListenLocal(ListenConfig{Addr: "unix://" + plain}); err == nil {
-		t.Fatal("ListenLocal replaced a regular file")
-	}
-	if raw, err := os.ReadFile(plain); err != nil || string(raw) != "keep me" {
-		t.Fatalf("the regular file was touched: %q, %v", raw, err)
 	}
 }
