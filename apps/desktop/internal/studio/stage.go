@@ -73,6 +73,7 @@ func (m *Model) stageView() {
 			m.metaText(), s.SingleLine(false), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
+	insetRing(canvas)
 	ui.Effect(func() {
 		m.rev.Get()
 		m.pal.Get()

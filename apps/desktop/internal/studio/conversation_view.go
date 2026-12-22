@@ -535,7 +535,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	groupID := group.ID
 	statusToken := conversationGroupToken(group.Status)
 	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
-		capsule := ui.Row().Label(stage.CapsuleLabel(group)).Style(
+		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(stage.CapsuleLabel(group)).Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
@@ -717,6 +717,7 @@ func (m *Model) conversationComposerView() {
 			m.echoSent(outcome)
 			return nil
 		})
+		m.composerFocus.Set(true)
 	}
 	ui.Row().Label("Conversation composer").Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),

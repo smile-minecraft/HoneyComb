@@ -22,6 +22,8 @@ func (m *Model) onboardingView() {
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 12, Blur: 34, Color: s.RGBA(0, 0, 0, 0.4)}),
 		)
+		// The panel itself has the focus at first: Enter must not skip the setup.
+		panel.Focusable().TabStop(false).FocusRing(false).AutoFocus()
 		// The inset is inside of the scroll area, so that its bar does not lie
 		// over the content.
 		ui.ScrollView().Label("Setup wizard body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
@@ -115,7 +117,7 @@ func (m *Model) wizardProjectStep() {
 		m.settingsHeading("Or go on with")
 		ui.Column().Children(func() {
 			for _, project := range projects {
-				row := ui.Row().Label("Go on with "+project.Name).Style(
+				row := asButton(ui.Row()).Label("Go on with "+project.Name).Style(
 					s.Padding(8, 10), s.Margin(0, -10), s.Gap(10), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.act(func() error { return m.finishOnboardingIn(project.ID) }) })
 				m.hoverFill(row, cornerControl)

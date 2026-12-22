@@ -492,7 +492,7 @@ func lensDataEqual(a, b stage.LensData) bool {
 // never changes the lens nor the view the user picked.
 func (m *Model) hexLensTabs() {
 	hexMap := m.read().Stage().HexMap()
-	ui.Row().Label("Hex map lens").Style(s.Gap(14), s.NoShrink(true), s.Margin(0, 0, 0, 8)).Children(func() {
+	tabRow().Label("Hex map lens").Style(s.Gap(14), s.NoShrink(true), s.Margin(0, 0, 0, 8)).Children(func() {
 		for _, lens := range stage.LensValues() {
 			m.tab(lens.Label(), func() bool { return hexMap.Lens() == lens }, func() {
 				m.act(func() error { return hexMap.SetLens(lens) })

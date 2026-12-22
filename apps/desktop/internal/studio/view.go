@@ -110,8 +110,25 @@ func (m *Model) tok(name string) func() s.Color {
 	return func() s.Color { return m.pal.Get().Token(name) }
 }
 
-// hoverFill paints the palette hover wash over an element under the pointer.
+// asButton makes an element of ours a button: Tab reaches it, Enter and Space
+// press it, and assistive technology calls it one.
+func asButton(el ui.Element) ui.Element { return el.Focusable().Role(ui.RoleButton) }
+
+// asChoice makes an element one choice of several, of which one is taken.
+func asChoice(el ui.Element, taken bool) ui.Element {
+	return el.Focusable().Role(ui.RoleRadio).Checked(taken)
+}
+
+// insetRing draws the focus ring inside of an element that reaches to the edges
+// of what clips it.
+func insetRing(el ui.Element) { el.FocusRingOffset(-2) }
+
+// hoverFill paints the palette hover wash over an element under the pointer. One
+// with square corners goes from edge to edge.
 func (m *Model) hoverFill(el ui.Element, radius float32) ui.Element {
+	if radius == 0 {
+		insetRing(el)
+	}
 	return el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if p.Hovered() {
 			p.Fill(r, m.pal.Peek().Hover, radius)
@@ -173,7 +190,7 @@ func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
 // iconButton draws a square button with an icon and nothing else. Its label
 // names it in a tooltip and to assistive technology.
 func (m *Model) iconButton(icon, label string, active func() bool, onClick func()) ui.Element {
-	el := ui.Row().Label(label).Tooltip(label).Style(
+	el := asButton(ui.Row()).Label(label).Tooltip(label).Style(
 		s.Width(iconButtonSize), s.Height(iconButtonSize), s.NoShrink(true), s.Radius(cornerControl),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
@@ -205,10 +222,14 @@ func (m *Model) chipFill(token string) func() s.Color {
 	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.24) }
 }
 
+// tabRow is a row of tabs. Tab stops at the open one, and the arrow keys move
+// among them.
+func tabRow() ui.Element { return ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal) }
+
 // tab draws one choice of a row of choices: plain text, with a line under the
 // one that is open.
 func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element {
-	el := ui.Row().Label(label).Style(
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
 		s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(onClick)
 	m.tabMark(el, active)
@@ -225,6 +246,7 @@ func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element
 
 // tabMark draws the line under an open tab, and a fainter one under the pointer.
 func (m *Model) tabMark(el ui.Element, active func() bool) {
+	insetRing(el)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		line := ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}
 		switch {
@@ -238,7 +260,7 @@ func (m *Model) tabMark(el ui.Element, active func() bool) {
 
 // primaryButton is the one thing to do in a dialog or on an empty page.
 func (m *Model) primaryButton(label string, onClick func()) ui.Element {
-	el := ui.Row().Label(label).Style(
+	el := asButton(ui.Row()).Label(label).Style(
 		s.Height(28), s.Padding(0, 14), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(m.tok("accentHoney")),
 	).OnClick(onClick)
@@ -252,7 +274,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 
 // textButton draws a small button with a word on it.
 func (m *Model) textButton(label string, active func() bool, onClick func()) ui.Element {
-	el := ui.Row().Label(label).Style(
+	el := asButton(ui.Row()).Label(label).Style(
 		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active() {
@@ -278,4 +300,12 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 		}))
 	})
 	return el
+}
+
+// current tells assistive technology which entry of a list is the open one.
+func current(open bool) ui.AccessCurrent {
+	if open {
+		return ui.CurrentPage
+	}
+	return ui.CurrentNone
 }
