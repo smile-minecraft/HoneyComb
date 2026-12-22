@@ -187,14 +187,14 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 	return preview, nil
 }
 
-// fileURLPath turns a file: URL into a host path. A file URL carries a
-// slash-separated path, optionally rooted ("file:///C:/...") or naming a UNC
-// host ("file://server/share"), and none of those are local Windows paths as
-// they stand.
 func isASCIIDriveLetter(c byte) bool {
 	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
+// fileURLPath turns a file: URL into a host path. A file URL carries a
+// slash-separated path, optionally rooted ("file:///C:/...") or naming a UNC
+// host ("file://server/share"), and none of those are local Windows paths as
+// they stand.
 func fileURLPath(parsed *url.URL) (string, bool) {
 	if parsed.Opaque != "" {
 		return "", false

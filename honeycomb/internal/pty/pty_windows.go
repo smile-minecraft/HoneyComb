@@ -105,15 +105,14 @@ func (h *conptyHandle) Write(p []byte) (int, error) { return h.inWrite.Write(p) 
 
 func (h *conptyHandle) Resize(cols, rows uint16) error {
 	c := coord{X: int16(cols), Y: int16(rows)}
+	// The console goes away with the program in it, which may be right now.
 	h.mu.Lock()
-	hPC := h.hPC
-	closed := h.closed
-	h.mu.Unlock()
-	if closed || hPC == 0 {
+	defer h.mu.Unlock()
+	if h.closed || h.pcClosed || h.hPC == 0 {
 		return ErrClosed
 	}
 	r1, _, errno := syscall.SyscallN(procResizePseudoConsole.Addr(),
-		uintptr(hPC),
+		uintptr(h.hPC),
 		coordValue(c),
 	)
 	_ = r1
@@ -123,8 +122,8 @@ func (h *conptyHandle) Resize(cols, rows uint16) error {
 	return nil
 }
 
-// closePseudoConsoleOnce closes the pseudo console at most once. Either the
-// process-exit waiter or Close gets there first.
+// closePseudoConsoleLocked closes the pseudo console at most once: the waiter
+// for the end of the process or Close gets there first. Callers hold h.mu.
 func (h *conptyHandle) closePseudoConsoleLocked() {
 	if h.hPC != 0 && !h.pcClosed {
 		_, _, _ = syscall.SyscallN(procClosePseudoConsole.Addr(), uintptr(h.hPC))
