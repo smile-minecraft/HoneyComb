@@ -71,12 +71,15 @@ func clean(_ []string, attr slog.Attr) slog.Attr {
 	return attr
 }
 
-// credentials matches what must not be written down: the value behind a word
-// that announces a credential, the well-known key prefixes, and any long run of
-// letters and digits, which is what a key without a prefix looks like.
+// credentials matches what must not be written down: a cookie, the value behind
+// a word that announces a credential, the well-known key prefixes, the user and
+// password of a URL, and any long run of letters and digits, which is what a key
+// without a prefix looks like.
 var credentials = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\b(set-)?cookie["']?\s*[:=][^\r\n]*`),
+	regexp.MustCompile(`//[^\s/?#"'@]+@`),
 	regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`),
-	regexp.MustCompile(`(?i)(key|token|secret|password|passwd|signature|\bsig|authorization|\bcode)["']?\s*[:=]\s*["']?[^\s"',&]+`),
+	regexp.MustCompile(`(?i)(key|token|secret|passw(?:or)?d|passphrase|\b(?:pass|pwd|sig|code)|signature|authorization)["']?\s*[:=]\s*("[^"]*"|'[^']*'|["']?[^\s"',&]+)`),
 	regexp.MustCompile(`\b(sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[a-z]|hf|gsk)[-_][A-Za-z0-9_\-]{6,}`),
 	regexp.MustCompile(`\bAIza[A-Za-z0-9_\-]{10,}`),
 	regexp.MustCompile(`[A-Za-z0-9_\-+]{32,}={0,2}`),

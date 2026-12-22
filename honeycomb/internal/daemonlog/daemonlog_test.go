@@ -88,6 +88,7 @@ func TestErrorsLoseTheirCredentials(t *testing.T) {
 		"sk-ant-abc123DEF456", "ghp_0123456789abcdef", "AIzaSyA1234567890abc",
 		"hunter2", "eyJhbGciOiJIUzI1NiJ9", "0123456789abcdef0123456789abcdef",
 		"plainkey1", "signed2", "clientsecret3",
+		"pass4", "pwd5", "words6", "phrase7", "cookie8", "cookie9", "user10", "pass11",
 	}
 	for _, text := range []string{
 		"401: key sk-ant-abc123DEF456 is not valid",
@@ -98,6 +99,13 @@ func TestErrorsLoseTheirCredentials(t *testing.T) {
 		"GET https://example.com/v1?key=plainkey1&sig=signed2 failed",
 		`{"clientSecret":"clientsecret3"}`,
 		"no session 0123456789abcdef0123456789abcdef",
+		"dial db: user=app pass=pass4 host=db",
+		"open share: PWD=pwd5",
+		`{"password": "two words6", "user": "app"}`,
+		"ssh: passphrase: phrase7",
+		"Cookie: theme=dark; session=cookie8",
+		"Set-Cookie: session=cookie9; Path=/",
+		"clone https://user10:pass11@example.com/repo.git: repository not found",
 	} {
 		log.Error("call failed", ErrorKey, errors.New(text))
 	}
@@ -109,8 +117,10 @@ func TestErrorsLoseTheirCredentials(t *testing.T) {
 			t.Errorf("the log holds %q", secret)
 		}
 	}
-	if !strings.Contains(string(raw), "is not valid") {
-		t.Errorf("the log lost what went wrong: %s", raw)
+	for _, reason := range []string{"is not valid", "host=db", "example.com/repo.git: repository not found"} {
+		if !strings.Contains(string(raw), reason) {
+			t.Errorf("the log lost %q: %s", reason, raw)
+		}
 	}
 	if len(raw) > 4000 {
 		t.Errorf("a long error was written in full: %d bytes", len(raw))
@@ -124,5 +134,17 @@ func TestALogThatCanNotBeOpenedSaysSo(t *testing.T) {
 	}
 	if _, _, err := Open(filepath.Join(blocked, "daemon.log"), Options{}); err == nil {
 		t.Fatal("a file in the place of the directory was accepted")
+	}
+}
+
+func TestCleanKeepsOrdinaryText(t *testing.T) {
+	for _, text := range []string{
+		"open /Users/me/project//notes.md: no such file",
+		"3 tests passed, 1 bypassed: none",
+		"mail to me@example.com failed",
+	} {
+		if got := Clean(text); got != text {
+			t.Errorf("Clean(%q) = %q", text, got)
+		}
 	}
 }

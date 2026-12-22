@@ -232,13 +232,14 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
-	// POSIX hosts get 0750 on the data directory, so other accounts cannot
-	// reach the socket or data files inside it. Windows ignores the mode; the
+	// Only the owner gets into the data directory, so other accounts cannot
+	// reach the socket or data files inside it. Not even the group may: on macOS
+	// every account is in the group of the home directory. Windows ignores the mode; the
 	// default data directory is %USERPROFILE%\.honeycomb, which inherits the
 	// profile ACL granting access only to that user, SYSTEM and Administrators,
 	// so other interactive users cannot connect to the socket and no explicit
 	// DACL on the socket file is needed.
-	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
+	if err := os.MkdirAll(normalized.DataDir, dataDirMode); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
 	lock, err := acquireDataDirLock(normalized.DataDir)
@@ -259,6 +260,11 @@ func New(cfg Config) (*Daemon, error) {
 // what is missing, and wires the gateway, the PTY manager and the plugin host.
 func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err error) {
 	logger, logFile := openLog(normalized)
+	// Earlier versions let the group in. A file system without permissions is no
+	// reason not to start.
+	if err := os.Chmod(normalized.DataDir, dataDirMode); err != nil {
+		logger.Warn("data directory not protected", daemonlog.ErrorKey, err)
+	}
 	defer func() {
 		if err != nil {
 			logger.Error("daemon not built", daemonlog.ErrorKey, err)
@@ -579,6 +585,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 		"os", goruntime.GOOS, "arch", goruntime.GOARCH, "socket", d.cfg.SocketPath, "address", d.Address())
 	return nil
 }
+
+// dataDirMode keeps everybody but the owner out of the data directory.
+const dataDirMode = 0o700
 
 // The log file inside the data directory.
 const (
