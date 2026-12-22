@@ -28,6 +28,7 @@ type Notification struct {
 	ID        string    `json:"id"`
 	ProjectID string    `json:"projectId,omitempty"`
 	ChannelID string    `json:"channelId,omitempty"`
+	SessionID string    `json:"sessionId,omitempty"`
 	Domain    string    `json:"domain,omitempty"`
 	Title     string    `json:"title"`
 	Body      string    `json:"body,omitempty"`
@@ -193,6 +194,16 @@ func (c *NotificationCenter) UnreadItems() []Notification {
 	return out
 }
 
+// Find returns one notification of the drawer.
+func (c *NotificationCenter) Find(id string) (Notification, bool) {
+	for _, item := range c.items {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return Notification{}, false
+}
+
 // Unread returns the total unread count across every project and channel.
 func (c *NotificationCenter) Unread() int64 { return c.counters.TotalUnread }
 
@@ -335,10 +346,16 @@ func cloneCounters(in map[string]int64) map[string]int64 {
 
 // Sync replaces the itemised list with the daemon's feed and adopts its badge
 // counters as the authoritative totals. The feed carries no read flag of its
-// own, so the newest TotalUnread entries are shown unread and the rest read.
+// own, so the newest TotalUnread entries are shown unread and the rest read,
+// but an entry that was read here stays read: the count may be from just before
+// the daemon heard of it, or the user read an older entry first.
 func (c *NotificationCenter) Sync(items []Notification, state protocol.NotificationBadgeState) error {
 	if err := state.Validate(); err != nil {
 		return fmt.Errorf("app: invalid badge state: %w", err)
+	}
+	read := map[string]bool{}
+	for _, item := range c.items {
+		read[item.ID] = item.Read
 	}
 	next := make([]Notification, 0, len(items))
 	seen := map[string]bool{}
@@ -356,8 +373,8 @@ func (c *NotificationCenter) Sync(items []Notification, state protocol.Notificat
 	sort.SliceStable(next, func(i, j int) bool { return next[i].CreatedAt.Before(next[j].CreatedAt) })
 	unread := state.TotalUnread
 	for i := len(next) - 1; i >= 0; i-- {
-		next[i].Read = unread <= 0
-		if unread > 0 {
+		next[i].Read = read[next[i].ID] || unread <= 0
+		if !next[i].Read {
 			unread--
 		}
 	}

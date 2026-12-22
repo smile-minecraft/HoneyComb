@@ -164,6 +164,22 @@ func IsEmojiRune(r rune) bool {
 	return false
 }
 
+// WithoutEmoji returns text without its forbidden code points, for words that
+// come from a user or an agent and are shown as part of the interface.
+func WithoutEmoji(text string) string {
+	if !strings.ContainsFunc(text, IsEmojiRune) {
+		return text
+	}
+	const zeroWidthJoiner = 0x200D
+	kept := strings.Map(func(r rune) rune {
+		if r == zeroWidthJoiner || IsEmojiRune(r) {
+			return -1
+		}
+		return r
+	}, text)
+	return strings.Join(strings.Fields(kept), " ")
+}
+
 // ValidateZeroEmojiIn reports the first forbidden code point found in src.
 // label identifies the offending asset in the returned error.
 func ValidateZeroEmojiIn(label string, src []byte) error {

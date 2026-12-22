@@ -1,12 +1,14 @@
 package daemonlink
 
 import (
+	"cmp"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
@@ -275,7 +277,9 @@ func shortTitle(title string) string {
 	return strings.TrimSpace(string(runes[:limit-1])) + "..."
 }
 
-// Notifications converts the daemon feed into drawer notifications.
+// Notifications converts the daemon feed into drawer notifications. Their words
+// quote conversation titles, so an emoji in one is dropped rather than letting
+// the drawer refuse the whole feed.
 func Notifications(items []Notification) []app.Notification {
 	out := make([]app.Notification, 0, len(items))
 	for _, item := range items {
@@ -287,8 +291,10 @@ func Notifications(items []Notification) []app.Notification {
 			severity = app.SeverityWarning
 		}
 		out = append(out, app.Notification{
-			ID: item.ID, ProjectID: item.ProjectID, ChannelID: item.ChannelID, Domain: item.Domain,
-			Title: item.Title, Body: item.Body, Severity: severity, CreatedAt: item.CreatedAt.Local(),
+			ID: item.ID, ProjectID: item.ProjectID, ChannelID: item.ChannelID, SessionID: item.SessionID, Domain: item.Domain,
+			Title:    cmp.Or(strings.TrimSpace(assets.WithoutEmoji(item.Title)), "Notification"),
+			Body:     assets.WithoutEmoji(item.Body),
+			Severity: severity, CreatedAt: item.CreatedAt.Local(),
 		})
 	}
 	return out
