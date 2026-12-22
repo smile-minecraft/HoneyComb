@@ -123,7 +123,7 @@ func (m *Model) runButton(label, token string, enabled bool, onClick func()) {
 	if !enabled {
 		opacity = 0.45
 	}
-	button := ui.Row().Label(label).Style(
+	button := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(label).Style(
 		s.Height(runPanelButton), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)), s.Opacity(opacity),
 	)

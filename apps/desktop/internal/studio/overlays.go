@@ -130,7 +130,7 @@ func (m *Model) paletteView() {
 
 // paletteRow draws one command row.
 func (m *Model) paletteRow(index int, command app.Command, active bool) {
-	row := ui.Row().Label(command.Title).Style(
+	row := asButton(ui.Row()).TabStop(false).KeepFocus().Label(command.Title).Style(
 		s.Height(34), s.Padding(0, 16), s.Gap(10), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
@@ -158,10 +158,27 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	})
 }
 
+// floatingPanel is a panel that lies over the window without stopping the rest
+// of it. It takes the keyboard when it opens, so that Tab goes on inside of it
+// and Escape closes it.
+func (m *Model) floatingPanel(closePanel func()) ui.Element {
+	return ui.Column().Role(ui.RoleDialog).Focusable().TabStop(false).FocusRing(false).AutoFocus().OnKey(func(k ui.KeyEvent) bool {
+		if k.Key != ui.KeyEscape || k.Mods != 0 {
+			return false
+		}
+		m.act(func() error {
+			closePanel()
+			return nil
+		})
+		m.focusStageCanvas()
+		return true
+	})
+}
+
 // notificationsView draws the notification drawer the bell opens.
 func (m *Model) notificationsView() {
 	ui.Show(func() bool { return m.read().Notifications().IsOpen() }, func() {
-		ui.Column().Label("Notification center").Style(
+		m.floatingPanel(m.shell.CloseNotifications).Label("Notification center").Style(
 			s.Position(s.Absolute), s.Right(10), s.Top(app.TitleBarHeight+6), s.Width(360), s.MaxHeight(460),
 			s.Padding(10, 0, 6, 0), s.Gap(4), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
@@ -213,7 +230,7 @@ func (m *Model) notificationRow(item app.Notification) {
 	case app.SeverityWarning:
 		severity = "accentHoney"
 	}
-	row := ui.Row().Label(item.Title).Style(s.Padding(8, 14), s.Gap(10), s.Align(s.Start), s.Cursor(s.CursorPointer), s.Opacity(func() float32 {
+	row := asButton(ui.Row()).Label(item.Title).Style(s.Padding(8, 14), s.Gap(10), s.Align(s.Start), s.Cursor(s.CursorPointer), s.Opacity(func() float32 {
 		if item.Read {
 			return 0.55
 		}
@@ -340,7 +357,7 @@ func themeKindLabel(kind theme.Kind) string {
 // app.Shell.SelectTheme.
 func (m *Model) themeRow(option app.ThemeOption) {
 	id := option.ID
-	row := ui.Row().Label("Theme "+option.Name).Style(
+	row := asChoice(ui.Row(), option.Active).Label("Theme "+option.Name).Style(
 		s.Height(32), s.Padding(0, settingsInset), s.Gap(10), s.Cursor(s.CursorPointer), s.Margin(0, -settingsInset),
 		s.Background(func() s.Color {
 			if option.Active {

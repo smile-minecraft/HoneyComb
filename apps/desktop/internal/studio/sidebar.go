@@ -48,10 +48,12 @@ func (m *Model) sidebarView() {
 			m.refresh()
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
-			ui.Dynamic(func() {
-				for i, section := range m.read().Sidebar().Sections() {
-					m.sidebarSection(section, i == 0)
-				}
+			ui.Column().Role(ui.RoleNavigation).Label("Channels and sessions").FocusGroup(ui.Vertical).Children(func() {
+				ui.Dynamic(func() {
+					for i, section := range m.read().Sidebar().Sections() {
+						m.sidebarSection(section, i == 0)
+					}
+				})
 			})
 		})
 		// The status card lies over the end of the column. The list makes room
@@ -95,7 +97,7 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 
 // newSessionButton opens an empty conversation in the active project.
 func (m *Model) newSessionButton() {
-	button := ui.Row().Label("New session").Style(
+	button := asButton(ui.Row()).Label("New session").Style(
 		s.Width(24), s.Height(24), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() { m.act(m.startNewSession) })
 	m.hoverFill(button, cornerControl)
@@ -111,7 +113,7 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		// A bot has a second line that says what it does.
 		height = 44
 	}
-	el := ui.Row().Label(row.Title).Style(
+	el := asButton(ui.Row()).Current(current(row.Selected)).Label(row.Title).Style(
 		s.Height(height), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if row.Selected {
@@ -124,6 +126,10 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 			_, err := m.shell.SelectChannel(id)
 			if err == nil && row.Kind == sidebar.RowKindPlugin {
 				m.openPluginChannelSurface(id)
+			}
+			if row.Kind == sidebar.RowKindSession || row.Kind == sidebar.RowKindBot {
+				// Whoever opens a conversation is about to write in it.
+				m.composerFocus.Set(true)
 			}
 			return err
 		})
@@ -176,7 +182,7 @@ func (m *Model) usageSection(section usage.SectionView) {
 // usageRow draws one drawer row: an action, or a meter with its markers.
 func (m *Model) usageRow(row usage.Row) {
 	id := row.ID
-	el := ui.Column().Label(row.Title).Style(
+	el := asButton(ui.Column()).Disabled(row.Disabled).DimDisabled(false).Label(row.Title).Style(
 		s.Padding(6, sidebarInset), s.Gap(4), s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
 			if row.Disabled {
@@ -191,9 +197,6 @@ func (m *Model) usageRow(row usage.Row) {
 			return s.Transparent
 		}),
 	).OnClick(func() {
-		if row.Disabled {
-			return
-		}
 		m.act(func() error {
 			actions, err := m.shell.ActivateUsageRow(id)
 			if err != nil {

@@ -332,7 +332,7 @@ func (m *Model) agentPicker() {
 		label, color = "Set up an agent", "accentHoney"
 	}
 	open := m.agentPickerOpen
-	button := ui.Row().Label("Agent: "+label).Style(
+	button := asButton(ui.Row()).Label("Agent: "+label).Style(
 		s.Height(24), s.Padding(0, 6), s.Margin(0, 0, 0, -6), s.Gap(4), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		if next.ID == "" {
@@ -356,6 +356,7 @@ func (m *Model) agentPicker() {
 				open.Set(false)
 				m.registry.chosen.Set(agent.ID)
 				m.refresh()
+				m.composerFocus.Set(true)
 			})
 		}
 		ui.Box().Style(s.Height(1), s.Margin(5, 8), s.Background(m.tok("borderHairline")))
@@ -368,7 +369,7 @@ func (m *Model) agentPicker() {
 
 // pickerRow is one line of the agent picker.
 func (m *Model) pickerRow(label string, chosen bool, pick func()) {
-	row := ui.Row().Label(label).Style(
+	row := asButton(ui.Row()).Label(label).Style(
 		s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(pick)
 	m.hoverFill(row, cornerControl)
