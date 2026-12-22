@@ -2,7 +2,7 @@ package app
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,8 +347,8 @@ func cloneCounters(in map[string]int64) map[string]int64 {
 	return out
 }
 
-// Sync replaces the itemised list with the daemon's feed and adopts its badge
-// counters as the authoritative totals. An entry that was read here stays read
+// Sync replaces the itemised list with the daemon's feed, which starts with the
+// newest entry, and adopts its badge counters as the authoritative totals. An entry that was read here stays read
 // until the daemon has heard of it: the feed may be from just before.
 func (c *NotificationCenter) Sync(items []Notification, state protocol.NotificationBadgeState) error {
 	if err := state.Validate(); err != nil {
@@ -367,7 +367,9 @@ func (c *NotificationCenter) Sync(items []Notification, state protocol.Notificat
 		item.CreatedAt = item.CreatedAt.UTC()
 		next = append(next, item)
 	}
-	sort.SliceStable(next, func(i, j int) bool { return next[i].CreatedAt.Before(next[j].CreatedAt) })
+	// Of two entries from the same moment, only the feed knows the newer one.
+	slices.Reverse(next)
+	slices.SortStableFunc(next, func(a, b Notification) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	c.items = next
 	c.counters = cloneBadgeState(state)
 	c.hasCounters = true
