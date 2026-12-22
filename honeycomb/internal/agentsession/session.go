@@ -2,7 +2,6 @@ package agentsession
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -143,10 +142,10 @@ func (s *session) state() State {
 	out := State{SessionID: s.id, Agent: stored.Agent, Status: s.status, Error: s.err}
 	if s.agent.ID != "" {
 		out.Agent, out.AgentName = s.agent.ID, displayName(s.agent)
-	} else if stored.Agent != "" {
-		if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
-			out.AgentName = displayName(caps)
-		}
+	} else if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
+		// A session without an agent gets the default one, and is said to
+		// start that one before the process is up.
+		out.AgentName = displayName(caps)
 	}
 	if s.turn != nil {
 		out.Turn, out.Draft = s.turn.view(s.id), s.turn.text()
@@ -597,7 +596,9 @@ func (s *session) stop() error {
 
 // ask puts one question of the agent to the user and waits for the answer.
 func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.PermissionDecision {
-	asked := &question{answer: make(chan string, 1), view: Permission{Title: questionTitle(request), Detail: questionDetail(request)}}
+	stored, _ := s.m.cfg.Store.Session(s.id)
+	title, detail := describe(request, stored.ProjectRoot)
+	asked := &question{answer: make(chan string, 1), view: Permission{Title: title, Detail: detail}}
 	for _, choice := range request.Choices {
 		name := choice.Name
 		if strings.TrimSpace(name) == "" {
@@ -672,45 +673,6 @@ func (s *session) respond(permissionID, choiceID string) error {
 	return ErrUnknownPermission
 }
 
-func questionTitle(request acp.PermissionRequest) string {
-	for _, title := range []string{request.Title, request.ToolName} {
-		if title = oneLine(title); title != "" {
-			return title
-		}
-	}
-	return "The agent asks for permission"
-}
-
-// questionDetail shows what the agent wants to do: the input of the tool as
-// the agent reported it. Everything in it is shown, so an answer never covers
-// something the user could not see.
-func questionDetail(request acp.PermissionRequest) string {
-	var toolCall struct {
-		RawInput map[string]any `json:"rawInput"`
-	}
-	if json.Unmarshal(request.Payload, &toolCall) != nil || len(toolCall.RawInput) == 0 {
-		return ""
-	}
-	input := toolCall.RawInput
-	detail := ""
-	if command, ok := input["command"].(string); ok && command != "" {
-		// A command reads best as it would be typed.
-		detail = command
-		delete(input, "command")
-	}
-	if len(input) > 0 {
-		raw, err := json.MarshalIndent(input, "", "  ")
-		if err != nil {
-			return detail
-		}
-		detail = strings.TrimSpace(detail + "\n" + string(raw))
-	}
-	if len(detail) > maxDetailBytes {
-		detail = strings.ToValidUTF8(detail[:maxDetailBytes], "") + "\n(cut: the request is longer than what is shown)"
-	}
-	return detail
-}
-
 // write adds text to the reply; the caller holds the lock of the session.
 func (t *turn) write(text string) {
 	if text == "" || t.cut {
@@ -739,7 +701,7 @@ func (t *turn) text() string {
 }
 
 // view is the work of the turn for a shell; the caller holds the lock of the
-// session. The reply is left out, because the draft carries it, and the ids
+// session. The reply and the questions are left out, and the ids
 // name the Studio session instead of the agent's own.
 func (t *turn) view(sessionID string) *protocol.TurnWorkGroup {
 	if t.group == nil {
@@ -749,7 +711,11 @@ func (t *turn) view(sessionID string) *protocol.TurnWorkGroup {
 	group.ID, group.SessionID = t.id, sessionID
 	group.Steps = make([]protocol.TurnWorkStep, 0, len(t.group.Steps))
 	for _, step := range t.group.Steps {
-		if step.Kind != string(protocol.StreamEventText) {
+		switch protocol.AgentStreamEventKind(step.Kind) {
+		case protocol.StreamEventText, protocol.StreamEventPermissionRequest:
+			// The draft has the text, and a question is on the screen while it
+			// is open; the tool it was about is a step of its own.
+		default:
 			group.Steps = append(group.Steps, step)
 		}
 	}
