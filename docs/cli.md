@@ -1,0 +1,178 @@
+# HoneyComb CLI and Source Build Reference
+
+This document covers building HoneyComb from source, running its seven binaries, and running the repository verification and release scripts.
+
+## Building from Source
+
+HoneyComb is a pure-Go multi-module workspace (`go.work`) requiring Go 1.27.5 or newer. Every module compiles with `CGO_ENABLED=0` and cross-compiles for `darwin/arm64`, `linux/amd64`, and `windows/amd64`.
+
+Launch HoneyComb Studio directly:
+
+```sh
+go run ./apps/desktop/cmd/honeycomb-studio
+go run ./apps/desktop/cmd/honeycomb-studio -demo
+```
+
+Build standalone binaries into your current directory:
+
+```sh
+CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-studio
+CGO_ENABLED=0 go build ./apps/desktop/cmd/honeycomb-desktop
+CGO_ENABLED=0 go build ./honeycomb/cmd/honeycombd
+CGO_ENABLED=0 go build ./honeycomb/cmd/hc
+CGO_ENABLED=0 go build ./hivework/cmd/hivework
+CGO_ENABLED=0 go build ./workbee/cmd/workbee
+CGO_ENABLED=0 go build ./apps/mobile/cmd/honeycomb-mobile
+```
+
+On macOS, package a signed `HoneyComb Studio.app` and `.dmg` containing `honeycombd`, `hc`, `hivework`, and `workbee` inside `Contents/Resources/bin`:
+
+```sh
+# Local smoke build (ad-hoc signed, not for distribution)
+bash scripts/package-studio.sh --version 0.0.0-smoke --adhoc
+
+# Developer ID signed and notarized build
+bash scripts/package-studio.sh --version 0.2.0 --notarize --notary-profile honeycomb-notary
+```
+
+`hivework` and `workbee` also build standalone outside the workspace (`GOWORK=off`). See [CONTRIBUTING.md](../CONTRIBUTING.md) for the standalone dependency rules.
+
+## HoneyComb Studio (`honeycomb-studio` and `honeycomb-desktop`)
+
+`honeycomb-studio` opens the native MyGo desktop window. When `-demo` is omitted, it probes `$HONEYCOMB_SOCKET`, `-data-dir` / `$HONEYCOMB_DATA_DIR`, `~/.honeycomb/honeycombd.sock`, and `$TMPDIR/honeycombd.sock`, starting `honeycombd` if none answers.
+
+```sh
+honeycomb-studio [flags]
+```
+
+Flags:
+
+- `-config <path>`: path to the Studio JSON configuration file (defaults to `<data-dir>/studio.json`)
+- `-data-dir <dir>`: data directory holding `honeycombd.sock`
+- `-deck <surface>`: deck tab or surface to start on (`files`, `editor`, `diff`, `browser`, `terminal`, `pullRequest`)
+- `-demo`: start in the built-in sample workspace without probing `honeycombd`
+- `-height <int>`: window height in DIPs (default `982`)
+- `-render <file>`: render one frame to a PNG file instead of opening a window
+- `-root <dir>`: project root directory shown in the deck when no daemon project is active
+- `-scale <float>`: device pixels per DIP for `-render`, in `(0, 4]` (default `2`)
+- `-socket <path>`: Unix socket path of a running `honeycombd`
+- `-theme <id>`: theme ID to start with (such as `midnight-plum-dark`, `daylight-honeycomb`, or `honeycomb-contrast`)
+- `-version`: print the version and exit
+- `-view <name>`: stage view to start on (`hex_map`, `kanban`, or `conversation`)
+- `-width <int>`: window width in DIPs (default `1512`)
+
+`honeycomb-desktop` validates the shell configuration, theme, plugins, icons, and daemon endpoint without opening a window:
+
+```sh
+honeycomb-desktop [--check] [--headless] [--socket <path>] [--daemon-bin <path>] [--config <path>] [--version]
+```
+
+## Daemon and Control Plane (`honeycombd` and `hc`)
+
+`honeycombd` runs the local Unix domain socket JSON-RPC server (plus an optional authenticated loopback TCP listener via `-addr`), ACP agent sessions, MCP/Skill broker, plugin host, PTY manager, and optional Discord/Telegram bot gateway.
+
+```sh
+honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-agent <auto|none|id>] [-managed] [-version]
+```
+
+Flags:
+
+- `-data-dir <dir>`: data directory for settings, SQLite database, logs, connectors, and socket (default `$HONEYCOMB_DATA_DIR` or `~/.honeycomb`)
+- `-socket <path>`: Unix socket path (default `$HONEYCOMB_SOCKET` or `<data-dir>/honeycombd.sock`)
+- `-db <file>`: HiveWork database file (default `<data-dir>/honeycomb.db`)
+- `-addr <host:port>`: optional authenticated loopback TCP listener (for example `127.0.0.1:7727`)
+- `-agent <id>`: default coding agent for sessions (`auto`, `none`, or an agent ID; default `auto`)
+- `-managed`: marks the daemon as managed by Studio so closing Studio shuts it down
+- `-version`: print the build version and exit
+
+`hc` is the control-plane CLI for `honeycombd`. Commands that talk to the daemon accept `--socket <path>` (or read `$HONEYCOMB_SOCKET` / `$HONEYCOMB_DATA_DIR/honeycombd.sock`):
+
+```sh
+hc start [--check] [--data-dir <dir>] [--socket <path>] [--db <file>] [--addr <host:port>]
+hc status [--json]
+hc work list [--project <id>] [--parent <id>] [--owner <name>] [--status <name>] [--limit <n>] [--json]
+hc notify [--json]
+hc notify read [--id <id>] [--count <n>] [--domain <name>] [--project <id>] [--channel <id>] [--json]
+hc events [--after <seq>] [--limit <n>] [--follow] [--json]
+hc pair [--name <device>] [--json]
+hc revoke <device-id>
+hc plugin list|enable <id>|disable <id> [--json]
+hc theme get|set <theme-id> [--json]
+hc version [--json]
+```
+
+## HiveWork (`hivework`)
+
+`hivework` is the standalone pure-Go governance engine and stdio MCP server. Database resolution order is `--db`, then `$HIVEWORK_DB`, then `.hivework/hivework.db` in the working directory.
+
+```sh
+hivework status  [--db <path>] [--project <id>] [--list <n>] [--json]
+hivework score   [--db <path>] [--role worker|reviewer|lead] [--model <name>] [--tags a,b] [--project <id>] [--json]
+hivework search  [--db <path>] [--layer global|domain|project] [--domain <id>] [--project <id>] [--limit <n>] [--tag <t>] [--kind <k>] [--retired] [--json] <query>
+hivework migrate --from-smilework <source.db> --db <target.db> [--domain <slug>] [--dry-run] [--json]
+hivework mcp     [--db <path>]
+hivework version
+```
+
+`hivework migrate` imports SmileWork databases idempotently (re-running skips already-migrated rows) and requires `--db` or `HIVEWORK_DB`.
+
+## WorkBee (`workbee`)
+
+`workbee` runs single sandboxed worker or reviewer tasks, serves ACP or MCP over stdio, and checks sandbox and Git readiness.
+
+```sh
+workbee run    --prompt <text> [--role worker|reviewer] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--data-dir <dir>] [--work-id <id>] [--project-id <id>] [--max-steps <n>] [--time-limit <dur>] [--json]
+workbee acp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>]
+workbee mcp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>]
+workbee doctor [--json] [--data-dir <dir>]
+workbee version
+```
+
+When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data layout under the user config directory (`<UserConfigDir>/workbee`).
+
+## Mobile Companion (`honeycomb-companion` and `honeycomb-mobile`)
+
+`honeycomb-companion` runs the phone-sized (`390x844` DIP) development window on desktop or builds for iOS/Android via the `mygo` CLI:
+
+```sh
+go run ./apps/mobile/cmd/honeycomb-companion [-endpoint <url>] [-session <id>] [-allow-insecure-loopback] [-render <file>] [-tab <name>] [-theme <id>] [-width <int>] [-height <int>] [-scale <float>] [-version]
+```
+
+`honeycomb-mobile` checks endpoint policies and prints headless status:
+
+```sh
+honeycomb-mobile -status [-endpoint <url>] [-allow-insecure-loopback]
+```
+
+See [apps/mobile/cmd/honeycomb-companion/README.md](../apps/mobile/cmd/honeycomb-companion/README.md) for iOS and Android build steps.
+
+## Verification and Release Scripts
+
+All standard repository checks run locally and in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
+
+```sh
+bash scripts/check.sh             # gofmt, go vet, 3-layer module dependency audit, hygiene, UI zero-emoji guard
+bash scripts/test.sh              # pure-Go (CGO_ENABLED=0) unit tests across all six modules
+bash scripts/verify.sh            # check + race (CGO_ENABLED=1 go test -race) + isolation (GOWORK=off) + cross-build
+bash scripts/release-smoke.sh     # CGO_ENABLED=0 build and version/status smoke checks for all 7 release CLIs
+bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot archives + checksums + host smoke
+bash scripts/vulncheck.sh         # govulncheck across all six modules and three target platforms
+```
+
+Optional environment-gated real provider CLI ACP smoke tests (`honeycomb/internal/acp`):
+
+```sh
+HONEYCOMB_ACP_SMOKE=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_PROMPT=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/internal/acp -run TestRealProviderCLISmoke
+```
+
+- `HONEYCOMB_ACP_SMOKE=1`: enables `TestRealProviderCLISmoke` (`Initialize` and `NewSession`, 15-second timeout per installed provider CLI; missing binaries skip).
+- `HONEYCOMB_ACP_SMOKE_PROMPT=1`: sends a short prompt after `NewSession`.
+- `HONEYCOMB_ACP_SMOKE_STRICT=1`: fails instead of skipping when an installed CLI fails.
+
+## Release Packaging and Tags
+
+[`.goreleaser.yaml`](../.goreleaser.yaml) builds 7 `CGO_ENABLED=0` binaries (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`) across `darwin/arm64`, `linux/amd64`, and `windows/amd64` (21 `.tar.gz` archives and `honeycomb_<version>_checksums.txt`).
+
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) fires only on root `v*` tags (submodule tags `hivework/v*`, `workbee/v*`, and `honeycomb/v*` do not trigger it). It runs `scripts/verify.sh` and `scripts/release-snapshot.sh`, creates a draft GitHub Release via GoReleaser, and builds, signs, notarizes, and attaches the macOS `arm64` Studio `.dmg` and signed auto-update artifacts via `scripts/package-studio.sh`.
