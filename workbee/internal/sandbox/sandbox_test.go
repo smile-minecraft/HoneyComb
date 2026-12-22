@@ -587,6 +587,7 @@ func TestExecuteOutputSpill(t *testing.T) {
 }
 
 func TestExecuteStripsProviderCredentialEnvironment(t *testing.T) {
+	requireExecutableSandbox(t)
 	h := newTestHarness(t, nil)
 	ctx := context.Background()
 	for _, name := range childenv.SecretNames {

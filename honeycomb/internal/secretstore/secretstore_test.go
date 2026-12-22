@@ -131,7 +131,7 @@ func TestStoreEncryptsEntriesWithBoundAssociatedData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat(credentials.enc) error = %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Errorf("credentials.enc mode = %o, want 600", perm)
 	}
 	payload, err := readFile(filepath.Join(dir, FileName))
@@ -208,7 +208,7 @@ func TestStoreFallsBackToKeyFileAndCleansUpStaleKeyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat(credentials.key) error = %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Errorf("credentials.key mode = %o, want 600", perm)
 	}
 	reloaded := openTestStore(t, dir, kr, time.Second)
@@ -753,7 +753,7 @@ func TestStoreRecoverArchivesOldKeyFileWithLostFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat(credentials.key.lost) error = %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("credentials.key.lost mode = %o, want 600", perm)
 	}
 	archivedFile, err := os.ReadFile(path + ".lost")

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -674,7 +675,7 @@ func TestKeyringUnavailableDaemonUsesFallbackAndReportsIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat(credentials.key) error = %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("credentials.key mode = %o, want 600", perm)
 	}
 	plans := mustListSubscriptions(t, daemon.client)
