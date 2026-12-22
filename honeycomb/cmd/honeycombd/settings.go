@@ -312,8 +312,11 @@ func noteRemovedCredentials(previous settingsState, next *settingsState) {
 func (s *settingsStore) replaceStoredSecrets(state *settingsState) error {
 	gone := map[string]bool{}
 	for _, name := range state.RemovedCredentials {
-		id, _, _ := strings.Cut(name, "#")
-		gone[id] = true
+		// The id of a plan may have a # of its own; the field comes last.
+		if field := strings.LastIndex(name, "#"); field >= 0 {
+			name = name[:field]
+		}
+		gone[name] = true
 	}
 	if err := s.secrets.Replace(collectStateSecrets(*state), func(id string) bool {
 		return gone[id] || orphanPlanSecret(*state, id)

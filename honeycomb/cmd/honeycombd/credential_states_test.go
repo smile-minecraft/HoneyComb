@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -593,5 +594,52 @@ func TestNewPlanDoesNotInheritALeftoverCredential(t *testing.T) {
 	}
 	if got := gatewayCredentials(t, again); got != (credentials{}) {
 		t.Errorf("the new plan got an old credential: %+v", got)
+	}
+}
+
+// TestRemovedCredentialsOfAnyPlanName removes credentials of plans whose names
+// have the separators of the names in the settings and the encrypted file.
+func TestRemovedCredentialsOfAnyPlanName(t *testing.T) {
+	for _, id := range []string{"plan#edge", "#apiKey", "a/b#accessToken", "plan/x"} {
+		t.Run(strings.ReplaceAll(id, "/", "_"), func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, settingsFileName)
+			kr := newCredentialFakeKeyring()
+			plan := legacyState().Subscriptions[1]
+			plan.ID, plan.APIKey, plan.CredentialStored = id, storeAPIKey, true
+			stored := settingsState{Theme: DefaultThemeID, Subscriptions: []storedSubscriptionPlan{plan}}
+			if err := openCredentialStore(t, dir, kr).PutMany(collectStateSecrets(stored)); err != nil {
+				t.Fatal(err)
+			}
+			writeLegacySettings(t, dir, sanitizeSettingsState(stored))
+			kr.setUnavailable(true)
+			settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, kr)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := settings.Update(func(state *settingsState) error {
+				plan.APIKey, plan.AccessToken, plan.CredentialStored = "", "", false
+				state.importPlan(plan)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			kr.setUnavailable(false)
+			// The first start drops the entry and forgets the removal, the next
+			// one shows whether it is really gone.
+			for start := range 2 {
+				store := openCredentialStore(t, dir, kr)
+				again, err := loadSettings(path, withSecretStore(store))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := again.Subscriptions()[0]; got.credential() != "" {
+					t.Errorf("start %d: the removed credential came back", start)
+				}
+				if ids, err := store.IDs(); err != nil || len(ids) != 0 {
+					t.Errorf("start %d: the store holds %v (%v)", start, ids, err)
+				}
+			}
+		})
 	}
 }
