@@ -148,6 +148,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
 	link, demoReason := prepareDaemon(opts, dataDir)
+	config := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
 
@@ -156,7 +157,7 @@ func newModel(opts options) (*studio.Model, error) {
 		Link:         link,
 		DemoReason:   demoReason,
 		Root:         opts.root,
-		ConfigPath:   opts.config,
+		ConfigPath:   config,
 		Standalone:   !opts.demo,
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
@@ -211,11 +212,34 @@ func newModel(opts options) (*studio.Model, error) {
 	return model, nil
 }
 
+// configFileName is the file of the data directory that keeps the theme, the
+// layout and the other window settings.
+const configFileName = "studio.json"
+
+// configPath names the settings file of the window. Rendering a frame and the
+// demo workspace leave no traces unless -config asks for a file. A file that
+// can not be read is set aside: broken settings must not keep the app shut.
+func configPath(opts options, dataDir string) string {
+	if opts.config != "" || opts.render != "" || opts.demo {
+		return opts.config
+	}
+	path := filepath.Join(dataDir, configFileName)
+	if _, err := app.LoadConfig(path); err != nil {
+		aside := path + ".broken"
+		if renameErr := os.Rename(path, aside); renameErr != nil {
+			fmt.Fprintf(os.Stderr, "honeycomb-studio: settings are not kept: %v\n", errors.Join(err, renameErr))
+			return ""
+		}
+		fmt.Fprintf(os.Stderr, "honeycomb-studio: settings start over, the old ones are in %s: %v\n", aside, err)
+	}
+	return path
+}
+
 // pickProjectFolder opens the native folder dialog and returns the chosen
 // folder, or an empty path when the user cancels.
 func pickProjectFolder() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title: "Add a project", ButtonLabel: "Add Project", Message: "Choose the folder of a Git repository.",
+		Title: "Add a project", ButtonLabel: "Add Project", Message: "Choose the folder your agents should work in.",
 		Directory: true, CreateDirectories: true,
 	})
 	if err != nil || len(paths) == 0 {

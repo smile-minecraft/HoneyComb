@@ -2,21 +2,15 @@ package studio
 
 import (
 	"fmt"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
 // Run panel metrics.
-const (
-	runPanelButton     = 28
-	runPanelDiffHeight = 280
-	runPanelFileList   = 220
-)
+const runPanelButton = 28
 
 // runPanelKey is what remakes the run panel.
 type runPanelKey struct {
@@ -25,8 +19,7 @@ type runPanelKey struct {
 }
 
 // sessionRunView is the panel between the transcript and the composer. It
-// stays out of the way until the agent works, asks, fails or leaves changes to
-// review.
+// stays out of the way until the agent works, asks or fails.
 func (m *Model) sessionRunView() {
 	ui.DynamicOn(func() runPanelKey {
 		m.read()
@@ -49,12 +42,6 @@ func (m *Model) sessionRunView() {
 			if run.Status == daemonlink.RunFailed && run.Error != "" {
 				m.runLine(run.Error+" Send a message to try again.", "signalRed")
 			}
-			if !run.Status.Busy() && len(m.run.changes.Files) > 0 {
-				m.changesBar()
-				if m.run.reviewing {
-					m.changesReview()
-				}
-			}
 			for _, problem := range []string{m.run.notice, m.run.readError} {
 				if problem != "" {
 					m.runLine(problem, "signalRed")
@@ -71,16 +58,15 @@ func (m *Model) runPanelDigest() string {
 	r := m.run
 	busy := r.run.Status.Busy()
 	failed := r.run.Status == daemonlink.RunFailed && r.run.Error != ""
-	review := !busy && len(r.changes.Files) > 0
-	if r.session == "" || (!busy && !failed && !review && len(r.run.Permissions) == 0 && r.notice == "" && r.readError == "") {
+	if r.session == "" || (!busy && !failed && len(r.run.Permissions) == 0 && r.notice == "" && r.readError == "") {
 		return ""
 	}
 	prompts := ""
 	for _, prompt := range r.run.Permissions {
 		prompts += prompt.ID + ","
 	}
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%t|%t|%d|%t|%s|%s", r.session, r.run.Status, r.run.Error, prompts,
-		r.changes.Digest, r.deciding, r.reviewing, r.file, r.confirmDiscard, r.notice, r.readError)
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%s|%s", r.session, r.run.Status, r.run.Error, prompts,
+		r.deciding, r.notice, r.readError)
 }
 
 // runLine draws one line of panel copy that may wrap.
@@ -125,121 +111,6 @@ func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 			}
 		})
 	})
-}
-
-// changesBar sums up the changes that wait and offers the decision.
-func (m *Model) changesBar() {
-	changes := m.run.changes
-	additions, deletions := changes.Totals()
-	nested := changes.Nested()
-	noun := "files"
-	if len(changes.Files) == 1 {
-		noun = "file"
-	}
-	ui.Row().Label("Pending changes").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Text(fmt.Sprintf("%d %s changed", len(changes.Files), noun)).Style(
-			m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("textPrimary"))))
-		ui.Text(fmt.Sprintf("+%d", additions)).Style(m.uiText(12, s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("statusSuccess"))))
-		ui.Text(fmt.Sprintf("-%d", deletions)).Style(m.uiText(12, s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("signalRed"))))
-		ui.Text("Your project is unchanged until you approve.").Style(
-			m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted"))))
-		enabled := !m.run.deciding
-		label := "Review"
-		if m.run.reviewing {
-			label = "Hide"
-		}
-		m.runButton(label, "textSecondary", true, func() {
-			m.run.reviewing = !m.run.reviewing
-			m.refresh()
-		})
-		discard := "Discard"
-		if m.run.confirmDiscard {
-			discard = "Discard for good?"
-		}
-		m.runButton(discard, "signalRed", enabled, m.discardChanges)
-		m.runButton("Approve", "accentHoney", enabled && len(nested) == 0, m.approveChanges)
-	})
-	if len(nested) > 0 {
-		m.runLine("These are Git repositories of their own and cannot be approved here: "+strings.Join(nested, ", ")+
-			". Commit inside them yourself, or discard the changes.", "signalRed")
-	}
-}
-
-// changesReview lists the changed files beside the diff of the open one.
-func (m *Model) changesReview() {
-	changes := m.run.changes
-	open := min(m.run.file, len(changes.Files)-1)
-	ui.Row().Label("Change review").Style(s.Width(s.Fill), s.Height(runPanelDiffHeight), s.Gap(8), s.Align(s.Stretch)).Children(func() {
-		ui.ScrollView().Style(s.Width(runPanelFileList), s.NoShrink(true), s.Height(s.Fill)).Children(func() {
-			for i, file := range changes.Files {
-				m.changedFileRow(i, file, i == open)
-			}
-		})
-		ui.Box().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Radius(cornerControl), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")), s.Background(m.tok("bgElevated")),
-		).Children(func() {
-			m.changedFileDiff(open)
-		})
-	})
-	if changes.Truncated {
-		m.runLine("The diff is too long to show in full. Every file in the list is part of the decision.", "textMuted")
-	}
-}
-
-// changedFileRow is one file of the review list.
-func (m *Model) changedFileRow(index int, file daemonlink.SessionFileChange, open bool) {
-	token := "statusReview"
-	switch file.Status {
-	case "added":
-		token = "statusSuccess"
-	case "deleted", "nested":
-		token = "signalRed"
-	}
-	row := ui.Row().Label("Changed file "+file.Path).Style(
-		s.Width(s.Fill), s.Height(26), s.Padding(0, 8), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
-			if open {
-				return m.pal.Get().Active
-			}
-			return s.Transparent
-		}),
-	).OnClick(func() {
-		m.run.file = index
-		m.refresh()
-	})
-	m.hoverFill(row, 0)
-	row.Children(func() {
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(m.tok(token)))
-		ui.Text(file.Path).Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))))
-	})
-}
-
-// changedFileDiff shows the hunks of one file, or says why there are none.
-func (m *Model) changedFileDiff(index int) {
-	file := m.run.changes.Files[index]
-	if index >= len(m.run.diffs) || (m.run.diffs[index].Old == "" && m.run.diffs[index].New == "") {
-		text := "No text to compare: only the file itself or its mode changed."
-		switch {
-		case file.Nested():
-			text = "A Git repository of its own. Its files are not part of this project."
-		case file.Binary:
-			text = "Binary file. There is no text diff to show."
-		case m.run.changes.Truncated:
-			text = "This file is past the part of the diff that fits here."
-		}
-		ui.Box().Style(s.Padding(12)).Children(func() { m.runLine(file.Path+": "+text, "textMuted") })
-		return
-	}
-	language := editor.LanguageFor(file.Path)
-	before, after := editor.NewBuffer(m.run.diffs[index].Old), editor.NewBuffer(m.run.diffs[index].New)
-	before.SetLanguage(language)
-	after.SetLanguage(language)
-	pal := m.pal.Peek()
-	theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
-	theme.Background = pal.Elevated
-	editor.DiffView(&editor.DiffState{Old: before, New: after, Theme: theme, Layout: editor.DiffUnified}).
-		Label("Diff of "+file.Path).Style(s.Width(s.Fill), s.Height(s.Fill))
 }
 
 // runButton is an outlined panel button. A disabled one keeps its place and

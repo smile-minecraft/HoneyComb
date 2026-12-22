@@ -24,10 +24,6 @@ import (
 // DefaultTimeout bounds one RPC round trip.
 const DefaultTimeout = 5 * time.Second
 
-// WorkTimeout bounds the RPCs that read or write the files of a project. Their
-// time grows with the project, so they get far more of it than a lookup.
-const WorkTimeout = 2 * time.Minute
-
 // maxResponseBytes bounds one RPC answer.
 const maxResponseBytes = 16 << 20
 
@@ -96,7 +92,7 @@ func Dial(endpoint app.Endpoint, timeout time.Duration) (*Link, error) {
 	return &Link{
 		endpoint: endpoint,
 		base:     base,
-		http:     &http.Client{Transport: transport},
+		http:     &http.Client{Transport: transport, Timeout: timeout},
 		stream:   &http.Client{Transport: transport},
 		timeout:  timeout,
 	}, nil
@@ -136,11 +132,6 @@ func (l *Link) Call(ctx context.Context, method string, params any, out any) err
 func (l *Link) roundTrip(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if _, bounded := ctx.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, l.timeout)
-		defer cancel()
 	}
 	request := map[string]any{"jsonrpc": "2.0", "id": l.nextID.Add(1), "method": method}
 	if params != nil {

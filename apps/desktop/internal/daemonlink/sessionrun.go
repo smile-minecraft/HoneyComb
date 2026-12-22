@@ -11,9 +11,6 @@ const (
 	MethodSessionState             = "session.state"
 	MethodSessionCancel            = "session.cancel"
 	MethodSessionPermissionRespond = "session.permission.respond"
-	MethodSessionChanges           = "session.changes"
-	MethodSessionChangesApply      = "session.changes.apply"
-	MethodSessionChangesDiscard    = "session.changes.discard"
 )
 
 // Gateway event types a session run publishes. EventSessionState carries only
@@ -22,7 +19,6 @@ const (
 const (
 	EventSessionState   = "session.state"
 	EventSessionUpdated = "session.updated"
-	EventSessionChanges = "session.changes"
 )
 
 // RunStatus is what the agent of one session is doing.
@@ -82,51 +78,6 @@ type SessionRun struct {
 	Permissions []PermissionPrompt `json:"permissions,omitempty"`
 }
 
-// SessionFileChange is one file the agent changed in its working copy.
-type SessionFileChange struct {
-	Path      string `json:"path"`
-	Status    string `json:"status"`
-	Additions int    `json:"additions"`
-	Deletions int    `json:"deletions"`
-	Binary    bool   `json:"binary,omitempty"`
-}
-
-// Nested reports a submodule or a repository inside the project. Its content
-// belongs to that repository, so the daemon never applies it.
-func (c SessionFileChange) Nested() bool { return c.Status == "nested" }
-
-// SessionChanges is the answer of session.changes: what the agent changed in
-// its working copy and the project has not received yet.
-type SessionChanges struct {
-	SessionID string `json:"sessionId"`
-	// Digest names exactly this set of changes. Applying or discarding sends
-	// it back, so a decision can never cover content the user did not see.
-	Digest    string              `json:"digest,omitempty"`
-	Files     []SessionFileChange `json:"files"`
-	Diff      string              `json:"diff,omitempty"`
-	Truncated bool                `json:"truncated,omitempty"`
-}
-
-// Nested lists the changes that keep the rest from being applied.
-func (c SessionChanges) Nested() []string {
-	var paths []string
-	for _, file := range c.Files {
-		if file.Nested() {
-			paths = append(paths, file.Path)
-		}
-	}
-	return paths
-}
-
-// Totals sums the added and removed lines.
-func (c SessionChanges) Totals() (additions, deletions int) {
-	for _, file := range c.Files {
-		additions += file.Additions
-		deletions += file.Deletions
-	}
-	return additions, deletions
-}
-
 // RegisterProject registers a directory as a project.
 func (l *Link) RegisterProject(ctx context.Context, name, root string) (Project, error) {
 	var out Project
@@ -159,21 +110,4 @@ func (l *Link) RespondPermission(ctx context.Context, sessionID, permissionID, c
 	return l.Call(ctx, MethodSessionPermissionRespond, map[string]string{
 		"sessionId": sessionID, "permissionId": permissionID, "choiceId": choiceID,
 	}, nil)
-}
-
-// SessionChanges reads the changes a session holds for review.
-func (l *Link) SessionChanges(ctx context.Context, sessionID string) (SessionChanges, error) {
-	var out SessionChanges
-	err := l.Call(ctx, MethodSessionChanges, map[string]string{"sessionId": sessionID}, &out)
-	return out, err
-}
-
-// ApplySessionChanges writes the reviewed changes into the project.
-func (l *Link) ApplySessionChanges(ctx context.Context, sessionID, digest string) error {
-	return l.Call(ctx, MethodSessionChangesApply, map[string]string{"sessionId": sessionID, "digest": digest}, nil)
-}
-
-// DiscardSessionChanges drops the reviewed changes from the working copy.
-func (l *Link) DiscardSessionChanges(ctx context.Context, sessionID, digest string) error {
-	return l.Call(ctx, MethodSessionChangesDiscard, map[string]string{"sessionId": sessionID, "digest": digest}, nil)
 }

@@ -122,3 +122,31 @@ func TestLiveDaemonRenderViaSocketFlag(t *testing.T) {
 		t.Fatalf("live render size = %v, want 1200x760", b)
 	}
 }
+
+func TestWindowSettingsAreKeptBesideTheDaemon(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, configFileName)
+	if got := configPath(options{}, dir); got != path {
+		t.Errorf("configPath = %q, want %q", got, path)
+	}
+	if got := configPath(options{config: "mine.json"}, dir); got != "mine.json" {
+		t.Errorf("-config is ignored: %q", got)
+	}
+	for _, opts := range []options{{render: "frame.png"}, {demo: true}} {
+		if got := configPath(opts, dir); got != "" {
+			t.Errorf("configPath(%+v) = %q, want no file", opts, got)
+		}
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := configPath(options{}, dir); got != path {
+		t.Errorf("configPath with broken settings = %q", got)
+	}
+	if raw, err := os.ReadFile(path + ".broken"); err != nil || string(raw) != "{broken" {
+		t.Errorf("the broken settings are not kept: %q, %v", raw, err)
+	}
+	if _, err := app.LoadConfig(path); err != nil {
+		t.Errorf("the settings can not start over: %v", err)
+	}
+}

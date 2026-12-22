@@ -410,7 +410,7 @@ func (m *Model) sendMessage(text string) {
 			ID:        fmt.Sprintf("local-%d", len(conversation.Entries())+1),
 			SessionID: m.shell.Sidebar().SelectedID(),
 			Author:    "You",
-			Badge:     stage.BadgeApp,
+			FromUser:  true,
 			Timestamp: m.now(),
 			Text:      text,
 		})

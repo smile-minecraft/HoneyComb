@@ -128,7 +128,8 @@ func FormatDuration(ms int64) string {
 	}
 }
 
-// FormatClock renders the wall-clock portion of a transcript timestamp.
+// FormatClock renders the wall-clock portion of a transcript timestamp, in the
+// zone of the timestamp.
 func FormatClock(ts time.Time) string {
 	if ts.IsZero() {
 		return ""

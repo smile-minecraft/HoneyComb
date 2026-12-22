@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,15 +17,19 @@ import (
 // tree, the changed files and their diffs, the preview document and the pull
 // requests. A window without a root keeps the demo files instead.
 type workspaceState struct {
-	root     string
-	tree     workspace.Tree
-	treeErr  string
-	changed  []deck.FileEntry
-	diffErr  string
-	preview  workspace.Preview
-	prevErr  string
-	prevGen  uint64
-	loading  bool
+	root    string
+	tree    workspace.Tree
+	treeErr string
+	changed []deck.FileEntry
+	diffErr string
+	preview workspace.Preview
+	prevErr string
+	prevGen uint64
+	loading bool
+	// scanning and stale coalesce rescans: a change reported while one runs
+	// asks for exactly one more after it.
+	scanning bool
+	stale    bool
 	prs      []workspace.PullRequest
 	prErr    error
 	prLoaded bool
@@ -51,19 +56,23 @@ func (m *Model) setRoot(root string) {
 	m.files.root = root
 	m.files.contents = map[string]string{}
 	m.files.diffPath, m.files.diffOld, m.files.diffNew = "", "", ""
-	m.scanTree(true)
+	if root != "" {
+		tree, err := scanRoot(root)
+		m.showTree(tree, true, err)
+	}
 }
 
-// scanTree reads the root into the files tab and refreshes the changed files.
-// The first scan opens the top-level directories and picks the first changed
-// file for the diff viewer.
-func (m *Model) scanTree(first bool) {
-	if m.ws.root == "" {
-		return
-	}
+// scanRoot reads a project root.
+func scanRoot(root string) (workspace.Tree, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tree, err := workspace.Scan(ctx, m.ws.root, workspace.ScanOptions{})
+	return workspace.Scan(ctx, root, workspace.ScanOptions{})
+}
+
+// showTree puts a scanned root into the files tab and refreshes the changed
+// files. The first scan opens the top-level directories and picks the first
+// changed file for the diff viewer.
+func (m *Model) showTree(tree workspace.Tree, first bool, err error) {
 	if err != nil {
 		m.ws.treeErr = err.Error()
 		return
@@ -86,8 +95,11 @@ func (m *Model) scanTree(first bool) {
 		}
 	}
 	sort.SliceStable(m.ws.changed, func(i, j int) bool { return m.ws.changed[i].Path < m.ws.changed[j].Path })
-	for path := range m.files.contents {
-		delete(m.files.contents, path)
+	open := m.shell.Deck().Editor().Path()
+	shown, wasRead := m.files.contents[open]
+	clear(m.files.contents)
+	if wasRead && m.files.text(open) != shown {
+		m.files.gen++
 	}
 	if first {
 		for _, row := range files.Rows() {
@@ -98,7 +110,8 @@ func (m *Model) scanTree(first bool) {
 		if len(m.ws.changed) > 0 {
 			m.selectDiff(m.ws.changed[0].Path)
 		}
-		if m.shell.Deck().Editor().Path() == "" {
+		// The editor may still name a file of the project shown before.
+		if !slices.ContainsFunc(tree.Entries, func(entry deck.FileEntry) bool { return entry.Path == open }) {
 			initial := ""
 			if len(m.ws.changed) > 0 {
 				initial = m.ws.changed[0].Path
@@ -121,12 +134,39 @@ func (m *Model) scanTree(first bool) {
 		}
 	} else if m.files.diffPath != "" {
 		m.selectDiff(m.files.diffPath)
+	} else if len(m.ws.changed) > 0 {
+		m.selectDiff(m.ws.changed[0].Path)
 	}
 }
 
-// invalidateWorkspace rescans the tree after the daemon reported a change.
+// invalidateWorkspace rescans the tree after an agent or the daemon changed
+// something. A large project takes a while to read, so the window goes on
+// meanwhile.
 func (m *Model) invalidateWorkspace() {
-	m.scanTree(false)
+	ws := m.ws
+	if ws.root == "" {
+		return
+	}
+	if ws.scanning {
+		ws.stale = true
+		return
+	}
+	ws.scanning = true
+	m.async(func() func() {
+		tree, err := scanRoot(ws.root)
+		return func() {
+			ws.scanning = false
+			if m.ws != ws {
+				return
+			}
+			m.showTree(tree, false, err)
+			m.refresh()
+			if ws.stale {
+				ws.stale = false
+				m.invalidateWorkspace()
+			}
+		}
+	})
 }
 
 // selectDiff loads the HEAD and working text of one file into the diff
@@ -144,8 +184,12 @@ func (m *Model) selectDiff(path string) {
 		return
 	}
 	m.ws.diffErr = ""
+	if m.files.diffPath == path && m.files.diffOld == diff.Old && m.files.diffNew == diff.New {
+		// Remaking the viewer would lose the place the user reads at.
+		return
+	}
 	m.files.diffPath, m.files.diffOld, m.files.diffNew = path, diff.Old, diff.New
-	m.files.diffGen++
+	m.files.gen++
 }
 
 // ChangedFiles reports the changed files of the project root.

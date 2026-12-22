@@ -56,6 +56,9 @@ type BotMessage struct {
 	Author    string
 	Avatar    Token
 	Badge     AuthorBadge
+	// FromUser marks what the person at the window wrote. Badges tell apps
+	// and bots apart, so such a message has none.
+	FromUser  bool
 	Timestamp time.Time
 	Text      string
 	Streaming bool
@@ -238,7 +241,7 @@ func (v *ConversationView) appendMessage(message BotMessage) {
 	if message.Author == "" {
 		message.Author = leadAuthor
 	}
-	if message.Badge == "" {
+	if message.Badge == "" && !message.FromUser {
 		if message.Author == leadAuthor {
 			message.Badge = BadgeApp
 		} else {

@@ -3,7 +3,6 @@ package studio
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -78,26 +77,8 @@ func (m *Model) addProject() {
 				m.applyProjectData()
 				return m.startNewSession()
 			})
-			if !insideGitRepository(root) {
-				m.status.Set(filepath.Base(root) + " is not a Git repository. Run git init and commit once, so HoneyComb can keep agent changes separate until you approve them.")
-			}
 		}
 	})
-}
-
-// insideGitRepository reports whether dir or one of its parents holds a .git
-// entry.
-func insideGitRepository(dir string) bool {
-	for {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return true
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
-		}
-		dir = parent
-	}
 }
 
 // startNewSession opens an empty conversation. The session itself is created
@@ -190,6 +171,6 @@ func (m *Model) emptyConversationText() string {
 	case m.shell.Rail().ActiveProjectID() == "":
 		return "Add a project with the plus button on the left to start."
 	default:
-		return "Describe what you want changed. The agent works in a separate copy, and you review its changes before they reach your project."
+		return "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so."
 	}
 }

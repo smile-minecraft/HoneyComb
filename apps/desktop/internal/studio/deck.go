@@ -27,7 +27,8 @@ type deckBuffers struct {
 	diffPath string
 	diffOld  string
 	diffNew  string
-	diffGen  uint64
+	// gen counts changes of the shown texts, so a viewer is remade for them.
+	gen uint64
 }
 
 // text reports the contents of one file, reading it from the project root
@@ -85,7 +86,7 @@ type deckKey struct {
 	mode     deck.EditorMode
 	layout   deck.DiffLayout
 	diffPath string
-	diffGen  uint64
+	textGen  uint64
 	root     string
 	gen      uint64
 	theme    string
@@ -161,7 +162,7 @@ func (m *Model) deckContentKey() deckKey {
 		key.mode = shell.Deck().Editor().Mode()
 		key.layout = shell.Deck().Editor().DiffLayout()
 		key.diffPath = m.files.diffPath
-		key.diffGen = m.files.diffGen
+		key.textGen = m.files.gen
 	}
 	return key
 }

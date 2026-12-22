@@ -88,17 +88,20 @@ func (m *Model) wizardProgress() {
 					})
 				})
 				row.Children(func() {
-					ui.Text(fmt.Sprintf("%d", index+1)).Style(
-						m.uiText(10, s.FontWeight(s.Bold), s.NoWrap(true), s.Width(16), s.Height(16),
-							s.Radius(8), s.Justify(s.Center), s.Align(s.Center)),
+					ui.Row().Style(
+						s.Width(16), s.Height(16), s.Radius(8), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
 						s.Background(func() s.Color { return badge() }),
-						s.TextColor(func() s.Color {
-							if current || toured {
-								return m.pal.Get().Canvas
-							}
-							return m.pal.Get().TextSecondary
-						}),
-					)
+					).Children(func() {
+						ui.Text(fmt.Sprintf("%d", index+1)).Style(
+							m.uiText(10, s.FontWeight(s.Bold), s.NoWrap(true)),
+							s.TextColor(func() s.Color {
+								if current || toured {
+									return m.pal.Get().Canvas
+								}
+								return m.pal.Get().TextSecondary
+							}),
+						)
+					})
 					ui.Text(title).Style(
 						m.metaText(),
 						s.TextColor(func() s.Color {

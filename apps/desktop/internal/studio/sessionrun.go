@@ -10,12 +10,10 @@ import (
 )
 
 // sessionRunState is what the window knows about the live agent of the open
-// session: what it is doing, and the changes that wait for a decision.
+// session: what it is doing and what it asks.
 type sessionRunState struct {
 	session string
 	run     daemonlink.SessionRun
-	changes daemonlink.SessionChanges
-	diffs   []fileDiffText
 
 	// loading and stale coalesce reads: an event that arrives while a read is
 	// under way asks for exactly one more read after it.
@@ -25,17 +23,11 @@ type sessionRunState struct {
 	// deciding is set while an answer is on its way to the daemon, so a double
 	// click never sends two.
 	deciding bool
-	// notice is the last refusal of an answer, shown in the panel it is about.
-	// It outlives the read that follows it, so the user learns why the changes
-	// on screen are not the ones they decided on. readError is the last failed
-	// read, gone with the next one that works.
+	// notice is the last refusal of an answer, shown until the agent works
+	// again. readError is the last failed read, gone with the next one that
+	// works.
 	notice    string
 	readError string
-	// reviewing shows the diff, file names the open file, and confirmDiscard
-	// asks for the second click discarding needs.
-	reviewing      bool
-	file           int
-	confirmDiscard bool
 }
 
 // draftMessageID names the transcript entry a streaming reply lives in until
@@ -47,7 +39,7 @@ func (m *Model) resetSessionRun(sessionID string) {
 	m.run = sessionRunState{session: sessionID}
 }
 
-// loadSessionRun reads the run and, once the agent rests, its changes.
+// loadSessionRun reads the run of the open session.
 func (m *Model) loadSessionRun() {
 	if m.mode != ModeLive || m.live.link == nil || !m.isSession(m.run.session) {
 		return
@@ -59,13 +51,9 @@ func (m *Model) loadSessionRun() {
 	m.run.loading = true
 	id, link := m.run.session, m.live.link
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.WorkTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		run, err := link.SessionRun(ctx, id)
-		var changes daemonlink.SessionChanges
-		if err == nil && !run.Status.Busy() {
-			changes, err = link.SessionChanges(ctx, id)
-		}
 		return func() {
 			if m.run.session != id {
 				return
@@ -81,7 +69,7 @@ func (m *Model) loadSessionRun() {
 				m.run.readError = sentence(err)
 			default:
 				m.run.readError = ""
-				m.applySessionRun(run, changes)
+				m.applySessionRun(run)
 			}
 			m.refresh()
 			if stale {
@@ -93,24 +81,23 @@ func (m *Model) loadSessionRun() {
 
 // applySessionRun shows one reading of the run: the work group and the reply
 // that streams in go into the transcript, the rest into the run panel.
-func (m *Model) applySessionRun(run daemonlink.SessionRun, changes daemonlink.SessionChanges) {
+func (m *Model) applySessionRun(run daemonlink.SessionRun) {
+	worked := m.run.run.Status.Busy()
 	m.run.run = run
-	if run.Status.Busy() {
+	if worked && !run.Status.Busy() {
+		// The agent works in the project itself, so its turn may have changed
+		// any file on screen.
+		m.invalidateWorkspace()
+	}
+	if !worked && run.Status.Busy() {
 		m.run.notice = ""
 	}
-	if changes.Digest != m.run.changes.Digest {
-		m.run.diffs = splitUnifiedDiff(changes.Diff)
-		m.run.file = 0
-		m.run.confirmDiscard = false
-		if changes.Digest == "" {
-			m.run.reviewing = false
-		}
-	}
-	m.run.changes = changes
-
 	conversation := m.shell.Stage().Conversation()
 	if run.Turn != nil {
 		group := *run.Turn
+		// The daemon titles a turn with its number, which the capsule that
+		// says how long it worked has no use for.
+		group.Title = ""
 		for _, shown := range conversation.Groups() {
 			// A group the user opened or closed stays that way while the turn
 			// it belongs to goes on.
@@ -143,7 +130,7 @@ func (m *Model) agentName() string {
 // second, and re-reading every read model for each would be wasted work.
 func needsSnapshot(batch []daemonlink.Event) bool {
 	for _, ev := range batch {
-		if ev.Type != daemonlink.EventSessionState && ev.Type != daemonlink.EventSessionChanges {
+		if ev.Type != daemonlink.EventSessionState {
 			return true
 		}
 	}
@@ -154,7 +141,7 @@ func needsSnapshot(batch []daemonlink.Event) bool {
 func (m *Model) noteRunEvents(batch []daemonlink.Event) {
 	for _, ev := range batch {
 		switch ev.Type {
-		case daemonlink.EventSessionState, daemonlink.EventSessionUpdated, daemonlink.EventSessionChanges:
+		case daemonlink.EventSessionState, daemonlink.EventSessionUpdated:
 		default:
 			continue
 		}
@@ -178,7 +165,7 @@ func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, ses
 	id, link := m.run.session, m.live.link
 	m.refresh()
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.WorkTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		err := send(ctx, link, id)
 		return func() {
@@ -186,11 +173,9 @@ func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, ses
 				return
 			}
 			m.run.deciding = false
-			m.run.confirmDiscard = false
 			if err != nil {
 				m.run.notice = sentence(err)
 			}
-			m.invalidateWorkspace()
 			m.refresh()
 			m.loadSessionRun()
 		}
@@ -208,27 +193,5 @@ func (m *Model) stopSession() {
 func (m *Model) answerPermission(permissionID, choiceID string) {
 	m.decide(func(ctx context.Context, link *daemonlink.Link, id string) error {
 		return link.RespondPermission(ctx, id, permissionID, choiceID)
-	})
-}
-
-// approveChanges writes the changes on screen into the project.
-func (m *Model) approveChanges() {
-	digest := m.run.changes.Digest
-	m.decide(func(ctx context.Context, link *daemonlink.Link, id string) error {
-		return link.ApplySessionChanges(ctx, id, digest)
-	})
-}
-
-// discardChanges drops the changes on screen. The first click asks, because
-// the agent's work is gone afterwards.
-func (m *Model) discardChanges() {
-	if !m.run.confirmDiscard {
-		m.run.confirmDiscard = true
-		m.refresh()
-		return
-	}
-	digest := m.run.changes.Digest
-	m.decide(func(ctx context.Context, link *daemonlink.Link, id string) error {
-		return link.DiscardSessionChanges(ctx, id, digest)
 	})
 }

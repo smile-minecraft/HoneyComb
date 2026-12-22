@@ -249,6 +249,9 @@ func (m *Model) usageBar() {
 				if branch := m.read().Usage().Bar().Branch; branch != "" {
 					return branch
 				}
+				if branch := m.ws.tree.Branch; branch != "" {
+					return branch
+				}
 				return "No branch"
 			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		})

@@ -17,6 +17,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -744,10 +745,14 @@ func (m *Model) conversationComposerView() {
 
 // composerPlaceholder says where a message goes.
 func (m *Model) composerPlaceholder() string {
-	if _, title := m.stageTitle(); m.shell.Sidebar().SelectedID() != "" {
-		return "Message " + sessionTitle(title)
+	if m.shell.Sidebar().SelectedID() == "" {
+		return "Describe what you want changed"
 	}
-	return "Describe what you want changed"
+	if m.shell.Rail().Mode() == rail.ModeProject {
+		return "Send a message"
+	}
+	_, title := m.stageTitle()
+	return "Message " + sessionTitle(title)
 }
 
 // genuiCard returns the rendered view of one inline artifact, rebuilding it
