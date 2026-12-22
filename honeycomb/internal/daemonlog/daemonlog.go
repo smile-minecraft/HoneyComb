@@ -76,7 +76,7 @@ func clean(_ []string, attr slog.Attr) slog.Attr {
 // letters and digits, which is what a key without a prefix looks like.
 var credentials = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(bearer|basic)\s+\S+`),
-	regexp.MustCompile(`(?i)\b(api[-_ ]?key|access[-_ ]?token|refresh[-_ ]?token|token|secret|password|authorization|code)["']?\s*[:=]\s*["']?[^\s"',&]+`),
+	regexp.MustCompile(`(?i)(key|token|secret|password|passwd|signature|\bsig|authorization|\bcode)["']?\s*[:=]\s*["']?[^\s"',&]+`),
 	regexp.MustCompile(`\b(sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[a-z]|hf|gsk)[-_][A-Za-z0-9_\-]{6,}`),
 	regexp.MustCompile(`\bAIza[A-Za-z0-9_\-]{10,}`),
 	regexp.MustCompile(`[A-Za-z0-9_\-+]{32,}={0,2}`),

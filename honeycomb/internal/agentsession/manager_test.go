@@ -100,6 +100,8 @@ type bench struct {
 
 	mu     sync.Mutex
 	topics map[Topic]int
+	// moments lists what was announced, as "name moment".
+	moments []string
 }
 
 func newBench(t *testing.T, adjust func(*Config)) *bench {
@@ -136,6 +138,11 @@ func (b *bench) start(adjust func(*Config)) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			b.topics[topic]++
+		},
+		Announce: func(_, agentName string, moment Moment) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.moments = append(b.moments, agentName+" "+string(moment))
 		},
 		ClientOptions: []acp.Option{acp.WithTempRoot(b.data)},
 	}
@@ -616,4 +623,47 @@ func TestAnAgentThatGivesUpIsNotSaidToBeStoppedByTheUser(t *testing.T) {
 	if got := fmt.Sprint(b.store.replies("s1")); got != "[Test Agent ended its turn after you said no. Test Agent ended its turn.]" {
 		t.Errorf("transcript = %s", got)
 	}
+}
+
+// announced waits until the last moment is want: it is told after the session
+// rests.
+func (b *bench) announced(want string) {
+	b.t.Helper()
+	deadline := time.Now().Add(testTimeout)
+	for {
+		b.mu.Lock()
+		moments := append([]string(nil), b.moments...)
+		b.mu.Unlock()
+		if len(moments) > 0 && moments[len(moments)-1] == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			b.t.Fatalf("announced %q, want %q last", moments, want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestAStoppedTurnThatStillFinishesIsStopped(t *testing.T) {
+	b := newBench(t, nil)
+	b.send("s1", "late")
+	b.wait("s1", "the first word", func(s State) bool { return s.Draft != "" })
+	if err := b.m.Cancel("s1"); err != nil {
+		t.Fatal(err)
+	}
+	b.rest("s1")
+	b.announced("Test Agent " + string(MomentStopped))
+}
+
+func TestAnAgentThatNeverStartedHasAName(t *testing.T) {
+	b := newBench(t, func(cfg *Config) {
+		cfg.AgentFor = func(string) (acp.ProviderCapabilities, error) {
+			return acp.ProviderCapabilities{}, errors.New("no coding agent is installed")
+		}
+	})
+	b.ask("s1", "say hi")
+	b.announced("The agent " + string(MomentFailed))
+	b.store.sessions["s2"] = Session{ID: "s2", Agent: "gone", ProjectRoot: b.project}
+	b.ask("s2", "say hi")
+	b.announced("gone " + string(MomentFailed))
 }

@@ -85,6 +85,7 @@ func TestErrorsLoseTheirCredentials(t *testing.T) {
 	secrets := []string{
 		"sk-ant-abc123DEF456", "ghp_0123456789abcdef", "AIzaSyA1234567890abc",
 		"hunter2", "eyJhbGciOiJIUzI1NiJ9", "0123456789abcdef0123456789abcdef",
+		"plainkey1", "signed2", "clientsecret3",
 	}
 	for _, text := range []string{
 		"401: key sk-ant-abc123DEF456 is not valid",
@@ -92,6 +93,8 @@ func TestErrorsLoseTheirCredentials(t *testing.T) {
 		"GET https://example.com/v1?key=AIzaSyA1234567890abc",
 		`{"password":"hunter2"}`,
 		"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9",
+		"GET https://example.com/v1?key=plainkey1&sig=signed2 failed",
+		`{"clientSecret":"clientsecret3"}`,
 		"no session 0123456789abcdef0123456789abcdef",
 	} {
 		log.Error("call failed", ErrorKey, errors.New(text))

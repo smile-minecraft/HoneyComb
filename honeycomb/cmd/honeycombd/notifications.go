@@ -92,6 +92,30 @@ func (f *notificationFeed) Push(in client.NotificationPush) (client.Notification
 	return item, nil
 }
 
+// Drop takes a notification back that could not be counted.
+func (f *notificationFeed) Drop(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	next := notificationFile{NextID: f.state.NextID}
+	for _, item := range f.state.Items {
+		if item.ID != id {
+			next.Items = append(next.Items, item)
+		}
+	}
+	if err := f.write(next); err != nil {
+		return internalError(err)
+	}
+	f.state = next
+	return nil
+}
+
+// Empty reports whether there is nothing to list.
+func (f *notificationFeed) Empty() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.state.Items) == 0
+}
+
 // write replaces the file. The caller holds the mutex.
 func (f *notificationFeed) write(state notificationFile) error {
 	raw, err := json.MarshalIndent(state, "", "  ")
@@ -180,7 +204,8 @@ func (d *Daemon) notify(in client.NotificationPush) (client.NotificationItem, er
 	if _, err := d.updateBadge(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
 		return countUnread(state, item, d.now()), nil
 	}); err != nil {
-		return item, err
+		// What is listed as new must be counted, or nobody hears of it.
+		return item, errors.Join(err, d.notifications.Drop(item.ID))
 	}
 	d.publish(eventNotificationCreated, item)
 	return item, nil

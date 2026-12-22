@@ -153,7 +153,7 @@ func (c *InProcessClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan
 				if !ok {
 					// The stream fell too far behind and ended. The cursor
 					// picks up what it missed.
-					if subCtx.Err() != nil {
+					if subCtx.Err() != nil || streamCtx.Err() != nil {
 						return
 					}
 					if source, err = c.events.Subscribe(subCtx, cursor.Load()); err != nil {

@@ -194,6 +194,47 @@ func TestBrokenNotificationsDoNotStopTheDaemon(t *testing.T) {
 	}
 }
 
+// TestUnreadWithoutNotificationsStartsOver opens the data of a version that kept
+// the count alone.
+func TestUnreadWithoutNotificationsStartsOver(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Lost"}, nil)
+	dir := started.dir
+	if err := started.daemon.Close(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, notificationsFileName)); err != nil {
+		t.Fatal(err)
+	}
+	again := startTestDaemon(t, func(cfg *Config) { cfg.DataDir = dir })
+	var badge protocol.NotificationBadgeState
+	call(t, again, client.MethodNotificationBadgeState, nil, &badge)
+	if badge.TotalUnread != 0 {
+		t.Errorf("unread = %d, want nothing", badge.TotalUnread)
+	}
+}
+
+func TestANotificationThatCanNotBeCountedIsNotListed(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	call(t, started, client.MethodNotificationsPush, client.NotificationPush{Title: "Kept"}, nil)
+	settings := started.daemon.settings
+	settings.mu.Lock()
+	path := settings.path
+	// A file in the place of the directory.
+	settings.path = filepath.Join(path, "settings.json")
+	settings.mu.Unlock()
+	if _, err := started.daemon.notify(client.NotificationPush{Title: "Uncounted"}); err == nil {
+		t.Fatal("the count was not stored and nobody was told")
+	}
+	settings.mu.Lock()
+	settings.path = path
+	settings.mu.Unlock()
+	items := started.daemon.notifications.List(0)
+	if len(items) != 1 || items[0].Title != "Kept" || started.daemon.currentBadge().TotalUnread != 1 {
+		t.Errorf("listed = %+v, unread = %d", items, started.daemon.currentBadge().TotalUnread)
+	}
+}
+
 func TestTheFeedKeepsTheNewest(t *testing.T) {
 	feed, err := loadNotifications(filepath.Join(t.TempDir(), notificationsFileName), time.Now)
 	if err != nil {

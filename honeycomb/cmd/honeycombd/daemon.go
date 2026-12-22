@@ -258,7 +258,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
 	if err != nil {
 		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
-		// What is counted as unread must be there to be read.
+	}
+	if notifications.Empty() && settings.Badge().TotalUnread != 0 {
+		// What is counted as unread must be there to be read. An earlier version
+		// kept the count but not the notifications.
 		if err := settings.SetBadge(protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()}); err != nil {
 			return nil, err
 		}

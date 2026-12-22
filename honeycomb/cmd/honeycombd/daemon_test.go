@@ -176,6 +176,19 @@ func writeTestSettings(t *testing.T, dir string, state settingsState) {
 	if err := os.WriteFile(filepath.Join(dir, settingsFileName), raw, 0o600); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
+	if state.Badge == nil {
+		return
+	}
+	// What is unread is listed, as in every directory a daemon wrote.
+	feed, err := loadNotifications(filepath.Join(dir, notificationsFileName), time.Now)
+	if err != nil {
+		t.Fatalf("loadNotifications() error = %v", err)
+	}
+	for i := int64(0); i < state.Badge.TotalUnread; i++ {
+		if _, err := feed.Push(client.NotificationPush{Title: "Unread"}); err != nil {
+			t.Fatalf("Push() error = %v", err)
+		}
+	}
 }
 
 // TestDaemonServesTheDesktopControlPlaneOverAUnixSocket pins the four methods

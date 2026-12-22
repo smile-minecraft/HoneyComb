@@ -172,19 +172,28 @@ func displayName(caps acp.ProviderCapabilities) string {
 
 func (s *session) publish(topic Topic) { s.m.cfg.Publish(topic, s.id) }
 
-// announce reports a moment of the running turn.
-func (s *session) announce(moment Moment) {
+// agentName is what the user knows the agent of the session as.
+func (s *session) agentName() string {
 	s.mu.Lock()
 	agent := s.agent
 	s.mu.Unlock()
-	if agent.ID == "" {
-		// The process is not up yet, or never came up.
-		stored, _ := s.m.cfg.Store.Session(s.id)
-		if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
-			agent = caps
-		}
+	if agent.ID != "" {
+		return displayName(agent)
 	}
-	s.m.cfg.Announce(s.id, displayName(agent), moment)
+	// The process is not up yet, or never came up.
+	stored, _ := s.m.cfg.Store.Session(s.id)
+	if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
+		return displayName(caps)
+	}
+	if stored.Agent != "" {
+		return stored.Agent
+	}
+	return "The agent"
+}
+
+// announce reports a moment of the running turn.
+func (s *session) announce(moment Moment) {
+	s.m.cfg.Announce(s.id, s.agentName(), moment)
 }
 
 // touch reports a change of the running turn, at most once per interval.
@@ -516,9 +525,10 @@ func (s *session) drain(current *turn) {
 
 // finish stores the outcome of a turn and settles its message.
 func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err error) {
+	name := s.agentName()
 	s.mu.Lock()
 	stopped, rejected := current.stopped, current.rejected
-	reply, name := strings.TrimSpace(current.text()), displayName(s.agent)
+	reply := strings.TrimSpace(current.text())
 	s.mu.Unlock()
 	if stopped && err != nil {
 		err = ErrStopped
@@ -568,10 +578,11 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	msg.Settle(err)
 	s.publish(TopicUpdated)
 	switch {
+	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
+		// Also when the agent got its last word in before it heard the stop.
+		s.announce(MomentStopped)
 	case err == nil:
 		s.announce(MomentDone)
-	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
-		s.announce(MomentStopped)
 	default:
 		s.announce(MomentFailed)
 	}
