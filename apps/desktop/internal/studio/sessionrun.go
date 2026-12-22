@@ -23,12 +23,18 @@ type sessionRunState struct {
 	// deciding is set while an answer is on its way to the daemon, so a double
 	// click never sends two.
 	deciding bool
+	// settling is set from the moment the daemon took an answer until the run
+	// was read again, because the panel shows the old question until then.
+	settling bool
 	// notice is the last refusal of an answer, shown until the agent works
 	// again. readError is the last failed read, gone with the next one that
 	// works.
 	notice    string
 	readError string
 }
+
+// locked reports whether the panel takes no answer right now.
+func (r *sessionRunState) locked() bool { return r.deciding || r.settling }
 
 // draftMessageID names the transcript entry a streaming reply lives in until
 // the stored message replaces it.
@@ -61,10 +67,14 @@ func (m *Model) loadSessionRun() {
 			m.run.loading = false
 			stale := m.run.stale
 			m.run.stale = false
+			if !stale {
+				// This reading is newer than the last answer.
+				m.run.settling = false
+			}
 			switch {
 			case daemonlink.IsMethodNotFound(err):
 				// An older daemon stores messages and runs no agent.
-				return
+				m.run.readError = ""
 			case err != nil:
 				m.run.readError = sentence(err)
 			default:
@@ -82,11 +92,12 @@ func (m *Model) loadSessionRun() {
 // applySessionRun shows one reading of the run: the work group and the reply
 // that streams in go into the transcript, the rest into the run panel.
 func (m *Model) applySessionRun(run daemonlink.SessionRun) {
-	worked := m.run.run.Status.Busy()
+	worked, first := m.run.run.Status.Busy(), m.run.run.SessionID == ""
 	m.run.run = run
-	if worked && !run.Status.Busy() {
+	if (worked || first) && !run.Status.Busy() {
 		// The agent works in the project itself, so its turn may have changed
-		// any file on screen.
+		// any file on screen. A turn may also have ended while the window
+		// showed something else, which the first reading can not tell.
 		m.invalidateWorkspace()
 	}
 	if !worked && run.Status.Busy() {
@@ -137,8 +148,11 @@ func needsSnapshot(batch []daemonlink.Event) bool {
 	return false
 }
 
-// noteRunEvents re-reads the run of the open session when a batch names it.
+// noteRunEvents re-reads the run of the open session when a batch names it. An
+// agent that works in a session out of sight changes the same files, so what
+// it reports has them looked at again.
 func (m *Model) noteRunEvents(batch []daemonlink.Event) {
+	read, scan := false, false
 	for _, ev := range batch {
 		switch ev.Type {
 		case daemonlink.EventSessionState, daemonlink.EventSessionUpdated:
@@ -148,16 +162,27 @@ func (m *Model) noteRunEvents(batch []daemonlink.Event) {
 		var about struct {
 			SessionID string `json:"sessionId"`
 		}
-		if json.Unmarshal(ev.Payload, &about) == nil && about.SessionID == m.run.session {
-			m.loadSessionRun()
-			return
+		if json.Unmarshal(ev.Payload, &about) != nil {
+			continue
 		}
+		switch {
+		case about.SessionID == m.run.session:
+			read = true
+		case ev.Type == daemonlink.EventSessionUpdated:
+			scan = true
+		}
+	}
+	if scan {
+		m.invalidateWorkspace()
+	}
+	if read {
+		m.loadSessionRun()
 	}
 }
 
 // decide sends one answer to the daemon and re-reads the run afterwards.
 func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, sessionID string) error) {
-	if m.run.deciding || m.live.link == nil {
+	if m.run.locked() || m.live.link == nil {
 		return
 	}
 	m.run.deciding = true
@@ -175,6 +200,8 @@ func (m *Model) decide(send func(ctx context.Context, link *daemonlink.Link, ses
 			m.run.deciding = false
 			if err != nil {
 				m.run.notice = sentence(err)
+			} else {
+				m.run.settling = true
 			}
 			m.refresh()
 			m.loadSessionRun()

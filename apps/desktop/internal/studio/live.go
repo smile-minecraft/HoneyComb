@@ -84,7 +84,10 @@ type liveState struct {
 	reason       string
 	project      string
 	session      string
-	reloads      int
+	// usageOf is the session of the last usage request; an answer about any
+	// other one came too late.
+	usageOf string
+	reloads int
 }
 
 // themeAliases maps the daemon's theme catalog onto Studio themes.
@@ -196,6 +199,10 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	}
 	return model, nil
 }
+
+// Notify shows a line of text to the user, for example why something of the
+// window does not work.
+func (m *Model) Notify(text string) { m.status.Set(text) }
 
 // Mode reports where the window's data comes from.
 func (m *Model) Mode() DataMode { return m.mode }
@@ -593,12 +600,13 @@ func (m *Model) appendLiveMessage(ev daemonlink.Event) {
 // loadUsage reads the usage snapshot of a session.
 func (m *Model) loadUsage(sessionID string) {
 	link := m.live.link
+	m.live.usageOf = sessionID
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		usage, ok, err := link.Usage(ctx, sessionID)
 		return func() {
-			if err == nil && ok {
+			if err == nil && ok && m.live.usageOf == sessionID {
 				_ = m.shell.ApplyUsageSnapshot(usage)
 				m.refresh()
 			}

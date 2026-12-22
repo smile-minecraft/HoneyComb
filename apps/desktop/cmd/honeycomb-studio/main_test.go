@@ -12,6 +12,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 )
 
 func TestVersionFlag(t *testing.T) {
@@ -126,22 +127,22 @@ func TestLiveDaemonRenderViaSocketFlag(t *testing.T) {
 func TestWindowSettingsAreKeptBesideTheDaemon(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, configFileName)
-	if got := configPath(options{}, dir); got != path {
+	if got, notice := configPath(options{}, dir); got != path || notice != "" {
 		t.Errorf("configPath = %q, want %q", got, path)
 	}
-	if got := configPath(options{config: "mine.json"}, dir); got != "mine.json" {
+	if got, _ := configPath(options{config: "mine.json"}, dir); got != "mine.json" {
 		t.Errorf("-config is ignored: %q", got)
 	}
 	for _, opts := range []options{{render: "frame.png"}, {demo: true}} {
-		if got := configPath(opts, dir); got != "" {
+		if got, _ := configPath(opts, dir); got != "" {
 			t.Errorf("configPath(%+v) = %q, want no file", opts, got)
 		}
 	}
 	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := configPath(options{}, dir); got != path {
-		t.Errorf("configPath with broken settings = %q", got)
+	if got, notice := configPath(options{}, dir); got != path || notice == "" {
+		t.Errorf("configPath with broken settings = %q, %q", got, notice)
 	}
 	if raw, err := os.ReadFile(path + ".broken"); err != nil || string(raw) != "{broken" {
 		t.Errorf("the broken settings are not kept: %q, %v", raw, err)
@@ -149,4 +150,32 @@ func TestWindowSettingsAreKeptBesideTheDaemon(t *testing.T) {
 	if _, err := app.LoadConfig(path); err != nil {
 		t.Errorf("the settings can not start over: %v", err)
 	}
+}
+
+func TestTheWindowOpensWithoutAPlaceForItsSettings(t *testing.T) {
+	// A file in place of the folder takes no settings on any platform.
+	blocked := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, notice := configPath(options{}, blocked); got != "" || notice == "" {
+		t.Errorf("configPath = %q, %q", got, notice)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	locked := t.TempDir()
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	path, notice := configPath(options{}, locked)
+	if path != "" || notice == "" {
+		t.Errorf("configPath of a read-only folder = %q, %q", path, notice)
+	}
+	model, err := studio.Open(t.Context(), studio.Options{ConfigPath: path, Standalone: true})
+	if err != nil {
+		t.Fatalf("the window does not open: %v", err)
+	}
+	model.Close()
 }

@@ -148,7 +148,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
 	link, demoReason := prepareDaemon(opts, dataDir)
-	config := configPath(opts, dataDir)
+	config, notice := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
 
@@ -209,6 +209,9 @@ func newModel(opts options) (*studio.Model, error) {
 		_ = shell.Shutdown()
 		return nil, err
 	}
+	if notice != "" {
+		model.Notify(notice)
+	}
 	return model, nil
 }
 
@@ -216,23 +219,39 @@ func newModel(opts options) (*studio.Model, error) {
 // layout and the other window settings.
 const configFileName = "studio.json"
 
-// configPath names the settings file of the window. Rendering a frame and the
-// demo workspace leave no traces unless -config asks for a file. A file that
-// can not be read is set aside: broken settings must not keep the app shut.
-func configPath(opts options, dataDir string) string {
+// configPath names the settings file of the window, and what the user has to
+// know about it. Rendering a frame and the demo workspace leave no traces
+// unless -config asks for a file. Settings that can not be read are set aside,
+// and a folder that takes no file leaves them in memory: neither may keep the
+// app shut.
+func configPath(opts options, dataDir string) (path, notice string) {
 	if opts.config != "" || opts.render != "" || opts.demo {
-		return opts.config
+		return opts.config, ""
 	}
-	path := filepath.Join(dataDir, configFileName)
+	path = filepath.Join(dataDir, configFileName)
 	if _, err := app.LoadConfig(path); err != nil {
 		aside := path + ".broken"
 		if renameErr := os.Rename(path, aside); renameErr != nil {
-			fmt.Fprintf(os.Stderr, "honeycomb-studio: settings are not kept: %v\n", errors.Join(err, renameErr))
-			return ""
+			return "", fmt.Sprintf("Window settings are not kept: %v", errors.Join(err, renameErr))
 		}
-		fmt.Fprintf(os.Stderr, "honeycomb-studio: settings start over, the old ones are in %s: %v\n", aside, err)
+		notice = "The window settings could not be read and start over. The old ones are in " + aside
 	}
-	return path
+	if err := tryWrite(dataDir); err != nil {
+		return "", fmt.Sprintf("Window settings are not kept: %v", err)
+	}
+	return path, notice
+}
+
+// tryWrite reports why a folder takes no new file.
+func tryWrite(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".honeycomb-studio-*.probe")
+	if err != nil {
+		return err
+	}
+	return errors.Join(probe.Close(), os.Remove(probe.Name()))
 }
 
 // pickProjectFolder opens the native folder dialog and returns the chosen

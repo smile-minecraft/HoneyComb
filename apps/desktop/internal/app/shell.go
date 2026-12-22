@@ -370,7 +370,8 @@ func (s *Shell) openDeckWidth() float64 {
 	if s.deck.Collapsed() {
 		return 0
 	}
-	return float64(s.deck.Width())
+	room := s.cfg.Layout.WindowWidth - RailWidth - StageMinWidth
+	return min(float64(s.deck.Width()), max(room, deck.MinWidth))
 }
 
 // SidebarVisible reports whether the sidebar is on screen: the user has not

@@ -121,7 +121,7 @@ func (m *Model) deckView() {
 	})
 	surfaceMenu := m.surfaceMenuOpen
 	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().Deck().Collapsed() }).Style(
-		s.Width(func() s.Length { return s.Px(float32(m.read().Deck().Width())) }),
+		s.Width(func() s.Length { return s.Px(float32(m.read().Layout().DeckWidth)) }),
 		s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {

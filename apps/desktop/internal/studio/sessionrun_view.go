@@ -66,7 +66,7 @@ func (m *Model) runPanelDigest() string {
 		prompts += prompt.ID + ","
 	}
 	return fmt.Sprintf("%s|%s|%s|%s|%t|%s|%s", r.session, r.run.Status, r.run.Error, prompts,
-		r.deciding, r.notice, r.readError)
+		r.locked(), r.notice, r.readError)
 }
 
 // runLine draws one line of panel copy that may wrap.
@@ -86,7 +86,7 @@ func (m *Model) runStatusRow(run daemonlink.SessionRun) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(m.tok(token)))
 		ui.Text(text).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))))
-		m.runButton("Stop", "textSecondary", !m.run.deciding, m.stopSession)
+		m.runButton("Stop", "textSecondary", !m.run.locked(), m.stopSession)
 	})
 }
 
@@ -110,7 +110,7 @@ func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 					token = "signalRed"
 				}
 				permissionID, choiceID := prompt.ID, choice.ID
-				m.runButton(choice.Name, token, !m.run.deciding, func() { m.answerPermission(permissionID, choiceID) })
+				m.runButton(choice.Name, token, !m.run.locked(), func() { m.answerPermission(permissionID, choiceID) })
 			}
 		})
 	})

@@ -6,7 +6,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
@@ -23,8 +22,7 @@ const sidebarInset = 16
 func (m *Model) sidebarView() {
 	ui.Column().Label("Sidebar").Hidden(func() bool { return !m.read().SidebarVisible() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Sidebar().Width())) }),
-		s.Height(s.Fill), s.NoShrink(true), s.Padding(0, 0, app.UsageHandleHeight, 0),
-		s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
+		s.Height(s.Fill), s.NoShrink(true), s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
 		ui.Row().Style(
@@ -56,6 +54,9 @@ func (m *Model) sidebarView() {
 				}
 			})
 		})
+		// The status card lies over the end of the column. The list makes room
+		// for all of it, open or closed.
+		ui.Box().Style(s.NoShrink(true), s.Height(func() s.Length { return s.Px(float32(m.read().Layout().UsageHeight)) }))
 	})
 }
 

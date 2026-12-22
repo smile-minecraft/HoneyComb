@@ -312,6 +312,85 @@ func TestFilesFollowTheAgent(t *testing.T) {
 	}
 }
 
+// TestFilesFollowAnAgentOutOfSight covers a turn that ends while the window
+// shows something else.
+func TestFilesFollowAnAgentOutOfSight(t *testing.T) {
+	root := t.TempDir()
+	stub := &agentStub{}
+	stub.set(daemonlink.SessionRun{Status: daemonlink.RunRunning})
+	model, tt, session := openAgentWindow(t, stub)
+	model.setRoot(root)
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte("red\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lists := func(name string) func() bool {
+		return func() bool {
+			for _, entry := range model.ws.tree.Entries {
+				if entry.Path == name {
+					return true
+				}
+			}
+			return false
+		}
+	}
+
+	click(t, tt, "Task Board")
+	write("roses.txt")
+	about, err := json.Marshal(map[string]string{"sessionId": session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.noteRunEvents([]daemonlink.Event{{Type: daemonlink.EventSessionUpdated, Payload: about}})
+	waitUntil(t, tt, 5*time.Second, lists("roses.txt"), "the file shows while the board is open")
+
+	write("tulips.txt")
+	stub.set(daemonlink.SessionRun{Status: daemonlink.RunIdle})
+	click(t, tt, "live-session")
+	waitUntil(t, tt, 5*time.Second, lists("tulips.txt"), "the file shows once the session is open again")
+}
+
+// TestAnAnswerLocksThePanelUntilTheRunIsReadAgain pins that the old question,
+// which stays on screen until then, takes no second click.
+func TestAnAnswerLocksThePanelUntilTheRunIsReadAgain(t *testing.T) {
+	stub := &agentStub{}
+	stub.set(daemonlink.SessionRun{Status: daemonlink.RunAwaitingPermission, Permissions: []daemonlink.PermissionPrompt{{
+		ID: "p1", Title: "Run a command", Choices: []daemonlink.PermissionChoice{{ID: "once", Name: "Allow once", Kind: "allow_once"}},
+	}}})
+	model, _, _ := openAgentWindow(t, stub)
+	// The test applies the answers of the daemon one by one.
+	applies := make(chan func(), 4)
+	model.post = func(apply func()) { applies <- apply }
+	next := func() func() {
+		t.Helper()
+		select {
+		case apply := <-applies:
+			return apply
+		case <-time.After(5 * time.Second):
+			t.Fatal("the daemon does not answer")
+			return nil
+		}
+	}
+	model.answerPermission("p1", "once")
+	next()()
+	model.answerPermission("p1", "once")
+	reread := next()
+	if len(model.run.run.Permissions) != 1 || !model.run.locked() {
+		t.Error("the question on screen is not locked while the run is read again")
+	}
+	reread()
+	if model.run.locked() {
+		t.Error("the panel stays locked")
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.calls) != 1 {
+		t.Errorf("calls = %v, want one answer", stub.calls)
+	}
+}
+
 func TestStateEventsNeverReloadTheWholeWindow(t *testing.T) {
 	state := daemonlink.Event{Type: daemonlink.EventSessionState}
 	if needsSnapshot([]daemonlink.Event{state, state}) {
