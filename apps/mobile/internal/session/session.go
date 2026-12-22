@@ -488,6 +488,12 @@ func (s *Session) refreshSessions(ctx context.Context) error {
 	return nil
 }
 
+// loadSelected reads the transcript of one session and its live state. The
+// transcript is what the operator opened, so it reaches the screen before the
+// live state is asked for: a broker that refuses session.state - one running
+// without coding agents says so with a JSON-RPC refusal - leaves the live state
+// unknown instead of hiding the conversation, and the refusal is reported as a
+// refresh that could not be applied. A refused credential still ends the read.
 func (s *Session) loadSelected(ctx context.Context, sessionID string) error {
 	rctx, cancel := rpcContext(ctx)
 	messages, err := s.rc.SessionMessages(rctx, sessionID)
@@ -495,15 +501,12 @@ func (s *Session) loadSelected(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return s.fail(fmt.Errorf("session: read the transcript: %w", err))
 	}
-	rctx, cancel = rpcContext(ctx)
-	state, err := s.rc.SessionState(rctx, sessionID)
-	cancel()
-	if err != nil {
-		return s.fail(fmt.Errorf("session: read the session state: %w", err))
-	}
 	s.ctl.Agent().SetMessages(sessionID, messages)
-	if err := s.ctl.Agent().SetState(state); err != nil {
-		return fmt.Errorf("session: apply the session state: %w", err)
+	if err := s.refreshState(ctx, sessionID); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
 	}
 	return nil
 }

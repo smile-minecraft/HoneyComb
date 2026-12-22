@@ -78,6 +78,14 @@ type Model struct {
 	notice *ui.Signal[string]
 	pair   *pairing
 
+	// The header signals belong to the UI goroutine. A host hook runs on
+	// whichever goroutine caused the effect and often before a frame exists, so
+	// what it records waits here until the view can show it: the pending values
+	// are read through atomics and applied once the view is mounted.
+	linkPending   atomic.Pointer[LinkState]
+	noticePending atomic.Pointer[string]
+	mounted       atomic.Bool
+
 	post    atomic.Pointer[func(func())]
 	pending atomic.Bool
 
@@ -130,22 +138,60 @@ func (m *Model) Changed() {
 }
 
 // SetLink updates the connection status in the header. It is safe to call
-// from any goroutine.
+// from any goroutine: the signal of the header is only written on the UI
+// goroutine, once a frame can hold it.
 func (m *Model) SetLink(state LinkState) {
-	m.onUI(func() { m.link.Set(state) })
+	m.linkPending.Store(&state)
+	if post := m.post.Load(); post != nil {
+		(*post)(func() { m.link.Set(state) })
+	}
 }
 
 // SetNotice shows a one-line notice under the header, or hides it when text
-// is empty. It is safe to call from any goroutine.
+// is empty. It is safe to call from any goroutine, under the same rule as
+// SetLink.
 func (m *Model) SetNotice(text string) {
-	m.onUI(func() { m.notice.Set(text) })
+	m.noticePending.Store(&text)
+	if post := m.post.Load(); post != nil {
+		(*post)(func() { m.notice.Set(text) })
+	}
 }
 
 // Notice returns the notice line the header shows, empty when it shows none.
-func (m *Model) Notice() string { return m.notice.Peek() }
+func (m *Model) Notice() string {
+	if !m.mounted.Load() {
+		// No frame holds the header yet: the notice a hook recorded is what the
+		// first frame will show.
+		if notice := m.noticePending.Load(); notice != nil {
+			return *notice
+		}
+		return ""
+	}
+	return m.notice.Peek()
+}
 
 // Link returns the broker connection status the header shows.
-func (m *Model) Link() LinkState { return m.link.Peek() }
+func (m *Model) Link() LinkState {
+	if !m.mounted.Load() {
+		if link := m.linkPending.Load(); link != nil {
+			return *link
+		}
+		return LinkState{Label: "Offline"}
+	}
+	return m.link.Peek()
+}
+
+// applyHeader hands the header the values a hook recorded before the view
+// existed. It runs as a posted callback, outside the render that mounted the
+// view, because a signal is written outside a component body.
+func (m *Model) applyHeader() {
+	if link := m.linkPending.Load(); link != nil {
+		m.link.Set(*link)
+	}
+	if notice := m.noticePending.Load(); notice != nil {
+		m.notice.Set(*notice)
+	}
+}
 
 // SelectTab switches the bottom tab bar through the controller.
 func (m *Model) SelectTab(tab app.Tab) error {
@@ -195,6 +241,9 @@ func (m *Model) View() {
 	post := c.Post
 	m.post.Store(&post)
 	m.after = c.After
+	if !m.mounted.Swap(true) {
+		c.Post(m.applyHeader)
+	}
 	if m.pending.Swap(false) {
 		c.Post(m.bump)
 	}
