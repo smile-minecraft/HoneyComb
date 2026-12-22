@@ -756,3 +756,125 @@ func TestPairButtonHiddenWithoutHostConnect(t *testing.T) {
 		t.Fatal("a host without Connect shows the pair button")
 	}
 }
+
+// TestPairingButtonsStayAboveTheKeyboard opens the keyboard over the pairing
+// sheet, on a tall phone and on the shortest one the app supports.
+func TestPairingButtonsStayAboveTheKeyboard(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		width, height, top, keyboard float32
+		field                        string
+	}{
+		{"tall phone, first field", 402, 874, 62, 336, PairEndpointLabel},
+		{"tall phone, last field", 402, 874, 62, 336, PairDeviceLabel},
+		{"short phone, first field", 375, 667, 20, 260, PairEndpointLabel},
+		{"short phone, last field", 375, 667, 20, 260, PairDeviceLabel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, err := DefaultTheme()
+			if err != nil {
+				t.Fatal(err)
+			}
+			model, err := NewModel(app.NewController(theme, nil), Options{
+				Connect: func(PairRequest) error { return nil },
+				Async:   func(fn func()) { fn() },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt := ui.NewTester(model.View, tc.width, tc.height)
+			t.Cleanup(tt.Close)
+			tt.SetInsets(tc.top, 0, 34, 0)
+			if err := tt.Click("Pair with broker"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if err := tt.Focus(tc.field + " field"); err != nil {
+				t.Fatal(err)
+			}
+			tt.SetInsets(tc.top, 0, tc.keyboard, 0)
+			tt.Advance(time.Second)
+
+			free := tc.height - tc.keyboard
+			caret, ok := tt.TextCaret()
+			if !ok {
+				t.Fatalf("no caret in %q", tc.field)
+			}
+			for _, label := range []string{"Connect to broker", "Cancel pairing"} {
+				button, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("no button %q", label)
+				}
+				if button.Y+button.H > free {
+					t.Errorf("%s ends at %.0f, under the keyboard that starts at %.0f", label, button.Y+button.H, free)
+				}
+				if caret.Y+caret.H > button.Y {
+					t.Errorf("the line being typed ends at %.0f, under %s at %.0f", caret.Y+caret.H, label, button.Y)
+				}
+			}
+		})
+	}
+}
+
+// TestOneTapConnectsWithTheKeyboardUp taps Connect like a finger does: the
+// keyboard goes away between the press and the release when the press takes the
+// focus of the field, and the sheet lays out anew.
+func TestOneTapConnectsWithTheKeyboardUp(t *testing.T) {
+	calls := 0
+	_, tt := pairingView(t, func(PairRequest) error { calls++; return nil })
+	tt.SetInsets(62, 0, 34, 0)
+	fillPairingField(t, tt, PairEndpointLabel, "https://broker.example")
+	fillPairingField(t, tt, PairDeviceLabel, "My Phone")
+	fillPairingField(t, tt, PairCodeLabel, "12345678")
+	tt.SetInsets(62, 0, 300, 0)
+	tt.Advance(time.Second)
+
+	button, ok := tt.Find("Connect to broker")
+	if !ok {
+		t.Fatal("no connect button")
+	}
+	at := ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2}
+	tt.FingerDown(at)
+	if active, _ := tt.TextInputActive(); !active {
+		tt.SetInsets(62, 0, 34, 0)
+	}
+	tt.FingerUp(at)
+	tt.Advance(time.Second)
+	if calls != 1 {
+		t.Fatalf("one tap on Connect reached the host %d times, want 1", calls)
+	}
+}
+
+// TestHeaderLinesUpWithTheContent keeps the title at the left edge of the
+// content and the connection at the right one, in every connection state.
+func TestHeaderLinesUpWithTheContent(t *testing.T) {
+	model, tt := pairingView(t, func(PairRequest) error { return nil })
+	model.pair.open.Set(false)
+	tt.Advance(time.Second)
+	title := func() ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(app.TabBots.Title())
+		if !ok {
+			t.Fatalf("no title; texts %q", tt.Texts())
+		}
+		return r
+	}
+	if got := title().X; got != 16 {
+		t.Errorf("title starts at %.0f, want 16", got)
+	}
+	pair, ok := tt.Find("Pair with broker")
+	if !ok {
+		t.Fatal("no pair button")
+	}
+	if got := float32(phoneWidth) - (pair.X + pair.W); got != 16 {
+		t.Errorf("pair button ends %.0f before the edge, want 16", got)
+	}
+	if pair.H < 44 || pair.Y < 4 || pair.Y+pair.H > headerHeight-4 {
+		t.Errorf("pair button %+v does not sit inside the %d DIP header", pair, headerHeight)
+	}
+	model.SetLink(LinkState{Label: "Connected", Online: true})
+	tt.Frame()
+	if got := title().X; got != 16 {
+		t.Errorf("title moved to %.0f when connected, want 16", got)
+	}
+}

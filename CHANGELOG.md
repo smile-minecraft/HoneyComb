@@ -19,7 +19,7 @@ All notable changes to HoneyComb are documented in this file.
 - Settings separate Subscriptions and API Keys, look models up in the Models.dev catalog, support the OpenAI Responses API, and integrate with Magpie and CC Switch.
 - Interface zoom shortcuts (`Cmd+=`, `Cmd+-`, `Cmd+0`), custom UI/code/terminal font selectors, and a WorkBee menu bar item are available in Studio.
 - Windows runtime support covers `honeycombd` socket handling, ConPTY terminals, data locks, and live Studio automated tests.
-- The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, stopping active turns, and reconnecting to the same computer after a restart or a lost connection.
+- The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, stopping active turns, and reconnecting to the same computer after a restart or a lost connection. The pairing sheet keeps its buttons above the on-screen keyboard.
 
 ### Changed
 
