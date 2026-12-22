@@ -10,49 +10,44 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// Kanban layout metrics.
+// Kanban layout metrics. The board keeps kanbanPadding to every edge of the
+// stage and between its columns, so a column past the edge starts right behind it. A column is a tray that keeps kanbanGutter around its cards on the
+// left, the right and the bottom, and the scroll bar of a column lives in the
+// right one.
 const (
-	kanbanPadding             = 16.0
-	kanbanColumnGap           = 12.0
-	kanbanCollapsedWidth      = 48.0
-	kanbanColumnMinWidth      = 200.0
-	kanbanColumnMaxWidth      = 320.0
-	kanbanHeaderHeight        = 40.0
-	kanbanHeaderInset         = 12.0
-	kanbanHeaderDotInset      = 14.0
-	kanbanHeaderDotRadius     = 4.0
-	kanbanHeaderTitleInset    = 24.0
-	kanbanHeaderToggleSize    = 18.0
-	kanbanCountPillHeight     = 16.0
-	kanbanCountPillGap        = 6.0
-	kanbanCardGap             = 10.0
-	kanbanCardPadding         = 10.0
-	kanbanCardInset           = 16.0
-	kanbanCardScrollGutter    = 12.0
-	kanbanCardBaseHeight      = 62.0
-	kanbanCardActionHeight    = 30.0
-	kanbanCardTitleHeight     = 18.0
-	kanbanCardMetaHeight      = 16.0
-	kanbanCardFooterHeight    = 12.0
-	kanbanRowHeight           = 20.0
-	kanbanColumnCorner        = 12.0
-	kanbanCardCorner          = 10.0
-	kanbanAcceptanceGap       = 6.0
-	kanbanReviewLines         = 2
-	kanbanAccentWidth         = 3.0
-	kanbanAccentInset         = 8.0
-	kanbanColumnFooter        = 8.0
-	kanbanScrollbarThickness  = 6.0
-	kanbanScrollbarGutter     = 12.0
-	kanbanScrollbarInset      = 8.0
-	kanbanScrollbarMinThumb   = 24.0
-	kanbanScrollStep          = 96.0
-	kanbanEmptyCardWidth      = 380.0
-	kanbanEmptyCardHeight     = 176.0
-	kanbanEmptyBadgeRadius    = 18.0
-	kanbanEmptyBadgeHeight    = 46.0
-	kanbanEmptyPlaceholder    = 64.0
-	kanbanEmptyPlaceholderMin = 32.0
+	kanbanPadding            = 16.0
+	kanbanColumnGap          = kanbanPadding
+	kanbanColumnCorner       = 10.0
+	kanbanCollapsedWidth     = 48.0
+	kanbanColumnMinWidth     = 212.0
+	kanbanColumnMaxWidth     = 340.0
+	kanbanGutter             = 8.0
+	kanbanHeaderHeight       = 40.0
+	kanbanHeaderText         = 20.0
+	kanbanHeaderDotRadius    = 4.0
+	kanbanHeaderToggleSize   = 18.0
+	kanbanLabelGap           = 6.0
+	kanbanCardGap            = 8.0
+	kanbanCardPadding        = 12.0
+	kanbanCardCorner         = 6.0
+	kanbanCardActionHeight   = 26.0
+	kanbanCardTitleLines     = 2
+	kanbanCardTitleHeight    = 18.0
+	kanbanCardChipHeight     = 18.0
+	kanbanCardChipPadding    = 6.0
+	kanbanCardAvatar         = 18.0
+	kanbanCardRowGap         = 8.0
+	kanbanCardTrackWidth     = 32.0
+	kanbanRowHeight          = 20.0
+	kanbanReviewLines        = 2
+	kanbanChipCorner         = 4.0
+	kanbanScrollbarThickness = 4.0
+	kanbanScrollbarMinThumb  = 24.0
+	kanbanScrollStep         = 96.0
+	kanbanEmptyCardWidth     = 380.0
+	kanbanEmptyCardHeight    = 176.0
+	kanbanEmptyBadgeRadius   = 18.0
+	kanbanEmptyBadgeHeight   = 46.0
 )
 
 // kanbanColumns lists the five lifecycle columns in render order.
@@ -89,34 +84,26 @@ func columnTitle(status protocol.WorkStatus) string {
 
 // ColumnStyle is the token styling of one board column.
 type ColumnStyle struct {
-	Status  protocol.WorkStatus
-	Surface Token
-	Border  Token
-	Title   Token
-	Accent  Token
+	Status protocol.WorkStatus
+	Title  Token
+	Accent Token
 }
 
 // KanbanColumnStyle returns the token styling of a lifecycle column.
 func KanbanColumnStyle(status protocol.WorkStatus) ColumnStyle {
 	style := ColumnStyle{
-		Status:  status,
-		Surface: TokenSurface,
-		Border:  TokenHairline,
-		Title:   TokenTextPrimary,
-		Accent:  TokenTextMuted,
+		Status: status,
+		Title:  TokenTextPrimary,
+		Accent: TokenTextMuted,
 	}
 	switch status {
 	case protocol.WorkStatusInProgress:
-		style.Border = TokenBotAccent
 		style.Accent = TokenBotAccent
 	case protocol.WorkStatusReview:
-		style.Border = TokenReview
 		style.Accent = TokenReview
 	case protocol.WorkStatusBlocked:
-		style.Border = TokenDanger
 		style.Accent = TokenDanger
 	case protocol.WorkStatusDone:
-		style.Border = TokenHoney
 		style.Accent = TokenHoney
 	}
 	return style
@@ -490,11 +477,17 @@ func (v *KanbanView) relayout() {
 	}
 	expandedCount := len(statuses) - collapsedCount
 	gaps := kanbanColumnGap * float64(len(statuses)-1)
-	available := v.bounds.Width - 2*kanbanPadding - gaps
-	flexible := available - float64(collapsedCount)*kanbanCollapsedWidth
+	inner := v.bounds.Width - 2*kanbanPadding
+	flexible := inner - gaps - float64(collapsedCount)*kanbanCollapsedWidth
 	expandedWidth := kanbanColumnMinWidth
 	if expandedCount > 0 {
-		expandedWidth = clampRange(flexible/float64(expandedCount), kanbanColumnMinWidth, kanbanColumnMaxWidth)
+		expandedWidth = math.Min(flexible/float64(expandedCount), kanbanColumnMaxWidth)
+		if expandedWidth < kanbanColumnMinWidth {
+			// The columns do not fit side by side. As many as do fill the board
+			// edge to edge, so the last one in view is never cut in half.
+			whole := math.Max(1, math.Floor((inner+kanbanColumnGap)/(kanbanColumnMinWidth+kanbanColumnGap)))
+			expandedWidth = math.Max(kanbanColumnMinWidth, (inner-kanbanColumnGap*(whole-1))/whole)
+		}
 	}
 	contentWidth := 2*kanbanPadding + gaps
 	for _, status := range statuses {
@@ -505,6 +498,10 @@ func (v *KanbanView) relayout() {
 		contentWidth += expandedWidth
 	}
 	v.maxScrollX = math.Max(0, contentWidth-v.bounds.Width)
+	if v.maxScrollX < 1 {
+		// Column widths that divide the board carry float noise, not a scroll.
+		v.maxScrollX = 0
+	}
 	if v.bounds.Width <= 0 || v.bounds.Height <= 0 || len(v.items) == 0 {
 		// A canvas without area or an empty board has nothing to scroll.
 		v.maxScrollX = 0
@@ -514,10 +511,7 @@ func (v *KanbanView) relayout() {
 	if contentWidth < v.bounds.Width {
 		offset = (v.bounds.Width - contentWidth) / 2
 	}
-	height := v.bounds.Height - 2*kanbanPadding - kanbanScrollbarGutter
-	if height < 0 {
-		height = 0
-	}
+	height := math.Max(0, v.bounds.Height-2*kanbanPadding)
 	x := v.bounds.X + kanbanPadding + offset - v.scrollX
 	y := v.bounds.Y + kanbanPadding
 	for _, status := range statuses {
@@ -533,7 +527,7 @@ func (v *KanbanView) relayout() {
 			X:      x,
 			Y:      y + headerHeight,
 			Width:  width,
-			Height: math.Max(0, height-headerHeight-kanbanColumnFooter),
+			Height: math.Max(0, height-headerHeight-kanbanGutter),
 		}
 		column := KanbanColumn{
 			Status:       status,
@@ -560,15 +554,18 @@ func (v *KanbanView) relayout() {
 func (v *KanbanView) layoutCards(status protocol.WorkStatus, column *KanbanColumn) []KanbanCard {
 	items := v.matchingItems(status)
 	cards := make([]KanbanCard, 0, len(items))
-	cardX := column.Rect.X + kanbanCardInset/2
-	cardWidth := math.Max(0, column.Rect.Width-kanbanCardInset-kanbanCardScrollGutter)
-	contentHeight := kanbanCardGap
-	heights := make([]float64, len(items))
-	for i, item := range items {
-		heights[i] = kanbanCardHeight(v.buildCard(item))
-		contentHeight += heights[i] + kanbanCardGap
+	cardX := column.Rect.X + kanbanGutter
+	cardWidth := math.Max(0, column.Rect.Width-2*kanbanGutter)
+	contentHeight := 0.0
+	for _, item := range items {
+		card := v.buildCard(item)
+		card.Rect = Rect{X: cardX, Width: cardWidth}
+		card.Rect.Height = kanbanCardHeight(card)
+		contentHeight += card.Rect.Height + kanbanCardGap
+		cards = append(cards, card)
 	}
-	maxScroll := math.Max(0, contentHeight-column.ViewportRect.Height)
+	// The gutter of the column already stands under the last card.
+	maxScroll := math.Max(0, contentHeight-kanbanCardGap-column.ViewportRect.Height)
 	if column.ViewportRect.Height <= 0 {
 		maxScroll = 0
 	}
@@ -577,13 +574,11 @@ func (v *KanbanView) layoutCards(status protocol.WorkStatus, column *KanbanColum
 	v.scrollY[status] = offset
 	column.ScrollY = offset
 	column.MaxScrollY = maxScroll
-	cardsY := column.ViewportRect.Y + kanbanCardGap - offset
-	for _, item := range items {
-		card := v.buildCard(item)
-		card.Rect = Rect{X: cardX, Y: cardsY, Width: cardWidth, Height: kanbanCardHeight(card)}
-		layoutKanbanCardActions(&card)
-		cards = append(cards, card)
-		cardsY += card.Rect.Height + kanbanCardGap
+	cardsY := column.ViewportRect.Y - offset
+	for i := range cards {
+		cards[i].Rect.Y = cardsY
+		layoutKanbanCardActions(&cards[i])
+		cardsY += cards[i].Rect.Height + kanbanCardGap
 	}
 	return cards
 }
@@ -613,51 +608,63 @@ func (v *KanbanView) buildCard(item protocol.WorkItem) KanbanCard {
 			ReviewedAt: item.Review.ReviewedAt,
 		}
 	}
-	card.Actions = []Button{{
-		Label:   "Locate in Hex Map",
-		Action:  ActionLocateInHexMap,
-		WorkID:  item.ID,
-		Fill:    TokenSurface,
-		Text:    TokenTextPrimary,
-		Enabled: strings.TrimSpace(item.ID) != "",
-	}}
+	if card.Expanded {
+		card.Actions = []Button{{
+			Label:   "Locate in Hex Map",
+			Action:  ActionLocateInHexMap,
+			WorkID:  item.ID,
+			Fill:    TokenSurface,
+			Text:    TokenTextPrimary,
+			Enabled: strings.TrimSpace(item.ID) != "",
+		}}
+	}
 	return card
 }
 
-// kanbanCardHeight returns the height of a card, including its expanded
-// acceptance list and review block.
+// kanbanCardHeight returns the height of a card of its width, including its
+// expanded acceptance list, review block and actions.
 func kanbanCardHeight(card KanbanCard) float64 {
-	height := kanbanCardBaseHeight + kanbanCardPadding + kanbanCardActionHeight
+	height := kanbanCardDetailTop(card) + kanbanCardPadding
 	if card.Expanded {
 		if len(card.Acceptance) > 0 {
-			height += kanbanAcceptanceGap + float64(len(card.Acceptance))*kanbanRowHeight
+			height += kanbanCardRowGap + float64(len(card.Acceptance))*kanbanRowHeight
 		}
 		if card.Review != nil {
 			height += kanbanReviewLines * kanbanRowHeight
 		}
 	}
-	return height
+	return height + float64(len(card.Actions))*(kanbanCardRowGap+kanbanCardActionHeight)
+}
+
+// kanbanCardTitle returns the lines of the title of a card.
+func kanbanCardTitle(card KanbanCard) []string {
+	_, width := kanbanCardContent(card.Rect)
+	return wrapTextWidth(card.Item.Title, width, FontSizeBody, kanbanCardTitleLines)
+}
+
+// kanbanCardDetailTop returns how far below the top of a card the expanded
+// details begin: under the title, the kind of work and the owner.
+func kanbanCardDetailTop(card KanbanCard) float64 {
+	return kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
+		kanbanCardRowGap + kanbanCardChipHeight + kanbanCardRowGap + kanbanCardAvatar
 }
 
 // layoutKanbanCardActions places the card actions along the card bottom.
 func layoutKanbanCardActions(card *KanbanCard) {
-	if len(card.Actions) == 0 {
-		return
-	}
 	contentX, contentWidth := kanbanCardContent(card.Rect)
 	y := card.Rect.Bottom() - kanbanCardPadding - kanbanCardActionHeight
 	for i := range card.Actions {
-		card.Actions[i].Rect = Rect{X: contentX, Y: y, Width: contentWidth, Height: kanbanCardActionHeight}
-		y -= kanbanCardActionHeight + kanbanAcceptanceGap
+		// A button is as wide as its label, not as wide as the card.
+		width := math.Min(contentWidth, textWidth(card.Actions[i].Label, FontSizeButton)+20)
+		card.Actions[i].Rect = Rect{X: contentX, Y: y, Width: width, Height: kanbanCardActionHeight}
+		y -= kanbanCardActionHeight + kanbanCardRowGap
 	}
 }
 
 // kanbanCardContent returns the left edge and width of the text column inside a
-// card: the card padding plus the accent bar on the left, padding on the right.
+// card, which stands the same padding away from both sides.
 func kanbanCardContent(card Rect) (float64, float64) {
-	x := card.X + kanbanCardPadding + kanbanAccentWidth
-	width := math.Max(0, card.Width-2*kanbanCardPadding-kanbanAccentWidth)
-	return x, width
+	return card.X + kanbanCardPadding, math.Max(0, card.Width-2*kanbanCardPadding)
 }
 
 // Click resolves one board click: card actions first, then column headers,
@@ -738,13 +745,16 @@ func (v *KanbanView) Render(int64) []DrawCommand {
 	return finalizeStageCommands(commands)
 }
 
+// kanbanTrayOpacity is how much of its status colour the tray of a column shows.
+const kanbanTrayOpacity = 0.08
+
 // kanbanColumnCommands builds the draw commands of one column.
 func kanbanColumnCommands(column KanbanColumn) []DrawCommand {
 	if column.Rect.Width <= 0 || column.Rect.Height <= 0 {
 		return nil
 	}
 	commands := []DrawCommand{
-		roundRectCmd("kanban.column", column.Rect, kanbanColumnCorner, column.Style.Surface, 1, column.Style.Border, 1, LayerSurface),
+		roundRectCmd("kanban.column", column.Rect, kanbanColumnCorner, column.Style.Accent, kanbanTrayOpacity, TokenNone, 0, LayerSurface),
 	}
 	if column.Collapsed {
 		return append(commands, clipKanbanCommands(kanbanCollapsedColumnCommands(column), column.Rect)...)
@@ -760,17 +770,32 @@ func kanbanColumnCommands(column KanbanColumn) []DrawCommand {
 	return commands
 }
 
-// kanbanColumnHeaderCommands builds the status dot, truncated title, count pill
-// and collapse toggle of an expanded column header.
+// kanbanColumnHeaderCommands builds the status dot, the title, the count and the
+// collapse toggle of an expanded column header. It keeps the left and right
+// edges of the text inside the cards under it.
 func kanbanColumnHeaderCommands(column KanbanColumn) []DrawCommand {
 	header := column.HeaderRect
-	if header.Width <= 0 || header.Height <= 0 {
+	left, width := kanbanCardContent(Rect{X: header.X + kanbanGutter, Width: header.Width - 2*kanbanGutter})
+	if width <= 0 || header.Height <= 0 {
 		return nil
 	}
-	commands := []DrawCommand{
+	textY := header.Y + (header.Height-kanbanHeaderText)/2
+	toggle := Rect{X: left + width - kanbanHeaderToggleSize, Y: textY, Width: kanbanHeaderToggleSize, Height: kanbanHeaderText}
+	countLabel := strconv.Itoa(column.Count)
+	countWidth := math.Max(kanbanCardChipHeight, textWidth(countLabel, FontSizeMeta)+2*kanbanCardChipPadding)
+	titleX := left + 2*kanbanHeaderDotRadius + kanbanLabelGap
+	title := truncateTextWidth(column.Title, toggle.X-2*kanbanLabelGap-countWidth-titleX, FontSizeBody)
+	titleWidth := textWidth(title, FontSizeBody)
+	count := Rect{
+		X:      titleX + titleWidth + kanbanLabelGap,
+		Y:      header.Y + (header.Height-kanbanCardChipHeight)/2,
+		Width:  countWidth,
+		Height: kanbanCardChipHeight,
+	}
+	return []DrawCommand{
 		circleCmd(
 			"kanban.column.dot",
-			Point{X: header.X + kanbanHeaderDotInset, Y: header.Y + header.Height/2},
+			Point{X: left + kanbanHeaderDotRadius, Y: header.Y + header.Height/2},
 			kanbanHeaderDotRadius,
 			column.Style.Accent,
 			1,
@@ -778,43 +803,16 @@ func kanbanColumnHeaderCommands(column KanbanColumn) []DrawCommand {
 			0,
 			LayerContent,
 		),
+		textCmd("kanban.column.title", title, Rect{X: titleX, Y: textY, Width: titleWidth, Height: kanbanHeaderText},
+			column.Style.Title, FontSizeBody, AlignLeft, LayerContent),
+		roundRectCmd("kanban.column.count.pill", count, kanbanCardChipHeight/2, column.Style.Accent, 0.2, TokenNone, 0, LayerContent),
+		textCmd("kanban.column.count", countLabel, count, column.Style.Title, FontSizeMeta, AlignCenter, LayerContent),
+		textCmd("kanban.column.toggle", kanbanToggleGlyph(false), toggle, TokenTextMuted, FontSizeBody, AlignRight, LayerContent),
 	}
-	countLabel := strconv.Itoa(column.Count)
-	toggle := Rect{
-		X:      header.Right() - kanbanHeaderInset - kanbanHeaderToggleSize,
-		Y:      header.Y + (header.Height-kanbanHeaderToggleSize)/2,
-		Width:  kanbanHeaderToggleSize,
-		Height: kanbanHeaderToggleSize,
-	}
-	pillWidth := clampRange(textWidth(countLabel, FontSizeMeta)+12, 20, math.Max(20, header.Width*0.3))
-	pill := Rect{
-		X:      toggle.X - kanbanCountPillGap - pillWidth,
-		Y:      header.Y + (header.Height-kanbanCountPillHeight)/2,
-		Width:  pillWidth,
-		Height: kanbanCountPillHeight,
-	}
-	titleX := header.X + kanbanHeaderTitleInset
-	titleWidth := math.Max(0, pill.X-kanbanCountPillGap-titleX)
-	commands = append(commands,
-		textCmd(
-			"kanban.column.title",
-			truncateTextWidth(column.Title, titleWidth, FontSizeBody),
-			Rect{X: titleX, Y: header.Y + (header.Height-20)/2, Width: titleWidth, Height: 20},
-			column.Style.Title,
-			FontSizeBody,
-			AlignLeft,
-			LayerContent,
-		),
-		roundRectCmd("kanban.column.count.pill", pill, kanbanCountPillHeight/2, column.Style.Accent, 0.16, column.Style.Accent, 1, LayerContent),
-		textCmd("kanban.column.count", countLabel, pill, column.Style.Accent, FontSizeMeta, AlignCenter, LayerContent),
-		roundRectCmd("kanban.column.toggle", toggle, 6, TokenHover, 1, TokenHairline, 1, LayerContent),
-		textCmd("kanban.column.toggle.label", kanbanToggleGlyph(false), toggle, TokenTextMuted, FontSizeMeta, AlignCenter, LayerContent),
-	)
-	return commands
 }
 
-// kanbanToggleGlyph returns the ASCII chevron drawn on a column toggle: a plus
-// marks a collapsed rail that expands, a minus an expanded column that folds.
+// kanbanToggleGlyph returns the sign drawn on a column toggle: a plus marks a
+// collapsed rail that expands, a minus an expanded column that folds.
 func kanbanToggleGlyph(collapsed bool) string {
 	if collapsed {
 		return "+"
@@ -823,75 +821,51 @@ func kanbanToggleGlyph(collapsed bool) string {
 }
 
 // kanbanCollapsedColumnCommands builds the narrow rail of a collapsed column:
-// a status dot, an abbreviated title, and the count pill.
+// its dot on the line of the other headers, then its title, its count and the
+// sign that unfolds it.
 func kanbanCollapsedColumnCommands(column KanbanColumn) []DrawCommand {
 	rect := column.Rect
-	centerX := rect.X + rect.Width/2
-	countLabel := strconv.Itoa(column.Count)
-	commands := []DrawCommand{
-		circleCmd(
-			"kanban.column.dot",
-			Point{X: centerX, Y: rect.Y + kanbanHeaderDotInset},
-			kanbanHeaderDotRadius,
-			column.Style.Accent,
-			1,
-			TokenNone,
-			0,
-			LayerContent,
-		),
-	}
-	titleRect := Rect{X: rect.X + 4, Y: rect.Y + 22, Width: math.Max(0, rect.Width-8), Height: 16}
-	commands = append(commands, textCmd(
-		"kanban.column.title",
-		truncateTextWidth(column.Title, titleRect.Width, FontSizeMeta),
-		titleRect,
-		column.Style.Title,
-		FontSizeMeta,
-		AlignCenter,
+	commands := []DrawCommand{circleCmd(
+		"kanban.column.dot",
+		Point{X: rect.X + rect.Width/2, Y: rect.Y + column.HeaderRect.Height/2},
+		kanbanHeaderDotRadius,
+		column.Style.Accent,
+		1,
+		TokenNone,
+		0,
 		LayerContent,
-	))
-	pillWidth := clampRange(textWidth(countLabel, FontSizeMeta)+12, 20, math.Max(0, rect.Width-8))
-	if pillWidth > 0 {
-		pill := Rect{
-			X:      centerX - pillWidth/2,
-			Y:      rect.Y + column.HeaderRect.Height + 4,
-			Width:  pillWidth,
-			Height: kanbanCountPillHeight,
-		}
-		commands = append(commands,
-			roundRectCmd("kanban.column.count.pill", pill, kanbanCountPillHeight/2, column.Style.Accent, 0.16, column.Style.Accent, 1, LayerContent),
-			textCmd("kanban.column.count", countLabel, pill, column.Style.Accent, FontSizeMeta, AlignCenter, LayerContent),
-		)
+	)}
+	y := rect.Y + column.HeaderRect.Height
+	for _, line := range []struct {
+		tag, text string
+		token     Token
+	}{
+		{"kanban.column.title", column.Title, column.Style.Title},
+		{"kanban.column.count", strconv.Itoa(column.Count), TokenTextMuted},
+		{"kanban.column.toggle", kanbanToggleGlyph(true), TokenTextMuted},
+	} {
+		commands = append(commands, textCmd(line.tag, truncateTextWidth(line.text, rect.Width, FontSizeMeta),
+			Rect{X: rect.X, Y: y, Width: rect.Width, Height: kanbanRowHeight}, line.token, FontSizeMeta, AlignCenter, LayerContent))
+		y += kanbanRowHeight
 	}
 	return commands
 }
 
-// kanbanColumnEmptyCommands draws the soft placeholder box of an empty column.
+// kanbanColumnEmptyCommands says that a column is empty, where its first card
+// would start.
 func kanbanColumnEmptyCommands(column KanbanColumn) []DrawCommand {
-	viewport := column.ViewportRect
-	width := column.Rect.Width - kanbanCardInset - kanbanCardScrollGutter
-	height := math.Min(kanbanEmptyPlaceholder, viewport.Height-kanbanCardGap)
-	if width < 24 || height < kanbanEmptyPlaceholderMin {
+	left, width := kanbanCardContent(Rect{X: column.Rect.X + kanbanGutter, Width: column.Rect.Width - 2*kanbanGutter})
+	rect := Rect{
+		X:      left,
+		Y:      column.ViewportRect.Y,
+		Width:  width,
+		Height: kanbanRowHeight,
+	}
+	if rect.Width <= 0 || rect.Bottom() > column.ViewportRect.Bottom() {
 		return nil
 	}
-	rect := Rect{
-		X:      column.Rect.X + kanbanCardInset/2,
-		Y:      viewport.Y + kanbanCardGap,
-		Width:  width,
-		Height: height,
-	}
-	return []DrawCommand{
-		roundRectCmd("kanban.column.empty", rect, kanbanCardCorner, TokenTrackBg, 0.35, TokenHairline, 1, LayerContent),
-		textCmd(
-			"kanban.column.empty.label",
-			truncateTextWidth("No work items", rect.Width-16, FontSizeMeta),
-			rect,
-			TokenTextMuted,
-			FontSizeMeta,
-			AlignCenter,
-			LayerContent,
-		),
-	}
+	return []DrawCommand{textCmd("kanban.column.empty", truncateTextWidth("No work items", rect.Width, FontSizeMeta),
+		rect, TokenTextMuted, FontSizeMeta, AlignLeft, LayerContent)}
 }
 
 // kanbanColumnScrollbarCommands draws the thin vertical scroll indicator of a
@@ -906,7 +880,7 @@ func kanbanColumnScrollbarCommands(column KanbanColumn) []DrawCommand {
 		return nil
 	}
 	track := Rect{
-		X:      column.Rect.Right() - kanbanScrollbarInset - kanbanScrollbarThickness,
+		X:      column.Rect.Right() - (kanbanGutter+kanbanScrollbarThickness)/2,
 		Y:      viewport.Y + 6,
 		Width:  kanbanScrollbarThickness,
 		Height: trackHeight,
@@ -922,7 +896,7 @@ func kanbanColumnScrollbarCommands(column KanbanColumn) []DrawCommand {
 	}
 	return []DrawCommand{
 		roundRectCmd("kanban.column.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.5, TokenNone, 0, LayerContent),
-		roundRectCmd("kanban.column.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenTrackFill, 1, TokenNone, 0, LayerContent),
+		roundRectCmd("kanban.column.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenBorder, 1, TokenNone, 0, LayerContent),
 	}
 }
 
@@ -941,7 +915,7 @@ func (v *KanbanView) horizontalScrollbarCommands() []DrawCommand {
 	}
 	track := Rect{
 		X:      v.bounds.X + kanbanPadding,
-		Y:      v.bounds.Bottom() - kanbanPadding - kanbanScrollbarThickness,
+		Y:      v.bounds.Bottom() - (kanbanPadding+kanbanScrollbarThickness)/2,
 		Width:  trackWidth,
 		Height: kanbanScrollbarThickness,
 	}
@@ -959,7 +933,7 @@ func (v *KanbanView) horizontalScrollbarCommands() []DrawCommand {
 	}
 	return []DrawCommand{
 		roundRectCmd("kanban.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.6, TokenNone, 0, LayerChrome),
-		roundRectCmd("kanban.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenTrackFill, 1, TokenNone, 0, LayerChrome),
+		roundRectCmd("kanban.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenBorder, 1, TokenNone, 0, LayerChrome),
 	}
 }
 
@@ -977,7 +951,7 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 		Height: height,
 	}
 	commands := []DrawCommand{
-		roundRectCmd("kanban.empty", rect, kanbanColumnCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
+		roundRectCmd("kanban.empty", rect, kanbanCardCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
 	}
 	emptyTitle := "No work items yet"
 	emptyBody := "Create a work item to track it from Open to Done."
@@ -1061,7 +1035,7 @@ func kanbanCardViewCommands(card KanbanCard, column KanbanColumn) []DrawCommand 
 	if _, ok := intersectRect(card.Rect, column.ViewportRect); !ok {
 		return nil
 	}
-	return clipKanbanCommands(kanbanCardCommands(card, column.Style.Accent), column.ViewportRect)
+	return clipKanbanCommands(kanbanCardCommands(card), column.ViewportRect)
 }
 
 // clipKanbanCommands trims the primitives of one group to clip. Rounded rects
@@ -1106,9 +1080,34 @@ func clipKanbanCommands(commands []DrawCommand, clip Rect) []DrawCommand {
 	return out
 }
 
-// cardMetaLine renders the one-line work meta of a board card.
-func cardMetaLine(item protocol.WorkItem) string {
-	return string(item.Status) + " / " + string(item.Priority) + " / " + string(item.WorkType)
+// cardTypeLabel names the kind of work, with its priority when it is not the
+// usual one. The status is the column the card stands in.
+func cardTypeLabel(item protocol.WorkItem) string {
+	kind := sentenceCase(string(item.WorkType))
+	if item.Priority == "" || item.Priority == protocol.PriorityNormal {
+		return kind
+	}
+	if kind == "" {
+		return sentenceCase(string(item.Priority) + " priority")
+	}
+	return kind + ", " + string(item.Priority)
+}
+
+// cardRiskLabel names the risk of a card.
+func cardRiskLabel(risk protocol.RiskLevel) string {
+	if risk == "" {
+		return ""
+	}
+	return sentenceCase(string(risk) + " risk")
+}
+
+// sentenceCase turns a wire value such as in_progress into words.
+func sentenceCase(value string) string {
+	words := strings.ReplaceAll(strings.TrimSpace(value), "_", " ")
+	if words == "" {
+		return ""
+	}
+	return strings.ToUpper(words[:1]) + words[1:]
 }
 
 // acceptanceToken returns the token of one acceptance row.
@@ -1146,7 +1145,7 @@ func acceptanceProgress(rows []AcceptanceRow) (int, int) {
 	return met, len(rows)
 }
 
-// riskToken returns the token of one risk pill.
+// riskToken returns the token of one risk label.
 func riskToken(risk protocol.RiskLevel) Token {
 	switch risk {
 	case protocol.RiskLow:
@@ -1167,145 +1166,129 @@ func ownerLabel(owner string) string {
 	return trimmed
 }
 
-// kanbanCardCommands builds the draw commands of one board card.
-func kanbanCardCommands(card KanbanCard, accent Token) []DrawCommand {
-	if card.Rect.Width <= 4 || card.Rect.Height <= 0 {
+// kanbanCardCommands builds the draw commands of one board card: the title, the
+// risk and kind labels, and a line for the owner and the acceptance criteria met
+// so far.
+func kanbanCardCommands(card KanbanCard) []DrawCommand {
+	contentX, contentWidth := kanbanCardContent(card.Rect)
+	if contentWidth <= 0 || card.Rect.Height <= 0 {
 		return nil
 	}
-	accentWidth := math.Min(kanbanAccentWidth, math.Max(0, card.Rect.Width-6))
 	commands := []DrawCommand{
 		roundRectCmd("kanban.card", card.Rect, kanbanCardCorner, TokenElevated, 1, TokenHairline, 1, LayerContent),
-		roundRectCmd("kanban.card.accent", Rect{
-			X:      card.Rect.X + 3,
-			Y:      card.Rect.Y + kanbanAccentInset,
-			Width:  accentWidth,
-			Height: math.Max(0, card.Rect.Height-2*kanbanAccentInset),
-		}, accentWidth/2, accent, 1, TokenNone, 0, LayerContent),
 	}
-	contentX, contentWidth := kanbanCardContent(card.Rect)
-	if contentWidth <= 0 {
-		return commands
+	y := card.Rect.Y + kanbanCardPadding
+	for _, line := range kanbanCardTitle(card) {
+		commands = append(commands, textCmd("kanban.card.title", line,
+			Rect{X: contentX, Y: y, Width: contentWidth, Height: kanbanCardTitleHeight},
+			TokenTextPrimary, FontSizeBody, AlignLeft, LayerContent))
+		y += kanbanCardTitleHeight
 	}
-	top := card.Rect.Y + kanbanCardPadding
+	detailTop := card.Rect.Y + kanbanCardDetailTop(card)
+	footer := Rect{X: contentX, Y: detailTop - kanbanCardAvatar, Width: contentWidth, Height: kanbanCardAvatar}
 
-	commands = append(commands, textCmd(
-		"kanban.card.title",
-		truncateTextWidth(card.Item.Title, contentWidth, FontSizeBody),
-		Rect{X: contentX, Y: top, Width: contentWidth, Height: kanbanCardTitleHeight},
-		TokenTextPrimary,
-		FontSizeBody,
-		AlignLeft,
-		LayerContent,
-	))
+	chips := Rect{X: contentX, Y: footer.Y - kanbanCardRowGap - kanbanCardChipHeight, Width: contentWidth, Height: kanbanCardChipHeight}
+	risk := kanbanChip("kanban.card.risk", cardRiskLabel(card.Item.Risk), chips, riskToken(card.Item.Risk), TokenTextPrimary)
+	if len(risk) > 0 {
+		taken := risk[0].Rect.Width + kanbanLabelGap
+		chips.X += taken
+		chips.Width -= taken
+	}
+	commands = append(commands, risk...)
+	commands = append(commands, kanbanChip("kanban.card.type", cardTypeLabel(card.Item), chips, TokenTextMuted, TokenTextSecondary)...)
 
-	riskLabel := strings.ToUpper(strings.TrimSpace(string(card.Item.Risk)))
-	riskPillWidth := 0.0
-	if riskLabel != "" {
-		riskPillWidth = textWidth(riskLabel, FontSizeMeta) + 12
-		if limit := contentWidth * 0.45; riskPillWidth > limit {
-			riskPillWidth = limit
-		}
-		if riskPillWidth < 18 {
-			riskPillWidth = 0
-		}
-	}
-	metaWidth := contentWidth - riskPillWidth
-	if riskPillWidth > 0 {
-		metaWidth -= kanbanCountPillGap
-	}
-	metaWidth = math.Max(0, metaWidth)
-	metaRect := Rect{X: contentX, Y: top + 19, Width: metaWidth, Height: kanbanCardMetaHeight}
-	if metaWidth > 0 {
-		commands = append(commands, textCmd(
-			"kanban.card.meta",
-			truncateTextWidth(cardMetaLine(card.Item), metaWidth, FontSizeMeta),
-			metaRect,
-			TokenTextMuted,
-			FontSizeMeta,
-			AlignLeft,
-			LayerContent,
-		))
-	}
-	if riskPillWidth > 0 {
-		pill := Rect{X: contentX + contentWidth - riskPillWidth, Y: top + 20, Width: riskPillWidth, Height: 14}
-		commands = append(commands,
-			roundRectCmd("kanban.card.risk", pill, 7, riskToken(card.Item.Risk), 0.18, riskToken(card.Item.Risk), 1, LayerContent),
-			textCmd(
-				"kanban.card.risk.label",
-				truncateTextWidth(riskLabel, pill.Width-8, FontSizeMeta),
-				pill,
-				riskToken(card.Item.Risk),
-				FontSizeMeta,
-				AlignCenter,
-				LayerContent,
-			),
-		)
-	}
-
-	met, total := acceptanceProgress(card.Acceptance)
-	progressLabel := fmt.Sprintf("%d/%d", met, total)
-	labelWidth := math.Min(textWidth(progressLabel, FontSizeMeta), contentWidth*0.3)
-	ownerWidth := contentWidth * 0.42
-	rowY := top + kanbanCardTitleHeight + kanbanCardMetaHeight + 3
-	commands = append(commands, textCmd(
-		"kanban.card.owner",
-		truncateTextWidth(ownerLabel(card.Item.Owner), ownerWidth, FontSizeMeta),
-		Rect{X: contentX, Y: rowY, Width: ownerWidth, Height: kanbanCardFooterHeight},
-		TokenTextSecondary,
-		FontSizeMeta,
-		AlignLeft,
-		LayerContent,
-	))
-	trackX := contentX + ownerWidth + 4
-	trackWidth := contentX + contentWidth - labelWidth - trackX
-	if trackWidth >= 4 {
-		track := Rect{X: trackX, Y: rowY + 4, Width: trackWidth, Height: 4}
-		commands = append(commands, roundRectCmd("kanban.card.progress.track", track, 2, TokenTrackBg, 1, TokenNone, 0, LayerContent))
-		if total > 0 && met > 0 {
-			fillToken := TokenSuccess
-			if met < total {
-				fillToken = TokenHoney
-			}
-			commands = append(commands, roundRectCmd("kanban.card.progress.fill", Rect{
-				X:      track.X,
-				Y:      track.Y,
-				Width:  track.Width * float64(met) / float64(total),
-				Height: track.Height,
-			}, 2, fillToken, 1, TokenNone, 0, LayerContent))
-		}
-	}
-	if labelWidth > 0 {
-		commands = append(commands, textCmd(
-			"kanban.card.progress",
-			progressLabel,
-			Rect{X: contentX + contentWidth - labelWidth, Y: rowY, Width: labelWidth, Height: kanbanCardFooterHeight},
-			TokenTextMuted,
-			FontSizeMeta,
-			AlignRight,
-			LayerContent,
-		))
-	}
-
-	y := card.Rect.Y + kanbanCardBaseHeight
+	commands = append(commands, kanbanCardProgress(card, &footer)...)
+	commands = append(commands, kanbanCardOwner(card, footer)...)
 	if card.Expanded {
-		commands = append(commands, kanbanCardDetailCommands(card, contentX, contentWidth, y)...)
+		commands = append(commands, kanbanCardDetailCommands(card, contentX, contentWidth, detailTop)...)
 	}
-	commands = append(commands, kanbanCardActionCommands(card)...)
+	return append(commands, kanbanCardActionCommands(card)...)
+}
+
+// kanbanChip builds one short label at the left edge of slot, as wide as its
+// text, or nothing when the slot has no room for it. The colour is in the tint
+// alone: a tinted word on its own tint does not read on a light theme.
+func kanbanChip(tag, label string, slot Rect, tint, ink Token) []DrawCommand {
+	text := truncateTextWidth(label, slot.Width-2*kanbanCardChipPadding, FontSizeMeta)
+	if text == "" {
+		return nil
+	}
+	slot.Width = textWidth(text, FontSizeMeta) + 2*kanbanCardChipPadding
+	return []DrawCommand{
+		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.24, TokenNone, 0, LayerContent),
+		textCmd(tag+".label", text, slot, ink, FontSizeMeta, AlignCenter, LayerContent),
+	}
+}
+
+// kanbanCardProgress builds the count of the acceptance criteria met at the
+// right edge of line and takes the room it needs from it.
+func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
+	met, total := acceptanceProgress(card.Acceptance)
+	if total == 0 {
+		return nil
+	}
+	label := fmt.Sprintf("%d/%d", met, total)
+	width := math.Min(textWidth(label, FontSizeMeta), line.Width*0.3)
+	track := Rect{
+		X:      line.Right() - width - kanbanLabelGap - kanbanCardTrackWidth,
+		Y:      line.Center().Y - 2,
+		Width:  kanbanCardTrackWidth,
+		Height: 4,
+	}
+	commands := []DrawCommand{
+		textCmd("kanban.card.progress", label, Rect{X: line.Right() - width, Y: line.Y, Width: width, Height: line.Height},
+			TokenTextMuted, FontSizeMeta, AlignRight, LayerContent),
+		roundRectCmd("kanban.card.progress.track", track, 2, TokenTrackBg, 1, TokenNone, 0, LayerContent),
+	}
+	if met > 0 {
+		fill := track
+		fill.Width *= float64(met) / float64(total)
+		token := TokenSuccess
+		if met < total {
+			token = TokenHoney
+		}
+		commands = append(commands, roundRectCmd("kanban.card.progress.fill", fill, 2, token, 1, TokenNone, 0, LayerContent))
+	}
+	line.Width = math.Max(0, track.X-kanbanLabelGap-line.X)
+	return commands
+}
+
+// kanbanCardOwner builds the initial and the name of the owner. A card nobody
+// took has an empty ring in the same place.
+func kanbanCardOwner(card KanbanCard, line Rect) []DrawCommand {
+	owner := strings.TrimSpace(card.Item.Owner)
+	radius := kanbanCardAvatar / 2
+	center := Point{X: line.X + radius, Y: line.Center().Y}
+	name := Rect{X: line.X + kanbanCardAvatar + kanbanLabelGap, Y: line.Y, Width: line.Width - kanbanCardAvatar - kanbanLabelGap, Height: line.Height}
+	ink := TokenTextSecondary
+	var commands []DrawCommand
+	if owner == "" {
+		ink = TokenTextMuted
+		commands = append(commands, circleCmd("kanban.card.avatar", center, radius-0.5, TokenNone, 0, TokenBorder, 1, LayerContent))
+	} else {
+		initial := strings.ToUpper(string([]rune(owner)[:1]))
+		commands = append(commands,
+			circleCmd("kanban.card.avatar", center, radius, TokenBotAccent, 0.28, TokenNone, 0, LayerContent),
+			textCmd("kanban.card.avatar.label", initial, Rect{X: line.X, Y: line.Y, Width: kanbanCardAvatar, Height: kanbanCardAvatar},
+				TokenTextPrimary, FontSizeAvatar, AlignCenter, LayerContent))
+	}
+	if text := truncateTextWidth(ownerLabel(owner), name.Width, FontSizeMeta); text != "" {
+		commands = append(commands, textCmd("kanban.card.owner", text, name, ink, FontSizeMeta, AlignLeft, LayerContent))
+	}
 	return commands
 }
 
 // kanbanCardDetailCommands builds the expanded acceptance rows and review block
-// of a card, starting at the top edge the action region has when the card is
-// collapsed: every detail row pushes the action region down by its own height.
+// of a card, starting at y.
 func kanbanCardDetailCommands(card KanbanCard, contentX, contentWidth, y float64) []DrawCommand {
 	commands := make([]DrawCommand, 0, len(card.Acceptance)*3+3)
 	if len(card.Acceptance) > 0 {
-		y += kanbanAcceptanceGap
+		y += kanbanCardRowGap
 	}
 	for _, row := range card.Acceptance {
 		stateLabel := acceptanceLabel(row)
 		stateWidth := math.Max(0, math.Min(textWidth(stateLabel, FontSizeMeta)+2, contentWidth*0.4))
-		criterionWidth := math.Max(0, contentWidth-10-stateWidth-kanbanCountPillGap)
+		criterionWidth := math.Max(0, contentWidth-10-stateWidth-kanbanLabelGap)
 		if stateWidth > 0 {
 			commands = append(commands, textCmd(
 				"kanban.card.acceptance.state",
@@ -1350,7 +1333,7 @@ func kanbanCardDetailCommands(card KanbanCard, contentX, contentWidth, y float64
 		}
 		verdictWidth := contentWidth - reviewerWidth
 		if reviewerWidth > 0 {
-			verdictWidth -= kanbanCountPillGap
+			verdictWidth -= kanbanLabelGap
 		}
 		verdictWidth = math.Max(0, verdictWidth)
 		if verdictWidth > 0 {
@@ -1396,7 +1379,7 @@ func kanbanCardDetailCommands(card KanbanCard, contentX, contentWidth, y float64
 func kanbanCardActionCommands(card KanbanCard) []DrawCommand {
 	commands := make([]DrawCommand, 0, len(card.Actions)*2)
 	for _, action := range card.Actions {
-		fill := TokenSurface
+		fill := TokenActive
 		textToken := TokenTextPrimary
 		if !action.Enabled {
 			fill = TokenTrackBg
@@ -1407,7 +1390,7 @@ func kanbanCardActionCommands(card KanbanCard) []DrawCommand {
 			continue
 		}
 		commands = append(commands,
-			roundRectCmd("kanban.card.action", rect, 8, fill, 1, TokenHairline, 1, LayerContent),
+			roundRectCmd("kanban.card.action", rect, 5, fill, 1, TokenNone, 0, LayerContent),
 			textCmd(
 				"kanban.card.action.label",
 				truncateTextWidth(action.Label, math.Max(0, rect.Width-12), FontSizeButton),

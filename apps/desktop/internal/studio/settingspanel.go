@@ -51,19 +51,22 @@ func newTypographyState() typographyState {
 	}
 }
 
-// settingsView draws the settings panel the rail gear opens: the tab row, the
+// settingsInset is the left edge every line of the settings panel shares.
+const settingsInset = 16
+
+// settingsView draws the settings panel the gear opens: the tab row, the
 // open page, and the plugin and data source rows the background page shows.
 func (m *Model) settingsView() {
 	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
 		ui.Column().Label("Settings").Style(
-			s.Position(s.Absolute), s.Left(app.RailWidth+10), s.Bottom(64), s.Width(444), s.Height(592), s.MaxHeight(s.Percent(88)),
-			s.Padding(14), s.Gap(10), s.Radius(14),
+			s.Position(s.Absolute), s.Left(8), s.Bottom(app.UsageHandleHeight+8), s.Width(600), s.Height(592), s.MaxHeight(s.Percent(88)),
+			s.Padding(14, 0), s.Gap(10), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
 		).Children(func() {
-			ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center), s.Padding(0, settingsInset)).Children(func() {
 				ui.Text("Settings").Style(m.titleText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-				m.pill("Close", func() bool { return false }, func() {
+				m.textButton("Close", func() bool { return false }, func() {
 					m.act(func() error {
 						m.shell.CloseSettings()
 						return nil
@@ -72,7 +75,7 @@ func (m *Model) settingsView() {
 			})
 			m.settingsTabRow()
 			ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Gap(12)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(4, settingsInset)).Children(func() {
 					m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
 					m.settingsPage(settingsTabFonts, m.settingsFontsPage)
 					m.settingsPage(settingsTabSubscriptions, m.settingsSubscriptionsPage)
@@ -82,8 +85,7 @@ func (m *Model) settingsView() {
 				})
 			})
 			ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-				m.metaText(), s.SingleLine(false), s.Padding(6, 8), s.Radius(6),
-				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed")),
+				m.metaText(), s.SingleLine(false), s.Padding(0, settingsInset), s.TextColor(m.tok("signalRed")),
 			)
 		})
 	})
@@ -91,10 +93,13 @@ func (m *Model) settingsView() {
 
 // settingsTabRow draws the page tabs, wrapping the row across the panel width.
 func (m *Model) settingsTabRow() {
-	ui.Row().Label("Settings tabs").Style(s.Gap(6), s.NoShrink(true), s.Wrap(true)).Children(func() {
+	ui.Row().Label("Settings tabs").Style(
+		s.Gap(16), s.NoShrink(true), s.Wrap(true), s.Padding(0, settingsInset),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
 		for _, page := range settingsPages {
 			id, label := page.ID, page.Label
-			m.pill(label, func() bool { return m.settingsTab.Get() == id }, func() {
+			m.tab(label, func() bool { return m.settingsTab.Get() == id }, func() {
 				m.settingsTab.Set(id)
 				if id == settingsTabSubscriptions || id == settingsTabAPIKeys || id == settingsTabAgents || id == settingsTabBackground {
 					m.refreshRegistry()
@@ -113,7 +118,7 @@ func (m *Model) settingsPage(id string, build func()) {
 
 // settingsHeading draws one section heading of a settings page.
 func (m *Model) settingsHeading(title string) {
-	ui.Text(strings.ToUpper(title)).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+	ui.Text(title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
 }
 
 // settingsHint draws a short explanation under a control.
@@ -121,20 +126,16 @@ func (m *Model) settingsHint(text string) {
 	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 }
 
-// settingsCard groups the controls of one section on a raised surface.
+// settingsCard groups the controls of one section under its heading.
 func (m *Model) settingsCard(label string, build func()) {
-	ui.Column().Label(label).Style(
-		s.Padding(10), s.Gap(8), s.Radius(10),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-	).Children(build)
+	ui.Column().Label(label).Style(s.Gap(8)).Children(build)
 }
 
 // settingsNotice draws the subscription and agent panel notice, when one is
 // set.
 func (m *Model) settingsNotice() {
 	ui.Text(m.registry.notice).Hidden(func() bool { return m.registry.notice.Get() == "" }).Style(
-		m.metaText(), s.SingleLine(false), s.Padding(6, 8), s.Radius(6),
-		s.Background(m.tok("bgSurface")), s.TextColor(m.tok("textSecondary")),
+		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
 	)
 }
 
@@ -154,13 +155,13 @@ func (m *Model) settingsAppearancePage() {
 	m.settingsHeading("Interface zoom")
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.pill("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
+			m.textButton("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.appearance().UIScale*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
 				s.TextColor(m.tok("textPrimary")),
 			)
-			m.pill("Zoom in", func() bool { return false }, func() { m.adjustZoom(1) }).Label("Zoom in")
-			m.pill("Reset", func() bool { return false }, func() {
+			m.textButton("Zoom in", func() bool { return false }, func() { m.adjustZoom(1) }).Label("Zoom in")
+			m.textButton("Reset", func() bool { return false }, func() {
 				m.act(func() error {
 					_, err := m.shell.ZoomReset()
 					return err
@@ -171,20 +172,22 @@ func (m *Model) settingsAppearancePage() {
 	})
 	m.settingsHeading("Colour theme")
 	ui.Dynamic(func() {
-		for _, option := range m.read().Settings().Themes() {
-			m.themeRow(option)
-		}
+		ui.Column().Children(func() {
+			for _, option := range m.read().Settings().Themes() {
+				m.themeRow(option)
+			}
+		})
 	})
 	m.settingsHeading("Import VS Code theme (JSON / JSONC)")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.themeImport).Placeholder("Path to *-color-theme.json or .jsonc").
 			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.pill("Import", func() bool { return false }, importTheme).Label("Import theme")
+		m.textButton("Import", func() bool { return false }, importTheme).Label("Import theme")
 	})
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("Keep the amber accent on every theme").Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
-			m.pill("Accent lock", func() bool { return m.read().Settings().PreserveHoneyAccent() }, func() {
+			m.textButton("Accent lock", func() bool { return m.read().Settings().PreserveHoneyAccent() }, func() {
 				m.act(func() error {
 					_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
 					return err
@@ -288,11 +291,11 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 	m.settingsCard(title+" font", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string { return current() }).Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-			m.pill("Smaller", func() bool { return false }, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
+			m.textButton("Smaller", func() bool { return false }, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
 			ui.Text(func() string { return fmt.Sprintf("%d pt", size()) }).Style(
 				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),
 			)
-			m.pill("Larger", func() bool { return false }, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
+			m.textButton("Larger", func() bool { return false }, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
 		})
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, option := range m.shell.Settings().FontPresets() {
@@ -300,7 +303,7 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 					continue
 				}
 				family := option.Family
-				m.pill(option.Label, func() bool { return current() == family }, func() {
+				m.textButton(option.Label, func() bool { return current() == family }, func() {
 					m.setFontFamily(role, family)
 				}).Label("Use " + option.Label)
 			}
@@ -309,7 +312,7 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 			ui.TextInput(field).Placeholder("Custom family name").
 				OnSubmit(func() { m.setFontFamily(role, field.Peek()) }).
 				Label("Custom "+title+" family").Style(s.Grow(1), s.MinWidth(0))
-			m.pill("Apply", func() bool { return false }, func() {
+			m.textButton("Apply", func() bool { return false }, func() {
 				m.setFontFamily(role, field.Peek())
 			}).Label("Apply the custom " + title + " family")
 		})
@@ -329,7 +332,7 @@ func (m *Model) settingsSubscriptionsPage() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range subscriptionVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
+				m.textButton(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
 					m.registry.subVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
@@ -341,7 +344,7 @@ func (m *Model) settingsSubscriptionsPage() {
 			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, option := range openKodoProtocols {
 					protocol := option
-					m.pill(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
+					m.textButton(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
 						m.registry.subProtocol.Set(protocol)
 					}).Label("Use the " + protocol + " protocol for OpenKodo")
 				}
@@ -353,13 +356,13 @@ func (m *Model) settingsSubscriptionsPage() {
 		ui.TextInput(m.registry.subToken).Placeholder("Token").
 			Label("Subscription token").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.pill("Save subscription", func() bool { return false }, func() {
+			m.textButton("Save subscription", func() bool { return false }, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
 				})
 			}).Label("Save the subscription")
-			m.pill("Discover models", func() bool { return false }, func() {
+			m.textButton("Discover models", func() bool { return false }, func() {
 				m.act(func() error {
 					m.discoverModels()
 					return nil
@@ -379,7 +382,7 @@ func (m *Model) settingsSubscriptionsPage() {
 				})
 			}).Label("Subscription document").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.pill("Import document", func() bool { return false }, func() {
+			m.textButton("Import document", func() bool { return false }, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
@@ -416,7 +419,7 @@ func (m *Model) settingsAPIKeysPage() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range apiKeyVendors {
 				id, title := vendor.ID, vendor.Title
-				m.pill(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
+				m.textButton(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
 					m.registry.keyVendor.Set(id)
 				}).Label("Use the " + title + " vendor")
 			}
@@ -426,13 +429,13 @@ func (m *Model) settingsAPIKeysPage() {
 		ui.TextInput(m.registry.apiKey).Placeholder("API key").
 			Label("API key").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.pill("Save API key", func() bool { return false }, func() {
+			m.textButton("Save API key", func() bool { return false }, func() {
 				m.act(func() error {
 					m.saveAPIKey()
 					return nil
 				})
 			}).Label("Save the API key")
-			m.pill("Discover models", func() bool { return false }, func() {
+			m.textButton("Discover models", func() bool { return false }, func() {
 				m.act(func() error {
 					m.discoverModels()
 					return nil
@@ -477,7 +480,7 @@ func (m *Model) modelsSection() {
 				subtitle += "  ·  " + model.PlanName
 			}
 			row := ui.Row().Label("Model "+id).Style(
-				s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Cursor(s.CursorPointer),
+				s.Padding(6, settingsInset), s.Margin(0, -settingsInset), s.Gap(8), s.Cursor(s.CursorPointer),
 				s.Background(func() s.Color {
 					if m.registry.workbee.Get() == id {
 						return m.pal.Get().Active
@@ -485,7 +488,7 @@ func (m *Model) modelsSection() {
 					return s.Transparent
 				}),
 			).OnClick(func() { m.selectWorkBeeModel(id) })
-			m.hoverFill(row, 8)
+			m.hoverFill(row, 0)
 			row.Children(func() {
 				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(subtitle).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
@@ -505,7 +508,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 			if id == "" {
 				continue
 			}
-			row := ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			row := ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(planTitle(plan)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(authPolicyLabel(plan)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				if plan.CredentialPreview != "" {
@@ -520,15 +523,15 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						action = "Turn ZDR off"
 					}
 					ui.Text(zdr).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-					m.pill(zdr, func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
+					m.textButton(zdr, func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
 				}
 				for _, option := range openKodoProtocolOptions(plan) {
 					protocol := option
-					m.pill(protocol, func() bool { return plan.ResolvedProtocol() == protocol }, func() {
+					m.textButton(protocol, func() bool { return plan.ResolvedProtocol() == protocol }, func() {
 						m.setPlanProtocol(plan, protocol)
 					}).Label("Use the " + protocol + " protocol for " + id)
 				}
-				m.pill("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
+				m.textButton("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
 		}
@@ -573,7 +576,7 @@ func (m *Model) settingsAgentsPage() {
 					return nil
 				})
 			}).Label("ACP registry search").Style(s.Grow(1), s.MinWidth(0))
-		m.pill("Search", func() bool { return false }, func() {
+		m.textButton("Search", func() bool { return false }, func() {
 			m.act(func() error {
 				m.searchAgents()
 				return nil
@@ -588,7 +591,7 @@ func (m *Model) settingsAgentsPage() {
 		ui.TextInput(m.registry.customCMD).Placeholder("Command, for example my-agent").Label("Custom ACP agent command").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.customArg).Placeholder("Arguments, for example --stdio").Label("Custom ACP agent arguments").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.pill("Register agent", func() bool { return false }, func() {
+			m.textButton("Register agent", func() bool { return false }, func() {
 				m.act(func() error {
 					m.registerCustomAgent()
 					return nil
@@ -610,7 +613,7 @@ func (m *Model) agentRows() {
 	ui.Column().Style(s.Gap(4)).Children(func() {
 		for _, agent := range agents {
 			id := agent.ID
-			ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(agent.Title()).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 					if agent.Description != "" {
@@ -619,7 +622,7 @@ func (m *Model) agentRows() {
 				})
 				m.agentBadge(agent)
 				if agent.Source == "custom" {
-					m.pill("Remove", func() bool { return false }, func() { m.removeCustomAgent(id) }).Label("Remove the " + id + " agent")
+					m.textButton("Remove", func() bool { return false }, func() { m.removeCustomAgent(id) }).Label("Remove the " + id + " agent")
 				}
 			})
 		}
@@ -634,8 +637,7 @@ func (m *Model) agentBadge(agent daemonlink.ACPAgent) {
 		label = "Installed"
 		color = "statusSuccess"
 	}
-	ui.Text(label).Style(m.metaText(), s.Padding(2, 6), s.Radius(6), s.NoWrap(true),
-		s.Background(m.tok("bgElevated")), s.TextColor(m.tok(color)))
+	ui.Text(label).Style(m.metaText(), s.NoWrap(true), s.TextColor(m.tok(color)))
 }
 
 // registryResults lists the entries one ACP registry search returned.
@@ -646,7 +648,7 @@ func (m *Model) registryResults() {
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
 		for _, entry := range results {
-			ui.Row().Style(s.Padding(6, 8), s.Radius(8), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(entry.Title()).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 					summary := entry.ID
@@ -674,7 +676,7 @@ func (m *Model) settingsBackgroundPage() {
 				ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("With this on, closing the window hides it to the menu bar instead of quitting.")
 			})
-			m.pill("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
+			m.textButton("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
 				m.act(func() error {
 					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
 					return err

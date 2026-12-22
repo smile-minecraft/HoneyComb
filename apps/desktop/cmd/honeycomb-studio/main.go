@@ -32,8 +32,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
-// Version is the Studio build version.
-const Version = "0.1.0"
+// Version is the Studio build version. Release builds set it with -ldflags.
+var Version = "0.1.0"
 
 // Daemon socket discovery timeouts.
 const (
@@ -148,6 +148,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
 	link, demoReason := prepareDaemon(opts, dataDir)
+	config, notice := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
 
@@ -156,10 +157,11 @@ func newModel(opts options) (*studio.Model, error) {
 		Link:         link,
 		DemoReason:   demoReason,
 		Root:         opts.root,
-		ConfigPath:   opts.config,
+		ConfigPath:   config,
 		Standalone:   !opts.demo,
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
+		PickFolder:   pickProjectFolder,
 		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
 			return startDaemonAndWait(ctx, dataDir)
 		},
@@ -207,7 +209,62 @@ func newModel(opts options) (*studio.Model, error) {
 		_ = shell.Shutdown()
 		return nil, err
 	}
+	if notice != "" {
+		model.Notify(notice)
+	}
 	return model, nil
+}
+
+// configFileName is the file of the data directory that keeps the theme, the
+// layout and the other window settings.
+const configFileName = "studio.json"
+
+// configPath names the settings file of the window, and what the user has to
+// know about it. Rendering a frame and the demo workspace leave no traces
+// unless -config asks for a file. Settings that can not be read are set aside,
+// and a folder that takes no file leaves them in memory: neither may keep the
+// app shut.
+func configPath(opts options, dataDir string) (path, notice string) {
+	if opts.config != "" || opts.render != "" || opts.demo {
+		return opts.config, ""
+	}
+	path = filepath.Join(dataDir, configFileName)
+	if _, err := app.LoadConfig(path); err != nil {
+		aside := path + ".broken"
+		if renameErr := os.Rename(path, aside); renameErr != nil {
+			return "", fmt.Sprintf("Window settings are not kept: %v", errors.Join(err, renameErr))
+		}
+		notice = "The window settings could not be read and start over. The old ones are in " + aside
+	}
+	if err := tryWrite(dataDir); err != nil {
+		return "", fmt.Sprintf("Window settings are not kept: %v", err)
+	}
+	return path, notice
+}
+
+// tryWrite reports why a folder takes no new file.
+func tryWrite(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, ".honeycomb-studio-*.probe")
+	if err != nil {
+		return err
+	}
+	return errors.Join(probe.Close(), os.Remove(probe.Name()))
+}
+
+// pickProjectFolder opens the native folder dialog and returns the chosen
+// folder, or an empty path when the user cancels.
+func pickProjectFolder() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title: "Add a project", ButtonLabel: "Add Project", Message: "Choose the folder your agents should work in.",
+		Directory: true, CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
 }
 
 // prepareDaemon connects the window to a honeycombd, starting one when none
@@ -350,6 +407,8 @@ func openWindow(model *studio.Model, opts options) error {
 			MinWidth:        studio.MinWindowWidth,
 			MinHeight:       studio.MinWindowHeight,
 			BackgroundColor: background,
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  app.TitleBarHeight,
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})

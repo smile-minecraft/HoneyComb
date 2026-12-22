@@ -28,7 +28,7 @@ const DefaultTimeout = 5 * time.Second
 const maxResponseBytes = 16 << 20
 
 // ErrUnavailable reports that honeycombd could not be reached.
-var ErrUnavailable = errors.New("daemonlink: honeycombd is unavailable")
+var ErrUnavailable = errors.New("honeycombd does not answer")
 
 // RPCError is a JSON-RPC error answer.
 type RPCError struct {
@@ -36,8 +36,14 @@ type RPCError struct {
 	Message string `json:"message"`
 }
 
-// Error implements error.
-func (e *RPCError) Error() string { return fmt.Sprintf("honeycombd error %d: %s", e.Code, e.Message) }
+// Error implements error. The daemon words its answers for people, so the
+// message stands alone; the code is for the helpers below.
+func (e *RPCError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("honeycombd refused the request (%d)", e.Code)
+	}
+	return e.Message
+}
 
 // IsMethodNotFound reports whether err is a method-not-found answer, which an
 // older daemon gives for a read model it does not serve yet.
@@ -142,7 +148,7 @@ func (l *Link) roundTrip(ctx context.Context, method string, params any) (json.R
 	httpRequest.Header.Set("Content-Type", "application/json")
 	response, err := l.http.Do(httpRequest)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
@@ -174,7 +180,7 @@ func (l *Link) websocketDial(ctx context.Context, path string) (*websocket.Conn,
 	target := strings.Replace(l.base, "http://", "ws://", 1) + path
 	conn, _, err := websocket.Dial(ctx, target, &websocket.DialOptions{HTTPClient: l.stream})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	conn.SetReadLimit(maxResponseBytes)
 	return conn, nil

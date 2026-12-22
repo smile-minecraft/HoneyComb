@@ -10,6 +10,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 )
 
 // openPalette opens the command palette through the shell's Cmd+K binding.
@@ -62,7 +63,7 @@ func (m *Model) paletteView() {
 	})
 	ui.Dialog(m.paletteOpen, func(panel ui.Element) {
 		panel.Label("Command palette").Style(
-			s.Width(600), s.MaxWidth(s.Percent(92)), s.Padding(8), s.Gap(6), s.Radius(14),
+			s.Width(600), s.MaxWidth(s.Percent(92)), s.Padding(8, 0), s.Gap(6), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		)
 		ui.Watch(m.paletteQuery.Get, func(query, _ string) {
@@ -72,7 +73,7 @@ func (m *Model) paletteView() {
 			m.shell.Palette().SetQuery(query)
 			m.refresh()
 		})
-		field := ui.Box().Style(s.Width(s.Fill))
+		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 8))
 		field.Children(func() {
 			in := ui.TextInput(m.paletteQuery).Placeholder("Type a command, a session or a theme").OnSubmit(m.acceptPalette)
 			in.Label("Command query").Style(s.Width(s.Fill), s.FontSize(14))
@@ -105,7 +106,7 @@ func (m *Model) paletteView() {
 				cursor := shell.Palette().Cursor()
 				spots := m.spotWidgetMatches(m.paletteQuery.Peek())
 				if len(matches) == 0 && len(spots) == 0 {
-					ui.Text("No matching commands").Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
+					ui.Text("No matching commands").Style(m.metaText(), s.Padding(12, 16), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				for i, match := range matches {
@@ -118,7 +119,7 @@ func (m *Model) paletteView() {
 				}
 			})
 		})
-		ui.Row().Style(s.Padding(4, 8), s.Gap(14)).Children(func() {
+		ui.Row().Style(s.Padding(4, 16), s.Gap(14)).Children(func() {
 			for _, hint := range []string{"Up/Down to move", "Enter to run", "Esc to close"} {
 				ui.Text(hint).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
@@ -129,7 +130,7 @@ func (m *Model) paletteView() {
 // paletteRow draws one command row.
 func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	row := ui.Row().Label(command.Title).Style(
-		s.Height(34), s.Padding(0, 10), s.Gap(10), s.Radius(8), s.Cursor(s.CursorPointer),
+		s.Height(34), s.Padding(0, 16), s.Gap(10), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
 				return m.pal.Get().Active
@@ -137,7 +138,7 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 			return s.Transparent
 		}),
 	).OnClick(func() { m.acceptPaletteAt(index) })
-	m.hoverFill(row, 8)
+	m.hoverFill(row, 0)
 	row.Children(func() {
 		color := "textSecondary"
 		if active {
@@ -156,20 +157,20 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	})
 }
 
-// notificationsView draws the notification drawer the rail bell opens.
+// notificationsView draws the notification drawer the bell opens.
 func (m *Model) notificationsView() {
 	ui.Show(func() bool { return m.read().Notifications().IsOpen() }, func() {
 		ui.Column().Label("Notification center").Style(
-			s.Position(s.Absolute), s.Left(app.RailWidth+10), s.Bottom(14), s.Width(360), s.MaxHeight(460),
-			s.Padding(10), s.Gap(4), s.Radius(12),
+			s.Position(s.Absolute), s.Right(10), s.Top(app.TitleBarHeight+6), s.Width(360), s.MaxHeight(460),
+			s.Padding(10, 0, 6, 0), s.Gap(4), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
 		).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Padding(2, 4, 6, 4)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Padding(0, 10, 6, 14), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
 					return fmt.Sprintf("Notifications  %d unread", m.read().Notifications().Unread())
 				}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-				m.pill("Mark all read", func() bool { return false }, func() {
+				m.textButton("Mark all read", func() bool { return false }, func() {
 					m.act(func() error {
 						ack, err := m.shell.AcknowledgeAll()
 						if err == nil {
@@ -178,7 +179,7 @@ func (m *Model) notificationsView() {
 						return err
 					})
 				})
-				m.pill("Close", func() bool { return false }, func() {
+				m.textButton("Close", func() bool { return false }, func() {
 					m.act(func() error {
 						m.shell.CloseNotifications()
 						return nil
@@ -189,7 +190,7 @@ func (m *Model) notificationsView() {
 				ui.Dynamic(func() {
 					items := m.read().Notifications().Items()
 					if len(items) == 0 {
-						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10), s.TextColor(m.tok("textMuted")))
+						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10, 14), s.TextColor(m.tok("textMuted")))
 					}
 					for _, item := range items {
 						m.notificationRow(item)
@@ -210,7 +211,7 @@ func (m *Model) notificationRow(item app.Notification) {
 	case app.SeverityWarning:
 		severity = "accentHoney"
 	}
-	row := ui.Row().Label(item.Title).Style(s.Padding(8), s.Gap(10), s.Radius(8), s.Align(s.Start), s.Cursor(s.CursorPointer), s.Opacity(func() float32 {
+	row := ui.Row().Label(item.Title).Style(s.Padding(8, 14), s.Gap(10), s.Align(s.Start), s.Cursor(s.CursorPointer), s.Opacity(func() float32 {
 		if item.Read {
 			return 0.55
 		}
@@ -227,7 +228,7 @@ func (m *Model) notificationRow(item app.Notification) {
 			return err
 		})
 	})
-	m.hoverFill(row, 8)
+	m.hoverFill(row, 0)
 	row.Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Margin(5, 0, 0, 0), s.NoShrink(true), s.Background(m.tok(severity)))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -258,7 +259,7 @@ func (m *Model) markReadOnDaemon(ack app.AckResult) {
 }
 
 func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
-	ui.Column().Style(s.Padding(8), s.Gap(4), s.Radius(8), s.Background(m.tok("bgSurface"))).Children(func() {
+	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			stateColor := "textMuted"
@@ -277,7 +278,7 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 				for _, sf := range plugin.Contributes.Surfaces {
 					surfaceID := sf.ID
-					m.pill("Open "+sf.Title, func() bool { return false }, func() {
+					m.textButton("Open "+sf.Title, func() bool { return false }, func() {
 						m.act(func() error {
 							if _, err := m.shell.Deck().OpenSurface(surfaceID); err != nil {
 								return err
@@ -294,7 +295,7 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 
 func (m *Model) localPluginRow(plugin app.PluginView) {
 	id := plugin.ID
-	ui.Column().Style(s.Padding(8), s.Gap(4), s.Radius(8), s.Background(m.tok("bgSurface"))).Children(func() {
+	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			state := "DISABLED"
@@ -316,13 +317,13 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 			if plugin.Enabled {
 				label = "Disable"
 			}
-			m.pill(label, func() bool { return plugin.Enabled }, func() {
+			m.textButton(label, func() bool { return plugin.Enabled }, func() {
 				m.act(func() error {
 					return m.shell.Settings().SetPluginEnabled(id, !plugin.Enabled)
 				})
 			})
 			if plugin.Permissions.RequiresTrust && !plugin.Trusted {
-				m.pill("Trust", func() bool { return false }, func() {
+				m.textButton("Trust", func() bool { return false }, func() {
 					m.act(func() error {
 						return m.shell.Settings().TrustPlugin(id)
 					})
@@ -332,18 +333,31 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 	})
 }
 
+// themeKindLabel says what kind of theme an option is.
+func themeKindLabel(kind theme.Kind) string {
+	switch kind {
+	case theme.KindDark:
+		return "Dark"
+	case theme.KindHCDark:
+		return "High contrast dark"
+	case theme.KindHCLight:
+		return "High contrast light"
+	default:
+		return "Light"
+	}
+}
+
 // themeRow draws one theme option; a click hot switches the palette through
 // app.Shell.SelectTheme.
 func (m *Model) themeRow(option app.ThemeOption) {
 	id := option.ID
 	row := ui.Row().Label("Theme "+option.Name).Style(
-		s.Height(34), s.Padding(0, 10), s.Gap(10), s.Radius(8), s.Cursor(s.CursorPointer),
-		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
+		s.Height(32), s.Padding(0, settingsInset), s.Gap(10), s.Cursor(s.CursorPointer), s.Margin(0, -settingsInset),
+		s.Background(func() s.Color {
 			if option.Active {
-				return m.pal.Get().Honey
+				return m.pal.Get().Active
 			}
-			return m.pal.Get().Hairline
+			return s.Transparent
 		}),
 	).OnClick(func() {
 		m.act(func() error {
@@ -351,10 +365,10 @@ func (m *Model) themeRow(option app.ThemeOption) {
 			return err
 		})
 	})
-	m.hoverFill(row, 8)
+	m.hoverFill(row, 0)
 	row.Children(func() {
 		ui.Text(option.Name).Style(m.bodyText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-		ui.Text(strings.ToUpper(string(option.Kind))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Text(themeKindLabel(option.Kind)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		if option.Active {
 			ui.Text("Active").Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
 		}

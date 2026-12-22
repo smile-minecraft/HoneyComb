@@ -274,10 +274,7 @@ smoke_cmds = {
     "honeycombd": (["-version"], f"honeycombd {version}"),
     "hc": (["version"], f"hc {version} "),
     "honeycomb-desktop": (["--version"], f'"version": "{version}"'),
-    # honeycomb-studio still prints its source-defined const version until
-    # main.Version is a var; the packaged app receives the release version from
-    # MyGo packaging metadata.
-    "honeycomb-studio": (["-version"], "HoneyComb Studio"),
+    "honeycomb-studio": (["-version"], f"HoneyComb Studio {version}"),
     "honeycomb-mobile": (["-status"], f"honeycomb-mobile {version} "),
 }
 

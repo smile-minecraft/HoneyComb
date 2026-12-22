@@ -14,9 +14,11 @@ import (
 // roles the appearance settings hold.
 var fillBox = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 
-// View is the Studio window content: the rail, the sidebar, the stage and the
-// deck side by side, with the notification drawer, the settings panel and the
-// command palette above them.
+// View is the Studio window content. The title bar and the rail are the frame of
+// the window; the sidebar, the stage and the deck sit in it as one sheet. The
+// status card at the bottom left spans the rail and the sidebar, and the
+// notification drawer, the settings panel and the command palette open above
+// everything.
 func (m *Model) View() {
 	c := ui.Current()
 	m.post = c.Post
@@ -44,13 +46,22 @@ func (m *Model) View() {
 		m.act(func() error { return m.shell.ResizeWindow(float64(sz.Width), float64(sz.Height)) })
 	})
 	m.shortcuts()
-	ui.Box().Style(fillBox, s.Background(m.tok("bgCanvas")), s.TextColor(m.tok("textPrimary"))).Children(func() {
-		ui.Row().Style(fillBox, s.Align(s.Stretch)).Children(func() {
-			m.railView()
-			m.sidebarView()
-			m.stageView()
-			m.deckView()
+	ui.Box().Style(fillBox, s.Background(m.tok("bgRail")), s.TextColor(m.tok("textPrimary"))).Children(func() {
+		ui.Column().Style(fillBox).Children(func() {
+			m.titleBarView()
+			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
+				m.railView()
+				ui.Row().Style(
+					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
+					s.Radius(cornerPanel, 0, 0, 0), s.Background(m.tok("bgSidebar")),
+				).Children(func() {
+					m.sidebarView()
+					m.stageView()
+					m.deckView()
+				})
+			})
 		})
+		m.statusCardView()
 		m.notificationsView()
 		m.settingsView()
 		m.onboardingView()
@@ -144,14 +155,86 @@ func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
 		s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(9), s.Justify(s.Center),
 		s.Background(m.tok(bg)), s.BorderWidth(2), s.BorderColor(m.tok("bgRail")),
 	).Children(func() {
-		ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
+		ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Bold), s.NoWrap(true), s.TextColor(func() s.Color {
+			if pal := m.pal.Get(); !pal.Dark && fg == "textPrimary" {
+				// The dark text of a light theme does not read on the signal red.
+				return pal.Canvas
+			}
+			return m.pal.Get().Token(fg)
+		}))
 	})
 }
 
-// pill draws a small rounded text button.
-func (m *Model) pill(label string, active func() bool, onClick func()) ui.Element {
+// iconButton draws a square button with an icon and nothing else. Its label
+// names it in a tooltip and to assistive technology.
+func (m *Model) iconButton(icon, label string, active func() bool, onClick func()) ui.Element {
+	el := ui.Row().Label(label).Tooltip(label).Style(
+		s.Width(iconButtonSize), s.Height(iconButtonSize), s.NoShrink(true), s.Radius(cornerControl),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if active() {
+				return m.pal.Get().Active
+			}
+			return s.Transparent
+		}),
+	).OnClick(onClick)
+	m.hoverFill(el, cornerControl)
+	el.Children(func() {
+		svg := iconSVG(icon)
+		if svg == nil {
+			return
+		}
+		ui.Icon(svg).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.TextColor(func() s.Color {
+			if active() {
+				return m.pal.Get().Text
+			}
+			return m.pal.Get().TextSecondary
+		}))
+	})
+	return el
+}
+
+// chipFill is the ground of a small label. The colour of a label is in its
+// ground alone: a coloured word on its own tint does not read on a light theme.
+func (m *Model) chipFill(token string) func() s.Color {
+	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.24) }
+}
+
+// tab draws one choice of a row of choices: plain text, with a line under the
+// one that is open.
+func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element {
 	el := ui.Row().Label(label).Style(
-		s.Height(26), s.Padding(0, 10), s.Radius(7), s.Gap(6), s.Cursor(s.CursorPointer),
+		s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(onClick)
+	m.tabMark(el, active)
+	el.Children(func() {
+		ui.Text(label).Style(m.uiText(12, s.SingleLine(true)), s.TextColor(func() s.Color {
+			if active() {
+				return m.pal.Get().Text
+			}
+			return m.pal.Get().TextSecondary
+		}))
+	})
+	return el
+}
+
+// tabMark draws the line under an open tab, and a fainter one under the pointer.
+func (m *Model) tabMark(el ui.Element, active func() bool) {
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		line := ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}
+		switch {
+		case active():
+			p.Fill(line, m.pal.Peek().Honey, 0)
+		case p.Hovered():
+			p.Fill(line, m.pal.Peek().Border, 0)
+		}
+	})
+}
+
+// textButton draws a small button with a word on it.
+func (m *Model) textButton(label string, active func() bool, onClick func()) ui.Element {
+	el := ui.Row().Label(label).Style(
+		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active() {
 				return m.pal.Get().Active
@@ -166,7 +249,7 @@ func (m *Model) pill(label string, active func() bool, onClick func()) ui.Elemen
 			return m.pal.Get().Hairline
 		}),
 	).OnClick(onClick)
-	m.hoverFill(el, 7)
+	m.hoverFill(el, cornerControl)
 	el.Children(func() {
 		ui.Text(label).Style(s.FontSize(12), s.NoWrap(true), s.TextColor(func() s.Color {
 			if active() {

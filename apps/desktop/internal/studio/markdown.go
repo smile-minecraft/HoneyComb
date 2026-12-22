@@ -259,8 +259,8 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(m.tok("borderHairline")))
 	case mdQuote:
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Radius(6),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 0, 3), s.BorderColor(m.tok("accentHoney")),
+			s.Width(s.Fill), s.Padding(2, 12),
+			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
 			m.richMarkdownText(b.text, "textSecondary")
 		})
@@ -285,7 +285,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 		theme.Background = pal.Elevated
 		ui.Box().Style(
-			s.Width(s.Fill), s.Height(height), s.Radius(8), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.Height(height), s.Radius(cornerControl), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -305,8 +305,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 		})
 	case mdTable:
 		ui.Column().Style(
-			s.Width(s.Fill), s.Radius(8), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.Width(s.Fill), s.Overflow(s.Clip),
 		).Children(func() {
 			m.renderMarkdownTableRow(b.headers, true)
 			for _, row := range b.rows {

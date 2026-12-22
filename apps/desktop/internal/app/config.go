@@ -17,16 +17,24 @@ import (
 // rail is a fixed 64 px strip, the sidebar expands to 248 px or collapses to
 // nothing, and the deck may be dragged between its 420 px and 560 px bounds.
 const (
-	RailWidth           = 64
-	SidebarWidth        = 248
-	DeckMinWidth        = 420
-	DeckMaxWidth        = 560
+	// TitleBarHeight is the strip across the top of the window that holds the
+	// window controls, the name of the workspace and the notification bell.
+	TitleBarHeight = 36
+	RailWidth      = 64
+	SidebarWidth   = 248
+	DeckMinWidth   = 420
+	DeckMaxWidth   = 560
+	// StageMinWidth is what the stage needs to stay readable. In a window too
+	// narrow for every pane, the sidebar gives way to an open deck.
+	StageMinWidth       = 420
 	LayoutDefaultWidth  = 1440
 	LayoutDefaultHeight = 900
 	LayoutMinWidth      = 960
 	LayoutMinHeight     = 640
 	UsageDrawerHeight   = 320
-	UsageHandleHeight   = 44
+	// UsageHandleHeight is the status card at the bottom left of the window
+	// while the usage drawer above it is closed.
+	UsageHandleHeight = 52
 )
 
 // configVersion is the schema version written into persisted settings.

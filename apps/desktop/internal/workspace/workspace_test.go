@@ -311,3 +311,29 @@ func TestPullRequestsUseTheLocalGHAndDegradeWithoutIt(t *testing.T) {
 		t.Fatalf("ExecRunner without gh on PATH error = %v", err)
 	}
 }
+
+func TestScanNamesTheBranch(t *testing.T) {
+	root := gitRepo(t)
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("checkout", "--quiet", "-b", "feat/roses")
+	tree, err := Scan(t.Context(), root, ScanOptions{})
+	if err != nil || tree.Branch != "feat/roses" {
+		t.Errorf("branch = %q, %v", tree.Branch, err)
+	}
+	git("checkout", "--quiet", "--detach")
+	if got, want := GitBranch(t.Context(), root), git("rev-parse", "--short", "HEAD"); got != want {
+		t.Errorf("detached HEAD = %q, want %q", got, want)
+	}
+	if got := GitBranch(t.Context(), t.TempDir()); got != "" {
+		t.Errorf("a plain folder has branch %q", got)
+	}
+}

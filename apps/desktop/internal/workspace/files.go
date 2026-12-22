@@ -55,6 +55,9 @@ type Tree struct {
 	Entries   []deck.FileEntry
 	Truncated bool
 	Git       bool
+	// Branch is the checked out branch, or the short commit of a detached
+	// HEAD. It is empty outside a git worktree and before the first commit.
+	Branch string
 }
 
 // Scan walks root into deck file entries, directories before files, and
@@ -79,6 +82,9 @@ func Scan(ctx context.Context, root string, opts ScanOptions) (Tree, error) {
 	}
 	status, git := GitStatus(ctx, abs)
 	tree := Tree{Root: abs, Git: git}
+	if git {
+		tree.Branch = GitBranch(ctx, abs)
+	}
 	stop := errors.New("stop")
 	walkErr := filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -163,6 +169,19 @@ func GitStatus(ctx context.Context, root string) (map[string]deck.FileStatus, bo
 		status[path] = statusFor(code)
 	}
 	return status, true
+}
+
+// GitBranch names what HEAD of a worktree points at: a branch, or the short
+// commit of a detached HEAD.
+func GitBranch(ctx context.Context, root string) string {
+	if out, err := runGit(ctx, root, "symbolic-ref", "--short", "--quiet", "HEAD"); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	out, err := runGit(ctx, root, "rev-parse", "--short", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // skippedPath reports whether a slash path lies in a directory scans skip.

@@ -128,7 +128,8 @@ func FormatDuration(ms int64) string {
 	}
 }
 
-// FormatClock renders the wall-clock portion of a transcript timestamp.
+// FormatClock renders the wall-clock portion of a transcript timestamp, in the
+// zone of the timestamp.
 func FormatClock(ts time.Time) string {
 	if ts.IsZero() {
 		return ""
@@ -230,12 +231,27 @@ func isWideRune(r rune) bool {
 	return false
 }
 
-// runeAdvance approximates the advance width of r at fontSize.
+// runeAdvance approximates the advance width of r at fontSize, on the generous
+// side. The letters of a proportional typeface differ by a factor of three, so
+// one average cuts a word of capitals short and leaves a gap after a narrow one.
 func runeAdvance(r rune, fontSize float64) float64 {
-	if isWideRune(r) {
-		return charAdvance(fontSize) * 2
+	advance := charAdvance(fontSize)
+	switch {
+	case isWideRune(r):
+		return advance * 2
+	case strings.ContainsRune(" iljI.,:;'|!", r):
+		return advance * 0.55
+	case strings.ContainsRune("frt()[]/-", r):
+		return advance * 0.75
+	case strings.ContainsRune("mwMW@%", r):
+		return advance * 1.65
+	case r >= 'A' && r <= 'Z':
+		return advance * 1.35
+	case r == 's' || r == 'c' || r == 'z':
+		return advance * 0.95
+	default:
+		return advance * 1.08
 	}
-	return charAdvance(fontSize)
 }
 
 // textWidth estimates the rendered width of value at fontSize, honouring the
@@ -335,4 +351,40 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// wrapTextWidth breaks text into at most maxLines lines that fit maxWidth at
+// fontSize, between words where it can and inside a word, or between CJK
+// characters, where it must. What does not fit ends in three dots.
+func wrapTextWidth(text string, maxWidth, fontSize float64, maxLines int) []string {
+	rest := strings.Join(strings.Fields(text), " ")
+	var lines []string
+	for rest != "" && len(lines) < maxLines-1 && textWidth(rest, fontSize) > maxWidth {
+		used, end, space := 0.0, 0, 0
+		for i, r := range rest {
+			used += runeAdvance(r, fontSize)
+			if used > maxWidth {
+				break
+			}
+			end = i + len(string(r))
+			if r == ' ' || isWideRune(r) {
+				space = end
+			}
+		}
+		if end < len(rest) && rest[end] == ' ' {
+			space = end
+		}
+		if space > 0 {
+			end = space
+		}
+		if end == 0 {
+			return lines
+		}
+		lines = append(lines, strings.TrimSpace(rest[:end]))
+		rest = strings.TrimSpace(rest[end:])
+	}
+	if last := truncateTextWidth(rest, maxWidth, fontSize); last != "" {
+		lines = append(lines, last)
+	}
+	return lines
 }

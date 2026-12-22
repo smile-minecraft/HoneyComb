@@ -321,6 +321,10 @@ func (c *Controller) Select(id string) ([]NavigationEvent, error) {
 	return []NavigationEvent{c.navigationEvent(row)}, nil
 }
 
+// Deselect clears the selection of the active mode: what is on screen is not a
+// row yet, as a conversation nobody wrote in.
+func (c *Controller) Deselect() { delete(c.selection, c.mode) }
+
 // UpdateSessionUnread replaces the unread count of one main agent session.
 func (c *Controller) UpdateSessionUnread(id string, unread int64) error {
 	if unread < 0 {

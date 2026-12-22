@@ -151,7 +151,7 @@ func TestHexCardPopoverOwnsThePressesOverIt(t *testing.T) {
 		t.Error("a press inside the popover reaches the map under it")
 	}
 	if model.stageOverlayPress(2, 2) {
-		t.Error("a press on the view switcher was swallowed by the popover")
+		t.Error("a press on the header was swallowed by the popover")
 	}
 	if _, still := model.Shell().Stage().HexMap().Card(); !still {
 		t.Error("routing a press over the popover closed the hex card")

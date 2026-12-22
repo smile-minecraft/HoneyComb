@@ -192,16 +192,16 @@ func (m *Model) ccswitchSection() {
 	ui.TextInput(m.registry.ccswitchDir).Placeholder("CC Switch data folder (absolute path)").
 		Label("CC Switch data folder").Style(s.MinWidth(0))
 	ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-		m.pill("Inspect CC Switch", func() bool { return false }, func() {
+		m.textButton("Inspect CC Switch", func() bool { return false }, func() {
 			m.act(func() error {
 				m.inspectCCSwitch()
 				return nil
 			})
 		}).Label("Inspect the CC Switch data folder")
-		m.pill("Store secrets", func() bool { return m.registry.ccswitchSecrets.Get() }, func() {
+		m.textButton("Store secrets", func() bool { return m.registry.ccswitchSecrets.Get() }, func() {
 			m.registry.ccswitchSecrets.Set(!m.registry.ccswitchSecrets.Peek())
 		}).Label("Toggle storing CC Switch secrets during an import")
-		m.pill("Import direct keys", func() bool { return false }, func() {
+		m.textButton("Import direct keys", func() bool { return false }, func() {
 			m.act(func() error {
 				m.importCCSwitch()
 				return nil

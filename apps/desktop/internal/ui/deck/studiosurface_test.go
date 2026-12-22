@@ -254,9 +254,6 @@ func TestStudioTabStripKeepsEveryTabClearOfItsControls(t *testing.T) {
 	if !ok {
 		t.Fatalf("the strip has no open-a-surface control (texts %q)", tt.Texts())
 	}
-	if hide, ok := tt.Find("Hide deck"); !ok || hide.X < plus.X {
-		t.Fatalf("the hide control = %+v, %v, want it after the open-a-surface control at %.1f", hide, ok, plus.X)
-	}
 	for _, tab := range d.Tabs() {
 		rect, ok := tt.Find(tab.Title)
 		if !ok {

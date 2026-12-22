@@ -288,7 +288,7 @@ func Notifications(items []Notification) []app.Notification {
 		}
 		out = append(out, app.Notification{
 			ID: item.ID, ProjectID: item.ProjectID, ChannelID: item.ChannelID, Domain: item.Domain,
-			Title: item.Title, Body: item.Body, Severity: severity, CreatedAt: item.CreatedAt,
+			Title: item.Title, Body: item.Body, Severity: severity, CreatedAt: item.CreatedAt.Local(),
 		})
 	}
 	return out
@@ -307,9 +307,10 @@ func Messages(messages []SessionMessage) []stage.BotMessage {
 func Message(message SessionMessage) stage.BotMessage {
 	badge := stage.BadgeBot
 	author := strings.TrimSpace(message.Author)
+	fromUser := message.Role == "user"
 	switch message.Role {
 	case "user":
-		badge = stage.BadgeApp
+		badge = ""
 		if author == "" {
 			author = "You"
 		}
@@ -321,7 +322,7 @@ func Message(message SessionMessage) stage.BotMessage {
 	}
 	return stage.BotMessage{
 		ID: message.ID, SessionID: message.SessionID, TurnID: message.ID, Author: author,
-		Badge: badge, Timestamp: message.CreatedAt, Text: message.Text,
+		Badge: badge, FromUser: fromUser, Timestamp: message.CreatedAt.Local(), Text: message.Text,
 	}
 }
 

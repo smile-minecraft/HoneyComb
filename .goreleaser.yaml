@@ -166,8 +166,6 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      # The packaged Studio .app gets its version from MyGo; this flag takes
-      # effect for the raw CLI once main.Version is a var instead of a const.
       - -s -w -X main.Version={{ .Version }}
     goos:
       - darwin

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,8 +109,10 @@ type Shell struct {
 	daemonConnected bool
 	imported        []ImportedTheme
 	sessions        []sidebar.Session
-	bots            []sidebar.BotDM
-	livePlugins     []protocol.PluginManifest
+	// conversationID is the conversation that was open last.
+	conversationID string
+	bots           []sidebar.BotDM
+	livePlugins    []protocol.PluginManifest
 }
 
 // NewShell assembles the four column Studio shell.
@@ -339,10 +342,10 @@ func (s *Shell) Layout() Layout {
 	width := s.cfg.Layout.WindowWidth
 	height := s.cfg.Layout.WindowHeight
 	sidebarWidth := s.sidebar.Width()
-	deckWidth := float64(s.deck.Width())
-	if s.deck.Collapsed() {
-		deckWidth = 0
+	if !s.SidebarVisible() {
+		sidebarWidth = 0
 	}
+	deckWidth := s.openDeckWidth()
 	stageWidth := width - RailWidth - sidebarWidth - deckWidth
 	if stageWidth < 0 {
 		stageWidth = 0
@@ -362,25 +365,50 @@ func (s *Shell) Layout() Layout {
 	}
 }
 
+// openDeckWidth is the width the deck takes, which is none while it is closed.
+func (s *Shell) openDeckWidth() float64 {
+	if s.deck.Collapsed() {
+		return 0
+	}
+	room := s.cfg.Layout.WindowWidth - RailWidth - StageMinWidth
+	return min(float64(s.deck.Width()), max(room, deck.MinWidth))
+}
+
+// SidebarVisible reports whether the sidebar is on screen: the user has not
+// collapsed it, and it leaves enough room for the stage beside an open deck.
+func (s *Shell) SidebarVisible() bool {
+	if s.sidebar.Collapsed() {
+		return false
+	}
+	deckWidth := s.openDeckWidth()
+	return deckWidth == 0 || s.cfg.Layout.WindowWidth-RailWidth-s.sidebar.Width()-deckWidth >= StageMinWidth
+}
+
 // Bounds resolves the rectangle of every pane.
 func (s *Shell) Bounds() Bounds {
 	layout := s.Layout()
-	height := layout.WindowHeight
-	usageY := height - layout.UsageHeight
-	if usageY < 0 {
-		usageY = 0
-	}
-	railRect := stage.Rect{X: 0, Y: 0, Width: layout.RailWidth, Height: height}
-	sidebarRect := stage.Rect{X: layout.RailWidth, Y: 0, Width: layout.SidebarWidth, Height: height}
-	stageRect := stage.Rect{X: layout.RailWidth + layout.SidebarWidth, Y: 0, Width: layout.StageWidth, Height: height}
-	deckRect := stage.Rect{X: stageRect.X + stageRect.Width, Y: 0, Width: layout.DeckWidth, Height: height}
+	top := float64(TitleBarHeight)
+	height := max(0, layout.WindowHeight-top)
+	usageY := max(top, layout.WindowHeight-layout.UsageHeight)
+	railRect := stage.Rect{X: 0, Y: top, Width: layout.RailWidth, Height: height}
+	sidebarRect := stage.Rect{X: layout.RailWidth, Y: top, Width: layout.SidebarWidth, Height: height}
+	stageRect := stage.Rect{X: layout.RailWidth + layout.SidebarWidth, Y: top, Width: layout.StageWidth, Height: height}
+	deckRect := stage.Rect{X: stageRect.X + stageRect.Width, Y: top, Width: layout.DeckWidth, Height: height}
 	usageRect := stage.Rect{X: layout.RailWidth, Y: usageY, Width: layout.SidebarWidth, Height: layout.UsageHeight}
 	return Bounds{Rail: railRect, Sidebar: sidebarRect, Stage: stageRect, Deck: deckRect, Usage: usageRect}
 }
 
-// ToggleSidebar collapses or expands the sidebar and persists the layout.
+// ToggleSidebar collapses or expands the sidebar and persists the layout. A
+// sidebar that gave way to the deck comes back by closing the deck.
 func (s *Shell) ToggleSidebar() (bool, error) {
-	s.sidebar.ToggleCollapse()
+	if s.SidebarVisible() {
+		s.sidebar.SetCollapsed(true)
+	} else {
+		s.sidebar.SetCollapsed(false)
+		if !s.SidebarVisible() {
+			s.deck.SetCollapsed(true)
+		}
+	}
 	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.persist(); err != nil {
 		return s.sidebar.Collapsed(), err
@@ -569,7 +597,30 @@ func (s *Shell) SelectChannel(id string) ([]sidebar.NavigationEvent, error) {
 			return events, err
 		}
 	}
+	if len(events) == 0 {
+		// The row was selected already, but the stage may have moved on.
+		return nil, s.showSelection()
+	}
 	return events, nil
+}
+
+// showSelection shows the view of the selected sidebar row on the stage.
+func (s *Shell) showSelection() error {
+	id := s.sidebar.SelectedID()
+	if view, ok := stageViewForChannel(id); ok {
+		return s.stage.SetView(view)
+	}
+	if slices.ContainsFunc(s.sessions, func(x sidebar.Session) bool { return x.ID == id }) ||
+		slices.ContainsFunc(s.bots, func(x sidebar.BotDM) bool { return x.ID == id }) {
+		return s.stage.SetView(stage.ViewConversation)
+	}
+	return nil
+}
+
+// StartConversation shows an empty conversation that has no sidebar row yet.
+func (s *Shell) StartConversation() error {
+	s.sidebar.Deselect()
+	return s.SetStageView(stage.ViewConversation)
 }
 
 // applyNavigationToStage translates one sidebar navigation event into the
@@ -579,7 +630,46 @@ func (s *Shell) applyNavigationToStage(event sidebar.NavigationEvent) error {
 	if !ok {
 		return nil
 	}
+	if event.Kind != sidebar.NavigationSelectChannel {
+		s.conversationID = s.sidebar.SelectedID()
+	}
 	return s.stage.SetView(view)
+}
+
+// followStage selects the sidebar row of the view the stage shows, so the
+// sidebar names what is on screen however the view was reached. The
+// conversation view returns to the conversation that was open last.
+func (s *Shell) followStage() error {
+	if s.sidebar.Mode() != rail.ModeProject {
+		return nil
+	}
+	target := ""
+	switch s.stage.View() {
+	case stage.ViewHexMap:
+		target = sidebar.ChannelHexMapID
+	case stage.ViewKanban:
+		target = sidebar.ChannelTaskBoardID
+	case stage.ViewConversation:
+		if s.sidebar.SelectedID() == "" {
+			return nil
+		}
+		for _, session := range s.sessions {
+			if session.ID == s.sidebar.SelectedID() {
+				return nil
+			}
+			if target == "" || session.ID == s.conversationID {
+				target = session.ID
+			}
+		}
+		if target == "" {
+			s.sidebar.Deselect()
+		}
+	}
+	if target == "" || target == s.sidebar.SelectedID() {
+		return nil
+	}
+	_, err := s.sidebar.Select(target)
+	return err
 }
 
 // stageViewForNavigation maps a sidebar navigation event onto the stage view
@@ -611,6 +701,9 @@ func stageViewForChannel(channelID string) (stage.View, bool) {
 // SetStageView switches the stage primary view and persists the choice.
 func (s *Shell) SetStageView(view stage.View) error {
 	if err := s.stage.SetView(view); err != nil {
+		return err
+	}
+	if err := s.followStage(); err != nil {
 		return err
 	}
 	return s.persist()
@@ -648,6 +741,9 @@ func (s *Shell) LocateInHexMap(workID string) (stage.Outcome, error) {
 
 // applyStageOutcome wires a stage outcome into the deck.
 func (s *Shell) applyStageOutcome(outcome stage.Outcome) error {
+	if err := s.followStage(); err != nil {
+		return err
+	}
 	if outcome.Action != stage.ActionOpenDeck {
 		return nil
 	}

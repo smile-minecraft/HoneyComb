@@ -17,6 +17,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/pluginui"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -25,18 +26,28 @@ import (
 const (
 	conversationStreamPadding = 18
 	conversationStreamSide    = 24
-	conversationStreamGap     = 14
+	conversationStreamGap     = 16
+	// conversationAvatar and the gap beside it make the gutter every entry
+	// keeps free, so names, text, steps and cards share one left edge.
+	conversationAvatar    = 36
+	conversationAvatarGap = 12
+	conversationGutter    = conversationAvatar + conversationAvatarGap
+	// conversationStepIcon and the gap beside it line the steps of a work
+	// group up under its title.
+	conversationStepIcon      = 14
+	conversationStepGap       = 8
 	conversationComposerInset = 16
-	conversationComposerBar   = 12
-	conversationComposerField = 36
-	conversationComposerSend  = 74
+	conversationComposerField = 46
+	// conversationComposerLines is how far the composer grows before it
+	// scrolls.
+	conversationComposerLines = 8
 	// conversationComposerHeight is the whole composer bar, which is what a
 	// line the stage footer shows has to clear while the conversation view is
 	// native.
-	conversationComposerHeight = conversationComposerBar*2 + conversationComposerField
+	conversationComposerHeight = conversationComposerInset + conversationComposerField
 	// conversationStatusInset is how far the stage footer line sits above the
 	// composer, so an error never paints over the field the user is typing in.
-	conversationStatusInset = conversationComposerHeight + conversationComposerBar
+	conversationStatusInset = conversationComposerHeight + 12
 )
 
 // genuiStudioActor names the desktop window in every action it raises. The
@@ -239,15 +250,18 @@ func (st *conversationStreamState) hasCard(artifactID string) bool {
 }
 
 // conversationStreamView renders the stage conversation as native MyGo widgets:
-// the scrolling transcript above a fixed composer field. It is laid out below
-// the canvas view switcher, over the canvas rectangle, so the switcher keeps
-// its pointer targets while the stream content is a real widget tree.
+// the scrolling transcript above the composer. It is laid out below the stage
+// header, over the canvas rectangle.
 func (m *Model) conversationStreamView() {
 	ui.Column().Label("Conversation").Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0),
-		s.Top(stage.SwitcherHeight), s.Bottom(0),
+		s.Top(stage.HeaderHeight), s.Bottom(0),
 	).Children(func() {
 		m.conversationScrollView()
+		m.sessionRunView()
+		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
+			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
+				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		m.conversationComposerView()
 	})
 }
@@ -335,9 +349,7 @@ func (m *Model) conversationStreamContent() {
 			s.Gap(conversationStreamGap),
 		).Children(func() {
 			if len(entries) == 0 {
-				ui.Text("No messages in this session").Style(
-					m.uiText(13, s.SingleLine(false), s.TextColor(m.tok("textMuted"))),
-				)
+				m.emptyConversationView()
 				return
 			}
 			for _, entry := range entries {
@@ -345,6 +357,17 @@ func (m *Model) conversationStreamContent() {
 			}
 		})
 		m.stream.bindContent(content)
+	})
+}
+
+// emptyConversationView opens a conversation nobody wrote in yet: what it is
+// and what to do with it, right above the composer that does it.
+func (m *Model) emptyConversationView() {
+	icon, title := m.stageTitle()
+	ui.Column().Style(s.Gap(6), s.Padding(0, 0, 6, 0), s.MaxWidth(560)).Children(func() {
+		ui.Row().Children(func() { m.iconView(icon, 32, "accentHoney") })
+		ui.Text(title).Style(m.uiText(22, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.emptyConversationText()).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 	})
 }
 
@@ -464,38 +487,44 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 	})
 }
 
-// conversationMessageView renders one bot message: the author line with the
-// author badge, and the body as Markdown in the active theme.
+// conversationMessageView renders one message: the avatar in the gutter, and
+// beside it the author line above the body as Markdown in the active theme.
 func (m *Model) conversationMessageView(message stage.BotMessage) {
-	ui.Column().Label("Message "+message.ID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			avatar := string(message.Avatar)
-			if avatar == "" {
-				avatar = string(stage.TokenAvatarBot)
-			}
-			ui.Box().Style(s.Width(24), s.Height(24), s.Radius(7), s.Background(m.tok(avatar))).Children(func() {
-				ui.Text(genuiInitial(message.Author)).Style(
-					m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("bgCanvas"))),
-				)
-			})
-			ui.Text(message.Author).Style(
-				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
+	ui.Row().Label("Message "+message.ID).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
+		// Agents and bots have a colour of their own; the user has none.
+		fill, ink := "bgElevated", "textPrimary"
+		if message.Badge != "" {
+			fill, ink = firstToken(string(message.Avatar), string(stage.TokenAvatarBot)), "bgCanvas"
+		}
+		ui.Row().Style(
+			s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(conversationAvatar/2),
+			s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok(fill)),
+		).Children(func() {
+			ui.Text(genuiInitial(message.Author)).Style(
+				m.uiText(14, s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(m.tok(ink))),
 			)
-			if message.Badge != "" {
-				token := "accentBot"
-				if message.Badge == stage.BadgeApp {
-					token = "signalHoney"
-				}
-				m.conversationChip(string(message.Badge), token)
-			}
-			ui.Text(stage.FormatClock(message.Timestamp)).Style(
-				m.metaText(), s.TextColor(m.tok("textMuted")),
-			)
-			if message.Streaming {
-				m.conversationChip("Streaming", "statusSuccess")
-			}
 		})
-		m.markdownColumn(message.Text, 6)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(18), s.Gap(7), s.Align(s.Center)).Children(func() {
+				ui.Text(message.Author).Style(
+					m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
+				)
+				if message.Badge != "" {
+					token := "accentBot"
+					if message.Badge == stage.BadgeApp {
+						token = "accentHoney"
+					}
+					m.conversationChip(string(message.Badge), token)
+				}
+				ui.Text(stage.FormatClock(message.Timestamp)).Style(
+					m.metaText(), s.TextColor(m.tok("textMuted")),
+				)
+				if message.Streaming {
+					m.conversationChip("Streaming", "statusSuccess")
+				}
+			})
+			m.markdownColumn(message.Text, 6)
+		})
 	})
 }
 
@@ -505,10 +534,9 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	groupID := group.ID
 	statusToken := conversationGroupToken(group.Status)
-	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
 		capsule := ui.Row().Label(stage.CapsuleLabel(group)).Style(
-			s.Width(s.Fill), s.Height(30), s.Padding(0, 12), s.Gap(8), s.Radius(15), s.Align(s.Center),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
 			m.act(func() error {
@@ -516,26 +544,27 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 				return nil
 			})
 		})
-		m.hoverFill(capsule, 15)
 		capsule.Children(func() {
+			chevron := "chevron-right"
+			if !group.Collapsed {
+				chevron = "chevron-down"
+			}
+			m.iconView(chevron, conversationStepIcon, "textMuted")
 			ui.Text(stage.CapsuleLabel(group)).Style(
 				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(statusToken))),
 			)
 			if group.Title != "" && group.Title != stage.CapsuleLabel(group) {
-				ui.Text(group.Title).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(group.Title).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			}
-			chevron := ">"
-			if !group.Collapsed {
-				chevron = "v"
-			}
-			ui.Text(chevron).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		if group.Collapsed {
 			return
 		}
 		for _, step := range group.Steps {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(0, 12), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok(conversationStepToken(step.Status))))
+			ui.Row().Style(s.Width(s.Fill), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
+				ui.Row().Style(s.Width(conversationStepIcon), s.NoShrink(true), s.Justify(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok(conversationStepToken(step.Status))))
+				})
 				ui.Text(step.Label).Style(
 					m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
 				)
@@ -564,8 +593,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 		meta += " / " + model
 	}
 	ui.Column().Label("Subagent result "+result.Title).Style(
-		s.Width(s.Fill), s.Padding(10), s.Gap(3), s.Radius(8), s.Margin(0, 0, 0, 14),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.Padding(6, 0, 2, conversationStepIcon+conversationStepGap), s.Gap(3),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(result.Title).Style(
@@ -576,14 +604,16 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 				ui.Text(stage.FormatDuration(result.DurationMs)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 		})
-		ui.Text(meta).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			if result.Verdict != "" {
+				m.conversationChip(string(result.Verdict), conversationVerdictToken(result.Verdict))
+			}
+			ui.Text(meta).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+		})
 		if result.Summary != "" {
 			ui.Text(result.Summary).Style(
 				m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
 			)
-		}
-		if result.Verdict != "" {
-			m.conversationChip(string(result.Verdict), conversationVerdictToken(result.Verdict))
 		}
 	})
 }
@@ -600,16 +630,23 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 	if title == "" {
 		title = entry.ArtifactID
 	}
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
+		m.conversationArtifactCard(entry, title, artifact, held)
+	})
+}
+
+// conversationArtifactCard is the card itself.
+func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title string, artifact protocol.UIArtifact, held bool) {
 	ui.Column().Label("GenUI card "+entry.ArtifactID).Style(
-		s.Width(s.Fill), s.Padding(12), s.Gap(10), s.Radius(10),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Grow(1), s.MinWidth(0), s.Padding(14), s.Gap(10), s.Radius(cornerControl),
+		s.Background(m.tok("bgSurface")),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(
 				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					s.TextColor(m.tok("textPrimary"))),
 			)
-			m.conversationChip(fmt.Sprintf("Rev %d", entry.Revision), "textMuted")
+			ui.Text(fmt.Sprintf("Rev %d", entry.Revision)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		if !held {
 			ui.Text("The host no longer serves this card.").Style(
@@ -636,17 +673,17 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 // revision.
 func (m *Model) conversationChip(label, token string) {
 	ui.Row().Label(label).Style(
-		s.Height(18), s.Padding(0, 6), s.Radius(9), s.Justify(s.Center), s.Align(s.Center),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok(token)),
+		s.Height(16), s.Padding(0, 5), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+		s.Background(m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(
-			m.uiText(10, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok(token))),
+			m.uiText(10, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
 		)
 	})
 }
 
 // conversationComposerView is the fixed native composer at the bottom of the
-// stream. It is a real ui.TextInput in normal flow, which is what gives the
+// stream. It is a real ui.TextArea in normal flow, which is what gives the
 // field IME support for Traditional Chinese composition: the field keeps its
 // own editing state, and only the submitted text ever reaches the stage.
 //
@@ -665,6 +702,9 @@ func (m *Model) conversationComposerView() {
 		m.refresh()
 	})
 	submit := func() {
+		if strings.TrimSpace(draft.Peek()) == "" {
+			return
+		}
 		m.act(func() error {
 			outcome, err := m.shell.KeyStage(stage.KeyEnter)
 			m.echoSent(outcome)
@@ -673,19 +713,46 @@ func (m *Model) conversationComposerView() {
 		draft.Set("")
 	}
 	ui.Row().Label("Conversation composer").Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Padding(conversationComposerBar, conversationComposerInset),
-		s.Gap(8), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
 	).Children(func() {
-		ui.TextInput(draft).Placeholder("Message").OnSubmit(submit).Label("Message composer").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(conversationComposerField),
-		)
-		m.pill("Send", func() bool { return false }, func() {
-			if strings.TrimSpace(draft.Peek()) == "" {
-				return
-			}
-			submit()
-		}).Label("Send message")
+		ui.Row().Style(
+			s.Width(s.Fill), s.Padding(6, 6, 6, 14), s.Gap(8), s.Radius(cornerControl), s.Align(s.End),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		).Children(func() {
+			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)
+			area.OnTextKey(func(key ui.TextKey) bool {
+				// Enter sends and Shift+Enter starts a line. While an input
+				// method composes, Enter belongs to it.
+				if key.Key != ui.KeyEnter || key.Mods&ui.Shift != 0 || area.Composing() {
+					return false
+				}
+				submit()
+				return true
+			})
+			area.Label("Message composer").Style(
+				m.uiText(14), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Padding(6, 0), s.TextColor(m.tok("textPrimary")),
+			)
+			send := m.iconButton("send", "Send message", func() bool { return strings.TrimSpace(draft.Get()) != "" }, submit)
+			send.Style(s.Background(func() s.Color {
+				if strings.TrimSpace(draft.Get()) != "" {
+					return m.pal.Get().Honey.Alpha(0.22)
+				}
+				return s.Transparent
+			}))
+		})
 	})
+}
+
+// composerPlaceholder says where a message goes.
+func (m *Model) composerPlaceholder() string {
+	if m.shell.Sidebar().SelectedID() == "" {
+		return "Describe what you want changed"
+	}
+	if m.shell.Rail().Mode() == rail.ModeProject {
+		return "Send a message"
+	}
+	_, title := m.stageTitle()
+	return "Message " + sessionTitle(title)
 }
 
 // genuiCard returns the rendered view of one inline artifact, rebuilding it

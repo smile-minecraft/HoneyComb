@@ -204,7 +204,7 @@ func (p *Palette) UITheme() *ui.Theme {
 	t.Success = p.Success
 	t.Selection = p.Honey.Alpha(0.28)
 	t.Focus = p.Honey
-	t.Radius = 8
+	t.Radius = cornerControl
 	themed := t.WithAccent(p.Honey)
 	return themed
 }

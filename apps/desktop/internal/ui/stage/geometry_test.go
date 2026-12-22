@@ -36,8 +36,8 @@ func TestTruncateTextWidthFitsItsSlot(t *testing.T) {
 		{name: "spaces only", text: "   ", maxWidth: 120, wantText: ""},
 		{name: "trimmed", text: "  Open  ", maxWidth: 120, wantText: "Open"},
 		{name: "fits", text: "Open", maxWidth: 120, wantText: "Open"},
-		{name: "cuts latin", text: "Rebuild the responsive lane layout", maxWidth: 80, wantText: "Rebuild t..."},
-		{name: "cuts cjk", text: "修復看板破圖問題並確保文字裁切正確", maxWidth: 80, wantText: "修復看板..."},
+		{name: "cuts latin", text: "Rebuild the responsive lane layout", maxWidth: 80, wantText: "Rebuild the..."},
+		{name: "cuts cjk", text: "修復看板破圖問題並確保文字裁切正確", maxWidth: 80, wantText: "修復看板破..."},
 		{name: "no width", text: "Open", maxWidth: 0, wantText: ""},
 		{name: "narrower than the ellipsis", text: "Open", maxWidth: 8, wantText: ""},
 	}

@@ -1,0 +1,272 @@
+package studio
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
+)
+
+// Geometry of the window frame.
+const (
+	// Round corners belong to what stands on its own. A row, a tab or a bar
+	// that runs the width of its column is flat: a rounded box stretched that
+	// far reads as a long pill.
+
+	// cornerControl rounds a button, a field and a small block of content.
+	cornerControl = 5
+	// cornerPanel rounds what floats above the window, and the corner where
+	// the sheet meets the title bar and the rail.
+	cornerPanel = 8
+	// tabHeight is the hit area of one tab of a row of tabs.
+	tabHeight = 28
+	// iconButtonSize is the hit area of a header button.
+	iconButtonSize = 32
+	// stageTitleMinWidth is the stage width below which the header keeps only
+	// the icon of a view that has tabs, so the tabs fit beside the buttons.
+	stageTitleMinWidth = 560
+)
+
+func never() bool { return false }
+
+// titleBarView is the strip across the top of the window: it moves the window,
+// names the workspace and holds the notification bell. The window controls of
+// the system sit in it as well, so everything keeps clear of them.
+func (m *Model) titleBarView() {
+	controls := m.ctx.TitleBar()
+	ui.Row().Label("Title bar").DragWindow().Style(
+		s.Width(s.Fill), s.Height(app.TitleBarHeight), s.NoShrink(true), s.Align(s.Center),
+	).Children(func() {
+		ui.Row().Style(fillBox, s.Position(s.Absolute), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Text(func() string { return m.sidebarTitle() }).Style(
+				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
+			if m.mode == ModeDemo {
+				reason := "Demo mode"
+				if detail := m.ModeDetail(); detail != "" {
+					reason += ": " + detail
+				}
+				ui.Text("Demo").Label(reason).Tooltip(reason).Style(
+					m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+					s.Background(m.tok("bgActive")), s.TextColor(m.tok("accentHoney")),
+				)
+			}
+		})
+		ui.Spacer()
+		ui.Row().Style(s.Dynamic(func() s.Attr { return s.Padding(0, controls.Get().Right+12, 0, 0) })).Children(func() {
+			m.bellButton()
+		})
+	})
+}
+
+// bellButton opens the notification center. It carries the unread count, or
+// the quiet dot of a finding the daemon addressed at the notifications.
+func (m *Model) bellButton() {
+	ui.Dynamic(func() {
+		shell := m.read()
+		button := m.iconButton("bell", "Notifications", func() bool { return m.read().Notifications().IsOpen() }, func() {
+			m.clickRail(rail.KindNotificationBell, "")
+		})
+		button.Style(s.Height(app.TitleBarHeight - 8))
+		button.Children(func() {
+			for _, slot := range shell.Rail().Slots(0) {
+				if slot.Kind == rail.KindNotificationBell && slot.Badge.Visible {
+					m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
+						Style(s.Position(s.Absolute), s.Right(-3), s.Top(-1), s.MinWidth(15), s.Height(15), s.Padding(0, 3), s.BorderWidth(0))
+				}
+			}
+			if m.notificationsHintDot() {
+				m.hintDot("Notifications hint").Style(s.Position(s.Absolute), s.Left(4), s.Top(4))
+			}
+		})
+	})
+}
+
+// clickRail runs a click on one of the rail entries, wherever it is drawn.
+func (m *Model) clickRail(kind rail.Kind, id string) {
+	m.act(func() error {
+		actions, err := m.shell.ClickRail(kind, id)
+		if err != nil {
+			return err
+		}
+		m.runRailActions(actions)
+		return nil
+	})
+}
+
+// searchButton opens the command palette, which also finds sessions.
+func (m *Model) searchButton() {
+	shortcut := "Ctrl K"
+	if m.shell.Platform() == app.PlatformMacOS {
+		shortcut = "Cmd K"
+	}
+	button := ui.Row().Label("Command palette  "+shortcut).Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(m.openPalette)
+	m.hoverFill(button, 0)
+	button.Children(func() {
+		m.iconView("search", 16, "textMuted")
+		ui.Text("Search or jump to").Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(shortcut).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+	})
+}
+
+// stageHeaderView names what the stage shows and holds the buttons that belong
+// to it.
+func (m *Model) stageHeaderView() {
+	ui.Row().Label("Stage header").Style(
+		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(stage.HeaderHeight),
+		s.Padding(0, 10, 0, 16), s.Gap(8), s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.Show(func() bool { return !m.read().SidebarVisible() }, func() {
+			m.iconButton("panel-left", "Show sidebar", never, func() {
+				m.act(func() error {
+					_, err := m.shell.ToggleSidebar()
+					return err
+				})
+			}).Style(s.Margin(0, 0, 0, -8))
+		})
+		ui.Dynamic(func() {
+			icon, title := m.stageTitle()
+			m.iconView(icon, 18, "textMuted")
+			shell := m.read()
+			hexMap := shell.Stage().View() == stage.ViewHexMap
+			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
+				ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+			}
+			if hexMap {
+				m.hexLensTabs()
+			}
+		})
+		ui.Spacer()
+		m.stageInspectPill()
+		m.intellectStageButtons()
+		m.iconButton("panel-right", "Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
+			m.act(func() error {
+				_, err := m.shell.ToggleDeck()
+				return err
+			})
+		})
+	})
+}
+
+// stageTitle is the icon and the name of what the stage shows.
+func (m *Model) stageTitle() (icon, title string) {
+	shell := m.read()
+	switch shell.Stage().View() {
+	case stage.ViewHexMap:
+		return sidebar.IconHexMap, "Hex Map"
+	case stage.ViewKanban:
+		return sidebar.IconKanban, "Task Board"
+	}
+	selected := shell.Sidebar().SelectedID()
+	for _, session := range shell.Sessions() {
+		if session.ID == selected {
+			return sidebar.IconSession, session.Title
+		}
+	}
+	for _, bot := range shell.Bots() {
+		if bot.ID == selected {
+			return sidebar.IconBot, bot.Title
+		}
+	}
+	return sidebar.IconSession, "New session"
+}
+
+// statusCardView is the bar at the bottom left of the window: what the agents
+// have used, the branch they work on, and the settings. It grows upwards into
+// the usage drawer.
+func (m *Model) statusCardView() {
+	ui.Column().Label("Usage drawer").Style(
+		s.Position(s.Absolute), s.Left(0), s.Bottom(0),
+		s.Width(func() s.Length {
+			width := float32(m.read().Layout().SidebarWidth)
+			return s.Px(app.RailWidth + width)
+		}),
+		s.Height(func() s.Length {
+			if m.usageOpen() {
+				return s.Px(app.UsageDrawerHeight)
+			}
+			return s.Px(app.UsageHandleHeight)
+		}),
+		s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
+		s.BorderWidth(1, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		ui.ScrollView().Hidden(func() bool { return !m.usageOpen() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
+			ui.Dynamic(func() {
+				if !m.usageOpen() {
+					return
+				}
+				for _, section := range m.read().Usage().Sections() {
+					m.usageSection(section)
+				}
+			})
+		})
+		ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
+			s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
+		ui.Row().Style(
+			s.Height(app.UsageHandleHeight-1), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(0, 15, 0, 0), s.Gap(8),
+		).Children(func() {
+			ui.Show(func() bool { return m.read().SidebarVisible() }, m.usageBar)
+			m.iconButton("settings", "Settings", func() bool { return m.read().SettingsOpen() }, func() {
+				m.clickRail(rail.KindSettings, "")
+			})
+		})
+		// The usage hint is an ambient tier 0 marker over the handle, so the
+		// card keeps its height while a finding is visible.
+		m.intellectUsageHintView()
+	})
+}
+
+// usageOpen reports whether the drawer shows its rows. Without the sidebar
+// there is no room for them.
+func (m *Model) usageOpen() bool {
+	shell := m.read()
+	return shell.Usage().Expanded() && shell.SidebarVisible()
+}
+
+// usageBar is the part of the card that opens the drawer: the branch, and how
+// full the context is.
+func (m *Model) usageBar() {
+	bar := ui.Column().Label("Toggle usage drawer").Style(
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 0, 0, sidebarInset), s.Gap(5),
+		s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(func() {
+		m.act(func() error {
+			_, err := m.shell.ToggleUsage()
+			return err
+		})
+	})
+	m.hoverFill(bar, 0)
+	bar.Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			m.iconView("git-branch", 13, "textMuted")
+			ui.Text(func() string {
+				if branch := m.read().Usage().Bar().Branch; branch != "" {
+					return branch
+				}
+				if branch := m.ws.tree.Branch; branch != "" {
+					return branch
+				}
+				return "No branch"
+			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+		})
+		// Without a report there is nothing to measure, and an empty bar would
+		// read as an empty context.
+		ui.Show(func() bool { return m.read().Usage().Bar().HasContext }, func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				m.meterTrack(func() usage.Meter {
+					b := m.read().Usage().Bar()
+					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
+				}, 72)
+				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+				ui.Text("context").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			})
+		})
+
+	})
+}

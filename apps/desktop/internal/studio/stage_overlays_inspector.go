@@ -32,7 +32,7 @@ func (m *Model) stageInspectPill() {
 			return
 		}
 		workID := card.Item.ID
-		m.pill("Inspect", func() bool { return m.inspectorWorkID.Get() == workID }, func() {
+		m.iconButton("inspect", "Inspect", func() bool { return m.inspectorWorkID.Get() == workID }, func() {
 			m.openInspector(workID)
 		})
 	})
@@ -52,7 +52,7 @@ func (m *Model) inspectorOpenWorkID() string {
 }
 
 // inspectorRect returns the placement of the Inspector drawer in canvas
-// coordinates: a right hand drawer of the stage below the view switcher, and
+// coordinates: a right hand drawer of the stage below its header, and
 // whether the Inspector is open on a card the board still holds.
 func (m *Model) inspectorRect() (stage.Rect, bool) {
 	workID := m.inspectorOpenWorkID()
@@ -64,7 +64,7 @@ func (m *Model) inspectorRect() (stage.Rect, bool) {
 	}
 	canvas := m.stageCanvasBounds()
 	width := math.Min(inspectorWidth, canvas.Width-2*overlayMargin)
-	top := canvas.Y + overlayMargin + float64(stage.SwitcherHeight)
+	top := canvas.Y + overlayMargin + float64(stage.HeaderHeight)
 	height := canvas.Y + canvas.Height - overlayMargin - top
 	if width <= 0 || height <= 0 {
 		return stage.Rect{}, false
@@ -121,13 +121,13 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 	ui.Column().Label("Work inspector").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
-		s.Padding(12), s.Gap(8), s.Radius(12), s.Overflow(s.Clip),
+		s.Padding(12), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
 	).Children(func() {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			ui.Text(item.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary"))))
-			m.pill("Close", func() bool { return false }, m.clearInspector).Label("Close inspector")
+			m.textButton("Close", func() bool { return false }, m.clearInspector).Label("Close inspector")
 		})
 		ui.Text(inspectorMetaLine(item)).Style(m.metaText(), s.NoWrap(true), s.TextColor(m.tok("textMuted")))
 		ui.ScrollView().Label("Inspector body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {

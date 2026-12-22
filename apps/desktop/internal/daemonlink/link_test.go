@@ -311,3 +311,17 @@ func TestPTYProtocolAgainstAFakeGateway(t *testing.T) {
 		t.Fatal("a zero-column resize was accepted")
 	}
 }
+
+func TestOnlyAgentsCarryABadge(t *testing.T) {
+	sent := time.Date(2026, 12, 22, 10, 5, 0, 0, time.UTC)
+	mine := daemonlink.Message(daemonlink.SessionMessage{ID: "1", Role: "user", Text: "hi", CreatedAt: sent})
+	if mine.Badge != "" || !mine.FromUser || mine.Author != "You" {
+		t.Errorf("message of the user = %+v", mine)
+	}
+	if mine.Timestamp.Location() != time.Local || !mine.Timestamp.Equal(sent) {
+		t.Errorf("timestamp = %v, want it in the local zone", mine.Timestamp)
+	}
+	if reply := daemonlink.Message(daemonlink.SessionMessage{ID: "2", Role: "agent", Author: "OpenCode"}); reply.Badge == "" || reply.FromUser {
+		t.Errorf("message of the agent = %+v", reply)
+	}
+}

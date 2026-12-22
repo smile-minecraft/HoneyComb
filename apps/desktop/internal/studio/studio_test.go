@@ -70,8 +70,8 @@ func TestInitialRenderShowsTheFourColumns(t *testing.T) {
 	}
 	for _, column := range []string{"Project rail", "Sidebar", "Stage", "Workspace deck"} {
 		box, ok := tt.Find(column)
-		if !ok || box.W <= 0 || box.H < DefaultWindowHeight-1 {
-			t.Errorf("column %q box = %+v, want a full-height column", column, box)
+		if !ok || box.W <= 0 || box.H < DefaultWindowHeight-app.TitleBarHeight-1 {
+			t.Errorf("column %q box = %+v, want a column from the title bar down", column, box)
 		}
 	}
 	rail, _ := tt.Find("Project rail")
@@ -83,7 +83,7 @@ func TestInitialRenderShowsTheFourColumns(t *testing.T) {
 	}
 }
 
-func TestStageViewsSwitchFromTheSidebarAndTheSwitcher(t *testing.T) {
+func TestStageViewsSwitchFromTheSidebarAndTheKeys(t *testing.T) {
 	model, tt := newTestWindow(t)
 	click(t, tt, "Task Board")
 	if got := model.Shell().Stage().View(); got != stage.ViewKanban {
@@ -96,16 +96,17 @@ func TestStageViewsSwitchFromTheSidebarAndTheSwitcher(t *testing.T) {
 	if !tt.HasText("Message composer") {
 		t.Error("conversation view shows no native composer")
 	}
-	// The switcher tabs are painted on the canvas; the first one is the hex map.
-	bounds := model.Shell().Stage().Bounds()
-	tt.ClickAt(stagePoint(t, model, tt, stage.Point{X: bounds.X + 12 + 66, Y: bounds.Y + 22}))
+	click(t, tt, "Hex Map")
 	if got := model.Shell().Stage().View(); got != stage.ViewHexMap {
-		t.Fatalf("after switcher click view = %q, want hex map", got)
+		t.Fatalf("after Hex Map view = %q, want hex map", got)
 	}
 	if tt.HasText("Message composer") {
 		t.Error("composer stays on the hex map")
 	}
 	// The focused stage takes the view digits through the shell keymap.
+	if err := tt.Focus("Stage"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Key(0, ui.Key3)
 	if got := model.Shell().Stage().View(); got != stage.ViewConversation {
 		t.Fatalf("after key 3 view = %q, want conversation", got)
@@ -293,7 +294,7 @@ func TestDeckTabsFilesAndDiff(t *testing.T) {
 	if model.Shell().Deck().Active() != deck.TabTerminal {
 		t.Error("surface menu did not open the terminal tab")
 	}
-	click(t, tt, "Hide deck")
+	click(t, tt, "Deck")
 	if !model.Shell().Deck().Collapsed() {
 		t.Fatal("deck did not collapse")
 	}

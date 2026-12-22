@@ -42,6 +42,7 @@ const (
 	FontSizeBody   = 13.0
 	FontSizeMeta   = 11.0
 	FontSizeButton = 12.0
+	FontSizeAvatar = 10.0
 )
 
 // DrawCommand is one declarative, token-styled drawing primitive. Views never

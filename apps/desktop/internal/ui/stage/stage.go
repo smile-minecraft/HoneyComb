@@ -13,7 +13,6 @@ package stage
 import (
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -54,20 +53,6 @@ func viewIndex(v View) int {
 		}
 	}
 	return -1
-}
-
-// viewLabel returns the switcher label of a stage view.
-func viewLabel(v View) string {
-	switch v {
-	case ViewHexMap:
-		return "Hex Map"
-	case ViewKanban:
-		return "Kanban"
-	case ViewConversation:
-		return "Conversation"
-	default:
-		return string(v)
-	}
 }
 
 // ErrUnknownView is returned when a caller names a view outside the three
@@ -162,20 +147,10 @@ func buttonAt(buttons []Button, p Point) (Button, bool) {
 	return Button{}, false
 }
 
-// Switcher chrome metrics.
-const (
-	switcherHeight   = 44.0
-	switcherPadding  = 12.0
-	switcherTabWidth = 132.0
-	switcherTabGap   = 8.0
-	switcherTabHigh  = 30.0
-)
-
-// SwitcherHeight is the height of the view switcher bar at the top of the
-// canvas. A host that renders the active view as native widgets lays them out
-// below this bar, over the same canvas rectangle, so the switcher keeps its
-// pointer targets.
-const SwitcherHeight = switcherHeight
+// HeaderHeight is the strip at the top of the canvas the views leave free. The
+// host lays its own header out there: the name of what the stage shows and the
+// buttons that belong to it.
+const HeaderHeight = 48.0
 
 // Controller owns the three primary stage views, keeps them sized to one
 // canvas, and routes every interaction to the active view.
@@ -223,13 +198,13 @@ func (c *Controller) SetBounds(bounds Rect) {
 	c.conversation.SetBounds(body)
 }
 
-// bodyBounds returns the canvas area below the view switcher bar.
+// bodyBounds returns the canvas area below the header.
 func (c *Controller) bodyBounds() Rect {
-	height := c.bounds.Height - switcherHeight
+	height := c.bounds.Height - HeaderHeight
 	if height < 0 {
 		height = 0
 	}
-	return Rect{X: c.bounds.X, Y: c.bounds.Y + switcherHeight, Width: c.bounds.Width, Height: height}
+	return Rect{X: c.bounds.X, Y: c.bounds.Y + HeaderHeight, Width: c.bounds.Width, Height: height}
 }
 
 // SetView switches the active view, rejecting unknown view names.
@@ -271,32 +246,6 @@ func (c *Controller) CloseUIArtifact(artifactID string) bool {
 	return c.conversation.CloseUIArtifact(artifactID)
 }
 
-// switcherTabRect returns the rectangle of the switcher tab at index. Tabs keep
-// their design width on wide canvases and shrink together, down to zero, so the
-// switcher never paints past the right edge of a narrow canvas.
-func (c *Controller) switcherTabRect(index int) Rect {
-	tabs := float64(len(stageViews))
-	gaps := switcherTabGap * (tabs - 1)
-	available := c.bounds.Width - 2*switcherPadding - gaps
-	if available < 0 {
-		available = 0
-	}
-	width := math.Min(switcherTabWidth, available/tabs)
-	x := c.bounds.X + switcherPadding + float64(index)*(width+switcherTabGap)
-	y := c.bounds.Y + (switcherHeight-switcherTabHigh)/2
-	return Rect{X: x, Y: y, Width: width, Height: switcherTabHigh}
-}
-
-// switcherViewAt returns the view whose switcher tab contains p.
-func (c *Controller) switcherViewAt(p Point) (View, bool) {
-	for i, view := range stageViews {
-		if c.switcherTabRect(i).Contains(p) {
-			return view, true
-		}
-	}
-	return "", false
-}
-
 // switchView activates view and reports whether the active view changed.
 func (c *Controller) switchView(view View) Outcome {
 	changed := c.view != view
@@ -304,12 +253,8 @@ func (c *Controller) switchView(view View) Outcome {
 	return Outcome{Handled: true, Changed: changed, Action: ActionSwitchView, View: view}
 }
 
-// Click routes a canvas click to the view switcher or the active view, and
-// resolves the cross-view locate action raised by the board.
+// Click routes a canvas click to the active view, and resolves the cross-view locate action raised by the board.
 func (c *Controller) Click(p Point) Outcome {
-	if view, ok := c.switcherViewAt(p); ok {
-		return c.switchView(view)
-	}
 	var out Outcome
 	switch c.view {
 	case ViewHexMap:
@@ -326,7 +271,7 @@ func (c *Controller) Click(p Point) Outcome {
 	return out
 }
 
-// Key routes a key press to the view switcher or the active view. The digits
+// Key routes a key press to the active view. The digits
 // 1, 2, and 3 jump straight to a view and tab cycles through them.
 func (c *Controller) Key(key string) Outcome {
 	switch key {
@@ -373,13 +318,9 @@ func (c *Controller) LocateInHexMap(workID string) Outcome {
 }
 
 // Render emits the declarative draw commands of the active view, prefixed by
-// the canvas background and the three-tab view switcher.
+// the canvas background.
 func (c *Controller) Render(timeMs int64) []DrawCommand {
-	commands := make([]DrawCommand, 0, 8)
-	if c.bounds.Width > 0 && c.bounds.Height > 0 {
-		commands = append(commands, roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground))
-	}
-	commands = append(commands, c.switcherCommands()...)
+	commands := c.RenderCanvas()
 	switch c.view {
 	case ViewHexMap:
 		commands = append(commands, c.hexMap.Render(timeMs)...)
@@ -391,51 +332,12 @@ func (c *Controller) Render(timeMs int64) []DrawCommand {
 	return commands
 }
 
-// RenderChrome emits the canvas background and the view switcher without any
-// view content. A host that renders the conversation stream as native widgets
-// paints this instead of Render, so the switcher keeps working over the native
-// stream without the canvas painting a second copy of the transcript behind it.
-func (c *Controller) RenderChrome() []DrawCommand {
-	commands := make([]DrawCommand, 0, 8)
-	if c.bounds.Width > 0 && c.bounds.Height > 0 {
-		commands = append(commands, roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground))
+// RenderCanvas emits the canvas background alone. A host that renders the
+// conversation stream as native widgets paints this instead of Render, so the
+// canvas never paints a second copy of the transcript behind it.
+func (c *Controller) RenderCanvas() []DrawCommand {
+	if c.bounds.Width <= 0 || c.bounds.Height <= 0 {
+		return nil
 	}
-	return append(commands, c.switcherCommands()...)
-}
-
-// ClickChrome routes a canvas press to the view switcher alone. A press that
-// misses every tab is unhandled, so the native content over the canvas keeps
-// its own pointer targets.
-func (c *Controller) ClickChrome(p Point) Outcome {
-	if view, ok := c.switcherViewAt(p); ok {
-		return c.switchView(view)
-	}
-	return Outcome{}
-}
-
-// switcherCommands builds the commands of the view switcher tabs.
-func (c *Controller) switcherCommands() []DrawCommand {
-	commands := make([]DrawCommand, 0, len(stageViews)*2)
-	for i, view := range stageViews {
-		rect := c.switcherTabRect(i)
-		fill := TokenSurface
-		textToken := TokenTextMuted
-		if view == c.view {
-			fill = TokenActive
-			textToken = TokenTextPrimary
-		}
-		commands = append(commands,
-			roundRectCmd("stage.view.tab", rect, 8, fill, 1, TokenHairline, 1, LayerChrome),
-			textCmd(
-				"stage.view.tab.label",
-				truncateTextWidth(viewLabel(view), math.Max(0, rect.Width-12), FontSizeButton),
-				rect,
-				textToken,
-				FontSizeButton,
-				AlignCenter,
-				LayerChrome,
-			),
-		)
-	}
-	return finalizeStageCommands(commands)
+	return []DrawCommand{roundRectCmd("stage.canvas", c.bounds, 0, TokenCanvas, 1, TokenNone, 0, LayerBackground)}
 }

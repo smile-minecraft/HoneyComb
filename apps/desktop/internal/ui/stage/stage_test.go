@@ -2,8 +2,6 @@ package stage
 
 import (
 	"errors"
-	"fmt"
-	"math"
 	"strings"
 	"testing"
 
@@ -66,11 +64,6 @@ func TestViewValuesAndLabels(t *testing.T) {
 		if !view.IsValid() {
 			t.Fatalf("view %q must be valid", view)
 		}
-		label := viewLabel(view)
-		assertASCII(t, "view label", label)
-		if strings.TrimSpace(label) == "" {
-			t.Fatalf("view %q needs a switcher label", view)
-		}
 	}
 	views[0] = View("mutated")
 	if ViewValues()[0] != ViewHexMap {
@@ -106,18 +99,6 @@ func TestControllerViewSwitching(t *testing.T) {
 		t.Fatalf("view = %q, want conversation", ctrl.View())
 	}
 
-	// Clicking a switcher tab activates its view.
-	out := ctrl.Click(ctrl.switcherTabRect(1).Center())
-	if !out.Handled || !out.Changed || out.Action != ActionSwitchView || out.View != ViewKanban {
-		t.Fatalf("tab click outcome = %+v, want switch_view kanban", out)
-	}
-	if ctrl.View() != ViewKanban {
-		t.Fatalf("view after tab click = %q, want kanban", ctrl.View())
-	}
-	if again := ctrl.Click(ctrl.switcherTabRect(1).Center()); !again.Handled || again.Changed || again.View != ViewKanban {
-		t.Fatalf("clicking the active tab = %+v, want a handled no-op", again)
-	}
-
 	// Digits jump straight to views and tab cycles through them.
 	if out := ctrl.Key("1"); out.Action != ActionSwitchView || out.View != ViewHexMap || !out.Changed {
 		t.Fatalf("key 1 outcome = %+v, want hex_map", out)
@@ -150,6 +131,9 @@ func TestControllerCrossViewLocateFromBoard(t *testing.T) {
 		t.Fatalf("SetView error = %v", err)
 	}
 
+	if !ctrl.Kanban().ToggleCard("task-c") {
+		t.Fatal("task-c is not on the board")
+	}
 	var locate Button
 	found := false
 	for _, column := range ctrl.Kanban().Columns() {
@@ -275,8 +259,8 @@ func TestControllerSetBoundsResizesViews(t *testing.T) {
 		t.Fatalf("bounds = %+v, want the resized canvas", ctrl.Bounds())
 	}
 	body := ctrl.bodyBounds()
-	if body.Y != switcherHeight || body.Height != 220-switcherHeight {
-		t.Fatalf("body bounds = %+v, want the area below the switcher", body)
+	if body.Y != HeaderHeight || body.Height != 220-HeaderHeight {
+		t.Fatalf("body bounds = %+v, want the area below the header", body)
 	}
 	narrow := ctrl.HexMap().Layout()
 	if narrow.Radius >= wide.Radius {
@@ -305,9 +289,9 @@ func TestControllerRenderUsesTokensForEveryView(t *testing.T) {
 		view     View
 		wantTags []string
 	}{
-		{view: ViewHexMap, wantTags: []string{"stage.canvas", "stage.view.tab", "hex.tile.done", "hex.tile.in_progress", "conversation.none"}},
-		{view: ViewKanban, wantTags: []string{"stage.canvas", "stage.view.tab", "kanban.column", "kanban.card"}},
-		{view: ViewConversation, wantTags: []string{"stage.canvas", "stage.view.tab", "conversation.composer.bar", "conversation.composer.fill"}},
+		{view: ViewHexMap, wantTags: []string{"stage.canvas", "hex.tile.done", "hex.tile.in_progress", "conversation.none"}},
+		{view: ViewKanban, wantTags: []string{"stage.canvas", "kanban.column", "kanban.card"}},
+		{view: ViewConversation, wantTags: []string{"stage.canvas", "conversation.composer.bar", "conversation.composer.fill"}},
 	}
 	for _, test := range tests {
 		t.Run(string(test.view), func(t *testing.T) {
@@ -323,9 +307,6 @@ func TestControllerRenderUsesTokensForEveryView(t *testing.T) {
 			}
 			if tags["stage.canvas"] != 1 {
 				t.Fatalf("canvas background rendered %d times, want 1", tags["stage.canvas"])
-			}
-			if tags["stage.view.tab"] != 3 || tags["stage.view.tab.label"] != 3 {
-				t.Fatalf("switcher rendered %d tabs with %d labels, want 3", tags["stage.view.tab"], tags["stage.view.tab.label"])
 			}
 			for _, want := range test.wantTags {
 				if strings.HasSuffix(want, ".none") {
@@ -346,70 +327,28 @@ func TestControllerRenderUsesTokensForEveryView(t *testing.T) {
 					t.Fatalf("tag %q must render in view %q", want, test.view)
 				}
 			}
-
-			tabs := commandsWithTag(commands, "stage.view.tab")
-			for i, tab := range tabs {
-				wantFill := TokenSurface
-				if ViewValues()[i] == test.view {
-					wantFill = TokenActive
-				}
-				if tab.Fill != wantFill {
-					t.Fatalf("tab %d fill = %q, want %q", i, tab.Fill, wantFill)
-				}
-			}
-			labels := commandsWithTag(commands, "stage.view.tab.label")
-			wantLabels := []string{"Hex Map", "Kanban", "Conversation"}
-			for i, label := range labels {
-				if label.Text != wantLabels[i] {
-					t.Fatalf("tab label %d = %q, want %q", i, label.Text, wantLabels[i])
-				}
-			}
 		})
 	}
 }
 
-func TestControllerSwitcherKeepsInsideNarrowCanvas(t *testing.T) {
-	views := ViewValues()
-	tests := []struct {
-		name   string
-		bounds Rect
-	}{
-		{name: "narrow", bounds: Rect{Width: 300, Height: 420}},
-		{name: "standard", bounds: Rect{Width: 680, Height: 640}},
-		{name: "wide", bounds: Rect{Width: 1440, Height: 900}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			ctrl := NewController(test.bounds)
-			previousRight := math.Inf(-1)
-			for i := range views {
-				rect := ctrl.switcherTabRect(i)
-				if rect.Width <= 0 || rect.Height <= 0 {
-					t.Fatalf("tab %d rect = %+v, want a positive extent", i, rect)
-				}
-				assertRectInside(t, fmt.Sprintf("tab %d", i), rect, ctrl.Bounds())
-				if rect.X < previousRight {
-					t.Fatalf("tab %d starts at %v, overlapping the previous tab ending at %v", i, rect.X, previousRight)
-				}
-				previousRight = rect.Right()
-				view, ok := ctrl.switcherViewAt(rect.Center())
-				if !ok || view != views[i] {
-					t.Fatalf("switcherViewAt(tab %d center) = %q, %v, want %q", i, view, ok, views[i])
+// The header belongs to the host, so no view may draw or react there.
+func TestViewsLeaveTheHeaderFree(t *testing.T) {
+	for _, view := range ViewValues() {
+		t.Run(string(view), func(t *testing.T) {
+			ctrl := NewController(Rect{X: 40, Y: 30, Width: 900, Height: 640})
+			ctrl.ApplyHexMapSnapshot(testHexSnapshot())
+			ctrl.ApplyWorkItems(testWorkItems())
+			if err := ctrl.SetView(view); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range ctrl.Render(0) {
+				if command.Kind == DrawRoundRect && command.Tag != "stage.canvas" && command.Rect.Y < 30+HeaderHeight {
+					t.Errorf("%s starts at %v, inside the header", command.Tag, command.Rect.Y)
 				}
 			}
-			commands := ctrl.Render(0)
-			assertCommandsUseTokens(t, commands)
-			assertCommandGeometry(t, commands, ctrl.Bounds())
-			labels := commandsWithTag(commands, "stage.view.tab.label")
-			if len(labels) != len(views) {
-				t.Fatalf("rendered %d tab labels, want %d", len(labels), len(views))
-			}
-			for i, label := range labels {
-				if measured := textWidth(label.Text, label.FontSize); measured > label.Rect.Width+kanbanGeometryEpsilon {
-					t.Fatalf("tab label %q measures %v, wider than its slot %v", label.Text, measured, label.Rect.Width)
-				}
-				if !strings.HasPrefix(viewLabel(views[i]), strings.TrimSuffix(label.Text, "...")) {
-					t.Fatalf("tab label %q is not a prefix of %q", label.Text, viewLabel(views[i]))
+			for x := 45.0; x < 940; x += 25 {
+				if out := ctrl.Click(Point{X: x, Y: 30 + HeaderHeight/2}); out.Changed {
+					t.Fatalf("a click in the header at %v did %+v", x, out)
 				}
 			}
 		})

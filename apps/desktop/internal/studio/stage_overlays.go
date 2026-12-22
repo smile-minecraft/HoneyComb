@@ -200,7 +200,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 	ui.Column().Label("Hex card popover").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
-		s.Padding(10), s.Gap(6), s.Radius(10), s.Overflow(s.Clip),
+		s.Padding(10), s.Gap(6), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
 	).Children(func() {
@@ -234,7 +234,7 @@ func (m *Model) popoverRow(label, value string) {
 // outcome, so both routes land in one place.
 func (m *Model) popoverAction(action stage.Button) {
 	panel := action.Panel
-	m.pill(action.Label, func() bool { return false }, func() {
+	m.textButton(action.Label, func() bool { return false }, func() {
 		m.openStageCardPanel(panel)
 	}).Label("Open " + action.Label)
 }
@@ -297,8 +297,7 @@ func (m *Model) seedDemoSurface(workID string, kind protocol.UISurfaceKind) {
 // lands repaints the block on the frame that follows.
 func (m *Model) genuiSurfaceCard(artifact protocol.UIArtifact, density genuiDensity) {
 	ui.Column().Label(artifact.Title+" GenUI").Style(
-		s.Padding(8), s.Gap(6), s.Radius(8),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Padding(8, 0, 0, 0), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Row().Style(s.Gap(6)).Children(func() {
 			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary")))

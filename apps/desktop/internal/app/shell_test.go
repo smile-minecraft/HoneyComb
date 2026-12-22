@@ -242,6 +242,9 @@ func TestKanbanLocateInHexMapJumpsBackToHive(t *testing.T) {
 	if err := shell.SetStageView(stage.ViewKanban); err != nil {
 		t.Fatalf("SetStageView failed: %v", err)
 	}
+	if !shell.Stage().Kanban().ToggleCard("task-b") {
+		t.Fatal("task-b is not on the board")
+	}
 	var button stage.Button
 	found := false
 	for _, column := range shell.Stage().Kanban().Columns() {

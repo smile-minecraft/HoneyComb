@@ -26,7 +26,7 @@ const stageFrameRate = 30
 //
 // The conversation view is the exception: its stream is a native MyGo widget
 // tree laid over the same canvas rectangle, so the canvas keeps painting the
-// background and the view switcher and nothing else.
+// background and nothing else.
 func (m *Model) stageView() {
 	// The composer is the text input of the stage: every keystroke cools the
 	// Intellect down, so no suggestion and no automatic follow interrupts a
@@ -56,35 +56,20 @@ func (m *Model) stageView() {
 	}).OnKey(func(k ui.KeyEvent) bool {
 		return m.stageKey(k)
 	}).Children(func() {
-		ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Right(12), s.Gap(8)).Children(func() {
-			m.pill("Command palette  Cmd K", func() bool { return false }, m.openPalette)
-			m.stageInspectPill()
-			m.pill("Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
-				m.act(func() error {
-					_, err := m.shell.ToggleDeck()
-					return err
-				})
-			})
-			m.intellectStagePills()
-		})
-		m.hexLensPillsView()
+		m.stageHeaderView()
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
 		m.intellectStageHintView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
-		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-			s.Position(s.Absolute), s.Left(16), s.Bottom(func() s.Length {
-				// The conversation view is native, so its composer owns the
-				// bottom of the stage: the footer line sits above it rather
-				// than over the field the user is typing in.
-				if m.read().Stage().View() == stage.ViewConversation {
-					return s.Px(conversationStatusInset)
-				}
-				return s.Px(12)
-			}), s.Padding(6, 10), s.Radius(6),
-			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
+		// The conversation view shows the line in its own column, above the
+		// composer: over the canvas it would cover the run panel.
+		ui.Text(m.status).Hidden(func() bool {
+			return m.status.Get() == "" || m.read().Stage().View() == stage.ViewConversation
+		}).Style(
+			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.MaxWidth(420), s.Padding(6, 10), s.Radius(cornerControl),
+			m.metaText(), s.SingleLine(false), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
 	ui.Effect(func() {
@@ -99,9 +84,8 @@ func (m *Model) stageView() {
 }
 
 // clickStage forwards a press at x, y of the canvas box to the shell. While
-// the conversation view is native, the canvas owns nothing but the view
-// switcher, so a press there never reaches the transcript the widget tree
-// already handled.
+// the conversation view is native, the canvas owns nothing, so a press there
+// never reaches the transcript the widget tree already handled.
 func (m *Model) clickStage(x, y float32) {
 	// A native overlay owns the presses over it: a press inside its panel is
 	// swallowed, and a press on the blank stage closes it instead of reaching
@@ -112,10 +96,6 @@ func (m *Model) clickStage(x, y float32) {
 	bounds := m.shell.Stage().Bounds()
 	point := stage.Point{X: bounds.X + float64(x), Y: bounds.Y + float64(y)}
 	if m.shell.Stage().View() == stage.ViewConversation {
-		m.act(func() error {
-			m.shell.Stage().ClickChrome(point)
-			return nil
-		})
 		return
 	}
 	m.act(func() error {
@@ -324,10 +304,10 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 		timeMs = 0
 	}
 	// The conversation stream is a native widget tree, so its canvas only
-	// carries the background and the view switcher the stream leaves visible.
+	// carries the background.
 	commands := controller.Render(timeMs)
 	if controller.View() == stage.ViewConversation {
-		commands = controller.RenderChrome()
+		commands = controller.RenderCanvas()
 	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })
 	pal := m.pal.Peek()

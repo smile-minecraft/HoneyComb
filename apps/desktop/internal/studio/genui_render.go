@@ -53,19 +53,19 @@ func genuiMetricsFor(density genuiDensity) genuiMetrics {
 	switch density {
 	case genuiDensityInline:
 		return genuiMetrics{
-			gap: 6, blockGap: 6, padding: 8, radius: 6,
+			gap: 10, blockGap: 8, padding: 8, radius: cornerControl,
 			titleSize: 12, bodySize: 12, metaSize: 10, buttonHeight: 26,
 			diffMin: 72, diffMax: 180, codeMin: 48, codeMax: 160,
 		}
 	case genuiDensityCompact:
 		return genuiMetrics{
-			gap: 8, blockGap: 8, padding: 10, radius: 7,
+			gap: 10, blockGap: 8, padding: 10, radius: cornerControl,
 			titleSize: 13, bodySize: 12, metaSize: 11, buttonHeight: 28,
 			diffMin: 96, diffMax: 240, codeMin: 60, codeMax: 200,
 		}
 	default:
 		return genuiMetrics{
-			gap: 10, blockGap: 10, padding: 10, radius: 8,
+			gap: 10, blockGap: 10, padding: 10, radius: cornerControl,
 			titleSize: 13, bodySize: 13, metaSize: 11, buttonHeight: 30,
 			diffMin: 120, diffMax: 320, codeMin: 60, codeMax: 240,
 		}
@@ -177,6 +177,16 @@ func (g *genuiRender) node(node *pluginui.Node) {
 	}
 }
 
+// block renders one node on a line of its own. A badge or a button there is as
+// wide as its word, however wide the card is.
+func (g *genuiRender) block(node *pluginui.Node) {
+	if node != nil && (node.Type == protocol.UINodeBadge || node.Type == protocol.UINodeButton) {
+		ui.Row().Children(func() { g.node(node) })
+		return
+	}
+	g.node(node)
+}
+
 // degradedNode paints the fail-closed replacement of one broken node: a single
 // bordered row naming the node and the category of its problem, with no emoji
 // and no colour literal outside the palette.
@@ -269,7 +279,11 @@ func (g *genuiRender) stackNode(node *pluginui.Node) {
 			)
 		}
 		for i := range node.Children {
-			g.node(&node.Children[i])
+			if node.Props.Direction == "horizontal" {
+				g.node(&node.Children[i])
+			} else {
+				g.block(&node.Children[i])
+			}
 		}
 	})
 }
@@ -298,7 +312,7 @@ func (g *genuiRender) splitNode(node *pluginui.Node) {
 				}
 			}
 			ui.Box().Style(s.Grow(weight), s.Basis(0), s.MinWidth(0), s.MinHeight(0)).Children(func() {
-				g.node(child)
+				g.block(child)
 			})
 		}
 	})
@@ -312,7 +326,7 @@ func (g *genuiRender) listNode(node *pluginui.Node) {
 			ui.Text(node.Text).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
 		}
 		for i := range node.Children {
-			g.node(&node.Children[i])
+			g.block(&node.Children[i])
 		}
 	})
 }
@@ -321,12 +335,11 @@ func (g *genuiRender) tableNode(node *pluginui.Node) {
 	m := g.m
 	rowPad := g.metrics.padding * 0.6
 	ui.Column().Style(
-		s.Width(s.Fill), s.Radius(g.metrics.radius), s.Overflow(s.Clip),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.Overflow(s.Clip),
 	).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(rowPad, 10), s.Gap(8),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+			s.Width(s.Fill), s.Padding(rowPad, 0), s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			for _, col := range node.Props.Columns {
 				ui.Text(col.Title).Style(
@@ -337,8 +350,8 @@ func (g *genuiRender) tableNode(node *pluginui.Node) {
 		})
 		for _, row := range node.Props.Rows {
 			ui.Row().Style(
-				s.Width(s.Fill), s.Padding(rowPad, 10), s.Gap(8),
-				s.Background(m.tok("bgSurface")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+				s.Width(s.Fill), s.Padding(rowPad, 0), s.Gap(8),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 			).Children(func() {
 				for _, col := range node.Props.Columns {
 					ui.Text(row.Cells[col.Key]).Style(
@@ -386,10 +399,10 @@ func (g *genuiRender) badgeElement(label string, token string) {
 		token = pluginui.TokenTextMuted
 	}
 	ui.Row().Style(
-		s.Padding(4, 10), s.Radius(99), s.Background(g.m.tok("bgElevated")),
-		s.BorderWidth(1), s.BorderColor(g.m.tok(token)),
+		s.NoShrink(true), s.Padding(2, 6), s.Radius(4),
+		s.Background(g.m.chipFill(token)),
 	).Children(func() {
-		ui.Text(label).Style(g.m.metaText(), s.FontWeight(s.Semibold), s.TextColor(g.m.tok(token)))
+		ui.Text(label).Style(g.m.metaText(), s.FontWeight(s.Semibold), s.TextColor(g.m.tok("textPrimary")))
 	})
 }
 
@@ -414,7 +427,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 		border = "borderHairline"
 	}
 	btn := ui.Row().Label(node.Text).Style(
-		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius-1), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok(bg)), s.BorderWidth(1), s.BorderColor(m.tok(border)),
 		s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
@@ -430,7 +443,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 		g.dispatchAction(genuiAction{Kind: genuiActionClick, NodeID: nodeID, ActionID: node.ActionID})
 	})
 	if enabled {
-		m.hoverFill(btn, g.metrics.radius-1)
+		m.hoverFill(btn, g.metrics.radius)
 	}
 	btn.Children(func() {
 		ui.Text(node.Text).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(fg))))
@@ -443,8 +456,7 @@ func (g *genuiRender) formNode(node *pluginui.Node) {
 	scope := genuiFormScope(node.ID)
 	locked := g.pending(scope)
 	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(g.metrics.gap*0.75), s.Radius(g.metrics.radius),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.Gap(g.metrics.gap),
 	).Children(func() {
 		if node.Text != "" {
 			ui.Text(node.Text).Style(
@@ -489,7 +501,7 @@ func (g *genuiRender) formNode(node *pluginui.Node) {
 			submitLabel = "Submit"
 		}
 		submitNode := node
-		pill := m.pill(submitLabel, func() bool { return !locked }, func() {
+		pill := m.textButton(submitLabel, func() bool { return !locked }, func() {
 			if locked {
 				return
 			}
@@ -566,9 +578,7 @@ func (g *genuiRender) calloutNode(node *pluginui.Node) {
 	m := g.m
 	token := genuiToneToken(node.Props.Tone, pluginui.TokenStatusReview)
 	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(g.metrics.gap*0.6), s.Radius(g.metrics.radius),
-		s.Background(m.tok("bgElevated")),
-		s.BorderWidth(0, 0, 0, 3), s.BorderColor(m.tok(token)),
+		s.Width(s.Fill), s.Gap(g.metrics.gap*0.6),
 	).Children(func() {
 		if node.Props.Title != "" {
 			ui.Text(node.Props.Title).Style(
@@ -576,7 +586,7 @@ func (g *genuiRender) calloutNode(node *pluginui.Node) {
 			)
 		}
 		for i := range node.Children {
-			g.node(&node.Children[i])
+			g.block(&node.Children[i])
 		}
 	})
 }
@@ -732,8 +742,7 @@ func (g *genuiRender) approvalNode(node *pluginui.Node) {
 	decided := status != protocol.ApprovalStatusPending
 	locked := g.pending(scope)
 	ui.Column().Label("Approval "+props.ApprovalID).Style(
-		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(g.metrics.gap*0.75), s.Radius(g.metrics.radius),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok(riskToken)),
+		s.Width(s.Fill), s.Gap(g.metrics.gap),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(props.Title).Style(
@@ -810,7 +819,7 @@ func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus
 func (g *genuiRender) decisionButton(label string, token string, enabled bool, onClick func()) {
 	m := g.m
 	btn := ui.Row().Label(label).Style(
-		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius-1), s.Align(s.Center), s.Justify(s.Center),
+		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)),
 		s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
@@ -822,7 +831,7 @@ func (g *genuiRender) decisionButton(label string, token string, enabled bool, o
 	)
 	if enabled {
 		btn.OnClick(onClick)
-		m.hoverFill(btn, g.metrics.radius-1)
+		m.hoverFill(btn, g.metrics.radius)
 	}
 	btn.Children(func() {
 		ui.Text(label).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(token))))
@@ -847,15 +856,15 @@ func (g *genuiRender) tabsNode(node *pluginui.Node) {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(g.metrics.gap*0.75)).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+			s.Width(s.Fill), s.Gap(16), s.Wrap(true), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			for i, label := range node.Props.Labels {
 				index := i
-				m.pill(label, func() bool { return signal.Peek() == index }, func() { signal.Set(index) }).Label(label)
+				m.tab(label, func() bool { return signal.Peek() == index }, func() { signal.Set(index) }).Label(label)
 			}
 		})
 		if active >= 0 && active < len(node.Children) {
-			g.node(&node.Children[active])
+			g.block(&node.Children[active])
 		}
 	})
 }

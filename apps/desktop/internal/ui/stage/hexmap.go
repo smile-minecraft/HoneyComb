@@ -911,8 +911,8 @@ func (v *HexMapView) emptyCommands() []DrawCommand {
 	}
 	rows := []kanbanEmptyRow{
 		{"hex.empty.title", "No plan tiles yet", TokenTextPrimary, FontSizeTitle, 22},
-		{"hex.empty.body", "Start a plan to watch WorkBee tasks light up the hex map.", TokenTextSecondary, FontSizeBody, 18},
-		{"hex.empty.hint", "Tiles appear here as soon as a plan is built.", TokenTextMuted, FontSizeMeta, 16},
+		{"hex.empty.body", "Each task of a plan becomes a tile on this map.", TokenTextSecondary, FontSizeBody, 18},
+		{"hex.empty.hint", "Start a session and ask for a plan.", TokenTextMuted, FontSizeMeta, 16},
 	}
 	badge := hexEmptyBadgeSpan
 	included := rows
