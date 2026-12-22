@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"unicode/utf16"
@@ -68,10 +69,17 @@ type startupInfoW struct {
 	HStdError       syscall.Handle
 }
 
+// startupInfoExW matches STARTUPINFOEXW: the extended startup info is the base
+// STARTUPINFOW followed directly by the attribute list pointer. Cb carries the
+// full struct size when EXTENDED_STARTUPINFO_PRESENT is set.
 type startupInfoExW struct {
-	StartupInfo       startupInfoW
-	AttributeListSize uintptr
-	AttributeList     uintptr
+	StartupInfo   startupInfoW
+	AttributeList uintptr
+}
+
+// coordValue packs a COORD into the low 32 bits of a syscall argument.
+func coordValue(c coord) uintptr {
+	return uintptr(*(*uint32)(unsafe.Pointer(&c)))
 }
 
 type processInformation struct {
@@ -95,7 +103,7 @@ func (h *conptyHandle) Resize(cols, rows uint16) error {
 	c := coord{X: int16(cols), Y: int16(rows)}
 	r1, _, errno := syscall.SyscallN(procResizePseudoConsole.Addr(),
 		uintptr(h.hPC),
-		uintptr(*(*uintptr)(unsafe.Pointer(&c))),
+		coordValue(c),
 	)
 	_ = r1
 	if errno != 0 {
@@ -183,7 +191,7 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 	var hPC syscall.Handle
 	c := coord{X: int16(cols), Y: int16(rows)}
 	r1, _, errno = syscall.SyscallN(procCreatePseudoConsole.Addr(),
-		*(*uintptr)(unsafe.Pointer(&c)),
+		coordValue(c),
 		uintptr(inRead),
 		uintptr(outWrite),
 		0,
@@ -215,7 +223,6 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 	var attrSize uintptr
 	r1, _, _ = syscall.SyscallN(procInitializeAttributeList.Addr(), 0, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	attrBuf := make([]byte, attrSize)
-	si.AttributeListSize = attrSize
 	si.AttributeList = uintptr(unsafe.Pointer(&attrBuf[0]))
 	r1, _, errno = syscall.SyscallN(procInitializeAttributeList.Addr(),
 		si.AttributeList, 1, 0, uintptr(unsafe.Pointer(&attrSize)),
@@ -265,6 +272,7 @@ func startPTY(cmd *exec.Cmd, cols, rows uint16) (ptyHandle, func() (int, error),
 		uintptr(unsafe.Pointer(&pi)),
 	)
 	_, _, _ = syscall.SyscallN(procDeleteAttributeList.Addr(), si.AttributeList)
+	runtime.KeepAlive(attrBuf)
 	if !boolOK(r1) {
 		cleanup()
 		return nil, nil, fmt.Errorf("CreateProcessW: %w", errno)

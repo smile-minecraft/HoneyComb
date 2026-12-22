@@ -191,25 +191,26 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 // slash-separated path, optionally rooted ("file:///C:/...") or naming a UNC
 // host ("file://server/share"), and none of those are local Windows paths as
 // they stand.
+func isASCIIDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
 func fileURLPath(parsed *url.URL) (string, bool) {
 	if parsed.Opaque != "" {
 		return "", false
 	}
 	p := parsed.Path
 	if host := parsed.Host; host != "" && !strings.EqualFold(host, "localhost") {
-		if runtime.GOOS == "windows" && len(host) == 3 && host[1] == ':' {
+		if runtime.GOOS == "windows" && len(host) == 2 && host[1] == ':' && isASCIIDriveLetter(host[0]) {
 			// "file://C:/dir/file" leaves the drive in the host.
 			p = "/" + host + p
 		} else {
 			p = "//" + host + p
 		}
 	}
-	if runtime.GOOS == "windows" {
-		if len(p) >= 3 && p[0] == '/' && p[1] >= 'a' && p[1] <= 'z' && p[2] == ':' && (len(p) == 3 || p[3] == '/') {
-			p = p[1:]
-		} else if len(p) >= 3 && p[0] == '/' && p[1] >= 'A' && p[1] <= 'Z' && p[2] == ':' && (len(p) == 3 || p[3] == '/') {
-			p = p[1:]
-		}
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && isASCIIDriveLetter(p[1]) &&
+		p[2] == ':' && (len(p) == 3 || p[3] == '/') {
+		p = p[1:]
 	}
 	local := filepath.FromSlash(p)
 	if runtime.GOOS == "windows" && !filepath.IsAbs(local) {

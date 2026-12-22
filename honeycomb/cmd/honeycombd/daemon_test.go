@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -142,8 +143,12 @@ func TestDaemonKeepsWorktreesAndACPTempInsideTheDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat the worktree root: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o750 {
-		t.Errorf("worktree root mode = %o, want 750", perm)
+	// Windows has no POSIX permission bits; the directory lives under the
+	// private data directory.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o750 {
+			t.Errorf("worktree root mode = %o, want 750", perm)
+		}
 	}
 
 	// The runtime the daemon opened carries the same root, so the lead derives

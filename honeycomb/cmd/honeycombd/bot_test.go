@@ -111,6 +111,7 @@ func TestDaemonBuildsTheBotGatewayFromSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	cleanupDaemon(t, offline)
 	if offline.bots != nil {
 		t.Fatal("New() built a bot gateway without a token, want nil")
 	}
@@ -130,6 +131,7 @@ func TestDaemonBuildsTheBotGatewayFromSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() with a bot token error = %v", err)
 	}
+	cleanupDaemon(t, daemon)
 	if daemon.bots == nil {
 		t.Fatal("New() = nil bot gateway, want one built from the settings")
 	}
@@ -147,6 +149,7 @@ func TestDecisionRecorderReportsAGatewayEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	cleanupDaemon(t, daemon)
 	text, err := daemon.decisionRecorder()(ctx, bot.ActionEvent{
 		Adapter:   bot.AdapterDiscord,
 		Kind:      bot.CardEscalation,
