@@ -177,6 +177,8 @@ func (a *agent) serve(in io.Reader) {
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
+//	ask strict        the same, but give the turn up when the answer is no
+//	quit              give the turn up right away
 //	hang              stream a word and wait to be stopped
 //	deaf              wait forever and ignore being stopped
 //	crash             write to stderr and die
@@ -244,10 +246,12 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 			} `json:"outcome"`
 		}
 		_ = json.Unmarshal(<-answer, &result)
-		if result.Outcome.Outcome == "cancelled" {
+		if result.Outcome.Outcome == "cancelled" || rest == "strict" && result.Outcome.OptionID == "never" {
 			return "cancelled"
 		}
 		a.say(session, "answer: "+result.Outcome.OptionID)
+	case "quit":
+		return "cancelled"
 	case "hang":
 		a.say(session, "Thinking")
 		<-cancel

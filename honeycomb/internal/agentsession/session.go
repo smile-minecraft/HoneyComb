@@ -91,6 +91,8 @@ type turn struct {
 
 	cancel  context.CancelFunc
 	stopped bool
+	// rejected is set once the user turned a question of the agent down.
+	rejected bool
 }
 
 // question is one open permission request.
@@ -499,7 +501,7 @@ func (s *session) drain(current *turn) {
 // finish stores the outcome of a turn and settles its message.
 func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err error) {
 	s.mu.Lock()
-	stopped := current.stopped
+	stopped, rejected := current.stopped, current.rejected
 	reply, name := strings.TrimSpace(current.text()), displayName(s.agent)
 	s.mu.Unlock()
 	if stopped && err != nil {
@@ -516,7 +518,15 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		stored = s.m.cfg.Store.Notice(s.id, name+" finished without writing a reply.")
 	}
 	if errors.Is(err, ErrStopped) {
-		stored = errors.Join(stored, s.m.cfg.Store.Notice(s.id, "You stopped "+name+"."))
+		// An agent may also give up by itself, which some do on a rejection.
+		notice := "You stopped " + name + "."
+		if !stopped {
+			notice = name + " ended its turn."
+			if rejected {
+				notice = name + " ended its turn after you said no."
+			}
+		}
+		stored = errors.Join(stored, s.m.cfg.Store.Notice(s.id, notice))
 	}
 	if err == nil {
 		err = stored
@@ -639,11 +649,15 @@ func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.Pe
 		if offered.ID == choice {
 			return acp.PermissionDecision{
 				OptionID: choice,
-				Approve:  offered.Kind != acp.PermissionKindRejectOnce && offered.Kind != acp.PermissionKindRejectAlways,
+				Approve:  !rejects(offered.Kind),
 			}
 		}
 	}
 	return acp.PermissionDecision{}
+}
+
+func rejects(kind string) bool {
+	return kind == acp.PermissionKindRejectOnce || kind == acp.PermissionKindRejectAlways
 }
 
 // respond hands the user's choice to the waiting question.
@@ -658,6 +672,9 @@ func (s *session) respond(permissionID, choiceID string) error {
 		if offered.ID == choiceID {
 			select {
 			case asked.answer <- choiceID:
+				if rejects(offered.Kind) && s.turn != nil {
+					s.turn.rejected = true
+				}
 				// The question leaves the screen with its answer, not when the
 				// agent got around to reading it.
 				delete(s.questions, permissionID)
