@@ -102,6 +102,9 @@ type Model struct {
 	// the window and not in the composer's subtree, so a turn streaming in or a
 	// switch to another stage view and back never rebuilds the field empty.
 	composerDraft *ui.Signal[string]
+	// composerFocus is whether the composer has the keyboard focus, or gets it
+	// as soon as it shows.
+	composerFocus *ui.Signal[bool]
 	// stagePointer is the last pointer position inside the stage canvas, in
 	// canvas coordinates, so a wheel scroll or an arrow key knows which board
 	// column it means.
@@ -179,6 +182,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		genuiState:      NewGenUIStateStore(),
 		stream:          newConversationStreamState(),
 		composerDraft:   ui.NewSignal(""),
+		composerFocus:   ui.NewSignal(false),
 		themeImport:     ui.NewSignal(""),
 		settingsTab:     ui.NewSignal(settingsTabAppearance),
 		registry:        newRegistryState(),

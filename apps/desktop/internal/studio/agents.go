@@ -218,13 +218,26 @@ func (m *Model) setupAgents() []daemonlink.ACPAgent {
 			out = append(out, agent)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b daemonlink.ACPAgent) int {
-		if d := int(m.agentStage(a)) - int(m.agentStage(b)); d != 0 {
+	m.sortAgents(out)
+	return out
+}
+
+// sortAgents puts the agents that are here in some form first. Nothing else
+// about their state counts: a row must not move while its agent is set up, or
+// the next click lands on another one.
+func (m *Model) sortAgents(agents []daemonlink.ACPAgent) {
+	missing := func(agent daemonlink.ACPAgent) int {
+		if m.agentStage(agent) == agentMissing {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(agents, func(a, b daemonlink.ACPAgent) int {
+		if d := missing(a) - missing(b); d != 0 {
 			return d
 		}
 		return m.compareAgents(a, b)
 	})
-	return out
 }
 
 // agentRow draws one agent, what is missing, and the one thing to do about it.
@@ -272,7 +285,7 @@ func (m *Model) agentStageText(agent daemonlink.ACPAgent, stage agentStage) stri
 		if agent.ID == workBeeID {
 			return "Runs on " + m.registry.workbee.Get()
 		}
-		return "Uses the account you are signed in to"
+		return "Uses its own account and settings"
 	case agentNeedsModel:
 		return "Comes with HoneyComb and runs on a model of your choice"
 	case agentInstalling:

@@ -98,7 +98,12 @@ func (m *Model) startNewSession() error {
 	if m.shell.Rail().ActiveProjectID() == "" {
 		return errors.New("Add a project first, then start a session in it.")
 	}
-	return m.shell.StartConversation()
+	if err := m.shell.StartConversation(); err != nil {
+		return err
+	}
+	// There is one thing to do in an empty conversation.
+	m.composerFocus.Set(true)
+	return nil
 }
 
 // createSessionWith creates a session for the first message of a new

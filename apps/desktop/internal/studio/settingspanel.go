@@ -609,12 +609,7 @@ func (m *Model) agentRows() {
 		m.settingsHint("The agents show here once the background service runs.")
 		return
 	}
-	slices.SortStableFunc(agents, func(a, b daemonlink.ACPAgent) int {
-		if d := int(m.agentStage(a)) - int(m.agentStage(b)); d != 0 {
-			return d
-		}
-		return m.compareAgents(a, b)
-	})
+	m.sortAgents(agents)
 	ui.Column().Children(func() {
 		for _, agent := range agents {
 			m.agentRow(agent)

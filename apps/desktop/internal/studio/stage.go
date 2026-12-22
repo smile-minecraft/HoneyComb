@@ -136,11 +136,6 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 			return true
 		}
 		m.handleKey(app.KeyEvent{Key: "escape"})
-	case ui.KeyTab:
-		m.act(func() error {
-			_, err := m.shell.KeyStage(stage.KeyTab)
-			return err
-		})
 	case ui.KeyLeft:
 		m.stageKeyScroll("left")
 	case ui.KeyRight:

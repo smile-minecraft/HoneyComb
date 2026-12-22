@@ -116,7 +116,7 @@ func (m *Model) wizardProjectStep() {
 		ui.Column().Children(func() {
 			for _, project := range projects {
 				row := ui.Row().Label("Go on with "+project.Name).Style(
-					s.Width(s.Fill), s.Padding(8, 10), s.Gap(10), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Padding(8, 10), s.Margin(0, -10), s.Gap(10), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.act(func() error { return m.finishOnboardingIn(project.ID) }) })
 				m.hoverFill(row, cornerControl)
 				row.Children(func() {

@@ -3,6 +3,7 @@ package studio
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,50 @@ func TestWizardGoesOnWithAProjectThatIsThere(t *testing.T) {
 	}
 	if _, ok := model.selectedSession(); ok {
 		t.Error("the wizard ended in an old conversation")
+	}
+	if !tt.Focused("Message composer") {
+		t.Error("the first message can not be typed right away")
+	}
+}
+
+// TestAgentsKeepTheirPlaceDuringTheSetup covers a second click on a row of
+// buttons: it must not land on another agent than the first.
+func TestAgentsKeepTheirPlaceDuringTheSetup(t *testing.T) {
+	order := func(agents []daemonlink.ACPAgent) string {
+		model := &Model{registry: newRegistryState()}
+		model.registry.agents.Set(agents)
+		var ids []string
+		for _, agent := range model.setupAgents() {
+			ids = append(ids, agent.ID)
+		}
+		return strings.Join(ids, " ")
+	}
+	const want = "codex opencode claude"
+	for name, agents := range map[string][]daemonlink.ACPAgent{
+		"before": {{ID: "opencode", Installed: true}, {ID: "codex", NeedsConnector: true, AgentFound: true}, {ID: "claude"}},
+		"during": {{ID: "opencode", Installed: true}, {ID: "codex", NeedsConnector: true, AgentFound: true, Installing: true}, {ID: "claude"}},
+		"after":  {{ID: "opencode", Installed: true}, {ID: "codex", Installed: true}, {ID: "claude"}},
+	} {
+		if got := order(agents); got != want {
+			t.Errorf("%s the setup: %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestTabMovesTheFocusAndKeepsTheView(t *testing.T) {
+	model, tt, _ := newIntellectTestWindow(t)
+	click(t, tt, "studio-native-app")
+	if err := tt.Focus("Stage"); err != nil {
+		t.Fatal(err)
+	}
+	view := model.Shell().Stage().View()
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	if got := model.Shell().Stage().View(); got != view {
+		t.Errorf("Tab changed the view from %s to %s", view, got)
+	}
+	if tt.Focused("Stage") {
+		t.Error("Tab left the focus on the stage")
 	}
 }
 

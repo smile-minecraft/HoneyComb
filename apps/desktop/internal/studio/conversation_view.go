@@ -735,7 +735,7 @@ func (m *Model) conversationComposerView() {
 				submit()
 				return true
 			})
-			area.Label("Message composer").Style(
+			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
 				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
