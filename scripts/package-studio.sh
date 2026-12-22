@@ -474,7 +474,9 @@ for helper in honeycombd hc hivework workbee; do
     rm -rf "$FINAL_APP" "$FINAL_DMG"
     die "the signature of $helper is not valid"
   fi
-  if [ "$ADHOC" -eq 0 ] && ! codesign --display --verbose=2 "$FINAL_APP/Contents/Resources/bin/$helper" 2>&1 | grep -q 'flags=.*runtime'; then
+  # Not a pipe into grep -q: that ends codesign early, which pipefail reports.
+  signature="$(codesign --display --verbose=2 "$FINAL_APP/Contents/Resources/bin/$helper" 2>&1)"
+  if [ "$ADHOC" -eq 0 ] && [[ "$signature" != *"flags="*"(runtime)"* ]]; then
     rm -rf "$FINAL_APP" "$FINAL_DMG"
     die "$helper is signed without the hardened runtime that notarization needs"
   fi
