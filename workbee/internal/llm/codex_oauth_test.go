@@ -520,6 +520,9 @@ func TestCodexOAuthCallbackAcceptsFirstValidRedirect(t *testing.T) {
 	if response.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("X-Content-Type-Options = missing, want nosniff")
 	}
+	if !response.Close {
+		t.Error("the connection of the redirect is kept, want it closed: it would outlive the listener")
+	}
 	if strings.Contains(body, "good-code") {
 		t.Errorf("success body = %q, want no reflected authorization code", body)
 	}
