@@ -220,6 +220,12 @@ func New(cfg Config) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+	// POSIX hosts get 0750 on the data directory, so other accounts cannot
+	// reach the socket or data files inside it. Windows ignores the mode; the
+	// default data directory is %USERPROFILE%\.honeycomb, which inherits the
+	// profile ACL granting access only to that user, SYSTEM and Administrators,
+	// so other interactive users cannot connect to the socket and no explicit
+	// DACL on the socket file is needed.
 	if err := os.MkdirAll(normalized.DataDir, 0o750); err != nil {
 		return nil, fmt.Errorf("honeycombd: create data directory: %w", err)
 	}
