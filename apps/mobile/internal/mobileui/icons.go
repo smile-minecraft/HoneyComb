@@ -22,8 +22,8 @@ func tabIcon(tab app.Tab) func(p *ui.Painter, r ui.Rect, color s.Color) {
 		return botIcon
 	case app.TabHive:
 		return hiveIcon
-	case app.TabApprovals:
-		return approvalIcon
+	case app.TabAgent:
+		return agentIcon
 	case app.TabUsage:
 		return usageIcon
 	}
@@ -72,10 +72,11 @@ func hiveIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	polyline(p, r, color, true, pts...)
 }
 
-// approvalIcon is a check mark inside a rounded square.
-func approvalIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	polyline(p, r, color, true, [2]float32{4, 4}, [2]float32{20, 4}, [2]float32{20, 20}, [2]float32{4, 20})
-	polyline(p, r, color, false, [2]float32{8, 12.5}, [2]float32{11, 15.5}, [2]float32{16.5, 9})
+// agentIcon is a speech bubble with two lines of transcript.
+func agentIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	polyline(p, r, color, true, [2]float32{4, 5}, [2]float32{20, 5}, [2]float32{20, 17}, [2]float32{12, 17}, [2]float32{8, 20}, [2]float32{8, 17}, [2]float32{4, 17})
+	polyline(p, r, color, false, [2]float32{8, 10}, [2]float32{16, 10})
+	polyline(p, r, color, false, [2]float32{8, 13.5}, [2]float32{13, 13.5})
 }
 
 // usageIcon is three meter bars of rising height.
