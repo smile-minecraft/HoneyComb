@@ -196,12 +196,22 @@ func TestAgentCallsThatCannotWork(t *testing.T) {
 
 func TestSteeringAnAgentStaysOnTheLocalSocket(t *testing.T) {
 	d := startAgentDaemon(t)
-	for _, method := range []string{client.MethodSessionCancel, client.MethodSessionPermissionRespond} {
+	// A paired device may read the agent, answer its question and stop its
+	// turn, so those three are served on the remote gateway.
+	for _, method := range []string{client.MethodSessionState, client.MethodSessionCancel, client.MethodSessionPermissionRespond} {
+		if err := d.daemon.remote.RegisterMethod(method, d.daemon.handleHealth); err == nil {
+			t.Errorf("%s is missing on the remote gateway", method)
+		}
+	}
+	// Steering an agent is still local only: posting a message and opening a
+	// session are never registered on the remote gateway, and the remote
+	// allow-list refuses them on top of that.
+	for _, method := range []string{client.MethodSessionSend, client.MethodSessionCreate} {
 		if err := d.daemon.local.RegisterMethod(method, d.daemon.handleHealth); err == nil {
 			t.Errorf("%s is missing on the local socket", method)
 		}
 		if err := d.daemon.remote.RegisterMethod(method, d.daemon.handleHealth); err != nil {
-			t.Errorf("%s is served to paired devices", method)
+			t.Errorf("%s is served to paired devices: %v", method, err)
 		}
 	}
 }

@@ -2,525 +2,763 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
-	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/mobileui"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-const (
-	testSessionID = "pair-session-1"
-	testSecret    = "pair-secret-1"
-	waitLimit     = 10 * time.Second
-)
-
-var testTime = time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
-
-const testPatch = `diff --git a/apps/mobile/main.go b/apps/mobile/main.go
---- a/apps/mobile/main.go
-+++ b/apps/mobile/main.go
-@@ -1,2 +1,3 @@
- package main
-+import "os"
- func main() {}
-`
-
-// broker is a local honeycombd stand-in: it serves the companion event
-// stream as server-sent events and the diff behind an approval card.
-type broker struct {
-	t      *testing.T
-	server *httptest.Server
-
-	mu         sync.Mutex
-	streams    int
-	lastSeqs   []string
-	diffAuth   []string
-	unauthored int
-	firstBatch []protocol.Event
-	replay     []protocol.Event
-}
-
-// newBroker starts the stand-in. The first stream sends firstBatch and then
-// drops; every later stream sends replay and stays open until the client
-// leaves.
-func newBroker(t *testing.T, firstBatch, replay []protocol.Event) *broker {
-	t.Helper()
-	b := &broker{t: t, firstBatch: firstBatch, replay: replay}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/events", b.events)
-	mux.HandleFunc("/diff/1", b.diff)
-	b.server = httptest.NewServer(mux)
-	t.Cleanup(b.server.Close)
-	return b
-}
-
-// endpoint returns the loopback stream address of the stand-in.
-func (b *broker) endpoint() string { return b.server.URL + "/events" }
-
-// authorized checks the pairing credential of a request.
-func (b *broker) authorized(r *http.Request) bool {
-	return r.Header.Get("Authorization") == "Bearer "+testSecret
-}
-
-func (b *broker) events(w http.ResponseWriter, r *http.Request) {
-	if !b.authorized(r) {
-		b.mu.Lock()
-		b.unauthored++
-		b.mu.Unlock()
-		http.Error(w, "pairing required", http.StatusUnauthorized)
-		return
+func TestNewPairsWithACodeAndKeepsTheCredential(t *testing.T) {
+	gw := newGateway(t)
+	tokens := memoryTokens()
+	sess, controller := openSession(t, gw, gw.config(tokens, "123456"), Hooks{})
+	if sess == nil || controller == nil {
+		t.Fatal("New() returned no session")
 	}
-	b.mu.Lock()
-	b.streams++
-	first := b.streams == 1
-	b.lastSeqs = append(b.lastSeqs, r.URL.Query().Get(remote.LastSeqParam))
-	b.mu.Unlock()
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	flusher, _ := w.(http.Flusher)
-	send := func(events []protocol.Event) {
-		for _, event := range events {
-			raw, err := json.Marshal(event)
-			if err != nil {
-				b.t.Errorf("marshal event: %v", err)
-				return
-			}
-			fmt.Fprintf(w, ": keep-alive\ndata: %s\n\n", raw)
-		}
-		if flusher != nil {
-			flusher.Flush()
-		}
+	if _, err := tokens.Load(); err != nil {
+		t.Fatalf("the paired credential was not stored: %v", err)
 	}
-	if first {
-		send(b.firstBatch)
-		return
-	}
-	send(b.replay)
-	<-r.Context().Done()
-}
-
-func (b *broker) diff(w http.ResponseWriter, r *http.Request) {
-	b.mu.Lock()
-	b.diffAuth = append(b.diffAuth, r.Header.Get("Authorization"))
-	b.mu.Unlock()
-	if !b.authorized(r) {
-		http.Error(w, "pairing required", http.StatusUnauthorized)
-		return
-	}
-	w.Header().Set("Content-Type", "text/x-diff")
-	_, _ = fmt.Fprint(w, testPatch)
-}
-
-// event wraps a payload into a stream event.
-func event(t *testing.T, seq int64, kind string, payload any) protocol.Event {
-	t.Helper()
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("marshal %s: %v", kind, err)
-	}
-	return protocol.Event{Seq: seq, EventID: fmt.Sprintf("event-%d", seq), Kind: kind, Payload: raw, CreatedAt: testTime}
-}
-
-func pendingCard(id, title, diffURL string) protocol.ApprovalCard {
-	return protocol.ApprovalCard{
-		ID: id, Kind: protocol.ApprovalPRMerge, Status: protocol.ApprovalStatusPending,
-		Title: title, DiffURL: diffURL, CreatedBy: "bee-api", CreatedAt: testTime,
+	if got := gw.countCalls(client.MethodPairingExchange); got != 1 {
+		t.Fatalf("pairing.exchange was called %d times, want once", got)
 	}
 }
 
-func planSnapshot() protocol.PlanHexMapSnapshot {
-	bee := &protocol.WorkBeeInstance{
-		RunID: "run-api", Name: "Bee run-api", Role: "worker", Variant: protocol.BeeVisualWorkerAmber,
-		TaskID: "task-api", Status: protocol.WorkBeeStatusRunning, ElapsedMs: 42000,
+func TestNewRefusesAPairingCodeTheBrokerRejects(t *testing.T) {
+	gw := newGateway(t)
+	tokens := memoryTokens()
+	_, err := New(app.NewController(testTheme(t), nil), gw.config(tokens, "999999"), Hooks{})
+	if err == nil {
+		t.Fatal("New() accepted a pairing code the broker refused")
 	}
-	return protocol.PlanHexMapSnapshot{
-		ProjectID: "project-core", PlanID: "plan-companion", PlanTitle: "Companion rollout",
-		Tiles: []protocol.HexTile{
-			{Coord: protocol.AxialCoord{Q: 0, R: 0}, WorkID: "task-root", ShortTitle: "Plan root", State: protocol.HexTileOpen},
-			{Coord: protocol.AxialCoord{Q: 1, R: 0}, WorkID: "task-api", ShortTitle: "Companion API", State: protocol.HexTileInProgress, Bee: bee},
-		},
-		ActiveBees: []protocol.WorkBeeInstance{*bee},
-		UpdatedAt:  testTime,
+	if _, loadErr := tokens.Load(); !errors.Is(loadErr, remote.ErrMissingToken) {
+		t.Fatalf("a refused pairing stored a credential: %v", loadErr)
 	}
-}
-
-func usageSnapshot() protocol.UsageAndContextSnapshot {
-	return protocol.UsageAndContextSnapshot{
-		SessionID: "session-core",
-		ProjectID: "project-core",
-		Context:   protocol.ContextThreshold{UsedTokens: 50000, MaxTokens: 200000, Percent: 25, PruneThresholdPercent: 65, CompactThresholdPercent: 80},
-		Quotas: []protocol.QuotaBucket{
-			{Provider: "anthropic", Label: "Claude Max", Window: protocol.QuotaWindowFiveHour, Used: 30, Limit: 100, Percent: 30, PaceMarkerPercent: 50},
-		},
-		UpdatedAt: testTime,
+	if strings.Contains(err.Error(), "999999") {
+		t.Fatalf("the error message repeats the pairing code: %v", err)
 	}
 }
 
-func badge(total int64) protocol.NotificationBadgeState {
-	return protocol.NotificationBadgeState{TotalUnread: total, UpdatedAt: testTime}
-}
-
-// companion is the controller, view and session of one end-to-end run.
-type companion struct {
-	ctl     *app.Controller
-	model   *mobileui.Model
-	tt      *ui.Tester
-	session *Session
-	applied chan protocol.Event
-	failed  chan error
-	cancel  context.CancelFunc
-	done    chan error
-}
-
-// startCompanion pairs a controller and its MyGo view with the stand-in and
-// runs the stream in the background, as the phone app does.
-func startCompanion(t *testing.T, endpoint, secret string) *companion {
-	t.Helper()
-	theme, err := mobileui.DefaultTheme()
-	if err != nil {
-		t.Fatalf("DefaultTheme: %v", err)
+// TestNewUsesTheStoredCredentialWithoutACode is the launch after a pairing: the
+// credential comes from the store, so nothing is exchanged and no code travels.
+func TestNewUsesTheStoredCredentialWithoutACode(t *testing.T) {
+	gw := newGateway(t)
+	tokens := memoryTokens()
+	if _, err := New(app.NewController(testTheme(t), nil), gw.config(tokens, "123456"), Hooks{}); err != nil {
+		t.Fatalf("New() with a pairing code error = %v", err)
 	}
-	c := &companion{
-		ctl:     app.NewController(theme, nil),
-		applied: make(chan protocol.Event, 64),
-		failed:  make(chan error, 64),
-		done:    make(chan error, 1),
+
+	second := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(tokens, ""), second.hooks())
+	if gw.countCalls(client.MethodPairingExchange) != 1 {
+		t.Fatalf("pairing.exchange was called %d times, want the one of the first launch", gw.countCalls(client.MethodPairingExchange))
 	}
-	c.session, err = New(c.ctl, Config{
-		Endpoint:  endpoint,
-		Policy:    remote.Policy{AllowInsecureLoopback: true},
-		SessionID: testSessionID,
-		Secret:    secret,
-		Backoff:   remote.Backoff{Base: time.Millisecond, Max: 5 * time.Millisecond},
-	}, Hooks{
-		OnApplied: func(e protocol.Event) {
-			c.model.Changed()
-			c.applied <- e
-		},
-		OnState: func(state remote.ConnectionState) {
-			c.model.SetLink(mobileui.LinkState{Label: string(state), Online: state == remote.StateConnected})
-		},
-		OnApplyError: func(_ protocol.Event, err error) { c.failed <- err },
+	gw.setSessions(testSession("session-a", "Roses"))
+	runSession(t, sess)
+	waitFor(t, "the stored credential to read the session list", func() bool {
+		return len(controller.Agent().Sessions()) == 1 && second.connectedCount() == 1
 	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	if got := second.connectedCount(); got != 1 {
+		t.Fatalf("OnConnected ran %d times, want once", got)
 	}
-	c.model, err = mobileui.NewModel(c.ctl, mobileui.Options{Diffs: c.session, Async: func(fn func()) { fn() }})
-	if err != nil {
-		t.Fatalf("NewModel: %v", err)
-	}
-	c.tt = ui.NewTester(c.model.View, 390, 844)
-	t.Cleanup(c.tt.Close)
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel = cancel
-	go func() { c.done <- c.session.Run(ctx) }()
-	t.Cleanup(c.stop)
-	return c
 }
 
-// stop ends the stream and waits for Run to return.
-func (c *companion) stop() {
-	if c.cancel == nil {
-		return
+func TestNewRejectsAnEndpointOutsideThePolicy(t *testing.T) {
+	controller := app.NewController(testTheme(t), nil)
+	_, err := New(controller, Config{Endpoint: "http://192.0.2.10:7788", Tokens: memoryTokens()}, Hooks{})
+	if !errors.Is(err, remote.ErrInsecureEndpoint) {
+		t.Fatalf("New(plaintext public endpoint) = %v, want %v", err, remote.ErrInsecureEndpoint)
 	}
-	c.cancel()
-	c.cancel = nil
-	<-c.done
+	if _, err := New(nil, Config{Endpoint: "https://hive.example"}, Hooks{}); err == nil {
+		t.Fatal("New() built a session without a controller")
+	}
 }
 
-// waitApplied waits until n events reached the controller.
-func (c *companion) waitApplied(t *testing.T, n int) []protocol.Event {
-	t.Helper()
-	var got []protocol.Event
-	deadline := time.After(waitLimit)
-	for len(got) < n {
-		select {
-		case e := <-c.applied:
-			got = append(got, e)
-		case <-deadline:
-			var errs []error
-			for len(c.failed) > 0 {
-				errs = append(errs, <-c.failed)
+// TestRunResumesFromTheLastAppliedSequence proves the stream picks up after the
+// event it applied last, so a dropped connection loses nothing and repeats
+// nothing.
+func TestRunResumesFromTheLastAppliedSequence(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	gw.publish(app.KindSessionMessage, testMessage("message-1", "session-a", "first"))
+	waitFor(t, "the first message", func() bool {
+		return len(controller.Agent().Messages()) == 1 && sess.cursor.Load() == 1
+	})
+
+	// The connection drops. The next dial carries the sequence of the event that
+	// was applied, so the daemon replays only what came after it.
+	gw.disconnect()
+	waitFor(t, "the stream to be dialled again", func() bool {
+		resumes := gw.recordedResumes()
+		return len(resumes) >= 2 && resumes[len(resumes)-1] == 1
+	})
+	gw.publish(app.KindSessionMessage, testMessage("message-2", "session-a", "second"))
+	waitFor(t, "the message after the reconnect", func() bool {
+		return len(controller.Agent().Messages()) == 2
+	})
+	if got := controller.Agent().Messages(); len(got) != 2 || got[0].Text != "first" || got[1].Text != "second" {
+		t.Fatalf("transcript after the reconnect = %+v, want both messages exactly once", got)
+	}
+}
+
+// TestDaemonRestartRefetchesEveryReadModel proves a restart is a rewind: the
+// phone re-reads every list instead of trusting a cursor of the boot that is
+// gone, and the GenUI surfaces of the old boot never outlive it.
+func TestDaemonRestartRefetchesEveryReadModel(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_old", "Release approval"),
+	}})
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the GenUI snapshot of the first boot", func() bool {
+		return controller.GenUI().Len() == 1
+	})
+	// The phone holds a cursor of this boot, which is what lets it notice that
+	// the sequence numbers of the answer belong to another one.
+	gw.publish(app.KindSessionUpdated, map[string]string{"sessionId": "session-a"})
+	waitFor(t, "the applied event of the first boot", func() bool {
+		return len(gw.recordedResumes()) >= 1 && sess.cursor.Load() == 1
+	})
+
+	// The daemon restarts with one other session and a snapshot of its own boot.
+	gw.setSessions(testSession("session-b", "Tulips"))
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-2", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_new", "Second approval"),
+	}})
+	gw.restart("boot-2")
+
+	waitFor(t, "the session list of the new boot", func() bool {
+		sessions := controller.Agent().Sessions()
+		return len(sessions) == 1 && sessions[0].ID == "session-b"
+	})
+	waitFor(t, "the GenUI snapshot of the new boot", func() bool {
+		if controller.GenUI().BootID() != "boot-2" {
+			return false
+		}
+		_, old := controller.GenUI().Artifact("art_old")
+		held, ok := controller.GenUI().Artifact("art_new")
+		return ok && held.ID == "art_new" && !old
+	})
+	if got := gw.recordedResumes()[len(gw.recordedResumes())-1]; got != 0 {
+		t.Fatalf("the dial after the restart resumed at %d, want a rewind to zero", got)
+	}
+}
+
+// TestTruncatedEventLogRefetchesEveryReadModel proves a truncation notice is
+// treated as "the events you missed are gone": every read model is read again.
+func TestTruncatedEventLogRefetchesEveryReadModel(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	gw.publish(app.KindSessionMessage, testMessage("message-1", "session-a", "kept"))
+	waitFor(t, "the message of the first event", func() bool {
+		return len(controller.Agent().Messages()) == 1 && sess.cursor.Load() == 1
+	})
+
+	// The daemon publishes more than its log keeps and the phone is told none of
+	// it: what it missed is gone, so only a full refetch can tell it what changed.
+	gw.hold()
+	for i := 0; i < 8; i++ {
+		gw.publish(app.KindSessionUpdated, map[string]string{"sessionId": "session-a"})
+	}
+	gw.dropUnapplied(3)
+	// The change no event announces, which only the refetch of the truncation
+	// notice can show.
+	gw.setSessions(testSession("session-a", "Roses at night"), testSession("session-b", "Tulips"))
+	gw.disconnect()
+
+	waitFor(t, "the session list of the events the phone never saw", func() bool {
+		return len(controller.Agent().Sessions()) == 2
+	})
+	resumes := gw.recordedResumes()
+	if len(resumes) < 2 {
+		t.Fatalf("the stream was dialled %d times, want the reconnect after the truncation", len(resumes))
+	}
+	if got := resumes[len(resumes)-1]; got != 1 {
+		t.Fatalf("the reconnect resumed at %d, want the cursor the notice answers", got)
+	}
+}
+
+func TestSessionEventsRefillTheReadModels(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setMessages("session-a", testMessage("message-1", "session-a", "first line"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	waitFor(t, "the initial refresh of the session list", func() bool {
+		return len(controller.Agent().Sessions()) == 1
+	})
+
+	// session.updated names a session and makes the phone read the list again.
+	gw.setSessions(testSession("session-a", "Roses"), testSession("session-b", "Tulips"))
+	gw.publish(app.KindSessionUpdated, map[string]string{"sessionId": "session-b"})
+	waitFor(t, "the session list of session.updated", func() bool {
+		return len(controller.Agent().Sessions()) == 2
+	})
+
+	// session.state names a session and makes the phone read its live state.
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	gw.publish(app.KindSessionState, map[string]string{"sessionId": "session-a"})
+	waitFor(t, "the question of session.state", func() bool {
+		return controller.Agent().PendingQuestions() == 1
+	})
+
+	// A transcript change of the selected session reaches the tab.
+	gw.publish(app.KindSessionMessage, testMessage("message-2", "session-a", "second line"))
+	waitFor(t, "the pushed message", func() bool {
+		return len(controller.Agent().Messages()) == 2
+	})
+
+	// A conversation renamed elsewhere carries the renamed session itself, so
+	// the list shows the new title without another read of the broker.
+	gw.publish(app.KindSessionRenamed, testSession("session-a", "Roses again"))
+	waitFor(t, "the renamed session", func() bool {
+		for _, session := range controller.Agent().Sessions() {
+			if session.ID == "session-a" && session.Title == "Roses again" {
+				return true
 			}
-			t.Fatalf("applied %d of %d events; stats %+v; apply errors %v", len(got), n, c.session.Stats(), errs)
 		}
-	}
-	return got
+		return false
+	})
 }
 
-// click taps one element and settles the motion.
-func (c *companion) click(t *testing.T, label string) {
-	t.Helper()
-	if err := c.tt.Click(label); err != nil {
-		t.Fatalf("click %q: %v (texts %q)", label, err, c.tt.Texts())
-	}
-	c.tt.Advance(time.Second)
-}
+// TestDeletedSessionLeavesThePhoneRightAway proves a conversation deleted on
+// another surface leaves this phone with the event itself: its row, its
+// transcript and its live state are dropped instead of waiting for the list to
+// be read again.
+func TestDeletedSessionLeavesThePhoneRightAway(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"), testSession("session-b", "Tulips"))
+	gw.setMessages("session-a", testMessage("message-1", "session-a", "first line"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	waitFor(t, "the selected transcript", func() bool {
+		return len(controller.Agent().Messages()) == 1
+	})
 
-// want fails unless the view shows text.
-func (c *companion) want(t *testing.T, text string) {
-	t.Helper()
-	if !c.tt.HasText(text) {
-		t.Fatalf("view does not show %q; texts %q", text, c.tt.Texts())
+	gw.publish(app.KindSessionDeleted, map[string]string{"sessionId": "session-a", "projectId": "project-core"})
+	waitFor(t, "the deleted conversation to leave the phone", func() bool {
+		return controller.Agent().SelectedSessionID() == "" && len(controller.Agent().MessagesOf("session-a")) == 0
+	})
+	if got := controller.Agent().PendingQuestions(); got != 0 {
+		t.Fatalf("PendingQuestions = %d after the deletion, want 0", got)
 	}
-}
-
-func TestStreamDrivesControllerAndView(t *testing.T) {
-	first := []protocol.Event{
-		event(t, 1, app.KindBadgeUpdated, badge(3)),
-		event(t, 2, app.KindPlanHexMapUpdated, planSnapshot()),
-		event(t, 3, app.KindApprovalUpdated, pendingCard("approval-1", "Merge companion shell", "/diff/1")),
-	}
-	replay := []protocol.Event{
-		// Seq 3 is replayed by the broker after the reconnect and must be
-		// dropped as a duplicate.
-		event(t, 3, app.KindApprovalUpdated, pendingCard("approval-1", "Merge companion shell", "/diff/1")),
-		event(t, 4, app.KindUsageUpdated, usageSnapshot()),
-		event(t, 5, app.KindApprovalUpdated, pendingCard("approval-2", "Merge usage meters", "")),
-	}
-	b := newBroker(t, first, replay)
-	c := startCompanion(t, b.endpoint(), testSecret)
-
-	applied := c.waitApplied(t, 5)
-	for i, e := range applied {
-		if e.Seq != int64(i+1) {
-			t.Fatalf("applied event %d has seq %d", i, e.Seq)
-		}
-	}
-	// The reconnector records the applied sequence only after the handler
-	// returns, so the stream can trail the OnApplied notification that
-	// reported the last event. Wait for the stats to catch up.
-	stats := c.session.Stats()
-	deadline := time.Now().Add(waitLimit)
-	for stats.LastSeq != 5 || stats.Duplicates < 1 || stats.Reconnects < 1 {
-		if time.Now().After(deadline) {
-			t.Fatalf("stream stats = %+v", stats)
-		}
-		time.Sleep(5 * time.Millisecond)
-		stats = c.session.Stats()
-	}
-	b.mu.Lock()
-	lastSeqs := append([]string(nil), b.lastSeqs...)
-	b.mu.Unlock()
-	if len(lastSeqs) < 2 || lastSeqs[0] != "" || lastSeqs[1] != "3" {
-		t.Fatalf("broker saw last_seq %q, want a fresh open then a resume after 3", lastSeqs)
-	}
-
-	// The posted refreshes reach the view on its next frame.
-	c.tt.Frame()
-	if got := c.ctl.Bots().TotalUnread(); got != 3 {
-		t.Fatalf("controller unread = %d", got)
-	}
-	c.want(t, "connected")
-
-	c.click(t, "Hive")
-	c.want(t, "Companion rollout")
-	c.want(t, "Companion API")
-
-	c.click(t, "Usage")
-	c.want(t, "Claude Max")
-	c.want(t, "30%")
-	c.want(t, "50K of 200K tokens")
-
-	c.click(t, "Approvals")
-	c.want(t, "2 pending")
-	c.want(t, "Merge companion shell")
-	c.want(t, "Merge usage meters")
-
-	// The diff link is relative to the broker and carries the credential.
-	c.click(t, "View diff Merge companion shell")
-	c.want(t, "apps/mobile/main.go")
-	c.want(t, "+1")
-	b.mu.Lock()
-	diffAuth := append([]string(nil), b.diffAuth...)
-	b.mu.Unlock()
-	if len(diffAuth) != 1 || diffAuth[0] != "Bearer "+testSecret {
-		t.Fatalf("diff requests carried %q", diffAuth)
-	}
-	c.click(t, "Close diff")
-
-	c.click(t, "Approve Merge companion shell")
-	c.click(t, "Reject Merge usage meters")
-	decisions := c.ctl.Approvals().Decisions()
-	if len(decisions) != 2 || decisions[0].Action != app.ApprovalApprove || decisions[1].Action != app.ApprovalReject {
-		t.Fatalf("decisions = %+v", decisions)
-	}
-	c.want(t, "Nothing to approve")
-
-	c.stop()
-	if c.session.ApplyErrors() != 0 {
-		t.Fatalf("apply errors = %d", c.session.ApplyErrors())
+	if got := controller.Agent().Sessions(); len(got) != 1 || got[0].ID != "session-b" {
+		t.Fatalf("Sessions = %+v after the deletion, want only session-b", got)
 	}
 }
 
-func TestMalformedEventKeepsStreamRunning(t *testing.T) {
-	broken := protocol.Event{Seq: 1, EventID: "event-1", Kind: app.KindApprovalUpdated, Payload: json.RawMessage(`{"id":"approval-x"}`), CreatedAt: testTime}
-	first := []protocol.Event{
-		broken,
-		event(t, 2, app.KindApprovalUpdated, pendingCard("approval-1", "Merge companion shell", "")),
+// TestTranscriptOfAnotherSessionStaysOffScreen proves a message event of a
+// session the operator is not looking at never mixes two transcripts.
+func TestTranscriptOfAnotherSessionStaysOffScreen(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"), testSession("session-b", "Tulips"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+	waitFor(t, "the stream to be established", func() bool {
+		return len(gw.recordedResumes()) == 1
+	})
+
+	gw.publish(app.KindSessionMessage, testMessage("message-b", "session-b", "elsewhere"))
+	gw.publish(app.KindSessionMessage, testMessage("message-a", "session-a", "on screen"))
+	waitFor(t, "the message of the selected session", func() bool {
+		return len(controller.Agent().Messages()) == 1
+	})
+	if got := controller.Agent().Messages(); got[0].Text != "on screen" {
+		t.Fatalf("the selected transcript = %+v, want the message of its own session", got)
 	}
-	b := newBroker(t, first, nil)
-	c := startCompanion(t, b.endpoint(), testSecret)
-	c.waitApplied(t, 1)
-	select {
-	case err := <-c.failed:
-		if !errors.Is(err, app.ErrInvalidApproval) {
-			t.Fatalf("apply error = %v, want ErrInvalidApproval", err)
-		}
-	case <-time.After(waitLimit):
-		t.Fatal("the malformed card was not reported")
+	if got := controller.Agent().MessagesOf("session-b"); len(got) != 0 {
+		t.Fatalf("the message of the other session was applied: %+v", got)
 	}
-	if got := c.ctl.Approvals().Pending(); got != 1 {
-		t.Fatalf("pending = %d, want the valid card only", got)
+
+	// Selecting the other session loads its transcript.
+	gw.setMessages("session-b", testMessage("message-b", "session-b", "elsewhere"))
+	gw.setState(testState("session-b", client.SessionStatusRunning))
+	if err := sess.Select(context.Background(), "session-b"); err != nil {
+		t.Fatalf("Select(session-b) error = %v", err)
 	}
-	// The reconnector records the applied sequence only after the handler
-	// returns, so the stream can trail the OnApplied notification that
-	// reported the malformed event. Wait for the sequence to catch up.
-	deadline := time.Now().Add(waitLimit)
-	for {
-		lastSeq := c.session.Stats().LastSeq
-		if lastSeq >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("last seq = %d, want the stream to move past the malformed event", lastSeq)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if got := controller.Agent().Messages(); len(got) != 1 || got[0].Text != "elsewhere" {
+		t.Fatalf("the selected transcript = %+v after the switch", got)
 	}
 }
 
-func TestWrongSecretNeverDeliversEvents(t *testing.T) {
-	b := newBroker(t, []protocol.Event{event(t, 1, app.KindBadgeUpdated, badge(3))}, nil)
-	c := startCompanion(t, b.endpoint(), "wrong-secret")
-	deadline := time.Now().Add(waitLimit)
-	for {
-		b.mu.Lock()
-		rejected := b.unauthored
-		b.mu.Unlock()
-		if rejected >= 2 || time.Now().After(deadline) {
-			break
-		}
-		select {
-		case e := <-c.applied:
-			t.Fatalf("an unpaired client received event %d", e.Seq)
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-	c.stop()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.unauthored < 2 || b.streams != 0 {
-		t.Fatalf("broker rejected %d opens and served %d streams", b.unauthored, b.streams)
-	}
-	if c.session.Stats().Delivered != 0 {
-		t.Fatalf("stats = %+v", c.session.Stats())
+func TestNotificationsRefillTheBadge(t *testing.T) {
+	gw := newGateway(t)
+	gw.setBadge(testBadge(1))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the initial badge", func() bool {
+		return controller.Bots().TotalUnread() == 1
+	})
+
+	// A new notification is announced with the item; the phone reads the badge
+	// projection instead of counting the items it was told about.
+	gw.setBadge(testBadge(4))
+	gw.publish(eventNotificationCreated, client.NotificationItem{ID: "notification-1", Title: "Agent needs you", Level: "info"})
+	waitFor(t, "the badge after notification.created", func() bool {
+		return controller.Bots().TotalUnread() == 4
+	})
+
+	// notifications.read carries the projection itself, so it is applied without
+	// another round trip.
+	gw.publish(eventNotificationsRead, testBadge(0))
+	waitFor(t, "the badge after notifications.read", func() bool {
+		return controller.Bots().TotalUnread() == 0
+	})
+	if got := gw.countCalls(client.MethodNotificationBadgeState); got != 2 {
+		t.Fatalf("the badge was read %d times, want the launch and the new notification", got)
 	}
 }
 
-func TestNewValidatesPairing(t *testing.T) {
-	theme, err := mobileui.DefaultTheme()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctl := app.NewController(theme, nil)
-	cases := []struct {
-		name string
-		ctl  *app.Controller
-		cfg  Config
-		want error
-	}{
-		{name: "no controller", cfg: Config{Endpoint: "https://broker.example/events", SessionID: "s", Secret: "x"}, want: ErrNoController},
-		{name: "plaintext remote", ctl: ctl, cfg: Config{Endpoint: "http://broker.example/events", SessionID: "s", Secret: "x"}, want: remote.ErrInsecureEndpoint},
-		{name: "loopback without opt in", ctl: ctl, cfg: Config{Endpoint: "http://127.0.0.1:9/events", SessionID: "s", Secret: "x"}, want: remote.ErrInsecureEndpoint},
-		{name: "missing secret", ctl: ctl, cfg: Config{Endpoint: "https://broker.example/events", SessionID: "s"}, want: remote.ErrMissingToken},
-		{name: "missing session", ctl: ctl, cfg: Config{Endpoint: "wss://broker.example/events", Secret: "x"}, want: remote.ErrMissingToken},
-	}
-	for _, tc := range cases {
-		if _, err := New(tc.ctl, tc.cfg, Hooks{}); !errors.Is(err, tc.want) {
-			t.Errorf("%s: New = %v, want %v", tc.name, err, tc.want)
-		}
-	}
-	s, err := New(ctl, Config{Endpoint: "wss://broker.example/events", SessionID: "s", Secret: "x"}, Hooks{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	if got := s.Endpoint().String(); got != "wss://broker.example/events" {
-		t.Fatalf("endpoint = %q", got)
+// TestUnreadableNotificationsReadFallsBackToTheProjection proves a
+// notifications.read the phone cannot decode is repaired by reading the badge.
+func TestUnreadableNotificationsReadFallsBackToTheProjection(t *testing.T) {
+	gw := newGateway(t)
+	gw.setBadge(testBadge(3))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the initial badge", func() bool {
+		return controller.Bots().TotalUnread() == 3
+	})
+	gw.setBadge(testBadge(2))
+	gw.publish(eventNotificationsRead, map[string]string{"totalUnread": "two"})
+	waitFor(t, "the badge projection to repair the unreadable event", func() bool {
+		return controller.Bots().TotalUnread() == 2
+	})
+}
+
+// TestGenUIPatchNeedingAResyncRefetchesTheSnapshot proves a patch that cannot be
+// placed asks for a fresh snapshot instead of leaving a broken surface.
+func TestGenUIPatchNeedingAResyncRefetchesTheSnapshot(t *testing.T) {
+	gw := newGateway(t)
+	snapshot := protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_one", "Release approval"),
+	}}
+	gw.setSnapshot(snapshot)
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	runSession(t, sess)
+	waitFor(t, "the initial snapshot", func() bool {
+		return controller.GenUI().Len() == 1
+	})
+
+	// The patch names an artifact the phone never held, so the store refuses it
+	// and the session reads the whole snapshot again.
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 3, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_one", "Release approval"),
+		testArtifact(t, "art_two", "Second approval"),
+	}})
+	orphanText := "orphan"
+	gw.publish(string(protocol.GenUIEventArtifactPatched), protocol.UIArtifactPatched{
+		ArtifactID:   "art_two",
+		SessionID:    "session-a",
+		BaseRevision: 1,
+		Revision:     2,
+		Patch: protocol.UIPatch{Ops: []protocol.UIPatchOperation{{
+			Op:     protocol.UIPatchOpSetText,
+			NodeID: "art_two_root",
+			Text:   &orphanText,
+		}}},
+	})
+	waitFor(t, "the snapshot refetched after the resync", func() bool {
+		return controller.GenUI().Len() == 2
+	})
+	if got := gw.countCalls(client.MethodGenUISnapshot); got != 2 {
+		t.Fatalf("the snapshot was read %d times, want the launch and the resync", got)
 	}
 }
 
-func TestFetchDiffPolicy(t *testing.T) {
-	var otherAuth []string
-	var mu sync.Mutex
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		otherAuth = append(otherAuth, r.Header.Get("Authorization"))
-		mu.Unlock()
-		switch r.URL.Path {
-		case "/big":
-			_, _ = w.Write([]byte(strings.Repeat("+", MaxDiffBytes+1)))
-		case "/missing":
-			http.NotFound(w, r)
-		default:
-			_, _ = fmt.Fprint(w, testPatch)
-		}
-	}))
-	t.Cleanup(other.Close)
-	b := newBroker(t, nil, nil)
-	theme, err := mobileui.DefaultTheme()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(app.NewController(theme, nil), Config{
-		Endpoint: b.endpoint(), Policy: remote.Policy{AllowInsecureLoopback: true},
-		SessionID: testSessionID, Secret: testSecret,
-	}, Hooks{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ctx := context.Background()
+func TestRefusedCredentialClearsTheStoreAndReportsOnce(t *testing.T) {
+	gw := newGateway(t)
+	tokens := memoryTokens()
+	recorder := newRecorder()
+	sess, _ := openSession(t, gw, gw.config(tokens, "123456"), recorder.hooks())
+	gw.refuseRPC()
 
-	// Relative and absolute links to the broker carry the credential.
-	for _, link := range []string{"/diff/1", b.server.URL + "/diff/1"} {
-		text, err := s.FetchDiff(ctx, link)
-		if err != nil || text != testPatch {
-			t.Fatalf("FetchDiff(%q) = %q, %v", link, text, err)
-		}
+	err := sess.Run(context.Background())
+	if !errors.Is(err, ErrNeedsPairing) {
+		t.Fatalf("Run() error = %v, want %v", err, ErrNeedsPairing)
 	}
-	// Another origin gets the diff without the credential.
-	if _, err := s.FetchDiff(ctx, other.URL+"/diff"); err != nil {
-		t.Fatalf("FetchDiff(other) = %v", err)
+	if _, loadErr := tokens.Load(); !errors.Is(loadErr, remote.ErrMissingToken) {
+		t.Fatalf("the refused credential is still stored: %v", loadErr)
 	}
-	mu.Lock()
-	if len(otherAuth) != 1 || otherAuth[0] != "" {
-		t.Fatalf("another origin received Authorization %q", otherAuth)
+	if got := recorder.unauthorizedCount(); got != 1 {
+		t.Fatalf("OnUnauthorized ran %d times, want once", got)
 	}
-	mu.Unlock()
-	if _, err := s.FetchDiff(ctx, other.URL+"/big"); !errors.Is(err, ErrDiffTooLarge) {
-		t.Fatalf("oversized diff = %v, want ErrDiffTooLarge", err)
+	if got := gw.countCalls(client.MethodSessionList); got != 1 {
+		t.Fatalf("the refused credential was retried %d times, want the one refusal", got)
 	}
-	if _, err := s.FetchDiff(ctx, other.URL+"/missing"); err == nil || !strings.Contains(err.Error(), "404") {
-		t.Fatalf("missing diff = %v, want a 404 error", err)
+}
+
+func TestSelectLoadsTheTranscriptAndTheState(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setMessages("session-a", testMessage("message-1", "session-a", "first"), testMessage("message-2", "session-a", "second"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
 	}
-	if _, err := s.FetchDiff(ctx, "http://diffs.example/1"); !errors.Is(err, remote.ErrInsecureEndpoint) {
-		t.Fatalf("plaintext remote diff = %v, want ErrInsecureEndpoint", err)
+
+	if err := sess.Select(context.Background(), "session-b"); !errors.Is(err, app.ErrUnknownSession) {
+		t.Fatalf("Select(unknown) = %v, want %v", err, app.ErrUnknownSession)
 	}
-	if _, err := s.FetchDiff(ctx, "https://user:pass@diffs.example/1"); !errors.Is(err, remote.ErrInvalidEndpoint) {
-		t.Fatalf("diff link with credentials = %v, want ErrInvalidEndpoint", err)
+	if got := controller.Agent().SelectedSessionID(); got != "" {
+		t.Fatalf("a refused selection left %q selected", got)
 	}
-	if _, err := s.FetchDiff(ctx, "  "); !errors.Is(err, ErrDiffURL) {
-		t.Fatalf("empty diff link = %v, want ErrDiffURL", err)
+
+	if err := sess.Select(context.Background(), "session-a"); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if got := controller.Agent().SelectedSessionID(); got != "session-a" {
+		t.Fatalf("SelectedSessionID = %q after Select", got)
+	}
+	if got := controller.Agent().Messages(); len(got) != 2 {
+		t.Fatalf("the transcript of the selected session = %+v", got)
+	}
+	state, ok := controller.Agent().State()
+	if !ok || state.Status != client.SessionStatusRunning {
+		t.Fatalf("the state of the selected session = %+v (ok=%t)", state, ok)
+	}
+	if got := recorder.appliedCount(); got == 0 {
+		t.Fatal("Select reported no repaint")
+	}
+
+	// Clearing the selection keeps the transcript and shows nothing.
+	if err := sess.Select(context.Background(), ""); err != nil {
+		t.Fatalf("Select(empty) error = %v", err)
+	}
+	if got := controller.Agent().SelectedSessionID(); got != "" {
+		t.Fatalf("SelectedSessionID = %q after clearing it", got)
+	}
+	if got := controller.Agent().Messages(); len(got) != 0 {
+		t.Fatalf("Messages without a selection = %+v", got)
+	}
+}
+
+func TestAnswerSendsTheOptionTheAgentOffered(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if err := sess.Select(context.Background(), "session-a"); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+
+	// An answer the agent never offered is refused before anything is sent.
+	if err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "invented",
+	}); !errors.Is(err, app.ErrUnknownChoice) {
+		t.Fatalf("Answer(unknown choice) = %v, want %v", err, app.ErrUnknownChoice)
+	}
+	if got := gw.recordedAnswers(); len(got) != 0 {
+		t.Fatalf("the broker was sent %+v for an answer it never offered", got)
+	}
+
+	// The answer the agent offered travels with both ids unchanged, and the state
+	// is read again so the question leaves the tab.
+	if err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once",
+	}); err != nil {
+		t.Fatalf("Answer() error = %v", err)
+	}
+	want := recordedAnswer{SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once"}
+	answers := gw.recordedAnswers()
+	if len(answers) != 1 || answers[0] != want {
+		t.Fatalf("the broker was sent %+v, want %+v", answers, want)
+	}
+	state, ok := controller.Agent().State()
+	if !ok || state.Status != client.SessionStatusRunning || len(state.Permissions) != 0 {
+		t.Fatalf("the state after the answer = %+v (ok=%t)", state, ok)
+	}
+}
+
+func TestStopOnlyStopsATurnThatIsRunning(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusIdle))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if err := sess.Select(context.Background(), "session-a"); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+
+	if err := sess.Stop(context.Background(), app.StopRequest{SessionID: "session-a"}); !errors.Is(err, app.ErrAgentNotRunning) {
+		t.Fatalf("Stop(idle) = %v, want %v", err, app.ErrAgentNotRunning)
+	}
+	if got := gw.recordedCancels(); len(got) != 0 {
+		t.Fatalf("the broker was asked to stop %+v for an agent that was not working", got)
+	}
+
+	// An agent that started working is read again before the tab offers a stop.
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if state, ok := controller.Agent().State(); !ok || state.Status != client.SessionStatusRunning {
+		t.Fatalf("the state of the working agent = %+v (ok=%t)", state, ok)
+	}
+
+	// The stop travels to the broker, and the state is read again so the tab
+	// shows the resting agent.
+	if err := sess.Stop(context.Background(), app.StopRequest{SessionID: "session-a"}); err != nil {
+		t.Fatalf("Stop(running) error = %v", err)
+	}
+	if got := gw.recordedCancels(); len(got) != 1 || got[0] != "session-a" {
+		t.Fatalf("the broker was asked to stop %+v", got)
+	}
+	state, ok := controller.Agent().State()
+	if !ok || state.Status != client.SessionStatusIdle || len(state.Permissions) != 0 {
+		t.Fatalf("the state after the stop = %+v (ok=%t)", state, ok)
+	}
+
+	// The agent rests now, so a second stop is refused instead of sent.
+	if err := sess.Stop(context.Background(), app.StopRequest{SessionID: "session-a"}); !errors.Is(err, app.ErrAgentNotRunning) {
+		t.Fatalf("Stop(resting) = %v, want %v", err, app.ErrAgentNotRunning)
+	}
+	if got := gw.recordedCancels(); len(got) != 1 {
+		t.Fatalf("the broker was asked to stop %+v, want the one stop", got)
+	}
+}
+
+// TestAnAcceptedAnswerIsNotAFailureWhenTheStateCannotBeRead proves the write and
+// the refetch are judged apart: once the broker took the answer, a state that
+// cannot be read again is a stale screen reported to the host, not an answer the
+// operator has to send twice.
+func TestAnAcceptedAnswerIsNotAFailureWhenTheStateCannotBeRead(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeInternalError)
+	if err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once",
+	}); err != nil {
+		t.Fatalf("Answer() after the broker accepted it = %v, want nil", err)
+	}
+	if got := gw.recordedAnswers(); len(got) != 1 {
+		t.Fatalf("the broker was sent %+v, want the one answer", got)
+	}
+	if got := recorder.applyErrorCount(); got != 1 {
+		t.Fatalf("the failed refetch was reported %d times, want 1", got)
+	}
+	// The screen is stale, not wrong: the question the broker closed is still on
+	// it until a state is read again.
+	if state, ok := controller.Agent().State(); !ok || len(state.Permissions) != 1 {
+		t.Fatalf("the state after the failed refetch = %+v (ok=%t)", state, ok)
+	}
+
+	gw.clearFailure()
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if state, ok := controller.Agent().State(); !ok || len(state.Permissions) != 0 {
+		t.Fatalf("the state after the next refresh = %+v (ok=%t)", state, ok)
+	}
+}
+
+// TestAnAcceptedStopIsNotAFailureWhenTheStateCannotBeRead pins the same rule for
+// the stop button.
+func TestAnAcceptedStopIsNotAFailureWhenTheStateCannotBeRead(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusRunning))
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeInternalError)
+	if err := sess.Stop(context.Background(), app.StopRequest{SessionID: "session-a"}); err != nil {
+		t.Fatalf("Stop() after the broker accepted it = %v, want nil", err)
+	}
+	if got := gw.recordedCancels(); len(got) != 1 {
+		t.Fatalf("the broker was asked to stop %+v, want the one stop", got)
+	}
+	if got := recorder.applyErrorCount(); got != 1 {
+		t.Fatalf("the failed refetch was reported %d times, want 1", got)
+	}
+	// The agent is still shown as working until the state is read again, so the
+	// tab offers no second stop for a turn the broker already ended.
+	if state, ok := controller.Agent().State(); !ok || !state.Busy() {
+		t.Fatalf("the state after the failed refetch = %+v (ok=%t)", state, ok)
+	}
+}
+
+// TestARefusedCredentialOnTheRefetchStillReachesTheCaller keeps one failure
+// visible after an accepted write: a credential the broker refuses means the
+// phone has to pair again, whatever the write did.
+func TestARefusedCredentialOnTheRefetchStillReachesTheCaller(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.setState(testState("session-a", client.SessionStatusAwaitingPermission, testQuestion("ask-1")))
+	storage := memoryTokens()
+	sess, _ := openSession(t, gw, gw.config(storage, "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+
+	gw.failRPC(client.MethodSessionState, client.CodeUnauthorized)
+	err := sess.Answer(context.Background(), app.AnswerRequest{
+		SessionID: "session-a", PermissionID: "ask-1", ChoiceID: "once",
+	})
+	if !errors.Is(err, ErrNeedsPairing) {
+		t.Fatalf("Answer() with a refused credential on the refetch = %v, want %v", err, ErrNeedsPairing)
+	}
+	if _, err := storage.Load(); !errors.Is(err, remote.ErrMissingToken) {
+		t.Fatalf("the refused credential is still stored: %v", err)
+	}
+}
+
+// TestRefreshReportsAFailingSnapshotAndRefetchRecovers proves a snapshot the
+// phone cannot read is reported and replaced by the next full refresh.
+func TestRefreshReportsAFailingSnapshotAndRefetchRecovers(t *testing.T) {
+	gw := newGateway(t)
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	if err := sess.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if got := controller.GenUI().Len(); got != 0 {
+		t.Fatalf("the store holds %d artifacts after an empty snapshot", got)
+	}
+
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_one", "Release approval"),
+	}})
+	if err := sess.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if got := controller.GenUI().Len(); got != 1 {
+		t.Fatalf("the store holds %d artifacts, want the snapshot", got)
+	}
+	recorder.mu.Lock()
+	applied := len(recorder.snapshots)
+	recorder.mu.Unlock()
+	if applied != 2 {
+		t.Fatalf("OnSnapshot ran %d times, want one per applied snapshot", applied)
+	}
+}
+
+// TestRunRetriesAFailedRefetchAndRecovers proves a broker that accepts the
+// stream but refuses a read is retried with backoff instead of ending the
+// session, and that the session reports connected once the reads work.
+func TestRunRetriesAFailedRefetchAndRecovers(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.failRPC(client.MethodSessionList, client.CodeInternalError)
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	stop := runSession(t, sess)
+	waitFor(t, "the failed refetch to be retried", func() bool {
+		return recorder.applyErrorCount() >= 2
+	})
+	if got := recorder.connectedCount(); got != 0 {
+		t.Fatalf("OnConnected ran %d times before a read succeeded", got)
+	}
+
+	gw.clearFailure()
+	waitFor(t, "the session list of the recovered broker", func() bool {
+		return len(controller.Agent().Sessions()) == 1 && recorder.connectedCount() == 1
+	})
+	stop()
+}
+
+// TestStaleSnapshotOfAPreviousBootIsDropped proves a snapshot of a boot the
+// stream already left behind never overwrites the surfaces of the boot it
+// follows.
+func TestStaleSnapshotOfAPreviousBootIsDropped(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_current", "Release approval"),
+	}})
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the snapshot of the boot the stream follows", func() bool {
+		return controller.GenUI().BootID() == "boot-1" && controller.GenUI().Len() == 1
+	})
+	// The phone holds an event of this boot, which is what makes it able to tell
+	// a snapshot of the same boot from one of a boot that is gone.
+	gw.publish(app.KindSessionUpdated, map[string]string{"sessionId": "session-a"})
+	waitFor(t, "the event of the boot the stream follows", func() bool {
+		return sess.cursor.Load() == 1
+	})
+
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-0", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_stale", "Stale approval"),
+	}})
+	if err := sess.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if got := controller.GenUI().BootID(); got != "boot-1" {
+		t.Fatalf("the store adopted boot %q from a snapshot of a dead boot", got)
+	}
+	if _, held := controller.GenUI().Artifact("art_stale"); held {
+		t.Fatal("the artifact of a dead boot reached the phone")
+	}
+
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 2, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_next", "Second approval"),
+	}})
+	if err := sess.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if _, held := controller.GenUI().Artifact("art_next"); !held {
+		t.Fatal("the snapshot of the boot the stream follows was dropped")
+	}
+}
+
+// TestNextDelayDoublesUpToTheCap documents the backoff the session applies to a
+// broker it cannot subscribe to.
+func TestNextDelayDoublesUpToTheCap(t *testing.T) {
+	if got := nextDelay(10*time.Millisecond, 40*time.Millisecond); got != 20*time.Millisecond {
+		t.Fatalf("nextDelay(10ms, 40ms) = %v, want 20ms", got)
+	}
+	if got := nextDelay(20*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("nextDelay(20ms, 40ms) = %v, want the 40ms cap", got)
+	}
+	if got := nextDelay(40*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("nextDelay at the cap = %v, want the cap", got)
+	}
+	if got := nextDelay(0, time.Second); got != time.Second {
+		t.Fatalf("nextDelay(0, 1s) = %v, want the cap", got)
+	}
+}
+
+// TestReconnectBoundsFillsTheDefaultPolicy documents the delays a session uses
+// when the caller configured none.
+func TestReconnectBoundsFillsTheDefaultPolicy(t *testing.T) {
+	minDelay, maxDelay := reconnectBounds(client.ReconnectPolicy{})
+	if minDelay <= 0 || maxDelay < minDelay {
+		t.Fatalf("default bounds = %v..%v", minDelay, maxDelay)
+	}
+	minDelay, maxDelay = reconnectBounds(client.ReconnectPolicy{MinDelay: 5 * time.Millisecond, MaxDelay: time.Millisecond})
+	if minDelay != 5*time.Millisecond || maxDelay != 5*time.Millisecond {
+		t.Fatalf("bounds with a smaller max = %v..%v, want them equal", minDelay, maxDelay)
 	}
 }

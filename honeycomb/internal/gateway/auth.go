@@ -16,16 +16,28 @@ import (
 
 // Pairing and authentication errors. Callers should match them with errors.Is.
 var (
-	ErrInvalidCode    = errors.New("gateway: invalid pairing code")
-	ErrExpiredCode    = errors.New("gateway: pairing code expired")
-	ErrInvalidToken   = errors.New("gateway: invalid device token")
-	ErrRevokedToken   = errors.New("gateway: device token revoked")
-	ErrDeviceNotFound = errors.New("gateway: device not found")
-	ErrEmptyCode      = errors.New("gateway: pairing code is empty")
+	ErrInvalidCode     = errors.New("gateway: invalid pairing code")
+	ErrExpiredCode     = errors.New("gateway: pairing code expired")
+	ErrTooManyAttempts = errors.New("gateway: too many wrong pairing codes")
+	ErrInvalidToken    = errors.New("gateway: invalid device token")
+	ErrRevokedToken    = errors.New("gateway: device token revoked")
+	ErrDeviceNotFound  = errors.New("gateway: device not found")
+	ErrEmptyCode       = errors.New("gateway: pairing code is empty")
 )
 
 // DefaultPairingTTL is the lifetime of a one-time pairing code.
 const DefaultPairingTTL = 5 * time.Minute
+
+// DefaultMaxAttempts is how many wrong pairing codes a manager accepts inside
+// one attempt window before it refuses every exchange for the rest of the
+// window. Eight digits are 100 million codes; without a bound a device on the
+// same network could walk them inside one code lifetime.
+const DefaultMaxAttempts = 8
+
+// DefaultAttemptWindow is the period wrong pairing codes are counted over. It
+// matches the default code lifetime, so a lockout that starts when the first
+// wrong code arrives ends no later than the codes minted before it.
+const DefaultAttemptWindow = DefaultPairingTTL
 
 // Device is a paired remote device. The credential itself is never stored:
 // only its SHA-256 hash is kept (see tokenHash), so a leaked device list
@@ -45,6 +57,19 @@ type PairingOptions struct {
 	TTL time.Duration
 	// Now supplies the current time; nil means time.Now.
 	Now func() time.Time
+	// Store persists the paired devices. Nil keeps them in memory only, so they
+	// die with the process.
+	Store DeviceStore
+	// MaxAttempts bounds the wrong pairing codes accepted inside AttemptWindow.
+	// Zero means DefaultMaxAttempts; a negative value disables the bound.
+	MaxAttempts int
+	// AttemptWindow is the period wrong attempts are counted over. Zero means
+	// DefaultAttemptWindow.
+	AttemptWindow time.Duration
+	// OnRevoke is told about every revoked device id after the revocation took
+	// effect. It runs without the manager lock held, so a listener may call back
+	// into the manager.
+	OnRevoke func(deviceID string)
 }
 
 type pendingCode struct {
@@ -56,21 +81,41 @@ type pendingCode struct {
 // for high-entropy device credentials, and authenticates / revokes devices.
 // It is safe for concurrent use.
 type PairingManager struct {
-	mu      sync.Mutex
-	ttl     time.Duration
-	now     func() time.Time
+	mu       sync.Mutex
+	ttl      time.Duration
+	now      func() time.Time
+	store    DeviceStore
+	onRevoke func(deviceID string)
+
+	maxAttempts   int
+	attemptWindow time.Duration
+	// attempts counts the wrong codes seen since attemptStart. The pair is
+	// cleared on a successful exchange and once the window has passed.
+	attempts     int
+	attemptStart time.Time
+
+	// saveMu orders the writes of the store. It is taken before mu, so the
+	// devices a write carries are never older than those of the write before it:
+	// a pairing that saves late cannot bring a revoked device back.
+	saveMu sync.Mutex
+
 	codes   map[string]*pendingCode // keyed by SHA-256 of the code
 	devices map[string]*Device      // keyed by device ID
 	byHash  map[string]string       // token SHA-256 hex -> device ID
 }
 
-// NewPairingManager returns a manager with the default 5 minute code TTL.
+// NewPairingManager returns a manager with the default 5 minute code TTL and
+// no persistence.
 func NewPairingManager() *PairingManager {
-	return NewPairingManagerWithOptions(PairingOptions{})
+	manager, _ := NewPairingManagerWithOptions(PairingOptions{})
+	return manager
 }
 
-// NewPairingManagerWithOptions returns a manager customised by opts.
-func NewPairingManagerWithOptions(opts PairingOptions) *PairingManager {
+// NewPairingManagerWithOptions returns a manager customised by opts and
+// restores the devices of opts.Store. A store that cannot be read is an error:
+// a manager that silently forgot every paired device would look like a
+// revocation to every phone.
+func NewPairingManagerWithOptions(opts PairingOptions) (*PairingManager, error) {
 	ttl := opts.TTL
 	if ttl <= 0 {
 		ttl = DefaultPairingTTL
@@ -79,13 +124,46 @@ func NewPairingManagerWithOptions(opts PairingOptions) *PairingManager {
 	if now == nil {
 		now = time.Now
 	}
-	return &PairingManager{
-		ttl:     ttl,
-		now:     now,
-		codes:   make(map[string]*pendingCode),
-		devices: make(map[string]*Device),
-		byHash:  make(map[string]string),
+	maxAttempts := opts.MaxAttempts
+	switch {
+	case maxAttempts == 0:
+		maxAttempts = DefaultMaxAttempts
+	case maxAttempts < 0:
+		maxAttempts = 0
 	}
+	window := opts.AttemptWindow
+	if window <= 0 {
+		window = DefaultAttemptWindow
+	}
+	m := &PairingManager{
+		ttl:           ttl,
+		now:           now,
+		store:         opts.Store,
+		onRevoke:      opts.OnRevoke,
+		maxAttempts:   maxAttempts,
+		attemptWindow: window,
+		codes:         make(map[string]*pendingCode),
+		devices:       make(map[string]*Device),
+		byHash:        make(map[string]string),
+	}
+	if opts.Store != nil {
+		stored, err := opts.Store.Load()
+		if err != nil {
+			return nil, err
+		}
+		for _, record := range stored {
+			dev := &Device{
+				ID:        record.ID,
+				Name:      record.Name,
+				CreatedAt: record.CreatedAt,
+				Revoked:   record.Revoked,
+				tokenHash: record.TokenHash,
+			}
+			m.devices[dev.ID] = dev
+			m.byHash[dev.tokenHash] = dev.ID
+		}
+	}
+	return m, nil
 }
 
 func hashToken(token string) string {
@@ -116,9 +194,49 @@ func (m *PairingManager) CreatePairingCode(deviceName string) (string, time.Time
 	return code, expiresAt, nil
 }
 
+// reserveAttempt records one exchange attempt and reports whether it may go
+// ahead. When the wrong codes of the current window reached the limit every
+// exchange is refused until the window ends, so a valid code minted before the
+// lockout cannot be redeemed by the guesser either.
+func (m *PairingManager) reserveAttempt() error {
+	if m.maxAttempts <= 0 {
+		return nil
+	}
+	now := m.now()
+	if m.attempts > 0 && now.Sub(m.attemptStart) >= m.attemptWindow {
+		m.attempts, m.attemptStart = 0, time.Time{}
+	}
+	if m.attempts >= m.maxAttempts {
+		return ErrTooManyAttempts
+	}
+	return nil
+}
+
+// recordFailure counts one wrong code and starts the attempt window with the
+// first of them.
+func (m *PairingManager) recordFailure() {
+	if m.maxAttempts <= 0 {
+		return
+	}
+	now := m.now()
+	if m.attempts == 0 {
+		m.attemptStart = now
+	}
+	m.attempts++
+}
+
+// clearFailures resets the wrong-code counter after a code was redeemed.
+func (m *PairingManager) clearFailures() {
+	m.attempts, m.attemptStart = 0, time.Time{}
+}
+
 // Exchange trades a valid pairing code for a new device credential. The code
 // is single-use: replaying it, or using it after expiry, is rejected and the
 // device name recorded at code creation wins over deviceName when empty.
+//
+// Wrong codes are counted. Once the count reaches MaxAttempts inside
+// AttemptWindow, every exchange is refused with ErrTooManyAttempts until the
+// window ends.
 func (m *PairingManager) Exchange(code, deviceName string) (string, Device, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
@@ -127,13 +245,19 @@ func (m *PairingManager) Exchange(code, deviceName string) (string, Device, erro
 	key := hashToken(code)
 
 	m.mu.Lock()
+	if err := m.reserveAttempt(); err != nil {
+		m.mu.Unlock()
+		return "", Device{}, err
+	}
 	pending, ok := m.codes[key]
 	if !ok {
+		m.recordFailure()
 		m.mu.Unlock()
 		return "", Device{}, ErrInvalidCode
 	}
 	delete(m.codes, key)
 	if m.now().After(pending.expiresAt) {
+		m.recordFailure()
 		m.mu.Unlock()
 		return "", Device{}, ErrExpiredCode
 	}
@@ -141,6 +265,7 @@ func (m *PairingManager) Exchange(code, deviceName string) (string, Device, erro
 	if name == "" {
 		name = pending.deviceName
 	}
+	m.clearFailures()
 	m.mu.Unlock()
 
 	idBytes := make([]byte, 16)
@@ -162,9 +287,60 @@ func (m *PairingManager) Exchange(code, deviceName string) (string, Device, erro
 	m.mu.Lock()
 	m.devices[dev.ID] = dev
 	m.byHash[dev.tokenHash] = dev.ID
-	snapshot := *dev
+	paired := *dev
 	m.mu.Unlock()
-	return token, snapshot, nil
+
+	if err := m.persist(); err != nil {
+		// A credential that is not on disk would stop working on the next boot
+		// without the operator knowing, so the device is forgotten again.
+		m.mu.Lock()
+		delete(m.devices, dev.ID)
+		delete(m.byHash, dev.tokenHash)
+		m.mu.Unlock()
+		return "", Device{}, err
+	}
+	return token, paired, nil
+}
+
+// records snapshots the paired devices for the store. The caller holds the lock.
+func (m *PairingManager) records() []StoredDevice {
+	records := make([]StoredDevice, 0, len(m.devices))
+	for _, dev := range m.devices {
+		records = append(records, StoredDevice{
+			ID:        dev.ID,
+			Name:      dev.Name,
+			CreatedAt: dev.CreatedAt,
+			Revoked:   dev.Revoked,
+			TokenHash: dev.tokenHash,
+		})
+	}
+	sortStoredDevices(records)
+	return records
+}
+
+// persist writes the devices as they are now when a store is configured. The
+// caller does not hold the lock.
+func (m *PairingManager) persist() error {
+	if m.store == nil {
+		return nil
+	}
+	m.saveMu.Lock()
+	defer m.saveMu.Unlock()
+	m.mu.Lock()
+	records := m.records()
+	m.mu.Unlock()
+	return m.store.Save(records)
+}
+
+// sortStoredDevices orders the persisted devices oldest first and by id, so the
+// file does not change its shape between two saves of the same devices.
+func sortStoredDevices(records []StoredDevice) {
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].CreatedAt.Equal(records[j].CreatedAt) {
+			return records[i].ID < records[j].ID
+		}
+		return records[i].CreatedAt.Before(records[j].CreatedAt)
+	})
 }
 
 // Authenticate resolves a bearer token to its device. The comparison runs in
@@ -201,18 +377,49 @@ func (m *PairingManager) Authenticate(token string) (Device, error) {
 	return *dev, nil
 }
 
-// Revoke immediately invalidates every credential of the given device. The
+// Revoke immediately invalidates every credential of the given device and
+// closes what the device still has open through the OnRevoke listener. The
 // token hash remains indexed so Authenticate classifies revoked tokens as
 // ErrRevokedToken rather than ErrInvalidToken.
+//
+// Revocation takes effect in memory first. A store that cannot be written is
+// reported so the operator knows the device has to be revoked again after the
+// next boot.
 func (m *PairingManager) Revoke(deviceID string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	dev, ok := m.devices[deviceID]
 	if !ok {
+		m.mu.Unlock()
 		return ErrDeviceNotFound
 	}
 	dev.Revoked = true
-	return nil
+	listener := m.onRevoke
+	m.mu.Unlock()
+
+	persistErr := m.persist()
+	if listener != nil {
+		listener(deviceID)
+	}
+	return persistErr
+}
+
+// AddRevokeListener registers another callback told about every revocation.
+// It exists for the gateway servers, which close the live streams of a device
+// the pairing manager already knows about, while the manager itself has no idea
+// what a stream is.
+func (m *PairingManager) AddRevokeListener(fn func(deviceID string)) {
+	if fn == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous := m.onRevoke
+	m.onRevoke = func(deviceID string) {
+		if previous != nil {
+			previous(deviceID)
+		}
+		fn(deviceID)
+	}
 }
 
 // ListDevices returns a snapshot of all paired devices, oldest first.

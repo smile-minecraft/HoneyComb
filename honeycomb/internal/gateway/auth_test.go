@@ -80,10 +80,13 @@ func TestPairingExchangeAuthenticateRevoke(t *testing.T) {
 
 func TestPairingCodeExpiry(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	pm := NewPairingManagerWithOptions(PairingOptions{
+	pm, err := NewPairingManagerWithOptions(PairingOptions{
 		TTL: time.Minute,
 		Now: func() time.Time { return now },
 	})
+	if err != nil {
+		t.Fatalf("new pairing manager: %v", err)
+	}
 	code, _, err := pm.CreatePairingCode("tablet")
 	if err != nil {
 		t.Fatalf("create code: %v", err)

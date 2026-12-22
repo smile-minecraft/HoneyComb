@@ -1,9 +1,17 @@
 # honeycomb-companion
 
 The HoneyComb mobile companion app. It renders the four bottom tabs of the
-companion (Bots, Hive, Approvals, Usage) with the MyGo native UI toolkit and
-`ui/mobile`, and pairs with a `honeycombd` broker over the companion event
-stream of `internal/remote`.
+companion (Bots, Hive, Agent, Usage) with the MyGo native UI toolkit and
+`ui/mobile`, and pairs with a `honeycombd` broker through the gateway client of
+`honeycomb/pkg/client` (`POST /rpc`, `GET /ws`, `GET /healthz`).
+
+A pairing is one one-time code from the broker: the phone sends it once, keeps
+the issued device credential in the platform secure store (Keychain, Keystore,
+Credential Manager, Secret Service) and from then on reads the broker with it.
+The app has no approval flow of its own: it lists the agent sessions, shows the
+transcript and the questions an agent asks, answers with the options the agent
+offered, and stops a running turn. What an agent may do is decided by its own
+permission settings.
 
 This directory is the iOS and Android host: the `mygo` CLI compiles the Swift
 and Kotlin shells around this Go `main` package from `mygo.json`, so the
@@ -16,30 +24,34 @@ repository carries no Xcode or Gradle project of its own.
 | `main.go` | App entry: flags, pairing, desktop development window, headless `-render` |
 | `mygo.json` | MyGo project file: name, identifier, version, iOS and Android settings |
 | `../../internal/mobileui` | The MyGo views. Every row, card, meter and action is driven by `internal/app` |
-| `../../internal/session` | Pairing validation, event stream into the controller, diff downloads |
-| `../../internal/app` | The headless controllers (tabs, hive map, approvals, usage and kill switch) |
-| `../../internal/remote` | Endpoint policy, in-memory pairing credential, reconnecting event stream |
+| `../../internal/session` | Pairing, the event stream into the controller, answering and stopping an agent |
+| `../../internal/app` | The headless controllers (tabs, bots, hive map, agent sessions, usage and kill switch) |
+| `../../internal/remote` | Endpoint policy and the device credential store over the platform secure store |
+| `../../internal/genui` | The GenUI artifacts and decision cards the broker serves |
 
 ## Develop on the desktop
 
 ```sh
 go run ./apps/mobile/cmd/honeycomb-companion
-go run ./apps/mobile/cmd/honeycomb-companion -tab usage -theme daylight-honeycomb
-go run ./apps/mobile/cmd/honeycomb-companion -render companion.png -tab approvals
+go run ./apps/mobile/cmd/honeycomb-companion -tab agent -theme daylight-honeycomb
+go run ./apps/mobile/cmd/honeycomb-companion -render companion.png -tab usage
 ```
 
 The desktop window is phone sized (390 x 844 DIPs). Pair from the header
 button, or from the command line with the pairing code in the environment,
-never as a flag:
+never as a flag, so the code never shows up in the process list:
 
 ```sh
 HONEYCOMB_PAIRING_SECRET=... go run ./apps/mobile/cmd/honeycomb-companion \
-    -endpoint wss://hive.example.ts.net/companion/events -session pair-1
+    -endpoint https://hive.example.ts.net -device "Smile's phone"
 ```
 
-Only `https://` and `wss://` endpoints are accepted. A plaintext `http://`
-or `ws://` endpoint is accepted on `127.0.0.1` or `::1` only, and only with
-`-allow-insecure-loopback`, for local tests.
+The endpoint is the broker origin: `https://` or `wss://`. A plaintext
+`http://` or `ws://` endpoint is accepted on `127.0.0.1` or `::1` only, and only
+with `-allow-insecure-loopback`, for local tests. Without a code on the command
+line the stored device credential is used, so the second launch pairs nothing.
+On a platform without a secure store the credential is kept in memory only and
+the header says that the phone has to pair again after a restart.
 
 ## Build for phones
 
@@ -85,14 +97,24 @@ Verified in this repository, on every run of `go test ./apps/mobile/...`:
 
 - Every tab renders headlessly with `ui.NewTester` at phone size, in both
   built-in themes, and the command line `-render` path writes a PNG per tab.
-- Tab switching, approve and reject (buttons and swipe actions), the diff
-  sheet (download, display, failure, close), the two-step kill switch
-  (confirm, cancel, release, and expiry of an unconfirmed arm), the usage
-  meters and the hive map (tap on the map and on the task list).
-- An end-to-end run against a local `httptest` broker: pairing credential,
-  server-sent events into the controller, a dropped stream resumed with
-  `last_seq`, duplicate suppression, and the diff download with the pairing
-  credential sent only to the broker origin.
+- Tab switching, the four-tab bar and its badges (unread notifications on Bots,
+  waiting questions of every session plus open decision cards on Agent), the
+  two-step kill switch (confirm, cancel, release, and expiry of an unconfirmed
+  arm), the usage meters and the hive map.
+- The Agent tab against a fake broker: session list, transcript, the questions
+  an agent asks answered with the options it offered, the stop button, and a
+  conversation deleted on another surface leaving the phone with the event
+  itself.
+- The pairing path: one-time code exchange through the gateway, the credential
+  stored in a fake platform store (never the real keychain), the stored
+  credential reused on the next launch, a pairing on a platform without a
+  secure store kept in memory with a notice, and a refused code that appears in
+  no error line and no log.
+- An end to end run against a real `honeycombd` binary built from this
+  repository: a pairing code minted on the local socket, the phone pairing with
+  it, listing its sessions, receiving an event on the stream, reconnecting, and
+  the broker refusing a replayed code, a revoked device and every method that is
+  not on the paired-device allow-list.
 
 Not verified here:
 
@@ -101,11 +123,12 @@ Not verified here:
   SDK and NDK, which this repository's checks do not use. Safe areas, the
   software keyboard over the pairing sheet, gestures with real fingers and
   platform font rendering are therefore unverified on phones.
-- Approve, reject and kill switch decisions are recorded in the controller
-  and reported through `mobileui.Hooks`; the companion protocol has no
-  command channel back to the broker yet, so the host only logs them.
-- The pairing code lives in memory only, by design of `internal/remote`, so
-  the app asks for it again after every restart. Keychain or Keystore
-  storage is not implemented.
+- The platform secure store itself (`mygo.Secrets`) is exercised through a fake
+  in the tests: the real Keychain and Keystore only run on a device or a signed
+  desktop build.
+- A paired phone reads the GenUI decision cards but may not dispatch their
+  actions; the broker refuses that method, so the app explains the refusal and
+  rolls the card back.
 - The Bots tab lists bots only when a host calls `BotsState.ApplyBots`; the
-  companion stream carries no bot list event yet.
+  session does not read `bot.list` yet, so the list stays empty against a real
+  broker.

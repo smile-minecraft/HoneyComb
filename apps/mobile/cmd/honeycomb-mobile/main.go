@@ -1,8 +1,8 @@
-// Command honeycomb-mobile is the entry point of the HoneyComb mobile companion
-// client. It drives the headless part of the companion: endpoint validation,
-// the reconnecting event stream, and the four-tab state model. The iOS and
-// Android shells link the same internal packages and render them with the
-// semantic theme tokens of the broker palette.
+// Command honeycomb-mobile reports the headless state of the HoneyComb mobile
+// companion: the protocol version, the four bottom tabs of the tab bar and the
+// broker endpoint after the transport policy validated it. Pairing and the
+// event stream live in honeycomb-companion, which is the app the iOS and
+// Android shells link.
 package main
 
 import (
@@ -56,7 +56,7 @@ func run(args []string, out io.Writer) error {
 		if validated == nil {
 			return errors.New("no companion endpoint configured")
 		}
-		return fmt.Errorf("live streaming to %s needs a pairing token from the pairing flow", validated.String())
+		return fmt.Errorf("honeycomb-mobile only reports the companion status: run honeycomb-companion to pair with %s and stream its events", validated.String())
 	}
 	return writeStatus(out, validated)
 }
