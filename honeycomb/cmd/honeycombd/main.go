@@ -47,6 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	socketPath := fs.String("socket", socketDefault(), "unix socket to serve (default $HONEYCOMB_SOCKET or <data-dir>/honeycombd.sock)")
 	dbPath := fs.String("db", "", "HiveWork database file (default <data-dir>/honeycomb.db)")
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
+	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
 	showVersion := fs.Bool("version", false, "print the build version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -56,6 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	adoptUserPath()
 	daemon, err := New(Config{
 		DataDir:    *dataDir,
 		SocketPath: *socketPath,
@@ -63,6 +65,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Address:    *addr,
 		Version:    version,
 		Log:        stderr,
+
+		DefaultAgent: *agent,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "honeycombd: %v\n", err)

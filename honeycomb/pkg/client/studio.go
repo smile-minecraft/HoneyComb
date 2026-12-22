@@ -34,6 +34,12 @@ const (
 	MethodSessionMessages = "session.messages"
 	// MethodSessionSend posts a message to one session.
 	MethodSessionSend = "session.send"
+	// MethodSessionState returns what the agent of a session is doing.
+	MethodSessionState = "session.state"
+	// MethodSessionCancel stops the running turn of a session.
+	MethodSessionCancel = "session.cancel"
+	// MethodSessionPermissionRespond answers a question of the agent.
+	MethodSessionPermissionRespond = "session.permission.respond"
 	// MethodBotList returns the domain bots and whether an adapter serves them.
 	MethodBotList = "bot.list"
 	// MethodNotificationsList returns the notification feed, newest first.
@@ -95,11 +101,13 @@ const (
 
 // Session is one agent session of the Studio sidebar.
 type Session struct {
-	ID           string    `json:"id"`
-	ProjectID    string    `json:"projectId"`
-	Title        string    `json:"title"`
-	Tier         string    `json:"tier"`
-	Running      bool      `json:"running"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title"`
+	Tier      string `json:"tier"`
+	Running   bool   `json:"running"`
+	// Agent is the coding agent of the session, empty until its first turn.
+	Agent        string    `json:"agent,omitempty"`
 	MessageCount int       `json:"messageCount"`
 	CreatedAt    time.Time `json:"createdAt"`
 	UpdatedAt    time.Time `json:"updatedAt"`
@@ -112,6 +120,8 @@ type SessionCreate struct {
 	Title     string `json:"title"`
 	Tier      string `json:"tier,omitempty"`
 	Running   bool   `json:"running,omitempty"`
+	// Agent is the coding agent the session uses. Empty selects the default.
+	Agent string `json:"agent,omitempty"`
 }
 
 // SessionMessage is one entry of a session transcript.
