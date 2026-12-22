@@ -56,8 +56,7 @@ func readConfig(t *testing.T) []string {
 	if err != nil {
 		t.Fatalf("read .goreleaser.yaml: %v", err)
 	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	return strings.Split(normalized, "\n")
+	return strings.Split(string(raw), "\n")
 }
 
 // sectionEntries returns the trimmed lines of every list entry in one top level
