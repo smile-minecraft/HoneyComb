@@ -16,9 +16,11 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 
 ### macOS（Apple Silicon）
 
-1. 從 Releases 下載 `HoneyComb_Studio_<version>_darwin_arm64.dmg` 映像檔。
+1. 從 Releases 下載 macOS 映像檔（`.dmg`）。
 2. 開啟映像檔，將 `HoneyComb Studio.app` 拖入「應用程式」資料夾。
-3. 經過簽章與公證的 `.app` 已經內含 `honeycombd`、`hc`、`hivework` 與 `workbee`，不需要另外下載背景程式。
+3. 從 `0.2.0` 開始，App 已經內含 `honeycombd`、`hc`、`hivework` 與 `workbee`，不需要另外下載背景程式。
+
+`0.1.0` 的映像檔沒有經過 Apple 公證，第一次開啟會被 macOS 擋下，請到「系統設定」的「隱私權與安全性」按「強制打開」。本頁介紹的是 `0.2.0`；在它發布之前，請[從原始碼建置](#從原始碼建置命令列工具與架構)才能使用下面的全部功能。
 
 ### Windows 與 Linux
 
@@ -82,9 +84,9 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 
 ## 資料存放與隱私
 
-HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）與一鍵安裝的銜接套件（`connectors/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。
+HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）與一鍵安裝的銜接套件（`connectors/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。這個資料夾只有你的帳號能開啟。
 
-你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。
+你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。如果讀不到已存的金鑰，設定頁會說明原因，並讓你重新輸入。
 
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 

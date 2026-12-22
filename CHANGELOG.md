@@ -10,6 +10,7 @@ All notable changes to HoneyComb are documented in this file.
 - A two-step first-run wizard checks which agents are ready, installs missing npm ACP connectors into HoneyComb's data directory with one click, and drops you into a new conversation.
 - You can rename and delete conversations from the Studio sidebar without modifying files in your project folder.
 - System notifications and a Dock unread count alert you when an agent finishes, fails, or waits for an answer, and clicking a notification jumps straight to that conversation.
+- Settings explain why saved keys can not be read, for example when the system keychain is locked, and take the key of a plan again in place. Key and token fields no longer show what you type.
 - Keyboard navigation and screen reader support cover controls, lists, settings, notifications, and the setup wizard outside the Hex Map and Task Board canvases.
 - Signed and notarized macOS Studio `.app` and `.dmg` builds bundle `honeycombd`, `hc`, `hivework`, and `workbee`, and check GitHub Releases for signed updates.
 - Studio restarts its managed `honeycombd` service automatically if it stops unexpectedly and offers a restart button for user-started daemons.
@@ -34,12 +35,15 @@ All notable changes to HoneyComb are documented in this file.
 - Failed message sends return the draft to the composer, agent rows no longer shift while a connector installs, and child processes exit when an agent session closes.
 - Notification read states persist across daemon restarts, and stale usage responses no longer overwrite the active conversation.
 - Fixed kanban board horizontal scrolling, daily cleanup of expired spill logs, and duplicate redirects on OAuth callbacks.
+- A background service that is busy for a moment no longer looks lost to Studio.
 - The model, plan, and credential selected in Settings are the ones WorkBee runs with.
 - Upgraded Go and workspace dependencies to resolve reported vulnerabilities and added `govulncheck` scanning to CI.
 
 ### Security
 
 - Provider API keys, OAuth tokens, and bot credentials are encrypted with AES-256-GCM in `credentials.enc`, with the key in the OS keychain. Credentials in an older `settings.json` move there on the first start, and WorkBee does not pass them on to the commands it runs.
+- Only the owner can open the data directory and connect to the local socket. The directory of an earlier version is tightened on the next start.
+- The browser preview refuses a redirect that leaves the computer, and the log also drops cookies, passwords in URLs, and passphrases.
 - Paired mobile devices are restricted to reading sessions, answering agent questions, and stopping turns, with hashed tokens persisted on disk, pairing lockouts after repeated wrong codes, and no PTY access.
 
 ### Removed

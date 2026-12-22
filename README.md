@@ -16,9 +16,11 @@ Version `0.1.0` was published on 2026-12-19, and `0.2.0` is currently in prepara
 
 ### macOS (Apple Silicon)
 
-1. Download the `HoneyComb_Studio_<version>_darwin_arm64.dmg` disk image from Releases.
+1. Download the macOS disk image (`.dmg`) from Releases.
 2. Open the disk image and drag `HoneyComb Studio.app` to `Applications`.
-3. The signed and notarized app bundles `honeycombd`, `hc`, `hivework`, and `workbee` inside itself, so you do not need to install separate backend binaries.
+3. Starting with `0.2.0`, the app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
+
+The `0.1.0` disk image is not notarized by Apple. macOS blocks it the first time; allow it under System Settings, Privacy & Security, Open Anyway. This page describes `0.2.0`, so until that release, [build from source](#build-from-source-clis-and-architecture) to get everything below.
 
 ### Windows and Linux
 
@@ -82,9 +84,9 @@ Open and collapse workspace panels on the right side of the window:
 
 ## Data and Privacy
 
-HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`.
+HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
 
-API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them.
+API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them. When the saved keys can not be read, Settings says why and lets you enter them again.
 
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
