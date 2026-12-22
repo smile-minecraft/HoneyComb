@@ -778,3 +778,25 @@ func TestDaemonCloseKeepsASocketAnotherDaemonTookOver(t *testing.T) {
 		t.Fatalf("replacement path mode = %v, want a socket", info.Mode())
 	}
 }
+
+// TestOnlyTheOwnerReachesTheDaemon starts a daemon on a data directory an
+// earlier version left open to the group.
+func TestOnlyTheOwnerReachesTheDaemon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows goes by the ACL of the profile")
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	td := startTestDaemon(t, func(cfg *Config) { cfg.DataDir = dir })
+	for path, want := range map[string]os.FileMode{dir: 0o700, td.socket: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("mode of %s = %o, want %o", path, got, want)
+		}
+	}
+}

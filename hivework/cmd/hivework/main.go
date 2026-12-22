@@ -136,7 +136,7 @@ func databasePath(flagValue string) string {
 // database the first time it is used.
 func openEngine(ctx context.Context, path string) (engine.Engine, error) {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create database directory %s: %w", dir, err)
 		}
 	}
