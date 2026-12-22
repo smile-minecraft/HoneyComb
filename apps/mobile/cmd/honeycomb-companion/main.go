@@ -1,6 +1,6 @@
 // Command honeycomb-companion is the HoneyComb mobile companion app: the MyGo
-// native UI of the Bots, Hive, Approvals and Usage tabs, paired with a
-// honeycombd broker over its companion event stream.
+// native UI of the Bots, Hive, Agent and Usage tabs, paired with a honeycombd
+// broker over its gateway client.
 //
 // The same main package is the iOS and Android host: the mygo CLI builds it
 // for phones from mygo.json beside this file (see README.md). On a desktop it
@@ -9,7 +9,7 @@
 //	go run ./apps/mobile/cmd/honeycomb-companion
 //	go run ./apps/mobile/cmd/honeycomb-companion -render companion.png -tab usage
 //	HONEYCOMB_PAIRING_SECRET=... go run ./apps/mobile/cmd/honeycomb-companion \
-//	    -endpoint wss://hive.example.ts.net/companion/events -session pair-1
+//	    -endpoint https://hive.example.ts.net -device "My Phone"
 package main
 
 import (
@@ -28,9 +28,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/mobileui"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/session"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -42,11 +44,22 @@ const Version = "0.1.0"
 // where other users of the machine could read it from the process list.
 const SecretEnv = "HONEYCOMB_PAIRING_SECRET"
 
+// credentialKey is the key the device credential is kept under in the
+// platform secure store.
+const credentialKey = "device-credential"
+
+// defaultDeviceName is the name this phone shows in the broker's device list
+// when the command line does not set one.
+const defaultDeviceName = "HoneyComb Phone"
+
 // Notice lines of the companion. The operator reads what the screen can offer;
 // the error text of the broker and of the session stays in the log.
 const (
-	genuiSnapshotFailedNotice = "Could not reload the decision cards."
-	genuiUpdateSkippedNotice  = "A card update could not be applied."
+	genuiSnapshotFailedNotice    = "Could not reload the decision cards."
+	streamUpdateSkippedNotice    = "A broker update could not be applied."
+	needsPairingNotice           = "The broker refused this phone's pairing. Pair again with a new code."
+	connectionFailedNotice       = "The connection to the broker closed."
+	secureStoreUnavailableNotice = "This device has no secure storage: the pairing is kept in memory and must be paired again after a restart."
 )
 
 // Window size of the desktop development window, in DIPs: an iPhone screen.
@@ -55,13 +68,13 @@ const (
 	defaultHeight = 844
 )
 
-// errNotPaired reports a diff request before any pairing.
+// errNotPaired reports a session request before any pairing.
 var errNotPaired = errors.New("not paired with a broker")
 
 // options are the parsed command line flags.
 type options struct {
 	endpoint      string
-	sessionID     string
+	deviceName    string
 	allowLoopback bool
 	render        string
 	tab           string
@@ -97,7 +110,7 @@ func run(args []string, secret string, stdout, stderr io.Writer) int {
 	}
 	defer c.stop()
 	if opts.endpoint != "" {
-		if err := c.connect(mobileui.PairRequest{Endpoint: opts.endpoint, SessionID: opts.sessionID, Secret: secret}); err != nil {
+		if err := c.connect(mobileui.PairRequest{Endpoint: opts.endpoint, Code: secret, DeviceName: opts.deviceName}); err != nil {
 			fmt.Fprintf(stderr, "honeycomb-companion: %v\n", err)
 			return 1
 		}
@@ -122,11 +135,11 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	flags := flag.NewFlagSet("honeycomb-companion", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var opts options
-	flags.StringVar(&opts.endpoint, "endpoint", "", "broker event stream address (https:// or wss://); the pairing code comes from "+SecretEnv)
-	flags.StringVar(&opts.sessionID, "session", "", "pairing session id shown by honeycombd")
+	flags.StringVar(&opts.endpoint, "endpoint", "", "broker gateway address (https:// or wss://); the pairing code comes from "+SecretEnv)
+	flags.StringVar(&opts.deviceName, "device", defaultDeviceName, "device name this phone shows in the broker device list")
 	flags.BoolVar(&opts.allowLoopback, "allow-insecure-loopback", false, "accept a plaintext loopback test endpoint")
 	flags.StringVar(&opts.render, "render", "", "render one frame to this PNG file instead of opening the app")
-	flags.StringVar(&opts.tab, "tab", "", "tab to start on: bots, hive, approvals or usage")
+	flags.StringVar(&opts.tab, "tab", "", "tab to start on: bots, hive, agent or usage")
 	flags.StringVar(&opts.theme, "theme", mobileui.DefaultThemeID, "built-in theme: "+strings.Join(builtinThemeIDs(), " or "))
 	flags.IntVar(&opts.width, "width", defaultWidth, "window width in DIPs")
 	flags.IntVar(&opts.height, "height", defaultHeight, "window height in DIPs")
@@ -177,13 +190,14 @@ func builtinPalette(id string) (protocol.ThemePalette, bool) {
 	return protocol.ThemePalette{}, false
 }
 
-// companion is the running app: the controller, its view and the current
-// broker session.
+// companion is the running app: the controller, its view, the platform
+// credential store and the current broker session.
 type companion struct {
-	opts  options
-	logf  func(format string, args ...any)
-	ctl   *app.Controller
-	model *mobileui.Model
+	opts    options
+	logf    func(format string, args ...any)
+	ctl     *app.Controller
+	model   *mobileui.Model
+	storage *remote.SecureTokenStorage
 
 	mu      sync.Mutex
 	current *session.Session
@@ -191,8 +205,80 @@ type companion struct {
 	done    chan struct{}
 }
 
-// newCompanion builds the controller and the view on the chosen theme and tab.
+// secretStore is the subset of mygo.Secrets the device credential is kept in.
+// It is an interface so tests can inject a fake and never touch the platform
+// keychain.
+type secretStore interface {
+	Set(key string, value []byte) error
+	Get(key string) ([]byte, error)
+	Delete(key string) error
+}
+
+// mygoSecretStore is the platform secure store of mygo.Secrets.
+type mygoSecretStore struct{}
+
+func (mygoSecretStore) Set(key string, value []byte) error { return mygo.Secrets.Set(key, value) }
+func (mygoSecretStore) Get(key string) ([]byte, error)     { return mygo.Secrets.Get(key) }
+func (mygoSecretStore) Delete(key string) error            { return mygo.Secrets.Delete(key) }
+
+// secretBackend adapts a secretStore to remote.SecretBackend. A missing secret
+// is reported as not found rather than as an error, and a platform without a
+// secure store is reported as unavailable so the credential store keeps the
+// token in memory only instead of writing it anywhere else.
+type secretBackend struct {
+	store secretStore
+}
+
+// Set stores value under key.
+func (b secretBackend) Set(key string, value []byte) error {
+	err := b.store.Set(key, value)
+	if err != nil {
+		if errors.Is(err, errors.ErrUnsupported) {
+			return remote.ErrSecretStoreUnavailable
+		}
+		return err
+	}
+	return nil
+}
+
+// Get reads the secret under key. A missing secret reports ok false without an
+// error; a platform without a secure store reports ErrSecretStoreUnavailable.
+func (b secretBackend) Get(key string) ([]byte, bool, error) {
+	value, err := b.store.Get(key)
+	if err != nil {
+		switch {
+		case errors.Is(err, mygo.ErrSecretNotFound):
+			return nil, false, nil
+		case errors.Is(err, errors.ErrUnsupported):
+			return nil, false, remote.ErrSecretStoreUnavailable
+		default:
+			return nil, false, err
+		}
+	}
+	return value, true, nil
+}
+
+// Delete removes the secret under key. A missing secret is not an error.
+func (b secretBackend) Delete(key string) error {
+	err := b.store.Delete(key)
+	if err == nil || errors.Is(err, mygo.ErrSecretNotFound) {
+		return nil
+	}
+	if errors.Is(err, errors.ErrUnsupported) {
+		return remote.ErrSecretStoreUnavailable
+	}
+	return err
+}
+
+// newCompanion builds the controller and the view on the chosen theme and
+// tab, with the platform secure store behind the credential store.
 func newCompanion(opts options, logger *log.Logger) (*companion, error) {
+	return newCompanionWithSecrets(opts, logger, mygoSecretStore{})
+}
+
+// newCompanionWithSecrets is newCompanion over an injected secret store, which
+// tests use to stay off the platform keychain.
+func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore) (*companion, error) {
 	palette, ok := builtinPalette(opts.theme)
 	if !ok {
 		return nil, fmt.Errorf("unknown theme %q", opts.theme)
@@ -201,15 +287,21 @@ func newCompanion(opts options, logger *log.Logger) (*companion, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &companion{opts: opts, logf: logger.Printf, ctl: app.NewController(theme, nil)}
+	c := &companion{
+		opts:    opts,
+		logf:    logger.Printf,
+		ctl:     app.NewController(theme, nil),
+		storage: remote.NewSecureTokenStorage(secretBackend{store: store}, credentialKey),
+	}
 	c.model, err = mobileui.NewModel(c.ctl, mobileui.Options{
-		Diffs:   c,
-		GenUI:   c,
-		Connect: c.connect,
+		GenUI:         c,
+		Connect:       c.connect,
+		SelectSession: c.selectSession,
+		Answer:        c.answer,
+		Stop:          c.stopSession,
 		Hooks: mobileui.Hooks{
-			OnDecision: func(d app.ApprovalDecision) { c.logf("decision %s on %s recorded", d.Action, d.CardID) },
-			OnHalt:     func() { c.logf("kill switch engaged") },
-			OnResume:   func() { c.logf("kill switch released") },
+			OnHalt:   func() { c.logf("kill switch engaged") },
+			OnResume: func() { c.logf("kill switch released") },
 		},
 	})
 	if err != nil {
@@ -224,16 +316,23 @@ func newCompanion(opts options, logger *log.Logger) (*companion, error) {
 }
 
 // connect pairs with a broker and starts its stream, replacing any earlier
-// session. Nothing is connected when the pairing does not validate.
+// session. A one-time code pairs first and saves the issued credential in the
+// platform secure store; without a code the stored credential is loaded.
+// Nothing is connected when the pairing does not validate.
 func (c *companion) connect(req mobileui.PairRequest) error {
 	s, err := session.New(c.ctl, session.Config{
-		Endpoint:  req.Endpoint,
-		Policy:    remote.Policy{AllowInsecureLoopback: c.opts.allowLoopback},
-		SessionID: req.SessionID,
-		Secret:    req.Secret,
-	}, c.genuiHooks())
+		Endpoint:   req.Endpoint,
+		Policy:     remote.Policy{AllowInsecureLoopback: c.opts.allowLoopback},
+		Code:       req.Code,
+		DeviceName: req.DeviceName,
+		Tokens:     c.storage,
+	}, c.sessionHooks())
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(req.Code) != "" && !c.storage.Persistent() {
+		c.logf("the platform secure store is unavailable: the pairing is kept in memory only")
+		c.model.SetNotice(secureStoreUnavailableNotice)
 	}
 	c.stop()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -243,26 +342,29 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 	c.mu.Unlock()
 	go func() {
 		defer close(done)
-		if err := s.Run(ctx); err != nil {
-			c.model.SetNotice(err.Error())
+		err := s.Run(ctx)
+		switch {
+		case err == nil:
+		case errors.Is(err, session.ErrNeedsPairing):
+			c.logf("the broker refused this phone's pairing: %v", err)
+		default:
+			c.logf("session ended: %v", err)
+			c.model.SetNotice(connectionFailedNotice)
+			c.model.SetLink(mobileui.LinkState{Label: "Offline"})
 		}
-		c.model.SetLink(mobileui.LinkState{Label: "Offline"})
 	}()
 	return nil
 }
 
-// genuiHooks are the callbacks of the GenUI stream of one session. The operator
-// reads a line the screen can offer; the error text of the broker and of the
-// session stays in the log of the companion.
-func (c *companion) genuiHooks() session.Hooks {
+// sessionHooks are the callbacks of one broker session. The operator reads a
+// line the screen can offer; the error text of the broker and of the session
+// stays in the log of the companion.
+func (c *companion) sessionHooks() session.Hooks {
 	return session.Hooks{
-		OnApplied: func(protocol.Event) { c.model.Changed() },
-		OnState: func(state remote.ConnectionState) {
-			c.model.SetLink(linkState(state))
-		},
-		OnApplyError: func(event protocol.Event, err error) {
-			c.logf("skipped %s update: %v", event.Kind, err)
-			c.model.SetNotice(genuiUpdateSkippedNotice)
+		OnApplied: func() { c.model.Changed() },
+		OnApplyError: func(event client.Event, err error) {
+			c.logf("skipped %s event: %v", event.Type, err)
+			c.model.SetNotice(streamUpdateSkippedNotice)
 		},
 		OnSnapshot: func(snapshot protocol.GenUISnapshot) {
 			c.model.Changed()
@@ -272,6 +374,21 @@ func (c *companion) genuiHooks() session.Hooks {
 			c.logf("genui snapshot failed: %v", err)
 			c.model.SetNotice(genuiSnapshotFailedNotice)
 		},
+		OnUnauthorized: func(err error) {
+			c.logf("the broker refused this phone's pairing credential: %v", err)
+			c.model.SetLink(mobileui.LinkState{Label: "Needs pairing"})
+			c.model.SetNotice(needsPairingNotice)
+		},
+		OnConnected: func() {
+			c.model.SetLink(mobileui.LinkState{Label: "Connected", Online: true})
+			c.model.Changed()
+		},
+		OnDisconnected: func(err error) {
+			if err != nil {
+				c.logf("the broker stream ended: %v", err)
+			}
+			c.model.SetLink(mobileui.LinkState{Label: "Offline"})
+		},
 	}
 }
 
@@ -279,7 +396,7 @@ func (c *companion) genuiHooks() session.Hooks {
 func (c *companion) stop() {
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
-	c.cancel, c.done = nil, nil
+	c.current, c.cancel, c.done = nil, nil, nil
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -287,42 +404,46 @@ func (c *companion) stop() {
 	}
 }
 
-// FetchDiff downloads a diff through the current session.
-func (c *companion) FetchDiff(ctx context.Context, rawURL string) (string, error) {
+// currentSession returns the running broker session, or nil before pairing.
+func (c *companion) currentSession() *session.Session {
 	c.mu.Lock()
-	s := c.current
-	c.mu.Unlock()
-	if s == nil {
-		return "", errNotPaired
-	}
-	return s.FetchDiff(ctx, rawURL)
+	defer c.mu.Unlock()
+	return c.current
 }
 
-// DispatchGenUIAction sends one GenUI action through the current session. The
-// broker refuses actions from a device, so the refusal travels back to the view
-// as an error it explains and rolls back.
-func (c *companion) DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
-	c.mu.Lock()
-	s := c.current
-	c.mu.Unlock()
+// selectSession opens one agent session through the current broker session.
+func (c *companion) selectSession(ctx context.Context, sessionID string) error {
+	s := c.currentSession()
 	if s == nil {
-		return protocol.UIActionAck{}, errNotPaired
+		return errNotPaired
 	}
-	return s.DispatchGenUIAction(ctx, event)
+	return s.Select(ctx, sessionID)
 }
 
-// linkState names a connection state for the header.
-func linkState(state remote.ConnectionState) mobileui.LinkState {
-	switch state {
-	case remote.StateConnected:
-		return mobileui.LinkState{Label: "Connected", Online: true}
-	case remote.StateConnecting:
-		return mobileui.LinkState{Label: "Connecting"}
-	case remote.StateBackoff:
-		return mobileui.LinkState{Label: "Reconnecting"}
-	default:
-		return mobileui.LinkState{Label: "Offline"}
+// answer sends one answer to a permission question of an agent.
+func (c *companion) answer(ctx context.Context, req app.AnswerRequest) error {
+	s := c.currentSession()
+	if s == nil {
+		return errNotPaired
 	}
+	return s.Answer(ctx, req)
+}
+
+// stopSession asks the broker to stop the running turn of one session.
+func (c *companion) stopSession(ctx context.Context, req app.StopRequest) error {
+	s := c.currentSession()
+	if s == nil {
+		return errNotPaired
+	}
+	return s.Stop(ctx, req)
+}
+
+// DispatchGenUIAction answers a GenUI action raised from a decision card. A
+// paired phone reads GenUI surfaces but the broker refuses actions from a
+// device, so the phone returns that refusal, which the view explains and
+// rolls back.
+func (c *companion) DispatchGenUIAction(_ context.Context, _ protocol.UIActionEvent) (protocol.UIActionAck, error) {
+	return protocol.UIActionAck{}, fmt.Errorf("%w: a paired phone may not dispatch actions", genui.ErrNotAuthorised)
 }
 
 // renderPNG renders one frame of the app headlessly.
