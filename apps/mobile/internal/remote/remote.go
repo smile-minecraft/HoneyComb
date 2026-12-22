@@ -22,4 +22,5 @@ var (
 	ErrInsecureEndpoint       = errors.New("remote: plaintext endpoint rejected")
 	ErrMissingToken           = errors.New("remote: pairing credential missing")
 	ErrSecretStoreUnavailable = errors.New("remote: platform secure storage is unavailable")
+	ErrTooManyAttempts        = errors.New("remote: too many wrong pairing codes")
 )
