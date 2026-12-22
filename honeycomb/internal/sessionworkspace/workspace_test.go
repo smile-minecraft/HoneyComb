@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // project is a git repository a test works on.
@@ -471,6 +472,9 @@ func TestRefreshFollowsACommit(t *testing.T) {
 
 func TestCopySurvivesARestartAndPruning(t *testing.T) {
 	p := newProject(t)
+	p.write("tracked.secret", "tracked\n")
+	p.git("add", "--force", "tracked.secret")
+	p.git("commit", "--quiet", "-m", "tracked although ignored")
 	root := filepath.Join(t.TempDir(), "workspaces")
 	first, err := NewManager(root)
 	if err != nil {
@@ -481,6 +485,14 @@ func TestCopySurvivesARestartAndPruning(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeIn(t, ws.Path, "main.go", "agent\n")
+	// A tracked file git would ignore must not get lost with the index.
+	writeIn(t, ws.Path, "old.secret", "ignored\n")
+	// Git trusts its index only for files older than the index, so an old
+	// time makes the pruned content matter.
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(ws.Path, "main.go"), hourAgo, hourAgo); err != nil {
+		t.Fatal(err)
+	}
 	digest := changes(t, first).Digest
 	p.git("worktree", "prune", "--expire=now")
 	p.git("gc", "--quiet", "--prune=now")
