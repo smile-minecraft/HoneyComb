@@ -111,7 +111,12 @@ func TestQuittingAsksWhileAnAgentWorks(t *testing.T) {
 	}
 	open := func() *studioWindow {
 		t.Helper()
-		model, err := studio.Open(context.Background(), studio.Options{Platform: app.PlatformMacOS, Link: link})
+		// The model belongs to the main thread, as in the app.
+		var model *studio.Model
+		var err error
+		mygo.RunOnMain(func() {
+			model, err = studio.Open(context.Background(), studio.Options{Platform: app.PlatformMacOS, Link: link})
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
