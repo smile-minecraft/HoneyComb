@@ -364,6 +364,7 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodPTYClose, map[string]string{"id": "pty-1"}},
 		{client.MethodACPRegister, map[string]any{"id": "x", "command": "sh"}},
 		{client.MethodACPRemove, map[string]string{"id": "x"}},
+		{client.MethodACPInstall, map[string]string{"id": "claude"}},
 		{client.MethodSubscriptionsUpsert, map[string]any{"id": "x", "kind": "custom"}},
 		{client.MethodSubscriptionsImport, map[string]string{"rawJson": "[]"}},
 		{client.MethodSubscriptionsDelete, map[string]string{"id": "x"}},
