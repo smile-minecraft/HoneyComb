@@ -27,6 +27,7 @@ const testTimeout = 20 * time.Second
 // memoryStore keeps the sessions of one test.
 type memoryStore struct {
 	mu       sync.Mutex
+	nextID   int
 	sessions map[string]Session
 	messages map[string][]Message
 	running  map[string]bool
@@ -60,10 +61,13 @@ func (s *memoryStore) Transcript(id string, limit int) []Message {
 	return append([]Message(nil), messages...)
 }
 
-func (s *memoryStore) add(id, role, text string) {
+func (s *memoryStore) add(id, role, text string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.messages[id] = append(s.messages[id], Message{Role: role, Text: text})
+	s.nextID++
+	messageID := fmt.Sprintf("m%d", s.nextID)
+	s.messages[id] = append(s.messages[id], Message{ID: messageID, Role: role, Text: text})
+	return messageID
 }
 
 func (s *memoryStore) Reply(id, _, text string) error { s.add(id, "agent", text); return nil }
@@ -169,8 +173,8 @@ func (b *bench) stop(m *Manager) {
 // send stores and delivers one user message the way the daemon does.
 func (b *bench) send(id, text string) orchestrator.AgentDelivery {
 	b.t.Helper()
-	b.store.add(id, "user", text)
-	delivery, err := b.m.Deliver(b.t.Context(), orchestrator.SessionMessage{SessionID: id, Text: text})
+	promptID := b.store.add(id, "user", text)
+	delivery, err := b.m.Deliver(WithPromptID(b.t.Context(), promptID), orchestrator.SessionMessage{SessionID: id, Text: text})
 	if err != nil {
 		b.t.Fatalf("Deliver(%q): %v", text, err)
 	}
@@ -330,7 +334,7 @@ func TestStopFindsEveryAcceptedMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"say never", "say never either"} {
-		if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: text}); err != nil {
+		if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: text}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -516,19 +520,39 @@ func TestALostConversationIsBriefedFromTheTranscript(t *testing.T) {
 // The messages that wait behind the one being answered are no part of its past.
 func TestABriefingEndsBeforeItsMessage(t *testing.T) {
 	b := newBench(t, nil)
-	b.store.add("s1", "user", "plant them")
+	plant := b.store.add("s1", "user", "plant them")
 	b.store.add("s1", "agent", "planted")
-	b.store.add("s1", "user", "water them")
+	water := b.store.add("s1", "user", "water them")
 	b.store.add("s1", "user", "cut them")
 	live, err := b.m.session("s1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := live.handoff(Session{Title: "Plant roses"}, "water them")
+	got := live.handoff(Session{Title: "Plant roses"}, water)
 	if !strings.Contains(got, "planted") || strings.Contains(got, "water them") || strings.Contains(got, "cut them") {
 		t.Errorf("briefing = %q", got)
 	}
-	if got := live.handoff(Session{Title: "Plant roses"}, "plant them"); got != "" {
+	if got := live.handoff(Session{Title: "Plant roses"}, plant); got != "" {
+		t.Errorf("briefing of the first message = %q, want none", got)
+	}
+}
+
+// The same words sent twice are two messages: the briefing cuts at the id of
+// the message being answered, not at an earlier message that reads the same.
+func TestABriefingCutsByIdNotByText(t *testing.T) {
+	b := newBench(t, nil)
+	first := b.store.add("s1", "user", "echo")
+	b.store.add("s1", "agent", "echoed")
+	second := b.store.add("s1", "user", "echo")
+	live, err := b.m.session("s1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := live.handoff(Session{Title: "Plant roses"}, second)
+	if !strings.Contains(got, "echoed") || strings.Count(got, "user: echo") != 1 {
+		t.Errorf("briefing = %q, want the first echo and its reply only", got)
+	}
+	if got := live.handoff(Session{Title: "Plant roses"}, first); got != "" {
 		t.Errorf("briefing of the first message = %q, want none", got)
 	}
 }
@@ -583,6 +607,42 @@ func TestCloseEndsRunningTurnsAndRefusesMore(t *testing.T) {
 	}
 }
 
+// Closing one conversation stops its agent and leaves other sessions and the
+// project alone.
+func TestClosingOneSessionStopsItsRunningAgent(t *testing.T) {
+	b := newBench(t, nil)
+	roses := filepath.Join(b.project, "roses.txt")
+	before, err := os.ReadFile(roses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.send("s1", "deaf")
+	b.wait("s1", "the first word", func(s State) bool { return s.Draft != "" })
+	b.send("s1", "say never")
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if err := b.m.CloseSession(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.m.State("s1"); !errors.Is(err, ErrUnknownSession) {
+		t.Errorf("State after CloseSession = %v, want ErrUnknownSession", err)
+	}
+	if _, err := b.m.Deliver(WithPromptID(ctx, "later"), orchestrator.SessionMessage{SessionID: "s1", Text: "x"}); !errors.Is(err, orchestrator.ErrSessionInactive) {
+		t.Errorf("Deliver after CloseSession = %v, want ErrSessionInactive", err)
+	}
+	after, err := os.ReadFile(roses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("project file = %q, want unchanged %q", after, before)
+	}
+	b.ask("s2", "say still here")
+	if got := b.store.replies("s2"); got[len(got)-1] != "still here" {
+		t.Errorf("other session transcript = %q", got)
+	}
+}
+
 // A sender that found the session before Close still gets an answer after it.
 func TestAMessageThatOvertakesCloseIsRefused(t *testing.T) {
 	b := newBench(t, nil)
@@ -591,7 +651,7 @@ func TestAMessageThatOvertakesCloseIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.stop(b.m)
-	if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: "x"}); !errors.Is(err, ErrClosed) {
+	if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: "x"}, ""); !errors.Is(err, ErrClosed) {
 		t.Errorf("enqueue after Close = %v, want ErrClosed", err)
 	}
 }

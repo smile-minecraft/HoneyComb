@@ -54,6 +54,7 @@ type Manager struct {
 	mu       sync.Mutex
 	closed   bool
 	sessions map[string]*session
+	retired  map[string]struct{}
 }
 
 // New builds a manager. No agent starts before a message asks for one.
@@ -80,7 +81,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.StartTimeout = defaultStartTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, sessions: map[string]*session{}}, nil
+	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, sessions: map[string]*session{}, retired: map[string]struct{}{}}, nil
 }
 
 // session returns the live side of a stored session, and starts its worker the
@@ -94,6 +95,9 @@ func (m *Manager) session(id string, start bool) (*session, error) {
 	if m.closed {
 		return nil, ErrClosed
 	}
+	if _, gone := m.retired[id]; gone {
+		return nil, ErrUnknownSession
+	}
 	live, ok := m.sessions[id]
 	if !ok {
 		live = newSession(m, id)
@@ -104,6 +108,7 @@ func (m *Manager) session(id string, start bool) (*session, error) {
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
+			defer close(live.done)
 			live.work()
 		}()
 	}
@@ -111,8 +116,9 @@ func (m *Manager) session(id string, start bool) (*session, error) {
 }
 
 // Deliver implements orchestrator.AgentMailbox: it queues one message for the
-// agent of its session and returns at once.
-func (m *Manager) Deliver(_ context.Context, msg orchestrator.SessionMessage) (orchestrator.AgentDelivery, error) {
+// agent of its session and returns at once. A context tagged with WithPromptID
+// carries the stored message id the handoff leaves out by id.
+func (m *Manager) Deliver(ctx context.Context, msg orchestrator.SessionMessage) (orchestrator.AgentDelivery, error) {
 	live, err := m.session(msg.SessionID, true)
 	switch {
 	case errors.Is(err, ErrUnknownSession):
@@ -120,7 +126,7 @@ func (m *Manager) Deliver(_ context.Context, msg orchestrator.SessionMessage) (o
 	case err != nil:
 		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
-	if err := live.enqueue(msg); err != nil {
+	if err := live.enqueue(msg, promptIDFrom(ctx)); err != nil {
 		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
 	return orchestrator.AgentDelivery{State: orchestrator.DeliveryQueued, Target: "agent"}, nil
@@ -151,6 +157,45 @@ func (m *Manager) Respond(id, permissionID, choiceID string) error {
 		return err
 	}
 	return live.respond(permissionID, choiceID)
+}
+
+// CloseSession stops the live agent of one session, drops what waits for it,
+// and waits until its worker has returned. The stored transcript is left for
+// the caller to delete. A closed session is retired: later deliveries are
+// refused instead of starting an agent for a record that is going away.
+func (m *Manager) CloseSession(ctx context.Context, id string) error {
+	m.mu.Lock()
+	live, ok := m.sessions[id]
+	if ok {
+		delete(m.sessions, id)
+	}
+	working := ok && live.working
+	m.retired[id] = struct{}{}
+	m.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	live.cancel()
+	if !working {
+		return nil
+	}
+	select {
+	case <-live.done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("stop the agent of session %s: %w", id, ctx.Err())
+	}
+}
+
+// ForgetSession clears the retirement mark of a session whose stored record
+// was deleted, so the same id can be opened again later. A live session keeps
+// its mark.
+func (m *Manager) ForgetSession(id string) {
+	m.mu.Lock()
+	if _, live := m.sessions[id]; !live {
+		delete(m.retired, id)
+	}
+	m.mu.Unlock()
 }
 
 // Close stops every agent and waits for the workers, or gives up with ctx.
