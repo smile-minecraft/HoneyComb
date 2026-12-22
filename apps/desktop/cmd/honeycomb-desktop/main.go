@@ -22,8 +22,9 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// Version is the Studio build version.
-const Version = "0.1.0"
+// Version is the Studio build version, replaced at build time through
+// -ldflags "-X main.Version=...".
+var Version = "dev"
 
 // exit codes of the CLI.
 const (
