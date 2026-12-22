@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -649,8 +651,277 @@ func TestNestedRepositories(t *testing.T) {
 	// One the agent makes cannot be reviewed, and the message says where it is.
 	writeIn(t, ws.Path, "tool/x", "x\n")
 	gitIn(t, filepath.Join(ws.Path, "tool"), "init", "--quiet")
-	if _, err := m.Changes(t.Context(), "session-1"); !errors.Is(err, ErrNestedRepository) || !strings.Contains(err.Error(), "tool") {
-		t.Errorf("Changes = %v, want ErrNestedRepository naming tool", err)
+	refusedThenDiscarded(t, m, p, ws, "tool")
+}
+
+// refusedThenDiscarded checks a change git cannot carry: the review names it,
+// Apply refuses all of the changes and Discard gets rid of it.
+func refusedThenDiscarded(t *testing.T, m *Manager, p project, ws Workspace, path string) {
+	t.Helper()
+	got := changes(t, m)
+	if len(got.Files) != 1 || got.Files[0] != (FileChange{Path: path, Status: StatusNested}) {
+		t.Fatalf("files = %+v, want only %s as nested", got.Files, path)
+	}
+	writeIn(t, ws.Path, "main.go", "next to it\n")
+	got = changes(t, m)
+	before := files(t, p.root)
+	err := m.Apply(t.Context(), "session-1", got.Digest)
+	if !errors.Is(err, ErrNestedRepository) || !strings.Contains(err.Error(), path) {
+		t.Errorf("Apply = %v, want ErrNestedRepository naming %s", err, path)
+	}
+	sameFiles(t, "project", files(t, p.root), before)
+	if moved, err := m.Refresh(t.Context(), "session-1"); moved || err != nil {
+		t.Errorf("Refresh = %v, %v, want the pending changes kept", moved, err)
+	}
+	if err := m.Discard(t.Context(), "session-1", got.Digest); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	if got := changes(t, m); got.Digest != "" {
+		t.Errorf("left after Discard: %+v", got.Files)
+	}
+}
+
+func TestNestedRepositoryWithACommitCanBeDiscarded(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	fresh := files(t, ws.Path)
+	tool := filepath.Join(ws.Path, "tool")
+	writeIn(t, tool, "x", "x\n")
+	gitIn(t, tool, "init", "--quiet")
+	gitIn(t, tool, "add", "-A")
+	gitIn(t, tool, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "x")
+	refusedThenDiscarded(t, m, p, ws, "tool")
+	sameFiles(t, "copy", files(t, ws.Path), fresh)
+}
+
+func TestFilesInsideASubmoduleAreReported(t *testing.T) {
+	library := newProject(t)
+	p := newProject(t)
+	p.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.root, "sub")
+	p.git("commit", "--quiet", "-m", "submodule")
+	m := newManager(t)
+	ws := open(t, m, p)
+	if got := changes(t, m); got.Digest != "" {
+		t.Fatalf("an untouched submodule is a change: %+v", got.Files)
+	}
+	fresh := files(t, ws.Path)
+	writeIn(t, ws.Path, "sub/agent.txt", "agent\n")
+	refusedThenDiscarded(t, m, p, ws, "sub")
+	sameFiles(t, "copy", files(t, ws.Path), fresh)
+
+	// Checking the submodule out is no work; editing it is.
+	gitIn(t, ws.Path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
+	if got := changes(t, m); got.Digest != "" {
+		t.Fatalf("a checked out submodule is a change: %+v", got.Files)
+	}
+	writeIn(t, ws.Path, "sub/main.go", "agent\n")
+	refusedThenDiscarded(t, m, p, ws, "sub")
+}
+
+func TestEditsHiddenFromGitAreSeenAndKept(t *testing.T) {
+	for _, mark := range []string{"--skip-worktree", "--assume-unchanged"} {
+		t.Run(mark, func(t *testing.T) {
+			p := newProject(t)
+			p.git("update-index", mark, "docs/guide.md")
+			p.write("docs/guide.md", "mine\n")
+			state := p.gitState()
+			m := newManager(t)
+			ws := open(t, m, p)
+			if got := readIn(t, ws.Path, "docs/guide.md"); got != "mine\n" {
+				t.Fatalf("copy = %q, want the user's edit", got)
+			}
+			// An edit made after the snapshot is a conflict like any other.
+			p.write("docs/guide.md", "mine, later\n")
+			writeIn(t, ws.Path, "docs/guide.md", "agent\n")
+			if err := m.Apply(t.Context(), "session-1", changes(t, m).Digest); !errors.Is(err, ErrConflict) {
+				t.Errorf("Apply = %v, want ErrConflict", err)
+			}
+			if got := readIn(t, p.root, "docs/guide.md"); got != "mine, later\n" {
+				t.Errorf("project = %q, the user's edit is lost", got)
+			}
+			if got := p.gitState(); got != state {
+				t.Error("the marks of the project changed")
+			}
+		})
+	}
+}
+
+func TestSparseCheckout(t *testing.T) {
+	for _, sparseIndex := range []string{"--no-sparse-index", "--sparse-index"} {
+		t.Run(sparseIndex, func(t *testing.T) {
+			p := newProject(t)
+			p.write("web/index.html", "<p>\n")
+			p.git("add", "-A")
+			p.git("commit", "--quiet", "-m", "web")
+			p.git("sparse-checkout", "set", "--cone", sparseIndex, "web")
+			if _, err := os.Stat(filepath.Join(p.root, "docs")); err == nil {
+				t.Fatal("docs is still checked out")
+			}
+			m := newManager(t)
+			ws := open(t, m, p)
+			if got := changes(t, m); got.Digest != "" {
+				t.Fatalf("a fresh copy reports changes: %+v", got.Files)
+			}
+			if got := readIn(t, ws.Path, "docs/guide.md"); got != "guide\n" {
+				t.Errorf("copy = %q, want the whole repository", got)
+			}
+			writeIn(t, ws.Path, "docs/guide.md", "agent\n")
+			writeIn(t, ws.Path, "web/index.html", "<h1>\n")
+			if err := m.Apply(t.Context(), "session-1", changes(t, m).Digest); err != nil {
+				t.Fatal(err)
+			}
+			for path, want := range map[string]string{"docs/guide.md": "agent\n", "web/index.html": "<h1>\n"} {
+				if got := readIn(t, p.root, path); got != want {
+					t.Errorf("%s = %q, want %q", path, got, want)
+				}
+			}
+			if got := changes(t, m); got.Digest != "" {
+				t.Errorf("changes after Apply: %+v", got.Files)
+			}
+			if moved, err := m.Refresh(t.Context(), "session-1"); moved || err != nil {
+				t.Errorf("Refresh = %v, %v, want nothing to do", moved, err)
+			}
+		})
+	}
+}
+
+func TestLineEndingsArriveAsWritten(t *testing.T) {
+	for name, prepare := range map[string]func(p project, copyRoot string){
+		"attributes of the project": func(p project, _ string) {},
+		"attributes of the agent": func(_ project, root string) {
+			writeIn(t, root, ".gitattributes", "*.txt text eol=crlf\n")
+		},
+		"settings of the user": func(p project, _ string) { p.git("config", "core.autocrlf", "true") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProject(t)
+			if name == "attributes of the project" {
+				p.write(".gitattributes", "*.txt text eol=crlf\n")
+				p.git("add", "-A")
+				p.git("commit", "--quiet", "-m", "attributes")
+			}
+			m := newManager(t)
+			ws := open(t, m, p)
+			prepare(p, ws.Path)
+			writeIn(t, ws.Path, "old.txt", "one\nthree\n")
+			writeIn(t, ws.Path, "new.txt", "a\nb\n")
+			writeIn(t, ws.Path, "windows.txt", "a\r\nb\r\n")
+			if err := m.Apply(t.Context(), "session-1", changes(t, m).Digest); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{"old.txt", "new.txt", "windows.txt"} {
+				if got, want := readIn(t, p.root, path), readIn(t, ws.Path, path); got != want {
+					t.Errorf("%s = %q, want %q as in the copy", path, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRenameInCaseOnly(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	for _, step := range [][2]string{{"main.go", "Main.go"}, {"docs", "Docs"}} {
+		if err := os.Rename(filepath.Join(ws.Path, step[0]), filepath.Join(ws.Path, step[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := changes(t, m)
+	var list []string
+	for _, file := range got.Files {
+		list = append(list, string(file.Status)+" "+file.Path)
+	}
+	slices.Sort(list)
+	want := []string{"added Docs/guide.md", "added Main.go", "deleted docs/guide.md", "deleted main.go"}
+	if !slices.Equal(list, want) {
+		t.Fatalf("files = %v, want %v", list, want)
+	}
+	if err := m.Apply(t.Context(), "session-1", got.Digest); err != nil {
+		t.Fatal(err)
+	}
+	sameFiles(t, "project", files(t, p.root), files(t, ws.Path))
+	if moved, err := m.Refresh(t.Context(), "session-1"); moved || err != nil {
+		t.Errorf("Refresh = %v, %v, want nothing to do", moved, err)
+	}
+	if got := changes(t, m); got.Digest != "" {
+		t.Errorf("changes after Apply: %+v", got.Files)
+	}
+}
+
+func TestInterruptedOpenIsRepeatedAtOnce(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	ws := open(t, m, p)
+	home := filepath.Dir(ws.Path)
+	// What a daemon leaves that died before it wrote the state.
+	if err := os.Remove(filepath.Join(home, stateFile)); err != nil {
+		t.Fatal(err)
+	}
+	open(t, m, p)
+	// The same, after somebody deleted the directory.
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	open(t, m, p)
+	if got := strings.Count(p.git("worktree", "list"), "\n"); got != 1 {
+		t.Errorf("the project knows %d copies, want 1", got)
+	}
+}
+
+func TestCancelledCallsLeaveNothingHalfDone(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.Open(stopped, "session-1", p.root); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Open = %v, want context.Canceled", err)
+	}
+	ws := open(t, m, p)
+	writeIn(t, ws.Path, "main.go", "agent\n")
+	digest, before := changes(t, m).Digest, files(t, p.root)
+	if err := m.Apply(stopped, "session-1", digest); !errors.Is(err, context.Canceled) {
+		t.Errorf("Apply = %v, want context.Canceled", err)
+	}
+	sameFiles(t, "project", files(t, p.root), before)
+	if err := m.Apply(t.Context(), "session-1", digest); err != nil {
+		t.Errorf("Apply after a cancelled one: %v", err)
+	}
+}
+
+func TestSessionsOfOneProjectWorkAtTheSameTime(t *testing.T) {
+	p := newProject(t)
+	m := newManager(t)
+	const sessions = 4
+	var group sync.WaitGroup
+	for i := range sessions {
+		group.Go(func() {
+			id, path := fmt.Sprintf("session-%d", i), fmt.Sprintf("from-%d.txt", i)
+			ws, err := m.Open(t.Context(), id, p.root)
+			if err != nil {
+				t.Errorf("Open %s: %v", id, err)
+				return
+			}
+			if err := os.WriteFile(filepath.Join(ws.Path, path), []byte(id), 0o644); err != nil {
+				t.Error(err)
+				return
+			}
+			got, err := m.Changes(t.Context(), id)
+			if err != nil {
+				t.Errorf("Changes %s: %v", id, err)
+				return
+			}
+			if err := m.Apply(t.Context(), id, got.Digest); err != nil {
+				t.Errorf("Apply %s: %v", id, err)
+			}
+		})
+	}
+	group.Wait()
+	for i := range sessions {
+		if got, want := readIn(t, p.root, fmt.Sprintf("from-%d.txt", i)), fmt.Sprintf("session-%d", i); got != want {
+			t.Errorf("file of %s = %q", want, got)
+		}
 	}
 }
 

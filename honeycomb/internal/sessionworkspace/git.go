@@ -29,6 +29,15 @@ type gitCall struct {
 	args  []string
 }
 
+// name is the git command without the settings in front of it.
+func (c gitCall) name() string {
+	args := c.args
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return args[0]
+}
+
 // gitError is a git command that failed.
 type gitError struct {
 	command string
@@ -89,6 +98,11 @@ func (g git) run(ctx context.Context, call gitCall) ([]byte, bool, error) {
 		"-c", "core.safecrlf=false",
 		"-c", "core.quotePath=false",
 		"-c", "advice.addEmbeddedRepo=false",
+		// A copy always holds every file, also when the project is a sparse
+		// checkout, and a file counts as unchanged only on the full evidence.
+		"-c", "core.sparseCheckout=false",
+		"-c", "core.trustctime=true",
+		"-c", "core.checkStat=default",
 	}, call.args...)
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -129,9 +143,9 @@ func (g git) run(ctx context.Context, call gitCall) ([]byte, bool, error) {
 	case cut:
 		return out, true, nil
 	case waitErr != nil:
-		return out, false, &gitError{command: call.args[0], stderr: stderr.String(), err: waitErr}
+		return out, false, &gitError{command: call.name(), stderr: stderr.String(), err: waitErr}
 	case readErr != nil:
-		return nil, false, fmt.Errorf("read git %s: %w", call.args[0], readErr)
+		return nil, false, fmt.Errorf("read git %s: %w", call.name(), readErr)
 	}
 	return out, false, nil
 }
@@ -148,11 +162,108 @@ func (g git) indexed(ctx context.Context, dir, index string, args ...string) (st
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
+// each runs one git command on a list of paths against a private index.
+func (g git) each(ctx context.Context, dir, index string, paths []string, args ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	_, _, err := g.run(ctx, gitCall{dir: dir, index: index, stdin: strings.Join(paths, "\x00") + "\x00", args: args})
+	return err
+}
+
+// list runs one git command that prints paths, each ended by a zero byte.
+func (g git) list(ctx context.Context, dir, index string, args ...string) ([]string, error) {
+	out, _, err := g.run(ctx, gitCall{dir: dir, index: index, args: args})
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+}
+
+// record writes every file below dir into a private index, exactly as it is on
+// disk. It returns the nested repositories git cannot record.
+func (g git) record(ctx context.Context, dir, index string) (skipped []string, err error) {
+	if err := g.unmask(ctx, dir, index); err != nil {
+		return nil, err
+	}
+	if skipped, err = g.addAll(ctx, dir, index); err != nil {
+		return nil, err
+	}
+	return skipped, g.recordCase(ctx, dir, index)
+}
+
+// unmask clears the marks that make git trust its index instead of the disk.
+// Users set them on files they changed for themselves only (update-index
+// --skip-worktree and --assume-unchanged), and those edits must be seen. A
+// marked file that is not on disk is outside a sparse checkout, not deleted,
+// and keeps its mark.
+func (g git) unmask(ctx context.Context, dir, index string) error {
+	entries, err := g.list(ctx, dir, index, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	var assumed, skipped []string
+	for _, line := range entries {
+		tag, path, ok := strings.Cut(line, " ")
+		if !ok || tag == "H" {
+			continue
+		}
+		if tag == strings.ToLower(tag) {
+			assumed = append(assumed, path)
+		}
+		if strings.EqualFold(tag, "S") {
+			if _, err := os.Lstat(projectPath(dir, path)); err == nil {
+				skipped = append(skipped, path)
+			}
+		}
+	}
+	if err := g.each(ctx, dir, index, assumed, "update-index", "--no-assume-unchanged", "-z", "--stdin"); err != nil {
+		return err
+	}
+	return g.each(ctx, dir, index, skipped, "update-index", "--no-skip-worktree", "-z", "--stdin")
+}
+
+// recordCase gives files whose name changed only in upper and lower case their
+// new name. Where the file system ignores case, git finds the old name on disk
+// and reports no change at all.
+func (g git) recordCase(ctx context.Context, dir, index string) error {
+	others, err := g.list(ctx, dir, index, "-c", "core.ignoreCase=false", "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil || len(others) == 0 {
+		return err
+	}
+	known, err := g.list(ctx, dir, index, "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	byFold := make(map[string]string, len(known))
+	for _, path := range known {
+		byFold[strings.ToLower(path)] = path
+	}
+	var before, after []string
+	for _, path := range others {
+		old, ok := byFold[strings.ToLower(path)]
+		if ok && sameNode(projectPath(dir, old), projectPath(dir, path)) {
+			before, after = append(before, old), append(after, path)
+		}
+	}
+	if err := g.each(ctx, dir, index, before, "update-index", "--force-remove", "-z", "--stdin"); err != nil {
+		return err
+	}
+	return g.each(ctx, dir, index, after, "-c", "core.ignoreCase=false", "update-index", "--add", "-z", "--stdin")
+}
+
+// sameNode reports whether two paths name one file.
+func sameNode(a, b string) bool {
+	left, leftErr := os.Lstat(a)
+	right, rightErr := os.Lstat(b)
+	return leftErr == nil && rightErr == nil && os.SameFile(left, right)
+}
+
 // addAll records every file below dir in a private index. A nested repository
 // that has no commit yet cannot be recorded by git at all; its directory is
 // returned instead, so the caller decides whether it may be left out.
 func (g git) addAll(ctx context.Context, dir, index string) (skipped []string, err error) {
-	_, err = g.indexed(ctx, dir, index, "add", "--all", "--ignore-errors", "--", ".")
+	_, err = g.indexed(ctx, dir, index, "add", "--all", "--sparse", "--ignore-errors", "--", ".")
 	if err == nil {
 		return nil, nil
 	}

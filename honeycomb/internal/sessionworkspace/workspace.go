@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,9 +34,10 @@ var (
 	ErrConflict = errors.New("the project changed in the same files")
 	// ErrNoChanges reports a decision without anything to decide about.
 	ErrNoChanges = errors.New("there are no changes to decide about")
-	// ErrNestedRepository reports a git repository the agent created inside
-	// the copy, whose content git cannot compare.
-	ErrNestedRepository = errors.New("the changes contain a nested Git repository")
+	// ErrNestedRepository reports changes inside a submodule or inside a git
+	// repository the agent created. Git records no content for either, so
+	// they can be discarded but not applied.
+	ErrNestedRepository = errors.New("the changes contain a nested Git repository or a submodule")
 )
 
 const (
@@ -82,7 +84,9 @@ func (s state) workspace() Workspace {
 	return Workspace{SessionID: s.SessionID, ProjectRoot: s.ProjectRoot, Path: filepath.Join(s.Tree, s.Prefix)}
 }
 
-// Manager owns the working copies below one directory.
+// Manager owns the working copies below one directory. Its locks live in
+// memory, so one directory belongs to one manager at a time; the daemon
+// guarantees that by running once per data directory.
 type Manager struct {
 	root string
 	git  git
@@ -193,11 +197,8 @@ func (m *Manager) Open(ctx context.Context, sessionID, projectRoot string) (Work
 		if err := os.Rename(home, aside); err != nil {
 			return Workspace{}, fmt.Errorf("set the broken working copy aside: %w", err)
 		}
+		m.unregister(ctx, st)
 	case errors.Is(err, ErrNotFound):
-		// A directory without a state is a creation that never finished.
-		if err := os.RemoveAll(home); err != nil {
-			return Workspace{}, err
-		}
 	default:
 		return Workspace{}, err
 	}
@@ -205,6 +206,11 @@ func (m *Manager) Open(ctx context.Context, sessionID, projectRoot string) (Work
 		SessionID: sessionID, ProjectRoot: projectRoot, Repository: repository, Prefix: prefix,
 		// The agent reads its directory name as the name of the project.
 		Tree: filepath.Join(home, filepath.Base(repository)),
+	}
+	// What is left without a state is a creation that never finished. The
+	// repository may know it already, and would refuse to add it again.
+	if err := m.forget(ctx, home, st); err != nil {
+		return Workspace{}, err
 	}
 	if err := m.create(ctx, home, &st); err != nil {
 		m.forget(ctx, home, st)
@@ -270,11 +276,13 @@ func (m *Manager) create(ctx context.Context, home string, st *state) error {
 	if err := os.MkdirAll(home, dirMode); err != nil {
 		return err
 	}
+	// Another session must not apply its changes while the project is read.
+	defer m.lock("repository:" + st.Repository)()
 	head, err := m.head(ctx, st.Repository)
 	if err != nil {
 		return err
 	}
-	snapshot, err := m.snapshotProject(ctx, home, st.Repository)
+	project, err := m.snapshotProject(ctx, home, st.Repository)
 	if err != nil {
 		return err
 	}
@@ -283,7 +291,7 @@ func (m *Manager) create(ctx context.Context, home string, st *state) error {
 		"--lock", "--reason", "HoneyComb session", st.Tree, head); err != nil {
 		return fmt.Errorf("create the working copy: %w", err)
 	}
-	if err := m.reset(ctx, home, st, snapshot, head); err != nil {
+	if err := m.reset(ctx, home, st, project, head); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(st.workspace().Path, dirMode); err != nil {
@@ -316,25 +324,89 @@ func (m *Manager) snapshotProject(ctx context.Context, home, repository string) 
 	}
 	// A nested repository without a commit cannot be part of a tree. Leaving it
 	// out is safe: applying never writes over a path it does not know.
-	if _, err := m.git.addAll(ctx, repository, index); err != nil {
+	if _, err := m.git.record(ctx, repository, index); err != nil {
 		return "", fmt.Errorf("read the project: %w", err)
 	}
 	return m.git.indexed(ctx, repository, index, "write-tree")
 }
 
+// snapshot is what a copy holds at one moment.
+type snapshot struct {
+	tree string
+	// nested lists, in order, the directories with content the tree cannot
+	// hold: repositories without a commit and submodules with files in them.
+	nested []string
+}
+
+// same reports whether two snapshots hold the same.
+func (s snapshot) same(other snapshot) bool {
+	return s.tree == other.tree && slices.Equal(s.nested, other.nested)
+}
+
+// unchanged reports whether the copy holds exactly its base.
+func (s snapshot) unchanged(st state) bool { return s.tree == st.Base && len(s.nested) == 0 }
+
 // snapshotCopy writes the current files of the copy as a tree, through an
 // index only the manager uses: whatever the agent commits, stages or resets,
 // the files are what counts.
-func (m *Manager) snapshotCopy(ctx context.Context, home string, st state) (string, error) {
+func (m *Manager) snapshotCopy(ctx context.Context, home string, st state) (snapshot, error) {
 	index := filepath.Join(home, indexFile)
-	skipped, err := m.git.addAll(ctx, st.Tree, index)
+	nested, err := m.git.record(ctx, st.Tree, index)
 	if err != nil {
-		return "", fmt.Errorf("read the working copy: %w", err)
+		return snapshot{}, fmt.Errorf("read the working copy: %w", err)
 	}
-	if len(skipped) > 0 {
-		return "", fmt.Errorf("%w: %s", ErrNestedRepository, strings.Join(skipped, ", "))
+	for i := range nested {
+		nested[i] = strings.TrimSuffix(nested[i], "/")
 	}
-	return m.git.indexed(ctx, st.Tree, index, "write-tree")
+	links, err := m.repositories(ctx, st.Tree, index)
+	if err != nil {
+		return snapshot{}, err
+	}
+	for _, link := range links {
+		touched, err := m.touched(ctx, projectPath(st.Tree, link))
+		if err != nil {
+			return snapshot{}, fmt.Errorf("read the submodule %s: %w", link, err)
+		}
+		if touched {
+			nested = append(nested, link)
+		}
+	}
+	slices.Sort(nested)
+	tree, err := m.git.indexed(ctx, st.Tree, index, "write-tree")
+	return snapshot{tree: tree, nested: slices.Compact(nested)}, err
+}
+
+// repositories lists the submodules and nested repositories of an index.
+func (m *Manager) repositories(ctx context.Context, dir, index string) ([]string, error) {
+	entries, err := m.git.list(ctx, dir, index, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, line := range entries {
+		if meta, path, ok := strings.Cut(line, "\t"); ok && strings.HasPrefix(meta, modeRepository) {
+			links = append(links, path)
+		}
+	}
+	return links, nil
+}
+
+// touched reports whether the directory of a submodule holds work that git
+// leaves out of the tree. A copy starts with that directory empty. An agent can
+// check the submodule out, which alone is no work.
+func (m *Manager) touched(ctx context.Context, dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(entries) == 0) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return true, nil
+	}
+	status, err := m.git.text(ctx, dir, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+	return status != "", err
 }
 
 // reset makes the copy hold exactly tree, on top of the commit head, and makes
@@ -377,23 +449,24 @@ func (m *Manager) Refresh(ctx context.Context, sessionID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if current != st.Base {
+	if !current.unchanged(st) {
 		return false, nil
 	}
+	defer m.lock("repository:" + st.Repository)()
 	head, err := m.head(ctx, st.Repository)
 	if err != nil {
 		return false, err
 	}
-	snapshot, err := m.snapshotProject(ctx, home, st.Repository)
+	project, err := m.snapshotProject(ctx, home, st.Repository)
 	if err != nil {
 		return false, err
 	}
 	copyHead, err := m.git.text(ctx, st.Tree, "rev-parse", "--verify", "--quiet", "HEAD")
-	if err == nil && copyHead == head && snapshot == st.Base {
+	if err == nil && copyHead == head && project == st.Base {
 		return false, nil
 	}
-	changed := snapshot != st.Base
-	if err := m.reset(ctx, home, &st, snapshot, head); err != nil {
+	changed := project != st.Base
+	if err := m.reset(ctx, home, &st, project, head); err != nil {
 		return false, err
 	}
 	return changed, m.save(home, st)
@@ -416,9 +489,15 @@ func (m *Manager) Remove(ctx context.Context, sessionID string) error {
 // forget drops the worktree from the repository and deletes its files. The
 // repository may be gone already, so only the deletion decides the outcome.
 func (m *Manager) forget(ctx context.Context, home string, st state) error {
+	m.unregister(ctx, st)
+	return os.RemoveAll(home)
+}
+
+// unregister makes the repository forget the copy. It fails when there is
+// nothing to forget, which is what the caller wants.
+func (m *Manager) unregister(ctx context.Context, st state) {
 	// A creation can be undone after its caller gave up.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	_, _ = m.git.text(cleanup, st.Repository, "worktree", "remove", "--force", "--force", st.Tree)
-	return os.RemoveAll(home)
 }
