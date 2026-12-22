@@ -123,6 +123,41 @@ jobs:
       - name: Verify GoReleaser configuration and snapshot artifacts
         run: bash scripts/release-snapshot.sh
 
+  studio-package-smoke:
+    name: Studio package smoke (macOS, ad-hoc, no secrets)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Package and smoke test HoneyComb Studio
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            arm64) arch="arm64" ;;
+            x86_64) arch="amd64" ;;
+            *) echo "unsupported runner architecture: $(uname -m)"; exit 1 ;;
+          esac
+          version="0.0.0-smoke"
+          out="$RUNNER_TEMP/studio-smoke"
+          bash scripts/package-studio.sh --version "$version" --adhoc --out "$out"
+          app="$out/HoneyComb Studio.app"
+          dmg="$out/HoneyComb_Studio_${version}_darwin_${arch}.dmg"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --verify --deep --strict --verbose=2 "$dmg"
+          for helper in honeycombd hc hivework workbee; do
+            test -x "$app/Contents/MacOS/$helper"
+          done
+          "$app/Contents/MacOS/honeycombd" --version | grep -Fq -- "$version"
+          "$app/Contents/MacOS/hc" version | grep -Fq -- "$version"
+          "$app/Contents/MacOS/hivework" --version | grep -Fq -- "$version"
+          "$app/Contents/MacOS/workbee" version | grep -Fq -- "$version"
+
   host-smoke:
     name: Host smoke (${{ matrix.os }}, release CLIs)
     runs-on: ${{ matrix.os }}
