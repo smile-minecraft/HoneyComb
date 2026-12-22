@@ -1003,3 +1003,68 @@ func TestStoreThatReturnsDuringAnEditKeepsTheOtherCredentials(t *testing.T) {
 	}
 	assertNoPlaintextUnder(t, dir, reenteredAPIKey, legacyAccessToken, legacyDiscord)
 }
+
+// TestCredentialsNeverReachSettingsWhenTheStoreBreaks covers a credential file
+// that breaks while the daemon runs. The credentials are still in memory then,
+// and the next change of any other setting must not write them out.
+func TestCredentialsNeverReachSettingsWhenTheStoreBreaks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, settingsFileName)
+	store := openCredentialStore(t, dir, newCredentialFakeKeyring())
+	settings, err := loadSettings(path, withSecretStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.SetSubscriptions(legacyState().Subscriptions); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, secretstore.FileName), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IDs(); !errors.Is(err, secretstore.ErrCorrupt) {
+		t.Fatalf("IDs() = %v, want a broken store", err)
+	}
+	if err := settings.SetCustomAgents([]acp.CustomAgentSpec{{ID: "mine", Command: "mine"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.SetTheme(DefaultThemeID); err != nil {
+		t.Fatal(err)
+	}
+	assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken)
+
+	// The next start asks for the credentials again.
+	again, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, newCredentialFakeKeyring())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plan := range again.Subscriptions() {
+		if !plan.CredentialStored || plan.credential() != "" {
+			t.Errorf("plan %s: stored = %v, want one that lost its credential", plan.ID, plan.CredentialStored)
+		}
+	}
+}
+
+// TestPlaintextStaysUntilTheStoreTakesItOver covers the settings of an older
+// version next to a store that can not be read: they hold the only copy.
+func TestPlaintextStaysUntilTheStoreTakesItOver(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, settingsFileName)
+	if err := os.WriteFile(filepath.Join(dir, secretstore.FileName), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacySettings(t, dir, legacyState())
+	settings, err := loadSettings(path, withSecretStore(openCredentialStore(t, dir, newCredentialFakeKeyring())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.SetCustomAgents([]acp.CustomAgentSpec{{ID: "mine", Command: "mine"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(testAPIKey)) {
+		t.Error("the only copy of a credential is gone")
+	}
+}

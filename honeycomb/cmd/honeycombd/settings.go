@@ -97,6 +97,10 @@ type settingsStore struct {
 	path    string
 	state   settingsState
 	secrets *secretstore.Store
+	// plaintext is whether settings.json holds credentials of its own: an
+	// older version wrote them, and the encrypted store could not take them
+	// over yet. Until it does, the file is their only copy.
+	plaintext bool
 }
 
 // settingsLoadOptions collects optional dependencies of loadSettings.
@@ -143,7 +147,8 @@ func loadSettings(path string, options ...settingsOption) (*settingsStore, error
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return nil, fmt.Errorf("honeycombd: decode settings %s: %w", path, err)
 	}
-	if err := store.hydrateSecrets(&state, true); err != nil {
+	store.plaintext = len(collectStateSecrets(state)) > 0
+	if err := store.hydrateSecrets(&state); err != nil {
 		return nil, err
 	}
 	store.state = state
@@ -153,7 +158,7 @@ func loadSettings(path string, options ...settingsOption) (*settingsStore, error
 // hydrateSecrets migrates plaintext credentials into the encrypted store and
 // loads stored credentials back into memory. It never writes an encrypted file
 // or replaces plaintext credentials when the master key is unavailable.
-func (s *settingsStore) hydrateSecrets(state *settingsState, settingsPresent bool) error {
+func (s *settingsStore) hydrateSecrets(state *settingsState) error {
 	if s.secrets == nil {
 		return nil
 	}
@@ -185,23 +190,20 @@ func (s *settingsStore) hydrateSecrets(state *settingsState, settingsPresent boo
 		if err := writeSettingsFile(s.path, sanitizeSettingsState(*state)); err != nil {
 			return err
 		}
+		s.plaintext = false
 		for i := range state.Subscriptions {
 			if state.Subscriptions[i].credential() != "" {
 				state.Subscriptions[i].CredentialStored = true
 			}
 		}
-		if settingsPresent {
-			s.pruneOrphanPlanSecrets(*state)
-		}
+		s.pruneOrphanPlanSecrets(*state)
 		return nil
 	}
 	if !s.secrets.Status().Ready {
 		return nil
 	}
 	s.restoreStoredSecrets(state)
-	if settingsPresent {
-		s.pruneOrphanPlanSecrets(*state)
-	}
+	s.pruneOrphanPlanSecrets(*state)
 	return nil
 }
 
@@ -241,7 +243,7 @@ func (s *settingsStore) refreshSecretsLocked() error {
 	if !s.secrets.Refresh() {
 		return nil
 	}
-	return s.hydrateSecrets(&s.state, true)
+	return s.hydrateSecrets(&s.state)
 }
 
 // refreshStoredSecretsLocked is the read-only variant of
@@ -548,13 +550,17 @@ func (s *settingsStore) persistTransition(previous settingsState, next *settings
 			}
 		}
 		ready := s.secrets.Status().Ready
-		toWrite := *next
-		if ready || len(nextSecrets) == 0 {
-			toWrite = sanitizeSettingsState(*next)
+		// A store that broke while the daemon runs leaves credentials in
+		// memory. They came from the encrypted file and must not reach this one.
+		plaintext := s.plaintext && !ready && len(nextSecrets) > 0
+		toWrite := sanitizeSettingsState(*next)
+		if plaintext {
+			toWrite = *next
 		}
 		if err := writeSettingsFile(s.path, toWrite); err != nil {
 			return err
 		}
+		s.plaintext = plaintext
 		if ready {
 			removed := make([]string, 0)
 			for id := range previousSecrets {

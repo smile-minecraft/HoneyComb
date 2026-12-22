@@ -388,8 +388,10 @@ func (s *Store) loadLocked(create bool) error {
 			}
 			if setErr := s.setInKeyring(encodeKey(key)); setErr != nil {
 				fallback = true
-			} else if rmErr := removeKeyFile(s.keyFilePath); rmErr != nil {
-				return rmErr
+			} else if removeKeyFile(s.keyFilePath) != nil {
+				// The credentials are readable. The status goes on saying that
+				// the key is in a file, and the next start tries again.
+				fallback = true
 			} else {
 				backend = BackendKeychain
 				fallback = false
@@ -397,9 +399,8 @@ func (s *Store) loadLocked(create bool) error {
 		}
 	} else if keyFileExists {
 		// The keyring key decrypts the file; a leftover fallback file is stale.
-		if rmErr := removeKeyFile(s.keyFilePath); rmErr != nil {
-			return rmErr
-		}
+		// One that can not be removed does no harm to the credentials.
+		_ = removeKeyFile(s.keyFilePath)
 	}
 
 	s.key = key

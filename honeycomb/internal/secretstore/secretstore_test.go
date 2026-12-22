@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -891,6 +892,33 @@ func TestStoreWithoutAKeyringUsesTheKeyFile(t *testing.T) {
 		}
 		if status := store.Status(); status.Backend != BackendKeyFile {
 			t.Errorf("status = %+v, want the key file", status)
+		}
+	}
+}
+
+// TestStoreOpensNextToAKeyFileThatStays covers a key file that can not be
+// removed: the credentials are readable, so the store must be too.
+func TestStoreOpensNextToAKeyFileThatStays(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder that refuses changes")
+	}
+	dir := t.TempDir()
+	if err := openTestStore(t, dir, NoKeyring{}, time.Second).Set("plan/one", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	ring := newFakeKeyring()
+	// The first start moves the key to the keyring, the second finds it there.
+	for _, want := range []Backend{BackendKeyFile, BackendKeychain} {
+		store := openTestStore(t, dir, ring, time.Second)
+		if got, err := store.Get("plan/one"); err != nil || got != "value" {
+			t.Fatalf("Get() = %q, %v", got, err)
+		}
+		if status := store.Status(); !status.Ready || status.Backend != want {
+			t.Errorf("status = %+v, want a ready store on %s", status, want)
 		}
 	}
 }
