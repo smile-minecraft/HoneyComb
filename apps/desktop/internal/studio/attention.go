@@ -109,10 +109,17 @@ func (m *Model) attend() {
 			host.Withdraw(id)
 		}
 	}
-	if unread := center.Unread(); unread != m.attention.badge {
-		m.attention.badge = unread
-		host.Badge(unread)
+	m.showUnread()
+}
+
+// showUnread brings the number on the app icon up to date.
+func (m *Model) showUnread() {
+	unread := m.shell.Notifications().Unread()
+	if m.attention.host == nil || unread == m.attention.badge {
+		return
 	}
+	m.attention.badge = unread
+	m.attention.host.Badge(unread)
 }
 
 // selectedSessionOpen reports whether the stage shows a conversation.
@@ -175,6 +182,7 @@ func (m *Model) markReadOnDaemon(ack app.AckResult) {
 		return
 	}
 	link := m.live.link
+	m.shell.Notifications().Report(ack)
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -182,6 +190,15 @@ func (m *Model) markReadOnDaemon(ack app.AckResult) {
 		if err == nil {
 			return nil
 		}
-		return func() { m.status.Set("Could not mark the notification read: " + reason(err)) }
+		return func() {
+			m.status.Set("Could not mark the notification read: " + reason(err))
+			// This does not attend: that would read the open conversation again
+			// and ask a daemon that does not answer in a loop.
+			if err := m.shell.RetractAcknowledgement(ack); err != nil {
+				m.status.Set(err.Error())
+			}
+			m.showUnread()
+			m.refresh()
+		}
 	})
 }

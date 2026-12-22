@@ -1,7 +1,7 @@
 package app
 
 import (
-	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -211,41 +211,60 @@ func TestNotificationDrawerTogglesAndKeepsTimestamps(t *testing.T) {
 	}
 }
 
-// TestSyncKeepsWhatWasReadHere proves a count from before the daemon heard of
-// an acknowledgement neither brings the entry back nor marks another one.
-func TestSyncKeepsWhatWasReadHere(t *testing.T) {
+// TestSyncKeepsWhatIsBeingReported proves a feed from before the daemon heard
+// of an acknowledgement does not bring the entry back.
+func TestSyncKeepsWhatIsBeingReported(t *testing.T) {
 	at := fixedClock()
-	items := []Notification{
-		{ID: "old", Title: "Old", Severity: SeverityInfo, CreatedAt: at},
-		{ID: "older-unread", Title: "Waiting", Severity: SeverityInfo, CreatedAt: at.Add(time.Minute)},
-		{ID: "newest", Title: "Done", Severity: SeverityInfo, CreatedAt: at.Add(2 * time.Minute)},
-	}
 	centre := NewNotificationCenter(fixedClock)
-	sync := func(unread int64) {
+	sync := func(read ...string) {
 		t.Helper()
-		if err := centre.Sync(items, protocol.NotificationBadgeState{TotalUnread: unread, UpdatedAt: at}); err != nil {
+		badge := protocol.NotificationBadgeState{UpdatedAt: at}
+		var items []Notification
+		for i, id := range []string{"old", "older-unread", "newest"} {
+			item := Notification{ID: id, Title: id, Severity: SeverityInfo, CreatedAt: at.Add(time.Duration(i) * time.Minute)}
+			item.Read = slices.Contains(read, id)
+			if !item.Read {
+				badge.TotalUnread++
+			}
+			items = append(items, item)
+		}
+		if err := centre.Sync(items, badge); err != nil {
 			t.Fatal(err)
 		}
 	}
-	unread := func() []string {
-		var ids []string
+	expect := func(when string, want ...string) {
+		t.Helper()
+		var got []string
 		for _, item := range centre.UnreadItems() {
-			ids = append(ids, item.ID)
+			got = append(got, item.ID)
 		}
-		return ids
+		if !slices.Equal(got, want) || centre.Unread() != int64(len(want)) {
+			t.Errorf("%s: unread = %v, counted %d, want %v", when, got, centre.Unread(), want)
+		}
 	}
-	sync(2)
-	if _, err := centre.Ack("older-unread"); err != nil {
+
+	sync("old")
+	expect("the daemon knows which one was read", "older-unread", "newest")
+	ack, err := centre.Ack("older-unread")
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, count := range []int64{2, 1} {
-		sync(count)
-		if got := unread(); !reflect.DeepEqual(got, []string{"newest"}) {
-			t.Errorf("unread after a count of %d = %v, want only the newest", count, got)
-		}
-	}
-	sync(0)
-	if got := unread(); got != nil {
-		t.Errorf("unread = %v, want none", got)
-	}
+	centre.Report(ack)
+	sync("old")
+	sync("old")
+	expect("before the daemon heard", "newest")
+	sync("old", "older-unread")
+	expect("after the daemon heard", "newest")
+
+	centre.Unack(ack)
+	expect("a late failure of something the daemon lists as read", "newest")
+
+	ack = centre.AckAll()
+	centre.Report(ack)
+	sync("old", "older-unread")
+	expect("everything read")
+	centre.Unack(ack)
+	expect("the daemon did not hear", "newest")
+	sync("old", "older-unread")
+	expect("the next look", "newest")
 }

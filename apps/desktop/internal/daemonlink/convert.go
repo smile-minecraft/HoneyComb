@@ -294,7 +294,7 @@ func Notifications(items []Notification) []app.Notification {
 			ID: item.ID, ProjectID: item.ProjectID, ChannelID: item.ChannelID, SessionID: item.SessionID, Domain: item.Domain,
 			Title:    cmp.Or(strings.TrimSpace(assets.WithoutEmoji(item.Title)), "Notification"),
 			Body:     assets.WithoutEmoji(item.Body),
-			Severity: severity, CreatedAt: item.CreatedAt.Local(),
+			Severity: severity, CreatedAt: item.CreatedAt.Local(), Read: item.Read,
 		})
 	}
 	return out

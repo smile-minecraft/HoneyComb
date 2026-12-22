@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -199,6 +200,82 @@ func TestManyNotificationsAlertForTheNewest(t *testing.T) {
 	}
 	if want := int64(len(ids) + 1); w.desktop.badge != want {
 		t.Errorf("badge = %d, want %d", w.desktop.badge, want)
+	}
+}
+
+// TestMoreUnreadThanAListShowsCanBeCleared leaves the user away for long.
+func TestMoreUnreadThanAListShowsCanBeCleared(t *testing.T) {
+	w := openAttentionWindow(t)
+	const pushes = 130
+	for range pushes {
+		w.push(map[string]any{"title": "Codex is done", "projectId": w.session.ProjectID})
+	}
+	w.look()
+	if w.desktop.badge != pushes+1 || len(w.shell.Notifications().UnreadItems()) != pushes+1 {
+		t.Fatalf("badge = %d, listed unread = %d, want %d", w.desktop.badge, len(w.shell.Notifications().UnreadItems()), pushes+1)
+	}
+	// This one comes in while the user reaches for the button.
+	late := w.push(map[string]any{"title": "Codex is waiting for your answer"})
+	w.act(func() error {
+		ack, err := w.shell.AcknowledgeAll()
+		w.markReadOnDaemon(ack)
+		return err
+	})
+	if w.unread() != 1 {
+		t.Errorf("the daemon counts %d unread, want only the late one", w.unread())
+	}
+	w.look()
+	if item, _ := w.shell.Notifications().Find(late); item.Read || w.desktop.badge != 1 {
+		t.Errorf("late notification = %+v, badge %d, want it unread", item, w.desktop.badge)
+	}
+}
+
+// TestReadingAgainAfterTheDaemonDidNotHear loses one acknowledgement.
+func TestReadingAgainAfterTheDaemonDidNotHear(t *testing.T) {
+	w := openAttentionWindow(t)
+	id := w.push(map[string]any{"title": "Codex is done", "projectId": w.session.ProjectID})
+	w.look()
+
+	gone, err := daemonlink.Dial(app.Endpoint{SocketPath: filepath.Join(t.TempDir(), "gone.sock")}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.live.link = gone
+	w.act(func() error { return w.readNotification(id) })
+	if item, _ := w.shell.Notifications().Find(id); item.Read || w.desktop.badge != 2 || w.shell.Rail().ProjectUnread(w.session.ProjectID) != 2 {
+		t.Errorf("notification = %+v, badge %d, want it unread as on the daemon", item, w.desktop.badge)
+	}
+
+	w.live.link = w.daemon
+	w.act(func() error { return w.readNotification(id) })
+	w.look()
+	if item, _ := w.shell.Notifications().Find(id); !item.Read || w.desktop.badge != 1 || w.unread() != 1 {
+		t.Errorf("notification = %+v, badge %d, daemon %d: want it read", item, w.desktop.badge, w.unread())
+	}
+}
+
+// TestLateUsageAnswerIsDropped lets the answer about the conversation the user
+// left arrive after the one about the conversation they opened.
+func TestLateUsageAnswerIsDropped(t *testing.T) {
+	w := openAttentionWindow(t)
+	for _, session := range []string{"left", "opened"} {
+		usage := protocol.UsageAndContextSnapshot{
+			SessionID: session, ProjectID: w.session.ProjectID, UpdatedAt: time.Now(),
+			Context: protocol.ContextThreshold{UsedTokens: 10, MaxTokens: 100, Percent: 10},
+		}
+		if err := w.daemon.Call(daemontest.Context(t), daemonlink.MethodUsageReport, usage, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answers := make(chan func(), 1)
+	w.post = func(apply func()) { answers <- apply }
+	w.loadUsage("left")
+	late := <-answers
+	w.loadUsage("opened")
+	(<-answers)()
+	late()
+	if usage, ok := w.shell.Usage().Snapshot(); !ok || usage.SessionID != "opened" {
+		t.Errorf("usage = %+v, want the one of the open conversation", usage)
 	}
 }
 

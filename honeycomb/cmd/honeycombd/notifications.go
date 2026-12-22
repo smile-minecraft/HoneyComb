@@ -27,10 +27,13 @@ const (
 type notificationFile struct {
 	Items  []client.NotificationItem `json:"items"`
 	NextID int64                     `json:"nextId"`
+	// UpdatedAt is when a notification last came in or was read.
+	UpdatedAt time.Time `json:"updatedAt,omitzero"`
 }
 
-// notificationFeed keeps the newest notifications. The unread counters live in
-// the badge projection; the feed is what the notification drawer lists.
+// notificationFeed keeps the newest notifications and which of them were read.
+// It is the only record of what is unread: the badge counts its entries, so the
+// counter and the notification drawer can not disagree.
 type notificationFeed struct {
 	mu    sync.Mutex
 	path  string
@@ -73,12 +76,12 @@ func (f *notificationFeed) Push(in client.NotificationPush) (client.Notification
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	next := notificationFile{NextID: f.state.NextID + 1}
+	next := notificationFile{NextID: f.state.NextID + 1, UpdatedAt: f.now().UTC()}
 	item := client.NotificationItem{
 		ID: fmt.Sprintf("notification-%d", next.NextID), Title: title, Body: strings.TrimSpace(in.Body),
 		Level: level, ProjectID: strings.TrimSpace(in.ProjectID), ChannelID: strings.TrimSpace(in.ChannelID),
 		Domain: strings.TrimSpace(in.Domain), SessionID: strings.TrimSpace(in.SessionID),
-		Alert: in.Alert || level == client.NotificationError, CreatedAt: f.now().UTC(),
+		Alert: in.Alert || level == client.NotificationError, CreatedAt: next.UpdatedAt,
 	}
 	kept := f.state.Items
 	if over := len(kept) + 1 - maxNotifications; over > 0 {
@@ -90,30 +93,6 @@ func (f *notificationFeed) Push(in client.NotificationPush) (client.Notification
 	}
 	f.state = next
 	return item, nil
-}
-
-// Drop takes a notification back that could not be counted.
-func (f *notificationFeed) Drop(id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	next := notificationFile{NextID: f.state.NextID}
-	for _, item := range f.state.Items {
-		if item.ID != id {
-			next.Items = append(next.Items, item)
-		}
-	}
-	if err := f.write(next); err != nil {
-		return internalError(err)
-	}
-	f.state = next
-	return nil
-}
-
-// Empty reports whether there is nothing to list.
-func (f *notificationFeed) Empty() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.state.Items) == 0
 }
 
 // write replaces the file. The caller holds the mutex.
@@ -151,61 +130,29 @@ func (f *notificationFeed) List(limit int) []client.NotificationItem {
 	return out
 }
 
-// countUnread adds one pushed notification to the badge projection.
-func countUnread(state protocol.NotificationBadgeState, item client.NotificationItem, now time.Time) protocol.NotificationBadgeState {
-	next := cloneBadge(state)
-	next.TotalUnread++
-	bump := func(counts *map[string]int64, key string) {
-		if key == "" {
-			return
-		}
-		if *counts == nil {
-			*counts = map[string]int64{}
-		}
-		(*counts)[key]++
-	}
-	bump(&next.ByProject, item.ProjectID)
-	bump(&next.ByChannel, item.ChannelID)
-	bump(&next.ByDomain, item.Domain)
-	if item.Alert {
-		next.HasAlert = true
-	}
-	next.UpdatedAt = now.UTC()
-	return next
+// currentBadge reports the unread counters of the feed.
+func (d *Daemon) currentBadge() protocol.NotificationBadgeState {
+	return d.notifications.Badge()
 }
 
-// updateBadge replaces the badge projection by what change makes of it, in
-// memory and on disk. Agents and clients count at the same time, so the whole
-// step is one.
-func (d *Daemon) updateBadge(change func(protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error)) (protocol.NotificationBadgeState, error) {
+// syncBadge hands the unread counters to the read models. Agents and clients
+// change the feed at the same time, so reading and storing them is one step:
+// the last one to leave has stored the newest counters.
+func (d *Daemon) syncBadge() (protocol.NotificationBadgeState, error) {
 	d.badgeMu.Lock()
 	defer d.badgeMu.Unlock()
-	next, err := change(d.currentBadge())
-	if err != nil {
-		return next, invalidParams("%v", err)
-	}
-	if err := d.settings.SetBadge(next); err != nil {
-		return next, internalError(err)
-	}
-	if err := d.readModels.SetNotificationBadge(next); err != nil {
-		return next, internalError(err)
-	}
-	d.setBadge(next)
-	return next, nil
+	badge := d.notifications.Badge()
+	return badge, d.readModels.SetNotificationBadge(badge)
 }
 
-// notify adds one notification to the feed, counts it as unread and tells every
-// shell.
+// notify adds one unread notification to the feed and tells every shell.
 func (d *Daemon) notify(in client.NotificationPush) (client.NotificationItem, error) {
 	item, err := d.notifications.Push(in)
 	if err != nil {
 		return item, err
 	}
-	if _, err := d.updateBadge(func(state protocol.NotificationBadgeState) (protocol.NotificationBadgeState, error) {
-		return countUnread(state, item, d.now()), nil
-	}); err != nil {
-		// What is listed as new must be counted, or nobody hears of it.
-		return item, errors.Join(err, d.notifications.Drop(item.ID))
+	if _, err := d.syncBadge(); err != nil {
+		return item, internalError(err)
 	}
 	d.publish(eventNotificationCreated, item)
 	return item, nil

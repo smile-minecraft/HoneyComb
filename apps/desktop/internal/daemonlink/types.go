@@ -137,6 +137,7 @@ type Notification struct {
 	SessionID string    `json:"sessionId,omitempty"`
 	Domain    string    `json:"domain,omitempty"`
 	Alert     bool      `json:"alert,omitempty"`
+	Read      bool      `json:"read,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
