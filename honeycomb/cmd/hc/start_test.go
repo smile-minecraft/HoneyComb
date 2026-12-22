@@ -47,6 +47,26 @@ func newStartCLI(t *testing.T, probe func(string) bool, spawnCode int, spawnErr 
 	return c, stdout, stderr, spawn
 }
 
+// TestStartNamesABrokenDataDirectoryLink covers a data directory on a drive
+// that is not connected.
+func TestStartNamesABrokenDataDirectoryLink(t *testing.T) {
+	root := t.TempDir()
+	linked, missing := filepath.Join(root, "linked"), filepath.Join(root, "drive")
+	if err := os.Symlink(missing, linked); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	c, _, stderr, spawn := newStartCLI(t, func(string) bool { return false }, exitOK, nil)
+	if code := c.run([]string{"start", "--data-dir", linked}); code != exitError || spawn.ran {
+		t.Fatalf("run(start) = %d, spawned %v, want 1 and no daemon", code, spawn.ran)
+	}
+	if !strings.Contains(stderr.String(), linked+" is a link to "+missing) {
+		t.Errorf("stderr = %q, want the link", stderr.String())
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Errorf("the missing folder was created: %v", err)
+	}
+}
+
 // TestStartCheckReportsTheConfiguration pins hc start --check: it validates the
 // paths, reports them and never spawns a daemon.
 func TestStartCheckReportsTheConfiguration(t *testing.T) {

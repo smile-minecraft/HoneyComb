@@ -14,6 +14,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // The environment overrides the daemon discovery consults.
@@ -136,7 +137,7 @@ func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 	if strings.TrimSpace(binary) == "" {
 		return nil, errors.New("no honeycombd executable to start")
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	if err := client.MakeDataDir(dataDir); err != nil {
 		return nil, fmt.Errorf("create the honeycomb data directory: %w", err)
 	}
 	log, err := os.OpenFile(daemonLogPath(dataDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)

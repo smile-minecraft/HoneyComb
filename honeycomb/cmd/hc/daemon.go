@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // probeTimeout bounds the check that asks whether a daemon already serves a
@@ -109,7 +110,7 @@ func resolveStartConfig(dataDir, socket, db, addr string) (startConfig, error) {
 // data directory, which is what the daemon does anyway, so the remaining checks
 // run against real paths.
 func (c *cli) checkStartConfig(cfg startConfig) error {
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+	if err := client.MakeDataDir(cfg.DataDir); err != nil {
 		return fmt.Errorf("prepare the data directory %s: %w", cfg.DataDir, err)
 	}
 	info, err := os.Stat(cfg.DataDir)

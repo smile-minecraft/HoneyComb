@@ -16,15 +16,55 @@ import (
 // TestRunPrintsTheBuildVersion pins the version probe of the daemon, which is
 // what a package script calls before starting it.
 func TestRunPrintsTheBuildVersion(t *testing.T) {
+	for _, arg := range []string{"--version", "version"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{arg}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%s) = %d, want 0", arg, code)
+		}
+		if !strings.Contains(stdout.String(), "honeycombd") {
+			t.Fatalf("stdout = %q, want the binary name", stdout.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("stderr = %q, want it empty", stderr.String())
+		}
+	}
+}
+
+// TestRunRejectsExtraArguments proves a mistyped command does not start a
+// daemon.
+func TestRunRejectsExtraArguments(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	for _, extra := range [][]string{{"status"}, {"version", "now"}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(append([]string{"--data-dir", dir}, extra...), &stdout, &stderr); code != 2 {
+			t.Fatalf("run(%v) = %d, want 2", extra, code)
+		}
+		if !strings.Contains(stderr.String(), "unexpected arguments: "+strings.Join(extra, " ")) {
+			t.Errorf("stderr = %q, want the arguments", stderr.String())
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the data directory was created: %v", err)
+	}
+}
+
+// TestRunNamesABrokenDataDirectoryLink covers a data directory on a drive that
+// is not connected.
+func TestRunNamesABrokenDataDirectoryLink(t *testing.T) {
+	root := t.TempDir()
+	linked, missing := filepath.Join(root, "linked"), filepath.Join(root, "drive")
+	if err := os.Symlink(missing, linked); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"--version"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("run(--version) = %d, want 0", code)
+	if code := run([]string{"--data-dir", linked}, &stdout, &stderr); code != 1 {
+		t.Fatalf("run = %d, want 1", code)
 	}
-	if !strings.Contains(stdout.String(), "honeycombd") {
-		t.Fatalf("stdout = %q, want the binary name", stdout.String())
+	if !strings.Contains(stderr.String(), linked+" is a link to "+missing) {
+		t.Errorf("stderr = %q, want the link", stderr.String())
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q, want it empty", stderr.String())
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Errorf("the missing folder was created: %v", err)
 	}
 }
 

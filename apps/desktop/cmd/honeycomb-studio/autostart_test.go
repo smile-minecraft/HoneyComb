@@ -169,6 +169,27 @@ func TestStartDaemonRejectsAMissingBinary(t *testing.T) {
 	}
 }
 
+// TestStudioNamesABrokenDataDirectoryLink covers a data directory on a drive
+// that is not connected: the reason the user reads names the link, and the
+// folder is not created in its place.
+func TestStudioNamesABrokenDataDirectoryLink(t *testing.T) {
+	root := t.TempDir()
+	linked, missing := filepath.Join(root, "linked"), filepath.Join(root, "drive")
+	if err := os.Symlink(missing, linked); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	want := linked + " is a link to " + missing
+	if _, err := startDaemon(filepath.Join(root, daemonBinaryName()), linked); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("startDaemon = %v, want it to say %q", err, want)
+	}
+	if path, notice := configPath(options{}, linked); path != "" || !strings.Contains(notice, want) {
+		t.Errorf("configPath = %q, %q, want it to say %q", path, notice, want)
+	}
+	if _, err := os.Lstat(missing); !os.IsNotExist(err) {
+		t.Errorf("the missing folder was created: %v", err)
+	}
+}
+
 // TestConnectReportsWhenNoDaemonCanBeFound proves a machine without
 // honeycombd gets a reason it can show the user, and that the wait does not
 // spend its whole timeout when there is nothing to start.

@@ -30,6 +30,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // Version is the Studio build version. Release builds set it with -ldflags.
@@ -260,7 +261,7 @@ func configPath(opts options, dataDir string) (path, notice string) {
 
 // tryWrite reports why a folder takes no new file.
 func tryWrite(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := client.MakeDataDir(dir); err != nil {
 		return err
 	}
 	probe, err := os.CreateTemp(dir, ".honeycomb-studio-*.probe")
