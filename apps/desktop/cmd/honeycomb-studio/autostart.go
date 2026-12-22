@@ -22,6 +22,10 @@ const (
 	envDaemonBin = "HONEYCOMBD_BIN"
 )
 
+// helperDir is the directory of the packaged helper programs among the
+// resources of the app.
+const helperDir = "bin"
+
 // daemonLogName is the file an auto-started honeycombd appends its output to.
 const daemonLogName = "honeycombd.log"
 
@@ -56,9 +60,8 @@ func daemonBinaryName() string {
 	return "honeycombd"
 }
 
-// findHoneycombd looks for a honeycombd executable beside this one, which also
-// covers a macOS app bundle where both live in Contents/MacOS, then in
-// HONEYCOMBD_BIN and finally on PATH.
+// findHoneycombd looks for the honeycombd packaged with this executable, then
+// in HONEYCOMBD_BIN and finally on PATH.
 func findHoneycombd() string {
 	dir := ""
 	if exe, err := os.Executable(); err == nil {
@@ -67,20 +70,32 @@ func findHoneycombd() string {
 	return findHoneycombdIn(dir, os.Getenv, exec.LookPath)
 }
 
+// packagedHoneycombd returns the honeycombd that belongs to a Studio in exeDir:
+// beside it, or among the resources of the package, which are in
+// Contents/Resources of a macOS app and beside the executable elsewhere.
+func packagedHoneycombd(exeDir string) string {
+	if strings.TrimSpace(exeDir) == "" {
+		return ""
+	}
+	for _, dir := range []string{exeDir, filepath.Join(exeDir, "..", "Resources", helperDir), filepath.Join(exeDir, helperDir)} {
+		if candidate := filepath.Join(dir, daemonBinaryName()); isExecutableFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // findHoneycombdIn is findHoneycombd with its environment passed in, so a test
 // can point it at a temporary directory without touching the real machine.
 func findHoneycombdIn(exeDir string, getenv func(string) string, lookPath func(string) (string, error)) string {
-	name := daemonBinaryName()
-	if dir := strings.TrimSpace(exeDir); dir != "" {
-		if candidate := filepath.Join(dir, name); isExecutableFile(candidate) {
-			return candidate
-		}
+	if packaged := packagedHoneycombd(exeDir); packaged != "" {
+		return packaged
 	}
 	if configured := strings.TrimSpace(getenv(envDaemonBin)); configured != "" && isExecutableFile(configured) {
 		return configured
 	}
 	if lookPath != nil {
-		if found, err := lookPath(name); err == nil && found != "" {
+		if found, err := lookPath(daemonBinaryName()); err == nil && found != "" {
 			return found
 		}
 	}
@@ -88,10 +103,14 @@ func findHoneycombdIn(exeDir string, getenv func(string) string, lookPath func(s
 }
 
 // isExecutableFile reports whether path names a regular executable file.
+// Windows has no executable bit; there the name decides.
 func isExecutableFile(path string) bool {
 	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(path), ".exe")
 	}
 	return info.Mode().Perm()&0o111 != 0
 }
@@ -104,34 +123,41 @@ func daemonLogPath(dataDir string) string {
 
 // startDaemon launches honeycombd in its own process group, with its output
 // appended to the data directory log, so the daemon keeps running after
-// Studio's window is hidden to the menu bar.
-func startDaemon(binary, dataDir string) error {
+// Studio's window is hidden to the menu bar. The returned channel closes when
+// the daemon ends.
+func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 	if strings.TrimSpace(binary) == "" {
-		return errors.New("no honeycombd executable to start")
+		return nil, errors.New("no honeycombd executable to start")
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("create the honeycomb data directory: %w", err)
+		return nil, fmt.Errorf("create the honeycomb data directory: %w", err)
 	}
 	log, err := os.OpenFile(daemonLogPath(dataDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("open the honeycombd log: %w", err)
+		return nil, fmt.Errorf("open the honeycombd log: %w", err)
 	}
 	defer log.Close()
-	cmd := exec.Command(binary, "-data-dir", dataDir)
+	cmd := exec.Command(binary, "-data-dir", dataDir, "-managed")
 	cmd.Stdout = log
 	cmd.Stderr = log
 	detachProcess(cmd)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start honeycombd: %w", err)
+		return nil, fmt.Errorf("start honeycombd: %w", err)
 	}
-	// The daemon outlives Studio, so its exit is reaped on a goroutine rather
-	// than waited for.
-	go func() { _ = cmd.Wait() }()
-	return nil
+	// The daemon may outlive Studio, so its exit is reaped on a goroutine
+	// rather than waited for.
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = cmd.Wait()
+	}()
+	return ended, nil
 }
 
 // startDaemonAndWait starts honeycombd and waits for its health probe, so a
-// window opened without a daemon can connect as soon as one answers.
+// window opened without a daemon can connect as soon as one answers. A daemon
+// that gives up right away is started again: the one before it may still hold
+// the data directory on its way out.
 func startDaemonAndWait(ctx context.Context, dataDir string) (*daemonlink.Link, error) {
 	if link, _ := discoverDaemon(options{dataDir: dataDir}); link != nil {
 		return link, nil
@@ -140,12 +166,11 @@ func startDaemonAndWait(ctx context.Context, dataDir string) (*daemonlink.Link, 
 	if binary == "" {
 		return nil, fmt.Errorf("no honeycombd executable found beside Studio, in %s or on PATH", envDaemonBin)
 	}
-	if err := startDaemon(binary, dataDir); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, daemonStartTimeout)
+	defer cancel()
+	ended, err := startDaemon(binary, dataDir)
+	if err != nil {
 		return nil, err
-	}
-	deadline := time.Now().Add(daemonStartTimeout)
-	if wait, ok := ctx.Deadline(); ok && wait.Before(deadline) {
-		deadline = wait
 	}
 	lastReason := "honeycombd did not answer its health probe"
 	for {
@@ -156,14 +181,17 @@ func startDaemonAndWait(ctx context.Context, dataDir string) (*daemonlink.Link, 
 		if reason != "" {
 			lastReason = reason
 		}
-		if time.Now().After(deadline) {
-			break
-		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("honeycombd did not start within %s: %s. Its log is %s", daemonStartTimeout, lastReason, daemonLogPath(dataDir))
 		case <-time.After(daemonPollInterval):
 		}
+		select {
+		case <-ended:
+			if ended, err = startDaemon(binary, dataDir); err != nil {
+				return nil, err
+			}
+		default:
+		}
 	}
-	return nil, fmt.Errorf("honeycombd did not start within %s: %s", daemonStartTimeout, lastReason)
 }

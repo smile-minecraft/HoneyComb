@@ -74,7 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if opts.version {
-		fmt.Fprintf(stdout, "HoneyComb Studio %s\n", Version)
+		fmt.Fprintf(stdout, "HoneyComb Studio %s\n", studioVersion())
 		return 0
 	}
 	model, err := newModel(opts)
@@ -276,7 +276,10 @@ func prepareDaemon(opts options, dataDir string) (*daemonlink.Link, string) {
 		return nil, "demo mode requested"
 	}
 	if link, reason := discoverDaemon(opts); link != nil {
-		return link, ""
+		if opts.render != "" || opts.socket != "" || !replaceOutdatedDaemon(link) {
+			return link, ""
+		}
+		_ = link.Close()
 	} else if opts.render != "" || opts.socket != "" {
 		return nil, reason
 	}
@@ -426,6 +429,7 @@ func openWindow(model *studio.Model, opts options) error {
 			fmt.Fprintf(os.Stderr, "honeycomb-studio: menu bar item unavailable: %v\n", err)
 		}
 		desk.callForAttention()
+		desk.endDaemonOnQuit()
 		window.OnClosed(func() {
 			model.Close()
 			_ = model.Shell().Shutdown()

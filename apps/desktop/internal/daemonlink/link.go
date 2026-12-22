@@ -101,6 +101,15 @@ func Dial(endpoint app.Endpoint, timeout time.Duration) (*Link, error) {
 // Endpoint describes where the link points.
 func (l *Link) Endpoint() string { return l.endpoint.String() }
 
+// Address is where the link points, to dial it again.
+func (l *Link) Address() app.Endpoint { return l.endpoint }
+
+// Shutdown asks the daemon to end. It returns once the daemon said yes, not
+// once it is gone.
+func (l *Link) Shutdown(ctx context.Context) error {
+	return l.Call(ctx, MethodSystemShutdown, nil, nil)
+}
+
 // Close releases idle connections.
 func (l *Link) Close() error {
 	l.http.CloseIdleConnections()

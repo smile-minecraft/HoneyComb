@@ -65,6 +65,17 @@ func TestFindHoneycombdPrefersThisExecutablesDirectory(t *testing.T) {
 	if got := findHoneycombdIn(bundle, getenv, lookPath); got != beside {
 		t.Errorf("beside Studio = %q, want %q", got, beside)
 	}
+	app := filepath.Join(t.TempDir(), "Contents")
+	if err := os.MkdirAll(filepath.Join(app, "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app, "Resources", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resource := executableIn(t, filepath.Join(app, "Resources", "bin"), daemonBinaryName(), "")
+	if got := findHoneycombdIn(filepath.Join(app, "MacOS"), getenv, lookPath); got != resource {
+		t.Errorf("in an app bundle = %q, want %q", got, resource)
+	}
 	if got := findHoneycombdIn(t.TempDir(), getenv, lookPath); got != configured {
 		t.Errorf("with no daemon beside Studio = %q, want the %s value %q", got, envDaemonBin, configured)
 	}
@@ -106,7 +117,7 @@ func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
 	}
 	dataDir := filepath.Join(t.TempDir(), "data")
 	binary := executableIn(t, t.TempDir(), daemonBinaryName(), "#!/bin/sh\necho \"honeycombd started with $*\"\n")
-	if err := startDaemon(binary, dataDir); err != nil {
+	if _, err := startDaemon(binary, dataDir); err != nil {
 		t.Fatalf("startDaemon: %v", err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -125,11 +136,11 @@ func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
 // TestStartDaemonRejectsAMissingBinary proves the start reports what is wrong
 // instead of launching nothing.
 func TestStartDaemonRejectsAMissingBinary(t *testing.T) {
-	if err := startDaemon("  ", t.TempDir()); err == nil {
+	if _, err := startDaemon("  ", t.TempDir()); err == nil {
 		t.Error("startDaemon with no binary = nil, want an error")
 	}
 	missing := filepath.Join(t.TempDir(), daemonBinaryName())
-	if err := startDaemon(missing, t.TempDir()); err == nil {
+	if _, err := startDaemon(missing, t.TempDir()); err == nil {
 		t.Error("startDaemon with a missing binary = nil, want an error")
 	}
 }

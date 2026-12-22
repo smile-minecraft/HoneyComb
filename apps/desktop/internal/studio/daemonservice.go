@@ -73,6 +73,30 @@ func (m *Model) ServiceDetail() string {
 	return detail
 }
 
+// DaemonAddress reports where the daemon of the window listens. It goes on
+// answering after Close.
+func (m *Model) DaemonAddress() (address app.Endpoint, ok bool) {
+	m.live.mu.Lock()
+	defer m.live.mu.Unlock()
+	if m.live.link == nil {
+		return app.Endpoint{}, false
+	}
+	return m.live.link.Address(), true
+}
+
+// AgentsWorking counts the conversations whose agent is at work.
+func (m *Model) AgentsWorking() int {
+	working := 0
+	if m.Mode() == ModeLive {
+		for _, session := range m.Snapshot().Sessions {
+			if session.Running {
+				working++
+			}
+		}
+	}
+	return working
+}
+
 // DataDir reports the honeycombd data directory the window knows.
 func (m *Model) DataDir() string { return m.daemon.DataDir }
 
