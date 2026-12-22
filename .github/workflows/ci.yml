@@ -52,6 +52,32 @@ jobs:
             ./apps/desktop/... \
             ./apps/mobile/...
 
+  test-windows:
+    name: Test (windows-latest, CGO_ENABLED=0)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: false
+      # The race detector needs cgo and a C compiler, which the Windows runner
+      # does not have wired in; shipped binaries are always built without cgo.
+      - name: Run tests on Windows
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test \
+            ./pkg/protocol/... \
+            ./hivework/... \
+            ./workbee/... \
+            ./honeycomb/... \
+            ./apps/desktop/... \
+            ./apps/mobile/...
+
   standalone-isolation:
     name: Standalone isolation (GOWORK=off)
     runs-on: ubuntu-latest

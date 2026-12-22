@@ -56,7 +56,7 @@ func TestStoreRejectsInvalidSnapshot(t *testing.T) {
 func TestStoreApplyEventUpsertsPatchesAndCloses(t *testing.T) {
 	store := NewStore()
 	artifact := testButtonArtifact(t)
-	if err := store.ApplyEvent(testEvent(t, string(protocol.GenUIEventArtifactUpserted), artifact)); err != nil {
+	if err := store.ApplyEvent(string(protocol.GenUIEventArtifactUpserted), testEvent(t, string(protocol.GenUIEventArtifactUpserted), artifact).Payload); err != nil {
 		t.Fatalf("ApplyEvent(upserted) error = %v", err)
 	}
 	if store.Len() != 1 {
@@ -74,7 +74,7 @@ func TestStoreApplyEventUpsertsPatchesAndCloses(t *testing.T) {
 			Text:   &text,
 		}}},
 	}
-	if err := store.ApplyEvent(testEvent(t, string(protocol.GenUIEventArtifactPatched), patched)); err != nil {
+	if err := store.ApplyEvent(string(protocol.GenUIEventArtifactPatched), testEvent(t, string(protocol.GenUIEventArtifactPatched), patched).Payload); err != nil {
 		t.Fatalf("ApplyEvent(patched) error = %v", err)
 	}
 	held, _ := store.Artifact(artifact.ID)
@@ -85,7 +85,7 @@ func TestStoreApplyEventUpsertsPatchesAndCloses(t *testing.T) {
 		t.Fatalf("button text = %q, want %q", held.Tree.Children[0].Text, text)
 	}
 	closed := protocol.UIArtifactClosed{ArtifactID: artifact.ID, SessionID: testSessionID, Reason: "session_ended"}
-	if err := store.ApplyEvent(testEvent(t, string(protocol.GenUIEventArtifactClosed), closed)); err != nil {
+	if err := store.ApplyEvent(string(protocol.GenUIEventArtifactClosed), testEvent(t, string(protocol.GenUIEventArtifactClosed), closed).Payload); err != nil {
 		t.Fatalf("ApplyEvent(closed) error = %v", err)
 	}
 	if store.Len() != 0 {
@@ -196,8 +196,7 @@ func TestStoreIgnoresReplayedRevision(t *testing.T) {
 // surface events.
 func TestStoreIgnoresForeignEventKinds(t *testing.T) {
 	store := NewStore()
-	event := protocol.Event{Seq: 1, Kind: "approval.updated", Payload: []byte(`{"approvalId":"appr"}`)}
-	if err := store.ApplyEvent(event); err != nil {
+	if err := store.ApplyEvent("approval.updated", []byte(`{"approvalId":"appr"}`)); err != nil {
 		t.Fatalf("ApplyEvent(approval.updated) error = %v", err)
 	}
 	if store.Len() != 0 {

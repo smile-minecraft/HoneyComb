@@ -12,7 +12,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -427,7 +426,7 @@ func (c *cli) cmdWork(args []string) int {
 		return exitError
 	}
 	if items == nil {
-		items = []engine.Work{}
+		items = []client.Work{}
 	}
 	if *asJSON {
 		if err := c.printJSON(items); err != nil {

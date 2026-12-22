@@ -45,18 +45,20 @@ type daemonState struct {
 	keepStarting bool
 	// busy reports whether a start attempt is running.
 	busy *ui.Signal[bool]
+	// lost is about a daemon that stopped while the window followed it.
+	lost lostDaemon
 }
 
 // newDaemonState seeds the daemon state.
 func newDaemonState() daemonState {
-	return daemonState{busy: ui.NewSignal(false)}
+	return daemonState{busy: ui.NewSignal(false), lost: lostDaemon{shown: ui.NewSignal(false), pauses: lostDaemonPauses}}
 }
 
 // ServiceState names the daemon state the tray menu and the wizard show:
-// Connected while the window is live, Starting during a start attempt and
+// Connected while the window follows one, Starting during a start attempt and
 // Offline when no daemon answers.
 func (m *Model) ServiceState() string {
-	if m.Mode() == ModeLive {
+	if m.Mode() == ModeLive && !m.lost() {
 		return serviceConnected
 	}
 	if m.daemon.busy != nil && m.daemon.busy.Get() {
@@ -71,10 +73,14 @@ func (m *Model) ServiceStateValue() string { return m.ServiceState() }
 
 // ServiceDetail says where honeycombd runs and which executable starts it.
 func (m *Model) ServiceDetail() string {
-	if m.Mode() == ModeLive {
+	lost := m.lost()
+	if m.Mode() == ModeLive && !lost {
 		return m.ModeDetail()
 	}
 	if m.daemon.busy != nil && m.daemon.busy.Get() {
+		if lost {
+			return "It stopped and is being started again. The window catches up by itself."
+		}
 		return "The first start after an install or an update can take a moment."
 	}
 	detail := m.live.reason
@@ -116,7 +122,7 @@ func (m *Model) DaemonBinary() string { return m.daemon.Binary }
 
 // CanStartDaemon reports whether the Services page can start honeycombd.
 func (m *Model) CanStartDaemon() bool {
-	return m.daemon.Start != nil && m.Mode() != ModeLive
+	return m.daemon.Start != nil && (m.Mode() != ModeLive || m.lost())
 }
 
 // newStandaloneModel builds a clean workspace: an empty shell with no
@@ -164,6 +170,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 	m.live.lastSeq = last
 	m.live.reason = ""
 	m.live.started = false
+	m.daemon.lost.down = false
 	m.live.mu.Unlock()
 	m.mode = ModeLive
 	// The demo finding explains the demo board the window leaves behind: the
@@ -195,6 +202,11 @@ func (m *Model) retryDaemon() {
 		return
 	}
 	if m.daemon.busy.Get() {
+		return
+	}
+	if m.lost() {
+		m.daemon.lost.restarts = nil
+		m.reviveDaemon(m.live.ctx, 0)
 		return
 	}
 	m.startDaemon()

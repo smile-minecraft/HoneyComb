@@ -26,17 +26,15 @@ func TestSubscribersLearnAboutAGap(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		source.Append(gateway.GatewayEvent{Type: "tick", Payload: json.RawMessage(`{}`)})
 	}
-	inProcess, err := NewInProcessClient(InProcessConfig{Server: server, Events: source})
-	if err != nil {
-		t.Fatal(err)
-	}
+	local := newLoopbackClient(t, server.Handler())
 	web := httptest.NewServer(server.Handler())
 	t.Cleanup(web.Close)
 	remote, err := NewRemoteClient(RemoteConfig{BaseURL: web.URL, Token: "device-token", AllowInsecureLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, subject := range map[string]HoneyCombClient{"in process": inProcess, "remote": remote} {
+	t.Cleanup(func() { _ = remote.Close() })
+	for name, subject := range map[string]HoneyCombClient{"local": local, "remote": remote} {
 		t.Run(name, func(t *testing.T) {
 			t.Cleanup(func() { _ = subject.Close() })
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -54,35 +52,6 @@ func TestSubscribersLearnAboutAGap(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestAnInProcessSubscriberComesBack falls behind and still sees everything.
-func TestAnInProcessSubscriberComesBack(t *testing.T) {
-	source := gateway.NewMemoryEventSource()
-	server, err := gateway.NewServer(gateway.ServerConfig{Events: source})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject, err := NewInProcessClient(InProcessConfig{Server: server, Events: source})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = subject.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	stream, err := subject.Subscribe(ctx, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const total = 9000
-	for i := 0; i < total; i++ {
-		source.Append(gateway.GatewayEvent{Type: "tick"})
-	}
-	for want := int64(1); want <= total; want++ {
-		if event := <-stream; event.Seq != want {
-			t.Fatalf("event = %+v, want %d", event, want)
-		}
 	}
 }
 

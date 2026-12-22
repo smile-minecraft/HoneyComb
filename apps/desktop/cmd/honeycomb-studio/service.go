@@ -92,6 +92,8 @@ func (w *studioWindow) endDaemonOnQuit() {
 	})
 	mygo.App.OnQuit(func() {
 		close(w.stop)
+		// The window must not start again what ends here.
+		w.model.StopFollowing()
 		if address, ok := w.model.DaemonAddress(); ok {
 			if err := stopManagedDaemon(address); err != nil {
 				fmt.Fprintf(os.Stderr, "honeycomb-studio: %v\n", err)

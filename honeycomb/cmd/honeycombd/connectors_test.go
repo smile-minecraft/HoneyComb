@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +87,39 @@ func TestInstallingAConnector(t *testing.T) {
 	}
 	if _, err := started.daemon.agentFor("codex"); err != nil {
 		t.Errorf("agentFor(codex) = %v", err)
+	}
+}
+
+// TestAnInstallationThatEndsWhileTheListIsMade ends the installation right
+// after the list looked for the connector and before it asks what is going on.
+func TestAnInstallationThatEndsWhileTheListIsMade(t *testing.T) {
+	release := make(chan struct{})
+	started, codex := connectorDaemon(t, func(_ context.Context, dir string, _ []string) ([]byte, error) {
+		<-release
+		bin := filepath.Join(dir, "node_modules", ".bin")
+		if err := os.MkdirAll(bin, 0o700); err != nil {
+			return nil, err
+		}
+		return nil, os.WriteFile(filepath.Join(bin, "codex-acp"), nil, 0o700)
+	})
+	call(t, started, client.MethodACPInstall, map[string]string{"id": "codex"}, nil)
+	d := started.daemon
+	look := d.lookPath
+	var once sync.Once
+	d.lookPath = func(command string) (string, error) {
+		path, err := look(command)
+		if command == "codex-acp" {
+			once.Do(func() {
+				close(release)
+				for running := true; running; time.Sleep(time.Millisecond) {
+					running, _ = d.connectors.state("codex")
+				}
+			})
+		}
+		return path, err
+	}
+	if info := codex(); !info.Installed || info.Installing {
+		t.Errorf("codex = %+v, want it installed", info)
 	}
 }
 

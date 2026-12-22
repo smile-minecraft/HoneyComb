@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -131,8 +132,17 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 		if root == "" {
 			return Preview{}, ErrPreviewBlocked
 		}
-		rel, relErr := filepath.Rel(root, filepath.FromSlash(parsed.Path))
-		if relErr != nil {
+		rootAbs, absErr := filepath.Abs(root)
+		if absErr != nil {
+			return Preview{}, ErrPreviewBlocked
+		}
+		local, ok := fileURLPath(parsed)
+		if !ok {
+			return Preview{}, ErrPreviewBlocked
+		}
+		rel, relErr := filepath.Rel(rootAbs, local)
+		if relErr != nil || filepath.IsAbs(rel) || rel == ".." ||
+			strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return Preview{}, ErrPreviewBlocked
 		}
 		preview, err := PreviewFile(root, filepath.ToSlash(rel))
@@ -175,6 +185,38 @@ func Fetch(ctx context.Context, client *http.Client, root, address string) (Prev
 	preview.Status = response.StatusCode
 	preview.Fetched = time.Now()
 	return preview, nil
+}
+
+func isASCIIDriveLetter(c byte) bool {
+	return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// fileURLPath turns a file: URL into a host path. A file URL carries a
+// slash-separated path, optionally rooted ("file:///C:/...") or naming a UNC
+// host ("file://server/share"), and none of those are local Windows paths as
+// they stand.
+func fileURLPath(parsed *url.URL) (string, bool) {
+	if parsed.Opaque != "" {
+		return "", false
+	}
+	p := parsed.Path
+	if host := parsed.Host; host != "" && !strings.EqualFold(host, "localhost") {
+		if runtime.GOOS == "windows" && len(host) == 2 && host[1] == ':' && isASCIIDriveLetter(host[0]) {
+			// "file://C:/dir/file" leaves the drive in the host.
+			p = "/" + host + p
+		} else {
+			p = "//" + host + p
+		}
+	}
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && isASCIIDriveLetter(p[1]) &&
+		p[2] == ':' && (len(p) == 3 || p[3] == '/') {
+		p = p[1:]
+	}
+	local := filepath.FromSlash(p)
+	if runtime.GOOS == "windows" && !filepath.IsAbs(local) {
+		return "", false
+	}
+	return local, true
 }
 
 // HTMLToMarkdown converts an HTML document into Markdown the native view

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,6 +20,19 @@ func executableIn(t *testing.T, dir, name, body string) string {
 		t.Fatalf("write %s: %v", path, err)
 	}
 	return path
+}
+
+// fakeDaemonBinary builds a small Go program that prints its arguments the way
+// a daemon reports its start, so the test runs the same native program on every
+// host instead of a POSIX shell script.
+func fakeDaemonBinary(t *testing.T) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), daemonBinaryName())
+	build := exec.Command("go", "build", "-o", out, "./testdata/fakedaemon")
+	if combined, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the fake daemon: %v\n%s", err, combined)
+	}
+	return out
 }
 
 // TestResolveDataDirPrefersFlagThenEnv proves the data directory the daemon is
@@ -93,9 +107,22 @@ func TestFindHoneycombdPrefersThisExecutablesDirectory(t *testing.T) {
 // cannot be executed is not mistaken for the daemon.
 func TestFindHoneycombdSkipsANonExecutableFile(t *testing.T) {
 	dir := t.TempDir()
-	plain := filepath.Join(dir, daemonBinaryName())
+	plainName := daemonBinaryName()
+	if runtime.GOOS == "windows" {
+		// Windows has no execute bit; a wrong extension is what makes a file
+		// unrunnable there.
+		plainName = "honeycombd.txt"
+	}
+	plain := filepath.Join(dir, plainName)
 	if err := os.WriteFile(plain, []byte("not executable"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", plain, err)
+	}
+	dirNamed := filepath.Join(t.TempDir(), daemonBinaryName())
+	if err := os.Mkdir(dirNamed, 0o755); err != nil {
+		t.Fatalf("make %s: %v", dirNamed, err)
+	}
+	if isExecutableFile(dirNamed) {
+		t.Errorf("%s is a directory, so it must not count as the daemon", dirNamed)
 	}
 	if isExecutableFile(plain) {
 		t.Errorf("%s is not executable, so it must not count as the daemon", plain)
@@ -112,11 +139,8 @@ func TestFindHoneycombdSkipsANonExecutableFile(t *testing.T) {
 // is launched with the data directory flag, in its own session, with its output
 // captured in the data directory so a failed start can be read back.
 func TestStartDaemonAppendsItsOutputToTheDataDirLog(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake daemon is a shell script")
-	}
 	dataDir := filepath.Join(t.TempDir(), "data")
-	binary := executableIn(t, t.TempDir(), daemonBinaryName(), "#!/bin/sh\necho \"honeycombd started with $*\"\n")
+	binary := fakeDaemonBinary(t)
 	if _, err := startDaemon(binary, dataDir); err != nil {
 		t.Fatalf("startDaemon: %v", err)
 	}

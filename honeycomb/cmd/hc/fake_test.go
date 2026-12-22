@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -132,11 +131,11 @@ func (f *fakeDaemon) MarkRead(ctx context.Context, ack client.ReadAck) error {
 }
 
 // WorkList answers work.list.
-func (f *fakeDaemon) WorkList(ctx context.Context, filter client.WorkFilter) ([]engine.Work, error) {
+func (f *fakeDaemon) WorkList(ctx context.Context, filter client.WorkFilter) ([]client.Work, error) {
 	if _, err := f.Call(ctx, client.MethodWorkList, filter); err != nil {
 		return nil, err
 	}
-	return []engine.Work{}, nil
+	return []client.Work{}, nil
 }
 
 // UsageSnapshot answers gateway.usageSnapshot.

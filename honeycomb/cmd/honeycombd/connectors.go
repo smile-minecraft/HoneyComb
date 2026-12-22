@@ -193,8 +193,10 @@ func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (an
 		} else {
 			d.logger.Info("connector installed", "agent", entry.ID)
 		}
-		_, _, entry.Installed = entry.ResolveCommand(d.lookPath)
-		info := d.acpAgentInfo(state, entry)
+		// Its own copy: the answer to the request still reads entry.
+		installed := entry
+		_, _, installed.Installed = installed.ResolveCommand(d.lookPath)
+		info := d.acpAgentInfo(state, installed)
 		event.Agent = &info
 		d.publish(eventACPChanged, event)
 	})
@@ -207,9 +209,14 @@ func (d *Daemon) handleACPInstall(_ context.Context, params json.RawMessage) (an
 
 // connectorInfo adds to the read model of an agent what is known about its
 // connector.
-func (d *Daemon) connectorInfo(info *client.ACPAgentInfo, connector acp.Connector) {
+func (d *Daemon) connectorInfo(info *client.ACPAgentInfo, entry acp.RegistryEntry) {
 	info.NeedsConnector = true
-	info.AgentFound = d.commandInstalled(connector.CLI)
-	info.AgentHint = connector.CLIHint
+	info.AgentFound = d.commandInstalled(entry.Connector.CLI)
+	info.AgentHint = entry.Connector.CLIHint
 	info.Installing, info.InstallError = d.connectors.state(info.ID)
+	if !info.Installed && !info.Installing && info.InstallError == "" {
+		// The installation may have ended after the caller looked for the
+		// connector, which must not read as neither installed nor on its way.
+		_, _, info.Installed = entry.ResolveCommand(d.lookPath)
+	}
 }

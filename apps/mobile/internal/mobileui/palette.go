@@ -7,7 +7,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -84,22 +83,6 @@ func (p *Palette) UITheme() *ui.Theme {
 	t.Focus = honey
 	t.Radius = 10
 	return t.WithAccent(honey)
-}
-
-// EditorTheme builds the diff viewer colours from the palette.
-func (p *Palette) EditorTheme() *editor.Theme {
-	th := editor.DefaultTheme(p.UITheme())
-	th.Background = p.Color(app.TokenBgSurface)
-	th.Text = p.Color(app.TokenTextPrimary)
-	th.LineNumber = p.Color(app.TokenTextMuted)
-	th.ActiveLineNumber = p.Color(app.TokenTextSecondary)
-	th.ActiveLine = p.Color(app.TokenBgHover)
-	th.Cursor = p.Color(app.TokenAccentHoney)
-	th.Selection = p.Color(app.TokenAccentHoney).Alpha(0.24)
-	th.Added = p.Color(app.TokenStatusSuccess)
-	th.Deleted = p.Color(app.TokenSignalRed)
-	th.Modified = p.Color(app.TokenStatusReview)
-	return th
 }
 
 // parseColor reads the colour notations VS Code themes and the HoneyComb

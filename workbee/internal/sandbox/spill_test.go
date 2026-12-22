@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -109,7 +110,9 @@ func TestCaptureOutputTable(t *testing.T) {
 			if statErr != nil {
 				t.Fatalf("stat spill file: %v", statErr)
 			}
-			if info.Mode().Perm() != 0o600 {
+			// Windows has no POSIX permission bits; the spill file lives in
+			// the per-user spill directory.
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 				t.Fatalf("spill file permissions = %o, want 600", info.Mode().Perm())
 			}
 			if result.Head != tc.wantHead {

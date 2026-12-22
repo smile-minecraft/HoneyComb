@@ -80,7 +80,9 @@ console.log("grep", first.args.pattern, second.name);
 	if res.Truncated || res.SpillPath != "" || res.OutputSpillCount != 0 {
 		t.Fatalf("unexpected spill state: truncated=%v path=%q count=%d", res.Truncated, res.SpillPath, res.OutputSpillCount)
 	}
-	if res.Duration <= 0 {
+	// Windows advances its monotonic clock on clock interrupts, so work
+	// shorter than one tick legitimately measures as 0 there.
+	if runtime.GOOS != "windows" && res.Duration <= 0 {
 		t.Fatalf("Duration = %v, want > 0", res.Duration)
 	}
 
@@ -477,7 +479,7 @@ func TestRunScriptErrors(t *testing.T) {
 			if res.Value != nil {
 				t.Fatalf("Value = %#v, want nil", res.Value)
 			}
-			if res.Duration <= 0 {
+			if runtime.GOOS != "windows" && res.Duration <= 0 {
 				t.Fatalf("Duration = %v, want > 0", res.Duration)
 			}
 		})

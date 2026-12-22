@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -573,8 +572,8 @@ func (b *rpcBase) SetWorkBeeModel(ctx context.Context, model string) (WorkBeeMod
 }
 
 // Projects returns every registered project.
-func (b *rpcBase) Projects(ctx context.Context) ([]engine.Project, error) {
-	var out []engine.Project
+func (b *rpcBase) Projects(ctx context.Context) ([]Project, error) {
+	var out []Project
 	return out, b.callInto(ctx, MethodProjectList, nil, &out)
 }
 

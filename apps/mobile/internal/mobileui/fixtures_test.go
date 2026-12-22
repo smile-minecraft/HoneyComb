@@ -3,7 +3,6 @@ package mobileui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -45,61 +45,89 @@ func (c *testClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// fakeDiffs is a DiffSource that answers from memory.
-type fakeDiffs struct {
-	mu    sync.Mutex
-	text  string
-	err   error
-	asked []string
-}
-
-// FetchDiff returns the canned diff text or error.
-func (f *fakeDiffs) FetchDiff(_ context.Context, rawURL string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.asked = append(f.asked, rawURL)
-	return f.text, f.err
-}
-
 // harness is one companion view under test.
 type harness struct {
-	t         *testing.T
-	clock     *testClock
-	ctl       *app.Controller
-	model     *Model
-	tt        *ui.Tester
-	diffs     *fakeDiffs
-	decisions []app.ApprovalDecision
-	halts     int
-	resumes   int
+	t       *testing.T
+	clock   *testClock
+	ctl     *app.Controller
+	model   *Model
+	tt      *ui.Tester
+	halts   int
+	resumes int
+
+	selected []string
+	answered []app.AnswerRequest
+	stopped  []app.StopRequest
+
+	selectErr error
+	answerErr error
+	stopErr   error
+
+	afterSelect func(sessionID string)
+	afterAnswer func(app.AnswerRequest)
+	afterStop   func(app.StopRequest)
 }
 
 // newHarness builds a controller on the default theme, a model whose async
-// work runs in place, and a phone sized tester.
+// work runs in place, and a phone sized tester. The host callbacks record the
+// requests the view raises; a test can point at the controller or fail them.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	theme, err := DefaultTheme()
 	if err != nil {
 		t.Fatalf("DefaultTheme: %v", err)
 	}
-	h := &harness{t: t, clock: newTestClock(), diffs: &fakeDiffs{}}
+	h := &harness{t: t, clock: newTestClock()}
 	h.ctl = app.NewController(theme, h.clock.Now)
-	h.model, err = NewModel(h.ctl, Options{
-		Diffs: h.diffs,
-		Async: func(fn func()) { fn() },
-		Now:   h.clock.Now,
-		Hooks: Hooks{
-			OnDecision: func(d app.ApprovalDecision) { h.decisions = append(h.decisions, d) },
-			OnHalt:     func() { h.halts++ },
-			OnResume:   func() { h.resumes++ },
-		},
-	})
+	h.model, err = NewModel(h.ctl, h.options())
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
 	h.tt = ui.NewTester(h.model.View, phoneWidth, phoneHeight)
 	t.Cleanup(h.tt.Close)
 	return h
+}
+
+// options builds the model options wired to this harness.
+func (h *harness) options() Options {
+	return Options{
+		Async: func(fn func()) { fn() },
+		Now:   h.clock.Now,
+		Hooks: Hooks{
+			OnHalt:   func() { h.halts++ },
+			OnResume: func() { h.resumes++ },
+		},
+		SelectSession: func(_ context.Context, sessionID string) error {
+			h.selected = append(h.selected, sessionID)
+			if h.selectErr != nil {
+				return h.selectErr
+			}
+			if h.afterSelect != nil {
+				h.afterSelect(sessionID)
+			}
+			return nil
+		},
+		Answer: func(_ context.Context, req app.AnswerRequest) error {
+			h.answered = append(h.answered, req)
+			if h.answerErr != nil {
+				return h.answerErr
+			}
+			if h.afterAnswer != nil {
+				h.afterAnswer(req)
+			}
+			return nil
+		},
+		Stop: func(_ context.Context, req app.StopRequest) error {
+			h.stopped = append(h.stopped, req)
+			if h.stopErr != nil {
+				return h.stopErr
+			}
+			if h.afterStop != nil {
+				h.afterStop(req)
+			}
+			return nil
+		},
+	}
 }
 
 // apply sends one broker event through the controller and refreshes the view,
@@ -110,7 +138,7 @@ func (h *harness) apply(kind string, payload any) {
 	if err != nil {
 		h.t.Fatalf("marshal %s: %v", kind, err)
 	}
-	event := protocol.Event{Seq: 1, EventID: "event-" + kind, Kind: kind, Payload: raw, CreatedAt: testTime}
+	event := client.Event{Seq: 1, Type: kind, Payload: raw, Timestamp: testTime}
 	if err := h.ctl.ApplyEvent(event); err != nil {
 		h.t.Fatalf("ApplyEvent %s: %v", kind, err)
 	}
@@ -152,9 +180,6 @@ func (h *harness) wantNoText(text string) {
 	}
 }
 
-// errDiffUnavailable is the canned diff download failure.
-var errDiffUnavailable = errors.New("broker answered 503")
-
 // testBadge returns a badge snapshot with seven unread.
 func testBadge() protocol.NotificationBadgeState {
 	return protocol.NotificationBadgeState{
@@ -173,6 +198,84 @@ func testBots() []app.BotSummary {
 		{ID: "bot-domain-core", Kind: app.BotKindDomain, Name: "Core Lead", DomainID: "domain-core", Role: "lead", Status: app.BotStatusOnline},
 		{ID: "bot-custom-review", Kind: app.BotKindCustom, Name: "Review Buddy", Role: "reviewer", Status: app.BotStatusBusy},
 	}
+}
+
+// testSessions returns two agent sessions, one running and one resting.
+func testSessions() []client.Session {
+	return []client.Session{
+		{
+			ID: "session-core", ProjectID: "project-core", Title: "Core refactor", Tier: "standard",
+			Running: true, Agent: "opencode", MessageCount: 2, CreatedAt: testTime, UpdatedAt: testTime,
+		},
+		{
+			ID: "session-docs", ProjectID: "project-core", Title: "Docs pass", Tier: "deep",
+			Agent: "agy-1", CreatedAt: testTime, UpdatedAt: testTime,
+		},
+	}
+}
+
+// testSessionMessages returns the transcript of one session.
+func testSessionMessages(sessionID string) []client.SessionMessage {
+	return []client.SessionMessage{
+		{
+			ID: "msg-user", SessionID: sessionID, Role: client.SessionRoleUser, Author: "Operator",
+			Text: "Run the mobile tests please.", CreatedAt: testTime,
+		},
+		{
+			ID: "msg-agent", SessionID: sessionID, Role: client.SessionRoleAgent, Author: "opencode",
+			Text: "The mobile suite is green.", CreatedAt: testTime.Add(time.Minute),
+		},
+	}
+}
+
+// testPermission returns one question with the choices an agent offered.
+func testPermission() client.SessionPermission {
+	return client.SessionPermission{
+		ID:     "perm-run-tests",
+		Title:  "Run the test suite?",
+		Detail: "The agent wants to run go test in the workspace.",
+		Choices: []client.SessionPermissionChoice{
+			{ID: "choice-allow-once", Name: "Allow this time", Kind: "allow_once"},
+			{ID: "choice-allow-session", Name: "Allow for this session", Kind: "allow_session"},
+			{ID: "choice-block", Name: "No thanks", Kind: "deny"},
+		},
+	}
+}
+
+// testSessionState returns a running state whose agent waits on one question.
+func testSessionState(sessionID string) client.SessionState {
+	return client.SessionState{
+		SessionID:   sessionID,
+		Agent:       "opencode",
+		AgentName:   "OpenCode",
+		Status:      client.SessionStatusAwaitingPermission,
+		Turn:        &protocol.TurnWorkGroup{ID: "turn-1", SessionID: sessionID, Title: "Update the mobile UI", Status: protocol.TurnStatusRunning},
+		Draft:       "I will start with the tab bar.",
+		Permissions: []client.SessionPermission{testPermission()},
+	}
+}
+
+// applyAgent installs sessions into the controller, as session.list does.
+func (h *harness) applyAgent(sessions ...client.Session) {
+	h.t.Helper()
+	h.ctl.Agent().SetSessions(sessions)
+	h.model.Changed()
+	h.tt.Frame()
+}
+
+// selectAgent opens one session in the controller, as the host does when a
+// session is selected: the session row, its transcript and its live state.
+func (h *harness) selectAgent(sessionID string, state client.SessionState) {
+	h.t.Helper()
+	if err := h.ctl.Agent().SelectSession(sessionID); err != nil {
+		h.t.Fatalf("SelectSession %s: %v", sessionID, err)
+	}
+	h.ctl.Agent().SetMessages(sessionID, testSessionMessages(sessionID))
+	if err := h.ctl.Agent().SetState(state); err != nil {
+		h.t.Fatalf("SetState %s: %v", sessionID, err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
 }
 
 // testBee returns one WorkBee instance.
@@ -212,22 +315,6 @@ func testPlanSnapshot() protocol.PlanHexMapSnapshot {
 	}
 }
 
-// testApprovalCard returns a pending merge card.
-func testApprovalCard(id, title, diffURL string) protocol.ApprovalCard {
-	return protocol.ApprovalCard{
-		ID:        id,
-		Kind:      protocol.ApprovalPRMerge,
-		Status:    protocol.ApprovalStatusPending,
-		ProjectID: "project-core",
-		WorkID:    "task-api",
-		Title:     title,
-		Summary:   "Companion change ready for review",
-		DiffURL:   diffURL,
-		CreatedBy: "bee-api",
-		CreatedAt: testTime,
-	}
-}
-
 // testUsageSnapshot returns a usage snapshot with two quotas.
 func testUsageSnapshot() protocol.UsageAndContextSnapshot {
 	resetAt := testTime.Add(3 * time.Hour)
@@ -248,22 +335,3 @@ func testUsageSnapshot() protocol.UsageAndContextSnapshot {
 		UpdatedAt: testTime,
 	}
 }
-
-// testPatch is a two file unified diff.
-const testPatch = `diff --git a/apps/mobile/main.go b/apps/mobile/main.go
---- a/apps/mobile/main.go
-+++ b/apps/mobile/main.go
-@@ -1,3 +1,4 @@
- package main
--import "fmt"
-+import "os"
-+import "fmt"
- func main() {}
-diff --git a/README.md b/README.md
---- a/README.md
-+++ b/README.md
-@@ -1,2 +1,2 @@
--Old title
-+New title
- Body
-`

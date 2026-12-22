@@ -169,7 +169,22 @@ func dsn(path string, pragmas []string, txLock string) string {
 	if txLock != "" {
 		q.Set("_txlock", txLock)
 	}
-	u := url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}
+	// SQLite reads a file: URI as a URI path, so a Windows path has to be
+	// slash-normalised and rooted ("file:///C:/...") and a UNC share has to be
+	// the URI host ("file://server/share"). Backslashes or a bare drive-letter
+	// path make SQLite resolve something else and fail to open the database.
+	slashed := filepath.ToSlash(path)
+	u := url.URL{Scheme: "file", RawQuery: q.Encode()}
+	if strings.HasPrefix(slashed, "//") {
+		host, rest, _ := strings.Cut(strings.TrimPrefix(slashed, "//"), "/")
+		u.Host = host
+		u.Path = "/" + rest
+	} else {
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		u.Path = slashed
+	}
 	return u.String()
 }
 
