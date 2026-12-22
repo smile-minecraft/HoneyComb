@@ -8,9 +8,7 @@
 #
 # Every binary is built from the working tree with CGO_ENABLED=0 and a
 # synthetic -ldflags version, so the release version injection path is
-# exercised without tagging a release. honeycomb-studio's raw CLI still prints
-# its source-defined const version until main.Version becomes a var; its
-# -version smoke only checks the app name.
+# exercised without tagging a release.
 #
 # Usage: bash scripts/release-smoke.sh
 #
@@ -113,7 +111,7 @@ run_smoke workbee "workbee $SMOKE_VERSION " version
 run_smoke honeycombd "honeycombd $SMOKE_VERSION" -version
 run_smoke hc "hc $SMOKE_VERSION " version
 run_smoke honeycomb-desktop "\"version\": \"$SMOKE_VERSION\"" --version
-run_smoke honeycomb-studio "HoneyComb Studio" -version
+run_smoke honeycomb-studio "HoneyComb Studio $SMOKE_VERSION" -version
 run_smoke honeycomb-mobile "honeycomb-mobile $SMOKE_VERSION " -status
 
 printf '\n'

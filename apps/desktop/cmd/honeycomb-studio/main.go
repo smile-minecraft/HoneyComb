@@ -32,8 +32,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
-// Version is the Studio build version.
-const Version = "0.1.0"
+// Version is the Studio build version. Release builds set it with -ldflags.
+var Version = "0.1.0"
 
 // Daemon socket discovery timeouts.
 const (
