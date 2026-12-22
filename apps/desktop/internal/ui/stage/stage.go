@@ -70,6 +70,20 @@ func viewLabel(v View) string {
 	}
 }
 
+// shortViewLabel names a stage view in a tab too narrow for its full label.
+func shortViewLabel(v View) string {
+	switch v {
+	case ViewHexMap:
+		return "Map"
+	case ViewKanban:
+		return "Tasks"
+	case ViewConversation:
+		return "Chat"
+	default:
+		return string(v)
+	}
+}
+
 // ErrUnknownView is returned when a caller names a view outside the three
 // primary stage views.
 var ErrUnknownView = errors.New("stage: unknown view")
@@ -177,6 +191,53 @@ const (
 // pointer targets.
 const SwitcherHeight = switcherHeight
 
+// ChromeDensity is how much the bar at the top of the canvas can show. The
+// tabs sit on its left and the buttons of the host on its right, so both sides
+// read the same value and give way together instead of overlapping.
+type ChromeDensity int
+
+// The densities, from the widest canvas to the narrowest.
+const (
+	// ChromeFull shows every button with its full label.
+	ChromeFull ChromeDensity = iota
+	// ChromeCompact shows every button and shortens the longest label.
+	ChromeCompact
+	// ChromeTight keeps the buttons that change what the window shows.
+	ChromeTight
+	// ChromeMinimal keeps the deck button alone.
+	ChromeMinimal
+)
+
+// chromeDensities pairs each density with the canvas width it starts at and
+// the room it leaves for the buttons of the host.
+var chromeDensities = []struct {
+	density  ChromeDensity
+	minWidth float64
+	reserve  float64
+}{
+	{ChromeFull, 900, 480},
+	{ChromeCompact, 640, 380},
+	{ChromeTight, 420, 210},
+	{ChromeMinimal, 0, 66},
+}
+
+// ChromeDensity reports what fits in the bar of the current canvas.
+func (c *Controller) ChromeDensity() ChromeDensity {
+	density, _ := c.chromeRoom()
+	return density
+}
+
+// chromeRoom returns the density of the bar and the room its buttons take.
+func (c *Controller) chromeRoom() (ChromeDensity, float64) {
+	for _, entry := range chromeDensities {
+		if c.bounds.Width >= entry.minWidth {
+			return entry.density, entry.reserve
+		}
+	}
+	last := chromeDensities[len(chromeDensities)-1]
+	return last.density, last.reserve
+}
+
 // Controller owns the three primary stage views, keeps them sized to one
 // canvas, and routes every interaction to the active view.
 type Controller struct {
@@ -273,11 +334,12 @@ func (c *Controller) CloseUIArtifact(artifactID string) bool {
 
 // switcherTabRect returns the rectangle of the switcher tab at index. Tabs keep
 // their design width on wide canvases and shrink together, down to zero, so the
-// switcher never paints past the right edge of a narrow canvas.
+// switcher never reaches the buttons of the host on its right.
 func (c *Controller) switcherTabRect(index int) Rect {
 	tabs := float64(len(stageViews))
 	gaps := switcherTabGap * (tabs - 1)
-	available := c.bounds.Width - 2*switcherPadding - gaps
+	_, reserve := c.chromeRoom()
+	available := c.bounds.Width - 2*switcherPadding - gaps - reserve
 	if available < 0 {
 		available = 0
 	}
@@ -285,6 +347,11 @@ func (c *Controller) switcherTabRect(index int) Rect {
 	x := c.bounds.X + switcherPadding + float64(index)*(width+switcherTabGap)
 	y := c.bounds.Y + (switcherHeight-switcherTabHigh)/2
 	return Rect{X: x, Y: y, Width: width, Height: switcherTabHigh}
+}
+
+// SwitcherRight returns the right edge of the last view tab.
+func (c *Controller) SwitcherRight() float64 {
+	return c.switcherTabRect(len(stageViews) - 1).Right()
 }
 
 // switcherViewAt returns the view whose switcher tab contains p.
@@ -424,11 +491,16 @@ func (c *Controller) switcherCommands() []DrawCommand {
 			fill = TokenActive
 			textToken = TokenTextPrimary
 		}
+		label, room := viewLabel(view), math.Max(0, rect.Width-12)
+		if textWidth(viewLabel(ViewConversation), FontSizeButton) > room {
+			// The three tabs switch together, so the bar never mixes styles.
+			label, room = shortViewLabel(view), math.Max(0, rect.Width-6)
+		}
 		commands = append(commands,
 			roundRectCmd("stage.view.tab", rect, 8, fill, 1, TokenHairline, 1, LayerChrome),
 			textCmd(
 				"stage.view.tab.label",
-				truncateTextWidth(viewLabel(view), math.Max(0, rect.Width-12), FontSizeButton),
+				truncateTextWidth(label, room, FontSizeButton),
 				rect,
 				textToken,
 				FontSizeButton,

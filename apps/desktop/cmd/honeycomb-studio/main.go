@@ -160,6 +160,7 @@ func newModel(opts options) (*studio.Model, error) {
 		Standalone:   !opts.demo,
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
+		PickFolder:   pickProjectFolder,
 		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
 			return startDaemonAndWait(ctx, dataDir)
 		},
@@ -208,6 +209,19 @@ func newModel(opts options) (*studio.Model, error) {
 		return nil, err
 	}
 	return model, nil
+}
+
+// pickProjectFolder opens the native folder dialog and returns the chosen
+// folder, or an empty path when the user cancels.
+func pickProjectFolder() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title: "Add a project", ButtonLabel: "Add Project", Message: "Choose the folder of a Git repository.",
+		Directory: true, CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
 }
 
 // prepareDaemon connects the window to a honeycombd, starting one when none

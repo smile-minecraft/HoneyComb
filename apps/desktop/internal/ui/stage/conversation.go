@@ -257,6 +257,36 @@ func (v *ConversationView) AppendMessage(message BotMessage) {
 	v.relayout()
 }
 
+// UpsertMessage installs a message, replacing the one with the same id in
+// place. A reply that streams in keeps one entry this way instead of adding a
+// row per chunk.
+func (v *ConversationView) UpsertMessage(message BotMessage) {
+	for i := range v.entries {
+		if v.entries[i].kind != EntryBotMessage || v.entries[i].message.ID != message.ID {
+			continue
+		}
+		current := v.entries[i].message
+		current.Text = message.Text
+		current.Streaming = message.Streaming
+		v.entries[i].message = current
+		v.relayout()
+		return
+	}
+	v.AppendMessage(message)
+}
+
+// RemoveMessage drops one message and reports whether it was there.
+func (v *ConversationView) RemoveMessage(id string) bool {
+	for i := range v.entries {
+		if v.entries[i].kind == EntryBotMessage && v.entries[i].message.ID == id {
+			v.entries = append(v.entries[:i], v.entries[i+1:]...)
+			v.relayout()
+			return true
+		}
+	}
+	return false
+}
+
 // avatarForBadge returns the avatar token of an author badge.
 func avatarForBadge(badge AuthorBadge) Token {
 	if badge == BadgeApp {

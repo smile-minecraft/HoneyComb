@@ -103,11 +103,25 @@ func (m *Model) sidebarTitle() string {
 // sidebarSection draws one section header and its rows.
 func (m *Model) sidebarSection(section sidebar.SectionView) {
 	ui.Column().Style(s.Gap(2), s.Padding(4, 8, 10, 8)).Children(func() {
-		ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(6, 8), s.TextColor(m.tok("textMuted")))
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			ui.Text(strings.ToUpper(section.Title)).Style(m.sectionLabel(), s.Padding(6, 8), s.Grow(1), s.TextColor(m.tok("textMuted")))
+			if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
+				m.newSessionButton()
+			}
+		})
 		for _, row := range section.Rows {
 			m.sidebarRow(row)
 		}
 	})
+}
+
+// newSessionButton opens an empty conversation in the active project.
+func (m *Model) newSessionButton() {
+	button := ui.Row().Label("New session").Style(
+		s.Width(24), s.Height(24), s.Radius(6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(func() { m.act(m.startNewSession) })
+	m.hoverFill(button, 6)
+	button.Children(func() { m.iconView("plus", 14, "textSecondary") })
 }
 
 // sidebarRow draws one channel, session, plugin or bot row and wires its

@@ -57,7 +57,7 @@ func (m *Model) stageView() {
 		return m.stageKey(k)
 	}).Children(func() {
 		ui.Row().Style(s.Position(s.Absolute), s.Top(8), s.Right(12), s.Gap(8)).Children(func() {
-			m.pill("Command palette  Cmd K", func() bool { return false }, m.openPalette)
+			m.stagePalettePill()
 			m.stageInspectPill()
 			m.pill("Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
 				m.act(func() error {
@@ -65,7 +65,7 @@ func (m *Model) stageView() {
 					return err
 				})
 			})
-			m.intellectStagePills()
+			ui.Show(func() bool { return m.chromeDensity() <= stage.ChromeCompact }, m.intellectStagePills)
 		})
 		m.hexLensPillsView()
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
@@ -74,16 +74,12 @@ func (m *Model) stageView() {
 		m.intellectStageHintView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
-		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-			s.Position(s.Absolute), s.Left(16), s.Bottom(func() s.Length {
-				// The conversation view is native, so its composer owns the
-				// bottom of the stage: the footer line sits above it rather
-				// than over the field the user is typing in.
-				if m.read().Stage().View() == stage.ViewConversation {
-					return s.Px(conversationStatusInset)
-				}
-				return s.Px(12)
-			}), s.Padding(6, 10), s.Radius(6),
+		// The conversation view shows the line in its own column, above the
+		// composer: over the canvas it would cover the run panel.
+		ui.Text(m.status).Hidden(func() bool {
+			return m.status.Get() == "" || m.read().Stage().View() == stage.ViewConversation
+		}).Style(
+			s.Position(s.Absolute), s.Left(16), s.Bottom(12), s.Padding(6, 10), s.Radius(6),
 			m.metaText(), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("signalRed")),
 		)
 	})
@@ -95,6 +91,31 @@ func (m *Model) stageView() {
 		// closed, so Escape reaches the stage key handler that closes them.
 		m.stageCanvasFocus = func() { canvas.Focus() }
 		canvas.Repaint()
+	})
+}
+
+// chromeDensity tracks how much the bar at the top of the stage can show.
+func (m *Model) chromeDensity() stage.ChromeDensity {
+	return m.read().Stage().ChromeDensity()
+}
+
+// stagePalettePill opens the command palette. It shortens to its shortcut and
+// then leaves the bar as the canvas gets narrow; the shortcut always works.
+func (m *Model) stagePalettePill() {
+	shortcut := "Ctrl K"
+	if m.shell.Platform() == app.PlatformMacOS {
+		shortcut = "Cmd K"
+	}
+	full := "Command palette  " + shortcut
+	inactive := func() bool { return false }
+	ui.Show(func() bool { return m.chromeDensity() == stage.ChromeFull }, func() {
+		m.pill(full, inactive, m.openPalette)
+	})
+	ui.Show(func() bool {
+		density := m.chromeDensity()
+		return density == stage.ChromeCompact || density == stage.ChromeTight
+	}, func() {
+		m.pill(shortcut, inactive, m.openPalette).Label(full)
 	})
 }
 

@@ -64,6 +64,12 @@ type Model struct {
 	live *liveState
 	// post runs a function on the main thread; it is set once the view mounts.
 	post func(func())
+	// run is the live agent of the open session and the changes it left.
+	run sessionRunState
+	// pickFolder opens the native folder dialog; nil in a headless window.
+	pickFolder func() (string, error)
+	// pickingFolder reports whether that dialog is open.
+	pickingFolder bool
 	// prRunner runs gh for the pull request panel.
 	prRunner workspaceRunner
 	// ws is the real project data behind the deck.
@@ -267,6 +273,23 @@ func (m *Model) read() *app.Shell {
 // shell's palette index: picking a session or a bot, and switching projects.
 func (m *Model) registerStudioCommands() {
 	index := m.shell.Index()
+	for _, command := range []app.Command{
+		{ID: "studio.session.new", Title: "New Session", Category: "Sessions", Run: m.startNewSession},
+		{ID: "studio.project.add", Title: "Add Project", Category: "Projects", Run: func() error {
+			m.addProject()
+			return nil
+		}},
+		{ID: "studio.intellect.follow", Title: "Toggle Intellect Auto-follow", Category: "Intellect", Run: func() error {
+			m.toggleIntellectAutoFollow()
+			return nil
+		}},
+		{ID: "studio.intellect.mute", Title: "Toggle Intellect Mute", Category: "Intellect", Run: func() error {
+			m.toggleIntellectMute()
+			return nil
+		}},
+	} {
+		_ = index.Register(command)
+	}
 	for _, session := range m.shell.Sessions() {
 		id := session.ID
 		_ = index.Register(app.Command{

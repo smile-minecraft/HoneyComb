@@ -283,6 +283,11 @@ func (m *Model) intellectSuggestionStripView() {
 		return m.read().Intellect().Suggestion()
 	}
 	ui.Show(func() bool {
+		if m.read().Stage().View() == stage.ViewConversation && m.runPanelDigest() != "" {
+			// The run panel asks for a decision in the same place, and that
+			// decision comes before a hint.
+			return false
+		}
 		_, ok := suggestion()
 		return ok
 	}, func() {

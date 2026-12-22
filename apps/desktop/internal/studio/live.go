@@ -61,6 +61,9 @@ type Options struct {
 	// DaemonBinary is the honeycombd executable found on this machine, empty
 	// when none was found.
 	DaemonBinary string
+	// PickFolder opens the native folder dialog and returns the chosen folder,
+	// or an empty path when the user cancels. Nil disables adding projects.
+	PickFolder func() (string, error)
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
@@ -132,6 +135,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		// suggestion strip the daemon would have driven.
 		model.loadIntellectDemo()
 		model.prRunner = opts.PRRunner
+		model.pickFolder = opts.PickFolder
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
@@ -174,6 +178,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	}
 	model.mode = ModeLive
 	model.prRunner = opts.PRRunner
+	model.pickFolder = opts.PickFolder
 	model.daemon.DataDir = opts.DataDir
 	model.daemon.Binary = opts.DaemonBinary
 	model.daemon.Start = opts.StartDaemon
@@ -224,11 +229,14 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	m.live.mu.Lock()
 	m.live.snapshot = snap
 	m.live.mu.Unlock()
-	if err := m.shell.ReplaceWorkspace(snap.Workspace()); err != nil {
+	if err := m.replaceWorkspace(snap); err != nil {
 		return err
 	}
 	if m.shell.Rail().ActiveProjectID() == "" && len(snap.Projects) > 0 {
 		if _, err := m.shell.SelectProject(snap.Projects[0].ID); err != nil {
+			return err
+		}
+		if err := m.replaceWorkspace(snap); err != nil {
 			return err
 		}
 	}
@@ -238,6 +246,15 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	}
 	m.registerStudioCommands()
 	return nil
+}
+
+// replaceWorkspace puts a snapshot into the shell with the sessions of the
+// active project only: a session is always about one project.
+func (m *Model) replaceWorkspace(snap daemonlink.Snapshot) error {
+	if active := m.shell.Rail().ActiveProjectID(); active != "" {
+		snap.Sessions = projectSessions(snap.Sessions, active)
+	}
+	return m.shell.ReplaceWorkspace(snap.Workspace())
 }
 
 // validBadge stamps a zero badge so it validates.
@@ -264,6 +281,9 @@ func (m *Model) applyProjectData() {
 	}
 	if project != m.live.project {
 		m.live.project = project
+		if err := m.replaceWorkspace(snap); err != nil {
+			m.status.Set(err.Error())
+		}
 		if root := snap.ProjectRoot(project); root != "" {
 			m.setRoot(root)
 		}
@@ -299,6 +319,7 @@ func (m *Model) selectedSession() (sidebar.Session, bool) {
 func (m *Model) loadActiveSession() {
 	id := m.shell.Sidebar().SelectedID()
 	m.live.session = id
+	m.resetSessionRun(id)
 	conversation := m.shell.Stage().Conversation()
 	if m.mode != ModeLive {
 		if len(m.demo.Sessions) == 0 {
@@ -356,6 +377,7 @@ func (m *Model) loadActiveSession() {
 				conversation.AppendMessage(message)
 			}
 			m.syncConversationArtifacts()
+			m.loadSessionRun()
 			if usageErr == nil && hasUsage {
 				_ = m.shell.ApplyUsageSnapshot(usage)
 			}
@@ -396,22 +418,28 @@ func (m *Model) sendMessage(text string) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
-		m.status.Set("Pick an agent session in the sidebar to send a message.")
+		m.createSessionWith(text)
 		return
 	}
+	m.postMessage(session.ID, text)
+}
+
+// postMessage sends one message to a session on the daemon.
+func (m *Model) postMessage(sessionID, text string) {
 	link := m.live.link
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		message, err := link.Send(ctx, session.ID, text)
+		message, err := link.Send(ctx, sessionID, text)
 		return func() {
 			if err != nil {
+				m.restoreDraft(text)
 				m.status.Set("Message not sent: " + err.Error())
 				m.refresh()
 				return
 			}
 			conversation := m.shell.Stage().Conversation()
-			if m.live.session == session.ID && !conversation.HasMessage(message.ID) {
+			if m.live.session == sessionID && !conversation.HasMessage(message.ID) {
 				conversation.AppendMessage(daemonlink.Message(message))
 			}
 			m.refresh()
@@ -481,6 +509,13 @@ func (m *Model) startLive(c *ui.Context) {
 				}
 			}
 			timer.Stop()
+			if !needsSnapshot(batch) {
+				c.Post(func() {
+					m.noteSeq(batch)
+					m.noteRunEvents(batch)
+				})
+				continue
+			}
 			loadCtx, loadCancel := context.WithTimeout(ctx, daemonlink.DefaultTimeout)
 			snap, err := link.Load(loadCtx)
 			loadCancel()
@@ -500,12 +535,8 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, 
 	}
 	m.live.mu.Lock()
 	m.live.reloads++
-	for _, ev := range batch {
-		if ev.Seq > m.live.lastSeq {
-			m.live.lastSeq = ev.Seq
-		}
-	}
 	m.live.mu.Unlock()
+	m.noteSeq(batch)
 	if err := m.applySnapshot(snap); err != nil {
 		m.status.Set(err.Error())
 	}
@@ -528,7 +559,19 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, 
 			m.invalidateWorkspace()
 		}
 	}
+	m.noteRunEvents(batch)
 	m.refresh()
+}
+
+// noteSeq remembers the newest event the window has seen.
+func (m *Model) noteSeq(batch []daemonlink.Event) {
+	m.live.mu.Lock()
+	defer m.live.mu.Unlock()
+	for _, ev := range batch {
+		if ev.Seq > m.live.lastSeq {
+			m.live.lastSeq = ev.Seq
+		}
+	}
 }
 
 // appendLiveMessage appends a broadcast message to the open transcript.
@@ -539,6 +582,10 @@ func (m *Model) appendLiveMessage(ev daemonlink.Event) {
 	}
 	conversation := m.shell.Stage().Conversation()
 	if message.SessionID == m.live.session && !conversation.HasMessage(message.ID) {
+		if message.Role == "agent" {
+			// The stored reply takes the place of the text that streamed in.
+			conversation.RemoveMessage(draftMessageID(message.SessionID))
+		}
 		conversation.AppendMessage(daemonlink.Message(message))
 	}
 }

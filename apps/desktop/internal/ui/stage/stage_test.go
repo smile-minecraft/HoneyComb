@@ -408,8 +408,12 @@ func TestControllerSwitcherKeepsInsideNarrowCanvas(t *testing.T) {
 				if measured := textWidth(label.Text, label.FontSize); measured > label.Rect.Width+kanbanGeometryEpsilon {
 					t.Fatalf("tab label %q measures %v, wider than its slot %v", label.Text, measured, label.Rect.Width)
 				}
-				if !strings.HasPrefix(viewLabel(views[i]), strings.TrimSuffix(label.Text, "...")) {
-					t.Fatalf("tab label %q is not a prefix of %q", label.Text, viewLabel(views[i]))
+				shown := strings.TrimSuffix(label.Text, "...")
+				if shown == "" {
+					t.Fatalf("tab %d shows no letter of its name", i)
+				}
+				if !strings.HasPrefix(viewLabel(views[i]), shown) && !strings.HasPrefix(shortViewLabel(views[i]), shown) {
+					t.Fatalf("tab label %q names neither %q nor %q", label.Text, viewLabel(views[i]), shortViewLabel(views[i]))
 				}
 			}
 		})

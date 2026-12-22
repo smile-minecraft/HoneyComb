@@ -21,7 +21,7 @@ const inspectorWidth = 340
 // once a card is expanded and opens the single native Inspector for that card.
 func (m *Model) stageInspectPill() {
 	ui.Show(func() bool {
-		if m.read().Stage().View() != stage.ViewKanban {
+		if m.read().Stage().View() != stage.ViewKanban || m.chromeDensity() == stage.ChromeMinimal {
 			return false
 		}
 		_, ok := m.shell.Stage().Kanban().ExpandedCard()

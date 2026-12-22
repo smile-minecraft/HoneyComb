@@ -49,8 +49,12 @@ func (m *Model) railSlot(slot rail.Slot) {
 		s.Background(m.tok(slot.Background)), s.BorderWidth(1), s.BorderColor(m.tok(slot.Border)),
 	).OnClick(func() {
 		m.act(func() error {
-			_, err := m.shell.ClickRail(kind, id)
-			return err
+			actions, err := m.shell.ClickRail(kind, id)
+			if err != nil {
+				return err
+			}
+			m.runRailActions(actions)
+			return nil
 		})
 	})
 	m.hoverFill(button, rail.ButtonRadius)

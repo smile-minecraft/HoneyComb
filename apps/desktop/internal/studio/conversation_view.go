@@ -248,6 +248,10 @@ func (m *Model) conversationStreamView() {
 		s.Top(stage.SwitcherHeight), s.Bottom(0),
 	).Children(func() {
 		m.conversationScrollView()
+		m.sessionRunView()
+		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
+			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
+				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		m.conversationComposerView()
 	})
 }
@@ -335,7 +339,7 @@ func (m *Model) conversationStreamContent() {
 			s.Gap(conversationStreamGap),
 		).Children(func() {
 			if len(entries) == 0 {
-				ui.Text("No messages in this session").Style(
+				ui.Text(m.emptyConversationText()).Style(
 					m.uiText(13, s.SingleLine(false), s.TextColor(m.tok("textMuted"))),
 				)
 				return
