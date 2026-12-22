@@ -758,6 +758,7 @@ func (m *Model) conversationComposerView() {
 
 // composerPlaceholder says where a message goes.
 func (m *Model) composerPlaceholder() string {
+	m.read()
 	if m.shell.Sidebar().SelectedID() == "" {
 		return "Describe what you want changed"
 	}

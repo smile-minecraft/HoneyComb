@@ -86,7 +86,7 @@ func (m *Model) wizardHeading(title, summary string) {
 // wizardAgentsStep lists the agents, or says why it can not.
 func (m *Model) wizardAgentsStep() {
 	if m.ServiceState() != serviceConnected {
-		m.serviceRow()
+		m.serviceRow("Background service: ")
 		return
 	}
 	ui.Column().Label("Agents").Children(func() {
@@ -104,7 +104,7 @@ func (m *Model) wizardAgentsStep() {
 // wizardProjectStep opens a folder, or goes on with a project that is there.
 func (m *Model) wizardProjectStep() {
 	if m.ServiceState() != serviceConnected {
-		m.serviceRow()
+		m.serviceRow("Background service: ")
 		return
 	}
 	ui.Row().Children(func() {
@@ -146,13 +146,13 @@ func (m *Model) finishOnboardingIn(projectID string) error {
 }
 
 // serviceRow reports what the background service does, with a button that
-// starts it again.
-func (m *Model) serviceRow() {
+// starts it again. The prefix goes before the state.
+func (m *Model) serviceRow(prefix string) {
 	ui.Row().Label("Background service").Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 		state := m.ServiceState()
 		ui.Box().Style(s.Width(9), s.Height(9), s.Radius(5), s.NoShrink(true), s.Background(m.tok(serviceToken(state))))
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text("Background service: "+state).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(prefix+state).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 			ui.Text(m.ServiceDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		if m.CanStartDaemon() && state != serviceStarting {
@@ -197,7 +197,12 @@ func (m *Model) wizardFooter() {
 				}).Label("Back to the previous step")
 			}
 			if !last {
-				m.primaryButton("Next", func() {
+				// Without an agent, getting one is the thing to do, not going on.
+				button := m.primaryButton
+				if len(m.readyAgents()) == 0 {
+					button = func(label string, onClick func()) ui.Element { return m.textButton(label, never, onClick) }
+				}
+				button("Next", func() {
 					m.act(func() error {
 						m.shell.Onboarding().Next()
 						return nil

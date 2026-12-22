@@ -666,7 +666,7 @@ func (m *Model) settingsBackgroundPage() {
 	m.settingsCard("Service", func() {
 		ui.Dynamic(func() {
 			m.read()
-			m.serviceRow()
+			m.serviceRow("")
 			if dir := strings.TrimSpace(m.DataDir()); dir != "" {
 				ui.Text("Data directory: "+dir).Style(m.monoText(), s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 			}

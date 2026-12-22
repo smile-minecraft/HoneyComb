@@ -248,7 +248,12 @@ func (m *Model) agentRow(agent daemonlink.ACPAgent) {
 		case stage == agentInstalling:
 			ui.Text("Setting up...").Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok("textSecondary")))
 		case stage == agentNeedsConnector:
-			m.primaryButton("Set up", func() { m.installConnector(agent.ID) }).Label("Set up " + name)
+			setUp := func() { m.installConnector(agent.ID) }
+			if len(m.readyAgents()) == 0 {
+				m.primaryButton("Set up", setUp).Label("Set up " + name)
+			} else {
+				m.textButton("Set up", never, setUp).Label("Set up " + name)
+			}
 		case stage == agentNeedsModel:
 			m.textButton("Choose a model", never, func() { m.openSettingsPage(settingsTabSubscriptions) }).Label("Choose a model for " + name)
 		case installCommand(agent) != "":
