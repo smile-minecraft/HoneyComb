@@ -190,7 +190,7 @@ func TestLoadSettingsMigratesPlaintextCredentials(t *testing.T) {
 	kr := newCredentialFakeKeyring()
 	writeLegacySettings(t, dir, legacyState())
 	store := openCredentialStore(t, dir, kr)
-	settings, err := loadSettings(filepath.Join(dir, settingsFileName), nil, withSecretStore(store))
+	settings, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(store))
 	if err != nil {
 		t.Fatalf("loadSettings() error = %v", err)
 	}
@@ -235,7 +235,7 @@ func TestLoadSettingsMigratesPlaintextCredentials(t *testing.T) {
 
 	// Reloading a fresh process keeps the credentials without any plaintext.
 	store2 := openCredentialStore(t, dir, kr)
-	settings2, err := loadSettings(filepath.Join(dir, settingsFileName), nil, withSecretStore(store2))
+	settings2, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(store2))
 	if err != nil {
 		t.Fatalf("second loadSettings() error = %v", err)
 	}
@@ -333,7 +333,7 @@ func TestLoadSettingsConvergesFromEachMigrationInterruption(t *testing.T) {
 			}
 			store := openCredentialStore(t, dir, kr)
 			tc.setup(t, dir, store)
-			settings, err := loadSettings(filepath.Join(dir, settingsFileName), nil, withSecretStore(store))
+			settings, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(store))
 			if err != nil {
 				t.Fatalf("loadSettings() error = %v", err)
 			}
@@ -347,7 +347,7 @@ func TestLoadSettingsConvergesFromEachMigrationInterruption(t *testing.T) {
 			assertNoPlaintextUnder(t, dir, testAPIKey, legacyAccessToken, legacyDiscord)
 			// Another restart converges to the same readable state.
 			store2 := openCredentialStore(t, dir, kr)
-			settings2, err := loadSettings(filepath.Join(dir, settingsFileName), nil, withSecretStore(store2))
+			settings2, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(store2))
 			if err != nil {
 				t.Fatalf("second loadSettings() error = %v", err)
 			}
@@ -910,7 +910,7 @@ func TestNewWorkBeeBrokerUsesSelectedPlanForRuns(t *testing.T) {
 		WorkBeeModel: "plan-run/selected-model-4002",
 	})
 	store := openCredentialStore(t, dir, kr)
-	settings, err := loadSettings(filepath.Join(dir, settingsFileName), nil, withSecretStore(store))
+	settings, err := loadSettings(filepath.Join(dir, settingsFileName), withSecretStore(store))
 	if err != nil {
 		t.Fatalf("loadSettings() error = %v", err)
 	}

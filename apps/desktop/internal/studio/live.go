@@ -2,7 +2,6 @@ package studio
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -84,10 +83,10 @@ type liveState struct {
 	reason       string
 	project      string
 	session      string
-	// usageOf is the session of the last usage request; an answer about any
-	// other one came too late.
-	usageOf string
-	reloads int
+	// usageAsked numbers the usage requests; only the answer to the last one
+	// is shown, because an older one says less or is about another session.
+	usageAsked int
+	reloads    int
 }
 
 // themeAliases maps the daemon's theme catalog onto Studio themes.
@@ -252,6 +251,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 		return err
 	}
 	m.registerStudioCommands()
+	m.attend()
 	return nil
 }
 
@@ -361,15 +361,21 @@ func (m *Model) loadActiveSession() {
 		return
 	}
 	conversation.Clear()
+	m.loadTranscript()
+}
+
+// loadTranscript reads the messages, the run and the usage of the open session
+// and puts them in place of what is on screen.
+func (m *Model) loadTranscript() {
 	if _, ok := m.selectedSession(); !ok {
 		return
 	}
-	link := m.live.link
+	id, link := m.live.session, m.live.link
+	m.loadUsage(id)
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		messages, err := link.Messages(ctx, id)
-		usage, hasUsage, usageErr := link.Usage(ctx, id)
 		return func() {
 			if m.live.session != id {
 				return
@@ -385,9 +391,6 @@ func (m *Model) loadActiveSession() {
 			}
 			m.syncConversationArtifacts()
 			m.loadSessionRun()
-			if usageErr == nil && hasUsage {
-				_ = m.shell.ApplyUsageSnapshot(usage)
-			}
 			m.refresh()
 		}
 	})
@@ -486,7 +489,18 @@ func (m *Model) startLive(c *ui.Context) {
 	// The GenUI feed follows its own stream on the same link: artifacts,
 	// patches, closes and resolved actions reach the transcript from there.
 	m.startGenUIFeed(ctx, link)
-	events := link.Subscribe(ctx, m.live.lastSeq)
+	// A daemon that started again tells its events from the beginning, but not
+	// what changed on its way down, so the window reads everything again.
+	restarted := make(chan struct{}, 1)
+	events := link.SubscribeStream(ctx, daemonlink.StreamOptions{
+		AfterSeq: m.live.lastSeq,
+		OnCursorReset: func(daemonlink.EventCursorReset) {
+			select {
+			case restarted <- struct{}{}:
+			default:
+			}
+		},
+	})
 	go func() {
 		for {
 			var batch []daemonlink.Event
@@ -498,6 +512,8 @@ func (m *Model) startLive(c *ui.Context) {
 					return
 				}
 				batch = append(batch, ev)
+			case <-restarted:
+				batch = append(batch, daemonlink.Event{Type: protocol.EventLogTruncatedType})
 			}
 			timer := time.NewTimer(40 * time.Millisecond)
 		collect:
@@ -523,22 +539,54 @@ func (m *Model) startLive(c *ui.Context) {
 				})
 				continue
 			}
-			loadCtx, loadCancel := context.WithTimeout(ctx, daemonlink.DefaultTimeout)
-			snap, err := link.Load(loadCtx)
-			loadCancel()
-			if errors.Is(err, context.Canceled) {
+			snap, ok := loadAgain(ctx, link.Load, func(err error) {
+				c.Post(func() { m.status.Set(refreshFailed + reason(err)) })
+			})
+			if !ok {
 				return
 			}
-			c.Post(func() { m.applyEvents(batch, snap, err) })
+			c.Post(func() { m.applyEvents(batch, snap) })
 		}
 	}()
 }
 
+// refreshFailed starts the line that says the window shows old data.
+const refreshFailed = "Could not refresh the window: "
+
+// Pauses between two attempts to read a snapshot.
+const (
+	loadRetryBase = 250 * time.Millisecond
+	loadRetryCap  = 5 * time.Second
+)
+
+// loadAgain reads a snapshot until it gets one: the events that asked for it do
+// not come again. The first failure is reported. It gives up with ctx only.
+func loadAgain(ctx context.Context, load func(context.Context) (daemonlink.Snapshot, error), failed func(error)) (daemonlink.Snapshot, bool) {
+	for pause := loadRetryBase; ; pause = min(pause*2, loadRetryCap) {
+		loadCtx, cancel := context.WithTimeout(ctx, daemonlink.DefaultTimeout)
+		snap, err := load(loadCtx)
+		cancel()
+		if ctx.Err() != nil {
+			return daemonlink.Snapshot{}, false
+		}
+		if err == nil {
+			return snap, true
+		}
+		if pause == loadRetryBase {
+			failed(err)
+		}
+		select {
+		case <-ctx.Done():
+			return daemonlink.Snapshot{}, false
+		case <-time.After(pause):
+		}
+	}
+}
+
 // applyEvents applies one coalesced batch of daemon events on the main thread.
-func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, err error) {
-	if err != nil {
-		m.status.Set("Could not refresh the window: " + reason(err))
-		return
+func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) {
+	if strings.HasPrefix(m.status.Peek(), refreshFailed) {
+		m.status.Set("")
 	}
 	m.live.mu.Lock()
 	m.live.reloads++
@@ -556,9 +604,14 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, 
 				m.loadUsage(m.live.session)
 			}
 		case "theme.changed":
-			if id, ok := themeAliases[snap.Theme.ID]; ok && id != m.shell.Themes().Active().ID {
-				_, _ = m.shell.SelectTheme(id)
-			}
+			m.followTheme(snap)
+		case protocol.EventLogTruncatedType:
+			// Events are missing and any of them may have been about what is
+			// on screen.
+			m.followTheme(snap)
+			m.loadTranscript()
+			m.invalidatePluginSurfaces()
+			m.invalidateWorkspace()
 		case "work.changed":
 			m.invalidateWorkspace()
 		case "plugin.changed":
@@ -568,6 +621,13 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot, 
 	}
 	m.noteRunEvents(batch)
 	m.refresh()
+}
+
+// followTheme shows the theme the daemon has.
+func (m *Model) followTheme(snap daemonlink.Snapshot) {
+	if id, ok := themeAliases[snap.Theme.ID]; ok && id != m.shell.Themes().Active().ID {
+		_, _ = m.shell.SelectTheme(id)
+	}
 }
 
 // noteSeq remembers the newest event the window has seen.
@@ -600,13 +660,14 @@ func (m *Model) appendLiveMessage(ev daemonlink.Event) {
 // loadUsage reads the usage snapshot of a session.
 func (m *Model) loadUsage(sessionID string) {
 	link := m.live.link
-	m.live.usageOf = sessionID
+	m.live.usageAsked++
+	asked := m.live.usageAsked
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		usage, ok, err := link.Usage(ctx, sessionID)
 		return func() {
-			if err == nil && ok && m.live.usageOf == sessionID {
+			if err == nil && ok && m.live.usageAsked == asked {
 				_ = m.shell.ApplyUsageSnapshot(usage)
 				m.refresh()
 			}

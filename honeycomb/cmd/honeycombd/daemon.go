@@ -31,7 +31,6 @@ import (
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
-	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
@@ -207,8 +206,7 @@ type Daemon struct {
 	started   bool
 	closed    bool
 	startedAt time.Time
-	badge     protocol.NotificationBadgeState
-	// badgeMu makes one step of reading, changing and storing the badge.
+	// badgeMu makes one step of counting the unread and storing the count.
 	badgeMu sync.Mutex
 
 	// lock is the hold this daemon took on its data directory in New and gives up
@@ -261,7 +259,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err != nil {
 		return nil, err
 	}
-	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), normalized.Now, withSecretStore(secrets))
+	settings, err := loadSettings(filepath.Join(normalized.DataDir, settingsFileName), withSecretStore(secrets))
 	if err != nil {
 		return nil, err
 	}
@@ -272,13 +270,6 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
 	if err != nil {
 		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
-	}
-	if notifications.Empty() && settings.Badge().TotalUnread != 0 {
-		// What is counted as unread must be there to be read. An earlier version
-		// kept the count but not the notifications.
-		if err := settings.SetBadge(protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()}); err != nil {
-			return nil, err
-		}
 	}
 	host, err := plugins.NewHost(plugins.Options{
 		UserRoot: filepath.Join(normalized.DataDir, pluginsDirName),
@@ -310,7 +301,6 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		logger:  logger,
 		logFile: logFile,
 		errs:    make(chan error, 8),
-		badge:   protocol.NotificationBadgeState{UpdatedAt: normalized.Now().UTC()},
 		lock:    lock,
 	}
 
@@ -469,16 +459,11 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
-	// The persisted badge is the projection the desktop shell reads first, so it
-	// is seeded before anything can serve it.
-	badge := d.settings.Badge()
-	if err := badge.Validate(); err != nil {
-		badge = protocol.NotificationBadgeState{UpdatedAt: d.now().UTC()}
-	}
-	if err := d.readModels.SetNotificationBadge(badge); err != nil {
+	// The badge is what the desktop shell reads first, so it is seeded before
+	// anything can serve it.
+	if _, err := d.syncBadge(); err != nil {
 		return fail(fmt.Errorf("honeycombd: seed the notification badge: %w", err))
 	}
-	d.setBadge(badge)
 
 	if _, err := d.plugins.LoadAll(ctx); err != nil {
 		return fail(fmt.Errorf("honeycombd: discover plugins: %w", err))
@@ -807,20 +792,6 @@ func (d *Daemon) Uptime() float64 {
 		return 0
 	}
 	return uptime
-}
-
-// setBadge records the current badge projection.
-func (d *Daemon) setBadge(state protocol.NotificationBadgeState) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.badge = state
-}
-
-// currentBadge reports the current badge projection.
-func (d *Daemon) currentBadge() protocol.NotificationBadgeState {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return cloneBadge(d.badge)
 }
 
 // workbeeProcessEnv injects the selected WorkBee provider settings into the

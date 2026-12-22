@@ -208,6 +208,10 @@ func (l *Link) Subscribe(ctx context.Context, afterSeq int64) <-chan Event {
 // does not serve genui.snapshot answers method-not-found, and the stream falls
 // back to learning about restarts from the bootId carried by events.
 //
+// A cursor older than the daemon's event log is answered with an event of type
+// protocol.EventLogTruncatedType, which is passed on: events are missing, so
+// the host reads its state again.
+//
 // OnCursorReset runs synchronously on the stream goroutine: the stream stops
 // reading until it returns, so a host must hand the reset off instead of doing
 // blocking work inside the callback.
@@ -245,10 +249,15 @@ func (l *Link) SubscribeStream(ctx context.Context, opts StreamOptions) <-chan E
 					} else if ev.BootID != "" {
 						bootID = ev.BootID
 					}
-					if ev.Seq <= last {
+					switch {
+					case ev.Type == protocol.EventLogTruncatedType:
+						// The notice carries the cursor it answers, so it is
+						// never newer than the last event.
+					case ev.Seq <= last:
 						continue
+					default:
+						last = ev.Seq
 					}
-					last = ev.Seq
 					select {
 					case out <- ev:
 					case <-ctx.Done():

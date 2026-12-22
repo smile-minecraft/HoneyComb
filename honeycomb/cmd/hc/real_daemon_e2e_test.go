@@ -339,20 +339,11 @@ title = "Greet E2E"
 	}
 }
 
-// writeDaemonSettings writes the persisted badge, bot and default theme.
+// writeDaemonSettings writes unread notifications, a bot and the default theme.
 func writeDaemonSettings(t *testing.T, dataDir string) {
 	t.Helper()
 	state := map[string]any{
 		"theme": "honeycomb-dark",
-		"badge": map[string]any{
-			"totalUnread": 5,
-			"botDmUnread": 1,
-			"byDomain":    map[string]int64{"work": 3, "ops": 2},
-			"byProject":   map[string]int64{"proj-a": 4},
-			"byChannel":   map[string]int64{"chan-a": 5},
-			"hasAlert":    true,
-			"updatedAt":   time.Now().UTC().Format(time.RFC3339),
-		},
 		"bot": map[string]any{
 			"telegram": map[string]any{
 				"enabled":    true,
@@ -370,10 +361,17 @@ func writeDaemonSettings(t *testing.T, dataDir string) {
 	if err := os.WriteFile(filepath.Join(dataDir, "settings.json"), raw, 0o600); err != nil {
 		t.Fatalf("write settings.json: %v", err)
 	}
-	// What is unread is listed, as in every directory a daemon wrote.
 	var items []client.NotificationItem
-	for i := 1; i <= 5; i++ {
-		items = append(items, client.NotificationItem{ID: fmt.Sprintf("notification-%d", i), Title: "Unread", Level: client.NotificationInfo})
+	for i, domain := range []string{"work", "work", "work", "ops", "bot_dm"} {
+		item := client.NotificationItem{
+			ID: fmt.Sprintf("notification-%d", i+1), Title: "Unread", Level: client.NotificationInfo,
+			Domain: domain, ProjectID: "proj-a", ChannelID: "chan-a", CreatedAt: time.Now().UTC(),
+		}
+		if domain == "bot_dm" {
+			item.ProjectID = ""
+			item.Alert = true
+		}
+		items = append(items, item)
 	}
 	raw, err = json.Marshal(map[string]any{"items": items, "nextId": len(items)})
 	if err != nil {

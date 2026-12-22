@@ -298,6 +298,9 @@ func (m *Model) statusOnUI(message string) {
 // It runs on the sync goroutine: the feed is safe to mutate there, and the
 // transcript and the render follow on the UI thread.
 func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
+	if ev.Type == protocol.EventLogTruncatedType {
+		return true
+	}
 	switch protocol.GenUIEventType(ev.Type) {
 	case protocol.GenUIEventArtifactUpserted:
 		var artifact protocol.UIArtifact
