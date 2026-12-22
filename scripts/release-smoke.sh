@@ -6,9 +6,11 @@
 # and asserts that every binary starts and answers its version or status command
 # with exit code 0 and its own name in the output.
 #
-# Every binary is built from the working tree with CGO_ENABLED=0, so the daemon
-# and CLI versions printed here are the development defaults ("dev") rather than
-# a release tag.
+# Every binary is built from the working tree with CGO_ENABLED=0 and a
+# synthetic -ldflags version, so the release version injection path is
+# exercised without tagging a release. honeycomb-studio's raw CLI still prints
+# its source-defined const version until main.Version becomes a var; its
+# -version smoke only checks the app name.
 #
 # Usage: bash scripts/release-smoke.sh
 #
@@ -35,6 +37,7 @@ cleanup() {
 trap cleanup EXIT
 
 GOEXE="$(go env GOEXE)"
+SMOKE_VERSION="0.0.0-smoke"
 
 FAILURES=0
 
@@ -49,8 +52,10 @@ build_binary() {
   local module_dir="$2"
   local main_pkg="$3"
   local target="$SMOKE_TMP/$name$GOEXE"
-  printf '\n== build %s (%s %s, CGO_ENABLED=0)\n' "$name" "$module_dir" "$main_pkg"
-  if ! ( cd "$REPO_ROOT/$module_dir" && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$target" "$main_pkg" ); then
+  printf '\n== build %s (%s %s, CGO_ENABLED=0, version %s)\n' "$name" "$module_dir" "$main_pkg" "$SMOKE_VERSION"
+  if ! ( cd "$REPO_ROOT/$module_dir" && CGO_ENABLED=0 go build -trimpath -buildvcs=false \
+      -ldflags "-X main.version=$SMOKE_VERSION -X main.Version=$SMOKE_VERSION" \
+      -o "$target" "$main_pkg" ); then
     fail "$name failed to build"
     return 0
   fi
@@ -102,14 +107,14 @@ build_binary honeycomb-desktop apps/desktop ./cmd/honeycomb-desktop
 build_binary honeycomb-studio apps/desktop ./cmd/honeycomb-studio
 build_binary honeycomb-mobile apps/mobile ./cmd/honeycomb-mobile
 
-printf '\n== 2/2 version and status smoke for each binary\n'
-run_smoke hivework hivework --version
-run_smoke workbee workbee version
-run_smoke honeycombd honeycombd -version
-run_smoke hc hc version
-run_smoke honeycomb-desktop honeycomb-desktop --version
+printf '\n== 2/2 version and status smoke for each binary (version %s)\n' "$SMOKE_VERSION"
+run_smoke hivework "hivework $SMOKE_VERSION" --version
+run_smoke workbee "workbee $SMOKE_VERSION " version
+run_smoke honeycombd "honeycombd $SMOKE_VERSION" -version
+run_smoke hc "hc $SMOKE_VERSION " version
+run_smoke honeycomb-desktop "\"version\": \"$SMOKE_VERSION\"" --version
 run_smoke honeycomb-studio "HoneyComb Studio" -version
-run_smoke honeycomb-mobile honeycomb-mobile -status
+run_smoke honeycomb-mobile "honeycomb-mobile $SMOKE_VERSION " -status
 
 printf '\n'
 if [ "$FAILURES" -gt 0 ]; then

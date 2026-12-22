@@ -38,6 +38,10 @@ var (
 	// repository the agent created. Git records no content for either, so
 	// they can be discarded but not applied.
 	ErrNestedRepository = errors.New("the changes contain a nested Git repository or a submodule")
+	// ErrOutsideCheckout reports deletions the project can not show: the files
+	// are outside its sparse checkout, so they are not on disk, and only its
+	// index could record that they are gone.
+	ErrOutsideCheckout = errors.New("the changes delete files outside the sparse checkout of the project; include them with git sparse-checkout add first")
 )
 
 const (
@@ -49,6 +53,9 @@ const (
 	stateFile = "state.json"
 	indexFile = "index"
 	hooksDir  = "no-hooks"
+
+	snapshotPrefix = "snapshot-"
+	applyPrefix    = "apply-"
 
 	dirMode  = 0o700
 	fileMode = 0o600
@@ -174,6 +181,33 @@ func (m *Manager) save(home string, st state) error {
 	return writeFileAtomic(filepath.Join(home, stateFile), raw, fileMode)
 }
 
+// privateIndex returns the index only the manager uses. The caller holds the
+// lock of the session, so a lock file git left there belongs to a command that
+// was killed.
+func privateIndex(home string) string {
+	index := filepath.Join(home, indexFile)
+	_ = os.Remove(index + ".lock")
+	return index
+}
+
+// sweep drops the scratch directories of a daemon that died at work. The
+// caller holds the lock of the session.
+func sweep(home string) {
+	removeScratch(home, snapshotPrefix)
+	removeScratch(home, applyPrefix)
+}
+
+// removeScratch deletes the directories in dir whose name starts with prefix.
+// It is housekeeping only, so failures are ignored.
+func removeScratch(dir, prefix string) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
 // Open returns the working copy of a session and creates it from the current
 // state of the project when the session has none.
 func (m *Manager) Open(ctx context.Context, sessionID, projectRoot string) (Workspace, error) {
@@ -188,6 +222,7 @@ func (m *Manager) Open(ctx context.Context, sessionID, projectRoot string) (Work
 		if st.Repository != repository || st.Prefix != prefix {
 			return Workspace{}, fmt.Errorf("the working copy of this session belongs to %s", st.ProjectRoot)
 		}
+		sweep(home)
 		if m.usable(ctx, st) {
 			return st.workspace(), os.MkdirAll(st.workspace().Path, dirMode)
 		}
@@ -307,7 +342,7 @@ func (m *Manager) snapshotProject(ctx context.Context, home, repository string) 
 	if err != nil {
 		return "", err
 	}
-	scratch, err := os.MkdirTemp(home, "snapshot-")
+	scratch, err := os.MkdirTemp(home, snapshotPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -354,7 +389,7 @@ func (s snapshot) unchanged(st state) bool { return s.tree == st.Base && len(s.n
 // branch holds changes that wait for a decision, so a failure is answered once
 // with an index made from the base.
 func (m *Manager) snapshotCopy(ctx context.Context, home string, st state) (snapshot, error) {
-	index := filepath.Join(home, indexFile)
+	index := privateIndex(home)
 	now, err := m.readCopy(ctx, st, index)
 	var failure *gitError
 	if !errors.As(err, &failure) {
@@ -433,9 +468,11 @@ func (m *Manager) touched(ctx context.Context, dir string) (bool, error) {
 }
 
 // reset makes the copy hold exactly tree, on top of the commit head, and makes
-// tree its base. Files git ignores stay, so build caches survive.
+// tree its base. Files git ignores stay, so build caches survive. A caller that
+// gives up does not stop it half way.
 func (m *Manager) reset(ctx context.Context, home string, st *state, tree, head string) error {
-	index := filepath.Join(home, indexFile)
+	ctx = context.WithoutCancel(ctx)
+	index := privateIndex(home)
 	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", "--reset", "-u", tree); err != nil {
 		return fmt.Errorf("fill the working copy: %w", err)
 	}

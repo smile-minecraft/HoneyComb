@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,6 +240,9 @@ func (m *Manager) Discard(ctx context.Context, sessionID, digest string) error {
 	if err != nil {
 		return err
 	}
+	// From here on the copy changes, so a cancelled caller no longer stops the
+	// work half way.
+	ctx = context.WithoutCancel(ctx)
 	// Git leaves the files of a nested repository alone, so they go first.
 	nested := now.nested
 	for _, change := range deltas {
@@ -253,7 +255,7 @@ func (m *Manager) Discard(ctx context.Context, sessionID, digest string) error {
 			return fmt.Errorf("restore the working copy: %w", err)
 		}
 	}
-	index := filepath.Join(home, indexFile)
+	index := privateIndex(home)
 	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", "--reset", "-u", st.Base); err != nil {
 		return fmt.Errorf("restore the working copy: %w", err)
 	}
@@ -305,11 +307,12 @@ func (m *Manager) Apply(ctx context.Context, sessionID, digest string) error {
 	if err != nil {
 		return err
 	}
-	if err := m.write(ctx, home, st, now, open); err != nil {
+	if err := m.write(ctx, home, st, now.tree, open); err != nil {
 		return err
 	}
-	// The project holds the changes now, so they are the new base.
-	if err := m.rebase(ctx, &st, now.tree); err != nil {
+	// The project holds the changes now, so they are the new base, also when the
+	// caller gave up meanwhile.
+	if err := m.rebase(context.WithoutCancel(ctx), &st, now.tree); err != nil {
 		return err
 	}
 	return m.save(home, st)

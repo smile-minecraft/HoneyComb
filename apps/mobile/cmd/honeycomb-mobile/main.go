@@ -18,6 +18,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// version is the CLI release version, replaced at build time through
+// -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "honeycomb-mobile: %v\n", err)
@@ -66,7 +70,7 @@ func writeStatus(out io.Writer, endpoint *remote.Endpoint) error {
 		tabs = append(tabs, string(item.Tab))
 	}
 	lines := []string{
-		fmt.Sprintf("honeycomb-mobile (protocol=%s)", protocol.Version),
+		fmt.Sprintf("honeycomb-mobile %s (protocol=%s)", version, protocol.Version),
 		"tabs: " + strings.Join(tabs, " "),
 		"endpoint: " + endpointLine(endpoint),
 	}

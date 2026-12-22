@@ -111,7 +111,7 @@ func buildDoctorReport(ctx context.Context, dataDir string) doctorReport {
 	info := swarm.Describe()
 	report := doctorReport{
 		Name:            info.Name,
-		Version:         swarm.Version,
+		Version:         reportedVersion(),
 		ProtocolVersion: protocol.Version,
 		GoVersion:       runtime.Version(),
 		GOOS:            runtime.GOOS,

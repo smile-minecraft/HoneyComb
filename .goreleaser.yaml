@@ -36,7 +36,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -62,7 +62,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -140,7 +140,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.Version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -166,7 +166,9 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      # The packaged Studio .app gets its version from MyGo; this flag takes
+      # effect for the raw CLI once main.Version is a var instead of a const.
+      - -s -w -X main.Version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -192,7 +194,7 @@ builds:
       - -trimpath
       - -buildvcs=false
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
       - linux
@@ -273,14 +275,14 @@ release:
   prerelease: auto
   name_template: "HoneyComb {{ .Version }}"
   header: |
-    ## HoneyComb v0.1.0
+    ## HoneyComb {{ .Tag }}
 
     HoneyComb is a local-first multi-agent workbench written in pure Go. Every
     artifact is statically linked (CGO_ENABLED=0) and talks to one local daemon,
     so a terminal session, a desktop window and a phone companion share the same
     work queue without any cloud dependency.
 
-    ### What ships in v0.1.0
+    ### What ships in {{ .Tag }}
 
     - HiveWork: the durable task engine that owns the work queue, the scope paths
       and the review trail.
@@ -288,7 +290,10 @@ release:
       a sandboxed workspace.
     - honeycombd and hc: the local daemon and the CLI that drives it over the
       local socket.
-    - HoneyComb Studio: the interactive desktop client for that daemon.
+    - HoneyComb Studio: the interactive desktop client for that daemon. When the
+      release signing and notarization secrets are configured, the workflow also
+      attaches `HoneyComb_Studio_<version>_darwin_arm64.dmg` to this draft, with
+      the helpers bundled inside the app.
     - HoneyComb Companion: the mobile companion client for the same daemon.
   footer: |
     ### Installation
@@ -301,24 +306,34 @@ release:
     - Linux (x86-64): `*_linux_amd64.tar.gz`
     - Windows (x86-64): `*_windows_amd64.tar.gz`
 
+    On macOS, when the Studio DMG is attached, open
+    `HoneyComb_Studio_<version>_darwin_arm64.dmg` and drag HoneyComb Studio into
+    Applications.
+
     Verify every download against
     `honeycomb_<version>_checksums.txt` before running anything, for example:
 
         sha256sum --ignore-missing -c honeycomb_<version>_checksums.txt
 
-    ### Known limitations in v0.1.0
+    ### Known limitations
 
     - The interactive desktop experience is verified on macOS arm64 only. The
       Linux and Windows binaries are cross-compiled and covered by a CLI host
       smoke test in CI; their graphical shells have not been run on real hardware
-      yet.
+      yet. The release workflow publishes the Studio app as a macOS arm64 DMG;
+      Linux and Windows Studio installers are not attached.
+    - The raw `honeycomb-studio` archive binary still reports its source-defined
+      version string; the packaged macOS Studio app gets the release version
+      from its packaging metadata and so do its bundled helpers.
     - Mobile app packaging for iOS and Android is out of scope for this release;
       HoneyComb Companion ships here as a headless Go binary.
     - The Discord and Telegram connectors run against local protocol stand-ins
       only; no live service was exercised.
     - The ACP smoke test passes for a single opencode prompt.
     - Releases are created by a tag-triggered workflow as a draft, so a maintainer
-      reviews and publishes each one manually.
+      reviews and publishes each one manually. The macOS Studio DMG step requires
+      the documented signing and notarization secrets and fails rather than
+      uploading an unsigned or unnotarized artifact.
 
 # The companion client and the desktop shell are pure Go and statically linked,
 # so every artifact in a release archive runs without a C toolchain.

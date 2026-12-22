@@ -269,13 +269,16 @@ if not host_bins:
     sys.exit(0)
 
 smoke_cmds = {
-    "hivework": (["--version"], "hivework "),
-    "workbee": (["version"], "workbee "),
-    "honeycombd": (["-version"], version),
-    "hc": (["version"], version),
-    "honeycomb-desktop": (["--version"], "honeycomb-desktop"),
+    "hivework": (["--version"], f"hivework {version}"),
+    "workbee": (["version"], f"workbee {version} "),
+    "honeycombd": (["-version"], f"honeycombd {version}"),
+    "hc": (["version"], f"hc {version} "),
+    "honeycomb-desktop": (["--version"], f'"version": "{version}"'),
+    # honeycomb-studio still prints its source-defined const version until
+    # main.Version is a var; the packaged app receives the release version from
+    # MyGo packaging metadata.
     "honeycomb-studio": (["-version"], "HoneyComb Studio"),
-    "honeycomb-mobile": (["-status"], "honeycomb-mobile"),
+    "honeycomb-mobile": (["-status"], f"honeycomb-mobile {version} "),
 }
 
 for build_id, (args, expected_substr) in smoke_cmds.items():

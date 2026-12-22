@@ -12,17 +12,22 @@ import (
 	"strings"
 )
 
-// maxConflictNames bounds how many files a conflict names.
+// maxConflictNames bounds how many files a refusal names.
 const maxConflictNames = 5
 
-// conflict reports the project files that stand in the way.
-func conflict(paths []string) error {
+// scratchPrefix starts the name of the directory a new file is prepared in,
+// beside its target so the last step is a rename.
+const scratchPrefix = ".honeycomb-apply-"
+
+// refusal names the files a change is refused for.
+func refusal(reason error, paths []string) error {
+	sort.Strings(paths)
 	shown := paths
 	more := ""
 	if len(shown) > maxConflictNames {
 		shown, more = shown[:maxConflictNames], fmt.Sprintf(" and %d more", len(paths)-maxConflictNames)
 	}
-	return fmt.Errorf("%w: %s%s", ErrConflict, strings.Join(shown, ", "), more)
+	return fmt.Errorf("%w: %s%s", reason, strings.Join(shown, ", "), more)
 }
 
 // unapplied compares the project with the base of the copy and returns the
@@ -48,7 +53,7 @@ func (m *Manager) unapplied(ctx context.Context, home string, st state, deltas [
 		}
 	}
 	var open []delta
-	var blocked []string
+	var blocked, absent []string
 	for _, change := range deltas {
 		current, changed := now[change.path]
 		switch {
@@ -67,11 +72,19 @@ func (m *Manager) unapplied(ctx context.Context, home string, st state, deltas [
 			blocked = append(blocked, change.path)
 			continue
 		}
+		if current.exists() && !change.after.exists() {
+			if _, err := os.Lstat(projectPath(st.Repository, change.path)); errors.Is(err, fs.ErrNotExist) {
+				absent = append(absent, change.path)
+				continue
+			}
+		}
 		open = append(open, change)
 	}
 	if len(blocked) > 0 {
-		sort.Strings(blocked)
-		return nil, conflict(blocked)
+		return nil, refusal(ErrConflict, blocked)
+	}
+	if len(absent) > 0 {
+		return nil, refusal(ErrOutsideCheckout, absent)
 	}
 	return open, nil
 }
@@ -106,6 +119,10 @@ func (m *Manager) free(repository, path string, deleted map[string]bool) bool {
 // renamed reports whether the file at path is one the same change deletes under
 // a name that differs only in upper and lower case.
 func renamed(repository, path string, deleted map[string]bool) bool {
+	if (&spelling{root: repository}).has(path) {
+		// The file system tells the two names apart, so this is another file.
+		return false
+	}
 	for old := range deleted {
 		if strings.EqualFold(old, path) && sameNode(projectPath(repository, old), projectPath(repository, path)) {
 			return true
@@ -141,17 +158,17 @@ func emptied(repository, dir string, deleted map[string]bool) bool {
 // write moves the changes into the project. Everything that can fail without
 // touching the project happens first, and a failure after that puts back what
 // was already written.
-func (m *Manager) write(ctx context.Context, home string, st state, now snapshot, changes []delta) (err error) {
+func (m *Manager) write(ctx context.Context, home string, st state, tree string, changes []delta) (err error) {
 	if len(changes) == 0 {
 		return nil
 	}
-	scratch, err := os.MkdirTemp(home, "apply-")
+	scratch, err := os.MkdirTemp(home, applyPrefix)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	staged, backup := filepath.Join(scratch, "staged"), filepath.Join(scratch, "backup")
-	if err := m.stage(ctx, home, staged, st, now, changes); err != nil {
+	if err := m.stage(ctx, scratch, staged, st, tree, changes); err != nil {
 		return err
 	}
 
@@ -170,6 +187,15 @@ func (m *Manager) write(ctx context.Context, home string, st state, now snapshot
 			return fmt.Errorf("back up %s: %w", change.path, err)
 		}
 	}
+	// What a daemon that died here left in the project must not end up in a
+	// commit.
+	swept := map[string]bool{}
+	for _, change := range ordered {
+		if dir := filepath.Dir(projectPath(st.Repository, change.path)); !swept[dir] {
+			swept[dir] = true
+			removeScratch(dir, scratchPrefix)
+		}
+	}
 	// From here on the project changes, so a cancelled caller no longer stops
 	// the work half way.
 	done := 0
@@ -177,17 +203,18 @@ func (m *Manager) write(ctx context.Context, home string, st state, now snapshot
 		if err == nil {
 			return
 		}
+		// The change that failed left its file alone: each one is a single step.
 		if undo := restore(st.Repository, backup, ordered[:done]); undo != nil {
 			err = fmt.Errorf("%w; some files could not be put back: %w", err, undo)
 		}
 	}()
 	for _, change := range ordered {
-		done++
 		target := projectPath(st.Repository, change.path)
 		if !change.after.exists() {
 			if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("delete %s: %w", change.path, err)
 			}
+			done++
 			pruneEmpty(st.Repository, filepath.Dir(target))
 			continue
 		}
@@ -199,8 +226,12 @@ func (m *Manager) write(ctx context.Context, home string, st state, now snapshot
 			}
 		}
 		if err := replaceNode(target, projectPath(staged, change.path)); err != nil {
+			if !change.before.exists() {
+				pruneEmpty(st.Repository, filepath.Dir(target))
+			}
 			return fmt.Errorf("write %s: %w", change.path, err)
 		}
+		done++
 	}
 	return nil
 }
@@ -209,13 +240,19 @@ func projectPath(root, path string) string { return filepath.Join(root, filepath
 
 // stage takes the new files out of the copy byte for byte: git would convert
 // line endings on the way, and the project would receive something else than
-// the agent wrote and tested. The copy is read once more afterwards, so what
-// reaches the project is what the digest names.
-func (m *Manager) stage(ctx context.Context, home, staged string, st state, now snapshot, changes []delta) error {
+// the agent wrote and tested. The staged files themselves are then compared
+// with the reviewed tree, so nothing that was written to the copy meanwhile
+// reaches the project.
+func (m *Manager) stage(ctx context.Context, scratch, staged string, st state, tree string, changes []delta) error {
+	if err := os.MkdirAll(staged, dirMode); err != nil {
+		return err
+	}
+	var paths []string
 	for _, change := range changes {
 		if !change.after.exists() {
 			continue
 		}
+		paths = append(paths, change.path)
 		target := projectPath(staged, change.path)
 		if err := copyNode(target, projectPath(st.Tree, change.path)); err != nil {
 			return fmt.Errorf("read %s from the working copy: %w", change.path, err)
@@ -237,11 +274,22 @@ func (m *Manager) stage(ctx context.Context, home, staged string, st state, now 
 			return err
 		}
 	}
-	again, err := m.snapshotCopy(ctx, home, st)
-	if err != nil {
-		return err
+	// Every path the changes do not touch keeps the entry of the reviewed tree,
+	// so the outcome is that tree exactly when the staged files are its files.
+	index := filepath.Join(scratch, indexFile)
+	if _, err := m.git.indexed(ctx, st.Tree, index, "read-tree", tree); err != nil {
+		return fmt.Errorf("check the staged files: %w", err)
 	}
-	if !again.same(now) {
+	within := []string{"--git-dir=" + filepath.Join(st.Tree, ".git"), "--work-tree=" + staged}
+	if err := m.git.each(ctx, staged, index, paths,
+		append(within, "-c", "core.ignoreCase=false", "update-index", "--add", "-z", "--stdin")...); err != nil {
+		return fmt.Errorf("check the staged files: %w", err)
+	}
+	got, err := m.git.indexed(ctx, st.Tree, index, "write-tree")
+	if err != nil {
+		return fmt.Errorf("check the staged files: %w", err)
+	}
+	if got != tree {
 		return ErrStale
 	}
 	return nil
@@ -253,12 +301,16 @@ func restore(repository, backup string, changes []delta) error {
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
 		target := projectPath(repository, change.path)
-		saved := projectPath(backup, change.path)
-		if _, err := os.Lstat(saved); err == nil {
-			if err := replaceNode(target, saved); err != nil {
-				failures = append(failures, err)
+		// A new file has no backup. The disk may offer the one of a file whose
+		// name differs only in upper and lower case.
+		if change.before.exists() {
+			saved := projectPath(backup, change.path)
+			if _, err := os.Lstat(saved); err == nil {
+				if err := replaceNode(target, saved); err != nil {
+					failures = append(failures, err)
+				}
+				continue
 			}
-			continue
 		}
 		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failures = append(failures, err)
@@ -348,7 +400,7 @@ func replaceNode(target, source string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp(dir, ".honeycomb-")
+	scratch, err := os.MkdirTemp(dir, scratchPrefix)
 	if err != nil {
 		return err
 	}
