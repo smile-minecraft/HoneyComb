@@ -86,6 +86,11 @@ type registryState struct {
 	plans       *ui.Signal[[]daemonlink.SubscriptionPlan]
 	models      *ui.Signal[[]daemonlink.SubscriptionModel]
 	workbee     *ui.Signal[string]
+	credentials *ui.Signal[daemonlink.CredentialsStatus]
+	// reentryPlan is the plan whose credential the user enters again, and
+	// reentry what they typed.
+	reentryPlan *ui.Signal[string]
+	reentry     *ui.Signal[string]
 	// chosen is the agent the user picked for new conversations.
 	chosen      *ui.Signal[string]
 	agents      *ui.Signal[[]daemonlink.ACPAgent]
@@ -122,6 +127,9 @@ func newRegistryState() registryState {
 		plans:            ui.NewSignalFunc[[]daemonlink.SubscriptionPlan](nil, nil),
 		models:           ui.NewSignalFunc[[]daemonlink.SubscriptionModel](nil, nil),
 		workbee:          ui.NewSignal(""),
+		credentials:      ui.NewSignal(daemonlink.CredentialsStatus{}),
+		reentryPlan:      ui.NewSignal(""),
+		reentry:          ui.NewSignal(""),
 		agents:           ui.NewSignalFunc[[]daemonlink.ACPAgent](nil, nil),
 		chosen:           ui.NewSignal(""),
 		query:            ui.NewSignal(""),
@@ -191,6 +199,13 @@ func (m *Model) refreshRegistry() {
 	ctx, cancel := linkContext()
 	defer cancel()
 	unsupported := false
+	// Asking makes the daemon try the keychain again, so it comes before the
+	// plans. A daemon that does not know the question has nothing to report.
+	credentials, err := link.CredentialsStatus(ctx)
+	if err != nil {
+		credentials = daemonlink.CredentialsStatus{}
+	}
+	m.registry.credentials.Set(credentials)
 	if plans, err := link.SubscriptionsList(ctx); err == nil {
 		m.registry.plans.Set(plans)
 	} else if m.unsupportedError(err) {

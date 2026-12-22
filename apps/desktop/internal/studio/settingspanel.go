@@ -328,6 +328,7 @@ func (m *Model) settingsSubscriptionsPage() {
 			m.settingsHint(unsupportedNotice)
 		}
 	})
+	m.credentialNotice()
 	m.settingsHeading("Import a subscription")
 	m.settingsCard("Subscription form", func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
@@ -355,7 +356,7 @@ func (m *Model) settingsSubscriptionsPage() {
 		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (blank uses the vendor default)").
 			Label("Subscription base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.subToken).Placeholder("Token").
-			Label("Subscription token").Style(s.MinWidth(0))
+			Password(true).Label("Subscription token").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButton("Save subscription", func() bool { return false }, func() {
 				m.act(func() error {
@@ -415,6 +416,7 @@ func (m *Model) settingsAPIKeysPage() {
 			m.settingsHint(unsupportedNotice)
 		}
 	})
+	m.credentialNotice()
 	m.settingsHeading("Save an API key")
 	m.settingsCard("API key form", func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
@@ -428,7 +430,7 @@ func (m *Model) settingsAPIKeysPage() {
 		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (blank uses the vendor default)").
 			Label("API key base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.apiKey).Placeholder("API key").
-			Label("API key").Style(s.MinWidth(0))
+			Password(true).Label("API key").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButton("Save API key", func() bool { return false }, func() {
 				m.act(func() error {
@@ -535,6 +537,9 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 				m.textButton("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
+			if plan.CredentialState == daemonlink.CredentialNeedsReentry {
+				m.reentryForm(plan)
+			}
 		}
 	})
 }
