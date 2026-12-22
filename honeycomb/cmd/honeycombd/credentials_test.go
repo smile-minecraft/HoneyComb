@@ -164,7 +164,8 @@ func assertNoPlaintextUnder(t *testing.T, dir string, values ...string) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() {
+		// Windows does not let anyone read the lock file of a running daemon.
+		if entry.IsDir() || entry.Name() == dataLockFileName {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
@@ -921,6 +922,7 @@ func TestNewWorkBeeBrokerUsesSelectedPlanForRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newWorkBeeBroker() error = %v", err)
 	}
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
 	worktree := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
