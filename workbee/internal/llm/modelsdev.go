@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 // CatalogAuthPolicy classifies how a provider from the Models.dev catalog may
@@ -1516,7 +1518,7 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 		{
 			ID:      "openai",
 			Name:    "OpenAI",
-			Env:     []string{"OPENAI_API_KEY"},
+			Env:     []string{childenv.OpenAIAPIKey},
 			BaseURL: "https://api.openai.com/v1",
 			DocURL:  "https://platform.openai.com/docs",
 			Models: []CatalogModel{
@@ -1543,7 +1545,7 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 		{
 			ID:      "anthropic",
 			Name:    "Anthropic",
-			Env:     []string{"ANTHROPIC_API_KEY"},
+			Env:     []string{childenv.AnthropicAPIKey},
 			BaseURL: "https://api.anthropic.com/v1",
 			DocURL:  "https://docs.anthropic.com",
 			Models: []CatalogModel{
@@ -1570,7 +1572,7 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 		{
 			ID:      "google",
 			Name:    "Google",
-			Env:     []string{"GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"},
+			Env:     []string{childenv.GeminiAPIKey, childenv.GoogleGenerativeAIAPIKey},
 			BaseURL: "https://generativelanguage.googleapis.com/v1beta",
 			DocURL:  "https://ai.google.dev/gemini-api/docs",
 			Models: []CatalogModel{
@@ -1591,7 +1593,7 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 		{
 			ID:      "deepseek",
 			Name:    "DeepSeek",
-			Env:     []string{"DEEPSEEK_API_KEY"},
+			Env:     []string{childenv.DeepSeekAPIKey},
 			BaseURL: "https://api.deepseek.com/v1",
 			DocURL:  "https://api-docs.deepseek.com",
 			Models: []CatalogModel{
@@ -1612,7 +1614,7 @@ func DefaultModelsDevSeed() *ModelsDevCatalog {
 		{
 			ID:      "openrouter",
 			Name:    "OpenRouter",
-			Env:     []string{"OPENROUTER_API_KEY"},
+			Env:     []string{childenv.OpenRouterAPIKey},
 			BaseURL: "https://openrouter.ai/api/v1",
 			DocURL:  "https://openrouter.ai/docs",
 		},

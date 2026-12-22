@@ -10,6 +10,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
@@ -18,11 +19,11 @@ import (
 
 // Provider environment variables read by the default model client factory.
 const (
-	openAIAPIKeyEnv     = "OPENAI_API_KEY"
+	openAIAPIKeyEnv     = childenv.OpenAIAPIKey
 	openAIBaseURLEnv    = "OPENAI_BASE_URL"
-	anthropicAPIKeyEnv  = "ANTHROPIC_API_KEY"
+	anthropicAPIKeyEnv  = childenv.AnthropicAPIKey
 	anthropicBaseURLEnv = "ANTHROPIC_BASE_URL"
-	geminiAPIKeyEnv     = "GEMINI_API_KEY"
+	geminiAPIKeyEnv     = childenv.GeminiAPIKey
 	geminiBaseURLEnv    = "GEMINI_BASE_URL"
 )
 
@@ -32,8 +33,8 @@ const (
 	WorkBeeModelEnv        = "WORKBEE_MODEL"
 	WorkBeeProviderEnv     = "WORKBEE_PROVIDER"
 	WorkBeeBaseURLEnv      = "WORKBEE_BASE_URL"
-	WorkBeeAPIKeyEnv       = "WORKBEE_API_KEY"
-	WorkBeeExtraHeadersEnv = "WORKBEE_EXTRA_HEADERS"
+	WorkBeeAPIKeyEnv       = childenv.WorkBeeAPIKey
+	WorkBeeExtraHeadersEnv = childenv.WorkBeeExtraHeaders
 )
 
 // ProviderConfig is a provider selection resolved by the embedding host. The

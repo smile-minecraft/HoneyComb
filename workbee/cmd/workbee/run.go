@@ -12,6 +12,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
@@ -192,10 +193,10 @@ func checkProviderCredentials(model string) error {
 func providerEnvNames(provider llm.Provider) (keyEnv string, baseURLEnv string) {
 	switch provider {
 	case llm.ProviderAnthropic:
-		return "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"
+		return childenv.AnthropicAPIKey, "ANTHROPIC_BASE_URL"
 	case llm.ProviderGemini:
-		return "GEMINI_API_KEY", "GEMINI_BASE_URL"
+		return childenv.GeminiAPIKey, "GEMINI_BASE_URL"
 	default:
-		return "OPENAI_API_KEY", "OPENAI_BASE_URL"
+		return childenv.OpenAIAPIKey, "OPENAI_BASE_URL"
 	}
 }

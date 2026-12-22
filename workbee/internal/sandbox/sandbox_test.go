@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 type testHarness struct {
@@ -568,6 +570,41 @@ func TestExecuteOutputSpill(t *testing.T) {
 			t.Fatalf("ExitCode = 0, want nonzero")
 		}
 	})
+}
+
+func TestExecuteStripsProviderCredentialEnvironment(t *testing.T) {
+	h := newTestHarness(t, nil)
+	ctx := context.Background()
+	for _, name := range childenv.SecretNames {
+		t.Setenv(name, "inherited-"+strings.ToLower(name))
+	}
+	t.Setenv("WORKBEE_TEST_VISIBLE", "visible-from-parent")
+
+	for _, name := range childenv.SecretNames {
+		result, err := h.runner.Execute(ctx, []string{"printenv", name}, nil, "")
+		if err != nil {
+			t.Fatalf("printenv %s error: %v", name, err)
+		}
+		if result.ExitCode == 0 || result.Stdout != "" {
+			t.Fatalf("child process saw inherited %s: exit=%d stdout=%q", name, result.ExitCode, result.Stdout)
+		}
+	}
+	result, err := h.runner.Execute(ctx, []string{"printenv", childenv.OpenAIAPIKey}, map[string]string{
+		childenv.OpenAIAPIKey: "override-secret",
+	}, "")
+	if err != nil {
+		t.Fatalf("printenv override error: %v", err)
+	}
+	if result.ExitCode == 0 || result.Stdout != "" {
+		t.Fatalf("child process saw overridden %s: exit=%d stdout=%q", childenv.OpenAIAPIKey, result.ExitCode, result.Stdout)
+	}
+	result, err = h.runner.Execute(ctx, []string{"printenv", "WORKBEE_TEST_VISIBLE"}, nil, "")
+	if err != nil {
+		t.Fatalf("printenv visible error: %v", err)
+	}
+	if result.ExitCode != 0 || result.Stdout != "visible-from-parent\n" {
+		t.Fatalf("non-secret inherited env = %q exit=%d, want visible-from-parent", result.Stdout, result.ExitCode)
+	}
 }
 
 func TestResolveProgramIgnoresUntrustedPathOverride(t *testing.T) {

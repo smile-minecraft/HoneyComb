@@ -1,9 +1,14 @@
 package mcpclient
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
 
 func TestNewExecCmdRequiresACommand(t *testing.T) {
@@ -39,6 +44,73 @@ func TestNewExecCmdLayersTheServerEnvironment(t *testing.T) {
 	}
 	if found["WORKBEE_MCP_TOKEN"] != "token-value" {
 		t.Fatalf("WORKBEE_MCP_TOKEN = %q, want the spec value", found["WORKBEE_MCP_TOKEN"])
+	}
+}
+
+func TestMCPChildProcessDoesNotInheritProviderSecrets(t *testing.T) {
+	childKeys := []string{
+		childenv.WorkBeeAPIKey,
+		childenv.WorkBeeExtraHeaders,
+		childenv.AnthropicAPIKey,
+		childenv.OpenAIAPIKey,
+		"WORKBEE_MCP_VISIBLE",
+	}
+	if os.Getenv("WORKBEE_MCP_ENV_HELPER") == "1" {
+		for _, key := range childKeys {
+			fmt.Printf("MCP_CHILD_ENV %s=%s\n", key, os.Getenv(key))
+		}
+		return
+	}
+	t.Setenv(childenv.WorkBeeAPIKey, "inherited-workbee-secret")
+	t.Setenv(childenv.WorkBeeExtraHeaders, "inherited-header-secret")
+	t.Setenv(childenv.AnthropicAPIKey, "inherited-anthropic-secret")
+	t.Setenv("WORKBEE_MCP_VISIBLE", "visible-from-parent")
+
+	cmd, err := newExecCmd(os.Args[0], []string{"-test.run=^TestMCPChildProcessDoesNotInheritProviderSecrets$"}, map[string]string{
+		"WORKBEE_MCP_ENV_HELPER": "1",
+		childenv.OpenAIAPIKey:    "explicit-spec-secret",
+	})
+	if err != nil {
+		t.Fatalf("newExecCmd: %v", err)
+	}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child process error: %v\n%s", err, output.String())
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(output.String(), "\n") {
+		rest, ok := strings.CutPrefix(line, "MCP_CHILD_ENV ")
+		if !ok {
+			continue
+		}
+		key, value, ok := strings.Cut(rest, "=")
+		if !ok {
+			t.Fatalf("malformed child output line %q", line)
+		}
+		values[key] = value
+	}
+	if got := values[childenv.WorkBeeAPIKey]; got != "" {
+		t.Fatalf("child saw inherited %s = %q", childenv.WorkBeeAPIKey, got)
+	}
+	if got := values[childenv.WorkBeeExtraHeaders]; got != "" {
+		t.Fatalf("child saw inherited %s = %q", childenv.WorkBeeExtraHeaders, got)
+	}
+	if got := values[childenv.AnthropicAPIKey]; got != "" {
+		t.Fatalf("child saw inherited %s = %q", childenv.AnthropicAPIKey, got)
+	}
+	if got := values[childenv.OpenAIAPIKey]; got != "explicit-spec-secret" {
+		t.Fatalf("child %s = %q, want the explicit server-spec value", childenv.OpenAIAPIKey, got)
+	}
+	if got := values["WORKBEE_MCP_VISIBLE"]; got != "visible-from-parent" {
+		t.Fatalf("child non-secret inherited env = %q, want visible-from-parent", got)
+	}
+	raw := output.String()
+	for _, secret := range []string{"inherited-workbee-secret", "inherited-header-secret", "inherited-anthropic-secret"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("child output leaked %q", secret)
+		}
 	}
 }
 
