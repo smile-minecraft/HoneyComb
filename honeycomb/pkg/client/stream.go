@@ -102,6 +102,40 @@ func (g *cursorGuard) follow(bootID string, resume, observe *atomic.Int64) {
 	g.notify(reset)
 }
 
+// connectionGuard follows whether the event stream holds a connection and
+// reports every change to the installed callback. A dial that keeps failing
+// leaves the state disconnected, so a caller hears one loss and then the one
+// reconnect, not every retry in between.
+type connectionGuard struct {
+	mu        sync.Mutex
+	connected bool
+	handler   func(bool)
+}
+
+// setHandler installs the callback told about connection changes. It replaces
+// the previous callback; nil removes it.
+func (g *connectionGuard) setHandler(fn func(bool)) {
+	g.mu.Lock()
+	g.handler = fn
+	g.mu.Unlock()
+}
+
+// set records the current connection state and notifies the handler only when
+// the state changed.
+func (g *connectionGuard) set(connected bool) {
+	g.mu.Lock()
+	if g.connected == connected {
+		g.mu.Unlock()
+		return
+	}
+	g.connected = connected
+	handler := g.handler
+	g.mu.Unlock()
+	if handler != nil {
+		handler(connected)
+	}
+}
+
 // rewind applies one reset to the cursors of a subscription and of the client:
 // the resume cursor restarts at zero so the daemon replays the new boot, and the
 // reported LastSeq drops back with it.
@@ -178,13 +212,13 @@ func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, err
 // delivered sequence as last_seq and the daemon replays exactly what was missed.
 // observe, when set, receives every delivered sequence number so the client can
 // report its monotonic LastSeq.
-func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard, policy ReconnectPolicy) {
+func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard, link *connectionGuard, wake <-chan struct{}, policy ReconnectPolicy) {
 	attempt := 0
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		received, err := readStream(ctx, out, src, resume, observe, guard)
+		received, err := readStream(ctx, out, src, resume, observe, guard, link)
 		if ctx.Err() != nil {
 			return
 		}
@@ -213,6 +247,11 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 		timer := time.NewTimer(policy.delay(attempt))
 		select {
 		case <-timer.C:
+		case <-wake:
+			// A caller returning to the foreground does not have to wait out
+			// the backoff of an outage that may already be over.
+			timer.Stop()
+			attempt = 0
 		case <-ctx.Done():
 			timer.Stop()
 			return
@@ -224,7 +263,7 @@ func pumpEvents(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 // transport error, errStreamBootChanged when the daemon answered with another
 // boot than the cursor belongs to, or nil when the stream ended cleanly. received
 // tells whether the connection delivered anything.
-func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard) (received bool, err error) {
+func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, observe *atomic.Int64, guard *cursorGuard, link *connectionGuard) (received bool, err error) {
 	if guard != nil && resume.Load() > 0 {
 		// A cursor of a previous boot must not be handed to a restarted daemon:
 		// its sequence numbers start at 1 again, so last_seq of the old boot
@@ -237,6 +276,10 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 	conn, err := src.dial(ctx, resume.Load())
 	if err != nil {
 		return false, err
+	}
+	if link != nil {
+		link.set(true)
+		defer link.set(false)
 	}
 	// The connection is dropped, not closed politely: a graceful close waits for
 	// the peer to answer the closing handshake, and a stream that is being
