@@ -72,7 +72,7 @@ honeycomb-desktop [--check] [--headless] [--socket <path>] [--daemon-bin <path>]
 `honeycombd` runs the local Unix domain socket JSON-RPC server (plus an optional authenticated loopback TCP listener via `-addr`), ACP agent sessions, MCP/Skill broker, plugin host, PTY manager, and optional Discord/Telegram bot gateway.
 
 ```sh
-honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-agent <auto|none|id>] [-managed] [-version]
+honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-agent <auto|none|id>] [-credential-key <keychain|file>] [-managed] [-version]
 ```
 
 Flags:
@@ -82,6 +82,7 @@ Flags:
 - `-db <file>`: HiveWork database file (default `<data-dir>/honeycomb.db`)
 - `-addr <host:port>`: optional authenticated loopback TCP listener (for example `127.0.0.1:7727`)
 - `-agent <id>`: default coding agent for sessions (`auto`, `none`, or an agent ID; default `auto`)
+- `-credential-key <keychain|file>`: where the key of the stored credentials lives (default `keychain`; `file` suits a host without one)
 - `-managed`: marks the daemon as managed by Studio so closing Studio shuts it down
 - `-version`: print the build version and exit
 

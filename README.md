@@ -77,12 +77,14 @@ Open and collapse workspace panels on the right side of the window:
 - Notifications and Dock badge: Studio sends system notifications and updates the Dock unread count when an agent finishes, fails, or stops to ask a question (unless you are already looking at that conversation). Clicking a notification jumps to the conversation and marks it read.
 - Keyboard and screen reader support: Controls across the window frame, sidebar, file tree, settings, notifications, and setup wizard carry accessibility labels, roles, and keyboard focus. Items inside the Hex Map and Task Board canvases are excluded; see [Known Limitations](#known-limitations).
 - Themes: Includes three built-in themes (`midnight-plum-dark`, `daylight-honeycomb`, `honeycomb-contrast`) and imports VS Code `*-color-theme.json` or `.jsonc` theme files with immediate hot-switching.
-- Service lifecycle: Closing Studio stops the `honeycombd` process that Studio started (prompting first if an agent is mid-turn); if you started `honeycombd` yourself, Studio leaves it running. Starting in `0.2.0`, Studio also restarts its managed background service automatically if it stops unexpectedly.
+- Service lifecycle: Closing Studio stops the `honeycombd` process that Studio started (prompting first if an agent is mid-turn); if you started `honeycombd` yourself, Studio leaves it running. Studio also restarts its managed background service automatically if it stops unexpectedly.
 - Signed updates: Packaged macOS Studio builds check GitHub Releases for signed updates and verify the signature before installing. Automatic checks and installs can be turned off in Settings.
 
 ## Data and Privacy
 
 HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`.
+
+API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them.
 
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
@@ -95,7 +97,7 @@ HoneyComb sends no telemetry or usage analytics. Outbound network connections ha
 ## Known Limitations
 
 - Platform verification: Interactive desktop testing has only been run on macOS Apple Silicon (`darwin/arm64`). Windows and Linux ship CLI archives and raw Studio binaries with no installers; automated tests exercise `honeycombd` and Studio live tests on Windows, but Windows and Linux GUIs have not been manually tested.
-- Windows sandbox: On Windows, WorkBee uses Job Objects and Restricted Tokens to limit process lifetime, memory, and privileges. Windows does not enforce filesystem ACLs or network isolation for sandboxed runs.
+- WorkBee on Windows: WorkBee refuses to run commands there, because Windows offers it no way to keep a command inside the project folder or off the network. Other agents are not affected.
 - Canvas accessibility: The Hex Map and Task Board are painted on canvases, so individual hexagons and cards inside them cannot be navigated one by one with a keyboard or screen reader.
 - Discord and Telegram bots: Both adapters are tested against local HTTP and WebSocket protocol stand-ins rather than live Discord or Telegram cloud services.
 
@@ -103,7 +105,7 @@ HoneyComb sends no telemetry or usage analytics. Outbound network connections ha
 
 `apps/mobile` (`honeycomb-companion`) is a source-only preview with no App Store release, Play Store release, or prebuilt mobile installer. It has not been tested on a physical phone, iOS Simulator, or Android Emulator.
 
-With the upcoming `0.2.0` changes, the mobile companion pairs using a one-time code to follow live conversations, answer agent permission questions, and stop an active turn. To connect a mobile build to your computer:
+The companion pairs with a one-time code to follow live conversations, answer the questions of an agent, and stop an active turn. It reconnects to the same computer when you open it again. To connect a mobile build to your computer:
 
 1. Start the daemon with an authenticated loopback listener: `honeycombd -addr 127.0.0.1:7727`
 2. Expose that port over HTTPS using a tunnel you control, such as `tailscale serve`.

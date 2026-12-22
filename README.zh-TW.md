@@ -77,12 +77,14 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 - 系統通知與 Dock 數字：當代理完成回合、失敗或停下來等待你的回覆時，Studio 會發出系統通知並更新 Dock 未讀數字（你正在看該對話時不會重複通知）。點擊通知會直接開啟對應對話並標記為已讀。
 - 鍵盤與螢幕閱讀器操作：視窗外框、側邊欄、檔案樹、設定、通知中心與設定精靈的所有控制項皆具備標籤、角色與鍵盤焦點。蜂巢圖與看板畫布內部的個別項目目前除外，詳見[已知限制](#已知限制)。
 - 主題切換與匯入：內建三款主題（`midnight-plum-dark`、`daylight-honeycomb`、`honeycomb-contrast`），也支援匯入 VS Code 的 `*-color-theme.json`／`.jsonc` 檔案並即時熱切換。
-- 背景服務生命週期：結束 Studio 時會一併停止它啟動的 `honeycombd`（若仍有代理正在執行會先詢問確認）；如果是你手動啟動的 `honeycombd`，Studio 不會將它關閉。從 `0.2.0` 起，若 Studio 啟動的背景服務意外中斷，視窗也會自動重新啟動。
+- 背景服務生命週期：結束 Studio 時會一併停止它啟動的 `honeycombd`（若仍有代理正在執行會先詢問確認）；如果是你手動啟動的 `honeycombd`，Studio 不會將它關閉。若 Studio 啟動的背景服務意外中斷，也會自動重新啟動。
 - 簽章更新：透過 macOS 打包發行的 Studio 會從 GitHub Releases 檢查更新，並在驗證簽章後才安裝；自動檢查與自動安裝皆可在設定中關閉。
 
 ## 資料存放與隱私
 
 HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）與一鍵安裝的銜接套件（`connectors/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。
+
+你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。
 
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 
@@ -95,7 +97,7 @@ HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在�
 ## 已知限制
 
 - 平台實測範圍：互動式桌面端驗證僅於 macOS Apple Silicon（`darwin/arm64`）進行。Windows 與 Linux 目前僅提供 CLI 壓縮檔與未打包的 Studio 執行檔，沒有安裝程式；自動化測試會在 Windows 上實際執行 `honeycombd` 與 Studio 連線測試，但 Windows 與 Linux 的圖形介面皆尚未經過人工實機驗證。
-- Windows 沙盒限制：WorkBee 在 Windows 上透過 Job Objects 與 Restricted Tokens 限制程序生命週期、記憶體上限與權限，無法強制限制檔案系統 ACL 路徑存取或網路隔離。
+- Windows 上的 WorkBee：WorkBee 在 Windows 上會拒絕執行指令，因為系統沒有辦法讓它把指令限制在專案資料夾內並隔離網路。其他代理不受影響。
 - 畫布無障礙限制：蜂巢圖與任務看板是以單一畫布繪製，畫布內部的個別任務格子與卡片尚無法以鍵盤或螢幕閱讀器逐一選取。
 - Discord 與 Telegram Bot：兩者的適配器僅在本機 HTTP／WebSocket 協議替身測試過，尚未連線真實的 Discord 或 Telegram 線上服務驗證。
 
@@ -103,9 +105,9 @@ HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在�
 
 `apps/mobile`（`honeycomb-companion`）目前僅提供原始碼預覽，沒有上架商店、沒有預先建置的手機安裝檔，也尚未在實體手機、iOS Simulator 或 Android Emulator 上測試過。
 
-配合 `0.2.0` 的更新，手機端可透過一次性配對碼連線，在手機上即時查看對話、回答代理詢問的權限問題以及停止進行中的回合。電腦端需自行執行以下步驟：
+手機端以一次性配對碼連線，可以即時查看對話、回答代理的詢問，以及停止進行中的回合；重新開啟時會自動連回同一台電腦。電腦端需自行執行以下步驟：
 
-1. 使用本機迴路 TCP 監聽啟動守護進程：`honeycombd -addr 127.0.0.1:7727`
+1. 使用本機迴路 TCP 監聽啟動背景服務：`honeycombd -addr 127.0.0.1:7727`
 2. 透過你自己的 HTTPS 轉送工具（例如 `tailscale serve`）將該埠轉發出去。
 3. 在電腦上執行 `hc pair` 產生一次性配對碼，於手機 app 輸入完成配對。
 
@@ -132,7 +134,7 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 
 - `honeycomb-studio`：原生桌面工作台。
 - `honeycomb-desktop`：無頭狀態與設定檢查工具（`--check`、`--headless`）。
-- `honeycombd`：本機背景守護進程，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
+- `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
 - `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`）。
 - `hivework`：可獨立建置的任務治理、驗證閘門、三層記憶庫與評分卡 CLI 及 stdio MCP 伺服器。
 - `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`）。

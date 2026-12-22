@@ -12,13 +12,13 @@ All notable changes to HoneyComb are documented in this file.
 - System notifications and a Dock unread count alert you when an agent finishes, fails, or waits for an answer, and clicking a notification jumps straight to that conversation.
 - Keyboard navigation and screen reader support cover controls, lists, settings, notifications, and the setup wizard outside the Hex Map and Task Board canvases.
 - Signed and notarized macOS Studio `.app` and `.dmg` builds bundle `honeycombd`, `hc`, `hivework`, and `workbee`, and check GitHub Releases for signed updates.
-- Studio restarts its managed `honeycombd` service automatically if it stops unexpectedly and offers a restart button for user-started daemons (PR #97).
+- Studio restarts its managed `honeycombd` service automatically if it stops unexpectedly and offers a restart button for user-started daemons.
 - Conversations, deck panels, and overlays render interactive GenUI cards and degrade them into signed cards for Discord and Telegram adapters.
 - Hex Map adds Status, Risk, Token Cost, and Critical Path lenses, while Studio adds a single-line suggestion strip with auto-follow and mute toggles.
 - Settings separate Subscriptions and API Keys with Models.dev catalog lookup, Codex OAuth sign-in, OpenAI Responses API support, and Magpie and CC Switch integrations.
 - Interface zoom shortcuts (`Cmd+=`, `Cmd+-`, `Cmd+0`), custom UI/code/terminal font selectors, and a WorkBee menu bar item are available in Studio.
-- Windows runtime support covers `honeycombd` socket handling, ConPTY terminals, data locks, and live Studio automated tests (PR #92).
-- The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, and stopping active turns (PR #96).
+- Windows runtime support covers `honeycombd` socket handling, ConPTY terminals, data locks, and live Studio automated tests.
+- The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, stopping active turns, and reconnecting to the same computer after a restart or a lost connection.
 
 ### Changed
 
@@ -34,12 +34,13 @@ All notable changes to HoneyComb are documented in this file.
 - Failed message sends return the draft to the composer, agent rows no longer shift while a connector installs, and child processes exit when an agent session closes.
 - Notification read states persist across daemon restarts, and stale usage responses no longer overwrite the active conversation.
 - Fixed kanban board horizontal scrolling, daily cleanup of expired spill logs, and duplicate redirects on OAuth callbacks.
+- The model, plan, and credential selected in Settings are the ones WorkBee runs with.
 - Upgraded Go and workspace dependencies to resolve reported vulnerabilities and added `govulncheck` scanning to CI.
 
 ### Security
 
-- Provider API keys, OAuth tokens, and bot credentials are encrypted with AES-256-GCM in `credentials.enc` using the OS keyring and stripped from sandboxed worker environments (PR #91).
-- Paired mobile devices are restricted to reading sessions, answering agent questions, and stopping turns, with hashed tokens persisted on disk, pairing lockouts after repeated wrong codes, and no PTY access (PR #96).
+- Provider API keys, OAuth tokens, and bot credentials are encrypted with AES-256-GCM in `credentials.enc`, with the key in the OS keychain. Credentials in an older `settings.json` move there on the first start, and WorkBee does not pass them on to the commands it runs.
+- Paired mobile devices are restricted to reading sessions, answering agent questions, and stopping turns, with hashed tokens persisted on disk, pairing lockouts after repeated wrong codes, and no PTY access.
 
 ### Removed
 
