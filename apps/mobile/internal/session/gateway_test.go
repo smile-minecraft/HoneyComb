@@ -46,6 +46,8 @@ type gateway struct {
 	resumes []int64
 	// refuse makes every RPC answer 401, as a revoked device credential does.
 	refuse bool
+	// failRPCs answers these methods with the given JSON-RPC error.
+	failRPCs map[string]*client.RPCError
 	// subs are the live event streams, wake them on every published event.
 	subs map[chan client.Event]struct{}
 	// conns are the open websocket connections, so a test can drop them.
@@ -125,9 +127,15 @@ func (g *gateway) serveRPC(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	g.calls = append(g.calls, request.Method)
 	refuse := g.refuse
+	failure := g.failRPCs[request.Method]
 	g.mu.Unlock()
 	if refuse {
 		http.Error(w, "the device credential was revoked", http.StatusUnauthorized)
+		return
+	}
+	if failure != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": client.JSONRPCVersion, "id": request.ID, "error": failure})
 		return
 	}
 	result, rpcErr := g.answer(request.Method, request.Params, r.Header.Get("Authorization"))
@@ -447,6 +455,23 @@ func (g *gateway) refuseRPC() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refuse = true
+}
+
+// failRPC makes one method answer a JSON-RPC error until clearFailure is called.
+func (g *gateway) failRPC(method string, code int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failRPCs == nil {
+		g.failRPCs = make(map[string]*client.RPCError)
+	}
+	g.failRPCs[method] = rpcError(code, method+" is broken")
+}
+
+// clearFailure serves every method again.
+func (g *gateway) clearFailure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failRPCs = nil
 }
 
 // countCalls reports how often one method was served.

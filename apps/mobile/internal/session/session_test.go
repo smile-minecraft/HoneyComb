@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
@@ -532,5 +533,103 @@ func TestRefreshReportsAFailingSnapshotAndRefetchRecovers(t *testing.T) {
 	recorder.mu.Unlock()
 	if applied != 2 {
 		t.Fatalf("OnSnapshot ran %d times, want one per applied snapshot", applied)
+	}
+}
+
+// TestRunRetriesAFailedRefetchAndRecovers proves a broker that accepts the
+// stream but refuses a read is retried with backoff instead of ending the
+// session, and that the session reports connected once the reads work.
+func TestRunRetriesAFailedRefetchAndRecovers(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.failRPC(client.MethodSessionList, client.CodeInternalError)
+	recorder := newRecorder()
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), recorder.hooks())
+	stop := runSession(t, sess)
+	waitFor(t, "the failed refetch to be retried", func() bool {
+		return recorder.applyErrorCount() >= 2
+	})
+	if got := recorder.connectedCount(); got != 0 {
+		t.Fatalf("OnConnected ran %d times before a read succeeded", got)
+	}
+
+	gw.clearFailure()
+	waitFor(t, "the session list of the recovered broker", func() bool {
+		return len(controller.Agent().Sessions()) == 1 && recorder.connectedCount() == 1
+	})
+	stop()
+}
+
+// TestStaleSnapshotOfAPreviousBootIsDropped proves a snapshot of a boot the
+// stream already left behind never overwrites the surfaces of the boot it
+// follows.
+func TestStaleSnapshotOfAPreviousBootIsDropped(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_current", "Release approval"),
+	}})
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the snapshot of the boot the stream follows", func() bool {
+		return controller.GenUI().BootID() == "boot-1" && controller.GenUI().Len() == 1
+	})
+	// The phone holds an event of this boot, which is what makes it able to tell
+	// a snapshot of the same boot from one of a boot that is gone.
+	gw.publish(app.KindSessionUpdated, map[string]string{"sessionId": "session-a"})
+	waitFor(t, "the event of the boot the stream follows", func() bool {
+		return sess.cursor.Load() == 1
+	})
+
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-0", LastSeq: 1, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_stale", "Stale approval"),
+	}})
+	if err := sess.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if got := controller.GenUI().BootID(); got != "boot-1" {
+		t.Fatalf("the store adopted boot %q from a snapshot of a dead boot", got)
+	}
+	if _, held := controller.GenUI().Artifact("art_stale"); held {
+		t.Fatal("the artifact of a dead boot reached the phone")
+	}
+
+	gw.setSnapshot(protocol.GenUISnapshot{BootID: "boot-1", LastSeq: 2, Artifacts: []protocol.UIArtifact{
+		testArtifact(t, "art_next", "Second approval"),
+	}})
+	if err := sess.Snapshot(context.Background()); err != nil {
+		t.Fatalf("Snapshot() error = %v", err)
+	}
+	if _, held := controller.GenUI().Artifact("art_next"); !held {
+		t.Fatal("the snapshot of the boot the stream follows was dropped")
+	}
+}
+
+// TestNextDelayDoublesUpToTheCap documents the backoff the session applies to a
+// broker it cannot subscribe to.
+func TestNextDelayDoublesUpToTheCap(t *testing.T) {
+	if got := nextDelay(10*time.Millisecond, 40*time.Millisecond); got != 20*time.Millisecond {
+		t.Fatalf("nextDelay(10ms, 40ms) = %v, want 20ms", got)
+	}
+	if got := nextDelay(20*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("nextDelay(20ms, 40ms) = %v, want the 40ms cap", got)
+	}
+	if got := nextDelay(40*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("nextDelay at the cap = %v, want the cap", got)
+	}
+	if got := nextDelay(0, time.Second); got != time.Second {
+		t.Fatalf("nextDelay(0, 1s) = %v, want the cap", got)
+	}
+}
+
+// TestReconnectBoundsFillsTheDefaultPolicy documents the delays a session uses
+// when the caller configured none.
+func TestReconnectBoundsFillsTheDefaultPolicy(t *testing.T) {
+	minDelay, maxDelay := reconnectBounds(client.ReconnectPolicy{})
+	if minDelay <= 0 || maxDelay < minDelay {
+		t.Fatalf("default bounds = %v..%v", minDelay, maxDelay)
+	}
+	minDelay, maxDelay = reconnectBounds(client.ReconnectPolicy{MinDelay: 5 * time.Millisecond, MaxDelay: time.Millisecond})
+	if minDelay != 5*time.Millisecond || maxDelay != 5*time.Millisecond {
+		t.Fatalf("bounds with a smaller max = %v..%v, want them equal", minDelay, maxDelay)
 	}
 }
