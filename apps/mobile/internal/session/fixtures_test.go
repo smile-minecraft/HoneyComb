@@ -112,6 +112,8 @@ type recorder struct {
 	snapshots      []protocol.GenUISnapshot
 	unauthorized   []error
 	connected      int
+	reconnecting   int
+	reconnected    int
 	disconnected   []error
 }
 
@@ -148,6 +150,16 @@ func (r *recorder) hooks() Hooks {
 			defer r.mu.Unlock()
 			r.connected++
 		},
+		OnReconnecting: func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.reconnecting++
+		},
+		OnReconnected: func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.reconnected++
+		},
 		OnDisconnected: func(err error) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -168,6 +180,27 @@ func (r *recorder) connectedCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.connected
+}
+
+// reconnectingCount reports how often a dropped stream was reported as retried.
+func (r *recorder) reconnectingCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reconnecting
+}
+
+// reconnectedCount reports how often a stream coming back was reported.
+func (r *recorder) reconnectedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reconnected
+}
+
+// disconnectedCount reports how often a connected Run ended.
+func (r *recorder) disconnectedCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.disconnected)
 }
 
 // applyErrorCount reports how many events could not be applied.

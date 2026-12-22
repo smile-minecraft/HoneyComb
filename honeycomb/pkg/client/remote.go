@@ -39,6 +39,8 @@ type RemoteClient struct {
 	policy     ReconnectPolicy
 	lastSeq    atomic.Int64
 	guard      cursorGuard
+	link       connectionGuard
+	wake       chan struct{}
 	ownsClient bool
 	closed     atomic.Bool
 }
@@ -70,6 +72,7 @@ func NewRemoteClient(cfg RemoteConfig) (*RemoteClient, error) {
 		ws:         wsSource{httpClient: httpClient, url: wsBase, header: header},
 		endpoint:   base,
 		policy:     cfg.Reconnect,
+		wake:       make(chan struct{}, 1),
 		ownsClient: owns,
 	}
 	transport := newRPCTransport(httpClient, base+"/rpc", cfg.Token)
@@ -94,6 +97,24 @@ func (c *RemoteClient) BootID() string { return c.guard.BootID() }
 // the stream notices. The cursor has already been rewound when it runs. Nil
 // removes the callback.
 func (c *RemoteClient) SetCursorResetHandler(fn func(CursorReset)) { c.guard.setHandler(fn) }
+
+// SetConnectionHandler installs the callback told whenever the event stream
+// gains or loses its connection. It runs only on a change, so a dial that
+// keeps failing reports one loss and then one reconnect. Nil removes the
+// callback.
+func (c *RemoteClient) SetConnectionHandler(fn func(connected bool)) { c.link.setHandler(fn) }
+
+// RetryNow wakes the event stream out of its reconnect backoff so a caller
+// returning to the foreground dials at once instead of waiting out the delay.
+func (c *RemoteClient) RetryNow() {
+	if c.closed.Load() {
+		return
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
 
 // ListEvents returns every event after afterSeq.
 func (c *RemoteClient) ListEvents(ctx context.Context, afterSeq int64) ([]Event, error) {
@@ -131,7 +152,7 @@ func (c *RemoteClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan Ev
 	resume := &atomic.Int64{}
 	resume.Store(afterSeq)
 	return c.stream.start(ctx, 64, func(streamCtx context.Context, out chan<- Event) {
-		pumpEvents(streamCtx, out, c.ws, resume, &c.lastSeq, &c.guard, c.policy)
+		pumpEvents(streamCtx, out, c.ws, resume, &c.lastSeq, &c.guard, &c.link, c.wake, c.policy)
 	}), nil
 }
 

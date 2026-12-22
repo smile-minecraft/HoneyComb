@@ -118,9 +118,10 @@ Verified in this repository, on every run of `go test ./apps/mobile/...`:
 
 Not verified here:
 
-- No build or run on an iOS simulator, an Android emulator or a physical
-  device. `mygo build` and `mygo dev` for phones need Xcode or the Android
-  SDK and NDK, which this repository's checks do not use. Safe areas, the
+- No run on an iOS simulator, an Android emulator or a physical device. The
+  app builds for the iOS simulator with `mygo build -platform ios/simulator`;
+  phones need Xcode or the Android SDK and NDK, which this repository's checks
+  do not use. Safe areas, the
   software keyboard over the pairing sheet, gestures with real fingers and
   platform font rendering are therefore unverified on phones.
 - The platform secure store itself (`mygo.Secrets`) is exercised through a fake
@@ -129,6 +130,3 @@ Not verified here:
 - A paired phone reads the GenUI decision cards but may not dispatch their
   actions; the broker refuses that method, so the app explains the refusal and
   rolls the card back.
-- The Bots tab lists bots only when a host calls `BotsState.ApplyBots`; the
-  session does not read `bot.list` yet, so the list stays empty against a real
-  broker.

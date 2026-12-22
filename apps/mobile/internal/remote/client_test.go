@@ -165,6 +165,22 @@ func TestPairReportsADaemonRefusal(t *testing.T) {
 	}
 }
 
+func TestPairMapsTheGatewayLockout(t *testing.T) {
+	daemon := &fakePairingDaemon{rpcError: &struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}{Code: -32001, Message: "gateway: too many wrong pairing codes"}}
+	server := newFakePairingDaemon(t, daemon)
+	endpoint, err := ValidateEndpoint(server.URL, Policy{AllowInsecureLoopback: true})
+	if err != nil {
+		t.Fatalf("ValidateEndpoint() error = %v", err)
+	}
+	_, _, err = Pair(context.Background(), PairOptions{Endpoint: endpoint, Code: "123456"})
+	if !errors.Is(err, ErrTooManyAttempts) {
+		t.Fatalf("Pair() error = %v, want %v", err, ErrTooManyAttempts)
+	}
+}
+
 func TestPairReportsAnEmptyTokenAnswer(t *testing.T) {
 	daemon := &fakePairingDaemon{answer: map[string]any{"deviceId": "device-1"}}
 	server := newFakePairingDaemon(t, daemon)

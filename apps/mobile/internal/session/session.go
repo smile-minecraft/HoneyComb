@@ -85,6 +85,12 @@ type Hooks struct {
 	OnUnauthorized func(err error)
 	// OnConnected runs once per Run after the first full refresh succeeded.
 	OnConnected func()
+	// OnReconnecting runs when a live event stream drops and the client is
+	// retrying it. OnConnected or OnReconnected follows once the link is back.
+	OnReconnecting func()
+	// OnReconnected runs when the event stream is back after a drop and the
+	// read models have been refreshed again.
+	OnReconnected func()
 	// OnDisconnected runs when a connected Run ends, including on error.
 	OnDisconnected func(err error)
 }
@@ -109,9 +115,20 @@ type Session struct {
 	cursor atomic.Int64
 	// resets wakes Run to refill every read model after a daemon restart.
 	resets chan struct{}
+	// retries wakes Run and the client out of their reconnect backoff when the
+	// phone comes back to the foreground.
+	retries chan struct{}
 	// authOnce keeps one refused credential from calling OnUnauthorized on
 	// every later RPC.
 	authOnce sync.Once
+
+	// linkMu guards the state reported through OnReconnecting and
+	// OnReconnected: everConnected is set once the first full refresh of a Run
+	// succeeded, and reconnecting is set while a dropped stream is retried.
+	linkMu        sync.Mutex
+	everConnected bool
+	reconnecting  bool
+	runCtx        atomic.Pointer[context.Context]
 }
 
 // New validates the endpoint, pairs with Code when one was given (otherwise
@@ -163,12 +180,13 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 		return nil, fmt.Errorf("session: build the gateway client: %w", err)
 	}
 	return &Session{
-		ctl:    ctl,
-		rc:     rc,
-		tokens: tokens,
-		hooks:  hooks,
-		reconn: cfg.Reconnect,
-		resets: make(chan struct{}, 1),
+		ctl:     ctl,
+		rc:      rc,
+		tokens:  tokens,
+		hooks:   hooks,
+		reconn:  cfg.Reconnect,
+		resets:  make(chan struct{}, 1),
+		retries: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -184,16 +202,24 @@ func (s *Session) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	s.runCtx.Store(&ctx)
+	defer s.runCtx.Store(nil)
 	s.rc.SetCursorResetHandler(s.adoptNewBoot)
 	defer s.rc.SetCursorResetHandler(nil)
-	defer func() { _ = s.rc.Close() }()
+	s.rc.SetConnectionHandler(s.observeConnection)
+	defer func() {
+		s.rc.SetConnectionHandler(nil)
+		_ = s.rc.Close()
+	}()
 
 	minDelay, maxDelay := reconnectBounds(s.reconn)
 	delay := minDelay
 	connected := false
 	var runErr error
 	defer func() {
-		if connected && s.hooks.OnDisconnected != nil {
+		// A refused credential already put the screen in its Needs pairing
+		// state; the end of the stream must not overwrite that with Offline.
+		if connected && !errors.Is(runErr, ErrNeedsPairing) && s.hooks.OnDisconnected != nil {
 			s.hooks.OnDisconnected(runErr)
 		}
 	}()
@@ -222,7 +248,7 @@ func (s *Session) Run(ctx context.Context) error {
 			// outage grew it.
 			delay = minDelay
 		}
-		if !waitContext(ctx, delay) {
+		if !waitRetry(ctx, delay, s.retries) {
 			return nil
 		}
 		delay = nextDelay(delay, maxDelay)
@@ -246,25 +272,43 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 	}
 	if !*connected {
 		*connected = true
+		s.markEverConnected()
 		if s.hooks.OnConnected != nil {
 			s.hooks.OnConnected()
 		}
 	}
+	s.finishReconnect()
 	s.notifyApplied()
+	minDelay, maxDelay := reconnectBounds(s.reconn)
+	delay := minDelay
+	// again asks for the refetch once more after it failed. Without it, a
+	// stream that came back would keep the screen reconnecting for good.
+	var again <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return true, nil
+		case <-again:
+			again = nil
+			select {
+			case s.resets <- struct{}{}:
+			default:
+			}
 		case <-s.resets:
-			// The daemon restarted under the cursor. Every read model is read
-			// again instead of trusting what the events of the new boot say.
+			// The daemon restarted under the cursor or the stream came back
+			// after a drop. Every read model is read again instead of trusting
+			// what the events of the new boot say.
 			if err := s.Refresh(ctx); err != nil {
 				if errors.Is(err, ErrNeedsPairing) {
 					return true, err
 				}
 				s.reportApplyError(refreshEvent, err)
+				again = time.After(delay)
+				delay = nextDelay(delay, maxDelay)
 				continue
 			}
+			again, delay = nil, minDelay
+			s.finishReconnect()
 			s.notifyApplied()
 		case event, ok := <-events:
 			if !ok {
@@ -280,6 +324,71 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 			}
 			s.notifyApplied()
 		}
+	}
+}
+
+// observeConnection follows the connection state of the client's event stream.
+// The first connection of a Run is reported by OnConnected after the first
+// full refresh; a drop after that is reported at once so the screen can show
+// that the phone is reconnecting, and the reconnected stream refetches every
+// read model before OnReconnected reports it back.
+func (s *Session) observeConnection(connected bool) {
+	if ctx := s.runCtx.Load(); ctx == nil || (*ctx).Err() != nil {
+		// The session is stopping: the stream ending is not a drop the screen
+		// should report as reconnecting.
+		return
+	}
+	if connected {
+		s.linkMu.Lock()
+		reconnected := s.everConnected && s.reconnecting
+		s.linkMu.Unlock()
+		if reconnected {
+			select {
+			case s.resets <- struct{}{}:
+			default:
+			}
+		}
+		return
+	}
+	s.linkMu.Lock()
+	notify := s.everConnected && !s.reconnecting
+	if notify {
+		s.reconnecting = true
+	}
+	s.linkMu.Unlock()
+	if notify && s.hooks.OnReconnecting != nil {
+		s.hooks.OnReconnecting()
+	}
+}
+
+// markEverConnected records that the first full refresh of a Run succeeded.
+func (s *Session) markEverConnected() {
+	s.linkMu.Lock()
+	s.everConnected = true
+	s.linkMu.Unlock()
+}
+
+// finishReconnect reports a reconnected stream once its full refresh succeeded.
+func (s *Session) finishReconnect() {
+	s.linkMu.Lock()
+	notify := s.reconnecting
+	if notify {
+		s.reconnecting = false
+	}
+	s.linkMu.Unlock()
+	if notify && s.hooks.OnReconnected != nil {
+		s.hooks.OnReconnected()
+	}
+}
+
+// RetryNow wakes the event stream and the Run loop out of their reconnect
+// backoff, so a phone returning to the foreground dials at once instead of
+// waiting out a long delay.
+func (s *Session) RetryNow() {
+	s.rc.RetryNow()
+	select {
+	case s.retries <- struct{}{}:
+	default:
 	}
 }
 
@@ -388,9 +497,13 @@ func (s *Session) Select(ctx context.Context, sessionID string) error {
 }
 
 // Refresh refetches every read model the phone holds: the session list, the
-// selected transcript and live state, the GenUI snapshot and the unread badge.
+// bot list, the selected transcript and live state, the GenUI snapshot and the
+// unread badge.
 func (s *Session) Refresh(ctx context.Context) error {
 	if err := s.refreshSessions(ctx); err != nil {
+		return err
+	}
+	if err := s.refreshBots(ctx); err != nil {
 		return err
 	}
 	selected := s.ctl.Agent().SelectedSessionID()
@@ -486,6 +599,46 @@ func (s *Session) refreshSessions(ctx context.Context) error {
 		return s.fail(fmt.Errorf("session: read the session list: %w", err))
 	}
 	s.ctl.Agent().SetSessions(sessions)
+	return nil
+}
+
+// refreshBots reads the bots honeycombd serves and fills the Bots tab. A
+// domain bot is listed with the adapters that serve it and whether one of
+// them is online.
+func (s *Session) refreshBots(ctx context.Context) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	bots, err := s.rc.Bots(rctx)
+	if err != nil {
+		return s.fail(fmt.Errorf("session: read the bot list: %w", err))
+	}
+	summaries := make([]app.BotSummary, 0, len(bots))
+	for _, info := range bots {
+		id := strings.TrimSpace(info.ID)
+		domain := strings.TrimSpace(info.Domain)
+		if id == "" || domain == "" {
+			continue
+		}
+		name := strings.TrimSpace(info.Title)
+		if name == "" {
+			name = domain
+		}
+		status := app.BotStatusOffline
+		if info.Online {
+			status = app.BotStatusOnline
+		}
+		summaries = append(summaries, app.BotSummary{
+			ID:       id,
+			Kind:     app.BotKindDomain,
+			Name:     name,
+			DomainID: domain,
+			Role:     strings.Join(info.Adapters, ", "),
+			Status:   status,
+		})
+	}
+	if err := s.ctl.Bots().ApplyBots(summaries); err != nil {
+		return fmt.Errorf("session: apply the bot list: %w", err)
+	}
 	return nil
 }
 
@@ -603,12 +756,15 @@ func rpcContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, rpcTimeout)
 }
 
-// waitContext sleeps for delay and reports false when ctx ended first.
-func waitContext(ctx context.Context, delay time.Duration) bool {
+// waitRetry sleeps for delay and reports false when ctx ended first. A retry
+// wake-up ends the wait early, so returning to the foreground dials at once.
+func waitRetry(ctx context.Context, delay time.Duration, retry <-chan struct{}) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+		return true
+	case <-retry:
 		return true
 	case <-ctx.Done():
 		return false
