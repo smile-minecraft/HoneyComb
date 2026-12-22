@@ -117,11 +117,8 @@ func (m *Manager) Deliver(_ context.Context, msg orchestrator.SessionMessage) (o
 	case err != nil:
 		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
-	if !live.enqueue(msg) {
-		return orchestrator.AgentDelivery{
-			State: orchestrator.DeliveryDenied, Target: "agent",
-			Message: fmt.Sprintf("%d messages already wait for this agent", queueCapacity),
-		}, nil
+	if err := live.enqueue(msg); err != nil {
+		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
 	return orchestrator.AgentDelivery{State: orchestrator.DeliveryQueued, Target: "agent"}, nil
 }

@@ -32,6 +32,8 @@ type memoryStore struct {
 	sessions map[string]Session
 	messages map[string][]Message
 	running  map[string]bool
+	// onRunning runs before a turn is marked as running.
+	onRunning func()
 }
 
 func (s *memoryStore) Session(id string) (Session, bool) {
@@ -69,6 +71,9 @@ func (s *memoryStore) add(id, role, text string) {
 func (s *memoryStore) Reply(id, _, text string) error { s.add(id, "agent", text); return nil }
 func (s *memoryStore) Notice(id, text string) error   { s.add(id, "system", text); return nil }
 func (s *memoryStore) SetRunning(id string, running bool) error {
+	if s.onRunning != nil && running {
+		s.onRunning()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.running[id] = running
@@ -370,6 +375,49 @@ func TestStopBeforeTheAgentIsUp(t *testing.T) {
 	}
 }
 
+// A stop finds a message whether it still waits or its turn has just begun: a
+// worker never holds one that is neither.
+func TestStopFindsEveryAcceptedMessage(t *testing.T) {
+	b := newBench(t, nil)
+	live, err := b.m.session("s1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"say never", "say never either"} {
+		if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The worker takes the first message and stands still on its way.
+	entered, release := make(chan struct{}), make(chan struct{})
+	b.store.onRunning = func() {
+		b.store.onRunning = nil
+		close(entered)
+		<-release
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for live.next() {
+		}
+	}()
+	<-entered
+	if err := live.stop(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if state := live.state(); state.Status != StatusIdle || state.Error != "" {
+		t.Errorf("state = %+v", state)
+	}
+	if got := fmt.Sprint(b.store.replies("s1")); strings.Contains(got, "never") {
+		t.Errorf("a stopped message was answered: %s", got)
+	}
+	if err := live.stop(); !errors.Is(err, ErrNoTurn) {
+		t.Errorf("a second stop = %v, want ErrNoTurn", err)
+	}
+}
+
 func TestTheUserAnswersTheAgent(t *testing.T) {
 	b := newBench(t, nil)
 	for _, choice := range []string{"once", "never"} {
@@ -517,6 +565,26 @@ func TestALostConversationIsBriefedFromTheTranscript(t *testing.T) {
 	}
 }
 
+// The messages that wait behind the one being answered are no part of its past.
+func TestABriefingEndsBeforeItsMessage(t *testing.T) {
+	b := newBench(t, nil)
+	b.store.add("s1", "user", "plant them")
+	b.store.add("s1", "agent", "planted")
+	b.store.add("s1", "user", "water them")
+	b.store.add("s1", "user", "cut them")
+	live, err := b.m.session("s1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := live.handoff(Session{Title: "Plant roses"}, "water them")
+	if !strings.Contains(got, "planted") || strings.Contains(got, "water them") || strings.Contains(got, "cut them") {
+		t.Errorf("briefing = %q", got)
+	}
+	if got := live.handoff(Session{Title: "Plant roses"}, "plant them"); got != "" {
+		t.Errorf("briefing of the first message = %q, want none", got)
+	}
+}
+
 func TestAnIdleAgentIsClosedAndComesBack(t *testing.T) {
 	b := newBench(t, func(cfg *Config) { cfg.IdleTimeout = 50 * time.Millisecond })
 	b.ask("s1", "say one")
@@ -564,6 +632,19 @@ func TestCloseEndsRunningTurnsAndRefusesMore(t *testing.T) {
 	delivery, err := b.m.Deliver(t.Context(), orchestrator.SessionMessage{SessionID: "s1", Text: "x"})
 	if err != nil || delivery.State != orchestrator.DeliveryDenied {
 		t.Errorf("delivery after Close = %+v, %v", delivery, err)
+	}
+}
+
+// A sender that found the session before Close still gets an answer after it.
+func TestAMessageThatOvertakesCloseIsRefused(t *testing.T) {
+	b := newBench(t, nil)
+	live, err := b.m.session("s1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.stop(b.m)
+	if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: "x"}); !errors.Is(err, ErrClosed) {
+		t.Errorf("enqueue after Close = %v, want ErrClosed", err)
 	}
 }
 

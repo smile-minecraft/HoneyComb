@@ -7,6 +7,7 @@ package daemontest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net"
 	"os"
@@ -24,13 +25,16 @@ const daemonPackage = "github.com/smile-minecraft/HoneyComb/honeycomb/cmd/honeyc
 
 const (
 	// sharedDir is the single directory under the system temp dir that holds
-	// the test binary, so the suites no longer leak one directory per process.
+	// the test binaries, so the suites no longer leak one directory per process.
 	sharedDir = "hcd-bin"
 	// binaryName is the file name of the built daemon, without the extension.
 	binaryName = "honeycombd"
 	// staleTempAge is how old a leftover build file must be before it is
 	// swept, so a sweep never removes the output of a running build.
 	staleTempAge = time.Hour
+	// staleWorkspaceAge is how long the binary of a checkout nobody tests any
+	// more stays.
+	staleWorkspaceAge = 7 * 24 * time.Hour
 )
 
 var (
@@ -44,7 +48,8 @@ var (
 //
 // Every test process still rebuilds the daemon, which the go build cache makes
 // cheap and which keeps a stale binary from outliving an edit. The result goes
-// to the shared path <temp dir>/hcd-bin/honeycombd, built into a unique
+// to <temp dir>/hcd-bin/<workspace>/honeycombd, one directory per checkout so
+// two worktrees never run the daemon of each other, built into a unique
 // temporary file in that directory and renamed over the final path once the
 // build succeeds, so parallel suites never observe a half-written binary and
 // never pile up directories behind them.
@@ -66,7 +71,16 @@ func buildSharedBinary() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("go tool not found: %w", err)
 	}
-	dir := filepath.Join(os.TempDir(), sharedDir)
+	shared := filepath.Join(os.TempDir(), sharedDir)
+	workspace, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if out, err := exec.Command(goTool, "env", "GOWORK").Output(); err == nil && len(bytes.TrimSpace(out)) > 0 {
+		workspace = string(bytes.TrimSpace(out))
+	}
+	dir := workspaceDir(shared, workspace)
+	removeStaleWorkspaces(shared)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -102,6 +116,27 @@ func buildSharedBinary() (string, error) {
 		return "", fmt.Errorf("install honeycombd: %w", err)
 	}
 	return final, nil
+}
+
+// workspaceDir is where the binary of one checkout lives under shared.
+func workspaceDir(shared, workspace string) string {
+	return filepath.Join(shared, fmt.Sprintf("%x", sha256.Sum256([]byte(workspace)))[:12])
+}
+
+// removeStaleWorkspaces drops the directories of checkouts that built nothing
+// for staleWorkspaceAge. It is housekeeping only, so failures are ignored.
+func removeStaleWorkspaces(shared string) {
+	entries, err := os.ReadDir(shared)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-staleWorkspaceAge)
+	for _, entry := range entries {
+		// Every build renames a file into its directory, which dates it.
+		if info, err := entry.Info(); err == nil && entry.IsDir() && info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(shared, entry.Name()))
+		}
+	}
 }
 
 // reserveBuildPath creates a unique, unused name in dir for one build output

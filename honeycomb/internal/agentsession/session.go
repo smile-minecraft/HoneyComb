@@ -13,8 +13,12 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
+
+// errQueueFull reports a message that found no room behind the running turn.
+var errQueueFull = fmt.Errorf("%d messages already wait for this agent", queueCapacity)
 
 const (
 	// maxReplyBytes bounds one reply below what the transcript stores.
@@ -34,22 +38,25 @@ type session struct {
 	id string
 	m  *Manager
 
-	queue chan orchestrator.SessionMessage
+	// wake tells the worker that a message waits.
+	wake chan struct{}
 	// working is guarded by the mutex of the manager.
 	working bool
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// queue holds the accepted messages that have not started. closed is set
+	// once nothing reads it any more.
+	queue  []orchestrator.SessionMessage
+	closed bool
 	status Status
 	err    string
 	agent  acp.ProviderCapabilities
 	// turn is the running turn or the last one; active is set only while one
-	// runs. stopNext stops a message the worker holds but has not started.
-	turn     *turn
-	active   bool
-	stopNext bool
-	notes    []string
-	// waiting counts the messages that were accepted and have not started.
-	waiting   int
+	// runs. A message leaves the queue in the same step that starts its turn, so
+	// a stop finds every accepted message in one place or the other.
+	turn      *turn
+	active    bool
+	notes     []string
 	questions map[string]*question
 	nextAsk   int
 	dirty     bool
@@ -97,29 +104,35 @@ type question struct {
 func newSession(m *Manager, id string) *session {
 	return &session{
 		id: id, m: m, status: StatusIdle,
-		queue:     make(chan orchestrator.SessionMessage, queueCapacity),
+		wake:      make(chan struct{}, 1),
 		questions: map[string]*question{},
 	}
 }
 
-// enqueue accepts one message unless the queue is full.
-func (s *session) enqueue(msg orchestrator.SessionMessage) bool {
+// enqueue accepts one message, or says why it can not.
+func (s *session) enqueue(msg orchestrator.SessionMessage) error {
 	s.mu.Lock()
-	select {
-	case s.queue <- msg:
-		s.waiting++
-	default:
+	switch {
+	case s.closed:
 		s.mu.Unlock()
-		return false
+		return ErrClosed
+	case len(s.queue) >= queueCapacity:
+		s.mu.Unlock()
+		return errQueueFull
 	}
+	s.queue = append(s.queue, msg)
 	if !s.status.Busy() {
 		// Accepting is what the user waits for, so the session is busy from
 		// here on and not only once the worker picked the message up.
-		s.status, s.err, s.stopNext = StatusStarting, "", false
+		s.status, s.err = StatusStarting, ""
 	}
 	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 	s.publish(TopicUpdated)
-	return true
+	return nil
 }
 
 // brief adds a line the next prompt starts with.
@@ -212,33 +225,38 @@ func (s *session) work() {
 	for {
 		select {
 		case <-s.m.ctx.Done():
-			s.dropQueue(ErrClosed)
+			s.close()
 			return
 		case <-idle.C:
 			s.hangUp()
-		case msg := <-s.queue:
-			s.mu.Lock()
-			s.waiting--
-			s.mu.Unlock()
-			s.run(msg)
+		case <-s.wake:
+			for s.m.ctx.Err() == nil && s.next() {
+			}
 			idle.Reset(s.m.cfg.IdleTimeout)
 		}
 	}
 }
 
-// dropQueue settles every waiting message with reason and counts them.
-func (s *session) dropQueue(reason error) (dropped int) {
-	for {
-		select {
-		case msg := <-s.queue:
-			s.mu.Lock()
-			s.waiting--
-			s.mu.Unlock()
-			msg.Settle(reason)
-			dropped++
-		default:
-			return dropped
-		}
+// close refuses further messages and settles the ones that wait.
+func (s *session) close() {
+	s.mu.Lock()
+	s.closed = true
+	dropped := s.takeQueue()
+	s.mu.Unlock()
+	settle(dropped, ErrClosed)
+}
+
+// takeQueue empties the queue. The caller holds the mutex, and settles what it
+// got after letting go of it.
+func (s *session) takeQueue() []orchestrator.SessionMessage {
+	dropped := s.queue
+	s.queue = nil
+	return dropped
+}
+
+func settle(messages []orchestrator.SessionMessage, reason error) {
+	for _, msg := range messages {
+		msg.Settle(reason)
 	}
 }
 
@@ -251,27 +269,30 @@ func (s *session) hangUp() {
 	s.link = nil
 }
 
-// run answers one message.
-func (s *session) run(msg orchestrator.SessionMessage) {
+// next answers the oldest waiting message and reports whether there was one.
+func (s *session) next() bool {
 	ctx, cancel := context.WithCancel(s.m.ctx)
 	defer cancel()
+	s.mu.Lock()
+	if len(s.queue) == 0 {
+		s.mu.Unlock()
+		return false
+	}
+	msg := s.queue[0]
+	s.queue = s.queue[1:]
 	current := &turn{
 		id: fmt.Sprintf("%s:%d", s.id, s.m.cfg.Now().UnixNano()), cancel: cancel, moved: make(chan struct{}, 1),
 	}
-	s.mu.Lock()
 	s.turn, s.active = current, true
 	s.status, s.err = StatusStarting, ""
-	if s.stopNext {
-		s.stopNext, current.stopped = false, true
-		cancel()
-	}
 	s.mu.Unlock()
 	if err := s.m.cfg.Store.SetRunning(s.id, true); err != nil {
 		s.finish(current, msg, err)
-		return
+		return true
 	}
 	s.publish(TopicUpdated)
 	s.finish(current, msg, s.answer(ctx, current, msg.Text))
+	return true
 }
 
 // answer runs one turn up to the last word of the agent.
@@ -346,7 +367,7 @@ func (s *session) bringUp(ctx context.Context, stored Session, text string) (str
 	}
 	handoff := ""
 	if s.link == nil {
-		handoff, err = s.connect(ctx, caps, stored, workspace.Path)
+		handoff, err = s.connect(ctx, caps, stored, workspace.Path, text)
 		if err != nil {
 			return "", err
 		}
@@ -370,7 +391,7 @@ func (s *session) bringUp(ctx context.Context, stored Session, text string) (str
 
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
-func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, dir string) (handoff string, err error) {
+func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, dir, text string) (handoff string, err error) {
 	// The process outlives this turn, so it hangs on a context of its own.
 	life, end := context.WithCancel(s.m.ctx)
 	options := append([]acp.Option{
@@ -407,7 +428,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		if live.sessionID, err = client.NewSession(ctx); err != nil {
 			return "", fmt.Errorf("open a conversation with %s: %w", displayName(caps), err)
 		}
-		handoff = s.handoff(stored)
+		handoff = s.handoff(stored, text)
 	}
 	if err := s.m.cfg.Store.Bind(s.id, caps.ID, live.sessionID); err != nil {
 		return "", err
@@ -416,15 +437,23 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	return handoff, nil
 }
 
-// handoff renders the earlier conversation for an agent that does not know it.
-func (s *session) handoff(stored Session) string {
-	// The newest message is the one being sent.
-	messages := s.m.cfg.Store.Transcript(s.id, handoffMessages+1)
-	if len(messages) < 2 {
+// handoff renders the conversation before the message with text for an agent
+// that does not know it.
+func (s *session) handoff(stored Session, text string) string {
+	// Messages that wait behind this one are in the transcript already.
+	messages := s.m.cfg.Store.Transcript(s.id, handoffMessages+1+queueCapacity)
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == client.SessionRoleUser && messages[i].Text == text {
+			messages = messages[:i]
+			break
+		}
+	}
+	if len(messages) == 0 {
 		return ""
 	}
-	earlier := make([]acp.HandoffMessage, 0, len(messages)-1)
-	for _, message := range messages[:len(messages)-1] {
+	messages = messages[max(0, len(messages)-handoffMessages):]
+	earlier := make([]acp.HandoffMessage, 0, len(messages))
+	for _, message := range messages {
 		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text})
 	}
 	return acp.BuildHandoffPrompt(acp.SessionSnapshot{Goal: stored.Title, LastMessages: earlier}) + "\n"
@@ -527,7 +556,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		// The transcript holds the reply now.
 		current.draft.Reset()
 	}
-	if status == StatusIdle && s.waiting > 0 {
+	if status == StatusIdle && len(s.queue) > 0 {
 		status = StatusStarting
 	}
 	s.status, s.err, s.active = status, problem, false
@@ -540,6 +569,9 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 // sentence renders an error the way a person reads it.
 func sentence(err error) string {
 	text := strings.TrimSpace(err.Error())
+	if text == "" {
+		return "The agent failed without saying why."
+	}
 	first, size := utf8.DecodeRuneInString(text)
 	text = strings.ToUpper(string(first)) + text[size:]
 	if !strings.ContainsAny(text[len(text)-1:], ".!?") {
@@ -551,22 +583,17 @@ func sentence(err error) string {
 // stop ends the running turn. The agent is asked first; a process that does
 // not listen is closed.
 func (s *session) stop() error {
-	dropped := s.dropQueue(ErrStopped)
 	s.mu.Lock()
+	dropped := s.takeQueue()
+	defer settle(dropped, ErrStopped)
 	current := s.turn
 	if !s.active {
-		busy := s.status.Busy()
-		switch {
-		case !busy:
-		case dropped > 0:
-			s.status = StatusIdle
-		default:
-			s.stopNext = true
-		}
-		s.mu.Unlock()
-		if !busy {
+		if len(dropped) == 0 {
+			s.mu.Unlock()
 			return ErrNoTurn
 		}
+		s.status = StatusIdle
+		s.mu.Unlock()
 		s.publish(TopicUpdated)
 		return nil
 	}
