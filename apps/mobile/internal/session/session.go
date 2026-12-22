@@ -72,7 +72,9 @@ type Hooks struct {
 	// changed, so a renderer can repaint.
 	OnApplied func()
 	// OnApplyError reports one event that could not be applied. The
-	// subscription stays up; later events or a reconnect refill the reads.
+	// subscription stays up; later events or a reconnect refill the reads. A
+	// failure of a whole refetch belongs to no single event and is reported
+	// under the synthetic session.refresh event.
 	OnApplyError func(event client.Event, err error)
 	// OnSnapshot receives every GenUI snapshot the session applied.
 	OnSnapshot func(snapshot protocol.GenUISnapshot)
@@ -171,11 +173,13 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 }
 
 // Run subscribes to the broker's event stream and keeps the read models
-// filled until ctx is cancelled. A subscription the broker refuses is retried
-// with exponential backoff, which starts over once a connection was accepted.
-// Rebuilding the subscription, a daemon restart (cursor reset) and an
-// events.truncated notice all refetch every read model, because events alone
-// cannot prove what changed while the phone was away.
+// filled until ctx is cancelled. The client re-dials a dropped stream itself;
+// this loop covers the subscription the broker refused outright and the stream
+// that ended, retrying with exponential backoff that starts over from the
+// shortest delay once a connection was accepted. Rebuilding the subscription,
+// a daemon restart (cursor reset) and an events.truncated notice all refetch
+// every read model, because events alone cannot prove what changed while the
+// phone was away.
 func (s *Session) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -413,7 +417,11 @@ func (s *Session) Snapshot(ctx context.Context) error {
 }
 
 // Answer sends the option the operator chose for one of the agent's own
-// permission questions and refreshes that session's state.
+// permission questions and refreshes that session's state. The answer is
+// checked against the question the phone holds, so an option the agent never
+// offered never reaches the broker. A state the broker accepts the answer for
+// but refuses to report again is still an error: the tab cannot show what the
+// agent does next until the state is read.
 func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 	valid, err := s.ctl.Agent().Answer(request.SessionID, request.PermissionID, request.ChoiceID)
 	if err != nil {
@@ -431,7 +439,9 @@ func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 	return nil
 }
 
-// Stop cancels the running turn of one session and refreshes its state.
+// Stop cancels the running turn of one session and refreshes its state. Only a
+// turn the phone sees running is stopped, so the broker is never asked to stop
+// an agent that rests.
 func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 	valid, err := s.ctl.Agent().Stop(request.SessionID)
 	if err != nil {
