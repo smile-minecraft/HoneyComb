@@ -602,6 +602,9 @@ func (o *CodexOAuth) StartCallback(state string) (*CodexCallbackServer, error) {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// A kept connection would outlive the listener and could still bring a
+	// second redirect in.
+	server.srv.SetKeepAlivesEnabled(false)
 	go func() {
 		if err := server.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			server.deliver(codexCallbackOutcome{err: fmt.Errorf("%w: callback listener stopped: %v", ErrCodexOAuthCallback, err)})
@@ -653,10 +656,10 @@ func (s *CodexCallbackServer) Close() error {
 func (s *CodexCallbackServer) deliver(outcome codexCallbackOutcome) {
 	s.once.Do(func() {
 		s.outcome = outcome
-		close(s.done)
-		// Close the listener before returning so the ephemeral port cannot
-		// serve a second redirect.
+		// Close the listener before anyone hears about the outcome, so the
+		// ephemeral port cannot serve a second redirect.
 		_ = s.ln.Close()
+		close(s.done)
 		// Let the active handler flush its response, then release the server.
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), codexOAuthShutdownGrace)
