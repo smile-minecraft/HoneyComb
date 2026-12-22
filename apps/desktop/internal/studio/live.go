@@ -66,6 +66,9 @@ type Options struct {
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
+	// KeepStarting makes a window that opened without a daemon go on starting
+	// one by itself.
+	KeepStarting bool
 }
 
 // liveState is what a window keeps about its daemon.
@@ -141,6 +144,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
+		model.daemon.keepStarting = opts.KeepStarting
 		if opts.Root != "" {
 			model.setRoot(opts.Root)
 		}

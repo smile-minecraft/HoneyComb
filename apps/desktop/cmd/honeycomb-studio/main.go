@@ -147,7 +147,8 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 // clean empty workspace; -demo is the only way to open the sample workspace.
 func newModel(opts options) (*studio.Model, error) {
 	dataDir := resolveDataDir(opts.dataDir)
-	link, demoReason := prepareDaemon(opts, dataDir)
+	starter := &daemonStarter{dataDir: dataDir}
+	link, demoReason := prepareDaemon(opts, starter)
 	config, notice := configPath(opts, dataDir)
 	ctx, cancel := context.WithTimeout(context.Background(), liveOpenTimeout)
 	defer cancel()
@@ -162,9 +163,10 @@ func newModel(opts options) (*studio.Model, error) {
 		DataDir:      dataDir,
 		DaemonBinary: findHoneycombd(),
 		PickFolder:   pickProjectFolder,
-		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
-			return startDaemonAndWait(ctx, dataDir)
-		},
+		StartDaemon:  starter.connect,
+		// A daemon that needs longer than the head start, as the first one of
+		// an install does, joins the open window.
+		KeepStarting: opts.render == "" && opts.socket == "" && !opts.demo,
 	}
 	model, err := studio.Open(ctx, openOpts)
 	if err != nil {
@@ -271,7 +273,7 @@ func pickProjectFolder() (string, error) {
 // answers. It returns the link and, when the window stays without a daemon, the
 // reason the Services page and the wizard show. A headless render never starts
 // a daemon, and an explicit -socket names the only daemon a window may use.
-func prepareDaemon(opts options, dataDir string) (*daemonlink.Link, string) {
+func prepareDaemon(opts options, starter *daemonStarter) (*daemonlink.Link, string) {
 	if opts.demo {
 		return nil, "demo mode requested"
 	}
@@ -286,7 +288,9 @@ func prepareDaemon(opts options, dataDir string) (*daemonlink.Link, string) {
 	if findHoneycombd() == "" {
 		return nil, "honeycombd was not found beside Studio, in " + envDaemonBin + " or on PATH"
 	}
-	link, err := startDaemonAndWait(context.Background(), dataDir)
+	ctx, cancel := context.WithTimeout(context.Background(), daemonHeadStart)
+	defer cancel()
+	link, err := starter.connect(ctx)
 	if err != nil {
 		return nil, err.Error()
 	}

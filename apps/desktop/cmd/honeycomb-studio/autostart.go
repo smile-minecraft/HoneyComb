@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
@@ -29,12 +30,15 @@ const helperDir = "bin"
 // daemonLogName is the file an auto-started honeycombd appends its output to.
 const daemonLogName = "honeycombd.log"
 
-// The timing the daemon start uses: a honeycombd that is going to answer does
-// so within a few seconds, and the health probe repeats until then.
 const (
-	daemonStartTimeout = 5 * time.Second
+	// daemonHeadStart is how long the window waits for the daemon before it
+	// opens, so that it usually opens with its content.
+	daemonHeadStart = 1500 * time.Millisecond
+	// daemonRestartPeriod is how long a daemon that ends at once is started
+	// again.
+	daemonRestartPeriod = 5 * time.Second
+	// daemonPollInterval is the pause between two looks for a daemon.
 	daemonPollInterval = 100 * time.Millisecond
-	daemonProbeTimeout = 400 * time.Millisecond
 )
 
 // resolveDataDir returns the data directory honeycombd reads and writes: the
@@ -154,44 +158,56 @@ func startDaemon(binary, dataDir string) (<-chan struct{}, error) {
 	return ended, nil
 }
 
-// startDaemonAndWait starts honeycombd and waits for its health probe, so a
-// window opened without a daemon can connect as soon as one answers. A daemon
-// that gives up right away is started again: the one before it may still hold
-// the data directory on its way out.
-func startDaemonAndWait(ctx context.Context, dataDir string) (*daemonlink.Link, error) {
-	if link, _ := discoverDaemon(options{dataDir: dataDir}); link != nil {
-		return link, nil
-	}
-	binary := findHoneycombd()
-	if binary == "" {
-		return nil, fmt.Errorf("no honeycombd executable found beside Studio, in %s or on PATH", envDaemonBin)
-	}
-	ctx, cancel := context.WithTimeout(ctx, daemonStartTimeout)
-	defer cancel()
-	ended, err := startDaemon(binary, dataDir)
-	if err != nil {
-		return nil, err
-	}
-	lastReason := "honeycombd did not answer its health probe"
+// daemonStarter brings the daemon of a data directory up. It remembers the one
+// it started, so that asking again waits for that one.
+type daemonStarter struct {
+	dataDir string
+	// mu lets one attempt run at a time and guards the fields below.
+	mu sync.Mutex
+	// ended closes when the started daemon ends; nil before the first start.
+	ended <-chan struct{}
+}
+
+// connect returns a link to the daemon, starting one when none answers, and
+// waits for it until ctx is done. A daemon that gives up right away is started
+// again for a while: the one before it may still hold the data directory on its
+// way out.
+func (d *daemonStarter) connect(ctx context.Context) (*daemonlink.Link, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	began := time.Now()
 	for {
-		link, reason := discoverDaemon(options{dataDir: dataDir})
+		link, reason := discoverDaemon(options{dataDir: d.dataDir})
 		if link != nil {
 			return link, nil
 		}
-		if reason != "" {
-			lastReason = reason
+		switch {
+		case d.ended == nil || (isClosed(d.ended) && time.Since(began) < daemonRestartPeriod):
+			binary := findHoneycombd()
+			if binary == "" {
+				return nil, fmt.Errorf("no honeycombd executable found beside Studio, in %s or on PATH", envDaemonBin)
+			}
+			ended, err := startDaemon(binary, d.dataDir)
+			if err != nil {
+				return nil, err
+			}
+			d.ended = ended
+		case isClosed(d.ended):
+			return nil, fmt.Errorf("honeycombd ended right after it started. Its log is %s", daemonLogPath(d.dataDir))
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("honeycombd did not start within %s: %s. Its log is %s", daemonStartTimeout, lastReason, daemonLogPath(dataDir))
+			return nil, fmt.Errorf("honeycombd does not answer yet: %s. Its log is %s", reason, daemonLogPath(d.dataDir))
 		case <-time.After(daemonPollInterval):
 		}
-		select {
-		case <-ended:
-			if ended, err = startDaemon(binary, dataDir); err != nil {
-				return nil, err
-			}
-		default:
-		}
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }

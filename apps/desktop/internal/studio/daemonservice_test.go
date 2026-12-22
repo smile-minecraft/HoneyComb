@@ -11,6 +11,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
 )
 
 // standaloneWindow opens the clean workspace Studio shows when honeycombd is
@@ -121,4 +122,68 @@ func TestRetryDaemonReportsAFailedStart(t *testing.T) {
 	if got := model.Mode(); got != ModeStandalone {
 		t.Errorf("mode after a failed start = %q, want standalone", got)
 	}
+}
+
+// TestLateDaemonJoinsTheOpenWindow opens the window before the daemon answers,
+// as the first start of an install does. The window connects by itself, does
+// not repeat old notifications, and follows what happens from then on.
+func TestLateDaemonJoinsTheOpenWindow(t *testing.T) {
+	_, link, project, session, _ := startSeededDaemon(t, false)
+	push := func(title string) {
+		t.Helper()
+		if err := link.Call(daemontest.Context(t), daemonlink.MethodNotificationsPush,
+			map[string]any{"title": title, "sessionId": session.ID}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push("Old news")
+	before, err := link.Load(daemontest.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := int64(before.Badge.TotalUnread)
+	ready := make(chan struct{})
+	model, err := Open(context.Background(), Options{
+		Platform: app.PlatformMacOS, Standalone: true, DataDir: t.TempDir(), KeepStarting: true,
+		StartDaemon: func(ctx context.Context) (*daemonlink.Link, error) {
+			select {
+			case <-ready:
+				return link, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(model.Close)
+	desktop := &desktopRecorder{}
+	model.OnAttention(desktop.host())
+	tt := ui.NewTesterWith(model.View, DefaultWindowWidth, DefaultWindowHeight, ui.TesterOptions{Dark: true})
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.ServiceState() == serviceStarting }, "the window starts the daemon")
+
+	close(ready)
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Mode() == ModeLive }, "the window connects")
+	if len(desktop.alerts) != 0 || desktop.badge != unread {
+		t.Errorf("%d alerts and a badge of %d for old notifications, want 0 and %d", len(desktop.alerts), desktop.badge, unread)
+	}
+	push("New")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(desktop.alerts) == 1 }, "the new notification reaches the desktop")
+	if got := desktop.alerts[0].Title; got != "New" {
+		t.Errorf("alert %q, want New", got)
+	}
+	if err := link.Call(daemontest.Context(t), daemonlink.MethodSessionCreate,
+		map[string]any{"projectId": project.ID, "title": "Created later"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		for _, s := range model.Snapshot().Sessions {
+			if s.Title == "Created later" {
+				return true
+			}
+		}
+		return false
+	}, "the conversation created later shows up")
 }
