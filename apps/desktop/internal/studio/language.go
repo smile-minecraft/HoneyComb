@@ -22,9 +22,9 @@ import (
 //     Blood has no /* */ comment, and a script may open with a #! line.
 //   - A string's escapes are \" \' \\ \n \r \t \0 \xNN and \u{...}, $$ is a
 //     dollar sign, and $name and ${expr} are interpolations.
-//   - r\"...\" and r#\"...\"# are raw strings, crossing lines, holding neither
-//     escapes nor interpolations; b\"...\" and c\"...\" are byte and C strings;
-//     \"\"\" opens a block string and \"\"\" closes it; 'a' is a character.
+//   - r"..." and r#"..."# are raw strings, crossing lines, holding neither
+//     escapes nor interpolations; b"..." and c"..." are byte and C strings;
+//     """ opens a block string and """ closes it; 'a' is a character.
 //   - The keywords are pub namespace struct enum const test prop trait impl
 //     type service shareable extern default layer bundle linear dyn requires
 //     ensures needs fails where let mut move view is in from catch provide

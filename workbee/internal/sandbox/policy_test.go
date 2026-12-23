@@ -385,7 +385,10 @@ func TestCheckCommandReadOnly(t *testing.T) {
 		{"blood", "check", "./src/main.blood"},
 		{"blood", "test"},
 		{"blood", "test", "./tests"},
-		{"blood", "fmt", "--check"},
+		{"blood", "test", "-k", "garden", "--release"},
+		{"blood", "lint"},
+		{"blood", "map", "--sig"},
+		{"blood", "show", "Garden"},
 		{"blood", "--version"},
 		{"npm", "test"},
 		{"npm", "run", "lint"},
@@ -452,7 +455,9 @@ func TestCheckCommandReadOnly(t *testing.T) {
 		{"blood publish", []string{"blood", "publish"}, ErrReadOnly},
 		{"blood build", []string{"blood", "build"}, ErrReadOnly},
 		{"blood run", []string{"blood", "run", "main.blood"}, ErrReadOnly},
-		{"blood fmt write", []string{"blood", "fmt"}, ErrReadOnly},
+		{"blood lint fix", []string{"blood", "lint", "--fix"}, ErrReadOnly},
+		{"blood test snapshots", []string{"blood", "test", "--update"}, ErrReadOnly},
+		{"blood trace file", []string{"blood", "check", "--self-profile-trace=out.json"}, ErrReadOnly},
 		{"blood leading flag", []string{"blood", "-x"}, ErrReadOnly},
 		{"npm install", []string{"npm", "install"}, ErrReadOnly},
 		{"npm run build", []string{"npm", "run", "build"}, ErrReadOnly},
@@ -540,7 +545,7 @@ func TestCheckCommandBloodPresets(t *testing.T) {
 		Role:           RoleWorker,
 		WorktreeRoot:   t.TempDir(),
 		ScopePaths:     []string{"**"},
-		AllowedPresets: []string{"blood check", "blood test", "blood fmt"},
+		AllowedPresets: []string{"blood check", "blood test", "blood lint"},
 	}
 
 	allowed := [][]string{
@@ -548,7 +553,7 @@ func TestCheckCommandBloodPresets(t *testing.T) {
 		{"blood", "check", "./src"},
 		{"blood", "test"},
 		{"blood", "test", "./tests"},
-		{"blood", "fmt"},
+		{"blood", "lint"},
 	}
 	for _, args := range allowed {
 		if err := policy.CheckCommand(args); err != nil {

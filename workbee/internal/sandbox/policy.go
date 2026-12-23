@@ -1024,35 +1024,30 @@ func checkReadOnlyCargo(args []string) error {
 	}
 }
 
-// checkReadOnlyBlood covers what a Blood project is verified with: its type
-// check, its tests and a format check. Installing, updating, publishing and
-// every other subcommand write or run what the worktree should not. A bare
-// blood fmt rewrites files, so only blood fmt --check is read-only here, as
-// cargo fmt is.
+// checkReadOnlyBlood covers what a Blood project is read and verified with: the
+// type check, the tests, the lints, and the map and source of its symbols. A
+// flag that rewrites files, updates snapshots or writes a trace is refused, and
+// so is every other verb.
 func checkReadOnlyBlood(args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	sub := args[0]
-	if sub == "--version" || sub == "-V" || sub == "--help" || sub == "-h" {
+	verb := args[0]
+	switch verb {
+	case "--version", "-V", "--help", "-h":
 		return nil
-	}
-	if strings.HasPrefix(sub, "-") {
-		return readOnlySubcommandError("blood " + sub)
-	}
-	switch sub {
-	case "check", "test":
-		return nil
-	case "fmt":
-		for _, arg := range args[1:] {
-			if arg == "--check" {
-				return nil
-			}
-		}
-		return readOnlySubcommandError("blood fmt without --check")
+	case "check", "test", "lint", "map", "show", "guide":
 	default:
-		return readOnlySubcommandError("blood " + sub)
+		return readOnlySubcommandError("blood " + verb)
 	}
+	for _, arg := range args[1:] {
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "--fix", "--update", "--self-profile-trace":
+			return readOnlySubcommandError("blood " + verb + " " + flag)
+		}
+	}
+	return nil
 }
 
 func checkReadOnlyJS(program string, args []string) error {
