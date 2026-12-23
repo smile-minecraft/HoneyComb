@@ -32,6 +32,13 @@ func newSessionDialogs() sessionDialogs {
 func (m *Model) sessionMenu(id string) func(*ui.Menu) {
 	return func(menu *ui.Menu) {
 		menu.Item("Rename...").OnClick(func() { m.askSessionTitle(id) })
+		if row, ok := m.dispatcher(id); ok {
+			label := "Hide Dispatched Sessions"
+			if row.Dispatched.Folded {
+				label = "Show Dispatched Sessions"
+			}
+			menu.Item(label).OnClick(func() { m.foldDispatched(id, !row.Dispatched.Folded) })
+		}
 		menu.Separator()
 		menu.Item("Delete...").Danger().OnClick(func() { m.askDeleteSession(id) })
 	}
@@ -84,7 +91,13 @@ func (m *Model) sessionDialogsView() {
 	ui.AlertDialog(m.sessions.asking, func() string {
 		session, _ := m.sessionByID(m.sessions.deleting.Get())
 		return "Delete \"" + session.Title + "\"?"
-	}, "Its messages are removed and its agent stops. The files of the project stay as they are.",
+	}, func() string {
+		text := "Its messages are removed and its agent stops. The files of the project stay as they are."
+		if kept := m.dispatchedStay(m.sessions.deleting.Get()); kept != "" {
+			text += " " + kept
+		}
+		return text
+	},
 		ui.AlertButton{Label: "Cancel"},
 		ui.AlertButton{Label: "Delete", Destructive: true, OnClick: func() { m.deleteSession(m.sessions.deleting.Peek()) }})
 	m.worktreeDeleteDialogView()

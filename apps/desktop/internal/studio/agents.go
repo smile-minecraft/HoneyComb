@@ -132,6 +132,10 @@ func (m *Model) nextAgent() daemonlink.ACPAgent {
 	}
 	var last daemonlink.Session
 	for _, session := range m.Snapshot().Sessions {
+		if session.ParentID != "" {
+			// An agent picked the agent of this one, not the user.
+			continue
+		}
 		if _, ok := find(session.Agent); ok && session.CreatedAt.After(last.CreatedAt) {
 			last = session
 		}
