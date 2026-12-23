@@ -234,6 +234,7 @@ func TestLongListsShowSummaryAndExpand(t *testing.T) {
 		if tt.HasText("Notice 01") {
 			t.Error("Notice 01 should be hidden before clicking Show more")
 		}
+		reveal(t, tt, "Notifications list", "Show more notifications")
 		press(t, tt, "Show more notifications")
 		if !tt.HasText("Notice 01") {
 			t.Error("Notice 01 was not shown after clicking Show more")

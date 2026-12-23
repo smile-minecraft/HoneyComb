@@ -19,9 +19,9 @@ func reason(err error) string {
 	case errors.As(err, &refusal):
 		return refusal.Error()
 	case errors.Is(err, context.DeadlineExceeded):
-		return "honeycombd took too long to answer. Try again."
+		return "The background service took too long to answer. Try again."
 	case errors.Is(err, daemonlink.ErrUnavailable):
-		return "honeycombd does not answer. Open Settings, then Services, to check it."
+		return "The background service does not answer. Open Settings, then General, to check it."
 	}
 	return strings.TrimPrefix(err.Error(), "daemonlink: ")
 }

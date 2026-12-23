@@ -204,7 +204,7 @@ func (m *Model) notificationsView() {
 					})
 				}).Label("Close notifications")
 			})
-			ui.ScrollView().Style(s.MinHeight(0)).Children(func() {
+			ui.ScrollView().Label("Notifications list").Style(s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					items := m.read().Notifications().Items()
 					if len(items) == 0 {

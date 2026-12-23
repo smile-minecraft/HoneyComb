@@ -119,7 +119,7 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Models & Keys settings page")
 	press(t, tt, "Discover the models of every plan")
-	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
+	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Fatalf("discover notice = %q, want the not connected explanation", got)
 	}
 	if got := model.registry.models.Peek(); len(got) != 0 {
@@ -127,7 +127,7 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	}
 	reveal(t, tt, "Settings body", "Save the subscription")
 	press(t, tt, "Save the subscription")
-	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
+	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Errorf("save notice = %q, want the not connected explanation", got)
 	}
 }
@@ -143,7 +143,7 @@ func TestAgentPanelReportsAMissingDaemon(t *testing.T) {
 	}
 	reveal(t, tt, "Settings body", "Search the agent registry")
 	press(t, tt, "Search the agent registry")
-	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
+	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Fatalf("search notice = %q, want the not connected explanation", got)
 	}
 	reveal(t, tt, "Settings body", "Register custom agent")
@@ -294,7 +294,7 @@ func TestAPIKeyPanelReportsAMissingDaemon(t *testing.T) {
 	press(t, tt, "Open the Models & Keys settings page")
 	reveal(t, tt, "Settings body", "Save the API key")
 	press(t, tt, "Save the API key")
-	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
+	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
 		t.Fatalf("save notice = %q, want the not connected explanation", got)
 	}
 }
