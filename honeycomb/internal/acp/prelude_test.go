@@ -64,7 +64,7 @@ func TestTheStartupChatterOfAnAgentNeverBecomesTheAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prompt() error: %v", err)
 	}
-	if got := turnText(collector, result.TurnID); got != "done: hello" {
+	if got := waitForTurnText(t, collector, result.TurnID); got != "done: hello" {
 		t.Fatalf("turn text = %q, want the answer alone %q", got, "done: hello")
 	}
 	for _, event := range collector.snapshot() {
