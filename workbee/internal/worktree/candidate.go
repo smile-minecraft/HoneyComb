@@ -33,6 +33,10 @@ type candidatePlan struct {
 	Stage stagePlan
 	// Nested lists nested git repositories found in the worktree.
 	Nested []string
+	// StagedOnly lists paths whose staged content the candidate does not carry
+	// because the worktree is back at HEAD. Staging the candidate for real would
+	// replace that content, and committing around it would publish it unseen.
+	StagedOnly []string
 }
 
 // planCandidateCommit copies the repository index into a temporary index file,
@@ -98,7 +102,31 @@ func planCandidateCommit(ctx context.Context, git GitRunner, dir string, listed 
 		return plan, err
 	}
 	plan.Changes = changes
+	plan.StagedOnly = stagedOnlyPaths(status, changes)
 	return plan, nil
+}
+
+// stagedOnlyPaths returns the paths with staged content that the candidate
+// changes leave out. It is empty when the candidate is empty, because nothing
+// is staged or committed then.
+func stagedOnlyPaths(status, candidate []FileChange) []string {
+	if len(candidate) == 0 {
+		return nil
+	}
+	carried := make(map[string]struct{}, len(candidate))
+	for _, change := range candidate {
+		carried[change.Path] = struct{}{}
+	}
+	var paths []string
+	for _, change := range status {
+		if len(change.Status) != 2 || strings.ContainsAny(change.Status[:1], " ?!U") {
+			continue
+		}
+		if _, ok := carried[change.Path]; !ok {
+			paths = append(paths, change.Path)
+		}
+	}
+	return paths
 }
 
 // isNestedRepository reports whether an untracked status entry is a nested git

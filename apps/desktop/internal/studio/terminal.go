@@ -49,6 +49,11 @@ type terminalSession struct {
 	detail   string
 	exitCode int
 
+	// gen numbers the starts of this terminal: an answer that opens a
+	// pseudo-terminal lands only when it belongs to the start the terminal is
+	// on, and a start that is no longer on screen closes what comes back.
+	gen int
+
 	// composing is the text an input method is composing at the cursor.
 	composing   string
 	composeAt   int
@@ -63,6 +68,11 @@ type terminalSession struct {
 	rev         *atomic.Uint64
 	statusRev   *ui.Signal[uint64]
 	sentResizes int
+	// key ties the terminal to the session (or folder) whose shell it runs, so
+	// switching sessions leaves the shells of the others alive.
+	termKey   string
+	sessionID string
+	root      string
 }
 
 // newTerminal builds an idle terminal over an 80 by 24 screen.
@@ -72,12 +82,83 @@ func newTerminal(m *Model) *terminalSession {
 	return t
 }
 
-// Terminal reports the deck's terminal, creating it on first use.
-func (m *Model) Terminal() *terminalSession {
-	if m.term == nil {
-		m.term = newTerminal(m)
+// terminalKey names the terminal of the open session, or of the folder when no
+// session is open.
+func (m *Model) terminalKey() string {
+	if session, ok := m.selectedSession(); ok {
+		return "session:" + session.ID
 	}
-	return m.term
+	return "dir:" + m.ws.root
+}
+
+// Terminal reports the terminal of the open session, creating it on first use.
+func (m *Model) Terminal() *terminalSession {
+	key := m.terminalKey()
+	if m.term != nil && m.term.termKey == key {
+		return m.term
+	}
+	if t := m.terms[key]; t != nil {
+		m.term = t
+		return t
+	}
+	t := newTerminal(m)
+	t.termKey = key
+	t.root = m.ws.root
+	if session, ok := m.selectedSession(); ok {
+		t.sessionID = session.ID
+	}
+	if m.terms == nil {
+		m.terms = map[string]*terminalSession{}
+	}
+	m.terms[key] = t
+	m.term = t
+	return t
+}
+
+// syncTerminal points the deck at the terminal of the open session without
+// creating one: a terminal the window opened before is shown again.
+func (m *Model) syncTerminal() {
+	if m.term != nil && m.term.termKey == m.terminalKey() {
+		return
+	}
+	m.term = m.terms[m.terminalKey()]
+}
+
+// closeAllTerminals detaches and closes every terminal of the window.
+func (m *Model) closeAllTerminals() {
+	for key, t := range m.terms {
+		t.close()
+		delete(m.terms, key)
+	}
+	m.term = nil
+}
+
+// closeTerminalForSession detaches and closes the terminal of one session.
+func (m *Model) closeTerminalForSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	key := "session:" + sessionID
+	if t := m.terms[key]; t != nil {
+		t.close()
+		delete(m.terms, key)
+		if m.term == t {
+			m.term = nil
+		}
+	}
+}
+
+// terminalsDaemonLost tells every terminal that the daemon went away.
+func (m *Model) terminalsDaemonLost() {
+	for _, t := range m.terms {
+		t.daemonLost()
+	}
+	if m.term == nil {
+		return
+	}
+	if _, ok := m.terms[m.term.termKey]; !ok {
+		m.term.daemonLost()
+	}
 }
 
 // Screen reports the terminal's screen model.
@@ -97,11 +178,13 @@ func (t *terminalSession) Composing() string {
 	return t.composing
 }
 
-// setStatus records the terminal state.
+// setStatus records the terminal state, and asks the pane to be built anew:
+// what a sign-in offers follows the state it is in.
 func (t *terminalSession) setStatus(status, detail string) {
 	t.mu.Lock()
 	t.status, t.detail = status, detail
 	t.mu.Unlock()
+	t.changed()
 }
 
 // start opens a shell on the daemon in the project root. A demo window has
@@ -116,15 +199,42 @@ func (t *terminalSession) start() {
 		t.setStatus(termUnavailable, "The native terminal runs shells through honeycombd. Start honeycombd and reopen Studio to get a live shell.")
 		return
 	}
-	t.setStatus(termConnecting, "Opening a shell through honeycombd")
 	link := m.live.link
-	root := m.ws.root
+	// The folder and the session of the shell are fixed at the start: a
+	// conversation switch while the daemon opens it must not move it.
+	root, sessionID := t.root, t.sessionID
+	if sessionID == "" && t.termKey == m.terminalKey() {
+		root = m.ws.root
+	}
+	if t.termKey == m.terminalKey() && m.ws.gone {
+		status, detail := t.Status()
+		if status != termFailed || detail != m.ws.goneReason {
+			t.setStatus(termFailed, m.ws.goneReason)
+			m.refresh()
+		}
+		return
+	}
+	if session, ok := m.selectedSession(); ok && t.termKey == "session:"+session.ID && sessionID == "" {
+		sessionID = session.ID
+	}
+	t.setStatus(termConnecting, "Opening a shell through honeycombd")
+	start := daemonlink.PTYStart{Cols: uint16(t.cols), Rows: uint16(t.rows)}
+	if sessionID != "" {
+		start.SessionID = sessionID
+	} else {
+		start.Dir = root
+	}
 	cols, rows := t.cols, t.rows
+	start.Cols, start.Rows = uint16(cols), uint16(rows)
+	gen := t.beginStart()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{Dir: root, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+		pty, session, err := link.StartPTY(ctx, start, daemonlink.PTYHandlers{
 			Output: func(data []byte) {
+				if !t.on(gen) {
+					return
+				}
 				_, _ = t.screen.Write(data)
 				t.changed()
 			},
@@ -132,23 +242,148 @@ func (t *terminalSession) start() {
 				t.changed()
 			},
 			Exit: func(code int) {
-				t.mu.Lock()
-				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("Process exited with code %d", code)
-				t.pty = nil
-				t.mu.Unlock()
-				t.changed()
+				t.end(gen, code, fmt.Sprintf("Process exited with code %d", code))
 			},
 		})
 		return func() {
 			if err != nil {
+				if !t.takes(gen) {
+					return
+				}
 				t.setStatus(termFailed, "Could not open a shell: "+err.Error())
 				m.refresh()
 				return
 			}
-			t.mu.Lock()
-			t.pty = pty
-			t.status, t.detail = termRunning, "Shell "+session.ID+" in "+displayRoot(root)
-			t.mu.Unlock()
+			if !t.adopt(pty, gen, "Shell "+session.ID+" in "+displayRoot(root)) {
+				// The terminal was closed, started again, or its shell ended
+				// before this answer landed: nothing on screen holds the
+				// shell, so the daemon must not keep it either.
+				_ = pty.Close()
+				return
+			}
+			m.refresh()
+		}
+	})
+}
+
+// beginStart takes the number of one start of the terminal, which the answer
+// of the daemon is matched against when it lands.
+func (t *terminalSession) beginStart() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gen++
+	t.exitCode = 0
+	return t.gen
+}
+
+// takes reports whether the answer of the start numbered gen may still land:
+// a terminal that was closed or started again, or whose process already
+// ended, takes no answer.
+func (t *terminalSession) takes(gen int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return gen == t.gen && t.status != termExited
+}
+
+// adopt gives the terminal the pseudo-terminal the daemon just opened. It
+// reports false, for the caller to close pty, when the answer does not belong
+// to the start the terminal is on.
+func (t *terminalSession) adopt(pty *daemonlink.PTY, gen int, detail string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if gen != t.gen || t.status == termExited {
+		return false
+	}
+	t.pty = pty
+	t.status, t.detail = termRunning, detail
+	return true
+}
+
+// on reports whether the terminal is still on the start numbered gen, so what
+// the process of an earlier start has yet to say never reaches the screen of
+// the one that replaced it.
+func (t *terminalSession) on(gen int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return gen == t.gen
+}
+
+// end records that the process of the start numbered gen ended with code. It
+// reports false, and changes nothing, when the terminal moved on from it.
+func (t *terminalSession) end(gen, code int, detail string) bool {
+	t.mu.Lock()
+	if gen != t.gen {
+		t.mu.Unlock()
+		return false
+	}
+	t.status, t.exitCode, t.detail = termExited, code, detail
+	t.pty = nil
+	t.mu.Unlock()
+	t.changed()
+	return true
+}
+
+// startAccount opens the sign-in of one added account in place of a shell:
+// the daemon runs the command of the agent in the settings folder of the
+// account and puts the variable of the account in its environment, so the
+// credentials stay with the agent and never pass through HoneyComb. ended is
+// called with the code the sign-in ended with, whichever way it ends.
+func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
+	status, _ := t.Status()
+	if status == termConnecting || status == termRunning {
+		return
+	}
+	m := t.m
+	if m.mode != ModeLive || m.live.link == nil {
+		t.setStatus(termUnavailable, "The sign-in runs through honeycombd. Start honeycombd and reopen Studio to sign an account in.")
+		return
+	}
+	t.setStatus(termConnecting, "Opening the sign-in through honeycombd")
+	link := m.live.link
+	cols, rows := t.cols, t.rows
+	gen := t.beginStart()
+	// A sign-in that starts again shows its own output, not the one of the
+	// attempt before it.
+	t.mu.Lock()
+	t.scroll = 0
+	t.mu.Unlock()
+	_, _ = t.screen.Write([]byte("[2J[H"))
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{AccountID: accountID, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+			Output: func(data []byte) {
+				if !t.on(gen) {
+					return
+				}
+				_, _ = t.screen.Write(data)
+				t.changed()
+			},
+			Title: func(_ string) {
+				t.changed()
+			},
+			Exit: func(code int) {
+				if t.end(gen, code, fmt.Sprintf("The sign-in ended with code %d", code)) && ended != nil {
+					ended(code)
+				}
+			},
+		})
+		return func() {
+			if err != nil {
+				if !t.takes(gen) {
+					return
+				}
+				t.setStatus(termFailed, "Could not open the sign-in: "+err.Error())
+				m.refresh()
+				return
+			}
+			if !t.adopt(pty, gen, "Sign-in "+session.ID) {
+				// The terminal was closed or started again, or the sign-in
+				// ended, before this answer landed: nothing on screen holds
+				// it, so the daemon must not keep it either.
+				_ = pty.Close()
+				return
+			}
 			m.refresh()
 		}
 	})
@@ -201,9 +436,12 @@ func (t *terminalSession) daemonLost() {
 	t.changed()
 }
 
-// close detaches from the shell.
+// close detaches from the shell, and takes the number of the start it is on
+// with it, so an answer that is still on its way lands nowhere and the daemon
+// is told to close that shell.
 func (t *terminalSession) close() {
 	t.mu.Lock()
+	t.gen++
 	pty := t.pty
 	t.pty = nil
 	t.mu.Unlock()
@@ -212,10 +450,16 @@ func (t *terminalSession) close() {
 	}
 }
 
-// closeTerminal detaches the deck's terminal, if one was opened.
+// closeTerminal closes every terminal the window opened, and the sign-in
+// terminal of an account, if one was open.
 func (m *Model) closeTerminal() {
-	if m.term != nil {
-		m.term.close()
+	m.closeAllTerminals()
+	if m.signIn != nil {
+		// A sign-in answer still on its way must not reopen the panel the
+		// window is closing.
+		m.accounts.signInAsked++
+		m.signIn.term.close()
+		m.signIn = nil
 	}
 }
 
@@ -492,10 +736,30 @@ func (t *terminalSession) scrollBy(lines int) {
 }
 
 // terminalPane draws the native terminal: a status bar over a focusable
-// canvas that takes typed and composed text.
+// canvas that takes typed and composed text. While the sign-in of an added
+// account runs, the panel shows that sign-in; the terminal the person uses
+// stays open and the panel shows it again once the sign-in ends.
 func (m *Model) terminalPane() {
+	if signIn := m.signIn; signIn != nil {
+		m.signInPane(signIn)
+		return
+	}
 	term := m.Terminal()
 	term.start()
+	m.terminalStatusRow(term, func() {
+		m.textButton("Restart", func() bool { return false }, func() {
+			term.close()
+			term.setStatus(termIdle, "")
+			term.start()
+			m.refresh()
+		}).Label("Restart terminal")
+	})
+	m.terminalCanvas(term)
+}
+
+// terminalStatusRow draws the status line of a terminal: what it runs, how
+// large it is, and the action beside them.
+func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Text(func() string {
 			m.rev.Get()
@@ -516,13 +780,52 @@ func (m *Model) terminalPane() {
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
 		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
-		m.textButton("Restart", func() bool { return false }, func() {
-			term.close()
-			term.setStatus(termIdle, "")
-			term.start()
-			m.refresh()
-		}).Label("Restart terminal")
+		trailing()
 	})
+}
+
+// signInPane draws the sign-in terminal of one added account: the agent and
+// the account it is for, what the person does in it, and a way to close it or
+// try it again once it failed. The terminal the person uses is untouched and
+// comes back once the sign-in ends well.
+func (m *Model) signInPane(signIn *signInSession) {
+	term := signIn.term
+	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Text(func() string {
+			m.rev.Get()
+			term.statusRev.Get()
+			label := signIn.title()
+			if status, detail := term.Status(); (status == termFailed || status == termExited) && detail != "" {
+				return label + "  " + detail
+			}
+			return label
+		}).Label("Sign-in terminal status").Style(m.metaText(), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Dynamic(func() {
+			// The sign-in may fail or end long after the pane was built, so
+			// the second try appears with the state that asks for it.
+			term.statusRev.Get()
+			if status, _ := term.Status(); status == termFailed || status == termExited {
+				m.textButton("Try again", func() bool { return false }, func() {
+					m.retrySignIn(signIn)
+				}).Label("Try the sign-in again")
+			}
+		})
+		m.textButton("Close sign-in", func() bool { return false }, func() {
+			m.closeSignIn()
+		}).Label("Close the sign-in terminal")
+	})
+	if signIn.hint != "" {
+		ui.Text(signIn.hint).Label("Sign-in instructions").Style(
+			m.metaText(), s.SingleLine(false), s.NoShrink(true), s.Padding(6, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+			s.TextColor(m.tok("textSecondary")),
+		)
+	}
+	m.terminalCanvas(term)
+}
+
+// terminalCanvas is the focusable screen of one terminal: it draws the cells
+// and takes typed and composed text.
+func (m *Model) terminalCanvas(term *terminalSession) {
 	el := ui.Box().Label("Terminal screen").Focusable().Role(ui.RoleTextField).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Cursor(s.CursorText), s.Background(m.tok("bgSurface")),
 	)

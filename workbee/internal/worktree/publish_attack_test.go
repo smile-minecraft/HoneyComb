@@ -324,10 +324,13 @@ func TestPublishAttackPublishesWhatTheWorktreeHolds(t *testing.T) {
 			t.Fatalf("status = %q, want the staged removal and the untracked leftover", status)
 		}
 
-		preview := attackPreview(t, req)
-		if !preview.Ready {
-			t.Fatalf("preview violations = %v, want the leftover file allowed", preview.Violations)
+		if preview := attackPreview(t, req); preview.Ready {
+			t.Fatalf("preview = %+v, want the staged removal reported", preview)
 		}
+		requireRefusedWithoutSideEffects(t, repo, req, CodeStagedContent)
+
+		// Once the removal is unstaged the worktree is all there is to publish.
+		mustGit(t, repo.git, repo.work, "restore", "--staged", "--", "workbee/tracked.go")
 		attackPublished(t, req)
 		requireAttackTree(t, remoteTree(t, repo, req.HeadBranch), []string{"workbee/tracked.go", "workbee/note.txt"}, nil)
 		if got := remoteBlob(t, repo, req.HeadBranch, "workbee/tracked.go"); got != "package workbee\n" {

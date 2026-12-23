@@ -152,6 +152,7 @@ type Session struct {
 	// one. Such a session works on a branch of its own, so two conversations of
 	// one project never edit the same files.
 	Worktree *SessionWorktree `json:"worktree,omitempty"`
+	ParentID string           `json:"parentId,omitempty"`
 }
 
 // SessionWorktree is the working copy of one session: a worktree of its project

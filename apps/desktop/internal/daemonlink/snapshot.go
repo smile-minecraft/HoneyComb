@@ -23,6 +23,7 @@ type Snapshot struct {
 	Plugins       []Plugin
 	Theme         ThemeState
 	Agents        []ACPAgent
+	Accounts      AccountList
 	WorkBeeModel  string
 	Missing       []string
 }
@@ -67,11 +68,13 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 		{"badge", MethodBadgeState, nil, &snap.Badge},
 		{"plugins", MethodPluginContributions, nil, &snap.Plugins},
 		{"theme", MethodThemeGet, nil, &snap.Theme},
+		{"accounts", MethodAccountList, nil, &snap.Accounts},
 	} {
 		if err := optional(step.name, step.method, step.params, step.out); err != nil {
 			return snap, err
 		}
 	}
+	l.markWaiting(ctx, snap.Sessions)
 	if snap.Agents, err = l.ACPList(ctx); err != nil {
 		if !IsMethodNotFound(err) {
 			return snap, fmt.Errorf("daemonlink: load agents: %w", err)
@@ -85,6 +88,22 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 	snap.WorkBeeModel = model.Model
 	sort.SliceStable(snap.Projects, func(i, j int) bool { return snap.Projects[i].CreatedAt.Before(snap.Projects[j].CreatedAt) })
 	return snap, nil
+}
+
+// markWaiting asks the running sessions whether their agent waits for the user.
+// A session that does not answer, as one deleted a moment ago, counts as
+// working: the window is not held back over it.
+func (l *Link) markWaiting(ctx context.Context, sessions []Session) {
+	for i := range sessions {
+		if !sessions[i].Running {
+			continue
+		}
+		run, err := l.SessionRun(ctx, sessions[i].ID)
+		if IsMethodNotFound(err) {
+			return
+		}
+		sessions[i].Waiting = err == nil && run.Status == RunAwaitingPermission
+	}
 }
 
 // Messages reads the transcript of one session.

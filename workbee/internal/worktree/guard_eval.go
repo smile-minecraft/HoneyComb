@@ -169,6 +169,18 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			Code:    CodeMergeInProgress,
 			Message: "a merge is in progress; finish or abort it with syncBase before publishing",
 		})
+	} else if conflicts, err := conflictFiles(ctx, git, dir); err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+	} else {
+		// A stopped cherry-pick, revert or stash pop leaves conflicts without a
+		// merge, and staging such a file would publish its conflict markers.
+		for _, path := range conflicts {
+			report.Violations = append(report.Violations, GuardViolation{
+				Code:    CodeMergeInProgress,
+				Path:    path,
+				Message: fmt.Sprintf("%q still has unresolved conflicts from a cherry-pick, revert or stash; resolve them and run git add on it before publishing", path),
+			})
+		}
 	}
 	// One base commit tree decides newness for worktree, ahead and explicitly
 	// listed paths, and the artifact checks reuse it for tracked directories.
@@ -202,12 +214,13 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	// worktree content is back at HEAD, never appears in a result.
 	//
 	// Staging writes every file into the object store, so untracked files that
-	// are refused by name, size or number stop the request before that: a
-	// forgotten dependency folder is reported, not copied into the repository.
+	// are refused by name, scope, size or number stop the request before that: a
+	// forgotten dependency folder or secret file is reported, not copied into the
+	// repository.
 	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
 	scopes := normalizeScopePaths(req.ScopePaths)
 	allowed, allowViolations := resolveAllowFiles(dir, req.AllowFiles, scopes)
-	untracked, err := refusedUntracked(ctx, git, dir, checker, allowed, basePaths)
+	untracked, err := refusedUntracked(ctx, git, dir, checker, scopes, allowed, basePaths)
 	if err != nil {
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
@@ -226,6 +239,13 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			Code:    CodeNestedRepository,
 			Path:    path,
 			Message: fmt.Sprintf("%q is a nested git repository inside the worktree; remove it, add it to .gitignore, or register it as a submodule before publishing", path),
+		})
+	}
+	for _, path := range plan.StagedOnly {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeStagedContent,
+			Path:    path,
+			Message: fmt.Sprintf("%q has a staged change that the worktree no longer shows, and publishing would drop it; make the same change in the worktree or unstage it with git restore --staged before publishing", path),
 		})
 	}
 	report.Working = plan.Changes
@@ -293,10 +313,11 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 }
 
 // refusedUntracked returns the untracked files, and every other worktree change
-// beside them, when at least one untracked file is refused by the artifact
-// checks or there are more of them than one change may add. It returns nothing
-// when the files may be staged to find out what a commit would carry.
-func refusedUntracked(ctx context.Context, git GitRunner, dir string, checker *artifactChecker, allowed map[string]string, basePaths map[string]struct{}) ([]FileChange, error) {
+// beside them, when at least one untracked file is forbidden, outside the scope
+// or refused by the artifact checks, or there are more of them than one change
+// may add. It returns nothing when the files may be staged to find out what a
+// commit would carry.
+func refusedUntracked(ctx context.Context, git GitRunner, dir string, checker *artifactChecker, scopes []string, allowed map[string]string, basePaths map[string]struct{}) ([]FileChange, error) {
 	if dir == "" {
 		return nil, nil
 	}
@@ -312,6 +333,10 @@ func refusedUntracked(ctx context.Context, git GitRunner, dir string, checker *a
 			continue
 		}
 		count++
+		if forbiddenPathReason(change.Path) != "" || !pathInScope(dir, scopes, change.Path) {
+			refused = true
+			continue
+		}
 		if _, ok := allowed[normalizePath(change.Path)]; !ok && len(checker.check(change)) > 0 {
 			refused = true
 		}

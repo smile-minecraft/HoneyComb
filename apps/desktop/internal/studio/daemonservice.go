@@ -157,6 +157,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 	if m.Mode() == ModeLive && m.live.link != nil {
 		return nil
 	}
+	gen := m.beginAccountsRead()
 	snap, err := link.Load(ctx)
 	if err != nil {
 		return err
@@ -176,7 +177,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 	// The demo finding explains the demo board the window leaves behind: the
 	// live window speaks of what its daemon publishes.
 	m.withdrawIntellectDemo()
-	if err := m.applySnapshot(snap); err != nil {
+	if err := m.applySnapshotAt(snap, gen); err != nil {
 		return err
 	}
 	if m.shell.Sidebar().SelectedID() == "" && len(snap.Projects) > 0 {

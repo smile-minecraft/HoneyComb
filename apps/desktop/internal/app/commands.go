@@ -72,6 +72,42 @@ func (p *Palette) Register(command Command) error {
 	return nil
 }
 
+// Sync makes commands the only ones whose id starts with prefix, as when the
+// sessions they open changed: one that is gone leaves, one that is there keeps
+// its place, and new ones come last.
+func (p *Palette) Sync(prefix string, commands []Command) error {
+	next := NewPalette()
+	fresh := make(map[string]Command, len(commands))
+	for _, command := range commands {
+		if !strings.HasPrefix(command.ID, prefix) {
+			return fmt.Errorf("%w: id=%q is not one of %q", ErrInvalidCommand, command.ID, prefix)
+		}
+		fresh[command.ID] = command
+	}
+	for _, command := range p.commands {
+		if strings.HasPrefix(command.ID, prefix) {
+			replacement, ok := fresh[command.ID]
+			if !ok {
+				continue
+			}
+			command = replacement
+		}
+		if err := next.Register(command); err != nil {
+			return err
+		}
+	}
+	for _, command := range commands {
+		if _, there := next.ids[command.ID]; there {
+			continue
+		}
+		if err := next.Register(command); err != nil {
+			return err
+		}
+	}
+	*p = *next
+	return nil
+}
+
 // Len returns the number of indexed commands.
 func (p *Palette) Len() int { return len(p.commands) }
 

@@ -268,6 +268,34 @@ func TestPTYRoundTripOnTheRealDaemon(t *testing.T) {
 	}
 }
 
+// TestClosingATerminalEndsItsProcess proves a closed terminal leaves nothing
+// running on the daemon, which keeps every terminal nobody is attached to.
+func TestClosingATerminalEndsItsProcess(t *testing.T) {
+	daemon := daemontest.Start(t)
+	link := dial(t, daemon.Socket)
+	command, args := ptyShell(t)
+	pty, session, err := link.StartPTY(daemontest.Context(t), daemonlink.PTYStart{Command: command, Args: args, Dir: t.TempDir(), Cols: 80, Rows: 24}, daemonlink.PTYHandlers{})
+	if err != nil {
+		t.Fatalf("StartPTY: %v", err)
+	}
+	if again, err := link.AttachPTY(session.ID, daemonlink.PTYHandlers{}); err != nil {
+		t.Fatalf("the running terminal cannot be attached to: %v", err)
+	} else {
+		defer again.Close()
+	}
+	if err := pty.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer closeCancel()
+	if !link.WaitPTYCloses(closeCtx) {
+		t.Fatal("the daemon was not told to end the terminal inside the wait")
+	}
+	if _, err := link.AttachPTY(session.ID, daemonlink.PTYHandlers{}); err == nil {
+		t.Error("the daemon still runs the terminal after it was closed")
+	}
+}
+
 // TestPTYProtocolAgainstAFakeGateway pins the wire format: binary input,
 // text resize frames, binary output, and the exit control frame.
 func TestPTYProtocolAgainstAFakeGateway(t *testing.T) {
