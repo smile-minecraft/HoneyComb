@@ -21,7 +21,7 @@ const sidebarInset = 16
 // agent sessions in project mode, or the bot list in bot mode.
 func (m *Model) sidebarView() {
 	ui.Column().Label("Sidebar").Hidden(func() bool { return !m.read().SidebarVisible() }).Style(
-		s.Width(func() s.Length { return s.Px(float32(m.read().Sidebar().Width())) }),
+		s.Width(func() s.Length { return s.Px(float32(m.read().Layout().SidebarWidth)) }),
 		s.Height(s.Fill), s.NoShrink(true), s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }

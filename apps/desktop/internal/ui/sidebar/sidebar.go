@@ -13,6 +13,7 @@ package sidebar
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,8 +24,15 @@ import (
 
 // Sidebar geometry in density-independent pixels.
 const (
-	// Width is the expanded sidebar width.
-	Width = 248
+	// MinWidth is the narrowest width the expanded sidebar may be resized to.
+	MinWidth = 180
+	// DefaultWidth is the default expanded sidebar width.
+	DefaultWidth = 248
+	// MaxWidth is the widest width the expanded sidebar may be resized to.
+	MaxWidth = 420
+	// Width is the default expanded sidebar width, kept for backwards
+	// compatibility with callers that read the unresized constant.
+	Width = DefaultWidth
 	// CollapsedWidth is the width of the collapsed sidebar.
 	CollapsedWidth = 0
 	// RowHeight is the height of one channel, session, or bot row.
@@ -37,6 +45,20 @@ const (
 	// render with a trailing plus sign.
 	BadgeCap = 99
 )
+
+// ClampWidth limits width to the resizable sidebar range.
+func ClampWidth(width float64) float64 {
+	if math.IsNaN(width) || math.IsInf(width, 0) {
+		return DefaultWidth
+	}
+	if width < MinWidth {
+		return MinWidth
+	}
+	if width > MaxWidth {
+		return MaxWidth
+	}
+	return width
+}
 
 // Semantic theme token keys referenced by the sidebar. Every key matches a
 // pkg/protocol ThemePalette JSON field name.

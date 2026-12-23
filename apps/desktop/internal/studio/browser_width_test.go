@@ -40,8 +40,8 @@ func TestBrowserWidthsAreThoseOfRealDevices(t *testing.T) {
 	model.browserSubmit("example.com")
 	host.finish()
 	frames(tt)
-	if got := model.shell.Deck().Width(); got != app.DeckMinWidth {
-		t.Fatalf("deck width = %d, want the narrowest, %d", got, app.DeckMinWidth)
+	if got := model.shell.Deck().Width(); got != app.DeckDefaultWidth {
+		t.Fatalf("deck width = %d, want the default, %d", got, app.DeckDefaultWidth)
 	}
 
 	click(t, tt, "Width: mobile")

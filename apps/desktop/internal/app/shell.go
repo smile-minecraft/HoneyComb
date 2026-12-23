@@ -229,6 +229,7 @@ func (s *Shell) buildPanes(opts Options) error {
 		return fmt.Errorf("app: build sidebar: %w", err)
 	}
 	s.sidebar = sidebarController
+	s.sidebar.SetWidth(float64(clampSidebarWidth(s.cfg.Layout.SidebarWidth)))
 
 	usageController, err := usage.NewController(usage.Config{
 		Scripts:       opts.Scripts,
@@ -376,6 +377,24 @@ func (s *Shell) Layout() Layout {
 		sidebarWidth = 0
 	}
 	deckWidth := s.openDeckWidth()
+	if sidebarWidth > 0 && deckWidth > 0 {
+		// Keep StageMinWidth readable when both side panes are open.
+		maxPanes := width - RailWidth - StageMinWidth
+		if overflow := sidebarWidth + deckWidth - maxPanes; overflow > 0 {
+			deckShrink := min(overflow, max(0, deckWidth-DeckMinWidth))
+			deckWidth -= deckShrink
+			overflow -= deckShrink
+			if overflow > 0 {
+				sidebarShrink := min(overflow, max(0, sidebarWidth-SidebarMinWidth))
+				sidebarWidth -= sidebarShrink
+			}
+		}
+	} else if sidebarWidth > 0 {
+		maxSidebar := width - RailWidth - StageMinWidth
+		if maxSidebar >= SidebarMinWidth && sidebarWidth > maxSidebar {
+			sidebarWidth = maxSidebar
+		}
+	}
 	stageWidth := width - RailWidth - sidebarWidth - deckWidth
 	if stageWidth < 0 {
 		stageWidth = 0
@@ -411,9 +430,11 @@ func (s *Shell) SidebarVisible() bool {
 	if s.sidebar.Collapsed() {
 		return false
 	}
-	deckWidth := s.openDeckWidth()
+	if s.deck.Collapsed() {
+		return true
+	}
 	width, _ := s.contentSize()
-	return deckWidth == 0 || width-RailWidth-s.sidebar.Width()-deckWidth >= StageMinWidth
+	return width-RailWidth-SidebarMinWidth-DeckMinWidth >= StageMinWidth
 }
 
 // Bounds resolves the rectangle of every pane.
@@ -476,15 +497,52 @@ func (s *Shell) ToggleDeck() (bool, error) {
 	return collapsed, nil
 }
 
-// SetDeckWidth resizes the deck inside its 420 px to 560 px range and persists
+// SetSidebarWidth resizes the sidebar inside its 180 px to 420 px range and
+// persists the new width.
+func (s *Shell) SetSidebarWidth(width int) (int, error) {
+	applied := s.SetSidebarWidthLive(width)
+	if err := s.persist(); err != nil {
+		return applied, err
+	}
+	return applied, nil
+}
+
+// SetSidebarWidthLive resizes the sidebar in memory without writing the config
+// file, used during live pointer drags before CommitLayout persists on release.
+func (s *Shell) SetSidebarWidthLive(width int) int {
+	applied := int(math.Round(s.sidebar.SetWidth(float64(width))))
+	s.stage.SetBounds(s.Bounds().Stage)
+	return applied
+}
+
+// DragSidebarDivider applies a divider drag of delta pixels to the sidebar and
+// returns the clamped width the drag produced.
+func (s *Shell) DragSidebarDivider(delta int) (int, error) {
+	return s.SetSidebarWidth(int(math.Round(s.sidebar.ExpandedWidth())) + delta)
+}
+
+// SetDeckWidth resizes the deck inside its 320 px to 720 px range and persists
 // the new width.
 func (s *Shell) SetDeckWidth(width int) (int, error) {
-	s.deck.SetWidth(width)
-	s.stage.SetBounds(s.Bounds().Stage)
+	applied := s.SetDeckWidthLive(width)
 	if err := s.persist(); err != nil {
-		return s.deck.Width(), err
+		return applied, err
 	}
-	return s.deck.Width(), nil
+	return applied, nil
+}
+
+// SetDeckWidthLive resizes the deck in memory without writing the config file,
+// used during live pointer drags before CommitLayout persists on release.
+func (s *Shell) SetDeckWidthLive(width int) int {
+	applied := s.deck.SetWidth(width)
+	s.stage.SetBounds(s.Bounds().Stage)
+	return applied
+}
+
+// CommitLayout persists the current pane geometry after a live resize finishes.
+func (s *Shell) CommitLayout() error {
+	s.stage.SetBounds(s.Bounds().Stage)
+	return s.persist()
 }
 
 // DragDivider applies a divider drag of delta pixels to the deck and returns
@@ -509,6 +567,7 @@ func (s *Shell) ResizeWindow(width, height float64) error {
 
 // persist writes the live layout and settings back to the config file.
 func (s *Shell) persist() error {
+	s.cfg.Layout.SidebarWidth = int(math.Round(s.sidebar.ExpandedWidth()))
 	s.cfg.Layout.DeckWidth = s.deck.Width()
 	s.cfg.Layout.DeckCollapsed = s.deck.Collapsed()
 	s.cfg.Layout.SidebarCollapsed = s.sidebar.Collapsed()
