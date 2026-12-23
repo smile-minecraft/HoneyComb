@@ -58,8 +58,9 @@ func newDeckBuffers(demo Demo) *deckBuffers {
 
 // codeState makes a read-only editor over one file.
 func (b *deckBuffers) codeState(path string, theme *editor.Theme) *editor.State {
-	buf := editor.NewBuffer(b.text(path))
-	buf.SetLanguage(languageForPath(path))
+	text := b.text(path)
+	buf := editor.NewBuffer(text)
+	buf.SetLanguage(languageForText(path, text))
 	return &editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: path}
 }
 
