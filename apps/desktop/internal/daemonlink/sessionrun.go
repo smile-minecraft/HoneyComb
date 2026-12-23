@@ -89,9 +89,7 @@ func (l *Link) RegisterProject(ctx context.Context, name, root string) (Project,
 
 // CreateSession opens a session with one agent in a project.
 func (l *Link) CreateSession(ctx context.Context, projectID, title, agent string) (Session, error) {
-	var out Session
-	err := l.Call(ctx, MethodSessionCreate, map[string]string{"projectId": projectID, "title": title, "agent": agent}, &out)
-	return out, err
+	return l.CreateSessionWithOptions(ctx, projectID, title, agent, nil)
 }
 
 // RenameSession gives a session another title.
