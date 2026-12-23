@@ -56,6 +56,12 @@ func (m *Model) setRoot(root string) {
 	if root == m.ws.root && m.ws.root != "" {
 		return
 	}
+	// The pull request panel of the folder the window leaves stops its git and
+	// gh commands: the answers they still send belong to a project nobody
+	// shows, and the new project must not wait on them.
+	if m.ws != nil && m.ws.pr != nil {
+		m.ws.pr.stop()
+	}
 	m.ws = &workspaceState{root: root}
 	m.files.root = root
 	m.files.contents = map[string]string{}

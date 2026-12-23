@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,14 +62,27 @@ type prFlowState struct {
 	err    error
 	result workspace.PRCreateResult
 
+	// ctl ends the commands of this panel when the window leaves the project
+	// they belong to, so nothing keeps running for a folder nobody shows.
+	ctl    context.Context
+	ctlEnd context.CancelFunc
+	// runPlan is the form the create flow currently belongs to. A form the user
+	// changed after a failure starts the flow again instead of carrying the
+	// branch and the commit of the run that failed.
+	runPlan string
+
 	// The pull request the panel opened.
 	number     int
 	detail     workspace.PRDetail
 	detailBusy bool
 	detailErr  error
-	diff       []workspace.PRFileDiff
-	diffPath   string
-	diffErr    error
+	// detailGen counts the reads of this panel: an answer that belongs to an
+	// older read is dropped, so a slow read of one pull request never fills the
+	// page of another.
+	detailGen uint64
+	diff      []workspace.PRFileDiff
+	diffPath  string
+	diffErr   error
 
 	methods    workspace.PRMergeMethods
 	methodsErr error
@@ -82,7 +96,10 @@ type prFlowState struct {
 
 // newPRFlowState starts the panel with an empty form and every file chosen.
 func newPRFlowState() *prFlowState {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &prFlowState{
+		ctl:     ctx,
+		ctlEnd:  cancel,
 		title:   ui.NewSignal(""),
 		message: ui.NewSignal(""),
 		branch:  ui.NewSignal(""),
@@ -100,6 +117,15 @@ func (m *Model) prState() *prFlowState {
 		m.ws.pr = newPRFlowState()
 	}
 	return m.ws.pr
+}
+
+// stop ends the git and gh commands this panel started, so a window that leaves
+// the project stops waiting on them: the answers they still send belong to a
+// folder nobody shows.
+func (s *prFlowState) stop() {
+	if s.ctlEnd != nil {
+		s.ctlEnd()
+	}
 }
 
 // workDir is the folder the pull request flows work in. It is the project root
@@ -323,21 +349,24 @@ func (m *Model) loadPRDetail(state *prFlowState, number int) {
 	if root == "" || number <= 0 {
 		return
 	}
-	if state.detailBusy {
-		return
-	}
 	ws, shell := m.ws, m.prShell()
+	state.detailGen++
+	gen := state.detailGen
 	state.detailBusy = true
+	state.detail = workspace.PRDetail{}
 	state.detailErr = nil
-	state.diffErr = nil
+	state.diff, state.diffErr = nil, nil
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		detail, err := workspace.ViewPullRequest(ctx, shell, root, number)
 		diff, diffErr := workspace.PRDiff(ctx, shell, root, number)
 		methods, methodsErr := workspace.ReadMergeMethods(ctx, shell, root)
 		return func() {
-			if m.ws != ws {
+			// An answer of an older read, or of another pull request than the
+			// one the page shows, is dropped: the page is the pull request the
+			// user opened last, and nothing else may fill it.
+			if m.ws != ws || gen != state.detailGen || state.number != number {
 				return
 			}
 			state.detailBusy = false
@@ -348,6 +377,9 @@ func (m *Model) loadPRDetail(state *prFlowState, number int) {
 				if allowed := methods.Allowed(); len(allowed) > 0 {
 					state.method = allowed[0]
 				}
+			}
+			if !slices.ContainsFunc(diff, func(file workspace.PRFileDiff) bool { return file.Path == state.diffPath }) {
+				state.diffPath = ""
 			}
 			if state.diffPath == "" && len(diff) > 0 {
 				state.diffPath = diff[0].Path
@@ -617,6 +649,11 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	if root == "" || number <= 0 {
 		return
 	}
+	if state.number != number || state.detail.Number != number {
+		state.actionErr = fmt.Errorf("pull request #%d is no longer the one on this page, so nothing was sent; open it again", number)
+		m.refresh()
+		return
+	}
 	text := state.review.Peek()
 	switch action {
 	case workspace.ReviewComment:
@@ -637,7 +674,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	state.actionErr = nil
 	state.notice = ""
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		err := workspace.ReviewPullRequest(ctx, shell, root, number, action, text)
 		return func() {
@@ -762,6 +799,12 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	if root == "" || detail.Number <= 0 {
 		return
 	}
+	if state.number != detail.Number || state.detail.Number != detail.Number || state.detail.HeadRefOID != detail.HeadRefOID {
+		state.confirm = false
+		state.actionErr = fmt.Errorf("pull request #%d is no longer the one this page showed, so nothing was merged; reload it first", detail.Number)
+		m.refresh()
+		return
+	}
 	if err := workspace.ValidCommitSHA(detail.HeadRefOID); err != nil {
 		state.confirm = false
 		state.actionErr = fmt.Errorf("%w. Reload the pull request before merging.", err)
@@ -773,7 +816,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	state.acting = true
 	state.actionErr = nil
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		err := workspace.MergePullRequest(ctx, shell, root, number, choice, head)
 		return func() {
@@ -797,6 +840,10 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 // repository it works in.
 func (m *Model) openPRCreate(state *prFlowState) {
 	state.view = prViewCreate
+	// The form starts a flow of its own: the branch and the commit of a run
+	// that stopped before belong to the words it held, not to these.
+	state.run = workspace.PRCreateRun{}
+	state.runPlan = ""
 	state.err = nil
 	state.step = ""
 	state.notice = ""
@@ -823,7 +870,7 @@ func (m *Model) loadPRRepository(state *prFlowState) {
 	state.repoBusy = true
 	state.repoErr = nil
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		repo, err := workspace.ReadRepository(ctx, shell, root)
 		return func() {
@@ -843,6 +890,10 @@ func (m *Model) loadPRRepository(state *prFlowState) {
 func (m *Model) pullRequestCreatePane(state *prFlowState) {
 	m.prBar("Create pull request", func() {
 		state.view = prViewList
+		// The form the user leaves is done with: a next visit starts a flow of
+		// its own instead of carrying this branch and this commit.
+		state.run = workspace.PRCreateRun{}
+		state.runPlan = ""
 		state.err = nil
 		m.refresh()
 	}, "Back to the pull request list", nil)
@@ -861,7 +912,11 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 			m.prCreateBranch(state)
 			m.prSection("Base branch")
 			ui.TextInput(state.base).Label("Base branch").Placeholder(state.repo.DefaultBranch).Style(s.Width(s.Fill), s.MinWidth(0))
-			m.prHint("An empty base branch goes to the branch the repository is checked out on by default.")
+			if state.repoRead && state.repoErr == nil && !state.repo.DefaultKnown {
+				m.prHint("Name the branch the pull request goes into: the default branch of this repository could not be read.")
+			} else {
+				m.prHint("An empty base branch goes to the branch the repository is checked out on by default.")
+			}
 			m.prSection("Title")
 			ui.TextInput(state.title).Label("Pull request title").Placeholder("A short title").Style(s.Width(s.Fill), s.MinWidth(0))
 			m.prSection("Description")
@@ -967,6 +1022,9 @@ func (m *Model) prCreateBranch(state *prFlowState) {
 		}
 		ui.Text("New branch: "+name).Style(m.metaText(), s.Font("monospace"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 	})
+	if state.repoRead && state.repoErr == nil && !state.repo.DefaultKnown {
+		m.prHint("The default branch of this repository could not be read, so the flow never commits to the branch it finds: it makes a new branch.")
+	}
 }
 
 // createPullRequest runs the flow that takes the changed files to an open pull
@@ -983,6 +1041,12 @@ func (m *Model) createPullRequest(state *prFlowState) {
 		return
 	}
 	request := m.prCreateRequest(state, root)
+	if plan := prRunPlan(request); plan != state.runPlan {
+		// The form changed since the run stopped: the branch and the commit of
+		// that run answer another form, so this one starts at the beginning.
+		state.run = workspace.PRCreateRun{}
+		state.runPlan = plan
+	}
 	run := state.run.Clone()
 	ws, shell, post := m.ws, m.prShell(), m.post
 	state.busy = true
@@ -1004,7 +1068,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 		post(apply)
 	}
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), prTimeout)
+		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		result, err := workspace.CreatePullRequest(ctx, shell, request, run, report)
 		return func() {
@@ -1053,6 +1117,17 @@ func (m *Model) prCreateRequest(state *prFlowState, root string) workspace.PRCre
 		Body:    state.body.Peek(),
 		Draft:   state.draft.Peek(),
 	}
+}
+
+// prRunPlan is the form the create flow reads, as one string. A form whose
+// files, branch, base or title differ from it answers a different run.
+func prRunPlan(req workspace.PRCreateRequest) string {
+	var plan strings.Builder
+	fields := append(append([]string{}, req.Files...), req.Branch, req.Base, req.Title)
+	for _, field := range fields {
+		fmt.Fprintf(&plan, "%d:%s", len(field), field)
+	}
+	return plan.String()
 }
 
 // resetPRCreateForm clears the form after a pull request opened, and chooses

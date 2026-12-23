@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -127,10 +126,18 @@ func Scan(ctx context.Context, root string, opts ScanOptions) (Tree, error) {
 	if walkErr != nil && !errors.Is(walkErr, stop) {
 		return tree, walkErr
 	}
+	// A changed path the walk did not list is still part of the work tree: a
+	// deleted file, or a submodule git keeps as one entry. They join the list
+	// after the walk, so the files a pull request flow commits from hold them.
+	walked := make(map[string]bool, len(tree.Entries))
+	for _, entry := range tree.Entries {
+		walked[entry.Path] = true
+	}
 	for path, st := range status {
-		if st == deck.FileStatusDeleted && !skippedPath(path) {
-			tree.Entries = append(tree.Entries, deck.FileEntry{Path: path, Status: st})
+		if walked[path] || skippedPath(path) {
+			continue
 		}
+		tree.Entries = append(tree.Entries, deck.FileEntry{Path: path, Status: st})
 	}
 	sort.SliceStable(tree.Entries, func(i, j int) bool { return tree.Entries[i].Path < tree.Entries[j].Path })
 	return tree, nil
@@ -357,14 +364,5 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("workspace: git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
+	return runCommand(ctx, dir, "git", "", args...)
 }

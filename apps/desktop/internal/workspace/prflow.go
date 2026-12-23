@@ -1,12 +1,10 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,6 +28,10 @@ var (
 	// ErrOwnPullRequest reports the approval GitHub refuses, because the
 	// reviewer wrote the pull request.
 	ErrOwnPullRequest = errors.New("workspace: GitHub does not let you approve your own pull request")
+	// ErrBranchChanged reports a work tree that moved to another branch, or to
+	// another commit, while a create flow was stopped in the middle: the flow
+	// stops instead of carrying its commit to a branch it never read.
+	ErrBranchChanged = errors.New("workspace: the branch of this flow is no longer the one it read")
 )
 
 // prCommandTimeout bounds one git or gh command of a flow, so a network that
@@ -73,33 +75,10 @@ func (s Shell) do(ctx context.Context, dir, name, stdin string, args ...string) 
 	return ExecRunner(ctx, dir, name, args...)
 }
 
-// execCommand runs one command of this machine. An empty stdin leaves the
-// command without input, so it never waits for a terminal.
-func execCommand(ctx context.Context, dir, name, stdin string, args ...string) ([]byte, error) {
-	if _, err := exec.LookPath(name); err != nil {
-		if name == "gh" {
-			return nil, ErrGHUnavailable
-		}
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
-}
-
 // ExecInputRunner runs one command of this machine with text on its standard
 // input.
 func ExecInputRunner(ctx context.Context, dir, name, stdin string, args ...string) ([]byte, error) {
-	return execCommand(ctx, dir, name, stdin, args...)
+	return runCommand(ctx, dir, name, stdin, args...)
 }
 
 // ClassifyPRError names the cause behind a failed git or gh command: no gh on
@@ -112,7 +91,8 @@ func ClassifyPRError(err error) error {
 	}
 	for _, known := range []error{
 		ErrGHUnavailable, ErrGHNotLoggedIn, ErrNotGitRepository, ErrNoGitHubRemote,
-		ErrNetwork, ErrDefaultBranch, ErrOwnPullRequest,
+		ErrNetwork, ErrDefaultBranch, ErrOwnPullRequest, ErrBranchChanged,
+		ErrTimedOut, ErrCancelled,
 	} {
 		if errors.Is(err, known) {
 			return err
@@ -130,7 +110,7 @@ func ClassifyPRError(err error) error {
 		return fmt.Errorf("%w: %v", ErrNoGitHubRemote, err)
 	case containsAny(text, "can not approve your own", "cannot approve your own", "can not request changes on your own"):
 		return fmt.Errorf("%w: %v", ErrOwnPullRequest, err)
-	case containsAny(text, "dial tcp", "no such host", "i/o timeout", "timeout", "network is unreachable",
+	case containsAny(text, "ran out of time", "signal: killed", "dial tcp", "no such host", "i/o timeout", "timeout", "network is unreachable",
 		"connection refused", "connection reset", "tls handshake", "temporary failure in name resolution",
 		"context deadline exceeded", "unexpected eof"):
 		return fmt.Errorf("%w: %v", ErrNetwork, err)
@@ -158,11 +138,20 @@ type PRRepository struct {
 	// DefaultBranch is the branch the repository is checked out on by default,
 	// and the one the flow never commits or pushes to.
 	DefaultBranch string
+	// DefaultKnown reports whether DefaultBranch was read from the remote. A
+	// repository whose default branch could not be read is treated as one the
+	// flow may not commit to at all.
+	DefaultKnown bool
 }
 
-// OnDefaultBranch reports whether the work tree sits on the default branch, so
-// the flow has to make a branch before it commits anything.
+// OnDefaultBranch reports whether the work tree can not be committed to as it
+// stands, so the flow has to make a branch before it commits anything. A
+// repository whose default branch the flow could not read answers yes: a
+// branch it can not tell apart from the default one is never committed to.
 func (r PRRepository) OnDefaultBranch() bool {
+	if !r.DefaultKnown {
+		return true
+	}
 	return r.Current == "" || r.Current == r.DefaultBranch
 }
 
@@ -186,10 +175,10 @@ func ReadRepository(ctx context.Context, sh Shell, root string) (PRRepository, e
 	if repo.Remote == "" {
 		return PRRepository{}, ErrNoGitHubRemote
 	}
-	repo.DefaultBranch = defaultBranch(ctx, sh, root, repo.Remote)
 	if out, err := sh.do(ctx, root, "git", "", "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		repo.Current = strings.TrimSpace(string(out))
 	}
+	repo.DefaultBranch, repo.DefaultKnown = defaultBranch(ctx, sh, root, repo.Remote)
 	return repo, nil
 }
 
@@ -208,26 +197,55 @@ func githubRemote(remotes string) string {
 	return ""
 }
 
-// defaultBranch reads the branch the remote is checked out on by default. A
-// clone that never fetched the remote head falls back to the branches a fresh
-// repository starts with.
-func defaultBranch(ctx context.Context, sh Shell, root, remote string) string {
+// defaultBranch reads the branch the remote is checked out on by default. It
+// asks the remote head the clone holds, then the GitHub CLI, then the remote
+// itself, and reports that it does not know the branch when all three fail: a
+// guess from the branches a repository happens to hold is what let a flow
+// commit to a branch it never read.
+func defaultBranch(ctx context.Context, sh Shell, root, remote string) (string, bool) {
 	ref := "refs/remotes/" + remote + "/HEAD"
 	if out, err := sh.do(ctx, root, "git", "", "symbolic-ref", "--quiet", "--short", ref); err == nil {
-		name := strings.TrimSpace(string(out))
-		if i := strings.Index(name, "/"); i >= 0 {
-			name = name[i+1:]
-		}
-		if name != "" {
-			return name
+		if name := knownBranch(strings.TrimPrefix(strings.TrimSpace(string(out)), remote+"/")); name != "" {
+			return name, true
 		}
 	}
-	for _, candidate := range []string{"main", "master"} {
-		if _, err := sh.do(ctx, root, "git", "", "rev-parse", "--verify", "--quiet", "refs/heads/"+candidate); err == nil {
-			return candidate
+	if out, err := sh.do(ctx, root, "gh", "", "repo", "view", "--json", "defaultBranchRef"); err == nil {
+		var wire struct {
+			DefaultBranchRef struct {
+				Name string `json:"name"`
+			} `json:"defaultBranchRef"`
+		}
+		if json.Unmarshal(out, &wire) == nil {
+			if name := knownBranch(wire.DefaultBranchRef.Name); name != "" {
+				return name, true
+			}
 		}
 	}
-	return ""
+	if out, err := sh.do(ctx, root, "git", "", "ls-remote", "--symref", remote, "HEAD"); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.HasPrefix(line, "ref: ") {
+				continue
+			}
+			fields := strings.Fields(strings.TrimPrefix(line, "ref: "))
+			if len(fields) == 0 {
+				continue
+			}
+			if name := knownBranch(strings.TrimPrefix(fields[0], "refs/heads/")); name != "" {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// knownBranch is the branch name a remote named, or "" when it named something
+// that is no branch of this repository.
+func knownBranch(name string) string {
+	name = strings.TrimSpace(name)
+	if ValidBranchName(name) != nil {
+		return ""
+	}
+	return name
 }
 
 // PRStep names one step of the flow that turns a working tree into a pull
@@ -316,15 +334,24 @@ type PRCreateRequest struct {
 type PRCreateRun struct {
 	// Remote is the name of the GitHub remote the branch is pushed to.
 	Remote string
-	// DefaultBranch is the branch the flow never commits or pushes to.
+	// DefaultBranch is the branch the flow never commits or pushes to, empty
+	// when it could not be read.
 	DefaultBranch string
+	// DefaultKnown reports whether DefaultBranch was read from the remote.
+	DefaultKnown bool
 	// Current is the branch the flow found checked out.
 	Current string
 	// Branch is the branch the flow works on, made when the repository sat on
-	// the default branch.
+	// the default branch or the flow could not read which branch that is.
 	Branch string
+	// Base is the branch the pull request goes into, and the one the flow never
+	// commits or pushes to either.
+	Base string
 	// Committed reports whether the flow made a commit.
 	Committed bool
+	// HeadSHA is the commit the flow made. A retry carries on only while the
+	// branch still ends at it.
+	HeadSHA string
 	// Done marks the steps that finished.
 	Done map[PRStep]bool
 	// Result is what the finished flow opened.
@@ -389,6 +416,7 @@ func CreatePullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *
 			return fail(StepInspect, err)
 		}
 		run.Remote, run.DefaultBranch, run.Current = repo.Remote, repo.DefaultBranch, repo.Current
+		run.DefaultKnown = repo.DefaultKnown
 		run.Done[StepInspect] = true
 	}
 
@@ -401,27 +429,40 @@ func CreatePullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *
 		run.Branch = branch
 		run.Done[StepBranch] = true
 	}
-	// The flow never commits or pushes to the default branch, whatever the
-	// form held or the progress claims.
-	if run.Branch == "" || run.Branch == run.DefaultBranch {
+	// The flow never commits or pushes to the default branch, nor to the branch
+	// the pull request goes into, whatever the form held or the progress claims.
+	switch {
+	case run.Branch == "":
 		return fail(StepBranch, ErrDefaultBranch)
+	case run.DefaultKnown && run.Branch == run.DefaultBranch:
+		return fail(StepBranch, fmt.Errorf("%w: %q is the branch the repository is checked out on by default", ErrDefaultBranch, run.Branch))
+	case run.Branch == run.Base:
+		return fail(StepBranch, fmt.Errorf("%w: %q is the branch the pull request goes into", ErrDefaultBranch, run.Branch))
 	}
 
 	if !run.Finished(StepCommit) {
 		report(StepCommit)
-		committed, err := commitChanges(ctx, sh, req, run)
+		if err := guardBranch(ctx, sh, root, run); err != nil {
+			return fail(StepCommit, err)
+		}
+		committed, head, err := commitChanges(ctx, sh, req, run)
 		if err != nil {
 			return fail(StepCommit, err)
 		}
-		run.Committed = committed
+		run.Committed, run.HeadSHA = committed, head
 		run.Done[StepCommit] = true
 	}
 
 	if !run.Finished(StepPush) {
 		report(StepPush)
-		// A plain push of the branch this flow made: never --force, and the
-		// remote name and branch are separate arguments.
-		if _, err := sh.do(ctx, root, "git", "", "push", "--set-upstream", run.Remote, run.Branch); err != nil {
+		if err := guardBranch(ctx, sh, root, run); err != nil {
+			return fail(StepPush, err)
+		}
+		// The refspec names the commit checked out here and the branch it goes
+		// to, so the push never depends on the upstream of a branch and never
+		// needs --force.
+		refspec := "HEAD:refs/heads/" + run.Branch
+		if _, err := sh.do(ctx, root, "git", "", "push", "--set-upstream", run.Remote, refspec); err != nil {
 			return fail(StepPush, err)
 		}
 		run.Done[StepPush] = true
@@ -440,11 +481,21 @@ func CreatePullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *
 }
 
 // prepareBranch picks the branch the work goes to: the one that is already
-// checked out when it is not the default branch, and a new branch the flow
-// makes when the repository sits on the default branch.
+// checked out when it is neither the default branch nor the branch the pull
+// request goes into, and a new branch the flow makes otherwise. A repository
+// whose default branch the flow could not read always gets a new branch.
 func prepareBranch(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCreateRun) (string, error) {
-	if run.Current != "" && run.Current != run.DefaultBranch {
-		return run.Current, nil
+	base, err := resolveBase(req, run)
+	if err != nil {
+		return "", err
+	}
+	run.Base = base
+	current, err := currentBranch(ctx, sh, req.Root)
+	if err != nil {
+		return "", err
+	}
+	if run.DefaultKnown && current != "" && current != run.DefaultBranch && current != base {
+		return current, nil
 	}
 	name := strings.TrimSpace(req.Branch)
 	if name == "" {
@@ -453,8 +504,11 @@ func prepareBranch(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCr
 	if err := ValidBranchName(name); err != nil {
 		return "", err
 	}
-	if name == run.DefaultBranch {
-		return "", ErrDefaultBranch
+	if run.DefaultKnown && name == run.DefaultBranch {
+		return "", fmt.Errorf("%w: %q is the branch the repository is checked out on by default", ErrDefaultBranch, name)
+	}
+	if name == base {
+		return "", fmt.Errorf("%w: %q is the branch the pull request goes into", ErrDefaultBranch, name)
 	}
 	if _, err := sh.do(ctx, req.Root, "git", "", "switch", "--create", name); err != nil {
 		return "", err
@@ -462,33 +516,222 @@ func prepareBranch(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCr
 	return name, nil
 }
 
-// commitChanges stages the files the form chose and commits them. A working
-// tree with nothing to commit skips the commit instead of failing.
-func commitChanges(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCreateRun) (bool, error) {
-	files := cleanPaths(req.Files)
+// resolveBase is the branch the pull request goes into: the one the form names,
+// and the branch the remote is checked out on when the form names none.
+func resolveBase(req PRCreateRequest, run *PRCreateRun) (string, error) {
+	base := strings.TrimSpace(req.Base)
+	if base == "" {
+		base = run.DefaultBranch
+	}
+	if base == "" {
+		return "", errors.New("the default branch of this repository could not be read, so name the branch the pull request goes into")
+	}
+	if err := ValidBranchName(base); err != nil {
+		return "", fmt.Errorf("the base branch is not a branch name: %w", err)
+	}
+	return base, nil
+}
+
+// currentBranch reads the branch the work tree is on right now.
+func currentBranch(ctx context.Context, sh Shell, root string) (string, error) {
+	out, err := sh.do(ctx, root, "git", "", "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return "", errors.New("the work tree is on no branch, so the flow stops without committing")
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// guardBranch stops a flow that would commit or push to a branch it never read:
+// the work tree moved to another branch, or its branch ends somewhere else than
+// at the commit this flow made.
+func guardBranch(ctx context.Context, sh Shell, root string, run *PRCreateRun) error {
+	current, err := currentBranch(ctx, sh, root)
+	if err != nil {
+		return err
+	}
+	switch {
+	case run.DefaultKnown && current == run.DefaultBranch:
+		return fmt.Errorf("%w: %q is the branch the repository is checked out on by default", ErrDefaultBranch, current)
+	case run.Base != "" && current == run.Base:
+		return fmt.Errorf("%w: %q is the branch the pull request goes into", ErrDefaultBranch, current)
+	case run.Branch != "" && current != run.Branch:
+		return fmt.Errorf("%w: it moved from %q to %q, so nothing was committed; start the flow again",
+			ErrBranchChanged, run.Branch, current)
+	}
+	if !run.Committed || run.HeadSHA == "" {
+		return nil
+	}
+	out, err := sh.do(ctx, root, "git", "", "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head := strings.TrimSpace(string(out)); head != run.HeadSHA {
+		return fmt.Errorf("%w: %s moved from %s to %s, so nothing was committed; start the flow again",
+			ErrBranchChanged, current, shortCommit(run.HeadSHA), shortCommit(head))
+	}
+	return nil
+}
+
+// shortCommit is the first seven characters of a commit id.
+func shortCommit(sha string) string {
+	if len(sha) <= 7 {
+		return sha
+	}
+	return sha[:7]
+}
+
+// commitChanges commits the files the form chose, and only them, and reports
+// the commit it made.
+//
+// The commit is made with --only, so the changes the user staged for the files
+// the form left out stay staged the way they were: git records the work tree of
+// the named paths and leaves the index of every other path alone. A selection
+// that holds nothing to commit skips the commit instead of failing.
+func commitChanges(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCreateRun) (bool, string, error) {
+	files := literalPaths(req.Files)
 	if len(files) == 0 {
-		return false, nil
+		return false, "", nil
 	}
 	if strings.TrimSpace(req.Message) == "" {
-		return false, errors.New("a commit message is required to commit the chosen files")
+		return false, "", errors.New("a commit message is required to commit the chosen files")
 	}
-	if _, err := sh.do(ctx, req.Root, "git", "", append([]string{"add", "--"}, files...)...); err != nil {
-		return false, err
+	// A work tree in the middle of a merge carries the merge itself into the
+	// commit, which is not the change the form chose.
+	if _, err := sh.do(ctx, req.Root, "git", "", "rev-parse", "--quiet", "--verify", "MERGE_HEAD"); err == nil {
+		return false, "", errors.New("a merge is in progress in this work tree: finish it before a pull request commits")
 	}
-	staged, err := sh.do(ctx, req.Root, "git", "", append([]string{"diff", "--cached", "--name-only", "--"}, files...)...)
+	plan, err := planCommit(ctx, sh, req.Root, files)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	if strings.TrimSpace(string(staged)) == "" {
-		// The chosen files hold nothing the index does not have already.
+	if len(plan.Commit) == 0 {
+		return false, "", nil
+	}
+	added, err := addIntentToAdd(ctx, sh, req.Root, plan.Untracked)
+	if err != nil {
+		return false, "", err
+	}
+	// The message goes in on standard input: it may hold several lines, its
+	// first word may start with a dash, and --cleanup=whitespace keeps the lines
+	// that start with a hash. The paths follow -- as they are, and the flows run
+	// git with GIT_LITERAL_PATHSPECS=1, so a star or a bracket in a name is read
+	// as the name it is.
+	args := append([]string{"commit", "--only", "--cleanup=whitespace", "--file=-", "--"}, plan.Commit...)
+	if _, err := sh.do(ctx, req.Root, "git", req.Message, args...); err != nil {
+		if added {
+			restoreIntentToAdd(ctx, sh, req.Root, plan.Untracked)
+		}
+		return false, "", err
+	}
+	out, err := sh.do(ctx, req.Root, "git", "", "rev-parse", "HEAD")
+	if err != nil {
+		return true, "", err
+	}
+	return true, strings.TrimSpace(string(out)), nil
+}
+
+// commitPlan is what a commit of the chosen files carries.
+type commitPlan struct {
+	// Commit holds the paths the commit names, with the path a rename came from
+	// in front of the path it went to: a commit that names only the new side of
+	// a rename records a new file and leaves the old one behind.
+	Commit []string
+	// Untracked holds the paths the index does not know yet.
+	Untracked []string
+}
+
+// planCommit reads the changed paths of the work tree and keeps the ones the
+// form chose. Nothing else is named: a changed file the form left out stays out
+// of the commit whether or not the user staged it before.
+func planCommit(ctx context.Context, sh Shell, root string, chosen []string) (commitPlan, error) {
+	out, err := sh.do(ctx, root, "git", "", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return commitPlan{}, err
+	}
+	wanted := make(map[string]bool, len(chosen))
+	for _, path := range chosen {
+		wanted[path] = true
+	}
+	var plan commitPlan
+	seen := map[string]bool{}
+	for _, change := range parseStatusRecords(string(out)) {
+		if !wanted[change.Path] && !wanted[change.OrigPath] {
+			continue
+		}
+		for _, path := range []string{change.OrigPath, change.Path} {
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			plan.Commit = append(plan.Commit, path)
+		}
+		if change.Untracked {
+			plan.Untracked = append(plan.Untracked, change.Path)
+		}
+	}
+	return plan, nil
+}
+
+// statusRecord is one changed path of a work tree, as
+// git status --porcelain=v1 -z prints it.
+type statusRecord struct {
+	// Code is the two letters of the change: the index on the left, the work
+	// tree on the right.
+	Code string
+	// Path is the path the file has now, exactly as git printed it.
+	Path string
+	// OrigPath is the path a rename or a copy came from.
+	OrigPath string
+	// Untracked reports a file the index does not know.
+	Untracked bool
+}
+
+// parseStatusRecords splits the NUL separated records of a porcelain status.
+// The paths are kept as they are: a name may start with a space, hold one, or
+// be a name git would read as a pattern.
+func parseStatusRecords(text string) []statusRecord {
+	records := strings.Split(text, "\x00")
+	out := make([]statusRecord, 0, len(records))
+	for i := 0; i < len(records); i++ {
+		record := records[i]
+		if len(record) < 4 {
+			continue
+		}
+		code, path := record[:2], record[3:]
+		change := statusRecord{Code: code, Path: path, Untracked: code == "??"}
+		switch code[0] {
+		case 'R', 'C':
+			i++
+			if i < len(records) {
+				change.OrigPath = records[i]
+			}
+		}
+		out = append(out, change)
+	}
+	return out
+}
+
+// addIntentToAdd puts the untracked files the commit carries into the index,
+// which is what git asks for before it accepts a path the index does not know.
+// It reports whether it touched the index, so a commit that does not go through
+// leaves the work tree as the user had it.
+func addIntentToAdd(ctx context.Context, sh Shell, root string, untracked []string) (bool, error) {
+	if len(untracked) == 0 {
 		return false, nil
 	}
-	// The message goes in on standard input: it may hold several lines and its
-	// first word may start with a dash.
-	if _, err := sh.do(ctx, req.Root, "git", req.Message, "commit", "--file=-"); err != nil {
+	if _, err := sh.do(ctx, root, "git", "", append([]string{"add", "--intent-to-add", "--"}, untracked...)...); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// restoreIntentToAdd takes those index entries back out, so the files the
+// failed commit named stay untracked.
+func restoreIntentToAdd(ctx context.Context, sh Shell, root string, untracked []string) {
+	if len(untracked) == 0 {
+		return
+	}
+	_, _ = sh.do(ctx, root, "git", "", append([]string{"reset", "--quiet", "--"}, untracked...)...)
 }
 
 // openPullRequest opens the pull request of the branch, or reports the one
@@ -499,6 +742,9 @@ func openPullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *PR
 		return PRCreateResult{}, errors.New("a pull request title is required")
 	}
 	base := strings.TrimSpace(req.Base)
+	if base == "" {
+		base = run.Base
+	}
 	if base == "" {
 		base = run.DefaultBranch
 	}
@@ -540,17 +786,20 @@ func openPullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *PR
 	return PRCreateResult{Number: PRNumberFromURL(url), URL: url, Branch: run.Branch}, nil
 }
 
-// cleanPaths keeps the slash paths of the form, in the order they were given,
-// and drops anything a working tree could not hold.
-func cleanPaths(files []string) []string {
+// literalPaths keeps the slash paths of the form in the order they were given,
+// exactly as the work tree names them, and drops the ones no work tree holds.
+// A name may start with a space, a dash or a colon, and trimming or cleaning it
+// would commit another file.
+func literalPaths(files []string) []string {
 	out := make([]string, 0, len(files))
 	for _, file := range files {
-		path := strings.TrimSpace(filepath.ToSlash(file))
+		path := filepath.ToSlash(file)
 		switch {
-		case path == "", path == ".":
+		case path == "", path == ".", path == "..":
 			continue
-		case strings.HasPrefix(path, "/"), path == "..", strings.HasPrefix(path, "../"),
-			strings.Contains(path, "/../"), strings.ContainsRune(path, 0):
+		case strings.HasPrefix(path, "/"), strings.ContainsRune(path, 0):
+			continue
+		case strings.HasPrefix(path, "../"), strings.Contains(path, "/../"):
 			continue
 		}
 		out = append(out, path)

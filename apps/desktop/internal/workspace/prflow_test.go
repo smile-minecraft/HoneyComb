@@ -18,6 +18,19 @@ import (
 type fakePREnv struct {
 	commands []fakeCommand
 	rules    []fakeRule
+	// head is the branch the work tree is on and commit the commit it ends at.
+	// The fake answers the commands that read them, and moves them the way a
+	// repository does, so a flow that makes a branch or commits meets the work
+	// tree it made instead of the one the rules were written for.
+	head   string
+	commit string
+	// status is what the work tree holds, as git status --porcelain=v1 -z
+	// prints it.
+	status string
+	// makeBranchErr makes git switch --create fail.
+	makeBranchErr error
+	// commitErr makes git commit fail, after the flow prepared the index.
+	commitErr error
 }
 
 // fakeCommand is one command a flow ran.
@@ -61,6 +74,32 @@ func (f *fakePREnv) clearErr() {
 // answer reports what the machine says about one command.
 func (f *fakePREnv) answer(name string, args []string) ([]byte, error) {
 	joined := strings.Join(append([]string{name}, args...), " ")
+	switch {
+	case joined == "git symbolic-ref --quiet --short HEAD":
+		if f.head == "" {
+			return nil, errors.New("fatal: ref HEAD is not a symbolic ref")
+		}
+		return []byte(f.head + "\n"), nil
+	case joined == "git rev-parse HEAD":
+		if f.commit == "" {
+			return nil, errors.New("fatal: ambiguous argument 'HEAD'")
+		}
+		return []byte(f.commit + "\n"), nil
+	case joined == "git status --porcelain=v1 -z --untracked-files=all":
+		return []byte(f.status), nil
+	case strings.HasPrefix(joined, "git switch --create "):
+		if f.makeBranchErr != nil {
+			return nil, f.makeBranchErr
+		}
+		f.head = strings.TrimSpace(strings.TrimPrefix(joined, "git switch --create "))
+		return nil, nil
+	case strings.HasPrefix(joined, "git commit --only "):
+		if f.commitErr != nil {
+			return nil, f.commitErr
+		}
+		f.commit = fmt.Sprintf("%040d", len(f.commands))
+		return nil, nil
+	}
 	for _, rule := range f.rules {
 		if strings.HasPrefix(joined, rule.prefix) {
 			if rule.err != nil {
@@ -132,15 +171,15 @@ func (f *fakePREnv) stdinOf(prefix string) string {
 // prEnvOnMain is a repository whose checked out branch is the default one, with
 // one changed file chosen for the commit.
 func prEnvOnMain() *fakePREnv {
-	f := &fakePREnv{}
+	f := &fakePREnv{
+		head:   "main",
+		commit: "1111111111111111111111111111111111111111",
+		status: " M app.go\x00",
+	}
 	f.on("git rev-parse --is-inside-work-tree", "true\n")
 	f.on("git remote -v", "origin\tgit@github.com:acme/app.git (fetch)\norigin\tgit@github.com:acme/app.git (push)\n")
 	f.on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/main\n")
-	f.on("git symbolic-ref --quiet --short HEAD", "main\n")
-	f.on("git switch --create ", "")
-	f.on("git add -- ", "")
-	f.on("git diff --cached --name-only -- ", "app.go\n")
-	f.on("git commit --file=-", "")
+	f.onErr("git rev-parse --quiet --verify MERGE_HEAD", errors.New("fatal: Needed a single revision"))
 	f.on("git push --set-upstream origin ", "")
 	f.on("gh pr list --head ", "[]\n")
 	f.on("gh pr create ", "https://github.com/acme/app/pull/7\n")
@@ -180,13 +219,18 @@ func TestCreatePullRequestOnDefaultBranchMakesABranchAndCommits(t *testing.T) {
 	want := []string{
 		"git rev-parse --is-inside-work-tree",
 		"git remote -v",
+		"git symbolic-ref --quiet --short HEAD",
 		"git symbolic-ref --quiet --short refs/remotes/origin/HEAD",
 		"git symbolic-ref --quiet --short HEAD",
 		"git switch --create feat/add-the-pull-request-panel",
-		"git add -- app.go",
-		"git diff --cached --name-only -- app.go",
-		"git commit --file=-",
-		"git push --set-upstream origin feat/add-the-pull-request-panel",
+		"git symbolic-ref --quiet --short HEAD",
+		"git rev-parse --quiet --verify MERGE_HEAD",
+		"git status --porcelain=v1 -z --untracked-files=all",
+		"git commit --only --cleanup=whitespace --file=- -- app.go",
+		"git rev-parse HEAD",
+		"git symbolic-ref --quiet --short HEAD",
+		"git rev-parse HEAD",
+		"git push --set-upstream origin HEAD:refs/heads/feat/add-the-pull-request-panel",
 		"gh pr list --head feat/add-the-pull-request-panel --state open --json number,url",
 		"gh pr create --base=main --head=feat/add-the-pull-request-panel --title=Add the pull request panel --body-file=-",
 	}
@@ -202,15 +246,14 @@ func TestCreatePullRequestOnDefaultBranchMakesABranchAndCommits(t *testing.T) {
 }
 
 func TestCreatePullRequestStaysOnTheBranchOfItsOwn(t *testing.T) {
-	f := prEnvOnMain()
-	f.rules = nil
+	f := &fakePREnv{
+		head:   "fix/the-bug",
+		commit: "2222222222222222222222222222222222222222",
+		status: " M app.go\x00",
+	}
 	f.on("git rev-parse --is-inside-work-tree", "true\n")
 	f.on("git remote -v", "origin\tgit@github.com:acme/app.git (fetch)\n")
 	f.on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/main\n")
-	f.on("git symbolic-ref --quiet --short HEAD", "fix/the-bug\n")
-	f.on("git add -- ", "")
-	f.on("git diff --cached --name-only -- ", "app.go\n")
-	f.on("git commit --file=-", "")
 	f.on("git push --set-upstream origin ", "")
 	f.on("gh pr list --head ", "[]\n")
 	f.on("gh pr create ", "https://github.com/acme/app/pull/7\n")
@@ -231,17 +274,15 @@ func TestCreatePullRequestSkipsTheCommitWithoutChanges(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		files  []string
-		staged string
+		status string
 	}{
-		{name: "no file chosen", files: nil, staged: "app.go\n"},
-		{name: "nothing staged", files: []string{"app.go"}, staged: "\n"},
+		{name: "no file chosen", files: nil, status: " M app.go\x00"},
+		{name: "nothing changed", files: []string{"app.go"}, status: ""},
+		{name: "only a file the form left out", files: []string{"app.go"}, status: "A  other.go\x00"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := prEnvOnMain()
-			f.rules = slices.DeleteFunc(f.rules, func(rule fakeRule) bool {
-				return strings.HasPrefix(rule.prefix, "git diff --cached")
-			})
-			f.on("git diff --cached --name-only -- ", test.staged)
+			f.status = test.status
 			req := prRequest("/work")
 			req.Files = test.files
 			result, err := CreatePullRequest(context.Background(), f.shell(), req, nil, nil)
@@ -254,7 +295,7 @@ func TestCreatePullRequestSkipsTheCommitWithoutChanges(t *testing.T) {
 			if f.ran("git commit") {
 				t.Errorf("the flow committed nothing: %v", f.seen())
 			}
-			if !f.ran("git push --set-upstream origin ") {
+			if !f.ran("git push --set-upstream origin HEAD:refs/heads/feat/add-the-pull-request-panel") {
 				t.Errorf("the flow did not push the branch: %v", f.seen())
 			}
 		})
@@ -387,14 +428,11 @@ func TestReadRepositoryTellsTheCausesApart(t *testing.T) {
 		f.on("git rev-parse --is-inside-work-tree", "true\n")
 		f.on("git remote -v", "origin\tgit@github.com:acme/app.git (fetch)\n")
 		f.on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/main\n")
-		f.onErr("git symbolic-ref --quiet --short HEAD", errors.New("fatal: ref HEAD is not a symbolic ref"))
-		f.onErr("git rev-parse --verify --quiet refs/heads/main", errors.New("missing"))
-		f.on("git rev-parse --verify --quiet refs/heads/master", "")
 		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
 		if err != nil {
 			t.Fatalf("ReadRepository: %v", err)
 		}
-		if repo.Current != "" || repo.DefaultBranch != "main" || !repo.OnDefaultBranch() {
+		if repo.Current != "" || repo.DefaultBranch != "main" || !repo.DefaultKnown || !repo.OnDefaultBranch() {
 			t.Errorf("repo = %+v, want no branch and the default branch", repo)
 		}
 	})
@@ -832,5 +870,556 @@ func TestCreatePullRequestRefusesToCommitToMainForReal(t *testing.T) {
 	}
 	if got := prGit(t, root, "rev-list", "--count", "HEAD"); got != "1" {
 		t.Errorf("commits = %s, want nothing committed", got)
+	}
+}
+
+// TestReadRepositoryNeverGuessesTheDefaultBranch keeps the flows away from a
+// branch that only looks like the default one: a clone whose remote is checked
+// out on trunk still holds a local main, and a flow that guesses from the
+// branches it finds commits to a branch the remote never calls its default.
+func TestReadRepositoryNeverGuessesTheDefaultBranch(t *testing.T) {
+	t.Run("the remote names another branch", func(t *testing.T) {
+		f := &fakePREnv{head: "main"}
+		f.on("git rev-parse --is-inside-work-tree", "true\n")
+		f.on("git remote -v", "origin https://github.com/acme/app.git (fetch)\n")
+		f.on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/trunk\n")
+		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		if !repo.DefaultKnown || repo.DefaultBranch != "trunk" {
+			t.Errorf("default = %q known %v, want trunk from the remote", repo.DefaultBranch, repo.DefaultKnown)
+		}
+		if repo.OnDefaultBranch() {
+			t.Error("the repository was treated as safe to commit to although its remote is on trunk")
+		}
+	})
+
+	t.Run("a branch the clone holds is not the default", func(t *testing.T) {
+		// The work tree sits on the branch the remote is checked out on, and the
+		// only branch the clone holds besides it is main.
+		f := &fakePREnv{head: "trunk"}
+		f.on("git rev-parse --is-inside-work-tree", "true\n")
+		f.on("git remote -v", "origin https://github.com/acme/app.git (fetch)\n")
+		f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+		f.onErr("gh repo view --json defaultBranchRef", errors.New("gh: not installed"))
+		f.onErr("git ls-remote --symref origin HEAD", errors.New("fatal: could not read from remote"))
+		f.on("git rev-parse --verify --quiet refs/heads/main", "1111\n")
+		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		if repo.DefaultKnown {
+			t.Errorf("default = %q, want none: a branch the clone holds is not what the remote calls its default", repo.DefaultBranch)
+		}
+		if !repo.OnDefaultBranch() {
+			t.Error("a local main was taken for the default branch, and trunk was left open to a commit")
+		}
+	})
+
+	t.Run("the GitHub CLI names it", func(t *testing.T) {
+		f := &fakePREnv{head: "main"}
+		f.on("git rev-parse --is-inside-work-tree", "true\n")
+		f.on("git remote -v", "origin https://github.com/acme/app.git (fetch)\n")
+		f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+		f.on("gh repo view --json defaultBranchRef", "{\"defaultBranchRef\":{\"name\":\"trunk\"}}\n")
+		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		if !repo.DefaultKnown || repo.DefaultBranch != "trunk" {
+			t.Errorf("default = %q known %v, want trunk from gh", repo.DefaultBranch, repo.DefaultKnown)
+		}
+	})
+
+	t.Run("the remote itself names it", func(t *testing.T) {
+		f := &fakePREnv{head: "main"}
+		f.on("git rev-parse --is-inside-work-tree", "true\n")
+		f.on("git remote -v", "origin https://github.com/acme/app.git (fetch)\n")
+		f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+		f.onErr("gh repo view --json defaultBranchRef", errors.New("gh: not signed in"))
+		f.on("git ls-remote --symref origin HEAD", "ref: refs/heads/trunk\tHEAD\n1111\tHEAD\n")
+		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		if !repo.DefaultKnown || repo.DefaultBranch != "trunk" {
+			t.Errorf("default = %q known %v, want trunk from ls-remote", repo.DefaultBranch, repo.DefaultKnown)
+		}
+	})
+
+	t.Run("no source answers", func(t *testing.T) {
+		f := &fakePREnv{head: "main"}
+		f.on("git rev-parse --is-inside-work-tree", "true\n")
+		f.on("git remote -v", "origin https://github.com/acme/app.git (fetch)\n")
+		f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+		f.onErr("gh repo view --json defaultBranchRef", errors.New("gh: not installed"))
+		f.onErr("git ls-remote --symref origin HEAD", errors.New("fatal: could not read from remote"))
+		repo, err := ReadRepository(context.Background(), f.shell(), "/work")
+		if err != nil {
+			t.Fatalf("ReadRepository: %v", err)
+		}
+		if repo.DefaultKnown {
+			t.Errorf("default = %q, want none reported", repo.DefaultBranch)
+		}
+		if !repo.OnDefaultBranch() {
+			t.Error("a repository whose default branch is unknown was treated as safe to commit to")
+		}
+	})
+}
+
+// TestCreatePullRequestMakesItsOwnBranchWhenTheDefaultIsUnknown is the flow a
+// repository with no readable default branch gets: it never works on the branch
+// it finds, it makes one of its own and pushes that.
+func TestCreatePullRequestMakesItsOwnBranchWhenTheDefaultIsUnknown(t *testing.T) {
+	f := prEnvOnMain()
+	f.status = " M app.go\x00"
+	f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+	f.onErr("gh repo view --json defaultBranchRef", errors.New("gh: not installed"))
+	f.onErr("git ls-remote --symref origin HEAD", errors.New("fatal: could not read from remote"))
+
+	result, err := CreatePullRequest(context.Background(), f.shell(), prRequest("/work"), nil, nil)
+	if err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if result.Branch != "feat/add-the-pull-request-panel" {
+		t.Errorf("branch = %q, want one the flow made", result.Branch)
+	}
+	if f.head != "feat/add-the-pull-request-panel" {
+		t.Errorf("work tree branch = %q, want the branch the flow made", f.head)
+	}
+	if !f.ran("git switch --create feat/add-the-pull-request-panel") {
+		t.Errorf("commands = %v, want the new branch", f.seen())
+	}
+	if !f.ran("git push --set-upstream origin HEAD:refs/heads/feat/add-the-pull-request-panel") {
+		t.Errorf("commands = %v, want the push of that branch", f.seen())
+	}
+}
+
+// TestCreatePullRequestNamesTheBaseWhenItCannotReadTheDefault is the other half
+// of a default branch the flow could not read: with no base to go to there is
+// nothing to open a pull request against, and the flow says so instead of
+// guessing.
+func TestCreatePullRequestNamesTheBaseWhenItCannotReadTheDefault(t *testing.T) {
+	f := prEnvOnMain()
+	f.onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", errors.New("fatal: no such ref"))
+	f.onErr("gh repo view --json defaultBranchRef", errors.New("gh: not installed"))
+	f.onErr("git ls-remote --symref origin HEAD", errors.New("fatal: could not read from remote"))
+	req := prRequest("/work")
+	req.Base = ""
+	_, err := CreatePullRequest(context.Background(), f.shell(), req, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "name the branch the pull request goes into") {
+		t.Fatalf("error = %v, want a request for the base branch", err)
+	}
+	if f.ran("git commit") || f.ran("git push") {
+		t.Errorf("commands = %v, want nothing written without a base branch", f.seen())
+	}
+}
+
+// TestCreatePullRequestStopsOnTheBranchThatMoved is the retry after a failure
+// that met another work tree: a branch switched outside the form, or a commit
+// made elsewhere, stops the flow before it writes anything.
+func TestCreatePullRequestStopsOnTheBranchThatMoved(t *testing.T) {
+	stopped := func(t *testing.T, run *PRCreateRun, head, commit string) error {
+		t.Helper()
+		f := prEnvOnMain()
+		f.head, f.commit = head, commit
+		_, err := CreatePullRequest(context.Background(), f.shell(), prRequest("/work"), run, nil)
+		if f.ran("git commit") || f.ran("git push") {
+			t.Errorf("commands = %v, want nothing written", f.seen())
+		}
+		return err
+	}
+	resumed := func() *PRCreateRun {
+		return &PRCreateRun{
+			Done:          map[PRStep]bool{StepInspect: true, StepBranch: true},
+			Remote:        "origin",
+			DefaultBranch: "main",
+			DefaultKnown:  true,
+			Base:          "main",
+			Branch:        "feat/add-the-pull-request-panel",
+		}
+	}
+
+	t.Run("the work tree is on the default branch", func(t *testing.T) {
+		if err := stopped(t, resumed(), "main", "1111111111111111111111111111111111111111"); !errors.Is(err, ErrDefaultBranch) {
+			t.Fatalf("error = %v, want ErrDefaultBranch", err)
+		}
+	})
+
+	t.Run("the work tree is on the base branch", func(t *testing.T) {
+		run := resumed()
+		run.Base = "release"
+		if err := stopped(t, run, "release", "1111111111111111111111111111111111111111"); !errors.Is(err, ErrDefaultBranch) {
+			t.Fatalf("error = %v, want ErrDefaultBranch", err)
+		}
+	})
+
+	t.Run("the work tree is on another branch", func(t *testing.T) {
+		if err := stopped(t, resumed(), "feat/another", "1111111111111111111111111111111111111111"); !errors.Is(err, ErrBranchChanged) {
+			t.Fatalf("error = %v, want ErrBranchChanged", err)
+		}
+	})
+
+	t.Run("the branch ends at another commit", func(t *testing.T) {
+		run := resumed()
+		run.Done[StepCommit] = true
+		run.Committed = true
+		run.HeadSHA = "2222222222222222222222222222222222222222"
+		err := stopped(t, run, "feat/add-the-pull-request-panel", "3333333333333333333333333333333333333333")
+		if !errors.Is(err, ErrBranchChanged) {
+			t.Fatalf("error = %v, want ErrBranchChanged", err)
+		}
+		if !strings.Contains(err.Error(), "2222222") || !strings.Contains(err.Error(), "3333333") {
+			t.Errorf("error = %v, want both commits in the words", err)
+		}
+	})
+}
+
+// TestCreatePullRequestSaysWhenAStepRunsOutOfTime names the step of a command
+// that never came back instead of the signal that ended it.
+func TestCreatePullRequestSaysWhenAStepRunsOutOfTime(t *testing.T) {
+	f := prEnvOnMain()
+	f.onErr("git push --set-upstream origin ", fmt.Errorf("git push --set-upstream origin HEAD:refs/heads/feat/x: %w", ErrTimedOut))
+	_, err := CreatePullRequest(context.Background(), f.shell(), prRequest("/work"), &PRCreateRun{}, nil)
+	step, ok := FailedStep(err)
+	if !ok || step != StepPush {
+		t.Fatalf("step = %q, %v, want %q", step, ok, StepPush)
+	}
+	if !errors.Is(err, ErrTimedOut) {
+		t.Fatalf("error = %v, want ErrTimedOut", err)
+	}
+	if !strings.Contains(err.Error(), "ran out of time") {
+		t.Errorf("error = %v, want the words that say it ran out of time", err)
+	}
+}
+
+// prRealRepoWithDefault is a repository whose remote names main as the branch it
+// is checked out on, so a flow reads the default branch from the remote instead
+// of making one of its own.
+func prRealRepoWithDefault(t *testing.T) (root, bare string) {
+	t.Helper()
+	root, bare = prRealRepo(t)
+	prGit(t, bare, "symbolic-ref", "HEAD", "refs/heads/main")
+	return root, bare
+}
+
+// prWriteFile writes one file of a fixture.
+func prWriteFile(t *testing.T, root, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prAppendFile adds a line to one file of a fixture.
+func prAppendFile(t *testing.T, root, name, body string) {
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(root, name), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(body); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// prGitMayFail runs one git command and reports its exit code, for the steps a
+// fixture expects to stop on.
+func prGitMayFail(t *testing.T, dir string, args ...string) int {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	_ = cmd.Run()
+	return cmd.ProcessState.ExitCode()
+}
+
+// TestReadRepositoryReadsTheDefaultBranchFromTheRemote is the source of the
+// default branch a clone can answer without the network: the head the remote
+// itself names.
+func TestReadRepositoryReadsTheDefaultBranchFromTheRemote(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	repo, err := ReadRepository(context.Background(), prOfflineGit(t), root)
+	if err != nil {
+		t.Fatalf("ReadRepository: %v", err)
+	}
+	if !repo.DefaultKnown || repo.DefaultBranch != "main" {
+		t.Errorf("default = %q known %v, want main from the remote", repo.DefaultBranch, repo.DefaultKnown)
+	}
+	if repo.Current != "main" || !repo.OnDefaultBranch() {
+		t.Errorf("repo = %+v, want the work tree on the default branch", repo)
+	}
+}
+
+// TestCreatePullRequestCommitsOnlyTheChosenFilesForReal keeps the commit to the
+// files the form chose: the change the user staged for another file stays
+// staged, and a file the form left out stays out of the commit.
+func TestCreatePullRequestCommitsOnlyTheChosenFilesForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	prWriteFile(t, root, "a.txt", "a one\n")
+	prWriteFile(t, root, "b.txt", "b one\n")
+	prGit(t, root, "add", "a.txt", "b.txt")
+	prGit(t, root, "commit", "-q", "-m", "the files the flow works on")
+
+	// The user stages a change of b.txt and the first half of a.txt before the
+	// form opens, and starts a file the index does not know yet.
+	prWriteFile(t, root, "b.txt", "b two\n")
+	prGit(t, root, "add", "b.txt")
+	prWriteFile(t, root, "a.txt", "a two\n")
+	prGit(t, root, "add", "a.txt")
+	prWriteFile(t, root, "a.txt", "a two\na three\n")
+	prWriteFile(t, root, "c.txt", "c one\n")
+
+	req := PRCreateRequest{
+		Root:    root,
+		Files:   []string{"a.txt", "c.txt"},
+		Message: "# The chosen files\n\nOnly the chosen files.",
+		Title:   "The chosen files",
+		Base:    "main",
+		Body:    "Only the chosen files.",
+	}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if got, want := prGit(t, root, "show", "--name-only", "--format=", "HEAD"), "a.txt\nc.txt"; got != want {
+		t.Errorf("files in the commit = %q, want %q", got, want)
+	}
+	if got, want := prGit(t, root, "show", "HEAD:a.txt"), "a two\na three"; got != want {
+		t.Errorf("a.txt in the commit = %q, want the whole work tree of the chosen file", got)
+	}
+	if got, want := prGit(t, root, "status", "--porcelain"), "M  b.txt"; got != want {
+		t.Errorf("work tree = %q, want the staged change of b.txt untouched", got)
+	}
+	// A line that starts with a hash is part of the message the user wrote.
+	if got := prGit(t, root, "log", "-1", "--format=%B"); !strings.HasPrefix(got, "# The chosen files") {
+		t.Errorf("message = %q, want the line that starts with a hash kept", got)
+	}
+}
+
+// TestCreatePullRequestRecordsTheOldNameOfARenameForReal commits both sides of a
+// staged rename: a commit that names only the new file records a new file and
+// leaves the old one in the repository.
+func TestCreatePullRequestRecordsTheOldNameOfARenameForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	prWriteFile(t, root, "old.txt", "the body\n")
+	prGit(t, root, "add", "old.txt")
+	prGit(t, root, "commit", "-q", "-m", "a file to rename")
+	if err := os.Rename(filepath.Join(root, "old.txt"), filepath.Join(root, "new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	prGit(t, root, "add", "-A")
+
+	req := PRCreateRequest{Root: root, Files: []string{"new.txt"}, Message: "Rename the file", Title: "Rename the file", Base: "main", Body: "It renames a file."}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if got, want := prGit(t, root, "show", "--name-status", "--format=", "HEAD"), "R100\told.txt\tnew.txt"; got != want {
+		t.Errorf("commit = %q, want the rename of both names", got)
+	}
+	if got, want := prGit(t, root, "ls-tree", "--name-only", "HEAD"), "main.go\nnew.txt"; got != want {
+		t.Errorf("files after the commit = %q, want %q", got, want)
+	}
+}
+
+// TestCreatePullRequestRecordsADeletedFileForReal commits a deletion the form
+// chose, so the file leaves the repository with the pull request.
+func TestCreatePullRequestRecordsADeletedFileForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	prWriteFile(t, root, "gone.txt", "bye\n")
+	prGit(t, root, "add", "gone.txt")
+	prGit(t, root, "commit", "-q", "-m", "a file to delete")
+	if err := os.Remove(filepath.Join(root, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PRCreateRequest{Root: root, Files: []string{"gone.txt"}, Message: "Delete the file", Title: "Delete the file", Base: "main", Body: "It deletes a file."}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if got, want := prGit(t, root, "show", "--name-status", "--format=", "HEAD"), "D\tgone.txt"; got != want {
+		t.Errorf("commit = %q, want the deletion", got)
+	}
+}
+
+// TestCreatePullRequestCommitsTheNamesItWasGivenForReal commits files whose
+// names git would read as a pattern or trim: a flow that pathed them instead of
+// naming them commits another file, or none at all.
+func TestCreatePullRequestCommitsTheNamesItWasGivenForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	names := []string{"a*b.txt", "axb.txt", ":(top)other.txt", "other.txt", " lead.txt", "trail .txt", "\u4e2d \u6587.txt", "-x", "tail\n.txt"}
+	for _, name := range names {
+		prWriteFile(t, root, name, name+" one\n")
+	}
+	prGit(t, root, "add", "-A")
+	prGit(t, root, "commit", "-q", "-m", "names a pattern would read")
+	for _, name := range names {
+		prAppendFile(t, root, name, "two\n")
+	}
+	chosen := []string{"a*b.txt", ":(top)other.txt", " lead.txt", "trail .txt", "\u4e2d \u6587.txt", "-x", "tail\n.txt"}
+
+	req := PRCreateRequest{Root: root, Files: chosen, Message: "The names as they are", Title: "The names as they are", Base: "main", Body: "Names a pattern would read."}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if got, want := prGit(t, root, "diff", "--name-only"), "axb.txt\nother.txt"; got != want {
+		t.Errorf("changed files = %q, want only the files the form left out", got)
+	}
+	if got := prGit(t, root, "diff", "--cached", "--name-only"); got != "" {
+		t.Errorf("staged files = %q, want nothing left in the index", got)
+	}
+}
+
+// TestCreatePullRequestKeepsTheIndexWhenAHookFailsForReal leaves the work tree
+// as the user had it after a commit a hook refused: the file it made room for in
+// the index is untracked again, and the retry commits what the form now holds.
+func TestCreatePullRequestKeepsTheIndexWhenAHookFailsForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	prWriteFile(t, root, "a.txt", "a one\n")
+	prGit(t, root, "add", "a.txt")
+	prGit(t, root, "commit", "-q", "-m", "a file to change")
+	prWriteFile(t, root, "a.txt", "a two\n")
+	prWriteFile(t, root, "c.txt", "c one\n")
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PRCreateRequest{Root: root, Files: []string{"a.txt", "c.txt"}, Message: "The first try", Title: "The first try", Base: "main", Body: "It tries."}
+	run := &PRCreateRun{}
+	_, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, run, nil)
+	if err == nil {
+		t.Fatal("CreatePullRequest: the hook refused the commit and the flow went on")
+	}
+	if step, ok := FailedStep(err); !ok || step != StepCommit {
+		t.Fatalf("error = %v, want the commit step", err)
+	}
+	if got, want := prGit(t, root, "diff", "--name-only"), "a.txt"; got != want {
+		t.Errorf("changed files = %q, want it as the user left it", got)
+	}
+	if got, want := prGit(t, root, "ls-files", "--others", "--exclude-standard"), "c.txt"; got != want {
+		t.Errorf("untracked files = %q, want %q: a commit that failed keeps them untracked", got, want)
+	}
+
+	// The user takes the hook away, unchecks the file the hook refused and
+	// presses the button again.
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	req.Files = []string{"a.txt"}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, run, nil); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := prGit(t, root, "show", "--name-only", "--format=", "HEAD"); got != "a.txt" {
+		t.Errorf("files in the commit = %q, want only the file the form holds now", got)
+	}
+	if got, want := prGit(t, root, "ls-files", "--others", "--exclude-standard"), "c.txt"; got != want {
+		t.Errorf("untracked files = %q, want the unchecked file still untracked", got)
+	}
+}
+
+// TestCreatePullRequestStopsWhenTheBranchMovedForReal is the retry after the
+// user switched branches: the flow never commits to the branch it now finds.
+func TestCreatePullRequestStopsWhenTheBranchMovedForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	mainBefore := prGit(t, root, "rev-parse", "main")
+	prWriteFile(t, root, "main.go", "package main\n\nfunc main() { println(\"x\") }\n")
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PRCreateRequest{Root: root, Files: []string{"main.go"}, Message: "Never on main", Title: "Never on main", Base: "main", Body: "It never lands on main."}
+	run := &PRCreateRun{}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, run, nil); err == nil {
+		t.Fatal("the hook refused the commit and the flow went on")
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	// The user makes another branch and presses the button again.
+	prGit(t, root, "switch", "-q", "-c", "feat/another")
+	_, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, run, nil)
+	if !errors.Is(err, ErrBranchChanged) {
+		t.Fatalf("error = %v, want ErrBranchChanged", err)
+	}
+	if got := prGit(t, root, "rev-parse", "main"); got != mainBefore {
+		t.Errorf("main moved from %s to %s", mainBefore, got)
+	}
+	if got, want := prGit(t, root, "diff", "--name-only"), "main.go"; got != want {
+		t.Errorf("changed files = %q, want the change still there", got)
+	}
+	if got := prGit(t, root, "rev-list", "--count", "feat/another"); got != "1" {
+		t.Errorf("commits on the branch the flow found = %s, want none made", got)
+	}
+}
+
+// TestCreatePullRequestRefusesWhileAMergeIsInProgressForReal keeps a merge out
+// of the commit: the form chose files, not the merge the work tree holds.
+func TestCreatePullRequestRefusesWhileAMergeIsInProgressForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	prGit(t, root, "switch", "-q", "-c", "feat/the-merge")
+	prWriteFile(t, root, "main.go", "package side\n")
+	prGit(t, root, "commit", "-qam", "the side of the merge")
+	prGit(t, root, "switch", "-q", "main")
+	prWriteFile(t, root, "main.go", "package main\n\nfunc main() {}\n")
+	prGit(t, root, "commit", "-qam", "the other side of the merge")
+	prGit(t, root, "switch", "-q", "feat/the-merge")
+	prWriteFile(t, root, "main.go", "package mine\n")
+	prGit(t, root, "commit", "-qam", "the branch the merge lands on")
+	if code := prGitMayFail(t, root, "merge", "main"); code == 0 {
+		t.Fatal("the merge went through, so no merge is in progress")
+	}
+
+	req := PRCreateRequest{Root: root, Files: []string{"main.go"}, Message: "The merge", Title: "The merge", Base: "main", Body: "It refuses a merge."}
+	_, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, &PRCreateRun{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "a merge is in progress") {
+		t.Fatalf("error = %v, want the words that say a merge is in progress", err)
+	}
+	if got := prGit(t, root, "rev-parse", "--verify", "MERGE_HEAD"); got == "" {
+		t.Error("the merge is gone, so the flow changed the work tree")
+	}
+}
+
+// TestCreatePullRequestCommitsASubmoduleThatMovedForReal commits a submodule the
+// form chose: git keeps it as one entry of the index, and the flow names that
+// entry instead of the files under it.
+func TestCreatePullRequestCommitsASubmoduleThatMovedForReal(t *testing.T) {
+	prGitIdentity(t)
+	root, _ := prRealRepoWithDefault(t)
+	lib := t.TempDir()
+	prGit(t, lib, "init", "-q", "-b", "main")
+	prWriteFile(t, lib, "lib.txt", "one\n")
+	prGit(t, lib, "add", "lib.txt")
+	prGit(t, lib, "commit", "-q", "-m", "the submodule")
+	prGit(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub")
+	prGit(t, root, "commit", "-q", "-m", "a submodule")
+
+	// The submodule moves to a commit the work tree does not hold yet.
+	prWriteFile(t, lib, "lib.txt", "two\n")
+	prGit(t, lib, "commit", "-qam", "the submodule moves")
+	prGit(t, filepath.Join(root, "sub"), "-c", "protocol.file.allow=always", "pull", "-q")
+
+	req := PRCreateRequest{Root: root, Files: []string{"sub"}, Message: "Move the submodule", Title: "Move the submodule", Base: "main", Body: "It moves a submodule."}
+	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
+		t.Fatalf("CreatePullRequest: %v", err)
+	}
+	if got, want := prGit(t, root, "show", "--name-status", "--format=", "HEAD"), "M\tsub"; got != want {
+		t.Errorf("commit = %q, want the submodule entry", got)
+	}
+	if got := prGit(t, root, "diff", "--name-only"); got != "" {
+		t.Errorf("changed files = %q, want the submodule committed", got)
 	}
 }

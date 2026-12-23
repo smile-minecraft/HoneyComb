@@ -27,6 +27,14 @@ type prPanelEnv struct {
 	rules []prPanelRule
 	ran   []string
 	stdin []string
+	// head is the branch the work tree is on and commit the commit it ends at.
+	// The panel asks for them before it commits, so the machine answers the way
+	// a repository does and moves them when the flow makes a branch or commits.
+	head   string
+	commit string
+	// status is what the work tree holds, as git status --porcelain=v1 -z
+	// prints it.
+	status string
 }
 
 // prPanelRule answers the commands that start with prefix.
@@ -64,6 +72,26 @@ func (e *prPanelEnv) answer(name string, args []string, input string) ([]byte, e
 	joined := strings.Join(append([]string{name}, args...), " ")
 	e.ran = append(e.ran, joined)
 	e.stdin = append(e.stdin, input)
+	switch {
+	case joined == "git symbolic-ref --quiet --short HEAD":
+		if e.head == "" {
+			return nil, errors.New("fatal: ref HEAD is not a symbolic ref")
+		}
+		return []byte(e.head + "\n"), nil
+	case joined == "git rev-parse HEAD":
+		if e.commit == "" {
+			return nil, errors.New("fatal: ambiguous argument 'HEAD'")
+		}
+		return []byte(e.commit + "\n"), nil
+	case joined == "git status --porcelain=v1 -z --untracked-files=all":
+		return []byte(e.status), nil
+	case strings.HasPrefix(joined, "git switch --create "):
+		e.head = strings.TrimSpace(strings.TrimPrefix(joined, "git switch --create "))
+		return nil, nil
+	case strings.HasPrefix(joined, "git commit --only "):
+		e.commit = fmt.Sprintf("%040d", len(e.ran))
+		return nil, nil
+	}
 	for _, rule := range e.rules {
 		if strings.HasPrefix(joined, rule.prefix) {
 			if rule.err != nil {
@@ -129,16 +157,16 @@ func (e *prPanelEnv) stdinOf(prefix string) string {
 // newPRPanelEnv is a machine with a GitHub remote, a branch on the default one
 // and one pull request open.
 func newPRPanelEnv() *prPanelEnv {
-	env := &prPanelEnv{}
+	env := &prPanelEnv{
+		head:   "main",
+		commit: "9f2c1ab44e1d3f1c0d0f1c9d2a3b4c5d6e7f8091",
+		status: " M main.go\x00",
+	}
 	env.
 		on("git rev-parse --is-inside-work-tree", "true\n").
 		on("git remote -v", "origin\tgit@github.com:acme/app.git (fetch)\norigin\tgit@github.com:acme/app.git (push)\n").
 		on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/main\n").
-		on("git symbolic-ref --quiet --short HEAD", "main\n").
-		on("git switch --create ", "").
-		on("git add -- ", "").
-		on("git diff --cached --name-only -- ", "main.go\n").
-		on("git commit --file=-", "").
+		onErr("git rev-parse --quiet --verify MERGE_HEAD", "fatal: Needed a single revision").
 		on("git push --set-upstream origin ", "").
 		on("gh pr list --head ", "[]\n").
 		on("gh pr list --state open ", prPanelList).
@@ -389,8 +417,8 @@ func TestPullRequestPanelContinuesAtTheStepThatFailed(t *testing.T) {
 	if got := env.times("git commit"); got != 1 {
 		t.Errorf("the retry committed again: %d commits in all, want 1", got)
 	}
-	if got := env.times("git add"); got != 1 {
-		t.Errorf("the retry staged again: %d calls, want 1", got)
+	if got := env.times("git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel"); got != 2 {
+		t.Errorf("pushes = %d, want the one that failed and the retry", got)
 	}
 }
 
@@ -554,5 +582,175 @@ func TestPullRequestPanelDropsAnAnswerForAProjectItLeft(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("Add the panel") {
 		t.Errorf("the panel of the new project lists a pull request of the old one")
+	}
+}
+
+// prPanelDetailFor is the gh answer to the read of one pull request, for the
+// number and the commit of that one.
+func prPanelDetailFor(t *testing.T, number int, head string) string {
+	t.Helper()
+	out := strings.ReplaceAll(prPanelDetail, "\"number\": 7", fmt.Sprintf("\"number\": %d", number))
+	out = strings.ReplaceAll(out, "9f2c1ab44e1d3f1c0d0f1c9d2a3b4c5d6e7f8091", head)
+	return out
+}
+
+// prPanelListOf is the gh answer to the listing, for the pull requests named.
+func prPanelListOf(t *testing.T, numbers ...int) string {
+	t.Helper()
+	entries := make([]string, 0, len(numbers))
+	for i, number := range numbers {
+		title := fmt.Sprintf("Pull request %d", number)
+		entries = append(entries, fmt.Sprintf(
+			"{\"number\": %d, \"title\": %q, \"state\": \"OPEN\", \"url\": \"https://github.com/acme/app/pull/%d\", "+
+				"\"headRefName\": \"feat/%d\", \"baseRefName\": \"main\", \"isDraft\": false, \"reviewDecision\": \"APPROVED\", "+
+				"\"additions\": %d, \"deletions\": 1, \"updatedAt\": \"2026-12-1%dT10:00:00Z\", \"author\": {\"login\": \"agy\"}}",
+			number, title, number, number, i+1, i))
+	}
+	return "[" + strings.Join(entries, ",\n") + "]"
+}
+
+// TestPullRequestPanelKeepsThePullRequestItOpenedLast covers the answer of a
+// read the user left behind: the page of the pull request opened last stays the
+// page the buttons act on, and a slow answer of another one never fills it.
+func TestPullRequestPanelKeepsThePullRequestItOpenedLast(t *testing.T) {
+	const otherHead = "bbbbbbb1111111111111111111111111111111111"
+	env := newPRPanelEnv()
+	env.
+		on("gh pr list --state open ", prPanelListOf(t, 7, 8)).
+		on("gh pr view 8 --json ", prPanelDetailFor(t, 8, otherHead)).
+		on("gh pr diff 8", prPanelPatch)
+	model, tt := prPanel(t, env)
+
+	// Hold every answer, the way a window whose main loop is busy does.
+	var mu sync.Mutex
+	var held []func()
+	model.post = func(apply func()) {
+		mu.Lock()
+		held = append(held, apply)
+		mu.Unlock()
+	}
+	click(t, tt, "PR #7 Pull request 7")
+	click(t, tt, "Back")
+	click(t, tt, "PR #8 Pull request 8")
+	mu.Lock()
+	answers := slices.Clone(held)
+	held = nil
+	mu.Unlock()
+	if len(answers) != 2 {
+		t.Fatalf("held answers = %d, want one per pull request opened", len(answers))
+	}
+
+	// The answer of the pull request opened last lands first, then the slow
+	// answer of the one the user left.
+	answers[1]()
+	answers[0]()
+	tt.Frame()
+	state := model.prState()
+	if state.number != 8 || state.detail.Number != 8 {
+		t.Fatalf("page = #%d of #%d, want #8", state.number, state.detail.Number)
+	}
+	if state.detail.HeadRefOID != otherHead {
+		t.Errorf("page head = %q, want the commit of #8", state.detail.HeadRefOID)
+	}
+	if !tt.HasText("Head commit " + otherHead[:7]) {
+		t.Errorf("the page does not show the head commit of #8 (texts %q)", tt.Texts())
+	}
+	if state.detailBusy {
+		t.Error("the page still waits for a read that is done")
+	}
+}
+
+// TestPullRequestPanelWillNotMergeAPullRequestThatMoved keeps a merge to the
+// commit the page showed: a pull request that moved on while the confirmation
+// was open merges nothing.
+func TestPullRequestPanelWillNotMergeAPullRequestThatMoved(t *testing.T) {
+	const otherHead = "ccccccc2222222222222222222222222222222222"
+	env := newPRPanelEnv()
+	model, tt := openPullRequestPanel(t, env)
+	stale := model.prState().detail
+
+	env.on("gh pr view 7 --json ", prPanelDetailFor(t, 7, otherHead))
+	click(t, tt, "Reload this pull request")
+	prWaitTexts(t, tt, "Head commit "+otherHead[:7])
+
+	// The confirmation the user opened belongs to the commit the page showed
+	// before the reload.
+	model.mergePullRequest(model.prState(), stale, workspace.MergeSquash)
+	prWaitTexts(t, tt, "no longer the one this page showed")
+	if env.ranAny("gh pr merge") {
+		t.Errorf("a merge of another commit reached GitHub: %q", env.lastIs("gh pr merge"))
+	}
+}
+
+// TestPullRequestPanelAsksForABranchWhenItCannotReadTheDefault keeps a
+// repository whose default branch is unknown away from the branch it finds: the
+// form asks for the branch the flow makes, and for the base to go to.
+func TestPullRequestPanelAsksForABranchWhenItCannotReadTheDefault(t *testing.T) {
+	env := newPRPanelEnv()
+	env.
+		onErr("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "fatal: no such ref").
+		onErr("gh repo view --json defaultBranchRef", "gh: not installed").
+		onErr("git ls-remote --symref origin HEAD", "fatal: could not read from remote")
+	model, tt := prPanel(t, env)
+	click(t, tt, "Create pull request")
+	prWaitTexts(t, tt,
+		"The default branch of this repository could not be read, so the flow never commits to the branch it finds: it makes a new branch.",
+		"Name the branch the pull request goes into: the default branch of this repository could not be read.",
+	)
+	if err := tt.Focus("Branch name"); err != nil {
+		t.Errorf("the form does not offer a branch to make: %v", err)
+	}
+	if got := model.prState().repo.DefaultKnown; got {
+		t.Errorf("repository = %+v, want no default branch it could not read", model.prState().repo)
+	}
+}
+
+// TestPullRequestPanelStartsAgainWhenTheFormChanged keeps the run of a failed
+// form away from a form the user changed: the branch and the commit of that run
+// answer the words it held, not these.
+func TestPullRequestPanelStartsAgainWhenTheFormChanged(t *testing.T) {
+	env := newPRPanelEnv()
+	env.onErr("git push --set-upstream origin ", "git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel: exit status 1: connection reset by peer")
+	_, tt := prPanel(t, env)
+	click(t, tt, "Create pull request")
+	if err := tt.Focus("Pull request title"); err != nil {
+		t.Fatalf("Focus(Pull request title): %v", err)
+	}
+	tt.Type("Add the panel")
+	if err := tt.Focus("Commit message"); err != nil {
+		t.Fatalf("Focus(Commit message): %v", err)
+	}
+	tt.Type("Add the panel")
+	click(t, tt, "Create pull request")
+	prWaitTexts(t, tt, "Stopped at: Pushing the branch")
+	inspected := env.times("git rev-parse --is-inside-work-tree")
+
+	// The user changes the title, which is the branch the flow makes, and
+	// presses the button again.
+	if err := tt.Focus("Pull request title"); err != nil {
+		t.Fatalf("Focus(Pull request title): %v", err)
+	}
+	tt.Type(" and the list")
+	env.recover()
+	click(t, tt, "Create pull request")
+	prWaitTexts(t, tt, "#7 Add the panel")
+	if got := env.times("git rev-parse --is-inside-work-tree"); got <= inspected {
+		t.Errorf("repository reads = %d, want the changed form to start the flow again", got)
+	}
+}
+
+// TestPullRequestPanelForgetsTheRunWhenTheFormIsLeft is the other half of a run
+// that stopped: a form the user leaves and opens again starts at the beginning.
+func TestPullRequestPanelForgetsTheRunWhenTheFormIsLeft(t *testing.T) {
+	env := newPRPanelEnv()
+	env.onErr("git push --set-upstream origin ", "git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel: exit status 1: connection reset by peer")
+	model, tt := prPanel(t, env)
+	click(t, tt, "Create pull request")
+	prWaitTexts(t, tt, "CHANGES TO COMMIT")
+	click(t, tt, "Back to the pull request list")
+	click(t, tt, "Create pull request")
+	prWaitTexts(t, tt, "CHANGES TO COMMIT")
+	if got := model.prState().run.Done; len(got) != 0 {
+		t.Errorf("progress = %v, want a form that starts at the beginning", got)
 	}
 }
