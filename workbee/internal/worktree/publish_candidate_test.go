@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -476,5 +477,103 @@ func TestPublishCandidateRefusedFilesAreNeverCopiedIntoTheRepository(t *testing.
 	}
 	if after := indexState(t, repo); after != state {
 		t.Errorf("a refused preview changed the index:\nbefore %s\nafter %s", state, after)
+	}
+}
+
+// TestPublishCandidateNeverLosesStagedContent stages something, takes it back
+// in the worktree only, and publishes another file: the staged content exists
+// nowhere else, so the publish has to stop instead of dropping it.
+func TestPublishCandidateNeverLosesStagedContent(t *testing.T) {
+	seed := attackFile{Path: "workbee/kept.go", Content: "package workbee\n"}
+	cases := map[string]func(t *testing.T, repo testRepo){
+		"staged change restored to head": func(t *testing.T, repo testRepo) {
+			writeAttackFile(t, repo.work, "workbee/kept.go", "package workbee\n\nvar stagedOnly = 1\n")
+			mustGit(t, repo.git, repo.work, "add", "--", "workbee/kept.go")
+			writeAttackFile(t, repo.work, "workbee/kept.go", "package workbee\n")
+		},
+		"cached removal with same content": func(t *testing.T, repo testRepo) {
+			mustGit(t, repo.git, repo.work, "rm", "--cached", "--", "workbee/kept.go")
+		},
+		"staged new file deleted from the worktree": func(t *testing.T, repo testRepo) {
+			writeAttackFile(t, repo.work, "workbee/draft.go", "package workbee\n\nvar draft = 1\n")
+			mustGit(t, repo.git, repo.work, "add", "--", "workbee/draft.go")
+			if err := os.Remove(filepath.Join(repo.work, "workbee", "draft.go")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, stage := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo, req := attackRepo(t, seed)
+			stage(t, repo)
+			writeAttackFile(t, repo.work, "workbee/feature.go", "package workbee\n")
+			before := indexState(t, repo)
+			preview := attackPreview(t, req)
+			if preview.Ready || !slices.ContainsFunc(preview.Violations, func(v GuardViolation) bool { return v.Code == CodeStagedContent }) {
+				t.Fatalf("preview = %+v, want the staged content reported", preview)
+			}
+			requireRefusedWithoutSideEffects(t, repo, req, CodeStagedContent)
+			if _, err := SyncBase(context.Background(), SyncBaseRequest{
+				RepoRoot:      repo.work,
+				WorktreePath:  repo.work,
+				ScopePaths:    []string{"workbee/**"},
+				CommitMessage: "feat(workbee): add a feature",
+				Git:           repo.git,
+			}); err == nil || !strings.Contains(err.Error(), CodeStagedContent) {
+				t.Errorf("SyncBase error = %v, want the staged content reported", err)
+			}
+			if after := indexState(t, repo); after != before {
+				t.Errorf("index state = %q, want %q", after, before)
+			}
+		})
+	}
+}
+
+// TestPublishCandidateRefusesConflictsWithoutAMerge stops a cherry-pick on a
+// conflict: there is no merge to finish, and the markers must not be published.
+func TestPublishCandidateRefusesConflictsWithoutAMerge(t *testing.T) {
+	repo, req := attackRepo(t, attackFile{Path: "workbee/kept.go", Content: "package workbee\n"})
+	branch := repo.branch(t, repo.work)
+	mustGit(t, repo.git, repo.work, "checkout", "-b", "other")
+	writeAttackFile(t, repo.work, "workbee/kept.go", "package workbee\n\nvar a = 1\n")
+	mustGit(t, repo.git, repo.work, "commit", "-am", "feat(workbee): one side")
+	mustGit(t, repo.git, repo.work, "checkout", branch)
+	writeAttackFile(t, repo.work, "workbee/kept.go", "package workbee\n\nvar b = 2\n")
+	mustGit(t, repo.git, repo.work, "commit", "-am", "feat(workbee): other side")
+	if _, err := tryGit(t, repo.git, repo.work, "cherry-pick", "other"); err == nil {
+		t.Fatal("the cherry-pick did not stop on a conflict")
+	}
+	if preview := attackPreview(t, req); preview.Ready {
+		t.Errorf("preview = %+v, want the conflict reported", preview)
+	}
+	requireRefusedWithoutSideEffects(t, repo, req, CodeMergeInProgress)
+}
+
+// TestRefusedFilesAreNeverWrittenBySecretScopeOrSync covers the other ways a
+// refused file could reach the object store.
+func TestRefusedFilesAreNeverWrittenBySecretScopeOrSync(t *testing.T) {
+	for _, path := range []string{"workbee/.env", "elsewhere/notes.go", "workbee/node_modules/dep/index.js"} {
+		t.Run(path, func(t *testing.T) {
+			repo, req := attackRepo(t, attackFile{Path: "workbee/kept.go", Content: "package workbee\n"})
+			writeAttackFile(t, repo.work, path, "placeholder "+path+"\n")
+			before := mustRawGit(t, repo.git, repo.work, "count-objects", "-v")
+			if preview := attackPreview(t, req); preview.Ready {
+				t.Fatalf("preview = %+v, want %s refused", preview, path)
+			}
+			for _, message := range []string{"", "feat(workbee): add a feature"} {
+				if _, err := SyncBase(context.Background(), SyncBaseRequest{
+					RepoRoot:      repo.work,
+					WorktreePath:  repo.work,
+					ScopePaths:    []string{"workbee/**"},
+					CommitMessage: message,
+					Git:           repo.git,
+				}); err == nil {
+					t.Errorf("SyncBase with message %q accepted %s", message, path)
+				}
+			}
+			if after := mustRawGit(t, repo.git, repo.work, "count-objects", "-v"); after != before {
+				t.Errorf("a refused file was written:\nbefore %s\nafter %s", before, after)
+			}
+		})
 	}
 }

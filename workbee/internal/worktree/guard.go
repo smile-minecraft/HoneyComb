@@ -57,7 +57,8 @@ const (
 	// CodeCommitConvention marks a non Conventional Commit subject in a project
 	// whose history follows Conventional Commits.
 	CodeCommitConvention = "conventional_commit"
-	// CodeMergeInProgress marks a publish attempted during an unfinished merge.
+	// CodeMergeInProgress marks a publish attempted during an unfinished merge,
+	// cherry-pick or revert.
 	CodeMergeInProgress = "merge_in_progress"
 	// CodePullRequestClient marks a pull request transport that cannot work,
 	// such as a missing gh CLI, a missing login or a non GitHub remote.
@@ -67,6 +68,9 @@ const (
 	// CodeNestedRepository marks a nested git repository inside the worktree,
 	// which a publish would otherwise turn into a gitlink nobody reviewed.
 	CodeNestedRepository = "nested_repository"
+	// CodeStagedContent marks a file with a staged change that the worktree no
+	// longer shows, so publishing other changes would silently drop it.
+	CodeStagedContent = "staged_content"
 )
 
 // Field names reported inside GuardViolation.

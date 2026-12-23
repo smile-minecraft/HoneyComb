@@ -184,6 +184,25 @@ func (req SyncBaseRequest) publishRequest(dir, base, branch string, git GitRunne
 	}
 }
 
+// errUncommittedWithoutMessage asks for the message of the commit that has to
+// come before the merge.
+var errUncommittedWithoutMessage = errors.New("worktree: the worktree has uncommitted changes; provide commitMessage so they can be committed before merging")
+
+// onlyNoChanges reports whether a guard refused a request for having nothing to
+// commit and for no other reason.
+func onlyNoChanges(err error) bool {
+	var guard *GuardError
+	if !errors.As(err, &guard) || len(guard.Violations) == 0 {
+		return false
+	}
+	for _, violation := range guard.Violations {
+		if violation.Code != CodeNoChanges {
+			return false
+		}
+	}
+	return true
+}
+
 func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseRequest, result *SyncBaseResult) (*SyncBaseResult, error) {
 	inMerge, err := MergeInProgress(ctx, git, dir)
 	if err != nil {
@@ -198,6 +217,25 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 	if err != nil {
 		return nil, err
 	}
+	preq := req.publishRequest(dir, result.BaseBranch, result.Branch, git)
+	// Building the candidate writes the changed files into the object store, so
+	// files a commit may never carry are looked for first. Without the base tree
+	// this only decides when to ask early; ValidateCommitRequest gives the answer.
+	scopes := normalizeScopePaths(preq.ScopePaths)
+	allowed, _ := resolveAllowFiles(dir, preq.AllowFiles, scopes)
+	checker := newArtifactChecker(dir, preq.MaxNewFileBytes, preq.MaxNewFiles, nil)
+	suspect, err := refusedUntracked(ctx, git, dir, checker, scopes, allowed, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(suspect) > 0 {
+		if strings.TrimSpace(req.CommitMessage) == "" {
+			return nil, errUncommittedWithoutMessage
+		}
+		if err := ValidateCommitRequest(ctx, preq); err != nil && !onlyNoChanges(err) {
+			return nil, err
+		}
+	}
 	// The commit candidate is the same one a publish uses, so a net zero
 	// worktree state never turns into an empty commit that fails the sync.
 	// ValidateCommitRequest below judges newness against the base commit.
@@ -207,9 +245,8 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 	}
 	if len(plan.Changes) > 0 {
 		if strings.TrimSpace(req.CommitMessage) == "" {
-			return nil, errors.New("worktree: the worktree has uncommitted changes; provide commitMessage so they can be committed before merging")
+			return nil, errUncommittedWithoutMessage
 		}
-		preq := req.publishRequest(dir, result.BaseBranch, result.Branch, git)
 		if err := ValidateCommitRequest(ctx, preq); err != nil {
 			return nil, err
 		}
