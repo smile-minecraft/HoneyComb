@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -352,10 +353,17 @@ func (l *Link) LastSeq(ctx context.Context) (int64, error) {
 // exit control messages.
 type PTY struct {
 	id   string
+	link *Link
 	conn *websocket.Conn
 	ctx  context.Context
 	stop context.CancelFunc
+	once sync.Once
 }
+
+// ptyCloseTimeout bounds how long closing a terminal waits for the daemon to
+// end its process. A window closes terminals as it leaves, so a daemon that
+// does not answer must not hold it.
+const ptyCloseTimeout = 2 * time.Second
 
 // PTYHandlers receive what the terminal streams back. They run on the PTY's
 // read goroutine.
@@ -389,7 +397,7 @@ func (l *Link) AttachPTY(id string, handlers PTYHandlers) (*PTY, error) {
 		cancel()
 		return nil, err
 	}
-	p := &PTY{id: id, conn: conn, ctx: ctx, stop: cancel}
+	p := &PTY{id: id, link: l, conn: conn, ctx: ctx, stop: cancel}
 	go p.read(handlers)
 	return p, nil
 }
@@ -454,8 +462,18 @@ func (p *PTY) Resize(cols, rows int) error {
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
-// Close detaches from the terminal.
+// Close detaches from the terminal and ends its process on the daemon. The
+// daemon keeps a terminal nobody is attached to, so only detaching would leave
+// the shell, or a sign-in and the account it holds, running unseen. A process
+// that ended by itself is not an error.
 func (p *PTY) Close() error {
-	p.stop()
-	return p.conn.Close(websocket.StatusNormalClosure, "")
+	var err error
+	p.once.Do(func() {
+		p.stop()
+		err = p.conn.Close(websocket.StatusNormalClosure, "")
+		ctx, cancel := context.WithTimeout(context.Background(), ptyCloseTimeout)
+		defer cancel()
+		_ = p.link.Call(ctx, MethodPTYClose, map[string]string{"id": p.id}, nil)
+	})
+	return err
 }

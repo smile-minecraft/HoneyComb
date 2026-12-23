@@ -133,6 +133,9 @@ func (t *terminalSession) start() {
 		defer cancel()
 		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{Dir: root, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
 			Output: func(data []byte) {
+				if !t.on(gen) {
+					return
+				}
 				_, _ = t.screen.Write(data)
 				t.changed()
 			},
@@ -140,7 +143,7 @@ func (t *terminalSession) start() {
 				t.changed()
 			},
 			Exit: func(code int) {
-				t.end(code, fmt.Sprintf("Process exited with code %d", code))
+				t.end(gen, code, fmt.Sprintf("Process exited with code %d", code))
 			},
 		})
 		return func() {
@@ -197,13 +200,28 @@ func (t *terminalSession) adopt(pty *daemonlink.PTY, gen int, detail string) boo
 	return true
 }
 
-// end records that the process of the terminal ended with code.
-func (t *terminalSession) end(code int, detail string) {
+// on reports whether the terminal is still on the start numbered gen, so what
+// the process of an earlier start has yet to say never reaches the screen of
+// the one that replaced it.
+func (t *terminalSession) on(gen int) bool {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	return gen == t.gen
+}
+
+// end records that the process of the start numbered gen ended with code. It
+// reports false, and changes nothing, when the terminal moved on from it.
+func (t *terminalSession) end(gen, code int, detail string) bool {
+	t.mu.Lock()
+	if gen != t.gen {
+		t.mu.Unlock()
+		return false
+	}
 	t.status, t.exitCode, t.detail = termExited, code, detail
 	t.pty = nil
 	t.mu.Unlock()
 	t.changed()
+	return true
 }
 
 // startAccount opens the sign-in of one added account in place of a shell:
@@ -236,6 +254,9 @@ func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 		defer cancel()
 		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{AccountID: accountID, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
 			Output: func(data []byte) {
+				if !t.on(gen) {
+					return
+				}
 				_, _ = t.screen.Write(data)
 				t.changed()
 			},
@@ -243,8 +264,7 @@ func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 				t.changed()
 			},
 			Exit: func(code int) {
-				t.end(code, fmt.Sprintf("The sign-in ended with code %d", code))
-				if ended != nil {
+				if t.end(gen, code, fmt.Sprintf("The sign-in ended with code %d", code)) && ended != nil {
 					ended(code)
 				}
 			},

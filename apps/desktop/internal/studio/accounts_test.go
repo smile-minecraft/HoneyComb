@@ -899,7 +899,7 @@ func TestAFailedSignInKeepsItsTerminalAndOffersToTryAgain(t *testing.T) {
 
 	// The sign-in command ends with anything but zero: the pane stays, with
 	// what ended it.
-	signIn.term.end(1, "The sign-in ended with code 1")
+	signIn.term.end(signIn.term.gen, 1, "The sign-in ended with code 1")
 	model.endSignIn(signIn.term, 1)
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("The sign-in ended with code 1") }, "the code the sign-in ended with shows")
 	if model.signIn != signIn {
@@ -908,7 +908,7 @@ func TestAFailedSignInKeepsItsTerminalAndOffersToTryAgain(t *testing.T) {
 
 	// A sign-in that ended well leaves the panel to the terminal the person
 	// uses.
-	signIn.term.end(0, "The sign-in ended with code 0")
+	signIn.term.end(signIn.term.gen, 0, "The sign-in ended with code 0")
 	model.endSignIn(signIn.term, 0)
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.signIn == nil }, "a sign-in that ended well closes its pane")
 	waitUntil(t, tt, 5*time.Second, func() bool { return !tt.HasText("Close sign-in") }, "the panel shows the usual terminal again")
@@ -1048,7 +1048,13 @@ func TestATerminalWhoseShellComesBackAfterItMovedOnKeepsNothing(t *testing.T) {
 	}
 
 	ended := term.beginStart()
-	term.end(1, "Process exited with code 1")
+	if term.end(restarted, 0, "Process exited with code 0") {
+		t.Error("the process of an earlier start ends the one that replaced it")
+	}
+	if !term.takes(ended) {
+		t.Error("the late end of an earlier start stops the answer of the last one")
+	}
+	term.end(ended, 1, "Process exited with code 1")
 	if term.takes(ended) {
 		t.Error("a terminal whose process ended takes the answer of its start")
 	}
