@@ -47,6 +47,9 @@ type Model struct {
 	paletteQuery *ui.Signal[string]
 	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
 	surfaceMenuOpen *ui.Signal[bool]
+	// sidebarStops are the rows of the sidebar the arrow keys go through, in the
+	// order they show.
+	sidebarStops []sidebarStop
 	// sessions has the dialogs that rename and delete a session.
 	sessions sessionDialogs
 	// agentPickerOpen tracks whether the agents of a new conversation show.
@@ -374,16 +377,7 @@ func (m *Model) registerStudioCommands() {
 	} {
 		_ = index.Register(command)
 	}
-	for _, session := range m.shell.Sessions() {
-		id := session.ID
-		_ = index.Register(app.Command{
-			ID: "studio.session." + id, Title: "Open Session: " + session.Title, Category: "Sessions",
-			Run: func() error {
-				_, err := m.shell.SelectChannel(id)
-				return err
-			},
-		})
-	}
+	m.syncSessionCommands()
 	for _, bot := range m.shell.Bots() {
 		id := bot.ID
 		_ = index.Register(app.Command{
@@ -435,6 +429,28 @@ func (m *Model) registerStudioCommands() {
 				},
 			})
 		}
+	}
+}
+
+// sessionCommandPrefix starts the id of the commands that open a session.
+const sessionCommandPrefix = "studio.session.open."
+
+// syncSessionCommands brings the sessions the command palette finds in step
+// with the sidebar: a new title is found, and a deleted session is not.
+func (m *Model) syncSessionCommands() {
+	var commands []app.Command
+	for _, session := range m.shell.Sessions() {
+		id := session.ID
+		commands = append(commands, app.Command{
+			ID: sessionCommandPrefix + id, Title: "Open Session: " + session.Title, Category: "Sessions",
+			Run: func() error {
+				_, err := m.shell.SelectChannel(id)
+				return err
+			},
+		})
+	}
+	if err := m.shell.Index().Sync(sessionCommandPrefix, commands); err != nil {
+		m.status.Set(err.Error())
 	}
 }
 

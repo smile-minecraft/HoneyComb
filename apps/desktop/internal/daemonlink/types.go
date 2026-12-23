@@ -116,10 +116,16 @@ type Session struct {
 	// as session.configure and session.create set them.
 	Options map[string]string `json:"options,omitempty"`
 	// Worktree is the working copy this session owns, when it has one.
-	Worktree     *SessionWorktree `json:"worktree,omitempty"`
-	MessageCount int              `json:"messageCount"`
-	CreatedAt    time.Time        `json:"createdAt"`
-	UpdatedAt    time.Time        `json:"updatedAt"`
+	Worktree *SessionWorktree `json:"worktree,omitempty"`
+	// ParentID is the session whose agent dispatched this one, empty for a
+	// session a person started.
+	ParentID     string    `json:"parentId,omitempty"`
+	MessageCount int       `json:"messageCount"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+	// Waiting is whether the agent waits for an answer of the user. session.list
+	// does not say, so Load asks each running session.
+	Waiting bool `json:"-"`
 }
 
 // SessionAttachment is one image stored for a session message. The transcript

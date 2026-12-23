@@ -65,6 +65,7 @@ func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) 
 			ID: session.ID, Title: title, Tier: tier, Running: session.Running,
 			Unread: badge.ByChannel[session.ID], Icon: sidebar.IconSession,
 			WorktreePath: worktreePath, WorktreeBranch: worktreeBranch,
+			ParentID: session.ParentID, Waiting: session.Waiting,
 		})
 	}
 	return out

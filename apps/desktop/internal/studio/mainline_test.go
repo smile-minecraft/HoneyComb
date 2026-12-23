@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,37 @@ type agentStub struct {
 	agents []daemonlink.ACPAgent
 	// messages, when set, holds back transcripts until it is closed.
 	messages chan struct{}
+	// parents says which session dispatched another one, by session id.
+	parents map[string]string
+}
+
+// dispatched writes the parents into an answer of session.list.
+func (a *agentStub) dispatched(response *http.Response) error {
+	if response.Request.Header.Get("X-Stub-Method") != daemonlink.MethodSessionList {
+		return nil
+	}
+	var answer map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return err
+	}
+	_ = response.Body.Close()
+	sessions, _ := answer["result"].([]any)
+	a.mu.Lock()
+	for _, item := range sessions {
+		session, _ := item.(map[string]any)
+		if id, _ := session["id"].(string); a.parents[id] != "" {
+			session["parentId"] = a.parents[id]
+		}
+	}
+	a.mu.Unlock()
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(body))
+	response.ContentLength = int64(len(body))
+	response.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	return nil
 }
 
 func (a *agentStub) set(run daemonlink.SessionRun) {
@@ -108,6 +140,7 @@ func (a *agentStub) front(t *testing.T, socket string) *daemonlink.Link {
 	proxy.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
+	proxy.ModifyResponse = a.dispatched
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/rpc" {
 			body, err := io.ReadAll(r.Body)
@@ -140,6 +173,7 @@ func (a *agentStub) front(t *testing.T, socket string) *daemonlink.Link {
 			if request.Method == daemonlink.MethodSessionCreate {
 				body, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})
 			}
+			r.Header.Set("X-Stub-Method", request.Method)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 		}
