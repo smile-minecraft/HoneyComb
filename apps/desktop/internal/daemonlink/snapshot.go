@@ -2,6 +2,7 @@ package daemonlink
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"sort"
 
@@ -95,9 +96,39 @@ func (l *Link) Messages(ctx context.Context, sessionID string) ([]SessionMessage
 
 // Send posts a message the person typed to one session.
 func (l *Link) Send(ctx context.Context, sessionID, text string) (SessionMessage, error) {
+	return l.SendWithImages(ctx, sessionID, text, nil)
+}
+
+// SendWithImages posts a message with the images the person attached. The
+// images travel inside the send itself, in the same call: the local RPC body is
+// the only limit on their total size, and the daemon answers a refusal with a
+// sentence about the limit that was reached.
+func (l *Link) SendWithImages(ctx context.Context, sessionID, text string, images [][]byte) (SessionMessage, error) {
+	params := map[string]any{"sessionId": sessionID, "text": text}
+	if len(images) > 0 {
+		drafts := make([]SessionAttachmentDraft, 0, len(images))
+		for _, image := range images {
+			drafts = append(drafts, SessionAttachmentDraft{Data: base64.StdEncoding.EncodeToString(image)})
+		}
+		params["attachments"] = drafts
+	}
 	var out SessionMessage
-	err := l.Call(ctx, MethodSessionSend, map[string]string{"sessionId": sessionID, "text": text}, &out)
+	err := l.Call(ctx, MethodSessionSend, params, &out)
 	return out, err
+}
+
+// Attachment reads the bytes of one image of a session message.
+func (l *Link) Attachment(ctx context.Context, sessionID, attachmentID string) ([]byte, SessionAttachment, error) {
+	var out SessionAttachmentData
+	params := map[string]string{"sessionId": sessionID, "attachmentId": attachmentID}
+	if err := l.Call(ctx, MethodSessionAttachment, params, &out); err != nil {
+		return nil, SessionAttachment{}, err
+	}
+	data, err := base64.StdEncoding.DecodeString(out.Data)
+	if err != nil {
+		return nil, SessionAttachment{}, fmt.Errorf("the image of session %s arrived damaged: %w", sessionID, err)
+	}
+	return data, out.Attachment, nil
 }
 
 // Usage reads the reported usage snapshot of one session; ok is false when

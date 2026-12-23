@@ -326,9 +326,17 @@ func Message(message SessionMessage) stage.BotMessage {
 	if author == "" {
 		author = "HoneyComb"
 	}
+	images := make([]stage.MessageImage, 0, len(message.Attachments))
+	for _, attachment := range message.Attachments {
+		images = append(images, stage.MessageImage{
+			ID: attachment.ID, MIMEType: attachment.MIMEType,
+			Bytes: attachment.Bytes, Width: attachment.Width, Height: attachment.Height,
+		})
+	}
 	return stage.BotMessage{
 		ID: message.ID, SessionID: message.SessionID, TurnID: message.ID, Author: author,
 		Badge: badge, FromUser: fromUser, Timestamp: message.CreatedAt.Local(), Text: message.Text,
+		Attachments: images,
 	}
 }
 
