@@ -61,10 +61,12 @@ type SessionSnapshot struct {
 	Role           string                   `json:"role,omitempty"`
 	Model          string                   `json:"model,omitempty"`
 	MCPServers     []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
-	Tracking       *swarm.Tracking          `json:"tracking,omitempty"`
-	Turns          []Turn                   `json:"turns,omitempty"`
-	CreatedAt      time.Time                `json:"createdAt"`
-	UpdatedAt      time.Time                `json:"updatedAt"`
+	// Careful runs the next prompt in careful mode.
+	Careful   bool            `json:"careful,omitempty"`
+	Tracking  *swarm.Tracking `json:"tracking,omitempty"`
+	Turns     []Turn          `json:"turns,omitempty"`
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 // clone returns a deep copy of the snapshot.
@@ -149,6 +151,15 @@ func (s *sessionState) applyTracking(tracking swarm.Tracking) SessionSnapshot {
 	copied := tracking
 	copied.ScopePaths = append([]string(nil), tracking.ScopePaths...)
 	s.snapshot.Tracking = &copied
+	return s.snapshot.clone()
+}
+
+// setCareful picks careful mode for the prompts that follow.
+func (s *sessionState) setCareful(careful bool, now time.Time) SessionSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshot.Careful = careful
+	s.snapshot.UpdatedAt = now
 	return s.snapshot.clone()
 }
 

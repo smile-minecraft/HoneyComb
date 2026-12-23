@@ -146,15 +146,28 @@ func TestAnEarlierClientShakesHands(t *testing.T) {
 // handshake.
 func TestAModernClientNamesItsVersionEveryTime(t *testing.T) {
 	p := startServer(t)
-	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}`
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	const from = `"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"tools","version":"1.2.3"}}`
 	p.expect(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{`+meta+`}}`,
 		`{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","supportedVersions":["2026-07-28","2025-11-25","2025-06-18","2024-11-05"],
 			"capabilities":{"tools":{}},"instructions":"Use them.","ttlMs":3600000,"cacheScope":"private",
 			"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"tools","version":"1.2.3"}}}}`)
 	p.expect(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{`+meta+`}}`,
-		`{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete","ttlMs":3600000,"cacheScope":"private","tools":`+listedTools+`}}`)
+		`{"jsonrpc":"2.0","id":2,"result":{"resultType":"complete",`+from+`,"ttlMs":3600000,"cacheScope":"private","tools":`+listedTools+`}}`)
 	p.expect(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{},`+meta+`}}`,
-		`{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","isError":false,"content":[{"type":"text","text":"{}"}]}}`)
+		`{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete",`+from+`,"isError":false,"content":[{"type":"text","text":"{}"}]}}`)
+	p.expect(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"fail","arguments":{"unfit":1},`+meta+`}}`,
+		`{"jsonrpc":"2.0","id":5,"result":{"resultType":"complete",`+from+`,"isError":true,"content":[{"type":"text","text":"no <such> thing"}]}}`)
+	for _, arguments := range []string{`[]`, `"text"`, `7`, `null`} {
+		p.expect(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"echo","arguments":`+arguments+`,`+meta+`}}`,
+			`{"jsonrpc":"2.0","id":6,"error":{"code":-32602,"message":"the arguments of a tool are an object"}}`)
+	}
+	for _, method := range []string{"server/discover", "tools/list", "tools/call"} {
+		for _, capabilities := range []string{``, `,"io.modelcontextprotocol/clientCapabilities":null`, `,"io.modelcontextprotocol/clientCapabilities":[]`} {
+			p.expect(`{"jsonrpc":"2.0","id":7,"method":"`+method+`","params":{"name":"echo","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"`+capabilities+`}}}`,
+				`{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"the request does not say what the client is capable of (io.modelcontextprotocol/clientCapabilities)"}}`)
+		}
+	}
 	p.expect(`{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01"}}}`,
 		`{"jsonrpc":"2.0","id":4,"error":{"code":-32022,"message":"Unsupported protocol version",
 			"data":{"supported":["2026-07-28","2025-11-25","2025-06-18","2024-11-05"],"requested":"2099-01-01"}}}`)

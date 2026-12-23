@@ -183,7 +183,11 @@ func TestAPairedDeviceNeverSeesTheFoldersOfASharedCopy(t *testing.T) {
 	call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": gardenRepo(t, nil)}, &project)
 	var owner client.Session
 	call(client.MethodSessionCreate, map[string]any{"projectId": project.ID, "title": "Roses", "agent": "tester", "worktree": true}, &owner)
-	borrower, err := h.daemon.openSession(ctx, client.SessionCreate{ProjectID: project.ID, Title: "Tulips", Agent: "tester", ParentID: owner.ID})
+	opening, err := h.daemon.prepareSession(ctx, client.SessionCreate{ProjectID: project.ID, Title: "Tulips", Agent: "tester", ParentID: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrower, _, err := h.daemon.addSession(ctx, opening, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,8 +237,19 @@ func TestAPairedDeviceNeverSeesTheFoldersOfASharedCopy(t *testing.T) {
 				t.Fatal("the event stream ended before the events of the session arrived")
 			}
 			pathless("the event "+event.Type, event.Payload)
-			if (event.Type == eventSessionCreated || event.Type == eventSessionRenamed) && strings.Contains(string(event.Payload), `"sharedWorktree"`) {
-				about++
+			if event.Type != eventSessionCreated && event.Type != eventSessionRenamed {
+				continue
+			}
+			var session client.Session
+			if err := json.Unmarshal(event.Payload, &session); err != nil {
+				t.Fatal(err)
+			}
+			if session.ID != borrower.ID {
+				continue
+			}
+			about++
+			if session.SharedWorktree == nil || session.SharedWorktree.Branch != owner.Worktree.Branch {
+				t.Errorf("%s = %s, want the shared copy on %q in it", event.Type, event.Payload, owner.Worktree.Branch)
 			}
 		case <-ctx.Done():
 			t.Fatalf("waiting for the events of the session: %v", ctx.Err())

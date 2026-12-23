@@ -270,6 +270,15 @@ func (a *agent) serveMCP(session string, servers []mcpServer) {
 	a.mcp[session] = servers
 }
 
+// spell says a value a few letters at a time, the way a model does.
+func (a *agent) spell(session, value string) {
+	text := "it is " + value + ", all of it"
+	for ; len(text) > 3; text = text[3:] {
+		a.say(session, text[:3])
+	}
+	a.say(session, text)
+}
+
 // record appends one line to the log.
 func record(session, prompt string) {
 	path := os.Getenv(envLog)
@@ -346,9 +355,14 @@ func imageReport(images []image) string {
 //	echo              write the whole prompt back
 //	model             say which model and effort answer
 //	env NAME          say the value of an environment variable
+//	spell NAME        say the value of a variable, a few letters at a time
+//	trail NAME LINE   say the first letters of a variable and carry out LINE
+//	still             wait to be stopped without a word
+//	ignore            wait forever without a word and ignore being stopped
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
+//	ask about TEXT    the same, with the text as the question
 //	ask strict        the same, but give the turn up when the answer is no
 //	quit              give the turn up right away
 //	hang              stream a word and wait to be stopped
@@ -360,6 +374,7 @@ func imageReport(images []image) string {
 //	mcp servers       name the MCP servers of the conversation
 //	mcp tools         start the first of them and name its tools
 //	mcp call TOOL JSON     call a tool of it and say what it answers
+//	mcp spell         say the variables of the first of them, in pieces
 //	mcp save FILE     write down how the first of them is started
 //	refuse REASON MESSAGE  fail the prompt as a run that could not finish
 func (a *agent) act(session, prompt string, images []image, cancel <-chan struct{}) string {
@@ -394,6 +409,17 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		a.say(session, a.model+" "+a.effort)
 	case "env":
 		a.say(session, rest+"="+os.Getenv(rest))
+	case "trail":
+		name, line, _ := strings.Cut(rest, " ")
+		a.say(session, "so far "+os.Getenv(name)[:7])
+		return a.act(session, line, nil, cancel)
+	case "still":
+		<-cancel
+		return "cancelled"
+	case "ignore":
+		select {}
+	case "spell":
+		a.spell(session, os.Getenv(rest))
 	case "write", "remove":
 		name, content, _ := strings.Cut(rest, " ")
 		a.say(session, "Editing "+name+".")
@@ -417,6 +443,10 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		a.update(session, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status})
 		a.say(session, "Done.")
 	case "ask":
+		question := "Run a command"
+		if about, ok := strings.CutPrefix(rest, "about "); ok {
+			question = about
+		}
 		a.mu.Lock()
 		a.asked++
 		id := fmt.Sprintf("ask-%d", a.asked)
@@ -426,7 +456,7 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		params, _ := json.Marshal(map[string]any{
 			"sessionId": session,
 			"toolCall": map[string]any{
-				"toolCallId": "call-ask", "title": "Run a command", "kind": "execute", "rawInput": map[string]string{"command": "make deploy"},
+				"toolCallId": "call-ask", "title": question, "kind": "execute", "rawInput": map[string]string{"command": "make deploy"},
 			},
 			"options": []map[string]string{
 				{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
@@ -446,6 +476,15 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		}
 		a.say(session, "answer: "+result.Outcome.OptionID)
 	case "mcp":
+		if rest == "spell" {
+			a.mu.Lock()
+			servers := a.mcp[session]
+			a.mu.Unlock()
+			for _, variable := range *servers[0].Env {
+				a.spell(session, variable.Value)
+			}
+			return "end_turn"
+		}
 		text, err := a.useMCP(session, rest, cancel)
 		if errors.Is(err, errGivenUp) {
 			return "cancelled"

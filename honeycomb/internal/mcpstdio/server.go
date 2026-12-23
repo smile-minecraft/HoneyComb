@@ -30,8 +30,9 @@ var (
 
 // Keys of the metadata a modern message carries.
 const (
-	metaVersion    = "io.modelcontextprotocol/protocolVersion"
-	metaServerInfo = "io.modelcontextprotocol/serverInfo"
+	metaVersion      = "io.modelcontextprotocol/protocolVersion"
+	metaCapabilities = "io.modelcontextprotocol/clientCapabilities"
+	metaServerInfo   = "io.modelcontextprotocol/serverInfo"
 )
 
 // JSON-RPC and MCP error codes.
@@ -212,6 +213,12 @@ func (c *connection) handle(ctx context.Context, line []byte) {
 			})
 			return
 		}
+		// A request without a required field is malformed. The version comes
+		// first, because what else is required depends on it.
+		if !isObject(head.Meta[metaCapabilities]) {
+			c.fail(r.ID, codeInvalidParams, "the request does not say what the client is capable of ("+metaCapabilities+")", nil)
+			return
+		}
 		modern = true
 	}
 
@@ -219,24 +226,23 @@ func (c *connection) handle(ctx context.Context, line []byte) {
 	case "initialize":
 		c.initialize(r)
 	case "ping":
-		c.reply(r.ID, map[string]any{})
+		c.answer(r.ID, map[string]any{}, modern)
 	case "server/discover":
 		if !modern {
 			c.fail(r.ID, codeInvalidParams, "the request names no protocol version", nil)
 			return
 		}
-		c.reply(r.ID, map[string]any{
-			"resultType": "complete", "supportedVersions": slices.Concat(modernVersions, legacyVersions),
-			"capabilities": map[string]any{"tools": map[string]any{}},
-			"instructions": c.server.Instructions, "ttlMs": listTTL, "cacheScope": "private",
-			"_meta": map[string]any{metaServerInfo: c.info()},
-		})
+		c.answer(r.ID, map[string]any{
+			"supportedVersions": slices.Concat(modernVersions, legacyVersions),
+			"capabilities":      map[string]any{"tools": map[string]any{}},
+			"instructions":      c.server.Instructions, "ttlMs": listTTL, "cacheScope": "private",
+		}, modern)
 	case "tools/list":
 		result := map[string]any{"tools": c.tools()}
 		if modern {
-			result["resultType"], result["ttlMs"], result["cacheScope"] = "complete", listTTL, "private"
+			result["ttlMs"], result["cacheScope"] = listTTL, "private"
 		}
-		c.reply(r.ID, result)
+		c.answer(r.ID, result, modern)
 	case "tools/call":
 		c.call(ctx, r, modern)
 	default:
@@ -262,10 +268,10 @@ func (c *connection) initialize(r request) {
 	if slices.Contains(legacyVersions, p.ProtocolVersion) {
 		version = p.ProtocolVersion
 	}
-	c.reply(r.ID, map[string]any{
+	c.answer(r.ID, map[string]any{
 		"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
 		"serverInfo": c.info(), "instructions": c.server.Instructions,
-	})
+	}, false)
 }
 
 // tools describes the tools, in the order they were given.
@@ -296,8 +302,15 @@ func (c *connection) call(ctx context.Context, r request, modern bool) {
 		c.fail(r.ID, codeInvalidParams, "Unknown tool: "+p.Name, nil)
 		return
 	}
-	if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
+	// Arguments may be left out, but what is there has to be an object: that much
+	// is the shape of the request. An object that does not fit the schema of the
+	// tool is for the tool to refuse, in a result the model reads and learns from.
+	switch {
+	case len(p.Arguments) == 0:
 		p.Arguments = json.RawMessage("{}")
+	case !isObject(p.Arguments):
+		c.fail(r.ID, codeInvalidParams, "the arguments of a tool are an object", nil)
+		return
 	}
 	key := string(r.ID)
 	callCtx, cancel := context.WithCancel(ctx)
@@ -332,10 +345,7 @@ func (c *connection) call(ctx context.Context, r request, modern bool) {
 			text = err.Error()
 		}
 		result["content"] = []map[string]string{{"type": "text", "text": text}}
-		if modern {
-			result["resultType"] = "complete"
-		}
-		c.reply(r.ID, result)
+		c.answer(r.ID, result, modern)
 	})
 }
 
@@ -355,7 +365,15 @@ func (c *connection) cancelled(params json.RawMessage) {
 	}
 }
 
-func (c *connection) reply(id json.RawMessage, result any) {
+// isObject reports a JSON object. The text is valid JSON or empty.
+func isObject(raw json.RawMessage) bool { return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) }
+
+// answer sends a result. A modern one says that it is whole and who sends it.
+func (c *connection) answer(id json.RawMessage, result map[string]any, modern bool) {
+	if modern {
+		result["resultType"] = "complete"
+		result["_meta"] = map[string]any{metaServerInfo: c.info()}
+	}
 	c.write(response{JSONRPC: "2.0", ID: id, Result: result})
 }
 

@@ -53,7 +53,10 @@ type RunDefaults struct {
 	// LocalIPC opts the spawned runs into macOS local IPC (loopback sockets,
 	// unix sockets in writable directories and PTYs); it is off by default
 	// and is never read from a session or prompt parameter.
-	LocalIPC   bool
+	LocalIPC bool
+	// Careful is the careful mode a new session starts with. A client can pick
+	// another value for its session.
+	Careful    bool
 	Budget     swarm.BudgetSpec
 	MCPServers []protocol.MCPServerSpec
 	// TelemetrySink and EventSink receive the run records of a prompt. They are
@@ -295,6 +298,8 @@ func (s *Server) handle(msg rpcMessage) (any, *rpcError) {
 		return s.handleSessionNew(msg.Params)
 	case MethodSessionLoad:
 		return s.handleSessionLoad(msg.Params)
+	case MethodSetConfigOption:
+		return s.handleSetConfigOption(msg.Params)
 	case MethodSessionPrompt:
 		return s.handleSessionPrompt(msg.Params)
 	case MethodSessionCancel:
@@ -347,6 +352,7 @@ func (s *Server) handleSessionNew(params json.RawMessage) (any, *rpcError) {
 		Role:           firstNonEmpty(request.Role, string(s.cfg.Defaults.Role), string(protocol.RoleWorker)),
 		Model:          firstNonEmpty(request.Model, s.cfg.Defaults.Model),
 		MCPServers:     orDefaultServers(request.MCPServers, s.cfg.Defaults.MCPServers),
+		Careful:        s.cfg.Defaults.Careful,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -355,7 +361,7 @@ func (s *Server) handleSessionNew(params json.RawMessage) (any, *rpcError) {
 	if err := s.store.save(session); err != nil {
 		return nil, newError(codeInternalError, err.Error(), nil)
 	}
-	return newSessionResult{SessionID: snapshot.SessionID}, nil
+	return newSessionResult{SessionID: snapshot.SessionID, ConfigOptions: configOptions(snapshot)}, nil
 }
 
 // handleSessionLoad resumes an existing session in place. A session the server
@@ -384,6 +390,8 @@ func (s *Server) handleSessionLoad(params json.RawMessage) (any, *rpcError) {
 		ProjectID:  snapshot.ProjectID,
 		WorkID:     snapshot.WorkID,
 		BranchName: snapshot.BranchName,
+
+		ConfigOptions: configOptions(snapshot),
 	}, nil
 }
 
@@ -547,6 +555,7 @@ func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID str
 		ScopePaths:     scopePathsOrDefault(snapshot.ScopePaths),
 		AllowedPresets: append([]string(nil), snapshot.AllowedPresets...),
 		LocalIPC:       s.cfg.Defaults.LocalIPC,
+		Careful:        snapshot.Careful,
 		Budget:         s.cfg.Defaults.Budget,
 		MCPServers:     append([]protocol.MCPServerSpec(nil), snapshot.MCPServers...),
 		EventSink:      sink,
@@ -631,7 +640,8 @@ type promptBlock struct {
 }
 
 type newSessionResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string         `json:"sessionId"`
+	ConfigOptions []configOption `json:"configOptions"`
 }
 
 type loadSessionResult struct {
@@ -641,6 +651,8 @@ type loadSessionResult struct {
 	ProjectID  string `json:"projectId,omitempty"`
 	WorkID     string `json:"workId,omitempty"`
 	BranchName string `json:"branchName,omitempty"`
+
+	ConfigOptions []configOption `json:"configOptions"`
 }
 
 type promptResult struct {

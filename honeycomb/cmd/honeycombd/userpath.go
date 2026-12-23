@@ -111,6 +111,10 @@ func daemonLookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
+// agentLookPath is how a new daemon locates agents. The tests replace it, so no
+// daemon of theirs finds an agent of the person who runs them.
+var agentLookPath = daemonLookPath
+
 // launchCommand returns the executable a session launches for command. The
 // bundled workbee is launched by its path, so the workbee a user has on PATH
 // cannot take its place; every other command keeps its bare name.
