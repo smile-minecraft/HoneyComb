@@ -65,6 +65,7 @@ type ProviderSettings struct {
 // full control of the runner it builds.
 func runnerFactoryFor(layout dataroot.Layout) RunnerFactory {
 	spillDir := layout.SandboxSpillDir()
+	toolCacheRoot := layout.ToolchainCacheDir()
 	return func(ctx context.Context, spec RunSpec) (*sandbox.Runner, error) {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -81,6 +82,8 @@ func runnerFactoryFor(layout dataroot.Layout) RunnerFactory {
 			ScopePaths:     append([]string(nil), spec.ScopePaths...),
 			AllowedPresets: append([]string(nil), spec.AllowedPresets...),
 			SpillDir:       spillDir,
+			ToolCacheRoot:  toolCacheRoot,
+			LocalIPC:       spec.LocalIPC,
 		}})
 	}
 }

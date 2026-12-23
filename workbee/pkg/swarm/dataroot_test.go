@@ -6,11 +6,41 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/codemode"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 )
+
+// removeTestTmpAliases deletes the short /tmp TMPDIR symlinks a test runner
+// created so package tests do not leave entries in /tmp/wb<uid>.
+func removeTestTmpAliases(t *testing.T, cacheRoot string) {
+	t.Helper()
+	if runtime.GOOS != "darwin" || cacheRoot == "" {
+		return
+	}
+	entries, err := os.ReadDir(cacheRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(cacheRoot, entry.Name(), ".tmp-alias"))
+		if err != nil {
+			continue
+		}
+		alias := strings.TrimSpace(string(data))
+		if alias == "" {
+			continue
+		}
+		_ = os.Remove(alias)
+		_ = os.Remove(filepath.Dir(alias))
+	}
+}
 
 // canonicalPath resolves symlinks so a comparison is not defeated by a
 // temporary directory below a linked path such as /var on macOS.
@@ -36,6 +66,10 @@ func TestBrokerDerivesSpillDirectoriesFromDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunnerFactory: %v", err)
 	}
+	t.Cleanup(func() {
+		_ = runner.Close()
+		removeTestTmpAliases(t, runner.Policy().ToolCacheRoot)
+	})
 	wantSandbox := canonicalPath(t, filepath.Join(dataRoot, "spill", "sandbox"))
 	if got := runner.Policy().SpillDir; got != wantSandbox {
 		t.Fatalf("sandbox spill dir = %q, want %q", got, wantSandbox)
@@ -115,5 +149,72 @@ func TestNewBrokerRejectsADataRootOnAnUnmountedVolume(t *testing.T) {
 	}
 	if _, statErr := os.Lstat(dataRoot); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("the rejected data root left %q behind: %v", dataRoot, statErr)
+	}
+}
+
+func TestBrokerRunnerFactoryPassesToolCacheRootAndLocalIPC(t *testing.T) {
+	dataRoot := t.TempDir()
+	broker, err := NewBroker(Config{DataDir: dataRoot})
+	if err != nil {
+		t.Fatalf("NewBroker: %v", err)
+	}
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+
+	spec := newTestSpec(t, "run-tool-cache")
+	spec.LocalIPC = runtime.GOOS == "darwin"
+	runner, err := broker.cfg.RunnerFactory(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("RunnerFactory: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = runner.Close()
+		removeTestTmpAliases(t, runner.Policy().ToolCacheRoot)
+	})
+	policy := runner.Policy()
+	wantCache := canonicalPath(t, filepath.Join(dataRoot, "cache", "toolchains"))
+	if policy.ToolCacheRoot != wantCache {
+		t.Fatalf("ToolCacheRoot = %q, want %q", policy.ToolCacheRoot, wantCache)
+	}
+	if policy.LocalIPC != spec.LocalIPC {
+		t.Fatalf("LocalIPC = %v, want %v", policy.LocalIPC, spec.LocalIPC)
+	}
+	entries, err := os.ReadDir(wantCache)
+	if err != nil {
+		t.Fatalf("read tool cache root: %v", err)
+	}
+	var hasLocks, hasProject bool
+	for _, entry := range entries {
+		switch entry.Name() {
+		case ".locks":
+			hasLocks = true
+		default:
+			if !strings.HasPrefix(entry.Name(), ".") {
+				hasProject = entry.IsDir()
+			}
+		}
+	}
+	if !hasLocks || !hasProject {
+		t.Fatalf("tool cache root %q entries = %v, want .locks and a project directory", wantCache, entries)
+	}
+
+	offSpec := newTestSpec(t, "run-tool-cache-off")
+	offRunner, err := broker.cfg.RunnerFactory(context.Background(), offSpec)
+	if err != nil {
+		t.Fatalf("RunnerFactory default LocalIPC: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = offRunner.Close()
+		removeTestTmpAliases(t, offRunner.Policy().ToolCacheRoot)
+	})
+	if offRunner.Policy().LocalIPC {
+		t.Fatal("RunSpec.LocalIPC default enabled local IPC")
+	}
+
+	if runtime.GOOS != "darwin" {
+		unsupported := newTestSpec(t, "run-local-ipc-unsupported")
+		unsupported.LocalIPC = true
+		if _, err := broker.cfg.RunnerFactory(context.Background(), unsupported); !errors.Is(err, sandbox.ErrLocalIPCUnsupported) {
+			t.Fatalf("non-darwin LocalIPC error = %v, want ErrLocalIPCUnsupported", err)
+		}
 	}
 }

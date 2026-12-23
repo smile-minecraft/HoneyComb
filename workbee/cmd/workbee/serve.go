@@ -23,7 +23,17 @@ type serveOptions struct {
 	presets   stringList
 	workID    string
 	projectID string
+	localIPC  bool
 }
+
+// localIPCFlagUsage documents the macOS-only local IPC switch. Seatbelt's
+// "localhost" host matches every address assigned to a local interface and
+// inbound rules cannot be narrowed to loopback, so listeners bound to 0.0.0.0
+// are reachable by other machines on the same networks.
+const localIPCFlagUsage = "allow local IPC in the macOS sandbox: loopback TCP/UDP, unix sockets in writable directories and PTYs " +
+	"(off by default; only macOS seatbelt supports it; Linux rejects it and Windows keeps refusing execution; " +
+	"Seatbelt's localhost covers all local interface addresses and cannot restrict peers connecting to a 0.0.0.0 listener, " +
+	"so enable it only for local tests)"
 
 // parseServeOptions parses the flags of a stdio server command.
 func parseServeOptions(command string, args []string, errOut io.Writer) (serveOptions, error) {
@@ -38,6 +48,7 @@ func parseServeOptions(command string, args []string, errOut io.Writer) (serveOp
 	flags.Var(&opts.presets, "allowed-preset", "command preset the sandbox allows; repeat or comma separate")
 	flags.StringVar(&opts.workID, "work-id", "", "work item the spawned bees are attributed to")
 	flags.StringVar(&opts.projectID, "project-id", "", "project the spawned bees are attributed to")
+	flags.BoolVar(&opts.localIPC, "local-ipc", false, localIPCFlagUsage)
 	flags.Usage = func() {
 		fmt.Fprintf(errOut, "Usage: workbee %s [flags]\n", command)
 		flags.PrintDefaults()
@@ -84,6 +95,7 @@ func acpCommand(ctx context.Context, args []string, io0 streams) int {
 			WorkID:         strings.TrimSpace(opts.workID),
 			ScopePaths:     opts.scopes.copy(),
 			AllowedPresets: opts.presets.copy(),
+			LocalIPC:       opts.localIPC,
 		},
 	})
 	if err != nil {
@@ -131,6 +143,7 @@ func mcpCommand(ctx context.Context, args []string, io0 streams) int {
 			WorkID:         strings.TrimSpace(opts.workID),
 			ScopePaths:     opts.scopes.copy(),
 			AllowedPresets: opts.presets.copy(),
+			LocalIPC:       opts.localIPC,
 		},
 	})
 	if err != nil {

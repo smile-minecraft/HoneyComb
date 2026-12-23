@@ -121,6 +121,10 @@ type Session struct {
 	eventErrors       int64
 	firstEventError   error
 	sandboxSpillsSeen int64
+
+	ownsSandbox       bool
+	closeSandboxOnce  sync.Once
+	closeSandboxError error
 }
 
 // NewSession validates cfg, enforces the role matrix, bridges the configured
@@ -130,7 +134,7 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	runner, err := effectiveSandbox(normalized)
+	runner, ownsSandbox, err := effectiveSandbox(normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +144,7 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 		cfg:               normalized,
 		registry:          newRegistry(normalized.Role),
 		sandbox:           runner,
+		ownsSandbox:       ownsSandbox,
 		governance:        newGovernance(normalized.Context),
 		systemPrompt:      normalized.SystemPrompt,
 		modifiedFiles:     make(map[string]struct{}),
@@ -151,6 +156,7 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	if executor == nil {
 		built, err := codemode.New(session, normalized.CodemodeConfig)
 		if err != nil {
+			_ = session.Close()
 			return nil, fmt.Errorf("%w: codemode executor: %v", ErrInvalidConfig, err)
 		}
 		executor = built
@@ -158,9 +164,11 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	session.codemode = executor
 
 	if err := session.registerCoreTools(); err != nil {
+		_ = session.Close()
 		return nil, err
 	}
 	if err := session.registerMCPTools(ctx); err != nil {
+		_ = session.Close()
 		return nil, err
 	}
 
@@ -175,18 +183,34 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 // runs under a read-only reviewer policy, no matter which runner the caller
 // passed in. A worker keeps the policy it was given, so a caller can hand a
 // worker a stricter runner without the session escalating its privileges.
-func effectiveSandbox(cfg Config) (*sandbox.Runner, error) {
+func effectiveSandbox(cfg Config) (*sandbox.Runner, bool, error) {
 	if cfg.Role != protocol.RoleReviewer {
-		return cfg.Sandbox, nil
+		return cfg.Sandbox, false, nil
 	}
 	policy := cfg.Sandbox.Policy()
 	policy.Role = sandbox.RoleReviewer
 	policy.ReadOnly = true
 	runner, err := sandbox.NewRunner(sandbox.Config{Policy: policy})
 	if err != nil {
-		return nil, fmt.Errorf("%w: reviewer sandbox: %v", ErrInvalidConfig, err)
+		return nil, false, fmt.Errorf("%w: reviewer sandbox: %v", ErrInvalidConfig, err)
 	}
-	return runner, nil
+	return runner, true, nil
+}
+
+// Close releases the sandbox runner owned by the session. A worker session
+// wraps the caller-provided runner and never closes it; a reviewer session
+// owns the read-only runner it created and closes it at the end of Run or
+// after a constructor failure. Close is idempotent.
+func (s *Session) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.closeSandboxOnce.Do(func() {
+		if s.ownsSandbox && s.sandbox != nil {
+			s.closeSandboxError = s.sandbox.Close()
+		}
+	})
+	return s.closeSandboxError
 }
 
 // Role returns the role of the session.
