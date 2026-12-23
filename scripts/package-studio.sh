@@ -402,7 +402,10 @@ if [ "$NOTARIZE" -eq 1 ]; then
     notarize_json="$notarize_json,\"keychain\":$(json_string "$NOTARY_KEYCHAIN")"
   fi
   notarize_json="$notarize_json}"
-  plutil -replace macos -json "{\"notarize\":$notarize_json}" "$PACKAGE_DIR/mygo.json" >/dev/null ||
+  # The notary profile joins the app's own macOS keys: the web view's
+  # transport settings live in macos.infoPlist and must survive.
+  plutil -insert macos.notarize -json "$notarize_json" "$PACKAGE_DIR/mygo.json" >/dev/null 2>&1 ||
+    plutil -replace macos.notarize -json "$notarize_json" "$PACKAGE_DIR/mygo.json" >/dev/null ||
     die "failed to add the notary profile to the configuration of the build"
 fi
 
