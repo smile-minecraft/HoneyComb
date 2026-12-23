@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,16 @@ type optionStub struct {
 	// hold delays one answer, giving back the channel that releases it, so a
 	// test can make an old answer land after a newer one.
 	hold func(daemonlink.AgentOptionsParams) (<-chan struct{}, bool)
+	// answerConfigure is what session.configure answers with, nil when it
+	// takes the picks as honeycombd would, refusing the ones it is told to.
+	answerConfigure func(daemonlink.SessionConfigureParams) *daemonlink.RPCError
+	// holdConfigure delays one pick the way hold delays an answer.
+	holdConfigure func(daemonlink.SessionConfigureParams) (<-chan struct{}, bool)
+	// stored are the picks the daemon of the stub holds for a session, as
+	// session.configure sets them, and replaced are the ones a test put there
+	// as another window that changed them would.
+	stored   map[string]map[string]string
+	replaced map[string]map[string]string
 	// questions are the questions put to agent.options, in the order asked.
 	questions []daemonlink.AgentOptionsParams
 	// configured are the session.configure calls, in the order made.
@@ -51,9 +62,29 @@ type optionStub struct {
 
 // optionStubSession is a session the window created, as the stub reports it.
 type optionStubSession struct {
+	ID      string
 	Title   string
 	Agent   string
 	Options map[string]string
+}
+
+// setOptions makes the stub report one session with the picks given, as another
+// window that changed them, or an agent that rewrote them, would.
+func (s *optionStub) setOptions(id string, options map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.replaced == nil {
+		s.replaced = map[string]map[string]string{}
+	}
+	s.replaced[id] = options
+}
+
+// refuseConfigure makes session.configure answer with an error, or none when
+// err is nil, or hands each pick to decide.
+func (s *optionStub) refuseConfigure(answer func(daemonlink.SessionConfigureParams) *daemonlink.RPCError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answerConfigure = answer
 }
 
 // stubAgentOptions is what the stub's agent offers: three models, two of them
@@ -195,6 +226,12 @@ func (s *optionStub) front(t *testing.T, socket string) *daemonlink.Link {
 			if offers != nil {
 				options = offers(params)
 			}
+			// A pick the agent no longer offers is refused the way honeycombd
+			// refuses it: an error that says so, not a shorter list.
+			if refused := refusedPicks(s.agentName(params.Agent), params, options); refused != nil {
+				writeRefusal(w, refused)
+				return
+			}
 			s.mu.Lock()
 			s.answered++
 			s.mu.Unlock()
@@ -205,39 +242,60 @@ func (s *optionStub) front(t *testing.T, socket string) *daemonlink.Link {
 			_ = json.Unmarshal(request.Params, &params)
 			s.mu.Lock()
 			s.configured = append(s.configured, params)
+			answer, holdConfigure := s.answerConfigure, s.holdConfigure
+			s.mu.Unlock()
+			if holdConfigure != nil {
+				if release, held := holdConfigure(params); held {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+			if answer != nil {
+				if refusal := answer(params); refusal != nil {
+					writeRefusal(w, refusal)
+					return
+				}
+			}
+			s.mu.Lock()
+			if s.stored == nil {
+				s.stored = map[string]map[string]string{}
+			}
+			if s.stored[params.SessionID] == nil {
+				s.stored[params.SessionID] = map[string]string{}
+			}
+			maps.Copy(s.stored[params.SessionID], params.Options)
 			s.mu.Unlock()
 			writeResult(w, map[string]any{"ok": true})
 			return
 		case daemonlink.MethodSessionCreate:
 			params := map[string]any{}
 			_ = json.Unmarshal(request.Params, &params)
-			s.mu.Lock()
-			s.created = append(s.created, optionStubSession{
+			record := optionStubSession{
 				Title:   stringField(params, "title"),
 				Agent:   stringField(params, "agent"),
 				Options: optionsField(params),
-			})
-			s.mu.Unlock()
+			}
 			// The daemon runs without agents, so the choice is noted and goes no
 			// further than the stub.
 			delete(params, "agent")
 			delete(params, "options")
-			body, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})
+			forward, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})
+			recorder := forwardTo(r, proxy, forward)
+			record.ID = sessionIDField(recorder.Body.Bytes())
+			s.mu.Lock()
+			s.created = append(s.created, record)
+			s.mu.Unlock()
+			copyResponse(w, recorder)
+			return
 		case daemonlink.MethodSessionList:
 			// The daemon keeps no agent of its own, so the sessions are reported
 			// with the agent and the picks the window made for them.
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
-			recorder := httptest.NewRecorder()
-			proxy.ServeHTTP(recorder, r)
+			recorder := forwardTo(r, proxy, body)
 			s.reportSessions(recorder)
-			// The body changed length, so the daemon's length no longer holds.
-			recorder.Header().Del("Content-Length")
-			for name, values := range recorder.Header() {
-				w.Header()[name] = values
-			}
-			w.WriteHeader(recorder.Code)
-			_, _ = w.Write(recorder.Body.Bytes())
+			copyResponse(w, recorder)
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
@@ -268,7 +326,8 @@ func (s *optionStub) socket(t *testing.T) string {
 	return s.socketPath
 }
 
-// reportSessions adds the agent and the picks of the sessions the window made.
+// reportSessions adds the agent and the picks of the sessions the window made,
+// as the daemon reports what session.create and session.configure stored.
 func (s *optionStub) reportSessions(recorder *httptest.ResponseRecorder) {
 	var answer struct {
 		Result []map[string]any `json:"result"`
@@ -278,15 +337,34 @@ func (s *optionStub) reportSessions(recorder *httptest.ResponseRecorder) {
 	}
 	s.mu.Lock()
 	created := slices.Clone(s.created)
+	stored := map[string]map[string]string{}
+	for id, picks := range s.stored {
+		stored[id] = maps.Clone(picks)
+	}
+	replaced := map[string]map[string]string{}
+	for id, picks := range s.replaced {
+		replaced[id] = maps.Clone(picks)
+	}
 	s.mu.Unlock()
 	for _, session := range answer.Result {
+		id := stringField(session, "id")
 		for _, record := range created {
-			if stringField(session, "title") != record.Title {
+			if id == "" || record.ID != id {
 				continue
 			}
 			session["agent"] = record.Agent
-			if len(record.Options) > 0 {
-				session["options"] = record.Options
+			options := maps.Clone(record.Options)
+			if options == nil {
+				options = map[string]string{}
+			}
+			maps.Copy(options, stored[id])
+			if external, ok := replaced[id]; ok {
+				options = external
+			}
+			if len(options) > 0 {
+				session["options"] = options
+			} else {
+				delete(session, "options")
 			}
 		}
 	}
@@ -316,6 +394,83 @@ func writeRefusal(w http.ResponseWriter, refusal *daemonlink.RPCError) {
 func stringField(params map[string]any, name string) string {
 	value, _ := params[name].(string)
 	return value
+}
+
+// forwardTo passes one call on to the daemon and keeps its answer, for the stub
+// to read before the window does.
+func forwardTo(r *http.Request, proxy *httputil.ReverseProxy, body []byte) *httptest.ResponseRecorder {
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	recorder := httptest.NewRecorder()
+	proxy.ServeHTTP(recorder, r)
+	return recorder
+}
+
+// copyResponse gives a kept answer back to the window.
+func copyResponse(w http.ResponseWriter, recorder *httptest.ResponseRecorder) {
+	// The body may have changed length, so the daemon's length no longer holds.
+	recorder.Header().Del("Content-Length")
+	for name, values := range recorder.Header() {
+		w.Header()[name] = values
+	}
+	w.WriteHeader(recorder.Code)
+	_, _ = w.Write(recorder.Body.Bytes())
+}
+
+// sessionIDField reads the session session.create answered with.
+func sessionIDField(body []byte) string {
+	var answer struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return ""
+	}
+	return answer.Result.ID
+}
+
+// agentName is how the daemon names an agent in what it says about it.
+func (s *optionStub) agentName(id string) string {
+	s.mu.Lock()
+	agents := slices.Clone(s.agents)
+	s.mu.Unlock()
+	for _, agent := range agents {
+		if agent.ID == id {
+			return agent.Title()
+		}
+	}
+	return id
+}
+
+// refusedPicks answers the way honeycombd answers a question that names a model
+// its agent no longer offers: with an error that says so, not a shorter list.
+// Every other option an agent does not offer is left out of the answer.
+func refusedPicks(agent string, params daemonlink.AgentOptionsParams, options []daemonlink.AgentOption) *daemonlink.RPCError {
+	for _, option := range options {
+		if option.Category != daemonlink.AgentOptionModel {
+			continue
+		}
+		picked := params.Options[option.ID]
+		if picked == "" || optionOffers(option, picked) {
+			continue
+		}
+		return &daemonlink.RPCError{
+			Code:    -32010,
+			Message: agent + " does not offer the model " + picked + " any more; pick another one",
+		}
+	}
+	return nil
+}
+
+// optionOffers reports whether an option offers a value.
+func optionOffers(option daemonlink.AgentOption, value string) bool {
+	for _, choice := range option.Choices {
+		if choice.Value == value {
+			return true
+		}
+	}
+	return false
 }
 
 // openOptionWindow mounts a window whose agent offers options the test knows.
@@ -568,7 +723,7 @@ func TestOptionsSayTheyAreLoading(t *testing.T) {
 
 func TestOptionsFailureCanBeRetried(t *testing.T) {
 	stub := &optionStub{agents: claudeAgent(), refusal: &daemonlink.RPCError{Code: -32000, Message: "the agent did not start"}}
-	_, tt, _, _ := openOptionWindow(t, stub)
+	model, tt, _, _ := openOptionWindow(t, stub)
 
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return tt.HasText("Could not read the options: the agent did not start")
@@ -578,11 +733,18 @@ func TestOptionsFailureCanBeRetried(t *testing.T) {
 	sendMessage(t, tt, "Plant three roses")
 	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the message goes through")
 
+	// The refusal stands with nothing in flight, and the row offers its retry.
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		menu := model.options.menu.Peek()
+		return !model.options.loading && menu.Err != ""
+	}, "the row holds the refusal and the retry of it")
+
 	stub.refuse(nil)
+	askedBefore := len(stub.asked())
 	click(t, tt, "Retry")
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Claude Sonnet 4.5") }, "the menus show after the retry")
-	asked := stub.asked()
-	if len(asked) < 2 || !asked[len(asked)-1].Fresh {
+	asked := stub.asked()[askedBefore:]
+	if len(asked) == 0 || !asked[0].Fresh {
 		t.Errorf("questions = %+v, want the retry to ask the agent fresh", asked)
 	}
 }
@@ -653,14 +815,23 @@ func TestAModelTheAgentDroppedFallsBackToItsOwn(t *testing.T) {
 	if secondTT.HasText("GPT 5") {
 		t.Errorf("the model the agent stopped offering still shows: %q", secondTT.Texts())
 	}
-	remembered := false
-	for _, question := range stub.asked()[askedBefore:] {
-		if question.Options[daemonlink.AgentOptionModel] == "gpt" {
-			remembered = true
-		}
+	// The daemon refuses the question that names the model, so the menus ask
+	// once more without it, and stop there.
+	questions := stub.asked()[askedBefore:]
+	if len(questions) != 2 {
+		t.Fatalf("questions = %+v, want the one with the model remembered and one without it", questions)
 	}
-	if !remembered {
-		t.Errorf("questions = %+v, want the model remembered for the agent asked with", stub.asked()[askedBefore:])
+	if questions[0].Options[daemonlink.AgentOptionModel] != "gpt" {
+		t.Errorf("questions = %+v, want the model remembered for the agent asked with", questions)
+	}
+	if len(questions[1].Options) != 0 {
+		t.Errorf("question = %+v, want the one after the refusal to name no pick", questions[1])
+	}
+	for range 20 {
+		secondTT.Frame()
+	}
+	if after := stub.asked(); len(after) != askedBefore+2 {
+		t.Errorf("questions = %+v, want the menus to stop at those two", after[askedBefore:])
 	}
 	sendMessage(t, secondTT, "Water the roses")
 	waitUntil(t, secondTT, 5*time.Second, func() bool { return len(stub.createdSessions()) == 2 }, "the second session is created")
@@ -697,6 +868,289 @@ func TestNarrowWindowCutsTheModelName(t *testing.T) {
 	if send.X+send.W > 560 {
 		t.Errorf("the send button ends at %v, past the window", send.X+send.W)
 	}
+}
+
+// runningOptionWindow opens a window whose conversation already runs, so that
+// the menus are about a session and not about one still to be made.
+func runningOptionWindow(t *testing.T, stub *optionStub) (*Model, *ui.Tester, optionStubSession) {
+	t.Helper()
+	model, tt, _, _ := openOptionWindow(t, stub)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Claude Sonnet 4.5") }, "the models of the agent show")
+	sendMessage(t, tt, "Plant three roses")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	session := stub.createdSessions()[0]
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		menu := model.options.menu.Peek()
+		return menu.For.Session == session.ID && len(menu.Options) > 0
+	}, "the menus of the running conversation show")
+	return model, tt, session
+}
+
+// reportSessionOptions gives one window the sessions as the daemon reports
+// them, with the picks given, as a window that changed them elsewhere would.
+func reportSessionOptions(t *testing.T, model *Model, id string, options map[string]string) {
+	t.Helper()
+	link := model.live.link
+	model.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		snap, err := link.Load(ctx)
+		return func() {
+			if err != nil {
+				t.Fatalf("load the sessions: %v", err)
+			}
+			found := false
+			for i, record := range snap.Sessions {
+				if record.ID == id {
+					snap.Sessions[i].Options = options
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("the session %s is not among the sessions of the daemon", id)
+			}
+			if err := model.applySnapshot(snap); err != nil {
+				t.Fatalf("apply the sessions: %v", err)
+			}
+			model.refresh()
+		}
+	})
+}
+
+func TestAConversationWhoseModelWasDroppedSaysSoAndTakesAnother(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	_, tt, _ := runningOptionWindow(t, stub)
+
+	// The conversation runs with the model it was told, and its levels are the
+	// ones of that model.
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "GPT 5")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Thought level: Medium") }, "the menus show the model picked and its levels")
+
+	// The agent stops offering that model, as honeycombd says: a question that
+	// names it is refused, not answered with a shorter list.
+	stub.offer(func(params daemonlink.AgentOptionsParams) []daemonlink.AgentOption {
+		options := stubAgentOptions(params)
+		options[0].Choices = slices.DeleteFunc(options[0].Choices, func(choice daemonlink.AgentOptionChoice) bool {
+			return choice.Value == "gpt"
+		})
+		options[0].Current = "sonnet"
+		return options
+	})
+	askedBefore := len(stub.asked())
+
+	// Picking a level asks the agent again, and the question names the model
+	// that has gone: the menus ask once more without it.
+	click(t, tt, "Thought level: Medium")
+	click(t, tt, "Low")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Claude Code does not offer the model gpt any more; pick another one")
+	}, "the menus say the model has gone and another is to be picked")
+	if !tt.HasText("Model: Claude Sonnet 4.5") {
+		t.Errorf("the menus do not show the model the agent runs with: %q", tt.Texts())
+	}
+	questions := stub.asked()[askedBefore:]
+	if len(questions) != 2 {
+		t.Fatalf("questions = %+v, want the one with the model that has gone and one without it", questions)
+	}
+	if questions[0].Options[daemonlink.AgentOptionModel] != "gpt" || len(questions[1].Options) != 0 {
+		t.Errorf("questions = %+v, want the second one asked without the model that has gone", questions)
+	}
+	for range 20 {
+		tt.Frame()
+	}
+	if after := stub.asked(); len(after) != askedBefore+2 {
+		t.Errorf("questions = %+v, want the menus to stop at those two", after[askedBefore:])
+	}
+
+	// Another model can still be picked, and the conversation is told about it.
+	configuredBefore := len(stub.configuredWith())
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "Claude Opus 4.1")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.configuredWith()) > configuredBefore }, "the conversation is told the model picked")
+	if configured := stub.configuredWith()[configuredBefore]; configured.Options[daemonlink.AgentOptionModel] != "opus" {
+		t.Errorf("session.configure = %+v, want the model picked", configured)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the model picked shows")
+	if tt.HasText("Claude Code does not offer the model gpt any more; pick another one") {
+		t.Errorf("the line about the model that has gone still shows: %q", tt.Texts())
+	}
+}
+
+func TestAConversationIsAskedAboutOnceWhenItsLevelHasGone(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	model, tt, session := runningOptionWindow(t, stub)
+
+	// The conversation holds a thought level its agent does not offer, as one
+	// picked for another model does.
+	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionThoughtLevel: "xhigh"})
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		asked := stub.asked()
+		return len(asked) > 0 && asked[len(asked)-1].Options[daemonlink.AgentOptionThoughtLevel] == "xhigh"
+	}, "the menus ask about the conversation with the level it holds")
+	asked := len(stub.asked())
+	for range 60 {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if after := len(stub.asked()); after != asked {
+		t.Errorf("questions = %d, want the menus to keep to the one asked (%d): %+v", after, asked, stub.asked())
+	}
+	if !tt.HasText("Model: Claude Sonnet 4.5") {
+		t.Errorf("the menus lost the model of the agent: %q", tt.Texts())
+	}
+}
+
+func TestTheMenusOfAnotherAgentDoNotShowWhileLoading(t *testing.T) {
+	release := make(chan struct{})
+	stub := &optionStub{
+		agents: []daemonlink.ACPAgent{
+			{ID: "claude", DisplayName: "Claude Code", Installed: true},
+			{ID: "opencode", DisplayName: "OpenCode", Installed: true},
+		},
+		offers: func(params daemonlink.AgentOptionsParams) []daemonlink.AgentOption {
+			if params.Agent != "opencode" {
+				return stubAgentOptions(params)
+			}
+			return []daemonlink.AgentOption{{
+				ID: "model", Name: "Model", Category: daemonlink.AgentOptionModel, Current: "zen",
+				Choices: []daemonlink.AgentOptionChoice{{Value: "zen", Name: "OpenCode Zen"}},
+			}}
+		},
+		hold: func(params daemonlink.AgentOptionsParams) (<-chan struct{}, bool) {
+			return release, params.Agent == "opencode"
+		},
+	}
+	_, tt, _, _ := openOptionWindow(t, stub)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Sonnet 4.5") }, "the models of the agent show")
+
+	// Another agent is picked for the same conversation: while its answer is
+	// out, the models of the agent before are nothing to show or to pick.
+	click(t, tt, "Agent: Claude Code")
+	click(t, tt, "OpenCode")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Loading the options...") }, "the menus say they are loading")
+	if tt.HasText("Claude Sonnet 4.5") || tt.HasText("GPT 5") {
+		t.Errorf("the models of the agent before still show: %q", tt.Texts())
+	}
+	close(release)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: OpenCode Zen") }, "the models of the agent picked show")
+	if tt.HasText("Loading the options...") {
+		t.Errorf("the menus still say they are loading: %q", tt.Texts())
+	}
+}
+
+func TestAFailedPickIsTakenBackAndNotRemembered(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	_, tt, _ := runningOptionWindow(t, stub)
+
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "GPT 5")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Thought level: Medium") }, "the pick shows")
+
+	// The conversation takes no more picks for a while.
+	stub.refuseConfigure(func(params daemonlink.SessionConfigureParams) *daemonlink.RPCError {
+		if params.Options[daemonlink.AgentOptionModel] == "haiku" {
+			return &daemonlink.RPCError{Code: -32010, Message: "the agent is not taking picks"}
+		}
+		return nil
+	})
+	click(t, tt, "Model: GPT 5")
+	click(t, tt, "Claude Haiku 4.5")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Could not change the model: the agent is not taking picks")
+	}, "the window says the pick did not go through")
+
+	// The menus go back to the model the conversation holds, and the next
+	// question about it carries that one.
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Model: GPT 5") && tt.HasText("Thought level: Medium")
+	}, "the menus show the model the conversation still holds")
+	configuredBefore := len(stub.configuredWith())
+	click(t, tt, "Thought level: Medium")
+	click(t, tt, "Low")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.configuredWith()) > configuredBefore }, "the level is told to the conversation")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		asked := stub.asked()
+		return len(asked) > 0 && asked[len(asked)-1].Options[daemonlink.AgentOptionModel] == "gpt"
+	}, "the menus keep the model the conversation has")
+
+	// Nothing of the pick that failed is remembered for the next conversation.
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: GPT 5") }, "the next conversation starts from the pick that went through")
+	if tt.HasText("Claude Haiku 4.5") {
+		t.Errorf("the next conversation starts from the pick that failed: %q", tt.Texts())
+	}
+}
+
+func TestASlowRefusedPickDoesNotLandOverANewerOne(t *testing.T) {
+	release := make(chan struct{})
+	stub := &optionStub{
+		agents: claudeAgent(),
+		holdConfigure: func(params daemonlink.SessionConfigureParams) (<-chan struct{}, bool) {
+			return release, params.Options[daemonlink.AgentOptionModel] == "gpt"
+		},
+		answerConfigure: func(params daemonlink.SessionConfigureParams) *daemonlink.RPCError {
+			if params.Options[daemonlink.AgentOptionModel] == "gpt" {
+				return &daemonlink.RPCError{Code: -32010, Message: "the agent is not taking picks"}
+			}
+			return nil
+		},
+	}
+	_, tt, _ := runningOptionWindow(t, stub)
+
+	// Two picks follow each other: the first is slow and will fail, the second
+	// goes through.
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "GPT 5")
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "Claude Opus 4.1")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the model picked last shows")
+
+	// The answer of the pick made first arrives now, and lands on nothing.
+	close(release)
+	for range 40 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if tt.HasText("Could not change the model: the agent is not taking picks") {
+		t.Errorf("the answer of the older pick landed over the newer one: %q", tt.Texts())
+	}
+	if !tt.HasText("Model: Claude Opus 4.1") {
+		t.Errorf("the model picked last was taken back: %q", tt.Texts())
+	}
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the next conversation starts from the model picked last")
+}
+
+func TestAPickStopsCoveringTheDaemonOnceItHasIt(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	model, tt, session := runningOptionWindow(t, stub)
+
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "GPT 5")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: GPT 5") }, "the pick shows")
+
+	// The daemon reports the pick it was told, so this window keeps none of its
+	// own any more.
+	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "gpt"})
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(model.options.sessionPicks[session.ID]) == 0 }, "the window drops the pick the daemon reports")
+
+	// Another window changes it: the menus follow the daemon, not the pick this
+	// window made once.
+	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "opus"})
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the value the daemon reports shows over the pick of this window")
+}
+
+func TestTheNextMessageNoteBelongsToItsConversation(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	_, tt, _ := runningOptionWindow(t, stub)
+
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "GPT 5")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("The next message runs with it.") }, "the menus say when the pick shows")
+
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return !tt.HasText("The next message runs with it.") }, "another conversation has nothing to say about the pick of this one")
 }
 
 // optionsField reads the options of a decoded session.create.
