@@ -48,8 +48,9 @@ func (m *Model) sidebarView() {
 			m.refresh()
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
-			ui.Column().Role(ui.RoleNavigation).Label("Channels and sessions").FocusGroup(ui.Vertical).Children(func() {
+			ui.Column().Role(ui.RoleNavigation).Label("Channels and sessions").FocusGroup(ui.Vertical).OnKey(m.sidebarKey).Children(func() {
 				ui.Dynamic(func() {
+					m.sidebarStops = nil
 					for i, section := range m.read().Sidebar().Sections() {
 						m.sidebarSection(section, i == 0)
 					}
@@ -101,12 +102,44 @@ func (m *Model) newSessionButton() {
 		s.Width(24), s.Height(24), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() { m.act(m.startNewSession) })
 	m.hoverFill(button, cornerControl)
+	m.sidebarStops = append(m.sidebarStops, sidebarStop{el: button})
 	button.Children(func() { m.iconView("plus", 14, "textSecondary") })
 }
 
 // sidebarRow draws one channel, session, plugin or bot row and wires its
 // click to app.Shell.SelectChannel.
 func (m *Model) sidebarRow(row sidebar.Row) {
+	if row.Dispatched.Count > 0 {
+		m.dispatcherRow(row)
+		return
+	}
+	el := m.sidebarRowButton(row)
+	el.Style(s.Background(m.rowFill(row)))
+	m.hoverFill(el, 0)
+	m.sessionRowMenu(el, row)
+	m.sidebarStops = append(m.sidebarStops, sidebarStop{row: row, el: el})
+}
+
+// rowFill is the ground of a row, filled while it is the selected one.
+func (m *Model) rowFill(row sidebar.Row) func() s.Color {
+	return func() s.Color {
+		if row.Selected {
+			return m.pal.Get().Token(row.Background)
+		}
+		return s.Transparent
+	}
+}
+
+// sessionRowMenu gives the row of a session its context menu.
+func (m *Model) sessionRowMenu(el ui.Element, row sidebar.Row) {
+	if row.Kind == sidebar.RowKindSession && m.mode == ModeLive {
+		el.ContextMenu(m.sessionMenu(row.ID))
+	}
+}
+
+// sidebarRowButton draws what a row shows and opens. Its ground is left to the
+// caller, because a row that folds others is wider than its button.
+func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 	id := row.ID
 	height := float32(sidebar.RowHeight)
 	if row.Detail != "" && row.Kind == sidebar.RowKindBot {
@@ -115,12 +148,6 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 	}
 	el := asButton(ui.Row()).Current(current(row.Selected)).Label(row.Title).Style(
 		s.Height(height), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
-		s.Background(func() s.Color {
-			if row.Selected {
-				return m.pal.Get().Token(row.Background)
-			}
-			return s.Transparent
-		}),
 	).OnClick(func() {
 		m.act(func() error {
 			_, err := m.shell.SelectChannel(id)
@@ -134,11 +161,13 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 			return err
 		})
 	})
-	m.hoverFill(el, 0)
-	if row.Kind == sidebar.RowKindSession && m.mode == ModeLive {
-		el.ContextMenu(m.sessionMenu(id))
+	if row.Nested {
+		el.Style(s.Padding(0, sidebarInset, 0, 0))
 	}
 	el.Children(func() {
+		if row.Nested {
+			m.threadLine(row)
+		}
 		icon := row.Icon
 		if icon == "" {
 			icon = row.Marker
@@ -149,7 +178,7 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		}
 		m.iconView(icon, 16, accent)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(row.Title).Style(m.bodyText(), s.TextColor(m.tok(row.Foreground)), s.FontWeight(func() s.Weight {
+			ui.Text(row.Title).Label("Title of "+row.Title).Style(m.bodyText(), s.TextColor(m.tok(row.Foreground)), s.FontWeight(func() s.Weight {
 				if row.Selected || row.Unread > 0 {
 					return s.Semibold
 				}
@@ -159,19 +188,25 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
 		})
-		if row.Kind == sidebar.RowKindSession && row.Worktree {
+		// A folded row speaks for the rows it hides, and leaves out the mark that
+		// tells the least, so its title keeps some room.
+		if row.Kind == sidebar.RowKindSession && row.Worktree && !row.Dispatched.Folded {
 			ui.Row().Label("Working copy").Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				m.iconView("branch", 13, "textMuted")
 			})
 		}
 		if row.Running || row.Online {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(m.tok(firstToken(row.DotToken, "statusSuccess"))))
+			dot := m.statusDot(firstToken(row.DotToken, "statusSuccess"))
+			if row.Kind == sidebar.RowKindSession {
+				dot.Label(sessionStateLabel(row))
+			}
 		}
 		if row.Badge.Visible {
 			m.badgeView(row.Badge.Label, false, firstToken(row.Badge.Background, "signalRed"), firstToken(row.Badge.Foreground, "textPrimary")).
 				Style(s.BorderWidth(0))
 		}
 	})
+	return el
 }
 
 // usageSection draws one drawer section.

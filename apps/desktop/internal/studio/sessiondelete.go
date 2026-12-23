@@ -476,6 +476,9 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 		}
 		ui.Text("Working copy: "+line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 	}
+	if kept := m.dispatchedStay(st.sessionID); kept != "" {
+		ui.Text(kept).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+	}
 	if st.loading {
 		ui.Text("Checking what the working copy holds...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 	}

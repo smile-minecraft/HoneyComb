@@ -18,6 +18,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // wtCall is one JSON-RPC call the fake daemon received.
@@ -36,6 +37,11 @@ type wtFake struct {
 	extra    []daemonlink.Project
 	sessions []daemonlink.Session
 	agents   []daemonlink.ACPAgent
+	// runs is what the agent of a session does, by session id. Without any the
+	// fake is an older daemon that has no session.state.
+	runs map[string]daemonlink.SessionRun
+	// badge is what badge.state answers, when set.
+	badge *protocol.NotificationBadgeState
 
 	canCreate bool
 	whyNot    string
@@ -360,6 +366,37 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 		}
 		f.sessions = append(f.sessions, session)
 		return session, nil
+	case "session.rename":
+		for i := range f.sessions {
+			if f.sessions[i].ID == stringParam(params, "sessionId") {
+				f.sessions[i].Title = stringParam(params, "title")
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "session.state":
+		if f.runs == nil {
+			return nil, wtErr("method not found")
+		}
+		run := f.runs[stringParam(params, "sessionId")]
+		run.SessionID = stringParam(params, "sessionId")
+		if run.Status == "" {
+			run.Status = daemonlink.RunIdle
+		}
+		return run, nil
+	case "session.cancel":
+		id := stringParam(params, "sessionId")
+		delete(f.runs, id)
+		for i := range f.sessions {
+			if f.sessions[i].ID == id {
+				f.sessions[i].Running = false
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	case daemonlink.MethodBadgeState:
+		if f.badge == nil {
+			return nil, wtErr("method not found")
+		}
+		return *f.badge, nil
 	case "session.send":
 		return map[string]any{"id": "msg-1", "sessionId": stringParam(params, "sessionId"), "role": "user", "text": stringParam(params, "text"), "createdAt": fixedNow()}, nil
 	case "session.delete":

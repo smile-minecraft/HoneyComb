@@ -143,6 +143,7 @@ func (m *Model) stageHeaderView() {
 			icon, title := m.stageTitle()
 			m.iconView(icon, 18, "textMuted")
 			shell := m.read()
+			m.dispatchedFromView()
 			hexMap := shell.Stage().View() == stage.ViewHexMap
 			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
 				ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()

@@ -329,6 +329,7 @@ func (m *Model) applyProjectData() {
 		if err := m.replaceWorkspace(snap); err != nil {
 			m.status.Set(err.Error())
 		}
+		m.syncSessionCommands()
 		if root := snap.ProjectRoot(project); root != "" {
 			m.setRoot(root)
 		}

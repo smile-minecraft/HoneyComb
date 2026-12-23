@@ -228,6 +228,10 @@ type Session struct {
 	// WorktreePath is the working copy this session owns, when it has one.
 	WorktreePath   string
 	WorktreeBranch string
+	// ParentID is the session this one was dispatched from, when it was.
+	ParentID string
+	// Waiting is whether the agent waits for an answer of the user.
+	Waiting bool
 }
 
 // Validate returns an error when the session cannot be rendered.
@@ -294,6 +298,16 @@ type Row struct {
 	DotToken string
 	Accent   string
 	Badge    Badge
+	// Waiting marks a session whose agent waits for an answer of the user.
+	Waiting bool
+	// ParentID is the session a session was dispatched from, when it was.
+	ParentID string
+	// Nested marks a session shown below the one it was dispatched from, and
+	// LastNested the last of those.
+	Nested     bool
+	LastNested bool
+	// Dispatched is what a session dispatched itself.
+	Dispatched Dispatched
 }
 
 // Tokens returns every distinct theme token the row references in a stable
