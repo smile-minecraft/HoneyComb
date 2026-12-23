@@ -84,7 +84,7 @@ func TestReadTestJudgesRunnerOutput(t *testing.T) {
 		{name: "tap printed pass and a skip", test: "saves twice", stdout: "ok 1 - saves twice\nok 1 - saves twice # Skip no database", want: testUnproven, detail: "skipped"},
 		{name: "nx replay with colours", test: "saves twice", stdout: "nx run app:test  [\x1b[2mlocal cache\x1b[22m]\n \u2713 saves twice 3ms", want: testUnproven, detail: "cache"},
 		{name: "open colour code before a summary", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\n\x1b[ok  \tx\t(cached)", want: testUnproven, detail: "-count=1"},
-		{name: "open colour code before a skip", test: "test_save", stdout: "b.py::test_save PASSED\n\x1b[SKIPPED (no database)", want: testUnproven, detail: "skipped"},
+		{name: "open colour code before a skip", test: "test_save", stdout: "b.py::test_save PASSED\n\x1b[31SKIPPED (no database)", want: testUnproven, detail: "skipped"},
 		{name: "name with pattern characters", test: "a.*(b)", stdout: " \u2713 axx(b) 3ms", want: testUnproven},
 	}
 	for _, testCase := range cases {

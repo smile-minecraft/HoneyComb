@@ -85,7 +85,7 @@ var (
 	// ansiSequence covers colours, erasing and cursor moves. A sequence a test
 	// left open ends at the first letter after it, so no letter that starts a
 	// word of a runner may end one here.
-	ansiSequence = regexp.MustCompile("\x1b\\[(?:[0-9;]*[mKJHABCDG]|\\?[0-9]+[hl])?")
+	ansiSequence = regexp.MustCompile("\x1b\\[(?:\\?[0-9]+[hl]|[0-9;]*[mKJHABCDG]?)")
 	mochaFailure = regexp.MustCompile(`^\d+\)$`)
 	// loneOutcome is a skip whose test name ended up on an earlier line, because
 	// the test printed something in between.
