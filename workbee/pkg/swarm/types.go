@@ -131,6 +131,10 @@ type RunSpec struct {
 	ScopePaths []string
 	// AllowedPresets lists the command presets the sandbox allows.
 	AllowedPresets []string
+	// LocalIPC lets macOS seatbelt sandboxes bind and connect loopback
+	// TCP/UDP, bind/connect unix sockets in writable directories and allocate
+	// PTYs. It is off by default; Linux and Windows reject it.
+	LocalIPC bool
 	// Budget bounds the run.
 	Budget BudgetSpec
 	// MCPServers lists the MCP servers the bee may call.

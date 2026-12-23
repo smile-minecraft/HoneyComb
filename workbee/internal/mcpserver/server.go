@@ -111,8 +111,11 @@ type RunDefaults struct {
 	Role           protocol.SubagentRole
 	ScopePaths     []string
 	AllowedPresets []string
-	Budget         swarm.BudgetSpec
-	MCPServers     []protocol.MCPServerSpec
+	// LocalIPC opts spawned runs into macOS local IPC; it is server
+	// configuration only and cannot be passed through bee_spawn arguments.
+	LocalIPC   bool
+	Budget     swarm.BudgetSpec
+	MCPServers []protocol.MCPServerSpec
 	// TelemetrySink and EventSink receive the run records of a spawned bee.
 	TelemetrySink protocol.TelemetrySink
 	EventSink     protocol.EventSink

@@ -34,12 +34,18 @@ type CommandResult struct {
 	SpillPath  string
 	SpillCount int
 	Truncated  bool
+	// SandboxBlockedIPC is set when local IPC is disabled, OS isolation is
+	// enforced and the command failed with an explicit socket/PTY denial.
+	// Callers should tell the model this was a sandbox restriction and not a
+	// verified program failure.
+	SandboxBlockedIPC bool
 }
 
 // Runner executes commands under a policy and records output spill activity.
 type Runner struct {
 	policy Policy
 	spills atomic.Int64
+	cache  *toolCache
 }
 
 type platformIsolation interface {
@@ -47,6 +53,7 @@ type platformIsolation interface {
 	afterStart(cmd *exec.Cmd) error
 	terminate(cmd *exec.Cmd)
 	cleanup()
+	enforcesIsolation() bool
 }
 
 // NewRunner validates cfg, normalizes its policy, and prepares the spill directory.
@@ -108,7 +115,39 @@ func NewRunner(cfg Config) (*Runner, error) {
 	// caller may still read it, so only logs older than spillRetention go.
 	pruneExpiredSpillLogs(resolvedSpill, time.Now())
 
-	return &Runner{policy: policy}, nil
+	var cache *toolCache
+	if strings.TrimSpace(policy.ToolCacheRoot) != "" {
+		cache, err = prepareToolCache(root, policy.ToolCacheRoot, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		policy.ToolCacheRoot = cache.root
+	}
+	runner := &Runner{policy: policy, cache: cache}
+	if cache != nil {
+		runtime.SetFinalizer(runner, (*Runner).finalize)
+	}
+	return runner, nil
+}
+
+// Close releases the shared toolchain cache lock held by the runner. It is
+// safe to call more than once and is also invoked by a finalizer when the
+// runner becomes unreachable.
+func (r *Runner) Close() error {
+	if r == nil {
+		return nil
+	}
+	if r.cache != nil {
+		r.cache.close()
+	}
+	runtime.SetFinalizer(r, nil)
+	return nil
+}
+
+func (r *Runner) finalize() {
+	if r != nil && r.cache != nil {
+		r.cache.close()
+	}
 }
 
 // Policy returns a copy of the normalized runner policy.
@@ -139,6 +178,14 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
+	}
+	if r.cache != nil {
+		if err := r.cache.verify(); err != nil {
+			return result, err
+		}
+		if err := r.cache.touch(time.Now()); err != nil {
+			return result, err
+		}
 	}
 
 	workDir := r.policy.WorktreeRoot
@@ -333,6 +380,11 @@ func (r *Runner) Execute(ctx context.Context, args []string, env map[string]stri
 	result.TimedOut = timedOut
 	result.OOMKilled = oomKilled
 	result.Duration = time.Since(start)
+	if isolation.enforcesIsolation() && !r.policy.LocalIPC && exitCode != 0 && !timedOut && !oomKilled {
+		if looksLikeSandboxBlockedIPC(result.Stdout + "\n" + result.Stderr) {
+			result.SandboxBlockedIPC = true
+		}
+	}
 	return result, runErr
 }
 
@@ -347,6 +399,11 @@ func (r *Runner) buildEnv(overrides map[string]string) []string {
 	if runtime.GOOS == "windows" {
 		values["TEMP"] = r.policy.SpillDir
 		values["TMP"] = r.policy.SpillDir
+	}
+	if r.cache != nil {
+		for key, value := range r.cache.env() {
+			values[key] = value
+		}
 	}
 	for key, value := range overrides {
 		if key == "" || strings.ContainsAny(key, "=\x00") || childenv.IsSecret(key) {

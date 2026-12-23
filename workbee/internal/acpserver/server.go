@@ -50,8 +50,12 @@ type RunDefaults struct {
 	Role           protocol.SubagentRole
 	ScopePaths     []string
 	AllowedPresets []string
-	Budget         swarm.BudgetSpec
-	MCPServers     []protocol.MCPServerSpec
+	// LocalIPC opts the spawned runs into macOS local IPC (loopback sockets,
+	// unix sockets in writable directories and PTYs); it is off by default
+	// and is never read from a session or prompt parameter.
+	LocalIPC   bool
+	Budget     swarm.BudgetSpec
+	MCPServers []protocol.MCPServerSpec
 	// TelemetrySink and EventSink receive the run records of a prompt. They are
 	// the embedded mode sinks of the standalone server; nil drops the records.
 	TelemetrySink protocol.TelemetrySink
@@ -542,6 +546,7 @@ func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID str
 		BranchName:     snapshot.BranchName,
 		ScopePaths:     scopePathsOrDefault(snapshot.ScopePaths),
 		AllowedPresets: append([]string(nil), snapshot.AllowedPresets...),
+		LocalIPC:       s.cfg.Defaults.LocalIPC,
 		Budget:         s.cfg.Defaults.Budget,
 		MCPServers:     append([]protocol.MCPServerSpec(nil), snapshot.MCPServers...),
 		EventSink:      sink,
