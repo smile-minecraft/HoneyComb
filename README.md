@@ -12,15 +12,15 @@ HoneyComb is built for developers who use CLI coding agents such as Claude Code,
 
 ## Install
 
-Version `0.1.0` was published on 2026-12-19, and `0.2.0` is currently in preparation (not yet released). Check [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) for available builds.
+The latest version is `0.2.0`, released on 2026-12-24. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 
 ### macOS (Apple Silicon)
 
 1. Download the macOS disk image (`.dmg`) from Releases.
 2. Open the disk image and drag `HoneyComb Studio.app` to `Applications`.
-3. Starting with `0.2.0`, the app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
+3. The app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
 
-The `0.1.0` disk image is not notarized by Apple. macOS blocks it the first time; allow it under System Settings, Privacy & Security, Open Anyway. This page describes `0.2.0`, so until that release, [build from source](#build-from-source-clis-and-architecture) to get everything below.
+The disk image is signed and notarized by Apple. If you use `0.1.0`, download `0.2.0` by hand once: `0.1.0` cannot update itself. Later versions install from within the app.
 
 ### Windows and Linux
 
@@ -177,5 +177,5 @@ More documentation:
 
 - [CLI and Source Build Reference](./docs/cli.md): Full flags for all seven binaries, macOS `.dmg` packaging, verification scripts, and release automation.
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
-- [Changelog](./CHANGELOG.md): Release notes for `0.1.0` and upcoming `0.2.0` changes.
+- [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)

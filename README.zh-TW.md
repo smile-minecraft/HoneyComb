@@ -12,15 +12,15 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 ## 安裝方式
 
-`0.1.0` 已於 2026-12-19 發布，目前正在準備 `0.2.0`（尚未發布）。請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載已發布的版本。
+最新版本是 `0.2.0`，於 2026-12-24 發布，請前往 [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) 下載。
 
 ### macOS（Apple Silicon）
 
 1. 從 Releases 下載 macOS 映像檔（`.dmg`）。
 2. 開啟映像檔，將 `HoneyComb Studio.app` 拖入「應用程式」資料夾。
-3. 從 `0.2.0` 開始，App 已經內含 `honeycombd`、`hc`、`hivework` 與 `workbee`，不需要另外下載背景程式。
+3. App 已經內含 `honeycombd`、`hc`、`hivework` 與 `workbee`，不需要另外下載背景程式。
 
-`0.1.0` 的映像檔沒有經過 Apple 公證，第一次開啟會被 macOS 擋下，請到「系統設定」的「隱私權與安全性」按「強制打開」。本頁介紹的是 `0.2.0`；在它發布之前，請[從原始碼建置](#從原始碼建置命令列工具與架構)才能使用下面的全部功能。
+映像檔已經過簽章與 Apple 公證。如果你正在使用 `0.1.0`，請手動下載一次 `0.2.0`，因為 `0.1.0` 沒有更新功能；之後的版本可以直接在 App 內更新。
 
 ### Windows 與 Linux
 
@@ -177,5 +177,5 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 
 - [命令列與原始碼建置參考（docs/cli.md）](./docs/cli.md)：完整列出七支執行檔旗標、macOS `.dmg` 打包步驟、驗證腳本與發版自動化流程。
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)：純 Go 單向依賴規則、測試與 UI 標準及提交流程。
-- [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：`0.1.0` 發版摘要與 `0.2.0` 異動整理。
+- [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：各版本的發布說明。
 - [授權條款（MIT）](./LICENSE)

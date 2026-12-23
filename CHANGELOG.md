@@ -2,7 +2,7 @@
 
 All notable changes to HoneyComb are documented in this file.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-24
 
 ### Added
 
