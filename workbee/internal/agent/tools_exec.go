@@ -64,6 +64,12 @@ func (s *Session) Exec(ctx context.Context, name string, args any) (any, error) 
 		return nil, fmt.Errorf("codemode: nested %s calls are not allowed", ToolCodemode)
 	case ToolSubmitReview:
 		return nil, fmt.Errorf("codemode: %s must be called directly, not from a script", ToolSubmitReview)
+	case ToolPublishPR:
+		// A script has seconds to finish, and the review of a careful publish
+		// takes minutes.
+		if s.careful != nil {
+			return nil, fmt.Errorf("codemode: careful mode needs %s to be called directly, not from a script", ToolPublishPR)
+		}
 	}
 	encoded := json.RawMessage("{}")
 	if args != nil {
@@ -103,13 +109,33 @@ func (s *Session) toolRunPreset(ctx context.Context, call Call) (Result, error) 
 		return Result{Text: "runPreset failed: args must name a command", IsError: true}, nil
 	}
 
-	outcome, err := s.sandbox.Execute(ctx, args.Args, args.Env, args.Dir)
+	runner, err := s.careful.runnerFor(args.Args, s.sandbox)
+	if err != nil {
+		return Result{}, err
+	}
+	note := s.careful.readOnlyNote(runner, args.Args)
+	var watched *watchedRun
+	if dir, err := s.presetDir(args.Dir); err == nil {
+		watched = s.careful.watch(ctx, args.Args, dir, args.Env)
+	}
+	outcome, err := runner.Execute(ctx, args.Args, args.Env, args.Dir)
 	s.recordSandboxSpills()
 	if err != nil {
 		if isSandboxPolicyError(err) {
-			return Result{}, &PolicyDenyError{Tool: ToolRunPreset, Reason: err.Error()}
+			reason := err.Error()
+			if note != "" && errors.Is(err, sandbox.ErrReadOnly) {
+				reason += "; " + note
+			}
+			return Result{}, &PolicyDenyError{Tool: ToolRunPreset, Reason: reason}
 		}
 		return Result{}, err
+	}
+	text := renderCommandResult(args.Args, outcome)
+	if note != "" && outcome.ExitCode != 0 {
+		text += "\n[" + note + "]\n"
+	}
+	if recorded := s.careful.record(ctx, watched, outcome); recorded != "" {
+		text += "\n" + recorded
 	}
 	if outcome.TimedOut {
 		s.count(func(c *Counters) { c.SandboxTimeouts++ })
@@ -118,9 +144,25 @@ func (s *Session) toolRunPreset(ctx context.Context, call Call) (Result, error) 
 		s.count(func(c *Counters) { c.SandboxOOMKills++ })
 	}
 	return Result{
-		Text:    renderCommandResult(args.Args, outcome),
+		Text:    text,
 		IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.OOMKilled,
 	}, nil
+}
+
+// presetDir names a working directory relative to the worktree root, empty for
+// the root itself.
+func (s *Session) presetDir(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", nil
+	}
+	resolved, err := s.sandbox.Policy().CheckPath(dir, false)
+	if err != nil {
+		return "", err
+	}
+	if rel := s.relativePath(resolved); rel != "." {
+		return rel, nil
+	}
+	return "", nil
 }
 
 // toolCodemode implements the codemode tool.

@@ -48,6 +48,9 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		if strings.TrimSpace(s.cfg.HeadBranch) == "" {
 			return Result{Text: "publishPr failed: the session has no head branch to push", IsError: true}, nil
 		}
+		if err := s.careful.beforePublish(ctx); err != nil {
+			return Result{Text: "publishPr failed: " + err.Error(), IsError: true}, nil
+		}
 	}
 
 	request := worktree.PublishRequest{
@@ -67,6 +70,9 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		Client:        s.cfg.PRClient,
 		Git:           s.cfg.Git,
 	}
+	if s.careful != nil {
+		request.Approve = s.approveCandidate
+	}
 	publish := s.cfg.Publish
 	if publish == nil {
 		publish = worktree.PublishPR
@@ -79,7 +85,7 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		return Result{Text: "publishPr failed: no publish result was returned", IsError: true}, nil
 	}
 	if args.Preview || outcome.Preview {
-		return publishPreviewResult(args.Preview, outcome)
+		return s.publishPreviewResult(ctx, args.Preview, outcome)
 	}
 
 	record := PullRequestResult{
@@ -110,6 +116,10 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		"stagedFiles":  outcome.StagedFiles,
 		"allowedFiles": outcome.AllowedFiles,
 	}
+	if notes := s.careful.notePublished(ctx); len(notes) > 0 {
+		summary["reviewNotes"] = notes
+		summary["reviewNotesHint"] = "the independent review let the change through with these follow-up notes; report them"
+	}
 	encoded, encodeErr := json.MarshalIndent(summary, "", "  ")
 	if encodeErr != nil {
 		return Result{}, fmt.Errorf("agent: encode publish summary: %w", encodeErr)
@@ -122,7 +132,7 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 
 // publishPreviewResult renders a preview without recording a pull request or
 // a completed commit.
-func publishPreviewResult(requested bool, outcome *worktree.PublishResult) (Result, error) {
+func (s *Session) publishPreviewResult(ctx context.Context, requested bool, outcome *worktree.PublishResult) (Result, error) {
 	files := outcome.Files
 	if files == nil {
 		files = []worktree.PublishFile{}
@@ -148,6 +158,14 @@ func publishPreviewResult(requested bool, outcome *worktree.PublishResult) (Resu
 		"files":        files,
 		"violations":   violations,
 		"allowedFiles": allowed,
+	}
+	if s.careful != nil {
+		open, err := s.careful.check(ctx)
+		if err != nil {
+			return Result{Text: "publishPr failed: " + err.Error(), IsError: true}, nil
+		}
+		summary["ready"] = ready && len(open) == 0
+		summary["carefulMode"] = map[string]any{"openRisks": stringList(open), "independentReview": "runs when you publish"}
 	}
 	encoded, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {

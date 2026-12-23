@@ -41,13 +41,14 @@ const (
 
 // optionCategories are the options the composer has a menu of their own for, in
 // the order they show.
-var optionCategories = []string{daemonlink.AgentOptionModel, daemonlink.AgentOptionThoughtLevel}
+var optionCategories = []string{daemonlink.AgentOptionModel, daemonlink.AgentOptionThoughtLevel, daemonlink.AgentOptionCarefulMode}
 
 // optionCategoryTitles name a category for the user, before the agent has said
 // what it calls it, and in the loading placeholder.
 var optionCategoryTitles = map[string]string{
 	daemonlink.AgentOptionModel:        "Model",
 	daemonlink.AgentOptionThoughtLevel: "Thought level",
+	daemonlink.AgentOptionCarefulMode:  "Careful mode",
 }
 
 // optionTarget names the conversation the menus are about: the agent that
@@ -318,9 +319,13 @@ type optionNote struct {
 
 // newOptionPicker is the state of the option menus of a window.
 func newOptionPicker() optionPicker {
+	open := make(map[string]*ui.Signal[bool], len(optionCategories))
+	for _, category := range optionCategories {
+		open[category] = ui.NewSignal(false)
+	}
 	return optionPicker{
 		menu:         ui.NewSignalFunc(optionMenu{}, sameOptionMenu),
-		open:         map[string]*ui.Signal[bool]{daemonlink.AgentOptionModel: ui.NewSignal(false), daemonlink.AgentOptionThoughtLevel: ui.NewSignal(false)},
+		open:         open,
 		query:        ui.NewSignal(""),
 		cursor:       ui.NewSignal(""),
 		note:         ui.NewSignalFunc(optionNote{}, func(a, b optionNote) bool { return a == b }),

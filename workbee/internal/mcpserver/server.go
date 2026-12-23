@@ -113,7 +113,9 @@ type RunDefaults struct {
 	AllowedPresets []string
 	// LocalIPC opts spawned runs into macOS local IPC; it is server
 	// configuration only and cannot be passed through bee_spawn arguments.
-	LocalIPC   bool
+	LocalIPC bool
+	// Careful runs every spawned bee in careful mode.
+	Careful    bool
 	Budget     swarm.BudgetSpec
 	MCPServers []protocol.MCPServerSpec
 	// TelemetrySink and EventSink receive the run records of a spawned bee.

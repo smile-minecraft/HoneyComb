@@ -128,6 +128,11 @@ type PublishRequest struct {
 	Files []string
 	// Client performs the pull request calls.
 	Client PRClient
+	// Approve, when set, decides about the exact content of the publish after
+	// every guardrail passed and before anything is staged, committed or
+	// pushed. The publish then carries the approved tree or fails. A preview
+	// never asks for it.
+	Approve ApproveFunc
 	// Git overrides the git CLI runner. Nil means CLIGit.
 	Git GitRunner
 }
@@ -266,10 +271,14 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if err := preflightClient(ctx, req.Client); err != nil {
 		return nil, err
 	}
+	approved, err := approveCandidate(ctx, git, probe, req, report)
+	if err != nil {
+		return nil, err
+	}
 	staged := changePaths(candidate)
 	commitSHA := ""
 	if len(candidate) > 0 {
-		commitSHA, err = commitCandidate(ctx, git, dir, report.Stage, candidate, identityArgs, req.CommitMessage)
+		commitSHA, err = commitCandidate(ctx, git, dir, report.Stage, candidate, identityArgs, req.CommitMessage, approved)
 		if err != nil {
 			return nil, err
 		}
@@ -288,6 +297,9 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 		StagedFiles:  staged,
 		Files:        describeChanges(probe.dir, report.Changes),
 		AllowedFiles: report.Allowed,
+	}
+	if err := requirePushedCommit(ctx, git, dir, req.HeadBranch, commitSHA, approved); err != nil {
+		return result, err
 	}
 	if _, err := git.Run(ctx, dir, "push", "--set-upstream", req.Remote, req.HeadBranch); err != nil {
 		return result, fmt.Errorf("worktree: push %s to %s: %w", req.HeadBranch, req.Remote, err)

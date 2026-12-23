@@ -213,7 +213,7 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 		if err := ValidateCommitRequest(ctx, preq); err != nil {
 			return nil, err
 		}
-		if _, err := commitCandidate(ctx, git, dir, plan.Stage, plan.Changes, identityArgs, req.CommitMessage); err != nil {
+		if _, err := commitCandidate(ctx, git, dir, plan.Stage, plan.Changes, identityArgs, req.CommitMessage, ""); err != nil {
 			return nil, err
 		}
 		result.CommitCreated = true

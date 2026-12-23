@@ -24,6 +24,9 @@ const (
 	// StopReviewMissing reports that a reviewer ended its turn without calling
 	// submitReview.
 	StopReviewMissing = "review_missing"
+	// StopReviewLimit reports that careful mode stopped the run because the
+	// independent review sent the change back, or could not run, too often.
+	StopReviewLimit = "review_limit"
 	// StopMaxSteps reports that the configured step limit was reached.
 	StopMaxSteps = "max_steps"
 	// StopTimeLimit reports that the wall clock limit was reached.
@@ -113,8 +116,11 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 
 	limits := s.cfg.Limits
 	deadline := s.cfg.Now().Add(limits.TimeLimit)
+	s.mu.Lock()
+	s.deadline = deadline
+	s.mu.Unlock()
 
-	s.emit(runCtx, EventRunStarted, map[string]any{
+	started := map[string]any{
 		"role":             string(s.cfg.Role),
 		"model":            s.cfg.Model,
 		"maxSteps":         limits.MaxSteps,
@@ -122,7 +128,14 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 		"contextMaxTokens": s.cfg.Context.MaxTokens,
 		"promptPrefixHash": s.LockedPrefixHash(),
 		"tools":            len(s.registry.Names()),
-	})
+	}
+	if s.careful != nil {
+		started["careful"] = true
+	}
+	if status := s.rules.status(); status != "" {
+		started["projectRules"] = status
+	}
+	s.emit(runCtx, EventRunStarted, started)
 
 	var (
 		finalMessage string
@@ -149,6 +162,10 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 		if result.finalMessage != "" {
 			finalMessage = result.finalMessage
 		}
+		if halted := s.careful.haltReason(); halted != "" {
+			stopReason, stopDetail = StopReviewLimit, halted
+			break
+		}
 		if result.reviewSubmitted {
 			stopReason = StopReviewSubmitted
 			stopDetail = "the reviewer submitted a structured verdict"
@@ -169,6 +186,19 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 			stopDetail = result.stallDetail
 			break
 		}
+	}
+
+	// What the harness knows closes the run next to the last words of the
+	// worker, which may claim more than was checked.
+	closing := ""
+	switch stopReason {
+	case StopReviewLimit:
+		closing = stopDetail
+	case StopCompleted:
+		closing = s.careful.closingNote(runCtx)
+	}
+	if closing != "" {
+		finalMessage = strings.TrimSpace(finalMessage + "\n\n" + closing)
 	}
 
 	s.mu.Lock()
