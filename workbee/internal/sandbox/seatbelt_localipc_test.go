@@ -256,6 +256,40 @@ func TestBuildSeatbeltProfileReviewerToolCacheWritable(t *testing.T) {
 	}
 }
 
+func TestBuildSeatbeltProfileOverlapDoesNotGrantCacheWrites(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "repo")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	spill := t.TempDir()
+	workerPolicy := Policy{
+		Role:           RoleWorker,
+		WorktreeRoot:   root,
+		SpillDir:       spill,
+		ToolCacheRoot:  parent,
+		MaxOutputBytes: DefaultMaxOutputBytes,
+		DefaultTimeout: time.Second,
+	}
+	profile, err := BuildSeatbeltProfile(workerPolicy)
+	if err != nil {
+		t.Fatalf("worker BuildSeatbeltProfile with overlapping cache root: %v", err)
+	}
+	if got := strings.Count(profile, `(subpath "`); got != 2 {
+		t.Errorf("worker profile subpath count = %d, want 2 (worktree + spill only):\n%s", got, profile)
+	}
+	reviewerPolicy := workerPolicy
+	reviewerPolicy.Role = RoleReviewer
+	reviewerPolicy.ReadOnly = true
+	profile, err = BuildSeatbeltProfile(reviewerPolicy)
+	if err != nil {
+		t.Fatalf("reviewer BuildSeatbeltProfile with overlapping cache root: %v", err)
+	}
+	if got := strings.Count(profile, `(subpath "`); got != 1 {
+		t.Errorf("reviewer profile subpath count = %d, want 1 (spill only):\n%s", got, profile)
+	}
+}
+
 func TestDarwinIsolationProbeFailureDegrades(t *testing.T) {
 	root := t.TempDir()
 	spill := t.TempDir()

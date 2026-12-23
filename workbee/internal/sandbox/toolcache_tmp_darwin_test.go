@@ -305,7 +305,7 @@ func TestDarwinTmpAliasCleanup(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(projectDir, toolCacheLastUsedName), []byte(stale), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		pruneToolCache(canonicalCacheRoot, time.Now(), toolCacheTTL, toolCacheMaxBytes)
+		pruneToolCache(canonicalCacheRoot, time.Now().Add(toolCachePruneInterval+time.Minute), toolCacheTTL, toolCacheMaxBytes)
 		if _, err := os.Lstat(projectDir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("stale cache project was not removed: %v", err)
 		}

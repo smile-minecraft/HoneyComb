@@ -103,6 +103,7 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	defer func() { _ = s.Close() }()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

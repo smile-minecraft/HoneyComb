@@ -121,7 +121,13 @@ func NewRunner(cfg Config) (*Runner, error) {
 		if err != nil {
 			return nil, err
 		}
-		policy.ToolCacheRoot = cache.root
+		if cache == nil {
+			// A cache root overlapping the worktree falls back to the same
+			// environment as an empty ToolCacheRoot.
+			policy.ToolCacheRoot = ""
+		} else {
+			policy.ToolCacheRoot = cache.root
+		}
 	}
 	runner := &Runner{policy: policy, cache: cache}
 	if cache != nil {
@@ -130,15 +136,19 @@ func NewRunner(cfg Config) (*Runner, error) {
 	return runner, nil
 }
 
-// Close releases the shared toolchain cache lock held by the runner. It is
-// safe to call more than once and is also invoked by a finalizer when the
-// runner becomes unreachable.
+// Close releases the shared toolchain cache lock held by the runner and then
+// runs the throttled best-effort cache prune. It is safe to call more than once
+// and is also invoked by a finalizer when the runner becomes unreachable.
 func (r *Runner) Close() error {
 	if r == nil {
 		return nil
 	}
 	if r.cache != nil {
+		root := r.cache.root
 		r.cache.close()
+		// Pruning runs here instead of NewRunner so starting a bee never waits
+		// for a full cache scan.
+		pruneToolCache(root, time.Now(), toolCacheTTL, toolCacheMaxBytes)
 	}
 	runtime.SetFinalizer(r, nil)
 	return nil

@@ -125,32 +125,60 @@ func TestToolCacheEnvCallerOverrides(t *testing.T) {
 	}
 }
 
-func TestToolCacheRejectsOverlapAndInvalidRoots(t *testing.T) {
+func TestToolCacheOverlapFallsBackAndInvalidRootsRejected(t *testing.T) {
 	root := t.TempDir()
-	if _, err := NewRunner(Config{Policy: Policy{
+	inside := filepath.Join(root, "cache")
+	runner, err := NewRunner(Config{Policy: Policy{
 		WorktreeRoot:   root,
-		ToolCacheRoot:  filepath.Join(root, "cache"),
+		ToolCacheRoot:  inside,
 		MaxOutputBytes: DefaultMaxOutputBytes,
 		DefaultTimeout: time.Second,
-	}}); !errors.Is(err, ErrInvalidPolicy) {
-		t.Fatalf("cache inside worktree error = %v, want ErrInvalidPolicy", err)
+	}})
+	if err != nil {
+		t.Fatalf("cache inside worktree error = %v, want fallback", err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "cache")); !errors.Is(err, os.ErrNotExist) {
+	if runner.cache != nil || runner.Policy().ToolCacheRoot != "" {
+		t.Errorf("overlapping cache root should disable the project cache: cache=%v root=%q", runner.cache != nil, runner.Policy().ToolCacheRoot)
+	}
+	if _, err := os.Stat(inside); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("overlapping cache root should not be created, stat err = %v", err)
 	}
+	leaves, err := existingToolCacheLeafDirs(Policy{WorktreeRoot: root, ToolCacheRoot: inside})
+	if err != nil || leaves != nil {
+		t.Errorf("existingToolCacheLeafDirs(overlap) = %v, %v; want nil, nil", leaves, err)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatalf("Close fallback runner: %v", err)
+	}
+
 	parent := t.TempDir()
 	child := filepath.Join(parent, "worktree")
 	if err := os.Mkdir(child, 0o700); err != nil {
 		t.Fatalf("Mkdir: %v", err)
 	}
-	if _, err := NewRunner(Config{Policy: Policy{
+	runner, err = NewRunner(Config{Policy: Policy{
 		WorktreeRoot:   child,
 		ToolCacheRoot:  parent,
 		MaxOutputBytes: DefaultMaxOutputBytes,
 		DefaultTimeout: time.Second,
-	}}); !errors.Is(err, ErrInvalidPolicy) {
-		t.Fatalf("worktree inside cache root error = %v, want ErrInvalidPolicy", err)
+	}})
+	if err != nil {
+		t.Fatalf("worktree inside cache root error = %v, want fallback", err)
 	}
+	if runner.cache != nil || runner.Policy().ToolCacheRoot != "" {
+		t.Errorf("overlapping parent cache root should disable the project cache: cache=%v root=%q", runner.cache != nil, runner.Policy().ToolCacheRoot)
+	}
+	if _, err := os.Stat(filepath.Join(parent, toolCacheLocksDirName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("overlapping parent cache root should not gain cache directories, stat err = %v", err)
+	}
+	leaves, err = existingToolCacheLeafDirs(Policy{WorktreeRoot: child, ToolCacheRoot: parent})
+	if err != nil || leaves != nil {
+		t.Errorf("existingToolCacheLeafDirs(parent overlap) = %v, %v; want nil, nil", leaves, err)
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatalf("Close parent fallback runner: %v", err)
+	}
+
 	for _, bad := range []string{string(filepath.Separator), "/tmp/bad\ncache"} {
 		p := Policy{WorktreeRoot: root, ToolCacheRoot: bad, MaxOutputBytes: DefaultMaxOutputBytes, DefaultTimeout: time.Second}
 		if err := p.Validate(); !errors.Is(err, ErrInvalidPolicy) {
@@ -394,7 +422,7 @@ func TestToolCacheLimitsAndPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = lock.Close()
-		pruneToolCache(canonicalCacheRoot, now, 7*24*time.Hour, toolCacheMaxBytes)
+		pruneToolCache(canonicalCacheRoot, now.Add(toolCachePruneInterval+time.Minute), 7*24*time.Hour, toolCacheMaxBytes)
 		if _, err := os.Stat(oldDir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("unlocked old project should be removed, stat err = %v", err)
 		}
@@ -477,7 +505,8 @@ func TestToolCacheConcurrentRunnersSameProject(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(projectDir, toolCacheLastUsedName), []byte(time.Now().Add(-30*24*time.Hour).UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pruneToolCache(canonicalCacheRoot, time.Now(), toolCacheTTL, toolCacheMaxBytes)
+	pruneNow := time.Now().Add(2 * time.Hour)
+	pruneToolCache(canonicalCacheRoot, pruneNow, toolCacheTTL, toolCacheMaxBytes)
 	if _, err := os.Stat(projectDir); err != nil {
 		t.Fatalf("in-use cache removed: %v", err)
 	}
@@ -486,9 +515,431 @@ func TestToolCacheConcurrentRunnersSameProject(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 	}
-	pruneToolCache(canonicalCacheRoot, time.Now(), toolCacheTTL, toolCacheMaxBytes)
+	pruneToolCache(canonicalCacheRoot, pruneNow.Add(toolCachePruneInterval+time.Minute), toolCacheTTL, toolCacheMaxBytes)
 	if _, err := os.Stat(projectDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unused cache should be removed after Close: %v", err)
+	}
+}
+
+func TestToolCachePruneIsThrottled(t *testing.T) {
+	cacheRoot := t.TempDir()
+	worktrees := t.TempDir()
+	canonicalCacheRoot, err := canonicalToolCacheRoot(cacheRoot, false)
+	if err != nil {
+		t.Fatalf("canonicalToolCacheRoot: %v", err)
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	first := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "first"), now.Add(-30*24*time.Hour), 0)
+	pruneToolCache(canonicalCacheRoot, now, toolCacheTTL, toolCacheMaxBytes)
+	if _, err := os.Lstat(first); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first old project should be removed: %v", err)
+	}
+	recorded, ok := readToolCachePruneTime(canonicalCacheRoot)
+	if !ok || !recorded.Equal(now) {
+		t.Fatalf("prune time = %v (ok=%v), want %v", recorded, ok, now)
+	}
+
+	second := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "second"), now.Add(-30*24*time.Hour), 0)
+	pruneToolCache(canonicalCacheRoot, now.Add(toolCachePruneInterval-time.Minute), toolCacheTTL, toolCacheMaxBytes)
+	if _, err := os.Lstat(second); err != nil {
+		t.Fatalf("prune within one hour should be skipped: %v", err)
+	}
+	pruneToolCache(canonicalCacheRoot, now.Add(toolCachePruneInterval+time.Minute), toolCacheTTL, toolCacheMaxBytes)
+	if _, err := os.Lstat(second); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prune after one hour should remove old project: %v", err)
+	}
+}
+
+func TestToolCachePruneUsesExclusiveLock(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("tool cache lock is only implemented on darwin, linux and windows")
+	}
+	cacheRoot := t.TempDir()
+	worktrees := t.TempDir()
+	canonicalCacheRoot, err := canonicalToolCacheRoot(cacheRoot, false)
+	if err != nil {
+		t.Fatalf("canonicalToolCacheRoot: %v", err)
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	oldDir := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "old"), now.Add(-30*24*time.Hour), 0)
+
+	lock, err := openToolCacheLockFile(filepath.Join(canonicalCacheRoot, toolCacheLocksDirName, toolCachePruneLockName))
+	if err != nil {
+		t.Fatalf("open prune lock: %v", err)
+	}
+	locked, err := tryLockToolCacheExclusive(lock)
+	if err != nil || !locked {
+		_ = lock.Close()
+		t.Fatalf("lock prune lock = %v, %v", locked, err)
+	}
+	pruneToolCache(canonicalCacheRoot, now, toolCacheTTL, toolCacheMaxBytes)
+	if _, err := os.Lstat(oldDir); err != nil {
+		t.Fatalf("prune must be skipped while the prune lock is held: %v", err)
+	}
+	if _, ok := readToolCachePruneTime(canonicalCacheRoot); ok {
+		t.Fatal("prune time must not advance while another prune holds the lock")
+	}
+	if err := unlockToolCache(lock); err != nil {
+		t.Fatalf("unlock prune lock: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatalf("close prune lock: %v", err)
+	}
+	pruneToolCache(canonicalCacheRoot, now, toolCacheTTL, toolCacheMaxBytes)
+	if _, err := os.Lstat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prune after releasing the lock should remove old project: %v", err)
+	}
+}
+
+func TestToolCachePruneRunsAtRunnerClose(t *testing.T) {
+	cacheRoot := t.TempDir()
+	worktrees := t.TempDir()
+	oldDir := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "old"), time.Now().Add(-30*24*time.Hour), 0)
+	root := filepath.Join(worktrees, "active")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(Config{Policy: Policy{
+		WorktreeRoot:   root,
+		ToolCacheRoot:  cacheRoot,
+		MaxOutputBytes: DefaultMaxOutputBytes,
+		DefaultTimeout: time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if _, err := os.Lstat(oldDir); err != nil {
+		t.Fatalf("NewRunner must not block on pruning: %v", err)
+	}
+	canonicalCacheRoot, err := canonicalToolCacheRoot(cacheRoot, false)
+	if err != nil {
+		t.Fatalf("canonicalToolCacheRoot: %v", err)
+	}
+	if _, ok := readToolCachePruneTime(canonicalCacheRoot); ok {
+		t.Fatal("NewRunner recorded a prune time before a prune ran")
+	}
+	if err := runner.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := os.Lstat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("runner Close should prune old project: %v", err)
+	}
+}
+
+func TestToolCachePendingRemovalResumes(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	t.Run("markerless pending directory", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		worktrees := t.TempDir()
+		canonicalCacheRoot, err := canonicalToolCacheRoot(cacheRoot, false)
+		if err != nil {
+			t.Fatalf("canonicalToolCacheRoot: %v", err)
+		}
+		oldDir := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "crashed"), now.Add(-30*24*time.Hour), 0)
+		pending := filepath.Join(canonicalCacheRoot, toolCachePendingPrefix+filepath.Base(oldDir)+"-crashed")
+		if err := os.Rename(oldDir, pending); err != nil {
+			t.Fatalf("rename to pending: %v", err)
+		}
+		if err := os.Remove(filepath.Join(pending, toolCacheMarkerName)); err != nil {
+			t.Fatalf("remove marker: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(pending, "leftover"), []byte("partial"), 0o600); err != nil {
+			t.Fatalf("write leftover: %v", err)
+		}
+		pruneToolCache(canonicalCacheRoot, now, toolCacheTTL, toolCacheMaxBytes)
+		if _, err := os.Lstat(pending); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("markerless pending directory should be removed: %v", err)
+		}
+	})
+
+	t.Run("interrupted delete renames before removing", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("permission-based interruption is POSIX-specific")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses directory permissions")
+		}
+		cacheRoot := t.TempDir()
+		worktrees := t.TempDir()
+		canonicalCacheRoot, err := canonicalToolCacheRoot(cacheRoot, false)
+		if err != nil {
+			t.Fatalf("canonicalToolCacheRoot: %v", err)
+		}
+		oldDir := seedToolCacheProject(t, cacheRoot, filepath.Join(worktrees, "interrupted"), now.Add(-30*24*time.Hour), 0)
+		blocked := filepath.Join(oldDir, "gocache", "blocked")
+		if err := os.Mkdir(blocked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(blocked, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(blocked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(blocked, 0o700)
+			entries, _ := os.ReadDir(canonicalCacheRoot)
+			for _, entry := range entries {
+				if isToolCachePendingName(entry.Name()) {
+					_ = os.Chmod(filepath.Join(canonicalCacheRoot, entry.Name(), "gocache", "blocked"), 0o700)
+					_ = os.RemoveAll(filepath.Join(canonicalCacheRoot, entry.Name()))
+				}
+			}
+		})
+
+		pruneToolCache(canonicalCacheRoot, now, toolCacheTTL, toolCacheMaxBytes)
+		if _, err := os.Lstat(oldDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("removed project should be renamed away before deletion: %v", err)
+		}
+		pending := ""
+		entries, err := os.ReadDir(canonicalCacheRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if isToolCachePendingName(entry.Name()) {
+				pending = filepath.Join(canonicalCacheRoot, entry.Name())
+			}
+		}
+		if pending == "" {
+			t.Fatal("interrupted delete left no pending directory")
+		}
+		if err := os.Chmod(filepath.Join(pending, "gocache", "blocked"), 0o700); err != nil {
+			t.Fatalf("restore blocked directory: %v", err)
+		}
+		pruneToolCache(canonicalCacheRoot, now.Add(toolCachePruneInterval+time.Minute), toolCacheTTL, toolCacheMaxBytes)
+		if _, err := os.Lstat(pending); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("next prune should finish deleting pending directory: %v", err)
+		}
+	})
+}
+
+func TestToolCacheTouchRetriesTransientReplaceConflict(t *testing.T) {
+	cacheRoot := t.TempDir()
+	root := t.TempDir()
+	runner, err := NewRunner(Config{Policy: Policy{
+		WorktreeRoot:   root,
+		ToolCacheRoot:  cacheRoot,
+		MaxOutputBytes: DefaultMaxOutputBytes,
+		DefaultTimeout: time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Close() })
+	path := filepath.Join(runner.cache.projectDir, toolCacheLastUsedName)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := time.Now().UTC().Add(time.Hour)
+	fakeConflict := errors.New("fake sharing violation")
+	transient := func(err error) bool { return errors.Is(err, fakeConflict) }
+	calls := 0
+	rename := func(oldPath, newPath string) error {
+		calls++
+		if calls <= 3 {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: fakeConflict}
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	if err := runner.cache.touchWith(next, rename, transient); err != nil {
+		t.Fatalf("touchWith retry: %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("rename calls = %d, want 4", calls)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) == string(before) {
+		t.Fatal("last-used marker was not updated after retry")
+	}
+	if strings.TrimSpace(string(after)) != next.Format(time.RFC3339Nano) {
+		t.Fatalf("last-used = %q, want %q", string(after), next.Format(time.RFC3339Nano))
+	}
+}
+
+func TestToolCacheTouchSkipsPersistentTransientConflict(t *testing.T) {
+	cacheRoot := t.TempDir()
+	root := t.TempDir()
+	runner, err := NewRunner(Config{Policy: Policy{
+		WorktreeRoot:   root,
+		ToolCacheRoot:  cacheRoot,
+		MaxOutputBytes: DefaultMaxOutputBytes,
+		DefaultTimeout: time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	t.Cleanup(func() { _ = runner.Close() })
+	cache := runner.cache
+	path := filepath.Join(cache.projectDir, toolCacheLastUsedName)
+	initial, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeConflict := errors.New("fake sharing violation")
+	transient := func(err error) bool { return errors.Is(err, fakeConflict) }
+	alwaysConflict := func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: fakeConflict}
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), alwaysConflict, transient); err != nil {
+		t.Fatalf("persistent conflict with valid marker = %v, want nil", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(initial) {
+		t.Fatalf("marker changed despite skipped update: %q, want %q", string(after), string(initial))
+	}
+	leftovers, err := filepath.Glob(filepath.Join(cache.projectDir, ".last-used-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("temporary last-used files left behind: %v", leftovers)
+	}
+
+	if err := os.WriteFile(path, []byte("not-a-time"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), alwaysConflict, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("persistent conflict with invalid marker = %v, want ErrToolCacheUnsafe", err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), alwaysConflict, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("persistent conflict with missing marker = %v, want ErrToolCacheUnsafe", err)
+	}
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replaced := false
+	replaceWithLink := func(oldPath, newPath string) error {
+		if !replaced {
+			replaced = true
+			if err := os.Remove(newPath); err != nil {
+				return err
+			}
+			if err := os.Symlink(victim, newPath); err != nil {
+				return err
+			}
+		}
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: fakeConflict}
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), replaceWithLink, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("marker replaced by symlink during touch = %v, want ErrToolCacheUnsafe", err)
+	}
+	if data, err := os.ReadFile(victim); err != nil || string(data) != "keep" {
+		t.Fatalf("symlink victim changed: %q, %v", string(data), err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), alwaysConflict, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("marker replaced by directory = %v, want ErrToolCacheUnsafe", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	nonTransient := func(oldPath, newPath string) error {
+		calls++
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: errors.New("disk full")}
+	}
+	if err := cache.touchWith(time.Now().Add(time.Hour), nonTransient, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("non-transient replace error = %v, want ErrToolCacheUnsafe", err)
+	}
+	if calls != 1 {
+		t.Fatalf("non-transient rename attempts = %d, want 1", calls)
+	}
+}
+
+func TestToolCacheAliasRecordReplaceRetries(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, toolCacheTmpAliasName)
+	fakeConflict := errors.New("fake sharing violation")
+	transient := func(err error) bool { return errors.Is(err, fakeConflict) }
+	callConflict := func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: fakeConflict}
+	}
+
+	calls := 0
+	rename := func(oldPath, newPath string) error {
+		calls++
+		if calls <= 2 {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: fakeConflict}
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	if err := writeToolCacheAliasFileWith(path, "/tmp/alias\n", rename, transient); err != nil {
+		t.Fatalf("alias write retry: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("alias rename calls = %d, want 3", calls)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "/tmp/alias\n" {
+		t.Fatalf("alias record = %q, %v", string(data), err)
+	}
+	if err := writeToolCacheAliasFileWith(path, "/tmp/alias\n", callConflict, transient); err != nil {
+		t.Fatalf("persistent conflict with identical alias record = %v, want nil", err)
+	}
+	if err := writeToolCacheAliasFileWith(path, "/tmp/other\n", callConflict, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("persistent conflict with different alias record = %v, want ErrToolCacheUnsafe", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeToolCacheAliasFileWith(path, "/tmp/alias\n", callConflict, transient); !errors.Is(err, ErrToolCacheUnsafe) {
+		t.Fatalf("persistent conflict with missing alias record = %v, want ErrToolCacheUnsafe", err)
+	}
+}
+
+func TestToolCacheReadRetriesTransientConflict(t *testing.T) {
+	fakeConflict := errors.New("fake sharing violation")
+	transient := func(err error) bool { return errors.Is(err, fakeConflict) }
+	calls := 0
+	data, err := readToolCacheFileUsing("ignored", 64, transient, func(string, int64) ([]byte, error) {
+		calls++
+		if calls <= 2 {
+			return nil, &os.PathError{Op: "open", Path: "ignored", Err: fakeConflict}
+		}
+		return []byte("ok"), nil
+	})
+	if err != nil {
+		t.Fatalf("read retry: %v", err)
+	}
+	if calls != 3 || string(data) != "ok" {
+		t.Fatalf("read = %q after %d calls, want ok after 3", string(data), calls)
+	}
+	calls = 0
+	_, err = readToolCacheFileUsing("ignored", 64, transient, func(string, int64) ([]byte, error) {
+		calls++
+		return nil, errors.New("not transient")
+	})
+	if err == nil {
+		t.Fatal("non-transient read error = nil")
+	}
+	if calls != 1 {
+		t.Fatalf("non-transient read attempts = %d, want 1", calls)
 	}
 }
 

@@ -1,11 +1,11 @@
 package sandbox
 
 import (
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,12 +22,17 @@ const (
 	// toolCacheMaxBytes bounds the total size of every project toolchain cache.
 	toolCacheMaxBytes = int64(4) << 30
 	toolCacheHashLen  = 12
+	// toolCachePruneInterval is the minimum time between two prune scans.
+	toolCachePruneInterval = time.Hour
 
-	toolCacheMarkerName    = ".workbee-cache"
-	toolCacheMarkerContent = "workbee tool cache v1\n"
-	toolCacheLastUsedName  = ".last-used"
-	toolCacheTmpAliasName  = ".tmp-alias"
-	toolCacheLocksDirName  = ".locks"
+	toolCacheMarkerName     = ".workbee-cache"
+	toolCacheMarkerContent  = "workbee tool cache v1\n"
+	toolCacheLastUsedName   = ".last-used"
+	toolCacheTmpAliasName   = ".tmp-alias"
+	toolCacheLocksDirName   = ".locks"
+	toolCachePruneStateName = ".last-prune"
+	toolCachePruneLockName  = "prune.lock"
+	toolCachePendingPrefix  = ".deleting-"
 )
 
 // toolCacheLeafNames are the per-project cache directories in fixed order.
@@ -130,11 +135,21 @@ func canonicalToolCacheRoot(raw string, create bool) (string, error) {
 	return resolved, nil
 }
 
+// toolCacheOverlaps reports whether a cache root and worktree contain each
+// other. A caller falls back to running without a project cache instead of
+// treating an overlap as an error.
+func toolCacheOverlaps(worktreeRoot, cacheRoot string) bool {
+	if strings.TrimSpace(cacheRoot) == "" {
+		return false
+	}
+	return isInsideDir(cacheRoot, worktreeRoot) || isInsideDir(worktreeRoot, cacheRoot)
+}
+
 func ensureToolCacheDoesNotOverlap(worktreeRoot, cacheRoot string) error {
 	if cacheRoot == "" {
 		return nil
 	}
-	if isInsideDir(cacheRoot, worktreeRoot) || isInsideDir(worktreeRoot, cacheRoot) {
+	if toolCacheOverlaps(worktreeRoot, cacheRoot) {
 		return fmt.Errorf("%w: tool cache root %q overlaps worktree %q", ErrInvalidPolicy, cacheRoot, worktreeRoot)
 	}
 	return nil
@@ -164,29 +179,6 @@ func ensureToolCacheSubdir(parent, name string) (string, error) {
 		return "", fmt.Errorf("%w: %q is not a real directory", ErrToolCacheUnsafe, path)
 	}
 	return path, nil
-}
-
-func readToolCacheFile(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %q is not a regular file", ErrToolCacheUnsafe, path)
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|openNoFollowFlag, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w: %q is unexpectedly large", ErrToolCacheUnsafe, path)
-	}
-	return data, nil
 }
 
 func isToolCacheMarker(path string) bool {
@@ -320,12 +312,14 @@ func collectToolCacheIdentities(root, projectDir string, leaves map[string]strin
 
 // prepareToolCache creates and verifies the per-project cache layout, takes
 // the shared project lock, records the directory identities that every later
-// Execute verifies, touches the last-used marker and runs best-effort cleanup.
+// Execute verifies and touches the last-used marker. A cache root overlapping
+// the worktree is declined by returning a nil cache so the caller runs with
+// the same environment as an empty ToolCacheRoot.
 func prepareToolCache(worktreeRoot, rawCacheRoot string, now time.Time) (*toolCache, error) {
 	if trimmed := strings.TrimSpace(rawCacheRoot); trimmed != "" {
 		if abs, err := filepath.Abs(trimmed); err == nil {
-			if err := ensureToolCacheDoesNotOverlap(worktreeRoot, filepath.Clean(abs)); err != nil {
-				return nil, err
+			if toolCacheOverlaps(worktreeRoot, filepath.Clean(abs)) {
+				return nil, nil
 			}
 		}
 	}
@@ -333,8 +327,8 @@ func prepareToolCache(worktreeRoot, rawCacheRoot string, now time.Time) (*toolCa
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureToolCacheDoesNotOverlap(worktreeRoot, root); err != nil {
-		return nil, err
+	if toolCacheOverlaps(worktreeRoot, root) {
+		return nil, nil
 	}
 	locksDir, err := ensureToolCacheSubdir(root, toolCacheLocksDirName)
 	if err != nil {
@@ -380,7 +374,6 @@ func prepareToolCache(worktreeRoot, rawCacheRoot string, now time.Time) (*toolCa
 	if err := cache.verify(); err != nil {
 		return nil, err
 	}
-	pruneToolCache(root, now, toolCacheTTL, toolCacheMaxBytes)
 	ok = true
 	return cache, nil
 }
@@ -441,33 +434,23 @@ func (c *toolCache) verify() error {
 }
 
 func (c *toolCache) touch(now time.Time) error {
+	return c.touchWith(now, os.Rename, isTransientToolCacheReplaceError)
+}
+
+func (c *toolCache) touchWith(now time.Time, rename func(string, string) error, transient func(error) bool) error {
 	path := filepath.Join(c.projectDir, toolCacheLastUsedName)
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("%w: last-used marker %q is not a regular file", ErrToolCacheUnsafe, path)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: stat last-used marker %q: %v", ErrToolCacheUnsafe, path, err)
+	validate := func() error {
+		return validateToolCacheLastUsedFile(path)
 	}
-	temp, err := os.CreateTemp(c.projectDir, ".last-used-*")
-	if err != nil {
-		return fmt.Errorf("%w: create last-used temporary %q: %v", ErrToolCacheUnsafe, c.projectDir, err)
-	}
-	tempName := temp.Name()
-	if _, writeErr := temp.WriteString(now.UTC().Format(time.RFC3339Nano)); writeErr != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return writeErr
-	}
-	if closeErr := temp.Close(); closeErr != nil {
-		_ = os.Remove(tempName)
-		return closeErr
-	}
-	if renameErr := os.Rename(tempName, path); renameErr != nil {
-		_ = os.Remove(tempName)
-		return fmt.Errorf("%w: replace last-used marker %q: %v", ErrToolCacheUnsafe, path, renameErr)
-	}
-	return nil
+	return writeToolCacheFileAtomic(
+		path,
+		".last-used-*",
+		now.UTC().Format(time.RFC3339Nano),
+		rename,
+		transient,
+		validate,
+		validate,
+	)
 }
 
 func readToolCacheLastUsed(projectDir string) (time.Time, bool) {
@@ -549,8 +532,43 @@ func toolCacheDirSize(root string) (int64, bool) {
 	return total, true
 }
 
+// readToolCachePruneTime returns the recorded completion time of the last
+// prune scan.
+func readToolCachePruneTime(root string) (time.Time, bool) {
+	data, err := readToolCacheFile(filepath.Join(root, toolCachePruneStateName), 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+func writeToolCachePruneTime(root string, now time.Time) {
+	path := filepath.Join(root, toolCachePruneStateName)
+	validate := func() error {
+		if _, ok := readToolCachePruneTime(root); !ok {
+			return fmt.Errorf("%w: prune time %q is invalid", ErrToolCacheUnsafe, path)
+		}
+		return nil
+	}
+	_ = writeToolCacheFileAtomic(
+		path,
+		".last-prune-*",
+		now.UTC().Format(time.RFC3339Nano),
+		os.Rename,
+		isTransientToolCacheReplaceError,
+		validate,
+		validate,
+	)
+}
+
 // pruneToolCache removes project caches not used for maxAge and then the
-// oldest caches until the total is at or below maxBytes. Only directories
+// oldest caches until the total is at or below maxBytes. The scan is gated by
+// a recorded completion time so it runs at most once per hour and by an
+// exclusive prune lock so only one scan can run at a time. Only directories
 // carrying this package's marker are considered, symlinks are never followed
 // and caches whose shared lock is held are skipped.
 func pruneToolCache(root string, now time.Time, maxAge time.Duration, maxBytes int64) {
@@ -561,10 +579,31 @@ func pruneToolCache(root string, now time.Time, maxAge time.Duration, maxBytes i
 	if err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
 		return
 	}
-	locksInfo, err := os.Lstat(filepath.Join(root, toolCacheLocksDirName))
+	locksDir := filepath.Join(root, toolCacheLocksDirName)
+	locksInfo, err := os.Lstat(locksDir)
 	if err != nil || locksInfo.Mode()&os.ModeSymlink != 0 || !locksInfo.IsDir() {
 		return
 	}
+	lockFile, err := openToolCacheLockFile(filepath.Join(locksDir, toolCachePruneLockName))
+	if err != nil {
+		return
+	}
+	defer lockFile.Close()
+	locked, err := tryLockToolCacheExclusive(lockFile)
+	if err != nil || !locked {
+		return
+	}
+	defer func() { _ = unlockToolCache(lockFile) }()
+
+	if last, ok := readToolCachePruneTime(root); ok && now.Sub(last) < toolCachePruneInterval {
+		return
+	}
+	pruneToolCacheLocked(root, now, maxAge, maxBytes)
+	writeToolCachePruneTime(root, now)
+}
+
+func pruneToolCacheLocked(root string, now time.Time, maxAge time.Duration, maxBytes int64) {
+	removeToolCachePendingDirs(root)
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
@@ -578,7 +617,7 @@ func pruneToolCache(root string, now time.Time, maxAge time.Duration, maxBytes i
 	var candidates []candidate
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == toolCacheLocksDirName || strings.HasPrefix(name, ".") {
+		if name == toolCacheLocksDirName || isToolCachePendingName(name) || strings.HasPrefix(name, ".") {
 			continue
 		}
 		path := filepath.Join(root, name)
@@ -637,6 +676,37 @@ func pruneToolCache(root string, now time.Time, maxAge time.Duration, maxBytes i
 	}
 }
 
+func isToolCachePendingName(name string) bool {
+	return strings.HasPrefix(name, toolCachePendingPrefix) && len(name) > len(toolCachePendingPrefix)
+}
+
+func removeToolCachePendingDirs(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isToolCachePendingName(name) {
+			continue
+		}
+		path := filepath.Join(root, name)
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
+		}
+		_ = os.RemoveAll(path)
+	}
+}
+
+func newToolCachePendingName(projectName string) (string, error) {
+	var buf [6]byte
+	if _, err := crand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return toolCachePendingPrefix + projectName + "-" + hex.EncodeToString(buf[:]), nil
+}
+
 func removeToolCacheProject(root, name string, expectedLastUsed time.Time) bool {
 	locksDir := filepath.Join(root, toolCacheLocksDirName)
 	locksInfo, err := os.Lstat(locksDir)
@@ -667,7 +737,20 @@ func removeToolCacheProject(root, name string, expectedLastUsed time.Time) bool 
 		return false
 	}
 	removeToolCacheTmpAlias(projectDir)
-	return os.RemoveAll(projectDir) == nil
+
+	// Rename the whole project directory before deleting it. If deletion is
+	// interrupted, the pending name keeps the remaining tree discoverable by
+	// the next prune scan; the live project name never becomes markerless.
+	pendingName, err := newToolCachePendingName(name)
+	if err != nil {
+		return false
+	}
+	pendingPath := filepath.Join(root, pendingName)
+	if err := os.Rename(projectDir, pendingPath); err != nil {
+		return false
+	}
+	_ = os.RemoveAll(pendingPath)
+	return true
 }
 
 // existingToolCacheLeafDirs verifies a prepared cache layout without creating
@@ -680,12 +763,15 @@ func existingToolCacheLeafDirs(p Policy) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if toolCacheOverlaps(worktreeRoot, p.ToolCacheRoot) {
+		return nil, nil
+	}
 	root, err := canonicalToolCacheRoot(p.ToolCacheRoot, false)
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureToolCacheDoesNotOverlap(worktreeRoot, root); err != nil {
-		return nil, err
+	if toolCacheOverlaps(worktreeRoot, root) {
+		return nil, nil
 	}
 	locksInfo, err := os.Lstat(filepath.Join(root, toolCacheLocksDirName))
 	if err != nil || locksInfo.Mode()&os.ModeSymlink != 0 || !locksInfo.IsDir() {

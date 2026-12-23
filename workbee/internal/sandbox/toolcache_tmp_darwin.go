@@ -131,35 +131,6 @@ func ensureTmpAliasParent(uid int) (string, error) {
 	return "", fmt.Errorf("%w: cannot allocate tmp alias root below %q", ErrToolCacheUnsafe, tmpAliasBaseDir)
 }
 
-func writeToolCacheAliasFile(path, content string) error {
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return fmt.Errorf("%w: tmp alias record %q is not a regular file", ErrToolCacheUnsafe, path)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: stat tmp alias record %q: %v", ErrToolCacheUnsafe, path, err)
-	}
-	temp, err := os.CreateTemp(filepath.Dir(path), ".tmp-alias-*")
-	if err != nil {
-		return fmt.Errorf("%w: create tmp alias record temporary: %v", ErrToolCacheUnsafe, err)
-	}
-	tempName := temp.Name()
-	if _, writeErr := temp.WriteString(content); writeErr != nil {
-		_ = temp.Close()
-		_ = os.Remove(tempName)
-		return writeErr
-	}
-	if closeErr := temp.Close(); closeErr != nil {
-		_ = os.Remove(tempName)
-		return closeErr
-	}
-	if renameErr := os.Rename(tempName, path); renameErr != nil {
-		_ = os.Remove(tempName)
-		return fmt.Errorf("%w: replace tmp alias record %q: %v", ErrToolCacheUnsafe, path, renameErr)
-	}
-	return nil
-}
-
 // prepareToolCacheTmpAlias creates a short symlink below /tmp that points at
 // the project's tmp cache leaf. The symlink's directory must be a real 0700
 // directory owned by this user; occupied names get a fresh random alias.
