@@ -52,6 +52,9 @@ type Options struct {
 	ConfigPath string
 	// PRRunner runs gh for the pull request panel; nil runs the local gh.
 	PRRunner workspace.Runner
+	// PRInputRunner runs the commands of the pull request flows with text on
+	// their standard input; nil derives it from PRRunner.
+	PRInputRunner workspace.InputRunner
 	// Standalone opens a clean empty workspace instead of the demo workspace
 	// while Link is nil. It is how a first run looks before honeycombd starts.
 	Standalone bool
@@ -151,6 +154,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		// suggestion strip the daemon would have driven.
 		model.loadIntellectDemo()
 		model.prRunner = opts.PRRunner
+		model.prInputRunner = opts.PRInputRunner
 		model.pickFolder = opts.PickFolder
 		model.pickImages = opts.PickImages
 		model.daemon.DataDir = opts.DataDir
@@ -197,6 +201,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	}
 	model.mode = ModeLive
 	model.prRunner = opts.PRRunner
+	model.prInputRunner = opts.PRInputRunner
 	model.pickFolder = opts.PickFolder
 	model.pickImages = opts.PickImages
 	model.daemon.DataDir = opts.DataDir

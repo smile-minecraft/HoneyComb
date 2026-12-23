@@ -11,6 +11,7 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1340,5 +1341,112 @@ func TestAnEmptyAccountListIsReportedNotReplaced(t *testing.T) {
 	}
 	if _, err := openAgentAccounts(dir, nil); err == nil {
 		t.Error("an emptied account list was taken for a first start")
+	}
+}
+
+// TestASendAndARemovalTakeTurnsOnTheAccountOfAConversation proves a message
+// takes a use of the account of its conversation before it looks at the
+// settings folder: a removal waits for that use before the folder goes, and the
+// message is refused once the account has left the list.
+func TestASendAndARemovalTakeTurnsOnTheAccountOfAConversation(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "tester", account.ID)
+
+	entered := make(chan string, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	previous := beforeAccountSendCheck
+	beforeAccountSendCheck = func(accountID string) {
+		entered <- accountID
+		<-release
+	}
+	t.Cleanup(func() {
+		unblock()
+		beforeAccountSendCheck = previous
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		_, err := d.client.Call(ctx, client.MethodSessionSend, map[string]string{
+			"sessionId": session.ID, "text": "hello",
+		})
+		sent <- err
+	}()
+	select {
+	case id := <-entered:
+		if id != account.ID {
+			t.Fatalf("the send held the account %q, want %q", id, account.ID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a send never took a use of the account of its conversation")
+	}
+
+	removed := make(chan client.AccountRemoveResult, 1)
+	removeErr := make(chan error, 1)
+	go func() {
+		raw, err := d.client.Call(ctx, client.MethodAccountRemove, map[string]any{
+			"id": account.ID, "confirm": true, "deleteFolder": true,
+		})
+		if err != nil {
+			removeErr <- err
+			return
+		}
+		var result client.AccountRemoveResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			removeErr <- err
+			return
+		}
+		removed <- result
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, ok := d.daemon.accounts.find(account.ID); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the account never left the list")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The removal holds at the use the send took: the folder stays while the
+	// send is still looking at it.
+	select {
+	case result := <-removed:
+		t.Fatalf("the removal finished while a send still used the account: %+v", result)
+	case err := <-removeErr:
+		t.Fatalf("the removal failed while a send still used the account: %v", err)
+	default:
+	}
+	if info, err := os.Stat(d.accountFolder(account.ID)); err != nil || !info.IsDir() {
+		t.Fatalf("the settings folder went while a send still used it: %v, %v", info, err)
+	}
+	unblock()
+
+	select {
+	case err := <-sent:
+		var rpcErr *client.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != codeRefused {
+			t.Errorf("the send of an account being removed error = %v, want refused", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send never finished")
+	}
+	select {
+	case err := <-removeErr:
+		t.Fatalf("the removal error = %v", err)
+	case result := <-removed:
+		if !result.Removed || !result.FolderRemoved {
+			t.Fatalf("the removal = %+v, want the account and its folder gone", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the removal never finished")
+	}
+	if _, err := os.Stat(d.accountFolder(account.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the settings folder is still there: %v", err)
 	}
 }

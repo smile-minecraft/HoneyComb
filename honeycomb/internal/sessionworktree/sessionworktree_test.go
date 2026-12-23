@@ -198,6 +198,118 @@ func TestInspectProjectSaysWhetherACopyIsPossible(t *testing.T) {
 	})
 }
 
+// TestInspectProjectKeepsTheSubfolderOfAnAliasedPath proves a project in a
+// subfolder never starts in the root of the copy because its registered path
+// names the volume another way. macOS has such a name for every folder of its
+// data volume; elsewhere the folder answers to its own name.
+func TestInspectProjectKeepsTheSubfolderOfAnAliasedPath(t *testing.T) {
+	git := testGit(t)
+	repo := ResolvePath(newRepo(t, map[string]string{"sub/deep/garden.txt": "green\n"}))
+	project := filepath.Join(repo, "sub", "deep")
+	if alias := filepath.Join("/System/Volumes/Data", project); SamePath(alias, project) {
+		t.Fatalf("%q reads as %q already, so it says nothing about aliases", alias, project)
+	} else if _, err := os.Stat(alias); err == nil {
+		project = alias
+	}
+	support := InspectProject(context.Background(), git, project)
+	if want := filepath.Join("sub", "deep"); !support.OK || support.Relative != want {
+		t.Fatalf("support of %q = %+v, want it to start in %q", project, support, want)
+	}
+	folder := filepath.Join(t.TempDir(), "copy")
+	made := create(t, git, Request{Project: project, Folder: folder, Title: "Roses", SessionID: "roses"})
+	if _, err := os.Stat(filepath.Join(made.Path, "garden.txt")); err != nil {
+		t.Errorf("the copy works in %q, which is not the project folder: %v", made.Path, err)
+	}
+}
+
+// TestRelativeFolderRefusesAFolderOutsideTheRoot proves a folder that does not
+// sit below the root is an error and never read as the root.
+func TestRelativeFolderRefusesAFolderOutsideTheRoot(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	if got, err := relativeFolder(root, other); err == nil {
+		t.Errorf("relative of a folder elsewhere = %q, want an error", got)
+	}
+	if got, err := relativeFolder(root, root); err != nil || got != "." {
+		t.Errorf("relative of the root = %q, %v, want .", got, err)
+	}
+}
+
+// TestInspectProjectFindsTheProjectFolderByWhatTheDiskHolds proves a registered
+// folder is matched to its repository by the identity of the folders, not by
+// the spelling of their names. A file system that tells cases apart keeps a
+// folder named in another case a folder of its own.
+func TestInspectProjectFindsTheProjectFolderByWhatTheDiskHolds(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"sub/deep/garden.txt": "green\n"})
+
+	probe := filepath.Join(t.TempDir(), "CaseProbe")
+	if err := os.Mkdir(probe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probeInfo, err := os.Stat(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caseInsensitive := false
+	if other, err := os.Stat(filepath.Join(filepath.Dir(probe), "caseprobe")); err == nil {
+		caseInsensitive = os.SameFile(probeInfo, other)
+	}
+	if caseInsensitive {
+		wrong := filepath.Join(strings.ToUpper(repo), "SUB", "DEEP")
+		support := InspectProject(ctx, git, wrong)
+		if !support.OK {
+			t.Fatalf("support of a folder spelled in another case = %+v", support)
+		}
+		want := filepath.Join("sub", "deep")
+		if support.Relative != want {
+			t.Fatalf("relative = %q, want %q", support.Relative, want)
+		}
+		if !SamePath(support.Root, repo) {
+			t.Errorf("root = %q, want %q", support.Root, repo)
+		}
+		folder := filepath.Join(t.TempDir(), "copy")
+		made := create(t, git, Request{Project: wrong, Folder: folder, Title: "Roses", SessionID: "roses"})
+		wantPath := filepath.Join(folder, "sub", "deep")
+		madeInfo, err := os.Stat(made.Path)
+		if err != nil {
+			t.Fatalf("the folder of the copy %q: %v", made.Path, err)
+		}
+		wantInfo, err := os.Stat(wantPath)
+		if err != nil {
+			t.Fatalf("the folder the copy should work in %q: %v", wantPath, err)
+		}
+		if !os.SameFile(madeInfo, wantInfo) {
+			t.Errorf("the copy works in %q, want %q", made.Path, wantPath)
+		}
+		return
+	}
+
+	// This file system tells cases apart: the project in "sub" is another
+	// folder than the one in "Sub".
+	other := filepath.Join(repo, "Sub", "deep")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "dry.txt"), []byte("dry\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lower := InspectProject(ctx, git, filepath.Join(repo, "sub", "deep"))
+	upper := InspectProject(ctx, git, other)
+	if !lower.OK || !upper.OK {
+		t.Fatalf("support = %+v and %+v", lower, upper)
+	}
+	if lower.Relative != filepath.Join("sub", "deep") {
+		t.Errorf("the folder in sub = %q, want sub/deep", lower.Relative)
+	}
+	if upper.Relative != filepath.Join("Sub", "deep") {
+		t.Errorf("the folder in Sub = %q, want Sub/deep", upper.Relative)
+	}
+	if lower.Relative == upper.Relative {
+		t.Error("two folders that differ only in case were taken for one")
+	}
+}
+
 func TestCreateMakesACopyOnABranchOfItsOwn(t *testing.T) {
 	git := testGit(t)
 	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
@@ -584,6 +696,36 @@ func TestSlugAndShortIDKeepBranchNamesReadable(t *testing.T) {
 	for id, want := range ids {
 		if got := shortID(id); got != want {
 			t.Errorf("shortID(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// TestAssessSaysACopyIsGoneWhenItLeavesDuringTheLook covers a copy that is
+// taken away from outside while git looks at it: the failed look says gone,
+// and a look that fails with the copy in place stays an error.
+func TestAssessSaysACopyIsGoneWhenItLeavesDuringTheLook(t *testing.T) {
+	git := testGit(t)
+	found, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	for _, leaves := range []bool{true, false} {
+		folder := filepath.Join(t.TempDir(), "copy")
+		made := create(t, git, Request{Project: newRepo(t, map[string]string{"garden.txt": "green\n"}), Folder: folder, Title: "Roses", SessionID: "roses"})
+		watched := git
+		// The lookup of the program is the last step before git starts.
+		watched.LookPath = func(string) (string, error) {
+			if leaves {
+				return found, os.RemoveAll(made.Root)
+			}
+			return filepath.Join(folder, "no-such-git"), nil
+		}
+		verdict, err := Assess(context.Background(), watched, made)
+		if leaves && (err != nil || !verdict.Gone) {
+			t.Errorf("Assess of a copy that left = %+v, %v, want it gone", verdict, err)
+		}
+		if !leaves && err == nil {
+			t.Errorf("Assess with a git that does not start = %+v, want an error", verdict)
 		}
 	}
 }

@@ -83,6 +83,10 @@ type Model struct {
 	pickingFolder bool
 	// prRunner runs gh for the pull request panel.
 	prRunner workspaceRunner
+	// prInputRunner runs the same gh and git commands as prRunner with text on
+	// their standard input, which is how the pull request flows send a commit
+	// message, a description, a comment or a review body.
+	prInputRunner workspace.InputRunner
 	// ws is the real project data behind the deck.
 	ws *workspaceState
 	// term is the deck's native terminal, made when its tab first opens.
