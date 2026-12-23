@@ -1,0 +1,300 @@
+package sessionworktree
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestAssessSeesTheCommitsOfTheBranchOfADetachedCopy covers a copy an agent
+// moved off its own branch: the branch still holds the commit, the copy does
+// not show it any more, and deleting the copy would lose it all the same.
+func TestAssessSeesTheCommitsOfTheBranchOfADetachedCopy(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := create(t, git, Request{Project: repo, Folder: filepath.Join(t.TempDir(), "copy"), Title: "Roses", SessionID: "session-detach"})
+
+	writeFiles(t, made.Path, map[string]string{"roses.txt": "white\n"})
+	commit(t, made.Path, "white roses")
+	runGit(t, made.Path, "switch", "--detach", made.BaseCommit)
+	if got := runGit(t, made.Path, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
+		t.Fatalf("the copy stands on %q, want a detached HEAD", got)
+	}
+
+	verdict, err := Assess(ctx, git, made)
+	if err != nil {
+		t.Fatalf("Assess() error = %v", err)
+	}
+	if verdict.Removable || !verdict.Unpushed {
+		t.Fatalf("a copy whose branch holds a commit that no remote branch holds = %+v", verdict)
+	}
+	want := runGit(t, repo, "rev-parse", "refs/heads/"+made.Branch)
+	if verdict.BranchCommit != want {
+		t.Errorf("the commit of the branch that was judged = %q, want %q", verdict.BranchCommit, want)
+	}
+}
+
+// TestRemoveKeepsABranchThatMovedAfterItWasJudged covers the commit that lands
+// between looking at a copy and removing it: the branch of the copy no longer
+// points at the commit that was judged, so it stays.
+func TestRemoveKeepsABranchThatMovedAfterItWasJudged(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := create(t, git, Request{Project: repo, Folder: filepath.Join(t.TempDir(), "copy"), Title: "Roses", SessionID: "session-moved"})
+
+	verdict, err := Assess(ctx, git, made)
+	if err != nil {
+		t.Fatalf("Assess() error = %v", err)
+	}
+	if !verdict.Removable || verdict.BranchCommit == "" {
+		t.Fatalf("a fresh copy = %+v", verdict)
+	}
+	writeFiles(t, made.Path, map[string]string{"roses.txt": "white\n"})
+	commit(t, made.Path, "white roses")
+
+	removed, err := Remove(ctx, git, made, BranchRemoval{Name: made.Branch, At: verdict.BranchCommit})
+	if err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if removed.Branch != "" {
+		t.Errorf("the branch that moved after it was judged was dropped: %+v", removed)
+	}
+	if _, err := os.Lstat(made.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if got := runGit(t, repo, "rev-parse", "--verify", "refs/heads/"+made.Branch); got == "" {
+		t.Error("the commit that landed after the copy was judged is in no ref any more")
+	}
+	if !strings.Contains(removed.Notice, made.Branch) {
+		t.Errorf("the notice does not name the branch that was kept: %q", removed.Notice)
+	}
+}
+
+// TestRemoveDropsTheBranchAtTheCommitThatWasJudged is the other half: the
+// branch held the work that was weighed, so it goes with the copy.
+func TestRemoveDropsTheBranchAtTheCommitThatWasJudged(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := create(t, git, Request{Project: repo, Folder: filepath.Join(t.TempDir(), "copy"), Title: "Roses", SessionID: "session-dropped"})
+
+	verdict, err := Assess(ctx, git, made)
+	if err != nil {
+		t.Fatalf("Assess() error = %v", err)
+	}
+	removed, err := Remove(ctx, git, made, BranchRemoval{Name: made.Branch, At: verdict.BranchCommit})
+	if err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if removed.Branch != made.Branch {
+		t.Errorf("the branch that was dropped = %q, want %q", removed.Branch, made.Branch)
+	}
+	if branches := runGit(t, repo, "branch", "--list", made.Branch); branches != "" {
+		t.Errorf("the branch of the copy is still there: %q", branches)
+	}
+}
+
+// TestAssessAsksAboutAnIgnoredFileButOnlyMentionsAnIgnoredFolder covers the
+// files git was told to forget: a .env of a copy asks a question, a node_modules
+// folder is only named, because asking about it would ask on every project a
+// package manager has filled.
+func TestAssessAsksAboutAnIgnoredFileButOnlyMentionsAnIgnoredFolder(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n", ".gitignore": ".env\nnode_modules/\n"})
+	made := create(t, git, Request{Project: repo, Folder: filepath.Join(t.TempDir(), "copy"), Title: "Roses", SessionID: "session-ignored"})
+
+	writeFiles(t, made.Path, map[string]string{".env": "SECRET=1\n"})
+	verdict, err := Assess(ctx, git, made)
+	if err != nil {
+		t.Fatalf("Assess() error = %v", err)
+	}
+	if !verdict.Ignored || verdict.Removable {
+		t.Fatalf("a copy with an ignored file = %+v", verdict)
+	}
+	if !strings.Contains(verdict.Reason, ".env") {
+		t.Errorf("the reason does not name the ignored file: %q", verdict.Reason)
+	}
+	if got := readFile(t, filepath.Join(made.Path, ".env")); got != "SECRET=1\n" {
+		t.Errorf("looking at the copy changed it: %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(made.Path, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, made.Path, map[string]string{"node_modules/pkg/index.js": "module.exports = 1\n"})
+	verdict, err = Assess(ctx, git, made)
+	if err != nil {
+		t.Fatalf("Assess() error = %v", err)
+	}
+	if !verdict.Removable || verdict.Ignored {
+		t.Fatalf("an ignored folder asked for a confirmation: %+v", verdict)
+	}
+	if len(verdict.IgnoredFolders) == 0 || !strings.Contains(verdict.Reason, "node_modules/") {
+		t.Errorf("the reason does not mention the ignored folder: %+v", verdict)
+	}
+}
+
+// TestTheTermsOfABranchAnAgentRenamedAreStillMet covers an agent that renamed
+// or dropped the branch of its copy: the copy still goes, the branch an agent
+// made stays, and the outcome says so.
+func TestTheTermsOfABranchAnAgentRenamedAreStillMet(t *testing.T) {
+	git := testGit(t)
+	ctx := context.Background()
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := create(t, git, Request{Project: repo, Folder: filepath.Join(t.TempDir(), "copy"), Title: "Roses", SessionID: "session-renamed"})
+
+	writeFiles(t, made.Path, map[string]string{"roses.txt": "white\n"})
+	commit(t, made.Path, "white roses")
+	runGit(t, made.Path, "branch", "-m", made.Branch, "honeycomb/elsewhere")
+
+	removed, err := Remove(ctx, git, made, BranchRemoval{Name: made.Branch, At: made.BaseCommit})
+	if err != nil {
+		t.Fatalf("Remove() of a copy whose branch was renamed = %v", err)
+	}
+	if _, err := os.Lstat(made.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if removed.Branch != "" {
+		t.Errorf("a branch that was renamed was reported as dropped: %+v", removed)
+	}
+	if got := runGit(t, repo, "branch", "--list", "honeycomb/elsewhere"); got == "" {
+		t.Error("the branch the agent made was dropped")
+	}
+	if !strings.Contains(removed.Notice, "honeycomb/elsewhere") {
+		t.Errorf("the notice does not say the branch is still in the project: %q", removed.Notice)
+	}
+}
+
+// TestACopyThatFailsLeavesNothingBehind covers a git that is ended in the middle
+// of a worktree add: the folder, the branch and the registration of the
+// worktree are taken back, and the project folder is left as it was.
+func TestACopyThatFailsLeavesNothingBehind(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	// A smudge filter that sleeps keeps the checkout busy, so the budget of the
+	// call runs out while git is writing the copy.
+	runGit(t, repo, "config", "filter.slow.smudge", "sleep 2; cat")
+	runGit(t, repo, "config", "filter.slow.clean", "cat")
+	runGit(t, repo, "config", "filter.slow.required", "true")
+	writeFiles(t, repo, map[string]string{".gitattributes": "roses.txt filter=slow\n"})
+	commit(t, repo, "slow filter")
+	head := runGit(t, repo, "rev-parse", "HEAD")
+
+	git.AddTimeout = 300 * time.Millisecond
+	folder := filepath.Join(t.TempDir(), "copy")
+	_, err := Create(context.Background(), git, Request{Project: repo, Folder: folder, Title: "Roses", SessionID: "session-slow"})
+	if err == nil {
+		t.Fatal("a checkout that never finished was reported as a made copy")
+	}
+	if !strings.Contains(err.Error(), "ran longer than") {
+		t.Errorf("the failure of a slow checkout = %v", err)
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of the failed copy is still there: %v", err)
+	}
+	if listed := runGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(strings.ToLower(listed), strings.ToLower(filepath.ToSlash(folder))) {
+		t.Errorf("git still lists the failed copy: %s", listed)
+	}
+	if branches := runGit(t, repo, "branch", "--list", "honeycomb/*"); branches != "" {
+		t.Errorf("the branch of the failed copy is still there: %q", branches)
+	}
+	// The project folder is the one the user had.
+	if got := runGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+		t.Errorf("the project branch = %q", got)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != head {
+		t.Errorf("the project commit = %q, want %q", got, head)
+	}
+	if got := runGit(t, repo, "status", "--porcelain"); got != "" {
+		t.Errorf("the project folder changed: %q", got)
+	}
+}
+
+// TestACopyTheCallerGaveUpOnLeavesNothingBehind covers a caller that stops
+// waiting for a copy - a client that hung up cancels its call: git ends where it
+// is, and what it made until then is taken back on a context of its own.
+func TestACopyTheCallerGaveUpOnLeavesNothingBehind(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	runGit(t, repo, "config", "filter.slow.smudge", "sleep 2; cat")
+	runGit(t, repo, "config", "filter.slow.clean", "cat")
+	runGit(t, repo, "config", "filter.slow.required", "true")
+	writeFiles(t, repo, map[string]string{".gitattributes": "roses.txt filter=slow\n"})
+	commit(t, repo, "slow filter")
+
+	ctx, stop := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		stop()
+	}()
+	folder := filepath.Join(t.TempDir(), "copy")
+	_, err := Create(ctx, git, Request{Project: repo, Folder: folder, Title: "Roses", SessionID: "session-given-up"})
+	if err == nil {
+		t.Fatal("a copy the caller gave up on was reported as made")
+	}
+	if !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("the failure of a cancelled call = %v", err)
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of the copy the caller gave up on is still there: %v", err)
+	}
+	if listed := runGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(strings.ToLower(filepath.ToSlash(listed)), strings.ToLower(filepath.ToSlash(folder))) {
+		t.Errorf("git still lists the copy of a cancelled call: %s", listed)
+	}
+	if branches := runGit(t, repo, "branch", "--list", "honeycomb/*"); branches != "" {
+		t.Errorf("the branch of the copy of a cancelled call is still there: %q", branches)
+	}
+}
+
+// TestTheGitCommandOfAnErrorNamesTheSubcommand covers the sentence a user reads
+// when git fails: it names what git was asked to do, not the folder its data
+// lives in.
+func TestTheGitCommandOfAnErrorNamesTheSubcommand(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--git-dir=/data/repo/.git", "worktree", "remove", "--force"}, "worktree"},
+		{[]string{"--git-dir", "/data/repo/.git", "worktree", "remove"}, "worktree"},
+		{[]string{"-c", "core.hooksPath=/nowhere", "status", "--porcelain"}, "status"},
+		{[]string{"-C", "/data/repo", "rev-parse", "HEAD"}, "rev-parse"},
+		{nil, "git"},
+	}
+	for _, tc := range cases {
+		if got := gitCommand(tc.args); got != tc.want {
+			t.Errorf("gitCommand(%v) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+// TestAGitCallSaysWhyItStopped covers what a call that did not finish says: a
+// caller that gave up, a caller whose deadline passed and a git that ran too
+// long are three different things.
+func TestAGitCallSaysWhyItStopped(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := git.run(cancelled, repo, "rev-parse", "HEAD"); err == nil {
+		t.Fatal("a cancelled call was reported as done")
+	} else if !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("a cancelled call says %q", err)
+	}
+
+	soon, pass := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer pass()
+	time.Sleep(time.Millisecond)
+	if _, err := git.run(soon, repo, "rev-parse", "HEAD"); err == nil {
+		t.Fatal("a call whose caller's deadline passed was reported as done")
+	} else if strings.Contains(err.Error(), "longer than") || !strings.Contains(err.Error(), "deadline") {
+		t.Errorf("a call whose caller's deadline passed says %q", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -70,9 +71,10 @@ func (d *Daemon) checkSessionWorktreePath(sessionID string, stored *client.Sessi
 		return fmt.Errorf("the working copy of %s is recorded as %s, which is not the folder this daemon gives a session", sessionID, stored.Root)
 	}
 	// Every folder from the data directory down to the copy has to be a folder,
-	// so a link cannot make the copy a way out of the data directory.
-	current := d.WorktreeRoot()
-	for _, part := range []string{sessionsWorktreeDirName, sessionID} {
+	// so a link cannot make the copy a way out of the data directory. The
+	// folder of the worktrees is looked at too, not only what is below it.
+	current := d.cfg.DataDir
+	for _, part := range []string{worktreesDirName, sessionsWorktreeDirName, sessionID} {
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if err != nil {
@@ -131,9 +133,15 @@ func (d *Daemon) addSessionWorktree(ctx context.Context, session client.Session,
 	})
 	if err != nil {
 		// A copy without the session that owns it is a folder nobody can find
-		// again, so it goes with the failure.
-		if taken := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, made); taken != nil {
+		// again, so it goes with the failure. The copy was made by this call
+		// and never worked, so its branch goes with it.
+		back, taken := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, made,
+			sessionworktree.BranchRemoval{Name: made.Branch, Whatever: true})
+		if taken != nil {
 			return client.Session{}, internalError(errors.Join(err, taken))
+		}
+		if back.Notice != "" {
+			return client.Session{}, internalError(errors.Join(err, errors.New(back.Notice)))
 		}
 		return client.Session{}, internalError(err)
 	}
@@ -203,16 +211,50 @@ func (d *Daemon) sessionWorktreeState(ctx context.Context, record sessionRecord)
 	}
 	state.Exists = !verdict.Gone
 	state.Uncommitted, state.Untracked, state.Unpushed = verdict.Dirty, verdict.Untracked, verdict.Unpushed
+	state.Ignored = verdict.Ignored
 	state.Removable = verdict.Removable && !verdict.Gone
 	state.NeedsConfirmation = !verdict.Removable
 	state.Reason = verdict.Reason
 	return state, nil
 }
 
+// askingAboutACopyNotice is what a caller reads when the answer of session.delete
+// is a question: nothing was deleted, and the call is repeated with the choice
+// of the user.
+const askingAboutACopyNotice = "the session and its working copy were kept; delete it again with worktree \"" +
+	client.SessionWorktreeKeep + "\" to keep the copy or \"" + client.SessionWorktreeDiscard + "\" to delete it"
+
+// askAboutSessionWorktree takes the read-only look that comes before a session
+// is touched. A copy that still holds work needs the answer of the user first,
+// and asking must cost nothing: a delete that ends in a question leaves the
+// session answering, its agent working and its copy as it was.
+func (d *Daemon) askAboutSessionWorktree(ctx context.Context, record sessionRecord, choice string) (client.SessionDeleteResult, bool, error) {
+	stored := record.Session.Worktree
+	if stored == nil || choice != "" {
+		// Without a copy there is nothing to ask about, and a caller that has
+		// already answered is taken at its word.
+		return client.SessionDeleteResult{}, false, nil
+	}
+	state, err := d.sessionWorktreeState(ctx, record)
+	if err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	if !state.NeedsConfirmation {
+		return client.SessionDeleteResult{}, false, nil
+	}
+	kept := &client.SessionWorktreeOutcome{
+		Action: client.SessionWorktreeKept, Path: stored.Path, Branch: stored.Branch, Reason: state.Reason,
+	}
+	return client.SessionDeleteResult{
+		OK: false, ID: record.Session.ID, Confirmation: client.SessionWorktreeConfirmNeeded,
+		Worktree: kept, Notice: askingAboutACopyNotice,
+	}, true, nil
+}
+
 // settleSessionWorktree does what the caller asked with the working copy of a
-// session that is going away. It reports whether the session itself can be
-// removed: a copy that still holds work keeps both until the caller confirms
-// what should happen to the copy.
+// session that is going away, after the agent of the session stopped. It
+// reports whether the session itself can be removed: a copy that holds work
+// nobody answered about keeps both, and the session stays usable.
 func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord, choice string) (client.SessionDeleteResult, bool, error) {
 	id := record.Session.ID
 	stored := record.Session.Worktree
@@ -241,6 +283,8 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 		return confirm(kept, "the working copy is not the folder this daemon gives the session, so the session was kept; "+
 			"delete it again with worktree \""+client.SessionWorktreeKeep+"\" to keep the copy"), false, nil
 	}
+	// The look is taken again: the agent stopped a moment ago, and what it
+	// wrote before it stopped counts now.
 	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
 	if err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
@@ -249,23 +293,100 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 		gone := place(client.SessionWorktreeGone, verdict.Reason)
 		return client.SessionDeleteResult{OK: true, ID: id, Worktree: gone}, true, nil
 	}
-	if verdict.Removable {
-		removed := place(client.SessionWorktreeRemoved, verdict.Reason)
-		if err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored)); err != nil {
-			return client.SessionDeleteResult{}, false, refused(err)
-		}
-		return client.SessionDeleteResult{OK: true, ID: id, Worktree: removed}, true, nil
-	}
-	if choice != client.SessionWorktreeDiscard {
+	if !verdict.Removable && choice != client.SessionWorktreeDiscard {
 		kept := place(client.SessionWorktreeKept, verdict.Reason)
-		return confirm(kept, "the session and its working copy were kept; delete it again with worktree \""+
-			client.SessionWorktreeKeep+"\" to keep the copy or \""+client.SessionWorktreeDiscard+"\" to delete it"), false, nil
+		return confirm(kept, askingAboutACopyNotice), false, nil
 	}
-	if err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored)); err != nil {
+	// The copy is going: the terminals that work in it are closed first and
+	// waited for, because a folder a shell still stands in cannot be removed on
+	// Windows.
+	if err := d.closeSessionTerminals(ctx, id); err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	removal := sessionworktree.BranchRemoval{Name: stored.Branch, At: verdict.BranchCommit}
+	reason := verdict.Reason
+	if choice == client.SessionWorktreeDiscard {
+		// The user was told what the copy holds and asked for it gone anyway.
+		removal.Whatever = true
+		reason = "the working copy was deleted as confirmed"
+	}
+	removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), removal)
+	if err != nil {
 		return client.SessionDeleteResult{}, false, refused(err)
 	}
-	removed := place(client.SessionWorktreeRemoved, "the working copy was deleted as confirmed")
-	return client.SessionDeleteResult{OK: true, ID: id, Worktree: removed}, true, nil
+	outcome := place(client.SessionWorktreeRemoved, reason)
+	outcome.Notice = removed.Notice
+	return client.SessionDeleteResult{OK: true, ID: id, Worktree: outcome}, true, nil
+}
+
+// rememberTerminal records which session a terminal of pty.start belongs to, so
+// deleting that session closes the terminal before its working copy goes away.
+func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
+	if ptyID == "" || sessionID == "" {
+		return
+	}
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	if d.ptySessions == nil {
+		d.ptySessions = map[string]string{}
+	}
+	d.ptySessions[ptyID] = sessionID
+}
+
+// terminalOwner names the session a terminal belongs to, empty when the
+// terminal belongs to no session or has ended.
+func (d *Daemon) terminalOwner(ptyID string) string {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	return d.ptySessions[ptyID]
+}
+
+// forgetTerminal drops the record of a terminal that ended.
+func (d *Daemon) forgetTerminal(ptyID string) {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	delete(d.ptySessions, ptyID)
+}
+
+// closeSessionTerminals closes every terminal of a session and waits until the
+// shells of those terminals have ended. A folder a process still stands in
+// cannot be removed on Windows, so a copy that is going away needs its
+// terminals closed first.
+func (d *Daemon) closeSessionTerminals(ctx context.Context, sessionID string) error {
+	if d.pty == nil {
+		return nil
+	}
+	d.ptyMu.Lock()
+	owned := make([]*hpty.Session, 0, 2)
+	ids := make([]string, 0, 2)
+	for id, owner := range d.ptySessions {
+		if owner != sessionID {
+			continue
+		}
+		ids = append(ids, id)
+		if live, ok := d.pty.Session(id); ok {
+			owned = append(owned, live)
+		}
+	}
+	d.ptyMu.Unlock()
+	for _, id := range ids {
+		// A terminal that already ended has nothing left to close.
+		_ = d.pty.Close(id)
+		d.forgetTerminal(id)
+	}
+	for _, live := range owned {
+		done := make(chan struct{})
+		go func(session *hpty.Session) {
+			defer close(done)
+			_, _ = session.Wait()
+		}(live)
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the terminal of session %s to end: %w", sessionID, ctx.Err())
+		}
+	}
+	return nil
 }
 
 // sessionTerminalDir is the folder a terminal of a session opens in: the working

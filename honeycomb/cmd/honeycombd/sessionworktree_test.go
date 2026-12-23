@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -69,6 +70,9 @@ func gardenRepo(t *testing.T, files map[string]string) string {
 	}
 	gitIn(t, root, "init", "-q")
 	gitIn(t, root, "symbolic-ref", "HEAD", "refs/heads/main")
+	// Windows writes CRLF into a working folder by default, which would make a
+	// test read a letter no commit holds.
+	gitIn(t, root, "config", "core.autocrlf", "false")
 	if len(files) == 0 {
 		files = map[string]string{"roses.txt": "red\n"}
 	}
@@ -692,8 +696,16 @@ func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
 		_ = d.try(client.MethodPTYClose, map[string]string{"id": term.ID}, nil)
 	})
 	where := strings.TrimSpace(waitForFile(t, filepath.Join(session.Worktree.Path, "where.txt")))
-	if !sameFolder(where, session.Worktree.Path) {
+	// The shell writes the folder the way the machine spells it, so on macOS a
+	// folder under /var comes back as /private/var: SamePath tells the two
+	// apart from two different folders.
+	if !sessionworktree.SamePath(where, session.Worktree.Path) {
 		t.Errorf("the terminal opened in %q, want %q", where, session.Worktree.Path)
+	}
+	// The daemon remembers which session the terminal belongs to, so deleting
+	// the session closes it before the copy it stands in goes away.
+	if owner := d.daemon.terminalOwner(term.ID); owner != session.ID {
+		t.Errorf("the terminal belongs to %q, want %q", owner, session.ID)
 	}
 }
 
@@ -714,5 +726,150 @@ func TestASessionTerminalRefusesWhatItCannotOpen(t *testing.T) {
 	err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID}, nil)
 	if err == nil || !strings.Contains(err.Error(), "is gone") {
 		t.Errorf("pty.start of a session whose copy is gone = %v", err)
+	}
+}
+
+// awaitPermission waits until the agent of a session asks for the answer of the
+// user, the way a turn that has to be answered does.
+func awaitPermission(t *testing.T, d *agentDaemon, id string) agentsession.State {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		var state agentsession.State
+		d.call(client.MethodSessionState, map[string]string{"sessionId": id}, &state)
+		if state.Status == agentsession.StatusAwaitingPermission {
+			return state
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never asked for an answer: %+v", state)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestADeleteThatAsksForConfirmationLeavesTheSessionAnswering proves a question
+// about a copy costs a session nothing: the session that was asked about still
+// answers, and the agent of it still works.
+func TestADeleteThatAsksForConfirmationLeavesTheSessionAnswering(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+	d.rest(session.ID)
+
+	var asked client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &asked)
+	if asked.OK || asked.Confirmation != client.SessionWorktreeConfirmNeeded {
+		t.Fatalf("session.delete of a copy that holds work = %+v", asked)
+	}
+
+	// The session is not lost: its state answers and the next message is
+	// answered by the agent, in the very copy that was kept.
+	if state := d.rest(session.ID); state.Status != agentsession.StatusIdle {
+		t.Fatalf("the state of a session that was only asked about = %+v", state)
+	}
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt yellow"}, nil)
+	if rested := d.rest(session.ID); rested.Status != agentsession.StatusIdle {
+		t.Fatalf("the turn of a session that was only asked about = %+v", rested)
+	}
+	if raw, err := os.ReadFile(filepath.Join(session.Worktree.Path, "roses.txt")); err != nil || string(raw) != "yellow\n" {
+		t.Errorf("the copy after a message = %q, %v", raw, err)
+	}
+}
+
+// TestADeleteThatAsksForConfirmationDoesNotStopARunningTurn proves the look that
+// asks the question only reads: a turn that waits for an answer of the user is
+// still waiting afterwards, and it ends when the user answers.
+func TestADeleteThatAsksForConfirmationDoesNotStopARunningTurn(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+	d.rest(session.ID)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "ask"}, nil)
+	held := awaitPermission(t, d, session.ID)
+
+	var asked client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &asked)
+	if asked.OK || asked.Confirmation != client.SessionWorktreeConfirmNeeded {
+		t.Fatalf("session.delete of a copy that holds work = %+v", asked)
+	}
+
+	var state agentsession.State
+	d.call(client.MethodSessionState, map[string]string{"sessionId": session.ID}, &state)
+	if state.Status != agentsession.StatusAwaitingPermission || len(state.Permissions) == 0 {
+		t.Fatalf("the turn of a session that was only asked about = %+v", state)
+	}
+	if state.Permissions[0].ID != held.Permissions[0].ID {
+		t.Errorf("the question of the turn = %q, want %q", state.Permissions[0].ID, held.Permissions[0].ID)
+	}
+	// The turn is still there to answer.
+	d.call(client.MethodSessionPermissionRespond, map[string]string{
+		"sessionId": session.ID, "permissionId": state.Permissions[0].ID, "choiceId": "once",
+	}, nil)
+	if rested := d.rest(session.ID); rested.Status != agentsession.StatusIdle {
+		t.Fatalf("the answered turn = %+v", rested)
+	}
+}
+
+// TestTheWorktreesFolderItselfIsNeverAWayOut proves the folder the copies live
+// in is looked at too: a link in its place is not a way out of the data
+// directory, and a copy reached through one is never deleted.
+func TestTheWorktreesFolderItselfIsNeverAWayOut(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(d.dir, worktreesDirName)
+	real := filepath.Join(d.dir, worktreesDirName+"-real")
+	if err := os.Rename(root, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, root); err != nil {
+		t.Skipf("this machine cannot make a link: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Remove(root)
+		_ = os.Rename(real, root)
+	})
+
+	err := d.try(client.MethodSessionDelete, client.SessionDeleteRequest{
+		SessionID: session.ID, Worktree: client.SessionWorktreeDiscard,
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Fatalf("session.delete through a link over the worktrees error = %v", err)
+	}
+	// The copy is where it was, and the session is still listed.
+	if raw, readErr := os.ReadFile(filepath.Join(real, sessionsWorktreeDirName, session.ID, "roses.txt")); readErr != nil || string(raw) != "red\n" {
+		t.Errorf("the copy = %q, %v", raw, readErr)
+	}
+	var sessions []client.Session
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 1 {
+		t.Errorf("the session of a refused delete = %+v", sessions)
+	}
+}
+
+// TestATerminalOfASessionIsClosedBeforeItsCopyGoes proves the daemon remembers
+// which session a terminal of pty.start belongs to: only the terminals of the
+// session that goes away are closed, and the folder a shell stands in is free
+// again before the copy is removed.
+func TestATerminalOfASessionIsClosedBeforeItsCopyGoes(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	other := createCopy(t, d, "Tulips", nil)
+	// The terminals of a test stand in for the shells of pty.start, which this
+	// machine cannot open: what is proved is which of them a deletion closes.
+	d.daemon.rememberTerminal("pty-one", session.ID)
+	d.daemon.rememberTerminal("pty-two", other.ID)
+
+	if err := d.daemon.closeSessionTerminals(testContext(t), session.ID); err != nil {
+		t.Fatalf("closeSessionTerminals() error = %v", err)
+	}
+	if owner := d.daemon.terminalOwner("pty-one"); owner != "" {
+		t.Errorf("the terminal of the session that went away belongs to %q", owner)
+	}
+	if owner := d.daemon.terminalOwner("pty-two"); owner != other.ID {
+		t.Errorf("the terminal of another session belongs to %q, want %q", owner, other.ID)
 	}
 }

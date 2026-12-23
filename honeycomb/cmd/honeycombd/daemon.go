@@ -228,6 +228,12 @@ type Daemon struct {
 	// worktreeGit makes and deletes the working copies of sessions. A test
 	// replaces it to drive a computer without git.
 	worktreeGit sessionworktree.Git
+
+	// ptyMu guards ptySessions, which remembers the session each terminal of
+	// pty.start belongs to, so deleting a session closes its terminals before
+	// their working copy is removed.
+	ptyMu       sync.Mutex
+	ptySessions map[string]string
 }
 
 // New validates cfg, claims its data directory and builds a daemon that is not
@@ -344,6 +350,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 			Binary:  "git",
 			NoHooks: filepath.Join(normalized.DataDir, worktreesDirName, noHooksDirName),
 		},
+		ptySessions: map[string]string{},
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does

@@ -3,6 +3,7 @@ package sessionworktree
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,13 @@ import (
 
 // DefaultTimeout bounds one git call when the caller names none.
 const DefaultTimeout = 60 * time.Second
+
+// DefaultAddTimeout bounds one `git worktree add`. A large repository writes
+// every file of the project into the copy, which a slow disk and a loaded
+// machine stretch far past what a look at a folder takes, so making a copy gets
+// a budget of its own. The caller of an RPC still decides: a context it cancels
+// ends the call at once.
+const DefaultAddTimeout = 10 * time.Minute
 
 // maxErrorText is how much of what git complained about reaches an error, so
 // one failure of a repository never fills a log line or an answer of a shell.
@@ -34,6 +42,9 @@ type Git struct {
 	// Timeout bounds one call. Zero selects DefaultTimeout. A shorter deadline
 	// of the caller still wins.
 	Timeout time.Duration
+	// AddTimeout bounds one `git worktree add`. Zero selects
+	// DefaultAddTimeout. A shorter deadline of the caller still wins.
+	AddTimeout time.Duration
 	// NoHooks is the folder every call points core.hooksPath at. It must not
 	// exist, so no hook of a repository - a post-checkout hook that would run
 	// while a copy is checked out, for one - runs while the daemon works.
@@ -87,10 +98,24 @@ func gitEnv(base []string) []string {
 	return append(out, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
 }
 
+// addTimeout is the budget of one `git worktree add`.
+func (g Git) addTimeout() time.Duration {
+	if g.AddTimeout > 0 {
+		return g.AddTimeout
+	}
+	return DefaultAddTimeout
+}
+
 // run runs one git command in dir and returns what it wrote, trimmed. Every
 // call carries -c core.hooksPath=<a folder that does not exist>, so the hooks of
 // the repository never run.
 func (g Git) run(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runFor(ctx, 0, dir, args...)
+}
+
+// runFor runs one git command with a budget of its own, or with the budget of
+// the value when timeout is zero.
+func (g Git) runFor(ctx context.Context, timeout time.Duration, dir string, args ...string) (string, error) {
 	binary, err := g.execPath()
 	if err != nil {
 		return "", err
@@ -98,11 +123,14 @@ func (g Git) run(ctx context.Context, dir string, args ...string) (string, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	timeout := g.Timeout
+	if timeout <= 0 {
+		timeout = g.Timeout
+	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	caller := ctx
+	ctx, cancel := context.WithTimeout(caller, timeout)
 	defer cancel()
 
 	argv := append([]string{"-c", "core.hooksPath=" + g.hooksPath()}, args...)
@@ -117,7 +145,14 @@ func (g Git) run(ctx context.Context, dir string, args ...string) (string, error
 	var out, complaint bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &complaint
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
+		switch {
+		case errors.Is(caller.Err(), context.DeadlineExceeded):
+			// The deadline of the caller ended first: the budget git was given
+			// never ran out, so the sentence must not blame the wrong time.
+			return "", fmt.Errorf("git %s was stopped when the deadline of the caller passed", gitCommand(args))
+		case errors.Is(caller.Err(), context.Canceled):
+			return "", fmt.Errorf("git %s was cancelled by the caller", gitCommand(args))
+		case ctx.Err() != nil:
 			return "", fmt.Errorf("git %s ran longer than %s", gitCommand(args), timeout)
 		}
 		return "", fmt.Errorf("git %s failed: %w: %s", gitCommand(args), err, complaintText(complaint.String()))
@@ -125,12 +160,24 @@ func (g Git) run(ctx context.Context, dir string, args ...string) (string, error
 	return strings.TrimSpace(out.String()), nil
 }
 
+// gitFlagsWithValue are the options of git that take the next argument as their
+// value, so the name of the subcommand is never mistaken for one of them.
+var gitFlagsWithValue = map[string]struct{}{
+	"-c":          {},
+	"-C":          {},
+	"--git-dir":   {},
+	"--work-tree": {},
+	"--namespace": {},
+}
+
 // gitCommand names the subcommand of one call for an error sentence: the first
-// argument that is not a flag, skipping the value of -c.
+// argument that is not a flag and not the value of one. An option written as
+// --git-dir=<path> carries its value in the same argument and is a flag of its
+// own, which is the shape this package uses.
 func gitCommand(args []string) string {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "-c" {
+		if _, takes := gitFlagsWithValue[arg]; takes {
 			i++
 			continue
 		}

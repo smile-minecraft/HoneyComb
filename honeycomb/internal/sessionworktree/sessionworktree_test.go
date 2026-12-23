@@ -87,6 +87,9 @@ func newRepo(t *testing.T, files map[string]string) string {
 	}
 	runGit(t, root, "init", "-q")
 	runGit(t, root, "symbolic-ref", "HEAD", "refs/heads/main")
+	// Windows writes CRLF into a working folder by default, which would make a
+	// test read a letter the commit never held.
+	runGit(t, root, "config", "core.autocrlf", "false")
 	if len(files) == 0 {
 		files = map[string]string{"roses.txt": "red\n"}
 	}
@@ -237,7 +240,7 @@ func TestCreateMakesACopyOnABranchOfItsOwn(t *testing.T) {
 		t.Error("the index of the project was rewritten")
 	}
 
-	if err := Remove(context.Background(), git, made); err != nil {
+	if _, err := Remove(context.Background(), git, made, BranchRemoval{Name: made.Branch, Whatever: true}); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
 	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
@@ -278,7 +281,7 @@ func TestCreateInAProjectThatIsALinkedWorktree(t *testing.T) {
 	if got := runGit(t, linked, "status", "--porcelain"); got != "" {
 		t.Errorf("the linked worktree of the user changed: %q", got)
 	}
-	if err := Remove(context.Background(), git, made); err != nil {
+	if _, err := Remove(context.Background(), git, made, BranchRemoval{Name: made.Branch, Whatever: true}); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
 	if _, err := os.Lstat(linked); err != nil {
@@ -403,7 +406,7 @@ func TestCreateNamesBranchesThatSurviveAnyTitle(t *testing.T) {
 	if again.Branch != taken+"-2" {
 		t.Errorf("branch next to a taken name = %q, want %q", again.Branch, taken+"-2")
 	}
-	if err := Remove(ctx, git, again); err != nil {
+	if _, err := Remove(ctx, git, again, BranchRemoval{Name: again.Branch, Whatever: true}); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
 }
@@ -416,8 +419,11 @@ func TestCreateRunsNoHookOfTheRepository(t *testing.T) {
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The hook is a shell script: it takes the path of the marker with slashes
+	// and in quotes, so the same script runs where the machine is Windows.
+	quoted := "'" + filepath.ToSlash(marker) + "'"
 	for _, name := range []string{"post-checkout", "post-commit"} {
-		script := "#!/bin/sh\ntouch " + marker + "\n"
+		script := "#!/bin/sh\ntouch " + quoted + "\n"
 		path := filepath.Join(hooks, name)
 		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
@@ -444,7 +450,7 @@ func TestCreateRunsNoHookOfTheRepository(t *testing.T) {
 	if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a hook of the repository ran while the copy was made: %v", err)
 	}
-	if err := Remove(context.Background(), git, made); err != nil {
+	if _, err := Remove(context.Background(), git, made, BranchRemoval{Name: made.Branch, Whatever: true}); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
 }
@@ -510,7 +516,7 @@ func TestAssessSaysWhatDeletingTheCopyWouldLose(t *testing.T) {
 		t.Fatalf("a pushed commit keeps the copy: %+v", verdict)
 	}
 
-	if err := Remove(ctx, git, made); err != nil {
+	if _, err := Remove(ctx, git, made, BranchRemoval{Name: made.Branch, Whatever: true}); err != nil {
 		t.Fatalf("Remove() error = %v", err)
 	}
 	if _, err := os.Lstat(made.Root); !errors.Is(err, os.ErrNotExist) {
@@ -523,7 +529,7 @@ func TestAssessSaysWhatDeletingTheCopyWouldLose(t *testing.T) {
 	if !verdict.Gone || !verdict.Removable {
 		t.Fatalf("a copy that is gone = %+v", verdict)
 	}
-	if err := Remove(ctx, git, made); err == nil {
+	if _, err := Remove(ctx, git, made, BranchRemoval{Name: made.Branch, Whatever: true}); err == nil {
 		t.Error("removing a copy that is gone was reported as done")
 	}
 }
@@ -534,7 +540,7 @@ func TestRemoveRefusesAFolderThatIsNotACopy(t *testing.T) {
 	plain := t.TempDir()
 	writeFiles(t, plain, map[string]string{"notes.txt": "keep me\n"})
 
-	if err := Remove(ctx, git, Copy{Root: plain, Path: plain}); err == nil {
+	if _, err := Remove(ctx, git, Copy{Root: plain, Path: plain}, BranchRemoval{}); err == nil {
 		t.Fatal("a plain folder was removed")
 	}
 	if got := readFile(t, filepath.Join(plain, "notes.txt")); got != "keep me\n" {
@@ -542,7 +548,7 @@ func TestRemoveRefusesAFolderThatIsNotACopy(t *testing.T) {
 	}
 
 	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
-	if err := Remove(ctx, git, Copy{Root: repo, Path: repo}); err == nil {
+	if _, err := Remove(ctx, git, Copy{Root: repo, Path: repo}, BranchRemoval{}); err == nil {
 		t.Fatal("the project folder itself was removed")
 	}
 	if got := readFile(t, filepath.Join(repo, "roses.txt")); got != "red\n" {

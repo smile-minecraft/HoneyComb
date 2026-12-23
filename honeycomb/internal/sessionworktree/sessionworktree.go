@@ -9,6 +9,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Reasons a project folder cannot give a session a working copy. Each one is a
@@ -168,10 +169,15 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
+	// Only what this call makes may be taken back below: the folder was checked
+	// to be absent above and branchFor hands out a name no branch has, so both
+	// belong to this call and to nothing older.
+	//
 	// --no-track: the branch belongs to this copy, not to the branch it starts
 	// from. --end-of-options: the folder and the commit are data, not flags.
-	if _, err := git.run(ctx, request.Project, "worktree", "add", "--no-track", "-b", branch, "--end-of-options", folder, commit); err != nil {
-		return Copy{}, fmt.Errorf("make the working copy: %w", err)
+	// The budget is the one of a checkout, not of a look at a folder.
+	if _, err := git.runFor(ctx, git.addTimeout(), request.Project, "worktree", "add", "--no-track", "-b", branch, "--end-of-options", folder, commit); err != nil {
+		return Copy{}, failCreate(ctx, git, request.Project, folder, branch, fmt.Errorf("make the working copy: %w", err))
 	}
 	made := Copy{Path: folder, Root: folder, Branch: branch, BaseCommit: commit, Notice: notice}
 	if support.Relative != "" && support.Relative != "." {
@@ -179,18 +185,78 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 		// A project folder git does not follow yet - an empty one, for one - has
 		// no folder in the copy, so the copy gets one for it.
 		if err := os.MkdirAll(made.Path, 0o750); err != nil {
-			taken := Remove(context.WithoutCancel(ctx), git, made)
-			return Copy{}, errors.Join(fmt.Errorf("create the project folder inside the working copy: %w", err), taken)
+			return Copy{}, failCreate(ctx, git, request.Project, folder, branch,
+				fmt.Errorf("create the project folder inside the working copy: %w", err))
 		}
 	}
 	return made, nil
 }
 
+// cleanupTimeout bounds taking back what a failed Create made. The caller that
+// asked for the copy may be gone - a client that hung up cancels its call - so
+// the work of taking it back runs on a context of its own.
+const cleanupTimeout = 30 * time.Second
+
+// failCreate takes back what a failed Create made and reports what, if
+// anything, it could not take back, so the caller learns what is left in the
+// project folder instead of finding it later.
+func failCreate(ctx context.Context, git Git, project, folder, branch string, cause error) error {
+	if left := takeBack(ctx, git, project, folder, branch); left != "" {
+		return fmt.Errorf("%w; the copy was taken back except for %s", cause, left)
+	}
+	return cause
+}
+
+// takeBack removes what a copy that failed left: the registration of the
+// worktree, the folder and the branch. Only what this call made is touched,
+// because the caller checked the folder and the branch to be absent before it
+// asked for the copy. It reports what it could not remove as one sentence, or
+// an empty string when nothing was left.
+//
+// A git that was ended in the middle of `worktree add` leaves its registration
+// locked, and git refuses to remove a locked worktree, so the unlock comes
+// first. The folder an unfinished add wrote has to go as well: it is a folder
+// inside the data directory that no session knows, and a later add of the same
+// session would refuse it.
+func takeBack(ctx context.Context, git Git, project, folder, branch string) string {
+	cleaning, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	var left []string
+	// The unlock of a worktree that is not locked, or not a worktree at all,
+	// fails without changing anything, so its answer says nothing worth an
+	// error of its own.
+	_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "unlock", "--", folder)
+	_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "remove", "--force", "--", folder)
+	if _, err := os.Lstat(folder); err == nil {
+		// The folder is the one this call named inside the data directory and it
+		// was absent before: os.RemoveAll removes a link without following it,
+		// so nothing outside that folder can be reached through it.
+		if err := os.RemoveAll(folder); err != nil {
+			left = append(left, "the folder "+folder)
+		}
+	}
+	if branch != "" {
+		_, _ = git.runFor(cleaning, cleanupTimeout, project, "update-ref", "-d", "refs/heads/"+branch)
+		if _, err := git.runFor(cleaning, cleanupTimeout, project, "rev-parse", "--verify", "--end-of-options", "refs/heads/"+branch); err == nil {
+			left = append(left, "the branch "+branch)
+		}
+	}
+	// A registration of a folder that is gone is dropped by a prune, which is
+	// what tells a copy that failed from one a later call would trip over.
+	if listed, err := git.runFor(cleaning, cleanupTimeout, project, "worktree", "list", "--porcelain"); err == nil && listsWorktree(listed, folder) {
+		_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "prune")
+		if after, err := git.runFor(cleaning, cleanupTimeout, project, "worktree", "list", "--porcelain"); err != nil || listsWorktree(after, folder) {
+			left = append(left, "the registration of "+folder+" in the project")
+		}
+	}
+	return englishList(left)
+}
+
 // Verdict is what deleting the working copy of a session would lose.
 type Verdict struct {
 	// Removable reports that the copy holds nothing that deleting it would lose:
-	// no uncommitted change, no untracked file and no commit that no remote
-	// branch holds.
+	// no uncommitted change, no untracked file, no ignored file and no commit
+	// that no remote branch holds.
 	Removable bool
 	// Gone reports a copy whose folder is already missing.
 	Gone bool
@@ -198,9 +264,25 @@ type Verdict struct {
 	Dirty bool
 	// Untracked reports files the copy added that git does not follow.
 	Untracked bool
+	// Ignored reports ignored files of the copy - a .env, for one - that no
+	// commit holds: deleting the copy takes them with it, so they ask first.
+	Ignored bool
+	// IgnoredFiles names those files, for the sentence the user reads.
+	IgnoredFiles []string
+	// IgnoredFolders names the ignored folders of the copy, such as the
+	// node_modules or dist a package manager filled. Deleting the copy removes
+	// them too, but they are only mentioned in the Reason: asking about every
+	// one of them would mean a question on every project with a package
+	// manager.
+	IgnoredFolders []string
 	// Unpushed reports commits of the copy that no remote-tracking branch
 	// holds, so no other machine can bring them back.
 	Unpushed bool
+	// BranchCommit is the commit the branch of the copy pointed at while the
+	// copy was judged, empty when the branch is gone or was renamed. It is what
+	// a caller hands to Remove, so a branch is only dropped while it still holds
+	// the work that was judged safe.
+	BranchCommit string
 	// Reason is one sentence about the copy, for the user.
 	Reason string
 }
@@ -219,105 +301,293 @@ func Assess(ctx context.Context, git Git, copy Copy) (Verdict, error) {
 		return Verdict{}, fmt.Errorf("look at the working copy: %w", err)
 	}
 	// --untracked-files=all and -z: every file the copy added counts, and no
-	// name is quoted or escaped in a way a reader has to undo.
-	status, err := git.run(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	// name is quoted or escaped in a way a reader has to undo. --ignored brings
+	// the files and folders git was told to forget, which deleting the copy
+	// would take without a word; =matching keeps an ignored folder as the one
+	// entry it is, where the traditional form lists every file inside it.
+	status, err := git.run(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
 	if err != nil {
 		return Verdict{}, err
 	}
 	verdict := Verdict{}
+	var ignoredFiles, ignoredFolders []string
 	for _, entry := range strings.Split(status, "\x00") {
 		if strings.TrimSpace(entry) == "" {
 			continue
 		}
-		if strings.HasPrefix(entry, "??") {
+		switch {
+		case strings.HasPrefix(entry, "??"):
 			verdict.Untracked = true
-			continue
+		case strings.HasPrefix(entry, "!!"):
+			name := strings.TrimSpace(strings.TrimPrefix(entry, "!!"))
+			if name == "" {
+				continue
+			}
+			// git reports an ignored folder as one entry ending in a slash and
+			// an ignored file as its name: the two are told apart, so a project
+			// with a node_modules folder does not ask a question.
+			if strings.HasSuffix(name, "/") {
+				ignoredFolders = append(ignoredFolders, name)
+			} else {
+				ignoredFiles = append(ignoredFiles, name)
+			}
+		default:
+			verdict.Dirty = true
 		}
-		verdict.Dirty = true
 	}
+	verdict.IgnoredFiles, verdict.IgnoredFolders = ignoredFiles, ignoredFolders
+	verdict.Ignored = len(ignoredFiles) > 0
 	if base := strings.TrimSpace(copy.BaseCommit); base != "" {
-		count, err := git.run(ctx, root, "rev-list", "--count", base+"..HEAD")
-		if err != nil {
-			return Verdict{}, err
+		if branch := strings.TrimSpace(copy.Branch); branch != "" {
+			// An agent may have moved the copy off its branch: the branch then
+			// holds commits the copy no longer shows, which removing the copy
+			// would lose just as much, so both are looked at.
+			if oid, err := git.run(ctx, root, "rev-parse", "--verify", "--end-of-options", "refs/heads/"+branch+"^{commit}"); err == nil {
+				verdict.BranchCommit = firstLine(oid)
+			}
 		}
-		if commits, err := strconv.Atoi(strings.TrimSpace(count)); err == nil && commits > 0 {
-			// A commit some remote-tracking branch holds is saved elsewhere, so
-			// losing the branch of the copy would not lose the work.
-			held, err := git.run(ctx, root, "branch", "--remotes", "--contains", "HEAD")
+		heads := []string{"HEAD"}
+		if verdict.BranchCommit != "" {
+			head, err := git.run(ctx, root, "rev-parse", "HEAD")
 			if err != nil {
 				return Verdict{}, err
 			}
-			verdict.Unpushed = strings.TrimSpace(held) == ""
+			if firstLine(head) != verdict.BranchCommit {
+				heads = append(heads, verdict.BranchCommit)
+			}
+		}
+		for _, head := range heads {
+			unpushed, err := hasUnpushedCommits(ctx, git, root, base, head)
+			if err != nil {
+				return Verdict{}, err
+			}
+			if unpushed {
+				verdict.Unpushed = true
+				break
+			}
 		}
 	}
-	verdict.Removable = !verdict.Dirty && !verdict.Untracked && !verdict.Unpushed
-	if verdict.Removable {
-		verdict.Reason = "the working copy has no uncommitted change and no commit that no remote branch holds"
-		return verdict, nil
-	}
-	parts := make([]string, 0, 3)
-	if verdict.Dirty {
-		parts = append(parts, "uncommitted changes")
-	}
-	if verdict.Untracked {
-		parts = append(parts, "untracked files")
-	}
-	if verdict.Unpushed {
-		parts = append(parts, "commits that no remote branch holds")
-	}
-	verdict.Reason = "the working copy has " + englishList(parts) + ", which deleting it would lose"
+	verdict.Removable = !verdict.Dirty && !verdict.Untracked && !verdict.Ignored && !verdict.Unpushed
+	verdict.Reason = assessReason(verdict)
 	return verdict, nil
 }
 
+// assessReason writes the one sentence a user reads about a copy.
+func assessReason(verdict Verdict) string {
+	reason := "the working copy has no uncommitted change and no commit that no remote branch holds"
+	if !verdict.Removable {
+		parts := make([]string, 0, 4)
+		if verdict.Dirty {
+			parts = append(parts, "uncommitted changes")
+		}
+		if verdict.Untracked {
+			parts = append(parts, "untracked files")
+		}
+		if verdict.Ignored {
+			parts = append(parts, "ignored files ("+nameList(verdict.IgnoredFiles)+")")
+		}
+		if verdict.Unpushed {
+			parts = append(parts, "commits that no remote branch holds")
+		}
+		reason = "the working copy has " + englishList(parts) + ", which deleting it would lose"
+	}
+	if folders := nameList(verdict.IgnoredFolders); folders != "" {
+		reason += "; the ignored folders " + folders + " go with it"
+	}
+	return reason
+}
+
+// hasUnpushedCommits reports whether head holds a commit after base that no
+// remote-tracking branch holds, so deleting it would lose work no other machine
+// can bring back.
+func hasUnpushedCommits(ctx context.Context, git Git, root, base, head string) (bool, error) {
+	count, err := git.run(ctx, root, "rev-list", "--count", base+".."+head)
+	if err != nil {
+		return false, err
+	}
+	commits, err := strconv.Atoi(strings.TrimSpace(count))
+	if err != nil || commits == 0 {
+		return false, nil
+	}
+	// A commit some remote-tracking branch holds is saved elsewhere, so losing
+	// the branch of the copy would not lose the work.
+	held, err := git.run(ctx, root, "branch", "--remotes", "--contains", head)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(held) == "", nil
+}
+
+// nameList names a few entries of a list the way a sentence does, and counts
+// the rest instead of listing all of them.
+func nameList(names []string) string {
+	const shown = 3
+	if len(names) == 0 {
+		return ""
+	}
+	if len(names) <= shown {
+		return englishList(names)
+	}
+	return englishList(names[:shown]) + fmt.Sprintf(" and %d more", len(names)-shown)
+}
+
+// BranchRemoval says what may happen to the branch a copy owns when the copy
+// goes away. The branch is the only thing of a copy that outlives its folder,
+// so it is dropped on terms of its own.
+type BranchRemoval struct {
+	// Name is the branch of the copy. Empty leaves every branch alone.
+	Name string
+	// At is the commit the branch has to still point at to be dropped: the one
+	// judged safe when the copy was assessed. A branch that moved since then
+	// holds work nobody judged, so it is kept.
+	At string
+	// Whatever drops the branch wherever it points: a copy the user confirmed
+	// away, and a copy that never worked.
+	Whatever bool
+}
+
+// Removed says what removing a copy did.
+type Removed struct {
+	// Branch is the branch that was dropped with the copy, empty when the
+	// branch was kept or was already gone.
+	Branch string
+	// Notice is one sentence about what the removal left in the project folder,
+	// empty when it left nothing worth saying.
+	Notice string
+}
+
 // Remove deletes a copy with git worktree remove --force and drops the branch
-// that was checked out in it. It refuses a folder git does not list as a
-// worktree of the repository, so a folder that is not a copy is never deleted,
-// and it never runs git inside the project folder of the user.
-func Remove(ctx context.Context, git Git, copy Copy) error {
+// it owns under the terms the caller names. It refuses a folder git does not
+// list as a worktree of the repository, so a folder that is not a copy is never
+// deleted, and it never runs git inside the project folder of the user.
+func Remove(ctx context.Context, git Git, copy Copy, branch BranchRemoval) (Removed, error) {
 	root := filepath.Clean(strings.TrimSpace(copy.Root))
 	if root == "" || root == "." || root == string(filepath.Separator) {
-		return errors.New("the working copy holds no repository to remove")
+		return Removed{}, errors.New("the working copy holds no repository to remove")
 	}
 	if _, err := os.Lstat(root); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("the working copy %s is already gone", root)
+			return Removed{}, fmt.Errorf("the working copy %s is already gone", root)
 		}
-		return fmt.Errorf("look at the working copy: %w", err)
+		return Removed{}, fmt.Errorf("look at the working copy: %w", err)
 	}
 	listed, err := git.run(ctx, root, "worktree", "list", "--porcelain")
 	if err != nil {
-		return err
+		return Removed{}, err
 	}
 	if !listsWorktree(listed, root) {
-		return fmt.Errorf("%s is not a worktree of its repository, so nothing was deleted", root)
+		return Removed{}, fmt.Errorf("%s is not a worktree of its repository, so nothing was deleted", root)
 	}
 	common, err := git.run(ctx, root, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return err
+		return Removed{}, err
 	}
 	common = strings.TrimSpace(common)
 	if common == "" {
-		return errors.New("the repository of the working copy does not say where it keeps its data")
+		return Removed{}, errors.New("the repository of the working copy does not say where it keeps its data")
 	}
 	if !filepath.IsAbs(common) {
 		common = filepath.Join(root, filepath.FromSlash(common))
 	}
 	// The removal runs from the folder of the copies, named by its data
-	// directory: git then has no working directory inside the folder it deletes,
-	// which Windows would refuse, and the project folder is never the folder git
-	// runs in.
+	// directory as one argument: git then has no working directory inside the
+	// folder it deletes, which Windows would refuse, and the project folder is
+	// never the folder git runs in.
 	outside := filepath.Dir(root)
-	if _, err := git.run(ctx, outside, "--git-dir", filepath.Clean(common), "worktree", "remove", "--force", "--", root); err != nil {
-		return err
+	gitDir := "--git-dir=" + filepath.Clean(common)
+	if _, err := git.run(ctx, outside, gitDir, "worktree", "remove", "--force", "--", root); err != nil {
+		return Removed{}, err
 	}
-	branch := strings.TrimSpace(copy.Branch)
-	if branch == "" {
-		return nil
+	return dropBranch(ctx, git, outside, gitDir, strings.TrimSpace(copy.BaseCommit), branch)
+}
+
+// dropBranch drops the branch a copy owned, on the terms the caller named, and
+// reports what the copy left in the project folder.
+func dropBranch(ctx context.Context, git Git, dir, gitDir, base string, branch BranchRemoval) (Removed, error) {
+	name := strings.TrimSpace(branch.Name)
+	if name == "" {
+		return Removed{}, nil
 	}
-	if _, err := git.run(ctx, outside, "--git-dir", filepath.Clean(common), "branch", "-D", "--", branch); err != nil {
-		return err
+	ref := "refs/heads/" + name
+	removed := Removed{}
+	oid, err := git.run(ctx, dir, gitDir, "rev-parse", "--verify", "--end-of-options", ref)
+	if err != nil {
+		// The branch is gone - an agent renamed or deleted it, or somebody
+		// else took it away - so there is nothing left to drop and nothing to
+		// complain about: the copy itself is already removed.
+		return noticeAboutOthers(ctx, git, dir, gitDir, base, name)
 	}
-	return nil
+	oid = firstLine(oid)
+	kept := ""
+	switch {
+	case branch.Whatever:
+		// The caller confirmed the copy away, so the branch goes with it
+		// wherever it points.
+		if _, err := git.run(ctx, dir, gitDir, "update-ref", "-d", ref); err != nil {
+			return Removed{}, fmt.Errorf("drop the branch %s of the working copy: %w", name, err)
+		}
+		removed.Branch = name
+	case branch.At == "" || oid != branch.At:
+		// The branch moved after it was judged, or nobody judged it: what it
+		// holds now is not the work that was weighed, so it stays.
+		kept = fmt.Sprintf("the branch %s of the working copy points at a commit nobody judged safe, so it was kept", name)
+	default:
+		// The old value is named, so the delete happens only while the branch
+		// still points where it was judged: a commit that landed in between
+		// makes git refuse instead of losing it.
+		if _, err := git.run(ctx, dir, gitDir, "update-ref", "-d", ref, oid); err != nil {
+			kept = fmt.Sprintf("the branch %s of the working copy changed while it was being removed, so it was kept", name)
+		} else {
+			removed.Branch = name
+		}
+	}
+	others, err := noticeAboutOthers(ctx, git, dir, gitDir, base, name)
+	if err != nil {
+		return Removed{}, err
+	}
+	switch {
+	case kept != "" && others.Notice != "":
+		removed.Notice = kept + "; " + others.Notice
+	case kept != "":
+		removed.Notice = kept
+	default:
+		removed.Notice = others.Notice
+	}
+	return removed, nil
+}
+
+// noticeAboutOthers names the branches the repository still holds besides the
+// one the copy owned, so the caller can say that work an agent left in another
+// branch is still in the project. A branch is named when it holds a commit
+// after the base of the copy, which is the mark of work made in a copy.
+func noticeAboutOthers(ctx context.Context, git Git, dir, gitDir, base, skip string) (Removed, error) {
+	if strings.TrimSpace(base) == "" {
+		return Removed{}, nil
+	}
+	listed, err := git.run(ctx, dir, gitDir, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return Removed{}, err
+	}
+	var names []string
+	for _, line := range strings.Split(listed, "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" || name == skip {
+			continue
+		}
+		count, err := git.run(ctx, dir, gitDir, "rev-list", "--count", base+".."+name)
+		if err != nil {
+			// A branch the base cannot reach, or one that is gone in between,
+			// says nothing about this copy.
+			continue
+		}
+		if commits, err := strconv.Atoi(strings.TrimSpace(count)); err == nil && commits > 0 {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return Removed{}, nil
+	}
+	return Removed{Notice: "branches the working copy left in the project: " + nameList(names)}, nil
 }
 
 // SamePath reports whether two paths name the same folder, following links, so

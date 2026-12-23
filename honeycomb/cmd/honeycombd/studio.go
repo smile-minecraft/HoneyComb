@@ -358,15 +358,35 @@ func (d *Daemon) handleWorkUpdate(ctx context.Context, params json.RawMessage) (
 	return work, nil
 }
 
-// handleSessionList answers session.list.
-func (d *Daemon) handleSessionList(_ context.Context, params json.RawMessage) (any, error) {
+// handleSessionList answers session.list. A paired device learns that a session
+// has a working copy, which branch it is on and where it started, but never the
+// folder it lives in: those are folders of this computer.
+func (d *Daemon) handleSessionList(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		ProjectID string `json:"projectId"`
 	}
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	return d.sessions.List(strings.TrimSpace(p.ProjectID)), nil
+	sessions := d.sessions.List(strings.TrimSpace(p.ProjectID))
+	if _, local := localCaller(ctx); !local {
+		for i := range sessions {
+			sessions[i] = sessions[i].WithoutWorktreePaths()
+		}
+	}
+	return sessions, nil
+}
+
+// localCaller reports the identity of a call and whether it came over the
+// trusted local socket. A call that carries no identity at all - a test that
+// calls the handler itself - is treated as local, because nothing leaves the
+// process.
+func localCaller(ctx context.Context) (gateway.Identity, bool) {
+	identity, ok := gateway.IdentityFromContext(ctx)
+	if !ok {
+		return gateway.Identity{}, true
+	}
+	return identity, identity.Kind() == gateway.IdentityKindLocal
 }
 
 // handleSessionCreate answers session.create. A session that asks for a working
@@ -402,7 +422,10 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 		}
 		session = copied
 	}
-	d.publish(eventSessionCreated, session)
+	// The event is what every connected shell and every paired device sees, so
+	// it names the copy but not the folders of this computer; a local shell
+	// reads the folders from session.list.
+	d.publish(eventSessionCreated, session.WithoutWorktreePaths())
 	return session, nil
 }
 
@@ -424,15 +447,17 @@ func (d *Daemon) handleSessionRename(_ context.Context, params json.RawMessage) 
 		}
 		return nil, internalError(err)
 	}
-	d.publish(eventSessionRenamed, session)
+	d.publish(eventSessionRenamed, session.WithoutWorktreePaths())
 	return session, nil
 }
 
-// handleSessionDelete answers session.delete. A live agent is stopped and
-// waited for before the stored session and its transcript are removed; the
-// project folder of the session is never touched, and the working copy of the
-// session only when it holds nothing that deleting it would lose or when the
-// caller confirmed it.
+// handleSessionDelete answers session.delete. A copy that still holds work is a
+// question for the user, and asking costs the session nothing: the look that
+// comes first only reads, so the agent keeps running, the transcript stays and
+// the copy stays with it. Only when the copy may go - the caller confirmed it,
+// or it holds nothing to lose - is the agent stopped and its terminals closed,
+// and the copy is looked at once more before it is removed. The project folder
+// of the session is never touched.
 func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionDeleteRequest
 	if err := decodeParams(params, &p); err != nil {
@@ -442,7 +467,8 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 	if id == "" {
 		return nil, invalidParams("sessionId is required")
 	}
-	switch choice := strings.TrimSpace(p.Worktree); choice {
+	choice := strings.TrimSpace(p.Worktree)
+	switch choice {
 	case "", client.SessionWorktreeKeep, client.SessionWorktreeDiscard:
 	default:
 		return nil, invalidParams("worktree %q is unknown; use %q or %q", choice, client.SessionWorktreeKeep, client.SessionWorktreeDiscard)
@@ -451,24 +477,41 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 	if !ok {
 		return nil, notFound("session %q is not found", id)
 	}
+	asked, question, err := d.askAboutSessionWorktree(ctx, record, choice)
+	if err != nil {
+		return nil, err
+	}
+	if question {
+		return asked, nil
+	}
 	if d.agents != nil {
-		if err := d.agents.CloseSession(ctx, id); err != nil {
+		// The agent of a session that is going away is stopped and waited for.
+		// The session is not retired: the answer of the copy may still turn out
+		// to be a question, and a session that was only asked about has to keep
+		// working.
+		if err := d.agents.PauseSession(ctx, id); err != nil {
 			return nil, internalError(err)
 		}
 	}
-	settled, drop, err := d.settleSessionWorktree(ctx, record, strings.TrimSpace(p.Worktree))
+	settled, drop, err := d.settleSessionWorktree(ctx, record, choice)
 	if err != nil {
 		return nil, err
 	}
 	if !drop {
-		// The copy still holds work and the caller has not said what should
-		// happen to it, so neither the session nor the copy was deleted.
+		// The copy holds work the caller has not answered about, or a folder
+		// this daemon cannot account for: neither the session nor the copy was
+		// deleted, and the session still answers.
 		return settled, nil
 	}
 	removed, err := d.sessions.Delete(id)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
 			return nil, notFound("session %q is not found", id)
+		}
+		if settled.Worktree != nil && settled.Worktree.Action == client.SessionWorktreeRemoved {
+			// The copy is gone and only the record is left: calling again finds
+			// the copy missing and finishes the deletion.
+			return nil, internalError(fmt.Errorf("%w; the working copy was already deleted, so deleting the session again finishes the job", err))
 		}
 		return nil, internalError(err)
 	}
@@ -776,11 +819,12 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 		command = defaultShell()
 	}
 	dir := strings.TrimSpace(p.Dir)
-	if sessionID := strings.TrimSpace(p.SessionID); sessionID != "" {
+	owner := strings.TrimSpace(p.SessionID)
+	if owner != "" {
 		if dir != "" {
 			return nil, invalidParams("sessionId and dir cannot both say where the terminal opens")
 		}
-		sessionDir, err := d.sessionTerminalDir(sessionID)
+		sessionDir, err := d.sessionTerminalDir(owner)
 		if err != nil {
 			return nil, err
 		}
@@ -805,6 +849,9 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	if err != nil {
 		return nil, internalError(err)
 	}
+	// A terminal of a session is remembered as its own, so deleting the session
+	// closes it before the working copy it stands in is removed.
+	d.rememberTerminal(session.ID(), owner)
 	cols, rows := p.Cols, p.Rows
 	if cols == 0 {
 		cols = 80
@@ -829,6 +876,7 @@ func (d *Daemon) handlePTYClose(_ context.Context, params json.RawMessage) (any,
 	if err := d.pty.Close(p.ID); err != nil {
 		return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
 	}
+	d.forgetTerminal(p.ID)
 	return map[string]any{"ok": true, "id": p.ID}, nil
 }
 

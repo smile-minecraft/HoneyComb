@@ -140,9 +140,9 @@ type Session struct {
 // on a branch of its own.
 type SessionWorktree struct {
 	// Path is the folder the agent works in.
-	Path string `json:"path"`
+	Path string `json:"path,omitempty"`
 	// Root is the root of the repository the copy is.
-	Root string `json:"root"`
+	Root string `json:"root,omitempty"`
 	// Branch is the branch checked out in the copy.
 	Branch string `json:"branch,omitempty"`
 	// BaseCommit is the commit the copy started from.
@@ -150,6 +150,30 @@ type SessionWorktree struct {
 	// Notice is one sentence about how the copy was made, such as uncommitted
 	// changes of the project folder that stayed there.
 	Notice string `json:"notice,omitempty"`
+}
+
+// WithoutPaths is the working copy without the folders it lives in: an answer
+// or an event that reaches a paired device names no folder of this computer,
+// while it still says that the session has a copy, on which branch and from
+// which commit. A client on the local socket learns the folders from
+// session.list.
+func (w *SessionWorktree) WithoutPaths() *SessionWorktree {
+	if w == nil {
+		return nil
+	}
+	short := *w
+	short.Path, short.Root = "", ""
+	return &short
+}
+
+// WithoutWorktreePaths is the session as an answer or an event that reaches a
+// paired device shows it: the copy is still named, its folders are not.
+func (s Session) WithoutWorktreePaths() Session {
+	if s.Worktree == nil {
+		return s
+	}
+	s.Worktree = s.Worktree.WithoutPaths()
+	return s
 }
 
 // SessionCreate is the payload of session.create.
@@ -285,6 +309,9 @@ type SessionWorktreeOutcome struct {
 	Branch string `json:"branch,omitempty"`
 	// Reason is one sentence why the copy was deleted or kept.
 	Reason string `json:"reason,omitempty"`
+	// Notice is one sentence about what the deletion left in the project
+	// folder, such as a branch the copy left behind.
+	Notice string `json:"notice,omitempty"`
 }
 
 // SessionDeleteResult acknowledges session.delete.
@@ -347,6 +374,10 @@ type SessionWorktreeCheckSession struct {
 	Uncommitted bool `json:"uncommitted,omitempty"`
 	Untracked   bool `json:"untracked,omitempty"`
 	Unpushed    bool `json:"unpushed,omitempty"`
+	// Ignored reports ignored files of the copy - a .env, for one - that
+	// deleting it would take with it. Ignored folders such as node_modules are
+	// not counted here: they are named in the Reason only.
+	Ignored bool `json:"ignored,omitempty"`
 	// Removable reports that the copy holds nothing that deleting it would lose,
 	// so session.delete removes it without asking.
 	Removable bool `json:"removable"`
