@@ -885,19 +885,7 @@ func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 	}
 	d := startGardenDaemon(t, nil)
 	session := createCopy(t, d, "Roses", nil)
-	real, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
-	script := "#!/bin/sh\ncase \"$*\" in *'update-ref -d'*)\n\ttouch '" + started + "'\n\twhile [ ! -e '" + release +
-		"' ]; do sleep 0.05; done;;\nesac\nexec '" + real + "' \"$@\"\n"
-	slow := filepath.Join(dir, "git")
-	if err := os.WriteFile(slow, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	d.daemon.worktreeGit.Binary = slow
+	started, release := holdGit(t, d, "update-ref -d")
 
 	params, err := json.Marshal(client.SessionDeleteRequest{SessionID: session.ID})
 	if err != nil {
@@ -910,16 +898,7 @@ func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 		_, err := d.daemon.handleSessionDelete(ctx, params)
 		done <- err
 	}()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("git was never asked to drop the branch of the copy")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForFile(t, started)
 	hangUp()
 	late := orchestrator.SessionMessage{SessionID: session.ID, Text: "write roses.txt late"}
 	if _, err := d.daemon.agents.Deliver(context.Background(), late); !errors.Is(err, orchestrator.ErrSessionInactive) {
@@ -936,5 +915,144 @@ func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 	}
 	if _, ok := d.daemon.sessions.Find(session.ID); ok {
 		t.Error("the session is still stored")
+	}
+}
+
+// holdGit gives a daemon a git that waits before the command that has these
+// words: it writes the first file it returns when it is asked, and goes on once
+// the second one is there.
+func holdGit(t *testing.T, d *agentDaemon, words string) (started, release string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	started, release = filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	script := "#!/bin/sh\ncase \"$*\" in *'" + words + "'*)\n\ttouch '" + started + "'\n\twhile [ ! -e '" + release +
+		"' ]; do sleep 0.05; done;;\nesac\nexec '" + real + "' \"$@\"\n"
+	slow := filepath.Join(dir, "git")
+	if err := os.WriteFile(slow, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.daemon.worktreeGit.Binary = slow
+	return started, release
+}
+
+// TestNobodyFindsASessionBeforeItsCopyStands proves a session with a copy never
+// works in the project folder: while git still makes the copy, the session is
+// not listed, takes no message and opens no terminal.
+func TestNobodyFindsASessionBeforeItsCopyStands(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the git that waits is a shell script")
+	}
+	d := startGardenDaemon(t, nil)
+	started, release := holdGit(t, d, "worktree add")
+	params, err := json.Marshal(client.SessionCreate{ID: "roses", ProjectID: d.project.ID, Title: "Roses", Worktree: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.daemon.handleSessionCreate(context.Background(), params)
+		done <- err
+	}()
+	waitForFile(t, started)
+
+	var sessions []client.Session
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 0 {
+		t.Errorf("a session without its copy is listed: %+v", sessions)
+	}
+	if err := d.try(client.MethodSessionSend, map[string]string{"sessionId": "roses", "text": "write roses.txt early"}, nil); err == nil {
+		t.Error("a session without its copy took a message")
+	}
+	if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: "roses"}, nil); err == nil {
+		t.Error("a session without its copy opened a terminal")
+	}
+	for _, copied := range []bool{true, false} {
+		again := map[string]any{"id": "roses", "projectId": d.project.ID, "title": "Roses", "worktree": copied}
+		if err := d.try(client.MethodSessionCreate, again, nil); err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Errorf("a second session of that id (copy %v) = %v", copied, err)
+		}
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("session.create = %v", err)
+	}
+
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 1 || sessions[0].Worktree == nil {
+		t.Fatalf("the finished session = %+v, want one with its copy", sessions)
+	}
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": "roses", "text": "write roses.txt white"}, nil)
+	d.rest("roses")
+	if raw, err := os.ReadFile(filepath.Join(sessions[0].Worktree.Path, "roses.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the copy = %q, %v", raw, err)
+	}
+	if got := gitIn(t, d.root, "status", "--porcelain"); got != "" {
+		t.Errorf("the project folder changed: %q", got)
+	}
+}
+
+// TestACopyIsTakenBackWhenItsSessionCannotBeStored proves a copy never stays
+// behind without a session, and that the id is free again afterwards.
+func TestACopyIsTakenBackWhenItsSessionCannotBeStored(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the git that waits is a shell script")
+	}
+	d := startGardenDaemon(t, nil)
+	started, release := holdGit(t, d, "worktree add")
+	in := client.SessionCreate{ID: "roses", ProjectID: d.project.ID, Title: "Roses", Worktree: true}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.daemon.createSessionInCopy(context.Background(), in)
+		done <- err
+	}()
+	waitForFile(t, started)
+	store := d.daemon.sessions
+	store.mu.Lock()
+	path := store.path
+	store.path = filepath.Join(d.root, "roses.txt", "sessions.json")
+	store.mu.Unlock()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("a session that could not be stored was opened")
+	}
+	store.mu.Lock()
+	store.path = path
+	store.mu.Unlock()
+	assertNoSessions(t, d)
+	createCopy(t, d, "Roses", map[string]any{"id": "roses"})
+}
+
+// TestASessionNeverWorksBehindALink proves neither an agent nor a terminal opens
+// in the folder behind a link that took the place of a copy.
+func TestASessionNeverWorksBehindALink(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	elsewhere := t.TempDir()
+	if err := os.RemoveAll(session.Worktree.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, session.Worktree.Root); err != nil {
+		t.Skipf("this machine cannot make a link: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(session.Worktree.Root) })
+
+	if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID}, nil); err == nil ||
+		!strings.Contains(err.Error(), "not the folder it was made in") {
+		t.Errorf("pty.start behind a link = %v", err)
+	}
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+	if state := d.rest(session.ID); state.Status != agentsession.StatusFailed {
+		t.Errorf("the turn behind a link = %+v", state)
+	}
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Errorf("the folder behind the link = %v, %v", entries, err)
 	}
 }

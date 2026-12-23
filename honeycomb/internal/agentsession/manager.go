@@ -155,6 +155,18 @@ func (m *Manager) Deliver(ctx context.Context, msg orchestrator.SessionMessage) 
 	return orchestrator.AgentDelivery{State: orchestrator.DeliveryQueued, Target: "agent"}, nil
 }
 
+// ImagesSupported reports whether the agent of a session takes images in a
+// prompt, and whether that is known at all. It is known once an agent process
+// of the session answered the handshake, which is what lets a caller refuse a
+// message with images before storing it instead of failing the turn.
+func (m *Manager) ImagesSupported(id string) (supported, known bool) {
+	live, err := m.session(id, false)
+	if err != nil {
+		return false, false
+	}
+	return live.imagesInPrompt()
+}
+
 // State reports the live side of one session.
 func (m *Manager) State(id string) (State, error) {
 	live, err := m.session(id, false)

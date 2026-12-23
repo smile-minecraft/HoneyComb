@@ -32,6 +32,11 @@ type waitingPrompt struct {
 type scriptedAgent struct {
 	turns   func(agent *scriptedAgent, sessionID string, turn int) (promptOutcome, error)
 	answers chan rpcMessage
+	// images makes initialize declare that the agent takes images in a prompt.
+	images bool
+	// prompts keeps the params of every session/prompt, so a test sees exactly
+	// what the host sent.
+	prompts []json.RawMessage
 
 	writeMu sync.Mutex
 	enc     *json.Encoder
@@ -79,10 +84,16 @@ func (a *scriptedAgent) serve(in io.Reader, out io.Writer) error {
 func (a *scriptedAgent) handle(message *rpcMessage) error {
 	switch message.Method {
 	case "initialize":
-		return a.respond(message.ID, map[string]any{
+		result := map[string]any{
 			"protocolVersion": acpProtocolVersion,
 			"agentInfo":       map[string]any{"name": "scripted-agent"},
-		})
+		}
+		if a.images {
+			result["agentCapabilities"] = map[string]any{
+				"promptCapabilities": map[string]any{"image": true},
+			}
+		}
+		return a.respond(message.ID, result)
 	case "session/new":
 		a.mu.Lock()
 		a.sessions++
@@ -107,6 +118,7 @@ func (a *scriptedAgent) handle(message *rpcMessage) error {
 		a.mu.Lock()
 		a.turnsRun++
 		turn := a.turnsRun
+		a.prompts = append(a.prompts, message.Params)
 		a.mu.Unlock()
 		outcome, err := a.turns(a, params.SessionID, turn)
 		if err != nil {
@@ -162,6 +174,13 @@ func (a *scriptedAgent) handleAnswer(message rpcMessage) {
 	if waiting {
 		_ = a.respond(prompt.id, map[string]any{"stopReason": prompt.stopReason})
 	}
+}
+
+// promptParams returns the params of every session/prompt it received.
+func (a *scriptedAgent) promptParams() []json.RawMessage {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]json.RawMessage(nil), a.prompts...)
 }
 
 // answersFor returns every host answer the agent received for request id.

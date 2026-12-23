@@ -55,6 +55,17 @@ const (
 	DeliverySessionInactive DeliveryState = "session_inactive"
 )
 
+// SessionAttachment is one image of a session message. It names the stored
+// image and the type it was detected as; the bytes stay in the store and are
+// read by whoever needs them, so a message that waits in a queue or starts over
+// in a new agent process keeps its images without copying them around.
+type SessionAttachment struct {
+	// ID names the stored image.
+	ID string
+	// MIMEType is the image type the daemon detected in its bytes.
+	MIMEType string
+}
+
 // AgentDelivery is the outcome of handing one message to its agent.
 type AgentDelivery struct {
 	// State is the delivery outcome.
@@ -77,6 +88,9 @@ type SessionMessage struct {
 	Actor string
 	// Text is the message body handed to the agent.
 	Text string
+	// Attachments are the images the message carries. A message may be images
+	// alone, which is why Text can be empty beside them.
+	Attachments []SessionAttachment
 	// ArtifactID, NodeID, ActionID and RequestID name the GenUI action the
 	// message came from. They are empty for session.send.
 	ArtifactID string
@@ -914,6 +928,11 @@ func (r *SessionActionRouter) Mailbox() AgentMailbox {
 func (r *SessionActionRouter) enqueueForBot(bot *Bot, msg SessionMessage) AgentDelivery {
 	domainID := bot.DomainID()
 	target := "bot:" + domainID
+	if msg.Text == "" && len(msg.Attachments) > 0 {
+		// A chat channel carries text only, so an image without text would
+		// reach the agent as an empty prompt.
+		return AgentDelivery{State: DeliveryDenied, Target: target, Message: "the chat channel of this session can not carry an image on its own"}
+	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -184,11 +182,12 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 // editing the files of the user.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
 	dir := stored.ProjectRoot
-	if copy := stored.WorkDir; copy != "" {
-		if info, err := os.Stat(copy); err != nil || !info.IsDir() {
-			return agentsession.Launch{}, fmt.Errorf("the working copy of this session is gone: %s", copy)
+	if record, ok := d.sessions.Find(stored.ID); ok && record.Session.Worktree != nil {
+		copied, err := d.sessionCopy(stored.ID, record.Session.Worktree)
+		if err != nil {
+			return agentsession.Launch{}, err
 		}
-		dir = copy
+		dir = copied
 	}
 	launch := agentsession.Launch{WorkingDir: dir}
 	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {

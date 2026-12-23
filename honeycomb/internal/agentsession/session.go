@@ -57,6 +57,12 @@ type session struct {
 	status Status
 	err    string
 	agent  acp.ProviderCapabilities
+	// imagesOK is what the last handshake of the agent of this session said
+	// about image prompts. It outlives the agent process, so a message that
+	// carries images is refused before it is stored once the agent said no.
+	imagesOK bool
+	// imagesKnown is set once a handshake of this session answered the question.
+	imagesKnown bool
 	// turn is the running turn or the last one; active is set only while one
 	// runs. A message leaves the queue in the same step that starts its turn, so
 	// a stop finds every accepted message in one place or the other.
@@ -347,12 +353,17 @@ func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.Se
 	current.client, current.acpSession = s.link.client, s.link.sessionID
 	s.mu.Unlock()
 	s.setStatus(StatusRunning, "")
-	result, err := s.link.client.Prompt(ctx, s.link.sessionID, prompt)
+	result, err := s.sendPrompt(ctx, prompt, msg.Attachments)
 	s.drain(current)
 	if err != nil {
 		// The next message starts a fresh process and resumes the
 		// conversation, whatever state this one is in.
 		s.hangUp()
+		if errors.Is(err, acp.ErrImagesUnsupported) {
+			// The agent said in its handshake that it takes no images. The
+			// message fails instead of reaching it without them.
+			return fmt.Errorf("%s does not accept images in a prompt", displayName(s.agentCaps()))
+		}
 		return err
 	}
 	if reason := strings.ToLower(strings.TrimSpace(result.StopReason)); reason == "cancelled" || reason == "canceled" {
@@ -361,6 +372,34 @@ func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.Se
 		return errors.New("the agent refused to continue")
 	}
 	return nil
+}
+
+// sendPrompt answers the prompt of one turn with the images the message
+// carries. A message without images stays a text prompt.
+func (s *session) sendPrompt(ctx context.Context, prompt string, attachments []orchestrator.SessionAttachment) (acp.PromptResult, error) {
+	if len(attachments) == 0 {
+		return s.link.client.Prompt(ctx, s.link.sessionID, prompt)
+	}
+	images, err := s.promptImages(attachments)
+	if err != nil {
+		return acp.PromptResult{}, err
+	}
+	return s.link.client.PromptWithImages(ctx, s.link.sessionID, prompt, images)
+}
+
+// promptImages reads the stored bytes of the images of one message. The
+// message carries only their names, so the images of a message that waited in
+// the queue or outlived its agent process are read when the turn starts.
+func (s *session) promptImages(attachments []orchestrator.SessionAttachment) ([]acp.PromptImage, error) {
+	images := make([]acp.PromptImage, 0, len(attachments))
+	for _, attachment := range attachments {
+		stored, err := s.m.cfg.Store.Attachment(s.id, attachment.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read an image of this message: %w", err)
+		}
+		images = append(images, acp.PromptImage{MIMEType: stored.MIMEType, Data: stored.Data})
+	}
+	return images, nil
 }
 
 // prepare brings the agent up and returns the prompt to send.
@@ -463,9 +502,11 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 			live.close()
 		}
 	}()
-	if _, err := client.Initialize(ctx); err != nil {
+	handshake, err := client.Initialize(ctx)
+	if err != nil {
 		return "", fmt.Errorf("start %s: %w", displayName(caps), err)
 	}
+	s.rememberImages(handshake.AgentCapabilities.PromptCapabilities.Image)
 	if stored.ResumeID != "" && stored.Agent == caps.ID && caps.SupportsSessionLoad {
 		if resumed, err := client.LoadSession(ctx, stored.ResumeID); err == nil {
 			live.sessionID = resumed
@@ -558,9 +599,32 @@ func (s *session) handoff(stored Session, promptID string) string {
 	messages = messages[max(0, len(messages)-handoffMessages):]
 	earlier := make([]acp.HandoffMessage, 0, len(messages))
 	for _, message := range messages {
-		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text})
+		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text, Images: message.Images})
 	}
 	return acp.BuildHandoffPrompt(acp.SessionSnapshot{Goal: stored.Title, LastMessages: earlier}) + "\n"
+}
+
+// rememberImages keeps what the handshake of an agent process said about
+// image prompts, so the answer outlives the process it came from.
+func (s *session) rememberImages(supported bool) {
+	s.mu.Lock()
+	s.imagesOK, s.imagesKnown = supported, true
+	s.mu.Unlock()
+}
+
+// imagesInPrompt reports what the last handshake said about image prompts and
+// whether any handshake of this session answered that question.
+func (s *session) imagesInPrompt() (supported, known bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.imagesOK, s.imagesKnown
+}
+
+// agentCaps copies the capabilities of the agent of this session.
+func (s *session) agentCaps() acp.ProviderCapabilities {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agent
 }
 
 // observe folds one event of the agent into the running turn. The client calls

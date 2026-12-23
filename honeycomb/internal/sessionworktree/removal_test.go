@@ -527,3 +527,21 @@ func makeCopy(t *testing.T, git Git, repo, session string) Copy {
 	}
 	return made
 }
+
+func TestAnUnfinishedRegistrationIsTheOneOfItsFolderAlone(t *testing.T) {
+	common := t.TempDir()
+	for _, name := range []string{"session-1", "session-12", "roses", "roses1", "roses-2"} {
+		if err := os.MkdirAll(filepath.Join(common, "worktrees", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for folder, want := range map[string]string{"session-1": "session-1", "session-12": "session-12", "roses": "roses roses1"} {
+		var got []string
+		for _, admin := range registrationsFor(common, filepath.Join(t.TempDir(), folder)) {
+			got = append(got, filepath.Base(admin))
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("registrationsFor(%q) = %v, want %q", folder, got, want)
+		}
+	}
+}

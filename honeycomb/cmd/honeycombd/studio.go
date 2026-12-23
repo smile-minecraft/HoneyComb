@@ -66,15 +66,18 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodSessionWorktreeCheck: d.handleSessionWorktreeCheck,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
-		client.MethodProjectRegister:   d.handleProjectRegister,
-		client.MethodWorkCreate:        d.handleWorkCreate,
-		client.MethodWorkUpdate:        d.handleWorkUpdate,
-		client.MethodSessionCreate:     d.handleSessionCreate,
-		client.MethodSessionRename:     d.handleSessionRename,
-		client.MethodSessionConfigure:  d.handleSessionConfigure,
-		client.MethodAgentOptions:      d.handleAgentOptions,
-		client.MethodSessionDelete:     d.handleSessionDelete,
-		client.MethodSessionSend:       d.handleSessionSend,
+		client.MethodProjectRegister:  d.handleProjectRegister,
+		client.MethodWorkCreate:       d.handleWorkCreate,
+		client.MethodWorkUpdate:       d.handleWorkUpdate,
+		client.MethodSessionCreate:    d.handleSessionCreate,
+		client.MethodSessionRename:    d.handleSessionRename,
+		client.MethodSessionConfigure: d.handleSessionConfigure,
+		client.MethodAgentOptions:     d.handleAgentOptions,
+		client.MethodSessionDelete:    d.handleSessionDelete,
+		client.MethodSessionSend:      d.handleSessionSend,
+		// The images of a message are read on the local socket alone: a paired
+		// device reads the transcript, never the pictures in it.
+		client.MethodSessionAttachment: d.handleSessionAttachment,
 		client.MethodNotificationsPush: d.handleNotificationsPush,
 		client.MethodUsageReport:       d.handleUsageReport,
 		client.MethodPluginRender:      d.handlePluginRender,
@@ -406,21 +409,16 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 		return nil, err
 	}
 	p.Options = picked
-	session, err := d.sessions.Create(p)
-	if err != nil {
-		return nil, invalidParams("%v", err)
-	}
+	var session client.Session
 	if p.Worktree {
-		copied, err := d.addSessionWorktree(ctx, session, p.BaseRef)
-		if err != nil {
-			// Only what this call made goes back: the session, and the folder and
-			// the branch of the copy it did not get.
-			if _, taken := d.sessions.Delete(session.ID); taken != nil {
-				return nil, internalError(errors.Join(err, taken))
-			}
+		// Nobody hears of the session before its copy stands: a message or a
+		// terminal that found it earlier would work in the project folder of the
+		// user instead.
+		if session, err = d.createSessionInCopy(ctx, p); err != nil {
 			return nil, err
 		}
-		session = copied
+	} else if session, err = d.sessions.Create(p); err != nil {
+		return nil, invalidParams("%v", err)
 	}
 	// The event is what every connected shell and every paired device sees, so
 	// it names the copy but not the folders of this computer; a local shell
@@ -521,6 +519,9 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		}
 		return nil, internalError(err)
 	}
+	// The folder of images of the session goes with it; another session keeps
+	// its own copy of any image it holds.
+	d.dropSessionAttachments(removed.ID)
 	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
 	settled.ID = removed.ID
 	return settled, nil
@@ -552,7 +553,20 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	message, err := d.sessions.Send(p)
+	// An agent that already said in its handshake that it takes no images gets
+	// no message with images at all: the message is refused here, before it is
+	// stored, so nothing has to be undone and no image is dropped on the way.
+	if len(p.Attachments) > 0 && d.agents != nil {
+		if supported, known := d.agents.ImagesSupported(strings.TrimSpace(p.SessionID)); known && !supported {
+			return nil, invalidParams("%s does not accept images in a prompt", d.agentNameOf(strings.TrimSpace(p.SessionID)))
+		}
+	}
+	// The images travel inside this call: they are checked and stored before
+	// the message that names them is written, so a transcript never points at
+	// an image that is not there. storeMessage holds the images and the message
+	// under one lock, and a send that fails takes back out only the images it
+	// stored itself.
+	message, err := d.storeMessage(p)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
 			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
@@ -580,10 +594,11 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 			actor = orchestrator.DefaultRouterActor
 		}
 		delivery, err := d.genuiRouter.DeliverAgentMessage(agentsession.WithPromptID(ctx, message.ID), orchestrator.SessionMessage{
-			SessionID: message.SessionID,
-			ProjectID: d.sessionProject(message.SessionID),
-			Actor:     actor,
-			Text:      message.Text,
+			SessionID:   message.SessionID,
+			ProjectID:   d.sessionProject(message.SessionID),
+			Actor:       actor,
+			Text:        message.Text,
+			Attachments: messageAttachments(message),
 		})
 		if err != nil {
 			return nil, internalError(err)

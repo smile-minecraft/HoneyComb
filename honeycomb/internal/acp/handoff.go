@@ -14,6 +14,9 @@ var ErrSessionResume = errors.New("acp: session resume failed")
 type HandoffMessage struct {
 	Role string `json:"role"`
 	Text string `json:"text"`
+	// Images is how many images were attached to the message. The images are
+	// not repeated in a rebuilt session, so the brief only says they were there.
+	Images int `json:"images,omitempty"`
 }
 
 // SessionSnapshot is the portable state of an agent session. It is the input of
@@ -114,7 +117,7 @@ func BuildHandoffPrompt(snapshot SessionSnapshot) string {
 			if role == "" {
 				role = "message"
 			}
-			fmt.Fprintf(&b, "- %s: %s\n", role, collapseWhitespace(message.Text))
+			fmt.Fprintf(&b, "- %s: %s\n", role, handoffText(message))
 		}
 	}
 
@@ -134,11 +137,40 @@ func trimmedList(values []string) []string {
 	return out
 }
 
-// trimmedMessages returns the messages that carry text.
+// handoffText renders one message of the brief: its text, and how many images
+// it carried. A message that was images alone keeps a line of its own instead
+// of vanishing from the brief.
+func handoffText(message HandoffMessage) string {
+	text := collapseWhitespace(message.Text)
+	note := imageNote(message.Images)
+	switch {
+	case note == "":
+		return text
+	case text == "":
+		return "(" + note + ")"
+	default:
+		return text + " (" + note + ")"
+	}
+}
+
+// imageNote says how many images a message carried, for a brief that repeats
+// no images.
+func imageNote(count int) string {
+	switch {
+	case count <= 0:
+		return ""
+	case count == 1:
+		return "1 image attached"
+	default:
+		return fmt.Sprintf("%d images attached", count)
+	}
+}
+
+// trimmedMessages returns the messages that carry text or images.
 func trimmedMessages(messages []HandoffMessage) []HandoffMessage {
 	out := make([]HandoffMessage, 0, len(messages))
 	for _, message := range messages {
-		if strings.TrimSpace(message.Text) != "" {
+		if strings.TrimSpace(message.Text) != "" || message.Images > 0 {
 			out = append(out, message)
 		}
 	}

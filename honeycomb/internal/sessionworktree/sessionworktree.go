@@ -669,9 +669,7 @@ func registrationsFor(common, folder string) []string {
 		admin := filepath.Join(kept, entry.Name())
 		back, err := os.ReadFile(filepath.Join(admin, "gitdir"))
 		if err != nil || strings.TrimSpace(string(back)) == "" {
-			// git adds a number to a name that is taken.
-			if strings.TrimRight(entry.Name(), "0123456789") == strings.TrimRight(filepath.Base(folder), "0123456789") &&
-				strings.HasPrefix(entry.Name(), filepath.Base(folder)) {
+			if namedAfter(entry.Name(), filepath.Base(folder)) {
 				found = append(found, admin)
 			}
 			continue
@@ -681,6 +679,18 @@ func registrationsFor(common, folder string) []string {
 		}
 	}
 	return found
+}
+
+// namedAfter reports whether git named a registration after a folder. It adds a
+// number to a name that is taken; behind a folder that ends in a number itself
+// that number cannot be told from the folder of another session, so there only
+// the exact name counts.
+func namedAfter(name, folder string) bool {
+	if name == folder {
+		return true
+	}
+	number, longer := strings.CutPrefix(name, folder)
+	return longer && strings.Trim(number, "0123456789") == "" && strings.TrimRight(folder, "0123456789") == folder
 }
 
 // pathFrom reads a path git wrote into one of its files: absolute, or relative
