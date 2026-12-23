@@ -849,7 +849,7 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 	}
 	ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 		ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
-		ui.Text("This surface is open in the deck. Its live content streams in once honeycombd is connected.").
+		ui.Text("This surface is open in the deck. Its live content streams in once the background service is connected.").
 			Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(m.tok("textMuted")))
 	})
 }

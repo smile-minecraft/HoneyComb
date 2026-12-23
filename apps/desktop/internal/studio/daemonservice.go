@@ -85,7 +85,7 @@ func (m *Model) ServiceDetail() string {
 	}
 	detail := m.live.reason
 	if detail == "" {
-		detail = "honeycombd is not running"
+		detail = "Background service is not running"
 	}
 	return detail
 }
@@ -200,7 +200,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 // starts honeycombd unless an attempt is running, and reports what went wrong.
 func (m *Model) retryDaemon() {
 	if m.daemon.Start == nil {
-		m.status.Set("honeycombd cannot be started from here. Start it by hand, then reopen Studio.")
+		m.status.Set("The background service cannot be started from here. Start it manually, then reopen Studio.")
 		return
 	}
 	if m.daemon.busy.Get() {
@@ -227,14 +227,14 @@ func (m *Model) startDaemon() {
 			m.daemon.busy.Set(false)
 			if err != nil {
 				m.live.reason = err.Error()
-				m.status.Set("honeycombd did not start: " + err.Error())
+				m.status.Set("The background service did not start: " + err.Error())
 				return
 			}
 			attachCtx, attachCancel := context.WithTimeout(context.Background(), daemonAttachTimeout)
 			defer attachCancel()
 			if attachErr := m.AttachLink(attachCtx, link); attachErr != nil {
 				_ = link.Close()
-				m.status.Set("honeycombd started but Studio could not connect: " + attachErr.Error())
+				m.status.Set("The background service started but Studio could not connect: " + attachErr.Error())
 				return
 			}
 			m.status.Set("")

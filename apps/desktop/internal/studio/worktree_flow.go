@@ -194,7 +194,7 @@ func (m *Model) requestWorktreeCheck() {
 	if link == nil {
 		m.worktree.checking = false
 		m.worktree.checkReady = true
-		m.worktree.reason = "Connect to honeycombd to give a session its own working copy."
+		m.worktree.reason = "Connect to the background service to give a session its own working copy."
 		return
 	}
 	m.async(func() func() {
@@ -213,7 +213,7 @@ func (m *Model) requestWorktreeCheck() {
 				m.worktree.reason = "Could not check for a working copy: " + reason(err)
 			case report.Project == nil:
 				m.worktree.canCreate = false
-				m.worktree.reason = "honeycombd did not say whether this project can keep a working copy."
+				m.worktree.reason = "The background service did not say whether this project can keep a working copy."
 			default:
 				m.worktree.canCreate = report.Project.CanCreate
 				m.worktree.reason = report.Project.Reason

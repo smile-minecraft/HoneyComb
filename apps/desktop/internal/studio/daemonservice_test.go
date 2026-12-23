@@ -74,8 +74,8 @@ func TestStandaloneWindowReportsWhyTheDaemonIsMissing(t *testing.T) {
 		t.Error("the clean window offers a start button without a start function")
 	}
 	model.retryDaemon()
-	if got := model.status.Peek(); !strings.Contains(got, "honeycombd") {
-		t.Errorf("retry status = %q, want it to explain that Studio cannot start the daemon", got)
+	if got := model.status.Peek(); !strings.Contains(got, "background service cannot be started") {
+		t.Errorf("retry status = %q, want it to explain that Studio cannot start the background service", got)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestRetryDaemonReportsAFailedStart(t *testing.T) {
 	}
 	model.retryDaemon()
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return strings.Contains(model.status.Peek(), "honeycombd did not start")
+		return strings.Contains(model.status.Peek(), "background service did not start")
 	}, "the retry button reports the failed start")
 	if got := model.ServiceState(); got != serviceOffline {
 		t.Errorf("service state after a failed start = %q, want %q", got, serviceOffline)

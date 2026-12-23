@@ -422,7 +422,7 @@ func (m *Model) discoverModels() {
 func (m *Model) discoverPlan(planID string) ([]daemonlink.SubscriptionModel, error) {
 	link := m.registryLink()
 	if link == nil {
-		return nil, errors.New("honeycombd is not connected")
+		return nil, errors.New("background service is not connected")
 	}
 	ctx, cancel := linkContext()
 	defer cancel()

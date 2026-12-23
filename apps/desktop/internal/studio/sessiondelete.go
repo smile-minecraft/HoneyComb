@@ -267,7 +267,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 					}
 					m.status.Set("Could not delete the session: " + reason(err))
 				case result.Confirmation != "":
-					m.status.Set("honeycombd still needs a choice about the working copy.")
+					m.status.Set("A choice about the working copy is still required.")
 				default:
 					m.dropSessionWorkspace(id)
 					if result.Worktree != nil || result.Notice != "" {
@@ -293,7 +293,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 				m.refresh()
 				return
 			case result.Confirmation != "":
-				st.errText = "honeycombd still needs a choice about the working copy."
+				st.errText = "A choice about the working copy is still required."
 				m.refresh()
 				return
 			default:
