@@ -332,6 +332,11 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 	case "crash":
 		_, _ = fmt.Fprintln(os.Stderr, "the model provider refused the key")
 		os.Exit(3)
+	case "leak":
+		// A failure that quotes a variable of the process, the way an agent
+		// quotes the path of the settings it can not read.
+		_, _ = fmt.Fprintln(os.Stderr, "cannot read "+rest+": "+os.Getenv(rest))
+		os.Exit(4)
 	}
 	return "end_turn"
 }

@@ -1,0 +1,12 @@
+./knowledge.go
+./search.go
+./signals.go
+./vector.go
+./versions.go
+./helpers_test.go
+./knowledge_test.go
+./race_disabled_test.go
+./search_test.go
+./signals_test.go
+./vector_test.go
+./versions_test.go

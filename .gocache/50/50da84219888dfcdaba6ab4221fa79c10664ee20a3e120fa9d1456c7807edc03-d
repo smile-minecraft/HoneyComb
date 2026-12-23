@@ -1,0 +1,15 @@
+./deps.go
+./errors.go
+./events.go
+./evidence.go
+./git.go
+./hygiene.go
+./mutate.go
+./ready.go
+./review.go
+./scope.go
+./service.go
+./toolchains.go
+./transition.go
+./types.go
+./verify.go

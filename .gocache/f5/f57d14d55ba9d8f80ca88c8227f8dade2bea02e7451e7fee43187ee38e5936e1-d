@@ -1,0 +1,16 @@
+./agent.go
+./bots.go
+./controller.go
+./doc.go
+./genui.go
+./hive.go
+./tabs.go
+./theme.go
+./usage.go
+./agent_test.go
+./bots_test.go
+./controller_test.go
+./fixtures_test.go
+./genui_test.go
+./hive_test.go
+./usage_test.go

@@ -1,0 +1,4 @@
+./pluginui.go
+./props.go
+./render.go
+./view.go

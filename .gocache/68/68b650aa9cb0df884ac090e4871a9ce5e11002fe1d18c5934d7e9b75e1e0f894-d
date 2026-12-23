@@ -1,0 +1,3 @@
+./controller.go
+./sidebar.go
+./sidebar_test.go

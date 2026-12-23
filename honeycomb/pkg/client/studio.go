@@ -377,9 +377,11 @@ type AccountRename struct {
 	Name string `json:"name"`
 }
 
-// AccountRemove is the payload of account.remove. A first call without Confirm
-// only reports the conversations that still use the account; a second one with
-// Confirm removes it, and DeleteFolder also removes its settings folder.
+// AccountRemove is the payload of account.remove. A call without Confirm removes
+// nothing and deletes nothing: it only reports the conversations that still use
+// the account and where its settings folder is. A call with Confirm removes the
+// account, stops what runs in it, and DeleteFolder also removes its settings
+// folder.
 type AccountRemove struct {
 	ID           string `json:"id"`
 	Confirm      bool   `json:"confirm,omitempty"`
@@ -396,16 +398,20 @@ type AccountSession struct {
 // AccountRemoveResult is the answer of account.remove.
 type AccountRemoveResult struct {
 	// Removed reports that the account is gone. A call without Confirm removes
-	// nothing while conversations still use it, and says which ones.
+	// nothing at all, whether conversations use the account or not.
 	Removed bool   `json:"removed"`
 	ID      string `json:"id"`
 	// Sessions are the conversations that still name the account.
 	Sessions []AccountSession `json:"sessions,omitempty"`
 	// Folder is the settings folder of the account. It stays on disk unless the
-	// caller asked for DeleteFolder.
+	// caller asked for DeleteFolder, and it is where a folder that could not be
+	// deleted still is.
 	Folder string `json:"folder"`
 	// FolderRemoved reports that the folder was deleted with the account.
 	FolderRemoved bool `json:"folderRemoved,omitempty"`
+	// FolderError says why the folder is still at Folder. The account is removed
+	// either way.
+	FolderError string `json:"folderError,omitempty"`
 }
 
 // AccountLogin is the answer of account.login: the sign-in of one account, as
@@ -922,9 +928,10 @@ func (b *rpcBase) RenameAccount(ctx context.Context, rename AccountRename) (Acco
 	return out, b.callInto(ctx, MethodAccountRename, rename, &out)
 }
 
-// RemoveAccount removes one added account. The first call answers the
-// conversations that still use it; a call with Confirm removes the account, and
-// DeleteFolder also removes its settings folder.
+// RemoveAccount removes one added account. A call without Confirm only answers
+// the conversations that still use it and where its settings folder is; a call
+// with Confirm removes the account, stops what runs in it, and DeleteFolder also
+// removes its settings folder.
 func (b *rpcBase) RemoveAccount(ctx context.Context, remove AccountRemove) (AccountRemoveResult, error) {
 	if strings.TrimSpace(remove.ID) == "" {
 		return AccountRemoveResult{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)

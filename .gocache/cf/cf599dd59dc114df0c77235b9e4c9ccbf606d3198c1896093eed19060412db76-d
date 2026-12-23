@@ -1,0 +1,8 @@
+./events_importer.go
+./ids.go
+./importers.go
+./jsonutil.go
+./memory_importers.go
+./migrate.go
+./normalize.go
+./source.go

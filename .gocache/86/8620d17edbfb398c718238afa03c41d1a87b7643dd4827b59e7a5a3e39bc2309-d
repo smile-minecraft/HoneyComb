@@ -1,0 +1,5 @@
+./files.go
+./pr.go
+./preview.go
+./terminal.go
+./workspace_test.go

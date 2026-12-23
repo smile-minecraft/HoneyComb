@@ -19,11 +19,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
@@ -55,13 +57,21 @@ const defaultAccountName = "Default sign-in"
 var errAccountNotFound = errors.New("honeycombd: account not found")
 
 // agentAccountIsolation is how one coding agent keeps two of its sign-ins apart:
-// the variable that points it at its settings folder, and the command that signs
-// an account in. Both belong to the agent, and both are verified against its
-// documentation or its source.
+// the variable that points it at its settings folder, the command that signs an
+// account in, and the variables that would put a credential of the host in the
+// place of the sign-in that folder holds. All of it belongs to the agent, and
+// all of it is verified against its documentation or its source.
 type agentAccountIsolation struct {
 	// ConfigEnv is the documented variable that moves the settings folder of the
 	// agent, including everything that folder holds.
 	ConfigEnv string
+	// ExtraDirs are more variables that point the agent at a folder of its own
+	// inside the settings folder of the account.
+	ExtraDirs []accountDirEnv
+	// CredentialEnvs are the variables that supply a credential from outside the
+	// settings folder. A process of an account has them removed, so the sign-in
+	// of the account answers and no credential of the host reaches it.
+	CredentialEnvs []string
 	// LoginCommand and LoginArgs start the sign-in of one account.
 	LoginCommand string
 	LoginArgs    []string
@@ -69,6 +79,18 @@ type agentAccountIsolation struct {
 	LoginHint string
 	// Source is where the variable and the command are documented.
 	Source string
+	// CredentialSource is where CredentialEnvs are documented.
+	CredentialSource string
+}
+
+// accountDirEnv is one more variable that points an agent at a folder inside the
+// settings folder of an account.
+type accountDirEnv struct {
+	// Env is the variable the agent reads.
+	Env string
+	// Folder is the folder below the settings folder of the account that it
+	// points at.
+	Folder string
 }
 
 // verifiedAccountIsolations are the agents HoneyComb can run twice, and the
@@ -78,35 +100,69 @@ type agentAccountIsolation struct {
 var verifiedAccountIsolations = map[string]agentAccountIsolation{
 	// Claude Code documents CLAUDE_CONFIG_DIR for this exact use: "useful for
 	// running multiple accounts side by side", with the settings, the session
-	// history and the plugins under it. Its credential page says the macOS
-	// Keychain entry is keyed to that directory too, so two folders are two
-	// sign-ins on every platform. The ACP connector HoneyComb starts
-	// (claude-agent-acp) reads the same variable for its own settings.
+	// history and the plugins under it. Its authentication page says the macOS
+	// Keychain item is stored under a name derived from that directory, so two
+	// folders are two entries there. That page also orders the credentials: cloud
+	// provider credentials, then ANTHROPIC_AUTH_TOKEN, then ANTHROPIC_API_KEY,
+	// then the apiKeyHelper of the settings, then CLAUDE_CODE_OAUTH_TOKEN, then a
+	// Console profile, then the /login of the folder. Everything ahead of the
+	// last one comes from a variable or from a file outside the folder, so those
+	// variables are removed. A Console profile would otherwise be shared, because
+	// Claude Code keeps it in an Anthropic configuration directory of its own
+	// (ANTHROPIC_CONFIG_DIR) next to CLAUDE_CONFIG_DIR; that variable points
+	// inside the folder of the account. A base URL or a cloud provider would also
+	// send the credential of the account elsewhere, so both go with them. What a
+	// settings file inside the folder sets, apiKeyHelper included, stays: that
+	// file belongs to the account. The ACP connector HoneyComb starts
+	// (claude-agent-acp) reads CLAUDE_CONFIG_DIR for its own settings and runs
+	// the agent with the environment it inherited.
 	"claude": {
-		ConfigEnv:    "CLAUDE_CONFIG_DIR",
-		LoginCommand: "claude",
-		LoginHint:    "Run /login, sign in to this account, and close the terminal.",
-		Source:       "https://code.claude.com/docs/en/env-vars",
+		ConfigEnv: "CLAUDE_CONFIG_DIR",
+		ExtraDirs: []accountDirEnv{{Env: "ANTHROPIC_CONFIG_DIR", Folder: "anthropic-config"}},
+		CredentialEnvs: []string{
+			"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+			"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+			"ANTHROPIC_PROFILE",
+			"ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_WORKSPACE_ID",
+			"ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_OIDC_AUDIENCE",
+			"ANTHROPIC_BASE_URL",
+		},
+		LoginCommand:     "claude",
+		LoginHint:        "Run /login, sign in to this account, and close the terminal.",
+		Source:           "https://code.claude.com/docs/en/env-vars",
+		CredentialSource: "https://code.claude.com/docs/en/authentication",
 	},
 	// Codex documents CODEX_HOME as its whole home: auth.json, the installation
 	// id and the configuration live in it, and the folder has to exist. The ACP
 	// connector HoneyComb starts (codex-acp) runs codex with the environment it
-	// inherited, so the variable reaches the agent itself.
+	// inherited, so the variable reaches the agent itself. Its login manager
+	// reads CODEX_API_KEY first ("API key via env var takes precedence over any
+	// other auth method"), then CODEX_ACCESS_TOKEN as the identity of a
+	// workload, and the default env_key of a model provider is OPENAI_API_KEY:
+	// all three are removed, so the sign-in in auth.json of the account answers.
 	"codex": {
-		ConfigEnv:    "CODEX_HOME",
-		LoginCommand: "codex",
-		LoginArgs:    []string{"login"},
-		LoginHint:    "Sign in to this account in the browser codex opens, then close the terminal.",
-		Source:       "https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs",
+		ConfigEnv:        "CODEX_HOME",
+		CredentialEnvs:   []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"},
+		LoginCommand:     "codex",
+		LoginArgs:        []string{"login"},
+		LoginHint:        "Sign in to this account in the browser codex opens, then close the terminal.",
+		Source:           "https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs",
+		CredentialSource: "https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/manager.rs",
 	},
 	// Pi reads PI_CODING_AGENT_DIR as its agent folder and keeps auth.json in it,
 	// so two folders are two sign-ins. The ACP connector HoneyComb starts
-	// (pi-acp) runs the pi command with the environment it inherited.
+	// (pi-acp) runs the pi command with the environment it inherited. No variable
+	// is removed for an account: Pi reads the credential stored in that folder
+	// first and consults the environment only when nothing is stored ("A stored
+	// credential owns the provider"), so the sign-in of the account is what
+	// answers. The one case left is an account that was never signed in: with
+	// nothing stored, Pi would use an ambient key of the host until it is.
 	"pi": {
-		ConfigEnv:    "PI_CODING_AGENT_DIR",
-		LoginCommand: "pi",
-		LoginHint:    "Run /login, sign in to this account, and close the terminal.",
-		Source:       "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/config.ts",
+		ConfigEnv:        "PI_CODING_AGENT_DIR",
+		LoginCommand:     "pi",
+		LoginHint:        "Run /login, sign in to this account, and close the terminal.",
+		Source:           "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/config.ts",
+		CredentialSource: "https://github.com/earendil-works/pi/blob/main/packages/ai/src/auth/resolve.ts",
 	},
 }
 
@@ -141,6 +197,27 @@ type agentAccounts struct {
 	// isolations is how each agent keeps two of its sign-ins apart. It starts as
 	// the verified table; a test adds the agent of the test binary to it.
 	isolations map[string]agentAccountIsolation
+	// uses are the things that run, or are about to run, in the settings folder
+	// of an account. A removal refuses a new one and waits for the ones it finds,
+	// so nothing writes into a folder that is about to go away.
+	uses map[string]map[*accountUse]struct{}
+	// terminals are the sign-in terminals of an account, by pseudo terminal id,
+	// so a removal closes them before it deletes the folder.
+	terminals map[string]map[string]struct{}
+}
+
+// accountUse is one thing that runs, or is about to run, in the settings folder
+// of an account: a probe of the agent options, a sign-in terminal, or the launch
+// of a conversation. It is registered under the same lock that takes an account
+// off the list, which is what keeps a removal from slipping into the window
+// between a check and the process it starts.
+type accountUse struct {
+	account string
+	// cancel stops what the use runs, when it can be stopped.
+	cancel context.CancelFunc
+	// done is closed once the use ended.
+	done chan struct{}
+	once sync.Once
 }
 
 // openAgentAccounts reads accounts.json and makes the folder that holds the
@@ -218,10 +295,10 @@ func (a *agentAccounts) folder(id string) string {
 	return filepath.Join(a.dir, id)
 }
 
-// ensureFolder makes the settings folder of one account when it is missing. It
-// is the only place that creates one, so an account whose folder was deleted
+// makeFolderLocked makes the settings folder of an account that is being added.
+// It is the only place that creates one, so an account whose folder was deleted
 // gets it back when it is signed in again.
-func (a *agentAccounts) ensureFolder(id string) (string, error) {
+func (a *agentAccounts) makeFolderLocked(id string) (string, error) {
 	if !validAccountID(id) {
 		return "", fmt.Errorf("honeycombd: %q is not an account id", id)
 	}
@@ -231,6 +308,18 @@ func (a *agentAccounts) ensureFolder(id string) (string, error) {
 	}
 	_ = os.Chmod(folder, accountDirMode)
 	return folder, nil
+}
+
+// ensureFolder makes the settings folder of one account when it is missing, as
+// long as the account is still one of the list: the folder of an account that
+// was removed is never made again.
+func (a *agentAccounts) ensureFolder(id string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.indexLocked(id) < 0 {
+		return "", fmt.Errorf("%w: %s", errAccountNotFound, id)
+	}
+	return a.makeFolderLocked(id)
 }
 
 // list returns the added accounts, oldest first.
@@ -272,18 +361,20 @@ func (a *agentAccounts) setIsolation(agent string, isolation agentAccountIsolati
 	a.isolations[agent] = isolation
 }
 
-// add stores one account after it made the settings folder of that account.
+// add stores one account after it made the settings folder of that account. The
+// folder and the list are made under one lock, so a removal never sees half an
+// account.
 func (a *agentAccounts) add(agent, name string) (client.Account, error) {
 	id, err := newAccountID()
 	if err != nil {
 		return client.Account{}, err
 	}
-	if _, err := a.ensureFolder(id); err != nil {
-		return client.Account{}, err
-	}
 	account := client.Account{ID: id, Agent: agent, Name: name, CreatedAt: a.now().UTC()}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if _, err := a.makeFolderLocked(id); err != nil {
+		return client.Account{}, err
+	}
 	previous := a.state.Accounts
 	a.state.Accounts = append(append([]client.Account{}, previous...), account)
 	if err := a.persistLocked(); err != nil {
@@ -330,6 +421,103 @@ func (a *agentAccounts) remove(id string) (client.Account, error) {
 		return client.Account{}, err
 	}
 	return removed, nil
+}
+
+// beginUse registers something that is about to run in the settings folder of an
+// account. The check and the registration happen under one lock, which is what
+// keeps a removal out of the window between a launch that passed its check and
+// the process it starts: an account that left the list takes no new use.
+func (a *agentAccounts) beginUse(id string, cancel context.CancelFunc) (client.Account, *accountUse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	index := a.indexLocked(id)
+	if index < 0 {
+		return client.Account{}, nil, fmt.Errorf("%w: %s", errAccountNotFound, id)
+	}
+	use := &accountUse{account: id, cancel: cancel, done: make(chan struct{})}
+	if a.uses == nil {
+		a.uses = make(map[string]map[*accountUse]struct{})
+	}
+	if a.uses[id] == nil {
+		a.uses[id] = make(map[*accountUse]struct{})
+	}
+	a.uses[id][use] = struct{}{}
+	return a.state.Accounts[index], use, nil
+}
+
+// endUse reports that one use ended. Calling it twice is safe.
+func (a *agentAccounts) endUse(use *accountUse) {
+	if use == nil {
+		return
+	}
+	a.mu.Lock()
+	if live := a.uses[use.account]; live != nil {
+		delete(live, use)
+		if len(live) == 0 {
+			delete(a.uses, use.account)
+		}
+	}
+	a.mu.Unlock()
+	use.once.Do(func() { close(use.done) })
+}
+
+// stopUses cancels what runs in one account and waits until every use ended or
+// ctx does. No use can arrive while it waits: the account has left the list.
+func (a *agentAccounts) stopUses(ctx context.Context, id string) error {
+	for {
+		a.mu.Lock()
+		live := make([]*accountUse, 0, len(a.uses[id]))
+		for use := range a.uses[id] {
+			live = append(live, use)
+		}
+		a.mu.Unlock()
+		if len(live) == 0 {
+			return nil
+		}
+		for _, use := range live {
+			if use.cancel != nil {
+				use.cancel()
+			}
+		}
+		for _, use := range live {
+			select {
+			case <-use.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+// addTerminal remembers one sign-in terminal of an account, so a removal closes
+// it, and forgets the terminals of that account the manager no longer holds.
+func (a *agentAccounts) addTerminal(id, ptyID string, alive func(string) bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.terminals == nil {
+		a.terminals = make(map[string]map[string]struct{})
+	}
+	if a.terminals[id] == nil {
+		a.terminals[id] = make(map[string]struct{})
+	}
+	for known := range a.terminals[id] {
+		if alive != nil && !alive(known) {
+			delete(a.terminals[id], known)
+		}
+	}
+	a.terminals[id][ptyID] = struct{}{}
+}
+
+// takeTerminals hands out the sign-in terminals of one account and forgets them.
+func (a *agentAccounts) takeTerminals(id string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, 0, len(a.terminals[id]))
+	for ptyID := range a.terminals[id] {
+		out = append(out, ptyID)
+	}
+	delete(a.terminals, id)
+	return out
 }
 
 // indexLocked finds an account; the caller holds the lock.
@@ -540,10 +728,13 @@ func (d *Daemon) handleAccountRename(_ context.Context, params json.RawMessage) 
 	return account, nil
 }
 
-// handleAccountRemove answers account.remove. A first call reports the
-// conversations that still name the account and removes nothing; a call with
-// Confirm removes it, stops what ran in it, and deletes its settings folder only
-// when the caller asked for that.
+// handleAccountRemove answers account.remove. Without Confirm nothing changes at
+// all: the answer names the conversations that still use the account and where
+// its settings folder is, so a shell can ask the person. With Confirm the account
+// leaves the list first, so nothing can start in it any more; then what runs in
+// it stops and is waited for; only then does its settings folder go, and only
+// when the caller asked for that. A folder that can not be deleted leaves the
+// account removed and says where the folder is and why it is still there.
 func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.AccountRemove
 	if err := decodeParams(params, &p); err != nil {
@@ -563,37 +754,82 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 	}
 	folder := store.folder(account.ID)
 	inUse := d.accountSessions(account.ID)
-	if len(inUse) > 0 && !p.Confirm {
+	if !p.Confirm {
 		return client.AccountRemoveResult{Removed: false, ID: account.ID, Sessions: inUse, Folder: folder}, nil
 	}
-	// What runs in the account stops first, so nothing keeps writing into a
-	// conversation whose account is about to be gone. The conversation stays, and
-	// its next message says which account it lost.
-	for _, session := range inUse {
-		if d.agents == nil {
-			continue
-		}
-		if err := d.agents.CloseSession(ctx, session.ID); err != nil {
-			return nil, internalError(err)
-		}
-		d.agents.ForgetSession(session.ID)
-	}
-	folderRemoved := false
+	// A folder that is not the plain folder this daemon made is refused before
+	// anything changed.
 	if p.DeleteFolder {
-		removed, err := d.deleteAccountFolder(account)
-		if err != nil {
+		if err := d.checkAccountFolder(account); err != nil {
 			return nil, err
 		}
-		folderRemoved = removed
 	}
+	// The account leaves the list first: from here on a message, a probe of the
+	// agent options and a sign-in terminal of it are refused, so nothing new
+	// starts in a folder that is about to go away. A write that fails leaves the
+	// list as it was and touches nothing else.
 	if _, err := store.remove(account.ID); err != nil {
 		if errors.Is(err, errAccountNotFound) {
 			return nil, notFound("the account %q is not found", id)
 		}
 		return nil, internalError(err)
 	}
+	// What runs in the account stops, and the conversations stay with a last line
+	// that says what happened to them.
+	for _, session := range inUse {
+		if d.agents != nil {
+			if err := d.agents.CloseSession(ctx, session.ID); err != nil {
+				return nil, internalError(err)
+			}
+			d.agents.ForgetSession(session.ID)
+		}
+		notice := fmt.Sprintf("The account %q was removed, so this conversation stopped. It can not continue: open a new conversation and pick another account, or the default sign-in.", account.Name)
+		if err := (agentStore{d: d}).Notice(session.ID, notice); err != nil {
+			return nil, internalError(err)
+		}
+	}
+	// The probes of the agent options are cancelled and waited for, and the
+	// sign-in terminals are closed, before the folder goes.
+	if err := store.stopUses(ctx, account.ID); err != nil {
+		return nil, internalError(err)
+	}
+	d.closeAccountTerminals(ctx, account.ID)
+	result := client.AccountRemoveResult{Removed: true, ID: account.ID, Sessions: inUse, Folder: folder}
+	if p.DeleteFolder {
+		removed, err := d.deleteAccountFolder(account)
+		result.FolderRemoved = removed
+		if err != nil {
+			result.FolderError = err.Error()
+		}
+	}
 	d.publish(eventAccountChanged, map[string]string{"action": "removed", "id": account.ID, "agent": account.Agent})
-	return client.AccountRemoveResult{Removed: true, ID: account.ID, Folder: folder, FolderRemoved: folderRemoved}, nil
+	return result, nil
+}
+
+// closeAccountTerminals closes the sign-in terminals of one account and waits
+// for their processes, or gives up with ctx.
+func (d *Daemon) closeAccountTerminals(ctx context.Context, id string) {
+	if d.accounts == nil || d.pty == nil {
+		return
+	}
+	for _, ptyID := range d.accounts.takeTerminals(id) {
+		session, ok := d.pty.Session(ptyID)
+		if !ok {
+			// Its client closed the terminal already.
+			continue
+		}
+		_ = d.pty.Close(ptyID)
+		waited := make(chan struct{})
+		go func() {
+			_, _ = session.Wait()
+			close(waited)
+		}()
+		select {
+		case <-waited:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // handleAccountLogin answers account.login: how that account signs in.
@@ -635,6 +871,9 @@ func (d *Daemon) accountLogin(accountID string) (client.AccountLogin, error) {
 	}
 	folder, err := store.ensureFolder(account.ID)
 	if err != nil {
+		if errors.Is(err, errAccountNotFound) {
+			return client.AccountLogin{}, notFound("the account %q is not found", accountID)
+		}
 		return client.AccountLogin{}, internalError(err)
 	}
 	return client.AccountLogin{
@@ -656,33 +895,74 @@ func (d *Daemon) accountSessions(id string) []client.AccountSession {
 	return out
 }
 
-// deleteAccountFolder removes the settings folder of one account and reports
-// whether it was there. Only the exact folder this daemon made is deleted, and a
-// link is refused, so a remove never reaches outside the data directory.
-func (d *Daemon) deleteAccountFolder(account client.Account) (bool, error) {
-	if !validAccountID(account.ID) {
-		return false, internalError(fmt.Errorf("the folder of the account %q is not one this daemon made", account.Name))
+// accountFolderPath reports the settings folder of one account when its path is
+// exactly the one this daemon makes, <DataDir>/accounts/<id>, so a remove can
+// never be pointed at a path of the caller's choosing.
+func (d *Daemon) accountFolderPath(account client.Account) (string, bool) {
+	if d.accounts == nil || !validAccountID(account.ID) {
+		return "", false
 	}
 	folder := d.accounts.folder(account.ID)
 	want := filepath.Join(d.cfg.DataDir, accountsDirName, account.ID)
 	if filepath.Clean(folder) != filepath.Clean(want) {
-		return false, internalError(fmt.Errorf("the folder of the account %q is not one this daemon made", account.Name))
+		return "", false
+	}
+	return folder, true
+}
+
+// folderContentProblem says why the entry named by the path of an account folder
+// is not something this daemon may delete, or an empty string when it may.
+func folderContentProblem(name string, info os.FileInfo) string {
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		return fmt.Sprintf("the settings folder of the account %q is a link; remove it by hand", name)
+	case !info.IsDir():
+		return fmt.Sprintf("the settings folder of the account %q is not a directory; remove it by hand", name)
+	}
+	return ""
+}
+
+// checkAccountFolder refuses, before a remove changed anything, a settings folder
+// that this daemon can not delete: a link, a file or a path it did not make.
+func (d *Daemon) checkAccountFolder(account client.Account) error {
+	folder, ok := d.accountFolderPath(account)
+	if !ok {
+		return invalidParams("the settings folder of the account %q is not one this daemon made", account.Name)
+	}
+	info, err := os.Lstat(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return invalidParams("the settings folder of the account %q can not be read: %v", account.Name, err)
+	}
+	if problem := folderContentProblem(account.Name, info); problem != "" {
+		return invalidParams("%s", problem)
+	}
+	return nil
+}
+
+// deleteAccountFolder removes the settings folder of one account and reports
+// whether it was there. Only the exact folder this daemon made is deleted, and a
+// link is refused, so a remove never reaches outside the data directory. The
+// error says where the folder still is and why, and leaves the account removed.
+func (d *Daemon) deleteAccountFolder(account client.Account) (bool, error) {
+	folder, ok := d.accountFolderPath(account)
+	if !ok {
+		return false, fmt.Errorf("the settings folder of the account %q is not one this daemon made", account.Name)
 	}
 	info, err := os.Lstat(folder)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, internalError(err)
+		return false, fmt.Errorf("the settings folder of the account %q is still at %s and can not be read: %w", account.Name, folder, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return false, invalidParams("the settings folder of the account %q is a link; remove it by hand", account.Name)
-	}
-	if !info.IsDir() {
-		return false, invalidParams("the settings folder of the account %q is not a directory; remove it by hand", account.Name)
+	if problem := folderContentProblem(account.Name, info); problem != "" {
+		return false, errors.New(problem)
 	}
 	if err := os.RemoveAll(folder); err != nil {
-		return false, internalError(err)
+		return false, fmt.Errorf("the settings folder of the account %q is still at %s and could not be removed: %w", account.Name, folder, err)
 	}
 	return true, nil
 }
@@ -783,7 +1063,148 @@ func (d *Daemon) accountEnv(agent, accountID string) (map[string]string, error) 
 		// The path stays out of the message: a paired device reads this state too.
 		return nil, fmt.Errorf("the settings folder of the account %q is gone; sign the account in again or open a new conversation with another account", account.Name)
 	}
-	return map[string]string{isolation.ConfigEnv: folder}, nil
+	env := map[string]string{isolation.ConfigEnv: folder}
+	for _, extra := range isolation.ExtraDirs {
+		if isProtectedEnvKey(extra.Env) || hasEnvKey(env, extra.Env) {
+			return nil, fmt.Errorf("the settings variable %s of the account %q is one this daemon refuses to set", extra.Env, account.Name)
+		}
+		dir := filepath.Join(folder, extra.Folder)
+		if err := os.MkdirAll(dir, accountDirMode); err != nil {
+			return nil, fmt.Errorf("the settings folder of the account %q can not be used: %w", account.Name, err)
+		}
+		_ = os.Chmod(dir, accountDirMode)
+		env[extra.Env] = dir
+	}
+	return env, nil
+}
+
+// accountUnsetEnv lists the variables that would put a credential of the host in
+// the place of the sign-in of an account. Only a launch that points an agent at
+// the settings folder of an account removes anything: a conversation without an
+// account keeps the environment it always had.
+func (d *Daemon) accountUnsetEnv(agent string, env map[string]string) []string {
+	if d.accounts == nil {
+		return nil
+	}
+	isolation, supported := d.accounts.isolation(agent)
+	if !supported || !hasEnvKey(env, isolation.ConfigEnv) || len(isolation.CredentialEnvs) == 0 {
+		return nil
+	}
+	return append([]string(nil), isolation.CredentialEnvs...)
+}
+
+// agentProcessEnv adjusts the environment of one agent process: the WorkBee
+// settings of the daemon, and the variables that would stand in for the sign-in
+// of an account when this launch points the agent at the settings folder of one.
+func (d *Daemon) agentProcessEnv(profile acp.AgentProfile) acp.ProcessEnv {
+	adjusted := d.workbeeProcessEnv(profile)
+	if extra := d.accountUnsetEnv(profile.ProviderID, profile.Env); len(extra) > 0 {
+		adjusted.Unset = append(append([]string(nil), adjusted.Unset...), extra...)
+	}
+	return adjusted
+}
+
+// sameEnvKey reports whether two variable names are the same one. Windows does
+// not tell a variable from the same name written differently; every other
+// system does.
+func sameEnvKey(left, right string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(strings.TrimSpace(left), strings.TrimSpace(right))
+	}
+	return strings.TrimSpace(left) == strings.TrimSpace(right)
+}
+
+// dropEnvKeys removes the named variables from an environment prepared for a
+// process, which is how a sign-in terminal of an account does not inherit a
+// credential of the host.
+func dropEnvKeys(env []string, keys []string) []string {
+	if len(keys) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		drop := false
+		for _, key := range keys {
+			if sameEnvKey(name, key) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// useAccount registers that something is about to run in the settings folder of
+// one account, and reports a context that a removal cancels and a release to
+// call once the thing is known to the daemon. An empty account is the implicit
+// default one and registers nothing.
+func (d *Daemon) useAccount(accountID string, parent context.Context) (context.Context, func(), error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" || d.accounts == nil {
+		return parent, func() {}, nil
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	_, use, err := d.accounts.beginUse(accountID, cancel)
+	if err != nil {
+		cancel()
+		if errors.Is(err, errAccountNotFound) {
+			return nil, nil, fmt.Errorf("the account %s is gone; open a new conversation with another account", accountID)
+		}
+		return nil, nil, err
+	}
+	return ctx, func() {
+		d.accounts.endUse(use)
+		cancel()
+	}, nil
+}
+
+// sessionAgentFor settles which agent a request about an account runs on. An
+// account belongs to one agent, so a request that names no agent takes the agent
+// of its account instead of the default one, which can change later; naming a
+// different agent is refused. A request without an account is left as it is.
+func (d *Daemon) sessionAgentFor(agent, accountID string) (string, error) {
+	agent, accountID = strings.TrimSpace(agent), strings.TrimSpace(accountID)
+	if accountID == "" {
+		return agent, nil
+	}
+	store, err := d.accountsOrErr()
+	if err != nil {
+		return "", err
+	}
+	account, ok := store.find(accountID)
+	if !ok {
+		return "", invalidParams("the account %q is not found", accountID)
+	}
+	if agent == "" {
+		return account.Agent, nil
+	}
+	if agent != account.Agent {
+		return "", invalidParams("the account %q belongs to another coding agent", account.Name)
+	}
+	return agent, nil
+}
+
+// maskAccountPath hides the data directory and the settings folders of the
+// accounts in a text a paired device reads. An agent that quotes its own settings
+// path in an error must not tell a phone where the folders of the accounts are.
+func (d *Daemon) maskAccountPath(text string) string {
+	if text == "" || d.cfg.DataDir == "" {
+		return text
+	}
+	root := filepath.Join(d.cfg.DataDir, accountsDirName)
+	for _, variant := range []string{root, filepath.ToSlash(root)} {
+		if variant != "" {
+			text = strings.ReplaceAll(text, variant, "[accounts]")
+		}
+	}
+	return text
 }
 
 // applyAccountEnv adds the account of a session to what its agent is started
@@ -810,23 +1231,32 @@ func (d *Daemon) applyAccountEnv(launch *agentsession.Launch, stored agentsessio
 
 // accountPTYStart replaces what a caller asked a terminal to run with the sign-in
 // of one account. The daemon decides the command, the folder and the
-// environment, so a shell never hands an agent a folder of its own choosing.
-func (d *Daemon) accountPTYStart(p *client.PTYStart) error {
+// environment, so a shell never hands an agent a folder of its own choosing. It
+// also reports the variables the terminal must not inherit from the host, and
+// holds the account from the check until the terminal is known to the daemon:
+// the caller releases that hold with the function it returns.
+func (d *Daemon) accountPTYStart(p *client.PTYStart) ([]string, func(), error) {
 	accountID := strings.TrimSpace(p.AccountID)
 	if accountID == "" {
-		return nil
+		return nil, func() {}, nil
 	}
 	login, err := d.accountLogin(accountID)
 	if err != nil {
-		return err
+		return nil, nil, err
+	}
+	_, release, err := d.useAccount(login.AccountID, context.Background())
+	if err != nil {
+		return nil, nil, refused(err)
 	}
 	env, err := d.accountEnv(login.Agent, login.AccountID)
 	if err != nil {
-		return err
+		release()
+		return nil, nil, refused(err)
 	}
 	for key := range p.Env {
 		if isProtectedEnvKey(key) || hasEnvKey(env, key) {
-			return invalidParams("%q is set by the daemon for the sign-in of an account", key)
+			release()
+			return nil, nil, invalidParams("%q is set by the daemon for the sign-in of an account", key)
 		}
 	}
 	merged := make(map[string]string, len(p.Env)+len(env))
@@ -840,5 +1270,22 @@ func (d *Daemon) accountPTYStart(p *client.PTYStart) error {
 	p.Args = append([]string(nil), login.Args...)
 	p.Dir = login.Folder
 	p.Env = merged
-	return nil
+	return d.accountUnsetEnv(login.Agent, env), release, nil
+}
+
+// noteAccountTerminal remembers one sign-in terminal of an account, so a removal
+// of that account closes it before the settings folder goes away.
+func (d *Daemon) noteAccountTerminal(accountID, ptyID string) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" || ptyID == "" || d.accounts == nil {
+		return
+	}
+	alive := func(id string) bool {
+		if d.pty == nil {
+			return false
+		}
+		_, ok := d.pty.Session(id)
+		return ok
+	}
+	d.accounts.addTerminal(accountID, ptyID, alive)
 }

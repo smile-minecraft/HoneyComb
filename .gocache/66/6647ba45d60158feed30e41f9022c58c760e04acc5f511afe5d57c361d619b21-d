@@ -1,0 +1,16 @@
+./auth.go
+./device_store.go
+./identity.go
+./listen.go
+./probe_windows.go
+./readmodels.go
+./server.go
+./auth_test.go
+./boot_test.go
+./eventlog_test.go
+./listen_ownership_test.go
+./listen_test.go
+./pairing_access_test.go
+./readmodels_test.go
+./server_test.go
+./wire_test.go

@@ -1,0 +1,9 @@
+./audit.go
+./discovery.go
+./host.go
+./manifest.go
+./permissions.go
+./registry.go
+./runtime_process.go
+./runtime_sobek.go
+./ui.go

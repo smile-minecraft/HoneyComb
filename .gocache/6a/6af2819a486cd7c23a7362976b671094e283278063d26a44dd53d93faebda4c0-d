@@ -1,0 +1,14 @@
+./colors.go
+./jsonc.go
+./parser.go
+./presets.go
+./presets_extra.go
+./registry.go
+./scanner.go
+./types.go
+./colors_test.go
+./jsonc_test.go
+./parser_test.go
+./presets_test.go
+./registry_test.go
+./scanner_test.go

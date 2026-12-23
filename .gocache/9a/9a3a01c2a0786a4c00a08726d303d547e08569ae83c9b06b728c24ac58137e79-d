@@ -1,0 +1,8 @@
+./capabilities.go
+./client.go
+./handoff.go
+./normalize.go
+./options.go
+./proc_windows.go
+./registry.go
+./temp.go

@@ -1,0 +1,12 @@
+./colors.go
+./compile.go
+./css.go
+./dom.go
+./geom.go
+./image.go
+./marker.go
+./render.go
+./stroke.go
+./style.go
+./svg.go
+./text.go

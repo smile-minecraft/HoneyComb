@@ -367,11 +367,15 @@ func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) 
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	p.Agent = strings.TrimSpace(p.Agent)
+	p.Account = strings.TrimSpace(p.Account)
+	agent, err := d.sessionAgentFor(p.Agent, p.Account)
+	if err != nil {
+		return nil, err
+	}
+	p.Agent = agent
 	if err := d.checkSessionAgent(p.Agent); err != nil {
 		return nil, err
 	}
-	p.Account = strings.TrimSpace(p.Account)
 	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
 		return nil, err
 	}
@@ -739,9 +743,11 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	if err := d.accountPTYStart(&p); err != nil {
+	unset, endAccountUse, err := d.accountPTYStart(&p)
+	if err != nil {
 		return nil, err
 	}
+	defer endAccountUse()
 	command := strings.TrimSpace(p.Command)
 	if command == "" {
 		command = defaultShell()
@@ -753,7 +759,7 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 			return nil, invalidParams("dir %q is not a directory", dir)
 		}
 	}
-	env := append(os.Environ(), "TERM=xterm-256color")
+	env := dropEnvKeys(append(os.Environ(), "TERM=xterm-256color"), unset)
 	for key, value := range p.Env {
 		if strings.ContainsAny(key, "=\x00") {
 			return nil, invalidParams("env key %q is invalid", key)
@@ -766,6 +772,7 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	if err != nil {
 		return nil, internalError(err)
 	}
+	d.noteAccountTerminal(p.AccountID, session.ID())
 	cols, rows := p.Cols, p.Rows
 	if cols == 0 {
 		cols = 80

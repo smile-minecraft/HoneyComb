@@ -1,0 +1,16 @@
+./blur.go
+./canvas.go
+./clipmask.go
+./clipmask_linear.go
+./corner.go
+./damage.go
+./effect.go
+./image.go
+./image_scale.go
+./instances.go
+./layer.go
+./pixels_unix.go
+./raster.go
+./team.go
+./transform.go
+./transform_rect.go

@@ -1,0 +1,6 @@
+./error.go
+./expression.go
+./lexer.go
+./parser.go
+./scope.go
+./statement.go

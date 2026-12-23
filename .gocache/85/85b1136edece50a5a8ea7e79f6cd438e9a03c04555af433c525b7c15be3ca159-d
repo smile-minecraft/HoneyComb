@@ -1,0 +1,7 @@
+./auth.go
+./client.go
+./endpoint.go
+./remote.go
+./auth_test.go
+./client_test.go
+./endpoint_test.go

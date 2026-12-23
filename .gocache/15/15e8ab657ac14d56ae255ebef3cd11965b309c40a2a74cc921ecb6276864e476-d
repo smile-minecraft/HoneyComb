@@ -1,0 +1,4 @@
+./events.go
+./migrations.go
+./registry.go
+./store.go

@@ -1,0 +1,4 @@
+./auth.go
+./client.go
+./endpoint.go
+./remote.go

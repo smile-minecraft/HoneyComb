@@ -1,0 +1,9 @@
+./evalbridge.go
+./jsonl.go
+./telemetry.go
+./transcripts.go
+./evalbridge_test.go
+./helpers_test.go
+./jsonl_test.go
+./telemetry_test.go
+./transcripts_test.go

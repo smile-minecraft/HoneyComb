@@ -1,0 +1,3 @@
+./manager.go
+./osc.go
+./pty_unix.go

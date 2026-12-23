@@ -1,0 +1,10 @@
+./atlas.go
+./damage.go
+./effect.go
+./fold.go
+./kept.go
+./oklab.go
+./own.go
+./scene.go
+./surface.go
+./transform.go

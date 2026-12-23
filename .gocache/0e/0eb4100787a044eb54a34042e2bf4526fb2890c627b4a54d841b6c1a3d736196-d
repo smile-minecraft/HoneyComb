@@ -1,0 +1,8 @@
+./conversation.go
+./draw.go
+./geometry.go
+./hexmap.go
+./kanban.go
+./lens.go
+./stage.go
+./tokens.go

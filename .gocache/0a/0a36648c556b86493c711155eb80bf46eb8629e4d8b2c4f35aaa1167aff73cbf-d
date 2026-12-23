@@ -1,0 +1,17 @@
+./conversation.go
+./draw.go
+./geometry.go
+./hexmap.go
+./kanban.go
+./lens.go
+./stage.go
+./tokens.go
+./conversation_artifact_test.go
+./conversation_test.go
+./geometry_test.go
+./helpers_test.go
+./hexmap_test.go
+./kanban_expand_test.go
+./kanban_test.go
+./lens_test.go
+./stage_test.go

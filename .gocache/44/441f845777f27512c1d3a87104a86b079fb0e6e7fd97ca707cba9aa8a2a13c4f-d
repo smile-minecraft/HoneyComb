@@ -1,0 +1,9 @@
+./doctor.go
+./main.go
+./run.go
+./serve.go
+./dataroot_test.go
+./doctor_test.go
+./main_test.go
+./run_test.go
+./serve_test.go

@@ -1,0 +1,16 @@
+./config.go
+./doc.go
+./firewall.go
+./pool.go
+./skills.go
+./ui_tools.go
+./virtual_mcp.go
+./builtin_skills_test.go
+./config_test.go
+./firewall_test.go
+./helpers_test.go
+./pool_test.go
+./skills_test.go
+./ui_tools_guard_test.go
+./ui_tools_test.go
+./virtual_mcp_test.go

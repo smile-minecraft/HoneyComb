@@ -89,7 +89,12 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	if p.Agent = strings.TrimSpace(p.Agent); p.Agent == "" {
+	p.Account = strings.TrimSpace(p.Account)
+	agent, err := d.sessionAgentFor(p.Agent, p.Account)
+	if err != nil {
+		return nil, err
+	}
+	if p.Agent = agent; p.Agent == "" {
 		return nil, invalidParams("agent is required")
 	}
 	if d.agents == nil {
@@ -98,7 +103,6 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	if err := d.checkSessionAgent(p.Agent); err != nil {
 		return nil, err
 	}
-	p.Account = strings.TrimSpace(p.Account)
 	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
 		return nil, err
 	}
@@ -117,7 +121,15 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 			return known, nil
 		}
 	}
-	found, err := d.agents.Probe(ctx, question)
+	// A probe runs the agent in the settings folder of the account, so it counts
+	// as running there: a removal of the account cancels it and waits for it
+	// before the folder goes away.
+	probeCtx, endProbe, err := d.useAccount(p.Account, ctx)
+	if err != nil {
+		return nil, refused(err)
+	}
+	defer endProbe()
+	found, err := d.agents.Probe(probeCtx, question)
 	if err != nil {
 		return nil, refused(err)
 	}

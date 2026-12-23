@@ -269,8 +269,10 @@ func refused(err error) error {
 
 var agentOK = map[string]bool{"ok": true}
 
-// handleSessionState answers session.state.
-func (d *Daemon) handleSessionState(_ context.Context, params json.RawMessage) (any, error) {
+// handleSessionState answers session.state. An error of an agent may quote the
+// settings path it was started with, so a paired device reads it with the
+// accounts folder of the data directory masked out.
+func (d *Daemon) handleSessionState(ctx context.Context, params json.RawMessage) (any, error) {
 	p, agents, err := d.agentCall(params)
 	if err != nil {
 		return nil, err
@@ -278,6 +280,9 @@ func (d *Daemon) handleSessionState(_ context.Context, params json.RawMessage) (
 	state, err := agents.State(p.SessionID)
 	if err != nil {
 		return nil, agentError(err)
+	}
+	if identity, ok := gateway.IdentityFromContext(ctx); ok && identity.Kind() == gateway.IdentityKindDevice {
+		state.Error = d.maskAccountPath(state.Error)
 	}
 	return state, nil
 }

@@ -1,0 +1,9 @@
+./bsdiff.go
+./changelog.go
+./delta.go
+./desktop.go
+./files.go
+./github.go
+./suffix.go
+./uninstall_other.go
+./update.go

@@ -1,0 +1,4 @@
+./client.go
+./plugin.go
+./types.go
+./magpie_test.go

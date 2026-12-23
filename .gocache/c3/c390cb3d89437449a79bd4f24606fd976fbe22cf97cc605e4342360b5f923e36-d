@@ -1,0 +1,3 @@
+./client.go
+./plugin.go
+./types.go

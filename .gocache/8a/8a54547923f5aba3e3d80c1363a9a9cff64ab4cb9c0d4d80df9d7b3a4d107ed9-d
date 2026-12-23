@@ -1,0 +1,4 @@
+./assets.go
+./tray.go
+./assets_test.go
+./tray_test.go
