@@ -131,6 +131,9 @@ func SyncBase(ctx context.Context, req SyncBaseRequest) (*SyncBaseResult, error)
 		result.BaseBranch = req.BaseBranch
 		return finishSyncBase(ctx, git, dir, req, result)
 	case SyncActionMerge:
+		if violations := validateBaseBranchName(req.BaseBranch); len(violations) > 0 {
+			return nil, &GuardError{Violations: violations}
+		}
 		base, baseErr := ResolveBaseBranch(ctx, git, dir, req.Remote, req.BaseBranch)
 		if baseErr != nil {
 			return nil, baseErr
@@ -349,7 +352,14 @@ func finishSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBase
 	if err != nil {
 		return nil, err
 	}
-	unlisted := unlistedWorkingChanges(working, resolvedSet)
+	// Only the staged conflict resolutions are part of the merge commit, so
+	// every other dirty path is reported as left out, including a path the
+	// caller listed in resolvedFiles that never conflicted.
+	staged := make(map[string]struct{}, len(accepted))
+	for _, path := range accepted {
+		staged[path] = struct{}{}
+	}
+	unlisted := unlistedWorkingChanges(working, staged)
 	commitArgs := append(append([]string(nil), identityArgs...), "commit", "--no-edit", "--no-verify")
 	if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
 		return nil, fmt.Errorf("worktree: finish merge commit: %w", err)
@@ -403,8 +413,9 @@ func partitionConflictPaths(scopes, paths []string) (inScope, outOfScope []strin
 }
 
 // unlistedWorkingChanges lists the worktree changes that stay out of a merge
-// commit: untracked files and edits that were never staged. Merge content sits
-// in the index with a clean worktree column, so it is not listed.
+// commit: untracked files and edits that were never staged, except for the
+// paths that were staged as conflict resolutions. Merge content sits in the
+// index with a clean worktree column, so it is not listed.
 func unlistedWorkingChanges(changes []FileChange, resolved map[string]struct{}) []string {
 	var paths []string
 	for _, change := range changes {

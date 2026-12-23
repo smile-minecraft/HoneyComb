@@ -223,7 +223,7 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 		State:      "open",
 	}}
 	req.Client = client
-	req.Draft = true
+	req.Draft = false
 
 	result, err := PublishPR(context.Background(), req)
 	if err != nil {
@@ -258,6 +258,47 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 	}
 	if result.PR == nil || result.PR.Draft {
 		t.Errorf("result.PR = %+v, want a ready pull request", result.PR)
+	}
+}
+
+func TestPublishPRKeepsExistingDraftWhenDraftIsRequested(t *testing.T) {
+	repo, req := newGuardRepo(t)
+	client := &fakePRClient{existing: &PR{
+		ID:         "pr-7",
+		Number:     7,
+		URL:        "https://example.test/pr/7",
+		Branch:     publishRequestBranch,
+		BaseBranch: "main",
+		Title:      "Draft warm pool",
+		Body:       "Old draft body.",
+		Draft:      true,
+		State:      "open",
+	}}
+	req.Client = client
+	req.Draft = true
+
+	result, err := PublishPR(context.Background(), req)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if result.Action != ActionUpdated {
+		t.Errorf("action = %q, want %q for a draft request on an existing draft", result.Action, ActionUpdated)
+	}
+	if got := repo.remoteRef(t, "refs/heads/"+publishRequestBranch); got != result.CommitSHA {
+		t.Errorf("remote ref = %q, want %s", got, result.CommitSHA)
+	}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "update:pr-7"}
+	if calls := client.snapshot(); !reflect.DeepEqual(calls, wantCalls) {
+		t.Errorf("client calls = %v, want %v so the draft is never marked ready", calls, wantCalls)
+	}
+	if len(client.marked) != 0 {
+		t.Errorf("marked ready = %v, want none while a draft is requested", client.marked)
+	}
+	if len(client.updated) != 1 || !client.updated[0].Draft {
+		t.Errorf("updated specs = %+v, want one draft update", client.updated)
+	}
+	if result.PR == nil || !result.PR.Draft {
+		t.Errorf("result.PR = %+v, want the pull request to stay a draft", result.PR)
 	}
 }
 

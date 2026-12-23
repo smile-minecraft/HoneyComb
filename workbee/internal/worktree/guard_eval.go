@@ -45,15 +45,23 @@ func evaluateRequest(ctx context.Context, req PublishRequest, publish bool, prob
 	}
 	branch := strings.TrimSpace(req.HeadBranch)
 	base := strings.TrimSpace(req.BaseBranch)
+	report.Violations = append(report.Violations, validateBaseBranchName(base)...)
 	defaultBranch, defaultErr := "", error(nil)
 	if dir != "" {
-		defaultBranch, defaultErr = probe.remoteDefaultBranch()
-	}
-	if base == "" && dir != "" {
-		if defaultErr != nil {
-			report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: defaultErr.Error()})
+		if base == "" {
+			defaultBranch, defaultErr = probe.remoteDefaultBranch()
+			if defaultErr != nil {
+				report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: defaultErr.Error()})
+			} else {
+				base = defaultBranch
+			}
+		} else if known, ok := probe.knownRemoteDefaultBranch(); ok {
+			// A caller that names the base branch already knows where the pull
+			// request goes, so the remote is not queried for its default. The
+			// local tracking HEAD still guards a differently named default.
+			defaultBranch = known
 		} else {
-			base = defaultBranch
+			defaultErr = probe.missingRemoteDefaultReason()
 		}
 	}
 
@@ -159,9 +167,29 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	}
 	report.Working = working
 	report.Ahead = ahead
+	checker := newArtifactChecker(ctx, git, dir, req.MaxNewFileBytes, req.MaxNewFiles)
 	explicit := make([]FileChange, 0, len(req.Files))
-	for _, path := range normalizePaths(req.Files) {
-		explicit = append(explicit, FileChange{Path: path, Status: "??", New: false})
+	for _, raw := range req.Files {
+		requested, reason := cleanRequestedPath(raw)
+		if reason != "" {
+			report.Violations = append(report.Violations, GuardViolation{
+				Code:    CodeInvalidPath,
+				Field:   FieldFiles,
+				Path:    raw,
+				Message: reason,
+			})
+			continue
+		}
+		// The status scan stays authoritative, but a listed path that the scan
+		// does not report still has a real state: a path HEAD already tracks is
+		// a modification, anything else is a new file that must pass the
+		// artifact checks instead of being waved through.
+		newFile := !checker.pathTracked(requested)
+		status := "M"
+		if newFile {
+			status = "??"
+		}
+		explicit = append(explicit, FileChange{Path: requested, Status: status, New: newFile})
 	}
 	changes := mergeChanges(working, ahead, explicit)
 	report.Changes = changes
@@ -182,7 +210,6 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	}
 	allowed, allowViolations := resolveAllowFiles(req.AllowFiles, scopes)
 	report.Violations = append(report.Violations, allowViolations...)
-	checker := newArtifactChecker(ctx, git, dir, req.MaxNewFileBytes, req.MaxNewFiles)
 	applied := make([]AllowedFile, 0, len(allowed))
 	appliedSeen := map[string]struct{}{}
 	for _, change := range changes {

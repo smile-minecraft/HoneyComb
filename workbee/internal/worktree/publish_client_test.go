@@ -68,6 +68,13 @@ func TestCommitIdentityIsCheckedBeforeAnyCommit(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "identity") {
 			t.Fatalf("SyncBase error = %v, want a missing identity error", err)
 		}
+		// The message must name a next step the model can actually take: git
+		// configuration belongs to the user, not to the worker.
+		for _, want := range []string{"user.name", "user.email", "ask the user"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("SyncBase error = %v, want it to tell the model to ask the user to set %s", err, want)
+			}
+		}
 		if after := repo.head(t, repo.work); after != head {
 			t.Errorf("HEAD moved from %s to %s without an identity", head, after)
 		}
@@ -106,8 +113,10 @@ func TestCommitIdentityIsCheckedBeforeAnyCommit(t *testing.T) {
 
 func TestBaseBranchResolutionFailsClosed(t *testing.T) {
 	repo, req := newGuardRepo(t)
-	// The remote default branch cannot be read from here.
+	// The remote default branch cannot be read from here: the remote is
+	// unreachable and the local tracking HEAD is gone.
 	mustGit(t, repo.git, repo.work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
+	mustGit(t, repo.git, repo.work, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
 
 	req.BaseBranch = ""
 	client := &fakePRClient{}

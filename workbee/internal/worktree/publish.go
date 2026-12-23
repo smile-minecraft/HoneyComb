@@ -10,8 +10,6 @@ import (
 const (
 	// defaultRemote is the git remote PublishPR pushes to when none is given.
 	defaultRemote = "origin"
-	// defaultBaseBranch is the pull request base branch when none is given.
-	defaultBaseBranch = "main"
 )
 
 // Publish actions reported in PublishResult.Action.
@@ -93,8 +91,8 @@ type PublishRequest struct {
 	WorktreePath string
 	// Remote is the git remote to push to. It defaults to origin.
 	Remote string
-	// BaseBranch is the branch the pull request targets. It defaults to main and
-	// never receives the push.
+	// BaseBranch is the branch the pull request targets. It defaults to the
+	// remote default branch and never receives the push.
 	BaseBranch string
 	// HeadBranch is the branch that is pushed and proposed. It must never be a
 	// protected branch.
@@ -106,7 +104,9 @@ type PublishRequest struct {
 	// PRTitle and PRBody describe the pull request.
 	PRTitle string
 	PRBody  string
-	// Draft requests a draft pull request when a new one is created.
+	// Draft requests a draft pull request. An existing draft pull request is
+	// refreshed and stays a draft; only Draft being false turns a draft into a
+	// ready pull request.
 	Draft bool
 	// Preview runs every guardrail and reports the files and violations
 	// without staging, committing, pushing or opening a pull request.
@@ -123,6 +123,8 @@ type PublishRequest struct {
 	AuthorName  string
 	AuthorEmail string
 	// Files lists extra changed paths. The worktree status is always scanned.
+	// Each path must be relative to the repository root; absolute paths and
+	// paths that climb out with ".." are rejected.
 	Files []string
 	// Client performs the pull request calls.
 	Client PRClient
@@ -210,7 +212,7 @@ func (req PublishRequest) changedFiles(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mergePaths(paths, normalizePaths(req.Files)), nil
+	return mergePaths(paths, cleanRequestedPaths(req.Files)), nil
 }
 
 // PublishPR guards, commits, pushes and publishes one change. Every guardrail
@@ -265,7 +267,7 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	var staged []string
 	commitSHA := ""
 	if len(working) > 0 {
-		stagePaths := mergePaths(changePaths(working), normalizePaths(req.Files))
+		stagePaths := mergePaths(changePaths(working), cleanRequestedPaths(req.Files))
 		staged, err = stageChanges(ctx, git, dir, stagePaths)
 		if err != nil {
 			return nil, err
@@ -280,7 +282,7 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	} else if len(ahead) == 0 && len(req.Files) > 0 {
 		// The caller explicitly listed paths that the status scan does not
 		// report, so they still need to be staged and committed.
-		staged, err = stageChanges(ctx, git, dir, normalizePaths(req.Files))
+		staged, err = stageChanges(ctx, git, dir, cleanRequestedPaths(req.Files))
 		if err != nil {
 			return nil, err
 		}
@@ -377,7 +379,9 @@ func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string
 	if _, err := git.Run(ctx, dir, args...); err != nil {
 		return nil, fmt.Errorf("worktree: stage changes: %w", err)
 	}
-	res, err := git.Run(ctx, dir, "diff", "--cached", "--name-only", "-z")
+	// --no-renames keeps a staged rename from hiding the removal of the old
+	// path, so the staged list can be compared with the approved paths.
+	res, err := git.Run(ctx, dir, "diff", "--cached", "--no-renames", "--name-only", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: inspect staged changes: %w", err)
 	}
@@ -432,7 +436,7 @@ func commitIdentityArgs(ctx context.Context, git GitRunner, dir string, req Publ
 		email = gitConfigValue(ctx, git, dir, "user.email")
 	}
 	if name == "" || email == "" {
-		return nil, errors.New("worktree: commit identity is required (configure user.name and user.email, or set AuthorName and AuthorEmail)")
+		return nil, errors.New("worktree: the commit identity is missing because git user.name and user.email are not configured; ask the user to set them with git config --global user.name \"Your Name\" and git config --global user.email \"you@example.com\", then retry")
 	}
 	if strings.ContainsAny(name, "\n\r") || strings.ContainsAny(email, "\n\r") {
 		return nil, errors.New("worktree: commit identity must be a single line")
@@ -463,8 +467,9 @@ func headCommit(ctx context.Context, git GitRunner, dir string) (string, error) 
 	return commit, nil
 }
 
-// upsertPullRequest creates a pull request, or turns an existing draft into a
-// ready pull request and refreshes its content.
+// upsertPullRequest creates a pull request or refreshes the existing one. An
+// existing draft pull request becomes ready only when req.Draft is false, so a
+// draft request keeps its draft state instead of silently publishing it.
 func upsertPullRequest(ctx context.Context, client PRClient, req PublishRequest) (*PR, string, error) {
 	spec := PRSpec{
 		Branch:     req.HeadBranch,
@@ -484,7 +489,7 @@ func upsertPullRequest(ctx context.Context, client PRClient, req PublishRequest)
 		}
 		return created, ActionCreated, nil
 	}
-	if existing.Draft {
+	if existing.Draft && !req.Draft {
 		ready, markErr := client.MarkReady(ctx, existing.ID)
 		if markErr != nil {
 			return nil, "", fmt.Errorf("worktree: mark pull request %s ready: %w", existing.ID, markErr)

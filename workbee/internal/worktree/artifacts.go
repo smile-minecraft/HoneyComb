@@ -206,6 +206,22 @@ func containsName(names []string, candidate string) bool {
 	return false
 }
 
+// pathTracked reports whether HEAD already tracks exactly relPath. A path that
+// a caller listed explicitly but the status scan does not report is a
+// modification when HEAD tracks it and a new file otherwise.
+func (c *artifactChecker) pathTracked(relPath string) bool {
+	res, err := c.git.Run(c.ctx, c.dir, "--literal-pathspecs", "ls-tree", "--name-only", "-z", "HEAD", "--", relPath)
+	if err != nil {
+		return false
+	}
+	for _, path := range parseZList(res.Stdout) {
+		if path == relPath {
+			return true
+		}
+	}
+	return false
+}
+
 // directoryTracked reports whether HEAD tracks any file below relDir. It is
 // only consulted for generic build directory names.
 func (c *artifactChecker) directoryTracked(relDir string) bool {

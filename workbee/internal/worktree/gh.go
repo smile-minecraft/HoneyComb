@@ -51,7 +51,7 @@ type GhCommandError struct {
 func (e *GhCommandError) Error() string {
 	command := "gh " + strings.Join(e.Args, " ")
 	if e.cause != nil {
-		return fmt.Sprintf("%s (in %s): %v", command, e.Dir, e.cause)
+		return fmt.Sprintf("%s (in %s): %v", redactSecrets(command), e.Dir, e.cause)
 	}
 	detail := strings.TrimSpace(e.Result.Stderr)
 	if detail == "" {
@@ -60,7 +60,7 @@ func (e *GhCommandError) Error() string {
 	if detail == "" {
 		detail = "exit status " + strconv.Itoa(e.Result.ExitCode)
 	}
-	return fmt.Sprintf("%s (in %s): exit %d: %s", command, e.Dir, e.Result.ExitCode, detail)
+	return fmt.Sprintf("%s (in %s): exit %d: %s", redactSecrets(command), e.Dir, e.Result.ExitCode, redactSecrets(detail))
 }
 
 // Unwrap exposes the underlying execution error, if any.
@@ -276,10 +276,12 @@ func (c GhCLIClient) Preflight(ctx context.Context) error {
 		if errors.Is(err, ErrGhNotInstalled) {
 			return err
 		}
-		if strings.Contains(strings.ToLower(err.Error()), "not logged") || strings.Contains(strings.ToLower(err.Error()), "authentication") {
+		if ghReportsMissingLogin(err) {
 			return ErrGhNotLoggedIn
 		}
-		return fmt.Errorf("%w: %v", ErrGhNotLoggedIn, err)
+		// A proxy, DNS or TLS failure is not a missing login: report what gh
+		// actually said, with credentials masked.
+		return fmt.Errorf("workbee: gh auth status failed: %s", redactSecrets(err.Error()))
 	}
 	remote := strings.TrimSpace(c.Remote)
 	if remote == "" {
@@ -292,7 +294,9 @@ func (c GhCLIClient) Preflight(ctx context.Context) error {
 	}
 	remoteURL := strings.TrimSpace(res.Stdout)
 	if !isGitHubRemoteURL(remoteURL) {
-		return fmt.Errorf("%w: remote %q points to %q; configure a github.com remote", ErrNotGitHubRemote, remote, remoteURL)
+		// Only the remote name and its host are reported: a remote URL may
+		// carry a token in its userinfo, which must never reach the output.
+		return fmt.Errorf("%w: remote %q points at host %q; configure a github.com remote with git remote set-url %s <github-url>", ErrNotGitHubRemote, remote, remoteHost(remoteURL), remote)
 	}
 	return nil
 }
@@ -304,13 +308,25 @@ func (c GhCLIClient) run(ctx context.Context, stdin string, args ...string) (str
 		if errors.Is(err, ErrGhNotInstalled) {
 			return "", err
 		}
-		lower := strings.ToLower(err.Error())
-		if strings.Contains(lower, "not logged in") || strings.Contains(lower, "gh auth login") || strings.Contains(lower, "authentication") {
-			return "", fmt.Errorf("%w: %v", ErrGhNotLoggedIn, err)
+		if ghReportsMissingLogin(err) || strings.Contains(strings.ToLower(err.Error()), "authentication") {
+			return "", fmt.Errorf("%w: %s", ErrGhNotLoggedIn, redactSecrets(err.Error()))
 		}
-		return "", fmt.Errorf("worktree: %v", err)
+		return "", fmt.Errorf("worktree: %s", redactSecrets(err.Error()))
 	}
 	return res.Stdout, nil
+}
+
+// ghReportsMissingLogin reports whether a gh failure says that the user is not
+// logged in. Any other failure, such as a proxy or network error, is reported
+// as itself instead of being mistaken for a missing login.
+func ghReportsMissingLogin(err error) bool {
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{"not logged", "not logged in", "gh auth login", "no oauth token"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c GhCLIClient) runner() GhRunner {

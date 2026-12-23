@@ -69,11 +69,8 @@ func (p *repoProbe) remoteDefaultBranch() (string, error) {
 	if p.dir == "" {
 		return "", errors.New("worktree: resolving the base branch needs a repository directory")
 	}
-	if value, err := p.text("symbolic-ref", "--quiet", "--short", "refs/remotes/"+p.remote+"/HEAD"); err == nil {
-		prefix := p.remote + "/"
-		if strings.HasPrefix(value, prefix) && len(value) > len(prefix) {
-			return strings.TrimPrefix(value, prefix), nil
-		}
+	if known, ok := p.knownRemoteDefaultBranch(); ok {
+		return known, nil
 	}
 	res, err := p.run("ls-remote", "--symref", p.remote, "HEAD")
 	if err != nil {
@@ -91,6 +88,35 @@ func (p *repoProbe) remoteDefaultBranch() (string, error) {
 		}
 	}
 	return "", fmt.Errorf("worktree: remote %q reports no default branch; pass baseBranch explicitly", p.remote)
+}
+
+// knownRemoteDefaultBranch reports the default branch of the probe remote when
+// it can be read locally from refs/remotes/<remote>/HEAD. It never touches the
+// network, so callers that already know the base branch can guard against a
+// differently named default without paying for an ls-remote.
+func (p *repoProbe) knownRemoteDefaultBranch() (string, bool) {
+	if p.dir == "" {
+		return "", false
+	}
+	value, err := p.text("symbolic-ref", "--quiet", "--short", "refs/remotes/"+p.remote+"/HEAD")
+	if err != nil {
+		return "", false
+	}
+	prefix := p.remote + "/"
+	if !strings.HasPrefix(value, prefix) || len(value) <= len(prefix) {
+		return "", false
+	}
+	return strings.TrimPrefix(value, prefix), true
+}
+
+// missingRemoteDefaultReason explains why the default branch of the remote
+// could not be read from the local tracking refs. It only inspects the local
+// configuration, so it never reaches for the network.
+func (p *repoProbe) missingRemoteDefaultReason() error {
+	if _, err := p.run("remote", "get-url", p.remote); err != nil {
+		return fmt.Errorf("remote %q is not configured: %w", p.remote, err)
+	}
+	return fmt.Errorf("remote %q has no refs/remotes/%s/HEAD yet; run git remote set-head %s --auto in the repository so the default branch can be checked", p.remote, p.remote, p.remote)
 }
 
 // resolveBaseBranch returns requested when it is set, otherwise the remote

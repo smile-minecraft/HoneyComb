@@ -354,32 +354,69 @@ func hasPublishFilePath(files []PublishFile, path string) bool {
 	return false
 }
 
-func TestWindowsPathsNormalizeAndMatchScope(t *testing.T) {
-	cases := map[string]string{
-		"workbee\\internal\\worktree\\pool.go":  "workbee/internal/worktree/pool.go",
-		".\\workbee\\notes with spaces\\new.md": "workbee/notes with spaces/new.md",
-		"workbee\\line\nbreak\\file.md":         "workbee/line\nbreak/file.md",
-		"workbee\\-leading\\file.md":            "workbee/-leading/file.md",
-		"workbee\\  padded name.txt  ":          "workbee/  padded name.txt  ",
-		"workbee/internal/worktree/pool.go":     "workbee/internal/worktree/pool.go",
+// windowsNameCases returns the path inputs the platform can express. A
+// backslash is a directory separator on Windows but an ordinary file name
+// character on macOS and Linux, so the same input means two different files.
+type windowsNameCase struct {
+	input string
+	want  string
+}
+
+func windowsNameCases() []windowsNameCase {
+	cases := []windowsNameCase{
+		{"workbee/internal/worktree/pool.go", "workbee/internal/worktree/pool.go"},
 	}
-	for input, want := range cases {
-		if got := normalizePath(input); got != want {
-			t.Errorf("normalizePath(%q) = %q, want %q", input, got, want)
+	if runtime.GOOS == "windows" {
+		return append(cases, []windowsNameCase{
+			{"workbee\\internal\\worktree\\pool.go", "workbee/internal/worktree/pool.go"},
+			{".\\workbee\\notes with spaces\\new.md", "workbee/notes with spaces/new.md"},
+			{"workbee\\line\nbreak\\file.md", "workbee/line\nbreak/file.md"},
+			{"workbee\\-leading\\file.md", "workbee/-leading/file.md"},
+			{"workbee\\  padded name.txt  ", "workbee/  padded name.txt  "},
+		}...)
+	}
+	// Outside Windows a backslash is kept verbatim, so a file named
+	// "workbee\evil.txt" in the repository root stays at the root.
+	return append(cases, []windowsNameCase{
+		{"workbee\\evil.txt", "workbee\\evil.txt"},
+		{".\\workbee\\notes with spaces\\new.md", ".\\workbee\\notes with spaces\\new.md"},
+		{"workbee\\line\nbreak\\file.md", "workbee\\line\nbreak\\file.md"},
+	}...)
+}
+
+func TestWindowsPathsNormalizeAndMatchScope(t *testing.T) {
+	for _, tc := range windowsNameCases() {
+		if got := normalizePath(tc.input); got != tc.want {
+			t.Errorf("normalizePath(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
 	scopes := normalizePaths([]string{"workbee\\**\\*.go"})
-	if !pathInScope(scopes, "workbee\\internal\\worktree\\pool.go") {
-		t.Errorf("scope %q did not match a Windows style path", scopes)
-	}
 	if !pathInScope(scopes, "workbee/internal/worktree/pool.go") {
 		t.Errorf("scope %q did not match a slash path", scopes)
 	}
 	if pathInScope(scopes, "workbee/internal/worktree/pool.txt") {
 		t.Errorf("scope %q matched a non Go file", scopes)
 	}
-	if reason := forbiddenPathReason("workbee\\.project-doc\\notes.md"); reason == "" {
-		t.Error("forbiddenPathReason did not reject a Windows style internal directory path")
+	if runtime.GOOS == "windows" {
+		if !pathInScope(scopes, "workbee\\internal\\worktree\\pool.go") {
+			t.Errorf("scope %q did not match a Windows style path", scopes)
+		}
+		if reason := forbiddenPathReason("workbee\\.project-doc\\notes.md"); reason == "" {
+			t.Error("forbiddenPathReason did not reject a Windows style internal directory path")
+		}
+		return
+	}
+	// Outside Windows the scope pattern still converts its separators, but a
+	// backslash file name is a different file at the repository root and must
+	// never match the scope.
+	if pathInScope(scopes, "workbee\\internal\\worktree\\pool.go") {
+		t.Errorf("scope %q matched a root level file whose name contains backslashes", scopes)
+	}
+	if pathInScope([]string{"workbee/**"}, "workbee\\evil.txt") {
+		t.Error("scope workbee/** matched a root level file named workbee\\evil.txt")
+	}
+	if reason := forbiddenPathReason("workbee\\.project-doc\\notes.md"); reason != "" {
+		t.Errorf("forbiddenPathReason(%q) = %q, want the backslash name treated as an ordinary root file", "workbee\\.project-doc\\notes.md", reason)
 	}
 }
 

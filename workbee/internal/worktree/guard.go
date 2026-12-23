@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -14,6 +15,9 @@ import (
 const (
 	// CodeProtectedBranch marks an attempt to publish to main or master.
 	CodeProtectedBranch = "protected_branch"
+	// CodeInvalidBranch marks a branch name that cannot be passed to git,
+	// such as one that starts with a dash and would be read as an option.
+	CodeInvalidBranch = "invalid_branch"
 	// CodeBaseBranchConflict marks a publish that targets its own base branch.
 	CodeBaseBranchConflict = "base_branch_conflict"
 	// CodeForbiddenFile marks a local-only, secret or internal file.
@@ -22,6 +26,9 @@ const (
 	CodeOutOfScope = "out_of_scope_path"
 	// CodeMissingScope marks a publish without any scope paths.
 	CodeMissingScope = "missing_scope_paths"
+	// CodeInvalidPath marks a listed path that cannot name a file inside the
+	// repository, such as an absolute path or one that climbs out with "..".
+	CodeInvalidPath = "invalid_path"
 	// CodeEmptyField marks a missing commit message, pull request title or body.
 	CodeEmptyField = "empty_field"
 	// CodeNonEnglish marks commit or pull request text that is not English.
@@ -62,6 +69,8 @@ const (
 	FieldPRTitle       = "pr_title"
 	FieldPRBody        = "pr_body"
 	FieldHeadBranch    = "head_branch"
+	FieldBaseBranch    = "base_branch"
+	FieldFiles         = "files"
 	FieldAllowFiles    = "allow_files"
 )
 
@@ -169,6 +178,13 @@ func validateHeadBranch(branch string) []GuardViolation {
 			Message: "the target branch must not be empty",
 		}}
 	}
+	if strings.HasPrefix(branch, "-") {
+		return []GuardViolation{{
+			Code:    CodeInvalidBranch,
+			Field:   FieldHeadBranch,
+			Message: fmt.Sprintf("branch %q starts with a dash and would be read as a git option", branch),
+		}}
+	}
 	normalized := strings.ToLower(strings.TrimPrefix(strings.ToLower(branch), "refs/heads/"))
 	for _, protected := range protectedBranches {
 		if normalized == protected {
@@ -180,6 +196,20 @@ func validateHeadBranch(branch string) []GuardViolation {
 		}
 	}
 	return nil
+}
+
+// validateBaseBranchName rejects a base branch that git would read as an
+// option instead of a ref.
+func validateBaseBranchName(base string) []GuardViolation {
+	trimmed := strings.TrimSpace(base)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "-") {
+		return nil
+	}
+	return []GuardViolation{{
+		Code:    CodeInvalidBranch,
+		Field:   FieldBaseBranch,
+		Message: fmt.Sprintf("base branch %q starts with a dash and would be read as a git option", trimmed),
+	}}
 }
 
 // validateBranchPair rejects a publish that would push onto its own base branch.
@@ -504,7 +534,7 @@ func pathInScope(scopes []string, path string) bool {
 // single character, a trailing slash means "everything below", and a pattern
 // without wildcards also matches everything below it.
 func compileScopePattern(pattern string) (*regexp.Regexp, error) {
-	normalized := normalizePath(pattern)
+	normalized := normalizeScopeGlob(pattern)
 	if normalized == "" {
 		return nil, errors.New("worktree: empty scope pattern")
 	}
@@ -547,15 +577,68 @@ func normalizePath(path string) string {
 	// bytes are removed. Trimming whitespace would silently point the checks at
 	// a different path.
 	normalized := strings.ReplaceAll(path, "\x00", "")
-	// Windows callers may pass backslash separators; repository paths always
-	// use forward slashes so scope and forbidden checks behave the same.
-	normalized = strings.ReplaceAll(normalized, "\\", "/")
+	// On Windows a backslash is a directory separator, so it becomes a slash.
+	// On macOS and Linux a backslash is an ordinary file name character:
+	// converting it there would let a file named "workbee\evil.txt" in the
+	// repository root pass as "workbee/evil.txt" inside the scope.
 	normalized = filepath.ToSlash(normalized)
 	for strings.HasPrefix(normalized, "./") {
 		normalized = normalized[2:]
 	}
 	normalized = strings.TrimPrefix(normalized, "/")
 	return normalized
+}
+
+// normalizeScopeGlob renders a scope pattern. Unlike file paths, a pattern may
+// be written with Windows separators on any platform, so its backslashes always
+// become slashes. Paths reported by git are never converted outside Windows.
+func normalizeScopeGlob(pattern string) string {
+	return normalizePath(strings.ReplaceAll(pattern, "\\", "/"))
+}
+
+// cleanRequestedPath validates a caller supplied path and returns its
+// repository relative form. Absolute paths and paths that climb out of the
+// repository are rejected so a path outside the worktree can never be staged
+// or committed by a publish.
+func cleanRequestedPath(raw string) (string, string) {
+	trimmed := strings.ReplaceAll(raw, "\x00", "")
+	if strings.TrimSpace(trimmed) == "" {
+		return "", "the path must not be empty"
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "\\") || filepath.IsAbs(trimmed) || hasWindowsDrivePrefix(trimmed) {
+		return "", fmt.Sprintf("absolute path %q is not allowed; pass a path relative to the repository root such as workbee/file.go", raw)
+	}
+	cleaned := path.Clean(filepath.ToSlash(trimmed))
+	if cleaned == "." {
+		return "", fmt.Sprintf("path %q points at the repository root; name the files to publish", raw)
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Sprintf("path %q climbs out of the repository; name the files to publish", raw)
+	}
+	return cleaned, ""
+}
+
+// cleanRequestedPaths renders the listed publish paths in their repository
+// relative form. Paths that the guardrails reject are dropped here because they
+// are already reported as violations before anything is staged.
+func cleanRequestedPaths(files []string) []string {
+	cleaned := make([]string, 0, len(files))
+	for _, raw := range files {
+		if path, reason := cleanRequestedPath(raw); reason == "" {
+			cleaned = append(cleaned, path)
+		}
+	}
+	return cleaned
+}
+
+// hasWindowsDrivePrefix reports whether path starts with a drive letter such as
+// "C:", which names an absolute path on Windows.
+func hasWindowsDrivePrefix(path string) bool {
+	if len(path) < 2 || path[1] != ':' {
+		return false
+	}
+	first := path[0]
+	return (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
 }
 
 // normalizePaths normalizes a list of paths and drops empty entries.

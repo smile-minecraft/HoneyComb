@@ -78,15 +78,18 @@ func aheadChanges(ctx context.Context, git GitRunner, dir string, probe *repoPro
 	if baseCommit == "" {
 		return nil, nil
 	}
-	allRes, err := git.Run(ctx, dir, "diff", "--name-only", "-z", baseCommit, "HEAD")
+	// Rename detection would report only the destination of a committed
+	// rename, hiding the deletion of a file outside the scope and smuggling a
+	// large binary in as a modification instead of a new file.
+	allRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", baseCommit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list files ahead of %s: %w", base, err)
 	}
-	addedRes, err := git.Run(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=A", baseCommit, "HEAD")
+	addedRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=A", baseCommit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list added files ahead of %s: %w", base, err)
 	}
-	deletedRes, err := git.Run(ctx, dir, "diff", "--name-only", "-z", "--diff-filter=D", baseCommit, "HEAD")
+	deletedRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=D", baseCommit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list deleted files ahead of %s: %w", base, err)
 	}
@@ -166,7 +169,7 @@ func describeChanges(dir string, changes []FileChange) []PublishFile {
 
 // conflictFiles lists unmerged paths in dir.
 func conflictFiles(ctx context.Context, git GitRunner, dir string) ([]string, error) {
-	res, err := git.Run(ctx, dir, "diff", "--name-only", "--diff-filter=U", "-z")
+	res, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "--diff-filter=U", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list conflicted files in %s: %w", dir, err)
 	}

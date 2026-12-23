@@ -40,6 +40,12 @@ func (s *stubRemoteGit) Run(_ context.Context, _ string, args ...string) (GitRes
 	return GitResult{Stdout: s.url + "\n"}, nil
 }
 
+// fakeToken builds a token shaped string at runtime so no credential shaped
+// literal is ever written into the repository.
+func fakeToken() string {
+	return "ghp_" + strings.Repeat("0a1b2c3d", 5)
+}
+
 func githubClient(runner GhRunner, git GitRunner) GhCLIClient {
 	return GhCLIClient{Dir: "/repo/worktree", Remote: "origin", Runner: runner, Git: git}
 }
@@ -95,8 +101,62 @@ func TestGhClientPreflightErrorsAreReadable(t *testing.T) {
 		if !errors.Is(err, ErrNotGitHubRemote) {
 			t.Fatalf("error = %v, want ErrNotGitHubRemote", err)
 		}
+		if !strings.Contains(err.Error(), "gitlab.com") || !strings.Contains(err.Error(), "origin") {
+			t.Errorf("error = %q, want the remote name and the offending host", err)
+		}
+		if strings.Contains(err.Error(), "https://") {
+			t.Errorf("error = %q, want no remote URL echoed", err)
+		}
+	})
+
+	t.Run("non github remote hides credentials", func(t *testing.T) {
+		token := fakeToken()
+		runner := &fakeGhRunner{handler: func([]string, string) (GhResult, error) { return GhResult{}, nil }}
+		git := &stubRemoteGit{url: "https://oauth2:" + token + "@gitlab.com/owner/repo.git?private_token=" + token}
+		client := githubClient(runner, git)
+		err := client.Preflight(context.Background())
+		if !errors.Is(err, ErrNotGitHubRemote) {
+			t.Fatalf("error = %v, want ErrNotGitHubRemote", err)
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Errorf("error = %q, want the token masked", err)
+		}
 		if !strings.Contains(err.Error(), "gitlab.com") {
-			t.Errorf("error = %q, want the offending remote URL", err)
+			t.Errorf("error = %q, want the offending host kept so the user can fix the remote", err)
+		}
+	})
+
+	t.Run("auth status failure that is not a missing login", func(t *testing.T) {
+		runner := &fakeGhRunner{handler: func(args []string, _ string) (GhResult, error) {
+			res := GhResult{ExitCode: 1, Stderr: "error connecting to api.github.com: proxyconnect tcp: dial tcp: i/o timeout"}
+			return res, &GhCommandError{Dir: "/repo/worktree", Args: args, Result: res}
+		}}
+		client := githubClient(runner, &stubRemoteGit{url: "git@github.com:owner/repo.git"})
+		err := client.Preflight(context.Background())
+		if errors.Is(err, ErrGhNotLoggedIn) {
+			t.Fatalf("error = %v, want a proxy failure reported as itself and not as a missing login", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "proxyconnect") {
+			t.Errorf("error = %v, want the gh failure reason included", err)
+		}
+	})
+
+	t.Run("command failure never echoes URL credentials", func(t *testing.T) {
+		token := fakeToken()
+		runner := &fakeGhRunner{handler: func(args []string, _ string) (GhResult, error) {
+			res := GhResult{ExitCode: 1, Stderr: "fatal: unable to access 'https://oauth2:" + token + "@github.com/owner/repo.git/': Could not resolve host"}
+			return res, &GhCommandError{Dir: "/repo/worktree", Args: args, Result: res}
+		}}
+		client := githubClient(runner, &stubRemoteGit{url: "git@github.com:owner/repo.git"})
+		_, err := client.FindPRByBranch(context.Background(), "feat/credentials")
+		if err == nil {
+			t.Fatal("error = nil, want the gh failure reported")
+		}
+		if strings.Contains(err.Error(), token) {
+			t.Errorf("error = %q, want the token masked", err)
+		}
+		if !strings.Contains(err.Error(), "github.com") {
+			t.Errorf("error = %q, want the host kept", err)
 		}
 	})
 

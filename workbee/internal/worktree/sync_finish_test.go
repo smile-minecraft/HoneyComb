@@ -104,6 +104,39 @@ func TestSyncBaseFinishNeedsEveryConflictedPath(t *testing.T) {
 	}
 }
 
+func TestSyncBaseFinishReportsDirtyListedFilesAsUnlisted(t *testing.T) {
+	repo := conflictedRepo(t)
+	mergeConflict(t, repo, "workbee/**")
+	writeFile(t, filepath.Join(repo.work, "workbee", "conflict.txt"), "resolved content\n")
+	// A listed path that never conflicted stays out of the merge commit, so it
+	// must still be reported as left out.
+	dirty := filepath.Join(repo.work, "workbee", "extra.txt")
+	writeFile(t, dirty, "dirty work in progress\n")
+
+	finished, err := SyncBase(context.Background(), SyncBaseRequest{
+		WorktreePath:  repo.work,
+		Action:        SyncActionFinish,
+		ResolvedFiles: []string{"workbee/conflict.txt", "workbee/extra.txt"},
+		ScopePaths:    []string{"workbee/**"},
+		Git:           repo.git,
+	})
+	if err != nil {
+		t.Fatalf("finish error = %v", err)
+	}
+	if finished.Result != SyncResultFinished {
+		t.Fatalf("finish result = %+v, want finished", finished)
+	}
+	if !reflect.DeepEqual(finished.UnlistedChanges, []string{"workbee/extra.txt"}) {
+		t.Errorf("UnlistedChanges = %v, want [workbee/extra.txt]", finished.UnlistedChanges)
+	}
+	if committed := mustGit(t, repo.git, repo.work, "show", "--name-only", "--pretty=format:", "HEAD"); strings.Contains(committed, "extra.txt") {
+		t.Errorf("merge commit files = %q, want the non conflicted dirty file left out", committed)
+	}
+	if _, err := os.Stat(dirty); err != nil {
+		t.Errorf("dirty file was removed: %v", err)
+	}
+}
+
 func TestSyncBaseFinishRejectsConflictMarkers(t *testing.T) {
 	repo := conflictedRepo(t)
 	mergeConflict(t, repo, "workbee/**")

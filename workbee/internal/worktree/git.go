@@ -46,8 +46,11 @@ type GitCommandError struct {
 // Error implements error.
 func (e *GitCommandError) Error() string {
 	command := "git " + strings.Join(e.Args, " ")
+	// git echoes the remote URL in push, fetch and ls-remote failures, and a
+	// remote URL may carry a token in its userinfo, so the command line and the
+	// captured output are masked before they reach an error message.
 	if e.cause != nil {
-		return fmt.Sprintf("%s (in %s): %v", command, e.Dir, e.cause)
+		return fmt.Sprintf("%s (in %s): %v", redactSecrets(command), e.Dir, e.cause)
 	}
 	detail := strings.TrimSpace(e.Result.Stderr)
 	if detail == "" {
@@ -56,7 +59,7 @@ func (e *GitCommandError) Error() string {
 	if detail == "" {
 		detail = "exit status " + strconv.Itoa(e.Result.ExitCode)
 	}
-	return fmt.Sprintf("%s (in %s): exit %d: %s", command, e.Dir, e.Result.ExitCode, detail)
+	return fmt.Sprintf("%s (in %s): exit %d: %s", redactSecrets(command), e.Dir, e.Result.ExitCode, redactSecrets(detail))
 }
 
 // Unwrap exposes the underlying execution error, if any.

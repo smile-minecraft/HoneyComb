@@ -389,8 +389,12 @@ func normalizeScopePattern(root, raw string) (string, bool) {
 }
 
 func matchGlob(pattern, name string) bool {
+	// Patterns may be written with Windows separators on any platform. A target
+	// path may not: on macOS and Linux a backslash is an ordinary file name
+	// character, so "src\secret.txt" in the repository root must never match a
+	// "src/**" scope. filepath.ToSlash converts backslashes on Windows only.
 	pat := strings.TrimPrefix(strings.ReplaceAll(pattern, "\\", "/"), "./")
-	target := strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
+	target := strings.TrimPrefix(filepath.ToSlash(name), "./")
 	return matchSegments(strings.Split(pat, "/"), strings.Split(target, "/"))
 }
 
