@@ -21,11 +21,11 @@ import (
 // Deck geometry bounds in pixels.
 const (
 	// MinWidth is the narrowest width the deck may be resized to.
-	MinWidth = 420
+	MinWidth = 320
 	// MaxWidth is the widest width the deck may be resized to.
-	MaxWidth = 560
+	MaxWidth = 720
 	// DefaultWidth is the initial deck width.
-	DefaultWidth = 480
+	DefaultWidth = 420
 )
 
 // ClampWidth limits width to the resizable deck range.

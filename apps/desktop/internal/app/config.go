@@ -13,17 +13,22 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
-// Fixed pane geometry of the Studio window, in device independent pixels. The
-// rail is a fixed 64 px strip, the sidebar expands to 248 px or collapses to
-// nothing, and the deck may be dragged between its 420 px and 560 px bounds.
+// Fixed and resizable pane geometry of the Studio window, in device independent
+// pixels. The rail is a fixed 64 px strip, the sidebar resizes between 180 px
+// and 420 px (default 248 px) or collapses to nothing, and the deck may be
+// dragged between 320 px and 720 px (default 420 px).
 const (
 	// TitleBarHeight is the strip across the top of the window that holds the
 	// window controls, the name of the workspace and the notification bell.
-	TitleBarHeight = 36
-	RailWidth      = 64
-	SidebarWidth   = 248
-	DeckMinWidth   = 420
-	DeckMaxWidth   = 560
+	TitleBarHeight      = 36
+	RailWidth           = 64
+	SidebarMinWidth     = 180
+	SidebarDefaultWidth = 248
+	SidebarMaxWidth     = 420
+	SidebarWidth        = SidebarDefaultWidth
+	DeckMinWidth        = 320
+	DeckDefaultWidth    = 420
+	DeckMaxWidth        = 720
 	// StageMinWidth is what the stage needs to stay readable. In a window too
 	// narrow for every pane, the sidebar gives way to an open deck.
 	StageMinWidth       = 420
@@ -84,6 +89,7 @@ const (
 type LayoutConfig struct {
 	WindowWidth      float64 `json:"windowWidth"`
 	WindowHeight     float64 `json:"windowHeight"`
+	SidebarWidth     int     `json:"sidebarWidth"`
 	DeckWidth        int     `json:"deckWidth"`
 	DeckCollapsed    bool    `json:"deckCollapsed"`
 	SidebarCollapsed bool    `json:"sidebarCollapsed"`
@@ -229,7 +235,8 @@ func DefaultConfig() Config {
 		Layout: LayoutConfig{
 			WindowWidth:      LayoutDefaultWidth,
 			WindowHeight:     LayoutDefaultHeight,
-			DeckWidth:        DeckMinWidth,
+			SidebarWidth:     SidebarDefaultWidth,
+			DeckWidth:        DeckDefaultWidth,
 			SidebarCollapsed: false,
 			StageView:        string(stage.ViewHexMap),
 		},
@@ -249,6 +256,7 @@ func (c Config) normalize() Config {
 	if c.Layout.WindowHeight < LayoutMinHeight {
 		c.Layout.WindowHeight = LayoutDefaultHeight
 	}
+	c.Layout.SidebarWidth = clampSidebarWidth(c.Layout.SidebarWidth)
 	c.Layout.DeckWidth = clampDeckWidth(c.Layout.DeckWidth)
 	switch stage.View(c.Layout.StageView) {
 	case stage.ViewHexMap, stage.ViewKanban, stage.ViewConversation:
@@ -259,9 +267,28 @@ func (c Config) normalize() Config {
 	return c
 }
 
-// clampDeckWidth keeps the deck inside its 420 px to 560 px range.
+// clampSidebarWidth keeps the sidebar inside its 180 px to 420 px range,
+// falling back to the 248 px default when unset so older config files keep the
+// shipped width.
+func clampSidebarWidth(width int) int {
+	switch {
+	case width <= 0:
+		return SidebarDefaultWidth
+	case width < SidebarMinWidth:
+		return SidebarMinWidth
+	case width > SidebarMaxWidth:
+		return SidebarMaxWidth
+	default:
+		return width
+	}
+}
+
+// clampDeckWidth keeps the deck inside its 320 px to 720 px range, falling back
+// to the 420 px default when unset.
 func clampDeckWidth(width int) int {
 	switch {
+	case width <= 0:
+		return DeckDefaultWidth
 	case width < DeckMinWidth:
 		return DeckMinWidth
 	case width > DeckMaxWidth:

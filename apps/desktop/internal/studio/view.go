@@ -78,6 +78,8 @@ func (m *Model) View() {
 					m.sidebarView()
 					m.stageView()
 					m.deckView()
+					m.sidebarDividerView()
+					m.deckDividerView()
 				})
 			})
 		})

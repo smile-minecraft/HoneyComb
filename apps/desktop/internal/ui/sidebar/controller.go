@@ -35,6 +35,7 @@ type pluginSection struct {
 type Controller struct {
 	mode      rail.Mode
 	collapsed bool
+	width     float64
 	query     string
 	overview  []Row
 	plugins   []pluginSection
@@ -54,6 +55,7 @@ type Controller struct {
 func NewController(cfg Config) (*Controller, error) {
 	c := &Controller{
 		mode:      rail.ModeProject,
+		width:     DefaultWidth,
 		selection: map[rail.Mode]string{},
 		folded:    map[string]bool{},
 	}
@@ -248,7 +250,22 @@ func (c *Controller) Width() float64 {
 	if c.collapsed {
 		return CollapsedWidth
 	}
-	return Width
+	return c.ExpandedWidth()
+}
+
+// ExpandedWidth returns the sidebar width when expanded.
+func (c *Controller) ExpandedWidth() float64 {
+	if c.width <= 0 {
+		return DefaultWidth
+	}
+	return c.width
+}
+
+// SetWidth clamps width into the resizable sidebar range and returns the
+// applied expanded width.
+func (c *Controller) SetWidth(width float64) float64 {
+	c.width = ClampWidth(width)
+	return c.width
 }
 
 // SelectedID returns the selected row ID in the active mode, if any.

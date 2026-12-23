@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -81,6 +82,9 @@ func TestGeometryConstants(t *testing.T) {
 		got  int
 		want int
 	}{
+		{"min width is 180", MinWidth, 180},
+		{"default width is 248", DefaultWidth, 248},
+		{"max width is 420", MaxWidth, 420},
 		{"expanded width is 248", Width, 248},
 		{"collapsed width is 0", CollapsedWidth, 0},
 		{"row height is 32", RowHeight, 32},
@@ -95,12 +99,62 @@ func TestGeometryConstants(t *testing.T) {
 		})
 	}
 	c := newTestController(t, testConfig())
-	if c.Width() != Width {
-		t.Errorf("expanded width = %v, want %d", c.Width(), Width)
+	if c.Width() != DefaultWidth || c.ExpandedWidth() != DefaultWidth {
+		t.Errorf("initial width/expanded = %v/%v, want %d", c.Width(), c.ExpandedWidth(), DefaultWidth)
 	}
 	c.ToggleCollapse()
 	if c.Width() != CollapsedWidth {
 		t.Errorf("collapsed width = %v, want %d", c.Width(), CollapsedWidth)
+	}
+	if c.ExpandedWidth() != DefaultWidth {
+		t.Errorf("expanded width while collapsed = %v, want %d", c.ExpandedWidth(), DefaultWidth)
+	}
+}
+
+func TestSidebarWidthClampAndCollapseRestore(t *testing.T) {
+	c := newTestController(t, testConfig())
+	for _, tc := range []struct {
+		name  string
+		input float64
+		want  float64
+	}{
+		{name: "negative clamps to min", input: -50, want: MinWidth},
+		{name: "zero clamps to min", input: 0, want: MinWidth},
+		{name: "below min clamps to min", input: MinWidth - 1, want: MinWidth},
+		{name: "min accepted", input: MinWidth, want: MinWidth},
+		{name: "middle accepted", input: 312, want: 312},
+		{name: "max accepted", input: MaxWidth, want: MaxWidth},
+		{name: "above max clamps to max", input: MaxWidth + 80, want: MaxWidth},
+		{name: "NaN falls back to default", input: math.NaN(), want: DefaultWidth},
+		{name: "Inf falls back to default", input: math.Inf(1), want: DefaultWidth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.SetWidth(tc.input); got != tc.want {
+				t.Fatalf("SetWidth(%v) = %v, want %v", tc.input, got, tc.want)
+			}
+			if got := c.ExpandedWidth(); got != tc.want {
+				t.Fatalf("ExpandedWidth() = %v, want %v", got, tc.want)
+			}
+			if got := c.Width(); got != tc.want {
+				t.Fatalf("Width() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	c.SetWidth(330)
+	c.SetCollapsed(true)
+	if got := c.Width(); got != CollapsedWidth {
+		t.Fatalf("Width() when collapsed = %v, want 0", got)
+	}
+	if got := c.ExpandedWidth(); got != 330 {
+		t.Fatalf("ExpandedWidth() when collapsed = %v, want 330", got)
+	}
+	if err := c.Reload(testConfig()); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	c.SetCollapsed(false)
+	if got := c.Width(); got != 330 {
+		t.Fatalf("Width() after expand and reload = %v, want 330", got)
 	}
 }
 
