@@ -732,10 +732,12 @@ func (m *Model) syncThemeToDaemon() {
 	})
 }
 
-// Close stops following the daemon and closes the terminal.
+// Close stops following the daemon, closes the terminal and closes the browser
+// panel's web view.
 func (m *Model) Close() {
 	m.StopFollowing()
 	m.closeTerminal()
+	m.closeBrowserView()
 	if m.live.link != nil {
 		_ = m.live.link.Close()
 	}

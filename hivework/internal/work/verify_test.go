@@ -1,6 +1,10 @@
 package work
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -327,4 +331,164 @@ func TestVerifyRunRejectsMalformedContractsFile(t *testing.T) {
 		Actor:           testActor,
 	})
 	expectCode(t, err, CodeVerificationUnavailable)
+}
+func TestLoadVerifyContractsValidatesContractDir(t *testing.T) {
+	tests := []struct {
+		name    string
+		dir     string
+		wantDir string
+		wantErr bool
+	}{
+		{name: "absent dir runs at the worktree root", dir: "", wantDir: ""},
+		{name: "relative dir", dir: "hivework", wantDir: "hivework"},
+		{name: "relative dir with a leading dot", dir: "./hivework/internal", wantDir: "hivework/internal"},
+		{name: "relative dir with a trailing separator", dir: "hivework/", wantDir: "hivework"},
+		{name: "dot means the root", dir: ".", wantDir: ""},
+		{name: "absolute path", dir: "/etc", wantErr: true},
+		{name: "climbs out of the worktree", dir: "../outside", wantErr: true},
+		{name: "climbs out through a nested path", dir: "hivework/../../outside", wantErr: true},
+		{name: "glob pattern", dir: "packages/*", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			worktree := t.TempDir()
+			document := VerifyContractDocument{
+				Version: verifyContractDocumentVersion,
+				Contracts: []VerifyContract{{
+					ID:      "unit",
+					Name:    "unit suite",
+					Paths:   []string{"hivework/**"},
+					Command: []string{"go", "test", "./..."},
+					Dir:     test.dir,
+				}},
+			}
+			encoded, marshalErr := json.Marshal(document)
+			if marshalErr != nil {
+				t.Fatalf("Marshal() error = %v", marshalErr)
+			}
+			if err := os.MkdirAll(filepath.Join(worktree, ".hivework"), 0o755); err != nil {
+				t.Fatalf("MkdirAll() error = %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(worktree, ".hivework", "verify-contracts.json"), encoded, 0o600); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			contracts, err := loadVerifyContracts(worktree)
+			if test.wantErr {
+				expectCode(t, err, CodeVerificationUnavailable)
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadVerifyContracts() error = %v", err)
+			}
+			if len(contracts) != 1 {
+				t.Fatalf("contracts = %v, want one", contracts)
+			}
+			if contracts[0].Dir != test.wantDir {
+				t.Errorf("contract dir = %q, want %q", contracts[0].Dir, test.wantDir)
+			}
+		})
+	}
+}
+
+func TestVerifyRunRunsContractInItsDeclaredDirectory(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "nested contract", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	worktree := f.worktree("nested")
+	f.writeContracts(worktree, `{
+  "version": 1,
+  "contracts": [
+    {"id": "unit", "name": "unit suite", "paths": ["hivework/**"], "command": ["go", "test", "./..."], "dir": "hivework"}
+  ]
+}`)
+	claimed := f.claim(created, "nested")
+	if claimed.WorktreePath != worktree {
+		t.Fatalf("worktree_path = %q, want %q", claimed.WorktreePath, worktree)
+	}
+	f.git.setDiff(cleanDiff())
+
+	result := f.verifyWith(claimed, CommandResult{ExitCode: 0, Stdout: "ok"}, VerifyInput{})
+	if !result.Passed {
+		t.Fatalf("passed = false, want true")
+	}
+	dirs := f.runner.dirList()
+	if len(dirs) != 1 {
+		t.Fatalf("runner dirs = %v, want one run", dirs)
+	}
+	if want := filepath.Join(worktree, "hivework"); dirs[0] != want {
+		t.Errorf("run dir = %q, want %q", dirs[0], want)
+	}
+}
+
+func TestVerifyRunAttachesSuggestedContractsWhenNoneAreDeclared(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "no contracts", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	worktree := f.worktree("suggested")
+	if err := os.WriteFile(filepath.Join(worktree, "go.mod"), []byte("module example.com/demo\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(go.mod) error = %v", err)
+	}
+	claimed := f.claim(created, "suggested")
+	f.git.setDiff(cleanDiff())
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeVerificationUnavailable)
+	suggestions := suggestedContractsOf(t, err)
+	ids := make([]string, 0, len(suggestions))
+	for _, suggestion := range suggestions {
+		ids = append(ids, suggestion.ID)
+	}
+	if !strings.Contains(strings.Join(ids, ","), "go-test") {
+		t.Errorf("suggested ids = %v, want the go module contracts", ids)
+	}
+}
+
+func TestVerifyRunAttachesSuggestedContractsWhenNoneApply(t *testing.T) {
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "unmatched contract", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	worktree := f.worktree("unmatched")
+	f.writeContracts(worktree, `{
+  "version": 1,
+  "contracts": [
+    {"id": "other", "name": "other paths", "paths": ["apps/**"], "command": ["go", "test", "./..."]}
+  ]
+}`)
+	if err := os.WriteFile(filepath.Join(worktree, "package.json"), []byte(`{"scripts":{"test":"vitest"}}`), 0o600); err != nil {
+		t.Fatalf("WriteFile(package.json) error = %v", err)
+	}
+	claimed := f.claim(created, "unmatched")
+	f.git.setDiff(cleanDiff())
+
+	_, err := f.svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+	})
+	expectCode(t, err, CodeVerificationUnavailable)
+	suggestions := suggestedContractsOf(t, err)
+	ids := make([]string, 0, len(suggestions))
+	for _, suggestion := range suggestions {
+		ids = append(ids, suggestion.ID)
+	}
+	if !strings.Contains(strings.Join(ids, ","), "node-test") {
+		t.Errorf("suggested ids = %v, want the package.json test script", ids)
+	}
+}
+
+// suggestedContractsOf reads the suggestion list attached to a verification
+// error that reports the absence of a usable contract.
+func suggestedContractsOf(t *testing.T, err error) []VerifyContract {
+	t.Helper()
+	var structured *Error
+	if !errors.As(err, &structured) {
+		t.Fatalf("error = %v, want a structured error", err)
+	}
+	suggestions, ok := structured.Details["suggested_contracts"].([]VerifyContract)
+	if !ok || len(suggestions) == 0 {
+		t.Fatalf("details = %v, want suggested_contracts", structured.Details)
+	}
+	return suggestions
 }

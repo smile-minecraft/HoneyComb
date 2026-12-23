@@ -274,14 +274,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 			height = 44
 		}
 		pal := m.pal.Peek()
-		buf := editor.NewBuffer(b.text)
-		if b.lang != "" {
-			if lang := editor.LanguageNamed(b.lang); lang != nil {
-				buf.SetLanguage(lang)
-			} else {
-				buf.SetLanguage(editor.LanguageFor("file." + b.lang))
-			}
-		}
+		buf := codeBuffer(b.text, b.lang)
 		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 		theme.Background = pal.Elevated
 		ui.Box().Style(

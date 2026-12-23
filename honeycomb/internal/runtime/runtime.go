@@ -145,9 +145,15 @@ type Runtime struct {
 	openDone chan struct{}
 	opened   bool
 	closed   bool
+	// closeDone closes once the one shutdown of the runtime finished and
+	// closeErr holds the first error it met, so every Close call waits for the
+	// same shutdown instead of reporting a stop that is still in flight.
+	closeDone chan struct{}
+	closeErr  error
 
 	engine     hive.Engine
 	broker     bee.Broker
+	launcher   *orchestrator.SwarmLauncher
 	sup        *orchestrator.Supervisor
 	telemetry  *engineTelemetrySink
 	events     *engineEventSink
@@ -243,11 +249,12 @@ func (r *Runtime) Open(ctx context.Context) error {
 	}
 
 	baseCtx, baseCancel := context.WithCancel(ctx)
+	launcher := orchestrator.NewSwarmLauncher(broker)
 	private := r.cfg.Supervisor
 	sup, err := orchestrator.NewSupervisor(baseCtx, orchestrator.Config{
 		Work:               engine,
 		Events:             events,
-		Launcher:           orchestrator.NewSwarmLauncher(broker),
+		Launcher:           launcher,
 		Hosts:              private.Hosts,
 		Now:                r.now,
 		Bots:               private.Bots,
@@ -278,8 +285,12 @@ func (r *Runtime) Open(ctx context.Context) error {
 	if r.closed {
 		r.mu.Unlock()
 		baseCancel()
-		_ = sup.Close(ctx)
-		_ = broker.Close(ctx)
+		// The Close that beat this Open runs its own shutdown once Open is no
+		// longer in flight, so this branch only has to stop what Open assembled,
+		// and stop it with a context that cannot expire before the actors left:
+		// closing the store under an actor is what keeps the database busy.
+		_ = sup.Close(context.Background())
+		_ = broker.Close(context.Background())
 		telemetry.close()
 		events.close()
 		_ = engine.Close()
@@ -288,6 +299,7 @@ func (r *Runtime) Open(ctx context.Context) error {
 	}
 	r.engine = engine
 	r.broker = broker
+	r.launcher = launcher
 	r.telemetry = telemetry
 	r.events = events
 	r.sup = sup
@@ -322,71 +334,118 @@ func (f clockFunc) Now() time.Time { return f() }
 // every active bee, the sinks stop accepting writes and only then the HiveWork
 // store closes.
 //
-// Close is idempotent and reports the first error it met while it still closed
-// everything else. A cancel of the context the runtime was opened with stops the
-// same actors, but only Close waits for them.
+// Close is idempotent: every call waits for the one shutdown of the runtime and
+// reports its first error, while the shutdown still closed everything else.
+//
+// The shutdown deliberately does not run on the context of the caller. A caller
+// whose context ends before the actors left gets the error of the context, and
+// the shutdown keeps going: an actor of the tree is joined before the broker
+// stops every bee, a waiter that records the end of a run is joined before the
+// sinks stop accepting writes, and only then the HiveWork store closes. A caller
+// that comes back later waits for that same shutdown. A cancel of the context the
+// runtime was opened with stops the same actors, but only Close waits for them.
 func (r *Runtime) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	r.mu.Lock()
-	if r.closed {
-		openDone := r.openDone
+	done := r.closeDone
+	if done == nil {
+		done = make(chan struct{})
+		r.closeDone = done
+		r.closed = true
+		plan := shutdownPlan{
+			openDone:  r.openDone,
+			opened:    r.opened,
+			sup:       r.sup,
+			broker:    r.broker,
+			launcher:  r.launcher,
+			telemetry: r.telemetry,
+			events:    r.events,
+			engine:    r.engine,
+			cancel:    r.baseCancel,
+		}
+		r.opened = false
 		r.mu.Unlock()
-		if openDone != nil {
-			select {
-			case <-openDone:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return nil
+		go r.shutdown(done, plan)
+	} else {
+		r.mu.Unlock()
 	}
-	r.closed = true
-	openDone := r.openDone
-	opened := r.opened
-	r.opened = false
-	sup, broker, engine := r.sup, r.broker, r.engine
-	telemetry, events, cancel := r.telemetry, r.events, r.baseCancel
-	r.mu.Unlock()
+	select {
+	case <-done:
+		r.mu.Lock()
+		err := r.closeErr
+		r.mu.Unlock()
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("runtime: close did not finish: %w", ctx.Err())
+	}
+}
 
-	if openDone != nil {
-		select {
-		case <-openDone:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+// treeGrace is how long the actors get to stop their own bees. After that the
+// broker stops every bee, which also frees an actor that hangs on one, and the
+// tree is joined then.
+const treeGrace = 3 * time.Second
 
-	if cancel != nil {
-		cancel()
-	}
-	if !opened {
-		return nil
-	}
+// shutdownPlan is what the first Close captured to stop the runtime.
+type shutdownPlan struct {
+	openDone  chan struct{}
+	opened    bool
+	sup       *orchestrator.Supervisor
+	broker    bee.Broker
+	launcher  *orchestrator.SwarmLauncher
+	telemetry *engineTelemetrySink
+	events    *engineEventSink
+	engine    hive.Engine
+	cancel    context.CancelFunc
+}
 
+// shutdown runs the one shutdown of a runtime and closes done when it finished.
+// It waits for an Open in flight, stops the tree and the broker, and joins every
+// actor and the run waiters of the launcher before the sinks stop and the store
+// closes, so nothing writes into a closed database.
+func (r *Runtime) shutdown(done chan struct{}, plan shutdownPlan) {
 	var firstErr error
 	record := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	if sup != nil {
-		record(sup.Close(ctx))
+	if plan.openDone != nil {
+		<-plan.openDone
 	}
-	if broker != nil {
-		record(broker.Close(ctx))
+	if plan.cancel != nil {
+		plan.cancel()
 	}
-	if telemetry != nil {
-		telemetry.close()
+	if plan.opened {
+		if plan.sup != nil {
+			grace, stop := context.WithTimeout(context.Background(), treeGrace)
+			_ = plan.sup.Close(grace)
+			stop()
+		}
+		if plan.broker != nil {
+			record(plan.broker.Close(context.Background()))
+		}
+		if plan.sup != nil {
+			record(plan.sup.Close(context.Background()))
+		}
+		if plan.launcher != nil {
+			record(plan.launcher.Wait(context.Background()))
+		}
+		if plan.telemetry != nil {
+			plan.telemetry.close()
+		}
+		if plan.events != nil {
+			plan.events.close()
+		}
+		if plan.engine != nil {
+			record(plan.engine.Close())
+		}
 	}
-	if events != nil {
-		events.close()
-	}
-	if engine != nil {
-		record(engine.Close())
-	}
-	return firstErr
+	r.mu.Lock()
+	r.closeErr = firstErr
+	r.mu.Unlock()
+	close(done)
 }
 
 // Engine reports the opened HiveWork engine, or nil before Open.

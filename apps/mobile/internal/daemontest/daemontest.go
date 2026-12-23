@@ -49,9 +49,15 @@ func (b *outputBuffer) String() string {
 // daemonPackage is the import path of the daemon command.
 const daemonPackage = "github.com/smile-minecraft/HoneyComb/honeycomb/cmd/honeycombd"
 
-// sharedDir is the single directory under the system temp dir that holds the
-// test binaries, so the suite does not leak one directory per process.
-const sharedDir = "hc-mobile-bin"
+const (
+	// sharedDir is the single directory under the system temp dir that holds the
+	// test binaries, so the suite does not leak one directory per process.
+	sharedDir = "hc-mobile-bin"
+	// unusedAge is how long a checkout may go without building or running its
+	// binary before a later build sweeps its directory. Every build and every use
+	// dates the directory, so only checkouts nobody tests any more are swept.
+	unusedAge = 6 * time.Hour
+)
 
 var (
 	buildOnce sync.Once
@@ -71,10 +77,13 @@ func Binary(t testing.TB) string {
 	if buildErr != nil {
 		t.Skipf("honeycombd is not buildable here: %v", buildErr)
 	}
+	touchBinary(buildPath)
 	return buildPath
 }
 
-// buildBinary builds honeycombd into the shared directory.
+// buildBinary builds honeycombd into the shared directory. The build sweeps the
+// directories nobody used for unusedAge and dates its own, so the shared
+// directory only ever holds the binaries of the checkouts that are still in use.
 func buildBinary() (string, error) {
 	goTool, err := exec.LookPath("go")
 	if err != nil {
@@ -87,10 +96,13 @@ func buildBinary() (string, error) {
 	if out, err := exec.Command(goTool, "env", "GOWORK").Output(); err == nil && len(bytes.TrimSpace(out)) > 0 {
 		directory = string(bytes.TrimSpace(out))
 	}
-	dir := filepath.Join(os.TempDir(), sharedDir, fmt.Sprintf("%x", sha256.Sum256([]byte(directory)))[:12])
+	shared := filepath.Join(os.TempDir(), sharedDir)
+	dir := filepath.Join(shared, fmt.Sprintf("%x", sha256.Sum256([]byte(directory)))[:12])
+	removeUnusedWorkspaces(shared)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
+	touchDir(dir)
 	tmp, err := os.CreateTemp(dir, "honeycombd-*.tmp")
 	if err != nil {
 		return "", err
@@ -123,7 +135,46 @@ func buildBinary() (string, error) {
 		_ = os.Remove(path)
 		return "", fmt.Errorf("install honeycombd: %w", err)
 	}
+	touchBinary(final)
 	return final, nil
+}
+
+// removeUnusedWorkspaces drops the directories of checkouts that built nothing
+// and ran nothing for unusedAge, then dates the shared directory itself so it
+// carries the time of the last use. A directory another process is running a
+// binary from cannot be removed on Windows: that failure is ignored and the
+// directory stays until a later sweep. It is housekeeping only, so failures are
+// ignored.
+func removeUnusedWorkspaces(shared string) {
+	entries, err := os.ReadDir(shared)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	cutoff := now.Add(-unusedAge)
+	for _, entry := range entries {
+		// Every build renames a file into its directory and every use dates it,
+		// so the time of a directory is the time it was last used.
+		if info, err := entry.Info(); err == nil && entry.IsDir() && info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(shared, entry.Name()))
+		}
+	}
+	_ = os.Chtimes(shared, now, now)
+}
+
+// touchBinary dates the directory of the installed binary and the shared
+// directory above it, so another test process sweeping the shared directory
+// sees this checkout in use. It is housekeeping only, so failures are ignored.
+func touchBinary(path string) {
+	dir := filepath.Dir(path)
+	touchDir(dir)
+	touchDir(filepath.Dir(dir))
+}
+
+// touchDir dates dir. It is housekeeping only, so failures are ignored.
+func touchDir(dir string) {
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
 }
 
 // Config describes one daemon the test starts.
