@@ -69,8 +69,8 @@ type wtFake struct {
 	// ptySizes holds the sizes each terminal was told, by the id of the
 	// terminal, in the order they arrived.
 	ptySizes map[string][]termSize
-	block      chan struct{}
-	blocked    chan struct{}
+	block    chan struct{}
+	blocked  chan struct{}
 
 	rev int
 }

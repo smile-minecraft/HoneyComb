@@ -119,6 +119,19 @@ func asChoice(el ui.Element, taken bool) ui.Element {
 	return el.Focusable().Role(ui.RoleRadio).Checked(taken)
 }
 
+// asSwitch makes a button one that turns something on and off. Assistive
+// technology reads its name, that it is a switch, and which way it is set; the
+// name says what it switches and never which way.
+func asSwitch(el ui.Element, on func() bool) ui.Element {
+	return el.Role(ui.RoleSwitch).Checked(on)
+}
+
+// captioned groups what build draws under a name for assistive technology. A
+// text says itself: a label of its own would be read in its place.
+func captioned(label string, build func()) ui.Element {
+	return ui.Column().Label(label).Children(build)
+}
+
 // insetRing draws the focus ring inside of an element that reaches to the edges
 // of what clips it.
 func insetRing(el ui.Element) { el.FocusRingOffset(-2) }

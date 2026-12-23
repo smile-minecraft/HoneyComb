@@ -269,7 +269,7 @@ func (m *Model) newConversationWorktreeToggle() {
 		}
 		enabled := m.worktreeCanCreate()
 		own := m.worktree.own && enabled
-		row := asButton(ui.Row()).Label("Own working copy").Checked(func() bool { return own }).
+		row := asSwitch(asButton(ui.Row()), func() bool { return own }).Label("Own working copy").
 			Disabled(!enabled).DimDisabled(false).
 			Style(
 				s.Height(22), s.NoShrink(true), s.Gap(6), s.Align(s.Center), s.Padding(0, 2),

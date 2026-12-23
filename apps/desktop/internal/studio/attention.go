@@ -59,6 +59,7 @@ func (m *Model) OnAttention(host AttentionHost) {
 func (m *Model) Focused() {
 	m.attend()
 	m.refreshAgents()
+	m.renewPullRequests()
 	m.refresh()
 }
 

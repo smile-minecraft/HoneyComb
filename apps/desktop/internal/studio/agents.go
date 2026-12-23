@@ -325,7 +325,7 @@ func (m *Model) agentPicker() {
 	if session, ok := m.selectedSession(); ok {
 		for _, record := range m.Snapshot().Sessions {
 			if record.ID == session.ID && record.Agent != "" {
-				ui.Text(m.agentTitle(record.Agent)).Label("Agent of this session").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.agentTitle(record.Agent)).Label("Agent of this session: "+m.agentTitle(record.Agent)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 		}
 		return
@@ -372,7 +372,7 @@ func (m *Model) agentPicker() {
 }
 
 // pickerRow is one line of the agent picker.
-func (m *Model) pickerRow(label string, chosen bool, pick func()) {
+func (m *Model) pickerRow(label string, chosen bool, pick func()) ui.Element {
 	row := asButton(ui.Row()).Label(label).Style(
 		s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(pick)
@@ -383,4 +383,5 @@ func (m *Model) pickerRow(label string, chosen bool, pick func()) {
 			m.iconView("check", 14, "accentHoney")
 		}
 	})
+	return row
 }

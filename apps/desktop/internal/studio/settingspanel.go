@@ -188,12 +188,13 @@ func (m *Model) settingsAppearancePage() {
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("Keep the amber accent on every theme").Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
-			m.textButton("Accent lock", func() bool { return m.read().Settings().PreserveHoneyAccent() }, func() {
+			on := func() bool { return m.read().Settings().PreserveHoneyAccent() }
+			asSwitch(m.textButton("Accent lock", on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
 					return err
 				})
-			}).Label("Toggle accent lock")
+			}), on)
 		})
 	})
 }
@@ -694,12 +695,13 @@ func (m *Model) settingsBackgroundPage() {
 				ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("With this on, closing the window hides it to the menu bar instead of quitting.")
 			})
-			m.textButton("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
+			on := func() bool { return m.read().Settings().BackgroundRun() }
+			asSwitch(m.textButton("Background run", on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
 					return err
 				})
-			}).Label("Toggle background running")
+			}), on).Label("Toggle background running")
 		})
 	})
 	m.updatesSection()

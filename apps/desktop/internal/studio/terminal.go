@@ -828,7 +828,7 @@ func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 				return status
 			}
 			return detail
-		}).Label("Terminal status").Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		ui.Text(func() string {
 			m.rev.Get()
 			term.statusRev.Get()
@@ -854,7 +854,7 @@ func (m *Model) signInPane(signIn *signInSession) {
 				return label + "  " + detail
 			}
 			return label
-		}).Label("Sign-in terminal status").Style(m.metaText(), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		}).Style(m.metaText(), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		ui.Dynamic(func() {
 			// The sign-in may fail or end long after the pane was built, so
 			// the second try appears with the state that asks for it.
@@ -870,7 +870,7 @@ func (m *Model) signInPane(signIn *signInSession) {
 		}).Label("Close the sign-in terminal")
 	})
 	if signIn.hint != "" {
-		ui.Text(signIn.hint).Label("Sign-in instructions").Style(
+		ui.Text(signIn.hint).Style(
 			m.metaText(), s.SingleLine(false), s.NoShrink(true), s.Padding(6, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 			s.TextColor(m.tok("textSecondary")),
 		)

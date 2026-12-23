@@ -25,7 +25,7 @@ func openDispatchSetting(t *testing.T, change func(*wtFake)) *dispatchWindow {
 func (w *dispatchWindow) switchButton() (ui.AccessInfo, bool) {
 	w.tt.Frame()
 	for _, info := range w.tt.AccessAll() {
-		if info.Name == dispatchSettingName && info.Role == ui.RoleButton {
+		if info.Name == dispatchSettingName && info.Role == ui.RoleSwitch {
 			return info, true
 		}
 	}

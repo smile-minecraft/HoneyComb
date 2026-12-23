@@ -54,7 +54,7 @@ func (m *Model) titleBarView() {
 				if session.WorktreeShared {
 					tooltip = "Working copy shared with another session: " + session.WorktreePath
 				}
-				ui.Text(session.WorktreeBranch).Label("Working copy branch").Tooltip(tooltip).Style(
+				ui.Text(session.WorktreeBranch).Tooltip(tooltip).Style(
 					m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 			})
 			if m.mode == ModeDemo {
@@ -150,7 +150,9 @@ func (m *Model) stageHeaderView() {
 			m.dispatchedFromView()
 			hexMap := shell.Stage().View() == stage.ViewHexMap
 			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
-				ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+				captioned("Stage title", func() {
+					ui.Text(title).Style(m.titleText(), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+				}).Style(s.MinWidth(0), s.Shrink(1))
 			}
 			if hexMap {
 				m.hexLensTabs()

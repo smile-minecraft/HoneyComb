@@ -161,3 +161,61 @@ func TestAnAddressIsWholeAndHasNoUserName(t *testing.T) {
 		t.Error("an address without a host was accepted")
 	}
 }
+
+// TestStateReturnsToThePageStillShown covers a navigation that brings no page:
+// one that turns out to be a download, or one the user stops. What the panel
+// says is then the page that is still there.
+func TestStateReturnsToThePageStillShown(t *testing.T) {
+	arrive := func() State {
+		var s State
+		s.Begin("https://example.com/")
+		s.Commit("https://example.com/start")
+		s.SetTitle("Start")
+		s.Finish()
+		return s
+	}
+	t.Run("a download", func(t *testing.T) {
+		s := arrive()
+		s.Begin("https://example.com/file")
+		s.RefuseDownload("file")
+		if s.Address() != "https://example.com/start" || s.Title() != "Start" || s.Loading() || s.Notice() == "" {
+			t.Errorf("after the download = %+v, want the page before it and a notice", s)
+		}
+	})
+	t.Run("a stopped load", func(t *testing.T) {
+		s := arrive()
+		s.Begin("https://example.com/slow")
+		s.Return()
+		if s.Address() != "https://example.com/start" || s.Title() != "Start" || s.Loading() {
+			t.Errorf("after the stop = %+v, want the page before it", s)
+		}
+	})
+	t.Run("a page that already arrived", func(t *testing.T) {
+		s := arrive()
+		s.Begin("https://example.com/next")
+		s.Commit("https://example.com/next")
+		s.SetTitle("Next")
+		s.Return()
+		if s.Address() != "https://example.com/next" || s.Title() != "Next" {
+			t.Errorf("after the stop = %+v, want the page that arrived", s)
+		}
+	})
+	t.Run("a title that changes later", func(t *testing.T) {
+		s := arrive()
+		s.SetTitle("Start (2)")
+		s.Begin("https://example.com/file")
+		s.RefuseDownload("file")
+		if s.Title() != "Start (2)" {
+			t.Errorf("title = %q, want the last one of the page", s.Title())
+		}
+	})
+	t.Run("no page before it", func(t *testing.T) {
+		var s State
+		s.Commit("about:blank")
+		s.Begin("https://example.com/file")
+		s.RefuseDownload("file")
+		if s.Address() != "https://example.com/file" {
+			t.Errorf("address = %q, want it kept: no page stands behind it", s.Address())
+		}
+	})
+}

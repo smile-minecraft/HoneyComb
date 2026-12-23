@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
@@ -26,6 +28,9 @@ type workspaceState struct {
 	changed    []deck.FileEntry
 	diffErr    string
 	preview    workspace.Preview
+	// prevImages are the pictures of the preview document that are files of the
+	// project, by the address the document gives them.
+	prevImages map[string]*ui.Bitmap
 	prevErr    string
 	prevGen    uint64
 	loading    bool
@@ -52,7 +57,11 @@ type workspaceState struct {
 	prErr    error
 	prLoaded bool
 	prBusy   bool
-	prAgain  bool
+	// prQuiet is set while the list is read behind the one on the screen, and
+	// prAt is when it was last asked for.
+	prQuiet bool
+	prAt    time.Time
+	prAgain bool
 	// pr is the pull request panel of this project: the page it shows, the
 	// form that opens a pull request and the pull request it reads. It sits
 	// with the root so a window that switches project starts again.
@@ -534,11 +543,78 @@ func (m *Model) applyPreviewFor(ws *workspaceState, preview workspace.Preview, e
 	if err != nil {
 		ws.prevErr = err.Error()
 	} else {
-		ws.preview, ws.prevErr = preview, ""
+		ws.preview, ws.prevErr, ws.prevImages = preview, "", nil
+		m.loadPreviewImages(ws)
 	}
 	if ws == m.ws {
 		m.refresh()
 	}
+}
+
+// The limits of the pictures of one preview document. Each file also keeps the
+// limits an attached picture has.
+const (
+	maxPreviewImages = 24
+	// previewImageSide is the longest side a picture is kept at: the panel is
+	// never wider than half of it.
+	previewImageSide = 1200
+)
+
+// loadPreviewImages reads the pictures of the preview document that are files
+// of the project, off the window's thread. The document shows meanwhile with
+// their names in their places. Nothing is asked of the network.
+func (m *Model) loadPreviewImages(ws *workspaceState) {
+	preview, root, gen := ws.preview, ws.root, ws.prevGen
+	if root == "" || preview.Path == "" || preview.Kind != workspace.PreviewMarkdown {
+		return
+	}
+	paths := map[string]string{}
+	for _, address := range markdownImages(preview.Markdown) {
+		if path, ok := workspace.ImagePath(preview.Path, address); ok && len(paths) < maxPreviewImages {
+			paths[address] = path
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+	m.async(func() func() {
+		images := map[string]*ui.Bitmap{}
+		for address, path := range paths {
+			if bitmap := previewImage(root, path); bitmap != nil {
+				images[address] = bitmap
+			}
+		}
+		return func() {
+			if len(images) == 0 || ws.prevGen != gen || !m.workspaceAlive(ws) {
+				return
+			}
+			ws.prevImages = images
+			if ws == m.ws {
+				m.refresh()
+			}
+		}
+	})
+}
+
+// previewImage reads one picture of the project for the preview, or answers nil
+// for a file that is no picture it can show.
+func previewImage(root, path string) *ui.Bitmap {
+	data, err := workspace.ReadImage(root, path, maxComposerSourceBytes)
+	if err != nil || imageMIME(data) == "" {
+		return nil
+	}
+	width, height, ok := imageSize(data)
+	if !ok || width > maxComposerPixels/height {
+		return nil
+	}
+	if jpegOrientation(data) <= 1 {
+		return decodeImage(data, previewImageSide)
+	}
+	picture, err := decodeOriented(data)
+	if err != nil {
+		return nil
+	}
+	return ui.NewBitmap(resizeTo(picture, previewImageSide/float64(longestSide(picture.Bounds()))))
 }
 
 // Preview reports the loaded preview and its error.
@@ -552,7 +628,12 @@ func (m *Model) loadPullRequests() {
 // loadPullRequestsFor lists the pull requests of one folder. Its answer lands
 // in that folder's state even when the window shows another one; only a removed
 // state drops it.
-func (m *Model) loadPullRequestsFor(ws *workspaceState) {
+func (m *Model) loadPullRequestsFor(ws *workspaceState) { m.readPullRequestsFor(ws, false) }
+
+// readPullRequestsFor lists the pull requests of one folder. A quiet read
+// leaves the list on the screen as it is until the answer lands, and keeps it
+// when there is none.
+func (m *Model) readPullRequestsFor(ws *workspaceState, quiet bool) {
 	if !m.workspaceAlive(ws) {
 		return
 	}
@@ -560,6 +641,7 @@ func (m *Model) loadPullRequestsFor(ws *workspaceState) {
 		// The read on its way may be older than what this one is asked for, for
 		// example a merge that just landed, so another one follows it.
 		ws.prAgain = true
+		ws.prQuiet = ws.prQuiet && quiet
 		return
 	}
 	root := ws.root
@@ -571,7 +653,7 @@ func (m *Model) loadPullRequestsFor(ws *workspaceState) {
 		ws.prLoaded, ws.prErr = true, errors.New(ws.goneReason)
 		return
 	}
-	ws.prBusy = true
+	ws.prBusy, ws.prQuiet, ws.prAt = true, quiet, m.now()
 	runner := m.prRunner
 	m.async(func() func() {
 		prs, err := workspace.PullRequests(context.Background(), runner, root, 30)
@@ -583,7 +665,9 @@ func (m *Model) loadPullRequestsFor(ws *workspaceState) {
 			}
 			ws.prBusy = false
 			ws.prLoaded = true
-			ws.prs, ws.prErr = prs, workspace.ClassifyPRError(err)
+			if err == nil || !ws.prQuiet {
+				ws.prs, ws.prErr = prs, workspace.ClassifyPRError(err)
+			}
 			if ws.prAgain {
 				ws.prAgain = false
 				m.loadPullRequestsFor(ws)

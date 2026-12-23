@@ -19,7 +19,18 @@ type State struct {
 	canBack    bool
 	canForward bool
 	started    bool
+	// shown is the page the web view shows, which is not the one address and
+	// title name while another is on its way. pending is set in that time.
+	shown   shownPage
+	pending bool
 }
+
+// shownPage is a page that arrived: where it is, and what it calls itself.
+type shownPage struct{ address, title string }
+
+// arrived reports whether the page is one a person opened, rather than the
+// empty page a view starts with.
+func (p shownPage) arrived() bool { return p.address != "" && p.address != "about:blank" }
 
 // Address is the address the panel shows: what the page is at, or what the
 // panel was last asked to open.
@@ -60,16 +71,40 @@ func (s *State) Begin(address string) {
 	s.refusal = ""
 	s.notice = ""
 	s.started = true
+	s.pending = true
 }
 
-// Commit records the address a page navigated to, and the history it leaves.
+// Commit records the address a page navigated to: the view shows it now.
 func (s *State) Commit(address string) {
 	s.address = CleanText(withoutUser(address), 0)
 	s.started = true
+	s.settle()
+}
+
+// settle takes the page the address and the title name as the one shown.
+func (s *State) settle() {
+	s.shown = shownPage{address: s.address, title: s.title}
+	s.pending = false
 }
 
 // SetTitle records the page's own title, cleaned for display.
-func (s *State) SetTitle(title string) { s.title = CleanText(title, 120) }
+func (s *State) SetTitle(title string) {
+	s.title = CleanText(title, 120)
+	if !s.pending {
+		s.shown.title = s.title
+	}
+}
+
+// Return gives up the page that was on its way: the address and the title are
+// those of the page still shown. With no page before it they stay, so the
+// address can be opened somewhere else.
+func (s *State) Return() {
+	s.loading = false
+	if s.pending && s.shown.arrived() {
+		s.address, s.title = s.shown.address, s.shown.title
+	}
+	s.pending = false
+}
 
 // History records whether the page can go back and forward.
 func (s *State) History(back, forward bool) {
@@ -81,6 +116,7 @@ func (s *State) Finish() {
 	s.loading = false
 	s.failure = ""
 	s.refusal = ""
+	s.settle()
 }
 
 // Fail records a page that did not load, with what the engine said.
@@ -99,9 +135,10 @@ func (s *State) Refuse(err error) {
 	s.started = true
 }
 
-// RefuseDownload records a download the panel stopped.
+// RefuseDownload records a download the panel stopped. The navigation that
+// became the download brought no page, so the page before it is still shown.
 func (s *State) RefuseDownload(name string) {
-	s.loading = false
+	s.Return()
 	clean := CleanText(name, 80)
 	if clean == "" {
 		s.notice = "Download blocked: the browser panel keeps downloads off. Use the system browser for that file."

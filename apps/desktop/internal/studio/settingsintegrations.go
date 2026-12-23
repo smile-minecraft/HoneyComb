@@ -198,9 +198,9 @@ func (m *Model) ccswitchSection() {
 				return nil
 			})
 		}).Label("Inspect the CC Switch data folder")
-		m.textButton("Store secrets", func() bool { return m.registry.ccswitchSecrets.Get() }, func() {
+		asSwitch(m.textButton("Store secrets", m.registry.ccswitchSecrets.Get, func() {
 			m.registry.ccswitchSecrets.Set(!m.registry.ccswitchSecrets.Peek())
-		}).Label("Toggle storing CC Switch secrets during an import")
+		}), m.registry.ccswitchSecrets.Get).Label("Store the secrets of CC Switch during an import")
 		m.textButton("Import direct keys", func() bool { return false }, func() {
 			m.act(func() error {
 				m.importCCSwitch()

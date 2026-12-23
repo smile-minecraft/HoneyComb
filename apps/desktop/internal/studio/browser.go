@@ -41,6 +41,10 @@ type browserPanel struct {
 	document bool
 	// unavailable is why the window could not make its web view, or "".
 	unavailable string
+	// zoom is how large the page is drawn, 1 being its own size.
+	zoom float64
+	// docsOpen is whether the list of project documents shows.
+	docsOpen *ui.Signal[bool]
 	// stopping is set while the panel stops a page itself, so the load the
 	// engine cancels is not reported as a failure.
 	stopping bool
@@ -48,7 +52,7 @@ type browserPanel struct {
 
 // newBrowserPanel returns the panel of a window that has no web view yet.
 func newBrowserPanel() *browserPanel {
-	return &browserPanel{draft: ui.NewSignal("")}
+	return &browserPanel{draft: ui.NewSignal(""), docsOpen: ui.NewSignal(false)}
 }
 
 // SetBrowserHost gives the model the window that makes the panel's web views.
@@ -159,31 +163,15 @@ func (m *Model) browserPane() {
 // browserNeverActive is the active state of a button that is never pressed in.
 func browserNeverActive() bool { return false }
 
-// browserSubRow draws the project documents the panel previews in one click,
-// and the width the panel shows a page or a preview in.
+// browserSubRow draws the project documents the panel previews, and the width
+// the panel shows a page or a preview in.
 func (m *Model) browserSubRow() {
 	ui.Row().Style(
-		s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
+		s.Height(38), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		if docs := m.previewDocFiles(); len(docs) > 0 {
-			ui.Text("Docs:").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			ui.ScrollView().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Row().Style(s.Gap(6)).Children(func() {
-					for _, doc := range docs {
-						p := doc
-						m.textButton(filepath.Base(p), func() bool {
-							m.read()
-							return !m.browserWebMode() && m.ws.preview.Source == p
-						}, func() {
-							m.navigatePreview(p)
-						}).Label("Preview " + p)
-					}
-				})
-			})
-		} else {
-			ui.Box().Style(s.Grow(1))
-		}
+		m.browserDocsMenu()
+		ui.Spacer()
 		for _, viewport := range deck.BrowserViewportValues() {
 			vp := viewport
 			m.textButton(strings.ToUpper(string(vp[:1]))+string(vp[1:]), func() bool {
@@ -198,6 +186,38 @@ func (m *Model) browserSubRow() {
 			m.textButton("Clear data", browserNeverActive, m.browserClearData).Label("Clear browsing data")
 		}
 	})
+}
+
+// browserDocsMenu draws the button that lists the project documents the panel
+// can preview. A list keeps every name whole however narrow the panel is.
+func (m *Model) browserDocsMenu() {
+	open := m.web.docsOpen
+	button := m.textButton("Docs", open.Get, func() { open.Set(!open.Peek()) }).Label("Project documents").Expanded(open)
+	button.Hidden(func() bool {
+		m.read()
+		return len(m.previewDocFiles()) == 0
+	})
+	button.Children(func() { m.iconView("chevron-down", 12, "textMuted") })
+	ui.Popover(button, open, func(panel ui.Element) {
+		panel.Label("Project documents to preview").Style(
+			s.Width(280), s.Padding(6), s.Gap(0), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
+		)
+		for _, doc := range m.previewDocFiles() {
+			p := doc
+			m.browserDocRow(p, func() {
+				open.Set(false)
+				m.navigatePreview(p)
+			})
+		}
+	}, ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 6})
+}
+
+// browserDocRow draws one document of the list, marked while it is the one the
+// panel shows.
+func (m *Model) browserDocRow(path string, pick func()) {
+	shown := !m.browserWebMode() && m.ws.preview.Source == path
+	m.pickerRow(path, shown, pick).Label("Preview " + path)
 }
 
 // browserSyncDraft fills an empty address bar with what the panel shows.
@@ -313,7 +333,7 @@ func (m *Model) browserMakeView() bool {
 		m.refresh()
 		return false
 	}
-	m.web.view = view
+	m.web.view, m.web.zoom = view, 1
 	m.web.unavailable = ""
 	return true
 }
@@ -372,7 +392,8 @@ func (m *Model) browserStop() {
 	}
 	m.web.stopping = true
 	m.web.view.Stop()
-	m.web.state.Finish()
+	m.web.state.Return()
+	m.browserFollow(m.web.state.Address())
 	m.browserSyncHistory()
 	m.refresh()
 }
@@ -465,9 +486,10 @@ func (m *Model) browserRefuseDownload(name string) bool {
 	// panel already settled.
 	m.web.stopping = false
 	m.web.state.RefuseDownload(name)
-	if m.web.view != nil && m.web.view.URL() != "" {
-		m.browserCommitted(m.web.view.URL())
-	}
+	// The engine still names the address of the download as its own here, so
+	// where the panel is comes from the page that arrived last.
+	m.browserFollow(m.web.state.Address())
+	m.browserSyncHistory()
 	m.refresh()
 	return false
 }
@@ -590,22 +612,90 @@ func (m *Model) browserNoticeRow() {
 	})
 }
 
+// The widths a page is shown at, in CSS pixels: those of a current phone and of
+// a tablet held upright, which the breakpoints of a responsive page are set by.
+const (
+	browserMobileWidth = 390
+	browserTabletWidth = 768
+	// browserFrameBorder is the line around the page, and browserFrameInset the
+	// room around that. The narrowest deck still shows a phone at its full width.
+	browserFrameBorder = 1
+	browserFrameInset  = 12
+)
+
+// browserDeviceWidth is the width the page is shown at, or 0 while it takes the
+// width of the panel.
+func (m *Model) browserDeviceWidth() float32 {
+	switch m.read().Deck().Browser().Viewport() {
+	case deck.BrowserViewportMobile:
+		return browserMobileWidth
+	case deck.BrowserViewportTablet:
+		return browserTabletWidth
+	}
+	return 0
+}
+
+// browserFrameWidth is the width of the frame around a page of the chosen
+// device. A panel that is narrower holds the frame to its own width.
+func (m *Model) browserFrameWidth() s.Length {
+	if width := m.browserDeviceWidth(); width > 0 {
+		return s.Px(width + 2*browserFrameBorder)
+	}
+	return s.Fill
+}
+
+// browserZoom is how large a page is drawn so that it lays out as wide as the
+// device while it stands in room pixels. It is never enlarged.
+func browserZoom(room, device float32) float64 {
+	if device <= 0 || room <= 0 || room >= device {
+		return 1
+	}
+	return float64(room) / float64(device)
+}
+
+// browserFit zooms the page to the room it stands in, so that it sees the width
+// of the chosen device even where the panel is narrower.
+func (m *Model) browserFit(room float32) {
+	zoom := browserZoom(room, m.browserDeviceWidth())
+	if m.web.view == nil || room <= 0 || zoom == m.web.zoom {
+		return
+	}
+	m.web.zoom = zoom
+	m.web.view.SetZoom(zoom)
+}
+
+// browserWidthNote says how wide the page in frame is. A web page that does not
+// fit is drawn smaller and keeps the width of the device; a document of the
+// project is not, and says how much of that width there is.
+func (m *Model) browserWidthNote(frame ui.Element, zooms bool) {
+	size := frame.Size()
+	note := func() (text, more string) {
+		room := size.Get().Width - 2*browserFrameBorder
+		if room <= 0 {
+			return "", ""
+		}
+		device := m.browserDeviceWidth()
+		switch {
+		case device <= 0 || room >= device:
+			return fmt.Sprintf("%.0f px", room), ""
+		case zooms:
+			return fmt.Sprintf("%.0f px at %.0f%%", device, 100*browserZoom(room, device)),
+				"The page is drawn smaller to fit. Widen the panel to see it larger."
+		}
+		return fmt.Sprintf("%.0f of %.0f px", room, device), "Widen the panel to see the full width."
+	}
+	ui.Text(func() string { text, _ := note(); return text }).
+		Tooltip(func() string { _, more := note(); return more }).
+		Style(m.metaText(), s.NoShrink(true), s.NoWrap(true), s.TextColor(m.tok("textMuted")))
+}
+
 // browserWebBody draws the page: the system web view, or what stands in for it
 // while it loads, fails or is refused.
 func (m *Model) browserWebBody() {
-	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
-		ui.Column().Label("Browser frame").Style(
-			s.Width(func() s.Length {
-				switch m.read().Deck().Browser().Viewport() {
-				case deck.BrowserViewportMobile:
-					return s.Px(220)
-				case deck.BrowserViewportTablet:
-					return s.Px(320)
-				default:
-					return s.Fill
-				}
-			}),
-			s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip),
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(browserFrameInset), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
+		frame := ui.Column().Label("Browser frame")
+		frame.Style(
+			s.Width(m.browserFrameWidth), s.MaxWidth(s.Percent(100)), s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
 			ui.Row().Style(s.Height(28), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Background(m.tok("bgElevated"))).Children(func() {
@@ -616,6 +706,7 @@ func (m *Model) browserWebBody() {
 					}
 					return browser.CleanText(m.web.state.Address(), 300)
 				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				m.browserWidthNote(frame, true)
 			})
 			m.browserNoticeRow()
 			ui.Dynamic(func() {
@@ -635,7 +726,7 @@ func (m *Model) browserWebBody() {
 					})
 				case m.web.state.Refusal() != "":
 					m.browserCard("Address blocked", m.web.state.Refusal(), func() {
-						ui.Text("Enter an http or https address to open a page here.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+						ui.Text("Enter an http or https address to open a page here.").Style(m.metaText(), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				case m.web.state.Failure() != "":
 					m.browserCard("Page did not load", m.web.state.Failure(), func() {
@@ -645,7 +736,10 @@ func (m *Model) browserWebBody() {
 				case m.web.view == nil:
 					m.browserCard("Browse the web", "Enter a web address to open it here. Pages load in the system web view, as nobody's own: they get no permission, open no window and save no download.", nil)
 				default:
-					ui.WebView(m.web.view.Native()).Label("Web page").Style(s.Grow(1), s.MinHeight(0))
+					page := ui.WebView(m.web.view.Native()).Label("Web page")
+					page.Style(s.Grow(1), s.MinHeight(0))
+					size := page.Size()
+					ui.Effect(func() { m.browserFit(size.Get().Width) })
 				}
 			})
 		})
@@ -664,7 +758,7 @@ func (m *Model) browserCard(title, detail string, actions func()) {
 				ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
 			if actions != nil {
-				ui.Row().Style(s.Gap(6)).Children(actions)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(actions)
 			}
 		})
 	})
@@ -689,19 +783,10 @@ func browserPageHost(address string) string {
 // keeps for project documents, and for every address in a window that has no
 // system web view.
 func (m *Model) browserPreviewBody() {
-	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
-		ui.Column().Label("Preview frame").Style(
-			s.Width(func() s.Length {
-				switch m.read().Deck().Browser().Viewport() {
-				case deck.BrowserViewportMobile:
-					return s.Px(220)
-				case deck.BrowserViewportTablet:
-					return s.Px(320)
-				default:
-					return s.Fill
-				}
-			}),
-			s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(browserFrameInset), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
+		frame := ui.Column().Label("Preview frame")
+		frame.Style(
+			s.Width(m.browserFrameWidth), s.MaxWidth(s.Percent(100)), s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
 			ui.Row().Style(s.Height(28), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Background(m.tok("bgElevated"))).Children(func() {
@@ -715,6 +800,7 @@ func (m *Model) browserPreviewBody() {
 					}
 					return m.shell.Deck().Browser().URL()
 				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				m.browserWidthNote(frame, false)
 			})
 			m.browserNoticeRow()
 			ui.ScrollView().Label("Preview document").Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
@@ -748,7 +834,7 @@ func (m *Model) browserPreviewBody() {
 								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 							}
 						})
-						m.markdownView(m.ws.preview.Markdown)
+						m.markdownView(m.ws.preview.Markdown, m.ws.prevImages)
 						return
 					}
 					ui.Column().Style(s.Gap(10)).Children(func() {
