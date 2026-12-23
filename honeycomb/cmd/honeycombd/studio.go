@@ -17,6 +17,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -402,6 +403,19 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
+	opening, err := d.prepareSession(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := d.addSession(ctx, opening, nil); err != nil {
+		return nil, err
+	}
+	return opening.session, nil
+}
+
+// prepareSession makes everything a session needs, for the user or for the agent
+// of another one, while nobody can find it.
+func (d *Daemon) prepareSession(ctx context.Context, p client.SessionCreate) (*openingSession, error) {
 	p.Account = strings.TrimSpace(p.Account)
 	agent, err := d.sessionAgentFor(p.Agent, p.Account)
 	if err != nil {
@@ -419,28 +433,82 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 		return nil, err
 	}
 	p.Options = picked
-	var session client.Session
+	opening := &openingSession{}
 	if p.Worktree {
 		// Nobody hears of the session before its copy stands: a message or a
 		// terminal that found it earlier would work in the project folder of the
 		// user instead.
-		if session, err = d.createSessionInCopy(ctx, p); err != nil {
+		if opening, err = d.prepareSessionInCopy(ctx, p); err != nil {
 			return nil, err
 		}
-	} else if err = d.addSessionForAccount(p.Account, func() error {
-		var made error
-		session, made = d.sessions.Create(p)
-		return made
-	}); errors.Is(err, errAccountGoneForSession) {
-		return nil, refused(fmt.Errorf("%w; open a new conversation with another account", err))
-	} else if err != nil {
+	} else if opening.session, err = d.sessions.Reserve(p); err != nil {
 		return nil, invalidParams("%v", err)
+	}
+	return opening, nil
+}
+
+// openingSession is a session that has everything it needs and that nobody can
+// find yet. It ends with addSession, or with dropOpening when it is not wanted
+// after all. That is the last moment to take it back: a session somebody could
+// have written in is never deleted by the daemon itself.
+type openingSession struct {
+	session client.Session
+	// made is the working copy that was made for it, if it has one.
+	made *sessionworktree.Copy
+}
+
+// addSession puts a prepared session into the list, together with its first
+// message when it has one, and tells every shell about it. One that can not be
+// added is dropped.
+func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first *client.SessionSend) (client.SessionMessage, error) {
+	defer d.sessions.Release(opening.session.ID)
+	var message client.SessionMessage
+	if err := d.addSessionForAccount(opening.session.Account, func() error {
+		var err error
+		message, err = d.sessions.Add(opening.session, first)
+		return err
+	}); err != nil {
+		cleanup := d.dropOpening(ctx, opening)
+		switch {
+		case errors.Is(err, errAccountGoneForSession):
+			reason := fmt.Errorf("%w; open a new conversation with another account", err)
+			if cleanup != nil {
+				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
+			}
+			return message, refused(reason)
+		case errors.Is(err, errSessionNotFound):
+			// Its parent was deleted while it was being made.
+			return message, refused(errors.Join(errParentDeleted, cleanup))
+		}
+		return message, internalError(errors.Join(err, cleanup))
 	}
 	// The event is what every connected shell and every paired device sees, so
 	// it names the copy but not the folders of this computer; a local shell
 	// reads the folders from session.list.
-	d.publish(eventSessionCreated, session.WithoutWorktreePaths())
-	return session, nil
+	if first != nil {
+		opening.session.MessageCount = 1
+	}
+	d.publish(eventSessionCreated, opening.session.WithoutWorktreePaths())
+	if first != nil {
+		d.publish(eventSessionMessage, message)
+	}
+	return message, nil
+}
+
+// dropOpening gives up a session that was never added. A copy without the
+// session that owns it is a folder nobody can find again, so it goes along. It
+// was made for this session and never worked, so its branch goes with it.
+func (d *Daemon) dropOpening(ctx context.Context, opening *openingSession) error {
+	d.sessions.Release(opening.session.ID)
+	if opening.made == nil {
+		return nil
+	}
+	back, err := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, *opening.made,
+		sessionworktree.BranchRemoval{Name: opening.made.Branch, Whatever: true})
+	if back.Notice != "" {
+		err = errors.Join(err, errors.New(back.Notice))
+	}
+	return err
 }
 
 // handleSessionRename answers session.rename.
@@ -477,27 +545,41 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
+	result, err := d.deleteSession(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// deleteSession removes one session, or asks about its working copy.
+func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteRequest) (client.SessionDeleteResult, error) {
 	id := strings.TrimSpace(p.SessionID)
 	if id == "" {
-		return nil, invalidParams("sessionId is required")
+		return client.SessionDeleteResult{}, invalidParams("sessionId is required")
 	}
 	choice := strings.TrimSpace(p.Worktree)
 	switch choice {
 	case "", client.SessionWorktreeKeep, client.SessionWorktreeDiscard:
 	default:
-		return nil, invalidParams("worktree %q is unknown; use %q or %q", choice, client.SessionWorktreeKeep, client.SessionWorktreeDiscard)
+		return client.SessionDeleteResult{}, invalidParams("worktree %q is unknown; use %q or %q", choice, client.SessionWorktreeKeep, client.SessionWorktreeDiscard)
 	}
 	record, ok := d.sessions.Find(id)
 	if !ok {
-		return nil, notFound("session %q is not found", id)
+		return client.SessionDeleteResult{}, notFound("session %q is not found", id)
 	}
-	if _, busy := d.deleting.LoadOrStore(id, struct{}{}); busy {
-		return nil, refused(fmt.Errorf("session %q is being deleted already", id))
+	// The mark goes up between two tasks that start: one that is in the list by
+	// now counts below as one that works in the copy, and a later one is refused.
+	d.dispatch.mu.Lock()
+	_, busy := d.deleting.LoadOrStore(id, false)
+	d.dispatch.mu.Unlock()
+	if busy {
+		return client.SessionDeleteResult{}, refused(fmt.Errorf("session %q is being deleted already", id))
 	}
 	defer d.deleting.Delete(id)
 	asked, question, err := d.askAboutSessionWorktree(ctx, record, choice)
 	if err != nil {
-		return nil, err
+		return client.SessionDeleteResult{}, err
 	}
 	if question {
 		return asked, nil
@@ -509,13 +591,18 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		// of the copy turned out to be a question, or the removal failed - has
 		// to keep working.
 		defer d.agents.ForgetSession(id)
+		for _, sharing := range d.sessions.Sharing(id) {
+			// The agents of these stop only when the copy they work in goes.
+			defer d.agents.ForgetSession(sharing.ID)
+		}
+		d.deleting.Store(id, true)
 		if err := d.agents.CloseSession(ctx, id); err != nil {
-			return nil, internalError(err)
+			return client.SessionDeleteResult{}, internalError(err)
 		}
 	}
 	settled, drop, err := d.settleSessionWorktree(ctx, record, choice)
 	if err != nil {
-		return nil, err
+		return client.SessionDeleteResult{}, err
 	}
 	if !drop {
 		// The copy holds work the caller has not answered about, or a folder
@@ -523,22 +610,28 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		// deleted, and the session still answers.
 		return settled, nil
 	}
+	children := d.sessions.Children(id)
 	removed, err := d.sessions.Delete(id)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
-			return nil, notFound("session %q is not found", id)
+			return client.SessionDeleteResult{}, notFound("session %q is not found", id)
 		}
 		if settled.Worktree != nil && settled.Worktree.Action == client.SessionWorktreeRemoved {
 			// The copy is gone and only the record is left: calling again finds
 			// the copy missing and finishes the deletion.
-			return nil, internalError(fmt.Errorf("%w; the working copy was already deleted, so deleting the session again finishes the job", err))
+			return client.SessionDeleteResult{}, internalError(fmt.Errorf("%w; the working copy was already deleted, so deleting the session again finishes the job", err))
 		}
-		return nil, internalError(err)
+		return client.SessionDeleteResult{}, internalError(err)
 	}
 	// The folder of images of the session goes with it; another session keeps
 	// its own copy of any image it holds.
 	d.dropSessionAttachments(removed.ID)
+	d.dispatch.forget(removed.ID)
 	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
+	for _, child := range children {
+		// What it handed out stays, and is an ordinary conversation now.
+		d.publish(string(agentsession.TopicUpdated), map[string]string{"sessionId": child.ID})
+	}
 	settled.ID = removed.ID
 	return settled, nil
 }
@@ -569,15 +662,30 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	if err := d.checkAccountOfSession(strings.TrimSpace(p.SessionID)); err != nil {
+	message, _, err := d.sendMessage(ctx, p)
+	if err != nil {
 		return nil, err
+	}
+	return message, nil
+}
+
+// sendMessage stores a message of the user, or of the agent that handed the
+// session out, and hands it to the agent of the session. The delivery says what
+// became of a message that is stored already.
+func (d *Daemon) sendMessage(ctx context.Context, p client.SessionSend) (client.SessionMessage, orchestrator.AgentDelivery, error) {
+	var delivery orchestrator.AgentDelivery
+	fail := func(err error) (client.SessionMessage, orchestrator.AgentDelivery, error) {
+		return client.SessionMessage{}, delivery, err
+	}
+	if err := d.checkAccountOfSession(strings.TrimSpace(p.SessionID)); err != nil {
+		return fail(err)
 	}
 	// An agent that already said in its handshake that it takes no images gets
 	// no message with images at all: the message is refused here, before it is
 	// stored, so nothing has to be undone and no image is dropped on the way.
 	if len(p.Attachments) > 0 && d.agents != nil {
 		if supported, known := d.agents.ImagesSupported(strings.TrimSpace(p.SessionID)); known && !supported {
-			return nil, invalidParams("%s does not accept images in a prompt", d.agentNameOf(strings.TrimSpace(p.SessionID)))
+			return fail(invalidParams("%s does not accept images in a prompt", d.agentNameOf(strings.TrimSpace(p.SessionID))))
 		}
 	}
 	// The images travel inside this call: they are checked and stored before
@@ -588,12 +696,21 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	message, err := d.storeMessage(p)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
-			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
+			return fail(&gateway.RPCError{Code: codeNotFound, Message: err.Error()})
 		}
-		return nil, invalidParams("%v", err)
+		return fail(invalidParams("%v", err))
 	}
 	d.publish(eventSessionMessage, message)
+	delivery, err = d.deliverMessage(ctx, message)
+	if err != nil {
+		return fail(err)
+	}
+	return message, delivery, nil
+}
 
+// deliverMessage hands a stored message to the agent of its session and says
+// what became of it.
+func (d *Daemon) deliverMessage(ctx context.Context, message client.SessionMessage) (delivery orchestrator.AgentDelivery, err error) {
 	// The transcript is the durable record of the message; handing it to a live
 	// agent goes through the same session action router a GenUI agent_reply
 	// uses, so both paths deliver a prompt the same way. Only a message the user
@@ -612,7 +729,7 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 		if !ok {
 			actor = orchestrator.DefaultRouterActor
 		}
-		delivery, err := d.genuiRouter.DeliverAgentMessage(agentsession.WithPromptID(ctx, message.ID), orchestrator.SessionMessage{
+		delivery, err = d.genuiRouter.DeliverAgentMessage(agentsession.WithPromptID(ctx, message.ID), orchestrator.SessionMessage{
 			SessionID:   message.SessionID,
 			ProjectID:   d.sessionProject(message.SessionID),
 			Actor:       actor,
@@ -620,18 +737,18 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 			Attachments: messageAttachments(message),
 		})
 		if err != nil {
-			return nil, internalError(err)
+			return delivery, internalError(err)
 		}
 		if d.agents != nil && delivery.State == orchestrator.DeliveryDenied {
 			// The message is in the transcript already, so the refusal goes
 			// right below it instead of making the caller send it twice.
 			notice := "The agent did not get this message: " + delivery.Message + "."
 			if err := (agentStore{d: d}).Notice(message.SessionID, notice); err != nil {
-				return nil, internalError(err)
+				return delivery, internalError(err)
 			}
 		}
 	}
-	return message, nil
+	return delivery, nil
 }
 
 // sessionProject reports the project of one stored session, or an empty string

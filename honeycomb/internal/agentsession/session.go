@@ -66,8 +66,10 @@ type session struct {
 	// turn is the running turn or the last one; active is set only while one
 	// runs. A message leaves the queue in the same step that starts its turn, so
 	// a stop finds every accepted message in one place or the other.
-	turn      *turn
-	active    bool
+	turn   *turn
+	active bool
+	// outcome is how the last turn ended.
+	outcome   Moment
 	questions map[string]*question
 	nextAsk   int
 	dirty     bool
@@ -81,6 +83,9 @@ type session struct {
 type queued struct {
 	msg      orchestrator.SessionMessage
 	promptID string
+	// dispatched is set for a message of the conversation that handed this one
+	// out. Every other message is the user's.
+	dispatched bool
 }
 
 type promptIDKey struct{}
@@ -100,6 +105,22 @@ func promptIDFrom(ctx context.Context) string {
 	}
 	id, _ := ctx.Value(promptIDKey{}).(string)
 	return id
+}
+
+type dispatchedKey struct{}
+
+// WithDispatched tags a delivery context: the message was written by the
+// conversation that handed this one out, not by the user.
+func WithDispatched(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dispatchedKey{}, true)
+}
+
+func dispatchedFrom(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	dispatched, _ := ctx.Value(dispatchedKey{}).(bool)
+	return dispatched
 }
 
 // link is one agent process with its open conversation.
@@ -129,6 +150,8 @@ type turn struct {
 
 	cancel  context.CancelFunc
 	stopped bool
+	// dispatched is that of the message the turn answers.
+	dispatched bool
 	// rejected is set once the user turned a question of the agent down.
 	rejected bool
 }
@@ -151,9 +174,12 @@ func newSession(m *Manager, id string) *session {
 }
 
 // enqueue accepts one message, or says why it can not.
-func (s *session) enqueue(msg orchestrator.SessionMessage, promptID string) error {
+func (s *session) enqueue(item queued) error {
 	s.mu.Lock()
 	switch {
+	case item.dispatched && s.usersTurn():
+		s.mu.Unlock()
+		return ErrUsersTurn
 	case s.closed:
 		s.mu.Unlock()
 		return ErrClosed
@@ -161,7 +187,7 @@ func (s *session) enqueue(msg orchestrator.SessionMessage, promptID string) erro
 		s.mu.Unlock()
 		return errQueueFull
 	}
-	s.queue = append(s.queue, queued{msg: msg, promptID: promptID})
+	s.queue = append(s.queue, item)
 	if !s.status.Busy() {
 		// Accepting is what the user waits for, so the session is busy from
 		// here on and not only once the worker picked the message up.
@@ -176,12 +202,22 @@ func (s *session) enqueue(msg orchestrator.SessionMessage, promptID string) erro
 	return nil
 }
 
+// usersTurn reports whether the user wrote the message that is being answered,
+// or one that waits behind it. The caller holds the mutex.
+func (s *session) usersTurn() bool {
+	if s.active && !s.turn.dispatched {
+		return true
+	}
+	return slices.ContainsFunc(s.queue, func(item queued) bool { return !item.dispatched })
+}
+
 // state copies the live side for a reader.
 func (s *session) state() State {
 	stored, _ := s.m.cfg.Store.Session(s.id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := State{SessionID: s.id, Agent: stored.Agent, Status: s.status, Error: s.err}
+	out := State{SessionID: s.id, Agent: stored.Agent, Status: s.status, Error: s.err,
+		Outcome: s.outcome, UsersTurn: s.usersTurn(), Stopping: s.active && s.turn.stopped}
 	if s.agent.ID != "" {
 		out.Agent, out.AgentName = s.agent.ID, displayName(s.agent)
 	} else if caps, err := s.m.cfg.AgentFor(stored.Agent); err == nil {
@@ -329,6 +365,7 @@ func (s *session) next() bool {
 	s.queue = s.queue[1:]
 	current := &turn{
 		id: fmt.Sprintf("%s:%d", s.id, s.m.cfg.Now().UnixNano()), cancel: cancel, moved: make(chan struct{}, 1),
+		dispatched: item.dispatched,
 	}
 	s.turn, s.active = current, true
 	s.status, s.err = StatusStarting, ""
@@ -478,6 +515,12 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	if err != nil {
 		return "", err
 	}
+	ended := launch.ended()
+	defer func() {
+		if err != nil {
+			ended()
+		}
+	}()
 	if err := checkFolder(launch.WorkingDir); err != nil {
 		return "", err
 	}
@@ -487,15 +530,23 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		acp.WithClock(s.m.cfg.Now),
 		acp.WithEventHandler(s.observe),
 		acp.WithPermissionHandler(s.ask),
+		acp.WithSecrets(launch.Secrets...),
 	}, s.m.cfg.ClientOptions...)
 	client, err := acp.Start(life, caps, launch.profile(caps.ID), options...)
 	if err != nil {
 		end()
 		return "", fmt.Errorf("start %s: %w", displayName(caps), err)
 	}
+	// A process that ends by itself is only noticed with the next message, so
+	// what the launch was given is taken back here.
+	go func() {
+		<-client.Done()
+		ended()
+	}()
 	live := &link{client: client, close: func() {
 		_ = client.Close()
 		end()
+		ended()
 	}}
 	defer func() {
 		if err != nil {
@@ -733,7 +784,16 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 			problem = reason
 		}
 	}
+	moment := MomentFailed
+	switch {
+	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
+		// Also when the agent got its last word in before it heard the stop.
+		moment = MomentStopped
+	case err == nil:
+		moment = MomentDone
+	}
 	s.mu.Lock()
+	s.outcome = moment
 	if stored == nil {
 		// The transcript holds the reply now.
 		current.draft.Reset()
@@ -745,15 +805,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	s.mu.Unlock()
 	msg.Settle(err)
 	s.publish(TopicUpdated)
-	switch {
-	case stopped, rejected && errors.Is(err, ErrStopped), errors.Is(err, ErrClosed):
-		// Also when the agent got its last word in before it heard the stop.
-		s.announce(MomentStopped)
-	case err == nil:
-		s.announce(MomentDone)
-	default:
-		s.announce(MomentFailed)
-	}
+	s.announce(moment)
 }
 
 // sentence renders an error the way a person reads it.
@@ -783,9 +835,14 @@ func signedOut(err error) bool {
 }
 
 // stop ends the running turn. The agent is asked first; a process that does
-// not listen is closed.
-func (s *session) stop() error {
+// not listen is closed. With onlyDispatched it leaves a conversation alone in
+// which the user has the word.
+func (s *session) stop(onlyDispatched bool) error {
 	s.mu.Lock()
+	if onlyDispatched && s.usersTurn() {
+		s.mu.Unlock()
+		return ErrUsersTurn
+	}
 	dropped := s.takeQueue()
 	defer settle(dropped, ErrStopped)
 	current := s.turn
@@ -794,7 +851,7 @@ func (s *session) stop() error {
 			s.mu.Unlock()
 			return ErrNoTurn
 		}
-		s.status = StatusIdle
+		s.status, s.outcome = StatusIdle, MomentStopped
 		s.mu.Unlock()
 		s.publish(TopicUpdated)
 		return nil

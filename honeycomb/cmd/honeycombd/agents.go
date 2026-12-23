@@ -44,6 +44,9 @@ func (d *Daemon) openAgentSessions() error {
 		},
 		Publish: func(topic agentsession.Topic, sessionID string) {
 			d.publish(string(topic), map[string]string{"sessionId": sessionID})
+			if topic == agentsession.TopicUpdated {
+				d.dispatch.changed(sessionID)
+			}
 		},
 		Announce:      d.announceTurn,
 		ClientOptions: d.acpClientOptions(),
@@ -136,8 +139,8 @@ func (s agentStore) Session(id string) (agentsession.Session, bool) {
 		return agentsession.Session{}, false
 	}
 	workDir := ""
-	if copy := record.Session.Worktree; copy != nil {
-		workDir = copy.Path
+	if _, copied := record.workingCopy(); copied != nil {
+		workDir = copied.Path
 	}
 	return agentsession.Session{
 		ID: id, Title: record.Session.Title, ProjectRoot: s.d.projectRoot(record.Session.ProjectID),
@@ -292,13 +295,22 @@ func (d *Daemon) handleSessionState(ctx context.Context, params json.RawMessage)
 	return state, nil
 }
 
-// handleSessionCancel answers session.cancel.
+// handleSessionCancel answers session.cancel. Stopping a session stops what it
+// handed out as well, also when its own agent rests already and only the others
+// still work.
 func (d *Daemon) handleSessionCancel(_ context.Context, params json.RawMessage) (any, error) {
 	p, agents, err := d.agentCall(params)
 	if err != nil {
 		return nil, err
 	}
-	return agentOK, agentError(agents.Cancel(p.SessionID))
+	err = agents.Cancel(p.SessionID)
+	if err != nil && !errors.Is(err, agentsession.ErrNoTurn) {
+		return nil, agentError(err)
+	}
+	if d.stopHandedOut(p.SessionID) > 0 {
+		err = nil
+	}
+	return agentOK, agentError(err)
 }
 
 // handleSessionPermissionRespond answers session.permission.respond.

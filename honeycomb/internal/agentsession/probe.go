@@ -35,10 +35,11 @@ func (m *Manager) Probe(ctx context.Context, stored Session) (_ []acp.ConfigOpti
 	if err != nil {
 		return nil, err
 	}
+	defer launch.ended()()
 	if err := checkFolder(launch.WorkingDir); err != nil {
 		return nil, err
 	}
-	client, err := acp.Start(ctx, caps, launch.profile(caps.ID), append([]acp.Option{acp.WithClock(m.cfg.Now)}, m.cfg.ClientOptions...)...)
+	client, err := acp.Start(ctx, caps, launch.profile(caps.ID), append([]acp.Option{acp.WithClock(m.cfg.Now), acp.WithSecrets(launch.Secrets...)}, m.cfg.ClientOptions...)...)
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", displayName(caps), err)
 	}

@@ -160,6 +160,8 @@ type Daemon struct {
 	// agents runs the coding agent of every session. Nil keeps sessions plain
 	// transcripts.
 	agents *agentsession.Manager
+	// dispatch lets the agent of one session hand work to another agent.
+	dispatch *dispatcher
 	// agentOptions remembers what the agents let the user pick.
 	agentOptions agentOptionsMemory
 	// accounts holds the added accounts of the coding agents: one name, one
@@ -245,7 +247,8 @@ type Daemon struct {
 	worktreeGit sessionworktree.Git
 
 	// deleting holds the id of every session that is being deleted, so a second
-	// call for it does not run into the first.
+	// call for it does not run into the first. The value is true from the moment
+	// its agent is stopped; before that the user may still be asked and decline.
 	deleting sync.Map
 
 	// ptyMu guards ptySessions, which remembers the session each terminal of
@@ -360,13 +363,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		pty:           hpty.NewManager(),
 		plugins:       host,
 		acp:           acpState,
-		lookPath:      daemonLookPath,
+		lookPath:      agentLookPath,
 		log:           normalized.Log,
 		logger:        logger,
 		logFile:       logFile,
 		errs:          make(chan error, 8),
 		stopAsked:     make(chan struct{}),
 		connectors:    newConnectorInstalls(),
+		dispatch:      newDispatcher(),
 		lock:          lock,
 		// git runs out of process, never through a shell, and every call points
 		// core.hooksPath at a folder that does not exist, so no hook of a project
@@ -756,6 +760,7 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 
 	d.connectors.close()
+	d.dispatch.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

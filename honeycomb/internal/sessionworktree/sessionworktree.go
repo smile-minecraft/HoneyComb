@@ -196,6 +196,15 @@ func FolderInside(root, path string) error {
 	return nil
 }
 
+// Head returns the commit a folder of a repository stands on.
+func Head(ctx context.Context, git Git, folder string) (string, error) {
+	commit, err := git.run(ctx, folder, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("read the commit %s stands on: %w", folder, err)
+	}
+	return firstLine(commit), nil
+}
+
 // Request is the working copy one session asks for.
 type Request struct {
 	// Project is the registered folder of the project.

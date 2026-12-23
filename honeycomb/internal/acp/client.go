@@ -83,6 +83,10 @@ type rpcMessage struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *RPCError       `json:"error,omitempty"`
+
+	// written is Params as the agent wrote it, when a secret was taken out of it.
+	// Only the reading of streamed words may look at it.
+	written json.RawMessage
 }
 
 // transport is the full-duplex byte channel the JSON-RPC client runs over.
@@ -253,6 +257,8 @@ type clientConfig struct {
 	closeTimeout      time.Duration
 	permissionHandler func(context.Context, PermissionRequest) PermissionDecision
 	processEnv        func(AgentProfile) ProcessEnv
+	// secrets are taken out of everything the agent writes.
+	secrets []secret
 }
 
 // ProcessEnv describes the environment adjustments a host applies to one
@@ -330,6 +336,11 @@ type Client struct {
 	nextID    atomic.Int64
 
 	stderr *tailBuffer
+	// streamMu keeps the events in the order they came in: a held end of a
+	// stream goes on from the read loop or from the turn that ends.
+	streamMu sync.Mutex
+	held     *heldText
+	spoken   map[stream]spoken
 
 	pendingMu     sync.Mutex
 	pending       map[string]chan *rpcMessage
@@ -554,7 +565,7 @@ func (c *Client) DroppedEvents() int64 { return c.dropped.Load() }
 func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Stderr returns the retained tail of the provider standard error stream.
-func (c *Client) Stderr() string { return c.stderr.String() }
+func (c *Client) Stderr() string { return c.withoutSecrets(c.stderr.String()) }
 
 // Handshake returns the initialize result when the handshake already ran.
 func (c *Client) Handshake() (InitializeResult, bool) {
@@ -640,11 +651,12 @@ type PromptResult struct {
 
 // sessionParams is the payload of session/new and session/load.
 type sessionParams struct {
-	SessionID    string                    `json:"sessionId,omitempty"`
-	Cwd          string                    `json:"cwd"`
-	MCPServers   *[]protocol.MCPServerSpec `json:"mcpServers,omitempty"`
-	Model        string                    `json:"model,omitempty"`
-	ThoughtLevel string                    `json:"thoughtLevel,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Cwd       string `json:"cwd"`
+	// MCPServers is never nil: the protocol requires the array.
+	MCPServers   []any  `json:"mcpServers"`
+	Model        string `json:"model,omitempty"`
+	ThoughtLevel string `json:"thoughtLevel,omitempty"`
 }
 
 // sessionResult is the payload returned by session/new and session/load.
@@ -675,6 +687,9 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if err := c.requireInitialized(); err != nil {
 		return "", err
 	}
+	if err := c.checkMCPTransports(); err != nil {
+		return "", err
+	}
 	params := c.sessionParams("")
 	var result sessionResult
 	if err := c.call(ctx, "session/new", params, &result); err != nil {
@@ -701,6 +716,9 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	}
 	if !c.caps.SupportsSessionLoad {
 		return "", fmt.Errorf("%w: provider %q does not support session/load", ErrUnsupported, c.caps.ID)
+	}
+	if err := c.checkMCPTransports(); err != nil {
+		return "", err
 	}
 	params := c.sessionParams(trimmed)
 	var result sessionResult
@@ -910,16 +928,13 @@ func isProcessExit(err error) bool {
 // sessionParams builds the session request payload from the client profile.
 func (c *Client) sessionParams(sessionID string) sessionParams {
 	params := sessionParams{
-		SessionID: sessionID,
-		Cwd:       c.profile.WorkingDir,
+		SessionID:  sessionID,
+		Cwd:        c.profile.WorkingDir,
+		MCPServers: []any{},
 	}
-	servers := []protocol.MCPServerSpec{}
 	if c.caps.SupportsDynamicMCP {
-		if dynamic := cloneMCPServerSpecs(c.profile.MCPServers); dynamic != nil {
-			servers = dynamic
-		}
+		params.MCPServers = mcpServersOnTheWire(c.profile.MCPServers)
 	}
-	params.MCPServers = &servers
 	if c.caps.SupportsModelSelection {
 		params.Model = c.profile.Model
 	}
@@ -927,18 +942,6 @@ func (c *Client) sessionParams(sessionID string) sessionParams {
 		params.ThoughtLevel = c.profile.ThoughtLevel
 	}
 	return params
-}
-
-// cloneMCPServerSpecs deep copies an MCP server slice.
-func cloneMCPServerSpecs(specs []protocol.MCPServerSpec) []protocol.MCPServerSpec {
-	if len(specs) == 0 {
-		return nil
-	}
-	out := make([]protocol.MCPServerSpec, len(specs))
-	for i, spec := range specs {
-		out[i] = cloneMCPServerSpec(spec)
-	}
-	return out
 }
 
 // requireInitialized enforces that the handshake completed before session calls.
@@ -1229,7 +1232,7 @@ func (c *Client) stderrSnippet() string {
 	if c.stderr == nil {
 		return ""
 	}
-	tail := c.stderr.String()
+	tail := c.withoutSecrets(c.stderr.String())
 	if len(tail) > stderrSnippetBytes {
 		tail = tail[len(tail)-stderrSnippetBytes:]
 		// Drop a partial rune at the truncation point.
@@ -1258,9 +1261,12 @@ func (c *Client) readLoop() {
 			if c.transport != nil {
 				_ = c.transport.wait()
 			}
+			c.finishStream()
+			c.forgetSessions()
 			c.failPending()
 			return
 		}
+		c.hideSecrets(&message)
 		c.dispatch(&message)
 	}
 }
@@ -1305,7 +1311,7 @@ func (c *Client) handleNotification(message *rpcMessage) {
 	if bytes.Contains(message.Params, []byte("config_option_update")) {
 		c.observeOptions(message.Params)
 	}
-	c.ingestUpdate(message.Params)
+	c.ingestUpdate(message.Params, message.written)
 }
 
 // handleAgentRequest answers requests initiated by the agent. Unknown methods
@@ -1583,10 +1589,19 @@ func (c *Client) respondError(id json.RawMessage, rpcErr *RPCError) {
 }
 
 // ingestUpdate decodes a session/update payload and feeds the pipeline.
-func (c *Client) ingestUpdate(params json.RawMessage) {
+//
+// written is the update before a secret was taken out of it, or nil. Streamed
+// words are read as they were written, because what follows them may go on with
+// the same secret.
+func (c *Client) ingestUpdate(params, written json.RawMessage) {
 	raw, ok, err := decodeRawEvent(params)
 	if err != nil || !ok {
 		return
+	}
+	if kind, _ := c.caps.EventKind(raw.Type); written != nil && (kind == protocol.StreamEventText || kind == protocol.StreamEventThinking) {
+		if as, ok, err := decodeRawEvent(written); err == nil && ok {
+			raw.Text = as.Text
+		}
 	}
 	c.ingest(raw)
 }
@@ -1595,17 +1610,27 @@ func (c *Client) ingestUpdate(params json.RawMessage) {
 // publishes it. Undecodable or unmapped events are ignored so a single noisy
 // provider frame cannot break the stream.
 func (c *Client) ingest(raw RawEvent) {
+	c.streamMu.Lock()
+	defer c.streamMu.Unlock()
 	if strings.TrimSpace(raw.TurnID) == "" {
 		if turn := c.currentTurn(raw.SessionID); turn != nil {
 			raw.TurnID = turn.id
 		}
 	}
-	event, ok, err := c.normalizer.Normalize(raw)
-	if err != nil || !ok {
+	// The chatter has to be known before its end is held back.
+	raw, ok := c.dropPrelude(raw)
+	if !ok {
 		return
 	}
-	event, keep := c.dropPrelude(event)
-	if !keep {
+	if raw, ok = c.withhold(raw); ok {
+		c.forward(raw)
+	}
+}
+
+// forward makes one raw event of the agent an event of the stream.
+func (c *Client) forward(raw RawEvent) {
+	event, ok, err := c.normalizer.Normalize(raw)
+	if err != nil || !ok {
 		return
 	}
 	// Apply rejects only invalid events, which Normalize already validated.
@@ -1636,23 +1661,27 @@ func (c *Client) notePrelude(sessionID string, prelude string) {
 // attention, and sends the same text as a message chunk. The agent names that
 // text in its session/new result, so exactly that text is dropped: the moment
 // the agent writes anything else, its words are left alone.
-func (c *Client) dropPrelude(event protocol.AgentStreamEvent) (protocol.AgentStreamEvent, bool) {
-	if event.Kind != protocol.StreamEventText || event.Text == "" {
-		return event, true
+func (c *Client) dropPrelude(raw RawEvent) (RawEvent, bool) {
+	if kind, _ := c.caps.EventKind(raw.Type); kind != protocol.StreamEventText || raw.Text == "" {
+		return raw, true
 	}
+	sessionID := strings.TrimSpace(raw.SessionID)
 	c.preludeMu.Lock()
 	defer c.preludeMu.Unlock()
-	prelude, pending := c.preludes[event.SessionID]
+	prelude, pending := c.preludes[sessionID]
 	if !pending {
-		return event, true
+		return raw, true
 	}
 	// It comes first and in one piece, or not at all.
-	delete(c.preludes, event.SessionID)
-	if rest, found := strings.CutPrefix(event.Text, prelude); found {
-		event.Text = rest
-		return event, rest != ""
+	delete(c.preludes, sessionID)
+	// The announcement was read without the secrets in it.
+	for _, text := range []string{raw.Text, c.withoutSecrets(raw.Text)} {
+		if rest, found := strings.CutPrefix(text, prelude); found {
+			raw.Text = rest
+			return raw, rest != ""
+		}
 	}
-	return event, true
+	return raw, true
 }
 
 // publish hands a normalized event to the configured handler. With a handler
@@ -1666,6 +1695,11 @@ func (c *Client) publish(event protocol.AgentStreamEvent) {
 			c.dropped.Add(1)
 		}
 		return
+	}
+	select {
+	case c.events <- event:
+		return
+	default:
 	}
 	select {
 	case c.events <- event:

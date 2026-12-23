@@ -114,9 +114,14 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	question := agentsession.Session{Agent: p.Agent, Account: p.Account, ProjectRoot: root, Options: picked}
+	return d.askAgentOptions(ctx, agentsession.Session{Agent: p.Agent, Account: p.Account, ProjectRoot: root, Options: picked}, p.Fresh)
+}
+
+// askAgentOptions returns what an agent offers to pick, from memory when the
+// answer is recent and nobody asked for a fresh one, or from the agent itself.
+func (d *Daemon) askAgentOptions(ctx context.Context, question agentsession.Session, fresh bool) ([]client.AgentOption, error) {
 	key := agentOptionsKey(question)
-	if !p.Fresh {
+	if !fresh {
 		if known, ok := d.agentOptions.get(key, d.cfg.Now()); ok {
 			return known, nil
 		}
@@ -124,7 +129,7 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	// A probe runs the agent in the settings folder of the account, so it counts
 	// as running there: a removal of the account cancels it and waits for it
 	// before the folder goes away.
-	probeCtx, endProbe, err := d.useAccount(p.Account, ctx)
+	probeCtx, endProbe, err := d.useAccount(question.Account, ctx)
 	if err != nil {
 		return nil, refused(err)
 	}
@@ -193,7 +198,7 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 }
 
 // launchFor says where and how the agent of a session runs: in the working copy
-// the session owns, or in the project folder of a session without one.
+// the session owns or shares, or in the project folder of a session without one.
 //
 // A copy that is gone is an error. The agent never falls back to the project
 // folder, because a conversation that was opened for a copy must not start
@@ -204,12 +209,14 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 // time without seeing each other.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
 	dir := stored.ProjectRoot
-	if record, ok := d.sessions.Find(stored.ID); ok && record.Session.Worktree != nil {
-		copied, err := d.sessionCopy(stored.ID, record.Session.Worktree)
-		if err != nil {
-			return agentsession.Launch{}, err
+	if record, ok := d.sessions.Find(stored.ID); ok {
+		if owner, copied := record.workingCopy(); copied != nil {
+			folder, err := d.sessionCopy(owner, copied)
+			if err != nil {
+				return agentsession.Launch{}, err
+			}
+			dir = folder
 		}
-		dir = copied
 	}
 	launch := agentsession.Launch{WorkingDir: dir}
 	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {
@@ -218,5 +225,6 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	if err := d.applyAccountEnv(&launch, stored); err != nil {
 		return agentsession.Launch{}, err
 	}
+	d.offerDispatch(&launch, stored)
 	return launch, nil
 }

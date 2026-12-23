@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,7 +45,10 @@ func RunIfAgent() {
 	if os.Getenv(envAgent) == "" {
 		return
 	}
-	(&agent{out: json.NewEncoder(os.Stdout), answers: map[string]chan json.RawMessage{}}).serve(os.Stdin)
+	(&agent{
+		out: json.NewEncoder(os.Stdout), answers: map[string]chan json.RawMessage{},
+		mcp: map[string][]mcpServer{}, mcpRunning: map[string]*mcpClient{},
+	}).serve(os.Stdin)
 	os.Exit(0)
 }
 
@@ -88,6 +92,10 @@ type agent struct {
 	sessions int
 	model    string
 	effort   string
+	// mcp holds the MCP servers of each conversation, and mcpRunning the first
+	// of them once the conversation used it.
+	mcp        map[string][]mcpServer
+	mcpRunning map[string]*mcpClient
 	// failure is what the next prompt answers with instead of a result.
 	failure *promptFailure
 }
@@ -150,18 +158,18 @@ func (a *agent) serve(in io.Reader) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 			Result json.RawMessage `json:"result"`
-			Params struct {
-				Cwd       string  `json:"cwd"`
-				ConfigID  string  `json:"configId"`
-				Value     string  `json:"value"`
-				SessionID string  `json:"sessionId"`
-				Prompt    []block `json:"prompt"`
-			} `json:"params"`
+			Params json.RawMessage `json:"params"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &request) != nil {
+		var p struct {
+			Cwd       string  `json:"cwd"`
+			ConfigID  string  `json:"configId"`
+			Value     string  `json:"value"`
+			SessionID string  `json:"sessionId"`
+			Prompt    []block `json:"prompt"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &request) != nil || len(request.Params) > 0 && json.Unmarshal(request.Params, &p) != nil {
 			continue
 		}
-		p := request.Params
 		switch request.Method {
 		case "":
 			a.mu.Lock()
@@ -186,12 +194,17 @@ func (a *agent) serve(in io.Reader) {
 				a.fail(request.ID, "Authentication required")
 				continue
 			}
+			servers, err := mcpServers(request.Params)
+			if err != nil {
+				a.fail(request.ID, err.Error())
+				continue
+			}
 			a.cwd = p.Cwd
 			a.sessions++
 			a.model, a.effort = "small", "low"
-			a.reply(request.ID, map[string]any{
-				"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions), "configOptions": a.options(),
-			})
+			id := fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions)
+			a.serveMCP(id, servers)
+			a.reply(request.ID, map[string]any{"sessionId": id, "configOptions": a.options()})
 		case "session/set_config_option":
 			switch p.ConfigID {
 			case "model":
@@ -205,6 +218,12 @@ func (a *agent) serve(in io.Reader) {
 				a.fail(request.ID, "no such conversation")
 				continue
 			}
+			servers, err := mcpServers(request.Params)
+			if err != nil {
+				a.fail(request.ID, err.Error())
+				continue
+			}
+			a.serveMCP(p.SessionID, servers)
 			a.cwd = p.Cwd
 			a.say(p.SessionID, ReplayedText)
 			a.model, a.effort = "small", "low"
@@ -242,6 +261,22 @@ func (a *agent) serve(in io.Reader) {
 			}
 		}
 	}
+}
+
+// serveMCP keeps the MCP servers of a conversation until a prompt uses them.
+func (a *agent) serveMCP(session string, servers []mcpServer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.mcp[session] = servers
+}
+
+// spell says a value a few letters at a time, the way a model does.
+func (a *agent) spell(session, value string) {
+	text := "it is " + value + ", all of it"
+	for ; len(text) > 3; text = text[3:] {
+		a.say(session, text[:3])
+	}
+	a.say(session, text)
 }
 
 // record appends one line to the log.
@@ -320,9 +355,14 @@ func imageReport(images []image) string {
 //	echo              write the whole prompt back
 //	model             say which model and effort answer
 //	env NAME          say the value of an environment variable
+//	spell NAME        say the value of a variable, a few letters at a time
+//	trail NAME LINE   say the first letters of a variable and carry out LINE
+//	still             wait to be stopped without a word
+//	ignore            wait forever without a word and ignore being stopped
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
+//	ask about TEXT    the same, with the text as the question
 //	ask strict        the same, but give the turn up when the answer is no
 //	quit              give the turn up right away
 //	hang              stream a word and wait to be stopped
@@ -331,6 +371,11 @@ func imageReport(images []image) string {
 //	crash             write to stderr and die
 //	quiet             finish without a word
 //	image             say which images came with the prompt
+//	mcp servers       name the MCP servers of the conversation
+//	mcp tools         start the first of them and name its tools
+//	mcp call TOOL JSON     call a tool of it and say what it answers
+//	mcp spell         say the variables of the first of them, in pieces
+//	mcp save FILE     write down how the first of them is started
 //	refuse REASON MESSAGE  fail the prompt as a run that could not finish
 func (a *agent) act(session, prompt string, images []image, cancel <-chan struct{}) string {
 	record(session, prompt)
@@ -364,6 +409,17 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		a.say(session, a.model+" "+a.effort)
 	case "env":
 		a.say(session, rest+"="+os.Getenv(rest))
+	case "trail":
+		name, line, _ := strings.Cut(rest, " ")
+		a.say(session, "so far "+os.Getenv(name)[:7])
+		return a.act(session, line, nil, cancel)
+	case "still":
+		<-cancel
+		return "cancelled"
+	case "ignore":
+		select {}
+	case "spell":
+		a.spell(session, os.Getenv(rest))
 	case "write", "remove":
 		name, content, _ := strings.Cut(rest, " ")
 		a.say(session, "Editing "+name+".")
@@ -387,6 +443,10 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		a.update(session, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": status})
 		a.say(session, "Done.")
 	case "ask":
+		question := "Run a command"
+		if about, ok := strings.CutPrefix(rest, "about "); ok {
+			question = about
+		}
 		a.mu.Lock()
 		a.asked++
 		id := fmt.Sprintf("ask-%d", a.asked)
@@ -396,7 +456,7 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		params, _ := json.Marshal(map[string]any{
 			"sessionId": session,
 			"toolCall": map[string]any{
-				"toolCallId": "call-ask", "title": "Run a command", "kind": "execute", "rawInput": map[string]string{"command": "make deploy"},
+				"toolCallId": "call-ask", "title": question, "kind": "execute", "rawInput": map[string]string{"command": "make deploy"},
 			},
 			"options": []map[string]string{
 				{"optionId": "once", "name": "Allow once", "kind": "allow_once"},
@@ -415,6 +475,23 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 			return "cancelled"
 		}
 		a.say(session, "answer: "+result.Outcome.OptionID)
+	case "mcp":
+		if rest == "spell" {
+			a.mu.Lock()
+			servers := a.mcp[session]
+			a.mu.Unlock()
+			for _, variable := range *servers[0].Env {
+				a.spell(session, variable.Value)
+			}
+			return "end_turn"
+		}
+		text, err := a.useMCP(session, rest, cancel)
+		if errors.Is(err, errGivenUp) {
+			return "cancelled"
+		} else if err != nil {
+			text = "failed: " + err.Error()
+		}
+		a.say(session, text)
 	case "quit":
 		return "cancelled"
 	case "hang":

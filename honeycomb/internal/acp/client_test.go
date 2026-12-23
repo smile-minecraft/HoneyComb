@@ -71,7 +71,9 @@ func mockCapabilities(id string, dynamicMCP, sessionLoad bool) ProviderCapabilit
 // contract: mcpServers is a required array, so providers without dynamic MCP
 // still receive an empty list while their configured servers stay isolated.
 func TestClientSessionParamsAlwaysCarryMCPServers(t *testing.T) {
-	servers := []protocol.MCPServerSpec{{Name: "broker", Command: "honeycomb-mcp"}}
+	servers := []protocol.MCPServerSpec{{
+		Name: "broker", Command: "honeycomb-mcp", Args: []string{"serve"}, Env: map[string]string{"B": "2", "A": "1"},
+	}}
 	cases := []struct {
 		name    string
 		dynamic bool
@@ -101,13 +103,16 @@ func TestClientSessionParamsAlwaysCarryMCPServers(t *testing.T) {
 			if !ok {
 				t.Fatalf("session/new params = %s, want an explicit mcpServers array", data)
 			}
-			var got []protocol.MCPServerSpec
+			var got []mcpStdioServer
 			if err := json.Unmarshal(raw, &got); err != nil {
 				t.Fatalf("decode mcpServers: %v", err)
 			}
 			names := make([]string, 0, len(got))
 			for _, server := range got {
 				names = append(names, server.Name)
+				if want := []mcpNameValue{{"A", "1"}, {"B", "2"}}; !slices.Equal(server.Env, want) || !slices.Equal(server.Args, []string{"serve"}) {
+					t.Fatalf("server = %+v, want its arguments and the variables %v", server, want)
+				}
 			}
 			if !slices.Equal(names, tc.want) {
 				t.Fatalf("mcpServers = %v, want %v (params %s)", names, tc.want, data)
