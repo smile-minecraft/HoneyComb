@@ -87,6 +87,7 @@ func TestRepositoryStateStaysOutOfReach(t *testing.T) {
 	project := newCarefulProject(t)
 	session := newSession(t, project.carefulConfig(t, newScriptedClient()))
 	submit(t, session, project.testRisk("R1", "TestTwo"))
+	write(t, session, "calc.txt", "5\n")
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"git", "push", "origin", "HEAD:feat/calc"}}, "publishPr")
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"git", "update-index", "--skip-worktree", "calc.txt"}}, "read-only")
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"gh", "pr", "create"}}, "publishPr")
@@ -99,11 +100,26 @@ func TestRepositoryStateStaysOutOfReach(t *testing.T) {
 	} {
 		wantRefusal(t, session, ToolRunPreset, map[string]any{"args": launcher}, "publishPr", "as an argument of "+commandName(launcher[0]))
 	}
-	for _, alias := range [][]string{{"git", "-c", "alias.p=!git push", "p"}, {"git", "-c", "core.pager=gh pr create", "log"}} {
+	for _, alias := range [][]string{{"git", "-c", "alias.p=!git push", "p"}, {"git", "--config-env=diff.external=HOME", "diff"}, {"git", "--exec-path=.", "status"}} {
 		if text, ok := call(t, session, ToolRunPreset, map[string]any{"args": alias}); ok {
 			t.Fatalf("git ran another program for %q: %s", alias, text)
 		}
 	}
+	// A variable or an option can make a reading git command start a program.
+	for _, args := range []map[string]any{
+		{"args": []string{"git", "diff", "HEAD"}, "env": map[string]string{"GIT_EXTERNAL_DIFF": project.exe + " " + fakeRunnerCommand + " -create"}},
+		{"args": []string{"git", "log"}, "env": map[string]string{"PAGER": "gh pr create"}},
+		{"args": []string{"git", "grep", "-Ogh", "1"}},
+		{"args": []string{"git", "grep", "-nOgh", "1"}},
+		{"args": []string{"git", "grep", "--open=gh", "1"}},
+		{"args": []string{"git", "grep", "--open-files-in-pager=gh", "1"}},
+	} {
+		wantRefusal(t, session, ToolRunPreset, args, "start other programs")
+	}
+	if project.exists("new.txt") {
+		t.Fatal("a reading git command started a program that wrote a file")
+	}
+	must(t, session, ToolRunPreset, map[string]any{"args": []string{"git", "grep", "-n", "5"}})
 	// The sandbox refuses the general launchers for every worker.
 	for _, launcher := range []string{"env", "nice", "xargs", "timeout", "nohup"} {
 		wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{launcher, "git", "push"}}, "launcher")

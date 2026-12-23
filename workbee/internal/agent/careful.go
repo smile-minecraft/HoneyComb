@@ -244,7 +244,7 @@ const submitFirst = "call submitRiskList with every way the change can go wrong 
 // run with go run, is not seen here; what it may do is up to the sandbox. What
 // it commits to the branch still reaches the reviewer, who gets the whole
 // difference to the base branch.
-func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox.Runner, error) {
+func (c *carefulMode) runnerFor(args []string, env map[string]string, normal *sandbox.Runner) (*sandbox.Runner, error) {
 	if c == nil {
 		return normal, nil
 	}
@@ -257,6 +257,10 @@ func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox
 	case "gh":
 		return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: "careful mode publishes through publishPr only"}
 	case "git":
+		// The sandbox refuses the options that set a configuration.
+		if len(env) > 0 || opensPager(args) {
+			return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: "careful mode runs git without extra environment variables and without the pager option of git grep, because those can start other programs"}
+		}
 		return c.readOnly, nil
 	}
 	c.mu.Lock()
@@ -271,6 +275,14 @@ func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox
 func commandName(program string) string {
 	name := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(program), `\`, "/")))
 	return strings.TrimSuffix(name, ".exe")
+}
+
+// opensPager reports whether a git grep hands its matches to a program: -O, also
+// in a group of short flags, or any abbreviation of --open-files-in-pager.
+func opensPager(args []string) bool {
+	return slices.Contains(args, "grep") && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "--op") || strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg, "O")
+	})
 }
 
 // launchers are programs that run the command in their arguments. The sandbox

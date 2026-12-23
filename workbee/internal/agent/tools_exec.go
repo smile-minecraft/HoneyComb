@@ -109,7 +109,7 @@ func (s *Session) toolRunPreset(ctx context.Context, call Call) (Result, error) 
 		return Result{Text: "runPreset failed: args must name a command", IsError: true}, nil
 	}
 
-	runner, err := s.careful.runnerFor(args.Args, s.sandbox)
+	runner, err := s.careful.runnerFor(args.Args, args.Env, s.sandbox)
 	if err != nil {
 		return Result{}, err
 	}
