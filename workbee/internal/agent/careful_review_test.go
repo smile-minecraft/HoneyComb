@@ -370,13 +370,15 @@ func TestARunThatPublishesNothingSaysSo(t *testing.T) {
 	t.Parallel()
 	const claim = "Everything is tested and published."
 	for name, testCase := range map[string]struct {
-		work func(t *testing.T, session *Session)
+		work func(t *testing.T, project *carefulProject, session *Session)
 		note bool
 	}{
-		"only read":         {func(t *testing.T, session *Session) { must(t, session, ToolRead, map[string]any{"path": "calc.txt"}) }, false},
-		"changed by a tool": {func(t *testing.T, session *Session) { write(t, session, "calc.txt", "2\n") }, true},
-		"changed by commands": {func(t *testing.T, session *Session) {
-			must(t, session, ToolRunPreset, map[string]any{"args": []string{"touch", "new.txt"}})
+		"only read": {func(t *testing.T, project *carefulProject, session *Session) {
+			must(t, session, ToolRead, map[string]any{"path": "calc.txt"})
+		}, false},
+		"changed by a tool": {func(t *testing.T, project *carefulProject, session *Session) { write(t, session, "calc.txt", "2\n") }, true},
+		"changed by commands": {func(t *testing.T, project *carefulProject, session *Session) {
+			must(t, session, ToolRunPreset, map[string]any{"args": project.command("-create")})
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -384,7 +386,7 @@ func TestARunThatPublishesNothingSaysSo(t *testing.T) {
 			project := newCarefulProject(t)
 			session := newSession(t, project.carefulConfig(t, newScriptedClient(scriptedTurn{text: claim})))
 			submit(t, session, project.testRisk("R1", "TestTwo"))
-			testCase.work(t, session)
+			testCase.work(t, project, session)
 			outcome, err := session.Run(t.Context())
 			if err != nil {
 				t.Fatal(err)

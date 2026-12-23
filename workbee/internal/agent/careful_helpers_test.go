@@ -38,6 +38,13 @@ func fakeTestRunner(args []string) int {
 	if slices.Contains(args, "-rewrite") {
 		_ = os.WriteFile("calc.txt", []byte("rewritten "+time.Now().String()), 0o600)
 	}
+	if slices.Contains(args, "-create") {
+		if err := os.WriteFile("new.txt", nil, 0o600); err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		return 0
+	}
 	if strings.Contains(string(product), "syntax error") {
 		fmt.Println("calc.txt:1: syntax error\nFAIL\tcalc [build failed]")
 		return 1

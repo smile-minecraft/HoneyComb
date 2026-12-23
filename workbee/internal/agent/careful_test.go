@@ -79,7 +79,7 @@ func TestNothingChangesBeforeTheRiskList(t *testing.T) {
 
 	submit(t, session, project.testRisk("R1", "TestTwo"))
 	write(t, session, "calc.txt", "2\n")
-	must(t, session, ToolRunPreset, map[string]any{"args": []string{"touch", "new.txt"}})
+	must(t, session, ToolRunPreset, map[string]any{"args": project.command("-create")})
 }
 
 func TestRepositoryStateStaysOutOfReach(t *testing.T) {
