@@ -433,6 +433,32 @@ func (d *Daemon) ownTask(parent sessionRecord, id string) (client.Session, error
 	return record.Session, nil
 }
 
+// taskGone reports whether a task was deleted. Its agent goes first and its
+// conversation last, so in between only the agent is missing.
+func (d *Daemon) taskGone(id string) bool {
+	_, err := d.agents.State(id)
+	_, deleting := d.deleting.Load(id)
+	// The list is looked at last: the mark goes when the deletion is through.
+	_, found := d.sessions.Find(id)
+	return !found || deleting && errors.Is(err, agentsession.ErrUnknownSession)
+}
+
+// taskError words what went wrong with a task for the agent that handed it out.
+// A task can be deleted during any step of a call, and each step notices that in
+// its own way; the caller hears the same from all of them.
+func (d *Daemon) taskError(id string, err error) error {
+	var answer *gateway.RPCError
+	switch {
+	case d.taskGone(id):
+		return notFound("the task %q was deleted", id)
+	case errors.Is(err, agentsession.ErrUnknownSession):
+		return refused(fmt.Errorf("the agent of the task %q is being stopped; look at the task again in a moment", id))
+	case errors.As(err, &answer):
+		return err
+	}
+	return agentError(err)
+}
+
 // handleDispatchAgents answers dispatch.agents with the agents this computer has
 // and the models they offer.
 func (d *Daemon) handleDispatchAgents(ctx context.Context, params json.RawMessage) (any, error) {
@@ -820,8 +846,11 @@ func (d *Daemon) giveTask(ctx context.Context, message client.SessionMessage) er
 	case reason == "":
 		return nil
 	}
-	err = d.sessions.update(message.SessionID, func(record *sessionRecord) { record.Session.ParentID = "" })
-	if errors.Is(err, errSessionNotFound) {
+	gone := d.taskGone(message.SessionID)
+	if !gone {
+		err = d.sessions.update(message.SessionID, func(record *sessionRecord) { record.Session.ParentID = "" })
+	}
+	if gone || errors.Is(err, errSessionNotFound) {
 		return notFound("the task did not start, because its conversation %s was deleted right away", message.SessionID)
 	} else if err != nil {
 		d.logger.Error("a task that did not start still names its parent", "session", message.SessionID, daemonlog.ErrorKey, err)
@@ -871,10 +900,10 @@ func (d *Daemon) tell(ctx context.Context, parent sessionRecord, taskID, text st
 		SessionID: taskID, Role: client.SessionRoleUser, Author: d.authorOf(parent.Session.ID), Text: text,
 	})
 	if err != nil {
-		return err
+		return d.taskError(taskID, err)
 	}
 	if reason := undelivered(delivery); reason != "" {
-		return refused(fmt.Errorf("the agent did not get the message: %s", reason))
+		return d.taskError(taskID, refused(fmt.Errorf("the agent did not get the message: %s", reason)))
 	}
 	return nil
 }
@@ -945,7 +974,7 @@ func (d *Daemon) taskNow(id string) (dispatchTask, error) {
 	}
 	state, err := d.agents.State(id)
 	if err != nil {
-		return dispatchTask{}, agentError(err)
+		return dispatchTask{}, d.taskError(id, err)
 	}
 	session := record.Session
 	task := dispatchTask{TaskID: id, Title: session.Title, Agent: session.Agent, Error: firstBytes(state.Error, maxTaskErrorBytes)}
@@ -981,6 +1010,10 @@ func (d *Daemon) taskNow(id string) (dispatchTask, error) {
 		return task, nil
 	}
 	task.Result = d.lastReply(id)
+	if _, ok := d.sessions.Find(id); !ok {
+		// Without its conversation it would read as a task that said nothing.
+		return dispatchTask{}, d.taskError(id, agentsession.ErrUnknownSession)
+	}
 	if cut := lastBytes(task.Result, maxTaskResultBytes); cut != task.Result {
 		task.Result = cut
 		task.Note = strings.TrimPrefix(task.Note+"; the reply was longer, and only its end is here", "; ")
@@ -1041,7 +1074,7 @@ func (d *Daemon) handleDispatchSend(ctx context.Context, params json.RawMessage)
 	}
 	state, err := d.agents.State(session.ID)
 	if err != nil {
-		return nil, agentError(err)
+		return nil, d.taskError(session.ID, err)
 	}
 	switch {
 	case state.UsersTurn:
@@ -1075,7 +1108,7 @@ func (d *Daemon) handleDispatchStop(ctx context.Context, params json.RawMessage)
 	case errors.Is(err, agentsession.ErrNoTurn):
 		return d.taskNow(session.ID)
 	case err != nil:
-		return nil, agentError(err)
+		return nil, d.taskError(session.ID, err)
 	}
 	return d.waitForTask(ctx, session.ID, stopWait)
 }

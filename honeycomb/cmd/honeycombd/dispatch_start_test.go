@@ -11,6 +11,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -238,6 +239,93 @@ func TestAWaitEndsWhenTheTaskIsDeleted(t *testing.T) {
 		t.Error("the wait went on for a task that is gone")
 	}
 	parent.refused(methodDispatchTask, dispatchParams{TaskID: task.TaskID, WaitSeconds: 25}, codeNotFound, "you handed out no task")
+}
+
+// TestATaskThatIsBeingDeletedIsCalledDeleted stops a deletion between its two
+// steps: the agent has gone and the conversation is still in the list. Every
+// call that meets a task there, or right after it, says the same thing.
+func TestATaskThatIsBeingDeletedIsCalledDeleted(t *testing.T) {
+	d := startAgentDaemon(t)
+	ctx := context.Background()
+	opened := d.open("Plan the garden")
+	parent := d.callerOf(opened)
+	owner, _ := d.daemon.sessions.Find(opened.ID)
+	task := parent.start("hang")
+	waited := make(chan error, 1)
+	go func() {
+		waited <- parent.try(methodDispatchTask, dispatchParams{TaskID: task.TaskID, WaitSeconds: 25}, nil)
+	}()
+	d.until("somebody waits", func() bool {
+		d.daemon.dispatch.waitMu.Lock()
+		defer d.daemon.dispatch.waitMu.Unlock()
+		return d.daemon.dispatch.waiting[task.TaskID] != nil
+	})
+	gone := func(when, call string, err error) {
+		t.Helper()
+		code := rpcCode(err)
+		if answer := (*gateway.RPCError)(nil); errors.As(err, &answer) {
+			code = answer.Code
+		}
+		if code != codeNotFound || !strings.Contains(err.Error(), "was deleted") {
+			t.Errorf("%s, %s = %v", when, call, err)
+		}
+	}
+	// inside are the steps of the calls that come after they found the task.
+	inside := func(when string) {
+		t.Helper()
+		_, err := d.daemon.taskNow(task.TaskID)
+		gone(when, "a look", err)
+		gone(when, "a message", d.daemon.tell(ctx, owner, task.TaskID, "say more"))
+		gone(when, "the first message", d.daemon.giveTask(ctx, client.SessionMessage{
+			ID: "m", SessionID: task.TaskID, Role: client.SessionRoleUser, Text: "say hi",
+		}))
+	}
+
+	d.daemon.deleting.Store(task.TaskID, struct{}{})
+	if err := d.daemon.agents.CloseSession(ctx, task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	d.daemon.dispatch.changed(task.TaskID)
+	select {
+	case err := <-waited:
+		gone("while it goes", "the wait", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait went on")
+	}
+	for _, method := range []string{methodDispatchTask, methodDispatchSend, methodDispatchStop} {
+		gone("while it goes", method, parent.try(method, dispatchParams{TaskID: task.TaskID, Text: "say more"}, nil))
+	}
+	inside("while it goes")
+	if session, ok := d.listed(task.TaskID); !ok || session.ParentID != opened.ID {
+		t.Errorf("the session = %+v, %v, want it left as it was", session, ok)
+	}
+
+	if _, err := d.daemon.sessions.Delete(task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	inside("when it is gone")
+	d.daemon.agents.ForgetSession(task.TaskID)
+	d.daemon.deleting.Delete(task.TaskID)
+	inside("afterwards")
+}
+
+// TestATaskWhoseAgentIsStoppedForAnotherReasonIsNotCalledDeleted covers a
+// conversation that stays, for example when its account is removed.
+func TestATaskWhoseAgentIsStoppedForAnotherReasonIsNotCalledDeleted(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("say hi")
+	parent.get(task.TaskID, 20)
+	if err := d.daemon.agents.CloseSession(context.Background(), task.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{methodDispatchTask, methodDispatchSend, methodDispatchStop} {
+		parent.refused(method, dispatchParams{TaskID: task.TaskID, Text: "say more"}, codeRefused, "is being stopped")
+	}
+	d.daemon.agents.ForgetSession(task.TaskID)
+	if got := parent.get(task.TaskID, 0); got.Result != "hi" {
+		t.Errorf("the task = %+v, want it back", got)
+	}
 }
 
 // TestDeletingTheOwnerOfASharedCopy covers both answers to the question that a
