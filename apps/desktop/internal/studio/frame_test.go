@@ -210,3 +210,54 @@ func TestNarrowWindowKeepsTheStageReadable(t *testing.T) {
 		t.Error("a window with room for everything hides a pane")
 	}
 }
+
+func TestComposerKeysDoNotSwitchStageView(t *testing.T) {
+	model, tt := newTestWindow(t)
+	click(t, tt, "studio-native-app")
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("Focus(Message composer): %v", err)
+	}
+	for _, step := range []struct {
+		name string
+		mods ui.Modifiers
+		key  ui.Key
+	}{
+		{name: "key 1", mods: 0, key: ui.Key1},
+		{name: "key 2", mods: 0, key: ui.Key2},
+		{name: "key 3", mods: 0, key: ui.Key3},
+		{name: "shift+2", mods: ui.Shift, key: ui.Key2},
+	} {
+		tt.Key(step.mods, step.key)
+		if got := model.Shell().Stage().View(); got != stage.ViewConversation {
+			t.Fatalf("%s while composer focused switched view to %q, want %q", step.name, got, stage.ViewConversation)
+		}
+	}
+	tt.Type("@test 123")
+	if got := model.Shell().Stage().View(); got != stage.ViewConversation {
+		t.Fatalf("typing @test 123 switched view to %q, want %q", got, stage.ViewConversation)
+	}
+	if got := model.composerDraft.Peek(); got != "@test 123" {
+		t.Fatalf("composer draft = %q, want %q", got, "@test 123")
+	}
+}
+
+func TestCmdNumberShortcutsSwitchViewsFromComposer(t *testing.T) {
+	model, tt := newTestWindow(t)
+	click(t, tt, "studio-native-app")
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("Focus(Message composer): %v", err)
+	}
+	for _, step := range []struct {
+		key  ui.Key
+		view stage.View
+	}{
+		{key: ui.Key1, view: stage.ViewHexMap},
+		{key: ui.Key2, view: stage.ViewKanban},
+		{key: ui.Key3, view: stage.ViewConversation},
+	} {
+		tt.Key(ui.Cmd, step.key)
+		if got := model.Shell().Stage().View(); got != step.view {
+			t.Fatalf("Cmd+%v switched view to %q, want %q", step.key, got, step.view)
+		}
+	}
+}

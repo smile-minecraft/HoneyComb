@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
@@ -178,4 +181,56 @@ func TestTheWindowOpensWithoutAPlaceForItsSettings(t *testing.T) {
 		t.Fatalf("the window does not open: %v", err)
 	}
 	model.Close()
+}
+
+func TestViewMenuBindsCustomZoomActions(t *testing.T) {
+	model, err := studio.NewDemoModel(nil, app.PlatformMacOS)
+	if err != nil {
+		t.Fatalf("NewDemoModel: %v", err)
+	}
+	defer model.Close()
+
+	desk := newStudioWindow(model, nil)
+	items := buildViewMenuItems(desk)
+	if len(items) != 5 {
+		t.Fatalf("len(buildViewMenuItems) = %d, want 5", len(items))
+	}
+	for _, item := range items {
+		switch item.Role {
+		case mygo.RoleZoomIn, mygo.RoleZoomOut, mygo.RoleResetZoom:
+			t.Fatalf("View menu item %q must not use built-in zoom role %v", item.Label, item.Role)
+		}
+	}
+	wantAccel := []struct {
+		idx   int
+		label string
+		accel string
+	}{
+		{0, "Zoom In", "CmdOrCtrl+="},
+		{1, "Zoom Out", "CmdOrCtrl+-"},
+		{2, "Actual Size", "CmdOrCtrl+0"},
+	}
+	for _, want := range wantAccel {
+		item := items[want.idx]
+		if item.Label != want.label || item.Accelerator != want.accel || item.Click == nil {
+			t.Fatalf("item[%d] = %+v, want label=%q accel=%q with Click handler", want.idx, item, want.label, want.accel)
+		}
+	}
+	if items[4].Role != mygo.RoleToggleFullScreen {
+		t.Fatalf("item[4].Role = %v, want RoleToggleFullScreen", items[4].Role)
+	}
+
+	items[0].Click(items[0], nil)
+	items[0].Click(items[0], nil)
+	if got := model.Shell().UIScale(); math.Abs(got-1.20) > 0.001 {
+		t.Fatalf("UIScale after two Zoom In clicks = %v, want 1.20", got)
+	}
+	items[1].Click(items[1], nil)
+	if got := model.Shell().UIScale(); math.Abs(got-1.10) > 0.001 {
+		t.Fatalf("UIScale after Zoom Out click = %v, want 1.10", got)
+	}
+	items[2].Click(items[2], nil)
+	if got := model.Shell().UIScale(); math.Abs(got-app.DefaultUIScale) > 0.001 {
+		t.Fatalf("UIScale after Actual Size click = %v, want %v", got, app.DefaultUIScale)
+	}
 }

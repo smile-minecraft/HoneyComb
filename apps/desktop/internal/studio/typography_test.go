@@ -103,30 +103,30 @@ func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
 	if _, err := model.Shell().SetUIScale(app.MaxUIScale); err != nil {
 		t.Fatalf("SetUIScale: %v", err)
 	}
-	tt.Resize(1200, 860)
+	tt.Resize(app.LayoutMinWidth, app.LayoutMinHeight)
 	model.refresh()
 	press(t, tt, "Settings")
 	for range 3 {
 		tt.Frame()
 	}
-	if zoom := model.Shell().Zoom(); math.Abs(zoom-1.25) > 0.001 {
-		t.Errorf("zoom of a window of 1200 px = %v, want 1.25", zoom)
+	if zoom := model.Shell().Zoom(); math.Abs(zoom-1.5) > 0.001 {
+		t.Errorf("zoom of a window of %d px = %v, want 1.5", app.LayoutMinWidth, zoom)
 	}
-	if layout := model.Shell().Layout(); math.Abs(layout.WindowWidth-app.LayoutMinWidth) > 1 {
-		t.Errorf("the panes share %.1f px, want the %d they need", layout.WindowWidth, app.LayoutMinWidth)
+	if layout := model.Shell().Layout(); math.Abs(layout.WindowWidth-app.ZoomMinContentWidth) > 1 {
+		t.Errorf("the panes share %.1f px, want the %d they need", layout.WindowWidth, app.ZoomMinContentWidth)
 	}
-	if !tt.HasText("125%") || !hasTextWith(tt, "This window has no room for more.") {
+	if !tt.HasText("150%") || !hasTextWith(tt, "This window has no room for more.") {
 		t.Errorf("the settings do not say the zoom is held (texts %q)", tt.Texts())
 	}
 	if _, ok := tt.Find("Close settings"); !ok {
 		t.Error("the settings can not be closed")
 	}
-	tt.Resize(1760, 1200)
+	tt.Resize(1280, 800)
 	for range 3 {
 		tt.Frame()
 	}
 	if zoom := model.Shell().Zoom(); math.Abs(zoom-app.MaxUIScale) > 0.001 {
-		t.Errorf("zoom of a large window = %v, want %v", zoom, app.MaxUIScale)
+		t.Errorf("zoom of a 1280x800 window = %v, want %v", zoom, app.MaxUIScale)
 	}
 	if hasTextWith(tt, "This window has no room for more.") {
 		t.Error("the settings still say the zoom is held")
@@ -150,7 +150,8 @@ func TestZoomSettlesInAWindowOfHalfSizes(t *testing.T) {
 		} {
 			tt.Resize(size.Width, size.Height)
 			tt.Frame()
-			want := min(scale, float64(size.Width)/app.LayoutMinWidth, float64(size.Height)/app.LayoutMinHeight)
+			fits := min(float64(size.Width)/app.ZoomMinContentWidth, float64(size.Height)/app.ZoomMinContentHeight)
+			want := min(scale, max(fits, 1))
 			if got := model.Shell().Zoom(); math.Abs(got-want) > 0.003 {
 				t.Errorf("zoom %v of a window of %v = %v, want %v", scale, size, got, want)
 			}
@@ -285,5 +286,32 @@ func TestFontMissing(t *testing.T) {
 	}
 	if fontMissing(nil, "JetBrains Mono") {
 		t.Error("a system that does not list its fonts was said to lack one")
+	}
+}
+
+func TestZoomShortcutsWorkWhileComposerFocusedOnLaptopWindow(t *testing.T) {
+	model, tt := sizedWindow(t, 1280, 800)
+	click(t, tt, "studio-native-app")
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("Focus(Message composer): %v", err)
+	}
+	for range 4 {
+		tt.Key(ui.Cmd, ui.KeyEqual)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyEqual)
+	tt.Frame()
+	zoomed := model.Shell().Zoom()
+	if zoomed <= 1.25 {
+		t.Fatalf("zoom on 1280x800 after Cmd+= and Cmd+Shift+= = %v, want > 1.25", zoomed)
+	}
+	tt.Key(ui.Cmd, ui.KeyMinus)
+	tt.Frame()
+	if lowered := model.Shell().Zoom(); lowered >= zoomed {
+		t.Fatalf("zoom after Cmd+- = %v, want < %v", lowered, zoomed)
+	}
+	tt.Key(ui.Cmd, ui.Key0)
+	tt.Frame()
+	if reset := model.Shell().Zoom(); math.Abs(reset-app.DefaultUIScale) > 0.001 {
+		t.Fatalf("zoom after Cmd+0 = %v, want %v", reset, app.DefaultUIScale)
 	}
 }
