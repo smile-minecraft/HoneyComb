@@ -488,3 +488,20 @@ func TestPluginSurfaceDeclarativeUIRendersAndDispatchesCommands(t *testing.T) {
 	}
 	_ = demoModel
 }
+
+// TestOpeningASessionNeverLooksEmptyFirst proves a session with messages does
+// not invite the first one while its transcript is on the way.
+func TestOpeningASessionNeverLooksEmptyFirst(t *testing.T) {
+	daemon, _, _, _, _ := startSeededDaemon(t, false)
+	stub := &agentStub{messages: make(chan struct{})}
+	model, tt := openLiveWindow(t, Options{Link: stub.front(t, daemon.Socket)})
+	click(t, tt, "live-session")
+	tt.Frame()
+	if tt.HasText(model.emptyConversationText()) {
+		t.Error("the session looks empty while its messages are on the way")
+	}
+	close(stub.messages)
+	waitUntil(t, tt, daemonlink.DefaultTimeout, func() bool {
+		return tt.HasText("Initial live transcript message")
+	}, "the transcript of the session")
+}

@@ -173,9 +173,18 @@ func projectSessions(sessions []daemonlink.Session, projectID string) []daemonli
 	return out
 }
 
+// noBotOpen reports whether the window shows the bots with none of them open,
+// so there is nobody to write to.
+func (m *Model) noBotOpen() bool {
+	shell := m.read()
+	return shell.Rail().Mode() == rail.ModeBotDM && shell.Sidebar().SelectedID() == ""
+}
+
 // emptyConversationText tells an empty conversation what to do next.
 func (m *Model) emptyConversationText() string {
 	switch {
+	case m.noBotOpen():
+		return "Messages of the Discord and Telegram bots you connect to honeycombd show up here. Pick a bot on the left to read them."
 	case m.mode != ModeLive || m.shell.Rail().Mode() != rail.ModeProject:
 		return "No messages in this session"
 	case m.shell.Rail().ActiveProjectID() == "":

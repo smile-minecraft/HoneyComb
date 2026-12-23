@@ -685,3 +685,17 @@ func TestComposerDraftSurvivesStreamingAndViewSwitches(t *testing.T) {
 		t.Error("the composer field was not rebuilt after switching back")
 	}
 }
+
+func TestStepDetailLineDropsTheFences(t *testing.T) {
+	for detail, want := range map[string]string{
+		"":                                     "",
+		"README.md":                            "README.md",
+		"```console\n# Garden\n\n  Mint\n```":  "# Garden Mint",
+		"```\n```":                             "",
+		"see `go test`\nand ``` in the middle": "see `go test` and ``` in the middle",
+	} {
+		if got := stepDetailLine(detail); got != want {
+			t.Errorf("stepDetailLine(%q) = %q, want %q", detail, got, want)
+		}
+	}
+}

@@ -390,6 +390,10 @@ func normalizedWarnings(in []string) []string {
 	return out
 }
 
+// maxNamedBatch is the size up to which a batch is told by the titles of its
+// items. A larger one only says how many they are, on one line.
+const maxNamedBatch = 4
+
 // DisjointBatchReadyRule reports the open work items of one project a lead may
 // dispatch in parallel: their dependencies are done, their scopes conflict with
 // no in-progress item and with no other item of the batch, and there are at
@@ -431,8 +435,16 @@ func (DisjointBatchReadyRule) Evaluate(obs Observation) []Finding {
 			continue
 		}
 		ids := make([]string, 0, len(batch))
+		titles := make([]string, 0, len(batch))
 		for _, work := range batch {
 			ids = append(ids, work.WorkID)
+			if title := strings.TrimSpace(work.Title); title != "" {
+				titles = append(titles, title)
+			}
+		}
+		reason := fmt.Sprintf("%d open work items can run in parallel", len(ids))
+		if len(titles) == len(ids) && len(titles) <= maxNamedBatch {
+			reason += ": " + strings.Join(titles, ", ")
 		}
 		findings = append(findings, Finding{
 			RuleID:     RuleDisjointBatchReady,
@@ -441,10 +453,9 @@ func (DisjointBatchReadyRule) Evaluate(obs Observation) []Finding {
 			Priority:   protocol.PriorityLow,
 			TargetArea: protocol.IntellectAreaKanban,
 			Action:     ActionShowParallelBatch,
-			Reason: fmt.Sprintf("%d open work items have disjoint scopes and can run in parallel: %s",
-				len(ids), strings.Join(ids, ", ")),
-			DedupeKey: RuleDisjointBatchReady + ":" + projectID + ":" + strings.Join(ids, ","),
-			TTL:       DisjointBatchTTL,
+			Reason:     reason,
+			DedupeKey:  RuleDisjointBatchReady + ":" + projectID + ":" + strings.Join(ids, ","),
+			TTL:        DisjointBatchTTL,
 		})
 	}
 	return findings

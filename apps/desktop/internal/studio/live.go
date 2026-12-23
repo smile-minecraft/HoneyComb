@@ -88,6 +88,9 @@ type liveState struct {
 	reason       string
 	project      string
 	session      string
+	// transcript is the session whose messages the window holds. It differs
+	// from session while the messages of that one are on their way.
+	transcript string
 	// usageAsked numbers the usage requests; only the answer to the last one
 	// is shown, because an older one says less or is about another session.
 	usageAsked int
@@ -372,6 +375,13 @@ func (m *Model) loadActiveSession() {
 	m.loadTranscript()
 }
 
+// transcriptLoading reports whether the messages of the open session are still
+// on their way, so that a session with messages never looks empty first.
+func (m *Model) transcriptLoading() bool {
+	_, ok := m.selectedSession()
+	return ok && m.mode == ModeLive && m.live.transcript != m.shell.Sidebar().SelectedID()
+}
+
 // loadTranscript reads the messages, the run and the usage of the open session
 // and puts them in place of what is on screen.
 func (m *Model) loadTranscript() {
@@ -388,8 +398,10 @@ func (m *Model) loadTranscript() {
 			if m.live.session != id {
 				return
 			}
+			m.live.transcript = id
 			if err != nil {
 				m.status.Set("Could not load the session: " + reason(err))
+				m.refresh()
 				return
 			}
 			conversation := m.shell.Stage().Conversation()

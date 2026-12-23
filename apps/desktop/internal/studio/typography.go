@@ -2,8 +2,11 @@ package studio
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
@@ -68,20 +71,60 @@ func (m *Model) uiFontFamily() string {
 	return app.DefaultUIFontFamily
 }
 
-// codeFontFamily reports the configured editor font family.
-func (m *Model) codeFontFamily() string {
-	if family := m.appearance().CodeFontFamily; family != "" {
-		return family
-	}
-	return app.DefaultCodeFontFamily
+// monospaceFamily is the generic family of the system's own monospaced font.
+const monospaceFamily = "monospace"
+
+// withMonospace is the family list that draws text of fixed columns in family,
+// and in the system's monospaced font where family is not installed. Without it
+// the text falls back to the interface font and leaves its columns.
+func withMonospace(family string) string {
+	return family + ", " + monospaceFamily
 }
 
-// terminalFontFamily reports the configured terminal font family.
-func (m *Model) terminalFontFamily() string {
-	if family := m.appearance().TerminalFontFamily; family != "" {
-		return family
+// installedFamilies are the lowercase names of the installed font families. It
+// is empty where the system does not tell them. Listing them takes a while, so
+// only the settings page that names them asks.
+var installedFamilies = sync.OnceValue(func() map[string]bool {
+	names := map[string]bool{}
+	for _, family := range ui.FontFamilies() {
+		names[strings.ToLower(family.Name)] = true
 	}
-	return app.DefaultTerminalFontFamily
+	return names
+})
+
+// fontMissing reports whether installed, the families of the system, has none
+// of the comma-separated families. The generic families always exist.
+func fontMissing(installed map[string]bool, families string) bool {
+	if len(installed) == 0 {
+		return false
+	}
+	for family := range strings.SplitSeq(families, ",") {
+		family = strings.ToLower(strings.TrimSpace(family))
+		if installed[family] || family == app.DefaultUIFontFamily || family == monospaceFamily {
+			return false
+		}
+	}
+	return true
+}
+
+// codeFontFamily reports the font families the editor draws with, the
+// configured one first.
+func (m *Model) codeFontFamily() string {
+	family := m.appearance().CodeFontFamily
+	if family == "" {
+		family = app.DefaultCodeFontFamily
+	}
+	return withMonospace(family)
+}
+
+// terminalFontFamily reports the font families the terminal draws with, the
+// configured one first.
+func (m *Model) terminalFontFamily() string {
+	family := m.appearance().TerminalFontFamily
+	if family == "" {
+		family = app.DefaultTerminalFontFamily
+	}
+	return withMonospace(family)
 }
 
 // uiText styles interface copy at px base size with the configured interface
@@ -178,9 +221,5 @@ func (m *Model) editorFont() editor.Font {
 	if size <= 0 {
 		size = app.DefaultCodeFontSize
 	}
-	family := a.CodeFontFamily
-	if family == "" {
-		family = app.DefaultCodeFontFamily
-	}
-	return editor.Font{Family: family, Size: size * zoomOf(a.UIScale)}
+	return editor.Font{Family: m.codeFontFamily(), Size: size * zoomOf(a.UIScale)}
 }

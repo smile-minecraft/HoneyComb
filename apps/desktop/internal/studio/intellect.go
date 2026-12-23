@@ -323,8 +323,9 @@ func (m *Model) intellectSuggestionStripView() {
 }
 
 // intellectStageHintView draws the ambient tier 0 hint of the view the stage
-// shows. A hint is a quiet marker: one line, no action, no interruption, and
-// nothing about it moves the view the user picked.
+// shows, in the room the stage header has left. A hint is a quiet marker: one
+// line, no action, no interruption, and nothing about it moves or covers the
+// view the user picked.
 func (m *Model) intellectStageHintView() {
 	hint := func() (protocol.IntellectDirective, bool) {
 		shell := m.read()
@@ -336,11 +337,18 @@ func (m *Model) intellectStageHintView() {
 		}
 		return protocol.IntellectDirective{}, false
 	}
-	ui.Show(func() bool {
-		_, ok := hint()
-		return ok
-	}, func() {
-		m.intellectHintLine("Stage hint", hint, s.Top(stage.HeaderHeight+10), s.Left(16))
+	ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+		ui.Show(func() bool {
+			_, ok := hint()
+			return ok
+		}, func() {
+			ui.Text(func() string {
+				d, _ := hint()
+				return d.Reason
+			}).Label("Stage hint").Style(
+				m.metaText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textMuted")),
+			).TooltipTruncated()
+		})
 	})
 }
 

@@ -717,3 +717,25 @@ func TestSuggestionStripOffersOpenOnlyWithASurface(t *testing.T) {
 		t.Fatalf("the strip offers no Open button for the review diff: %q", tt.Texts())
 	}
 }
+
+// TestStageHintStaysInTheHeader proves the hint of the board is drawn in the
+// header, where it covers no column.
+func TestStageHintStaysInTheHeader(t *testing.T) {
+	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Task Board")
+	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
+		protocol.IntellectTierHint, protocol.IntellectAreaKanban,
+		"kanban.show_parallel_batch", "batch-1", protocol.PriorityNormal, clock.Now()))
+	clock.advance(intellect.Debounce)
+	model.evaluateIntellect()
+	tt.Frame()
+	hint, ok := tt.Find("Stage hint")
+	if !ok {
+		t.Fatalf("the board shows no hint: %q", tt.Texts())
+	}
+	header, _ := tt.Find("Stage header")
+	buttons, _ := tt.Find("Auto-follow toggle")
+	if hint.W <= 0 || hint.Y < header.Y || hint.Y+hint.H > header.Y+header.H || hint.X+hint.W > buttons.X {
+		t.Errorf("hint at %+v, want it inside the header %+v and left of %+v", hint, header, buttons)
+	}
+}
