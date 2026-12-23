@@ -13,7 +13,7 @@ import (
 
 const testSecret = "4f0c9e7ab2d85163e8a1f7c03b9d6e25c7108fa4d3b62e9510fbca7834de961a"
 
-// written feeds session updates to a client that knows testSecret and returns
+// written feeds the session updates of a turn to a client that knows testSecret and returns
 // the events that came out.
 func written(t *testing.T, updates []map[string]any) []protocol.AgentStreamEvent {
 	t.Helper()
@@ -28,7 +28,7 @@ func written(t *testing.T, updates []map[string]any) []protocol.AgentStreamEvent
 	encoder := json.NewEncoder(agent)
 	for _, update := range updates {
 		if err := encoder.Encode(map[string]any{
-			"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "s", "update": update},
+			"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "s", "turnId": "turn", "update": update},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -77,21 +77,60 @@ func said(events []protocol.AgentStreamEvent, kind protocol.AgentStreamEventKind
 	return text.String()
 }
 
-// TestASecretInPiecesIsTakenOut streams a secret in chunks of every size, as
-// words and as thoughts. The words around it, some of which begin like it, all
-// arrive.
-func TestASecretInPiecesIsTakenOut(t *testing.T) {
-	const before, after = "The token 4f0c is ", "4f, and 4f0c9e7ab is a part."
-	for kind, as := range map[string]protocol.AgentStreamEventKind{
-		"agent_message_chunk": protocol.StreamEventText, "agent_thought_chunk": protocol.StreamEventThinking,
-	} {
-		for size := 1; size <= len(testSecret)+3; size++ {
-			got := said(written(t, pieces(kind, before+testSecret+after, size)), as)
-			if !strings.HasPrefix(got, before) || !strings.HasSuffix(got, ", and 4f0c9e7ab is a part.") || !strings.Contains(got, removedSecret) || leaks(got) {
-				t.Errorf("%s in chunks of %d = %q", kind, size, got)
-			}
+// streamed gives a client the same events one after the other, as many cases as a
+// test has, each of them a session of its own.
+type streamed struct {
+	t         *testing.T
+	client    *Client
+	collector *eventCollector
+	cases     int
+}
+
+func newStreamed(t *testing.T) *streamed {
+	t.Helper()
+	fromAgent, agent := io.Pipe()
+	collector := newEventCollector()
+	client, err := NewClient(quietStream{fromAgent}, mockCapabilities("probe", true, false),
+		AgentProfile{ProviderID: "probe", WorkingDir: t.TempDir()}, WithTempRoot(t.TempDir()), WithEventHandler(collector.handle), WithSecrets(testSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = agent.Close()
+		_ = client.Close()
+	})
+	return &streamed{t: t, client: client, collector: collector}
+}
+
+// run feeds raw events and returns what came of them, up to a tool call that ends
+// every case.
+func (s *streamed) run(events ...RawEvent) []protocol.AgentStreamEvent {
+	s.t.Helper()
+	s.cases++
+	session := fmt.Sprintf("s%d", s.cases)
+	s.collector.mu.Lock()
+	s.collector.events = nil
+	s.collector.mu.Unlock()
+	for _, event := range append(events, RawEvent{Type: "tool_call", ToolCallID: "last", Title: "last"}) {
+		event.SessionID, event.TurnID = session, "turn"
+		s.client.ingest(event)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Microsecond) {
+		got := s.collector.snapshot()
+		if len(got) > 0 && got[len(got)-1].ToolCallID == "last" {
+			return got[:len(got)-1]
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("only %d events arrived", len(got))
 		}
 	}
+}
+
+func words(texts ...string) (events []RawEvent) {
+	for _, text := range texts {
+		events = append(events, RawEvent{Type: "agent_message_chunk", Text: text})
+	}
+	return events
 }
 
 // leaks reports a piece of the secret that is long enough to be one.
@@ -104,39 +143,158 @@ func leaks(text string) bool {
 	return false
 }
 
-// TestASecretWithSomethingInBetweenIsTakenOut interrupts the stream: by an update
-// nobody hears of, by a thought and by a tool call.
-func TestASecretWithSomethingInBetweenIsTakenOut(t *testing.T) {
-	for name, between := range map[string]map[string]any{
-		"unheard update": {"sessionUpdate": "nobody_knows_this"},
-		"thought":        chunk("agent_thought_chunk", "hm"),
-		"tool call":      {"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Look", "kind": "read"},
+// told checks what is left of a text with the secret in the middle: all of the
+// text, no more of the secret than its first few letters, and one mark for it.
+func told(got, before, after string) bool {
+	rest, ok := strings.CutPrefix(got, before)
+	if !ok {
+		return false
+	}
+	letters, end, ok := strings.Cut(rest, removedSecret)
+	return ok && end == after && len(letters) < 4 && strings.HasPrefix(testSecret, letters)
+}
+
+// TestASecretCutAnywhereIsTakenOut cuts a text with the secret in it at every two
+// places, as words and as thoughts, and in chunks of every size.
+func TestASecretCutAnywhereIsTakenOut(t *testing.T) {
+	const before, after = "It is 4f0c or ", ", all of it"
+	text := before + testSecret + after
+	s := newStreamed(t)
+	for i := 0; i < len(text); i++ {
+		for j := i; j <= len(text); j++ {
+			if got := said(s.run(words(text[:i], text[i:j], text[j:])...), protocol.StreamEventText); !told(got, before, after) {
+				t.Fatalf("cut at %d and %d = %q", i, j, got)
+			}
+		}
+	}
+	for kind, as := range map[string]protocol.AgentStreamEventKind{
+		"agent_message_chunk": protocol.StreamEventText, "agent_thought_chunk": protocol.StreamEventThinking,
 	} {
-		for at := 1; at < len(testSecret); at++ {
-			updates := pieces("agent_message_chunk", "It is "+testSecret[:at], 5)
-			updates = append(append(updates, between), pieces("agent_message_chunk", testSecret[at:]+".", 5)...)
-			got := said(written(t, updates), protocol.StreamEventText)
-			if !strings.HasPrefix(got, "It is ") || !strings.HasSuffix(got, ".") || leaks(got) {
-				t.Errorf("%s after %d letters = %q", name, at, got)
+		for size := 1; size <= len(testSecret)+3; size++ {
+			if got := said(written(t, pieces(kind, text, size)), as); !told(got, before, after) {
+				t.Errorf("%s in chunks of %d = %q", kind, size, got)
 			}
 		}
 	}
 }
 
-// TestAStreamKeepsItsOrder checks that the held end of a text comes before what
-// follows it.
-func TestAStreamKeepsItsOrder(t *testing.T) {
-	events := written(t, []map[string]any{
-		chunk("agent_message_chunk", "Done 4f"),
-		{"sessionUpdate": "tool_call", "toolCallId": "c", "title": "Look", "kind": "read"},
-		chunk("agent_message_chunk", "Read 4f0"),
-	})
-	var order []string
-	for _, event := range events {
-		order = append(order, fmt.Sprintf("%s %s", event.Kind, event.Text))
+// TestASecretWithEventsInBetweenIsTakenOut puts other events into the secret, at
+// every one and every two places and after every few letters. Read without them,
+// the words still hold no piece of it.
+func TestASecretWithEventsInBetweenIsTakenOut(t *testing.T) {
+	s := newStreamed(t)
+	for name, between := range map[string]RawEvent{
+		"unheard update": {Type: "nobody_knows_this"},
+		"thought":        {Type: "agent_thought_chunk", Text: "hm"},
+		"tool call":      {Type: "tool_call", ToolCallID: "c", Title: "Look"},
+		"question":       {Type: "permission_request", Title: "May I"},
+	} {
+		check := func(where string, parts ...string) {
+			t.Helper()
+			var events []RawEvent
+			for _, part := range parts {
+				events = append(append(events, words(part)...), between)
+			}
+			got := said(s.run(events...), protocol.StreamEventText)
+			if !strings.HasPrefix(got, "It is ") || !strings.HasSuffix(got, ".") || leaks(got) {
+				t.Fatalf("%s %s = %q", name, where, got)
+			}
+		}
+		for i := 0; i <= len(testSecret); i++ {
+			for j := i; j <= len(testSecret); j++ {
+				check(fmt.Sprintf("at %d and %d", i, j), "It is "+testSecret[:i], testSecret[i:j], testSecret[j:]+".")
+			}
+		}
+		for size := 1; size < 20; size++ {
+			parts := []string{"It is "}
+			for rest := testSecret; rest != ""; rest = rest[min(size, len(rest)):] {
+				parts = append(parts, rest[:min(size, len(rest))])
+			}
+			check(fmt.Sprintf("every %d", size), append(parts, ".")...)
+		}
 	}
-	if got, want := strings.Join(order, "|"), "text Done |text 4f|tool_call |text Read |text 4f0"; got != want {
-		t.Errorf("events = %q, want %q", got, want)
+}
+
+// TestWordsThatEndLikeASecretAreNotHeldUp covers ordinary words. Nearly every
+// other text ends with a letter or two that the secret holds as well, and has to
+// go on whole and at once.
+func TestWordsThatEndLikeASecretAreNotHeldUp(t *testing.T) {
+	s := newStreamed(t)
+	texts := []string{"Version 1.11.0", " is a", "4f0", " and", " 7ab"}
+	got := s.run(words(texts...)...)
+	if len(got) != len(texts) {
+		t.Fatalf("%d events, want the %d that came in: %+v", len(got), len(texts), got)
+	}
+	for i, event := range got {
+		if event.Text != texts[i] {
+			t.Errorf("event %d = %q, want %q", i, event.Text, texts[i])
+		}
+	}
+}
+
+// TestAStreamKeepsItsOrder checks that a held end of a text comes once, and before
+// what follows it.
+func TestAStreamKeepsItsOrder(t *testing.T) {
+	s := newStreamed(t)
+	for _, between := range []RawEvent{
+		{Type: "agent_thought_chunk", Text: "hm"},
+		{Type: "tool_call", ToolCallID: "c", Title: "Look"},
+		{Type: "tool_call_update", ToolCallID: "c", Status: "completed"},
+		{Type: "permission_request", Title: "May I"},
+	} {
+		events := append(words("Done 4f0c9e7"), between)
+		events = append(events, words("Read "+testSecret[:11])...)
+		var order []string
+		for _, event := range s.run(events...) {
+			if event.Kind == protocol.StreamEventText {
+				if last := len(order) - 1; last >= 0 && strings.HasPrefix(order[last], "text ") {
+					order[last] += event.Text
+					continue
+				}
+				order = append(order, "text "+event.Text)
+				continue
+			}
+			order = append(order, "other")
+		}
+		if got, want := strings.Join(order, "|"), "text Done 4f0c9e7|other|text Read "+testSecret[:11]; got != want {
+			t.Errorf("%s: events = %q, want %q", between.Type, got, want)
+		}
+	}
+}
+
+// TestNothingWaitsOutsideATurn covers words that come when no turn runs. Nothing
+// says when those are over, so they go on at once, and still hold no piece.
+func TestNothingWaitsOutsideATurn(t *testing.T) {
+	s := newStreamed(t)
+	want := ""
+	for _, step := range []struct{ text, told string }{
+		{"Done 4f0c9e7", "Done 4f0c9e7"},
+		{testSecret[7:11], testSecret[7:11]},
+		{testSecret[11:30], removedSecret},
+		{testSecret[30:] + ".", "."},
+	} {
+		s.client.ingest(RawEvent{Type: "agent_message_chunk", SessionID: "alone", Text: step.text})
+		waitForEvent(t, s.collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Text == step.told })
+		want += step.told
+	}
+	if got := said(s.collector.snapshot(), protocol.StreamEventText); got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+}
+
+// TestATurnEndsWithItsLastWords covers a reply that is nothing but an end that is
+// held back. The words belong to the turn, so they are in it when it closes.
+func TestATurnEndsWithItsLastWords(t *testing.T) {
+	client, collector, ctx, sessionID := startPreludeClient(t, mockConfig{Answer: "4f0c9e7"}, WithSecrets(testSecret))
+	result, err := client.Prompt(ctx, sessionID, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForTurnText(t, collector, result.TurnID); got != "4f0c9e7" {
+		t.Errorf("turn text = %q, want the held words", got)
+	}
+	if group, ok := client.Aggregator().Snapshot(sessionID, result.TurnID); !ok || group.Status != protocol.TurnStatusCompleted {
+		t.Errorf("group = %+v, %v, want one that is over", group, ok)
 	}
 }
 
@@ -149,7 +307,7 @@ func TestAPieceOfASecretCountsAsOne(t *testing.T) {
 		"nothing here":                   "nothing here",
 		testSecret[40:] + " and the pin": removedSecret + " and the " + removedSecret,
 		"ends with " + testSecret[:20]:   "ends with " + removedSecret,
-		testSecret + testSecret:          removedSecret + removedSecret,
+		testSecret + testSecret:          removedSecret,
 		"4f0c9e7ab2d is too short":       "4f0c9e7ab2d is too short",
 	} {
 		if got := client.withoutSecrets(text); got != want {

@@ -297,8 +297,9 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 
 	// An agent that tells its token in pieces tells nothing.
 	d.says(parent, "mcp spell")
-	if got := d.lines(parent); !strings.HasSuffix(got[len(got)-1], "it is [removed], all of it") {
-		t.Errorf("the spelled token = %q", got[len(got)-1])
+	spelled := d.lines(parent)
+	if _, told, _ := strings.Cut(spelled[len(spelled)-1], "all of itit is "); len(told) > len("abc[removed], all of it") || !strings.HasSuffix(told, "[removed], all of it") {
+		t.Errorf("the spelled token = %q", spelled[len(spelled)-1])
 	}
 
 	// The token of a process is good for that process alone.

@@ -83,6 +83,10 @@ type rpcMessage struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *RPCError       `json:"error,omitempty"`
+
+	// written is Params as the agent wrote it, when a secret was taken out of it.
+	// Only the reading of streamed words may look at it.
+	written json.RawMessage
 }
 
 // transport is the full-duplex byte channel the JSON-RPC client runs over.
@@ -332,9 +336,11 @@ type Client struct {
 	nextID    atomic.Int64
 
 	stderr *tailBuffer
-	// held is the end of a streamed reply that waits for what comes next. It
-	// belongs to the read loop.
-	held *heldText
+	// streamMu keeps the events in the order they came in: a held end of a
+	// stream goes on from the read loop or from the turn that ends.
+	streamMu sync.Mutex
+	held     *heldText
+	spoken   map[stream]spoken
 
 	pendingMu     sync.Mutex
 	pending       map[string]chan *rpcMessage
@@ -1255,7 +1261,7 @@ func (c *Client) readLoop() {
 			if c.transport != nil {
 				_ = c.transport.wait()
 			}
-			c.releaseHeld()
+			c.finishStream()
 			c.failPending()
 			return
 		}
@@ -1269,8 +1275,6 @@ func (c *Client) dispatch(message *rpcMessage) {
 	hasID := len(message.ID) > 0 && !bytes.Equal(bytes.TrimSpace(message.ID), []byte("null"))
 	switch {
 	case message.Method == "" && hasID:
-		// The answer to a prompt ends the reply that was streamed before it.
-		c.releaseHeld()
 		c.handleResponse(message)
 	case message.Method == "":
 		// A response without an id cannot be matched; ignore it.
@@ -1306,7 +1310,7 @@ func (c *Client) handleNotification(message *rpcMessage) {
 	if bytes.Contains(message.Params, []byte("config_option_update")) {
 		c.observeOptions(message.Params)
 	}
-	c.ingestUpdate(message.Params)
+	c.ingestUpdate(message.Params, message.written)
 }
 
 // handleAgentRequest answers requests initiated by the agent. Unknown methods
@@ -1584,10 +1588,19 @@ func (c *Client) respondError(id json.RawMessage, rpcErr *RPCError) {
 }
 
 // ingestUpdate decodes a session/update payload and feeds the pipeline.
-func (c *Client) ingestUpdate(params json.RawMessage) {
+//
+// written is the update before a secret was taken out of it, or nil. Streamed
+// words are read as they were written, because what follows them may go on with
+// the same secret.
+func (c *Client) ingestUpdate(params, written json.RawMessage) {
 	raw, ok, err := decodeRawEvent(params)
 	if err != nil || !ok {
 		return
+	}
+	if kind, _ := c.caps.EventKind(raw.Type); written != nil && (kind == protocol.StreamEventText || kind == protocol.StreamEventThinking) {
+		if as, ok, err := decodeRawEvent(written); err == nil && ok {
+			raw.Text = as.Text
+		}
 	}
 	c.ingest(raw)
 }
@@ -1596,12 +1609,19 @@ func (c *Client) ingestUpdate(params json.RawMessage) {
 // publishes it. Undecodable or unmapped events are ignored so a single noisy
 // provider frame cannot break the stream.
 func (c *Client) ingest(raw RawEvent) {
+	c.streamMu.Lock()
+	defer c.streamMu.Unlock()
 	if strings.TrimSpace(raw.TurnID) == "" {
 		if turn := c.currentTurn(raw.SessionID); turn != nil {
 			raw.TurnID = turn.id
 		}
 	}
-	if raw, ok := c.withhold(raw); ok {
+	// The chatter has to be known before its end is held back.
+	raw, ok := c.dropPrelude(raw)
+	if !ok {
+		return
+	}
+	if raw, ok = c.withhold(raw); ok {
 		c.forward(raw)
 	}
 }
@@ -1610,10 +1630,6 @@ func (c *Client) ingest(raw RawEvent) {
 func (c *Client) forward(raw RawEvent) {
 	event, ok, err := c.normalizer.Normalize(raw)
 	if err != nil || !ok {
-		return
-	}
-	event, keep := c.dropPrelude(event)
-	if !keep {
 		return
 	}
 	// Apply rejects only invalid events, which Normalize already validated.
@@ -1644,23 +1660,27 @@ func (c *Client) notePrelude(sessionID string, prelude string) {
 // attention, and sends the same text as a message chunk. The agent names that
 // text in its session/new result, so exactly that text is dropped: the moment
 // the agent writes anything else, its words are left alone.
-func (c *Client) dropPrelude(event protocol.AgentStreamEvent) (protocol.AgentStreamEvent, bool) {
-	if event.Kind != protocol.StreamEventText || event.Text == "" {
-		return event, true
+func (c *Client) dropPrelude(raw RawEvent) (RawEvent, bool) {
+	if kind, _ := c.caps.EventKind(raw.Type); kind != protocol.StreamEventText || raw.Text == "" {
+		return raw, true
 	}
+	sessionID := strings.TrimSpace(raw.SessionID)
 	c.preludeMu.Lock()
 	defer c.preludeMu.Unlock()
-	prelude, pending := c.preludes[event.SessionID]
+	prelude, pending := c.preludes[sessionID]
 	if !pending {
-		return event, true
+		return raw, true
 	}
 	// It comes first and in one piece, or not at all.
-	delete(c.preludes, event.SessionID)
-	if rest, found := strings.CutPrefix(event.Text, prelude); found {
-		event.Text = rest
-		return event, rest != ""
+	delete(c.preludes, sessionID)
+	// The announcement was read without the secrets in it.
+	for _, text := range []string{raw.Text, c.withoutSecrets(raw.Text)} {
+		if rest, found := strings.CutPrefix(text, prelude); found {
+			raw.Text = rest
+			return raw, rest != ""
+		}
 	}
-	return event, true
+	return raw, true
 }
 
 // publish hands a normalized event to the configured handler. With a handler
@@ -1674,6 +1694,11 @@ func (c *Client) publish(event protocol.AgentStreamEvent) {
 			c.dropped.Add(1)
 		}
 		return
+	}
+	select {
+	case c.events <- event:
+		return
+	default:
 	}
 	select {
 	case c.events <- event:

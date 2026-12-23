@@ -85,7 +85,11 @@ func (c *Client) PromptContent(ctx context.Context, sessionID string, blocks []C
 	if err != nil {
 		return PromptResult{}, err
 	}
-	defer c.endTurn(trimmedSession)
+	defer func() {
+		c.endTurn(trimmedSession)
+		// An agent that was told to stop may have gone on until just now.
+		c.finishStream()
+	}()
 
 	params := map[string]any{
 		"sessionId": trimmedSession,
@@ -101,6 +105,7 @@ func (c *Client) PromptContent(ctx context.Context, sessionID string, blocks []C
 		_ = c.notifyCancel(trimmedSession, turn)
 		c.cancelSessionPermissions(trimmedSession)
 	}
+	c.finishStream()
 	c.finishTurn(trimmedSession, turn, status)
 	if callErr != nil {
 		return PromptResult{TurnID: turn.id}, callErr

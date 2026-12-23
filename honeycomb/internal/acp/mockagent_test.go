@@ -34,6 +34,8 @@ type mockConfig struct {
 	// result (_meta.piAcp.startupInfo) and then sends as an agent_message_chunk
 	// before its first answer, the way pi-acp does.
 	Prelude string
+	// Answer is all the agent says to a prompt, instead of its usual reply.
+	Answer string
 }
 
 // TestMain re-executes the test binary as a mock ACP agent when the server
@@ -178,6 +180,14 @@ func (a *mockAgent) handlePrompt(message *rpcMessage) error {
 		a.pending[params.SessionID] = string(message.ID)
 		a.mu.Unlock()
 		return nil
+	}
+	if a.cfg.Answer != "" {
+		if err := a.notify(params.SessionID, map[string]any{
+			"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": a.cfg.Answer},
+		}); err != nil {
+			return err
+		}
+		return a.respond(message.ID, map[string]any{"stopReason": "end_turn"})
 	}
 	if a.cfg.Prelude != "" {
 		a.mu.Lock()

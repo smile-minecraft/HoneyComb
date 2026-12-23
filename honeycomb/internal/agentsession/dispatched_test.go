@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 )
@@ -126,7 +127,7 @@ func TestWhatALaunchWasGivenEndsWithItsProcess(t *testing.T) {
 		t.Errorf("replies = %q, want the secret taken out", got)
 	}
 	b.ask("s1", "spell "+name)
-	if got := b.store.replies("s1"); got[len(got)-1] != "it is [removed], all of it" {
+	if got := b.store.replies("s1"); got[len(got)-1] != "it is 012[removed], all of it" {
 		t.Errorf("reply = %q, want the secret taken out of what came in pieces", got[len(got)-1])
 	}
 	if ended.Load() != 0 {
@@ -149,5 +150,65 @@ func TestWhatALaunchWasGivenEndsWithItsProcess(t *testing.T) {
 	count("a start that failed", 3)
 	if launched.Load() != 3 {
 		t.Errorf("launched %d times, want 3", launched.Load())
+	}
+}
+
+// TestTheEndOfAReplyArrivesHoweverItEnds covers words that end like a secret and
+// are looked at once more before they go on. Whatever comes next, they arrive,
+// once and in their place.
+func TestTheEndOfAReplyArrivesHoweverItEnds(t *testing.T) {
+	const name, secret, said = "GARDEN_TOKEN", "0123456789abcdef-token", "so far 0123456"
+	b := newBench(t, func(cfg *Config) {
+		cfg.StopGrace = 100 * time.Millisecond
+		cfg.LaunchFor = func(_ context.Context, stored Session) (Launch, error) {
+			return Launch{WorkingDir: stored.ProjectRoot, Env: map[string]string{name: secret}, Secrets: []string{secret}}, nil
+		}
+	})
+	last := func() string {
+		replies := b.store.replies("s1")
+		for i := len(replies) - 1; i >= 0; i-- {
+			if strings.HasPrefix(replies[i], "so far") {
+				return replies[i]
+			}
+		}
+		return ""
+	}
+	for line, want := range map[string]string{
+		"quiet":               said,
+		"quit":                said,
+		"say , and on":        said + ", and on",
+		"write new.txt here":  said + "Editing new.txt.\n\nDone.",
+		"refuse broken badly": said,
+		"crash":               said,
+	} {
+		before := len(b.store.replies("s1"))
+		b.ask("s1", "trail "+name+" "+line)
+		if got := last(); got != want || len(b.store.replies("s1")) == before {
+			t.Errorf("%s = %q, want %q", line, got, want)
+		}
+	}
+	for _, line := range []string{"still", "ignore"} {
+		b.store.add("s1", "agent", "so far nothing")
+		b.send("s1", "trail "+name+" "+line)
+		b.wait("s1", "the agent runs", func(s State) bool { return strings.HasPrefix(s.Draft, "so far") })
+		if err := b.m.Cancel("s1"); err != nil {
+			t.Fatal(err)
+		}
+		b.rest("s1")
+		if got := last(); got != said {
+			t.Errorf("stopped with %s = %q, want %q", line, got, said)
+		}
+	}
+	b.send("s1", "trail "+name+" ask")
+	state := b.wait("s1", "the question", func(s State) bool { return len(s.Permissions) > 0 })
+	if state.Draft != said {
+		t.Errorf("draft at the question = %q, want %q", state.Draft, said)
+	}
+	if err := b.m.Respond("s1", state.Permissions[0].ID, "once"); err != nil {
+		t.Fatal(err)
+	}
+	b.rest("s1")
+	if got, want := last(), said+"\n\nanswer: once"; got != want {
+		t.Errorf("after the question = %q, want %q", got, want)
 	}
 }

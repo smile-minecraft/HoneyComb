@@ -356,6 +356,9 @@ func imageReport(images []image) string {
 //	model             say which model and effort answer
 //	env NAME          say the value of an environment variable
 //	spell NAME        say the value of a variable, a few letters at a time
+//	trail NAME LINE   say the first letters of a variable and carry out LINE
+//	still             wait to be stopped without a word
+//	ignore            wait forever without a word and ignore being stopped
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
@@ -406,6 +409,15 @@ func (a *agent) act(session, prompt string, images []image, cancel <-chan struct
 		a.say(session, a.model+" "+a.effort)
 	case "env":
 		a.say(session, rest+"="+os.Getenv(rest))
+	case "trail":
+		name, line, _ := strings.Cut(rest, " ")
+		a.say(session, "so far "+os.Getenv(name)[:7])
+		return a.act(session, line, nil, cancel)
+	case "still":
+		<-cancel
+		return "cancelled"
+	case "ignore":
+		select {}
 	case "spell":
 		a.spell(session, os.Getenv(rest))
 	case "write", "remove":
