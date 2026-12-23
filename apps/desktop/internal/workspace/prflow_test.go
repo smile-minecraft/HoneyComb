@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1359,7 +1360,13 @@ func TestCreatePullRequestRecordsADeletedFileForReal(t *testing.T) {
 func TestCreatePullRequestCommitsTheNamesItWasGivenForReal(t *testing.T) {
 	prGitIdentity(t)
 	root, _ := prRealRepoWithDefault(t)
-	names := []string{"a*b.txt", "axb.txt", ":(top)other.txt", "other.txt", " lead.txt", "trail .txt", "\u4e2d \u6587.txt", "-x", "tail\n.txt"}
+	left := []string{"axb.txt", "other.txt", "qrs.txt"}
+	chosen := []string{"[pq]rs.txt", " lead.txt", "trail .txt", "\u4e2d \u6587.txt", "-x"}
+	if runtime.GOOS != "windows" {
+		// Windows accepts none of these in a file name.
+		chosen = append(chosen, "a*b.txt", ":(top)other.txt", "tail\n.txt")
+	}
+	names := append(append([]string{}, left...), chosen...)
 	for _, name := range names {
 		prWriteFile(t, root, name, name+" one\n")
 	}
@@ -1368,13 +1375,12 @@ func TestCreatePullRequestCommitsTheNamesItWasGivenForReal(t *testing.T) {
 	for _, name := range names {
 		prAppendFile(t, root, name, "two\n")
 	}
-	chosen := []string{"a*b.txt", ":(top)other.txt", " lead.txt", "trail .txt", "\u4e2d \u6587.txt", "-x", "tail\n.txt"}
 
 	req := PRCreateRequest{Root: root, Files: chosen, Message: "The names as they are", Title: "The names as they are", Base: "main", Body: "Names a pattern would read."}
 	if _, err := CreatePullRequest(context.Background(), prOfflineGit(t), req, nil, nil); err != nil {
 		t.Fatalf("CreatePullRequest: %v", err)
 	}
-	if got, want := prGit(t, root, "diff", "--name-only"), "axb.txt\nother.txt"; got != want {
+	if got, want := prGit(t, root, "diff", "--name-only"), "axb.txt\nother.txt\nqrs.txt"; got != want {
 		t.Errorf("changed files = %q, want only the files the form left out", got)
 	}
 	if got := prGit(t, root, "diff", "--cached", "--name-only"); got != "" {
