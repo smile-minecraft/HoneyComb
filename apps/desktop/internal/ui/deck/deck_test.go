@@ -8,6 +8,9 @@ import (
 )
 
 func TestNewDeckDefaults(t *testing.T) {
+	if MinWidth != 320 || DefaultWidth != 420 || MaxWidth != 720 {
+		t.Fatalf("deck bounds = (%d, %d, %d), want (320, 420, 720)", MinWidth, DefaultWidth, MaxWidth)
+	}
 	deck := NewDeck()
 	if got := deck.Width(); got != DefaultWidth {
 		t.Fatalf("width = %d, want %d", got, DefaultWidth)

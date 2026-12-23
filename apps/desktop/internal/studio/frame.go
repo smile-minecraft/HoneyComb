@@ -1,6 +1,8 @@
 package studio
 
 import (
+	"math"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -29,6 +31,9 @@ const (
 	// stageTitleMinWidth is the stage width below which the header keeps only
 	// the icon of a view that has tabs, so the tabs fit beside the buttons.
 	stageTitleMinWidth = 560
+	// dividerHitWidth is the pointer hit area centred on each resizable pane
+	// edge; the resting divider stays a 1 px hairline with zero layout shift.
+	dividerHitWidth = 8
 )
 
 func never() bool { return false }
@@ -288,4 +293,172 @@ func (m *Model) usageBar() {
 		})
 
 	})
+}
+
+// paneResizeSpec configures one vertical resize handle overlaid on a pane edge.
+type paneResizeSpec struct {
+	label        string
+	hidden       func() bool
+	edgeAttr     func() s.Attr
+	currentWidth func() float64
+	dragSign     float64
+	applyLive    func(target int) int
+	applyCommit  func(target int) error
+	resetWidth   func() error
+}
+
+// dividerKeyStep is the pixel delta applied when nudging a resize divider with
+// the left or right arrow keys.
+const dividerKeyStep = 16
+
+// sidebarDividerView overlays the draggable resize handle along the right edge
+// of the sidebar.
+func (m *Model) sidebarDividerView() {
+	clampForStage := func(target int) int {
+		layout := m.shell.Layout()
+		maxAvail := int(math.Floor(layout.WindowWidth - app.RailWidth - layout.DeckWidth - app.StageMinWidth))
+		if maxAvail >= app.SidebarMinWidth && target > maxAvail {
+			return maxAvail
+		}
+		return target
+	}
+	m.paneResizeDivider(paneResizeSpec{
+		label:  "Resize sidebar",
+		hidden: func() bool { return !m.read().SidebarVisible() },
+		edgeAttr: func() s.Attr {
+			return s.Left(float32(m.read().Layout().SidebarWidth) - dividerHitWidth/2)
+		},
+		currentWidth: func() float64 { return m.shell.Layout().SidebarWidth },
+		dragSign:     1,
+		applyLive: func(target int) int {
+			return m.shell.SetSidebarWidthLive(clampForStage(target))
+		},
+		applyCommit: func(target int) error {
+			_, err := m.shell.SetSidebarWidth(clampForStage(target))
+			return err
+		},
+		resetWidth: func() error {
+			_, err := m.shell.SetSidebarWidth(app.SidebarDefaultWidth)
+			return err
+		},
+	})
+}
+
+// deckDividerView overlays the draggable resize handle along the left edge of
+// the workspace deck.
+func (m *Model) deckDividerView() {
+	clampForStage := func(target int) int {
+		layout := m.shell.Layout()
+		maxAvail := int(math.Floor(layout.WindowWidth - app.RailWidth - layout.SidebarWidth - app.StageMinWidth))
+		if maxAvail >= app.DeckMinWidth && target > maxAvail {
+			return maxAvail
+		}
+		return target
+	}
+	m.paneResizeDivider(paneResizeSpec{
+		label:  "Resize workspace deck",
+		hidden: func() bool { return m.read().Deck().Collapsed() },
+		edgeAttr: func() s.Attr {
+			return s.Right(float32(m.read().Layout().DeckWidth) - dividerHitWidth/2)
+		},
+		currentWidth: func() float64 { return m.shell.Layout().DeckWidth },
+		dragSign:     -1,
+		applyLive: func(target int) int {
+			return m.shell.SetDeckWidthLive(clampForStage(target))
+		},
+		applyCommit: func(target int) error {
+			_, err := m.shell.SetDeckWidth(clampForStage(target))
+			return err
+		},
+		resetWidth: func() error {
+			_, err := m.shell.SetDeckWidth(app.DeckDefaultWidth)
+			return err
+		},
+	})
+}
+
+// paneResizeDivider draws a zero-layout-shift resize handle centred on a pane
+// boundary. At rest it is transparent over the pane's 1 px hairline border; on
+// hover or during a drag it highlights with a subtle themed line and column
+// resize cursor. Double-clicking (or pressing Enter) resets the pane to its
+// default width, and Left/Right arrow keys nudge the divider by dividerKeyStep.
+func (m *Model) paneResizeDivider(spec paneResizeSpec) {
+	var el ui.Element
+	var active, changed bool
+	var startX float32
+	var startWidth float64
+	var appliedWidth int
+	el = ui.Box().Ref(&el).Focusable().Role(ui.RoleSeparator).Label(spec.label).Hidden(spec.hidden).Style(
+		s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Width(dividerHitWidth),
+		s.Dynamic(spec.edgeAttr),
+		s.Cursor(s.CursorResizeColumn),
+	).Draw(func(p *ui.Painter, r ui.Rect) {
+		if !active && !p.Hovered() {
+			return
+		}
+		pal := m.pal.Peek()
+		col := pal.Border
+		if active {
+			col = pal.Honey
+		}
+		p.Fill(ui.Rect{X: r.X + (r.W-2)/2, Y: r.Y, W: 2, H: r.H}, col, 0)
+	}).OnKey(func(e ui.KeyEvent) bool {
+		switch e.Key {
+		case ui.KeyLeft:
+			target := int(math.Round(spec.currentWidth() - dividerKeyStep*spec.dragSign))
+			m.act(func() error { return spec.applyCommit(target) })
+			return true
+		case ui.KeyRight:
+			target := int(math.Round(spec.currentWidth() + dividerKeyStep*spec.dragSign))
+			m.act(func() error { return spec.applyCommit(target) })
+			return true
+		case ui.KeyEnter, ui.KeySpace:
+			m.act(spec.resetWidth)
+			return true
+		}
+		return false
+	}).OnPointer(func(e ui.PointerEvent) {
+		switch e.Kind {
+		case ui.PointerPress:
+			if e.Button != 0 {
+				return
+			}
+			if e.Clicks == 2 {
+				active = false
+				changed = false
+				el.Repaint()
+				m.act(spec.resetWidth)
+				return
+			}
+			active = true
+			changed = false
+			startX = e.Window.X
+			startWidth = spec.currentWidth()
+			appliedWidth = int(math.Round(startWidth))
+			el.Repaint()
+		case ui.PointerMove:
+			if !active {
+				return
+			}
+			dx := float64(e.Window.X-startX) * spec.dragSign
+			target := int(math.Round(startWidth + dx))
+			next := spec.applyLive(target)
+			if next != appliedWidth {
+				appliedWidth = next
+				changed = true
+				m.refresh()
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if !active {
+				return
+			}
+			active = false
+			el.Repaint()
+			if changed {
+				changed = false
+				m.act(m.shell.CommitLayout)
+			}
+		}
+	})
+	insetRing(el)
 }

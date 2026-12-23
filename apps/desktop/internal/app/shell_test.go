@@ -52,10 +52,10 @@ func TestNewShellAssemblesFourColumns(t *testing.T) {
 	if layout.SidebarWidth != SidebarWidth {
 		t.Fatalf("sidebar width = %.0f, want %d", layout.SidebarWidth, SidebarWidth)
 	}
-	if layout.DeckWidth != float64(DeckMinWidth) {
-		t.Fatalf("deck width = %.0f, want %d", layout.DeckWidth, DeckMinWidth)
+	if layout.DeckWidth != float64(DeckDefaultWidth) {
+		t.Fatalf("deck width = %.0f, want %d", layout.DeckWidth, DeckDefaultWidth)
 	}
-	if want := LayoutDefaultWidth - RailWidth - SidebarWidth - DeckMinWidth; layout.StageWidth != float64(want) {
+	if want := LayoutDefaultWidth - RailWidth - SidebarWidth - DeckDefaultWidth; layout.StageWidth != float64(want) {
 		t.Fatalf("stage width = %.0f, want %d", layout.StageWidth, want)
 	}
 	bounds := shell.Bounds()
@@ -288,13 +288,13 @@ func TestDividerDragPersistsDeckWidth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DragDivider failed: %v", err)
 	}
-	if width != DeckMinWidth+60 {
-		t.Fatalf("deck width = %d, want %d", width, DeckMinWidth+60)
+	if width != DeckDefaultWidth+60 {
+		t.Fatalf("deck width = %d, want %d", width, DeckDefaultWidth+60)
 	}
 	if clamped, err := shell.DragDivider(400); err != nil || clamped != DeckMaxWidth {
 		t.Fatalf("DragDivider beyond the maximum = %d (%v), want %d", clamped, err, DeckMaxWidth)
 	}
-	if clamped, err := shell.DragDivider(-400); err != nil || clamped != DeckMinWidth {
+	if clamped, err := shell.DragDivider(-500); err != nil || clamped != DeckMinWidth {
 		t.Fatalf("DragDivider below the minimum = %d (%v), want %d", clamped, err, DeckMinWidth)
 	}
 	if _, err := shell.SetDeckWidth(500); err != nil {
@@ -323,6 +323,105 @@ func TestDividerDragPersistsDeckWidth(t *testing.T) {
 	}
 }
 
+func TestSidebarWidthDragPersistAndLegacyConfig(t *testing.T) {
+	opts := testShellOptions(t)
+	// Seed a legacy studio.json that has no sidebarWidth field.
+	legacy := `{
+  "version": 1,
+  "layout": {
+    "windowWidth": 1440,
+    "windowHeight": 900,
+    "deckWidth": 460,
+    "deckCollapsed": false,
+    "sidebarCollapsed": false,
+    "usageExpanded": false,
+    "stageView": "hex_map"
+  },
+  "settings": {}
+}
+`
+	if err := os.WriteFile(opts.ConfigPath, []byte(legacy), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell from legacy config failed: %v", err)
+	}
+	if got := shell.Sidebar().ExpandedWidth(); got != SidebarDefaultWidth {
+		t.Fatalf("legacy sidebar width = %.0f, want default %d", got, SidebarDefaultWidth)
+	}
+	if got := shell.Deck().Width(); got != 460 {
+		t.Fatalf("legacy deck width = %d, want 460", got)
+	}
+
+	width, err := shell.DragSidebarDivider(52)
+	if err != nil {
+		t.Fatalf("DragSidebarDivider(+52) failed: %v", err)
+	}
+	if width != 300 {
+		t.Fatalf("sidebar width = %d, want 300", width)
+	}
+	if clamped, err := shell.DragSidebarDivider(500); err != nil || clamped != SidebarMaxWidth {
+		t.Fatalf("DragSidebarDivider beyond max = %d (%v), want %d", clamped, err, SidebarMaxWidth)
+	}
+	if clamped, err := shell.DragSidebarDivider(-500); err != nil || clamped != SidebarMinWidth {
+		t.Fatalf("DragSidebarDivider below min = %d (%v), want %d", clamped, err, SidebarMinWidth)
+	}
+
+	// Live resize updates memory without rewriting disk until CommitLayout.
+	if live := shell.SetSidebarWidthLive(340); live != 340 {
+		t.Fatalf("SetSidebarWidthLive(340) = %d, want 340", live)
+	}
+	rawBefore, err := os.ReadFile(opts.ConfigPath)
+	if err != nil {
+		t.Fatalf("read config before commit: %v", err)
+	}
+	var beforeCfg Config
+	if err := json.Unmarshal(rawBefore, &beforeCfg); err != nil {
+		t.Fatalf("decode config before commit: %v", err)
+	}
+	if beforeCfg.Layout.SidebarWidth != SidebarMinWidth {
+		t.Fatalf("live resize wrote config early: got %d, want %d", beforeCfg.Layout.SidebarWidth, SidebarMinWidth)
+	}
+	if err := shell.CommitLayout(); err != nil {
+		t.Fatalf("CommitLayout failed: %v", err)
+	}
+
+	reopened, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("reopen NewShell failed: %v", err)
+	}
+	if got := reopened.Sidebar().ExpandedWidth(); got != 340 {
+		t.Fatalf("reopened sidebar width = %.0f, want 340", got)
+	}
+	if got := reopened.Bounds().Usage.Width; got != 340 {
+		t.Fatalf("reopened usage bounds width = %.0f, want 340", got)
+	}
+}
+
+func TestLayoutProtectsStageMinWidthWithWidePanes(t *testing.T) {
+	shell := newTestShell(t)
+	if err := shell.ResizeWindow(1200, 800); err != nil {
+		t.Fatalf("ResizeWindow failed: %v", err)
+	}
+	if _, err := shell.SetSidebarWidth(SidebarMaxWidth); err != nil {
+		t.Fatalf("SetSidebarWidth failed: %v", err)
+	}
+	if _, err := shell.SetDeckWidth(DeckMaxWidth); err != nil {
+		t.Fatalf("SetDeckWidth failed: %v", err)
+	}
+	layout := shell.Layout()
+	if layout.StageWidth < StageMinWidth {
+		t.Fatalf("stage width = %.0f, want at least %d", layout.StageWidth, StageMinWidth)
+	}
+	if layout.SidebarWidth < SidebarMinWidth || layout.DeckWidth < DeckMinWidth {
+		t.Fatalf("pane widths dropped below minimums: sidebar=%.0f deck=%.0f", layout.SidebarWidth, layout.DeckWidth)
+	}
+	if total := layout.RailWidth + layout.SidebarWidth + layout.StageWidth + layout.DeckWidth; total != layout.WindowWidth {
+		t.Fatalf("column sum = %.0f, want window width %.0f", total, layout.WindowWidth)
+	}
+}
+
 func TestSidebarCollapseAndDeckCollapsePersist(t *testing.T) {
 	opts := testShellOptions(t)
 	shell, err := NewShell(opts)
@@ -336,7 +435,7 @@ func TestSidebarCollapseAndDeckCollapsePersist(t *testing.T) {
 	if shell.Layout().SidebarWidth != 0 {
 		t.Fatalf("collapsed sidebar width = %.0f, want 0", shell.Layout().SidebarWidth)
 	}
-	if shell.Layout().StageWidth != float64(LayoutDefaultWidth-RailWidth-DeckMinWidth) {
+	if shell.Layout().StageWidth != float64(LayoutDefaultWidth-RailWidth-DeckDefaultWidth) {
 		t.Fatalf("stage width = %.0f, want the sidebar pixels back", shell.Layout().StageWidth)
 	}
 	deckCollapsed, err := shell.ToggleDeck()
