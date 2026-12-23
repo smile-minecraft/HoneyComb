@@ -31,6 +31,7 @@ All notable changes to HoneyComb are documented in this file.
 
 ### Fixed
 
+- The environment variables of a custom agent reach the agent.
 - Running a second `honeycombd` against an active socket or data directory is refused cleanly instead of hijacking the running daemon's socket.
 - Failed message sends return the draft to the composer, agent rows no longer shift while a connector installs, and child processes exit when an agent session closes.
 - Notification read states persist across daemon restarts, and stale usage responses no longer overwrite the active conversation.

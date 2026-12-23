@@ -192,6 +192,7 @@ func (d *Daemon) handleACPRegister(_ context.Context, params json.RawMessage) (a
 	}
 	_, _, entry.Installed = entry.ResolveCommand(d.lookPath)
 	info := d.acpAgentInfo(state, entry)
+	d.agentOptions.forget()
 	d.publish(eventACPChanged, acpChangeEvent{Action: acpActionRegistered, ID: entry.ID, Agent: &info})
 	return info, nil
 }
@@ -233,6 +234,7 @@ func (d *Daemon) handleACPRemove(_ context.Context, params json.RawMessage) (any
 		return nil, internalError(errors.Join(err, restoreErr))
 	}
 	state.mu.Unlock()
+	d.agentOptions.forget()
 	d.publish(eventACPChanged, acpChangeEvent{Action: acpActionRemoved, ID: id})
 	return client.ACPRemoveResult{OK: true, ID: id}, nil
 }

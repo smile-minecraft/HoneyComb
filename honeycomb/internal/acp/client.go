@@ -360,6 +360,10 @@ type Client struct {
 	deliver  chan struct{}
 	handlers sync.WaitGroup
 
+	// options are the settings each conversation offers, by session id.
+	optionsMu sync.Mutex
+	options   map[string][]ConfigOption
+
 	permSeq     atomic.Int64
 	permMu      sync.Mutex
 	perms       map[string]*pendingPermission
@@ -565,6 +569,14 @@ type AgentCapabilities struct {
 	LoadSession        bool               `json:"loadSession"`
 	PromptCapabilities PromptCapabilities `json:"promptCapabilities"`
 	MCPCapabilities    MCPCapabilities    `json:"mcpCapabilities"`
+	// SessionCapabilities are the optional session methods the agent answers.
+	SessionCapabilities SessionCapabilities `json:"sessionCapabilities"`
+}
+
+// SessionCapabilities mirrors the ACP sessionCapabilities object. A method is
+// offered when its object is present.
+type SessionCapabilities struct {
+	Delete *struct{} `json:"delete,omitempty"`
 }
 
 // PromptCapabilities mirrors the ACP promptCapabilities object.
@@ -630,7 +642,8 @@ type sessionParams struct {
 
 // sessionResult is the payload returned by session/new and session/load.
 type sessionResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string          `json:"sessionId"`
+	ConfigOptions json.RawMessage `json:"configOptions"`
 }
 
 // NewSession creates an ACP session using the client profile. mcpServers is
@@ -649,6 +662,9 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if strings.TrimSpace(result.SessionID) == "" {
 		return "", fmt.Errorf("%w: session/new returned an empty session id", ErrProtocol)
 	}
+	// The conversation works without its options, so a list that can not be
+	// read only means that there is nothing to pick from.
+	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
 	return result.SessionID, nil
 }
 
@@ -670,8 +686,11 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 		return "", err
 	}
 	if strings.TrimSpace(result.SessionID) == "" {
-		return trimmed, nil
+		result.SessionID = trimmed
 	}
+	// The conversation works without its options, so a list that can not be
+	// read only means that there is nothing to pick from.
+	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
 	return result.SessionID, nil
 }
 
@@ -1252,6 +1271,9 @@ func (c *Client) handleResponse(message *rpcMessage) {
 func (c *Client) handleNotification(message *rpcMessage) {
 	if message.Method != "session/update" {
 		return
+	}
+	if bytes.Contains(message.Params, []byte("config_option_update")) {
+		c.observeOptions(message.Params)
 	}
 	c.ingestUpdate(message.Params)
 }

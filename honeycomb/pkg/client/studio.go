@@ -35,6 +35,10 @@ const (
 	MethodSessionSend = "session.send"
 	// MethodSessionRename changes the title of one session.
 	MethodSessionRename = "session.rename"
+	// MethodSessionConfigure picks options of the agent for one session.
+	MethodSessionConfigure = "session.configure"
+	// MethodAgentOptions returns what an agent lets its user pick.
+	MethodAgentOptions = "agent.options"
 	// MethodSessionDelete removes one session after stopping its agent.
 	MethodSessionDelete = "session.delete"
 	// MethodSessionState returns what the agent of a session is doing.
@@ -115,10 +119,13 @@ type Session struct {
 	Tier      string `json:"tier"`
 	Running   bool   `json:"running"`
 	// Agent is the coding agent of the session, empty until its first turn.
-	Agent        string    `json:"agent,omitempty"`
-	MessageCount int       `json:"messageCount"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	Agent string `json:"agent,omitempty"`
+	// Options are the values the user picked for the options of the agent, by
+	// option id.
+	Options      map[string]string `json:"options,omitempty"`
+	MessageCount int               `json:"messageCount"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
 }
 
 // SessionCreate is the payload of session.create.
@@ -130,6 +137,52 @@ type SessionCreate struct {
 	Running   bool   `json:"running,omitempty"`
 	// Agent is the coding agent the session uses. Empty selects the default.
 	Agent string `json:"agent,omitempty"`
+	// Options are values for the options agent.options lists, by option id.
+	Options map[string]string `json:"options,omitempty"`
+}
+
+// SessionConfigure is the payload of session.configure. An option it leaves out
+// keeps its value. The agent takes the picks over with the next message.
+type SessionConfigure struct {
+	SessionID string            `json:"sessionId"`
+	Options   map[string]string `json:"options"`
+}
+
+// Categories of an AgentOption a shell gives a place of its own.
+const (
+	AgentOptionModel        = "model"
+	AgentOptionThoughtLevel = "thought_level"
+	AgentOptionMode         = "mode"
+)
+
+// AgentOptionChoice is one value of an AgentOption.
+type AgentOptionChoice struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Group is the heading the agent lists the choice below.
+	Group string `json:"group,omitempty"`
+}
+
+// AgentOption is one setting of a conversation its agent lets the user pick,
+// such as the model or the reasoning effort.
+type AgentOption struct {
+	ID       string              `json:"id"`
+	Name     string              `json:"name"`
+	Category string              `json:"category,omitempty"`
+	Current  string              `json:"current"`
+	Choices  []AgentOptionChoice `json:"choices"`
+}
+
+// AgentOptionsParams is the payload of agent.options. What an agent offers can
+// depend on the project it runs in and on the values picked before, so both are
+// part of the question.
+type AgentOptionsParams struct {
+	Agent     string            `json:"agent"`
+	ProjectID string            `json:"projectId"`
+	Options   map[string]string `json:"options,omitempty"`
+	// Fresh asks the agent again instead of answering from memory.
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 // SessionMessage is one entry of a session transcript.
@@ -650,6 +703,25 @@ func (b *rpcBase) RenameSession(ctx context.Context, rename SessionRename) (Sess
 	}
 	var out Session
 	return out, b.callInto(ctx, MethodSessionRename, rename, &out)
+}
+
+// ConfigureSession picks options of the agent for one session.
+func (b *rpcBase) ConfigureSession(ctx context.Context, configure SessionConfigure) (Session, error) {
+	if strings.TrimSpace(configure.SessionID) == "" {
+		return Session{}, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
+	}
+	var out Session
+	return out, b.callInto(ctx, MethodSessionConfigure, configure, &out)
+}
+
+// AgentOptions returns what an agent lets its user pick. The first question
+// starts the agent, which takes a few seconds.
+func (b *rpcBase) AgentOptions(ctx context.Context, params AgentOptionsParams) ([]AgentOption, error) {
+	if strings.TrimSpace(params.Agent) == "" {
+		return nil, fmt.Errorf("%w: agent id is required", ErrInvalidConfig)
+	}
+	var out []AgentOption
+	return out, b.callInto(ctx, MethodAgentOptions, params, &out)
 }
 
 // DeleteSession removes one session after stopping its agent.
