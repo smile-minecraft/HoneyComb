@@ -34,13 +34,32 @@ const (
 // iconDir is the embedded directory holding the monochrome line icons.
 const iconDir = "svg/icons"
 
+// agentLogoDir is the embedded directory holding the monochrome agent logos.
+const agentLogoDir = "svg/agents"
+
 // workBeeVariants lists every supported WorkBee variant in stable order.
 var workBeeVariants = []WorkBeeVariant{WorkBeeWorker, WorkBeeReviewer, WorkBeeHalted}
+
+// agentLogoAliases maps alternate agent identifiers onto their canonical logo
+// asset ID.
+var agentLogoAliases = map[string]string{
+	"claude-code":  "claude",
+	"claude-agent": "claude",
+	"cursor":       "cursor-agent",
+	"gemini-cli":   "gemini",
+	"kimi-code":    "kimi",
+	"qwen-code":    "qwen",
+	"openai":       "codex",
+}
 
 var (
 	iconOnce sync.Once
 	iconList []string
 	iconErr  error
+
+	agentLogoOnce sync.Once
+	agentLogoList []string
+	agentLogoErr  error
 )
 
 // WorkBeeSVG returns the raw SVG bytes for one WorkBee variant.
@@ -117,6 +136,77 @@ func loadIcons() ([]string, error) {
 		iconList = names
 	})
 	return iconList, iconErr
+}
+
+// CanonicalAgentLogoID normalizes an agent identifier (trim, lowercase) and
+// resolves known aliases onto their canonical logo asset ID.
+func CanonicalAgentLogoID(id string) string {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if key == "" {
+		return ""
+	}
+	if canonical, ok := agentLogoAliases[key]; ok {
+		return canonical
+	}
+	return key
+}
+
+// AgentLogoSVG returns the raw SVG bytes for a known agent logo.
+//
+// Input is normalized with CanonicalAgentLogoID, and only IDs present in the
+// embedded agent logo directory are accepted. Unknown or empty IDs return
+// (nil, false).
+func AgentLogoSVG(id string) ([]byte, bool) {
+	canonical := CanonicalAgentLogoID(id)
+	if canonical == "" {
+		return nil, false
+	}
+	names, err := loadAgentLogos()
+	if err != nil {
+		return nil, false
+	}
+	for _, known := range names {
+		if canonical != known {
+			continue
+		}
+		data, err := svgFS.ReadFile(agentLogoDir + "/" + known + ".svg")
+		if err != nil {
+			return nil, false
+		}
+		return data, true
+	}
+	return nil, false
+}
+
+// ListAgentLogos returns every embedded agent logo ID in lexicographic order.
+func ListAgentLogos() []string {
+	names, err := loadAgentLogos()
+	if err != nil {
+		return nil
+	}
+	out := make([]string, len(names))
+	copy(out, names)
+	return out
+}
+
+func loadAgentLogos() ([]string, error) {
+	agentLogoOnce.Do(func() {
+		entries, err := svgFS.ReadDir(agentLogoDir)
+		if err != nil {
+			agentLogoErr = fmt.Errorf("assets: read agent logo directory: %w", err)
+			return
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".svg") {
+				continue
+			}
+			names = append(names, strings.TrimSuffix(entry.Name(), ".svg"))
+		}
+		sort.Strings(names)
+		agentLogoList = names
+	})
+	return agentLogoList, agentLogoErr
 }
 
 // forbiddenEmojiRanges lists the code point ranges reserved for system emoji,

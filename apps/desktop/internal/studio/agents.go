@@ -249,6 +249,13 @@ func (m *Model) agentRow(agent daemonlink.ACPAgent) {
 	stage := m.agentStage(agent)
 	name := agent.Title()
 	ui.Row().Label(name+" agent").Style(s.Width(s.Fill), s.Padding(8, 0), s.Gap(12), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(
+			s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(cornerControl),
+			s.Align(s.Center), s.Justify(s.Center),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			m.agentLogoView(agent.ID, 20, "textPrimary")
+		})
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Text(name).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 			ui.Text(m.agentStageText(agent, stage)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
@@ -325,7 +332,12 @@ func (m *Model) agentPicker() {
 	if session, ok := m.selectedSession(); ok {
 		for _, record := range m.Snapshot().Sessions {
 			if record.ID == session.ID && record.Agent != "" {
-				ui.Text(m.agentTitle(record.Agent)).Label("Agent of this session: "+m.agentTitle(record.Agent)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Row().Label("Agent of this session: "+m.agentTitle(record.Agent)).Style(
+					s.Gap(5), s.Align(s.Center), s.NoShrink(true),
+				).Children(func() {
+					m.agentLogoView(record.Agent, 14, "textMuted")
+					ui.Text(m.agentTitle(record.Agent)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				})
 			}
 		}
 		return
@@ -337,7 +349,7 @@ func (m *Model) agentPicker() {
 	}
 	open := m.agentPickerOpen
 	button := asButton(ui.Row()).Label("Agent: "+label).Style(
-		s.Height(24), s.Padding(0, 6), s.Margin(0, 0, 0, -6), s.Gap(4), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(24), s.Padding(0, 6), s.Margin(0, 0, 0, -6), s.Gap(5), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		if next.ID == "" {
 			m.openAgentSetup()
@@ -347,6 +359,9 @@ func (m *Model) agentPicker() {
 	})
 	m.hoverFill(button, cornerControl)
 	button.Children(func() {
+		if next.ID != "" {
+			m.agentLogoView(next.ID, 14, color)
+		}
 		ui.Text(label).Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok(color)))
 		m.iconView("chevron-down", 12, "textMuted")
 	})
@@ -356,7 +371,7 @@ func (m *Model) agentPicker() {
 			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
 		)
 		for _, agent := range m.readyAgents() {
-			m.pickerRow(agent.Title(), agent.ID == next.ID, func() {
+			m.agentPickerRow(agent.ID, agent.Title(), agent.ID == next.ID, func() {
 				open.Set(false)
 				m.registry.chosen.Set(agent.ID)
 				m.refresh()
@@ -371,13 +386,22 @@ func (m *Model) agentPicker() {
 	}, ui.Placement{Side: ui.SideTop, Offset: 6})
 }
 
-// pickerRow is one line of the agent picker.
+// pickerRow is one line of a popover picker.
 func (m *Model) pickerRow(label string, chosen bool, pick func()) ui.Element {
+	return m.agentPickerRow("", label, chosen, pick)
+}
+
+// agentPickerRow is one line of the agent picker, with an optional leading
+// agent logo when agentID is non-empty.
+func (m *Model) agentPickerRow(agentID, label string, chosen bool, pick func()) ui.Element {
 	row := asButton(ui.Row()).Label(label).Style(
 		s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(pick)
 	m.hoverFill(row, cornerControl)
 	row.Children(func() {
+		if agentID != "" {
+			m.agentLogoView(agentID, 16, "textPrimary")
+		}
 		ui.Text(label).Style(m.uiText(13, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 		if chosen {
 			m.iconView("check", 14, "accentHoney")

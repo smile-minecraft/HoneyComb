@@ -193,6 +193,23 @@ func TestProjectModeSectionOrder(t *testing.T) {
 	}
 }
 
+func TestSessionRowCarriesAgent(t *testing.T) {
+	cfg := Config{
+		Sessions: []Session{
+			{ID: "s1", Title: "Claude run", Agent: "  claude  ", Tier: protocol.TierLead},
+			{ID: "s2", Title: "No agent", Tier: protocol.TierSubagent},
+		},
+	}
+	c := newTestController(t, cfg)
+	sessions := sectionByID(t, c.Sections(), SectionSessions)
+	if got := rowByID(t, sessions, "s1").Agent; got != "claude" {
+		t.Errorf("s1.Agent = %q, want %q", got, "claude")
+	}
+	if got := rowByID(t, sessions, "s2").Agent; got != "" {
+		t.Errorf("s2.Agent = %q, want empty", got)
+	}
+}
+
 func TestPluginChannelMounting(t *testing.T) {
 	cases := []struct {
 		name          string

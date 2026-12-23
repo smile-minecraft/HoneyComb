@@ -62,7 +62,8 @@ func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) 
 			worktreeBranch = worktree.Branch
 		}
 		out = append(out, sidebar.Session{
-			ID: session.ID, Title: title, Tier: tier, Running: session.Running,
+			ID: session.ID, Title: title, Agent: strings.TrimSpace(session.Agent),
+			Tier: tier, Running: session.Running,
 			Unread: badge.ByChannel[session.ID], Icon: sidebar.IconSession,
 			WorktreePath: worktreePath, WorktreeBranch: worktreeBranch,
 			WorktreeShared: session.Worktree == nil && worktreePath != "",

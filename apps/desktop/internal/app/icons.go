@@ -118,8 +118,18 @@ func deriveIconAssetName(key string) (string, bool) {
 
 // ResolveIconSVG returns the raw SVG bytes of a UI icon key. It is the single
 // entry point the native renderer uses, so an unknown key fails the render
-// instead of silently drawing nothing.
+// instead of silently drawing nothing. Keys prefixed with "agent:" resolve to
+// the corresponding embedded agent logo SVG.
 func ResolveIconSVG(name string) ([]byte, error) {
+	key := strings.TrimSpace(name)
+	if strings.HasPrefix(key, "agent:") {
+		agentID := strings.TrimPrefix(key, "agent:")
+		data, ok := ResolveAgentLogoSVG(agentID)
+		if !ok {
+			return nil, fmt.Errorf("app: unknown agent logo %q", agentID)
+		}
+		return data, nil
+	}
 	assetName, err := IconAssetName(name)
 	if err != nil {
 		return nil, err
@@ -132,6 +142,21 @@ func ResolveIconSVG(name string) ([]byte, error) {
 		return nil, fmt.Errorf("app: icon %q: %w", name, err)
 	}
 	return data, nil
+}
+
+// ResolveAgentLogoSVG returns the raw SVG bytes for a known agent ID (with
+// case normalization and alias resolution), validated against the zero-emoji
+// rule. Unknown or custom agents return (nil, false).
+func ResolveAgentLogoSVG(agentID string) ([]byte, bool) {
+	data, ok := assets.AgentLogoSVG(agentID)
+	if !ok {
+		return nil, false
+	}
+	canonical := assets.CanonicalAgentLogoID(agentID)
+	if err := assets.ValidateZeroEmojiIn("agent:"+canonical, data); err != nil {
+		return nil, false
+	}
+	return data, true
 }
 
 // IconNames returns every UI icon key that resolves to an embedded asset.

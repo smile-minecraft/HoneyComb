@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
@@ -137,4 +139,46 @@ func TestShellRenderedIconKeysResolve(t *testing.T) {
 	}
 	sort.Strings(names)
 	t.Logf("resolved %d icon keys rendered by the shell: %s", len(names), strings.Join(names, ", "))
+}
+
+func TestResolveAgentLogoSVG(t *testing.T) {
+	logos := assets.ListAgentLogos()
+	if len(logos) != 16 {
+		t.Fatalf("expected 16 agent logos, got %d", len(logos))
+	}
+	for _, id := range logos {
+		data, ok := ResolveAgentLogoSVG(id)
+		if !ok || len(data) == 0 {
+			t.Fatalf("ResolveAgentLogoSVG(%q) = (%d bytes, %v), want non-empty ok=true", id, len(data), ok)
+		}
+		if _, err := ui.ParseSVG(data); err != nil {
+			t.Fatalf("ResolveAgentLogoSVG(%q) produced unparseable SVG: %v", id, err)
+		}
+		viaIcon, err := ResolveIconSVG("agent:" + id)
+		if err != nil {
+			t.Fatalf("ResolveIconSVG(%q) failed: %v", "agent:"+id, err)
+		}
+		if string(viaIcon) != string(data) {
+			t.Errorf("ResolveIconSVG(%q) differs from ResolveAgentLogoSVG(%q)", "agent:"+id, id)
+		}
+	}
+
+	aliasCases := []string{"claude-code", "CLAUDE-AGENT", "cursor", "gemini-cli", "kimi-code", "qwen-code", "openai"}
+	for _, alias := range aliasCases {
+		if data, ok := ResolveAgentLogoSVG(alias); !ok || len(data) == 0 {
+			t.Errorf("ResolveAgentLogoSVG(%q) failed for known alias", alias)
+		}
+		if _, err := ResolveIconSVG("agent:" + alias); err != nil {
+			t.Errorf("ResolveIconSVG(%q) failed for known alias: %v", "agent:"+alias, err)
+		}
+	}
+
+	for _, unknown := range []string{"", "  ", "my-custom-agent", "../claude"} {
+		if data, ok := ResolveAgentLogoSVG(unknown); ok || len(data) != 0 {
+			t.Errorf("ResolveAgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", unknown, len(data), ok)
+		}
+		if _, err := ResolveIconSVG("agent:" + unknown); err == nil {
+			t.Errorf("ResolveIconSVG(%q) should fail for unknown agent", "agent:"+unknown)
+		}
+	}
 }

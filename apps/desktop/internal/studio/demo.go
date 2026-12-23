@@ -61,10 +61,10 @@ func NewDemo(now time.Time) Demo {
 			{ID: "workbee", Name: "WorkBee", Icon: "hexagon", Accent: "accentBot"},
 		},
 		Sessions: []sidebar.Session{
-			{ID: "studio-native", Title: "studio-native-app", Tier: protocol.TierLead, Running: true, Icon: sidebar.IconSession, Unread: 2},
-			{ID: "hivework-events", Title: "hivework-events", Tier: protocol.TierLead, Icon: sidebar.IconSession},
-			{ID: "workbee-release", Title: "workbee-release", Tier: protocol.TierSubagent, Running: true, Icon: sidebar.IconSession},
-			{ID: "theme-engine", Title: "theme-engine-review", Tier: protocol.TierSubagent, Icon: sidebar.IconSession, Unread: 1},
+			{ID: "studio-native", Title: "studio-native-app", Agent: "claude", Tier: protocol.TierLead, Running: true, Icon: sidebar.IconSession, Unread: 2},
+			{ID: "hivework-events", Title: "hivework-events", Agent: "opencode", Tier: protocol.TierLead, Icon: sidebar.IconSession},
+			{ID: "workbee-release", Title: "workbee-release", Agent: "workbee", Tier: protocol.TierSubagent, Running: true, Icon: sidebar.IconSession},
+			{ID: "theme-engine", Title: "theme-engine-review", Agent: "codex", Tier: protocol.TierSubagent, Icon: sidebar.IconSession, Unread: 1},
 		},
 		Bots: []sidebar.BotDM{
 			{ID: "bot-dorothy", Title: "Dorothy", Detail: "Daily planning bot", Online: true, Unread: 3},

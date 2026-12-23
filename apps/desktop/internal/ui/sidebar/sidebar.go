@@ -221,6 +221,7 @@ func AgentMarkerFor(tier protocol.AgentTier) (AgentMarker, error) {
 type Session struct {
 	ID      string
 	Title   string
+	Agent   string
 	Tier    protocol.AgentTier
 	Running bool
 	Unread  int64
@@ -288,6 +289,7 @@ type Row struct {
 	Title       string
 	Detail      string
 	Icon        string
+	Agent       string
 	Marker      string
 	Running     bool
 	Online      bool

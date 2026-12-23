@@ -304,6 +304,7 @@ func (m *Model) scrollConversation(e ui.ScrollEvent) bool {
 // typing into.
 type conversationStreamListKey struct {
 	session string
+	agent   string
 	// loading and noBot decide what an empty transcript says.
 	loading bool
 	noBot   bool
@@ -322,6 +323,7 @@ func (m *Model) conversationStreamListKey() conversationStreamListKey {
 	}
 	return conversationStreamListKey{
 		session: shell.Sidebar().SelectedID(),
+		agent:   m.activeSessionAgent(),
 		loading: m.transcriptLoading(),
 		noBot:   m.noBotOpen(),
 		entries: strings.Join(ids, "|"),
@@ -372,8 +374,15 @@ func (m *Model) conversationStreamContent() {
 // and what to do with it, right above the composer that does it.
 func (m *Model) emptyConversationView() {
 	icon, title := m.stageTitle()
+	agentID := m.activeSessionAgent()
 	ui.Column().Style(s.Gap(6), s.Padding(0, 0, 6, 0), s.MaxWidth(560)).Children(func() {
-		ui.Row().Children(func() { m.iconView(icon, 32, "accentHoney") })
+		ui.Row().Children(func() {
+			if agentID != "" && agentLogoSVG(agentID) != nil {
+				m.agentLogoView(agentID, 32, "accentHoney")
+				return
+			}
+			m.iconView(icon, 32, "accentHoney")
+		})
 		ui.Text(title).Style(m.uiText(22, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
 		ui.Text(m.emptyConversationText()).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 	})
@@ -505,19 +514,17 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 // beside it the author line above the body as Markdown in the active theme.
 func (m *Model) conversationMessageView(message stage.BotMessage) {
 	ui.Row().Label("Message "+message.ID).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
-		// Agents and bots have a colour of their own; the user has none.
-		fill, ink := "bgElevated", "textPrimary"
-		if message.Badge != "" {
-			fill, ink = firstToken(string(message.Avatar), string(stage.TokenAvatarBot)), "bgCanvas"
+		var sessionAgent string
+		badge := message.Badge
+		if message.FromUser {
+			badge = ""
+		} else if badge != "" {
+			sessionAgent = m.sessionAgentByID(message.SessionID)
+			if sessionAgent == "" {
+				sessionAgent = m.activeSessionAgent()
+			}
 		}
-		ui.Row().Style(
-			s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(conversationAvatar/2),
-			s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok(fill)),
-		).Children(func() {
-			ui.Text(genuiInitial(message.Author)).Style(
-				m.uiText(14, s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(m.tok(ink))),
-			)
-		})
+		m.agentAvatarView(sessionAgent, message.Author, badge, message.Avatar)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Height(18), s.Gap(7), s.Align(s.Center)).Children(func() {
 				ui.Text(message.Author).Style(
@@ -621,10 +628,14 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 	if model := strings.TrimSpace(result.Model); model != "" {
 		meta += " / " + model
 	}
+	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
 	ui.Column().Label("Subagent result "+result.Title).Style(
 		s.Width(s.Fill), s.Padding(6, 0, 2, conversationStepIcon+conversationStepGap), s.Gap(3),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+			if subAgent != "" {
+				m.agentLogoView(subAgent, 14, "accentHoney")
+			}
 			ui.Text(result.Title).Style(
 				m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					s.TextColor(m.tok("textPrimary"))),
