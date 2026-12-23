@@ -4,7 +4,7 @@
 
 HoneyComb 是一套以純 Go 打造的桌面開發工作台（`HoneyComb Studio`）與本機背景服務（`honeycombd`）。它透過 Agent Client Protocol（ACP）執行你電腦上已經裝好的寫程式代理，並把對話、任務看板、蜂巢任務圖、檔案樹、差異檢視、終端機與 GitHub Pull Request 集中在同一個視窗。
 
-Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各代理沿用你原本的帳號、訂閱與權限設定，HoneyComb 不會額外加上核准關卡：執行指令或改檔前要不要詢問，完全由代理自己的設定決定；當代理需要你回答問題時，視窗會跳出選項並通知你。
+Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本的帳號、訂閱與權限設定，HoneyComb 不會額外加上核准關卡：執行指令或改檔前要不要詢問，完全由代理自己的設定決定；當代理詢問權限或需要你回答問題時，視窗會顯示選項並通知你。在右側「瀏覽（Browser）」面板開啟網頁時，則透過作業系統提供的 WebView（macOS 為 `WKWebView`、Windows 為 `WebView2`、Linux 為 `WebKitGTK`）以隔離的非信任工作階段載入。
 
 這套工具適合已經在終端機使用 Claude Code、Codex、OpenCode、Pi 或 Gemini CLI 的開發者，在同一個桌面環境裡管理對話、檢查程式碼變更與追蹤任務進度。
 
@@ -39,7 +39,12 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 1. 代理檢查：列出本機已偵測到的代理、可立即使用的項目與缺少的元件。若代理已安裝本體但缺少 ACP 銜接程式（`Claude Code`、`Codex` 或 `Pi`），按一下按鈕即可透過本機 `npm` 將銜接套件安裝到 `~/.honeycomb/connectors`（需要 Node.js）。
 2. 選擇專案：挑選專案資料夾（不強制要求是 Git 儲存庫）或接續既有專案。完成後會直接進入該專案的新對話，游標就定位在輸入框中。
 
-每個對話都會直接在你選定的專案資料夾內執行代理。如果想先體驗介面而不啟動背景服務或寫入資料，可以使用 `-demo` 旗標啟動。
+預設情況下，對話會直接在你選定的專案資料夾內執行代理。如果想先體驗介面而不啟動背景服務或寫入資料，可以使用 `-demo` 旗標啟動。
+
+- 對話各自的工作副本：開新對話時可在輸入框上方開啟「Own working copy」，讓該對話在 `<data-dir>/worktrees/sessions/<sessionID>` 擁有獨立的 Git worktree 與分支。
+- 儲存庫條件：專案資料夾必須是已有至少一筆 commit 的非 bare Git 儲存庫，否則開關會維持停用並說明原因。
+- 右側工作面板跟隨切換：切換對話時，右側工作面板（檔案、編輯器、差異、終端機、Pull Request）會跟著切到該對話的工作副本或專案資料夾。
+- 刪除時確認未提交變更：刪除對話時，若其工作副本仍有未提交、未追蹤或未推送的變更，會詢問要保留或刪除該工作副本與分支。
 
 ## 主要功能
 
@@ -56,6 +61,13 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 中央工作區可切換三種檢視方式：
 
 - 對話（Conversation）：即時串流代理訊息、工具呼叫步驟、行內差異與互動卡片，並在代理詢問權限時直接回覆。
+  - 選擇模型與思考強度：在訊息輸入框下方直接挑選代理的模型（`Model`）與思考強度（`Thought level`），選項超過 8 個時提供搜尋框。系統會依代理與帳號記住上次選擇供下次新對話使用；執行中的對話變更後將於下一則訊息生效。
+  - 多個代理帳號與新對話選帳號：對於支援以官方環境變數隔離設定目錄的代理（`Claude Code` 使用 `CLAUDE_CONFIG_DIR`、`Codex` 使用 `CODEX_HOME`、`Pi` 使用 `PI_CODING_AGENT_DIR`），可在「設定 → Agents & ACP」新增、重新命名、於隔離的 Studio 終端機登入，或移除帳號（可選是否刪除設定資料夾）；開新對話時可直接在輸入框下方選擇要使用的帳號。
+  - 貼上與拖入圖片：支援在輸入框貼上剪貼簿圖片、拖入圖片檔或按附加按鈕選檔（支援 PNG、JPEG、GIF、WebP；每則訊息最多 4 張、單張上限 3840 KiB、總計上限 10 MB；過大的 PNG／JPEG 截圖會自動等比例縮圖至最長邊 2576 像素內重新編碼）。送出後於對話紀錄顯示縮圖，點擊可全螢幕檢視（按 `Esc` 關閉）。
+  - 代理互相派工：
+    - 代理可透過 `honeycombd` 內建的 MCP 伺服器（`list_agents`、`start_task`、`get_task`、`send_message`、`stop_task`）把工作派給另一個代理，派出的對話會掛在側欄原對話底下。
+    - 同時執行的派出工作上限為單一對話 4 個、全體對話合計 8 個；被派出的子代理不能再往下派工，且代理只能查看或停止自己派出的工作。
+    - 可於「設定 → Agents & ACP」切換「Let agents hand work to other agents」開關；不支援動態 MCP 的代理會照常執行而不掛載派工工具。
 - 蜂巢圖（Hex Map）：以六角網格呈現 HiveWork 任務計畫狀態，並顯示執行中的 WorkBee 工蜂。
 - 任務看板（Task Board）：依狀態欄位瀏覽與管理工作項目。
 
@@ -68,11 +80,26 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 右側面板可隨時收合，提供以下分頁與工具：
 
 - 檔案（Files）：顯示專案檔案樹、Git 狀態標記與下方程式碼預覽。
-- 編輯器與差異（Editor / Diff）：唯讀程式碼檢視器與 Split / Unified Git 差異檢視。
-- 瀏覽（Browser）：預覽專案內的 Markdown／HTML 檔案，或連線至本機迴路開發伺服器（`localhost`、`127.0.0.1`、`::1`）。
-- 終端機（Terminal）：在專案資料夾內開啟原生 PTY 終端機。
-- Pull Request：透過本機 `gh` CLI 列出目前 GitHub 儲存庫的開啟中 PR。
+- 編輯器與差異（Editor / Diff）：唯讀程式碼檢視器與 Split / Unified Git 差異檢視，支援 MyGo 內建語言及 Blood（`.blood`）與另外 40 種程式語言與設定檔格式的高亮顯示（包含 Elixir、Erlang、Haskell、OCaml、F#、Clojure、Julia、PowerShell、LaTeX、Solidity、Nim、Crystal、Odin、Gleam、Elm、D、Fortran、Pascal、Ada、Assembly、GLSL/HLSL/WGSL/Metal、Prisma、Starlark、Just、Nushell、CUE、VHDL、Astro 等）。
+- 瀏覽（Browser）：在隔離的系統 WebView 中開啟 `http` 與 `https` 網頁，提供上一頁、下一頁、重新載入／停止、網址列、以系統瀏覽器開啟（`Open in system browser`）、清除資料（`Clear data`）與寬度切換（`Mobile`、`Tablet`、`Desktop`），同時保留專案內 Markdown／HTML 檔案的本機預覽。在沒有系統 WebView 的環境（例如無頭算繪，或 Windows 缺少 `WebView2`／Linux 缺少 `WebKitGTK`）會顯示提示卡片與系統瀏覽器開啟按鈕，並維持專案 Markdown／HTML 預覽功能。
+- 終端機（Terminal）：透過 `honeycombd` 在專案資料夾內開啟原生 PTY 終端機（Windows 使用 `ConPTY`），支援 `Restart` 重啟、xterm 相容 VT 繪製、256 色與真彩色輸出、中日韓寬字元與 emoji 雙格對齊、系統輸入法（IME）組字、捲動回看（`Shift+PageUp` / `Shift+PageDown` 或滑鼠捲動），並在指定字型未安裝時自動回退至系統等寬字型（示範模式 `-demo` 下不提供）。
+- Pull Request：透過本機 `git` 與 `gh` CLI 直接在視窗內建立、檢視、審查與合併 GitHub Pull Request（不經過 shell 執行）：勾選變更檔案、填寫 commit 訊息、分支名稱、基準分支、標題、說明與 Draft 狀態，依序 commit、push 並開立 PR（失敗時可從中斷步驟接續）；檢視 PR 說明、檢查狀態、討論串、變更檔案與 diff；送出 `Comment`、`Approve` 或 `Request changes`；並在確認所檢視的 head commit SHA 後，依儲存庫允許的合併方式（`Squash`、`Merge` 或 `Rebase`）完成合併。
 - 其他面板：關聯項目、裝置面板、側邊對話，以及受信任工作區插件（`plugin.toml`）宣告的介面。
+
+### HiveWork 與 WorkBee
+
+- HiveWork 驗證合約與衛生檢查：執行 `hivework verify-contracts [--root <dir>] [--json]` 可掃描工作區專案檔並輸出建議的 `.hivework/verify-contracts.json` 設定（支援多子專案的 `dir` 欄位與 Blood 的 `blood check`、`blood test`、`blood lint`），過程中不執行指令也不寫入檔案；送審前也會依語言掃描 `@ts-ignore`、`eslint-disable`、`//nolint` 等繞過指示。
+- WorkBee 沙箱快取與工具鏈規則：WorkBee 會把各工具鏈快取（`Go`、`npm`/`pnpm`/`yarn`/`bun`、`pip`/`uv`/`ruff`/`mypy`/`pytest`、Cargo target、Gradle 與暫存目錄）移出專案目錄，集中存放於 `<data-dir>/cache/toolchains/<project>`，並自動清理超過 7 天未使用或超出 4 GiB 總上限的快取（`GOMODCACHE` 與 `CARGO_HOME` 維持原位）。唯讀 WorkBee 支援 Blood（`blood check`、`blood test`、`blood fmt --check`）及 30 多種語言工具鏈的唯讀檢查／測試指令，並阻擋安裝、發布、清除與就地改寫檔案的動作。
+- WorkBee `--local-ipc`：預設關閉；僅供 macOS Seatbelt 沙箱（`workbee run`、`workbee acp`、`workbee mcp`）於本機測試時開啟 loopback TCP/UDP、可寫入目錄內的 Unix socket 與 PTY 操作，對外網路仍保持封鎖。macOS Seatbelt 限制請見[資料存放與隱私](#資料存放與隱私)。
+- WorkBee 發布把關（`publishPr` 與 `syncBase`）：
+  - 在 stage、commit、push 與建立或更新 PR 前，`publishPr` 會檢查受保護分支（禁止發布至 `main`、`master`、遠端預設分支或目標基準分支）、`scopePaths` 範圍、禁用與機密路徑（`.env`、`.db`/`.sqlite`、`.log`、`.pem`/`.key` 與內部工具資料夾）、無佔位詞／AI 署名／內部編號的英文 commit 與 PR 文字，以及在基準分支採用 Conventional Commits 時檢查格式。
+  - 新增檔案會檢查快取與編輯器產物、巢狀 Git 儲存庫、可執行二進位檔、單檔 1 MiB 與單次 300 個新檔上限，並支援 `preview: true` 預檢與 `allowFiles` 例外豁免（禁用檔案與範圍外路徑不可豁免）。
+  - `syncBase`（`merge`、`finish`、`abort`）會擷取並合併遠端基準分支至工作分支，遇到 `scopePaths` 以外的衝突時直接拒絕。
+- WorkBee 謹慎模式：
+  - 預設關閉；可透過 `--careful` 旗標（`workbee run`、`workbee acp`、`workbee mcp`）或在對話透過 `careful_mode`（`off`/`on`）選項（Studio 輸入框下方顯示為 `Careful mode`）開啟。
+  - 工蜂必須先提交風險清單（`submitRiskList`，最多 50 項）才能改檔或執行非唯讀指令；以測試驗證的風險須由系統依實際執行紀錄確認該指令先失敗、未改動測試檔下通過，且在最後一次改檔後再次通過。
+  - 呼叫 `publishPr` 前會由獨立的唯讀審查者審查（預設最多 3 輪退回或失敗、每輪上限 15 分鐘與 60 步）；遭退回或未完成審查時不執行 stage、commit 與 push。
+  - 限制：每次驗證指令必須精準選到單一套件中的單一測試，且不可使用快取或略過結果；二進位、非 UTF-8、Git LFS 或 submodule 改動會被擋下；超過 `min(256 KiB, 40% context 上限)`（預設 200K token 視窗為 256 KiB）的改動不送審而直接拒絕發布；由 `make`、`just` 或 `go run` 間接啟動的 `git` 在指令列檢查階段看不到。
 
 ### 通知、主題、無障礙、更新與服務管理
 
@@ -84,22 +111,26 @@ Studio 使用 MyGo 原生介面繪製，沒有 WebView，也不需要 cgo。各�
 
 ## 資料存放與隱私
 
-HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）與一鍵安裝的銜接套件（`connectors/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。這個資料夾只有你的帳號能開啟。
+HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資料庫（`honeycomb.db`）、設定檔（`settings.json`、`studio.json`）、對話紀錄（`sessions.json`）、通知（`notifications.json`）、執行日誌（`logs/honeycombd.log`）、一鍵安裝的銜接套件（`connectors/`）、各代理新增帳號的隔離設定資料夾（`accounts/<id>/`，權限 `0700`）與 WorkBee 沙箱工具鏈快取（`cache/toolchains/<project>/`）。可使用 `-data-dir` 或環境變數 `HONEYCOMB_DATA_DIR` 更改路徑。這個資料夾只有你的帳號能開啟。
+
+針對新增的代理帳號，HoneyComb 只負責建立並隔離對應設定資料夾（`CLAUDE_CONFIG_DIR`、`CODEX_HOME` 或 `PI_CODING_AGENT_DIR`），並在啟動帳號程序時移除會蓋過設定檔的主機憑證環境變數；程式本身不會讀取、儲存或記錄帳號登入憑證。
 
 你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。如果讀不到已存的金鑰，設定頁會說明原因，並讓你重新輸入。
+
+WorkBee 的 `--local-ipc` 旗標預設關閉，且僅支援 macOS Seatbelt 沙箱（Linux 會拒絕並回傳不支援，Windows 仍禁止執行沙箱指令）。由於 macOS Seatbelt 的 `localhost` 規則涵蓋所有本機介面的位址，且連入規則無法限縮到 loopback，開啟 `--local-ipc` 後沙箱內的程序可連到本機任何 loopback 服務（若服務監聽 `0.0.0.0` 也無法排除同網段連線）。請僅在本機測試需要時才開啟。
 
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 
 - 你設定的代理、模型供應商與 Bot：代理透過你自己的帳號連線各自服務；若設定 WorkBee 模型或 Discord／Telegram Bot，則連線至你指定的服務端點。
 - 一鍵安裝 ACP 銜接程式：在精靈或設定點擊安裝時，會呼叫本機 `npm` 執行 `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund`。
 - 自動更新檢查：已簽章打包的 macOS Studio 啟用自動檢查時，每日會向 GitHub Releases（`smile-minecraft/HoneyComb`）查詢最新版本，不傳送任何使用者資訊。
-- Pull Request 面板：檢視 PR 時會執行你本機已安裝的 `gh` CLI。
-- 瀏覽預覽面板：僅允許讀取專案內的 `file://` 檔案與本機迴路網址（`localhost`、`127.0.0.1`、`::1`），外部網址會被擋下。
+- Pull Request 面板：檢視、建立、審查與合併 PR 時會執行你本機已安裝的 `git` 與 `gh` CLI。
+- 內建瀏覽器面板：僅允許開啟 `http`、`https` 網址與 `about:blank` 頂層導覽（`window.open` 或新分頁連結會留在同一面板內開啟），並在非信任的系統 WebView 工作階段（`honeycomb-studio-browser`）中執行：無 Go 橋接介面、無法存取 App 內容、全面拒絕攝影機／麥克風／定位／通知權限，且全面阻擋檔案下載（改為提示使用「Open in system browser」開啟）。`file:`、`javascript:`、`data:` 等其他協定皆會擋下。按下「Clear data」僅會清除此面板獨立工作階段的 cookies、網站儲存空間與快取，不會影響其他程式或系統瀏覽器。
 
 ## 已知限制
 
 - 平台實測範圍：互動式桌面端驗證僅於 macOS Apple Silicon（`darwin/arm64`）進行。Windows 與 Linux 目前僅提供 CLI 壓縮檔與未打包的 Studio 執行檔，沒有安裝程式；自動化測試會在 Windows 上實際執行 `honeycombd` 與 Studio 連線測試，但 Windows 與 Linux 的圖形介面皆尚未經過人工實機驗證。
-- Windows 上的 WorkBee：WorkBee 在 Windows 上會拒絕執行指令，因為系統沒有辦法讓它把指令限制在專案資料夾內並隔離網路。其他代理不受影響。
+- Windows 上的 WorkBee 與 `--local-ipc`：WorkBee 在 Windows 上會拒絕執行指令，因為系統沒有辦法讓它把指令限制在專案資料夾內並隔離網路。`--local-ipc` 僅支援 macOS Seatbelt，在 Linux 上會被拒絕。其他代理不受影響。
 - 畫布無障礙限制：蜂巢圖與任務看板是以單一畫布繪製，畫布內部的個別任務格子與卡片尚無法以鍵盤或螢幕閱讀器逐一選取。
 - Discord 與 Telegram Bot：兩者的適配器僅在本機 HTTP／WebSocket 協議替身測試過，尚未連線真實的 Discord 或 Telegram 線上服務驗證。
 
