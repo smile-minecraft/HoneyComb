@@ -220,10 +220,12 @@ func (s *sessionStore) Messages(sessionID string, limit int) ([]client.SessionMe
 	return out, nil
 }
 
-// Send appends one message to a session transcript.
-func (s *sessionStore) Send(in client.SessionSend) (client.SessionMessage, error) {
+// Send appends one message to a session transcript. The attachments are the
+// images the caller stored for the message; a message that carries images may
+// have no text at all.
+func (s *sessionStore) Send(in client.SessionSend, attachments []client.SessionAttachment) (client.SessionMessage, error) {
 	text := strings.TrimRight(in.Text, " \t\r\n")
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		return client.SessionMessage{}, errors.New("text is required")
 	}
 	if len(text) > maxMessageBytes || !utf8.ValidString(text) {
@@ -252,7 +254,7 @@ func (s *sessionStore) Send(in client.SessionSend) (client.SessionMessage, error
 	stamp := s.now().UTC()
 	message := client.SessionMessage{
 		ID: fmt.Sprintf("msg-%d", s.state.NextID), SessionID: record.Session.ID,
-		Role: role, Author: author, Text: text, CreatedAt: stamp,
+		Role: role, Author: author, Text: text, Attachments: append([]client.SessionAttachment(nil), attachments...), CreatedAt: stamp,
 	}
 	previous := record.Messages
 	previousSession := record.Session

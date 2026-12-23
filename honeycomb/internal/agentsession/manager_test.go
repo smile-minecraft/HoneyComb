@@ -31,6 +31,8 @@ type memoryStore struct {
 	sessions map[string]Session
 	messages map[string][]Message
 	running  map[string]bool
+	// attachments holds the images the stored messages name, by session and id.
+	attachments map[string]map[string]Attachment
 	// onRunning runs before a turn is marked as running.
 	onRunning func()
 }
@@ -68,6 +70,29 @@ func (s *memoryStore) add(id, role, text string) string {
 	messageID := fmt.Sprintf("m%d", s.nextID)
 	s.messages[id] = append(s.messages[id], Message{ID: messageID, Role: role, Text: text})
 	return messageID
+}
+
+// storeAttachment keeps one image a message of a session carries.
+func (s *memoryStore) storeAttachment(id, attachmentID, mimeType string, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.attachments == nil {
+		s.attachments = map[string]map[string]Attachment{}
+	}
+	if s.attachments[id] == nil {
+		s.attachments[id] = map[string]Attachment{}
+	}
+	s.attachments[id][attachmentID] = Attachment{ID: attachmentID, MIMEType: mimeType, Data: data}
+}
+
+func (s *memoryStore) Attachment(id, attachmentID string) (Attachment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attachment, ok := s.attachments[id][attachmentID]
+	if !ok {
+		return Attachment{}, fmt.Errorf("session %s holds no image %s", id, attachmentID)
+	}
+	return attachment, nil
 }
 
 func (s *memoryStore) Reply(id, _, text string) error { s.add(id, "agent", text); return nil }

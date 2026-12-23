@@ -16,20 +16,23 @@ import (
 
 // JSON-RPC methods of the Studio read models.
 const (
-	MethodHealth              = "system.health"
-	MethodCapabilities        = "system.capabilities"
-	MethodBadgeState          = "notifications.badge_state"
-	MethodMarkRead            = "notifications.mark_read"
-	MethodNotificationsList   = "notifications.list"
-	MethodNotificationsPush   = "notifications.push"
-	MethodWorkList            = "work.list"
-	MethodWorkCreate          = "work.create"
-	MethodWorkUpdate          = "work.update"
-	MethodProjectList         = "project.list"
-	MethodProjectRegister     = "project.register"
-	MethodSessionList         = "session.list"
-	MethodSessionCreate       = "session.create"
-	MethodSessionMessages     = "session.messages"
+	MethodHealth            = "system.health"
+	MethodCapabilities      = "system.capabilities"
+	MethodBadgeState        = "notifications.badge_state"
+	MethodMarkRead          = "notifications.mark_read"
+	MethodNotificationsList = "notifications.list"
+	MethodNotificationsPush = "notifications.push"
+	MethodWorkList          = "work.list"
+	MethodWorkCreate        = "work.create"
+	MethodWorkUpdate        = "work.update"
+	MethodProjectList       = "project.list"
+	MethodProjectRegister   = "project.register"
+	MethodSessionList       = "session.list"
+	MethodSessionCreate     = "session.create"
+	MethodSessionMessages   = "session.messages"
+	// MethodSessionAttachment returns the bytes of one image of a session
+	// message. The daemon serves it on the local socket alone.
+	MethodSessionAttachment   = "session.attachment"
 	MethodSessionSend         = "session.send"
 	MethodBotList             = "bot.list"
 	MethodUsageGet            = "usage.get"
@@ -111,14 +114,40 @@ type Session struct {
 	UpdatedAt    time.Time `json:"updatedAt"`
 }
 
-// SessionMessage is one transcript entry of session.messages.
+// SessionAttachment is one image stored for a session message. The transcript
+// holds only this reference: the bytes come from session.attachment.
+type SessionAttachment struct {
+	ID       string `json:"id"`
+	MIMEType string `json:"mimeType"`
+	Bytes    int    `json:"bytes"`
+	Width    int    `json:"width"`
+	Height   int    `json:"height"`
+}
+
+// SessionAttachmentData is the answer of session.attachment: one stored image
+// with the base64 of its bytes.
+type SessionAttachmentData struct {
+	SessionID  string            `json:"sessionId"`
+	Attachment SessionAttachment `json:"attachment"`
+	Data       string            `json:"data"`
+}
+
+// SessionAttachmentDraft is one image a caller sends with session.send.
+type SessionAttachmentDraft struct {
+	// Data is the base64 of the image.
+	Data string `json:"data"`
+}
+
+// SessionMessage is one transcript entry of session.messages. A message may
+// carry images, and a message of images alone has no text.
 type SessionMessage struct {
-	ID        string    `json:"id"`
-	SessionID string    `json:"sessionId"`
-	Role      string    `json:"role"`
-	Author    string    `json:"author"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string              `json:"id"`
+	SessionID   string              `json:"sessionId"`
+	Role        string              `json:"role"`
+	Author      string              `json:"author"`
+	Text        string              `json:"text"`
+	Attachments []SessionAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time           `json:"createdAt"`
 }
 
 // Bot is one domain bot of bot.list.

@@ -224,6 +224,12 @@ type Daemon struct {
 	// badgeMu makes one step of counting the unread and storing the count.
 	badgeMu sync.Mutex
 
+	// attachmentMu serialises every change to the stored images of the
+	// transcripts: storing the images of a send together with the message that
+	// names them, removing what a send that failed stored, reading one back and
+	// deleting a session's folder. See storeMessage.
+	attachmentMu sync.Mutex
+
 	// lock is the hold this daemon took on its data directory in New and gives up
 	// in Close, so a second daemon in the same directory is refused before it
 	// opens the settings, the database or the plugin root.
@@ -418,7 +424,11 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		Pairing:    d.pairing,
 		ReadModels: d.readModels,
 		PTY:        d.pty,
-		Log:        logger,
+		// The local socket is the one the person at this computer reaches, and
+		// one message carries its images inside session.send, so its body holds
+		// a message at every image limit.
+		MaxBodyBytes: localRPCBodyBytes,
+		Log:          logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build local gateway: %w", err)
@@ -434,7 +444,9 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		// A paired device is held to the explicit allow-list of what it may
 		// do: read, answer a question the agent asked, and stop its turn.
 		AllowedMethods: client.PairedDeviceMethods(),
-		Log:            logger,
+		// MaxBodyBytes stays unset: a paired device posts at most the default
+		// megabyte, and sends no images at all.
+		Log: logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build authenticated gateway: %w", err)
