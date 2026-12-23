@@ -42,7 +42,8 @@ type Git struct {
 	// Timeout bounds one call. Zero selects DefaultTimeout. A shorter deadline
 	// of the caller still wins.
 	Timeout time.Duration
-	// AddTimeout bounds one `git worktree add`. Zero selects
+	// AddTimeout bounds one `git worktree add` and one `git worktree remove`,
+	// which write and delete every file of a copy. Zero selects
 	// DefaultAddTimeout. A shorter deadline of the caller still wins.
 	AddTimeout time.Duration
 	// NoHooks is the folder every call points core.hooksPath at. It must not

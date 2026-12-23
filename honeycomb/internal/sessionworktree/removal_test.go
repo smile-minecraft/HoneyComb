@@ -230,11 +230,18 @@ func TestACopyTheCallerGaveUpOnLeavesNothingBehind(t *testing.T) {
 	commit(t, repo, "slow filter")
 
 	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	folder := filepath.Join(t.TempDir(), "copy")
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		// The caller gives up while git is writing the copy, not before.
+		for ctx.Err() == nil {
+			if _, err := os.Lstat(folder); err == nil {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		stop()
 	}()
-	folder := filepath.Join(t.TempDir(), "copy")
 	_, err := Create(ctx, git, Request{Project: repo, Folder: folder, Title: "Roses", SessionID: "session-given-up"})
 	if err == nil {
 		t.Fatal("a copy the caller gave up on was reported as made")
@@ -296,5 +303,22 @@ func TestAGitCallSaysWhyItStopped(t *testing.T) {
 		t.Fatal("a call whose caller's deadline passed was reported as done")
 	} else if strings.Contains(err.Error(), "longer than") || !strings.Contains(err.Error(), "deadline") {
 		t.Errorf("a call whose caller's deadline passed says %q", err)
+	}
+}
+
+// TestAFolderThatIsGoneIsStillFoundBehindALink covers the list git prints: it
+// names the real folder of a copy, and a copy that is already gone cannot be
+// resolved on its own any more.
+func TestAFolderThatIsGoneIsStillFoundBehindALink(t *testing.T) {
+	real, links := t.TempDir(), t.TempDir()
+	link := filepath.Join(links, "data")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	if !SamePath(filepath.Join(link, "worktrees", "gone"), filepath.Join(ResolvePath(real), "worktrees", "gone")) {
+		t.Error("a missing folder behind a link is not the folder it names")
+	}
+	if SamePath(filepath.Join(link, "worktrees", "gone"), filepath.Join(real, "worktrees", "other")) {
+		t.Error("two missing folders are the same folder")
 	}
 }

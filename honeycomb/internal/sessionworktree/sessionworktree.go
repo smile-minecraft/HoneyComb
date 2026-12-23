@@ -152,6 +152,9 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 	// ^{commit} suffix insists on a commit instead of a tree or a blob.
 	commit, err := git.run(ctx, request.Project, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil {
+		if gaveUp := ctx.Err(); gaveUp != nil {
+			return Copy{}, fmt.Errorf("making the working copy was cancelled: %w", gaveUp)
+		}
 		return Copy{}, fmt.Errorf("the project has no commit %q to start a working copy from", base)
 	}
 	commit = firstLine(commit)
@@ -167,6 +170,9 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 	}
 	branch, err := branchFor(ctx, git, request.Project, request.Title, request.SessionID)
 	if err != nil {
+		if gaveUp := ctx.Err(); gaveUp != nil {
+			return Copy{}, fmt.Errorf("making the working copy was cancelled: %w", gaveUp)
+		}
 		return Copy{}, err
 	}
 	// Only what this call makes may be taken back below: the folder was checked
@@ -495,7 +501,11 @@ func Remove(ctx context.Context, git Git, copy Copy, branch BranchRemoval) (Remo
 	// never the folder git runs in.
 	outside := filepath.Dir(root)
 	gitDir := "--git-dir=" + filepath.Clean(common)
-	if _, err := git.run(ctx, outside, gitDir, "worktree", "remove", "--force", "--", root); err != nil {
+	// A removal that started is finished: half of a copy is neither a worktree
+	// git still removes nor a folder anybody can work in, so a caller that hangs
+	// up does not stop it, and a large copy gets the time a large copy takes.
+	ctx = context.WithoutCancel(ctx)
+	if _, err := git.runFor(ctx, git.addTimeout(), outside, gitDir, "worktree", "remove", "--force", "--", root); err != nil {
 		return Removed{}, err
 	}
 	return dropBranch(ctx, git, outside, gitDir, strings.TrimSpace(copy.BaseCommit), branch)
@@ -591,7 +601,8 @@ func noticeAboutOthers(ctx context.Context, git Git, dir, gitDir, base, skip str
 }
 
 // SamePath reports whether two paths name the same folder, following links, so
-// a copy reached through a link compares with the path git prints for it.
+// a copy reached through a link compares with the path git prints for it, also
+// when the copy itself is gone.
 func SamePath(a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
@@ -600,23 +611,26 @@ func SamePath(a, b string) bool {
 	if equalPath(filepath.Clean(a), filepath.Clean(b)) {
 		return true
 	}
-	resolvedA, errA := filepath.EvalSymlinks(a)
-	resolvedB, errB := filepath.EvalSymlinks(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return equalPath(resolvedA, resolvedB)
+	return equalPath(ResolvePath(a), ResolvePath(b))
 }
 
 // ResolvePath is the path with every link above it followed, so two folders of
-// one repository nest and compare the same way. A path that cannot be resolved
-// stays as it is.
+// one repository nest and compare the same way. The part of a path that does
+// not exist is kept as it is below the folder that does.
 func ResolvePath(path string) string {
 	clean := filepath.Clean(path)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return resolved
+	missing := ""
+	for existing := clean; ; {
+		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
+			return filepath.Join(resolved, missing)
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return clean
+		}
+		missing = filepath.Join(filepath.Base(existing), missing)
+		existing = parent
 	}
-	return clean
 }
 
 // equalPath compares two paths the way the platform does.

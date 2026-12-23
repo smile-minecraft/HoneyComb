@@ -485,11 +485,13 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		return asked, nil
 	}
 	if d.agents != nil {
-		// The agent of a session that is going away is stopped and waited for.
-		// The session is not retired: the answer of the copy may still turn out
-		// to be a question, and a session that was only asked about has to keep
-		// working.
-		if err := d.agents.PauseSession(ctx, id); err != nil {
+		// The agent of a session that is going away is stopped and waited for,
+		// and no message starts another one while the copy is being removed.
+		// The mark goes away with this call: a session that stays - the answer
+		// of the copy turned out to be a question, or the removal failed - has
+		// to keep working.
+		defer d.agents.ForgetSession(id)
+		if err := d.agents.CloseSession(ctx, id); err != nil {
 			return nil, internalError(err)
 		}
 	}
@@ -514,9 +516,6 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 			return nil, internalError(fmt.Errorf("%w; the working copy was already deleted, so deleting the session again finishes the job", err))
 		}
 		return nil, internalError(err)
-	}
-	if d.agents != nil {
-		d.agents.ForgetSession(id)
 	}
 	d.publish(eventSessionDeleted, map[string]string{"sessionId": removed.ID, "projectId": removed.ProjectID})
 	settled.ID = removed.ID

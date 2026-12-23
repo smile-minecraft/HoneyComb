@@ -208,39 +208,10 @@ func (m *Manager) CloseSession(ctx context.Context, id string) error {
 	}
 }
 
-// PauseSession stops the live agent of one session, drops what waits for it
-// and waits until its worker has returned, without retiring the session: the
-// stored transcript, the working copy and the next message of the user all
-// still work, and the next delivery starts a fresh agent where the last one
-// stopped. A caller that has to look at a session before it knows whether the
-// session goes away uses this, so a question it asks the user leaves a session
-// that still answers.
-func (m *Manager) PauseSession(ctx context.Context, id string) error {
-	m.mu.Lock()
-	live, ok := m.sessions[id]
-	if ok {
-		delete(m.sessions, id)
-	}
-	working := ok && live.working
-	m.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	live.cancel()
-	if !working {
-		return nil
-	}
-	select {
-	case <-live.done:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("stop the agent of session %s: %w", id, ctx.Err())
-	}
-}
-
 // ForgetSession clears the retirement mark of a session whose stored record
-// was deleted, so the same id can be opened again later. A live session keeps
-// its mark.
+// was deleted, so the same id can be opened again later, or of a session that
+// stays after all, so its next message starts a fresh agent. A live session
+// keeps its mark.
 func (m *Manager) ForgetSession(id string) {
 	m.mu.Lock()
 	if _, live := m.sessions[id]; !live {

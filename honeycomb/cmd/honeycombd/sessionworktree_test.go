@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -871,5 +873,68 @@ func TestATerminalOfASessionIsClosedBeforeItsCopyGoes(t *testing.T) {
 	}
 	if owner := d.daemon.terminalOwner("pty-two"); owner != other.ID {
 		t.Errorf("the terminal of another session belongs to %q, want %q", owner, other.ID)
+	}
+}
+
+// TestARemovalThatStartedIsFinishedAndWakesNoAgent holds git at the moment it
+// removes a copy: the caller hangs up, a message arrives, and still the copy and
+// the session are gone and no agent was started for them.
+func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the git that waits is a shell script")
+	}
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	script := "#!/bin/sh\ncase \"$*\" in *'worktree remove'*)\n\ttouch '" + started + "'\n\twhile [ ! -e '" + release +
+		"' ]; do sleep 0.05; done;;\nesac\nexec '" + real + "' \"$@\"\n"
+	slow := filepath.Join(dir, "git")
+	if err := os.WriteFile(slow, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.daemon.worktreeGit.Binary = slow
+
+	params, err := json.Marshal(client.SessionDeleteRequest{SessionID: session.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.daemon.handleSessionDelete(ctx, params)
+		done <- err
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("git was never asked to remove the copy")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	hangUp()
+	late := orchestrator.SessionMessage{SessionID: session.ID, Text: "write roses.txt late"}
+	if _, err := d.daemon.agents.Deliver(context.Background(), late); !errors.Is(err, orchestrator.ErrSessionInactive) {
+		t.Errorf("a message during the removal = %v, want it refused", err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("a removal the caller hung up on = %v", err)
+	}
+	if _, err := os.Lstat(session.Worktree.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if _, ok := d.daemon.sessions.Find(session.ID); ok {
+		t.Error("the session is still stored")
 	}
 }
