@@ -30,9 +30,11 @@ func (m *Model) syncSessionWorkspace() {
 		targetRoot, sessionID = session.WorktreePath, session.ID
 	}
 	ws := m.workspaces[targetRoot]
+	created := false
 	if ws == nil || ws.removed {
 		ws = m.newWorkspaceState(targetRoot, sessionID)
 		m.workspaces[targetRoot] = ws
+		created = true
 		if !ws.gone {
 			tree, err := scanRoot(targetRoot)
 			m.showTreeFor(ws, tree, true, err)
@@ -45,6 +47,9 @@ func (m *Model) syncSessionWorkspace() {
 	}
 	if ws != m.ws {
 		m.activateWorkspace(ws)
+		if !created && ws.treeLoaded && !ws.gone {
+			m.invalidateWorkspaceFor(ws)
+		}
 	}
 	m.syncTerminal()
 	m.ensureWorktreeCheck()
@@ -89,13 +94,11 @@ func (m *Model) refreshWorkspacePresence(ws *workspaceState) {
 // pruneWorktreeStates stops the state and terminal of every working copy whose
 // session no longer exists or points at another folder.
 func (m *Model) pruneWorktreeStates() {
-	if len(m.workspaces) == 0 {
-		return
-	}
 	alive := map[string]string{}
-	for _, session := range m.shell.Sessions() {
-		if session.WorktreePath != "" {
-			alive[session.ID] = session.WorktreePath
+	for _, session := range m.Snapshot().Sessions {
+		alive[session.ID] = ""
+		if session.Worktree != nil {
+			alive[session.ID] = session.Worktree.Path
 		}
 	}
 	for key, ws := range m.workspaces {
@@ -111,6 +114,15 @@ func (m *Model) pruneWorktreeStates() {
 		}
 		delete(m.workspaces, key)
 		m.closeTerminalForSession(ws.sessionID)
+	}
+	for _, t := range m.terms {
+		if t.sessionID == "" {
+			continue
+		}
+		if _, ok := alive[t.sessionID]; ok {
+			continue
+		}
+		m.closeTerminalForSession(t.sessionID)
 	}
 }
 

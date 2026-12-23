@@ -95,6 +95,9 @@ func (m *Model) requestWorktreeCheck() {
 		return
 	}
 	project := m.shell.Rail().ActiveProjectID()
+	if project != m.worktree.checkProject {
+		m.worktree.own = false
+	}
 	m.worktree.checkProject = project
 	m.worktree.checking = project != ""
 	m.worktree.checkReady = false

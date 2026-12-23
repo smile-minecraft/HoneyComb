@@ -786,6 +786,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	state.reviewing[number] = true
 	state.reviewErr = nil
 	state.notice = ""
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
@@ -798,9 +799,9 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 			delete(state.reviewing, number)
 			if err == nil {
 				state.reviewSent(number, text)
-				// A review can leave the page's story and the changed files
-				// behind: read both again so a next step starts from the truth.
-				m.reloadChangedFilesFor(ws)
+				// A review can leave the list behind: read it again so the
+				// review state of each pull request is the one GitHub holds now.
+				m.loadPullRequestsFor(ws)
 			}
 			if !state.showsDetail(number) {
 				// The answer belongs to the pull request it was sent for. Its
@@ -943,6 +944,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	state.acting[number] = true
 	state.merging[number] = true
 	state.mergeErr = nil
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
@@ -1279,9 +1281,6 @@ func (m *Model) createPullRequest(state *prFlowState) {
 // prCreateRequest reads the form into what the flow sends.
 func (m *Model) prCreateRequest(state *prFlowState, root string) workspace.PRCreateRequest {
 	changed := state.changedFiles()
-	if len(changed) == 0 && state.owner == nil {
-		changed = m.ws.changed
-	}
 	files := make([]string, 0, len(changed))
 	for _, entry := range changed {
 		if sig := state.include[entry.Path]; sig != nil && !sig.Peek() {

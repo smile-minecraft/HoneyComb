@@ -115,7 +115,6 @@ func (m *Model) stopWorkspaces() {
 		}
 	}
 	m.workspaces = map[string]*workspaceState{}
-	m.closeAllTerminals()
 }
 
 // setRoot points the deck at a project root and scans it. It is the project
@@ -307,7 +306,7 @@ func (m *Model) showTreeFor(ws *workspaceState, tree workspace.Tree, first bool,
 		}
 	}
 	open := ws.open
-	if open == "" && current {
+	if current {
 		open = m.shell.Deck().Editor().Path()
 		ws.open = open
 	}

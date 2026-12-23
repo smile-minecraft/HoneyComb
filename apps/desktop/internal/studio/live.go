@@ -315,6 +315,8 @@ func (m *Model) applyProjectData() {
 	}
 	if project != m.live.project {
 		m.live.project = project
+		// The own copy switch belongs to the project it was turned on in.
+		m.worktree.own = false
 		if err := m.replaceWorkspace(snap); err != nil {
 			m.status.Set(err.Error())
 		}
@@ -783,6 +785,7 @@ func (m *Model) syncThemeToDaemon() {
 func (m *Model) Close() {
 	m.StopFollowing()
 	m.stopWorkspaces()
+	m.closeAllTerminals()
 	m.closeBrowserView()
 	if m.live.link != nil {
 		_ = m.live.link.Close()

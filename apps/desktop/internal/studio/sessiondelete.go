@@ -29,6 +29,7 @@ type worktreeDeleteUI struct {
 	ignored     bool
 	removable   bool
 	loading     bool
+	checkFailed bool
 	busy        bool
 	errText     string
 	notice      string
@@ -46,12 +47,11 @@ func (m *Model) initWorktreeDelete() {
 	}
 }
 
+// sessionNotFound reports whether honeycombd answered that the session is gone.
+// A failure that only mentions something missing, such as a git command that
+// could not be found, is not that answer.
 func sessionNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "not found") || strings.Contains(text, "no such session") || strings.Contains(text, "already deleted")
+	return daemonlink.IsNotFound(err)
 }
 
 // deleteSession removes a session, or asks what to do with the working copy it
@@ -69,7 +69,6 @@ func (m *Model) deleteSession(id string) {
 		return
 	}
 	session, _ := m.sessionByID(id)
-	wasSelected := m.shell.Sidebar().SelectedID() == id
 	m.worktreeDelete.inflight[id] = true
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
@@ -77,7 +76,7 @@ func (m *Model) deleteSession(id string) {
 		result, err := link.DeleteSession(ctx, id, "")
 		var snap daemonlink.Snapshot
 		loaded := false
-		if err == nil && result.Confirmation == "" {
+		if (err == nil && result.Confirmation == "") || sessionNotFound(err) {
 			if s, loadErr := link.Load(ctx); loadErr == nil {
 				snap, loaded = s, true
 			}
@@ -87,7 +86,7 @@ func (m *Model) deleteSession(id string) {
 			switch {
 			case err != nil:
 				if sessionNotFound(err) {
-					m.markSessionAlreadyGone(id, wasSelected, loaded, snap)
+					m.markSessionAlreadyGone(id, loaded, snap)
 					return
 				}
 				m.status.Set("Could not delete the session: " + reason(err))
@@ -97,7 +96,7 @@ func (m *Model) deleteSession(id string) {
 				m.askAboutWorktreeDelete(id, session, result)
 				return
 			default:
-				m.finishSessionDelete(id, wasSelected, session, result, loaded, snap)
+				m.finishSessionDelete(id, session, result, loaded, snap)
 			}
 		}
 	})
@@ -119,13 +118,28 @@ func (m *Model) askAboutWorktreeDelete(id string, session sidebar.Session, resul
 		st.path, st.branch, st.reason = result.Worktree.Path, result.Worktree.Branch, result.Worktree.Reason
 	}
 	st.uncommitted, st.untracked, st.unpushed, st.ignored, st.removable = false, false, false, false, false
-	st.loading, st.busy = true, false
+	st.loading, st.checkFailed, st.busy = false, false, false
 	st.errText, st.notice = "", ""
+	m.checkWorktreeDelete(id)
+}
+
+// checkWorktreeDelete reads what the copy still holds so the question can say
+// what deleting it would lose. A failed read leaves the discard choice closed:
+// without the answer the window cannot promise what would be lost.
+func (m *Model) checkWorktreeDelete(id string) {
+	st := &m.worktreeDelete
+	if id == "" || st.sessionID != id || st.open == nil || !st.open.Peek() || st.phase != "confirm" || st.busy {
+		return
+	}
+	st.loading = true
+	st.checkFailed = false
+	st.errText = ""
 	st.checkGen++
 	gen := st.checkGen
 	link := m.registryLink()
 	if link == nil {
 		st.loading = false
+		st.checkFailed = true
 		m.refreshLostInDialog()
 		return
 	}
@@ -142,9 +156,10 @@ func (m *Model) askAboutWorktreeDelete(id string, session sidebar.Session, resul
 				if sessionNotFound(err) {
 					st.phase = "outcome"
 					st.notice = "The session was already deleted. Nothing in the working copy was changed."
-					m.reloadAfterExternalDelete(id, m.shell.Sidebar().SelectedID() == id)
+					m.reloadAfterExternalDelete(id)
 					return
 				}
+				st.checkFailed = true
 				st.errText = "Could not check what the copy holds: " + reason(err)
 				m.refresh()
 				return
@@ -219,7 +234,6 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 	if session.Title == "" {
 		session.Title = st.title
 	}
-	wasSelected := m.shell.Sidebar().SelectedID() == id
 	st.busy = true
 	st.errText = ""
 	m.refresh()
@@ -238,9 +252,23 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 			st.busy = false
 			if st.sessionID != id || !st.open.Peek() {
 				// The dialog went away while the delete ran: still keep the
-				// shell and the folders true to what the daemon did.
-				if err == nil && result.Confirmation == "" {
+				// shell and the folders true to what the daemon did, and say
+				// what came of it now that the dialog can no longer say it.
+				switch {
+				case err != nil:
+					if sessionNotFound(err) {
+						m.dropSessionWorkspace(id)
+						m.reloadAfterExternalDelete(id)
+						return
+					}
+					m.status.Set("Could not delete the session: " + reason(err))
+				case result.Confirmation != "":
+					m.status.Set("honeycombd still needs a choice about the working copy.")
+				default:
 					m.dropSessionWorkspace(id)
+					if result.Worktree != nil || result.Notice != "" {
+						m.status.Set(worktreeDeleteOutcome(result, session))
+					}
 				}
 				if loaded {
 					_ = m.applySnapshot(snap)
@@ -254,7 +282,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 					st.phase = "outcome"
 					st.notice = "The session was already deleted. Nothing in the working copy was changed."
 					m.dropSessionWorkspace(id)
-					m.reloadAfterExternalDelete(id, wasSelected)
+					m.reloadAfterExternalDelete(id)
 					return
 				}
 				st.errText = "Could not delete the session: " + reason(err)
@@ -265,7 +293,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 				m.refresh()
 				return
 			default:
-				m.finishSessionDelete(id, wasSelected, session, result, loaded, snap)
+				m.finishSessionDelete(id, session, result, loaded, snap)
 			}
 		}
 	})
@@ -273,23 +301,26 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 
 // finishSessionDelete applies a deleted session and shows what happened to its
 // working copy.
-func (m *Model) finishSessionDelete(id string, wasSelected bool, session sidebar.Session, result daemonlink.SessionDeleteResult, loaded bool, snap daemonlink.Snapshot) {
+func (m *Model) finishSessionDelete(id string, session sidebar.Session, result daemonlink.SessionDeleteResult, loaded bool, snap daemonlink.Snapshot) {
+	selected := m.shell.Sidebar().SelectedID() == id
 	m.dropSessionWorkspace(id)
 	st := &m.worktreeDelete
 	asked := st.open != nil && st.open.Peek() && st.sessionID == id
-	if asked || result.Worktree != nil || result.Notice != "" {
-		if st.sessionID == id {
-			st.phase = "outcome"
-			st.busy = false
-			st.errText = ""
-			st.notice = worktreeDeleteOutcome(result, session)
-			st.open.Set(true)
-		}
+	if asked {
+		st.phase = "outcome"
+		st.busy = false
+		st.errText = ""
+		st.notice = worktreeDeleteOutcome(result, session)
+		st.open.Set(true)
+	} else if result.Worktree != nil || result.Notice != "" {
+		// A copy that went without a question has no dialog to tell the user
+		// what else was removed or kept: the status bar does.
+		m.status.Set(worktreeDeleteOutcome(result, session))
 	}
 	if loaded {
 		_ = m.applySnapshot(snap)
 	}
-	if wasSelected || m.shell.Sidebar().SelectedID() == id {
+	if selected {
 		m.act(m.startNewSession)
 	} else {
 		m.refresh()
@@ -297,7 +328,8 @@ func (m *Model) finishSessionDelete(id string, wasSelected bool, session sidebar
 }
 
 // markSessionAlreadyGone handles a delete whose session vanished elsewhere.
-func (m *Model) markSessionAlreadyGone(id string, wasSelected bool, loaded bool, snap daemonlink.Snapshot) {
+func (m *Model) markSessionAlreadyGone(id string, loaded bool, snap daemonlink.Snapshot) {
+	selected := m.shell.Sidebar().SelectedID() == id
 	m.dropSessionWorkspace(id)
 	st := &m.worktreeDelete
 	if st.sessionID == id && st.open != nil && st.open.Peek() {
@@ -310,7 +342,7 @@ func (m *Model) markSessionAlreadyGone(id string, wasSelected bool, loaded bool,
 	if loaded {
 		_ = m.applySnapshot(snap)
 	}
-	if wasSelected || m.shell.Sidebar().SelectedID() == id {
+	if selected {
 		m.act(m.startNewSession)
 	} else {
 		m.refresh()
@@ -319,7 +351,7 @@ func (m *Model) markSessionAlreadyGone(id string, wasSelected bool, loaded bool,
 
 // reloadAfterExternalDelete reads the snapshot again when a session vanished
 // in another window while the dialog was open.
-func (m *Model) reloadAfterExternalDelete(id string, wasSelected bool) {
+func (m *Model) reloadAfterExternalDelete(id string) {
 	m.dropSessionWorkspace(id)
 	link := m.registryLink()
 	if link == nil {
@@ -331,10 +363,11 @@ func (m *Model) reloadAfterExternalDelete(id string, wasSelected bool) {
 		defer cancel()
 		snap, err := link.Load(ctx)
 		return func() {
+			selected := m.shell.Sidebar().SelectedID() == id
 			if err == nil {
 				_ = m.applySnapshot(snap)
 			}
-			if wasSelected || m.shell.Sidebar().SelectedID() == id {
+			if selected {
 				m.act(m.startNewSession)
 			} else {
 				m.refresh()
@@ -354,6 +387,7 @@ func (m *Model) closeWorktreeDelete() {
 	st.phase = ""
 	st.sessionID = ""
 	st.loading = false
+	st.checkFailed = false
 	st.errText = ""
 	m.refresh()
 }
@@ -456,32 +490,42 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 		}
 		ui.Text("Keep copy and delete session: the folder "+folder+" and "+branch+" stay on disk.").Style(
 			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-		lost := "Delete copy too: removes " + folder + " and " + branch + " from disk for good."
-		if len(holds) > 0 {
-			lost += " Everything listed above is lost."
-		} else {
-			lost += " Nothing from it can be recovered."
+		if !st.checkFailed {
+			lost := "Delete copy too: removes " + folder + " and " + branch + " from disk for good."
+			if len(holds) > 0 {
+				lost += " Everything listed above is lost."
+			} else {
+				lost += " Nothing from it can be recovered."
+			}
+			ui.Text(lost).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		}
-		ui.Text(lost).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 	})
 	locked := st.loading || st.busy
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 		m.textButton("Cancel", browserNeverActive, m.closeWorktreeDelete).Disabled(st.busy)
-		discard := asButton(ui.Row()).Label("Delete copy too").Style(
-			s.Height(28), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center),
-			s.Cursor(s.CursorPointer), s.BorderWidth(1),
-			s.BorderColor(m.tok("signalRed")), s.Background(s.Transparent),
-		).Disabled(locked).DimDisabled(false).OnClick(func() {
-			m.chooseWorktreeDelete(daemonlink.SessionWorktreeDiscard)
-		})
-		discard.Children(func() {
-			ui.Text("Delete copy too").Style(s.FontSize(12), s.NoWrap(true), func() s.Attr {
-				if locked {
-					return s.TextColor(m.tok("textMuted"))
-				}
-				return s.TextColor(m.tok("signalRed"))
-			}())
-		})
+		if st.checkFailed {
+			// The copy could not be read: nobody knows what deleting it would
+			// lose, so the only ways on are keeping it or reading it again.
+			m.textButton("Try again", browserNeverActive, func() {
+				m.checkWorktreeDelete(st.sessionID)
+			}).Disabled(locked)
+		} else {
+			discard := asButton(ui.Row()).Label("Delete copy too").Style(
+				s.Height(28), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center),
+				s.Cursor(s.CursorPointer), s.BorderWidth(1),
+				s.BorderColor(m.tok("signalRed")), s.Background(s.Transparent),
+			).Disabled(locked).DimDisabled(false).OnClick(func() {
+				m.chooseWorktreeDelete(daemonlink.SessionWorktreeDiscard)
+			})
+			discard.Children(func() {
+				ui.Text("Delete copy too").Style(s.FontSize(12), s.NoWrap(true), func() s.Attr {
+					if locked {
+						return s.TextColor(m.tok("textMuted"))
+					}
+					return s.TextColor(m.tok("signalRed"))
+				}())
+			})
+		}
 		keep := m.primaryButton("Keep copy and delete session", func() {
 			m.chooseWorktreeDelete(daemonlink.SessionWorktreeKeep)
 		})

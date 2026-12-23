@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,12 +33,14 @@ type wtFake struct {
 	server   *httptest.Server
 	link     *daemonlink.Link
 	project  daemonlink.Project
+	extra    []daemonlink.Project
 	sessions []daemonlink.Session
 	agents   []daemonlink.ACPAgent
 
 	canCreate      bool
 	whyNot         string
 	checkInfo      map[string]daemonlink.SessionWorktreeCheckSession
+	checkErr       string
 	createErr      string
 	createWorktree *daemonlink.SessionWorktree
 	createHook     func(params map[string]any) (daemonlink.Session, error)
@@ -95,6 +98,36 @@ func (f *wtFake) addSession(session daemonlink.Session) {
 		session.UpdatedAt = fixedNow()
 	}
 	f.sessions = append(f.sessions, session)
+}
+
+// addProject registers another project whose folder is root.
+func (f *wtFake) addProject(root, name string) daemonlink.Project {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	project := daemonlink.Project{
+		ID: "proj-" + strconv.Itoa(len(f.extra)+2), DomainID: "dom-1", RootPath: root, Name: name,
+		CreatedAt: fixedNow(), UpdatedAt: fixedNow(),
+	}
+	f.extra = append(f.extra, project)
+	return project
+}
+
+func (f *wtFake) projectByIDLocked(id string) (daemonlink.Project, bool) {
+	if id == f.project.ID {
+		return f.project, true
+	}
+	for _, project := range f.extra {
+		if project.ID == id {
+			return project, true
+		}
+	}
+	return daemonlink.Project{}, false
+}
+
+func (f *wtFake) closedPTYs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.ptyClosed...)
 }
 
 func (f *wtFake) setSession(id string, change func(*daemonlink.Session)) {
@@ -210,9 +243,14 @@ func (f *wtFake) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	result, rpcErr := f.answer(request.Method, request.Params)
 	w.Header().Set("Content-Type", "application/json")
 	if rpcErr != nil {
+		code, message := -32601, rpcErr.Error()
+		var rpc *daemonlink.RPCError
+		if errors.As(rpcErr, &rpc) {
+			code, message = rpc.Code, rpc.Message
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0", "id": request.ID,
-			"error": map[string]any{"code": -32601, "message": rpcErr.Error()},
+			"error": map[string]any{"code": code, "message": message},
 		})
 		return
 	}
@@ -228,6 +266,9 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	for {
 		if _, _, err := conn.Read(ctx); err != nil {
+			f.mu.Lock()
+			f.ptyClosed = append(f.ptyClosed, r.URL.Path)
+			f.mu.Unlock()
 			return
 		}
 	}
@@ -246,7 +287,7 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 	case "system.health":
 		return f.snapshotLocked().Health, nil
 	case "project.list":
-		return []daemonlink.Project{f.project}, nil
+		return f.projectsLocked(), nil
 	case "work.list":
 		return []any{}, nil
 	case "session.list":
@@ -260,8 +301,11 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 	case "usage.get":
 		return nil, wtErr("method not found")
 	case "session.worktree.check":
+		if f.checkErr != "" {
+			return nil, wtErr(f.checkErr)
+		}
 		out := daemonlink.SessionWorktreeCheck{}
-		if project, _ := params["projectId"].(string); project != "" && project == f.project.ID {
+		if _, ok := f.projectByIDLocked(stringParam(params, "projectId")); ok {
 			out.Project = &daemonlink.SessionWorktreeCheckProject{CanCreate: f.canCreate, Reason: f.whyNot}
 		}
 		if id, _ := params["sessionId"].(string); id != "" {
@@ -281,8 +325,12 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 			return nil, wtErr(f.createErr)
 		}
 		f.rev++
+		project := f.project
+		if byID, ok := f.projectByIDLocked(stringParam(params, "projectId")); ok {
+			project = byID
+		}
 		session := daemonlink.Session{
-			ID: "sess-new-" + strconv.Itoa(f.rev), ProjectID: f.project.ID,
+			ID: "sess-new-" + strconv.Itoa(f.rev), ProjectID: project.ID,
 			Title: stringParam(params, "title"), Agent: stringParam(params, "agent"),
 			CreatedAt: fixedNow(), UpdatedAt: fixedNow(),
 		}
@@ -306,7 +354,7 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 		}
 		session, ok := f.sessionLocked(id)
 		if !ok {
-			return nil, wtErr("session is not found")
+			return nil, &daemonlink.RPCError{Code: daemonlink.CodeNotFound, Message: "session \"" + id + "\" is not found"}
 		}
 		var path, branch string
 		if session.Worktree != nil {
@@ -344,10 +392,14 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 	}
 }
 
+func (f *wtFake) projectsLocked() []daemonlink.Project {
+	return append([]daemonlink.Project{f.project}, f.extra...)
+}
+
 func (f *wtFake) snapshotLocked() daemonlink.Snapshot {
 	return daemonlink.Snapshot{
 		Health:   daemonlink.Health{Status: "ok", OK: true, Version: "test"},
-		Projects: []daemonlink.Project{f.project},
+		Projects: f.projectsLocked(),
 		Sessions: append([]daemonlink.Session{}, f.sessions...),
 		Agents:   append([]daemonlink.ACPAgent{}, f.agents...),
 	}

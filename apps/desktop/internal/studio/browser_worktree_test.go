@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +94,42 @@ func TestSwitchingProjectResetsTheBrowserDocument(t *testing.T) {
 	model.setRoot(root)
 	if model.web.document {
 		t.Fatal("setRoot kept the document preview of the old project")
+	}
+}
+
+// TestSwitchingProjectLeavesAnEmptyAddressBarEmpty switches project while the
+// page under the document is about:blank and checks the address bar is cleared
+// instead of showing about:blank.
+func TestSwitchingProjectLeavesAnEmptyAddressBarEmpty(t *testing.T) {
+	model, _ := newTestWindow(t)
+	model.web.document = true
+	model.web.state.Commit("about:blank")
+	model.browserShowAddress("about:blank")
+	root := filepath.Join(t.TempDir(), "next-project")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	model.setRoot(root)
+	if got := model.web.draft.Peek(); got != "" {
+		t.Fatalf("address bar = %q, want empty after leaving about:blank", got)
+	}
+	if got := model.web.shown; got != "" {
+		t.Fatalf("shown address = %q, want empty after leaving about:blank", got)
+	}
+}
+
+// TestRefusedDownloadKeepsALateFailureQuiet covers the failure the engine
+// reports for the navigation that became a refused download: it must not turn
+// the page's notice into an error.
+func TestRefusedDownloadKeepsALateFailureQuiet(t *testing.T) {
+	model, _ := newTestWindow(t)
+	model.web.stopping = true
+	model.browserRefuseDownload("report.csv")
+	model.browserFailed("https://example.test/report.csv", "net::ERR_ABORTED")
+	if got := model.web.state.Failure(); got != "" {
+		t.Fatalf("a refused download reported a failure: %q", got)
+	}
+	if got := model.web.state.Notice(); !strings.Contains(got, "report.csv") {
+		t.Fatalf("notice = %q, want the download notice", got)
 	}
 }
