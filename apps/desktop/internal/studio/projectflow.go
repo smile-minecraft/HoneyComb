@@ -106,6 +106,7 @@ func (m *Model) startNewSession() error {
 	// A new conversation starts without a working copy of its own, and asks
 	// the daemon whether this project can give it one.
 	m.worktree.own = false
+	m.worktree.opened++
 	m.requestWorktreeCheck()
 	// There is one thing to do in an empty conversation.
 	m.composerFocus.Set(true)
@@ -132,11 +133,12 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
 	from := m.composerSession()
+	here := m.newConversationHere()
 	if worktree {
 		if m.worktree.creating == nil {
-			m.worktree.creating = map[string]bool{}
+			m.worktree.creating = map[newConversation]bool{}
 		}
-		m.worktree.creating[project] = true
+		m.worktree.creating[here] = true
 		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
 		m.refresh()
 	}
@@ -152,7 +154,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 			snap, err = link.Load(context.Background())
 		}
 		return func() {
-			delete(m.worktree.creating, project)
+			delete(m.worktree.creating, here)
 			if err != nil {
 				m.restoreDraft(text)
 				m.restoreImagesTo(from, images)
@@ -162,9 +164,12 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 			}
 			// A copy can take minutes. A person who went on to something else
 			// meanwhile stays there, and is told the conversation is ready.
-			waiting := m.shell.Rail().ActiveProjectID() == project && m.composerSession() == from
+			waiting := m.newConversationHere() == here && m.composerSession() == from
 			if waiting {
 				m.worktree.own = false
+				// What was added to the composer meanwhile is for this
+				// conversation: it goes along with the text beside it.
+				m.moveComposerImages(from, session.ID)
 			}
 			m.act(func() error {
 				if err := m.applySnapshotAt(snap, gen); err != nil {

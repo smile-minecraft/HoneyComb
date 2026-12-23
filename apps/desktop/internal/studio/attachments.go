@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -292,6 +293,17 @@ func (m *Model) removeComposerImage(index int) {
 // composerSession names the conversation the composer writes to.
 func (m *Model) composerSession() string {
 	return m.shell.Sidebar().SelectedID()
+}
+
+// moveComposerImages hands the images waiting in one composer to another one,
+// when the conversation they were chosen in gets its session.
+func (m *Model) moveComposerImages(from, to string) {
+	images := m.composerImagesOf(from)
+	if from == to || len(images) == 0 {
+		return
+	}
+	m.setComposerImagesOf(from, nil)
+	m.setComposerImagesOf(to, append(slices.Clone(m.composerImagesOf(to)), images...))
 }
 
 // composerImagesOf answers the images the composer holds for one conversation.

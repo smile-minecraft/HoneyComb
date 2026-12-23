@@ -26,9 +26,24 @@ type worktreeUI struct {
 	checkProject string
 	canCreate    bool
 	reason       string
-	// creating holds the projects a conversation with a working copy is being
-	// made in, which takes as long as writing every file of the project.
-	creating map[string]bool
+	// creating holds the new conversations whose working copy is being made,
+	// which takes as long as writing every file of the project.
+	creating map[newConversation]bool
+	// opened counts the new conversations the person started, so two empty
+	// ones of a project are told apart.
+	opened uint64
+}
+
+// newConversation is one conversation that has no session yet.
+type newConversation struct {
+	project string
+	opened  uint64
+}
+
+// newConversationHere is the new conversation the window is on, when no
+// session is open.
+func (m *Model) newConversationHere() newConversation {
+	return newConversation{project: m.shell.Rail().ActiveProjectID(), opened: m.worktree.opened}
 }
 
 // newConversationOpen reports whether the composer writes the first message of

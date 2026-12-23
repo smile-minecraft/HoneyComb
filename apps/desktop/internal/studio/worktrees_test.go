@@ -177,6 +177,62 @@ func TestWritingOnWhileTheCopyIsMadeOpensNoSecondConversation(t *testing.T) {
 	}
 }
 
+// TestAnImageWrittenOnWhileTheCopyIsMadeStaysWithItsWords sends a second
+// message with an image while the copy is being made: both wait in the composer
+// of the conversation that opens.
+func TestAnImageWrittenOnWhileTheCopyIsMadeStaysWithItsWords(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 300 * time.Millisecond
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.sendMessage("Make the page faster")
+	model.sendMessageImages("Like this", [][]byte{testImage(t, 2, 2)})
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, ok := model.selectedSession()
+		return ok && len(composerImages(model)) == 1
+	}, "the image in the composer of the conversation that opened")
+	if got := model.composerDraft.Peek(); got != "Like this" {
+		t.Fatalf("draft = %q, want the words of the image", got)
+	}
+	if left := model.composerImagesOf(""); len(left) != 0 {
+		t.Fatalf("%d images stayed behind in the empty conversation", len(left))
+	}
+}
+
+// TestANewSessionIsNotTheOneWhoseCopyIsMade presses New session while a copy
+// is being made: that is another conversation, which may be sent right away and
+// is not taken over by the first one.
+func TestANewSessionIsNotTheOneWhoseCopyIsMade(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 300 * time.Millisecond
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.sendMessage("First conversation")
+	press(t, tt, "New session")
+	model.composerDraft.Set("Second conversation")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return strings.Contains(model.status.Peek(), "is ready")
+	}, "the notice that the first conversation is ready")
+	if session, ok := model.selectedSession(); ok {
+		t.Fatalf("the window went to %q, want the empty conversation the person opened", session.ID)
+	}
+	if got := model.composerDraft.Peek(); got != "Second conversation" {
+		t.Fatalf("draft = %q, want the words of the second conversation", got)
+	}
+	model.sendMessage("Second conversation")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(fake.recorded(daemonlink.MethodSessionCreate)) == 2
+	}, "the second conversation to be made on its own")
+}
+
 // TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre opens another
 // conversation while a copy is being made.
 func TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre(t *testing.T) {

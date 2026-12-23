@@ -499,7 +499,7 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 			m.refresh()
 			return
 		}
-		if m.worktree.creating[m.shell.Rail().ActiveProjectID()] {
+		if m.worktree.creating[m.newConversationHere()] {
 			// The conversation the person is writing in is on its way: a second
 			// message would open another one with a copy of its own.
 			m.restoreDraft(text)
