@@ -75,6 +75,10 @@ type Model struct {
 	updates   *UpdateHost
 	// pickFolder opens the native folder dialog; nil in a headless window.
 	pickFolder func() (string, error)
+	// pickImages opens the native file dialog for images. A window that was not
+	// given one uses the dialog of the system it is drawn in, which a headless
+	// render has none of: that render says so instead of opening nothing.
+	pickImages func() ([]string, error)
 	// pickingFolder reports whether that dialog is open.
 	pickingFolder bool
 	// prRunner runs gh for the pull request panel.
@@ -108,6 +112,28 @@ type Model struct {
 	// composerFocus is whether the composer has the keyboard focus, or gets it
 	// as soon as it shows.
 	composerFocus *ui.Signal[bool]
+	// composerImages are the images the composer holds until the message they
+	// belong to goes out, by the conversation they belong to. A picture chosen
+	// in one conversation is never shown, nor sent, in another one, and the
+	// text draft stays what it always was: the window's. composerImagesRev
+	// changes whenever a list does, so the rows showing them build again while
+	// the field keeps its text and its input method.
+	composerImages map[string][]composerImage
+	// composerNextImageID names the entry the next image takes in the
+	// composer, so the answer of the work preparing it finds its own entry.
+	composerNextImageID int
+	composerImagesRev   *ui.Signal[uint64]
+	// composerNotice says why an image was not attached, and stays until the
+	// composer closes or takes an image.
+	composerNotice *ui.Signal[string]
+	// composerDrop marks files dragged over the composer, so it can show where
+	// they will land.
+	composerDrop *ui.Signal[bool]
+	// images keeps the images of the transcript the window read, by id.
+	images transcriptImages
+	// openedImage names the image the window shows at full size, or the empty
+	// string while it shows none.
+	openedImage *ui.Signal[string]
 	// stagePointer is the last pointer position inside the stage canvas, in
 	// canvas coordinates, so a wheel scroll or an arrow key knows which board
 	// column it means.
@@ -190,15 +216,20 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		stream:          newConversationStreamState(),
 		composerDraft:   ui.NewSignal(""),
 		composerFocus:   ui.NewSignal(false),
-		themeImport:     ui.NewSignal(""),
-		settingsTab:     ui.NewSignal(settingsTabAppearance),
-		registry:        newRegistryState(),
-		options:         newOptionPicker(),
-		fonts:           newTypographyState(),
-		daemon:          newDaemonState(),
-		wizardOpen:      ui.NewSignal(false),
-		inspectorWorkID: ui.NewSignal(""),
-		spotWidgetID:    ui.NewSignal(""),
+
+		composerImagesRev: ui.NewSignal(uint64(0)),
+		composerNotice:    ui.NewSignal(""),
+		composerDrop:      ui.NewSignal(false),
+		openedImage:       ui.NewSignal(""),
+		themeImport:       ui.NewSignal(""),
+		settingsTab:       ui.NewSignal(settingsTabAppearance),
+		registry:          newRegistryState(),
+		options:           newOptionPicker(),
+		fonts:             newTypographyState(),
+		daemon:            newDaemonState(),
+		wizardOpen:        ui.NewSignal(false),
+		inspectorWorkID:   ui.NewSignal(""),
+		spotWidgetID:      ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},
 	}

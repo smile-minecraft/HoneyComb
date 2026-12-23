@@ -107,11 +107,12 @@ func (m *Model) startNewSession() error {
 }
 
 // createSessionWith creates a session for the first message of a new
-// conversation, selects it and sends the message.
-func (m *Model) createSessionWith(text string) {
+// conversation, with the images it carries, selects it and sends the message.
+func (m *Model) createSessionWith(text string, images [][]byte) {
 	project := m.shell.Rail().ActiveProjectID()
 	if project == "" {
 		m.restoreDraft(text)
+		m.restoreImages(images)
 		m.status.Set("Add a project first, then start a session in it.")
 		return
 	}
@@ -119,10 +120,13 @@ func (m *Model) createSessionWith(text string) {
 	// The picks of the menus go with the session: they are what its agent runs
 	// with from the first message on.
 	options := m.optionPicks(agent, "")
+	// The images go back to where the message was written, whatever is on screen
+	// by then.
+	from := m.composerSession()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitle(text), agent, options)
+		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitleOf(text, images), agent, options)
 		var snap daemonlink.Snapshot
 		if err == nil {
 			snap, err = link.Load(ctx)
@@ -130,6 +134,7 @@ func (m *Model) createSessionWith(text string) {
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
+				m.restoreImagesTo(from, images)
 				m.status.Set("Could not start the session: " + reason(err))
 				m.refresh()
 				return
@@ -141,7 +146,7 @@ func (m *Model) createSessionWith(text string) {
 				_, err := m.shell.SelectChannel(session.ID)
 				return err
 			})
-			m.postMessage(session.ID, text)
+			m.postMessage(session.ID, text, images)
 		}
 	})
 }

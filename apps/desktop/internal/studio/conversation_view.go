@@ -263,6 +263,7 @@ func (m *Model) conversationStreamView() {
 			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
+		ui.Show(func() bool { return m.openedImage.Get() != "" }, m.openedImageView)
 	})
 }
 
@@ -445,6 +446,12 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 		_, _ = fmt.Fprintf(hash, "message|%s|%s|%t|%s|%d|%d",
 			message.Author, string(message.Badge), message.Streaming, message.Text,
 			message.Timestamp.UnixNano(), len(message.Text))
+		// An image the window just read is part of what the message shows, so
+		// the digest carries how far its reading got.
+		for _, image := range message.Attachments {
+			_, _ = fmt.Fprintf(hash, "|image|%s|%s|%s|%d|%d",
+				image.ID, image.MIMEType, m.images.get(image.ID).stamp(), image.Width, image.Height)
+		}
 	case stage.EntryWorkGroup:
 		group := entry.Group
 		_, _ = fmt.Fprintf(hash, "group|%s|%t|%s|%d|%d",
@@ -530,6 +537,9 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 					m.conversationChip("Streaming", "statusSuccess")
 				}
 			})
+			if len(message.Attachments) > 0 {
+				m.messageImagesView(message)
+			}
 			m.markdownColumn(message.Text, 6)
 		})
 	})
@@ -721,7 +731,33 @@ func (m *Model) conversationComposerView() {
 		m.refresh()
 	})
 	submit := func() {
-		if strings.TrimSpace(draft.Peek()) == "" {
+		// An image that is still being read, shrunk or encoded is neither lost
+		// nor sent half done: the message waits for it, and the composer says
+		// why nothing went out.
+		if m.composerPreparing() {
+			m.composerNotice.Set("The images are still being prepared.")
+			m.refresh()
+			return
+		}
+		images := m.composerImageBytes()
+		if strings.TrimSpace(draft.Peek()) == "" && len(images) == 0 {
+			return
+		}
+		if len(images) > 0 {
+			// A message with images does not travel through the stage outcome,
+			// which carries text alone: the window sends it itself, images and
+			// all, and a message of images alone is a message.
+			text := draft.Get()
+			m.setComposerImages(nil)
+			m.composerNotice.Set("")
+			draft.Set("")
+			conversation := m.shell.Stage().Conversation()
+			conversation.SetDraft("")
+			m.act(func() error {
+				m.sendMessageImages(text, images)
+				return nil
+			})
+			m.composerFocus.Set(true)
 			return
 		}
 		var outcome stage.Outcome
@@ -740,11 +776,24 @@ func (m *Model) conversationComposerView() {
 	}
 	ui.Row().Label("Conversation composer").Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
-	).Children(func() {
+	).OnFileDrop(m.attachFiles).OnFileDragOver(func(over bool) {
+		m.composerDrop.Set(over)
+	}).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.Padding(8, 8, 6, 14), s.Gap(2), s.Radius(cornerControl),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(func() s.Color {
+				if m.composerDrop.Get() {
+					return m.pal.Get().Honey
+				}
+				return m.pal.Get().Token("borderDefault")
+			}),
 		).Children(func() {
+			ui.Show(func() bool {
+				m.composerImagesRev.Get()
+				return m.composerHasImages()
+			}, m.composerImagesView)
+			ui.Show(func() bool { return m.composerNotice.Get() != "" }, m.composerNoticeView)
+			ui.Show(m.composerDrop.Get, m.composerDropHintView)
 			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)
 			area.OnTextKey(func(key ui.TextKey) bool {
 				// Enter sends and Shift+Enter starts a line. While an input
@@ -755,6 +804,9 @@ func (m *Model) conversationComposerView() {
 				submit()
 				return true
 			})
+			// A paste of an image attaches it; a paste of text is a paste of
+			// text, exactly as it was before images could be attached.
+			area.OnPaste(m.attachPastedImage)
 			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
 				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
@@ -765,9 +817,12 @@ func (m *Model) conversationComposerView() {
 					m.optionPickers()
 				})
 				ui.Spacer()
-				send := m.iconButton("send", "Send message", func() bool { return strings.TrimSpace(draft.Get()) != "" }, submit)
+				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)
+				send := m.iconButton("send", "Send message", func() bool {
+					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
+				}, submit)
 				send.Style(s.Background(func() s.Color {
-					if strings.TrimSpace(draft.Get()) != "" {
+					if strings.TrimSpace(draft.Get()) != "" || m.composerHasImages() {
 						return m.pal.Get().Honey.Alpha(0.22)
 					}
 					return s.Transparent

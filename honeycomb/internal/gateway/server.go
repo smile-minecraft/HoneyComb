@@ -337,21 +337,33 @@ type ServerConfig struct {
 	// instead of trusting every method a daemon happens to register. A nil slice
 	// serves every registered method, and an empty non-nil slice serves none.
 	AllowedMethods []string
+	// MaxBodyBytes bounds one JSON-RPC request body. Zero means
+	// DefaultMaxBodyBytes. A server reachable from outside the machine keeps
+	// the default; a daemon raises it for the local socket alone, so a message
+	// that carries images fits while a paired device posts no more than before.
+	MaxBodyBytes int
 	// Log records every call that failed inside the daemon: the method and the
 	// error, never the params, which carry conversations and credentials. Nil
 	// records nothing.
 	Log *slog.Logger
 }
 
+// DefaultMaxBodyBytes bounds the JSON-RPC request body of a server that was
+// not given one. It is the size a paired device may post, and what every
+// server serves unless the daemon raises it for the socket only the local
+// window reaches, where one message carries its images.
+const DefaultMaxBodyBytes = 1 << 20
+
 // Server is the HTTP JSON-RPC + WebSocket gateway.
 type Server struct {
-	events      EventSource
-	pairing     *PairingManager
-	readModels  *ReadModelStore
-	pty         PTYProvider
-	requireAuth bool
-	allowed     map[string]struct{}
-	log         *slog.Logger
+	events       EventSource
+	pairing      *PairingManager
+	readModels   *ReadModelStore
+	pty          PTYProvider
+	requireAuth  bool
+	allowed      map[string]struct{}
+	maxBodyBytes int
+	log          *slog.Logger
 
 	mu       sync.RWMutex
 	handlers map[string]RPCHandlerFunc
@@ -374,15 +386,19 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		return nil, errors.New("gateway: RequireAuth needs a Pairing manager")
 	}
 	s := &Server{
-		events:      cfg.Events,
-		pairing:     cfg.Pairing,
-		readModels:  cfg.ReadModels,
-		pty:         cfg.PTY,
-		requireAuth: cfg.RequireAuth,
-		allowed:     allowedMethodSet(cfg.AllowedMethods),
-		log:         cfg.Log,
-		handlers:    make(map[string]RPCHandlerFunc),
-		streams:     make(map[string]map[*deviceStream]struct{}),
+		events:       cfg.Events,
+		pairing:      cfg.Pairing,
+		readModels:   cfg.ReadModels,
+		pty:          cfg.PTY,
+		requireAuth:  cfg.RequireAuth,
+		allowed:      allowedMethodSet(cfg.AllowedMethods),
+		maxBodyBytes: cfg.MaxBodyBytes,
+		log:          cfg.Log,
+		handlers:     make(map[string]RPCHandlerFunc),
+		streams:      make(map[string]map[*deviceStream]struct{}),
+	}
+	if s.maxBodyBytes <= 0 {
+		s.maxBodyBytes = DefaultMaxBodyBytes
 	}
 	if s.events == nil {
 		s.events = NewMemoryEventSource()
@@ -412,6 +428,10 @@ func allowedMethodSet(methods []string) map[string]struct{} {
 	}
 	return set
 }
+
+// BodyLimit reports the most one JSON-RPC request body may take on this
+// server: the configured size, or the default when none was given.
+func (s *Server) BodyLimit() int { return s.maxBodyBytes }
 
 // methodAllowed reports whether the server serves method at all.
 func (s *Server) methodAllowed(method string) bool {
@@ -664,7 +684,7 @@ func (s *Server) authenticate(r *http.Request) (Identity, error) {
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.maxBodyBytes)))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse(nil, codeParseError, "request body too large or unreadable"))
 		return
