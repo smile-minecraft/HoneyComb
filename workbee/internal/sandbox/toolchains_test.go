@@ -41,6 +41,8 @@ func TestCheckCommandReadOnlyToolchains(t *testing.T) {
 		{"uv", "lock", "--check"},
 		{"uv", "tree"},
 		{"uv", "version"},
+		{"uv", "run", "python", "-m", "pytest", "-q"},
+		{"uv", "run", "python3", "-m", "unittest"},
 		// pip: what is installed, not what is fetched.
 		{"pip", "list"},
 		{"pip3", "show", "requests"},
@@ -78,6 +80,8 @@ func TestCheckCommandReadOnlyToolchains(t *testing.T) {
 		{"./gradlew", "check"},
 		{"./gradlew", "tasks"},
 		{"./gradlew", "test", "--tests", "com.example.FooTest"},
+		{"./gradlew", ":app:testDebugUnitTest", ":core:check"},
+		{"./gradlew", "spotlessCheck", "compileKotlin", ":api:dependencies"},
 		{"./gradlew", "--version"},
 		// maven and its wrapper: test, verify and the reporting goals.
 		{"mvn", "test"},
@@ -192,6 +196,14 @@ func TestCheckCommandReadOnlyToolchains(t *testing.T) {
 		{"uv", "--upgrade", "tree"},
 		{"uv", "run", "./deploy.sh"},
 		{"uv", "run", "python3", "script.py"},
+		{"uv", "run", "python", "-m", "pip", "install", "requests"},
+		{"uv", "run", "python", "-m", "black", "."},
+		{"uv", "version", "1.2.3"},
+		{"uv", "version", "--bump", "minor"},
+		{"poetry", "version", "minor"},
+		{"biome", "init"},
+		{"pyright", "--createstub", "requests"},
+		{"terraform", "fmt", "-check=false"},
 		// pip
 		{"pip", "install", "requests"},
 		{"pip3", "uninstall", "-y", "requests"},
@@ -221,6 +233,9 @@ func TestCheckCommandReadOnlyToolchains(t *testing.T) {
 		// gradle
 		{"gradle", "publish"},
 		{"./gradlew", "clean"},
+		{"./gradlew", ":app:publish"},
+		{"./gradlew", ":app:connectedDebugAndroidTest"},
+		{"./gradlew", ":app:spotlessApply"},
 		{"./gradlew", "install"},
 		{"./gradlew", "test", "publish"},
 		{"./gradlew", "--write-locks", "test"},

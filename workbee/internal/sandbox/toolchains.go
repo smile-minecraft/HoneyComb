@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -34,8 +35,10 @@ var readOnlyTools = []readOnlyTool{
 	},
 	{
 		// biome check, lint and format all write with --write or --apply.
+		// biome init and migrate write the configuration.
 		programs: []string{"biome"},
-		verbs:    []string{anyVerb},
+		verbs:    []string{"check", "lint", "format", "ci", "explain", "search", "rage", "version", "help"},
+		needs:    map[string][]string{"": {"--version", "-V", "--help", "-h"}},
 		flags:    []string{"--write", "--apply", "--apply-unsafe", "--fix"},
 	},
 	{
@@ -144,6 +147,7 @@ var readOnlyTools = []readOnlyTool{
 		programs:   []string{"gradle", "gradlew"},
 		verbs:      []string{"test", "check", "tasks", "dependencies", "properties", "projects", "model", "buildEnvironment", "version", "help"},
 		targets:    true,
+		taskNames:  true,
 		needs:      map[string][]string{"": {"--version", "-v", "--help", "-h", "-?"}},
 		valueFlags: []string{"-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-x", "--exclude-task", "--tests", "-I", "--init-script"},
 		flags:      []string{"--write-verification-metadata", "--write-locks", "--update-locks", "--refresh-dependencies", "--init-script", "-I"},
@@ -230,6 +234,7 @@ var readOnlyTools = []readOnlyTool{
 		programs:   []string{"poetry"},
 		verbs:      []string{"run", "check", "show", "version", "about", "list"},
 		runner:     "run",
+		bare:       []string{"version"},
 		needs:      map[string][]string{"": {"--version", "-V", "--help", "-h"}},
 		valueFlags: []string{"-C", "--directory", "--project", "--with", "--without", "-E", "--extras", "-G", "--group"},
 	},
@@ -248,10 +253,12 @@ var readOnlyTools = []readOnlyTool{
 		flags:      []string{"--snapshot-update", "--update-snapshots", "--force-regen", "--cache-clear"},
 	},
 	{
-		// pyright reads the project and reports.
+		// pyright reads the project and reports; --createstub and
+		// --writebaseline write.
 		programs:   []string{"pyright"},
 		verbs:      []string{anyVerb},
 		valueFlags: []string{"-p", "--project", "--pythonpath", "--pythonversion", "--typeshedpath", "--venvpath"},
+		flags:      []string{"--createstub", "--writebaseline"},
 	},
 	{
 		// rake, like make, runs the tasks its rakefiles name: the ones that
@@ -327,12 +334,13 @@ var readOnlyTools = []readOnlyTool{
 		programs: []string{"uv"},
 		verbs:    []string{"run", "tree", "lock", "version", "help"},
 		runner:   "run",
+		bare:     []string{"version"},
 		needs:    map[string][]string{"lock": {"--check"}, "": {"--version", "-V", "--help", "-h"}},
 		valueFlags: []string{
 			"--with", "--python", "-p", "--directory", "--project", "--env-file", "--group", "--extra",
 			"--index-url", "--from", "--with-editable", "--with-requirements", "--constraint", "-C", "--module", "--package",
 		},
-		flags: []string{"--upgrade", "--refresh", "--reinstall"},
+		flags: []string{"--upgrade", "--refresh", "--reinstall", "--bump"},
 	},
 	{
 		// zig build and test write the build cache that cargo check writes;
@@ -367,6 +375,13 @@ type readOnlyTool struct {
 	// target that will run, as make's targets are: all of them must be
 	// allowed, not just the first.
 	targets bool
+	// taskNames says that a target may name a subproject and follow the
+	// naming of a build plugin, as Gradle's :app:testDebugUnitTest and
+	// spotlessCheck do; see readOnlyTask.
+	taskNames bool
+	// bare lists the verbs that only read while they take no argument, as
+	// "poetry version" prints the version and "poetry version 1.2" writes it.
+	bare []string
 	// runner names the verb that runs another program, as "run" in
 	// "uv run pytest": the program after it is checked against these same
 	// rows, so "uv run pytest" is allowed where "uv run ./deploy.sh" is not.
@@ -419,6 +434,9 @@ func checkReadOnlyToolchain(program string, args []string) error {
 		if !tool.allows(verb) {
 			return readOnlySubcommandError(program + " " + verb)
 		}
+		if len(positions) > 1 && slices.Contains(tool.bare, verb) {
+			return readOnlyRunError(program + " " + verb + " " + args[positions[1]])
+		}
 		if err := tool.checkNeeds(program, verb, args); err != nil {
 			return err
 		}
@@ -452,10 +470,21 @@ func checkReadOnlyRunNext(program string, tool readOnlyTool, args []string) erro
 		return readOnlyRunError(program + " " + tool.runner + " without a program")
 	}
 	target := args[positions[0]]
+	rest := args[positions[0]+1:]
+	switch commandBase(target) {
+	case "python", "python3":
+		// python -m pytest is pytest: the module is the program that runs.
+		if len(rest) >= 2 && rest[0] == "-m" {
+			if rest[1] == "unittest" {
+				return nil
+			}
+			target, rest = rest[1], rest[2:]
+		}
+	}
 	if _, ok := readOnlyToolFor(commandBase(target)); !ok {
 		return readOnlyRunError(program + " " + tool.runner + " " + target)
 	}
-	return checkReadOnlyToolchain(commandBase(target), args[positions[0]+1:])
+	return checkReadOnlyToolchain(commandBase(target), rest)
 }
 
 // checkNeeds checks that a run carries the flag its verb needs to stay
@@ -495,7 +524,24 @@ func (t readOnlyTool) allows(verb string) bool {
 			return true
 		}
 	}
-	return false
+	return t.taskNames && readOnlyTask(verb)
+}
+
+// readOnlyTask reports whether a Gradle task tests, compiles or checks, going
+// by the names Gradle and its common plugins give such tasks. The task may be
+// one of a subproject, as :app:test is.
+func readOnlyTask(task string) bool {
+	name := task[strings.LastIndexByte(task, ':')+1:]
+	switch name {
+	case "test", "check", "lint", "detekt", "classes", "testClasses", "dependencies", "tasks", "properties":
+		return true
+	}
+	if strings.HasPrefix(name, "connected") || strings.HasPrefix(name, "device") {
+		// These install the app on a phone first.
+		return false
+	}
+	return strings.HasPrefix(name, "test") || strings.HasPrefix(name, "compile") ||
+		strings.HasSuffix(name, "Test") || strings.HasSuffix(name, "Check")
 }
 
 // allowsAny reports whether the row covers every verb of its tool.
@@ -554,12 +600,14 @@ func (t readOnlyTool) writes(arg string) string {
 }
 
 // hasAnyFlag reports whether args carries one of the flags, written as the
-// flag or as the flag and a value.
+// flag or as the flag and a value. A flag that is switched off, as
+// -check=false is, is not carried.
 func hasAnyFlag(args, flags []string) bool {
 	for _, arg := range args {
-		name, _, _ := strings.Cut(arg, "=")
+		name, value, _ := strings.Cut(arg, "=")
+		off := strings.EqualFold(value, "false") || value == "0"
 		for _, flag := range flags {
-			if arg == flag || name == flag {
+			if arg == flag || name == flag && !off {
 				return true
 			}
 		}
