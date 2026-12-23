@@ -437,10 +437,10 @@ func (d *Daemon) ownTask(parent sessionRecord, id string) (client.Session, error
 // conversation last, so in between only the agent is missing.
 func (d *Daemon) taskGone(id string) bool {
 	_, err := d.agents.State(id)
-	_, deleting := d.deleting.Load(id)
+	stopped, _ := d.deleting.Load(id)
 	// The list is looked at last: the mark goes when the deletion is through.
 	_, found := d.sessions.Find(id)
-	return !found || deleting && errors.Is(err, agentsession.ErrUnknownSession)
+	return !found || stopped == true && errors.Is(err, agentsession.ErrUnknownSession)
 }
 
 // taskError words what went wrong with a task for the agent that handed it out.

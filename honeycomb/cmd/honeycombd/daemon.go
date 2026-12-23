@@ -247,7 +247,8 @@ type Daemon struct {
 	worktreeGit sessionworktree.Git
 
 	// deleting holds the id of every session that is being deleted, so a second
-	// call for it does not run into the first.
+	// call for it does not run into the first. The value is true from the moment
+	// its agent is stopped; before that the user may still be asked and decline.
 	deleting sync.Map
 
 	// ptyMu guards ptySessions, which remembers the session each terminal of
