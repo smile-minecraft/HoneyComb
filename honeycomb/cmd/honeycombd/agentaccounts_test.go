@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
@@ -1121,6 +1123,54 @@ func TestAPairedDeviceNeverReadsTheFolderOfAnAccount(t *testing.T) {
 	if !strings.Contains(device.Error, "[accounts]") {
 		t.Errorf("the masked error = %q, want the accounts folder named", device.Error)
 	}
+	// The event log is read by the phone too, over the listener it is paired
+	// with, and a failed turn leaves a record there.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		logged, err := d.daemon.events.ListAfter(testContext(t), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(logged, func(event gateway.GatewayEvent) bool {
+			return strings.Contains(string(event.Payload), "agent_reply_error")
+		}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the failed turn left no record")
+		}
+	}
+	phone := pairRemoteGenUIDevice(t, d.daemon, "Phone")
+	server := remoteGenUIServer(t, d.daemon)
+	request, err := http.NewRequestWithContext(testContext(t), http.MethodGet, server.URL+"/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+phone.token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(raw), "agent_reply_error") {
+		t.Fatalf("GET /events = %d %s, want the record of the failed turn", response.StatusCode, raw)
+	}
+	resolved, err := filepath.EvalSymlinks(d.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{d.dir, resolved} {
+		quoted, err := json.Marshal(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), strings.Trim(string(quoted), `"`)) {
+			t.Errorf("a paired device read the settings path in the event log: %s", raw)
+		}
+	}
 	// What has no account folder in it is left as it is.
 	if got := d.daemon.maskAccountPath("the model provider refused the key"); got != "the model provider refused the key" {
 		t.Errorf("maskAccountPath() = %q, want the text unchanged", got)
@@ -1180,6 +1230,37 @@ func TestALinkInThePlaceOfAnAccountFolderIsNotUsed(t *testing.T) {
 	}
 	if after.Mode() != before.Mode() {
 		t.Errorf("the mode of the folder behind the link = %v, want %v", after.Mode(), before.Mode())
+	}
+}
+
+// TestALinkInThePlaceOfAFolderBelowAnAccountIsNotUsed is the same for a second
+// folder an agent keeps below its settings folder.
+func TestALinkInThePlaceOfAFolderBelowAnAccountIsNotUsed(t *testing.T) {
+	d := startAgentDaemon(t)
+	d.daemon.accounts.setIsolation("tester", agentAccountIsolation{
+		ConfigEnv: testAccountConfigEnv,
+		ExtraDirs: []accountDirEnv{{Env: "HONEYCOMB_TEST_AGENT_EXTRA_DIR", Folder: "extra"}},
+	})
+	account, err := d.daemon.accounts.add("tester", "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(d.daemon.accounts.folder(account.ID), "extra")); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	if _, err := d.daemon.accountEnv("tester", account.ID); err == nil {
+		t.Error("a conversation follows a link")
+	}
+	if after, err := os.Stat(elsewhere); err != nil || after.Mode() != before.Mode() {
+		t.Errorf("the folder behind the link = %v, %v, want the mode %v", after, err, before.Mode())
 	}
 }
 

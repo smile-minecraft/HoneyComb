@@ -236,10 +236,11 @@ type agentAccounts struct {
 }
 
 // accountUse is one thing that runs, or is about to run, in the settings folder
-// of an account: a probe of the agent options, a sign-in terminal, or the launch
-// of a conversation. It is registered under the same lock that takes an account
-// off the list, which is what keeps a removal from slipping into the window
-// between a check and the process it starts.
+// of an account: a probe of the agent options or a sign-in terminal. It is
+// registered under the same lock that takes an account off the list, which is
+// what keeps a removal from slipping into the window between a check and the
+// process it starts. The agents of conversations are not registered here: a
+// removal closes the conversations of the account one by one.
 type accountUse struct {
 	account string
 	// cancel stops what the use runs, when it can be stopped.
@@ -1132,7 +1133,12 @@ func (d *Daemon) accountEnv(agent, accountID string) (map[string]string, error) 
 		}
 		dir := filepath.Join(folder, extra.Folder)
 		if err := os.MkdirAll(dir, accountDirMode); err != nil {
-			return nil, fmt.Errorf("the settings folder of the account %q can not be used: %w", account.Name, err)
+			return nil, fmt.Errorf("a settings folder of the account %q can not be used: %w", account.Name, err)
+		}
+		// A link in the place of the folder would lead the mode, and the agent
+		// after it, out of the folder of the account.
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("a settings folder of the account %q is not a folder this daemon made; remove it by hand", account.Name)
 		}
 		_ = os.Chmod(dir, accountDirMode)
 		env[extra.Env] = dir
