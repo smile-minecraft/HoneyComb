@@ -382,6 +382,11 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 }
 
+// treeGrace is how long the actors get to stop their own bees. After that the
+// broker stops every bee, which also frees an actor that hangs on one, and the
+// tree is joined then.
+const treeGrace = 3 * time.Second
+
 // shutdownPlan is what the first Close captured to stop the runtime.
 type shutdownPlan struct {
 	openDone  chan struct{}
@@ -396,9 +401,9 @@ type shutdownPlan struct {
 }
 
 // shutdown runs the one shutdown of a runtime and closes done when it finished.
-// It waits for an Open in flight, stops the tree with a context that cannot
-// expire, and joins the run waiters of the launcher before the sinks stop and
-// the store closes, so nothing writes into a closed database.
+// It waits for an Open in flight, stops the tree and the broker, and joins every
+// actor and the run waiters of the launcher before the sinks stop and the store
+// closes, so nothing writes into a closed database.
 func (r *Runtime) shutdown(done chan struct{}, plan shutdownPlan) {
 	var firstErr error
 	record := func(err error) {
@@ -414,10 +419,15 @@ func (r *Runtime) shutdown(done chan struct{}, plan shutdownPlan) {
 	}
 	if plan.opened {
 		if plan.sup != nil {
-			record(plan.sup.Close(context.Background()))
+			grace, stop := context.WithTimeout(context.Background(), treeGrace)
+			_ = plan.sup.Close(grace)
+			stop()
 		}
 		if plan.broker != nil {
 			record(plan.broker.Close(context.Background()))
+		}
+		if plan.sup != nil {
+			record(plan.sup.Close(context.Background()))
 		}
 		if plan.launcher != nil {
 			record(plan.launcher.Wait(context.Background()))

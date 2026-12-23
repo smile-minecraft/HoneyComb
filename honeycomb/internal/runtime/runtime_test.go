@@ -798,20 +798,25 @@ func (b *blockingBroker) Spawn(ctx context.Context, spec swarm.RunSpec) (swarm.R
 	return b.stubBroker.Spawn(ctx, spec)
 }
 
-// TestCloseWaitsForARunInFlightBeforeItClosesTheStore pins the shutdown order a
-// host relies on: a run that is still starting outlives a Close whose deadline
-// ends first, that Close reports the deadline and leaves the store open, because
-// closing the database under an actor that still queries it is what keeps
-// hivework.db busy on Windows. Once the run ended, Close finishes the shutdown
-// and only then refuses queries.
-func TestCloseWaitsForARunInFlightBeforeItClosesTheStore(t *testing.T) {
-	ctx := testContext(t)
-	root := t.TempDir()
-	stub := &stubBroker{}
-	broker := &blockingBroker{stubBroker: stub, entered: make(chan struct{}), release: make(chan struct{})}
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(broker.release) }) }
+// freeingBroker is a broker whose Close frees the spawn that hangs.
+type freeingBroker struct {
+	*blockingBroker
+	closed sync.Once
+}
 
+func (b *freeingBroker) Close(ctx context.Context) error {
+	b.closed.Do(func() { close(b.release) })
+	return b.stubBroker.Close(ctx)
+}
+
+// openWithARunInFlight opens a runtime on broker and dispatches one work item
+// whose spawn the broker holds.
+func openWithARunInFlight(t *testing.T, ctx context.Context, root string, broker interface {
+	swarm.Broker
+	inFlight() (*stubBroker, <-chan struct{})
+}) *Runtime {
+	t.Helper()
+	stub, entered := broker.inFlight()
 	rt, err := Open(ctx, Config{
 		DBPath:  filepath.Join(root, "hivework.db"),
 		DataDir: filepath.Join(root, "broker"),
@@ -827,13 +832,6 @@ func TestCloseWaitsForARunInFlightBeforeItClosesTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() = %v", err)
 	}
-	t.Cleanup(func() {
-		release()
-		if err := rt.Close(context.Background()); err != nil {
-			t.Errorf("Close() in cleanup = %v", err)
-		}
-	})
-
 	if _, err := rt.Engine().EnsureDomain(ctx, engine.EnsureDomainInput{DomainID: "work", Slug: "work", Name: "Work"}); err != nil {
 		t.Fatalf("EnsureDomain() = %v", err)
 	}
@@ -856,10 +854,47 @@ func TestCloseWaitsForARunInFlightBeforeItClosesTheStore(t *testing.T) {
 		t.Fatalf("Dispatch() = %v", err)
 	}
 	select {
-	case <-broker.entered:
+	case <-entered:
 	case <-ctx.Done():
 		t.Fatal("the lead never handed a run to the broker")
 	}
+	return rt
+}
+
+func (b *blockingBroker) inFlight() (*stubBroker, <-chan struct{}) { return b.stubBroker, b.entered }
+
+// TestCloseFreesAnActorThatHangsOnABee covers a tree that can not stop on its
+// own: the broker is closed anyway, and the join ends after that.
+func TestCloseFreesAnActorThatHangsOnABee(t *testing.T) {
+	ctx := testContext(t)
+	held := &blockingBroker{stubBroker: &stubBroker{}, entered: make(chan struct{}), release: make(chan struct{})}
+	rt := openWithARunInFlight(t, ctx, t.TempDir(), &freeingBroker{blockingBroker: held})
+	if err := rt.Close(ctx); err != nil {
+		t.Fatalf("Close() = %v", err)
+	}
+}
+
+// TestCloseWaitsForARunInFlightBeforeItClosesTheStore pins the shutdown order a
+// host relies on: a run that is still starting outlives a Close whose deadline
+// ends first, that Close reports the deadline and leaves the store open, because
+// closing the database under an actor that still queries it is what keeps
+// hivework.db busy on Windows. Once the run ended, Close finishes the shutdown
+// and only then refuses queries.
+func TestCloseWaitsForARunInFlightBeforeItClosesTheStore(t *testing.T) {
+	ctx := testContext(t)
+	root := t.TempDir()
+	stub := &stubBroker{}
+	broker := &blockingBroker{stubBroker: stub, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(broker.release) }) }
+
+	rt := openWithARunInFlight(t, ctx, root, broker)
+	t.Cleanup(func() {
+		release()
+		if err := rt.Close(context.Background()); err != nil {
+			t.Errorf("Close() in cleanup = %v", err)
+		}
+	})
 
 	// The broker holds the run, so a Close whose deadline ends first must report
 	// the deadline instead of closing the store under the actor still running.
