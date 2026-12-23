@@ -403,7 +403,7 @@ func abortSyncBase(ctx context.Context, git GitRunner, dir string, result *SyncB
 // declared scope and the ones outside it. An empty scope list restricts
 // nothing.
 func partitionConflictPaths(root string, scopes, paths []string) (inScope, outOfScope []string) {
-	normalized := normalizePaths(scopes)
+	normalized := normalizeScopePaths(scopes)
 	for _, path := range paths {
 		if len(normalized) == 0 || pathInScope(root, normalized, path) {
 			inScope = append(inScope, path)

@@ -586,6 +586,22 @@ func hasWindowsDrivePrefix(path string) bool {
 	return (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
 }
 
+// normalizeScopePaths renders scope patterns for the shared matcher. Unlike a
+// file path, an absolute scope pattern keeps its leading separator so the
+// matcher can resolve it under the repository root; the matcher trims NUL
+// bytes, "./" prefixes and backslash separators itself.
+func normalizeScopePaths(patterns []string) []string {
+	normalized := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		value := strings.ReplaceAll(pattern, "\x00", "")
+		if value == "" {
+			continue
+		}
+		normalized = append(normalized, value)
+	}
+	return normalized
+}
+
 // normalizePaths normalizes a list of paths and drops empty entries.
 func normalizePaths(paths []string) []string {
 	normalized := make([]string, 0, len(paths))

@@ -215,7 +215,7 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		})
 		return report
 	}
-	scopes := normalizePaths(req.ScopePaths)
+	scopes := normalizeScopePaths(req.ScopePaths)
 	if len(scopes) == 0 {
 		report.Violations = append(report.Violations, GuardViolation{
 			Code:    CodeMissingScope,
