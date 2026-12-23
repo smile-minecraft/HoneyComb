@@ -117,6 +117,9 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
+	// The images go back to where the message was written, whatever is on screen
+	// by then.
+	from := m.composerSession()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -128,7 +131,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
-				m.restoreImages(images)
+				m.restoreImagesTo(from, images)
 				m.status.Set("Could not start the session: " + reason(err))
 				m.refresh()
 				return
