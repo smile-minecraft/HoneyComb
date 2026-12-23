@@ -18,6 +18,18 @@ All notable changes to HoneyComb are documented in this file.
 - Hex Map adds Status, Risk, Token Cost, and Critical Path lenses, while Studio adds a single-line suggestion strip with auto-follow and mute toggles.
 - Settings separate Subscriptions and API Keys, look models up in the Models.dev catalog, support the OpenAI Responses API, and integrate with Magpie and CC Switch.
 - Interface zoom shortcuts (`Cmd+=`, `Cmd+-`, `Cmd+0`), custom UI/code/terminal font selectors, and a WorkBee menu bar item are available in Studio.
+- Model and thought level pickers below the composer query `agent.options`, add a search box when more than 8 choices exist, remember the last pick per agent/account, and apply changes on the next message via `session.configure`.
+- Image attachments in the composer support clipboard paste, drag-and-drop, and file picking for PNG, JPEG, GIF, and WebP (up to 4 images, 3840 KiB each, 10 MB total; oversized PNG/JPEG screenshots auto-scale within 2576 px), with transcript thumbnails and full-size preview.
+- In-app GitHub pull request workflows in the Pull Request deck panel let you create PRs (file selection, commit, branch, push, `gh pr create`, with step-level resume), inspect checks/comments/diffs, submit reviews (`Comment`, `Approve`, `Request changes`), and merge with head-commit SHA confirmation using `git` and `gh` without shell interpolation.
+- Multiple isolated agent accounts can be added, renamed, signed into inside a Studio terminal, and removed under Settings (`Agents & ACP`) for Claude Code (`CLAUDE_CONFIG_DIR`), Codex (`CODEX_HOME`), and Pi (`PI_CODING_AGENT_DIR`), and picked per new conversation.
+- Browser deck panel opens `http` and `https` web pages in an isolated untrusted system web view (`Back`, `Forward`, `Reload`/`Stop`, `Open in system browser`, `Clear data`, responsive width presets), keeping local Markdown/HTML preview for project files and falling back to local preview when no system web view is available.
+- Syntax highlighting adds Blood (`.blood`) and 40 additional languages and config formats in Studio, paired with read-only toolchain rules in WorkBee (including `blood check`, `blood test`, `blood fmt --check`).
+- `hivework verify-contracts` scans a worktree to suggest `.hivework/verify-contracts.json` entries (supporting per-subproject `dir` and Blood), alongside per-language bypass directive scanning.
+- Opt-in `--local-ipc` flag on `workbee run`, `workbee acp`, and `workbee mcp` enables loopback TCP/UDP, writable-directory Unix sockets, and PTYs inside the macOS Seatbelt sandbox for local tests (rejected on Linux, unavailable on Windows).
+- Per-conversation working copies (`Own working copy` toggle above the composer) create dedicated Git worktrees under `<data-dir>/worktrees/sessions/<sessionID>`, switch right-hand deck panels per conversation, and prompt before deleting working copies with uncommitted, untracked, or unpushed work.
+- WorkBee `publishPr` guardrails and `syncBase` (`merge`, `finish`, `abort`) validate scope, protected branches, English non-placeholder commit/PR text without AI attribution or internal IDs, Conventional Commits when used on the base branch, and artifact/size/binary/nested-repo limits before committing, pushing, or syncing the base branch.
+- Agent-to-agent dispatch lets an agent delegate tasks through `honeycombd`'s built-in MCP server (`list_agents`, `start_task`, `get_task`, `send_message`, `stop_task`), nests dispatched sessions under the parent conversation in the sidebar, enforces concurrency caps (4 per conversation, 8 overall) and single-hop delegation, leaves agents without dynamic MCP unaffected, and includes a toggle under Settings (`Agents & ACP`).
+- Opt-in WorkBee careful mode (`--careful` flag on `workbee run`, `workbee acp`, and `workbee mcp`, or the `careful_mode` session option; off by default) requires a risk list before file edits, verifies fail-then-pass test evidence from actual runner output, and runs an independent read-only review before `publishPr` (refusing binary/unreadable changes and oversized diffs).
 - Windows runtime support covers `honeycombd` socket handling, ConPTY terminals, data locks, and live Studio automated tests.
 - The mobile companion source preview supports one-time code pairing, an Agent tab to follow live conversations, replying to agent questions, stopping active turns, and reconnecting to the same computer after a restart or a lost connection. The pairing sheet keeps its buttons above the on-screen keyboard.
 
@@ -26,8 +38,9 @@ All notable changes to HoneyComb are documented in this file.
 - Studio starts with a clean empty workspace on normal launch (reserving sample data for `-demo`), and quitting Studio stops the `honeycombd` process it started.
 - Permission questions follow each coding agent's own permission settings and show line diffs or raw payloads directly inside the conversation.
 - The built-in ACP catalog uses updated adapter commands (`claude-agent-acp`, `codex-acp`, `amp-acp`, `pi-acp`, `agy acp`, `kiro-cli acp`, `gemini --acp`, `qwen --acp`, and Kimi Code) while keeping older command names working.
-- Task worktrees, ACP isolation temp folders, spill logs, and caches live under the active data directory instead of scattering across system temp paths.
+- Task worktrees, ACP isolation temp folders, spill logs, and WorkBee sandbox toolchain caches (`<data-dir>/cache/toolchains/<project>`, 7-day TTL, 4 GiB cap, keeping `GOMODCACHE` and `CARGO_HOME` in place) live under the active data directory instead of inside project worktrees or scattered across system temp paths.
 - `honeycombd` writes rotated owner-only logs to `logs/honeycombd.log` without prompts or credentials, and caps its event history while notifying clients when events are truncated.
+- `honeycombd` prefers a sibling `workbee` binary when present, surfaces stderr excerpts and failed turn causes when an agent exits unexpectedly, and drains running supervisor/launcher work before closing the HiveWork store on shutdown.
 
 ### Fixed
 
@@ -41,12 +54,15 @@ All notable changes to HoneyComb are documented in this file.
 - Code, diffs, and the terminal keep their columns when the chosen font is not installed, by falling back to the system's monospaced font, and Settings says so. Chinese, Japanese, Korean, and emoji characters fill their two cells in the terminal. A colour that starts exactly at the right edge no longer makes the next character replace the last one on the line.
 - The model, plan, and credential selected in Settings are the ones WorkBee runs with.
 - Upgraded Go and workspace dependencies to resolve reported vulnerabilities and added `govulncheck` scanning to CI.
+- Closing the HiveWork database waits for active read and write connections to finish and close before returning, so the database file does not stay open on shutdown.
 
 ### Security
 
 - Provider API keys, OAuth tokens, and bot credentials are encrypted with AES-256-GCM in `credentials.enc`, with the key in the OS keychain. Credentials in an older `settings.json` move there on the first start, and WorkBee does not pass them on to the commands it runs.
 - Only the owner can open the data directory and connect to the local socket. The directory of an earlier version is tightened on the next start.
-- The browser preview refuses a redirect that leaves the computer, and the log also drops cookies, passwords in URLs, and passphrases.
+- The browser panel isolates web pages in an untrusted `honeycomb-studio-browser` session with no Go bridge, no app content access, top-level navigation limited to `http`, `https`, and `about:blank` (`window.open` kept inside the panel), all page permissions denied, all downloads blocked, and `Clear data` scoped strictly to that session; logs also drop cookies, passwords in URLs, and passphrases.
+- Added agent accounts keep `0700` settings folders under `<data-dir>/accounts/<id>`, strip host credential environment variables that would override them, and never read, store, or log account credentials.
+- WorkBee `--local-ipc` warns that macOS Seatbelt's `localhost` rule matches all local interface addresses and cannot exclude peers reaching a `0.0.0.0` listener, so it remains off by default for local test use only.
 - Paired mobile devices are restricted to reading sessions, answering agent questions, and stopping turns, with hashed tokens persisted on disk, pairing lockouts after repeated wrong codes, and no PTY access.
 
 ### Removed
