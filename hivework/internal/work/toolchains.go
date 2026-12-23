@@ -637,11 +637,14 @@ func suggestHaskell(c projectContext) []projectContract {
 }
 
 // suggestBlood suggests the Blood checks. The language is in early
-// development, so only the two documented entry points are suggested.
+// development, so only the documented entry points are suggested: check,
+// test and lint, the last of which the tool provides and reports on without
+// rewriting the sources.
 func suggestBlood(projectContext) []projectContract {
 	return []projectContract{
 		{id: "blood-check", name: "blood check", command: []string{"blood", "check"}},
 		{id: "blood-test", name: "blood test", command: []string{"blood", "test"}},
+		{id: "blood-lint", name: "blood lint", command: []string{"blood", "lint"}},
 	}
 }
 

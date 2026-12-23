@@ -209,7 +209,7 @@ func TestDetectVerifyContractsForEachProjectKind(t *testing.T) {
 		{
 			name:  "blood package",
 			files: map[string]string{"package.blood": "package demo"},
-			want:  []string{"blood-check||blood check", "blood-test||blood test"},
+			want:  []string{"blood-check||blood check", "blood-test||blood test", "blood-lint||blood lint"},
 		},
 		{
 			name:  "repository scripts",

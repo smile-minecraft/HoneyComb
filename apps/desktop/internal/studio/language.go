@@ -509,7 +509,25 @@ func languageForPath(name string) *editor.Language {
 	if isBloodPath(name) {
 		return bloodLanguage()
 	}
+	if lang := moreLanguageForPath(name); lang != nil {
+		return lang
+	}
 	return editor.LanguageFor(name)
+}
+
+// languageForText returns the language the editor shows a file in, by its
+// name or, where the name alone can't tell, by the text it holds: the #! line
+// of a script, and a .v file that is the V language rather than Verilog. The
+// languages MyGo ships read the text themselves, as languageForText of MyGo's
+// does.
+func languageForText(name, text string) *editor.Language {
+	if lang := moreLanguageForText(name, text); lang != nil {
+		return lang
+	}
+	if lang := languageForPath(name); lang != nil {
+		return lang
+	}
+	return editor.LanguageForText(name, text)
 }
 
 // languageNamed returns the language a language name or a fence tag asks
@@ -518,6 +536,9 @@ func languageForPath(name string) *editor.Language {
 func languageNamed(name string) *editor.Language {
 	if strings.EqualFold(strings.TrimSpace(name), bloodName) {
 		return bloodLanguage()
+	}
+	if lang := moreLanguageNamed(name); lang != nil {
+		return lang
 	}
 	return editor.LanguageNamed(name)
 }
