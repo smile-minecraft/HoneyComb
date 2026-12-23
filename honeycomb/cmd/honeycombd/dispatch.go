@@ -705,9 +705,12 @@ func (d *Daemon) stopping(sessionID string) bool {
 // What speaks against handing out work.
 var (
 	errParentStopped = errors.New("this conversation was stopped, so it hands out no work now")
-	errParentDeleted = errors.New("this conversation was deleted, so it hands out no work any more")
-	errDispatchOff   = errors.New("the user turned off handing work to other agents")
-	errClosing       = errors.New("HoneyComb is closing")
+	// errParentBeingDeleted is a deletion the user may still be asked about and
+	// may still call off, so the conversation is still there.
+	errParentBeingDeleted = errors.New("this conversation is being deleted, so it hands out no work now")
+	errParentDeleted      = errors.New("this conversation was deleted, so it hands out no work any more")
+	errDispatchOff        = errors.New("the user turned off handing work to other agents")
+	errClosing            = errors.New("HoneyComb is closing")
 )
 
 // handleDispatchStart answers dispatch.start: it opens a session for the task
@@ -828,7 +831,7 @@ func (d *Daemon) mayStart(ctx context.Context, taken *place) error {
 	case !d.settings.AgentDispatch():
 		return refused(errDispatchOff)
 	case deleting:
-		return refused(errParentDeleted)
+		return refused(errParentBeingDeleted)
 	case d.dispatch.stops[taken.parentID] != taken.stops || d.stopping(taken.parentID):
 		return refused(errParentStopped)
 	}

@@ -111,7 +111,7 @@ func TestATaskThatIsNotWantedAnyMoreLeavesNothing(t *testing.T) {
 		"parent deleted": {func(d *agentDaemon, id string) {
 			d.call(client.MethodSessionDelete, map[string]string{"sessionId": id}, nil)
 		}, "was"},
-		"parent being deleted": {func(d *agentDaemon, id string) { d.daemon.deleting.Store(id, false) }, "was deleted"},
+		"parent being deleted": {func(d *agentDaemon, id string) { d.daemon.deleting.Store(id, false) }, "is being deleted"},
 		"turned off": {func(d *agentDaemon, _ string) {
 			d.call(client.MethodAgentDispatchSet, client.AgentDispatch{}, nil)
 		}, "turned off"},
