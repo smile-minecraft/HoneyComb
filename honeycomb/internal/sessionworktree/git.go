@@ -142,6 +142,7 @@ func (g Git) runFor(ctx context.Context, timeout time.Duration, dir string, args
 	cmd.Stdin = nil
 	// A git that outlasts its context is ended by the timeout, and the wait for
 	// it stays bounded instead of hanging the daemon.
+	endWholeTree(cmd)
 	cmd.WaitDelay = time.Second
 	var out, complaint bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &complaint

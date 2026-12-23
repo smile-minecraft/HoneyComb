@@ -322,3 +322,29 @@ func TestAFolderThatIsGoneIsStillFoundBehindALink(t *testing.T) {
 		t.Error("two missing folders are the same folder")
 	}
 }
+
+// TestAGitThatIsEndedTakesItsChildrenAlong covers the checkout git runs in a
+// child of its own: once the call is over, nothing writes into the copy any
+// more.
+func TestAGitThatIsEndedTakesItsChildrenAlong(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	late := filepath.Join(t.TempDir(), "late")
+	runGit(t, repo, "config", "filter.slow.smudge", "sleep 2; touch '"+filepath.ToSlash(late)+"'; cat")
+	runGit(t, repo, "config", "filter.slow.clean", "cat")
+	writeFiles(t, repo, map[string]string{".gitattributes": "roses.txt filter=slow\n"})
+	commit(t, repo, "slow filter")
+
+	git.AddTimeout = 500 * time.Millisecond
+	folder := filepath.Join(t.TempDir(), "copy")
+	if _, err := Create(context.Background(), git, Request{Project: repo, Folder: folder, Title: "Roses", SessionID: "session-tree"}); err == nil {
+		t.Fatal("a checkout that never finished was reported as a made copy")
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := os.Lstat(late); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a child of git worked on after the call was over: %v", err)
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of the failed copy came back: %v", err)
+	}
+}

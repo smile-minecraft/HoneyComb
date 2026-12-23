@@ -237,7 +237,7 @@ func takeBack(ctx context.Context, git Git, project, folder, branch string) stri
 		// The folder is the one this call named inside the data directory and it
 		// was absent before: os.RemoveAll removes a link without following it,
 		// so nothing outside that folder can be reached through it.
-		if err := os.RemoveAll(folder); err != nil {
+		if err := removeFolder(cleaning, folder); err != nil {
 			left = append(left, "the folder "+folder)
 		}
 	}
@@ -256,6 +256,24 @@ func takeBack(ctx context.Context, git Git, project, folder, branch string) stri
 		}
 	}
 	return englishList(left)
+}
+
+// removeFolder removes a folder whose last writers were just ended. Windows
+// gives up the files of a process a moment after the process, so a folder that
+// is still held is tried again for a few seconds.
+func removeFolder(ctx context.Context, folder string) error {
+	const tries, pause = 20, 250 * time.Millisecond
+	for try := 1; ; try++ {
+		err := os.RemoveAll(folder)
+		if err == nil || try == tries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
 }
 
 // Verdict is what deleting the working copy of a session would lose.
