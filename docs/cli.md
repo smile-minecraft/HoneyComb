@@ -149,14 +149,20 @@ A suggested contract may carry an optional `dir` field naming the worktree relat
 `workbee` runs single sandboxed worker or reviewer tasks, serves ACP or MCP over stdio, and checks sandbox and Git readiness.
 
 ```sh
-workbee run    --prompt <text> [--role worker|reviewer] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--data-dir <dir>] [--work-id <id>] [--project-id <id>] [--max-steps <n>] [--time-limit <dur>] [--json]
-workbee acp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>]
-workbee mcp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>]
+workbee run    --prompt <text> [--role worker|reviewer] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--data-dir <dir>] [--work-id <id>] [--project-id <id>] [--max-steps <n>] [--time-limit <dur>] [--local-ipc] [--careful] [--json]
+workbee acp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>] [--local-ipc] [--careful]
+workbee mcp    [--data-dir <dir>] [--model <id>] [--worktree <dir>] [--branch <name>] [--scope <glob>] [--allowed-preset <cmd>] [--work-id <id>] [--project-id <id>] [--local-ipc] [--careful]
 workbee doctor [--json] [--data-dir <dir>]
 workbee version
 ```
 
-When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data layout under the user config directory (`<UserConfigDir>/workbee`).
+When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data layout under the user config directory (`<UserConfigDir>/workbee`). Sandbox toolchain caches live under `<data-dir>/cache/toolchains/<project>` rather than inside the project worktree (7-day TTL, 4 GiB total cap; `GOMODCACHE` and `CARGO_HOME` keep their existing locations).
+
+`--local-ipc` is off by default and supported only in the macOS Seatbelt sandbox (Linux rejects it; Windows continues to refuse sandbox command execution). When enabled, it allows loopback TCP/UDP, Unix sockets in writable directories, and PTYs while keeping outbound network blocked; because Seatbelt's `localhost` matches all local interface addresses and inbound rules cannot be narrowed to loopback, enable `--local-ipc` only for local tests.
+
+`--branch <name>` and `--scope <glob>` configure WorkBee's publish gate (`publishPr` and `syncBase`). `--branch` sets the head branch that `publishPr` pushes to and opens a pull request for, refusing protected branches (`main`, `master`, the remote default branch, or the PR base branch). `--scope` sets the repository-relative glob patterns enforced on all changed files (repeatable or comma-separated); `publishPr` refuses changes outside those patterns or when no `--scope` is set, and `syncBase` refuses merge conflicts outside them.
+
+`--careful` enables careful mode on `workbee run`, `workbee acp`, and `workbee mcp`. It is off by default, and in `workbee acp` each conversation also exposes the `careful_mode` session option (`off` or `on`, category `_careful_mode`). When careful mode is on, the worker must submit a risk list (`submitRiskList`, up to 50 risks) before editing files or running non-read-only commands, prove each test-backed risk with actual fail-then-pass runner output, and pass an independent read-only review before `publishPr` commits or pushes (up to 3 rejection or failure rounds, 15 minutes and 60 steps per review). Limits: each test command must select one test in one package without cached or skipped results; binary, non-UTF-8, Git LFS, or submodule changes are refused; diffs larger than `min(256 KiB, 40% of context budget)` (256 KiB at the default 200K token window) are rejected without review; and `git` invoked indirectly by `make`, `just`, or `go run` is not seen by command-line inspection.
 
 `workbee acp` answers `session/prompt` with the `cancelled` stop reason only for a run that was stopped. A run that fails is a JSON-RPC error (`-32011`): the message is one masked line naming the cause, and `data.reason` is `model_not_configured` (no model, no key, or a key the provider refused) or `run_failed` (anything else), with `data.runId` naming the run. A client that reads only the message can show it as it is; one that reads the reason can point at the setting to fix.
 
