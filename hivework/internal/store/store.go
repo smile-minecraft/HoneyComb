@@ -46,6 +46,12 @@ const (
 
 	// minReadConns is the lower bound for the read pool size.
 	minReadConns = 4
+
+	// defaultCloseDrainTimeout bounds how long Close waits after closing the
+	// pools for connections that were already in use to be released and
+	// closed. It exceeds busyTimeoutMS so a statement that is waiting on a
+	// SQLite lock can finish, roll back and hand its connection back.
+	defaultCloseDrainTimeout = 10 * time.Second
 )
 
 // Sentinel errors returned by store operations. Callers compare them with
@@ -62,6 +68,10 @@ var (
 	// ErrUnmanagedTx is returned by AppendEventTx for transactions that were
 	// not created by WithTx and therefore cannot be published on commit.
 	ErrUnmanagedTx = errors.New("store: transaction is not managed by WithTx")
+	// ErrCloseTimeout is returned by Close when connections were still in use
+	// after the close drain timeout, which means the database file may still
+	// be held open.
+	ErrCloseTimeout = errors.New("store: close timed out")
 )
 
 // Store is a handle to a single SQLite database file.
@@ -77,14 +87,27 @@ type Store struct {
 	readDB  *sql.DB
 	hub     *eventHub
 
+	// writeConns and readConns count the driver connections of each pool
+	// until they are really closed.
+	writeConns *connectionTracker
+	readConns  *connectionTracker
+	// closeDrainTimeout bounds how long Close waits for in-use connections
+	// to be released and closed. Zero uses defaultCloseDrainTimeout.
+	closeDrainTimeout time.Duration
+
 	// writeMu serializes write transactions end to end, including the
 	// post-commit event publication.
 	writeMu sync.Mutex
 
-	// mu guards closed and txEvents.
-	mu       sync.Mutex
-	closed   bool
-	txEvents map[*sql.Tx][]EventRecord
+	// mu guards closed, txEvents and the close handshake. closeDone is
+	// created by the first Close call and closed after every connection is
+	// closed; concurrent and repeated Close calls wait for it and report
+	// closeErr.
+	mu        sync.Mutex
+	closed    bool
+	closeDone chan struct{}
+	closeErr  error
+	txEvents  map[*sql.Tx][]EventRecord
 }
 
 // Open opens the SQLite database stored at dbPath, creating the file and its
@@ -105,7 +128,7 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("store: create database directory: %w", err)
 	}
 
-	writeDB, err := sql.Open(driverName, writeDSN(abs))
+	writeDB, writeConns, err := openTrackedDB("write", writeDSN(abs))
 	if err != nil {
 		return nil, fmt.Errorf("store: open write handle: %w", err)
 	}
@@ -117,7 +140,7 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	if readConnLimit < minReadConns {
 		readConnLimit = minReadConns
 	}
-	readDB, err := sql.Open(driverName, readDSN(abs))
+	readDB, readConns, err := openTrackedDB("read", readDSN(abs))
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("store: open read handle: %w", err)
@@ -127,11 +150,14 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	readDB.SetConnMaxLifetime(0)
 
 	s := &Store{
-		path:     abs,
-		writeDB:  writeDB,
-		readDB:   readDB,
-		hub:      newEventHub(),
-		txEvents: make(map[*sql.Tx][]EventRecord),
+		path:              abs,
+		writeDB:           writeDB,
+		readDB:            readDB,
+		hub:               newEventHub(),
+		writeConns:        writeConns,
+		readConns:         readConns,
+		closeDrainTimeout: defaultCloseDrainTimeout,
+		txEvents:          make(map[*sql.Tx][]EventRecord),
 	}
 
 	if err := s.verifyPragmas(ctx); err != nil {
@@ -249,18 +275,47 @@ func (s *Store) DB() *sql.DB { return s.writeDB }
 func (s *Store) ReadDB() *sql.DB { return s.readDB }
 
 // Close releases the database handles and terminates active subscriptions.
-// Close is idempotent.
+// Close is idempotent; concurrent and repeated calls wait for the same
+// teardown and report its result.
+//
+// database/sql stops handing out connections as soon as DB.Close returns, but
+// it does not wait for connections that are already in use: an open Rows, a
+// running transaction or a rollback database/sql performs asynchronously when
+// a context ends keeps the SQLite file open until that work hands the
+// connection back. Close therefore waits, bounded by the close drain timeout,
+// until both pools have closed every connection, so once Close returns (nil)
+// no descriptor to the database file survives.
 func (s *Store) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.closeDone != nil {
+		done := s.closeDone
 		s.mu.Unlock()
-		return nil
+		<-done
+		s.mu.Lock()
+		err := s.closeErr
+		s.mu.Unlock()
+		return err
 	}
+	done := make(chan struct{})
+	s.closeDone = done
 	s.closed = true
 	s.mu.Unlock()
 
 	s.hub.close()
-	return errors.Join(s.readDB.Close(), s.writeDB.Close())
+	closeErr := errors.Join(s.readDB.Close(), s.writeDB.Close())
+	timeout := s.closeDrainTimeout
+	if timeout <= 0 {
+		timeout = defaultCloseDrainTimeout
+	}
+	if err := waitConnectionsClosed(timeout, s.readConns, s.writeConns); err != nil {
+		closeErr = errors.Join(closeErr, err)
+	}
+
+	s.mu.Lock()
+	s.closeErr = closeErr
+	s.mu.Unlock()
+	close(done)
+	return closeErr
 }
 
 // WithTx runs fn inside a write transaction.
