@@ -13,11 +13,14 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -195,14 +198,14 @@ func TestAMessageOfImagesAloneReachesTheTestAgent(t *testing.T) {
 func TestAnImageOverTheLimitsIsRefused(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	session := newSession(t, started.client, "")
-	big := make([]byte, maxAttachmentBytes+1)
+	big := make([]byte, maxAttachmentBytes+(256<<10))
 	copy(big, tinyPNG(t))
 	cases := []struct {
 		name   string
 		drafts []client.SessionAttachmentDraft
 		want   string
 	}{
-		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "384 KB"},
+		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "one image may be at most " + humanBytes(maxAttachmentBytes)},
 		{
 			name: "too many",
 			drafts: []client.SessionAttachmentDraft{
@@ -257,18 +260,86 @@ func TestAnImageOverTheLimitsIsRefused(t *testing.T) {
 func TestTheImagesOfOneMessageAreBoundedTogether(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	session := newSession(t, started.client, "")
-	// Four different images of 150 KiB each: under the per image limit, over the
-	// total one.
+	// Four different images that are each under the per image limit and over the
+	// total one together.
+	perImage := maxAttachmentTotalBytes/maxAttachmentsPerMessage + (256 << 10)
 	drafts := make([]client.SessionAttachmentDraft, 0, maxAttachmentsPerMessage)
 	for i := range maxAttachmentsPerMessage {
-		filler := bytes.Repeat([]byte{byte(i)}, 150<<10)
+		filler := bytes.Repeat([]byte{byte(i)}, perImage-len(tinyPNG(t)))
 		drafts = append(drafts, draft(append(tinyPNG(t), filler...)))
 	}
-	_, err := started.client.Call(testContext(t), client.MethodSessionSend, client.SessionSend{
+	// A message over the total limit is megabytes of images to move over the
+	// socket, and the race detector counts every one of them: the deadline is
+	// longer than the small default of testContext, so a loaded machine does not
+	// turn a slow send into a failure of this check.
+	ctx, cancel := context.WithTimeout(t.Context(), largePayloadTimeout)
+	defer cancel()
+	_, err := started.client.Call(ctx, client.MethodSessionSend, client.SessionSend{
 		SessionID: session.ID, Role: client.SessionRoleUser, Text: "look", Attachments: drafts,
 	})
-	if err == nil || !strings.Contains(err.Error(), "take at most 512 KB") {
+	if err == nil || !strings.Contains(err.Error(), "take at most "+humanBytes(maxAttachmentTotalBytes)) {
 		t.Fatalf("session.send error = %v, want the total limit", err)
+	}
+}
+
+// largePayloadTimeout is the deadline of a test that moves a message of images
+// over the socket, which is megabytes of base64 the race detector counts byte
+// by byte.
+const largePayloadTimeout = 2 * time.Minute
+
+// TestAMessageWithImagesAtTheLimitReachesTheDaemon pins the raised body of the
+// local socket: four images of a megabyte each travel inside one session.send,
+// which is a body far over the megabyte a paired device may post, and the
+// message is stored with every image readable again.
+func TestAMessageWithImagesAtTheLimitReachesTheDaemon(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	session := newSession(t, started.client, "")
+	drafts := make([]client.SessionAttachmentDraft, 0, maxAttachmentsPerMessage)
+	for i := range maxAttachmentsPerMessage {
+		filler := bytes.Repeat([]byte{byte(i)}, 1<<20)
+		drafts = append(drafts, draft(append(tinyPNG(t), filler...)))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), largePayloadTimeout)
+	defer cancel()
+	var message client.SessionMessage
+	callCtx(t, ctx, started.client, client.MethodSessionSend, client.SessionSend{
+		SessionID: session.ID, Role: client.SessionRoleUser, Text: "look", Attachments: drafts,
+	}, &message)
+	if len(message.Attachments) != maxAttachmentsPerMessage {
+		t.Fatalf("message = %+v, want every image stored", message)
+	}
+	encoded := 0
+	for _, attachment := range message.Attachments {
+		encoded += base64.StdEncoding.EncodedLen(attachment.Bytes)
+	}
+	if encoded <= gateway.DefaultMaxBodyBytes {
+		t.Fatalf("the message carries %d bytes of images encoded, want a body over the %d a paired device may post", encoded, gateway.DefaultMaxBodyBytes)
+	}
+	for _, attachment := range message.Attachments {
+		var got client.SessionAttachmentData
+		callCtx(t, ctx, started.client, client.MethodSessionAttachment, map[string]string{
+			"sessionId": session.ID, "attachmentId": attachment.ID,
+		}, &got)
+		raw, err := base64.StdEncoding.DecodeString(got.Data)
+		if err != nil || len(raw) != attachment.Bytes {
+			t.Fatalf("the image %s read back = %d bytes (err %v), want %d bytes", attachment.ID, len(raw), err, attachment.Bytes)
+		}
+	}
+}
+
+// callCtx sends one request on a client with a deadline of the test's own and
+// decodes its result.
+func callCtx(t *testing.T, ctx context.Context, c caller, method string, params, out any) {
+	t.Helper()
+	raw, err := c.Call(ctx, method, params)
+	if err != nil {
+		t.Fatalf("%s error = %v", method, err)
+	}
+	if out == nil {
+		return
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		t.Fatalf("decode %s: %v (%s)", method, err, raw)
 	}
 }
 
@@ -299,24 +370,35 @@ func TestTheImagesOfAMessageAreReadBack(t *testing.T) {
 		t.Fatalf("session.attachment = %+v", got)
 	}
 
-	// The stored file carries the permissions of the data directory rule.
-	path, err := started.daemon.attachmentPath(message.Attachments[0].ID)
+	// The stored file carries the permissions of the data directory rule, and
+	// lives in the folder of the session that sent it.
+	path, err := started.daemon.attachmentPath(session.ID, message.Attachments[0].ID)
 	if err != nil {
 		t.Fatalf("attachmentPath() error = %v", err)
+	}
+	if want := filepath.Join(started.dir, attachmentDirName, session.ID, message.Attachments[0].ID); path != want {
+		t.Fatalf("attachmentPath() = %q, want %q", path, want)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("Stat(%q) error = %v", path, err)
 	}
-	if perm := info.Mode().Perm(); perm != attachmentFilePerm {
-		t.Errorf("image permissions = %o, want %o", perm, attachmentFilePerm)
+	// Windows has no POSIX permission bits and answers 0666 and 0777, so only
+	// the shape of what was stored is checked there; the bits are checked where
+	// they exist.
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != attachmentFilePerm {
+			t.Errorf("image permissions = %o, want %o", perm, attachmentFilePerm)
+		}
 	}
 	dirInfo, err := os.Stat(filepath.Dir(path))
 	if err != nil {
 		t.Fatalf("Stat() error = %v", err)
 	}
-	if perm := dirInfo.Mode().Perm(); perm != attachmentDirPerm {
-		t.Errorf("attachment folder permissions = %o, want %o", perm, attachmentDirPerm)
+	if runtime.GOOS != "windows" {
+		if perm := dirInfo.Mode().Perm(); perm != attachmentDirPerm {
+			t.Errorf("attachment folder permissions = %o, want %o", perm, attachmentDirPerm)
+		}
 	}
 }
 
@@ -454,6 +536,9 @@ func TestAPairedDeviceReadsTheTranscriptButNotItsImages(t *testing.T) {
 	}, &message)
 	_, remote := h.pair("phone")
 
+	// The transcript may hold the user's message and a reply the agent wrote
+	// meanwhile: the test looks for the message that carries the image instead
+	// of counting them, so a reply arriving late never changes what is checked.
 	var messages []client.SessionMessage
 	raw, err := remote.Call(ctx, client.MethodSessionMessages, map[string]string{"sessionId": session.ID})
 	if err != nil {
@@ -462,12 +547,52 @@ func TestAPairedDeviceReadsTheTranscriptButNotItsImages(t *testing.T) {
 	if err := json.Unmarshal(raw, &messages); err != nil {
 		t.Fatalf("decode session.messages: %v", err)
 	}
-	if len(messages) != 1 || len(messages[0].Attachments) != 1 {
-		t.Fatalf("transcript over the remote gateway = %+v, want the message with its image", messages)
+	var withImage *client.SessionMessage
+	for i := range messages {
+		if messages[i].ID == message.ID {
+			withImage = &messages[i]
+		}
+	}
+	if withImage == nil || len(withImage.Attachments) != 1 {
+		t.Fatalf("transcript over the remote gateway = %+v, want the message %s with its image", messages, message.ID)
+	}
+	if withImage.Attachments[0].MIMEType != "image/png" || withImage.Attachments[0].ID != message.Attachments[0].ID {
+		t.Fatalf("the image a paired device sees = %+v, want the reference stored with the message", withImage.Attachments[0])
 	}
 	if _, err := remote.Call(ctx, client.MethodSessionAttachment, map[string]string{
-		"sessionId": session.ID, "attachmentId": messages[0].Attachments[0].ID,
+		"sessionId": session.ID, "attachmentId": withImage.Attachments[0].ID,
 	}); err == nil {
 		t.Fatal("session.attachment was served to a paired device, want the local socket alone")
+	}
+	// The paired device keeps the small request body of the gateway default: a
+	// body the local socket reads is refused before any method sees it.
+	huge := strings.Repeat("x", gateway.DefaultMaxBodyBytes+1)
+	if _, err := remote.Call(ctx, client.MethodSessionMessages, map[string]string{"sessionId": huge}); err == nil {
+		t.Fatal("the remote gateway read a body over the 1 MiB default, want a refusal")
+	}
+}
+
+// TestOnlyTheLocalSocketHoldsAMessageWithImages proves the two gateways one
+// daemon serves hold their own request sizes: the socket of this computer takes
+// a message at every image limit, and the gateway a paired device reaches keeps
+// the megabyte it always had.
+func TestOnlyTheLocalSocketHoldsAMessageWithImages(t *testing.T) {
+	daemon, err := New(Config{
+		DataDir:    t.TempDir(),
+		SocketPath: filepath.Join(t.TempDir(), "hc.sock"),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	defer func() { _ = daemon.Close(context.Background()) }()
+
+	if got := daemon.local.BodyLimit(); got != localRPCBodyBytes {
+		t.Errorf("the local gateway reads %d bytes, want %d", got, localRPCBodyBytes)
+	}
+	if got := daemon.remote.BodyLimit(); got != gateway.DefaultMaxBodyBytes {
+		t.Errorf("the gateway of a paired device reads %d bytes, want the %d default", got, gateway.DefaultMaxBodyBytes)
+	}
+	if daemon.remote.BodyLimit() >= daemon.local.BodyLimit() {
+		t.Error("the gateway of a paired device reads as much as the local socket")
 	}
 }

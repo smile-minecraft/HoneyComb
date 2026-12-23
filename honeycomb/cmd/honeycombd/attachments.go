@@ -24,18 +24,18 @@ import (
 
 // Limits of the images a message carries.
 //
-// The local RPC reads at most 1 MiB of request body (gateway RPC), so the
-// images travel inside session.send as base64 and the limits are sized to fit
-// there: base64 of maxAttachmentTotalBytes is 699,052 bytes, and with a message
-// text of maxMessageBytes the request stays under 800 KiB. Anything larger
-// would need a second transport, which the one step of session.send avoids.
+// The images travel inside session.send as base64: base64 of a message at
+// every limit is 13.3 MiB, which is what the local socket server is raised to
+// (localRPCBodyBytes). A paired device keeps the gateway default and can not
+// post anything near it.
 const (
-	// maxAttachmentBytes bounds one image.
-	maxAttachmentBytes = 384 << 10
+	// maxAttachmentBytes bounds one image. Base64 of it is 5 MiB, the size a
+	// prompt block of one image takes, which is what the model APIs answer.
+	maxAttachmentBytes = 3840 << 10
 	// maxAttachmentsPerMessage bounds how many images one message carries.
 	maxAttachmentsPerMessage = 4
 	// maxAttachmentTotalBytes bounds the images of one message together.
-	maxAttachmentTotalBytes = 512 << 10
+	maxAttachmentTotalBytes = 10 << 20
 	// maxAttachmentSide bounds the width and the height of an image.
 	maxAttachmentSide = 8192
 	// maxAttachmentPixels bounds width times height, so a small file can not
@@ -43,9 +43,16 @@ const (
 	maxAttachmentPixels = 32 << 20
 )
 
+// localRPCBodyBytes is the JSON-RPC request body the server on the local
+// socket reads. One message with images at every limit travels inside a single
+// session.send, so the local server holds one with room to spare, while the
+// server a paired device reaches keeps gateway.DefaultMaxBodyBytes.
+const localRPCBodyBytes = 16 << 20
+
 // Where the images of the transcripts live and how they are stored.
 const (
 	// attachmentDirName is the folder of the images inside the data directory.
+	// Every session keeps its own folder in it, named after the session.
 	attachmentDirName = "attachments"
 	// attachmentDirPerm and attachmentFilePerm keep the images readable by the
 	// daemon user alone.
@@ -53,6 +60,13 @@ const (
 	attachmentFilePerm = 0o600
 	// attachmentIDBytes is how many bytes of the content hash name one image.
 	attachmentIDBytes = 16
+	// attachmentTempPattern names the scratch file an image is written to
+	// before it is renamed into place. os.CreateTemp makes the name unique,
+	// so two sends of the same image never write the same scratch file.
+	attachmentTempPattern = ".upload-*"
+	// maxAttachmentSessionIDBytes bounds the id of a session that names a
+	// folder.
+	maxAttachmentSessionIDBytes = 64
 )
 
 // The image formats the daemon accepts.
@@ -66,52 +80,82 @@ const (
 // errNoSuchAttachment reports an image id a session does not hold.
 var errNoSuchAttachment = errors.New("the session holds no image of that name")
 
-// stageAttachments validates the images of one send and stores them. It
-// returns the references the transcript keeps and a cleanup that removes what
-// this call added, for a send that fails after the images are stored.
+// errNotAFolderName reports a session id that can not name a folder of its own
+// inside the attachment folder.
+var errNotAFolderName = errors.New("the session id can not name an attachment folder")
+
+// storeMessage stores the images of one message and then the message that
+// names them.
+//
+// Both steps happen under one hold of attachmentMu, so the images a message
+// points at can not be taken back out by the cleanup of another send or by the
+// deletion of a session's folder while the message is written. A send that
+// fails after the images were stored removes what it stored, and only what it
+// stored itself.
+func (d *Daemon) storeMessage(in client.SessionSend) (client.SessionMessage, error) {
+	in.SessionID = strings.TrimSpace(in.SessionID)
+	d.attachmentMu.Lock()
+	defer d.attachmentMu.Unlock()
+	refs, created, err := d.stageAttachmentsLocked(in.SessionID, in.Attachments)
+	if err != nil {
+		return client.SessionMessage{}, err
+	}
+	message, err := d.sessions.Send(in, refs)
+	if err != nil {
+		removeFiles(created)
+		return client.SessionMessage{}, err
+	}
+	return message, nil
+}
+
+// stageAttachmentsLocked validates the images of one send and stores them in
+// the folder of the session that sends them. The caller holds attachmentMu. It
+// answers the references the transcript keeps and the files this call created,
+// which a send that fails removes again.
 //
 // Nothing the caller wrote about an image is trusted: the bytes are the only
 // input, the format is read from them, and no path is ever taken from the
-// caller.
-func (d *Daemon) stageAttachments(sessionID string, drafts []client.SessionAttachmentDraft) ([]client.SessionAttachment, func(), error) {
-	nothing := func() {}
+// caller. Every image is checked before the first one is written, so a refused
+// message stores nothing.
+func (d *Daemon) stageAttachmentsLocked(sessionID string, drafts []client.SessionAttachmentDraft) ([]client.SessionAttachment, []string, error) {
 	if len(drafts) == 0 {
-		return nil, nothing, nil
+		return nil, nil, nil
 	}
 	if len(drafts) > maxAttachmentsPerMessage {
-		return nil, nothing, fmt.Errorf("a message carries at most %d images, and this one has %d", maxAttachmentsPerMessage, len(drafts))
+		return nil, nil, fmt.Errorf("a message carries at most %d images, and this one has %d", maxAttachmentsPerMessage, len(drafts))
 	}
-	total := 0
+	dir, err := d.attachmentSessionDir(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
 	refs := make([]client.SessionAttachment, 0, len(drafts))
 	stored := make([][]byte, 0, len(drafts))
+	total := 0
 	for _, draft := range drafts {
 		data, ref, err := decodeAttachment(draft)
 		if err != nil {
-			return nil, nothing, err
+			return nil, nil, err
 		}
 		total += len(data)
 		if total > maxAttachmentTotalBytes {
-			return nil, nothing, fmt.Errorf("the images of a message take at most %s, and these take more", humanBytes(maxAttachmentTotalBytes))
+			return nil, nil, fmt.Errorf("the images of a message take at most %s, and these take more", humanBytes(maxAttachmentTotalBytes))
 		}
 		refs = append(refs, ref)
 		stored = append(stored, data)
 	}
-	added := make([]string, 0, len(refs))
+	created := make([]string, 0, len(refs))
 	for i, ref := range refs {
-		path, err := d.attachmentPath(ref.ID)
+		path := filepath.Join(dir, ref.ID)
+		added, err := writeAttachmentFile(dir, path, stored[i])
 		if err != nil {
-			return nil, nothing, err
+			removeFiles(created)
+			return nil, nil, err
 		}
-		created, err := writeAttachmentFile(path, stored[i])
-		if err != nil {
-			removeFiles(added)
-			return nil, nothing, err
-		}
-		if created {
-			added = append(added, path)
+		if added {
+			created = append(created, path)
 		}
 	}
-	return refs, func() { removeFiles(added) }, nil
+	return refs, created, nil
 }
 
 // decodeAttachment reads one image of a send. It answers the bytes and the
@@ -139,7 +183,8 @@ func decodeAttachment(draft client.SessionAttachmentDraft) ([]byte, client.Sessi
 	}, nil
 }
 
-// attachmentID names an image by its content, so the same image is stored once.
+// attachmentID names an image by its content, so the same image of one session
+// is stored once.
 func attachmentID(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:attachmentIDBytes])
@@ -234,38 +279,95 @@ func (d *Daemon) attachmentDir() string {
 	return filepath.Join(filepath.Dir(d.sessions.path), attachmentDirName)
 }
 
-// attachmentPath returns the file of one image. The id is checked to be an id
-// this daemon makes, so it can not name anything outside the folder.
-func (d *Daemon) attachmentPath(id string) (string, error) {
+// attachmentSessionDir answers the folder of one session's images.
+func (d *Daemon) attachmentSessionDir(sessionID string) (string, error) {
+	if !folderSafeSessionID(sessionID) {
+		return "", fmt.Errorf("%w: %q", errNotAFolderName, sessionID)
+	}
+	return filepath.Join(d.attachmentDir(), sessionID), nil
+}
+
+// folderSafeSessionID reports whether a session id can name a folder of its
+// own: the letters, digits and dashes session ids are made of, and never a
+// name a path would read as a folder of its own or of its parent.
+func folderSafeSessionID(id string) bool {
+	if id == "" || len(id) > maxAttachmentSessionIDBytes {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// attachmentPath returns the file of one image of one session. The id is
+// checked to be an id this daemon makes and the session to be one that can
+// name a folder, so neither can reach outside the session's own folder.
+func (d *Daemon) attachmentPath(sessionID, id string) (string, error) {
 	if len(id) != 2*attachmentIDBytes || strings.Trim(id, "0123456789abcdef") != "" {
 		return "", fmt.Errorf("%w: %q", errNoSuchAttachment, id)
 	}
-	return filepath.Join(d.attachmentDir(), id), nil
+	dir, err := d.attachmentSessionDir(sessionID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, id), nil
 }
 
-// writeAttachmentFile stores one image and reports whether it was new. The
-// bytes go to a temporary file that is renamed into place, so a reader never
-// sees half an image.
-func writeAttachmentFile(path string, data []byte) (bool, error) {
-	if _, err := os.Stat(path); err == nil {
-		return false, nil
+// writeAttachmentFile stores one image in the folder of its session and
+// reports whether it was new. The bytes go to a scratch file of a name no
+// other send can pick and are renamed into place, so a reader never sees half
+// an image and two sends of the same picture never write the same scratch
+// file.
+func writeAttachmentFile(dir, path string, data []byte) (bool, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode().IsRegular() {
+			return false, nil
+		}
+		// Something that is not the image itself, such as a link: it goes and
+		// the image is stored again.
+		if err := os.Remove(path); err != nil {
+			return false, fmt.Errorf("honeycombd: store an image: %w", err)
+		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), attachmentDirPerm); err != nil {
+	if err := os.MkdirAll(dir, attachmentDirPerm); err != nil {
 		return false, fmt.Errorf("honeycombd: create the attachment folder: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, attachmentFilePerm); err != nil {
+	scratch, err := os.CreateTemp(dir, attachmentTempPattern)
+	if err != nil {
 		return false, fmt.Errorf("honeycombd: store an image: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	scratchName := scratch.Name()
+	fail := func(err error) (bool, error) {
+		_ = scratch.Close()
+		_ = os.Remove(scratchName)
+		return false, err
+	}
+	if _, err := scratch.Write(data); err != nil {
+		return fail(fmt.Errorf("honeycombd: store an image: %w", err))
+	}
+	if err := scratch.Chmod(attachmentFilePerm); err != nil {
+		return fail(fmt.Errorf("honeycombd: store an image: %w", err))
+	}
+	if err := scratch.Close(); err != nil {
+		_ = os.Remove(scratchName)
+		return false, fmt.Errorf("honeycombd: store an image: %w", err)
+	}
+	if err := os.Rename(scratchName, path); err != nil {
+		_ = os.Remove(scratchName)
 		return false, fmt.Errorf("honeycombd: store an image: %w", err)
 	}
 	return true, nil
 }
 
-// removeFiles deletes what it can and reports nothing: it only cleans up after
-// a failure that is reported already.
+// removeFiles deletes the files it is given. os.Remove takes out a link itself
+// and never what it points at, so a cleanup can not reach outside the folder
+// it was handed. Errors are dropped: it only cleans up after a failure that was
+// reported already.
 func removeFiles(paths []string) {
 	for _, path := range paths {
 		_ = os.Remove(path)
@@ -275,7 +377,7 @@ func removeFiles(paths []string) {
 // humanBytes renders a size the way the message of a limit says it.
 func humanBytes(size int) string {
 	if size >= 1<<20 {
-		return fmt.Sprintf("%.1f MB", float64(size)/(1<<20))
+		return fmt.Sprintf("%.2f MB", float64(size)/(1<<20))
 	}
 	if size >= 1<<10 {
 		return fmt.Sprintf("%d KB", size>>10)
@@ -301,15 +403,27 @@ func (d *Daemon) attachmentOf(sessionID, attachmentID string) (client.SessionAtt
 	return client.SessionAttachment{}, errNoSuchAttachment
 }
 
-// attachmentData reads one image a session holds.
+// attachmentData reads one image a session holds, out of the folder of that
+// session alone.
 func (d *Daemon) attachmentData(sessionID, attachmentID string) (client.SessionAttachment, []byte, error) {
 	attachment, err := d.attachmentOf(sessionID, attachmentID)
 	if err != nil {
 		return client.SessionAttachment{}, nil, err
 	}
-	path, err := d.attachmentPath(attachment.ID)
+	path, err := d.attachmentPath(sessionID, attachment.ID)
 	if err != nil {
 		return client.SessionAttachment{}, nil, err
+	}
+	d.attachmentMu.Lock()
+	defer d.attachmentMu.Unlock()
+	info, err := os.Lstat(path)
+	if err != nil {
+		return client.SessionAttachment{}, nil, fmt.Errorf("honeycombd: read an image of session %s: %w", sessionID, err)
+	}
+	if !info.Mode().IsRegular() {
+		// A link or a folder where the image should be is not an image this
+		// daemon stored, and is never followed.
+		return client.SessionAttachment{}, nil, fmt.Errorf("%w: %s", errNoSuchAttachment, attachmentID)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -369,49 +483,23 @@ func (d *Daemon) handleSessionAttachment(_ context.Context, params json.RawMessa
 	}, nil
 }
 
-// dropSessionAttachments removes the stored images of a session that was just
-// deleted, except the ones another session still holds.
-func (d *Daemon) dropSessionAttachments(ids []string) {
-	for _, id := range ids {
-		if d.attachmentHeldElsewhere(id) {
-			continue
-		}
-		if path, err := d.attachmentPath(id); err == nil {
-			_ = os.Remove(path)
-		}
-	}
-}
-
-// attachmentHeldElsewhere reports whether any stored session still holds id.
-func (d *Daemon) attachmentHeldElsewhere(id string) bool {
-	for _, session := range d.sessions.List("") {
-		messages, err := d.sessions.Messages(session.ID, 0)
-		if err != nil {
-			// A transcript that can not be read is a reason to keep the file.
-			return true
-		}
-		for _, message := range messages {
-			for _, attachment := range message.Attachments {
-				if attachment.ID == id {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// attachmentIDs lists the images the transcript of a session holds.
-func (d *Daemon) attachmentIDs(sessionID string) []string {
-	messages, err := d.sessions.Messages(sessionID, 0)
+// dropSessionAttachments removes the folder of images of a session that was
+// just deleted. The folder belongs to that session alone, so an image another
+// session holds is never touched; only the entries inside are removed, and a
+// link goes itself, never the file it points at.
+func (d *Daemon) dropSessionAttachments(sessionID string) {
+	dir, err := d.attachmentSessionDir(sessionID)
 	if err != nil {
-		return nil
+		return
 	}
-	ids := make([]string, 0, len(messages))
-	for _, message := range messages {
-		for _, attachment := range message.Attachments {
-			ids = append(ids, attachment.ID)
-		}
+	d.attachmentMu.Lock()
+	defer d.attachmentMu.Unlock()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
 	}
-	return ids
+	for _, entry := range entries {
+		_ = os.Remove(filepath.Join(dir, entry.Name()))
+	}
+	_ = os.Remove(dir)
 }

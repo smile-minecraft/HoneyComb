@@ -731,6 +731,14 @@ func (m *Model) conversationComposerView() {
 		m.refresh()
 	})
 	submit := func() {
+		// An image that is still being read, shrunk or encoded is neither lost
+		// nor sent half done: the message waits for it, and the composer says
+		// why nothing went out.
+		if m.composerPreparing() {
+			m.composerNotice.Set("The images are still being prepared.")
+			m.refresh()
+			return
+		}
 		images := m.composerImageBytes()
 		if strings.TrimSpace(draft.Peek()) == "" && len(images) == 0 {
 			return
@@ -782,7 +790,7 @@ func (m *Model) conversationComposerView() {
 		).Children(func() {
 			ui.Show(func() bool {
 				m.composerImagesRev.Get()
-				return len(m.composerImages) > 0
+				return m.composerHasImages()
 			}, m.composerImagesView)
 			ui.Show(func() bool { return m.composerNotice.Get() != "" }, m.composerNoticeView)
 			ui.Show(m.composerDrop.Get, m.composerDropHintView)
@@ -810,10 +818,10 @@ func (m *Model) conversationComposerView() {
 				ui.Spacer()
 				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)
 				send := m.iconButton("send", "Send message", func() bool {
-					return strings.TrimSpace(draft.Get()) != "" || len(m.composerImages) > 0
+					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
 				}, submit)
 				send.Style(s.Background(func() s.Color {
-					if strings.TrimSpace(draft.Get()) != "" || len(m.composerImages) > 0 {
+					if strings.TrimSpace(draft.Get()) != "" || m.composerHasImages() {
 						return m.pal.Get().Honey.Alpha(0.22)
 					}
 					return s.Transparent

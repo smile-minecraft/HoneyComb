@@ -429,7 +429,6 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 			return nil, internalError(err)
 		}
 	}
-	images := d.attachmentIDs(id)
 	removed, err := d.sessions.Delete(id)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
@@ -437,9 +436,9 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		}
 		return nil, internalError(err)
 	}
-	// The images of the transcript go with it; an image another session still
-	// holds stays.
-	d.dropSessionAttachments(images)
+	// The folder of images of the session goes with it; another session keeps
+	// its own copy of any image it holds.
+	d.dropSessionAttachments(removed.ID)
 	if d.agents != nil {
 		d.agents.ForgetSession(id)
 	}
@@ -483,15 +482,11 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	}
 	// The images travel inside this call: they are checked and stored before
 	// the message that names them is written, so a transcript never points at
-	// an image that is not there. A send that fails after that takes the images
-	// it stored back out again.
-	attachments, cleanup, err := d.stageAttachments(strings.TrimSpace(p.SessionID), p.Attachments)
+	// an image that is not there. storeMessage holds the images and the message
+	// under one lock, and a send that fails takes back out only the images it
+	// stored itself.
+	message, err := d.storeMessage(p)
 	if err != nil {
-		return nil, invalidParams("%v", err)
-	}
-	message, err := d.sessions.Send(p, attachments)
-	if err != nil {
-		cleanup()
 		if errors.Is(err, errSessionNotFound) {
 			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
 		}

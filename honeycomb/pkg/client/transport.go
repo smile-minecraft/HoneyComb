@@ -13,9 +13,10 @@ import (
 	"sync/atomic"
 )
 
-// maxResponseBytes bounds one JSON-RPC response body so a hostile or broken
-// daemon cannot exhaust client memory.
-const maxResponseBytes = 8 << 20
+// MaxResponseBytes bounds one JSON-RPC response body so a hostile or broken
+// daemon cannot exhaust client memory. An answer that carries one stored image
+// is base64 of the image at the daemon's limit, which stays well inside it.
+const MaxResponseBytes = 8 << 20
 
 // rpcRequest is one JSON-RPC 2.0 request envelope.
 type rpcRequest struct {
@@ -83,7 +84,7 @@ func (t *rpcTransport) call(ctx context.Context, method string, params any) (jso
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read response: %v", ErrUnavailable, err)
 	}

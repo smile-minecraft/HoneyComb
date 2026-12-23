@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,18 +16,6 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
-)
-
-// The limits the composer holds to. The daemon checks the same ones for
-// itself; the window keeps them so a person learns that an image is too large
-// before the message is sent, and in the same words.
-const (
-	// maxComposerImageBytes bounds one image the composer takes.
-	maxComposerImageBytes = 384 << 10
-	// maxComposerImages bounds how many images one message carries.
-	maxComposerImages = 4
-	// maxComposerTotalBytes bounds the images of one message together.
-	maxComposerTotalBytes = 512 << 10
 )
 
 // The sizes of the previews the window makes of an image.
@@ -48,19 +34,28 @@ const (
 
 // composerImage is one image the composer holds before its message is sent.
 type composerImage struct {
+	// ID names this entry while it is prepared in the background, so the answer
+	// of the work finds the entry it belongs to and never another one.
+	ID int
 	// Name is what the person calls the image: the file it came from, or
 	// "Pasted image".
 	Name string
-	// Data are the bytes the daemon receives.
+	// Data are the bytes the daemon receives, nil until they are prepared.
 	Data []byte
 	// Bitmap is the preview, nil for an image whose bytes nothing here draws.
 	Bitmap *ui.Bitmap
+	// Preparing is set while the image is read, shrunk and encoded off the main
+	// thread. A message is not sent while one of its images is still preparing,
+	// so a picture can neither be lost nor be sent twice.
+	Preparing bool
 }
 
 // imageSource is one image coming into the composer, from a file, a drop or
-// the clipboard.
+// the clipboard. A file is named by its path and read in the background; a
+// paste arrives as bytes.
 type imageSource struct {
 	Name string
+	Path string
 	Data []byte
 }
 
@@ -96,90 +91,126 @@ func humanSize(size int) string {
 	return fmt.Sprintf("%d bytes", size)
 }
 
-// attachImages adds the images the person picked, dropped or pasted, and
-// answers the sentence that says why one of them was left out: empty when the
-// composer took every one. Nothing is sent; the images wait in the composer.
+// attachImages takes the images a person picked, dropped or pasted into the
+// composer of the conversation that is open, and answers the sentence that says
+// why the batch was not taken: empty when it was. Nothing is sent; the images
+// wait in the composer.
+//
+// Only the count of a batch is checked here. What an image weighs is known once
+// it is read, shrunk and encoded, which happens off the main thread so that a
+// screenshot never stops the window: every image shows at once, as a box that
+// fills in when it is ready.
 func (m *Model) attachImages(sources []imageSource) string {
-	held := m.composerImages
-	total := 0
-	for _, image := range held {
-		total += len(image.Data)
+	return m.attachImagesTo(m.composerSession(), sources)
+}
+
+// attachImagesTo takes the images into the composer of one session, whether or
+// not it is the one on screen. A message that failed hands its images back to
+// the conversation it was written for, never to another one.
+func (m *Model) attachImagesTo(sessionID string, sources []imageSource) string {
+	held := m.composerImagesOf(sessionID)
+	if len(held)+len(sources) > maxComposerImages {
+		return fmt.Sprintf("A message carries at most %d images.", maxComposerImages)
 	}
-	added := make([]composerImage, 0, len(sources))
+	if len(sources) == 0 {
+		return ""
+	}
+	slots := make([]composerImage, 0, len(sources))
+	ids := make([]int, 0, len(sources))
 	for _, source := range sources {
-		if len(held)+len(added) >= maxComposerImages {
-			return fmt.Sprintf("A message carries at most %d images.", maxComposerImages)
-		}
-		if imageMIME(source.Data) == "" {
-			return "Only PNG, JPEG, GIF and WebP images can be attached."
-		}
-		if len(source.Data) > maxComposerImageBytes {
-			return fmt.Sprintf("%s is %s, and one image can be at most %s.",
-				source.Name, humanSize(len(source.Data)), humanSize(maxComposerImageBytes))
-		}
-		if total+len(source.Data) > maxComposerTotalBytes {
-			return fmt.Sprintf("The images of one message can take at most %s together.", humanSize(maxComposerTotalBytes))
-		}
-		total += len(source.Data)
-		added = append(added, composerImage{
-			Name: source.Name, Data: source.Data, Bitmap: decodeImage(source.Data, composerThumbSide),
-		})
+		id := m.nextComposerImageID()
+		slots = append(slots, composerImage{ID: id, Name: source.Name, Preparing: true})
+		ids = append(ids, id)
 	}
-	m.setComposerImages(append(append([]composerImage(nil), held...), added...))
-	m.composerNotice.Set("")
-	m.refresh()
+	m.setComposerImagesOf(sessionID, append(append([]composerImage(nil), held...), slots...))
+	if sessionID == m.composerSession() {
+		m.composerNotice.Set("")
+		m.refresh()
+	}
+	for index, source := range sources {
+		m.prepareComposerImage(sessionID, ids[index], source)
+	}
 	return ""
 }
 
+// prepareComposerImage reads, shrinks, encodes and previews one image off the
+// main thread, and puts the answer back into the entry it belongs to.
+func (m *Model) prepareComposerImage(sessionID string, id int, source imageSource) {
+	m.async(func() func() {
+		data, problem := prepareImage(source)
+		var bitmap *ui.Bitmap
+		if problem == "" {
+			bitmap = decodeImage(data, composerThumbSide)
+		}
+		return func() { m.applyComposerImage(sessionID, id, data, bitmap, problem) }
+	})
+}
+
+// applyComposerImage fills in one prepared image, or says why it stayed out. An
+// entry the person removed while it was being prepared is gone, and the answer
+// of the work is dropped with it: a removed image never comes back and never
+// counts twice.
+func (m *Model) applyComposerImage(sessionID string, id int, data []byte, bitmap *ui.Bitmap, problem string) {
+	held := m.composerImagesOf(sessionID)
+	index := -1
+	for i, image := range held {
+		if image.ID == id {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return
+	}
+	if problem == "" {
+		if total := composerBytesExcept(held, index) + len(data); total > maxComposerTotalBytes {
+			problem = fmt.Sprintf("The images of one message can take at most %s together.", humanSize(maxComposerTotalBytes))
+		}
+	}
+	var next []composerImage
+	if problem != "" {
+		next = make([]composerImage, 0, len(held)-1)
+		next = append(next, held[:index]...)
+		next = append(next, held[index+1:]...)
+	} else {
+		next = append([]composerImage(nil), held...)
+		next[index].Data, next[index].Bitmap, next[index].Preparing = data, bitmap, false
+	}
+	m.setComposerImagesOf(sessionID, next)
+	if sessionID != m.composerSession() {
+		return
+	}
+	if problem != "" {
+		m.composerNotice.Set(problem)
+	}
+	m.refresh()
+}
+
+// composerBytesExcept sums the bytes of the images of one list, leaving one out.
+func composerBytesExcept(images []composerImage, skip int) int {
+	total := 0
+	for index, image := range images {
+		if index == skip {
+			continue
+		}
+		total += len(image.Data)
+	}
+	return total
+}
+
 // attachFiles attaches the images at paths, the way a drop and the file dialog
-// hand them over. A file that is not an image, or is too large, says so and
-// stops the rest, so what the person handed over is never partly swallowed.
+// hand them over. What each file holds is read in the background: a folder, a
+// file that is not an image, or one far over every limit says so in one
+// sentence instead of being taken for half a picture.
 func (m *Model) attachFiles(paths []string) {
 	sources := make([]imageSource, 0, len(paths))
 	for _, path := range paths {
-		data, err := readImageFile(path)
-		if err != nil {
-			m.composerNotice.Set(err.Error())
-			m.refresh()
-			return
-		}
-		sources = append(sources, imageSource{Name: filepath.Base(path), Data: data})
+		sources = append(sources, imageSource{Name: filepath.Base(path), Path: path})
 	}
 	if problem := m.attachImages(sources); problem != "" {
 		m.composerNotice.Set(problem)
 		m.refresh()
 	}
-}
-
-// readImageFile reads one image file a person handed over. The read is bounded
-// by the size of one image, so a file that is not an image at all is never
-// swallowed whole.
-func readImageFile(path string) ([]byte, error) {
-	name := filepath.Base(path)
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s can not be read.", name)
-	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("%s is a folder, not an image.", name)
-	}
-	if info.Size() > maxComposerImageBytes {
-		return nil, fmt.Errorf("%s is %s, and one image can be at most %s.",
-			name, humanSize(int(info.Size())), humanSize(maxComposerImageBytes))
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("%s can not be read.", name)
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxComposerImageBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s can not be read.", name)
-	}
-	if len(data) > maxComposerImageBytes {
-		return nil, fmt.Errorf("%s is larger than %s, the most one image can be.", name, humanSize(maxComposerImageBytes))
-	}
-	return data, nil
 }
 
 // attachPastedImage takes the image the clipboard holds, when it holds one,
@@ -241,43 +272,112 @@ func nativeImageDialog() (paths []string, err error) {
 	})
 }
 
-// removeComposerImage takes one image out of the composer.
+// removeComposerImage takes one image out of the composer of the conversation
+// on screen. An image that is still being prepared goes with its answer: the
+// work finds no entry of its name and drops what it prepared, so a picture that
+// was taken out never comes back.
 func (m *Model) removeComposerImage(index int) {
-	if index < 0 || index >= len(m.composerImages) {
+	sessionID := m.composerSession()
+	held := m.composerImagesOf(sessionID)
+	if index < 0 || index >= len(held) {
 		return
 	}
-	kept := append([]composerImage(nil), m.composerImages[:index]...)
-	kept = append(kept, m.composerImages[index+1:]...)
-	m.setComposerImages(kept)
+	kept := append([]composerImage(nil), held[:index]...)
+	kept = append(kept, held[index+1:]...)
+	m.setComposerImagesOf(sessionID, kept)
 	m.composerNotice.Set("")
 	m.refresh()
 }
 
-// setComposerImages replaces the images of the composer and tells the views
-// that show them to build again.
+// composerSession names the conversation the composer writes to.
+func (m *Model) composerSession() string {
+	return m.shell.Sidebar().SelectedID()
+}
+
+// composerImagesOf answers the images the composer holds for one conversation.
+// The images belong to the session they were chosen in: another conversation
+// never shows them and never sends them.
+func (m *Model) composerImagesOf(sessionID string) []composerImage {
+	return m.composerImages[sessionID]
+}
+
+// setComposerImagesOf replaces the images of one conversation's composer and
+// tells the views that show them to build again.
+func (m *Model) setComposerImagesOf(sessionID string, images []composerImage) {
+	if m.composerImages == nil {
+		m.composerImages = map[string][]composerImage{}
+	}
+	if len(images) == 0 {
+		delete(m.composerImages, sessionID)
+	} else {
+		m.composerImages[sessionID] = images
+	}
+	m.bumpComposerImages()
+}
+
+// setComposerImages replaces the images of the open conversation's composer.
 func (m *Model) setComposerImages(images []composerImage) {
-	m.composerImages = images
+	m.setComposerImagesOf(m.composerSession(), images)
+}
+
+// bumpComposerImages tells every view that shows the images of the composer to
+// build them again.
+func (m *Model) bumpComposerImages() {
 	if m.composerImagesRev != nil {
 		m.composerImagesRev.Set(m.composerImagesRev.Peek() + 1)
 	}
 }
 
+// nextComposerImageID names the next entry the composer adds, so the answer of
+// the work that prepares it finds the entry it belongs to.
+func (m *Model) nextComposerImageID() int {
+	m.composerNextImageID++
+	return m.composerNextImageID
+}
+
+// composerHasImages reports whether the composer of the open conversation
+// holds an image, ready or still being prepared.
+func (m *Model) composerHasImages() bool {
+	return len(m.composerImagesOf(m.composerSession())) > 0
+}
+
+// composerPreparing reports whether an image of the open conversation is still
+// being read, shrunk or encoded.
+func (m *Model) composerPreparing() bool {
+	for _, image := range m.composerImagesOf(m.composerSession()) {
+		if image.Preparing {
+			return true
+		}
+	}
+	return false
+}
+
 // composerImageBytes answers the bytes of the images the composer holds: what
 // a message sends travels with the message.
 func (m *Model) composerImageBytes() [][]byte {
-	if len(m.composerImages) == 0 {
+	held := m.composerImagesOf(m.composerSession())
+	if len(held) == 0 {
 		return nil
 	}
-	data := make([][]byte, 0, len(m.composerImages))
-	for _, image := range m.composerImages {
+	data := make([][]byte, 0, len(held))
+	for _, image := range held {
 		data = append(data, image.Data)
 	}
 	return data
 }
 
-// restoreImages puts images a failed send handed back into the composer, so a
-// message that could not go out is not lost either.
+// restoreImages puts images a failed send handed back into the composer of the
+// conversation on screen, so a message that could not go out is not lost
+// either.
 func (m *Model) restoreImages(images [][]byte) {
+	m.restoreImagesTo(m.composerSession(), images)
+}
+
+// restoreImagesTo hands the images of a message that failed back to the
+// conversation it was written for. A person who moved to another conversation
+// meanwhile finds them again where the message was, and never in the composer
+// of somebody else's conversation.
+func (m *Model) restoreImagesTo(sessionID string, images [][]byte) {
 	if len(images) == 0 {
 		return
 	}
@@ -285,7 +385,7 @@ func (m *Model) restoreImages(images [][]byte) {
 	for _, data := range images {
 		sources = append(sources, imageSource{Name: "Image", Data: data})
 	}
-	_ = m.attachImages(sources)
+	_ = m.attachImagesTo(sessionID, sources)
 }
 
 // sessionTitleOf names a session after the message that started it. A message
@@ -521,15 +621,18 @@ func (m *Model) composerImagesView() {
 	})
 }
 
-// composerImagesRow draws the thumbnails of the images the composer holds.
+// composerImagesRow draws the thumbnails of the images the composer holds. An
+// image that is still being prepared keeps its box, says so, and can be taken
+// out like any other.
 func (m *Model) composerImagesRow() {
+	held := m.composerImagesOf(m.composerSession())
 	ui.Row().Label("Attached images").Style(
 		s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Padding(2, 0),
 	).Children(func() {
-		for index, image := range m.composerImages {
+		for index, image := range held {
 			index := index
 			image := image
-			name := fmt.Sprintf("image %d of %d", index+1, len(m.composerImages))
+			name := fmt.Sprintf("image %d of %d", index+1, len(held))
 			ui.Row().Style(
 				s.Width(composerThumbSide+composerRemoveSize), s.Height(composerThumbSide),
 				s.NoShrink(true), s.Radius(cornerControl), s.Overflow(s.Clip),
@@ -538,6 +641,10 @@ func (m *Model) composerImagesRow() {
 				ui.Row().Label("Attached "+image.Name).Style(
 					s.Width(composerThumbSide), s.Height(composerThumbSide), s.Overflow(s.Clip),
 				).Children(func() {
+					if image.Preparing {
+						ui.Text("Preparing").Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
+						return
+					}
 					if image.Bitmap == nil {
 						ui.Text("Image").Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
 						return
@@ -597,12 +704,24 @@ func (m *Model) messageImagesView(message stage.BotMessage) {
 			kind := imageKind(image.MIMEType)
 			switch {
 			case state.Problem != "":
+				// The image can not be shown, and the box says why: the reason
+				// stands where the picture would be.
 				ui.Row().Label(kind+". "+state.Problem).Style(
 					s.Width(transcriptThumbSide/2), s.Height(transcriptThumbSide/2), s.NoShrink(true),
 					s.Padding(8), s.Radius(cornerControl), s.Overflow(s.Clip),
 					s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 				).Children(func() {
-					ui.Text("Loading").Style(m.uiText(11, s.TextColor(m.tok("textMuted"))))
+					ui.Text(state.Problem).Style(m.uiText(11, s.TextColor(m.tok("textSecondary"))))
+				})
+			case state.Bitmap == nil:
+				// Still being read: the box keeps its place and says so rather
+				// than drawing an image it does not have.
+				ui.Row().Label(label+". Loading").Style(
+					s.Width(transcriptThumbSide/2), s.Height(transcriptThumbSide/2), s.NoShrink(true),
+					s.Padding(8), s.Radius(cornerControl), s.Overflow(s.Clip),
+					s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+				).Children(func() {
+					ui.Text("Loading the image").Style(m.uiText(11, s.TextColor(m.tok("textMuted"))))
 				})
 			default:
 				width, height := messageThumbSize(image.Width, image.Height)
@@ -625,7 +744,20 @@ func (m *Model) openedImageView() {
 	if state == nil {
 		return
 	}
-	ui.Column().Label("Opened image").Style(
+	// The opened image takes the keyboard while it shows, so Escape puts it
+	// away, and the focus goes back to the field the message is typed in.
+	ui.Column().Label("Opened image").Role(ui.RoleDialog).Focusable().TabStop(false).FocusRing(false).
+		AutoFocus().OnKey(func(k ui.KeyEvent) bool {
+		if k.Key != ui.KeyEscape || k.Mods != 0 {
+			return false
+		}
+		m.act(func() error {
+			m.closeOpenedImage()
+			return nil
+		})
+		m.composerFocus.Set(true)
+		return true
+	}).Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
 		s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(20),
 		s.Background(func() s.Color { return m.pal.Get().Token("bgCanvas").Alpha(0.94) }),

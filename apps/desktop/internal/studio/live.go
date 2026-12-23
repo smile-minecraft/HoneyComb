@@ -64,8 +64,10 @@ type Options struct {
 	// or an empty path when the user cancels. Nil disables adding projects.
 	PickFolder func() (string, error)
 	// PickImages opens the native file dialog for images and returns the
-	// chosen paths, or none when the user cancels. Nil disables attaching
-	// images by the dialog; dropping and pasting them still work.
+	// chosen paths, or none when the user cancels. A window that is not given
+	// one opens the dialog of the system it is drawn in, and a headless render,
+	// which has no such dialog, says so in the composer instead of taking the
+	// process down. Dropping and pasting images work either way.
 	PickImages func() ([]string, error)
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
@@ -150,7 +152,6 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.loadIntellectDemo()
 		model.prRunner = opts.PRRunner
 		model.pickFolder = opts.PickFolder
-		model.pickImages = opts.PickImages
 		model.pickImages = opts.PickImages
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
@@ -345,6 +346,11 @@ func (m *Model) loadActiveSession() {
 	id := m.shell.Sidebar().SelectedID()
 	m.live.session = id
 	m.resetSessionRun(id)
+	// The picture that was open belongs to the transcript that leaves, and the
+	// images of the composer belong to the conversation they were chosen in:
+	// the row that shows them is built again for the one that is now on screen.
+	m.openedImage.Set("")
+	m.bumpComposerImages()
 	conversation := m.shell.Stage().Conversation()
 	if m.mode != ModeLive {
 		if len(m.demo.Sessions) == 0 {
@@ -498,7 +504,9 @@ func (m *Model) postMessage(sessionID, text string, images [][]byte) {
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
-				m.restoreImages(images)
+				// The images go back to the conversation the message was
+				// written for, even when another one is on screen by now.
+				m.restoreImagesTo(sessionID, images)
 				m.status.Set("Message not sent: " + reason(err))
 				m.refresh()
 				return
