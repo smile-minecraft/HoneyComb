@@ -71,6 +71,13 @@ func (m *Model) refreshWorkspacePresence(ws *workspaceState) {
 				ws.pr.stop()
 			}
 			m.closeTerminalForSession(ws.sessionID)
+			if ws.preview.Source != "" || ws.loading {
+				ws.loading = false
+				ws.prevErr = ws.goneReason
+			}
+			if ws == m.ws {
+				defer m.refresh()
+			}
 		}
 		ws.treeErr = ws.goneReason
 		ws.tree = workspace.Tree{}
@@ -83,6 +90,9 @@ func (m *Model) refreshWorkspacePresence(ws *workspaceState) {
 		return
 	}
 	if ws.gone {
+		if ws.prevErr == ws.goneReason {
+			ws.prevErr = ""
+		}
 		ws.gone, ws.goneReason = false, ""
 		m.showTreeFor(ws, ws.tree, false, nil)
 		if tree, err := scanRoot(ws.root); err == nil {

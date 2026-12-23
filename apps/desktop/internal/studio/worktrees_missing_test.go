@@ -10,6 +10,72 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 )
 
+// TestOpenEditorSaysItsCopyWentAway keeps the editor on screen while the copy
+// folder is deleted: the notice must come without another click.
+func TestOpenEditorSaysItsCopyWentAway(t *testing.T) {
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "copy.txt")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath && tt.HasText("copy.txt") }, "the copy files")
+	click(t, tt, "Editor")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.shell.Deck().Active() == deck.TabEditor && !tt.HasText("Nothing is read from the project folder in its place.")
+	}, "the editor of the copy")
+	if err := os.RemoveAll(copyPath); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Nothing is read from the project folder in its place.")
+	}, "the open editor to say its copy went away")
+}
+
+// TestOpenPreviewSaysItsCopyWentAway does the same with a previewed document,
+// and brings the folder back afterwards.
+func TestOpenPreviewSaysItsCopyWentAway(t *testing.T) {
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "notes.md")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath }, "the copy folder")
+	model.navigatePreview("notes.md")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		preview, prevErr := model.Preview()
+		return preview.Source != "" && prevErr == ""
+	}, "the preview of the copy")
+	if err := os.RemoveAll(copyPath); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	if _, prevErr := model.Preview(); !strings.Contains(prevErr, "no longer exists") {
+		t.Fatalf("preview error = %q, want it to say the copy is gone", prevErr)
+	}
+	if err := os.MkdirAll(copyPath, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	if _, prevErr := model.Preview(); prevErr != "" {
+		t.Fatalf("preview error = %q after the folder came back, want none", prevErr)
+	}
+}
+
 // TestMissingWorkingCopyExplainsItselfEverywhere deletes the copy folder from
 // outside, then checks files, diff, terminal and pull requests all say the copy
 // is gone and never fall back to the project folder.

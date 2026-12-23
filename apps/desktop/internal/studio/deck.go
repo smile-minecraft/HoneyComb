@@ -95,6 +95,9 @@ type deckKey struct {
 	// the key so a zoom or font change remakes them instead of the pane
 	// reading the settings in its own body.
 	font editor.Font
+	// gone is why the folder the editor shows cannot be read any more: the
+	// pane says so instead of keeping the text of a folder that is not there.
+	gone string
 }
 
 // inlinePreviewKey is what remakes the inline preview of the files pane: the
@@ -164,6 +167,7 @@ func (m *Model) deckContentKey() deckKey {
 		key.layout = shell.Deck().Editor().DiffLayout()
 		key.diffPath = m.files.diffPath
 		key.textGen = m.files.gen
+		key.gone = m.worktreeMissingReason()
 	}
 	return key
 }

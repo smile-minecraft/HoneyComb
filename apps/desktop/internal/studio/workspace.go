@@ -530,6 +530,10 @@ func (m *Model) applyPreviewFor(ws *workspaceState, preview workspace.Preview, e
 	}
 	ws.loading = false
 	ws.prevGen++
+	if ws.gone {
+		// The folder went away while the document was being read.
+		err = errors.New(ws.goneReason)
+	}
 	if err != nil {
 		ws.prevErr = err.Error()
 	} else {

@@ -123,6 +123,26 @@ func TestDirectCopyRemovalShowsItsNotice(t *testing.T) {
 	}
 }
 
+// TestDeletingTheSelectedSessionStillSaysWhatWentWithIt deletes the session on
+// screen: leaving it must not take the notice about its copy away.
+func TestDeletingTheSelectedSessionStillSaysWhatWentWithIt(t *testing.T) {
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "copy.txt")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath }, "the copy folder")
+	model.deleteSession("sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, kept := model.sessionByID("sess-a")
+		return !kept && model.Root() == root && strings.Contains(model.status.Peek(), copyPath)
+	}, "the status line to name the copy that went with the selected session")
+}
+
 // TestDeleteFailureAfterTheQuestionClosedReachesTheStatusLine closes the
 // question while the delete is running, then has the daemon fail: the failure
 // must still be said somewhere.

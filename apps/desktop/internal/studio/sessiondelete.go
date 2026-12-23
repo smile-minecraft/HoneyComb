@@ -306,6 +306,7 @@ func (m *Model) finishSessionDelete(id string, session sidebar.Session, result d
 	m.dropSessionWorkspace(id)
 	st := &m.worktreeDelete
 	asked := st.open != nil && st.open.Peek() && st.sessionID == id
+	notice := ""
 	if asked {
 		st.phase = "outcome"
 		st.busy = false
@@ -315,14 +316,23 @@ func (m *Model) finishSessionDelete(id string, session sidebar.Session, result d
 	} else if result.Worktree != nil || result.Notice != "" {
 		// A copy that went without a question has no dialog to tell the user
 		// what else was removed or kept: the status bar does.
-		m.status.Set(worktreeDeleteOutcome(result, session))
+		notice = worktreeDeleteOutcome(result, session)
 	}
 	if loaded {
 		_ = m.applySnapshot(snap)
 	}
 	if selected {
 		m.act(m.startNewSession)
-	} else {
+	}
+	// Leaving the deleted session clears the status line, so the notice goes
+	// in last. What went wrong while leaving stays beside it.
+	if notice != "" {
+		if failure := m.status.Peek(); selected && failure != "" {
+			notice += " " + failure
+		}
+		m.status.Set(notice)
+	}
+	if !selected {
 		m.refresh()
 	}
 }
