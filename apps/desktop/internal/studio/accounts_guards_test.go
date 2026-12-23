@@ -461,3 +461,46 @@ func TestAnOldAccountListDoesNotUndoANewerRead(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// TestAConfirmedRemovalIsNotCutShortByTheLinkTimeout checks a removal the
+// person confirmed is given the time its own context allows even when the
+// link's dial timeout is much shorter: it finishes on the daemon's answer
+// instead of failing because the link stopped waiting.
+func TestAConfirmedRemovalIsNotCutShortByTheLinkTimeout(t *testing.T) {
+	stub := &accountStub{
+		agents: accountStubAgents(
+			daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+		),
+		dialTimeout: 300 * time.Millisecond,
+	}
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	stub.holdRemove = func(remove daemonlink.AccountRemove) (<-chan struct{}, bool) {
+		if !remove.Confirm {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Remove Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		draft := model.accounts.remove["acc-1"]
+		return draft != nil && draft.checked
+	}, "the conversations of the account show")
+	pressAccount(t, tt, "Confirm removing Work")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal never reached the daemon")
+	}
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		close(release)
+	}()
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText(`Removed the account "Work". Its settings folder stays at /accounts/acc-1.`)
+	}, "the confirmed removal finishes although it outlasts the link timeout")
+}

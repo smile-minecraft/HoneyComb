@@ -90,10 +90,14 @@ func Dial(endpoint app.Endpoint, timeout time.Duration) (*Link, error) {
 	} else {
 		base = "http://" + address
 	}
+	// The timeout bounds dialing and each call that sets no deadline of its
+	// own (see roundTrip). A call that brings its own deadline, such as a
+	// removal that waits on what still runs in the account, is given the time
+	// it asked for instead of being cut short here.
 	return &Link{
 		endpoint: endpoint,
 		base:     base,
-		http:     &http.Client{Transport: transport, Timeout: timeout},
+		http:     &http.Client{Transport: transport},
 		stream:   &http.Client{Transport: transport},
 		timeout:  timeout,
 	}, nil
@@ -142,6 +146,11 @@ func (l *Link) Call(ctx context.Context, method string, params any, out any) err
 func (l *Link) roundTrip(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, l.timeout)
+		defer cancel()
 	}
 	request := map[string]any{"jsonrpc": "2.0", "id": l.nextID.Add(1), "method": method}
 	if params != nil {
