@@ -712,6 +712,8 @@ func checkReadOnlyCommand(program string, args []string) error {
 		return checkReadOnlyGo(args)
 	case "cargo":
 		return checkReadOnlyCargo(args)
+	case "blood":
+		return checkReadOnlyBlood(args)
 	case "npm", "pnpm", "yarn", "bun":
 		return checkReadOnlyJS(program, args)
 	case "npx", "bunx":
@@ -1019,6 +1021,37 @@ func checkReadOnlyCargo(args []string) error {
 		return readOnlySubcommandError("cargo fmt without --check")
 	default:
 		return readOnlySubcommandError("cargo " + sub)
+	}
+}
+
+// checkReadOnlyBlood covers what a Blood project is verified with: its type
+// check, its tests and a format check. Installing, updating, publishing and
+// every other subcommand write or run what the worktree should not. A bare
+// blood fmt rewrites files, so only blood fmt --check is read-only here, as
+// cargo fmt is.
+func checkReadOnlyBlood(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	sub := args[0]
+	if sub == "--version" || sub == "-V" || sub == "--help" || sub == "-h" {
+		return nil
+	}
+	if strings.HasPrefix(sub, "-") {
+		return readOnlySubcommandError("blood " + sub)
+	}
+	switch sub {
+	case "check", "test":
+		return nil
+	case "fmt":
+		for _, arg := range args[1:] {
+			if arg == "--check" {
+				return nil
+			}
+		}
+		return readOnlySubcommandError("blood fmt without --check")
+	default:
+		return readOnlySubcommandError("blood " + sub)
 	}
 }
 

@@ -348,6 +348,7 @@ func TestCheckCommandReadOnly(t *testing.T) {
 			"git *", "go *", "cargo *", "npm *", "pnpm *", "yarn *", "bun *",
 			"bunx *", "npx *", "rm *", "touch *", "sed *", "chmod *", "mv *",
 			"cp *", "tee *", "mv *", "rg *", "sleep *", "sh *", "gh *",
+			"blood *",
 		},
 	}
 
@@ -380,6 +381,12 @@ func TestCheckCommandReadOnly(t *testing.T) {
 		{"cargo", "test"},
 		{"cargo", "clippy", "--all-targets"},
 		{"cargo", "fmt", "--check"},
+		{"blood", "check"},
+		{"blood", "check", "./src/main.blood"},
+		{"blood", "test"},
+		{"blood", "test", "./tests"},
+		{"blood", "fmt", "--check"},
+		{"blood", "--version"},
 		{"npm", "test"},
 		{"npm", "run", "lint"},
 		{"npm", "run", "test:unit"},
@@ -440,6 +447,13 @@ func TestCheckCommandReadOnly(t *testing.T) {
 		{"cargo fmt write", []string{"cargo", "fmt"}, ErrReadOnly},
 		{"cargo add", []string{"cargo", "add", "serde"}, ErrReadOnly},
 		{"cargo run", []string{"cargo", "run"}, ErrReadOnly},
+		{"blood install", []string{"blood", "install"}, ErrReadOnly},
+		{"blood update", []string{"blood", "update"}, ErrReadOnly},
+		{"blood publish", []string{"blood", "publish"}, ErrReadOnly},
+		{"blood build", []string{"blood", "build"}, ErrReadOnly},
+		{"blood run", []string{"blood", "run", "main.blood"}, ErrReadOnly},
+		{"blood fmt write", []string{"blood", "fmt"}, ErrReadOnly},
+		{"blood leading flag", []string{"blood", "-x"}, ErrReadOnly},
 		{"npm install", []string{"npm", "install"}, ErrReadOnly},
 		{"npm run build", []string{"npm", "run", "build"}, ErrReadOnly},
 		{"bun install", []string{"bun", "install"}, ErrReadOnly},
@@ -514,5 +528,46 @@ func TestPolicyValidate(t *testing.T) {
 				t.Fatalf("Validate() unexpected error: %v", err)
 			}
 		})
+	}
+}
+
+// TestCheckCommandBloodPresets checks that allowing Blood's verification
+// presets runs them, and runs nothing else Blood does: not installing,
+// updating or publishing the compiler, and not a subcommand that builds or
+// runs the code in the worktree.
+func TestCheckCommandBloodPresets(t *testing.T) {
+	policy := Policy{
+		Role:           RoleWorker,
+		WorktreeRoot:   t.TempDir(),
+		ScopePaths:     []string{"**"},
+		AllowedPresets: []string{"blood check", "blood test", "blood fmt"},
+	}
+
+	allowed := [][]string{
+		{"blood", "check"},
+		{"blood", "check", "./src"},
+		{"blood", "test"},
+		{"blood", "test", "./tests"},
+		{"blood", "fmt"},
+	}
+	for _, args := range allowed {
+		if err := policy.CheckCommand(args); err != nil {
+			t.Errorf("CheckCommand(%q) unexpected error: %v", args, err)
+		}
+	}
+
+	denied := [][]string{
+		{"blood", "install"},
+		{"blood", "update"},
+		{"blood", "publish"},
+		{"blood", "build"},
+		{"blood", "run", "main.blood"},
+		{"blood", "doctor"},
+	}
+	for _, args := range denied {
+		err := policy.CheckCommand(args)
+		if !errors.Is(err, ErrCommandNotAllowed) {
+			t.Errorf("CheckCommand(%q) error = %v, want %v", args, err, ErrCommandNotAllowed)
+		}
 	}
 }
