@@ -1,7 +1,0 @@
-./config.go
-./doc.go
-./firewall.go
-./pool.go
-./skills.go
-./ui_tools.go
-./virtual_mcp.go

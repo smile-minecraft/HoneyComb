@@ -1,9 +1,0 @@
-./action.go
-./decision.go
-./props.go
-./store.go
-./acceptance_test.go
-./action_test.go
-./decision_test.go
-./fixtures_test.go
-./store_test.go

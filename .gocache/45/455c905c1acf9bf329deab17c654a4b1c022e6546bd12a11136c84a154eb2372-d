@@ -1,5 +1,0 @@
-./manager.go
-./osc.go
-./pty_windows.go
-./osc_test.go
-./pty_windows_test.go

@@ -1,7 +1,0 @@
-./auth.go
-./device_store.go
-./identity.go
-./listen.go
-./probe_windows.go
-./readmodels.go
-./server.go

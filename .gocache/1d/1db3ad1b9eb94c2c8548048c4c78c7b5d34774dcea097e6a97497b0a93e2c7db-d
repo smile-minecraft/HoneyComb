@@ -1,9 +1,0 @@
-./contracts.go
-./main.go
-./mcp.go
-./migrate.go
-./score.go
-./search.go
-./status.go
-./contracts_test.go
-./main_test.go

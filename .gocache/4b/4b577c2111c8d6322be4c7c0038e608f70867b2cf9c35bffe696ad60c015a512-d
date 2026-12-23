@@ -1,6 +1,0 @@
-./pluginui.go
-./props.go
-./render.go
-./view.go
-./render_test.go
-./view_test.go

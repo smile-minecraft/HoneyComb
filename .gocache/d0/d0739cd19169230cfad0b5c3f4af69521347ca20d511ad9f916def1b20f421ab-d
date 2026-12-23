@@ -1,8 +1,0 @@
-./events.go
-./migrations.go
-./registry.go
-./store.go
-./events_test.go
-./migrations_test.go
-./registry_test.go
-./store_test.go

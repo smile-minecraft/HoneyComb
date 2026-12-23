@@ -1,8 +1,0 @@
-./convert.go
-./genui.go
-./integrations.go
-./link.go
-./registry.go
-./sessionrun.go
-./snapshot.go
-./types.go

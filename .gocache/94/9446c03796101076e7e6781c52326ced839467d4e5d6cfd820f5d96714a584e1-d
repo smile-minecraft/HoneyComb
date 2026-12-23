@@ -1,8 +1,0 @@
-./colors.go
-./jsonc.go
-./parser.go
-./presets.go
-./presets_extra.go
-./registry.go
-./scanner.go
-./types.go

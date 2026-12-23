@@ -1,9 +1,0 @@
-./doc.go
-./manager.go
-./probe.go
-./question.go
-./session.go
-./types.go
-./manager_test.go
-./options_test.go
-./question_test.go

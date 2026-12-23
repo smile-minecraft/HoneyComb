@@ -1,5 +1,0 @@
-./handlers.go
-./schema.go
-./server.go
-./tools.go
-./server_test.go

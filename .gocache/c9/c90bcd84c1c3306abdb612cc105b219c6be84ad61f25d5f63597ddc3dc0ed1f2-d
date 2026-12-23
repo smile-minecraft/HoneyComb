@@ -1,9 +1,0 @@
-./compile.go
-./frames.go
-./metal.go
-./offscreen.go
-./pipelines.go
-./precompile.go
-./present.go
-./shaderlib.go
-./video.go
