@@ -44,6 +44,10 @@ const (
 	MethodAgentOptions = "agent.options"
 	// MethodSessionDelete removes one session after stopping its agent.
 	MethodSessionDelete = "session.delete"
+	// MethodSessionWorktreeCheck says whether a project can give a session a
+	// working copy of its own, or what deleting a session would do to the copy
+	// it already owns.
+	MethodSessionWorktreeCheck = "session.worktree.check"
 	// MethodSessionState returns what the agent of a session is doing.
 	MethodSessionState = "session.state"
 	// MethodSessionCancel stops the running turn of a session.
@@ -70,6 +74,18 @@ const (
 	MethodPTYStart = "pty.start"
 	// MethodPTYClose closes a pseudo-terminal.
 	MethodPTYClose = "pty.close"
+	// MethodAccountList returns the coding agents with the accounts added to
+	// them.
+	MethodAccountList = "account.list"
+	// MethodAccountAdd adds an account: a name for a settings folder of an agent.
+	MethodAccountAdd = "account.add"
+	// MethodAccountRename renames one added account.
+	MethodAccountRename = "account.rename"
+	// MethodAccountRemove removes one added account, or reports the
+	// conversations that still use it.
+	MethodAccountRemove = "account.remove"
+	// MethodAccountLogin returns the sign-in command of one account.
+	MethodAccountLogin = "account.login"
 	// MethodACPList returns every ACP agent the daemon can drive.
 	MethodACPList = "acp.list"
 	// MethodACPRegistrySearch searches the ACP agent registry.
@@ -123,12 +139,59 @@ type Session struct {
 	Running   bool   `json:"running"`
 	// Agent is the coding agent of the session, empty until its first turn.
 	Agent string `json:"agent,omitempty"`
+	// Account is the added account the session runs in. Empty is the default
+	// account: the sign-in this computer already has.
+	Account string `json:"account,omitempty"`
 	// Options are the values the user picked for the options of the agent, by
 	// option id.
 	Options      map[string]string `json:"options,omitempty"`
 	MessageCount int               `json:"messageCount"`
 	CreatedAt    time.Time         `json:"createdAt"`
 	UpdatedAt    time.Time         `json:"updatedAt"`
+	// Worktree is the working copy the session owns, when it was opened with
+	// one. Such a session works on a branch of its own, so two conversations of
+	// one project never edit the same files.
+	Worktree *SessionWorktree `json:"worktree,omitempty"`
+}
+
+// SessionWorktree is the working copy of one session: a worktree of its project
+// on a branch of its own.
+type SessionWorktree struct {
+	// Path is the folder the agent works in.
+	Path string `json:"path,omitempty"`
+	// Root is the root of the repository the copy is.
+	Root string `json:"root,omitempty"`
+	// Branch is the branch checked out in the copy.
+	Branch string `json:"branch,omitempty"`
+	// BaseCommit is the commit the copy started from.
+	BaseCommit string `json:"baseCommit,omitempty"`
+	// Notice is one sentence about how the copy was made, such as uncommitted
+	// changes of the project folder that stayed there.
+	Notice string `json:"notice,omitempty"`
+}
+
+// WithoutPaths is the working copy without the folders it lives in: an answer
+// or an event that reaches a paired device names no folder of this computer,
+// while it still says that the session has a copy, on which branch and from
+// which commit. A client on the local socket learns the folders from
+// session.list.
+func (w *SessionWorktree) WithoutPaths() *SessionWorktree {
+	if w == nil {
+		return nil
+	}
+	short := *w
+	short.Path, short.Root = "", ""
+	return &short
+}
+
+// WithoutWorktreePaths is the session as an answer or an event that reaches a
+// paired device shows it: the copy is still named, its folders are not.
+func (s Session) WithoutWorktreePaths() Session {
+	if s.Worktree == nil {
+		return s
+	}
+	s.Worktree = s.Worktree.WithoutPaths()
+	return s
 }
 
 // SessionCreate is the payload of session.create.
@@ -140,8 +203,17 @@ type SessionCreate struct {
 	Running   bool   `json:"running,omitempty"`
 	// Agent is the coding agent the session uses. Empty selects the default.
 	Agent string `json:"agent,omitempty"`
+	// Account is the added account of that agent the session runs in. Empty
+	// selects the default account. The account is fixed once the session exists.
+	Account string `json:"account,omitempty"`
 	// Options are values for the options agent.options lists, by option id.
 	Options map[string]string `json:"options,omitempty"`
+	// Worktree asks for a working copy of the project for this session, so the
+	// conversation never edits the files of the project folder itself.
+	Worktree bool `json:"worktree,omitempty"`
+	// BaseRef is the branch, tag or commit the working copy starts from. Empty
+	// starts from HEAD.
+	BaseRef string `json:"baseRef,omitempty"`
 }
 
 // SessionConfigure is the payload of session.configure. An option it leaves out
@@ -184,6 +256,9 @@ type AgentOptionsParams struct {
 	Agent     string            `json:"agent"`
 	ProjectID string            `json:"projectId"`
 	Options   map[string]string `json:"options,omitempty"`
+	// Account is the added account of the agent to ask through. Empty asks about
+	// the default account. Two accounts of one agent may offer different models.
+	Account string `json:"account,omitempty"`
 	// Fresh asks the agent again instead of answering from memory.
 	Fresh bool `json:"fresh,omitempty"`
 }
@@ -248,10 +323,130 @@ type SessionRename struct {
 	Title     string `json:"title"`
 }
 
+// What happens to the working copy of a session that is deleted.
+const (
+	// SessionWorktreeKeep deletes the session and keeps its working copy, with
+	// the folder and the branch of the copy still there.
+	SessionWorktreeKeep = "keep"
+	// SessionWorktreeDiscard deletes the working copy together with the
+	// session, even when the copy holds work no commit and no remote branch
+	// holds.
+	SessionWorktreeDiscard = "discard"
+	// SessionWorktreeConfirmNeeded is the confirmation a SessionDeleteResult
+	// asks for: the copy of the session holds work that deleting it would lose,
+	// so neither the session nor the copy was deleted.
+	SessionWorktreeConfirmNeeded = "worktree"
+)
+
+// What a SessionDeleteResult did to the working copy of a session.
+const (
+	// SessionWorktreeRemoved means the copy and its branch are gone.
+	SessionWorktreeRemoved = "removed"
+	// SessionWorktreeKept means the copy is still there, folder and branch.
+	SessionWorktreeKept = "kept"
+	// SessionWorktreeGone means the folder of the copy was already missing.
+	SessionWorktreeGone = "gone"
+)
+
+// SessionDeleteRequest is the payload of session.delete.
+type SessionDeleteRequest struct {
+	SessionID string `json:"sessionId"`
+	// Worktree answers what happens to the working copy when it holds work that
+	// deleting it would lose: SessionWorktreeKeep keeps the copy and deletes the
+	// session, SessionWorktreeDiscard deletes both. Empty asks first instead of
+	// losing work.
+	Worktree string `json:"worktree,omitempty"`
+}
+
+// SessionWorktreeOutcome says what happened to the working copy of a session.
+type SessionWorktreeOutcome struct {
+	// Action is SessionWorktreeRemoved, SessionWorktreeKept or
+	// SessionWorktreeGone.
+	Action string `json:"action"`
+	// Path is the folder the copy lives in.
+	Path string `json:"path,omitempty"`
+	// Branch is the branch of the copy.
+	Branch string `json:"branch,omitempty"`
+	// Reason is one sentence why the copy was deleted or kept.
+	Reason string `json:"reason,omitempty"`
+	// Notice is one sentence about what the deletion left in the project
+	// folder, such as a branch the copy left behind.
+	Notice string `json:"notice,omitempty"`
+}
+
 // SessionDeleteResult acknowledges session.delete.
 type SessionDeleteResult struct {
 	OK bool   `json:"ok"`
 	ID string `json:"id"`
+	// Worktree says what happened to the working copy of the session. Absent
+	// when the session never owned one.
+	Worktree *SessionWorktreeOutcome `json:"worktree,omitempty"`
+	// Confirmation names what the caller has to confirm: when it is
+	// SessionWorktreeConfirmNeeded, neither the session nor its working copy was
+	// deleted, and the call has to be repeated with SessionWorktreeKeep or
+	// SessionWorktreeDiscard.
+	Confirmation string `json:"confirmation,omitempty"`
+	// Notice is one sentence about the result, for the user.
+	Notice string `json:"notice,omitempty"`
+}
+
+// SessionWorktreeCheck is the payload of session.worktree.check. ProjectID asks
+// whether a project can give a new session a working copy; SessionID asks what
+// deleting a session would do to the copy it owns. One call may ask both.
+type SessionWorktreeCheck struct {
+	ProjectID string `json:"projectId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// SessionWorktreeReport answers session.worktree.check.
+type SessionWorktreeReport struct {
+	Project *SessionWorktreeCheckProject `json:"project,omitempty"`
+	Session *SessionWorktreeCheckSession `json:"session,omitempty"`
+}
+
+// SessionWorktreeCheckProject says whether a project can give a session a
+// working copy of its own.
+type SessionWorktreeCheckProject struct {
+	// CanCreate reports that session.create with worktree would succeed.
+	CanCreate bool `json:"canCreate"`
+	// Reason is one sentence why not, when CanCreate is false: git missing, no
+	// repository, a bare repository or no commit yet.
+	Reason string `json:"reason,omitempty"`
+	// Root is the root of the repository the project folder belongs to.
+	Root string `json:"root,omitempty"`
+	// Relative is the project folder inside Root, so the copy of a project in a
+	// subdirectory starts in the matching subdirectory.
+	Relative string `json:"relative,omitempty"`
+}
+
+// SessionWorktreeCheckSession says what deleting a session would do to the
+// working copy it owns.
+type SessionWorktreeCheckSession struct {
+	SessionID string `json:"sessionId"`
+	// Exists reports that the copy is still on disk.
+	Exists     bool   `json:"exists"`
+	Path       string `json:"path,omitempty"`
+	Root       string `json:"root,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	BaseCommit string `json:"baseCommit,omitempty"`
+	// Uncommitted, Untracked and Unpushed report work of the copy that no commit
+	// of the repository and no remote branch holds.
+	Uncommitted bool `json:"uncommitted,omitempty"`
+	Untracked   bool `json:"untracked,omitempty"`
+	Unpushed    bool `json:"unpushed,omitempty"`
+	// Ignored reports ignored files of the copy - a .env, for one - that
+	// deleting it would take with it. Ignored folders such as node_modules are
+	// not counted here: they are named in the Reason only.
+	Ignored bool `json:"ignored,omitempty"`
+	// Removable reports that the copy holds nothing that deleting it would lose,
+	// so session.delete removes it without asking.
+	Removable bool `json:"removable"`
+	// NeedsConfirmation reports that session.delete keeps the copy and the
+	// session until it is called with SessionWorktreeKeep or
+	// SessionWorktreeDiscard.
+	NeedsConfirmation bool `json:"needsConfirmation"`
+	// Reason is one sentence about the copy, for the user.
+	Reason string `json:"reason,omitempty"`
 }
 
 // BotInfo is one domain bot of bot.list.
@@ -315,12 +510,19 @@ type PluginContributions struct {
 
 // PTYStart is the payload of pty.start.
 type PTYStart struct {
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	Dir     string            `json:"dir,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Cols    uint16            `json:"cols,omitempty"`
-	Rows    uint16            `json:"rows,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	// SessionID opens the terminal in the working copy the session owns, or in
+	// the project folder of a session without one. It and Dir are exclusive.
+	SessionID string            `json:"sessionId,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cols      uint16            `json:"cols,omitempty"`
+	Rows      uint16            `json:"rows,omitempty"`
+	// AccountID asks for the sign-in of an added account instead of a command:
+	// the command, the folder and the environment then come from the daemon, and
+	// Env may not name a variable of that account.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // PTYSession is the answer of pty.start.
@@ -329,6 +531,121 @@ type PTYSession struct {
 	Path string `json:"path"`
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+}
+
+// Account is one added account of a coding agent: a name for a settings folder
+// of that agent. HoneyComb keeps the folder, the agent keeps everything inside
+// it; no credential of an account ever passes through HoneyComb.
+type Account struct {
+	// ID is a random identifier the daemon minted. It is never user input and it
+	// names the settings folder of the account.
+	ID string `json:"id"`
+	// Agent is the provider id of the coding agent the account belongs to.
+	Agent string `json:"agent"`
+	// Name is what the user calls the account.
+	Name string `json:"name"`
+	// CreatedAt is when the account was added.
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AccountAgent is one coding agent of account.list: whether it keeps two
+// sign-ins apart, and the accounts that were added for it.
+type AccountAgent struct {
+	// ID is the provider id of the agent.
+	ID string `json:"id"`
+	// DisplayName is the human readable name of the agent.
+	DisplayName string `json:"displayName"`
+	// Supported reports that the agent documents a variable pointing it at its
+	// settings folder, which is what keeps two accounts apart.
+	Supported bool `json:"supported"`
+	// ConfigEnv is that variable. Empty when the agent offers no accounts.
+	ConfigEnv string `json:"configEnv,omitempty"`
+	// LoginHint says what the person does inside the sign-in terminal.
+	LoginHint string `json:"loginHint,omitempty"`
+	// Docs is where the agent documents that variable, so a shell can show where
+	// the promise comes from.
+	Docs string `json:"docs,omitempty"`
+	// Reason says why an agent offers no accounts.
+	Reason string `json:"reason,omitempty"`
+	// DefaultAccount is the sign-in this computer already has. Its id is empty,
+	// it adds no variable at all, and it can not be renamed or removed.
+	DefaultAccount Account `json:"defaultAccount"`
+	// Accounts are the accounts the user added for this agent.
+	Accounts []Account `json:"accounts"`
+}
+
+// AccountList is the answer of account.list: one entry per coding agent.
+type AccountList struct {
+	Agents []AccountAgent `json:"agents"`
+}
+
+// AccountAdd is the payload of account.add.
+type AccountAdd struct {
+	// Agent is the provider id the account belongs to.
+	Agent string `json:"agent"`
+	// Name is what the user calls the account.
+	Name string `json:"name"`
+}
+
+// AccountRename is the payload of account.rename.
+type AccountRename struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AccountRemove is the payload of account.remove. A call without Confirm removes
+// nothing and deletes nothing: it only reports the conversations that still use
+// the account and where its settings folder is. A call with Confirm removes the
+// account, stops what runs in it, and DeleteFolder also removes its settings
+// folder.
+type AccountRemove struct {
+	ID           string `json:"id"`
+	Confirm      bool   `json:"confirm,omitempty"`
+	DeleteFolder bool   `json:"deleteFolder,omitempty"`
+}
+
+// AccountSession is one conversation that still names an account.
+type AccountSession struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Running bool   `json:"running,omitempty"`
+}
+
+// AccountRemoveResult is the answer of account.remove.
+type AccountRemoveResult struct {
+	// Removed reports that the account is gone. A call without Confirm removes
+	// nothing at all, whether conversations use the account or not.
+	Removed bool   `json:"removed"`
+	ID      string `json:"id"`
+	// Sessions are the conversations that still name the account.
+	Sessions []AccountSession `json:"sessions,omitempty"`
+	// Folder is the settings folder of the account. It stays on disk unless the
+	// caller asked for DeleteFolder, and it is where a folder that could not be
+	// deleted still is.
+	Folder string `json:"folder"`
+	// FolderRemoved reports that the folder was deleted with the account.
+	FolderRemoved bool `json:"folderRemoved,omitempty"`
+	// FolderError says why the folder is still at Folder. The account is removed
+	// either way.
+	FolderError string `json:"folderError,omitempty"`
+}
+
+// AccountLogin is the answer of account.login: the sign-in of one account, as
+// the daemon starts it. A shell shows Command, Args and Hint and then asks
+// pty.start for a terminal with AccountID, so the environment of the sign-in
+// stays with the daemon.
+type AccountLogin struct {
+	AccountID   string `json:"accountId"`
+	AccountName string `json:"accountName"`
+	Agent       string `json:"agent"`
+	// Command is the executable of the agent that signs in.
+	Command string `json:"command"`
+	// Args are its arguments.
+	Args []string `json:"args,omitempty"`
+	// Folder is the settings folder the daemon points the agent at.
+	Folder string `json:"folder"`
+	// Hint tells the person what to do inside the program.
+	Hint string `json:"hint"`
 }
 
 // ACP agent sources reported by ACPAgentInfo.Source.
@@ -770,13 +1087,36 @@ func (b *rpcBase) AgentOptions(ctx context.Context, params AgentOptionsParams) (
 	return out, b.callInto(ctx, MethodAgentOptions, params, &out)
 }
 
-// DeleteSession removes one session after stopping its agent.
+// DeleteSession removes one session after stopping its agent. A session that
+// owns a working copy holding unsaved work is kept, and the answer asks for the
+// decision DeleteSessionWith carries.
 func (b *rpcBase) DeleteSession(ctx context.Context, sessionID string) (SessionDeleteResult, error) {
-	if strings.TrimSpace(sessionID) == "" {
+	return b.DeleteSessionWith(ctx, SessionDeleteRequest{SessionID: sessionID})
+}
+
+// DeleteSessionWith removes one session and says what happens to the working
+// copy it owns.
+func (b *rpcBase) DeleteSessionWith(ctx context.Context, request SessionDeleteRequest) (SessionDeleteResult, error) {
+	if strings.TrimSpace(request.SessionID) == "" {
 		return SessionDeleteResult{}, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
 	}
+	switch request.Worktree {
+	case "", SessionWorktreeKeep, SessionWorktreeDiscard:
+	default:
+		return SessionDeleteResult{}, fmt.Errorf("%w: worktree %q is unknown", ErrInvalidConfig, request.Worktree)
+	}
 	var out SessionDeleteResult
-	return out, b.callInto(ctx, MethodSessionDelete, map[string]string{"sessionId": sessionID}, &out)
+	return out, b.callInto(ctx, MethodSessionDelete, request, &out)
+}
+
+// CheckSessionWorktree says whether a project can give a new session a working
+// copy, or what deleting a session would do to the copy it owns.
+func (b *rpcBase) CheckSessionWorktree(ctx context.Context, params SessionWorktreeCheck) (SessionWorktreeReport, error) {
+	if strings.TrimSpace(params.ProjectID) == "" && strings.TrimSpace(params.SessionID) == "" {
+		return SessionWorktreeReport{}, fmt.Errorf("%w: project id or session id is required", ErrInvalidConfig)
+	}
+	var out SessionWorktreeReport
+	return out, b.callInto(ctx, MethodSessionWorktreeCheck, params, &out)
 }
 
 // Bots returns the domain bots.
@@ -801,6 +1141,58 @@ func (b *rpcBase) PluginContributionList(ctx context.Context) ([]PluginContribut
 func (b *rpcBase) StartPTY(ctx context.Context, start PTYStart) (PTYSession, error) {
 	var out PTYSession
 	return out, b.callInto(ctx, MethodPTYStart, start, &out)
+}
+
+// Accounts returns the coding agents with the accounts added to them, and
+// whether an agent can keep two of its sign-ins apart at all.
+func (b *rpcBase) Accounts(ctx context.Context) (AccountList, error) {
+	var out AccountList
+	return out, b.callInto(ctx, MethodAccountList, nil, &out)
+}
+
+// AddAccount adds one account for a coding agent.
+func (b *rpcBase) AddAccount(ctx context.Context, add AccountAdd) (Account, error) {
+	if strings.TrimSpace(add.Agent) == "" {
+		return Account{}, fmt.Errorf("%w: agent id is required", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(add.Name) == "" {
+		return Account{}, fmt.Errorf("%w: account name is required", ErrInvalidConfig)
+	}
+	var out Account
+	return out, b.callInto(ctx, MethodAccountAdd, add, &out)
+}
+
+// RenameAccount renames one added account.
+func (b *rpcBase) RenameAccount(ctx context.Context, rename AccountRename) (Account, error) {
+	if strings.TrimSpace(rename.ID) == "" {
+		return Account{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(rename.Name) == "" {
+		return Account{}, fmt.Errorf("%w: account name is required", ErrInvalidConfig)
+	}
+	var out Account
+	return out, b.callInto(ctx, MethodAccountRename, rename, &out)
+}
+
+// RemoveAccount removes one added account. A call without Confirm only answers
+// the conversations that still use it and where its settings folder is; a call
+// with Confirm removes the account, stops what runs in it, and DeleteFolder also
+// removes its settings folder.
+func (b *rpcBase) RemoveAccount(ctx context.Context, remove AccountRemove) (AccountRemoveResult, error) {
+	if strings.TrimSpace(remove.ID) == "" {
+		return AccountRemoveResult{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	var out AccountRemoveResult
+	return out, b.callInto(ctx, MethodAccountRemove, remove, &out)
+}
+
+// AccountLogin returns the sign-in command of one account.
+func (b *rpcBase) AccountLogin(ctx context.Context, accountID string) (AccountLogin, error) {
+	if strings.TrimSpace(accountID) == "" {
+		return AccountLogin{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	var out AccountLogin
+	return out, b.callInto(ctx, MethodAccountLogin, map[string]string{"accountId": accountID}, &out)
 }
 
 // callInto sends one call and decodes its result into out.

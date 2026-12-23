@@ -73,7 +73,7 @@ func newACPState(custom []acp.CustomAgentSpec) (*acpState, error) {
 func (d *Daemon) acpClientOptions() []acp.Option {
 	return []acp.Option{
 		acp.WithTempRoot(d.ACPIsolationTempDir()),
-		acp.WithProcessEnv(d.workbeeProcessEnv),
+		acp.WithProcessEnv(d.agentProcessEnv),
 	}
 }
 

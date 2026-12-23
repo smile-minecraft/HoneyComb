@@ -26,6 +26,13 @@ var (
 	ErrDangerousCommand     = errors.New("sandbox: dangerous command denied")
 	ErrInvalidPolicy        = errors.New("sandbox: invalid policy")
 	ErrIsolationUnavailable = errors.New("sandbox: OS isolation is unavailable")
+	// ErrToolCacheUnsafe reports a toolchain cache directory that was replaced,
+	// linked or pre-populated by something this runner did not create.
+	ErrToolCacheUnsafe = errors.New("sandbox: toolchain cache directory is unsafe")
+	// ErrLocalIPCUnsupported reports that local IPC access was requested on a
+	// platform whose sandbox cannot scope loopback sockets, unix sockets and
+	// PTYs to the policy's writable directories.
+	ErrLocalIPCUnsupported = errors.New("sandbox: local IPC access is supported only by the macOS seatbelt sandbox")
 )
 
 // Role selects the capability level of a sandboxed agent. A reviewer is always read-only.
@@ -54,6 +61,15 @@ type Policy struct {
 	DefaultTimeout  time.Duration
 	MaxMemoryBytes  int64
 	AllowUnisolated bool
+	// ToolCacheRoot is the per-project parent of toolchain caches (Go, npm,
+	// pip, cargo and similar). Empty keeps the host environment's caches.
+	ToolCacheRoot string
+	// LocalIPC allows loopback TCP/UDP, unix sockets in writable directories
+	// and PTYs on macOS seatbelt. It is off by default and can only be set by
+	// a workbee CLI flag or a trusted RunSpec, never by tool arguments or
+	// repository files. Linux and Windows reject it with
+	// ErrLocalIPCUnsupported.
+	LocalIPC bool
 }
 
 // IsReadOnly reports whether the policy denies writes. Reviewers are always read-only.
@@ -98,6 +114,29 @@ func (p Policy) Validate() error {
 	}
 	if strings.ContainsAny(p.SpillDir, "\x00\r\n") {
 		return fmt.Errorf("%w: spill directory contains control characters", ErrInvalidPolicy)
+	}
+	if strings.ContainsAny(p.ToolCacheRoot, "\x00\r\n") {
+		return fmt.Errorf("%w: tool cache root contains control characters", ErrInvalidPolicy)
+	}
+	if trimmed := strings.TrimSpace(p.ToolCacheRoot); trimmed != "" {
+		cleaned := filepath.Clean(trimmed)
+		if cleaned == string(filepath.Separator) || cleaned == filepath.VolumeName(cleaned)+string(filepath.Separator) {
+			return fmt.Errorf("%w: tool cache root must not be a filesystem root", ErrInvalidPolicy)
+		}
+	}
+	if err := validateLocalIPC(runtime.GOOS, p.LocalIPC); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateLocalIPC enforces the platform gate of Policy.LocalIPC. Only the
+// macOS seatbelt sandbox can confine loopback sockets, unix sockets and PTYs
+// to the writable directories; Linux Landlock has no equivalent and Windows
+// already refuses to execute without AllowUnisolated.
+func validateLocalIPC(goos string, localIPC bool) error {
+	if localIPC && goos != "darwin" {
+		return fmt.Errorf("%w: platform %s", ErrLocalIPCUnsupported, goos)
 	}
 	return nil
 }

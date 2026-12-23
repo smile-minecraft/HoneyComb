@@ -74,11 +74,18 @@ type Session struct {
 	ID          string
 	Title       string
 	ProjectRoot string
+	// WorkDir is the folder the session works in when that is not the project
+	// folder itself: the working copy of a session that owns one. Empty means
+	// the project folder.
+	WorkDir string
 	// Agent is the provider id the session uses, empty until its first turn.
 	Agent string
 	// ResumeID is the provider's own id of the conversation, empty until the
 	// provider opened one.
 	ResumeID string
+	// Account is the added account the session runs in, empty for the default
+	// account of the agent: the sign-in the person already has.
+	Account string
 	// Options are the values the user picked for the options of the agent, by
 	// option id. An option without one keeps the default of the agent.
 	Options map[string]string

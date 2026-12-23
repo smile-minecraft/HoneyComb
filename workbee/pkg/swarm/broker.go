@@ -511,8 +511,15 @@ func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome
 	}
 	runner, err := b.cfg.RunnerFactory(ctx, spec)
 	if err != nil {
+		if runner != nil {
+			_ = runner.Close()
+		}
 		return nil, fmt.Errorf("swarm: build sandbox runner: %w", err)
 	}
+	if runner == nil {
+		return nil, fmt.Errorf("swarm: build sandbox runner: factory returned nil runner")
+	}
+	defer func() { _ = runner.Close() }()
 	mcpClients, err := b.connectMCP(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -527,6 +534,7 @@ func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome
 	if err != nil {
 		return nil, fmt.Errorf("swarm: start bee session: %w", err)
 	}
+	defer func() { _ = session.Close() }()
 	outcome, err := session.Run(ctx)
 	if err != nil {
 		return outcome, fmt.Errorf("swarm: bee run failed: %w", err)

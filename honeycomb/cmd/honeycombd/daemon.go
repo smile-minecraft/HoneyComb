@@ -31,6 +31,7 @@ import (
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
@@ -161,6 +162,13 @@ type Daemon struct {
 	agents *agentsession.Manager
 	// agentOptions remembers what the agents let the user pick.
 	agentOptions agentOptionsMemory
+	// accounts holds the added accounts of the coding agents: one name, one
+	// settings folder, and no credential of HoneyComb's own.
+	accounts *agentAccounts
+	// accountGate makes removing an account from that list and adding a session
+	// that names it take turns, so a removal sees every session added before it
+	// and an addition sees the account gone once the removal took it.
+	accountGate sync.Mutex
 
 	// genui is the presentation runtime of this boot: its store lives in the
 	// genui/ directory of the data directory, it publishes into the event log and
@@ -231,6 +239,20 @@ type Daemon struct {
 	// in Close, so a second daemon in the same directory is refused before it
 	// opens the settings, the database or the plugin root.
 	lock *dataDirLock
+
+	// worktreeGit makes and deletes the working copies of sessions. A test
+	// replaces it to drive a computer without git.
+	worktreeGit sessionworktree.Git
+
+	// deleting holds the id of every session that is being deleted, so a second
+	// call for it does not run into the first.
+	deleting sync.Map
+
+	// ptyMu guards ptySessions, which remembers the session each terminal of
+	// pty.start belongs to, so deleting a session closes its terminals before
+	// their working copy is removed.
+	ptyMu       sync.Mutex
+	ptySessions map[string]string
 }
 
 // New validates cfg, claims its data directory and builds a daemon that is not
@@ -297,6 +319,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err != nil {
 		return nil, err
 	}
+	accounts, err := openAgentAccounts(normalized.DataDir, normalized.Now)
+	if err != nil {
+		return nil, err
+	}
 	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
 	if err != nil {
 		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
@@ -326,6 +352,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		settings:      settings,
 		secrets:       secrets,
 		sessions:      sessions,
+		accounts:      accounts,
 		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
 		readModels:    gateway.NewReadModelStore(),
@@ -341,6 +368,14 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		stopAsked:     make(chan struct{}),
 		connectors:    newConnectorInstalls(),
 		lock:          lock,
+		// git runs out of process, never through a shell, and every call points
+		// core.hooksPath at a folder that does not exist, so no hook of a project
+		// runs while the daemon works on a copy.
+		worktreeGit: sessionworktree.Git{
+			Binary:  "git",
+			NoHooks: filepath.Join(normalized.DataDir, worktreesDirName, noHooksDirName),
+		},
+		ptySessions: map[string]string{},
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does

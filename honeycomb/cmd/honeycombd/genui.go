@@ -161,7 +161,10 @@ func quoteLogValue(value string) string {
 }
 
 // recordGenUIAudit appends one session action router record to the event log.
+// Every paired device reads that log, and the detail of a failed reply is the
+// error of an agent, which may quote the settings path it was started with.
 func (d *Daemon) recordGenUIAudit(record orchestrator.AuditRecord) {
+	record.Detail = d.maskAccountPath(record.Detail)
 	encoded, err := json.Marshal(record)
 	if err != nil {
 		return

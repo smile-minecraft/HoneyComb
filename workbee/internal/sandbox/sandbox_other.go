@@ -37,6 +37,8 @@ func (fallbackIsolation) terminate(cmd *exec.Cmd) {
 
 func (fallbackIsolation) cleanup() {}
 
+func (fallbackIsolation) enforcesIsolation() bool { return false }
+
 func detectOOM(ps *os.ProcessState) bool {
 	return false
 }

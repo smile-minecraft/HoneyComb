@@ -1,0 +1,454 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+// The working copy of a session is a git worktree of its project inside the
+// data directory:
+//
+//	<DataDir>/worktrees/sessions/<sessionID>
+//
+// The folder "sessions" keeps it apart from the worktrees of work items, which
+// are named after their project and their work id.
+const (
+	// sessionsWorktreeDirName is the folder of the working copies of sessions.
+	sessionsWorktreeDirName = "sessions"
+	// noHooksDirName is the folder every git call points core.hooksPath at. It
+	// does not exist, so no hook of a project runs while honeycombd makes or
+	// deletes a working copy.
+	noHooksDirName = "no-hooks"
+)
+
+// sessionWorktreeRoot is the folder that holds one working copy per session.
+func (d *Daemon) sessionWorktreeRoot() string {
+	return filepath.Join(d.WorktreeRoot(), sessionsWorktreeDirName)
+}
+
+// sessionWorktreeFolder is the folder the working copy of a session lives in.
+// It is what the path of a stored copy is checked against, so a deleted session
+// never takes a folder of somebody else with it.
+func (d *Daemon) sessionWorktreeFolder(sessionID string) string {
+	return filepath.Join(d.sessionWorktreeRoot(), sessionID)
+}
+
+// safeSessionFolder reports whether a session id can name a folder of its own:
+// letters, digits, "-", "_" and ".", nothing that walks up or sideways.
+func safeSessionFolder(id string) bool {
+	if id == "" || id == "." || id == ".." || strings.HasPrefix(id, ".") {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// checkSessionWorktreePath refuses a stored working copy whose folder is not the
+// one this daemon gives a session, and one that leads out of it through a link.
+// The check runs before anything is deleted: a copy this daemon cannot account
+// for is never touched.
+func (d *Daemon) checkSessionWorktreePath(sessionID string, stored *client.SessionWorktree) error {
+	if !safeSessionFolder(sessionID) {
+		return fmt.Errorf("the session id %q cannot name a folder of its own", sessionID)
+	}
+	want := d.sessionWorktreeFolder(sessionID)
+	if !sessionworktree.SamePath(filepath.Clean(stored.Root), want) {
+		return fmt.Errorf("the working copy of %s is recorded as %s, which is not the folder this daemon gives a session", sessionID, stored.Root)
+	}
+	// Every folder from the data directory down to the copy has to be a folder,
+	// so a link cannot make the copy a way out of the data directory. The
+	// folder of the worktrees is looked at too, not only what is below it.
+	current := d.cfg.DataDir
+	for _, part := range []string{worktreesDirName, sessionsWorktreeDirName, sessionID} {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("look at %s: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a link, not a folder of its own", current)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a folder", current)
+		}
+	}
+	return nil
+}
+
+// copyOf is the working copy of the git package, read off the stored session.
+func copyOf(stored *client.SessionWorktree) sessionworktree.Copy {
+	return sessionworktree.Copy{
+		Path: stored.Path, Root: stored.Root, Branch: stored.Branch, BaseCommit: stored.BaseCommit,
+	}
+}
+
+// createSessionInCopy makes a session with a working copy of its own. The copy
+// comes first and the session is added with it in one write, so a session that
+// can be found always knows where it works. A failure takes back only what this
+// call made.
+func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreate) (client.Session, error) {
+	root := d.projectRoot(strings.TrimSpace(in.ProjectID))
+	if root == "" {
+		return client.Session{}, notFound("project %q is not found", in.ProjectID)
+	}
+	session, err := d.sessions.Reserve(in)
+	if err != nil {
+		return client.Session{}, invalidParams("%v", err)
+	}
+	defer d.sessions.Release(session.ID)
+	if !safeSessionFolder(session.ID) {
+		return client.Session{}, invalidParams("the session id %q cannot name a folder of its own", session.ID)
+	}
+	made, err := sessionworktree.Create(ctx, d.worktreeGit, sessionworktree.Request{
+		Project:   root,
+		Folder:    d.sessionWorktreeFolder(session.ID),
+		Title:     session.Title,
+		SessionID: session.ID,
+		BaseRef:   in.BaseRef,
+	})
+	if err != nil {
+		return client.Session{}, refused(err)
+	}
+	session.Worktree = &client.SessionWorktree{
+		Path: made.Path, Root: made.Root, Branch: made.Branch, BaseCommit: made.BaseCommit, Notice: made.Notice,
+	}
+	if err := d.addSessionForAccount(session.Account, func() error { return d.sessions.Add(session) }); err != nil {
+		// A copy without the session that owns it is a folder nobody can find
+		// again, so it goes with the failure. The copy was made by this call
+		// and never worked, so its branch goes with it.
+		back, taken := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, made,
+			sessionworktree.BranchRemoval{Name: made.Branch, Whatever: true})
+		cleanup := taken
+		if back.Notice != "" {
+			cleanup = errors.Join(cleanup, errors.New(back.Notice))
+		}
+		if errors.Is(err, errAccountGoneForSession) {
+			reason := fmt.Errorf("%w; open a new conversation with another account", err)
+			if cleanup != nil {
+				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
+			}
+			return client.Session{}, refused(reason)
+		}
+		if cleanup != nil {
+			return client.Session{}, internalError(errors.Join(err, cleanup))
+		}
+		return client.Session{}, internalError(err)
+	}
+	return session, nil
+}
+
+// sessionCopy is the working copy a session works in, looked at right before an
+// agent or a terminal opens there: a folder that is gone, or that a link took
+// the place of, is refused. That goes for the project folder inside the copy as
+// well as for the copy itself. The error names no folder, because a paired device
+// reads the state of a session too.
+func (d *Daemon) sessionCopy(sessionID string, stored *client.SessionWorktree) (string, error) {
+	path := filepath.Clean(stored.Path)
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		return "", errors.New("the working copy of this session is gone")
+	}
+	if err := errors.Join(d.checkSessionWorktreePath(sessionID, stored), sessionworktree.FolderInside(filepath.Clean(stored.Root), path)); err != nil {
+		return "", errors.New("the working copy of this session is not the folder it was made in")
+	}
+	return path, nil
+}
+
+// handleSessionWorktreeCheck answers session.worktree.check: whether a project
+// can give a new session a working copy, and what deleting a session would do to
+// the copy it owns.
+func (d *Daemon) handleSessionWorktreeCheck(ctx context.Context, params json.RawMessage) (any, error) {
+	var p client.SessionWorktreeCheck
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	projectID, sessionID := strings.TrimSpace(p.ProjectID), strings.TrimSpace(p.SessionID)
+	if projectID == "" && sessionID == "" {
+		return nil, invalidParams("projectId or sessionId is required")
+	}
+	var report client.SessionWorktreeReport
+	if projectID != "" {
+		root := d.projectRoot(projectID)
+		if root == "" {
+			return nil, notFound("project %q is not found", projectID)
+		}
+		support := sessionworktree.InspectProject(ctx, d.worktreeGit, root)
+		report.Project = &client.SessionWorktreeCheckProject{
+			CanCreate: support.OK, Reason: support.Reason, Root: support.Root, Relative: support.Relative,
+		}
+	}
+	if sessionID != "" {
+		record, ok := d.sessions.Find(sessionID)
+		if !ok {
+			return nil, notFound("session %q is not found", sessionID)
+		}
+		state, err := d.sessionWorktreeState(ctx, record)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		report.Session = state
+	}
+	return report, nil
+}
+
+// sessionWorktreeState reports what deleting a session would do to its copy,
+// before the caller deletes anything.
+func (d *Daemon) sessionWorktreeState(ctx context.Context, record sessionRecord) (*client.SessionWorktreeCheckSession, error) {
+	state := &client.SessionWorktreeCheckSession{SessionID: record.Session.ID}
+	stored := record.Session.Worktree
+	if stored == nil {
+		state.Reason = "this session has no working copy of its own"
+		state.Removable = true
+		return state, nil
+	}
+	state.Path, state.Root, state.Branch, state.BaseCommit = stored.Path, stored.Root, stored.Branch, stored.BaseCommit
+	if err := d.checkSessionWorktreePath(record.Session.ID, stored); err != nil {
+		state.Reason = err.Error()
+		state.NeedsConfirmation = true
+		return state, nil
+	}
+	// The folder of the copy has to sit inside the folder the copy belongs to.
+	// A folder that is missing is left to Assess, which knows a copy that went
+	// away from one that was pointed somewhere else.
+	if err := sessionworktree.FolderInside(filepath.Clean(stored.Root), filepath.Clean(stored.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		state.Reason = err.Error()
+		state.NeedsConfirmation = true
+		return state, nil
+	}
+	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
+	if err != nil {
+		return nil, err
+	}
+	state.Exists = !verdict.Gone
+	state.Uncommitted, state.Untracked, state.Unpushed = verdict.Dirty, verdict.Untracked, verdict.Unpushed
+	state.Ignored = verdict.Ignored
+	state.Removable = verdict.Removable && !verdict.Gone
+	state.NeedsConfirmation = !verdict.Removable
+	state.Reason = verdict.Reason
+	return state, nil
+}
+
+// askingAboutACopyNotice is what a caller reads when the answer of session.delete
+// is a question: nothing was deleted, and the call is repeated with the choice
+// of the user.
+const askingAboutACopyNotice = "the session and its working copy were kept; delete it again with worktree \"" +
+	client.SessionWorktreeKeep + "\" to keep the copy or \"" + client.SessionWorktreeDiscard + "\" to delete it"
+
+// askAboutSessionWorktree takes the read-only look that comes before a session
+// is touched. A copy that still holds work needs the answer of the user first,
+// and asking must cost nothing: a delete that ends in a question leaves the
+// session answering, its agent working and its copy as it was.
+func (d *Daemon) askAboutSessionWorktree(ctx context.Context, record sessionRecord, choice string) (client.SessionDeleteResult, bool, error) {
+	stored := record.Session.Worktree
+	if stored == nil || choice != "" {
+		// Without a copy there is nothing to ask about, and a caller that has
+		// already answered is taken at its word.
+		return client.SessionDeleteResult{}, false, nil
+	}
+	state, err := d.sessionWorktreeState(ctx, record)
+	if err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	if !state.NeedsConfirmation {
+		return client.SessionDeleteResult{}, false, nil
+	}
+	kept := &client.SessionWorktreeOutcome{
+		Action: client.SessionWorktreeKept, Path: stored.Path, Branch: stored.Branch, Reason: state.Reason,
+	}
+	return client.SessionDeleteResult{
+		OK: false, ID: record.Session.ID, Confirmation: client.SessionWorktreeConfirmNeeded,
+		Worktree: kept, Notice: askingAboutACopyNotice,
+	}, true, nil
+}
+
+// settleSessionWorktree does what the caller asked with the working copy of a
+// session that is going away, after the agent of the session stopped. It
+// reports whether the session itself can be removed: a copy that holds work
+// nobody answered about keeps both, and the session stays usable.
+func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord, choice string) (client.SessionDeleteResult, bool, error) {
+	id := record.Session.ID
+	stored := record.Session.Worktree
+	if stored == nil {
+		return client.SessionDeleteResult{OK: true, ID: id}, true, nil
+	}
+	place := func(action, reason string) *client.SessionWorktreeOutcome {
+		return &client.SessionWorktreeOutcome{Action: action, Path: stored.Path, Branch: stored.Branch, Reason: reason}
+	}
+	if choice == client.SessionWorktreeKeep {
+		kept := place(client.SessionWorktreeKept, "the working copy was kept as asked")
+		return client.SessionDeleteResult{OK: true, ID: id, Worktree: kept}, true, nil
+	}
+	confirm := func(outcome *client.SessionWorktreeOutcome, notice string) client.SessionDeleteResult {
+		return client.SessionDeleteResult{
+			OK: false, ID: id, Confirmation: client.SessionWorktreeConfirmNeeded, Worktree: outcome, Notice: notice,
+		}
+	}
+	if err := d.checkSessionWorktreePath(id, stored); err != nil {
+		// A folder this daemon cannot account for is never deleted, whatever the
+		// caller says.
+		if choice == client.SessionWorktreeDiscard {
+			return client.SessionDeleteResult{}, false, refused(err)
+		}
+		kept := place(client.SessionWorktreeKept, err.Error())
+		return confirm(kept, "the working copy is not the folder this daemon gives the session, so the session was kept; "+
+			"delete it again with worktree \""+client.SessionWorktreeKeep+"\" to keep the copy"), false, nil
+	}
+	// The look is taken again: the agent stopped a moment ago, and what it
+	// wrote before it stopped counts now.
+	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
+	if err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	alreadyGone := func() (client.SessionDeleteResult, bool, error) {
+		gone := place(client.SessionWorktreeGone, verdict.Reason)
+		return client.SessionDeleteResult{OK: true, ID: id, Worktree: gone}, true, nil
+	}
+	if verdict.Gone {
+		return alreadyGone()
+	}
+	if !verdict.Removable && choice != client.SessionWorktreeDiscard {
+		kept := place(client.SessionWorktreeKept, verdict.Reason)
+		return confirm(kept, askingAboutACopyNotice), false, nil
+	}
+	// The copy is going: the terminals that work in it are closed first and
+	// waited for, because a folder a shell still stands in cannot be removed on
+	// Windows.
+	if err := d.closeSessionTerminals(ctx, id); err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	// The look is taken once more after the terminals ended: what a shell wrote
+	// while it ended is work nobody was asked about, and the copy may have gone
+	// away outside in the meantime, which is true for any choice the caller made.
+	if verdict, err = sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored)); err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	if verdict.Gone {
+		return alreadyGone()
+	}
+	if !verdict.Removable && choice != client.SessionWorktreeDiscard {
+		kept := place(client.SessionWorktreeKept, verdict.Reason)
+		return confirm(kept, askingAboutACopyNotice), false, nil
+	}
+	removal := sessionworktree.BranchRemoval{Name: stored.Branch, At: verdict.BranchCommit}
+	reason := verdict.Reason
+	if choice == client.SessionWorktreeDiscard {
+		// The user was told what the copy holds and asked for it gone anyway.
+		removal.Whatever = true
+		reason = "the working copy was deleted as confirmed"
+	}
+	removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), removal)
+	if err != nil {
+		return client.SessionDeleteResult{}, false, refused(err)
+	}
+	outcome := place(client.SessionWorktreeRemoved, reason)
+	outcome.Notice = removed.Notice
+	return client.SessionDeleteResult{OK: true, ID: id, Worktree: outcome}, true, nil
+}
+
+// rememberTerminal records which session a terminal of pty.start belongs to, so
+// deleting that session closes the terminal before its working copy goes away.
+func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
+	if ptyID == "" || sessionID == "" {
+		return
+	}
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	if d.ptySessions == nil {
+		d.ptySessions = map[string]string{}
+	}
+	d.ptySessions[ptyID] = sessionID
+}
+
+// terminalOwner names the session a terminal belongs to, empty when the
+// terminal belongs to no session or has ended.
+func (d *Daemon) terminalOwner(ptyID string) string {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	return d.ptySessions[ptyID]
+}
+
+// forgetTerminal drops the record of a terminal that ended.
+func (d *Daemon) forgetTerminal(ptyID string) {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	delete(d.ptySessions, ptyID)
+}
+
+// closeSessionTerminals closes every terminal of a session and waits until the
+// shells of those terminals have ended. A folder a process still stands in
+// cannot be removed on Windows, so a copy that is going away needs its
+// terminals closed first.
+func (d *Daemon) closeSessionTerminals(ctx context.Context, sessionID string) error {
+	if d.pty == nil {
+		return nil
+	}
+	d.ptyMu.Lock()
+	owned := make([]*hpty.Session, 0, 2)
+	ids := make([]string, 0, 2)
+	for id, owner := range d.ptySessions {
+		if owner != sessionID {
+			continue
+		}
+		ids = append(ids, id)
+		if live, ok := d.pty.Session(id); ok {
+			owned = append(owned, live)
+		}
+	}
+	d.ptyMu.Unlock()
+	for _, id := range ids {
+		// A terminal that already ended has nothing left to close.
+		_ = d.pty.Close(id)
+		d.forgetTerminal(id)
+	}
+	for _, live := range owned {
+		done := make(chan struct{})
+		go func(session *hpty.Session) {
+			defer close(done)
+			_, _ = session.Wait()
+		}(live)
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("wait for the terminal of session %s to end: %w", sessionID, ctx.Err())
+		}
+	}
+	return nil
+}
+
+// sessionTerminalDir is the folder a terminal of a session opens in: the working
+// copy the session owns, or the project folder of a session without one.
+func (d *Daemon) sessionTerminalDir(sessionID string) (string, error) {
+	record, ok := d.sessions.Find(sessionID)
+	if !ok {
+		return "", notFound("session %q is not found", sessionID)
+	}
+	if stored := record.Session.Worktree; stored != nil {
+		dir, err := d.sessionCopy(sessionID, stored)
+		if err != nil {
+			return "", refused(err)
+		}
+		return dir, nil
+	}
+	root := d.projectRoot(record.Session.ProjectID)
+	if root == "" {
+		return "", refused(fmt.Errorf("the project of session %q is not registered", sessionID))
+	}
+	return root, nil
+}

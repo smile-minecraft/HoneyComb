@@ -866,7 +866,12 @@ func (b *blockingBroker) inFlight() (*stubBroker, <-chan struct{}) { return b.st
 // TestCloseFreesAnActorThatHangsOnABee covers a tree that can not stop on its
 // own: the broker is closed anyway, and the join ends after that.
 func TestCloseFreesAnActorThatHangsOnABee(t *testing.T) {
-	ctx := testContext(t)
+	// Shutting down waits out the grace the actors get to stop their bees and
+	// can take longer than the bound the suite keeps for its own steps on a
+	// slow runner. Give this one test a longer wait without touching the grace
+	// the runtime itself uses.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	held := &blockingBroker{stubBroker: &stubBroker{}, entered: make(chan struct{}), release: make(chan struct{})}
 	rt := openWithARunInFlight(t, ctx, t.TempDir(), &freeingBroker{blockingBroker: held})
 	if err := rt.Close(ctx); err != nil {

@@ -202,8 +202,10 @@ func (q QuotaBucket) Validate() error {
 
 // GitStatusSummary is the git state of a session or agent worktree.
 type GitStatusSummary struct {
-	Branch           string `json:"branch"`
-	WorktreePath     string `json:"worktreePath"`
+	Branch string `json:"branch"`
+	// WorktreePath is the local folder of the worktree. It is empty in what a
+	// paired device reads, because the folder is only of use on this machine.
+	WorktreePath     string `json:"worktreePath,omitempty"`
 	Ahead            int64  `json:"ahead"`
 	Behind           int64  `json:"behind"`
 	UncommittedFiles int64  `json:"uncommittedFiles"`
@@ -216,7 +218,6 @@ type GitStatusSummary struct {
 func (g GitStatusSummary) Validate() error {
 	var v ValidationError
 	requireField(&v, "branch", g.Branch)
-	requireField(&v, "worktreePath", g.WorktreePath)
 	requireNonNegative(&v, "ahead", g.Ahead)
 	requireNonNegative(&v, "behind", g.Behind)
 	requireNonNegative(&v, "uncommittedFiles", g.UncommittedFiles)

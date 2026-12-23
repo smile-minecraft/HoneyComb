@@ -132,6 +132,10 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 	return &windowsIsolation{policy: p}, nil
 }
 
+// enforcesIsolation is false: Windows refuses to execute unless
+// AllowUnisolated is set, and job objects do not restrict sockets or files.
+func (w *windowsIsolation) enforcesIsolation() bool { return false }
+
 func (w *windowsIsolation) wrap(cmd *exec.Cmd) error {
 	cmd.Env = childenv.Strip(cmd.Env)
 	current, _, _ := procGetCurrentProcess.Call()
