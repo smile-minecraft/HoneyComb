@@ -150,6 +150,7 @@ type fakeRunner struct {
 	results map[string]CommandResult
 	errs    map[string]error
 	calls   []string
+	dirs    []string
 }
 
 func newFakeRunner() *fakeRunner {
@@ -177,10 +178,18 @@ func (r *fakeRunner) callList() []string {
 	return append([]string{}, r.calls...)
 }
 
-func (r *fakeRunner) Run(_ context.Context, name string, args []string, _ string) (CommandResult, error) {
+// dirList returns the working directory of every command the runner saw.
+func (r *fakeRunner) dirList() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string{}, r.dirs...)
+}
+
+func (r *fakeRunner) Run(_ context.Context, name string, args []string, dir string) (CommandResult, error) {
 	key := strings.Join(append([]string{name}, args...), " ")
 	r.mu.Lock()
 	r.calls = append(r.calls, key)
+	r.dirs = append(r.dirs, dir)
 	err := r.errs[key]
 	result, ok := r.results[key]
 	r.mu.Unlock()

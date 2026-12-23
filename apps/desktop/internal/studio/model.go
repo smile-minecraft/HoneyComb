@@ -86,6 +86,9 @@ type Model struct {
 	ws *workspaceState
 	// term is the deck's native terminal, made when its tab first opens.
 	term *terminalSession
+	// web is the deck's Browser surface: the system web view and the state
+	// of the page it shows.
+	web *browserPanel
 	// pluginSurfaces holds the rendered plugin surfaces of the deck.
 	pluginSurfaces map[string]*pluginSurface
 	// themeImport mirrors the theme import path field of the settings panel.
@@ -198,6 +201,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		mode:            ModeDemo,
 		live:            &liveState{},
 		ws:              &workspaceState{},
+		web:             newBrowserPanel(),
 		genui:           newGenUIFeed(),
 		genuiState:      NewGenUIStateStore(),
 		stream:          newConversationStreamState(),

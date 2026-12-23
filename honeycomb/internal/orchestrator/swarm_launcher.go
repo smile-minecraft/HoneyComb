@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
+	"sync"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
@@ -20,6 +22,12 @@ const stopReasonLoopBreaker = "stalled"
 // the launcher interface.
 type SwarmLauncher struct {
 	broker bee.Broker
+
+	// mu guards the count of runs this launcher started and not finished yet,
+	// so Wait can tell a caller that no waiter of the launcher is left.
+	mu     sync.Mutex
+	active int
+	idle   chan struct{}
 }
 
 // NewSwarmLauncher builds the adapter of one broker.
@@ -30,8 +38,10 @@ func NewSwarmLauncher(broker bee.Broker) *SwarmLauncher {
 // Launch spawns one bee and returns the handle the L3 actor watches. The wait for
 // the terminal status runs on one goroutine that ends with the run.
 func (l *SwarmLauncher) Launch(ctx context.Context, spec SubagentSpec) (SubagentRun, error) {
+	l.enter()
 	handle, err := l.broker.Spawn(ctx, RunSpecOf(spec))
 	if err != nil {
+		l.leave()
 		return nil, err
 	}
 	run := &swarmRun{
@@ -40,8 +50,62 @@ func (l *SwarmLauncher) Launch(ctx context.Context, spec SubagentSpec) (Subagent
 		runID:  handle.RunID,
 		done:   make(chan struct{}),
 	}
-	go run.wait(handle)
+	go func() {
+		defer l.leave()
+		run.wait(handle)
+	}()
 	return run, nil
+}
+
+// enter counts one run the launcher started.
+func (l *SwarmLauncher) enter() {
+	l.mu.Lock()
+	l.active++
+	l.mu.Unlock()
+}
+
+// leave counts one run as finished and wakes the waiters of Wait when none is
+// left.
+func (l *SwarmLauncher) leave() {
+	l.mu.Lock()
+	l.active--
+	idle := l.idle
+	last := l.active == 0
+	if last {
+		l.idle = nil
+	}
+	l.mu.Unlock()
+	if last && idle != nil {
+		close(idle)
+	}
+}
+
+// Wait blocks until every run this launcher started has reported its terminal
+// result, or until ctx ends. Closing the broker can return while a waiter is
+// still recording the end of its run; Wait is how a caller learns that no
+// goroutine of the launcher touches the store any more.
+func (l *SwarmLauncher) Wait(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for {
+		l.mu.Lock()
+		if l.active == 0 {
+			l.mu.Unlock()
+			return nil
+		}
+		idle := l.idle
+		if idle == nil {
+			idle = make(chan struct{})
+			l.idle = idle
+		}
+		l.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return fmt.Errorf("orchestrator: waiting for the runs of the launcher: %w", ctx.Err())
+		}
+	}
 }
 
 // RunSpecOf converts one supervision spec into a broker run spec. It is exported

@@ -729,6 +729,8 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		status, problem = StatusFailed, sentence(err)
 		if signedOut(err) {
 			problem = signInError(s.agentName()).Error()
+		} else if reason := failedRun(err); reason != "" {
+			problem = reason
 		}
 	}
 	s.mu.Lock()
