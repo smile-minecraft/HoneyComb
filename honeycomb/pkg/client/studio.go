@@ -52,6 +52,10 @@ const (
 	MethodSessionState = "session.state"
 	// MethodSessionCancel stops the running turn of a session.
 	MethodSessionCancel = "session.cancel"
+	// MethodAgentDispatchGet tells whether agents may hand work to each other.
+	MethodAgentDispatchGet = "agent.dispatch.get"
+	// MethodAgentDispatchSet turns that on or off.
+	MethodAgentDispatchSet = "agent.dispatch.set"
 	// MethodSessionPermissionRespond answers a question of the agent.
 	MethodSessionPermissionRespond = "session.permission.respond"
 	// MethodBotList returns the domain bots and whether an adapter serves them.
@@ -152,6 +156,10 @@ type Session struct {
 	// one. Such a session works on a branch of its own, so two conversations of
 	// one project never edit the same files.
 	Worktree *SessionWorktree `json:"worktree,omitempty"`
+	// ParentID is the session whose agent handed this one its work. It is empty
+	// for a session the user opened, and becomes empty when that session is
+	// deleted: this one is an ordinary conversation from then on.
+	ParentID string `json:"parentId,omitempty"`
 }
 
 // SessionWorktree is the working copy of one session: a worktree of its project
@@ -214,6 +222,15 @@ type SessionCreate struct {
 	// BaseRef is the branch, tag or commit the working copy starts from. Empty
 	// starts from HEAD.
 	BaseRef string `json:"baseRef,omitempty"`
+	// ParentID is set by the daemon alone, for a session an agent asked for. It
+	// is not part of the payload, so no caller can claim a parent.
+	ParentID string `json:"-"`
+}
+
+// AgentDispatch is the answer of agent.dispatch.get and the payload of
+// agent.dispatch.set: whether an agent may hand work to another agent.
+type AgentDispatch struct {
+	Enabled bool `json:"enabled"`
 }
 
 // SessionConfigure is the payload of session.configure. An option it leaves out
@@ -1117,6 +1134,18 @@ func (b *rpcBase) CheckSessionWorktree(ctx context.Context, params SessionWorktr
 	}
 	var out SessionWorktreeReport
 	return out, b.callInto(ctx, MethodSessionWorktreeCheck, params, &out)
+}
+
+// AgentDispatch tells whether agents may hand work to each other.
+func (b *rpcBase) AgentDispatch(ctx context.Context) (AgentDispatch, error) {
+	var out AgentDispatch
+	return out, b.callInto(ctx, MethodAgentDispatchGet, nil, &out)
+}
+
+// SetAgentDispatch turns handing work to other agents on or off.
+func (b *rpcBase) SetAgentDispatch(ctx context.Context, enabled bool) (AgentDispatch, error) {
+	var out AgentDispatch
+	return out, b.callInto(ctx, MethodAgentDispatchSet, AgentDispatch{Enabled: enabled}, &out)
 }
 
 // Bots returns the domain bots.

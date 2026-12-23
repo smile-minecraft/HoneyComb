@@ -1,0 +1,956 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// An agent hands work to another agent by opening a session for it. That session
+// is an ordinary one - the user sees it, reads along, answers its questions,
+// stops it or goes on with it - which names the session that asked for it as its
+// parent.
+//
+// The agent reaches the daemon through an MCP server the daemon offers it when
+// it starts (see dispatchserver.go). What the server may do is decided here and
+// not there: every call carries a token that belongs to one session and dies
+// with the agent process it was made for, and the daemon finds the parent by
+// that token alone.
+
+// Methods the dispatch server calls on the local socket. They are of no use to
+// anybody without a token, so they are no part of the client package.
+const (
+	methodDispatchAgents = "dispatch.agents"
+	methodDispatchStart  = "dispatch.start"
+	methodDispatchTask   = "dispatch.task"
+	methodDispatchSend   = "dispatch.send"
+	methodDispatchStop   = "dispatch.stop"
+)
+
+// eventAgentDispatchChanged is published when the user turns handing work to
+// other agents on or off.
+const eventAgentDispatchChanged = "agent.dispatch.changed"
+
+// Bounds of the work agents hand out.
+const (
+	// maxTasksPerSession is how many handed-out sessions of one parent work at
+	// the same time.
+	maxTasksPerSession = 4
+	// maxTasksOverall is the same for all parents together.
+	maxTasksOverall = 8
+	// maxTaskWait bounds one wait for a task. The agents give a tool between
+	// half a minute and a minute, and a wait that is cut off tells them nothing.
+	maxTaskWait = 25 * time.Second
+	// modelsWait bounds how long listing the agents waits for one that has to be
+	// started to say which models it has.
+	modelsWait = 20 * time.Second
+	// stopWait bounds how long stopping a task waits to see it stopped. An agent
+	// that does not listen is closed before that.
+	stopWait = 15 * time.Second
+	// maxListedModels bounds the models of one agent when every agent is listed.
+	maxListedModels = 15
+	// maxTaskResultBytes bounds the reply a task answers with. The whole reply
+	// is in the conversation.
+	maxTaskResultBytes = 32 << 10
+	// maxTaskLatestBytes bounds the look at a reply that is being written.
+	maxTaskLatestBytes = 1 << 10
+	// maxTaskTitleRunes bounds a title made out of the task.
+	maxTaskTitleRunes = 60
+)
+
+// States of a task, as the agent that handed it out reads them.
+const (
+	taskRunning = "running"
+	taskWaiting = "waiting_for_user"
+	taskDone    = "done"
+	taskFailed  = "failed"
+	taskStopped = "stopped"
+	// taskIdle is a task that does not run and of which this run of the daemon
+	// does not know how it ended.
+	taskIdle = "idle"
+)
+
+// dispatcher keeps what handing out work needs beyond the sessions themselves.
+type dispatcher struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	// mu makes giving a session work and stopping its parent take turns, so a
+	// stop sees every task that was started before it, and a start that a stop
+	// overtook hands nothing out.
+	mu sync.Mutex
+	// starting counts the tasks of a parent whose session is being made.
+	starting map[string]int
+	// stops counts how often a parent was stopped.
+	stops map[string]int
+
+	tokenMu sync.Mutex
+	// tokens holds the session of every live token, by the hash of the token.
+	tokens map[[sha256.Size]byte]string
+
+	waitMu sync.Mutex
+	// waiting holds a channel per session somebody waits for. It closes with the
+	// next change of that session.
+	waiting map[string]chan struct{}
+
+	askMu sync.Mutex
+	// asking holds the questions about models that are on their way.
+	asking map[string]*modelQuestion
+}
+
+// modelQuestion is one agent being asked what it offers.
+type modelQuestion struct {
+	done    chan struct{}
+	options []client.AgentOption
+	err     error
+}
+
+func newDispatcher() *dispatcher {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &dispatcher{
+		ctx: ctx, cancel: cancel,
+		starting: map[string]int{}, stops: map[string]int{},
+		tokens:  map[[sha256.Size]byte]string{},
+		waiting: map[string]chan struct{}{},
+		asking:  map[string]*modelQuestion{},
+	}
+}
+
+// close ends every wait and every token.
+func (r *dispatcher) close() {
+	r.cancel()
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	clear(r.tokens)
+}
+
+// issue makes a token for one session. Calling revoke ends it.
+func (r *dispatcher) issue(sessionID string) (token string, revoke func(), err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", nil, fmt.Errorf("make a dispatch token: %w", err)
+	}
+	token = hex.EncodeToString(raw)
+	key := sha256.Sum256([]byte(token))
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	r.tokens[key] = sessionID
+	return token, func() {
+		r.tokenMu.Lock()
+		defer r.tokenMu.Unlock()
+		delete(r.tokens, key)
+	}, nil
+}
+
+// owner returns the session a token belongs to.
+func (r *dispatcher) owner(token string) (string, bool) {
+	key := sha256.Sum256([]byte(token))
+	r.tokenMu.Lock()
+	defer r.tokenMu.Unlock()
+	id, ok := r.tokens[key]
+	return id, ok
+}
+
+// forget drops everything about a session that was deleted.
+func (r *dispatcher) forget(sessionID string) {
+	r.tokenMu.Lock()
+	for key, owner := range r.tokens {
+		if owner == sessionID {
+			delete(r.tokens, key)
+		}
+	}
+	r.tokenMu.Unlock()
+	r.mu.Lock()
+	delete(r.stops, sessionID)
+	r.mu.Unlock()
+	r.changed(sessionID)
+}
+
+// changed wakes everybody who waits for a session.
+func (r *dispatcher) changed(sessionID string) {
+	r.waitMu.Lock()
+	defer r.waitMu.Unlock()
+	if waiting, ok := r.waiting[sessionID]; ok {
+		close(waiting)
+		delete(r.waiting, sessionID)
+	}
+}
+
+// next returns a channel that closes with the next change of a session.
+func (r *dispatcher) next(sessionID string) <-chan struct{} {
+	r.waitMu.Lock()
+	defer r.waitMu.Unlock()
+	waiting, ok := r.waiting[sessionID]
+	if !ok {
+		waiting = make(chan struct{})
+		r.waiting[sessionID] = waiting
+	}
+	return waiting
+}
+
+// ask puts a question to an agent, or joins the same one that is on its way. It
+// goes on when the caller gives up, so the next caller finds the answer.
+func (r *dispatcher) ask(key string, question func(context.Context) ([]client.AgentOption, error)) *modelQuestion {
+	r.askMu.Lock()
+	defer r.askMu.Unlock()
+	if asked, ok := r.asking[key]; ok {
+		return asked
+	}
+	asked := &modelQuestion{done: make(chan struct{})}
+	r.asking[key] = asked
+	go func() {
+		asked.options, asked.err = question(r.ctx)
+		r.askMu.Lock()
+		delete(r.asking, key)
+		r.askMu.Unlock()
+		close(asked.done)
+	}()
+	return asked
+}
+
+// offerDispatch adds the dispatch server to the launch of an agent. An agent
+// that takes no MCP servers starts without one, and so does the agent of a
+// session that was handed out itself: work is handed on once and not further.
+func (d *Daemon) offerDispatch(launch *agentsession.Launch, stored agentsession.Session) {
+	// A question about the options of an agent runs without a session.
+	record, ok := d.sessions.Find(stored.ID)
+	if !ok || record.Session.ParentID != "" || !d.settings.AgentDispatch() {
+		return
+	}
+	caps, err := d.acp.matrix.Lookup(stored.Agent)
+	if err != nil || !caps.SupportsDynamicMCP {
+		return
+	}
+	self, err := executablePath()
+	if err != nil {
+		d.logger.Warn("agent started without dispatch", "session", stored.ID, daemonlog.ErrorKey, err)
+		return
+	}
+	token, revoke, err := d.dispatch.issue(stored.ID)
+	if err != nil {
+		d.logger.Warn("agent started without dispatch", "session", stored.ID, daemonlog.ErrorKey, err)
+		return
+	}
+	launch.MCPServers = append(launch.MCPServers, protocol.MCPServerSpec{
+		Name: dispatchServerName, Command: self, Args: []string{dispatchCommand},
+		Env: map[string]string{dispatchTokenEnv: token, dispatchSocketEnv: d.SocketPath()},
+	})
+	launch.Secrets = append(launch.Secrets, token)
+	launch.Ended = revoke
+}
+
+// registerDispatchMethods installs the methods of the dispatch server and the
+// switch of the user, all of them on the trusted local socket alone.
+func (d *Daemon) registerDispatchMethods() error {
+	for name, handler := range map[string]gateway.RPCHandlerFunc{
+		methodDispatchAgents:          d.handleDispatchAgents,
+		methodDispatchStart:           d.handleDispatchStart,
+		methodDispatchTask:            d.handleDispatchTask,
+		methodDispatchSend:            d.handleDispatchSend,
+		methodDispatchStop:            d.handleDispatchStop,
+		client.MethodAgentDispatchGet: d.handleAgentDispatchGet,
+		client.MethodAgentDispatchSet: d.handleAgentDispatchSet,
+	} {
+		if err := d.local.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+	}
+	return nil
+}
+
+// handleAgentDispatchGet answers agent.dispatch.get.
+func (d *Daemon) handleAgentDispatchGet(_ context.Context, _ json.RawMessage) (any, error) {
+	return client.AgentDispatch{Enabled: d.settings.AgentDispatch()}, nil
+}
+
+// handleAgentDispatchSet answers agent.dispatch.set. Turning it off takes effect
+// at once, also for the agents that run already; what they handed out goes on.
+func (d *Daemon) handleAgentDispatchSet(_ context.Context, params json.RawMessage) (any, error) {
+	var p struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if p.Enabled == nil {
+		return nil, invalidParams("enabled is required")
+	}
+	if err := d.settings.SetAgentDispatch(*p.Enabled); err != nil {
+		return nil, internalError(err)
+	}
+	state := client.AgentDispatch{Enabled: *p.Enabled}
+	d.publish(eventAgentDispatchChanged, state)
+	return state, nil
+}
+
+// dispatchParams is the payload of every dispatch method. Token is the only
+// thing that says who is asking.
+type dispatchParams struct {
+	Token string `json:"token"`
+	// Agent, Title, Model and OwnCopy describe a new task.
+	Agent   string `json:"agent,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Model   string `json:"model,omitempty"`
+	OwnCopy bool   `json:"ownCopy,omitempty"`
+	// Text is the task itself, or a message to it.
+	Text string `json:"text,omitempty"`
+	// TaskID names a task that was handed out before.
+	TaskID string `json:"taskId,omitempty"`
+	// WaitSeconds asks to wait for the task to rest.
+	WaitSeconds int `json:"waitSeconds,omitempty"`
+}
+
+// dispatchAgent is one agent work can be handed to.
+type dispatchAgent struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Models are the models it offers. MoreModels counts the ones left out.
+	Models       []dispatchModel `json:"models,omitempty"`
+	MoreModels   int             `json:"more_models,omitempty"`
+	DefaultModel string          `json:"default_model,omitempty"`
+	// Note says why the models are missing.
+	Note string `json:"note,omitempty"`
+}
+
+// dispatchModel is one model of an agent. ID is what starting a task takes.
+type dispatchModel struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// dispatchTask is one task as the agent that handed it out reads it.
+type dispatchTask struct {
+	TaskID string `json:"task_id"`
+	Title  string `json:"title"`
+	Agent  string `json:"agent"`
+	Status string `json:"status"`
+	// Result is what the agent answered last.
+	Result string `json:"result,omitempty"`
+	// Latest is the end of the reply that is being written.
+	Latest string `json:"latest,omitempty"`
+	// Question is what the agent waits for the user to answer.
+	Question string `json:"question,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// Folder and Branch are those of a working copy of its own.
+	Folder string `json:"folder,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// dispatchCall decodes a call and finds the session that makes it. The token is
+// the only proof there is: whatever else the caller says about itself is not
+// even read.
+func (d *Daemon) dispatchCall(params json.RawMessage) (dispatchParams, sessionRecord, error) {
+	var p dispatchParams
+	if err := decodeParams(params, &p); err != nil {
+		return p, sessionRecord{}, err
+	}
+	id, ok := d.dispatch.owner(p.Token)
+	p.Token = ""
+	parent, found := d.sessions.Find(id)
+	if !ok || !found {
+		return p, sessionRecord{}, &gateway.RPCError{Code: codeUnauthorized, Message: "this conversation can not hand out work: it has ended, or was started again since"}
+	}
+	switch {
+	case d.agents == nil:
+		return p, parent, refused(errors.New("this daemon runs without coding agents"))
+	case !d.settings.AgentDispatch():
+		return p, parent, refused(errors.New("the user turned off handing work to other agents"))
+	case parent.Session.ParentID != "":
+		return p, parent, refused(errors.New("this conversation was handed out itself, so it can not hand out work"))
+	}
+	return p, parent, nil
+}
+
+// ownTask finds a task the caller handed out. A session of somebody else is
+// answered like one that does not exist.
+func (d *Daemon) ownTask(parent sessionRecord, id string) (client.Session, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return client.Session{}, invalidParams("a task id is required")
+	}
+	record, ok := d.sessions.Find(id)
+	if !ok || record.Session.ParentID != parent.Session.ID {
+		return client.Session{}, notFound("you handed out no task %q", id)
+	}
+	return record.Session, nil
+}
+
+// handleDispatchAgents answers dispatch.agents with the agents this computer has
+// and the models they offer.
+func (d *Daemon) handleDispatchAgents(ctx context.Context, params json.RawMessage) (any, error) {
+	p, parent, err := d.dispatchCall(params)
+	if err != nil {
+		return nil, err
+	}
+	only := strings.TrimSpace(p.Agent)
+	if only != "" {
+		if err := d.checkDispatchAgent(only); err != nil {
+			return nil, err
+		}
+	}
+	root := d.projectRoot(parent.Session.ProjectID)
+	agents := []dispatchAgent{}
+	questions := []*modelQuestion{}
+	for _, id := range d.dispatchAgentIDs() {
+		if only != "" && id != only {
+			continue
+		}
+		caps, err := d.acp.matrix.Lookup(id)
+		if err != nil {
+			continue
+		}
+		agent := dispatchAgent{ID: id, Name: caps.DisplayName}
+		if entry, err := d.acp.registry.Lookup(id); err == nil {
+			agent.Description = entry.Description
+		}
+		agents = append(agents, agent)
+		questions = append(questions, d.askModels(id, root))
+	}
+	enough := time.NewTimer(modelsWait)
+	defer enough.Stop()
+	late := false
+	for i, asked := range questions {
+		if !late {
+			select {
+			case <-asked.done:
+			case <-enough.C:
+				late = true
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		select {
+		case <-asked.done:
+			agents[i].describeModels(asked, only != "")
+		default:
+			agents[i].Note = "it has not said yet which models it has; list the agents again in a moment"
+		}
+	}
+	return map[string]any{"agents": agents}, nil
+}
+
+// describeModels fills in what an agent said about its models.
+func (a *dispatchAgent) describeModels(asked *modelQuestion, all bool) {
+	if asked.err != nil {
+		a.Note = "it could not say which models it has: " + spoken(asked.err)
+		return
+	}
+	option, ok := modelOption(asked.options)
+	if !ok {
+		a.Note = "it offers no choice of models"
+		return
+	}
+	a.DefaultModel = option.Current
+	for _, choice := range option.Choices {
+		if !all && len(a.Models) == maxListedModels {
+			a.MoreModels = len(option.Choices) - len(a.Models)
+			a.Note = "name this agent to list all of its models"
+			return
+		}
+		model := dispatchModel{ID: choice.Value}
+		if choice.Name != choice.Value {
+			model.Name = choice.Name
+		}
+		a.Models = append(a.Models, model)
+	}
+}
+
+// modelOption finds the option that picks the model.
+func modelOption(options []client.AgentOption) (client.AgentOption, bool) {
+	at := slices.IndexFunc(options, func(option client.AgentOption) bool { return option.Category == client.AgentOptionModel })
+	if at < 0 {
+		return client.AgentOption{}, false
+	}
+	return options[at], true
+}
+
+// spoken words an error without the envelope of an answer around it.
+func spoken(err error) string {
+	var answer *gateway.RPCError
+	if errors.As(err, &answer) {
+		return answer.Message
+	}
+	return err.Error()
+}
+
+// dispatchAgentIDs names the agents that can work on this computer.
+func (d *Daemon) dispatchAgentIDs() []string {
+	var ids []string
+	for _, id := range d.acp.matrix.IDs() {
+		if caps, err := d.acp.matrix.Lookup(id); err == nil {
+			if _, err := d.installedAgent(id, caps); err == nil {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// checkDispatchAgent refuses an agent that can not work here, and names the ones
+// that can.
+func (d *Daemon) checkDispatchAgent(id string) error {
+	if id == "" {
+		return invalidParams("an agent is required; one of %s", strings.Join(d.dispatchAgentIDs(), ", "))
+	}
+	if err := d.checkSessionAgent(id); err != nil {
+		return invalidParams("%s; the agents here are %s", strings.TrimRight(spoken(err), "."), strings.Join(d.dispatchAgentIDs(), ", "))
+	}
+	return nil
+}
+
+// askModels asks an agent what it offers in a project, in its default account.
+func (d *Daemon) askModels(agent, root string) *modelQuestion {
+	question := agentsession.Session{Agent: agent, ProjectRoot: root}
+	return d.dispatch.ask(agentOptionsKey(question), func(ctx context.Context) ([]client.AgentOption, error) {
+		return d.askAgentOptions(ctx, question, false)
+	})
+}
+
+// pickModel turns the model a caller named into the option that picks it.
+func (d *Daemon) pickModel(ctx context.Context, agent, root, model string) (map[string]string, error) {
+	if model == "" {
+		return nil, nil
+	}
+	asked := d.askModels(agent, root)
+	enough := time.NewTimer(modelsWait)
+	defer enough.Stop()
+	select {
+	case <-asked.done:
+	case <-enough.C:
+		return nil, refused(fmt.Errorf("%s has not said yet which models it has; try again in a moment", agent))
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if asked.err != nil {
+		return nil, asked.err
+	}
+	option, ok := modelOption(asked.options)
+	if !ok {
+		return nil, invalidParams("%s offers no choice of models; leave the model out", agent)
+	}
+	var known []string
+	for _, choice := range option.Choices {
+		if choice.Value == model {
+			return map[string]string{option.ID: choice.Value}, nil
+		}
+		if len(known) < maxListedModels {
+			known = append(known, choice.Value)
+		}
+	}
+	return nil, invalidParams("%s has no model %q; it has %s and may have more, which listing the agents tells", agent, model, strings.Join(known, ", "))
+}
+
+// checkTaskText refuses a text no session could store, before one is made.
+func checkTaskText(text string) error {
+	if strings.TrimSpace(text) == "" {
+		return invalidParams("the text is empty")
+	}
+	if len(text) > maxMessageBytes || !utf8.ValidString(text) {
+		return invalidParams("the text must be valid UTF-8 of at most %d bytes; put longer material into a file and name it", maxMessageBytes)
+	}
+	return nil
+}
+
+// taskTitle is the title of a task: the one the caller gave, or its first line.
+func taskTitle(title, text string) string {
+	if title = strings.Join(strings.Fields(title), " "); title == "" {
+		first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+		title = strings.Join(strings.Fields(first), " ")
+	}
+	if runes := []rune(title); len(runes) > maxTaskTitleRunes {
+		title = strings.TrimSpace(string(runes[:maxTaskTitleRunes-1])) + "…"
+	}
+	return title
+}
+
+// room refuses one more task when enough of them work already. A task that
+// works counts, whoever it works for right now. The caller holds the mutex of
+// the dispatcher.
+func (d *Daemon) room(parentID string) error {
+	busy := d.agents.Busy()
+	own, all := d.dispatch.starting[parentID], 0
+	for _, starting := range d.dispatch.starting {
+		all += starting
+	}
+	for _, task := range d.sessions.HandedOut() {
+		if !busy[task.ID] {
+			continue
+		}
+		all++
+		if task.ParentID == parentID {
+			own++
+		}
+	}
+	switch {
+	case own >= maxTasksPerSession:
+		return refused(fmt.Errorf("%d tasks of this conversation work already, which is as many as may at a time; wait for one of them or stop one", own))
+	case all >= maxTasksOverall:
+		return refused(fmt.Errorf("%d tasks work already in all conversations together, which is as many as may at a time; try again when one has ended", all))
+	}
+	return nil
+}
+
+// stopping reports whether the agent of a session was told to stop and has not
+// yet. What it asks for in the meantime is not done any more.
+func (d *Daemon) stopping(sessionID string) bool {
+	state, err := d.agents.State(sessionID)
+	return err != nil || state.Stopping
+}
+
+var errParentStopped = errors.New("this conversation was stopped, so it hands out no work now")
+
+// handleDispatchStart answers dispatch.start: it opens a session for the task
+// the way the user opens one, and sends the task as its first message.
+func (d *Daemon) handleDispatchStart(ctx context.Context, params json.RawMessage) (any, error) {
+	p, parent, err := d.dispatchCall(params)
+	if err != nil {
+		return nil, err
+	}
+	agent, parentID := strings.TrimSpace(p.Agent), parent.Session.ID
+	if err := d.checkDispatchAgent(agent); err != nil {
+		return nil, err
+	}
+	if err := checkTaskText(p.Text); err != nil {
+		return nil, err
+	}
+	stops, err := d.reserveTask(parentID)
+	if err != nil {
+		return nil, err
+	}
+	reserved := true
+	release := func() {
+		if reserved {
+			reserved = false
+			if d.dispatch.starting[parentID]--; d.dispatch.starting[parentID] <= 0 {
+				delete(d.dispatch.starting, parentID)
+			}
+		}
+	}
+	defer func() {
+		d.dispatch.mu.Lock()
+		defer d.dispatch.mu.Unlock()
+		release()
+	}()
+
+	options, err := d.pickModel(ctx, agent, d.projectRoot(parent.Session.ProjectID), strings.TrimSpace(p.Model))
+	if err != nil {
+		return nil, err
+	}
+	in := client.SessionCreate{
+		ProjectID: parent.Session.ProjectID, Title: taskTitle(p.Title, p.Text), Agent: agent,
+		Options: options, Worktree: p.OwnCopy, ParentID: parentID,
+	}
+	if p.OwnCopy {
+		if in.BaseRef, err = d.commitOf(ctx, parent); err != nil {
+			return nil, err
+		}
+	}
+	session, err := d.openSession(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	err = func() error {
+		d.dispatch.mu.Lock()
+		defer d.dispatch.mu.Unlock()
+		release()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.dispatch.stops[parentID] != stops || d.stopping(parentID) {
+			return refused(errParentStopped)
+		}
+		return d.tell(ctx, parent, session.ID, p.Text)
+	}()
+	if err != nil {
+		// Nobody works in this session and nobody wrote in it: it goes again.
+		if _, taken := d.deleteSession(context.WithoutCancel(ctx), client.SessionDeleteRequest{SessionID: session.ID}); taken != nil {
+			return nil, errors.Join(err, taken)
+		}
+		return nil, err
+	}
+	d.logger.Info("work handed out", "session", parentID, "task", session.ID, "agent", agent)
+	return d.taskNow(session.ID)
+}
+
+// reserveTask takes one of the places for a new task and returns how often its
+// parent was stopped so far.
+func (d *Daemon) reserveTask(parentID string) (int, error) {
+	d.dispatch.mu.Lock()
+	defer d.dispatch.mu.Unlock()
+	if d.stopping(parentID) {
+		return 0, refused(errParentStopped)
+	}
+	if err := d.room(parentID); err != nil {
+		return 0, err
+	}
+	d.dispatch.starting[parentID]++
+	return d.dispatch.stops[parentID], nil
+}
+
+// commitOf is the commit a copy for a task starts from: the one the parent
+// stands on when it works in a working copy, so a task finds what the parent
+// committed. Empty means that of the project folder.
+func (d *Daemon) commitOf(ctx context.Context, parent sessionRecord) (string, error) {
+	owner, stored := parent.workingCopy()
+	if stored == nil {
+		return "", nil
+	}
+	folder, err := d.sessionCopy(owner, stored)
+	if err != nil {
+		return "", refused(err)
+	}
+	commit, err := sessionworktree.Head(ctx, d.worktreeGit, folder)
+	if err != nil {
+		return "", refused(err)
+	}
+	return commit, nil
+}
+
+// tell sends a message of the parent to one of its tasks.
+func (d *Daemon) tell(ctx context.Context, parent sessionRecord, taskID, text string) error {
+	author := "Agent"
+	if state, err := d.agents.State(parent.Session.ID); err == nil && state.AgentName != "" {
+		author = state.AgentName
+	}
+	_, delivery, err := d.sendMessage(agentsession.WithDispatched(ctx), client.SessionSend{
+		SessionID: taskID, Role: client.SessionRoleUser, Author: author, Text: text,
+	})
+	if err != nil {
+		return err
+	}
+	if delivery.State == orchestrator.DeliveryDenied || delivery.State == orchestrator.DeliverySessionInactive {
+		return refused(fmt.Errorf("the agent did not get the message: %s", delivery.Message))
+	}
+	return nil
+}
+
+// handleDispatchTask answers dispatch.task: one task, after waiting for it when
+// asked to, or every task of the caller.
+func (d *Daemon) handleDispatchTask(ctx context.Context, params json.RawMessage) (any, error) {
+	p, parent, err := d.dispatchCall(params)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(p.TaskID) == "" {
+		tasks := []dispatchTask{}
+		for _, session := range d.sessions.Children(parent.Session.ID) {
+			task, err := d.taskNow(session.ID)
+			if err != nil {
+				continue
+			}
+			// The list says where things stand; one task says what came out.
+			task.Result, task.Latest = "", ""
+			tasks = append(tasks, task)
+		}
+		return map[string]any{"tasks": tasks}, nil
+	}
+	session, err := d.ownTask(parent, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	longest := int(maxTaskWait / time.Second)
+	return d.waitForTask(ctx, session.ID, time.Duration(min(max(p.WaitSeconds, 0), longest))*time.Second)
+}
+
+// waitForTask returns a task once it rests, once it starts to wait for the user,
+// or as it is when the time is up.
+func (d *Daemon) waitForTask(ctx context.Context, id string, wait time.Duration) (dispatchTask, error) {
+	enough := time.NewTimer(wait)
+	defer enough.Stop()
+	for first := ""; ; {
+		// The channel comes before the look, so a change between the two counts.
+		changed := d.dispatch.next(id)
+		task, err := d.taskNow(id)
+		if err != nil || wait <= 0 {
+			return task, err
+		}
+		if first == "" {
+			first = task.Status
+		}
+		if task.Status != taskRunning && (task.Status != taskWaiting || first != taskWaiting) {
+			return task, nil
+		}
+		select {
+		case <-changed:
+		case <-enough.C:
+			return d.taskNow(id)
+		case <-ctx.Done():
+			return dispatchTask{}, ctx.Err()
+		case <-d.dispatch.ctx.Done():
+			return dispatchTask{}, refused(errors.New("HoneyComb is closing"))
+		}
+	}
+}
+
+// taskNow describes a task as it is.
+func (d *Daemon) taskNow(id string) (dispatchTask, error) {
+	record, ok := d.sessions.Find(id)
+	if !ok {
+		return dispatchTask{}, notFound("the task %q was deleted", id)
+	}
+	state, err := d.agents.State(id)
+	if err != nil {
+		return dispatchTask{}, agentError(err)
+	}
+	session := record.Session
+	task := dispatchTask{TaskID: id, Title: session.Title, Agent: session.Agent, Error: state.Error}
+	if session.Worktree != nil {
+		task.Folder, task.Branch = session.Worktree.Path, session.Worktree.Branch
+	}
+	switch {
+	case state.Status == agentsession.StatusAwaitingPermission:
+		task.Status = taskWaiting
+		task.Note = "the user answers this in the conversation of the task"
+		if len(state.Permissions) > 0 {
+			task.Question = state.Permissions[0].Title
+		}
+	case state.Status.Busy():
+		task.Status = taskRunning
+	case state.Status == agentsession.StatusFailed:
+		task.Status = taskFailed
+	case state.Outcome == agentsession.MomentDone:
+		task.Status = taskDone
+	case state.Outcome == agentsession.MomentStopped:
+		task.Status = taskStopped
+	case state.Outcome == agentsession.MomentFailed:
+		task.Status = taskFailed
+	default:
+		task.Status = taskIdle
+		task.Note = "HoneyComb was started again since this task last worked, so it is not known whether it finished"
+	}
+	if state.Status.Busy() {
+		task.Latest = lastBytes(state.Draft, maxTaskLatestBytes)
+		if state.UsersTurn {
+			task.Note = "the user works with this agent now"
+		}
+		return task, nil
+	}
+	task.Result = d.lastReply(id)
+	if cut := lastBytes(task.Result, maxTaskResultBytes); cut != task.Result {
+		task.Result = cut
+		task.Note = strings.TrimPrefix(task.Note+"; the reply was longer, and only its end is here", "; ")
+	}
+	return task, nil
+}
+
+// lastReply is what the agent of a session answered to the last message.
+func (d *Daemon) lastReply(id string) string {
+	messages, err := d.sessions.Messages(id, 0)
+	if err != nil {
+		return ""
+	}
+	for i := len(messages) - 1; i >= 0; i-- {
+		switch messages[i].Role {
+		case client.SessionRoleAgent:
+			return messages[i].Text
+		case client.SessionRoleUser:
+			return ""
+		}
+	}
+	return ""
+}
+
+// lastBytes returns the end of a text, at most limit bytes of it.
+func lastBytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return strings.ToValidUTF8(text[len(text)-limit:], "")
+}
+
+// handleDispatchSend answers dispatch.send: another message for a task.
+func (d *Daemon) handleDispatchSend(ctx context.Context, params json.RawMessage) (any, error) {
+	p, parent, err := d.dispatchCall(params)
+	if err != nil {
+		return nil, err
+	}
+	session, err := d.ownTask(parent, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTaskText(p.Text); err != nil {
+		return nil, err
+	}
+	d.dispatch.mu.Lock()
+	defer d.dispatch.mu.Unlock()
+	if d.stopping(parent.Session.ID) {
+		return nil, refused(errParentStopped)
+	}
+	state, err := d.agents.State(session.ID)
+	if err != nil {
+		return nil, agentError(err)
+	}
+	switch {
+	case state.UsersTurn:
+		return nil, refused(errors.New("the user works with this agent now; wait until it rests"))
+	case !state.Status.Busy():
+		// A task that works already has its place; its message waits its turn.
+		if err := d.room(parent.Session.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := d.tell(ctx, parent, session.ID, p.Text); err != nil {
+		return nil, err
+	}
+	return d.taskNow(session.ID)
+}
+
+// handleDispatchStop answers dispatch.stop. A task that rests already is
+// answered as it is.
+func (d *Daemon) handleDispatchStop(ctx context.Context, params json.RawMessage) (any, error) {
+	p, parent, err := d.dispatchCall(params)
+	if err != nil {
+		return nil, err
+	}
+	session, err := d.ownTask(parent, p.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	switch err := d.agents.CancelDispatched(session.ID); {
+	case errors.Is(err, agentsession.ErrUsersTurn):
+		return nil, refused(errors.New("the user works with this agent now, so only the user can stop it"))
+	case errors.Is(err, agentsession.ErrNoTurn):
+		return d.taskNow(session.ID)
+	case err != nil:
+		return nil, agentError(err)
+	}
+	return d.waitForTask(ctx, session.ID, stopWait)
+}
+
+// stopHandedOut stops what a session that was stopped handed out, and reports
+// how many tasks it stopped. A task in which the user has the word goes on: the
+// user stops that one where they work with it.
+func (d *Daemon) stopHandedOut(parentID string) int {
+	d.dispatch.mu.Lock()
+	children := d.sessions.Children(parentID)
+	if len(children) > 0 || d.dispatch.starting[parentID] > 0 {
+		d.dispatch.stops[parentID]++
+	}
+	d.dispatch.mu.Unlock()
+	stopped := 0
+	for _, child := range children {
+		if err := d.agents.CancelDispatched(child.ID); err == nil {
+			stopped++
+		}
+	}
+	return stopped
+}

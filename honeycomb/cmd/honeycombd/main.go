@@ -49,6 +49,11 @@ func main() {
 // listener failure. It returns the process exit code: 0 on a clean shutdown, 1
 // on a runtime failure and 2 on a usage error.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == dispatchCommand {
+		// An agent starts this one, not a person: it hands work to other agents
+		// through the daemon that started the agent.
+		return runDispatchServer(args[1:], os.Stdin, stdout, stderr)
+	}
 	fs := flag.NewFlagSet("honeycombd", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", defaultDataDir(), "data directory holding settings.json, the database and the unix socket")

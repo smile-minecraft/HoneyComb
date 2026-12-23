@@ -116,6 +116,9 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerAgentMethods(); err != nil {
 		return err
 	}
+	if err := d.registerDispatchMethods(); err != nil {
+		return err
+	}
 	if err := d.registerACPMethods(); err != nil {
 		return err
 	}

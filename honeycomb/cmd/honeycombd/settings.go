@@ -86,6 +86,9 @@ type settingsState struct {
 	// WorkBeeModel is the subscription model WorkBee runs with. Empty means no
 	// selection.
 	WorkBeeModel string `json:"workbeeModel,omitempty"`
+	// AgentDispatchOff keeps the agents from handing work to each other. The
+	// zero value leaves it on.
+	AgentDispatchOff bool `json:"agentDispatchOff,omitempty"`
 	// RemovedCredentials names the credentials the user removed or replaced
 	// while the encrypted store could not be written. It still holds them, and
 	// they must not come back once it can be read.
@@ -561,6 +564,20 @@ func (s *settingsStore) WorkBeeModel() string {
 func (s *settingsStore) SetWorkBeeModel(model string) error {
 	return s.applySettings(func(state *settingsState) {
 		state.WorkBeeModel = strings.TrimSpace(model)
+	})
+}
+
+// AgentDispatch reports whether agents may hand work to each other.
+func (s *settingsStore) AgentDispatch() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.state.AgentDispatchOff
+}
+
+// SetAgentDispatch records whether agents may hand work to each other.
+func (s *settingsStore) SetAgentDispatch(enabled bool) error {
+	return s.applySettings(func(state *settingsState) {
+		state.AgentDispatchOff = !enabled
 	})
 }
 

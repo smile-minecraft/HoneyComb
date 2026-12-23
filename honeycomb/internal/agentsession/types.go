@@ -2,6 +2,7 @@ package agentsession
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -19,6 +20,9 @@ var (
 	// ErrStopped reports a turn that was cut short, by the user or by the
 	// agent itself.
 	ErrStopped = errors.New("the turn was stopped")
+	// ErrUsersTurn reports a conversation another one handed out whose user
+	// writes in it now, so only the user stops it or goes on with it.
+	ErrUsersTurn = errors.New("the user is working in this conversation now")
 	// ErrClosed reports a manager that is shutting down.
 	ErrClosed = errors.New("the agent sessions are closed")
 )
@@ -67,6 +71,16 @@ type State struct {
 	// Draft is the reply streamed so far. It is empty once the reply is stored.
 	Draft       string       `json:"draft,omitempty"`
 	Permissions []Permission `json:"permissions,omitempty"`
+
+	// Outcome is how the last turn of this run of the daemon ended. It is empty
+	// before the first one ended, and says nothing while a turn runs.
+	Outcome Moment `json:"-"`
+	// UsersTurn tells that the running turn, or a message that waits behind it,
+	// was written by the user and not by the conversation that handed this one
+	// out.
+	UsersTurn bool `json:"-"`
+	// Stopping tells that the running turn was told to stop and has not yet.
+	Stopping bool `json:"-"`
 }
 
 // Session is what the manager needs to know about a stored session.
@@ -106,6 +120,19 @@ type Launch struct {
 	Env map[string]string
 	// MCPServers are offered to an agent that takes them.
 	MCPServers []protocol.MCPServerSpec
+	// Secrets are values in this launch the agent must not be heard repeating.
+	Secrets []string
+	// Ended is called once when the process of this launch is gone, or never
+	// came up. Nil is allowed.
+	Ended func()
+}
+
+// ended returns Ended in a form that is safe to call more than once.
+func (l Launch) ended() func() {
+	if l.Ended == nil {
+		return func() {}
+	}
+	return sync.OnceFunc(l.Ended)
 }
 
 func (l Launch) profile(provider string) acp.AgentProfile {

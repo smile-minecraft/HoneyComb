@@ -160,6 +160,8 @@ type Daemon struct {
 	// agents runs the coding agent of every session. Nil keeps sessions plain
 	// transcripts.
 	agents *agentsession.Manager
+	// dispatch lets the agent of one session hand work to another agent.
+	dispatch *dispatcher
 	// agentOptions remembers what the agents let the user pick.
 	agentOptions agentOptionsMemory
 	// accounts holds the added accounts of the coding agents: one name, one
@@ -367,6 +369,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		errs:          make(chan error, 8),
 		stopAsked:     make(chan struct{}),
 		connectors:    newConnectorInstalls(),
+		dispatch:      newDispatcher(),
 		lock:          lock,
 		// git runs out of process, never through a shell, and every call points
 		// core.hooksPath at a folder that does not exist, so no hook of a project
@@ -756,6 +759,7 @@ func (d *Daemon) Close(ctx context.Context) error {
 	}
 
 	d.connectors.close()
+	d.dispatch.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

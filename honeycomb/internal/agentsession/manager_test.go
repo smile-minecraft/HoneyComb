@@ -359,7 +359,7 @@ func TestStopFindsEveryAcceptedMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"say never", "say never either"} {
-		if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: text}, ""); err != nil {
+		if err := live.enqueue(queued{msg: orchestrator.SessionMessage{SessionID: "s1", Text: text}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +377,7 @@ func TestStopFindsEveryAcceptedMessage(t *testing.T) {
 		}
 	}()
 	<-entered
-	if err := live.stop(); err != nil {
+	if err := live.stop(false); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -388,7 +388,7 @@ func TestStopFindsEveryAcceptedMessage(t *testing.T) {
 	if got := fmt.Sprint(b.store.replies("s1")); strings.Contains(got, "never") {
 		t.Errorf("a stopped message was answered: %s", got)
 	}
-	if err := live.stop(); !errors.Is(err, ErrNoTurn) {
+	if err := live.stop(false); !errors.Is(err, ErrNoTurn) {
 		t.Errorf("a second stop = %v, want ErrNoTurn", err)
 	}
 }
@@ -725,7 +725,7 @@ func TestAMessageThatOvertakesCloseIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.stop(b.m)
-	if err := live.enqueue(orchestrator.SessionMessage{SessionID: "s1", Text: "x"}, ""); !errors.Is(err, ErrClosed) {
+	if err := live.enqueue(queued{msg: orchestrator.SessionMessage{SessionID: "s1", Text: "x"}}); !errors.Is(err, ErrClosed) {
 		t.Errorf("enqueue after Close = %v, want ErrClosed", err)
 	}
 }

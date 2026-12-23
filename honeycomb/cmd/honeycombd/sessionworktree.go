@@ -232,7 +232,7 @@ func (d *Daemon) sessionWorktreeState(ctx context.Context, record sessionRecord)
 		state.NeedsConfirmation = true
 		return state, nil
 	}
-	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
+	verdict, err := d.assessCopy(ctx, record.Session.ID, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +243,29 @@ func (d *Daemon) sessionWorktreeState(ctx context.Context, record sessionRecord)
 	state.NeedsConfirmation = !verdict.Removable
 	state.Reason = verdict.Reason
 	return state, nil
+}
+
+// assessCopy looks at the working copy of a session before it is deleted. A copy
+// other sessions work in is not one to delete without asking: they could not go
+// on without it.
+func (d *Daemon) assessCopy(ctx context.Context, sessionID string, stored *client.SessionWorktree) (sessionworktree.Verdict, error) {
+	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
+	if err != nil || verdict.Gone {
+		return verdict, err
+	}
+	sharing := d.sessions.Sharing(sessionID)
+	if len(sharing) == 0 {
+		return verdict, nil
+	}
+	reason := "another conversation works in this working copy too"
+	if len(sharing) > 1 {
+		reason = fmt.Sprintf("%d other conversations work in this working copy too", len(sharing))
+	}
+	if !verdict.Removable && verdict.Reason != "" {
+		reason = verdict.Reason + "; " + reason
+	}
+	verdict.Removable, verdict.Reason = false, reason
+	return verdict, nil
 }
 
 // askingAboutACopyNotice is what a caller reads when the answer of session.delete
@@ -312,7 +335,7 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 	}
 	// The look is taken again: the agent stopped a moment ago, and what it
 	// wrote before it stopped counts now.
-	verdict, err := sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored))
+	verdict, err := d.assessCopy(ctx, id, stored)
 	if err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
 	}
@@ -333,10 +356,21 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 	if err := d.closeSessionTerminals(ctx, id); err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
 	}
+	// So are the agents and the terminals of the other sessions that work in it.
+	for _, sharing := range d.sessions.Sharing(id) {
+		if d.agents != nil {
+			if err := d.agents.CloseSession(ctx, sharing.ID); err != nil {
+				return client.SessionDeleteResult{}, false, internalError(err)
+			}
+		}
+		if err := d.closeSessionTerminals(ctx, sharing.ID); err != nil {
+			return client.SessionDeleteResult{}, false, internalError(err)
+		}
+	}
 	// The look is taken once more after the terminals ended: what a shell wrote
 	// while it ended is work nobody was asked about, and the copy may have gone
 	// away outside in the meantime, which is true for any choice the caller made.
-	if verdict, err = sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored)); err != nil {
+	if verdict, err = d.assessCopy(ctx, id, stored); err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
 	}
 	if verdict.Gone {
@@ -433,14 +467,14 @@ func (d *Daemon) closeSessionTerminals(ctx context.Context, sessionID string) er
 }
 
 // sessionTerminalDir is the folder a terminal of a session opens in: the working
-// copy the session owns, or the project folder of a session without one.
+// copy the session owns or shares, or the project folder of a session without one.
 func (d *Daemon) sessionTerminalDir(sessionID string) (string, error) {
 	record, ok := d.sessions.Find(sessionID)
 	if !ok {
 		return "", notFound("session %q is not found", sessionID)
 	}
-	if stored := record.Session.Worktree; stored != nil {
-		dir, err := d.sessionCopy(sessionID, stored)
+	if owner, stored := record.workingCopy(); stored != nil {
+		dir, err := d.sessionCopy(owner, stored)
 		if err != nil {
 			return "", refused(err)
 		}

@@ -31,6 +31,29 @@ type sessionRecord struct {
 	// ResumeID is the agent's own id of the conversation.
 	ResumeID string                  `json:"resumeId,omitempty"`
 	Messages []client.SessionMessage `json:"messages"`
+	// Shared is the working copy of another session this one works in. A
+	// session that was handed out without a copy of its own works where the
+	// session that asked for it works, and stays there when that one is deleted.
+	Shared *sharedCopy `json:"shared,omitempty"`
+}
+
+// sharedCopy is a working copy a session works in without owning it.
+type sharedCopy struct {
+	// Owner is the session the copy belongs to, which names its folder.
+	Owner string                 `json:"owner"`
+	Copy  client.SessionWorktree `json:"copy"`
+}
+
+// workingCopy returns the working copy a session works in and the session that
+// copy belongs to, or nil for a session that works in the project folder.
+func (r sessionRecord) workingCopy() (owner string, stored *client.SessionWorktree) {
+	if r.Session.Worktree != nil {
+		return r.Session.ID, r.Session.Worktree
+	}
+	if r.Shared != nil {
+		return r.Shared.Owner, &r.Shared.Copy
+	}
+	return "", nil
 }
 
 // sessionFile is the on-disk shape of sessions.json.
@@ -130,7 +153,7 @@ func (s *sessionStore) Rename(id, title string) (client.Session, error) {
 }
 
 // Delete removes one session and its transcript, returning the session that
-// was removed.
+// was removed. The sessions it handed out are ordinary ones from then on.
 func (s *sessionStore) Delete(id string) (client.Session, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -147,6 +170,11 @@ func (s *sessionStore) Delete(id string) (client.Session, error) {
 	next = append(next, previous[:index]...)
 	next = append(next, previous[index+1:]...)
 	removed := previous[index].Session
+	for i := range next {
+		if next[i].Session.ParentID == id {
+			next[i].Session.ParentID = ""
+		}
+	}
 	s.state.Sessions = next
 	if err := s.persistLocked(); err != nil {
 		s.state.Sessions = previous
@@ -165,6 +193,34 @@ func (s *sessionStore) List(projectID string) []client.Session {
 			continue
 		}
 		out = append(out, record.Session)
+	}
+	return out
+}
+
+// Children returns the sessions one session handed out, oldest first.
+func (s *sessionStore) Children(id string) []client.Session {
+	return s.where(func(record sessionRecord) bool { return id != "" && record.Session.ParentID == id })
+}
+
+// HandedOut returns every session another session handed out, oldest first.
+func (s *sessionStore) HandedOut() []client.Session {
+	return s.where(func(record sessionRecord) bool { return record.Session.ParentID != "" })
+}
+
+// Sharing returns the other sessions that work in the working copy of one
+// session, oldest first.
+func (s *sessionStore) Sharing(id string) []client.Session {
+	return s.where(func(record sessionRecord) bool { return record.Shared != nil && record.Shared.Owner == id })
+}
+
+func (s *sessionStore) where(keep func(sessionRecord) bool) []client.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []client.Session
+	for _, record := range s.state.Sessions {
+		if keep(record) {
+			out = append(out, record.Session)
+		}
 	}
 	return out
 }
@@ -240,14 +296,24 @@ func (s *sessionStore) newSessionLocked(in client.SessionCreate) (client.Session
 	}
 	stamp := s.now().UTC()
 	return client.Session{
-		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Account: in.Account, Options: in.Options,
+		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Account: in.Account, Options: in.Options, ParentID: in.ParentID,
 		CreatedAt: stamp, UpdatedAt: stamp,
 	}, nil
 }
 
 // addLocked adds one session and stores it; the caller holds the lock.
 func (s *sessionStore) addLocked(session client.Session) error {
-	s.state.Sessions = append(s.state.Sessions, sessionRecord{Session: session, Messages: []client.SessionMessage{}})
+	record := sessionRecord{Session: session, Messages: []client.SessionMessage{}}
+	if session.ParentID != "" {
+		parent := s.indexLocked(session.ParentID)
+		if parent < 0 {
+			return fmt.Errorf("%w: %s", errSessionNotFound, session.ParentID)
+		}
+		if owner, stored := s.state.Sessions[parent].workingCopy(); stored != nil && session.Worktree == nil {
+			record.Shared = &sharedCopy{Owner: owner, Copy: *stored}
+		}
+	}
+	s.state.Sessions = append(s.state.Sessions, record)
 	if err := s.persistLocked(); err != nil {
 		s.state.Sessions = s.state.Sessions[:len(s.state.Sessions)-1]
 		return err

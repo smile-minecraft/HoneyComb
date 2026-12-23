@@ -253,6 +253,8 @@ type clientConfig struct {
 	closeTimeout      time.Duration
 	permissionHandler func(context.Context, PermissionRequest) PermissionDecision
 	processEnv        func(AgentProfile) ProcessEnv
+	// secrets are taken out of everything the agent writes.
+	secrets []string
 }
 
 // ProcessEnv describes the environment adjustments a host applies to one
@@ -554,7 +556,7 @@ func (c *Client) DroppedEvents() int64 { return c.dropped.Load() }
 func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Stderr returns the retained tail of the provider standard error stream.
-func (c *Client) Stderr() string { return c.stderr.String() }
+func (c *Client) Stderr() string { return c.withoutSecrets(c.stderr.String()) }
 
 // Handshake returns the initialize result when the handshake already ran.
 func (c *Client) Handshake() (InitializeResult, bool) {
@@ -640,11 +642,12 @@ type PromptResult struct {
 
 // sessionParams is the payload of session/new and session/load.
 type sessionParams struct {
-	SessionID    string                    `json:"sessionId,omitempty"`
-	Cwd          string                    `json:"cwd"`
-	MCPServers   *[]protocol.MCPServerSpec `json:"mcpServers,omitempty"`
-	Model        string                    `json:"model,omitempty"`
-	ThoughtLevel string                    `json:"thoughtLevel,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Cwd       string `json:"cwd"`
+	// MCPServers is never nil: the protocol requires the array.
+	MCPServers   []any  `json:"mcpServers"`
+	Model        string `json:"model,omitempty"`
+	ThoughtLevel string `json:"thoughtLevel,omitempty"`
 }
 
 // sessionResult is the payload returned by session/new and session/load.
@@ -675,6 +678,9 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if err := c.requireInitialized(); err != nil {
 		return "", err
 	}
+	if err := c.checkMCPTransports(); err != nil {
+		return "", err
+	}
 	params := c.sessionParams("")
 	var result sessionResult
 	if err := c.call(ctx, "session/new", params, &result); err != nil {
@@ -701,6 +707,9 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	}
 	if !c.caps.SupportsSessionLoad {
 		return "", fmt.Errorf("%w: provider %q does not support session/load", ErrUnsupported, c.caps.ID)
+	}
+	if err := c.checkMCPTransports(); err != nil {
+		return "", err
 	}
 	params := c.sessionParams(trimmed)
 	var result sessionResult
@@ -910,16 +919,13 @@ func isProcessExit(err error) bool {
 // sessionParams builds the session request payload from the client profile.
 func (c *Client) sessionParams(sessionID string) sessionParams {
 	params := sessionParams{
-		SessionID: sessionID,
-		Cwd:       c.profile.WorkingDir,
+		SessionID:  sessionID,
+		Cwd:        c.profile.WorkingDir,
+		MCPServers: []any{},
 	}
-	servers := []protocol.MCPServerSpec{}
 	if c.caps.SupportsDynamicMCP {
-		if dynamic := cloneMCPServerSpecs(c.profile.MCPServers); dynamic != nil {
-			servers = dynamic
-		}
+		params.MCPServers = mcpServersOnTheWire(c.profile.MCPServers)
 	}
-	params.MCPServers = &servers
 	if c.caps.SupportsModelSelection {
 		params.Model = c.profile.Model
 	}
@@ -927,18 +933,6 @@ func (c *Client) sessionParams(sessionID string) sessionParams {
 		params.ThoughtLevel = c.profile.ThoughtLevel
 	}
 	return params
-}
-
-// cloneMCPServerSpecs deep copies an MCP server slice.
-func cloneMCPServerSpecs(specs []protocol.MCPServerSpec) []protocol.MCPServerSpec {
-	if len(specs) == 0 {
-		return nil
-	}
-	out := make([]protocol.MCPServerSpec, len(specs))
-	for i, spec := range specs {
-		out[i] = cloneMCPServerSpec(spec)
-	}
-	return out
 }
 
 // requireInitialized enforces that the handshake completed before session calls.
@@ -1229,7 +1223,7 @@ func (c *Client) stderrSnippet() string {
 	if c.stderr == nil {
 		return ""
 	}
-	tail := c.stderr.String()
+	tail := c.withoutSecrets(c.stderr.String())
 	if len(tail) > stderrSnippetBytes {
 		tail = tail[len(tail)-stderrSnippetBytes:]
 		// Drop a partial rune at the truncation point.
@@ -1261,6 +1255,7 @@ func (c *Client) readLoop() {
 			c.failPending()
 			return
 		}
+		c.hideSecrets(&message)
 		c.dispatch(&message)
 	}
 }

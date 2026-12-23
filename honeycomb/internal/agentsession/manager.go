@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -149,7 +151,7 @@ func (m *Manager) Deliver(ctx context.Context, msg orchestrator.SessionMessage) 
 	case err != nil:
 		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
-	if err := live.enqueue(msg, promptIDFrom(ctx)); err != nil {
+	if err := live.enqueue(queued{msg: msg, promptID: promptIDFrom(ctx), dispatched: dispatchedFrom(ctx)}); err != nil {
 		return orchestrator.AgentDelivery{State: orchestrator.DeliveryDenied, Target: "agent", Message: err.Error()}, nil
 	}
 	return orchestrator.AgentDelivery{State: orchestrator.DeliveryQueued, Target: "agent"}, nil
@@ -182,7 +184,34 @@ func (m *Manager) Cancel(id string) error {
 	if err != nil {
 		return err
 	}
-	return live.stop()
+	return live.stop(false)
+}
+
+// CancelDispatched stops what the conversation that handed this one out asked
+// for. From the moment the user writes into the session until the agent has
+// answered, the turn is the user's and ErrUsersTurn is returned.
+func (m *Manager) CancelDispatched(id string) error {
+	live, err := m.session(id, false)
+	if err != nil {
+		return err
+	}
+	return live.stop(true)
+}
+
+// Busy names the sessions whose agent is inside a turn or about to start one.
+func (m *Manager) Busy() map[string]bool {
+	m.mu.Lock()
+	sessions := slices.Collect(maps.Values(m.sessions))
+	m.mu.Unlock()
+	busy := map[string]bool{}
+	for _, live := range sessions {
+		live.mu.Lock()
+		if live.status.Busy() {
+			busy[live.id] = true
+		}
+		live.mu.Unlock()
+	}
+	return busy
 }
 
 // Respond answers one question of the agent.
