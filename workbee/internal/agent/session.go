@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -31,6 +32,10 @@ const (
 	EventRunCompacted = "workbee.run.compacted"
 	// EventRunPrefixDrift marks an unexpected change of the locked prefix.
 	EventRunPrefixDrift = "workbee.run.prefix_drift"
+	// EventRunRiskList marks a risk list submitted in careful mode.
+	EventRunRiskList = "workbee.run.risk_list"
+	// EventRunReview marks the start or the end of an independent review.
+	EventRunReview = "workbee.run.review"
 	// EventRunFinished marks the end of a run.
 	EventRunFinished = "workbee.run.finished"
 )
@@ -100,6 +105,10 @@ type Session struct {
 	sandbox    *sandbox.Runner
 	codemode   *codemode.Executor
 	governance *governance
+	// careful is the state of careful mode, nil without it.
+	careful *carefulMode
+	// rules are the project rules the session opened with.
+	rules projectRules
 
 	mu                sync.Mutex
 	systemPrompt      string
@@ -115,6 +124,7 @@ type Session struct {
 	unchangedSteps    int
 	consecutiveErrors int
 	stopReason        string
+	deadline          time.Time
 	completedCommit   string
 	startedAt         time.Time
 	eventSeq          int64
@@ -140,17 +150,35 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	normalized.Sandbox = runner
 
+	var rules projectRules
+	if normalized.projectRules != nil {
+		rules = *normalized.projectRules
+	} else {
+		rules = loadProjectRules(runner.Policy())
+	}
 	session := &Session{
 		cfg:               normalized,
 		registry:          newRegistry(normalized.Role),
 		sandbox:           runner,
 		ownsSandbox:       ownsSandbox,
 		governance:        newGovernance(normalized.Context),
+		rules:             rules,
 		systemPrompt:      normalized.SystemPrompt,
 		modifiedFiles:     make(map[string]struct{}),
 		startedAt:         normalized.Now(),
 		sandboxSpillsSeen: runner.SpillCount(),
 	}
+
+	session.careful, err = newCarefulMode(normalized)
+	if err != nil {
+		_ = session.Close()
+		return nil, err
+	}
+	if session.careful != nil {
+		session.systemPrompt += carefulSystemPrompt
+		session.registry.gate = session.careful.gate
+	}
+	session.systemPrompt = rules.appendTo(session.systemPrompt)
 
 	executor := normalized.Codemode
 	if executor == nil {
@@ -187,20 +215,30 @@ func effectiveSandbox(cfg Config) (*sandbox.Runner, bool, error) {
 	if cfg.Role != protocol.RoleReviewer {
 		return cfg.Sandbox, false, nil
 	}
-	policy := cfg.Sandbox.Policy()
-	policy.Role = sandbox.RoleReviewer
-	policy.ReadOnly = true
-	runner, err := sandbox.NewRunner(sandbox.Config{Policy: policy})
+	runner, err := readOnlyRunner(cfg.Sandbox)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: reviewer sandbox: %v", ErrInvalidConfig, err)
+		return nil, false, err
 	}
 	return runner, true, nil
 }
 
+// readOnlyRunner builds a runner with the policy of base that can not write
+// below the worktree. The caller closes it.
+func readOnlyRunner(base *sandbox.Runner) (*sandbox.Runner, error) {
+	policy := base.Policy()
+	policy.Role = sandbox.RoleReviewer
+	policy.ReadOnly = true
+	runner, err := sandbox.NewRunner(sandbox.Config{Policy: policy})
+	if err != nil {
+		return nil, fmt.Errorf("%w: reviewer sandbox: %v", ErrInvalidConfig, err)
+	}
+	return runner, nil
+}
+
 // Close releases the sandbox runner owned by the session. A worker session
 // wraps the caller-provided runner and never closes it; a reviewer session
-// owns the read-only runner it created and closes it at the end of Run or
-// after a constructor failure. Close is idempotent.
+// owns the read-only runner it created, as a careful worker session does, and
+// closes it at the end of Run or after a constructor failure. Close is idempotent.
 func (s *Session) Close() error {
 	if s == nil {
 		return nil
@@ -209,6 +247,7 @@ func (s *Session) Close() error {
 		if s.ownsSandbox && s.sandbox != nil {
 			s.closeSandboxError = s.sandbox.Close()
 		}
+		s.closeSandboxError = errors.Join(s.closeSandboxError, s.careful.close())
 	})
 	return s.closeSandboxError
 }
@@ -317,7 +356,7 @@ func (s *Session) count(fn func(c *Counters)) {
 // recordSandboxSpills folds the spill counter of the sandbox runner into the
 // run counters and returns how many new spills happened.
 func (s *Session) recordSandboxSpills() int64 {
-	total := s.sandbox.SpillCount()
+	total := s.sandbox.SpillCount() + s.careful.spillCount()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delta := total - s.sandboxSpillsSeen

@@ -33,6 +33,7 @@ type runOptions struct {
 	timeLimit time.Duration
 	asJSON    bool
 	localIPC  bool
+	careful   bool
 }
 
 // parseRunOptions parses the flags of the run command.
@@ -54,6 +55,7 @@ func parseRunOptions(args []string, errOut io.Writer) (runOptions, error) {
 	flags.DurationVar(&opts.timeLimit, "time-limit", 0, "wall clock budget of the bee; zero uses the broker default")
 	flags.BoolVar(&opts.asJSON, "json", false, "print the run status as JSON")
 	flags.BoolVar(&opts.localIPC, "local-ipc", false, localIPCFlagUsage)
+	flags.BoolVar(&opts.careful, "careful", false, carefulFlagUsage)
 	flags.Usage = func() {
 		fmt.Fprintln(errOut, "Usage: workbee run --prompt <text> [flags]")
 		flags.PrintDefaults()
@@ -113,6 +115,7 @@ func runCommand(ctx context.Context, args []string, io0 streams) int {
 		ScopePaths:     opts.scopes.copy(),
 		AllowedPresets: opts.presets.copy(),
 		LocalIPC:       opts.localIPC,
+		Careful:        opts.careful,
 		Budget:         swarm.BudgetSpec{MaxSteps: opts.maxSteps, TimeLimit: opts.timeLimit},
 	}
 	if tracking != nil {

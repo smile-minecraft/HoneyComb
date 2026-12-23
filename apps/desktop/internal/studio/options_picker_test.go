@@ -1241,3 +1241,27 @@ func TestAPickOfOneOptionDoesNotHideTheFailureOfAnother(t *testing.T) {
 			tt.HasText("Model: Claude Sonnet 4.5") && tt.HasText("Thought level: Maximum")
 	}, "the refused model is taken back and the level stays")
 }
+
+func TestCarefulModeOfTheAgentCanBePicked(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent(), offers: func(params daemonlink.AgentOptionsParams) []daemonlink.AgentOption {
+		current := "off"
+		if params.Options["careful_mode"] == "on" || params.Options[daemonlink.AgentOptionCarefulMode] == "on" {
+			current = "on"
+		}
+		return append(stubAgentOptions(params), daemonlink.AgentOption{
+			ID: "careful_mode", Name: "Careful mode", Category: daemonlink.AgentOptionCarefulMode, Current: current,
+			Choices: []daemonlink.AgentOptionChoice{{Value: "off", Name: "Off"}, {Value: "on", Name: "On"}},
+		})
+	}}
+	_, tt, _, _ := openOptionWindow(t, stub)
+
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Careful mode: Off") }, "careful mode shows, turned off")
+	click(t, tt, "Careful mode: Off")
+	click(t, tt, "On")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Careful mode: On") }, "careful mode shows as picked")
+	sendMessage(t, tt, "Plant three roses")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	if created := stub.createdSessions()[0]; created.Options["careful_mode"] != "on" {
+		t.Errorf("session = %+v, want it created in careful mode", created)
+	}
+}

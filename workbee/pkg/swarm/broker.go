@@ -593,6 +593,7 @@ func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
 		ScopePaths:     append([]string(nil), spec.ScopePaths...),
 		Goal:           goalOf(spec.Prompt),
 		Instructions:   spec.Prompt,
+		Careful:        agent.CarefulConfig{Enabled: spec.Careful},
 		Limits: agent.Limits{
 			MaxSteps:       spec.Budget.MaxSteps,
 			TimeLimit:      spec.Budget.TimeLimit,

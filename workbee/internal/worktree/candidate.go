@@ -458,8 +458,9 @@ func sameChangePaths(current, expected []FileChange) bool {
 // commitCandidate writes the checked candidate into the repository index,
 // commits it with the resolved identity and verifies the commit carries exactly
 // the candidate files. Any failure before the commit completes restores the
-// index, so a refused publish leaves the staged state unchanged.
-func commitCandidate(ctx context.Context, git GitRunner, dir string, plan stagePlan, candidate []FileChange, identityArgs []string, message string) (string, error) {
+// index, so a refused publish leaves the staged state unchanged. A non-empty
+// approvedTree is the only content the commit may carry.
+func commitCandidate(ctx context.Context, git GitRunner, dir string, plan stagePlan, candidate []FileChange, identityArgs []string, message, approvedTree string) (string, error) {
 	snapshot, err := captureIndex(ctx, git, dir)
 	if err != nil {
 		return "", err
@@ -472,6 +473,15 @@ func commitCandidate(ctx context.Context, git GitRunner, dir string, plan stageP
 	}
 	if _, err := stageCandidate(ctx, git, dir, plan, candidate); err != nil {
 		return fail(err)
+	}
+	if approvedTree != "" {
+		tree, err := writeTree(ctx, git, dir, nil)
+		if err == nil {
+			err = requireTree(tree, approvedTree)
+		}
+		if err != nil {
+			return fail(err)
+		}
 	}
 	commitArgs := append(append([]string(nil), identityArgs...), "commit", "--no-verify", "-m", message)
 	if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
