@@ -145,6 +145,60 @@ func TestALargeCopyIsWaitedFor(t *testing.T) {
 	}, "the window to work in the copy")
 }
 
+// TestWritingOnWhileTheCopyIsMadeOpensNoSecondConversation sends again before
+// the first conversation opened: the message waits in the composer.
+func TestWritingOnWhileTheCopyIsMadeOpensNoSecondConversation(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 300 * time.Millisecond
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.sendMessage("Make the page faster")
+	model.sendMessage("And smaller")
+	if got := model.composerDraft.Peek(); got != "And smaller" {
+		t.Fatalf("draft = %q, want the second message kept", got)
+	}
+	if got := model.status.Peek(); !strings.Contains(got, "still being made") {
+		t.Fatalf("status = %q, want it to say why the message waits", got)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, ok := model.selectedSession()
+		return ok && len(model.worktree.creating) == 0
+	}, "the first conversation to open")
+	tt.Frame()
+	if got := model.composerDraft.Peek(); got != "And smaller" {
+		t.Fatalf("draft = %q once the conversation opened, want the waiting message kept", got)
+	}
+	if got := len(fake.recorded(daemonlink.MethodSessionCreate)); got != 1 {
+		t.Fatalf("session.create called %d times, want once", got)
+	}
+}
+
+// TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre opens another
+// conversation while a copy is being made.
+func TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 300 * time.Millisecond
+	fake.addSession(daemonlink.Session{ID: "sess-a", Title: "Earlier one"})
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.sendMessage("Make the page faster")
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return strings.Contains(model.status.Peek(), "is ready")
+	}, "the notice that the conversation is ready")
+	if session, _ := model.selectedSession(); session.ID != "sess-a" {
+		t.Fatalf("selected session = %q, want the one the person opened", session.ID)
+	}
+}
+
 // TestCreateFailureKeepsTheMessageImagesAndOptions proves a failed session
 // start gives back the typed text, its images and the picked options, and says
 // what went wrong.

@@ -133,6 +133,10 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	// by then.
 	from := m.composerSession()
 	if worktree {
+		if m.worktree.creating == nil {
+			m.worktree.creating = map[string]bool{}
+		}
+		m.worktree.creating[project] = true
 		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
 		m.refresh()
 	}
@@ -148,6 +152,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 			snap, err = link.Load(context.Background())
 		}
 		return func() {
+			delete(m.worktree.creating, project)
 			if err != nil {
 				m.restoreDraft(text)
 				m.restoreImagesTo(from, images)
@@ -155,14 +160,25 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 				m.refresh()
 				return
 			}
-			m.worktree.own = false
+			// A copy can take minutes. A person who went on to something else
+			// meanwhile stays there, and is told the conversation is ready.
+			waiting := m.shell.Rail().ActiveProjectID() == project && m.composerSession() == from
+			if waiting {
+				m.worktree.own = false
+			}
 			m.act(func() error {
 				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
+				if !waiting {
+					return nil
+				}
 				_, err := m.shell.SelectChannel(session.ID)
 				return err
 			})
+			if !waiting {
+				m.status.Set("The conversation \"" + session.Title + "\" is ready and got your message.")
+			}
 			m.postMessage(session.ID, text, images)
 		}
 	})

@@ -50,8 +50,10 @@ type wtFake struct {
 	calls     []wtCall
 	ptyStart  []map[string]any
 	ptyClosed []string
-	block     chan struct{}
-	blocked   chan struct{}
+	// ptyDropped holds the terminals whose connection ended, told or not.
+	ptyDropped []string
+	block      chan struct{}
+	blocked    chan struct{}
 
 	rev int
 }
@@ -123,6 +125,13 @@ func (f *wtFake) projectByIDLocked(id string) (daemonlink.Project, bool) {
 		}
 	}
 	return daemonlink.Project{}, false
+}
+
+// endedPTYs is every terminal that was closed or only disconnected.
+func (f *wtFake) endedPTYs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append(append([]string{}, f.ptyClosed...), f.ptyDropped...)
 }
 
 func (f *wtFake) closedPTYs() []string {
@@ -267,6 +276,9 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	for {
 		if _, _, err := conn.Read(ctx); err != nil {
+			f.mu.Lock()
+			f.ptyDropped = append(f.ptyDropped, r.URL.Path)
+			f.mu.Unlock()
 			return
 		}
 	}

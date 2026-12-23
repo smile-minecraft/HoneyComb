@@ -499,6 +499,15 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 			m.refresh()
 			return
 		}
+		if m.worktree.creating[m.shell.Rail().ActiveProjectID()] {
+			// The conversation the person is writing in is on its way: a second
+			// message would open another one with a copy of its own.
+			m.restoreDraft(text)
+			m.restoreImages(images)
+			m.status.Set("The working copy is still being made. Send this once the conversation opens.")
+			m.refresh()
+			return
+		}
 		m.createSessionWith(text, images)
 		return
 	}
@@ -808,14 +817,14 @@ func (m *Model) syncThemeToDaemon() {
 	})
 }
 
-// Close stops following the daemon, closes the terminal and closes the browser
+// Close stops following the daemon, closes every terminal and closes the browser
 // panel's web view. It waits a bounded while for the daemon to be told the
 // terminals it opened are closed, so their processes are ended before the
 // window leaves, but a daemon that does not answer cannot hold it.
 func (m *Model) Close() {
 	m.StopFollowing()
 	m.stopWorkspaces()
-	m.closeAllTerminals()
+	m.closeTerminal()
 	m.closeBrowserView()
 	if m.live.link != nil {
 		waitCtx, cancel := context.WithTimeout(context.Background(), terminalCloseWait)

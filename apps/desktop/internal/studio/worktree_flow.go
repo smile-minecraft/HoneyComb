@@ -26,6 +26,9 @@ type worktreeUI struct {
 	checkProject string
 	canCreate    bool
 	reason       string
+	// creating holds the projects a conversation with a working copy is being
+	// made in, which takes as long as writing every file of the project.
+	creating map[string]bool
 }
 
 // newConversationOpen reports whether the composer writes the first message of

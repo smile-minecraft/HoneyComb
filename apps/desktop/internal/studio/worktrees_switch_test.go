@@ -44,7 +44,7 @@ func TestTerminalsSurviveAProjectSwitch(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.Root() == other && tt.HasText("other.txt")
 	}, "the other project's folder")
-	if got := fake.closedPTYs(); len(got) != 0 {
+	if got := fake.endedPTYs(); len(got) != 0 {
 		t.Fatalf("switching projects closed terminals %v, want none closed", got)
 	}
 	switchWorktreeProject(t, model, fake.project.ID)
@@ -58,7 +58,7 @@ func TestTerminalsSurviveAProjectSwitch(t *testing.T) {
 	if got := len(fake.recorded("pty.start")); got != 1 {
 		t.Fatalf("pty.start called %d times, want once", got)
 	}
-	if got := fake.closedPTYs(); len(got) != 0 {
+	if got := fake.endedPTYs(); len(got) != 0 {
 		t.Fatalf("the terminal of session A was closed: %v", got)
 	}
 }

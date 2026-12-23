@@ -282,6 +282,22 @@ func TestAClosedTerminalDoesNotReopenASignInFromALateAnswer(t *testing.T) {
 	}
 }
 
+// TestClosingTheWindowEndsTheSignIn closes the window while a sign-in runs:
+// the daemon must be told, or the sign-in would go on with nobody watching it.
+func TestClosingTheWindowEndsTheSignIn(t *testing.T) {
+	stub := &accountStub{allowPTY: true, agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+	pressAccount(t, tt, "Sign in to Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.signIn != nil }, "the sign-in of Work opens")
+	model.Close()
+	if model.signIn != nil {
+		t.Fatal("closing the window left the sign-in open")
+	}
+}
+
 // TestARemovedChosenAccountNeverFallsBackToTheDefault checks a new
 // conversation keeps the account that was picked when the account list stops
 // holding it: the pick stays and says it was removed, sending is held back
