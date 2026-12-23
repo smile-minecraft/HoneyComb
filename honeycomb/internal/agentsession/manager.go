@@ -62,6 +62,8 @@ type Manager struct {
 	closed   bool
 	sessions map[string]*session
 	retired  map[string]struct{}
+	// closing holds the sessions whose agent was told to stop and has not yet.
+	closing map[string]*session
 }
 
 // New builds a manager. No agent starts before a message asks for one.
@@ -71,7 +73,13 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.LaunchFor == nil {
 		cfg.LaunchFor = func(_ context.Context, stored Session) (Launch, error) {
-			return Launch{WorkingDir: stored.ProjectRoot}, nil
+			// A session that owns a working copy works there, so a project folder
+			// is only the default.
+			dir := stored.ProjectRoot
+			if stored.WorkDir != "" {
+				dir = stored.WorkDir
+			}
+			return Launch{WorkingDir: dir}, nil
 		}
 	}
 	if cfg.OptionsSeen == nil {
@@ -96,7 +104,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.StartTimeout = defaultStartTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, sessions: map[string]*session{}, retired: map[string]struct{}{}}, nil
+	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, sessions: map[string]*session{}, retired: map[string]struct{}{}, closing: map[string]*session{}}, nil
 }
 
 // session returns the live side of a stored session, and starts its worker the
@@ -193,19 +201,24 @@ func (m *Manager) Respond(id, permissionID, choiceID string) error {
 func (m *Manager) CloseSession(ctx context.Context, id string) error {
 	m.mu.Lock()
 	live, ok := m.sessions[id]
-	if ok {
+	switch {
+	case !ok:
+		// Another call may be stopping it still: both wait for the same end.
+		live = m.closing[id]
+	case live.working:
+		m.closing[id] = live
 		delete(m.sessions, id)
+	default:
+		delete(m.sessions, id)
+		live.cancel()
+		live = nil
 	}
-	working := ok && live.working
 	m.retired[id] = struct{}{}
 	m.mu.Unlock()
-	if !ok {
+	if live == nil {
 		return nil
 	}
 	live.cancel()
-	if !working {
-		return nil
-	}
 	select {
 	case <-live.done:
 		return nil
@@ -215,14 +228,29 @@ func (m *Manager) CloseSession(ctx context.Context, id string) error {
 }
 
 // ForgetSession clears the retirement mark of a session whose stored record
-// was deleted, so the same id can be opened again later. A live session keeps
-// its mark.
+// was deleted, so the same id can be opened again later, or of a session that
+// stays after all, so its next message starts a fresh agent. A live session
+// keeps its mark.
 func (m *Manager) ForgetSession(id string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if closing := m.closing[id]; closing != nil {
+		select {
+		case <-closing.done:
+			delete(m.closing, id)
+		default:
+			// The agent that was told to stop still runs: no other one starts
+			// next to it, so the mark goes when it has ended.
+			go func() {
+				<-closing.done
+				m.ForgetSession(id)
+			}()
+			return
+		}
+	}
 	if _, live := m.sessions[id]; !live {
 		delete(m.retired, id)
 	}
-	m.mu.Unlock()
 }
 
 // Close stops every agent and waits for the workers, or gives up with ctx.

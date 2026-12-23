@@ -801,3 +801,34 @@ func TestAnAgentThatNeverStartedHasAName(t *testing.T) {
 	b.ask("s2", "say hi")
 	b.announced("gone " + string(MomentFailed))
 }
+
+// TestAStopThatRanOutOfTimeIsStillWaitedFor covers a caller that gave up on an
+// agent that would not stop: nobody starts another agent next to it, a second
+// caller waits for the same end, and the session works again after it.
+func TestAStopThatRanOutOfTimeIsStillWaitedFor(t *testing.T) {
+	b := newBench(t, nil)
+	b.send("s1", "deaf")
+	b.wait("s1", "the first word", func(s State) bool { return s.Draft != "" })
+	gone, giveUp := context.WithCancel(context.Background())
+	giveUp()
+	if err := b.m.CloseSession(gone, "s1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CloseSession of a caller that gave up = %v", err)
+	}
+	b.m.ForgetSession("s1")
+	if _, err := b.m.Deliver(t.Context(), orchestrator.SessionMessage{SessionID: "s1", Text: "x"}); !errors.Is(err, orchestrator.ErrSessionInactive) {
+		t.Errorf("Deliver while the old agent still runs = %v, want ErrSessionInactive", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if err := b.m.CloseSession(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if b.store.running["s1"] {
+		t.Error("the second caller did not wait for the agent")
+	}
+	b.m.ForgetSession("s1")
+	b.ask("s1", "say back again")
+	if got := b.store.replies("s1"); got[len(got)-1] != "back again" {
+		t.Errorf("the transcript after the stop = %q", got)
+	}
+}

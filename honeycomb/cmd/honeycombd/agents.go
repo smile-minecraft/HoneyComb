@@ -135,9 +135,14 @@ func (s agentStore) Session(id string) (agentsession.Session, bool) {
 	if !ok {
 		return agentsession.Session{}, false
 	}
+	workDir := ""
+	if copy := record.Session.Worktree; copy != nil {
+		workDir = copy.Path
+	}
 	return agentsession.Session{
 		ID: id, Title: record.Session.Title, ProjectRoot: s.d.projectRoot(record.Session.ProjectID),
-		Agent: record.Session.Agent, ResumeID: record.ResumeID, Options: record.Session.Options,
+		WorkDir: workDir,
+		Agent:   record.Session.Agent, ResumeID: record.ResumeID, Options: record.Session.Options,
 	}, true
 }
 
