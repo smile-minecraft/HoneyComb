@@ -499,7 +499,7 @@ func TestDisjointBatchReadyRuleNeedsTwoDisjointOpenItems(t *testing.T) {
 			if finding.TargetArea != protocol.IntellectAreaKanban || finding.Action != ActionShowParallelBatch {
 				t.Fatalf("finding = %+v, want the kanban batch action", finding)
 			}
-			if !strings.Contains(finding.Reason, strconv.Itoa(tc.wantSize)+" open work items have disjoint scopes and can run in parallel") {
+			if !strings.Contains(finding.Reason, strconv.Itoa(tc.wantSize)+" open work items can run in parallel") {
 				t.Fatalf("reason = %q, want the batch size %d", finding.Reason, tc.wantSize)
 			}
 		})
@@ -554,6 +554,35 @@ func TestDisjointBatchReadyRuleBreaksTiesOnTheWorkID(t *testing.T) {
 	}
 }
 
+// TestDisjointBatchReadyRuleNamesItemsByTitle proves the hint a person reads
+// names the items by their titles, never by their ids, and only counts a batch
+// too long for its one line.
+func TestDisjointBatchReadyRuleNamesItemsByTitle(t *testing.T) {
+	var work []WorkObservation
+	for _, title := range []string{"Sow tomatoes", "Water the basil", "Prune the vine", "Plant mint", "Rake leaves"} {
+		item := openWork("work-"+strconv.Itoa(len(work)), strconv.Itoa(len(work))+"/*.go")
+		item.Title = title
+		work = append(work, item)
+	}
+	reason := func(work []WorkObservation) string {
+		findings := DisjointBatchReadyRule{}.Evaluate(Observation{ProjectID: testProjectID, Work: work})
+		if len(findings) != 1 {
+			t.Fatalf("findings = %d, want 1", len(findings))
+		}
+		return findings[0].Reason
+	}
+	if got, want := reason(work[:2]), "2 open work items can run in parallel: Sow tomatoes, Water the basil"; got != want {
+		t.Errorf("reason = %q, want %q", got, want)
+	}
+	if got, want := reason(work), "5 open work items can run in parallel"; got != want {
+		t.Errorf("reason = %q, want %q", got, want)
+	}
+	work[0].Title = " "
+	if got, want := reason(work[:2]), "2 open work items can run in parallel"; got != want {
+		t.Errorf("reason of an item without a title = %q, want %q", got, want)
+	}
+}
+
 // TestDisjointBatchReadyRuleMirrorsHiveWorkReadiness pins the readiness half of
 // the mirror of hivework/internal/work/ready.go: an item whose dependency is not
 // done is withheld, a dependency a caller reports as done counts, and an item
@@ -580,7 +609,7 @@ func TestDisjointBatchReadyRuleMirrorsHiveWorkReadiness(t *testing.T) {
 	if len(findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(findings))
 	}
-	if !strings.Contains(findings[0].Reason, "work-ready-one, work-ready-two") {
+	if !strings.Contains(findings[0].Reason, ": work work-ready-one, work work-ready-two") {
 		t.Fatalf("reason = %q, want the two ready items of the batch", findings[0].Reason)
 	}
 	for _, withheld := range []string{"work-waiting", "work-flight"} {

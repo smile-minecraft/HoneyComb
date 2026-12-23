@@ -3,7 +3,11 @@ package studio
 import (
 	"image"
 	"math"
+	"slices"
 	"testing"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 )
@@ -86,11 +90,11 @@ func TestFontsReachTheInterfaceCodeAndTerminal(t *testing.T) {
 	if got := model.uiFontFamily(); got != fonts.UIFontFamily {
 		t.Errorf("uiFontFamily = %q, want %q", got, fonts.UIFontFamily)
 	}
-	if got := model.codeFontFamily(); got != fonts.CodeFontFamily {
-		t.Errorf("codeFontFamily = %q, want %q", got, fonts.CodeFontFamily)
+	if got := model.codeFontFamily(); got != "JetBrains Mono, monospace" {
+		t.Errorf("codeFontFamily = %q, want the configured family before the system's", got)
 	}
-	if got := model.terminalFontFamily(); got != fonts.TerminalFontFamily {
-		t.Errorf("terminalFontFamily = %q, want %q", got, fonts.TerminalFontFamily)
+	if got := model.terminalFontFamily(); got != "Menlo, monospace" {
+		t.Errorf("terminalFontFamily = %q, want the configured family before the system's", got)
 	}
 	// A role is scaled from its shipped size, so a base size drawn at the
 	// role's own shipped size comes out at the configured size.
@@ -104,8 +108,8 @@ func TestFontsReachTheInterfaceCodeAndTerminal(t *testing.T) {
 		t.Errorf("terminalFontSize at the shipped terminal size = %v, want %v", got, want)
 	}
 	font := model.editorFont()
-	if font.Family != fonts.CodeFontFamily {
-		t.Errorf("editorFont().Family = %q, want %q", font.Family, fonts.CodeFontFamily)
+	if font.Family != model.codeFontFamily() {
+		t.Errorf("editorFont().Family = %q, want %q", font.Family, model.codeFontFamily())
 	}
 	if math.Abs(float64(font.Size-14)) > 0.01 {
 		t.Errorf("editorFont().Size = %v, want 14", font.Size)
@@ -135,11 +139,60 @@ func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 	if got := model.settingsTab.Peek(); got != settingsTabFonts {
 		t.Fatalf("settings tab = %q, want %q", got, settingsTabFonts)
 	}
-	if !tt.HasText("Interface text font") || !tt.HasText("Terminal font") {
-		t.Fatalf("the fonts page is missing a role row: %q", tt.Texts())
+	// Each role says on the page what it is for, not only to a screen reader.
+	for _, title := range []string{"Interface text", "Code and diff", "Terminal"} {
+		if !slices.Contains(tt.Texts(), title) {
+			t.Fatalf("the fonts page does not show %q: %q", title, tt.Texts())
+		}
 	}
 	press(t, tt, "Use JetBrains Mono")
 	if got := model.Shell().Appearance().CodeFontFamily; got != "JetBrains Mono" {
 		t.Errorf("code font after the quick pick = %q, want JetBrains Mono", got)
+	}
+}
+
+// TestTerminalAndCodeKeepTheirColumnsWithoutTheFont proves text of fixed
+// columns falls back to the system's monospaced font, not to its interface
+// font, when the configured family is not installed: JetBrains Mono, the
+// default, comes with no system.
+func TestTerminalAndCodeKeepTheirColumnsWithoutTheFont(t *testing.T) {
+	model, _ := newTestWindow(t)
+	fonts := model.currentFonts()
+	fonts.CodeFontFamily, fonts.TerminalFontFamily = "No Such Font", "No Such Font"
+	if _, err := model.Shell().SetFonts(fonts); err != nil {
+		t.Fatal(err)
+	}
+	var code, terminal, system [2]float32
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(10), s.Height(10)).Draw(func(p *ui.Painter, _ ui.Rect) {
+			for i, text := range []string{"iiiiiiiiii", "MMMMMMMMMM"} {
+				code[i] = p.ShapeText(text, s.Of(s.Font(model.editorFont().Family), s.FontSize(12)), 0).Width
+				terminal[i] = p.ShapeText(text, model.terminalConstText(12), 0).Width
+				system[i] = p.ShapeText(text, s.Of(s.Font("monospace"), s.FontSize(12)), 0).Width
+			}
+		})
+	}, 100, 100)
+	defer tt.Close()
+	tt.Frame()
+	if system[0] <= 0 {
+		t.Fatal("nothing was measured")
+	}
+	if code != system || terminal != system {
+		t.Errorf("widths of i and M: code %v, terminal %v, want those of the system font %v", code, terminal, system)
+	}
+}
+
+func TestFontMissing(t *testing.T) {
+	installed := map[string]bool{"menlo": true}
+	for family, want := range map[string]bool{
+		"Menlo": false, " menlo ": false, "JetBrains Mono": true, "JetBrains Mono, Menlo": false,
+		"system-ui": false, "monospace": false, "Fira Code, monospace": false,
+	} {
+		if got := fontMissing(installed, family); got != want {
+			t.Errorf("fontMissing(%q) = %v, want %v", family, got, want)
+		}
+	}
+	if fontMissing(nil, "JetBrains Mono") {
+		t.Error("a system that does not list its fonts was said to lack one")
 	}
 }

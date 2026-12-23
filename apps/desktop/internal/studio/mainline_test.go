@@ -37,6 +37,8 @@ type agentStub struct {
 	refuse string
 	// agents are the ones the window can choose from.
 	agents []daemonlink.ACPAgent
+	// messages, when set, holds back transcripts until it is closed.
+	messages chan struct{}
 }
 
 func (a *agentStub) set(run daemonlink.SessionRun) {
@@ -127,6 +129,13 @@ func (a *agentStub) front(t *testing.T, socket string) *daemonlink.Link {
 				}
 				_ = json.NewEncoder(w).Encode(answer)
 				return
+			}
+			if request.Method == daemonlink.MethodSessionMessages && a.messages != nil {
+				select {
+				case <-a.messages:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			if request.Method == daemonlink.MethodSessionCreate {
 				body, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})

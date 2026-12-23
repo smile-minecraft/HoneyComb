@@ -954,8 +954,8 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 		roundRectCmd("kanban.empty", rect, kanbanCardCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
 	}
 	emptyTitle := "No work items yet"
-	emptyBody := "Create a work item to track it from Open to Done."
-	emptyHint := "Items appear here as soon as a plan starts."
+	emptyBody := "The tasks your agents track show up here, from Open to Done."
+	emptyHint := "Start a session and ask for a plan."
 	if len(v.items) > 0 && len(v.columns) == 0 {
 		emptyTitle = "No matching columns"
 		emptyBody = "Clear the active status filter to show board columns."

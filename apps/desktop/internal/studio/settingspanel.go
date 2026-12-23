@@ -291,7 +291,15 @@ func (m *Model) settingsFontsPage() {
 func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size func() int, current func() string) {
 	m.settingsCard(title+" font", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(func() string { return current() }).Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textPrimary")))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(func() string {
+					if fontMissing(installedFamilies(), current()) {
+						return current() + " is not installed, so the system font is used"
+					}
+					return current()
+				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			})
 			m.textButton("Smaller", func() bool { return false }, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
 			ui.Text(func() string { return fmt.Sprintf("%d pt", size()) }).Style(
 				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),

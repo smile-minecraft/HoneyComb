@@ -262,7 +262,7 @@ func (m *Model) conversationStreamView() {
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
 			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
-		m.conversationComposerView()
+		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
 	})
 }
 
@@ -303,6 +303,9 @@ func (m *Model) scrollConversation(e ui.ScrollEvent) bool {
 // typing into.
 type conversationStreamListKey struct {
 	session string
+	// loading and noBot decide what an empty transcript says.
+	loading bool
+	noBot   bool
 	entries string
 	theme   uint64
 }
@@ -318,6 +321,8 @@ func (m *Model) conversationStreamListKey() conversationStreamListKey {
 	}
 	return conversationStreamListKey{
 		session: shell.Sidebar().SelectedID(),
+		loading: m.transcriptLoading(),
+		noBot:   m.noBotOpen(),
 		entries: strings.Join(ids, "|"),
 		theme:   m.themeGeneration(),
 	}
@@ -349,7 +354,9 @@ func (m *Model) conversationStreamContent() {
 			s.Gap(conversationStreamGap),
 		).Children(func() {
 			if len(entries) == 0 {
-				m.emptyConversationView()
+				if !m.transcriptLoading() {
+					m.emptyConversationView()
+				}
 				return
 			}
 			for _, entry := range entries {
@@ -568,8 +575,8 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 				ui.Text(step.Label).Style(
 					m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
 				)
-				if step.Detail != "" {
-					ui.Text(step.Detail).Style(
+				if detail := stepDetailLine(step.Detail); detail != "" {
+					ui.Text(detail).Style(
 						m.uiText(11, s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted"))),
 					)
 				}
@@ -584,6 +591,18 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 			m.conversationResultCard(result)
 		}
 	})
+}
+
+// stepDetailLine puts what a step reported on one line, without the Markdown
+// fences agents wrap the output of a command in.
+func stepDetailLine(detail string) string {
+	var words []string
+	for line := range strings.Lines(detail) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "```") {
+			words = append(words, strings.Fields(line)...)
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // conversationResultCard renders one subagent result inside an open work group.

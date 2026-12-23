@@ -60,7 +60,6 @@ func (m *Model) stageView() {
 		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
-		m.intellectStageHintView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
 		ui.Show(m.workspaceEmpty, m.emptyWorkspaceView)

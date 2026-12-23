@@ -253,6 +253,13 @@ func TestBotModeShowsTheBotInbox(t *testing.T) {
 	if tt.HasText("studio-native-app") {
 		t.Error("bot sidebar still lists project sessions")
 	}
+	// Until a bot is open there is nobody to write to.
+	if _, ok := tt.Find("Conversation composer"); ok {
+		t.Error("the bot inbox takes a message with no bot open")
+	}
+	if !tt.HasText("Messages of the Discord and Telegram bots you connect") {
+		t.Errorf("the bot inbox does not say what it is for: %q", tt.Texts())
+	}
 	if err := tt.Focus("Search bots"); err != nil {
 		t.Fatalf("Focus(Search bots): %v", err)
 	}
@@ -263,6 +270,9 @@ func TestBotModeShowsTheBotInbox(t *testing.T) {
 	click(t, tt, "OpenKodo")
 	if got := model.Shell().Stage().View(); got != stage.ViewConversation {
 		t.Errorf("bot row opened view %q, want conversation", got)
+	}
+	if _, ok := tt.Find("Conversation composer"); !ok {
+		t.Error("the conversation of a bot has no composer")
 	}
 	click(t, tt, "HoneyComb")
 	if model.Shell().Rail().Mode() != rail.ModeProject || !tt.HasText("Task Board") {

@@ -142,7 +142,7 @@ func (m *Model) stageHeaderView() {
 				m.hexLensTabs()
 			}
 		})
-		ui.Spacer()
+		m.intellectStageHintView()
 		m.stageInspectPill()
 		m.intellectStageButtons()
 		m.iconButton("panel-right", "Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
@@ -162,6 +162,9 @@ func (m *Model) stageTitle() (icon, title string) {
 		return sidebar.IconHexMap, "Hex Map"
 	case stage.ViewKanban:
 		return sidebar.IconKanban, "Task Board"
+	}
+	if m.noBotOpen() {
+		return sidebar.IconBot, "Direct Messages"
 	}
 	selected := shell.Sidebar().SelectedID()
 	for _, session := range shell.Sessions() {
