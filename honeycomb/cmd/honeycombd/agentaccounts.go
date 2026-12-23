@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -165,7 +166,7 @@ var verifiedAccountIsolations = map[string]agentAccountIsolation{
 	// the credential stored in that folder first and consults the environment for
 	// every provider nothing is stored for, so a key of the host would answer for
 	// an account that was not signed in to that provider: the key variables Pi
-	// knows are removed. The cloud credentials of AWS and Google stay, because
+	// knows are removed. The cloud profiles of AWS and Google stay, because
 	// they belong to the programs an agent runs as much as to Pi.
 	"pi": {
 		ConfigEnv: "PI_CODING_AGENT_DIR",
@@ -185,7 +186,7 @@ var verifiedAccountIsolations = map[string]agentAccountIsolation{
 			"FIREWORKS_API_KEY", "TOGETHER_API_KEY", "BASETEN_API_KEY",
 			"OPENCODE_API_KEY", "KIMI_API_KEY", "META_API_KEY",
 			"CLOUDFLARE_API_KEY", "XIAOMI_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY",
-			"XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+			"XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_SGP_API_KEY", "AWS_BEARER_TOKEN_BEDROCK",
 		},
 		LoginCommand:     "pi",
 		LoginHint:        "Run /login, sign in to this account, and close the terminal.",
@@ -258,6 +259,9 @@ func openAgentAccounts(dataDir string, now func() time.Time) (*agentAccounts, er
 	if err := os.MkdirAll(dir, accountDirMode); err != nil {
 		return nil, fmt.Errorf("honeycombd: create the accounts folder: %w", err)
 	}
+	if err := checkAccountsRoot(dir); err != nil {
+		return nil, err
+	}
 	// An existing folder keeps the mode it was made with, so ask for the intended
 	// one instead of trusting it. A file system without permissions is no reason
 	// not to start.
@@ -278,9 +282,8 @@ func openAgentAccounts(dataDir string, now func() time.Time) (*agentAccounts, er
 		}
 		return nil, fmt.Errorf("honeycombd: read accounts: %w", err)
 	}
-	if len(raw) == 0 {
-		return store, nil
-	}
+	// An empty file is a damaged one: a list this daemon wrote is never empty, and
+	// taking it for a first start would drop every account without a word.
 	if err := json.Unmarshal(raw, &store.state); err != nil {
 		return nil, fmt.Errorf("honeycombd: decode accounts %s: %w", store.path, err)
 	}
@@ -318,6 +321,17 @@ func newAccountID() (string, error) {
 	return accountIDPrefix + hex.EncodeToString(raw), nil
 }
 
+// checkAccountsRoot refuses an accounts folder that is a link or a file: every
+// folder of an account is made, given its mode and deleted below it, and none of
+// that may happen outside the data directory. The data directory itself may be
+// reached through a link.
+func checkAccountsRoot(dir string) error {
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return errors.New("honeycombd: the accounts folder of the data directory is not a folder this daemon made; remove it by hand")
+	}
+	return nil
+}
+
 // folder returns the settings folder of one account.
 func (a *agentAccounts) folder(id string) string {
 	return filepath.Join(a.dir, id)
@@ -329,6 +343,9 @@ func (a *agentAccounts) folder(id string) string {
 func (a *agentAccounts) makeFolderLocked(id string) (string, error) {
 	if !validAccountID(id) {
 		return "", fmt.Errorf("honeycombd: %q is not an account id", id)
+	}
+	if err := checkAccountsRoot(a.dir); err != nil {
+		return "", err
 	}
 	folder := a.folder(id)
 	if err := os.MkdirAll(folder, accountDirMode); err != nil {
@@ -946,7 +963,7 @@ func (d *Daemon) accountFolderPath(account client.Account) (string, bool) {
 	}
 	folder := d.accounts.folder(account.ID)
 	want := filepath.Join(d.cfg.DataDir, accountsDirName, account.ID)
-	if filepath.Clean(folder) != filepath.Clean(want) {
+	if filepath.Clean(folder) != filepath.Clean(want) || checkAccountsRoot(d.accounts.dir) != nil {
 		return "", false
 	}
 	return folder, true
@@ -1101,6 +1118,9 @@ func (d *Daemon) accountEnv(agent, accountID string) (map[string]string, error) 
 		return nil, fmt.Errorf("the settings variable %s of the account %q is one this daemon refuses to set", isolation.ConfigEnv, account.Name)
 	}
 	folder := d.accounts.folder(account.ID)
+	if err := checkAccountsRoot(d.accounts.dir); err != nil {
+		return nil, err
+	}
 	if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
 		// The path stays out of the message: a paired device reads this state too.
 		return nil, fmt.Errorf("the settings folder of the account %q is gone; sign the account in again or open a new conversation with another account", account.Name)
@@ -1240,11 +1260,17 @@ func (d *Daemon) maskAccountPath(text string) string {
 	if text == "" || d.cfg.DataDir == "" {
 		return text
 	}
-	root := filepath.Join(d.cfg.DataDir, accountsDirName)
-	for _, variant := range []string{root, filepath.ToSlash(root)} {
-		if variant != "" {
-			text = strings.ReplaceAll(text, variant, "[accounts]")
-		}
+	roots := []string{filepath.Join(d.cfg.DataDir, accountsDirName)}
+	// An agent and the system name a folder by its real path, which is another
+	// one when the data directory is reached through a link.
+	if resolved, err := filepath.EvalSymlinks(d.cfg.DataDir); err == nil {
+		roots = append(roots, filepath.Join(resolved, accountsDirName))
+	}
+	// The longer one goes first: a real path may hold the other as its end.
+	slices.SortFunc(roots, func(a, b string) int { return len(b) - len(a) })
+	for _, root := range roots {
+		text = strings.ReplaceAll(text, root, "[accounts]")
+		text = strings.ReplaceAll(text, filepath.ToSlash(root), "[accounts]")
 	}
 	return text
 }

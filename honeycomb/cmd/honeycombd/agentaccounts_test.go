@@ -1182,3 +1182,79 @@ func TestALinkInThePlaceOfAnAccountFolderIsNotUsed(t *testing.T) {
 		t.Errorf("the mode of the folder behind the link = %v, want %v", after.Mode(), before.Mode())
 	}
 }
+
+// TestALinkedAccountsFolderIsRefused covers the folder above the accounts being
+// a link: what it points at keeps its mode and its files.
+func TestALinkedAccountsFolderIsRefused(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	root := d.daemon.accounts.dir
+	elsewhere := t.TempDir()
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(elsewhere, account.ID, "precious.txt")
+	if err := os.MkdirAll(filepath.Dir(precious), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(precious, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, root); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	if err := d.try(client.MethodAccountRemove, map[string]any{"id": account.ID, "confirm": true, "deleteFolder": true}, nil); err == nil {
+		t.Error("an account below a link was removed with its folder")
+	}
+	if _, err := d.daemon.accountEnv("tester", account.ID); err == nil {
+		t.Error("a conversation runs in an account below a link")
+	}
+	if _, err := openAgentAccounts(filepath.Dir(root), nil); err == nil {
+		t.Error("the daemon starts with a linked accounts folder")
+	}
+	if _, err := os.Stat(precious); err != nil {
+		t.Errorf("a file behind the link = %v", err)
+	}
+	if after, err := os.Stat(elsewhere); err != nil || after.Mode() != before.Mode() {
+		t.Errorf("the folder behind the link = %v, %v, want the mode %v", after, err, before.Mode())
+	}
+}
+
+// TestTheRealPathOfALinkedDataDirectoryIsMasked covers a data directory that is
+// a link to another disk, which an agent names by its real path.
+func TestTheRealPathOfALinkedDataDirectoryIsMasked(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{cfg: Config{DataDir: link}}
+	for _, root := range []string{link, resolved} {
+		got := d.maskAccountPath("open " + filepath.Join(root, accountsDirName, "acc-1", "auth.json") + ": denied")
+		if strings.Contains(got, root) || !strings.HasPrefix(got, "open [accounts]") {
+			t.Errorf("the masked text = %q", got)
+		}
+	}
+}
+
+func TestAnEmptyAccountListIsReportedNotReplaced(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, accountsFileName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openAgentAccounts(dir, nil); err == nil {
+		t.Error("an emptied account list was taken for a first start")
+	}
+}
