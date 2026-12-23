@@ -452,6 +452,9 @@ func TestAPairedDeviceNeverReadsTheWorkingCopyOfAUsageSnapshot(t *testing.T) {
 	if phone.Git == nil {
 		t.Fatalf("usage.get from a paired device lost the git summary: %+v", phone)
 	}
+	if err := phone.Validate(); err != nil {
+		t.Errorf("a paired device cannot use the snapshot it reads: %v", err)
+	}
 	if phone.Git.WorktreePath != "" {
 		t.Errorf("a paired device read the working copy %q", phone.Git.WorktreePath)
 	}

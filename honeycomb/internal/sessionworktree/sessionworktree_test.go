@@ -198,6 +198,42 @@ func TestInspectProjectSaysWhetherACopyIsPossible(t *testing.T) {
 	})
 }
 
+// TestInspectProjectKeepsTheSubfolderOfAnAliasedPath proves a project in a
+// subfolder never starts in the root of the copy because its registered path
+// names the volume another way. macOS has such a name for every folder of its
+// data volume; elsewhere the folder answers to its own name.
+func TestInspectProjectKeepsTheSubfolderOfAnAliasedPath(t *testing.T) {
+	git := testGit(t)
+	repo := ResolvePath(newRepo(t, map[string]string{"sub/deep/garden.txt": "green\n"}))
+	project := filepath.Join(repo, "sub", "deep")
+	if alias := filepath.Join("/System/Volumes/Data", project); SamePath(alias, project) {
+		t.Fatalf("%q reads as %q already, so it says nothing about aliases", alias, project)
+	} else if _, err := os.Stat(alias); err == nil {
+		project = alias
+	}
+	support := InspectProject(context.Background(), git, project)
+	if want := filepath.Join("sub", "deep"); !support.OK || support.Relative != want {
+		t.Fatalf("support of %q = %+v, want it to start in %q", project, support, want)
+	}
+	folder := filepath.Join(t.TempDir(), "copy")
+	made := create(t, git, Request{Project: project, Folder: folder, Title: "Roses", SessionID: "roses"})
+	if _, err := os.Stat(filepath.Join(made.Path, "garden.txt")); err != nil {
+		t.Errorf("the copy works in %q, which is not the project folder: %v", made.Path, err)
+	}
+}
+
+// TestRelativeFolderRefusesAFolderOutsideTheRoot proves a folder that does not
+// sit below the root is an error and never read as the root.
+func TestRelativeFolderRefusesAFolderOutsideTheRoot(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	if got, err := relativeFolder(root, other); err == nil {
+		t.Errorf("relative of a folder elsewhere = %q, want an error", got)
+	}
+	if got, err := relativeFolder(root, root); err != nil || got != "." {
+		t.Errorf("relative of the root = %q, %v, want .", got, err)
+	}
+}
+
 // TestInspectProjectFindsTheProjectFolderByWhatTheDiskHolds proves a registered
 // folder is matched to its repository by the identity of the folders, not by
 // the spelling of their names. A file system that tells cases apart keeps a

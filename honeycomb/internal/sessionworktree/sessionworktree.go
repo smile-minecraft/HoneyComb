@@ -27,6 +27,9 @@ var (
 	ErrNoCommits = errors.New("the project has no commits yet, so a working copy has nothing to start from")
 	// ErrMissingProject reports a project folder that is gone.
 	ErrMissingProject = errors.New("the project folder is no longer there, so there is nothing to copy")
+	// ErrOutsideRepository reports a folder that git places in a repository
+	// whose root is not above it.
+	ErrOutsideRepository = errors.New("the project folder could not be found inside its repository, so a working copy has no matching folder to start in")
 )
 
 // Values of one copy the caller may set.
@@ -91,11 +94,39 @@ func InspectProject(ctx context.Context, git Git, folder string) Support {
 	}
 	root = diskPath(ResolvePath(filepath.FromSlash(strings.TrimSpace(root))))
 	folder = diskPath(ResolvePath(folder))
-	relative := "."
-	if rel, err := filepath.Rel(root, folder); err == nil && rel != "" && filepath.IsLocal(rel) {
-		relative = rel
+	relative, err := relativeFolder(root, folder)
+	if err != nil {
+		return Support{Reason: ErrOutsideRepository.Error()}
 	}
 	return Support{OK: true, Root: root, Relative: relative}
+}
+
+// relativeFolder returns where folder sits inside root, "." for root itself. It
+// climbs from folder until it meets root by identity, so a folder reached by
+// another name of its volume still counts as inside. A folder that never meets
+// root is an error: starting in the root instead would hand the agent a folder
+// nobody chose.
+func relativeFolder(root, folder string) (string, error) {
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	relative := "."
+	for current := filepath.Clean(folder); ; {
+		info, err := os.Stat(current)
+		if err != nil {
+			return "", err
+		}
+		if os.SameFile(info, rootInfo) {
+			return relative, nil
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", fmt.Errorf("%s is not inside %s", folder, root)
+		}
+		relative = filepath.Join(filepath.Base(current), relative)
+		current = parent
+	}
 }
 
 // diskPath returns path with every folder above it named the way the storage
