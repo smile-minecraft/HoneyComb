@@ -516,6 +516,9 @@ func Remove(ctx context.Context, git Git, copy Copy, branch BranchRemoval) (Remo
 	if err := ctx.Err(); err != nil {
 		return Removed{}, fmt.Errorf("removing the working copy was cancelled: %w", err)
 	}
+	// Windows reads the identity of a file when it is first compared, by the path
+	// it had: it is asked now, while the folder is still there.
+	_ = os.SameFile(before, before)
 	registered, err := registrationOf(root, root)
 	if err != nil {
 		return Removed{}, err
