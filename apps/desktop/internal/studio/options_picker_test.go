@@ -888,9 +888,13 @@ func runningOptionWindow(t *testing.T, stub *optionStub) (*Model, *ui.Tester, op
 
 // reportSessionOptions gives one window the sessions as the daemon reports
 // them, with the picks given, as a window that changed them elsewhere would.
-func reportSessionOptions(t *testing.T, model *Model, id string, options map[string]string) {
+func reportSessionOptions(t *testing.T, tt *ui.Tester, stub *optionStub, model *Model, id string, options map[string]string) {
 	t.Helper()
+	// Every later answer of the daemon says the same, so a load the window does
+	// by itself does not take the picks back.
+	stub.setOptions(id, options)
 	link := model.live.link
+	applied := false
 	model.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -913,8 +917,12 @@ func reportSessionOptions(t *testing.T, model *Model, id string, options map[str
 				t.Fatalf("apply the sessions: %v", err)
 			}
 			model.refresh()
+			applied = true
 		}
 	})
+	// The window has them before the test goes on, so that two reports in a row
+	// never land the other way round.
+	waitUntil(t, tt, 5*time.Second, func() bool { return applied }, "the window takes the sessions of the daemon")
 }
 
 func TestAConversationWhoseModelWasDroppedSaysSoAndTakesAnother(t *testing.T) {
@@ -984,8 +992,7 @@ func TestAConversationIsAskedAboutOnceWhenItsLevelHasGone(t *testing.T) {
 	// The conversation holds a thought level its agent does not offer, as one
 	// picked for another model does.
 	held := map[string]string{daemonlink.AgentOptionThoughtLevel: "xhigh"}
-	stub.setOptions(session.ID, held)
-	reportSessionOptions(t, model, session.ID, held)
+	reportSessionOptions(t, tt, stub, model, session.ID, held)
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		asked := stub.asked()
 		return len(asked) > 0 && asked[len(asked)-1].Options[daemonlink.AgentOptionThoughtLevel] == "xhigh"
@@ -1134,12 +1141,12 @@ func TestAPickStopsCoveringTheDaemonOnceItHasIt(t *testing.T) {
 
 	// The daemon reports the pick it was told, so this window keeps none of its
 	// own any more.
-	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "gpt"})
+	reportSessionOptions(t, tt, stub, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "gpt"})
 	waitUntil(t, tt, 5*time.Second, func() bool { return len(model.options.sessionPicks[session.ID]) == 0 }, "the window drops the pick the daemon reports")
 
 	// Another window changes it: the menus follow the daemon, not the pick this
 	// window made once.
-	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "opus"})
+	reportSessionOptions(t, tt, stub, model, session.ID, map[string]string{daemonlink.AgentOptionModel: "opus"})
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the value the daemon reports shows over the pick of this window")
 }
 
