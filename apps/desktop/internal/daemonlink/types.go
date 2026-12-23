@@ -114,10 +114,12 @@ type Session struct {
 	Account string `json:"account,omitempty"`
 	// Options are the values the user picked for the options of the agent,
 	// as session.configure and session.create set them.
-	Options      map[string]string `json:"options,omitempty"`
-	MessageCount int               `json:"messageCount"`
-	CreatedAt    time.Time         `json:"createdAt"`
-	UpdatedAt    time.Time         `json:"updatedAt"`
+	Options map[string]string `json:"options,omitempty"`
+	// Worktree is the working copy this session owns, when it has one.
+	Worktree     *SessionWorktree `json:"worktree,omitempty"`
+	MessageCount int              `json:"messageCount"`
+	CreatedAt    time.Time        `json:"createdAt"`
+	UpdatedAt    time.Time        `json:"updatedAt"`
 }
 
 // SessionAttachment is one image stored for a session message. The transcript
@@ -211,12 +213,15 @@ type PTYSession struct {
 
 // PTYStart is the payload of pty.start.
 type PTYStart struct {
-	Command string            `json:"command,omitempty"`
-	Args    []string          `json:"args,omitempty"`
-	Dir     string            `json:"dir,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Cols    uint16            `json:"cols,omitempty"`
-	Rows    uint16            `json:"rows,omitempty"`
+	Command string   `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	// SessionID asks for the shell in the working copy of that session. It is
+	// mutually exclusive with Dir.
+	SessionID string            `json:"sessionId,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Cols      uint16            `json:"cols,omitempty"`
+	Rows      uint16            `json:"rows,omitempty"`
 	// AccountID asks for the sign-in of an added account instead of a command:
 	// the command, the folder and the environment then come from the daemon,
 	// and SessionID, Dir and Command may not be given with it.

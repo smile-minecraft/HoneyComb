@@ -349,11 +349,16 @@ func TestFilesFollowTheAgent(t *testing.T) {
 // TestFilesFollowAnAgentOutOfSight covers a turn that ends while the window
 // shows something else.
 func TestFilesFollowAnAgentOutOfSight(t *testing.T) {
-	root := t.TempDir()
 	stub := &agentStub{}
 	stub.set(daemonlink.SessionRun{Status: daemonlink.RunRunning})
 	model, tt, session := openAgentWindow(t, stub)
-	model.setRoot(root)
+	// The window works in the folder the seeded project is registered at, the
+	// same one a real project has: files belong next to its copy, not in a
+	// folder nobody registered.
+	root := model.Snapshot().ProjectRoot(model.shell.Rail().ActiveProjectID())
+	if root == "" {
+		t.Fatal("the seeded project has no root")
+	}
 	write := func(name string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, name), []byte("red\n"), 0o600); err != nil {

@@ -85,12 +85,21 @@ func (l *Link) CreateSessionWithOptions(ctx context.Context, projectID, title, a
 // account is the default account of the agent, the same request as
 // CreateSessionWithOptions. The account is fixed once the session exists.
 func (l *Link) CreateSessionWithAccount(ctx context.Context, projectID, title, agent, account string, options map[string]string) (Session, error) {
+	return l.createSession(ctx, projectID, title, agent, account, options, false)
+}
+
+// createSession is the one session.create request every way of opening a
+// session sends.
+func (l *Link) createSession(ctx context.Context, projectID, title, agent, account string, options map[string]string, worktree bool) (Session, error) {
 	params := map[string]any{"projectId": projectID, "title": title, "agent": agent}
 	if account != "" {
 		params["account"] = account
 	}
 	if len(options) > 0 {
 		params["options"] = options
+	}
+	if worktree {
+		params["worktree"] = true
 	}
 	var out Session
 	if err := l.Call(ctx, MethodSessionCreate, params, &out); err != nil {

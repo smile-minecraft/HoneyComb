@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -20,12 +21,29 @@ type workspaceState struct {
 	root    string
 	tree    workspace.Tree
 	treeErr string
-	changed []deck.FileEntry
-	diffErr string
-	preview workspace.Preview
-	prevErr string
-	prevGen uint64
-	loading bool
+	// treeLoaded reports whether the tree holds a scan of the root.
+	treeLoaded bool
+	changed    []deck.FileEntry
+	diffErr    string
+	preview    workspace.Preview
+	prevErr    string
+	prevGen    uint64
+	loading    bool
+	// files is the deck cache of this folder: the open file and the texts and
+	// diffs read from it. It stays with the folder when the window leaves.
+	files *deckBuffers
+	// open is the file the editor shows of this folder.
+	open string
+	// expanded files the file tree had open when the window left the folder.
+	expanded []string
+	// sessionID is the session that owns this working copy, or "" for the
+	// project folder.
+	sessionID string
+	// gone tells that the working copy folder no longer exists on disk.
+	gone       bool
+	goneReason string
+	// removed marks a state that was stopped and must not receive answers.
+	removed bool
 	// scanning and stale coalesce rescans: a change reported while one runs
 	// asks for exactly one more after it.
 	scanning bool
@@ -49,27 +67,141 @@ func decodeJSON(raw json.RawMessage, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// Root reports the project root the deck shows, or "" for the demo files.
+// Root reports the folder the deck shows: the working copy of the open
+// session, or the project root when it has none. It is "" for demo files.
 func (m *Model) Root() string { return m.ws.root }
 
-// setRoot points the deck at a project root and scans it.
+// workspaceAlive reports whether a workspace state is still kept. Answers that
+// arrive for a removed state are dropped; answers for a state that merely is
+// not shown land in that state.
+func (m *Model) workspaceAlive(ws *workspaceState) bool {
+	return ws != nil && !ws.removed
+}
+
+// newWorkspaceState makes the state of one folder. A working copy whose folder
+// is gone is kept as a missing state: its panels say so instead of quietly
+// using the project folder.
+func (m *Model) newWorkspaceState(root, sessionID string) *workspaceState {
+	files := newDeckBuffers(Demo{})
+	files.root = root
+	ws := &workspaceState{root: root, sessionID: sessionID, files: files}
+	if sessionID != "" && root != "" {
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			ws.gone = true
+			ws.goneReason = "The working copy folder of this session no longer exists: " + root
+			ws.treeErr = ws.goneReason
+		}
+	}
+	return ws
+}
+
+// stopWorkspaces stops every state kept for the open project. It runs when the
+// window switches project or closes; switching sessions never stops a state.
+func (m *Model) stopWorkspaces() {
+	for key, ws := range m.workspaces {
+		if ws == nil {
+			continue
+		}
+		ws.removed = true
+		if ws.pr != nil {
+			ws.pr.stop()
+		}
+		delete(m.workspaces, key)
+	}
+	if m.ws != nil {
+		m.ws.removed = true
+		if m.ws.pr != nil {
+			m.ws.pr.stop()
+		}
+	}
+	m.workspaces = map[string]*workspaceState{}
+}
+
+// setRoot points the deck at a project root and scans it. It is the project
+// switch: every workspace state of the project the window leaves is stopped.
 func (m *Model) setRoot(root string) {
-	if root == m.ws.root && m.ws.root != "" {
+	if root == m.projectRoot && root != "" {
 		return
 	}
-	// The pull request panel of the folder the window leaves stops its git and
-	// gh commands: the answers they still send belong to a project nobody
-	// shows, and the new project must not wait on them.
-	if m.ws != nil && m.ws.pr != nil {
-		m.ws.pr.stop()
+	m.stopWorkspaces()
+	m.projectRoot = root
+	m.resetBrowserDocument()
+	ws := m.newWorkspaceState(root, "")
+	if root == "" {
+		// A window without a root keeps the demo files it was built with.
+		ws.files = m.files
+		ws.files.root = ""
 	}
-	m.ws = &workspaceState{root: root}
-	m.files.root = root
-	m.files.contents = map[string]string{}
-	m.files.diffPath, m.files.diffOld, m.files.diffNew = "", "", ""
+	m.workspaces[root] = ws
+	m.activateWorkspace(ws)
 	if root != "" {
 		tree, err := scanRoot(root)
-		m.showTree(tree, true, err)
+		m.showTreeFor(ws, tree, true, err)
+	}
+}
+
+// activateWorkspace makes ws the folder the deck shows. It does not stop the
+// state the window leaves: that state waits for the window to come back.
+func (m *Model) activateWorkspace(ws *workspaceState) {
+	if ws == nil {
+		return
+	}
+	if m.ws != nil && m.ws != ws && m.workspaceAlive(m.ws) {
+		m.ws.open = m.shell.Deck().Editor().Path()
+		m.ws.expanded = m.expandedFiles()
+	}
+	m.ws = ws
+	if ws.files == nil {
+		ws.files = newDeckBuffers(Demo{})
+		ws.files.root = ws.root
+	}
+	m.files = ws.files
+	m.applyWorkspaceToDeck(ws)
+	m.syncTerminal()
+}
+
+// expandedFiles lists the directories open in the file tree.
+func (m *Model) expandedFiles() []string {
+	var dirs []string
+	for _, row := range m.shell.Deck().Files().Rows() {
+		if row.IsDir && row.Expanded {
+			dirs = append(dirs, row.Path)
+		}
+	}
+	return dirs
+}
+
+// applyWorkspaceToDeck shows the tree and file of ws in the deck's files tab
+// and editor. It only touches the shared deck pieces when ws is the shown one.
+func (m *Model) applyWorkspaceToDeck(ws *workspaceState) {
+	if ws != m.ws {
+		return
+	}
+	files := m.shell.Deck().Files()
+	if ws.treeLoaded {
+		if err := files.Load(ws.tree.Entries); err == nil {
+			expanded := ws.expanded
+			if len(expanded) == 0 {
+				for _, row := range files.Rows() {
+					if row.IsDir && row.Depth == 0 && len(files.Rows()) < 60 {
+						expanded = append(expanded, row.Path)
+					}
+				}
+			}
+			for _, dir := range expanded {
+				_, _ = files.Expand(dir)
+			}
+		}
+	} else {
+		_ = files.Load(nil)
+	}
+	if ws.open != "" {
+		text := ws.files.text(ws.open)
+		m.shell.Deck().SetFileContent(ws.open, text)
+		m.shell.Deck().Editor().SetContent(ws.open, text)
+	} else if ws.treeLoaded || ws.gone {
+		m.shell.Deck().SetFileContent("", "")
+		m.shell.Deck().Editor().SetContent("", "")
 	}
 }
 
@@ -80,52 +212,53 @@ func scanRoot(root string) (workspace.Tree, error) {
 	return workspace.Scan(ctx, root, workspace.ScanOptions{})
 }
 
-// showTree puts a scanned root into the files tab and refreshes the changed
-// files. The first scan opens the top-level directories and picks the first
-// changed file for the diff viewer.
-func (m *Model) showTree(tree workspace.Tree, first bool, err error) {
+// showTreeFor puts a scanned folder into its workspace state and, when that
+// folder is the one the deck shows, into the files tab. The first scan opens
+// the top-level directories and picks the first changed file for the diff
+// viewer. A scan that belongs to a folder the window left only updates that
+// folder's state.
+func (m *Model) showTreeFor(ws *workspaceState, tree workspace.Tree, first bool, err error) {
+	if !m.workspaceAlive(ws) {
+		return
+	}
+	if ws.files == nil {
+		ws.files = newDeckBuffers(Demo{})
+		ws.files.root = ws.root
+	}
+	files := ws.files
 	if err != nil {
-		m.ws.treeErr = err.Error()
-		return
-	}
-	m.ws.tree, m.ws.treeErr = tree, ""
-	files := m.shell.Deck().Files()
-	if first {
-		if err := files.Load(tree.Entries); err != nil {
-			m.ws.treeErr = err.Error()
-			return
-		}
-	} else if err := files.Reload(tree.Entries); err != nil {
-		m.ws.treeErr = err.Error()
-		return
-	}
-	m.ws.changed = nil
-	for _, entry := range tree.Entries {
-		if entry.Status != deck.FileStatusUnchanged {
-			m.ws.changed = append(m.ws.changed, entry)
-		}
-	}
-	sort.SliceStable(m.ws.changed, func(i, j int) bool { return m.ws.changed[i].Path < m.ws.changed[j].Path })
-	open := m.shell.Deck().Editor().Path()
-	shown, wasRead := m.files.contents[open]
-	clear(m.files.contents)
-	if wasRead && m.files.text(open) != shown {
-		m.files.gen++
-	}
-	if first {
-		for _, row := range files.Rows() {
-			if row.IsDir && row.Depth == 0 && len(files.Rows()) < 60 {
-				_, _ = files.Expand(row.Path)
+		if ws.sessionID != "" {
+			if info, statErr := os.Stat(ws.root); statErr != nil || !info.IsDir() {
+				m.markWorkspaceGone(ws)
+				return
 			}
 		}
-		if len(m.ws.changed) > 0 {
-			m.selectDiff(m.ws.changed[0].Path)
+		ws.treeErr = err.Error()
+		return
+	}
+	if ws.gone {
+		m.markWorkspaceReturned(ws)
+	}
+	ws.tree, ws.treeErr = tree, ""
+	ws.treeLoaded = true
+	ws.changed = nil
+	for _, entry := range tree.Entries {
+		if entry.Status != deck.FileStatusUnchanged {
+			ws.changed = append(ws.changed, entry)
 		}
-		// The editor may still name a file of the project shown before.
+	}
+	sort.SliceStable(ws.changed, func(i, j int) bool { return ws.changed[i].Path < ws.changed[j].Path })
+	current := ws == m.ws
+	filesState := m.shell.Deck().Files()
+	if first {
+		open := ws.open
+		if open == "" && current {
+			open = m.shell.Deck().Editor().Path()
+		}
 		if !slices.ContainsFunc(tree.Entries, func(entry deck.FileEntry) bool { return entry.Path == open }) {
 			initial := ""
-			if len(m.ws.changed) > 0 {
-				initial = m.ws.changed[0].Path
+			if len(ws.changed) > 0 {
+				initial = ws.changed[0].Path
 			} else {
 				for _, entry := range tree.Entries {
 					if strings.EqualFold(entry.Path, "README.md") {
@@ -137,25 +270,82 @@ func (m *Model) showTree(tree workspace.Tree, first bool, err error) {
 					initial = tree.Entries[0].Path
 				}
 			}
-			if initial != "" {
-				text := m.files.text(initial)
+			ws.open = initial
+			open = initial
+			if current && initial != "" {
+				text := files.text(initial)
 				m.shell.Deck().SetFileContent(initial, text)
 				m.shell.Deck().Editor().SetContent(initial, text)
 			}
+		} else {
+			ws.open = open
 		}
-	} else if m.files.diffPath != "" {
-		m.selectDiff(m.files.diffPath)
-	} else if len(m.ws.changed) > 0 {
-		m.selectDiff(m.ws.changed[0].Path)
+		if current {
+			if err := filesState.Load(tree.Entries); err != nil {
+				ws.treeErr = err.Error()
+				return
+			}
+			for _, row := range filesState.Rows() {
+				if row.IsDir && row.Depth == 0 && len(filesState.Rows()) < 60 {
+					_, _ = filesState.Expand(row.Path)
+				}
+			}
+		}
+		if len(ws.changed) > 0 {
+			m.selectDiffFor(ws, ws.changed[0].Path)
+		}
+		return
+	}
+	if current {
+		if err := filesState.Reload(tree.Entries); err != nil {
+			ws.treeErr = err.Error()
+			return
+		}
+	}
+	open := ws.open
+	if current {
+		open = m.shell.Deck().Editor().Path()
+		ws.open = open
+	}
+	shown, wasRead := files.contents[open]
+	clear(files.contents)
+	if wasRead && files.text(open) != shown {
+		files.gen++
+	}
+	if len(ws.changed) > 0 {
+		path := files.diffPath
+		if path == "" {
+			path = ws.changed[0].Path
+		}
+		m.selectDiffFor(ws, path)
+	}
+	if current {
+		m.refresh()
 	}
 }
 
-// invalidateWorkspace rescans the tree after an agent or the daemon changed
-// something. A large project takes a while to read, so the window goes on
-// meanwhile.
+// reloadChangedFilesFor reads the changed files of one folder now. The create
+// form calls it when it comes back into view: a commit that landed, or a push
+// that failed after it, changes which files still have something to send.
+func (m *Model) reloadChangedFilesFor(ws *workspaceState) {
+	if !m.workspaceAlive(ws) || ws.root == "" || ws.gone {
+		return
+	}
+	tree, err := scanRoot(ws.root)
+	m.showTreeFor(ws, tree, false, err)
+}
+
+// invalidateWorkspace rescans the folder the deck shows after an agent or the
+// daemon changed something. A large project takes a while to read, so the
+// window goes on meanwhile.
 func (m *Model) invalidateWorkspace() {
-	ws := m.ws
-	if ws.root == "" {
+	m.invalidateWorkspaceFor(m.ws)
+}
+
+// invalidateWorkspaceFor rescans one folder. Its answer lands in that folder's
+// state even when the window shows another one; only a removed state drops it.
+func (m *Model) invalidateWorkspaceFor(ws *workspaceState) {
+	if !m.workspaceAlive(ws) || ws.root == "" {
 		return
 	}
 	if ws.scanning {
@@ -167,40 +357,58 @@ func (m *Model) invalidateWorkspace() {
 		tree, err := scanRoot(ws.root)
 		return func() {
 			ws.scanning = false
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
-			m.showTree(tree, false, err)
-			m.refresh()
+			m.showTreeFor(ws, tree, false, err)
+			if ws == m.ws {
+				m.refresh()
+			}
 			if ws.stale {
 				ws.stale = false
-				m.invalidateWorkspace()
+				m.invalidateWorkspaceFor(ws)
 			}
 		}
 	})
 }
 
-// selectDiff loads the HEAD and working text of one file into the diff
-// viewer.
+// selectDiff loads the HEAD and working text of one file of the shown folder
+// into the diff viewer.
 func (m *Model) selectDiff(path string) {
-	if m.ws.root == "" {
+	m.selectDiffFor(m.ws, path)
+}
+
+// selectDiffFor loads the diff of one file of a folder into that folder's
+// state.
+func (m *Model) selectDiffFor(ws *workspaceState, path string) {
+	if !m.workspaceAlive(ws) || ws.root == "" {
+		return
+	}
+	if ws.files == nil {
+		ws.files = newDeckBuffers(Demo{})
+		ws.files.root = ws.root
+	}
+	files := ws.files
+	if ws.gone {
+		ws.diffErr = ws.goneReason
+		files.diffPath, files.diffOld, files.diffNew = path, "", ""
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	diff, err := workspace.Diff(ctx, m.ws.root, path)
+	diff, err := workspace.Diff(ctx, ws.root, path)
 	if err != nil {
-		m.ws.diffErr = err.Error()
-		m.files.diffPath, m.files.diffOld, m.files.diffNew = path, "", ""
+		ws.diffErr = err.Error()
+		files.diffPath, files.diffOld, files.diffNew = path, "", ""
 		return
 	}
-	m.ws.diffErr = ""
-	if m.files.diffPath == path && m.files.diffOld == diff.Old && m.files.diffNew == diff.New {
+	ws.diffErr = ""
+	if files.diffPath == path && files.diffOld == diff.Old && files.diffNew == diff.New {
 		// Remaking the viewer would lose the place the user reads at.
 		return
 	}
-	m.files.diffPath, m.files.diffOld, m.files.diffNew = path, diff.Old, diff.New
-	m.files.gen++
+	files.diffPath, files.diffOld, files.diffNew = path, diff.Old, diff.New
+	files.gen++
 }
 
 // ChangedFiles reports the changed files of the project root.
@@ -209,18 +417,20 @@ func (m *Model) ChangedFiles() []deck.FileEntry {
 }
 
 // openFileInEditor loads a project file into the deck cache and editor, and
-// selects its diff when the file has uncommitted changes.
+// selects its diff when the file has uncommitted changes. The folder is fixed
+// at the start, so the read lands in the folder of the file picked.
 func (m *Model) openFileInEditor(path string) {
-	if path == "" {
+	if path == "" || m.ws.gone {
 		return
 	}
-	if m.ws.root != "" {
-		text := m.files.text(path)
+	ws := m.ws
+	if ws.root != "" {
+		text := ws.files.text(path)
 		m.shell.Deck().SetFileContent(path, text)
 	}
-	for _, entry := range m.ws.changed {
+	for _, entry := range ws.changed {
 		if entry.Path == path {
-			m.selectDiff(path)
+			m.selectDiffFor(ws, path)
 			break
 		}
 	}
@@ -255,84 +465,120 @@ func (m *Model) navigatePreview(address string) {
 	if m.web.host != nil && m.browserIsAddress(address) && m.browserOpen(address) {
 		return
 	}
+	ws := m.ws
+	if ws.gone {
+		m.web.document = true
+		m.browserShowAddress(address)
+		m.applyPreviewFor(ws, workspace.Preview{}, errors.New(ws.goneReason))
+		return
+	}
 	m.web.document = true
 	m.browserShowAddress(address)
-	root := m.ws.root
+	root := ws.root
 	if !strings.Contains(address, "://") {
 		path := strings.TrimPrefix(address, "/")
 		if root == "" {
 			if text, ok := m.demo.Contents[path]; ok {
 				preview := workspace.RenderPreview(text, path, workspace.PreviewKindFor(path, ""))
 				preview.Fetched = m.now()
-				m.applyPreview(preview, nil)
+				m.applyPreviewFor(ws, preview, nil)
 				return
 			}
-			m.applyPreview(workspace.Preview{}, errors.New("open a project root or pick a demo file such as README.md"))
+			m.applyPreviewFor(ws, workspace.Preview{}, errors.New("open a project root or pick a demo file such as README.md"))
 			return
 		}
-		m.ws.loading = true
-		m.ws.prevGen++
+		ws.loading = true
+		ws.prevGen++
 		m.refresh()
 		m.async(func() func() {
 			preview, err := workspace.PreviewFile(root, path)
-			return func() { m.applyPreview(preview, err) }
+			return func() { m.applyPreviewFor(ws, preview, err) }
 		})
 		return
 	}
 	if err := m.shell.Deck().Browser().Navigate(address); err != nil {
-		m.ws.prevErr = err.Error()
-		m.ws.prevGen++
+		ws.prevErr = err.Error()
+		ws.prevGen++
 		m.refresh()
 		return
 	}
-	m.ws.loading = true
-	m.ws.prevGen++
+	ws.loading = true
+	ws.prevGen++
 	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		preview, err := workspace.Fetch(ctx, nil, root, address)
-		return func() { m.applyPreview(preview, err) }
+		return func() { m.applyPreviewFor(ws, preview, err) }
 	})
 }
 
-// applyPreview shows a loaded preview, or why it could not load.
+// applyPreview shows a loaded preview of the shown folder, or why it could not
+// load.
 func (m *Model) applyPreview(preview workspace.Preview, err error) {
-	m.ws.loading = false
-	m.ws.prevGen++
-	if err != nil {
-		m.ws.prevErr = err.Error()
-	} else {
-		m.ws.preview, m.ws.prevErr = preview, ""
+	m.applyPreviewFor(m.ws, preview, err)
+}
+
+// applyPreviewFor lands the preview in the folder that asked for it. A folder
+// the window left still gets its preview; a removed folder drops it.
+func (m *Model) applyPreviewFor(ws *workspaceState, preview workspace.Preview, err error) {
+	if !m.workspaceAlive(ws) {
+		return
 	}
-	m.refresh()
+	ws.loading = false
+	ws.prevGen++
+	if ws.gone {
+		// The folder went away while the document was being read.
+		err = errors.New(ws.goneReason)
+	}
+	if err != nil {
+		ws.prevErr = err.Error()
+	} else {
+		ws.preview, ws.prevErr = preview, ""
+	}
+	if ws == m.ws {
+		m.refresh()
+	}
 }
 
 // Preview reports the loaded preview and its error.
 func (m *Model) Preview() (workspace.Preview, string) { return m.ws.preview, m.ws.prevErr }
 
-// loadPullRequests lists the pull requests of the project root through gh.
+// loadPullRequests lists the pull requests of the shown folder through gh.
 func (m *Model) loadPullRequests() {
-	if m.ws.prBusy {
+	m.loadPullRequestsFor(m.ws)
+}
+
+// loadPullRequestsFor lists the pull requests of one folder. Its answer lands
+// in that folder's state even when the window shows another one; only a removed
+// state drops it.
+func (m *Model) loadPullRequestsFor(ws *workspaceState) {
+	if !m.workspaceAlive(ws) {
+		return
+	}
+	if ws.prBusy {
 		// The read on its way may be older than what this one is asked for, for
 		// example a merge that just landed, so another one follows it.
-		m.ws.prAgain = true
+		ws.prAgain = true
 		return
 	}
-	root := m.ws.root
+	root := ws.root
 	if root == "" {
-		m.ws.prLoaded, m.ws.prErr = true, errors.New("open a project with a root to list its pull requests")
+		ws.prLoaded, ws.prErr = true, errors.New("open a project with a root to list its pull requests")
 		return
 	}
-	ws := m.ws
+	if ws.gone {
+		ws.prLoaded, ws.prErr = true, errors.New(ws.goneReason)
+		return
+	}
 	ws.prBusy = true
 	runner := m.prRunner
 	m.async(func() func() {
 		prs, err := workspace.PullRequests(context.Background(), runner, root, 30)
 		return func() {
-			// A window that switched project while gh ran drops the answer: it
-			// belongs to the folder the window left.
-			if m.ws != ws {
+			// A folder the window left still gets its list: it belongs to the
+			// folder that asked, not to the one the window shows now.
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			ws.prBusy = false
@@ -340,9 +586,11 @@ func (m *Model) loadPullRequests() {
 			ws.prs, ws.prErr = prs, workspace.ClassifyPRError(err)
 			if ws.prAgain {
 				ws.prAgain = false
-				m.loadPullRequests()
+				m.loadPullRequestsFor(ws)
 			}
-			m.refresh()
+			if ws == m.ws {
+				m.refresh()
+			}
 		}
 	})
 }

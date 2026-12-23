@@ -87,6 +87,7 @@ func (m *Model) sessionDialogsView() {
 	}, "Its messages are removed and its agent stops. The files of the project stay as they are.",
 		ui.AlertButton{Label: "Cancel"},
 		ui.AlertButton{Label: "Delete", Destructive: true, OnClick: func() { m.deleteSession(m.sessions.deleting.Peek()) }})
+	m.worktreeDeleteDialogView()
 }
 
 // renameSession gives a session another title.
@@ -97,17 +98,6 @@ func (m *Model) renameSession(id, title string) {
 	}
 	m.changeSession("Could not rename the session: ", func(ctx context.Context, link *daemonlink.Link) error {
 		return link.RenameSession(ctx, id, title)
-	})
-}
-
-// deleteSession removes a session. The window leaves it first, so that nothing
-// asks for a session that is gone.
-func (m *Model) deleteSession(id string) {
-	if m.shell.Sidebar().SelectedID() == id {
-		m.act(m.startNewSession)
-	}
-	m.changeSession("Could not delete the session: ", func(ctx context.Context, link *daemonlink.Link) error {
-		return link.DeleteSession(ctx, id)
 	})
 }
 

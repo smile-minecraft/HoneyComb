@@ -953,8 +953,8 @@ func TestPullRequestPanelSaysOnTheListWhatCameOfAPageItLeft(t *testing.T) {
 			if tc.fails != "" && !strings.Contains(outcome, tc.fails) {
 				t.Errorf("the list says %q, want the cause %q", outcome, tc.fails)
 			}
-			if tc.name == "merge" {
-				// The merged pull request leaves the list with a new read.
+			if tc.fails == "" {
+				// A review or merge that succeeded leaves the list with a new read.
 				land()
 				tt.Frame()
 			}
@@ -1094,7 +1094,7 @@ func TestPullRequestPanelKeepsPullRequestsApart(t *testing.T) {
 	}
 	click(t, tt, "Approve this pull request")
 	click(t, tt, "Back to the pull request list")
-	for len(state.acting) > 0 && len(state.outcomes) < 2 {
+	for len(state.acting) > 0 || len(state.outcomes) < 2 || model.ws.prBusy {
 		land()
 	}
 	tt.Frame()

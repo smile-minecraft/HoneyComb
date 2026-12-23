@@ -87,10 +87,25 @@ type Model struct {
 	// their standard input, which is how the pull request flows send a commit
 	// message, a description, a comment or a review body.
 	prInputRunner workspace.InputRunner
-	// ws is the real project data behind the deck.
+	// ws is the workspace the deck shows now: the working copy of the open
+	// session, or the project folder when it has none.
 	ws *workspaceState
+	// workspaces keeps one workspace state per folder while a project stays
+	// open, so switching sessions keeps open files, diffs and pull request
+	// flows of every folder.
+	workspaces map[string]*workspaceState
+	// projectRoot is the folder of the open project, which is where sessions
+	// without a working copy work.
+	projectRoot string
 	// term is the deck's native terminal, made when its tab first opens.
 	term *terminalSession
+	// terms keeps one terminal per session, so switching sessions never
+	// closes the shell of another conversation.
+	terms map[string]*terminalSession
+	// worktree is the Own working copy switch and the check behind it.
+	worktree worktreeUI
+	// worktreeDelete is the question about the copy of a session being deleted.
+	worktreeDelete worktreeDeleteUI
 	// accounts is every agent account the daemon reported, what the settings
 	// panel holds while the person edits them, and the account picked for the
 	// next conversation.
@@ -251,6 +266,9 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 	}
 	m.pal = ui.NewSignal(pal)
 	m.files = newDeckBuffers(demo)
+	m.workspaces = map[string]*workspaceState{"": m.ws}
+	m.ws.files = m.files
+	m.terms = map[string]*terminalSession{}
 	m.registerStudioCommands()
 	// The demo workspace carries its own inline GenUI cards, so a window with
 	// no daemon still shows every kind of card the stream can hold.

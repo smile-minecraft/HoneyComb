@@ -216,6 +216,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		_, _ = model.shell.SelectChannel(sidebar.ChannelHexMapID)
 	}
 	model.loadActiveSession()
+	model.syncSessionWorkspace()
 	if _, ok := model.selectedSession(); !ok && len(snap.Sessions) > 0 {
 		model.loadUsage(snap.Sessions[0].ID)
 	}
@@ -285,6 +286,8 @@ func (m *Model) applySnapshotAt(snap daemonlink.Snapshot, gen uint64) error {
 	}
 	m.registerStudioCommands()
 	m.attend()
+	m.syncSessionWorkspace()
+	m.attendWorktreeDelete()
 	return nil
 }
 
@@ -321,6 +324,8 @@ func (m *Model) applyProjectData() {
 	}
 	if project != m.live.project {
 		m.live.project = project
+		// The own copy switch belongs to the project it was turned on in.
+		m.worktree.own = false
 		if err := m.replaceWorkspace(snap); err != nil {
 			m.status.Set(err.Error())
 		}
@@ -340,6 +345,7 @@ func (m *Model) syncSelection() {
 	if selected != m.live.session {
 		m.loadActiveSession()
 	}
+	m.syncSessionWorkspace()
 }
 
 // selectedSession reports the selected sidebar session, if one is.
@@ -490,6 +496,15 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 			m.restoreDraft(text)
 			m.restoreImages(images)
 			m.status.Set("Account removed. Pick another account.")
+			m.refresh()
+			return
+		}
+		if m.worktree.creating[m.newConversationHere()] {
+			// The conversation the person is writing in is on its way: a second
+			// message would open another one with a copy of its own.
+			m.restoreDraft(text)
+			m.restoreImages(images)
+			m.status.Set("The working copy is still being made. Send this once the conversation opens.")
 			m.refresh()
 			return
 		}
@@ -802,12 +817,13 @@ func (m *Model) syncThemeToDaemon() {
 	})
 }
 
-// Close stops following the daemon, closes the terminal and closes the browser
+// Close stops following the daemon, closes every terminal and closes the browser
 // panel's web view. It waits a bounded while for the daemon to be told the
 // terminals it opened are closed, so their processes are ended before the
 // window leaves, but a daemon that does not answer cannot hold it.
 func (m *Model) Close() {
 	m.StopFollowing()
+	m.stopWorkspaces()
 	m.closeTerminal()
 	m.closeBrowserView()
 	if m.live.link != nil {
