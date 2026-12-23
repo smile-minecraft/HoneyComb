@@ -345,6 +345,8 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodSessionCreate, map[string]string{"projectId": project.ID, "title": "x"}},
 		{client.MethodSessionRename, map[string]string{"sessionId": session.ID, "title": "x"}},
 		{client.MethodSessionDelete, map[string]string{"sessionId": session.ID}},
+		{client.MethodSessionConfigure, map[string]any{"sessionId": session.ID, "options": map[string]string{"model": "big"}}},
+		{client.MethodAgentOptions, map[string]string{"agent": "tester", "projectId": project.ID}},
 		{client.MethodSystemShutdown, nil},
 		{client.MethodProjectRegister, map[string]string{"name": "evil", "rootPath": root}},
 		{client.MethodWorkCreate, map[string]any{"projectId": project.ID, "title": "x"}},

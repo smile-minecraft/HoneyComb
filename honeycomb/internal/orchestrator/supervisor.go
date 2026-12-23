@@ -252,8 +252,12 @@ type Supervisor struct {
 	// Card ids are only meaningful inside one lifetime: an approval id stored in
 	// a GenUI artifact must never match a card of a later boot, so a running
 	// counter alone is not enough to name a card.
-	cardPrefix    string
-	closed        bool
+	cardPrefix string
+	closed     bool
+	// joined closes once every actor and mailbox worker the tree started has
+	// returned. Close keys on it so a second call waits for the same shutdown
+	// instead of reporting a stop that has not happened yet.
+	joined        chan struct{}
 	bots          map[string]*Bot
 	leads         map[string]*Lead
 	cards         map[string]*EscalationCard
@@ -303,24 +307,28 @@ func NewSupervisor(ctx context.Context, cfg Config) (*Supervisor, error) {
 }
 
 // Close stops every actor of the tree and waits for them to return. It is
-// idempotent: a second call reports nil. When ctx expires before the actors
-// finished, Close reports the deadline error and the waiter it started returns as
-// soon as the actors do.
+// idempotent: a second call waits for the same shutdown and reports nil once the
+// actors are gone. When ctx expires before the actors finished, Close reports the
+// error of ctx and the join it started keeps running, so a later call still
+// waits for the tree instead of claiming it stopped.
 func (s *Supervisor) Close(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	s.mu.Lock()
 	if s.closed {
+		joined := s.joined
 		s.mu.Unlock()
-		return nil
+		return waitJoined(joined, ctx)
 	}
 	s.closed = true
+	joined := make(chan struct{})
+	s.joined = joined
 	s.mu.Unlock()
 
 	s.cancel()
-	done := make(chan struct{})
 	go func() {
+		defer close(joined)
 		s.wg.Wait()
 		// Every bot detached the mailbox of its session before it stopped, so
 		// only the mailbox workers can still be running: joining them here keeps
@@ -328,10 +336,15 @@ func (s *Supervisor) Close(ctx context.Context) error {
 		if s.mailboxes != nil {
 			s.mailboxes.waitAll()
 		}
-		close(done)
 	}()
+	return waitJoined(joined, ctx)
+}
+
+// waitJoined reports nil once every actor of the tree returned and the error of
+// ctx when it ends before that.
+func waitJoined(joined <-chan struct{}, ctx context.Context) error {
 	select {
-	case <-done:
+	case <-joined:
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("orchestrator: close did not join every actor: %w", ctx.Err())

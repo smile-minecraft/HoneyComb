@@ -712,6 +712,8 @@ func checkReadOnlyCommand(program string, args []string) error {
 		return checkReadOnlyGo(args)
 	case "cargo":
 		return checkReadOnlyCargo(args)
+	case "blood":
+		return checkReadOnlyBlood(args)
 	case "npm", "pnpm", "yarn", "bun":
 		return checkReadOnlyJS(program, args)
 	case "npx", "bunx":
@@ -1020,6 +1022,32 @@ func checkReadOnlyCargo(args []string) error {
 	default:
 		return readOnlySubcommandError("cargo " + sub)
 	}
+}
+
+// checkReadOnlyBlood covers what a Blood project is read and verified with: the
+// type check, the tests, the lints, and the map and source of its symbols. A
+// flag that rewrites files, updates snapshots or writes a trace is refused, and
+// so is every other verb.
+func checkReadOnlyBlood(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	verb := args[0]
+	switch verb {
+	case "--version", "-V", "--help", "-h":
+		return nil
+	case "check", "test", "lint", "map", "show", "guide":
+	default:
+		return readOnlySubcommandError("blood " + verb)
+	}
+	for _, arg := range args[1:] {
+		flag, _, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "--fix", "--update", "--self-profile-trace":
+			return readOnlySubcommandError("blood " + verb + " " + flag)
+		}
+	}
+	return nil
 }
 
 func checkReadOnlyJS(program string, args []string) error {

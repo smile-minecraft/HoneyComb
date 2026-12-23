@@ -1,0 +1,184 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+// agentOptionsTTL is how long an answer of an agent about its options is good
+// for. A new model or a new sign-in shows up after that, or when a shell asks
+// for a fresh answer.
+const agentOptionsTTL = 10 * time.Minute
+
+// agentOptionsMemory keeps what the agents offered, so that opening a picker
+// does not start a process every time.
+type agentOptionsMemory struct {
+	mu    sync.Mutex
+	known map[string]rememberedOptions
+}
+
+type rememberedOptions struct {
+	options []client.AgentOption
+	at      time.Time
+}
+
+// agentOptionsKey names one question: which agent, where, with what picked.
+func agentOptionsKey(stored agentsession.Session) string {
+	// The encoder sorts the keys of a map.
+	raw, _ := json.Marshal([]any{stored.Agent, stored.ProjectRoot, stored.Options})
+	return string(raw)
+}
+
+func (m *agentOptionsMemory) get(key string, now time.Time) ([]client.AgentOption, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found, ok := m.known[key]
+	if !ok || now.Sub(found.at) > agentOptionsTTL {
+		return nil, false
+	}
+	return found.options, true
+}
+
+func (m *agentOptionsMemory) put(key string, options []client.AgentOption, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.known == nil {
+		m.known = map[string]rememberedOptions{}
+	}
+	maps.DeleteFunc(m.known, func(_ string, old rememberedOptions) bool { return now.Sub(old.at) > agentOptionsTTL })
+	m.known[key] = rememberedOptions{options: options, at: now}
+}
+
+// forget drops every answer. A changed agent may offer something else.
+func (m *agentOptionsMemory) forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.known)
+}
+
+func agentOptions(options []acp.ConfigOption) []client.AgentOption {
+	out := make([]client.AgentOption, 0, len(options))
+	for _, option := range options {
+		next := client.AgentOption{
+			ID: option.ID, Name: option.Name, Category: option.Category, Current: option.Current,
+			Choices: make([]client.AgentOptionChoice, 0, len(option.Choices)),
+		}
+		for _, choice := range option.Choices {
+			next.Choices = append(next.Choices, client.AgentOptionChoice(choice))
+		}
+		out = append(out, next)
+	}
+	return out
+}
+
+// handleAgentOptions answers agent.options. It runs the agent, so it stays on
+// the trusted local socket.
+func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage) (any, error) {
+	var p client.AgentOptionsParams
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if p.Agent = strings.TrimSpace(p.Agent); p.Agent == "" {
+		return nil, invalidParams("agent is required")
+	}
+	if d.agents == nil {
+		return nil, refused(errors.New("this daemon runs without coding agents"))
+	}
+	if err := d.checkSessionAgent(p.Agent); err != nil {
+		return nil, err
+	}
+	root := d.projectRoot(strings.TrimSpace(p.ProjectID))
+	if root == "" {
+		return nil, notFound("project %q is not found", p.ProjectID)
+	}
+	picked, err := pickedOptions(p.Options)
+	if err != nil {
+		return nil, err
+	}
+	question := agentsession.Session{Agent: p.Agent, ProjectRoot: root, Options: picked}
+	key := agentOptionsKey(question)
+	if !p.Fresh {
+		if known, ok := d.agentOptions.get(key, d.cfg.Now()); ok {
+			return known, nil
+		}
+	}
+	found, err := d.agents.Probe(ctx, question)
+	if err != nil {
+		return nil, refused(err)
+	}
+	options := agentOptions(found)
+	d.agentOptions.put(key, options, d.cfg.Now())
+	return options, nil
+}
+
+// pickedOptions checks the values a shell picked.
+func pickedOptions(options map[string]string) (map[string]string, error) {
+	const maxOptions, maxOptionBytes = 32, 512
+	if len(options) == 0 {
+		return nil, nil
+	}
+	if len(options) > maxOptions {
+		return nil, invalidParams("at most %d options can be set", maxOptions)
+	}
+	for id, value := range options {
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(value) == "" || len(id) > maxOptionBytes || len(value) > maxOptionBytes {
+			return nil, invalidParams("every option needs an id and a value of at most %d bytes", maxOptionBytes)
+		}
+	}
+	return maps.Clone(options), nil
+}
+
+// handleSessionConfigure answers session.configure. The agent takes the picks
+// over right before its next turn.
+func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessage) (any, error) {
+	var p client.SessionConfigure
+	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(p.SessionID)
+	if id == "" || len(p.Options) == 0 {
+		return nil, invalidParams("sessionId and options are required")
+	}
+	picked, err := pickedOptions(p.Options)
+	if err != nil {
+		return nil, err
+	}
+	err = d.sessions.update(id, func(record *sessionRecord) {
+		// A new map: readers of the store hold on to the old one.
+		merged := maps.Clone(record.Session.Options)
+		if merged == nil {
+			merged = map[string]string{}
+		}
+		maps.Copy(merged, picked)
+		record.Session.Options = merged
+	})
+	if errors.Is(err, errSessionNotFound) {
+		return nil, notFound("session %q is not found", id)
+	} else if err != nil {
+		return nil, internalError(err)
+	}
+	record, ok := d.sessions.Find(id)
+	if !ok {
+		return nil, notFound("session %q is not found", id)
+	}
+	d.publish(string(agentsession.TopicUpdated), map[string]string{"sessionId": id})
+	return record.Session, nil
+}
+
+// launchFor says where and how the agent of a session runs.
+func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
+	launch := agentsession.Launch{WorkingDir: stored.ProjectRoot}
+	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {
+		launch.Env = maps.Clone(spec.Env)
+	}
+	return launch, nil
+}

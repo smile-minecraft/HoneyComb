@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -38,13 +39,23 @@ type VerifyContract struct {
 	Paths          []string `json:"paths"`
 	Command        []string `json:"command"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
+	// Dir is the worktree relative directory the command runs in. It is
+	// optional: an empty value runs the command at the worktree root, which
+	// is what every contract written before the field existed expects.
+	Dir string `json:"dir,omitempty"`
 }
 
-// verifyContractFile is the on-disk document shape.
-type verifyContractFile struct {
+// VerifyContractDocument is the shape of .hivework/verify-contracts.json. The
+// suggestion command prints this document, so its output can be saved as that
+// file directly.
+type VerifyContractDocument struct {
 	Version   int              `json:"version"`
 	Contracts []VerifyContract `json:"contracts"`
 }
+
+// verifyContractDocumentVersion is the document version the suggestion
+// command writes.
+const verifyContractDocumentVersion = 1
 
 // loadVerifyContracts reads the contract declaration from a worktree. A
 // missing file means the repository declares no contracts, which is not an
@@ -63,7 +74,7 @@ func loadVerifyContracts(worktreePath string) ([]VerifyContract, error) {
 			"error": err.Error(),
 		})
 	}
-	var document verifyContractFile
+	var document VerifyContractDocument
 	if err := json.Unmarshal(raw, &document); err != nil {
 		return nil, newError(CodeVerificationUnavailable, "verification contracts file is not valid JSON", map[string]any{
 			"path":  verifyContractsFile,
@@ -90,12 +101,46 @@ func loadVerifyContracts(worktreePath string) ([]VerifyContract, error) {
 				"id": contract.ID,
 			})
 		}
+		dir, dirErr := normalizeContractDir(contract.Dir)
+		if dirErr != nil {
+			return nil, newError(CodeVerificationUnavailable, "verification contract dir must be a relative path inside the worktree", map[string]any{
+				"id":    contract.ID,
+				"dir":   contract.Dir,
+				"error": dirErr.Error(),
+			})
+		}
+		contract.Dir = dir
 		if len(contract.Paths) == 0 {
 			contract.Paths = []string{wildcardSegment}
 		}
 		contracts = append(contracts, contract)
 	}
 	return contracts, nil
+}
+
+// normalizeContractDir validates the optional working directory of a contract.
+// It must be a relative path that stays inside the worktree: an absolute path,
+// a drive qualifier or anything that climbs out with ".." is refused.
+func normalizeContractDir(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	slashed := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(slashed, "/") || (len(slashed) > 1 && slashed[1] == ':') {
+		return "", fmt.Errorf("directory %q is absolute", raw)
+	}
+	cleaned := path.Clean(slashed)
+	if cleaned == "." {
+		return "", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("directory %q leaves the worktree", raw)
+	}
+	if hasGlobMeta(cleaned) {
+		return "", fmt.Errorf("directory %q is a pattern", raw)
+	}
+	return cleaned, nil
 }
 
 // selectVerifyContracts picks the contracts to execute. Explicitly requested
@@ -208,7 +253,13 @@ func (s *Service) runVerifyContracts(ctx context.Context, worktreePath string, c
 			contractCtx, cancel = context.WithTimeout(ctx, contractTimeout)
 		}
 
-		result, err := s.runner.Run(contractCtx, contract.Command[0], contract.Command[1:], worktreePath)
+		// A contract may name a subdirectory, for repositories that hold
+		// several projects; the path was validated when the file was loaded.
+		workDir := worktreePath
+		if contract.Dir != "" {
+			workDir = filepath.Join(worktreePath, filepath.FromSlash(contract.Dir))
+		}
+		result, err := s.runner.Run(contractCtx, contract.Command[0], contract.Command[1:], workDir)
 		cancel()
 
 		outcome := ContractOutcome{
@@ -269,6 +320,28 @@ func truncateOutput(output string) string {
 // itoaSimple renders an integer for output annotations.
 func itoaSimple(value int) string {
 	return fmt.Sprintf("%d", value)
+}
+
+// withContractSuggestions attaches the contracts the worktree suggests to an
+// error that reports a missing or unusable contract declaration, so a caller
+// sees what to declare in the same reply that refused the run.
+func withContractSuggestions(err error, worktreePath string) error {
+	var structured *Error
+	if !errors.As(err, &structured) || structured == nil {
+		return err
+	}
+	if structured.Code != CodeVerificationUnavailable {
+		return err
+	}
+	suggestions := DetectVerifyContracts(worktreePath)
+	if len(suggestions) == 0 {
+		return err
+	}
+	if structured.Details == nil {
+		structured.Details = map[string]any{}
+	}
+	structured.Details["suggested_contracts"] = suggestions
+	return structured
 }
 
 // VerifyInput requests a server side verification run.
@@ -354,7 +427,7 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 
 	contracts, err := loadVerifyContracts(worktreePath)
 	if err != nil {
-		return VerifyResult{}, err
+		return VerifyResult{}, withContractSuggestions(err, worktreePath)
 	}
 	upstreamBase, err := s.git.UpstreamBase(ctx, worktreePath)
 	if err != nil {
@@ -369,13 +442,20 @@ func (s *Service) VerifyRun(ctx context.Context, in VerifyInput) (VerifyResult, 
 
 	selected, err := selectVerifyContracts(contracts, changedPaths, changedKnown, in.Contracts)
 	if err != nil {
-		return VerifyResult{}, err
+		return VerifyResult{}, withContractSuggestions(err, worktreePath)
 	}
 	if len(selected) == 0 {
-		return VerifyResult{}, newError(CodeVerificationUnavailable, "no verification contract applies to this worktree", map[string]any{
+		// Nothing can run, so the reply carries what the worktree looks like
+		// instead: the caller learns which contracts to declare without a
+		// second round trip.
+		details := map[string]any{
 			"path":          verifyContractsFile,
 			"changed_paths": len(changedPaths),
-		})
+		}
+		if suggestions := DetectVerifyContracts(worktreePath); len(suggestions) > 0 {
+			details["suggested_contracts"] = suggestions
+		}
+		return VerifyResult{}, newError(CodeVerificationUnavailable, "no verification contract applies to this worktree", details)
 	}
 
 	timeout := in.Timeout

@@ -36,8 +36,12 @@ func (d *Daemon) openAgentSessions() error {
 		return nil
 	}
 	agents, err := agentsession.New(agentsession.Config{
-		Store:    agentStore{d: d},
-		AgentFor: d.agentFor,
+		Store:     agentStore{d: d},
+		AgentFor:  d.agentFor,
+		LaunchFor: d.launchFor,
+		OptionsSeen: func(stored agentsession.Session, options []acp.ConfigOption) {
+			d.agentOptions.put(agentOptionsKey(stored), agentOptions(options), d.cfg.Now())
+		},
 		Publish: func(topic agentsession.Topic, sessionID string) {
 			d.publish(string(topic), map[string]string{"sessionId": sessionID})
 		},
@@ -78,7 +82,7 @@ func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.P
 	entry, err := d.acp.registry.Lookup(id)
 	if err == nil {
 		if command, args, ok := entry.ResolveCommand(d.lookPath); ok {
-			caps.Command, caps.Args = command, args
+			caps.Command, caps.Args = launchCommand(command), args
 			return caps, nil
 		}
 		if entry.Connector != nil && d.commandInstalled(entry.Connector.CLI) {
@@ -131,20 +135,28 @@ func (s agentStore) Session(id string) (agentsession.Session, bool) {
 	if !ok {
 		return agentsession.Session{}, false
 	}
-	root := ""
-	if hive, err := s.d.engine(); err == nil {
-		if projects, err := hive.ListProjects(context.Background()); err == nil {
-			for _, project := range projects {
-				if project.ID == record.Session.ProjectID {
-					root = project.RootPath
-				}
-			}
+	return agentsession.Session{
+		ID: id, Title: record.Session.Title, ProjectRoot: s.d.projectRoot(record.Session.ProjectID),
+		Agent: record.Session.Agent, ResumeID: record.ResumeID, Options: record.Session.Options,
+	}, true
+}
+
+// projectRoot returns the folder of a registered project, or an empty string.
+func (d *Daemon) projectRoot(id string) string {
+	hive, err := d.engine()
+	if err != nil {
+		return ""
+	}
+	projects, err := hive.ListProjects(context.Background())
+	if err != nil {
+		return ""
+	}
+	for _, project := range projects {
+		if project.ID == id {
+			return project.RootPath
 		}
 	}
-	return agentsession.Session{
-		ID: id, Title: record.Session.Title, ProjectRoot: root,
-		Agent: record.Session.Agent, ResumeID: record.ResumeID,
-	}, true
+	return ""
 }
 
 // Bind implements agentsession.Store.
@@ -244,9 +256,14 @@ func agentError(err error) error {
 		return notFound("%v", err)
 	case errors.Is(err, agentsession.ErrNoTurn), errors.Is(err, agentsession.ErrUnknownPermission),
 		errors.Is(err, agentsession.ErrClosed):
-		return &gateway.RPCError{Code: codeRefused, Message: err.Error()}
+		return refused(err)
 	}
 	return internalError(err)
+}
+
+// refused answers a valid call that can not be carried out right now.
+func refused(err error) error {
+	return &gateway.RPCError{Code: codeRefused, Message: err.Error()}
 }
 
 var agentOK = map[string]bool{"ok": true}

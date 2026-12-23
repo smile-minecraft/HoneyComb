@@ -59,13 +59,13 @@ func newDeckBuffers(demo Demo) *deckBuffers {
 // codeState makes a read-only editor over one file.
 func (b *deckBuffers) codeState(path string, theme *editor.Theme) *editor.State {
 	buf := editor.NewBuffer(b.text(path))
-	buf.SetLanguage(editor.LanguageFor(path))
+	buf.SetLanguage(languageForPath(path))
 	return &editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: path}
 }
 
 // diffState makes the diff viewer state of the demo change.
 func (b *deckBuffers) diffState(layout deck.DiffLayout, theme *editor.Theme) *editor.DiffState {
-	language := editor.LanguageFor(b.diffPath)
+	language := languageForPath(b.diffPath)
 	before, after := editor.NewBuffer(b.diffOld), editor.NewBuffer(b.diffNew)
 	before.SetLanguage(language)
 	after.SetLanguage(language)
