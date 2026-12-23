@@ -35,6 +35,8 @@ const (
 	ToolCodemode = "codemode"
 	// ToolPublishPR commits, pushes and opens a pull request. It never merges.
 	ToolPublishPR = "publishPr"
+	// ToolSyncBase fetches and merges the base branch into the current branch.
+	ToolSyncBase = "syncBase"
 	// ToolSubmitReview records the structured verdict of a reviewer run.
 	ToolSubmitReview = "submitReview"
 )
@@ -44,7 +46,7 @@ const SourceCore = "core"
 
 // writeTools are the tools that change repository state. They are unavailable
 // to the reviewer role at the protocol layer and refused by the sandbox too.
-var writeTools = []string{ToolEdit, ToolWrite, ToolDelete, ToolPublishPR}
+var writeTools = []string{ToolEdit, ToolWrite, ToolDelete, ToolPublishPR, ToolSyncBase}
 
 // ErrPolicyDenied reports a tool call rejected by the role matrix or by a
 // read-only tool policy.
@@ -119,7 +121,7 @@ func RoleTools(role protocol.SubagentRole) []string {
 	if role == protocol.RoleReviewer {
 		return []string{ToolRead, ToolGrep, ToolGlob, ToolRunPreset, ToolCodemode, ToolSubmitReview}
 	}
-	return []string{ToolRead, ToolGrep, ToolGlob, ToolEdit, ToolWrite, ToolDelete, ToolRunPreset, ToolCodemode, ToolPublishPR}
+	return []string{ToolRead, ToolGrep, ToolGlob, ToolEdit, ToolWrite, ToolDelete, ToolRunPreset, ToolCodemode, ToolPublishPR, ToolSyncBase}
 }
 
 // coreToolVerdict resolves one core tool name against the role matrix. The

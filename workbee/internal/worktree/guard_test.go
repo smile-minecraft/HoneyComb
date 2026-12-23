@@ -23,7 +23,7 @@ func publishRequestFor(repo testRepo) PublishRequest {
 		HeadBranch:    publishRequestBranch,
 		ScopePaths:    []string{"workbee/**"},
 		CommitMessage: "feat(workbee): add warm worktree pool",
-		PRTitle:       "Add warm worktree pool",
+		PRTitle:       "feat: add warm worktree pool",
 		PRBody:        "Adds a warm linked worktree pool with guarded publishing.",
 		Git:           repo.git,
 	}
@@ -366,7 +366,7 @@ func TestPathInScope(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := pathInScope(tc.scopes, tc.path); got != tc.want {
+			if got := pathInScope("", tc.scopes, tc.path); got != tc.want {
 				t.Errorf("pathInScope(%v, %q) = %v, want %v", tc.scopes, tc.path, got, tc.want)
 			}
 		})
@@ -374,9 +374,12 @@ func TestPathInScope(t *testing.T) {
 }
 
 func TestParsePorcelainZ(t *testing.T) {
-	output := " M workbee/pool.go\x00?? workbee/new.go\x00R  workbee/renamed.go\x00workbee/old.go\x00"
-	got := parsePorcelainZ(output)
-	want := []string{"workbee/pool.go", "workbee/new.go", "workbee/renamed.go", "workbee/old.go"}
+	output := " M workbee/pool.go\x00?? workbee/new.go\x00A  workbee/added.go\x00D  workbee/old.go\x00"
+	got, err := parsePorcelainZ(output)
+	if err != nil {
+		t.Fatalf("parsePorcelainZ: %v", err)
+	}
+	want := []string{"workbee/pool.go", "workbee/new.go", "workbee/added.go", "workbee/old.go"}
 	if len(got) != len(want) {
 		t.Fatalf("parsePorcelainZ = %v, want %v", got, want)
 	}
@@ -384,6 +387,9 @@ func TestParsePorcelainZ(t *testing.T) {
 		if got[index] != want[index] {
 			t.Errorf("parsePorcelainZ[%d] = %q, want %q", index, got[index], want[index])
 		}
+	}
+	if _, err := parsePorcelainZ("R  workbee/renamed.go\x00workbee/old.go\x00"); err == nil {
+		t.Error("parsePorcelainZ accepted a rename status; git status must run with --no-renames")
 	}
 }
 

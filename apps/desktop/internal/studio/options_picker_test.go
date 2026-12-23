@@ -789,13 +789,19 @@ func TestTheLastPickStartsTheNextConversation(t *testing.T) {
 
 func TestAModelTheAgentDroppedFallsBackToItsOwn(t *testing.T) {
 	stub := &optionStub{agents: claudeAgent()}
-	_, tt, _, _ := openOptionWindow(t, stub)
+	model, tt, _, _ := openOptionWindow(t, stub)
 
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Claude Sonnet 4.5") }, "the models of the agent show")
 	click(t, tt, "Model: Claude Sonnet 4.5")
 	click(t, tt, "GPT 5")
 	sendMessage(t, tt, "Plant three roses")
 	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the first session is created")
+	// The conversation asks once more for itself when it gets its session. That
+	// question is not one of the next window, which is what is counted below.
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		menu := model.options.menu.Peek()
+		return menu.For.Session != "" && !menu.Loading
+	}, "the menus of the first session are answered")
 
 	// The agent stops offering the model that was picked for it before.
 	stub.offer(func(params daemonlink.AgentOptionsParams) []daemonlink.AgentOption {

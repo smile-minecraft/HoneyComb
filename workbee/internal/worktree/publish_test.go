@@ -26,6 +26,19 @@ type fakePRClient struct {
 	marked    []string
 	calls     []string
 	nextID    int
+	// preflightErr fails the client preflight and preflightCalls counts it.
+	preflightErr   error
+	preflightCalls int
+}
+
+// Preflight implements PreflightClient so every publish records one preflight
+// call before it touches the repository.
+func (c *fakePRClient) Preflight(_ context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.record("preflight")
+	c.preflightCalls++
+	return c.preflightErr
 }
 
 func (c *fakePRClient) record(call string) {
@@ -180,7 +193,7 @@ func TestPublishPRCreatesPullRequest(t *testing.T) {
 	}
 
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "create"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "create"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -210,7 +223,7 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 		State:      "open",
 	}}
 	req.Client = client
-	req.Draft = true
+	req.Draft = false
 
 	result, err := PublishPR(context.Background(), req)
 	if err != nil {
@@ -227,7 +240,7 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 	}
 
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "mark_ready:pr-7", "update:pr-7"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "mark_ready:pr-7", "update:pr-7"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -245,6 +258,47 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 	}
 	if result.PR == nil || result.PR.Draft {
 		t.Errorf("result.PR = %+v, want a ready pull request", result.PR)
+	}
+}
+
+func TestPublishPRKeepsExistingDraftWhenDraftIsRequested(t *testing.T) {
+	repo, req := newGuardRepo(t)
+	client := &fakePRClient{existing: &PR{
+		ID:         "pr-7",
+		Number:     7,
+		URL:        "https://example.test/pr/7",
+		Branch:     publishRequestBranch,
+		BaseBranch: "main",
+		Title:      "Draft warm pool",
+		Body:       "Old draft body.",
+		Draft:      true,
+		State:      "open",
+	}}
+	req.Client = client
+	req.Draft = true
+
+	result, err := PublishPR(context.Background(), req)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if result.Action != ActionUpdated {
+		t.Errorf("action = %q, want %q for a draft request on an existing draft", result.Action, ActionUpdated)
+	}
+	if got := repo.remoteRef(t, "refs/heads/"+publishRequestBranch); got != result.CommitSHA {
+		t.Errorf("remote ref = %q, want %s", got, result.CommitSHA)
+	}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "update:pr-7"}
+	if calls := client.snapshot(); !reflect.DeepEqual(calls, wantCalls) {
+		t.Errorf("client calls = %v, want %v so the draft is never marked ready", calls, wantCalls)
+	}
+	if len(client.marked) != 0 {
+		t.Errorf("marked ready = %v, want none while a draft is requested", client.marked)
+	}
+	if len(client.updated) != 1 || !client.updated[0].Draft {
+		t.Errorf("updated specs = %+v, want one draft update", client.updated)
+	}
+	if result.PR == nil || !result.PR.Draft {
+		t.Errorf("result.PR = %+v, want the pull request to stay a draft", result.PR)
 	}
 }
 
@@ -271,7 +325,7 @@ func TestPublishPRUpdatesExistingReadyPullRequest(t *testing.T) {
 		t.Errorf("action = %q, want %q", result.Action, ActionUpdated)
 	}
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "update:pr-9"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "update:pr-9"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -469,6 +523,9 @@ func TestPublishPRStagesOnlyApprovedFiles(t *testing.T) {
 	writeFile(t, filepath.Join(repo.work, ".gitignore"), "scratch.tmp\n")
 	mustGit(t, repo.git, repo.work, "add", "--", ".gitignore")
 	mustGit(t, repo.git, repo.work, "commit", "-m", "chore: ignore scratch files")
+	// The pull request compares against the remote base branch, so the ignore
+	// rule has to reach the remote instead of travelling with the branch.
+	mustGit(t, repo.git, repo.work, "push", "origin", "main")
 	mustGit(t, repo.git, repo.work, "checkout", "-b", publishRequestBranch)
 	writeFile(t, filepath.Join(repo.work, "workbee", "internal", "worktree", "pool.go"), "package worktree\n")
 	writeFile(t, filepath.Join(repo.work, "scratch.tmp"), "scratch\n")
@@ -543,8 +600,8 @@ func TestPublishPRReportsPushFailure(t *testing.T) {
 	if got := repo.remoteRef(t, "refs/heads/"+publishRequestBranch); got != "" {
 		t.Errorf("remote refs/heads/%s = %q, want the push rejected", publishRequestBranch, got)
 	}
-	if calls := client.snapshot(); len(calls) != 0 {
-		t.Errorf("client calls = %v, want none after a failed push", calls)
+	if calls := client.snapshot(); !reflect.DeepEqual(calls, []string{"preflight"}) {
+		t.Errorf("client calls = %v, want only the preflight after a failed push", calls)
 	}
 }
 
