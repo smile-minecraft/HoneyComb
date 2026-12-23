@@ -545,3 +545,53 @@ func TestAnUnfinishedRegistrationIsTheOneOfItsFolderAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestACopyIsRefusedWhenItsBaseHoldsALinkInPlaceOfTheProject(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	elsewhere := t.TempDir()
+	if err := os.Symlink(elsewhere, filepath.Join(repo, "app")); err != nil {
+		t.Skipf("this machine cannot make a link: %v", err)
+	}
+	runGit(t, repo, "config", "core.symlinks", "true")
+	commit(t, repo, "a link")
+	linked := runGit(t, repo, "rev-parse", "HEAD")
+	if err := os.Remove(filepath.Join(repo, "app")); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, repo, map[string]string{"app/deep/tulips.txt": "yellow\n"})
+	commit(t, repo, "a folder")
+
+	folder := filepath.Join(t.TempDir(), "copy")
+	_, err := Create(context.Background(), git, Request{
+		Project: filepath.Join(repo, "app", "deep"), Folder: folder, Title: "Roses", SessionID: "session-1", BaseRef: linked,
+	})
+	if err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Fatalf("Create() from a commit with a link in place of the project = %v", err)
+	}
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Errorf("the folder behind the link = %v, %v, want nothing made there", entries, err)
+	}
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused copy is still there: %v", err)
+	}
+	if left := runGit(t, repo, "branch", "--list", "honeycomb/*"); left != "" {
+		t.Errorf("the refused copy left a branch: %q", left)
+	}
+}
+
+func TestFolderInsideAcceptsOnlyFoldersOfTheirOwn(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{"sub/deep/roses.txt": "red\n"})
+	for path, want := range map[string]string{
+		".": "", "sub/deep": "", "sub/deep/roses.txt": "is not a folder", "..": "is not inside", "../other": "is not inside",
+	} {
+		err := FolderInside(root, filepath.Join(root, filepath.FromSlash(path)))
+		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("FolderInside(%q) = %v, want %q", path, err, want)
+		}
+	}
+	if err := FolderInside(root, filepath.Join(root, "sub", "gone")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("FolderInside() of a missing folder = %v", err)
+	}
+}

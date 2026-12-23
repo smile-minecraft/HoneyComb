@@ -98,6 +98,35 @@ func InspectProject(ctx context.Context, git Git, folder string) Support {
 	return Support{OK: true, Root: root, Relative: relative}
 }
 
+// FolderInside checks that path is a folder inside root, or root itself, and
+// that no link leads to it: every step from root down has to be a folder of its
+// own. A step that is missing answers with os.ErrNotExist.
+func FolderInside(root, path string) error {
+	inside, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(inside) {
+		return fmt.Errorf("%s is not inside %s", path, root)
+	}
+	current := filepath.Clean(root)
+	steps := []string{"."}
+	if inside != "." {
+		steps = append(steps, strings.Split(inside, string(filepath.Separator))...)
+	}
+	for _, step := range steps {
+		current = filepath.Join(current, step)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return fmt.Errorf("look at %s: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a link, not a folder of its own", current)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a folder", current)
+		}
+	}
+	return nil
+}
+
 // Request is the working copy one session asks for.
 type Request struct {
 	// Project is the registered folder of the project.
@@ -190,7 +219,13 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 	if support.Relative != "" && support.Relative != "." {
 		made.Path = filepath.Join(folder, support.Relative)
 		// A project folder git does not follow yet - an empty one, for one - has
-		// no folder in the copy, so the copy gets one for it.
+		// no folder in the copy, so the copy gets one for it. The commit the copy
+		// starts from can hold a link in its place, and then nothing is made
+		// behind that link.
+		if err := FolderInside(folder, made.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Copy{}, failCreate(ctx, git, request.Project, folder, branch, commit,
+				fmt.Errorf("find the project folder inside the working copy: %w", err))
+		}
 		if err := os.MkdirAll(made.Path, 0o750); err != nil {
 			return Copy{}, failCreate(ctx, git, request.Project, folder, branch, commit,
 				fmt.Errorf("create the project folder inside the working copy: %w", err))

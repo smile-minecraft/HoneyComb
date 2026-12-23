@@ -1031,28 +1031,81 @@ func TestACopyIsTakenBackWhenItsSessionCannotBeStored(t *testing.T) {
 }
 
 // TestASessionNeverWorksBehindALink proves neither an agent nor a terminal opens
-// in the folder behind a link that took the place of a copy.
+// in the folder behind a link that took the place of a copy, of the project
+// folder inside the copy, or of a folder on the way to it.
 func TestASessionNeverWorksBehindALink(t *testing.T) {
+	for name, swapped := range map[string]string{"copy": "", "folder on the way": "sub", "project folder": "sub/deep"} {
+		t.Run(name, func(t *testing.T) {
+			root := gardenRepo(t, map[string]string{"sub/deep/roses.txt": "red\n"})
+			d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, useTestAgent(t))}
+			declareTestAgent(t, d.daemon)
+			d.root = filepath.Join(root, "sub", "deep")
+			d.call(client.MethodProjectRegister, map[string]string{"name": "deep", "rootPath": d.root}, &d.project)
+			session := createCopy(t, d, "Roses", nil)
+
+			// The link leads into the project of the user, so the folder behind
+			// it is there and holds the same files.
+			link := filepath.Join(session.Worktree.Root, filepath.FromSlash(swapped))
+			if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, filepath.FromSlash(swapped)), link); err != nil {
+				t.Skipf("this machine cannot make a link: %v", err)
+			}
+			t.Cleanup(func() { _ = os.Remove(link) })
+
+			if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID}, nil); err == nil ||
+				!strings.Contains(err.Error(), "not the folder it was made in") {
+				t.Errorf("pty.start behind a link = %v", err)
+			}
+			d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+			if state := d.rest(session.ID); state.Status != agentsession.StatusFailed {
+				t.Errorf("the turn behind a link = %+v", state)
+			}
+			if raw, err := os.ReadFile(filepath.Join(d.root, "roses.txt")); err != nil || string(raw) != "red\n" {
+				t.Errorf("the project folder = %q, %v", raw, err)
+			}
+		})
+	}
+}
+
+// TestWhatATerminalWroteWhileItEndedIsAskedAbout proves a copy that held nothing
+// when a delete began is kept, and asked about, when a file appears in it while
+// the terminal of the session ends.
+func TestWhatATerminalWroteWhileItEndedIsAskedAbout(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the git and the terminal of this test are shell scripts")
+	}
 	d := startGardenDaemon(t, nil)
 	session := createCopy(t, d, "Roses", nil)
-	elsewhere := t.TempDir()
-	if err := os.RemoveAll(session.Worktree.Root); err != nil {
+	dir := t.TempDir()
+	shell, late := filepath.Join(dir, "shell"), filepath.Join(session.Worktree.Path, "late.txt")
+	d.call(client.MethodPTYStart, client.PTYStart{
+		SessionID: session.ID, Command: "/bin/sh", Args: []string{"-c", "echo $$ > '" + shell + ".new' && mv '" + shell + ".new' '" + shell + "'; read line"},
+		Cols: 80, Rows: 24,
+	}, nil)
+	waitForFile(t, shell)
+	// This git writes the file on the first look after the shell has ended.
+	real, err := exec.LookPath("git")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(elsewhere, session.Worktree.Root); err != nil {
-		t.Skipf("this machine cannot make a link: %v", err)
+	script := "#!/bin/sh\nkill -0 \"$(cat '" + shell + "')\" 2>/dev/null || echo late > '" + late + "'\nexec '" + real + "' \"$@\"\n"
+	watching := filepath.Join(dir, "git")
+	if err := os.WriteFile(watching, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Remove(session.Worktree.Root) })
+	d.daemon.worktreeGit.Binary = watching
 
-	if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID}, nil); err == nil ||
-		!strings.Contains(err.Error(), "not the folder it was made in") {
-		t.Errorf("pty.start behind a link = %v", err)
+	var result client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &result)
+	if result.OK || result.Confirmation != client.SessionWorktreeConfirmNeeded {
+		t.Fatalf("session.delete = %+v, want a question", result)
 	}
-	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
-	if state := d.rest(session.ID); state.Status != agentsession.StatusFailed {
-		t.Errorf("the turn behind a link = %+v", state)
+	if raw, err := os.ReadFile(late); err != nil || string(raw) != "late\n" {
+		t.Errorf("the file of the terminal = %q, %v", raw, err)
 	}
-	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
-		t.Errorf("the folder behind the link = %v, %v", entries, err)
+	if _, ok := d.daemon.sessions.Find(session.ID); !ok {
+		t.Error("the session is gone")
 	}
 }

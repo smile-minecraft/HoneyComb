@@ -149,13 +149,14 @@ func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreat
 
 // sessionCopy is the working copy a session works in, looked at right before an
 // agent or a terminal opens there: a folder that is gone, or that a link took
-// the place of, is refused. The error names no folder, because a paired device
+// the place of, is refused. That goes for the project folder inside the copy as
+// well as for the copy itself. The error names no folder, because a paired device
 // reads the state of a session too.
 func (d *Daemon) sessionCopy(sessionID string, stored *client.SessionWorktree) (string, error) {
 	if info, err := os.Stat(stored.Path); err != nil || !info.IsDir() {
 		return "", errors.New("the working copy of this session is gone")
 	}
-	if err := d.checkSessionWorktreePath(sessionID, stored); err != nil {
+	if err := errors.Join(d.checkSessionWorktreePath(sessionID, stored), sessionworktree.FolderInside(stored.Root, stored.Path)); err != nil {
 		return "", errors.New("the working copy of this session is not the folder it was made in")
 	}
 	return stored.Path, nil
@@ -298,9 +299,12 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 	if err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
 	}
-	if verdict.Gone {
+	alreadyGone := func() (client.SessionDeleteResult, bool, error) {
 		gone := place(client.SessionWorktreeGone, verdict.Reason)
 		return client.SessionDeleteResult{OK: true, ID: id, Worktree: gone}, true, nil
+	}
+	if verdict.Gone {
+		return alreadyGone()
 	}
 	if !verdict.Removable && choice != client.SessionWorktreeDiscard {
 		kept := place(client.SessionWorktreeKept, verdict.Reason)
@@ -317,7 +321,10 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 		if verdict, err = sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored)); err != nil {
 			return client.SessionDeleteResult{}, false, internalError(err)
 		}
-		if !verdict.Gone && !verdict.Removable {
+		if verdict.Gone {
+			return alreadyGone()
+		}
+		if !verdict.Removable {
 			kept := place(client.SessionWorktreeKept, verdict.Reason)
 			return confirm(kept, askingAboutACopyNotice), false, nil
 		}
