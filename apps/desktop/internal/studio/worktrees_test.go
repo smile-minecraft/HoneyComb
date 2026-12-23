@@ -95,6 +95,56 @@ func TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy(t *testing.T) {
 	}, "the branch in the title bar")
 }
 
+// TestAPickedAccountAndAnOwnCopyGoTogether starts a conversation with both an
+// account and a working copy picked: neither choice may cost the other.
+func TestAPickedAccountAndAnOwnCopyGoTogether(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+	}, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.chooseAccount(model.nextAgent().ID, "acc-1")
+	model.createSessionWith("Make the page faster", nil)
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(fake.recorded(daemonlink.MethodSessionCreate)) == 1
+	}, "session.create")
+	params := fake.recorded(daemonlink.MethodSessionCreate)[0].params
+	if worktree, _ := params["worktree"].(bool); !worktree || params["account"] != "acc-1" {
+		t.Fatalf("session.create params = %v, want worktree: true and account acc-1", params)
+	}
+}
+
+// TestALargeCopyIsWaitedFor has honeycombd take longer over the copy than a
+// plain ask may take: giving up would end the work of git half way.
+func TestALargeCopyIsWaitedFor(t *testing.T) {
+	held := sessionAskTimeout
+	sessionAskTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { sessionAskTimeout = held })
+	root := worktreeDir(t, "project", "README.md")
+	copyPath := worktreeDir(t, "project-copy", "copy.txt")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createWorktree = &daemonlink.SessionWorktree{Path: copyPath, Branch: "workbee/own-copy"}
+	fake.createDelay = 300 * time.Millisecond
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+	}, "the switch ready")
+	click(t, tt, "Own working copy")
+	model.createSessionWith("Make the page faster", nil)
+	if got := model.status.Peek(); !strings.Contains(got, "Making the working copy") {
+		t.Fatalf("status = %q, want it to say the copy is being made", got)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.Root() == copyPath && !strings.Contains(model.status.Peek(), "working copy")
+	}, "the window to work in the copy")
+}
+
 // TestCreateFailureKeepsTheMessageImagesAndOptions proves a failed session
 // start gives back the typed text, its images and the picked options, and says
 // what went wrong.
@@ -109,7 +159,7 @@ func TestCreateFailureKeepsTheMessageImagesAndOptions(t *testing.T) {
 		return model.worktreeCanCreate()
 	}, "the switch ready")
 	click(t, tt, "Own working copy")
-	model.agentPicks("codex")["effort"] = "high"
+	model.agentPicks("codex", "")["effort"] = "high"
 	model.composerDraft.Set("")
 	image := testImage(t, 2, 2)
 	model.createSessionWith("Keep this message", [][]byte{image})
@@ -122,7 +172,7 @@ func TestCreateFailureKeepsTheMessageImagesAndOptions(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return len(composerImages(model)) == 1
 	}, "the image back in the composer")
-	if got := model.agentPicks("codex")["effort"]; got != "high" {
+	if got := model.agentPicks("codex", "")["effort"]; got != "high" {
 		t.Fatalf("chosen option = %q, want high", got)
 	}
 	create := fake.recorded(daemonlink.MethodSessionCreate)[0]

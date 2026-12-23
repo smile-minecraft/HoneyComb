@@ -106,6 +106,13 @@ type Model struct {
 	worktree worktreeUI
 	// worktreeDelete is the question about the copy of a session being deleted.
 	worktreeDelete worktreeDeleteUI
+	// accounts is every agent account the daemon reported, what the settings
+	// panel holds while the person edits them, and the account picked for the
+	// next conversation.
+	accounts accountsState
+	// signIn is the sign-in terminal of one added account while the deck's
+	// terminal panel shows it. The terminal the person uses stays as it is.
+	signIn *signInSession
 	// web is the deck's Browser surface: the system web view and the state
 	// of the page it shows.
 	web *browserPanel
@@ -244,6 +251,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		settingsTab:       ui.NewSignal(settingsTabAppearance),
 		registry:          newRegistryState(),
 		options:           newOptionPicker(),
+		accounts:          newAccountsState(),
 		fonts:             newTypographyState(),
 		daemon:            newDaemonState(),
 		wizardOpen:        ui.NewSignal(false),

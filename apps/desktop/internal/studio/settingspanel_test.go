@@ -22,15 +22,41 @@ func reveal(t *testing.T, tt *ui.Tester, panel, name string) {
 	if !ok {
 		t.Fatalf("the %q panel was not found", panel)
 	}
-	for tries := 0; tries < 14; tries++ {
+	// A box that ends on the edge of the panel is on screen: a font whose
+	// lines land on a fraction of a pixel leaves it a fraction out.
+	const slack = 1.5
+	// An element can arrive with the answer of the daemon, which a busy
+	// machine takes a moment to make: wait for it before scrolling to it.
+	deadline := time.Now().Add(5 * time.Second)
+	scrolls := 0
+	for {
 		tt.Frame()
 		box, ok := tt.Find(name)
-		if ok && box.Y >= area.Y && box.Y+box.H <= area.Y+area.H {
-			return
+		if ok {
+			if box.Y >= area.Y-slack && (box.Y+box.H <= area.Y+area.H+slack || box.H > area.H) {
+				return
+			}
+			// Scroll by what the element is out of the panel, and toward it,
+			// so a page that grew under the pointer brings it back.
+			dy := float32(120)
+			if box.Y < area.Y+slack {
+				dy = box.Y - area.Y - 8
+			} else {
+				dy = box.Y + box.H - area.Y - area.H + 8
+			}
+			tt.Scroll(area.Center(), 0, dy)
+			scrolls++
+			if scrolls > 40 {
+				t.Fatalf("the %q element never scrolled into the %q panel: %q", name, panel, tt.Texts())
+			}
+			time.Sleep(2 * time.Millisecond)
+			continue
 		}
-		tt.Scroll(area.Center(), 0, 120)
+		if time.Now().After(deadline) {
+			t.Fatalf("the %q element never showed in the %q panel: %q", name, panel, tt.Texts())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("the %q element never scrolled into the %q panel: %q", name, panel, tt.Texts())
 }
 
 // TestSettingsPanelShowsEveryPage walks the settings tab row and checks each

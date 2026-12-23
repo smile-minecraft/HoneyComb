@@ -44,6 +44,7 @@ type wtFake struct {
 	createErr      string
 	createWorktree *daemonlink.SessionWorktree
 	createHook     func(params map[string]any) (daemonlink.Session, error)
+	createDelay    time.Duration
 	deleteHook     func(id, choice string) (daemonlink.SessionDeleteResult, error)
 
 	calls     []wtCall
@@ -266,9 +267,6 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	for {
 		if _, _, err := conn.Read(ctx); err != nil {
-			f.mu.Lock()
-			f.ptyClosed = append(f.ptyClosed, r.URL.Path)
-			f.mu.Unlock()
 			return
 		}
 	}
@@ -314,6 +312,7 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 		}
 		return out, nil
 	case "session.create":
+		time.Sleep(f.createDelay)
 		if f.createHook != nil {
 			session, err := f.createHook(params)
 			if err != nil {

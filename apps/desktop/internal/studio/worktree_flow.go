@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -153,13 +154,30 @@ func (m *Model) worktreeOwnForCreate() bool {
 	return m.worktree.own
 }
 
-// createSessionRequest asks for a session, with a working copy when the switch
-// is on.
-func (m *Model) createSessionRequest(ctx context.Context, link *daemonlink.Link, project, title, agent string, options map[string]string, worktree bool) (daemonlink.Session, error) {
+// sessionAskTimeout bounds one ask that opens or deletes a session.
+var sessionAskTimeout = daemonlink.DefaultTimeout
+
+// worktreeAskTimeout bounds such an ask when it also writes or deletes a
+// working copy. honeycombd gives git ten minutes for the files of a large
+// project, and a window that stops waiting ends that work, so it waits longer.
+const worktreeAskTimeout = 11 * time.Minute
+
+// sessionAskBudget is how long one ask that opens or deletes a session may
+// take, with or without the files of a working copy.
+func sessionAskBudget(worktree bool) time.Duration {
 	if worktree {
-		return link.CreateSessionWithWorktree(ctx, project, title, agent, options, true)
+		return worktreeAskTimeout
 	}
-	return link.CreateSessionWithOptions(ctx, project, title, agent, options)
+	return sessionAskTimeout
+}
+
+// createSessionRequest asks for a session in the picked account, with a working
+// copy when the switch is on.
+func (m *Model) createSessionRequest(ctx context.Context, link *daemonlink.Link, project, title, agent, account string, options map[string]string, worktree bool) (daemonlink.Session, error) {
+	if worktree {
+		return link.CreateSessionWithWorktree(ctx, project, title, agent, account, options)
+	}
+	return link.CreateSessionWithAccount(ctx, project, title, agent, account, options)
 }
 
 // newConversationWorktreeToggle draws the Own working copy switch above the

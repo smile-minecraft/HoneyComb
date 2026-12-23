@@ -55,6 +55,7 @@ var optionCategoryTitles = map[string]string{
 // conversation is new.
 type optionTarget struct {
 	Agent     string
+	Account   string
 	ProjectID string
 	Session   string
 }
@@ -107,7 +108,11 @@ func sameOptionMenu(a, b optionMenu) bool {
 // project, with which values picked. The answer changes with any of them, so
 // the key of the last question says whether to ask again.
 type optionQuestion struct {
-	Agent     string
+	Agent string
+	// Account is the added account of the agent the question is asked
+	// through: empty is the default account. Two accounts of one agent may
+	// offer different options, so the account is part of the question.
+	Account   string
 	ProjectID string
 	Options   map[string]string
 }
@@ -131,6 +136,8 @@ type optionAsk struct {
 func (q optionQuestion) key() string {
 	var b strings.Builder
 	b.WriteString(q.Agent)
+	b.WriteString("\x00")
+	b.WriteString(q.Account)
 	b.WriteString("\x00")
 	b.WriteString(q.ProjectID)
 	for _, id := range slices.Sorted(maps.Keys(q.Options)) {
@@ -348,14 +355,14 @@ func (m *Model) syncOptions() {
 		// No composer shows the menus: the agent is asked when one does.
 		return
 	}
-	agent, project, session, ok := m.optionTarget()
+	agent, account, project, session, ok := m.optionTarget()
 	if !ok {
 		m.showOptions(optionMenu{})
 		return
 	}
-	picks := m.optionPicks(agent, session)
-	question := optionQuestion{Agent: agent, ProjectID: project, Options: picks}
-	target := optionTarget{Agent: agent, ProjectID: project, Session: session}
+	picks := m.optionPicks(agent, account, session)
+	question := optionQuestion{Agent: agent, Account: account, ProjectID: project, Options: picks}
+	target := optionTarget{Agent: agent, Account: account, ProjectID: project, Session: session}
 	// A question already put is not put again, and the answer that shows has to
 	// be the one of this conversation: the answer a conversation asked for
 	// before it had a session is nothing to pick from once it has one.
@@ -388,7 +395,7 @@ func (m *Model) askOptions(ask optionAsk, fresh bool) {
 	}
 	m.showOptions(optionMenu{Loading: true, For: ask.Target, Options: carried, Values: maps.Clone(ask.Picks)})
 	params := daemonlink.AgentOptionsParams{
-		Agent: ask.Question.Agent, ProjectID: ask.Question.ProjectID,
+		Agent: ask.Question.Agent, Account: ask.Question.Account, ProjectID: ask.Question.ProjectID,
 		Options: maps.Clone(ask.Question.Options), Fresh: fresh,
 	}
 	m.async(func() func() {
@@ -422,7 +429,7 @@ func (m *Model) askOptions(ask optionAsk, fresh bool) {
 				}
 				m.askOptions(optionAsk{
 					Target:   ask.Target,
-					Question: optionQuestion{Agent: ask.Question.Agent, ProjectID: ask.Question.ProjectID},
+					Question: optionQuestion{Agent: ask.Question.Agent, Account: ask.Question.Account, ProjectID: ask.Question.ProjectID},
 					Picks:    ask.Picks,
 					Notice:   notice,
 				}, fresh)
@@ -443,13 +450,13 @@ func (m *Model) takeOptions(ask optionAsk, options []daemonlink.AgentOption) {
 	for _, option := range options {
 		if value := picks[option.ID]; value != "" && !optionHas(option, value) {
 			delete(picks, option.ID)
-			m.forgetPick(ask.Target.Agent, ask.Target.Session, option.ID)
+			m.forgetPick(ask.Target.Agent, ask.Target.Account, ask.Target.Session, option.ID)
 		}
 	}
 	// The agent has just said what it offers, so the values that are left are
 	// answered too: the menus keep to this answer instead of putting the
 	// question again for the values that were taken away.
-	kept := optionQuestion{Agent: ask.Target.Agent, ProjectID: ask.Target.ProjectID, Options: maps.Clone(picks)}
+	kept := optionQuestion{Agent: ask.Target.Agent, Account: ask.Target.Account, ProjectID: ask.Target.ProjectID, Options: maps.Clone(picks)}
 	m.options.known[kept.key()] = true
 	shown := make([]daemonlink.AgentOption, 0, len(optionCategories))
 	for _, category := range optionCategories {
@@ -465,30 +472,30 @@ func (m *Model) takeOptions(ask optionAsk, options []daemonlink.AgentOption) {
 
 // optionTarget is the conversation the composer writes into: the agent that
 // answers it, the project it runs in, and its session once it has one.
-func (m *Model) optionTarget() (agent, project, session string, ok bool) {
+func (m *Model) optionTarget() (agent, account, project, session string, ok bool) {
 	if m.mode != ModeLive || m.shell.Rail().Mode() != rail.ModeProject {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	project = m.shell.Rail().ActiveProjectID()
 	if project == "" {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
 	if record, found := m.sessionRecord(); found {
 		if record.Agent == "" {
 			// A session made before its agent was written down: there is no agent
 			// to ask about.
-			return "", "", "", false
+			return "", "", "", "", false
 		}
 		if record.ProjectID != "" {
 			project = record.ProjectID
 		}
-		return record.Agent, project, record.ID, true
+		return record.Agent, record.Account, project, record.ID, true
 	}
 	next := m.nextAgent()
 	if next.ID == "" {
-		return "", "", "", false
+		return "", "", "", "", false
 	}
-	return next.ID, project, "", true
+	return next.ID, m.newAccount(), project, "", true
 }
 
 // sessionRecord is the daemon's own record of the conversation the composer
@@ -510,10 +517,10 @@ func (m *Model) sessionRecord() (daemonlink.Session, bool) {
 // the ones the user chose for that agent before, for a running one what its
 // session has with the choices made here on top, until the daemon reports the
 // same in its copy of the session.
-func (m *Model) optionPicks(agent, session string) map[string]string {
+func (m *Model) optionPicks(agent, account, session string) map[string]string {
 	picks := map[string]string{}
 	if session == "" {
-		maps.Copy(picks, m.agentPicks(agent))
+		maps.Copy(picks, m.agentPicks(agent, account))
 		return picks
 	}
 	m.settleSessionPicks(session)
@@ -556,23 +563,31 @@ func (m *Model) sessionOptions(session string) map[string]string {
 // the user chose for it in this window, else the ones the conversation they
 // worked in last with it was set to. Studio keeps such preferences in the window
 // it already has, as it keeps the agent picked last.
-func (m *Model) agentPicks(agent string) map[string]string {
-	if picks, ok := m.options.picked[agent]; ok {
+func (m *Model) agentPicks(agent, account string) map[string]string {
+	key := accountPicksKey(agent, account)
+	if picks, ok := m.options.picked[key]; ok {
 		return picks
 	}
 	picks := map[string]string{}
-	if last, ok := m.lastSessionOf(agent); ok {
+	if last, ok := m.lastSessionOf(agent, account); ok {
 		maps.Copy(picks, last.Options)
 	}
-	m.options.picked[agent] = picks
+	m.options.picked[key] = picks
 	return picks
 }
 
-// lastSessionOf is the conversation the user worked in last with an agent.
-func (m *Model) lastSessionOf(agent string) (daemonlink.Session, bool) {
+// accountPicksKey keeps the picks of the two accounts of an agent apart: the
+// models one account offers say nothing about the other.
+func accountPicksKey(agent, account string) string {
+	return agent + "\x00" + account
+}
+
+// lastSessionOf is the conversation the user worked in last with an agent in
+// one account of it.
+func (m *Model) lastSessionOf(agent, account string) (daemonlink.Session, bool) {
 	var last daemonlink.Session
 	for _, record := range m.Snapshot().Sessions {
-		if record.Agent != agent || len(record.Options) == 0 {
+		if record.Agent != agent || record.Account != account || len(record.Options) == 0 {
 			continue
 		}
 		if last.ID == "" || record.UpdatedAt.After(last.UpdatedAt) {
@@ -584,8 +599,8 @@ func (m *Model) lastSessionOf(agent string) (daemonlink.Session, bool) {
 
 // forgetPick drops a value the agent does not offer any more, from what the next
 // conversation starts with and from what the session is being told.
-func (m *Model) forgetPick(agent, session, id string) {
-	delete(m.agentPicks(agent), id)
+func (m *Model) forgetPick(agent, account, session, id string) {
+	delete(m.agentPicks(agent, account), id)
 	if session != "" {
 		delete(m.options.sessionPicks[session], id)
 	}
@@ -595,7 +610,7 @@ func (m *Model) forgetPick(agent, session, id string) {
 // carries the pick with its session.create, a running one tells its session that
 // the next message runs with it.
 func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
-	agent, project, session, ok := m.optionTarget()
+	agent, account, project, session, ok := m.optionTarget()
 	if !ok || option.ID == "" || value == "" {
 		return
 	}
@@ -603,7 +618,7 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 	// the agent answered for another one is nothing to pick, and neither is a
 	// value it does not offer.
 	menu := m.options.menu.Peek()
-	if menu.For != (optionTarget{Agent: agent, ProjectID: project, Session: session}) || !menuOffers(menu, option.ID, value) {
+	if menu.For != (optionTarget{Agent: agent, Account: account, ProjectID: project, Session: session}) || !menuOffers(menu, option.ID, value) {
 		return
 	}
 	m.options.note.Set(optionNote{})
@@ -613,7 +628,7 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 		// A new conversation: the pick goes with session.create, and the menus
 		// ask again because what the agent offers can follow it, as the thought
 		// levels follow the model.
-		m.agentPicks(agent)[option.ID] = value
+		m.agentPicks(agent, account)[option.ID] = value
 		m.refresh()
 		return
 	}
@@ -660,7 +675,7 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 				m.askCurrentOptions(false)
 				return
 			}
-			m.agentPicks(agent)[option.ID] = value
+			m.agentPicks(agent, account)[option.ID] = value
 			m.options.note.Set(optionNote{Session: session, Text: "The next message runs with it."})
 			m.refresh()
 		}
@@ -671,15 +686,15 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 // whatever it answered before: the menus show what the conversation holds, not
 // what a pick that did not go through would have made of it.
 func (m *Model) askCurrentOptions(fresh bool) {
-	agent, project, session, ok := m.optionTarget()
+	agent, account, project, session, ok := m.optionTarget()
 	if !ok || m.live.link == nil {
 		return
 	}
-	picks := m.optionPicks(agent, session)
+	picks := m.optionPicks(agent, account, session)
 	clear(m.options.known)
 	m.askOptions(optionAsk{
-		Target:   optionTarget{Agent: agent, ProjectID: project, Session: session},
-		Question: optionQuestion{Agent: agent, ProjectID: project, Options: picks},
+		Target:   optionTarget{Agent: agent, Account: account, ProjectID: project, Session: session},
+		Question: optionQuestion{Agent: agent, Account: account, ProjectID: project, Options: picks},
 		Picks:    picks,
 	}, fresh)
 }
@@ -749,7 +764,7 @@ func (m *Model) optionNotice(notice string) {
 // the conversation it was made in: another one has nothing to do with it.
 func (m *Model) optionNote() {
 	note := m.options.note.Get()
-	_, _, session, ok := m.optionTarget()
+	_, _, _, session, ok := m.optionTarget()
 	if !ok || session == "" || note.Text == "" || note.Session != session {
 		return
 	}
@@ -904,7 +919,7 @@ func (m *Model) optionPanelFooter(option daemonlink.AgentOption, searching bool)
 			ui.Text("Up/Down to move").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 		ui.Text("Enter to pick").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-		if _, _, session, ok := m.optionTarget(); ok && session != "" {
+		if _, _, _, session, ok := m.optionTarget(); ok && session != "" {
 			// A running conversation takes the pick with its next message; a new one
 			// carries it from its first.
 			ui.Text("Takes effect with the next message.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))

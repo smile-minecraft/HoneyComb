@@ -43,7 +43,10 @@ type AgentOptionsParams struct {
 	Agent     string            `json:"agent"`
 	ProjectID string            `json:"projectId,omitempty"`
 	Options   map[string]string `json:"options,omitempty"`
-	Fresh     bool              `json:"fresh,omitempty"`
+	// Account is the added account of the agent to ask through. Empty asks
+	// about the default account. Two accounts may offer different models.
+	Account string `json:"account,omitempty"`
+	Fresh   bool   `json:"fresh,omitempty"`
 }
 
 // SessionConfigureParams tells one session the values the user picked. The
@@ -74,9 +77,29 @@ func (l *Link) ConfigureSession(ctx context.Context, sessionID string, options m
 // user picked for it before its first message. An empty options is the same
 // request as CreateSession.
 func (l *Link) CreateSessionWithOptions(ctx context.Context, projectID, title, agent string, options map[string]string) (Session, error) {
+	return l.CreateSessionWithAccount(ctx, projectID, title, agent, "", options)
+}
+
+// CreateSessionWithAccount opens a session in one added account of the agent,
+// with the values the user picked for it before its first message. An empty
+// account is the default account of the agent, the same request as
+// CreateSessionWithOptions. The account is fixed once the session exists.
+func (l *Link) CreateSessionWithAccount(ctx context.Context, projectID, title, agent, account string, options map[string]string) (Session, error) {
+	return l.createSession(ctx, projectID, title, agent, account, options, false)
+}
+
+// createSession is the one session.create request every way of opening a
+// session sends.
+func (l *Link) createSession(ctx context.Context, projectID, title, agent, account string, options map[string]string, worktree bool) (Session, error) {
 	params := map[string]any{"projectId": projectID, "title": title, "agent": agent}
+	if account != "" {
+		params["account"] = account
+	}
 	if len(options) > 0 {
 		params["options"] = options
+	}
+	if worktree {
+		params["worktree"] = true
 	}
 	var out Session
 	if err := l.Call(ctx, MethodSessionCreate, params, &out); err != nil {

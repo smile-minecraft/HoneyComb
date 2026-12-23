@@ -93,23 +93,8 @@ func (l *Link) CheckSessionWorktree(ctx context.Context, projectID, sessionID st
 	return out, err
 }
 
-// CreateSessionWithWorktree creates a session and asks for its own working
-// copy. It mirrors CreateSessionWithOptions and adds the worktree flag.
-func (l *Link) CreateSessionWithWorktree(ctx context.Context, projectID, title, agent string, options map[string]string, worktree bool) (Session, error) {
-	params := map[string]any{
-		"projectId": projectID,
-		"title":     title,
-	}
-	if agent != "" {
-		params["agent"] = agent
-	}
-	if len(options) > 0 {
-		params["options"] = options
-	}
-	if worktree {
-		params["worktree"] = true
-	}
-	var session Session
-	err := l.Call(ctx, MethodSessionCreate, params, &session)
-	return session, err
+// CreateSessionWithWorktree opens the session CreateSessionWithAccount opens
+// and gives it a working copy of its own.
+func (l *Link) CreateSessionWithWorktree(ctx context.Context, projectID, title, agent, account string, options map[string]string) (Session, error) {
+	return l.createSession(ctx, projectID, title, agent, account, options, true)
 }

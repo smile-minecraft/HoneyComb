@@ -71,13 +71,15 @@ func (m *Model) deleteSession(id string) {
 	session, _ := m.sessionByID(id)
 	m.worktreeDelete.inflight[id] = true
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(session.WorktreePath != ""))
 		defer cancel()
 		result, err := link.DeleteSession(ctx, id, "")
 		var snap daemonlink.Snapshot
 		loaded := false
+		var gen uint64
 		if (err == nil && result.Confirmation == "") || sessionNotFound(err) {
-			if s, loadErr := link.Load(ctx); loadErr == nil {
+			gen = m.beginAccountsRead()
+			if s, loadErr := link.Load(context.Background()); loadErr == nil {
 				snap, loaded = s, true
 			}
 		}
@@ -86,7 +88,7 @@ func (m *Model) deleteSession(id string) {
 			switch {
 			case err != nil:
 				if sessionNotFound(err) {
-					m.markSessionAlreadyGone(id, loaded, snap)
+					m.markSessionAlreadyGone(id, loaded, snap, gen)
 					return
 				}
 				m.status.Set("Could not delete the session: " + reason(err))
@@ -96,7 +98,7 @@ func (m *Model) deleteSession(id string) {
 				m.askAboutWorktreeDelete(id, session, result)
 				return
 			default:
-				m.finishSessionDelete(id, session, result, loaded, snap)
+				m.finishSessionDelete(id, session, result, loaded, snap, gen)
 			}
 		}
 	})
@@ -238,13 +240,15 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 	st.errText = ""
 	m.refresh()
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(true))
 		defer cancel()
 		result, err := link.DeleteSession(ctx, id, choice)
 		var snap daemonlink.Snapshot
 		loaded := false
+		var gen uint64
 		if err == nil && result.Confirmation == "" {
-			if s, loadErr := link.Load(ctx); loadErr == nil {
+			gen = m.beginAccountsRead()
+			if s, loadErr := link.Load(context.Background()); loadErr == nil {
 				snap, loaded = s, true
 			}
 		}
@@ -271,7 +275,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 					}
 				}
 				if loaded {
-					_ = m.applySnapshot(snap)
+					_ = m.applySnapshotAt(snap, gen)
 				}
 				m.refresh()
 				return
@@ -293,7 +297,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 				m.refresh()
 				return
 			default:
-				m.finishSessionDelete(id, session, result, loaded, snap)
+				m.finishSessionDelete(id, session, result, loaded, snap, gen)
 			}
 		}
 	})
@@ -301,7 +305,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 
 // finishSessionDelete applies a deleted session and shows what happened to its
 // working copy.
-func (m *Model) finishSessionDelete(id string, session sidebar.Session, result daemonlink.SessionDeleteResult, loaded bool, snap daemonlink.Snapshot) {
+func (m *Model) finishSessionDelete(id string, session sidebar.Session, result daemonlink.SessionDeleteResult, loaded bool, snap daemonlink.Snapshot, gen uint64) {
 	selected := m.shell.Sidebar().SelectedID() == id
 	m.dropSessionWorkspace(id)
 	st := &m.worktreeDelete
@@ -319,7 +323,7 @@ func (m *Model) finishSessionDelete(id string, session sidebar.Session, result d
 		notice = worktreeDeleteOutcome(result, session)
 	}
 	if loaded {
-		_ = m.applySnapshot(snap)
+		_ = m.applySnapshotAt(snap, gen)
 	}
 	if selected {
 		m.act(m.startNewSession)
@@ -338,7 +342,7 @@ func (m *Model) finishSessionDelete(id string, session sidebar.Session, result d
 }
 
 // markSessionAlreadyGone handles a delete whose session vanished elsewhere.
-func (m *Model) markSessionAlreadyGone(id string, loaded bool, snap daemonlink.Snapshot) {
+func (m *Model) markSessionAlreadyGone(id string, loaded bool, snap daemonlink.Snapshot, gen uint64) {
 	selected := m.shell.Sidebar().SelectedID() == id
 	m.dropSessionWorkspace(id)
 	st := &m.worktreeDelete
@@ -350,7 +354,7 @@ func (m *Model) markSessionAlreadyGone(id string, loaded bool, snap daemonlink.S
 		st.notice = "The session was already deleted. Nothing in the working copy was changed."
 	}
 	if loaded {
-		_ = m.applySnapshot(snap)
+		_ = m.applySnapshotAt(snap, gen)
 	}
 	if selected {
 		m.act(m.startNewSession)
@@ -371,11 +375,12 @@ func (m *Model) reloadAfterExternalDelete(id string) {
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
+		gen := m.beginAccountsRead()
 		snap, err := link.Load(ctx)
 		return func() {
 			selected := m.shell.Sidebar().SelectedID() == id
 			if err == nil {
-				_ = m.applySnapshot(snap)
+				_ = m.applySnapshotAt(snap, gen)
 			}
 			if selected {
 				m.act(m.startNewSession)
