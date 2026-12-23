@@ -116,10 +116,13 @@ func (m *Model) createSessionWith(text string) {
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
+	// The picks of the menus go with the session: they are what its agent runs
+	// with from the first message on.
+	options := m.optionPicks(agent, "")
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSession(ctx, project, sessionTitle(text), agent)
+		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitle(text), agent, options)
 		var snap daemonlink.Snapshot
 		if err == nil {
 			snap, err = link.Load(ctx)

@@ -100,15 +100,18 @@ type Work struct {
 
 // Session is one agent session of session.list.
 type Session struct {
-	ID           string    `json:"id"`
-	ProjectID    string    `json:"projectId"`
-	Title        string    `json:"title"`
-	Tier         string    `json:"tier"`
-	Running      bool      `json:"running"`
-	Agent        string    `json:"agent,omitempty"`
-	MessageCount int       `json:"messageCount"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID        string `json:"id"`
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title"`
+	Tier      string `json:"tier"`
+	Running   bool   `json:"running"`
+	Agent     string `json:"agent,omitempty"`
+	// Options are the values the user picked for the options of the agent,
+	// as session.configure and session.create set them.
+	Options      map[string]string `json:"options,omitempty"`
+	MessageCount int               `json:"messageCount"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
 }
 
 // SessionMessage is one transcript entry of session.messages.

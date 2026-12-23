@@ -762,6 +762,7 @@ func (m *Model) conversationComposerView() {
 				ui.Dynamic(func() {
 					m.read()
 					m.agentPicker()
+					m.optionPickers()
 				})
 				ui.Spacer()
 				send := m.iconButton("send", "Send message", func() bool { return strings.TrimSpace(draft.Get()) != "" }, submit)

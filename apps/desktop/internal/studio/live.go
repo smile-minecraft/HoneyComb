@@ -462,6 +462,9 @@ func (m *Model) sendMessage(text string) {
 
 // postMessage sends one message to a session on the daemon.
 func (m *Model) postMessage(sessionID, text string) {
+	// The picks of the menus are in the session now: the line that said they
+	// would show in the next message has nothing left to say.
+	m.options.note.Set("")
 	link := m.live.link
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
