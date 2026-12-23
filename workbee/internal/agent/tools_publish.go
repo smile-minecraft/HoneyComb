@@ -12,7 +12,7 @@ import (
 )
 
 // publishSchema describes the publishPr arguments.
-var publishSchema = json.RawMessage(`{"type":"object","properties":{"commitMessage":{"type":"string","description":"English Conventional Commit message describing the change."},"title":{"type":"string","description":"English pull request title."},"body":{"type":"string","description":"English pull request body."},"draft":{"type":"boolean","description":"Open the pull request as a draft."},"files":{"type":"array","description":"Extra changed paths to publish. The worktree status is always scanned.","items":{"type":"string"}}},"required":["commitMessage","title"]}`)
+var publishSchema = json.RawMessage(`{"type":"object","properties":{"commitMessage":{"type":"string","description":"English Conventional Commit message describing the change."},"title":{"type":"string","description":"English pull request title."},"body":{"type":"string","description":"English pull request body."},"draft":{"type":"boolean","description":"Open the pull request as a draft."},"preview":{"type":"boolean","description":"Report the files that would be committed and every guardrail violation without staging, committing, pushing or opening a pull request."},"allowFiles":{"type":"array","description":"Waive the new file artifact, size and binary checks for specific paths that are truly needed. Sensitive files, forbidden directories and out of scope paths can never be allowed.","items":{"type":"object","properties":{"path":{"type":"string","description":"Repository relative path to allow."},"reason":{"type":"string","description":"Why the file must be committed."}},"required":["path","reason"]}},"files":{"type":"array","description":"Extra changed paths to publish. The worktree status is always scanned.","items":{"type":"string"}}},"required":["commitMessage","title"]}`)
 
 // toolPublishPR implements the publishPr tool. It commits the scoped change,
 // pushes the head branch and opens or updates the pull request. It never
@@ -27,23 +27,27 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		return Result{}, &PolicyDenyError{Tool: ToolPublishPR, Reason: "only the worker role may publish a pull request"}
 	}
 	var args struct {
-		CommitMessage string   `json:"commitMessage"`
-		Title         string   `json:"title"`
-		Body          string   `json:"body"`
-		Draft         bool     `json:"draft"`
-		Files         []string `json:"files"`
+		CommitMessage string                 `json:"commitMessage"`
+		Title         string                 `json:"title"`
+		Body          string                 `json:"body"`
+		Draft         bool                   `json:"draft"`
+		Preview       bool                   `json:"preview"`
+		AllowFiles    []worktree.AllowedFile `json:"allowFiles"`
+		Files         []string               `json:"files"`
 	}
 	if err := decodeArgs(call, &args); err != nil {
 		return Result{}, err
 	}
-	if strings.TrimSpace(args.CommitMessage) == "" {
-		return Result{Text: "publishPr failed: commitMessage is required", IsError: true}, nil
-	}
-	if strings.TrimSpace(args.Title) == "" {
-		return Result{Text: "publishPr failed: title is required", IsError: true}, nil
-	}
-	if strings.TrimSpace(s.cfg.HeadBranch) == "" {
-		return Result{Text: "publishPr failed: the session has no head branch to push", IsError: true}, nil
+	if !args.Preview {
+		if strings.TrimSpace(args.CommitMessage) == "" {
+			return Result{Text: "publishPr failed: commitMessage is required", IsError: true}, nil
+		}
+		if strings.TrimSpace(args.Title) == "" {
+			return Result{Text: "publishPr failed: title is required", IsError: true}, nil
+		}
+		if strings.TrimSpace(s.cfg.HeadBranch) == "" {
+			return Result{Text: "publishPr failed: the session has no head branch to push", IsError: true}, nil
+		}
 	}
 
 	request := worktree.PublishRequest{
@@ -57,6 +61,8 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		PRTitle:       args.Title,
 		PRBody:        args.Body,
 		Draft:         args.Draft,
+		Preview:       args.Preview,
+		AllowFiles:    args.AllowFiles,
 		Files:         args.Files,
 		Client:        s.cfg.PRClient,
 		Git:           s.cfg.Git,
@@ -71,6 +77,9 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 	}
 	if outcome == nil {
 		return Result{Text: "publishPr failed: no publish result was returned", IsError: true}, nil
+	}
+	if args.Preview || outcome.Preview {
+		return publishPreviewResult(args.Preview, outcome)
 	}
 
 	record := PullRequestResult{
@@ -91,14 +100,15 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 	s.mu.Unlock()
 
 	summary := map[string]any{
-		"branch":      record.Branch,
-		"baseBranch":  record.BaseBranch,
-		"commit":      record.CommitSHA,
-		"pushed":      outcome.Pushed,
-		"action":      record.Action,
-		"url":         record.URL,
-		"number":      record.Number,
-		"stagedFiles": outcome.StagedFiles,
+		"branch":       record.Branch,
+		"baseBranch":   record.BaseBranch,
+		"commit":       record.CommitSHA,
+		"pushed":       outcome.Pushed,
+		"action":       record.Action,
+		"url":          record.URL,
+		"number":       record.Number,
+		"stagedFiles":  outcome.StagedFiles,
+		"allowedFiles": outcome.AllowedFiles,
 	}
 	encoded, encodeErr := json.MarshalIndent(summary, "", "  ")
 	if encodeErr != nil {
@@ -108,4 +118,40 @@ func (s *Session) toolPublishPR(ctx context.Context, call Call) (Result, error) 
 		Text:          "publish result:\n" + string(encoded),
 		ModifiedFiles: outcome.StagedFiles,
 	}, nil
+}
+
+// publishPreviewResult renders a preview without recording a pull request or
+// a completed commit.
+func publishPreviewResult(requested bool, outcome *worktree.PublishResult) (Result, error) {
+	files := outcome.Files
+	if files == nil {
+		files = []worktree.PublishFile{}
+	}
+	violations := outcome.Violations
+	if violations == nil {
+		violations = []worktree.GuardViolation{}
+	}
+	allowed := outcome.AllowedFiles
+	if allowed == nil {
+		allowed = []worktree.AllowedFile{}
+	}
+	ready := outcome.Ready
+	if !outcome.Preview && requested {
+		ready = len(violations) == 0
+	}
+	summary := map[string]any{
+		"preview":      true,
+		"ready":        ready,
+		"branch":       outcome.Branch,
+		"baseBranch":   outcome.BaseBranch,
+		"remote":       outcome.Remote,
+		"files":        files,
+		"violations":   violations,
+		"allowedFiles": allowed,
+	}
+	encoded, err := json.MarshalIndent(summary, "", "  ")
+	if err != nil {
+		return Result{}, fmt.Errorf("agent: encode publish preview: %w", err)
+	}
+	return Result{Text: "publish preview:\n" + string(encoded)}, nil
 }

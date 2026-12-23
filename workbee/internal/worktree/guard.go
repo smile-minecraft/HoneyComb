@@ -36,6 +36,21 @@ const (
 	CodeNoChanges = "no_changes"
 	// CodeGitFailure marks a git invocation that prevented the guard from running.
 	CodeGitFailure = "git_failure"
+	// CodeCacheArtifact marks a new file inside a cache or build output directory.
+	CodeCacheArtifact = "cache_artifact"
+	// CodeEditorArtifact marks a new editor or operating system junk file.
+	CodeEditorArtifact = "editor_artifact"
+	// CodeOversizedFile marks a new file above the per-file size limit.
+	CodeOversizedFile = "oversized_file"
+	// CodeBinaryFile marks a new executable binary file.
+	CodeBinaryFile = "binary_file"
+	// CodeTooManyFiles marks a change that adds too many files at once.
+	CodeTooManyFiles = "too_many_files"
+	// CodeCommitConvention marks a non Conventional Commit subject in a project
+	// whose history follows Conventional Commits.
+	CodeCommitConvention = "conventional_commit"
+	// CodeMergeInProgress marks a publish attempted during an unfinished merge.
+	CodeMergeInProgress = "merge_in_progress"
 )
 
 // Field names reported inside GuardViolation.
@@ -44,6 +59,7 @@ const (
 	FieldPRTitle       = "pr_title"
 	FieldPRBody        = "pr_body"
 	FieldHeadBranch    = "head_branch"
+	FieldAllowFiles    = "allow_files"
 )
 
 // protectedBranches lists the branches that must never receive a push.
@@ -52,13 +68,13 @@ var protectedBranches = []string{"main", "master"}
 // GuardViolation is a single guardrail breach found in a publish request.
 type GuardViolation struct {
 	// Code is the stable machine readable violation code.
-	Code string
+	Code string `json:"code"`
 	// Field names the offending request field, when there is one.
-	Field string
+	Field string `json:"field,omitempty"`
 	// Path names the offending file, when there is one.
-	Path string
+	Path string `json:"path,omitempty"`
 	// Message explains the breach for humans.
-	Message string
+	Message string `json:"message"`
 }
 
 // String renders the violation on a single line.
@@ -127,48 +143,18 @@ func ValidatePublishRequest(ctx context.Context, req PublishRequest) error {
 
 // validatePublishRequest collects every guardrail violation of req.
 func validatePublishRequest(ctx context.Context, req PublishRequest) []GuardViolation {
-	var violations []GuardViolation
+	return evaluatePublishRequest(ctx, req).Violations
+}
 
-	branch := strings.TrimSpace(req.HeadBranch)
-	violations = append(violations, validateHeadBranch(branch)...)
-	violations = append(violations, validateBranchPair(branch, req.BaseBranch)...)
-	violations = append(violations, validateContent(FieldCommitMessage, req.CommitMessage)...)
-	violations = append(violations, validateContent(FieldPRTitle, req.PRTitle)...)
-	violations = append(violations, validateContent(FieldPRBody, req.PRBody)...)
-
-	changed, err := req.changedFiles(ctx)
-	if err != nil {
-		return append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+// ValidateCommitRequest runs the publish file and commit message guardrails
+// without the pull request fields. syncBase uses it before committing dirty
+// worktree changes.
+func ValidateCommitRequest(ctx context.Context, req PublishRequest) error {
+	violations := evaluateCommitRequest(ctx, req)
+	if len(violations) == 0 {
+		return nil
 	}
-	if len(changed) == 0 {
-		violations = append(violations, GuardViolation{
-			Code:    CodeNoChanges,
-			Message: "the worktree has no staged, unstaged or untracked changes to publish",
-		})
-		return violations
-	}
-	scopes := normalizePaths(req.ScopePaths)
-	if len(scopes) == 0 {
-		violations = append(violations, GuardViolation{
-			Code:    CodeMissingScope,
-			Message: "the publish request must declare at least one scope path",
-		})
-		return violations
-	}
-	for _, path := range changed {
-		if reason := forbiddenPathReason(path); reason != "" {
-			violations = append(violations, GuardViolation{Code: CodeForbiddenFile, Path: path, Message: reason})
-			continue
-		}
-		if !pathInScope(scopes, path) {
-			violations = append(violations, GuardViolation{
-				Code:    CodeOutOfScope,
-				Path:    path,
-				Message: "path is outside the declared scope paths",
-			})
-		}
-	}
-	return violations
+	return &GuardError{Violations: violations}
 }
 
 // validateHeadBranch rejects empty and protected target branches.
@@ -479,6 +465,11 @@ func forbiddenPathReason(path string) string {
 	if strings.HasPrefix(base, ".env.") && base != ".env.example" {
 		return "environment files must never be published (only .env.example is allowed)"
 	}
+	// Thumbs.db is operating system junk, not a local database, and is
+	// reported by the editor artifact check with a .gitignore remedy.
+	if base == "thumbs.db" {
+		return ""
+	}
 	for _, rule := range forbiddenSuffixes {
 		if strings.HasSuffix(base, rule.suffix) {
 			return rule.reason + " must never be published"
@@ -519,7 +510,8 @@ func compileScopePattern(pattern string) (*regexp.Regexp, error) {
 	}
 	hasWildcard := strings.ContainsAny(normalized, "*?")
 	var builder strings.Builder
-	builder.WriteString("^")
+	// (?s) keeps "." matching file names that contain newlines.
+	builder.WriteString("(?s)^")
 	for index := 0; index < len(normalized); {
 		switch {
 		case strings.HasPrefix(normalized[index:], "**/"):
@@ -548,9 +540,17 @@ func compileScopePattern(pattern string) (*regexp.Regexp, error) {
 
 // normalizePath renders a repository-relative path in the form git reports.
 func normalizePath(path string) string {
-	normalized := strings.TrimSpace(path)
+	// File names may legitimately start or end with whitespace, so only NUL
+	// bytes are removed. Trimming whitespace would silently point the checks at
+	// a different path.
+	normalized := strings.ReplaceAll(path, "\x00", "")
+	// Windows callers may pass backslash separators; repository paths always
+	// use forward slashes so scope and forbidden checks behave the same.
+	normalized = strings.ReplaceAll(normalized, "\\", "/")
 	normalized = filepath.ToSlash(normalized)
-	normalized = strings.TrimPrefix(normalized, "./")
+	for strings.HasPrefix(normalized, "./") {
+		normalized = normalized[2:]
+	}
 	normalized = strings.TrimPrefix(normalized, "/")
 	return normalized
 }

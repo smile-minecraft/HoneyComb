@@ -1,0 +1,244 @@
+package worktree
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// guardReport is the complete outcome of evaluating one publish or commit
+// request: every violation, the accepted allowFiles entries and the files the
+// request would touch.
+type guardReport struct {
+	Violations []GuardViolation
+	Allowed    []AllowedFile
+	Changes    []FileChange
+}
+
+// evaluatePublishRequest checks every guardrail of a publish request.
+func evaluatePublishRequest(ctx context.Context, req PublishRequest) guardReport {
+	return evaluateRequest(ctx, req, true)
+}
+
+// evaluateCommitRequest checks the file and commit message guardrails without
+// the pull request fields.
+func evaluateCommitRequest(ctx context.Context, req PublishRequest) []GuardViolation {
+	return evaluateRequest(ctx, req, false).Violations
+}
+
+func evaluateRequest(ctx context.Context, req PublishRequest, publish bool) guardReport {
+	var report guardReport
+	git := gitOrCLI(req.Git)
+	dir := req.workDir()
+	remote := strings.TrimSpace(req.Remote)
+	if remote == "" {
+		remote = defaultRemote
+	}
+	branch := strings.TrimSpace(req.HeadBranch)
+	base := strings.TrimSpace(req.BaseBranch)
+	if dir != "" && base == "" {
+		base = ResolveBaseBranch(ctx, git, dir, remote, base)
+	}
+	if base == "" {
+		base = defaultBaseBranch
+	}
+
+	if publish {
+		report.Violations = append(report.Violations, validateHeadBranch(branch)...)
+		report.Violations = append(report.Violations, validateBranchPair(branch, base)...)
+		report.Violations = append(report.Violations, validateProtectedRemoteBranch(ctx, git, dir, remote, branch)...)
+	}
+	report.Violations = append(report.Violations, validateContent(FieldCommitMessage, req.CommitMessage)...)
+	if publish {
+		report.Violations = append(report.Violations, validateContent(FieldPRTitle, req.PRTitle)...)
+		report.Violations = append(report.Violations, validateContent(FieldPRBody, req.PRBody)...)
+	}
+	report.Violations = append(report.Violations, validateConventionalCommits(ctx, git, dir, remote, base, req.CommitMessage, titleForConvention(req, publish))...)
+
+	fileReport := evaluateFileGuardrails(ctx, req, git, dir, remote, base)
+	report.Violations = append(report.Violations, fileReport.Violations...)
+	report.Allowed = append(report.Allowed, fileReport.Allowed...)
+	report.Changes = fileReport.Changes
+	return report
+}
+
+func titleForConvention(req PublishRequest, publish bool) string {
+	if !publish {
+		return ""
+	}
+	return req.PRTitle
+}
+
+// validateProtectedRemoteBranch rejects a push onto the remote default branch
+// even when it is neither main nor master.
+func validateProtectedRemoteBranch(ctx context.Context, git GitRunner, dir, remote, branch string) []GuardViolation {
+	if dir == "" || branch == "" {
+		return nil
+	}
+	defaultBranch := remoteDefaultBranchName(ctx, git, dir, remote)
+	if defaultBranch == "" {
+		return nil
+	}
+	if strings.EqualFold(normalizeBranchName(branch), normalizeBranchName(defaultBranch)) {
+		for _, protected := range protectedBranches {
+			if strings.EqualFold(normalizeBranchName(branch), protected) {
+				return nil
+			}
+		}
+		return []GuardViolation{{
+			Code:    CodeProtectedBranch,
+			Field:   FieldHeadBranch,
+			Message: fmt.Sprintf("branch %q is the remote default branch and must never be published to", branch),
+		}}
+	}
+	return nil
+}
+
+func normalizeBranchName(branch string) string {
+	trimmed := strings.TrimSpace(branch)
+	trimmed = strings.TrimPrefix(trimmed, "refs/heads/")
+	return trimmed
+}
+
+// evaluateFileGuardrails collects the changed files, checks scope and
+// forbidden paths, and runs the new file checks on untracked or added files.
+func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunner, dir, remote, base string) guardReport {
+	var report guardReport
+	if dir == "" {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeGitFailure,
+			Message: "publish request requires WorktreePath or RepoRoot",
+		})
+		return report
+	}
+	if inMerge, err := MergeInProgress(ctx, git, dir); err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+	} else if inMerge {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeMergeInProgress,
+			Message: "a merge is in progress; finish or abort it with syncBase before publishing",
+		})
+	}
+	working, err := worktreeChanges(ctx, git, dir)
+	if err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+		return report
+	}
+	ahead, err := aheadChanges(ctx, git, dir, remote, base)
+	if err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+		return report
+	}
+	explicit := make([]FileChange, 0, len(req.Files))
+	for _, path := range normalizePaths(req.Files) {
+		explicit = append(explicit, FileChange{Path: path, Status: "??", New: false})
+	}
+	changes := mergeChanges(working, ahead, explicit)
+	report.Changes = changes
+	if len(changes) == 0 {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeNoChanges,
+			Message: "the worktree has no staged, unstaged or untracked changes and the branch is not ahead of the base branch",
+		})
+		return report
+	}
+	scopes := normalizePaths(req.ScopePaths)
+	if len(scopes) == 0 {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeMissingScope,
+			Message: "the publish request must declare at least one scope path",
+		})
+		return report
+	}
+	allowed, allowViolations := resolveAllowFiles(req.AllowFiles, scopes)
+	report.Violations = append(report.Violations, allowViolations...)
+	checker := newArtifactChecker(ctx, git, dir, req.MaxNewFileBytes, req.MaxNewFiles)
+	applied := make([]AllowedFile, 0, len(allowed))
+	appliedSeen := map[string]struct{}{}
+	for _, change := range changes {
+		path := change.Path
+		if reason := forbiddenPathReason(path); reason != "" {
+			report.Violations = append(report.Violations, GuardViolation{Code: CodeForbiddenFile, Path: path, Message: reason})
+			continue
+		}
+		if !pathInScope(scopes, path) {
+			report.Violations = append(report.Violations, GuardViolation{
+				Code:    CodeOutOfScope,
+				Path:    path,
+				Message: "path is outside the declared scope paths",
+			})
+		}
+		if !change.New {
+			continue
+		}
+		key := normalizePath(path)
+		if reason, ok := allowed[key]; ok {
+			if _, seen := appliedSeen[key]; !seen {
+				appliedSeen[key] = struct{}{}
+				applied = append(applied, AllowedFile{Path: path, Reason: reason})
+			}
+			continue
+		}
+		report.Violations = append(report.Violations, checker.check(change)...)
+	}
+	newCount := 0
+	for _, change := range changes {
+		if change.New {
+			newCount++
+		}
+	}
+	if limit := checker.maxFiles; limit > 0 && newCount > limit {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeTooManyFiles,
+			Message: fmt.Sprintf("%d new files exceed the limit of %d files per change; remove generated files or add them to .gitignore", newCount, limit),
+		})
+	}
+	report.Allowed = applied
+	return report
+}
+
+// resolveAllowFiles validates allowFiles entries. Sensitive files, forbidden
+// directories and paths outside the declared scope can never be allowed.
+func resolveAllowFiles(entries []AllowedFile, scopes []string) (map[string]string, []GuardViolation) {
+	allowed := map[string]string{}
+	var violations []GuardViolation
+	for _, entry := range entries {
+		path := normalizePath(entry.Path)
+		if path == "" {
+			violations = append(violations, GuardViolation{
+				Code:    CodeEmptyField,
+				Field:   FieldAllowFiles,
+				Message: "allowFiles entries need a path",
+			})
+			continue
+		}
+		if reason := forbiddenPathReason(path); reason != "" {
+			violations = append(violations, GuardViolation{
+				Code:    CodeForbiddenFile,
+				Path:    path,
+				Message: "allowFiles cannot override " + reason,
+			})
+			continue
+		}
+		if !pathInScope(scopes, path) {
+			violations = append(violations, GuardViolation{
+				Code:    CodeOutOfScope,
+				Path:    path,
+				Message: "allowFiles cannot allow a path outside the declared scope paths",
+			})
+			continue
+		}
+		reason := strings.TrimSpace(entry.Reason)
+		if reason == "" {
+			violations = append(violations, GuardViolation{
+				Code:    CodeEmptyField,
+				Field:   FieldAllowFiles,
+				Path:    path,
+				Message: "allowFiles entries must explain why the file is needed",
+			})
+			continue
+		}
+		allowed[path] = reason
+	}
+	return allowed, violations
+}

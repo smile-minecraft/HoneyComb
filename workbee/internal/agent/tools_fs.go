@@ -142,10 +142,17 @@ func (s *Session) withWorkerTools(catalog map[string]*Tool) map[string]*Tool {
 	}
 	catalog[ToolPublishPR] = &Tool{
 		Name:        ToolPublishPR,
-		Description: "Commit the scoped change in the worktree, push the head branch and open a draft or ready pull request. It never merges.",
+		Description: "Commit the scoped change in the worktree, push the head branch and open a draft or ready pull request. It never merges. Use preview: true first to inspect the files and guardrail violations without changing anything.",
 		Parameters:  publishSchema,
 		ReadOnly:    false,
 		handler:     s.toolPublishPR,
+	}
+	catalog[ToolSyncBase] = &Tool{
+		Name:        ToolSyncBase,
+		Description: "Fetch the remote base branch and merge it into the current branch without rebasing, resetting or force pushing. Dirty changes need commitMessage and pass the publish checks first. Conflicts keep the merge open so the worker can resolve them and call action finish or abort.",
+		Parameters:  syncBaseSchema,
+		ReadOnly:    false,
+		handler:     s.toolSyncBase,
 	}
 	return catalog
 }

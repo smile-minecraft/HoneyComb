@@ -23,7 +23,7 @@ func publishRequestFor(repo testRepo) PublishRequest {
 		HeadBranch:    publishRequestBranch,
 		ScopePaths:    []string{"workbee/**"},
 		CommitMessage: "feat(workbee): add warm worktree pool",
-		PRTitle:       "Add warm worktree pool",
+		PRTitle:       "feat: add warm worktree pool",
 		PRBody:        "Adds a warm linked worktree pool with guarded publishing.",
 		Git:           repo.git,
 	}

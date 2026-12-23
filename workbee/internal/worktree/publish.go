@@ -67,6 +67,14 @@ type PRClient interface {
 	UpdatePR(ctx context.Context, prID string, spec PRSpec) (*PR, error)
 }
 
+// AllowedFile waives the new file guardrails of one path with a reason.
+type AllowedFile struct {
+	// Path is the repository relative path to allow.
+	Path string `json:"path"`
+	// Reason explains why the file must be committed.
+	Reason string `json:"reason"`
+}
+
 // PublishRequest describes one guarded commit, push and pull request update.
 type PublishRequest struct {
 	// RepoRoot is the repository that owns the worktree. It is optional when
@@ -92,6 +100,17 @@ type PublishRequest struct {
 	PRBody  string
 	// Draft requests a draft pull request when a new one is created.
 	Draft bool
+	// Preview runs every guardrail and reports the files and violations
+	// without staging, committing, pushing or opening a pull request.
+	Preview bool
+	// AllowFiles waives the new file artifact, size and binary checks for the
+	// listed paths. Sensitive files, forbidden directories and paths outside
+	// the scope can never be allowed.
+	AllowFiles []AllowedFile
+	// MaxNewFileBytes overrides the default 1 MiB new file size limit.
+	MaxNewFileBytes int64
+	// MaxNewFiles overrides the default limit of 300 new files per change.
+	MaxNewFiles int
 	// AuthorName and AuthorEmail override the commit identity.
 	AuthorName  string
 	AuthorEmail string
@@ -121,6 +140,16 @@ type PublishResult struct {
 	PR *PR
 	// Action is one of the Action constants.
 	Action string
+	// Preview reports whether this result came from a preview request.
+	Preview bool
+	// Ready reports whether a preview found no violations.
+	Ready bool
+	// Files lists the files the publish would include or did include.
+	Files []PublishFile
+	// Violations lists every guardrail violation found in a preview.
+	Violations []GuardViolation
+	// AllowedFiles lists the allowFiles entries that were applied.
+	AllowedFiles []AllowedFile
 }
 
 // normalized applies the documented defaults to a publish request.
@@ -128,10 +157,25 @@ func (req PublishRequest) normalized() PublishRequest {
 	if strings.TrimSpace(req.Remote) == "" {
 		req.Remote = defaultRemote
 	}
-	if strings.TrimSpace(req.BaseBranch) == "" {
-		req.BaseBranch = defaultBaseBranch
-	}
+	req.Remote = strings.TrimSpace(req.Remote)
+	req.BaseBranch = strings.TrimSpace(req.BaseBranch)
+	req.HeadBranch = strings.TrimSpace(req.HeadBranch)
 	return req
+}
+
+// resolved fills the head branch from the checkout when it is empty and the
+// base branch from the remote default branch when it is empty.
+func (req PublishRequest) resolved(ctx context.Context, git GitRunner, dir string) (PublishRequest, error) {
+	req = req.normalized()
+	if req.HeadBranch == "" {
+		branch, err := CurrentBranch(ctx, git, dir)
+		if err != nil {
+			return req, err
+		}
+		req.HeadBranch = branch
+	}
+	req.BaseBranch = ResolveBaseBranch(ctx, git, dir, req.Remote, req.BaseBranch)
+	return req, nil
 }
 
 // workDir returns the directory whose changes are published.
@@ -161,43 +205,90 @@ func (req PublishRequest) changedFiles(ctx context.Context) ([]string, error) {
 // never pushes. PublishPR never merges a pull request.
 func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) {
 	req = req.normalized()
-	if err := ValidatePublishRequest(ctx, req); err != nil {
+	git := gitOrCLI(req.Git)
+	dir := req.workDir()
+	if dir == "" {
+		return nil, errors.New("worktree: publish request requires WorktreePath or RepoRoot")
+	}
+	resolved, err := req.resolved(ctx, git, dir)
+	if err != nil {
 		return nil, err
+	}
+	req = resolved
+	if req.Preview {
+		return previewPublish(ctx, req, git, dir)
+	}
+	report := evaluatePublishRequest(ctx, req)
+	if len(report.Violations) > 0 {
+		return nil, &GuardError{Violations: report.Violations}
 	}
 	if req.Client == nil {
 		return nil, errors.New("worktree: publish requires a pull request client")
 	}
-	git := gitOrCLI(req.Git)
-	dir := req.workDir()
 	if err := verifyCheckout(ctx, git, dir, req); err != nil {
 		return nil, err
 	}
-	changed, err := req.changedFiles(ctx)
+	working, err := worktreeChanges(ctx, git, dir)
 	if err != nil {
 		return nil, err
 	}
-	staged, err := stageChanges(ctx, git, dir, changed)
+	ahead, err := aheadChanges(ctx, git, dir, req.Remote, req.BaseBranch)
 	if err != nil {
 		return nil, err
 	}
-	identityArgs, err := commitIdentityArgs(ctx, git, dir, req)
-	if err != nil {
-		return nil, err
-	}
-	commitArgs := append(identityArgs, "commit", "-m", req.CommitMessage)
-	if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
-		return nil, fmt.Errorf("worktree: commit changes: %w", err)
-	}
-	commitSHA, err := headCommit(ctx, git, dir)
-	if err != nil {
-		return nil, err
+	var staged []string
+	commitSHA := ""
+	if len(working) > 0 {
+		stagePaths := mergePaths(changePaths(working), normalizePaths(req.Files))
+		staged, err = stageChanges(ctx, git, dir, stagePaths)
+		if err != nil {
+			return nil, err
+		}
+		identityArgs, err := commitIdentityArgs(ctx, git, dir, req)
+		if err != nil {
+			return nil, err
+		}
+		commitArgs := append(identityArgs, "commit", "--no-verify", "-m", req.CommitMessage)
+		if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
+			return nil, fmt.Errorf("worktree: commit changes: %w", err)
+		}
+		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
+			return nil, err
+		}
+	} else if len(ahead) == 0 && len(req.Files) > 0 {
+		// The caller explicitly listed paths that the status scan does not
+		// report, so they still need to be staged and committed.
+		staged, err = stageChanges(ctx, git, dir, normalizePaths(req.Files))
+		if err != nil {
+			return nil, err
+		}
+		identityArgs, err := commitIdentityArgs(ctx, git, dir, req)
+		if err != nil {
+			return nil, err
+		}
+		commitArgs := append(identityArgs, "commit", "--no-verify", "-m", req.CommitMessage)
+		if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
+			return nil, fmt.Errorf("worktree: commit changes: %w", err)
+		}
+		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
+			return nil, err
+		}
+	} else {
+		// A previous attempt already committed and may even have pushed the
+		// branch. Continue from HEAD without creating another commit.
+		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
+			return nil, err
+		}
+		staged = changePaths(report.Changes)
 	}
 	result := &PublishResult{
-		Branch:      req.HeadBranch,
-		BaseBranch:  req.BaseBranch,
-		Remote:      req.Remote,
-		CommitSHA:   commitSHA,
-		StagedFiles: staged,
+		Branch:       req.HeadBranch,
+		BaseBranch:   req.BaseBranch,
+		Remote:       req.Remote,
+		CommitSHA:    commitSHA,
+		StagedFiles:  staged,
+		Files:        describeChanges(dir, report.Changes),
+		AllowedFiles: report.Allowed,
 	}
 	if _, err := git.Run(ctx, dir, "push", "--set-upstream", req.Remote, req.HeadBranch); err != nil {
 		return result, fmt.Errorf("worktree: push %s to %s: %w", req.HeadBranch, req.Remote, err)
@@ -209,7 +300,28 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	}
 	result.PR = pr
 	result.Action = action
+	result.Ready = true
 	return result, nil
+}
+
+// previewPublish runs the publish guardrails without mutating the repository.
+// It still reports files and violations when the request is not publishable.
+func previewPublish(ctx context.Context, req PublishRequest, git GitRunner, dir string) (*PublishResult, error) {
+	report := evaluatePublishRequest(ctx, req)
+	violations := append([]GuardViolation(nil), report.Violations...)
+	if err := verifyCheckout(ctx, git, dir, req); err != nil {
+		violations = append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+	}
+	return &PublishResult{
+		Branch:       req.HeadBranch,
+		BaseBranch:   req.BaseBranch,
+		Remote:       req.Remote,
+		Preview:      true,
+		Ready:        len(violations) == 0,
+		Files:        describeChanges(dir, report.Changes),
+		Violations:   violations,
+		AllowedFiles: report.Allowed,
+	}, nil
 }
 
 // verifyCheckout confirms that the publish happens on the declared branch, that

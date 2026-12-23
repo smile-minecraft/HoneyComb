@@ -180,6 +180,8 @@ type Config struct {
 	// Publish performs the guarded publish of the publishPr tool. Nil uses
 	// worktree.PublishPR with PRClient and Git.
 	Publish PublishFunc
+	// SyncBase performs the syncBase tool. Nil uses worktree.SyncBase.
+	SyncBase SyncBaseFunc
 	// PRClient performs the pull request calls of the publishPr tool.
 	PRClient worktree.PRClient
 	// Git overrides the git CLI runner used by publishPr. Nil means
@@ -313,7 +315,8 @@ Operating rules:
 - Never weaken, skip or delete an existing test to make a suite pass, and never add bypasses such as lint suppressions or ignored errors.
 - Use runPreset for verification commands and codemode when a task needs multi step analysis over many files.
 - Report what you changed, what you verified and what risks remain. Facts only: if something was not executed, say so.
-- When the change is verified, call publishPr with an English Conventional Commit message and an English pull request title. You never merge a pull request yourself.
+- Call publishPr only when the task explicitly asks for a pull request. Before publishing, call publishPr with preview: true to review the files and guardrail violations, then publish with an English Conventional Commit message and an English pull request title. You never merge a pull request yourself.
+- Call syncBase to merge the latest base branch into the current branch. Resolve conflicts and then call syncBase with action finish or abort; never rebase, reset, stash or force push.
 - If work is blocked, stop and describe the blocker instead of guessing.`
 
 // reviewerSystemPrompt opens the transcript of every reviewer run.

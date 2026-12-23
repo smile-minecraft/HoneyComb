@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/childenv"
 )
@@ -61,15 +62,32 @@ func (e *GitCommandError) Error() string {
 // Unwrap exposes the underlying execution error, if any.
 func (e *GitCommandError) Unwrap() error { return e.cause }
 
+// defaultGitTimeout bounds every git invocation so a stuck fetch, merge or
+// push cannot hang the worker.
+const defaultGitTimeout = 2 * time.Minute
+
 // CLIGit runs the git binary found on PATH.
 type CLIGit struct {
 	// Env holds extra KEY=VALUE pairs layered over the process environment.
 	Env []string
+	// Timeout bounds one git invocation. Zero uses defaultGitTimeout.
+	Timeout time.Duration
 }
 
-// Run implements GitRunner.
+// Run implements GitRunner. Repository hooks are disabled for every call so
+// hooks installed in a worktree can never run during guarded automation.
 func (g CLIGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	timeout := g.Timeout
+	if timeout <= 0 {
+		timeout = defaultGitTimeout
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	runArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+	cmd := exec.CommandContext(ctx, "git", runArgs...)
 	cmd.Dir = dir
 	cmd.Env = childenv.Strip(append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), g.Env...))
 	var stdout, stderr bytes.Buffer
@@ -78,6 +96,10 @@ func (g CLIGit) Run(ctx context.Context, dir string, args ...string) (GitResult,
 	runErr := cmd.Run()
 	result := GitResult{Stdout: stdout.String(), Stderr: stderr.String()}
 	if runErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			result.ExitCode = -1
+			return result, &GitCommandError{Dir: dir, Args: args, Result: result, cause: fmt.Errorf("timed out after %s", timeout)}
+		}
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
 			result.ExitCode = exitErr.ExitCode()
