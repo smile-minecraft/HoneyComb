@@ -325,6 +325,40 @@ func TestSyncBaseFinishResolvesBinaryConflicts(t *testing.T) {
 	}
 }
 
+// A conflict without markers must not be settled by a worker whose scope does
+// not cover the path, even when the path is listed as resolved.
+func TestSyncBaseFinishRefusesListedOutOfScopeConflicts(t *testing.T) {
+	repo := modifyDeleteRepo(t)
+	unmerged := mergeConflict(t, repo, "docs/**").OutOfScopeConflictFiles
+	if len(unmerged) == 0 {
+		t.Fatal("the fixture produced no conflict outside the scope")
+	}
+	before, err := headCommit(context.Background(), repo.git, repo.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished, err := SyncBase(context.Background(), SyncBaseRequest{
+		WorktreePath:  repo.work,
+		Action:        SyncActionFinish,
+		ResolvedFiles: unmerged,
+		ScopePaths:    []string{"docs/**"},
+		Git:           repo.git,
+	})
+	if err != nil {
+		t.Fatalf("finish error = %v", err)
+	}
+	if finished.Result != SyncResultConflicts || !reflect.DeepEqual(finished.OutOfScopeConflictFiles, unmerged) {
+		t.Fatalf("finish result = %+v, want the conflict refused as outside the scope", finished)
+	}
+	after, err := headCommit(context.Background(), repo.git, repo.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("HEAD moved from %s to %s, want no merge commit", before, after)
+	}
+}
+
 func TestSyncBaseFinishLeavesUnlistedChangesOutOfMergeCommit(t *testing.T) {
 	repo := conflictedRepo(t)
 	mergeConflict(t, repo, "workbee/**")

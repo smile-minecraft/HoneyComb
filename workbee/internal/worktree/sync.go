@@ -278,6 +278,15 @@ func finishSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBase
 	if err != nil {
 		return nil, err
 	}
+	// A binary or modify/delete conflict carries no markers, so listing it is
+	// enough to accept whatever is on disk. Paths outside the scope must never
+	// be settled that way.
+	if inScope, outOfScope := partitionConflictPaths(req.ScopePaths, unmerged); len(outOfScope) > 0 {
+		result.Result = SyncResultConflicts
+		result.ConflictFiles = inScope
+		result.OutOfScopeConflictFiles = outOfScope
+		return result, nil
+	}
 	resolved := normalizePaths(req.ResolvedFiles)
 	resolvedSet := make(map[string]struct{}, len(resolved))
 	for _, path := range resolved {
@@ -290,10 +299,8 @@ func finishSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBase
 		}
 	}
 	if len(missing) > 0 {
-		inScope, outOfScope := partitionConflictPaths(req.ScopePaths, missing)
 		result.Result = SyncResultConflicts
-		result.ConflictFiles = inScope
-		result.OutOfScopeConflictFiles = outOfScope
+		result.ConflictFiles = missing
 		return result, nil
 	}
 	// Only paths that are really unmerged are staged: a listed path that the
