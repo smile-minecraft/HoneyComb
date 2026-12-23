@@ -486,6 +486,15 @@ func TestPullRequestPanelSendsReviews(t *testing.T) {
 	env := newPRPanelEnv()
 	model, tt := openPullRequestPanel(t, env)
 
+	// The page reads the pull request again once a review is in, and shows no
+	// form until that answer lands.
+	focusForm := func() {
+		t.Helper()
+		waitUntil(t, tt, 3*time.Second, func() bool {
+			return !model.prState().detailBusy && tt.Focus("Review comment") == nil
+		}, "the review form to come back")
+	}
+
 	// A request for changes needs words.
 	click(t, tt, "Request changes to this pull request")
 	prWaitTexts(t, tt, "requesting changes needs a comment that says what to change")
@@ -510,18 +519,15 @@ func TestPullRequestPanelSendsReviews(t *testing.T) {
 		t.Errorf("the review text stayed in the form: %q", got)
 	}
 
-	if err := tt.Focus("Review comment"); err != nil {
-		t.Fatalf("Focus(Review comment): %v", err)
-	}
+	focusForm()
 	tt.Type("Looks good to me")
 	click(t, tt, "Approve this pull request")
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		return env.lastIs("gh pr review") == "gh pr review 7 --approve --body-file=-"
 	}, "the approval to reach GitHub")
+	prWaitTexts(t, tt, "Pull request #7: approval sent.")
 
-	if err := tt.Focus("Review comment"); err != nil {
-		t.Fatalf("Focus(Review comment): %v", err)
-	}
+	focusForm()
 	tt.Type("One more word")
 	click(t, tt, "Send the comment")
 	waitUntil(t, tt, 3*time.Second, func() bool { return env.ranAny("gh pr comment") }, "the comment to reach GitHub")
