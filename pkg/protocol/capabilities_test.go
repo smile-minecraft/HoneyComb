@@ -390,7 +390,6 @@ func TestGitStatusSummaryValidate(t *testing.T) {
 		field  string
 	}{
 		{name: "missing branch", mutate: func(g *GitStatusSummary) { g.Branch = "" }, field: "branch"},
-		{name: "missing worktreePath", mutate: func(g *GitStatusSummary) { g.WorktreePath = "" }, field: "worktreePath"},
 		{name: "negative ahead", mutate: func(g *GitStatusSummary) { g.Ahead = -1 }, field: "ahead"},
 		{name: "negative behind", mutate: func(g *GitStatusSummary) { g.Behind = -1 }, field: "behind"},
 		{name: "negative uncommitted", mutate: func(g *GitStatusSummary) { g.UncommittedFiles = -1 }, field: "uncommittedFiles"},

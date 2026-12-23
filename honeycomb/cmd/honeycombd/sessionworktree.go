@@ -130,17 +130,25 @@ func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreat
 	session.Worktree = &client.SessionWorktree{
 		Path: made.Path, Root: made.Root, Branch: made.Branch, BaseCommit: made.BaseCommit, Notice: made.Notice,
 	}
-	if err := d.sessions.Add(session); err != nil {
+	if err := d.addSessionForAccount(session.Account, func() error { return d.sessions.Add(session) }); err != nil {
 		// A copy without the session that owns it is a folder nobody can find
 		// again, so it goes with the failure. The copy was made by this call
 		// and never worked, so its branch goes with it.
 		back, taken := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, made,
 			sessionworktree.BranchRemoval{Name: made.Branch, Whatever: true})
-		if taken != nil {
-			return client.Session{}, internalError(errors.Join(err, taken))
-		}
+		cleanup := taken
 		if back.Notice != "" {
-			return client.Session{}, internalError(errors.Join(err, errors.New(back.Notice)))
+			cleanup = errors.Join(cleanup, errors.New(back.Notice))
+		}
+		if errors.Is(err, errAccountGoneForSession) {
+			reason := fmt.Errorf("%w; open a new conversation with another account", err)
+			if cleanup != nil {
+				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
+			}
+			return client.Session{}, refused(reason)
+		}
+		if cleanup != nil {
+			return client.Session{}, internalError(errors.Join(err, cleanup))
 		}
 		return client.Session{}, internalError(err)
 	}
@@ -153,13 +161,14 @@ func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreat
 // well as for the copy itself. The error names no folder, because a paired device
 // reads the state of a session too.
 func (d *Daemon) sessionCopy(sessionID string, stored *client.SessionWorktree) (string, error) {
-	if info, err := os.Stat(stored.Path); err != nil || !info.IsDir() {
+	path := filepath.Clean(stored.Path)
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return "", errors.New("the working copy of this session is gone")
 	}
-	if err := errors.Join(d.checkSessionWorktreePath(sessionID, stored), sessionworktree.FolderInside(stored.Root, stored.Path)); err != nil {
+	if err := errors.Join(d.checkSessionWorktreePath(sessionID, stored), sessionworktree.FolderInside(filepath.Clean(stored.Root), path)); err != nil {
 		return "", errors.New("the working copy of this session is not the folder it was made in")
 	}
-	return stored.Path, nil
+	return path, nil
 }
 
 // handleSessionWorktreeCheck answers session.worktree.check: whether a project
@@ -211,6 +220,14 @@ func (d *Daemon) sessionWorktreeState(ctx context.Context, record sessionRecord)
 	}
 	state.Path, state.Root, state.Branch, state.BaseCommit = stored.Path, stored.Root, stored.Branch, stored.BaseCommit
 	if err := d.checkSessionWorktreePath(record.Session.ID, stored); err != nil {
+		state.Reason = err.Error()
+		state.NeedsConfirmation = true
+		return state, nil
+	}
+	// The folder of the copy has to sit inside the folder the copy belongs to.
+	// A folder that is missing is left to Assess, which knows a copy that went
+	// away from one that was pointed somewhere else.
+	if err := sessionworktree.FolderInside(filepath.Clean(stored.Root), filepath.Clean(stored.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		state.Reason = err.Error()
 		state.NeedsConfirmation = true
 		return state, nil
@@ -316,18 +333,18 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 	if err := d.closeSessionTerminals(ctx, id); err != nil {
 		return client.SessionDeleteResult{}, false, internalError(err)
 	}
-	if choice != client.SessionWorktreeDiscard {
-		// What a shell wrote while it ended is work nobody was asked about.
-		if verdict, err = sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored)); err != nil {
-			return client.SessionDeleteResult{}, false, internalError(err)
-		}
-		if verdict.Gone {
-			return alreadyGone()
-		}
-		if !verdict.Removable {
-			kept := place(client.SessionWorktreeKept, verdict.Reason)
-			return confirm(kept, askingAboutACopyNotice), false, nil
-		}
+	// The look is taken once more after the terminals ended: what a shell wrote
+	// while it ended is work nobody was asked about, and the copy may have gone
+	// away outside in the meantime, which is true for any choice the caller made.
+	if verdict, err = sessionworktree.Assess(ctx, d.worktreeGit, copyOf(stored)); err != nil {
+		return client.SessionDeleteResult{}, false, internalError(err)
+	}
+	if verdict.Gone {
+		return alreadyGone()
+	}
+	if !verdict.Removable && choice != client.SessionWorktreeDiscard {
+		kept := place(client.SessionWorktreeKept, verdict.Reason)
+		return confirm(kept, askingAboutACopyNotice), false, nil
 	}
 	removal := sessionworktree.BranchRemoval{Name: stored.Branch, At: verdict.BranchCommit}
 	reason := verdict.Reason

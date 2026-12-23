@@ -427,7 +427,13 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 		if session, err = d.createSessionInCopy(ctx, p); err != nil {
 			return nil, err
 		}
-	} else if session, err = d.sessions.Create(p); err != nil {
+	} else if err = d.addSessionForAccount(p.Account, func() error {
+		var made error
+		session, made = d.sessions.Create(p)
+		return made
+	}); errors.Is(err, errAccountGoneForSession) {
+		return nil, refused(fmt.Errorf("%w; open a new conversation with another account", err))
+	} else if err != nil {
 		return nil, invalidParams("%v", err)
 	}
 	// The event is what every connected shell and every paired device sees, so
@@ -697,7 +703,7 @@ func (d *Daemon) handleNotificationsPush(_ context.Context, params json.RawMessa
 
 // handleUsageGet answers usage.get with the last usage snapshot an agent
 // reported for a session.
-func (d *Daemon) handleUsageGet(_ context.Context, params json.RawMessage) (any, error) {
+func (d *Daemon) handleUsageGet(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 	}
@@ -712,7 +718,24 @@ func (d *Daemon) handleUsageGet(_ context.Context, params json.RawMessage) (any,
 	if !ok {
 		return nil, &gateway.RPCError{Code: codeNotFound, Message: "usage snapshot not found"}
 	}
+	if identity, ok := gateway.IdentityFromContext(ctx); ok && identity.Kind() == gateway.IdentityKindDevice {
+		// The folder of a working copy is a folder on this machine, so a paired
+		// phone reads the branch and counts of the copy but never its path.
+		snap = withoutWorktreePath(snap)
+	}
 	return snap, nil
+}
+
+// withoutWorktreePath returns the snapshot with the local path of its working
+// copy removed and the git summary of the snapshot left as it was otherwise.
+func withoutWorktreePath(s protocol.UsageAndContextSnapshot) protocol.UsageAndContextSnapshot {
+	if s.Git == nil {
+		return s
+	}
+	git := *s.Git
+	git.WorktreePath = ""
+	s.Git = &git
+	return s
 }
 
 // handleUsageReport answers usage.report: an agent host records the usage and

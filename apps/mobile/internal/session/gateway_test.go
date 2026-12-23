@@ -418,12 +418,20 @@ func (g *gateway) hold() {
 
 // disconnect drops every open event stream, as a broken network path does.
 func (g *gateway) disconnect() {
-	g.mu.Lock()
-	conns := make([]*websocket.Conn, 0, len(g.conns))
-	for conn := range g.conns {
-		conns = append(conns, conn)
+	// The phone counts as connected once its own end of the handshake is done,
+	// which can be before the handler here has noted the connection. Dropping
+	// nothing would leave a test waiting for a drop that never comes.
+	var conns []*websocket.Conn
+	for deadline := time.Now().Add(testTimeout); len(conns) == 0 && time.Now().Before(deadline); {
+		g.mu.Lock()
+		for conn := range g.conns {
+			conns = append(conns, conn)
+		}
+		g.mu.Unlock()
+		if len(conns) == 0 {
+			time.Sleep(time.Millisecond)
+		}
 	}
-	g.mu.Unlock()
 	for _, conn := range conns {
 		_ = conn.CloseNow()
 	}

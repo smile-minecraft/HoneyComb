@@ -165,6 +165,10 @@ type Daemon struct {
 	// accounts holds the added accounts of the coding agents: one name, one
 	// settings folder, and no credential of HoneyComb's own.
 	accounts *agentAccounts
+	// accountGate makes removing an account from that list and adding a session
+	// that names it take turns, so a removal sees every session added before it
+	// and an addition sees the account gone once the removal took it.
+	accountGate sync.Mutex
 
 	// genui is the presentation runtime of this boot: its store lives in the
 	// genui/ directory of the data directory, it publishes into the event log and
