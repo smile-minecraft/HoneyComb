@@ -93,6 +93,8 @@ Flags:
 - `-managed`: marks the daemon as managed by Studio so closing Studio shuts it down
 - `-version`: print the build version and exit
 
+The daemon appends its own directory to `PATH` last, so a packaged app finds the tools it ships without taking precedence over the ones the user installed. `workbee` is the exception: when a `workbee` executable sits beside the daemon (`workbee.exe` on Windows), the daemon prefers that copy for agent detection (`acp.list`), agent options, and the session it launches, and launches it by its own path. A `workbee` installed elsewhere can be older and lack the `acp` subcommand. When the daemon carries no `workbee`, the one on `PATH` is used. Every other command, including the commands an agent runs itself, keeps resolving through `PATH`.
+
 `hc` is the control-plane CLI for `honeycombd`. Commands that talk to the daemon accept `--socket <path>` (or read `$HONEYCOMB_SOCKET` / `$HONEYCOMB_DATA_DIR/honeycombd.sock`):
 
 ```sh
@@ -146,6 +148,8 @@ workbee version
 ```
 
 When `--data-dir` and `WORKBEE_DATA_DIR` are omitted, `workbee` derives its data layout under the user config directory (`<UserConfigDir>/workbee`).
+
+`workbee acp` answers `session/prompt` with the `cancelled` stop reason only for a run that was stopped. A run that fails is a JSON-RPC error (`-32011`): the message is one masked line naming the cause, and `data.reason` is `model_not_configured` (no model, no key, or a key the provider refused) or `run_failed` (anything else), with `data.runId` naming the run. A client that reads only the message can show it as it is; one that reads the reason can point at the setting to fix.
 
 ## Mobile Companion (`honeycomb-companion` and `honeycomb-mobile`)
 

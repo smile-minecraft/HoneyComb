@@ -30,6 +30,10 @@ const (
 	// codeSessionMissing reports a session/load or session/prompt of a session
 	// the server has no snapshot for.
 	codeSessionMissing = -32004
+	// codeRunFailed reports a prompt whose bee run failed. The message says why
+	// in one masked line and the data names the reason, so a host can tell a
+	// missing model from any other failure.
+	codeRunFailed = -32011
 )
 
 // Method names handled by the server.

@@ -4,6 +4,13 @@
   "version": "0.1.0",
   "copyright": "Copyright (c) 2026 HoneyComb contributors",
   "out": "build",
+  "macos": {
+    "infoPlist": {
+      "NSAppTransportSecurity": {
+        "NSAllowsArbitraryLoadsInWebContent": true
+      }
+    }
+  },
   "updates": {
     "publicKey": "FIFiMMrpfeBNRlb126VUF0yiHEJzfx6/2bbEQXifu3o=",
     "github": "smile-minecraft/HoneyComb",

@@ -234,13 +234,18 @@ func (m *Model) previewDocFiles() []string {
 	return docs
 }
 
-// navigatePreview loads the preview address: a loopback page, a project file
-// path or a file:// address inside the root.
+// navigatePreview loads the preview address: a web page in the panel's system
+// web view, or a project file path the panel previews as Markdown or HTML.
 func (m *Model) navigatePreview(address string) {
 	address = strings.TrimSpace(address)
 	if address == "" {
 		return
 	}
+	if m.web.host != nil && m.browserIsAddress(address) && m.browserOpen(address) {
+		return
+	}
+	m.web.document = true
+	m.browserShowAddress(address)
 	root := m.ws.root
 	if !strings.Contains(address, "://") {
 		path := strings.TrimPrefix(address, "/")

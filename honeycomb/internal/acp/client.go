@@ -50,6 +50,8 @@ const (
 	defaultStderrTailBytes = 4096
 	processWaitDelay       = 3 * time.Second
 	clientInfoName         = "honeycomb"
+	// endWait bounds the wait for a provider that closed its input to end.
+	endWait = 2 * time.Second
 	// stderrSnippetBytes bounds the provider stderr tail quoted in errors.
 	stderrSnippetBytes = 512
 	// turnIDPrefix and permissionIDPrefix keep generated ids readable.
@@ -360,6 +362,11 @@ type Client struct {
 	deliver  chan struct{}
 	handlers sync.WaitGroup
 
+	// preludes is the startup chatter a session announced, still waiting to be
+	// seen and dropped.
+	preludeMu sync.Mutex
+	preludes  map[string]string
+
 	// options are the settings each conversation offers, by session id.
 	optionsMu sync.Mutex
 	options   map[string][]ConfigOption
@@ -644,6 +651,20 @@ type sessionParams struct {
 type sessionResult struct {
 	SessionID     string          `json:"sessionId"`
 	ConfigOptions json.RawMessage `json:"configOptions"`
+	// Meta carries what the agent announces about the session. pi-acp names the
+	// startup chatter it sends as a message chunk here, so the host can tell an
+	// announcement from an answer.
+	Meta struct {
+		PiAcp struct {
+			StartupInfo string `json:"startupInfo"`
+		} `json:"piAcp"`
+	} `json:"_meta"`
+}
+
+// prelude returns the startup chatter the agent announced for the session, as
+// it announced it.
+func (r sessionResult) prelude() string {
+	return r.Meta.PiAcp.StartupInfo
 }
 
 // NewSession creates an ACP session using the client profile. mcpServers is
@@ -662,6 +683,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if strings.TrimSpace(result.SessionID) == "" {
 		return "", fmt.Errorf("%w: session/new returned an empty session id", ErrProtocol)
 	}
+	c.notePrelude(result.SessionID, result.prelude())
 	// The conversation works without its options, so a list that can not be
 	// read only means that there is nothing to pick from.
 	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
@@ -691,6 +713,7 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	// The conversation works without its options, so a list that can not be
 	// read only means that there is nothing to pick from.
 	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
+	c.notePrelude(result.SessionID, result.prelude())
 	return result.SessionID, nil
 }
 
@@ -1087,6 +1110,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 
 	if err := c.write(message); err != nil {
 		c.removePending(id)
+		if errors.Is(err, ErrTransport) && c.ended(ctx) {
+			return c.transportFailure(method)
+		}
 		return err
 	}
 	select {
@@ -1107,6 +1133,20 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		}
 		return nil
 	}
+}
+
+// ended waits for the end of a provider that does not read any more, which is
+// when its last words are complete. It reports false when the provider lives on.
+func (c *Client) ended(ctx context.Context) bool {
+	timer := time.NewTimer(endWait)
+	defer timer.Stop()
+	select {
+	case <-c.done:
+		return true
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return false
 }
 
 // notify writes a JSON-RPC notification without waiting for a response.
@@ -1574,9 +1614,55 @@ func (c *Client) ingest(raw RawEvent) {
 	if err != nil || !ok {
 		return
 	}
+	event, keep := c.dropPrelude(event)
+	if !keep {
+		return
+	}
 	// Apply rejects only invalid events, which Normalize already validated.
 	_, _ = c.aggregator.Apply(event)
 	c.publish(event)
+}
+
+// notePrelude remembers the startup chatter a session announced, so the chunk
+// that repeats it is not read as an answer.
+func (c *Client) notePrelude(sessionID string, prelude string) {
+	if sessionID == "" || strings.TrimSpace(prelude) == "" {
+		return
+	}
+	c.preludeMu.Lock()
+	defer c.preludeMu.Unlock()
+	if c.preludes == nil {
+		c.preludes = make(map[string]string)
+	}
+	c.preludes[sessionID] = prelude
+}
+
+// dropPrelude removes the startup chatter a session announced from the front of
+// one text event, and reports the event that is left and whether anything of it
+// is left at all.
+//
+// A few agents open a session with a page of chatter that is not an answer:
+// pi-acp announces its version, its skills and the MCP servers that need
+// attention, and sends the same text as a message chunk. The agent names that
+// text in its session/new result, so exactly that text is dropped: the moment
+// the agent writes anything else, its words are left alone.
+func (c *Client) dropPrelude(event protocol.AgentStreamEvent) (protocol.AgentStreamEvent, bool) {
+	if event.Kind != protocol.StreamEventText || event.Text == "" {
+		return event, true
+	}
+	c.preludeMu.Lock()
+	defer c.preludeMu.Unlock()
+	prelude, pending := c.preludes[event.SessionID]
+	if !pending {
+		return event, true
+	}
+	// It comes first and in one piece, or not at all.
+	delete(c.preludes, event.SessionID)
+	if rest, found := strings.CutPrefix(event.Text, prelude); found {
+		event.Text = rest
+		return event, rest != ""
+	}
+	return event, true
 }
 
 // publish hands a normalized event to the configured handler. With a handler
