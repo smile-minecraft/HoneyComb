@@ -51,7 +51,7 @@ func Resolve(raw string) (string, error) {
 		return "", schemeRefusal(scheme, address)
 	}
 	u, err := url.Parse(address)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return "", ErrNoHost
 	}
 	// A host is not case sensitive, and browsers show it in lowercase.
@@ -86,7 +86,7 @@ func CheckTopLevel(raw string) error {
 		return schemeRefusal(scheme, address)
 	}
 	u, err := url.Parse(address)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		return ErrNoHost
 	}
 	return nil
@@ -110,6 +110,10 @@ func CleanText(text string, max int) string {
 	var b strings.Builder
 	space := false
 	for _, r := range text {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			// These reorder the text around them.
+			continue
+		}
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			space = b.Len() > 0
 			continue

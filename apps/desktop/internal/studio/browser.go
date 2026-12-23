@@ -33,6 +33,12 @@ type browserPanel struct {
 	// tree, so a navigation the page starts by itself never clears what the
 	// user is typing.
 	draft *ui.Signal[string]
+	// shown is what the panel itself last put in the address bar. While draft
+	// still says that, nobody is typing.
+	shown string
+	// document is set while a project document covers the page. The page stays
+	// open behind it.
+	document bool
 	// unavailable is why the window could not make its web view, or "".
 	unavailable string
 	// stopping is set while the panel stops a page itself, so the load the
@@ -56,7 +62,25 @@ func (m *Model) SetBrowserHost(host browser.Host) {
 // browserWebMode reports whether the panel shows a page rather than its
 // preview: a web view is open, or the panel refused or could not open one.
 func (m *Model) browserWebMode() bool {
-	return m.web.view != nil || m.web.unavailable != "" || m.web.state.Refusal() != ""
+	return !m.web.document && (m.web.view != nil || m.web.unavailable != "" || m.web.state.Refusal() != "")
+}
+
+// browserShowAddress puts an address of the panel in the address bar.
+func (m *Model) browserShowAddress(address string) {
+	m.web.shown = address
+	m.web.draft.Set(address)
+}
+
+// browserUncover shows the page again that a project document covers. It
+// reports whether one did.
+func (m *Model) browserUncover() bool {
+	if !m.web.document || m.web.view == nil {
+		return false
+	}
+	m.web.document = false
+	m.browserShowAddress(m.web.state.Address())
+	m.refresh()
+	return true
 }
 
 // browserPane draws the Browser surface: the toolbar, the project documents and
@@ -72,7 +96,7 @@ func (m *Model) browserPane() {
 		m.iconButton("arrow-right", "Forward", browserNeverActive, m.browserForward)
 		ui.Dynamic(func() {
 			m.read()
-			if m.web.state.Loading() {
+			if m.browserWebMode() && m.web.state.Loading() {
 				m.iconButton("close", "Stop loading", browserNeverActive, m.browserStop)
 				return
 			}
@@ -87,7 +111,13 @@ func (m *Model) browserPane() {
 				field.SetTextSelection(0, utf8.RuneCountInString(m.web.draft.Peek()))
 			}
 		})
-		m.iconButton("external-link", "Open in system browser", browserNeverActive, m.browserOpenExternal)
+		ui.Dynamic(func() {
+			m.read()
+			m.web.draft.Get()
+			if m.browserExternalAddress() != "" {
+				m.iconButton("external-link", "Open in system browser", browserNeverActive, m.browserOpenExternal)
+			}
+		})
 	})
 	m.browserSubRow()
 	// Both bodies are built with the deck content and only one shows, so a
@@ -126,9 +156,8 @@ func (m *Model) browserSubRow() {
 						p := doc
 						m.textButton(filepath.Base(p), func() bool {
 							m.read()
-							return m.ws.preview.Source == p
+							return !m.browserWebMode() && m.ws.preview.Source == p
 						}, func() {
-							m.web.draft.Set(p)
 							m.navigatePreview(p)
 						}).Label("Preview " + p)
 					}
@@ -166,7 +195,7 @@ func (m *Model) browserSyncDraft() {
 		address = m.shell.Deck().Browser().URL()
 	}
 	if address != "" && address != "about:blank" {
-		m.web.draft.Set(address)
+		m.browserShowAddress(address)
 	}
 }
 
@@ -216,7 +245,7 @@ func (m *Model) browserOpen(address string) bool {
 	if m.web.host == nil {
 		return false
 	}
-	m.web.stopping = false
+	m.web.stopping, m.web.document = false, false
 	resolved, err := browser.Resolve(address)
 	if err != nil {
 		m.web.state.Refuse(err)
@@ -227,12 +256,12 @@ func (m *Model) browserOpen(address string) bool {
 		// The panel shows why the window has no web view, and what the
 		// address is worth in the system browser.
 		m.web.state.Begin(resolved)
-		m.web.draft.Set(resolved)
+		m.browserShowAddress(resolved)
 		m.refresh()
 		return true
 	}
 	m.web.state.Begin(resolved)
-	m.web.draft.Set(resolved)
+	m.browserShowAddress(resolved)
 	if err := m.web.view.Load(resolved); err != nil {
 		m.web.state.Fail(resolved, err.Error())
 	}
@@ -266,9 +295,10 @@ func (m *Model) browserMakeView() bool {
 	return true
 }
 
-// browserBack goes to the page before this one.
+// browserBack goes to the page before this one, or from a project document back
+// to the page it covers.
 func (m *Model) browserBack() {
-	if m.web.view == nil {
+	if m.web.view == nil || m.browserUncover() {
 		return
 	}
 	m.web.view.Back()
@@ -278,7 +308,7 @@ func (m *Model) browserBack() {
 
 // browserForward goes to the page after this one.
 func (m *Model) browserForward() {
-	if m.web.view == nil {
+	if m.web.view == nil || m.web.document {
 		return
 	}
 	m.web.view.Forward()
@@ -289,7 +319,7 @@ func (m *Model) browserForward() {
 // browserReload loads the page again, or the preview the panel shows while it
 // has no page.
 func (m *Model) browserReload() {
-	if m.web.view == nil {
+	if m.web.view == nil || m.web.document {
 		m.reloadPreview()
 		return
 	}
@@ -336,11 +366,23 @@ func (m *Model) browserRetry() {
 	}
 }
 
+// browserExternalAddress is the web address the system browser can open for the
+// panel: the page, or one in the address bar. A project document has none.
+func (m *Model) browserExternalAddress() string {
+	if m.browserWebMode() && m.web.state.Address() != "" {
+		return m.web.state.Address()
+	}
+	if address := strings.TrimSpace(m.web.draft.Peek()); address != "" && m.browserIsAddress(address) {
+		return address
+	}
+	return ""
+}
+
 // browserOpenExternal opens the address the panel shows in the system browser.
 func (m *Model) browserOpenExternal() {
-	address := m.web.state.Address()
+	address := m.browserExternalAddress()
 	if address == "" {
-		address = strings.TrimSpace(m.web.draft.Peek())
+		return
 	}
 	resolved, err := browser.Resolve(address)
 	if err != nil {
@@ -383,7 +425,7 @@ func (m *Model) browserOpenWindow(address string) bool {
 	}
 	m.web.stopping = false
 	m.web.state.Begin(address)
-	m.web.draft.Set(address)
+	m.browserFollow(address)
 	if err := m.web.view.Load(address); err != nil {
 		m.web.state.Fail(address, err.Error())
 	}
@@ -394,9 +436,23 @@ func (m *Model) browserOpenWindow(address string) bool {
 
 // browserRefuseDownload stops a download the page started and says so.
 func (m *Model) browserRefuseDownload(name string) bool {
+	// The engine reports the navigation that became the download as failed. The
+	// page it started from is still there.
+	m.web.stopping = m.web.state.Loading()
 	m.web.state.RefuseDownload(name)
+	if m.web.view != nil && m.web.view.URL() != "" {
+		m.browserCommitted(m.web.view.URL())
+	}
 	m.refresh()
 	return false
+}
+
+// browserFollow keeps the address bar at the page, unless the user is typing in
+// it or a project document shows.
+func (m *Model) browserFollow(address string) {
+	if !m.web.document && m.web.draft.Peek() == m.web.shown {
+		m.browserShowAddress(address)
+	}
 }
 
 // browserClearData deletes the cookies, the storage and the caches the
@@ -439,9 +495,7 @@ func (m *Model) browserCommitted(address string) {
 		return
 	}
 	m.web.state.Commit(address)
-	if strings.TrimSpace(m.web.draft.Peek()) != address {
-		m.web.draft.Set(address)
-	}
+	m.browserFollow(m.web.state.Address())
 	m.browserSyncHistory()
 	m.refresh()
 }
@@ -510,7 +564,7 @@ func (m *Model) browserWebBody() {
 					if title := m.web.state.Title(); title != "" {
 						return title
 					}
-					return m.web.state.Address()
+					return browser.CleanText(m.web.state.Address(), 300)
 				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			})
 			ui.Dynamic(func() {
@@ -661,8 +715,8 @@ func (m *Model) browserPreviewBody() {
 					}
 					ui.Column().Style(s.Gap(10)).Children(func() {
 						ui.Text("HoneyComb").Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
-						ui.Text("Native Markdown and HTML preview for loopback dev servers and project files.").Style(s.FontSize(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-						ui.Text(fmt.Sprintf("Enter a loopback URL (http://localhost:...) or a project file path (such as README.md). Reloaded %d times.", m.shell.Deck().Browser().Reloads())).
+						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(s.FontSize(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						ui.Text("Enter a web address (such as localhost:3000) or a project file path (such as README.md).").
 							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				})

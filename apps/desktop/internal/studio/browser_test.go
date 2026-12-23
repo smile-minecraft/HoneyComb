@@ -587,3 +587,59 @@ func TestBrowserPanelClosesItsViewWithTheWindow(t *testing.T) {
 		t.Errorf("destroys = %d, want 1", got)
 	}
 }
+
+func TestBrowserPanelShowsADocumentOverThePageAndGoesBack(t *testing.T) {
+	model, tt, host := openBrowserPanel(t)
+	model.browserSubmit("example.com")
+	host.finish()
+	model.browserSubmit("README.md")
+	tt.Frame()
+	if model.browserWebMode() || model.ws.preview.Source != "README.md" || model.web.draft.Peek() != "README.md" {
+		t.Fatalf("web mode = %v, preview = %q, address = %q", model.browserWebMode(), model.ws.preview.Source, model.web.draft.Peek())
+	}
+	// The page behind it does not take the panel back by itself.
+	host.navigate("https://example.com/next")
+	tt.Frame()
+	if model.browserWebMode() || model.web.draft.Peek() != "README.md" {
+		t.Errorf("the page behind the document came forward at %q", model.web.draft.Peek())
+	}
+	click(t, tt, "Back")
+	if !model.browserWebMode() || model.web.draft.Peek() != "https://example.com/next" || host.view().backs != 0 {
+		t.Errorf("web mode = %v, address = %q, backs = %d", model.browserWebMode(), model.web.draft.Peek(), host.view().backs)
+	}
+}
+
+func TestBrowserPanelHasNoSystemBrowserForADocument(t *testing.T) {
+	model, tt, _ := openBrowserPanel(t)
+	model.browserSubmit("README.md")
+	tt.Frame()
+	model.browserOpenExternal()
+	if got := tt.OpenedURLs(); len(got) != 0 {
+		t.Errorf("a project document opened %q", got)
+	}
+}
+
+func TestBrowserPanelLeavesTheAddressBarToWhoTypes(t *testing.T) {
+	model, tt, host := openBrowserPanel(t)
+	model.browserSubmit("example.com")
+	model.web.draft.Set("exam")
+	host.navigate("https://example.com/next")
+	tt.Frame()
+	if got := model.web.draft.Peek(); got != "exam" {
+		t.Errorf("address bar = %q, want what the user types", got)
+	}
+}
+
+func TestBrowserPanelIsAtThePageAfterADownloadWasStopped(t *testing.T) {
+	model, tt, host := openBrowserPanel(t)
+	model.browserSubmit("example.com")
+	host.finish()
+	model.browserAllowNavigation("https://example.com/big.zip")
+	host.download("big.zip")
+	host.fail("https://example.com/big.zip", "frame load interrupted")
+	tt.Frame()
+	state := model.web.state
+	if state.Loading() || state.Failure() != "" || state.Notice() == "" || state.Address() != "https://example.com" {
+		t.Errorf("loading = %v, failure = %q, notice = %q, address = %q", state.Loading(), state.Failure(), state.Notice(), state.Address())
+	}
+}

@@ -2,6 +2,7 @@ package browser
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -52,7 +53,7 @@ func (s State) Started() bool { return s.started }
 
 // Begin records a navigation the panel started itself.
 func (s *State) Begin(address string) {
-	s.address = CleanText(address, 300)
+	s.address = CleanText(address, 0)
 	s.title = ""
 	s.loading = true
 	s.failure = ""
@@ -63,7 +64,7 @@ func (s *State) Begin(address string) {
 
 // Commit records the address a page navigated to, and the history it leaves.
 func (s *State) Commit(address string) {
-	s.address = CleanText(address, 300)
+	s.address = CleanText(withoutUser(address), 0)
 	s.started = true
 }
 
@@ -100,6 +101,7 @@ func (s *State) Refuse(err error) {
 
 // RefuseDownload records a download the panel stopped.
 func (s *State) RefuseDownload(name string) {
+	s.loading = false
 	clean := CleanText(name, 80)
 	if clean == "" {
 		s.notice = "Download blocked: the browser panel keeps downloads off. Use the system browser for that file."
@@ -114,6 +116,17 @@ func (s *State) Notify(text string) { s.notice = CleanText(text, 200) }
 
 // DismissNotice clears the notice of something the panel stopped.
 func (s *State) DismissNotice() { s.notice = "" }
+
+// withoutUser drops the user name of an address: what stands before the @ can
+// look like the host.
+func withoutUser(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.User == nil {
+		return address
+	}
+	u.User = nil
+	return u.String()
+}
 
 // loadFailure is the sentence the panel shows for a page that did not load.
 func loadFailure(address, detail string) string {

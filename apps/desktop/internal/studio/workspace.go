@@ -244,6 +244,8 @@ func (m *Model) navigatePreview(address string) {
 	if m.web.host != nil && m.browserIsAddress(address) && m.browserOpen(address) {
 		return
 	}
+	m.web.document = true
+	m.browserShowAddress(address)
 	root := m.ws.root
 	if !strings.Contains(address, "://") {
 		path := strings.TrimPrefix(address, "/")

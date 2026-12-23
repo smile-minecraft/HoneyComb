@@ -129,10 +129,6 @@ func TestStateKeepsExternalTextOnOneLine(t *testing.T) {
 	if len([]rune(s.Title())) > 124 {
 		t.Errorf("title of %d runes, want it cut short", len([]rune(s.Title())))
 	}
-	s.Begin("https://example.com/" + long)
-	if len([]rune(s.Address())) > 304 {
-		t.Errorf("address of %d runes, want it cut short", len([]rune(s.Address())))
-	}
 }
 
 func TestRefusalTextHandlesNoError(t *testing.T) {
@@ -144,5 +140,24 @@ func TestRefusalTextHandlesNoError(t *testing.T) {
 	s.Refuse(errors.New("x\ny"))
 	if strings.Contains(s.Refusal(), "\n") {
 		t.Errorf("refusal = %q, want one line", s.Refusal())
+	}
+}
+
+func TestAnAddressIsWholeAndHasNoUserName(t *testing.T) {
+	var state State
+	long := "https://example.com/?q=" + strings.Repeat("a", 2000)
+	state.Begin(long)
+	if state.Address() != long {
+		t.Errorf("a long address was cut to %d bytes", len(state.Address()))
+	}
+	state.Commit("https://bank.example@evil.example/login")
+	if got := state.Address(); got != "https://evil.example/login" {
+		t.Errorf("address = %q", got)
+	}
+	if got := CleanText("safe\u202egnp.exe", 0); got != "safegnp.exe" {
+		t.Errorf("CleanText kept a bidi control: %q", got)
+	}
+	if _, err := Resolve("http://:80"); err == nil {
+		t.Error("an address without a host was accepted")
 	}
 }
