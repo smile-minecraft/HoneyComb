@@ -43,8 +43,14 @@ type terminalSession struct {
 	m      *Model
 	screen *workspace.Screen
 
-	mu       sync.Mutex
-	pty      *daemonlink.PTY
+	mu  sync.Mutex
+	pty *daemonlink.PTY
+	// sizer tells pty its size. It belongs to that one pseudo-terminal, so a
+	// size still on its way to the shell of an earlier start never reaches the
+	// one that replaced it.
+	sizer *ptySizer
+	// asked is the size the start the terminal is on asked the daemon for.
+	asked    termSize
 	status   string
 	detail   string
 	exitCode int
@@ -55,19 +61,18 @@ type terminalSession struct {
 	gen int
 
 	// composing is the text an input method is composing at the cursor.
-	composing   string
-	composeAt   int
-	el          ui.Element
-	origin      ui.Point
-	cellW       float32
-	cellH       float32
-	measureKey  string
-	cols, rows  int
-	scroll      int
-	pending     atomic.Bool
-	rev         *atomic.Uint64
-	statusRev   *ui.Signal[uint64]
-	sentResizes int
+	composing  string
+	composeAt  int
+	el         ui.Element
+	origin     ui.Point
+	cellW      float32
+	cellH      float32
+	measureKey string
+	size       termSize
+	scroll     int
+	pending    atomic.Bool
+	rev        *atomic.Uint64
+	statusRev  *ui.Signal[uint64]
 	// key ties the terminal to the session (or folder) whose shell it runs, so
 	// switching sessions leaves the shells of the others alive.
 	termKey   string
@@ -75,9 +80,59 @@ type terminalSession struct {
 	root      string
 }
 
+// termSize is the size of a terminal in cells.
+type termSize struct{ cols, rows int }
+
+// ptySizer tells one pseudo-terminal its size, off the window's thread and one
+// size at a time: a size asked for while another is on its way waits, and only
+// the newest that waits is sent. The last size the pseudo-terminal hears is
+// therefore the last one the pane took.
+type ptySizer struct {
+	resize func(cols, rows int) error
+
+	mu sync.Mutex
+	// want is the newest size asked for, and has the one the pseudo-terminal
+	// was told last.
+	want, has termSize
+	sending   bool
+}
+
+// newPTYSizer returns the sizer of a pseudo-terminal that was opened at size.
+func newPTYSizer(resize func(cols, rows int) error, size termSize) *ptySizer {
+	return &ptySizer{resize: resize, want: size, has: size}
+}
+
+// set asks for a size and returns at once.
+func (z *ptySizer) set(size termSize) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	z.want = size
+	if z.sending || z.want == z.has {
+		return
+	}
+	z.sending = true
+	go z.send()
+}
+
+// send tells the pseudo-terminal the newest size until it has it.
+func (z *ptySizer) send() {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	for z.want != z.has {
+		size := z.want
+		z.mu.Unlock()
+		// A resize fails when the terminal is gone, and nothing is left to be
+		// told then: the size counts as told, so the loop ends.
+		_ = z.resize(size.cols, size.rows)
+		z.mu.Lock()
+		z.has = size
+	}
+	z.sending = false
+}
+
 // newTerminal builds an idle terminal over an 80 by 24 screen.
 func newTerminal(m *Model) *terminalSession {
-	t := &terminalSession{m: m, status: termIdle, cols: 80, rows: 24, rev: &atomic.Uint64{}, statusRev: ui.NewSignal(uint64(0))}
+	t := &terminalSession{m: m, status: termIdle, size: termSize{80, 24}, rev: &atomic.Uint64{}, statusRev: ui.NewSignal(uint64(0))}
 	t.screen = workspace.NewScreen(80, 24, func(answer []byte) { t.write(answer) })
 	return t
 }
@@ -218,15 +273,13 @@ func (t *terminalSession) start() {
 		sessionID = session.ID
 	}
 	t.setStatus(termConnecting, "Opening a shell through honeycombd")
-	start := daemonlink.PTYStart{Cols: uint16(t.cols), Rows: uint16(t.rows)}
+	gen, size := t.beginStart(), t.size
+	start := daemonlink.PTYStart{Cols: uint16(size.cols), Rows: uint16(size.rows)}
 	if sessionID != "" {
 		start.SessionID = sessionID
 	} else {
 		start.Dir = root
 	}
-	cols, rows := t.cols, t.rows
-	start.Cols, start.Rows = uint16(cols), uint16(rows)
-	gen := t.beginStart()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -267,12 +320,14 @@ func (t *terminalSession) start() {
 }
 
 // beginStart takes the number of one start of the terminal, which the answer
-// of the daemon is matched against when it lands.
+// of the daemon is matched against when it lands, and notes the size the start
+// asks for.
 func (t *terminalSession) beginStart() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.gen++
 	t.exitCode = 0
+	t.asked = t.size
 	return t.gen
 }
 
@@ -285,16 +340,18 @@ func (t *terminalSession) takes(gen int) bool {
 	return gen == t.gen && t.status != termExited
 }
 
-// adopt gives the terminal the pseudo-terminal the daemon just opened. It
-// reports false, for the caller to close pty, when the answer does not belong
-// to the start the terminal is on.
+// adopt gives the terminal the pseudo-terminal the daemon just opened, and
+// tells it the size the pane took while it opened. It reports false, for the
+// caller to close pty, when the answer does not belong to the start the
+// terminal is on.
 func (t *terminalSession) adopt(pty *daemonlink.PTY, gen int, detail string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if gen != t.gen || t.status == termExited {
 		return false
 	}
-	t.pty = pty
+	t.pty, t.sizer = pty, newPTYSizer(pty.Resize, t.asked)
+	t.sizer.set(t.size)
 	t.status, t.detail = termRunning, detail
 	return true
 }
@@ -317,7 +374,7 @@ func (t *terminalSession) end(gen, code int, detail string) bool {
 		return false
 	}
 	t.status, t.exitCode, t.detail = termExited, code, detail
-	t.pty = nil
+	t.pty, t.sizer = nil, nil
 	t.mu.Unlock()
 	t.changed()
 	return true
@@ -340,8 +397,7 @@ func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 	}
 	t.setStatus(termConnecting, "Opening the sign-in through honeycombd")
 	link := m.live.link
-	cols, rows := t.cols, t.rows
-	gen := t.beginStart()
+	gen, size := t.beginStart(), t.size
 	// A sign-in that starts again shows its own output, not the one of the
 	// attempt before it.
 	t.mu.Lock()
@@ -351,7 +407,7 @@ func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{AccountID: accountID, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{AccountID: accountID, Cols: uint16(size.cols), Rows: uint16(size.rows)}, daemonlink.PTYHandlers{
 			Output: func(data []byte) {
 				if !t.on(gen) {
 					return
@@ -443,7 +499,7 @@ func (t *terminalSession) close() {
 	t.mu.Lock()
 	t.gen++
 	pty := t.pty
-	t.pty = nil
+	t.pty, t.sizer = nil, nil
 	t.mu.Unlock()
 	if pty != nil {
 		_ = pty.Close()
@@ -488,18 +544,17 @@ func (t *terminalSession) fit(r ui.Rect) {
 	if cols < 10 || rows < 3 {
 		return
 	}
-	if cols == t.cols && rows == t.rows {
+	size := termSize{cols, rows}
+	if size == t.size {
 		return
 	}
-	t.cols, t.rows = cols, rows
 	t.screen.Resize(cols, rows)
 	t.mu.Lock()
-	pty := t.pty
-	t.mu.Unlock()
-	if pty != nil {
-		t.sentResizes++
-		go func() { _ = pty.Resize(cols, rows) }()
+	t.size = size
+	if t.sizer != nil {
+		t.sizer.set(size)
 	}
+	t.mu.Unlock()
 	if post := t.m.post; post != nil {
 		post(func() { t.statusRev.Set(t.statusRev.Peek() + 1) })
 	}
@@ -695,13 +750,13 @@ func (t *terminalSession) key(k ui.KeyEvent) bool {
 		name = "delete"
 	case ui.KeyPageUp:
 		if k.Mods&ui.Shift != 0 {
-			t.scrollBy(t.rows / 2)
+			t.scrollBy(t.size.rows / 2)
 			return true
 		}
 		name = "pageup"
 	case ui.KeyPageDown:
 		if k.Mods&ui.Shift != 0 {
-			t.scrollBy(-t.rows / 2)
+			t.scrollBy(-t.size.rows / 2)
 			return true
 		}
 		name = "pagedown"

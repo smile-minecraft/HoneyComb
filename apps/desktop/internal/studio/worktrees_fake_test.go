@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +66,9 @@ type wtFake struct {
 	ptyClosed []string
 	// ptyDropped holds the terminals whose connection ended, told or not.
 	ptyDropped []string
+	// ptySizes holds the sizes each terminal was told, by the id of the
+	// terminal, in the order they arrived.
+	ptySizes map[string][]termSize
 	block      chan struct{}
 	blocked    chan struct{}
 
@@ -302,13 +307,53 @@ func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx := r.Context()
 	for {
-		if _, _, err := conn.Read(ctx); err != nil {
+		kind, data, err := conn.Read(ctx)
+		if err != nil {
 			f.mu.Lock()
 			f.ptyDropped = append(f.ptyDropped, r.URL.Path)
 			f.mu.Unlock()
 			return
 		}
+		var control struct {
+			Type       string
+			Cols, Rows int
+		}
+		if kind != websocket.MessageText || json.Unmarshal(data, &control) != nil || control.Type != "resize" {
+			continue
+		}
+		f.mu.Lock()
+		if f.ptySizes == nil {
+			f.ptySizes = map[string][]termSize{}
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/pty/")
+		f.ptySizes[id] = append(f.ptySizes[id], termSize{control.Cols, control.Rows})
+		f.mu.Unlock()
 	}
+}
+
+// toldSizes lists the sizes one terminal was told, in the order they arrived.
+func (f *wtFake) toldSizes(id string) []termSize {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.ptySizes[id])
+}
+
+// lastSize is the size the process of one terminal has now: the last one it was
+// told, or the one it was started with.
+func (f *wtFake) lastSize(id string) termSize {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if told := f.ptySizes[id]; len(told) > 0 {
+		return told[len(told)-1]
+	}
+	number, _ := strconv.Atoi(strings.TrimPrefix(id, "pty-"))
+	if number < 1 || number > len(f.ptyStart) {
+		return termSize{}
+	}
+	start := f.ptyStart[number-1]
+	cols, _ := start["cols"].(float64)
+	rows, _ := start["rows"].(float64)
+	return termSize{int(cols), int(rows)}
 }
 
 type wtErr string
