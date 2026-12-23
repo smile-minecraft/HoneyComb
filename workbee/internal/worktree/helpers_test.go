@@ -92,6 +92,10 @@ func newTestRepo(t *testing.T) testRepo {
 	mustGit(t, git, work, "commit", "-m", "chore: seed repository")
 	mustGit(t, git, work, "remote", "add", "origin", bare)
 	mustGit(t, git, work, "push", "--set-upstream", "origin", "main")
+	// A clone records the remote default branch in refs/remotes/<remote>/HEAD,
+	// so publishing with an explicit base branch can protect that default
+	// without asking the remote.
+	mustGit(t, git, work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
 	return testRepo{work: work, bare: bare, git: git}
 }

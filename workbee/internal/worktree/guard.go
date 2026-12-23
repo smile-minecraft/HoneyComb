@@ -2,18 +2,23 @@ package worktree
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 )
 
 // Violation codes reported inside GuardError.
 const (
 	// CodeProtectedBranch marks an attempt to publish to main or master.
 	CodeProtectedBranch = "protected_branch"
+	// CodeInvalidBranch marks a branch name that cannot be passed to git,
+	// such as one that starts with a dash and would be read as an option.
+	CodeInvalidBranch = "invalid_branch"
 	// CodeBaseBranchConflict marks a publish that targets its own base branch.
 	CodeBaseBranchConflict = "base_branch_conflict"
 	// CodeForbiddenFile marks a local-only, secret or internal file.
@@ -22,6 +27,9 @@ const (
 	CodeOutOfScope = "out_of_scope_path"
 	// CodeMissingScope marks a publish without any scope paths.
 	CodeMissingScope = "missing_scope_paths"
+	// CodeInvalidPath marks a listed path that cannot name a file inside the
+	// repository, such as an absolute path or one that climbs out with "..".
+	CodeInvalidPath = "invalid_path"
 	// CodeEmptyField marks a missing commit message, pull request title or body.
 	CodeEmptyField = "empty_field"
 	// CodeNonEnglish marks commit or pull request text that is not English.
@@ -36,6 +44,33 @@ const (
 	CodeNoChanges = "no_changes"
 	// CodeGitFailure marks a git invocation that prevented the guard from running.
 	CodeGitFailure = "git_failure"
+	// CodeCacheArtifact marks a new file inside a cache or build output directory.
+	CodeCacheArtifact = "cache_artifact"
+	// CodeEditorArtifact marks a new editor or operating system junk file.
+	CodeEditorArtifact = "editor_artifact"
+	// CodeOversizedFile marks a new file above the per-file size limit.
+	CodeOversizedFile = "oversized_file"
+	// CodeBinaryFile marks a new executable binary file.
+	CodeBinaryFile = "binary_file"
+	// CodeTooManyFiles marks a change that adds too many files at once.
+	CodeTooManyFiles = "too_many_files"
+	// CodeCommitConvention marks a non Conventional Commit subject in a project
+	// whose history follows Conventional Commits.
+	CodeCommitConvention = "conventional_commit"
+	// CodeMergeInProgress marks a publish attempted during an unfinished merge,
+	// cherry-pick or revert.
+	CodeMergeInProgress = "merge_in_progress"
+	// CodePullRequestClient marks a pull request transport that cannot work,
+	// such as a missing gh CLI, a missing login or a non GitHub remote.
+	CodePullRequestClient = "pull_request_client"
+	// CodeCommitIdentity marks a missing commit identity before a commit.
+	CodeCommitIdentity = "commit_identity"
+	// CodeNestedRepository marks a nested git repository inside the worktree,
+	// which a publish would otherwise turn into a gitlink nobody reviewed.
+	CodeNestedRepository = "nested_repository"
+	// CodeStagedContent marks a file with a staged change that the worktree no
+	// longer shows, so publishing other changes would silently drop it.
+	CodeStagedContent = "staged_content"
 )
 
 // Field names reported inside GuardViolation.
@@ -44,6 +79,9 @@ const (
 	FieldPRTitle       = "pr_title"
 	FieldPRBody        = "pr_body"
 	FieldHeadBranch    = "head_branch"
+	FieldBaseBranch    = "base_branch"
+	FieldFiles         = "files"
+	FieldAllowFiles    = "allow_files"
 )
 
 // protectedBranches lists the branches that must never receive a push.
@@ -52,13 +90,13 @@ var protectedBranches = []string{"main", "master"}
 // GuardViolation is a single guardrail breach found in a publish request.
 type GuardViolation struct {
 	// Code is the stable machine readable violation code.
-	Code string
+	Code string `json:"code"`
 	// Field names the offending request field, when there is one.
-	Field string
+	Field string `json:"field,omitempty"`
 	// Path names the offending file, when there is one.
-	Path string
+	Path string `json:"path,omitempty"`
 	// Message explains the breach for humans.
-	Message string
+	Message string `json:"message"`
 }
 
 // String renders the violation on a single line.
@@ -127,48 +165,18 @@ func ValidatePublishRequest(ctx context.Context, req PublishRequest) error {
 
 // validatePublishRequest collects every guardrail violation of req.
 func validatePublishRequest(ctx context.Context, req PublishRequest) []GuardViolation {
-	var violations []GuardViolation
+	return evaluatePublishRequest(ctx, req).Violations
+}
 
-	branch := strings.TrimSpace(req.HeadBranch)
-	violations = append(violations, validateHeadBranch(branch)...)
-	violations = append(violations, validateBranchPair(branch, req.BaseBranch)...)
-	violations = append(violations, validateContent(FieldCommitMessage, req.CommitMessage)...)
-	violations = append(violations, validateContent(FieldPRTitle, req.PRTitle)...)
-	violations = append(violations, validateContent(FieldPRBody, req.PRBody)...)
-
-	changed, err := req.changedFiles(ctx)
-	if err != nil {
-		return append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+// ValidateCommitRequest runs the publish file and commit message guardrails
+// without the pull request fields. syncBase uses it before committing dirty
+// worktree changes.
+func ValidateCommitRequest(ctx context.Context, req PublishRequest) error {
+	violations := evaluateCommitRequest(ctx, req)
+	if len(violations) == 0 {
+		return nil
 	}
-	if len(changed) == 0 {
-		violations = append(violations, GuardViolation{
-			Code:    CodeNoChanges,
-			Message: "the worktree has no staged, unstaged or untracked changes to publish",
-		})
-		return violations
-	}
-	scopes := normalizePaths(req.ScopePaths)
-	if len(scopes) == 0 {
-		violations = append(violations, GuardViolation{
-			Code:    CodeMissingScope,
-			Message: "the publish request must declare at least one scope path",
-		})
-		return violations
-	}
-	for _, path := range changed {
-		if reason := forbiddenPathReason(path); reason != "" {
-			violations = append(violations, GuardViolation{Code: CodeForbiddenFile, Path: path, Message: reason})
-			continue
-		}
-		if !pathInScope(scopes, path) {
-			violations = append(violations, GuardViolation{
-				Code:    CodeOutOfScope,
-				Path:    path,
-				Message: "path is outside the declared scope paths",
-			})
-		}
-	}
-	return violations
+	return &GuardError{Violations: violations}
 }
 
 // validateHeadBranch rejects empty and protected target branches.
@@ -178,6 +186,13 @@ func validateHeadBranch(branch string) []GuardViolation {
 			Code:    CodeEmptyField,
 			Field:   FieldHeadBranch,
 			Message: "the target branch must not be empty",
+		}}
+	}
+	if strings.HasPrefix(branch, "-") {
+		return []GuardViolation{{
+			Code:    CodeInvalidBranch,
+			Field:   FieldHeadBranch,
+			Message: fmt.Sprintf("branch %q starts with a dash and would be read as a git option", branch),
 		}}
 	}
 	normalized := strings.ToLower(strings.TrimPrefix(strings.ToLower(branch), "refs/heads/"))
@@ -191,6 +206,20 @@ func validateHeadBranch(branch string) []GuardViolation {
 		}
 	}
 	return nil
+}
+
+// validateBaseBranchName rejects a base branch that git would read as an
+// option instead of a ref.
+func validateBaseBranchName(base string) []GuardViolation {
+	trimmed := strings.TrimSpace(base)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "-") {
+		return nil
+	}
+	return []GuardViolation{{
+		Code:    CodeInvalidBranch,
+		Field:   FieldBaseBranch,
+		Message: fmt.Sprintf("base branch %q starts with a dash and would be read as a git option", trimmed),
+	}}
 }
 
 // validateBranchPair rejects a publish that would push onto its own base branch.
@@ -479,6 +508,11 @@ func forbiddenPathReason(path string) string {
 	if strings.HasPrefix(base, ".env.") && base != ".env.example" {
 		return "environment files must never be published (only .env.example is allowed)"
 	}
+	// Thumbs.db is operating system junk, not a local database, and is
+	// reported by the editor artifact check with a .gitignore remedy.
+	if base == "thumbs.db" {
+		return ""
+	}
 	for _, rule := range forbiddenSuffixes {
 		if strings.HasSuffix(base, rule.suffix) {
 			return rule.reason + " must never be published"
@@ -487,71 +521,93 @@ func forbiddenPathReason(path string) string {
 	return ""
 }
 
-// pathInScope reports whether path matches at least one scope pattern.
-func pathInScope(scopes []string, path string) bool {
+// pathInScope reports whether path matches at least one scope pattern when
+// patterns and path are interpreted inside root. It delegates to the sandbox
+// so file writes and guarded publishing cannot disagree about scope.
+func pathInScope(root string, scopes []string, path string) bool {
 	normalized := normalizePath(path)
 	if normalized == "" {
 		return false
 	}
-	for _, scope := range scopes {
-		expression, err := compileScopePattern(scope)
-		if err != nil {
-			continue
-		}
-		if expression.MatchString(normalized) {
-			return true
-		}
-	}
-	return false
-}
-
-// compileScopePattern turns a scope glob into an anchored regular expression.
-// "**" spans directory separators, "*" stays inside one segment, "?" matches a
-// single character, a trailing slash means "everything below", and a pattern
-// without wildcards also matches everything below it.
-func compileScopePattern(pattern string) (*regexp.Regexp, error) {
-	normalized := normalizePath(pattern)
-	if normalized == "" {
-		return nil, errors.New("worktree: empty scope pattern")
-	}
-	if strings.HasSuffix(normalized, "/") {
-		normalized += "**"
-	}
-	hasWildcard := strings.ContainsAny(normalized, "*?")
-	var builder strings.Builder
-	builder.WriteString("^")
-	for index := 0; index < len(normalized); {
-		switch {
-		case strings.HasPrefix(normalized[index:], "**/"):
-			builder.WriteString("(?:[^/]+/)*")
-			index += 3
-		case strings.HasPrefix(normalized[index:], "**"):
-			builder.WriteString(".*")
-			index += 2
-		case normalized[index] == '*':
-			builder.WriteString("[^/]*")
-			index++
-		case normalized[index] == '?':
-			builder.WriteString("[^/]")
-			index++
-		default:
-			builder.WriteString(regexp.QuoteMeta(string(normalized[index])))
-			index++
-		}
-	}
-	if !hasWildcard {
-		builder.WriteString("(?:/.*)?")
-	}
-	builder.WriteString("$")
-	return regexp.Compile(builder.String())
+	return sandbox.PathInScope(root, scopes, normalized)
 }
 
 // normalizePath renders a repository-relative path in the form git reports.
 func normalizePath(path string) string {
-	normalized := strings.TrimSpace(path)
+	// File names may legitimately start or end with whitespace, so only NUL
+	// bytes are removed. Trimming whitespace would silently point the checks at
+	// a different path.
+	normalized := strings.ReplaceAll(path, "\x00", "")
+	// On Windows a backslash is a directory separator, so it becomes a slash.
+	// On macOS and Linux a backslash is an ordinary file name character:
+	// converting it there would let a file named "workbee\evil.txt" in the
+	// repository root pass as "workbee/evil.txt" inside the scope.
 	normalized = filepath.ToSlash(normalized)
-	normalized = strings.TrimPrefix(normalized, "./")
+	for strings.HasPrefix(normalized, "./") {
+		normalized = normalized[2:]
+	}
 	normalized = strings.TrimPrefix(normalized, "/")
+	return normalized
+}
+
+// cleanRequestedPath validates a caller supplied path and returns its
+// repository relative form. Absolute paths and paths that climb out of the
+// repository are rejected so a path outside the worktree can never be staged
+// or committed by a publish.
+func cleanRequestedPath(raw string) (string, string) {
+	trimmed := strings.ReplaceAll(raw, "\x00", "")
+	if strings.TrimSpace(trimmed) == "" {
+		return "", "the path must not be empty"
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "\\") || filepath.IsAbs(trimmed) || hasWindowsDrivePrefix(trimmed) {
+		return "", fmt.Sprintf("absolute path %q is not allowed; pass a path relative to the repository root such as workbee/file.go", raw)
+	}
+	cleaned := path.Clean(filepath.ToSlash(trimmed))
+	if cleaned == "." {
+		return "", fmt.Sprintf("path %q points at the repository root; name the files to publish", raw)
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Sprintf("path %q climbs out of the repository; name the files to publish", raw)
+	}
+	return cleaned, ""
+}
+
+// cleanRequestedPaths renders the listed publish paths in their repository
+// relative form. Paths that the guardrails reject are dropped here because they
+// are already reported as violations before anything is staged.
+func cleanRequestedPaths(files []string) []string {
+	cleaned := make([]string, 0, len(files))
+	for _, raw := range files {
+		if path, reason := cleanRequestedPath(raw); reason == "" {
+			cleaned = append(cleaned, path)
+		}
+	}
+	return cleaned
+}
+
+// hasWindowsDrivePrefix reports whether path starts with a drive letter such as
+// "C:", which names an absolute path on Windows.
+func hasWindowsDrivePrefix(path string) bool {
+	if len(path) < 2 || path[1] != ':' {
+		return false
+	}
+	first := path[0]
+	return (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
+}
+
+// normalizeScopePaths renders scope patterns for the shared matcher. Unlike a
+// file path, an absolute scope pattern keeps its leading separator so the
+// matcher can resolve it under the repository root; the matcher trims NUL
+// bytes, "./" prefixes and backslash separators itself.
+func normalizeScopePaths(patterns []string) []string {
+	normalized := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		value := strings.ReplaceAll(pattern, "\x00", "")
+		if value == "" {
+			continue
+		}
+		normalized = append(normalized, value)
+	}
 	return normalized
 }
 

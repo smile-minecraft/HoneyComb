@@ -17,6 +17,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/worktree"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
 )
 
@@ -554,6 +555,22 @@ type beeDeps struct {
 // root, so a bee keeps its script spills next to the sandbox spills.
 func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
 	spec := run.spec
+	ctx := context.Background()
+	git := worktree.CLIGit{}
+	remote := "origin"
+	dir := strings.TrimSpace(spec.WorktreePath)
+	branch := strings.TrimSpace(spec.BranchName)
+	// The base branch stays empty here: resolving it can reach the network
+	// (git ls-remote), which must not happen while a worker starts. The
+	// publishPr and syncBase tools resolve it with their own context when
+	// they really need it, and an unresolvable default is reported instead
+	// of being guessed as main.
+	base := ""
+	if dir != "" && branch == "" {
+		if current, err := worktree.CurrentBranch(ctx, git, dir); err == nil {
+			branch = current
+		}
+	}
 	return agent.Config{
 		Role:           spec.Role,
 		Model:          spec.Model,
@@ -566,8 +583,13 @@ func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
 		WorkID:         spec.WorkID,
 		Harness:        Name,
 		HarnessVersion: Version,
+		RepoRoot:       dir,
 		WorktreePath:   spec.WorktreePath,
-		HeadBranch:     spec.BranchName,
+		Remote:         remote,
+		BaseBranch:     base,
+		HeadBranch:     branch,
+		Git:            git,
+		PRClient:       worktree.GhCLIClient{Dir: dir, Remote: remote, Git: git},
 		ScopePaths:     append([]string(nil), spec.ScopePaths...),
 		Goal:           goalOf(spec.Prompt),
 		Instructions:   spec.Prompt,
