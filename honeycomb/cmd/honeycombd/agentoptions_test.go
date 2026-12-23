@@ -67,20 +67,43 @@ func TestAgentOptionsThatCannotWork(t *testing.T) {
 	}
 }
 
-// TestACustomAgentGetsItsEnvironment covers the way from acp.register to the
-// process, also after the daemon started again with the stored agent.
-func TestACustomAgentGetsItsEnvironment(t *testing.T) {
+// TestAModelThatFailedIsNotRemembered keeps a failed turn from answering for
+// the agent later.
+func TestAModelThatFailedIsNotRemembered(t *testing.T) {
 	d := startAgentDaemon(t)
+	ancient := map[string]string{"model": "ancient"}
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]any{"projectId": d.project.ID, "title": "Roses", "agent": "tester", "options": ancient}, &session)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "model"}, nil)
+	if state := d.rest(session.ID); state.Error == "" {
+		t.Fatal("the session ran on a model that does not exist")
+	}
+	if err := d.try(client.MethodAgentOptions, map[string]any{"agent": "tester", "projectId": d.project.ID, "options": ancient}, nil); err == nil {
+		t.Error("agent.options answered for a model that does not exist")
+	}
+}
+
+// TestACustomAgentGetsItsEnvironment covers the way from acp.register to the
+// process, for a session that names the agent and for one that leaves it to
+// the default.
+func TestACustomAgentGetsItsEnvironment(t *testing.T) {
+	d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, func(cfg *Config) { cfg.DefaultAgent = "south" })}
+	d.root = projectFolder(t, "garden")
+	d.call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": d.root}, &d.project)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := agenttest.Env("")
-	env["GARDEN"] = "south"
-	d.call(client.MethodACPRegister, client.ACPCustomAgent{ID: "south", Command: self, Env: env}, nil)
-	var session client.Session
-	d.call(client.MethodSessionCreate, map[string]any{"projectId": d.project.ID, "title": "Roses", "agent": "south"}, &session)
-	if got := d.reply(session.ID, "env GARDEN"); got != "GARDEN=south" {
-		t.Errorf("reply = %q", got)
+	for _, garden := range []string{"south", "north"} {
+		env := agenttest.Env("")
+		env["GARDEN"] = garden
+		d.call(client.MethodACPRegister, client.ACPCustomAgent{ID: "south", Command: self, Env: env}, nil)
+		for _, agent := range []string{"south", ""} {
+			var session client.Session
+			d.call(client.MethodSessionCreate, map[string]any{"projectId": d.project.ID, "title": "Roses", "agent": agent}, &session)
+			if got := d.reply(session.ID, "env GARDEN"); got != "GARDEN="+garden {
+				t.Errorf("agent %q: reply = %q, want %s", agent, got, garden)
+			}
+		}
 	}
 }

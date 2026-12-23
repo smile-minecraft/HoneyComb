@@ -11,7 +11,7 @@ import (
 // can be picked in it with the options of stored applied, and ends it again.
 // Nothing is stored, and the conversation the agent opened for the question is
 // removed from its history when the agent allows that.
-func (m *Manager) Probe(ctx context.Context, stored Session) ([]acp.ConfigOption, error) {
+func (m *Manager) Probe(ctx context.Context, stored Session) (_ []acp.ConfigOption, err error) {
 	caps, err := m.cfg.AgentFor(stored.Agent)
 	if err != nil {
 		return nil, err
@@ -29,8 +29,9 @@ func (m *Manager) Probe(ctx context.Context, stored Session) ([]acp.ConfigOption
 		fmt.Errorf("the agent was not ready within %s", m.cfg.StartTimeout))
 	defer cancel()
 	defer context.AfterFunc(m.ctx, cancel)()
+	defer func() { err = notReady(ctx, err) }()
 
-	launch, err := m.cfg.LaunchFor(ctx, stored)
+	launch, err := m.cfg.LaunchFor(ctx, stored.runBy(caps))
 	if err != nil {
 		return nil, err
 	}
@@ -55,5 +56,5 @@ func (m *Manager) Probe(ctx context.Context, stored Session) ([]acp.ConfigOption
 	// Not every agent keeps a history a host may edit.
 	defer func() { _ = client.DeleteSession(ctx, conversation) }()
 	live := &link{client: client, sessionID: conversation}
-	return live.configure(ctx, caps, stored.Options, nil)
+	return live.configure(ctx, caps, stored.Options)
 }

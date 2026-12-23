@@ -24,7 +24,12 @@ const (
 	envLog   = "HONEYCOMB_TEST_AGENT_LOG"
 	// EnvSignedOut makes the agent refuse conversations until its user signs in.
 	EnvSignedOut = "HONEYCOMB_TEST_AGENT_SIGNED_OUT"
+	// EnvSilent makes the agent start and never say a word.
+	EnvSilent = "HONEYCOMB_TEST_AGENT_SILENT"
 )
+
+// Deleted stands in the log for the prompt when a conversation is deleted.
+const Deleted = "(deleted)"
 
 // ReplayedText is what the agent replays when a conversation is resumed.
 const ReplayedText = "replayed history"
@@ -154,7 +159,15 @@ func (a *agent) serve(in io.Reader) {
 				waiting <- request.Result
 			}
 		case "initialize":
-			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
+			if os.Getenv(EnvSilent) != "" {
+				continue
+			}
+			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{
+				"loadSession": true, "sessionCapabilities": map[string]any{"delete": map[string]any{}},
+			}})
+		case "session/delete":
+			record(p.SessionID, Deleted)
+			a.reply(request.ID, map[string]any{})
 		case "session/new":
 			if os.Getenv(EnvSignedOut) != "" {
 				a.fail(request.ID, "Authentication required")
@@ -210,6 +223,18 @@ func (a *agent) serve(in io.Reader) {
 	}
 }
 
+// record appends one line to the log.
+func record(session, prompt string) {
+	path := os.Getenv(envLog)
+	if path == "" {
+		return
+	}
+	if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_, _ = fmt.Fprintf(file, "%d %s %q\n", os.Getpid(), session, prompt)
+		_ = file.Close()
+	}
+}
+
 // act carries out the last line of the prompt:
 //
 //	say TEXT          write a reply
@@ -227,12 +252,7 @@ func (a *agent) serve(in io.Reader) {
 //	crash             write to stderr and die
 //	quiet             finish without a word
 func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
-	if path := os.Getenv(envLog); path != "" {
-		if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			_, _ = fmt.Fprintf(file, "%d %s %q\n", os.Getpid(), session, prompt)
-			_ = file.Close()
-		}
-	}
+	record(session, prompt)
 	lines := strings.Split(strings.TrimSpace(prompt), "\n")
 	verb, rest, _ := strings.Cut(lines[len(lines)-1], " ")
 	switch verb {

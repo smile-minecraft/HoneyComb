@@ -373,10 +373,15 @@ func (s *session) prepare(ctx context.Context, text, promptID string) (string, e
 		fmt.Errorf("the agent was not ready within %s", s.m.cfg.StartTimeout))
 	defer cancel()
 	prompt, err := s.bringUp(ctx, stored, text, promptID)
-	if err != nil && errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) != nil {
-		return "", context.Cause(ctx)
+	return prompt, notReady(ctx, err)
+}
+
+// notReady says which deadline an agent missed instead of only that it did.
+func notReady(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && context.Cause(ctx) != nil {
+		return context.Cause(ctx)
 	}
-	return prompt, err
+	return err
 }
 
 func (s *session) bringUp(ctx context.Context, stored Session, text, promptID string) (string, error) {
@@ -430,7 +435,7 @@ func checkFolder(root string) error {
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
 func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, promptID string) (handoff string, err error) {
-	launch, err := s.m.cfg.LaunchFor(ctx, stored)
+	launch, err := s.m.cfg.LaunchFor(ctx, stored.runBy(caps))
 	if err != nil {
 		return "", err
 	}
@@ -486,20 +491,18 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 // user picked. It runs before every turn, so a pick made between two messages
 // reaches the agent without starting it again.
 func (s *session) configure(ctx context.Context, caps acp.ProviderCapabilities, stored Session) error {
-	_, err := s.link.configure(ctx, caps, stored.Options, func(options []acp.ConfigOption) {
-		s.m.cfg.OptionsSeen(stored, options)
-	})
-	return err
+	options, err := s.link.configure(ctx, caps, stored.Options)
+	if err != nil {
+		return err
+	}
+	s.m.cfg.OptionsSeen(stored.runBy(caps), options)
+	return nil
 }
 
 // configure sets the wanted values, the model first because what else can be
-// picked depends on it, and returns the options as they are then. seen, when
-// set, is told about every description the agent gave.
-func (l *link) configure(ctx context.Context, caps acp.ProviderCapabilities, wanted map[string]string, seen func([]acp.ConfigOption)) ([]acp.ConfigOption, error) {
+// picked depends on it, and returns the options as they are then.
+func (l *link) configure(ctx context.Context, caps acp.ProviderCapabilities, wanted map[string]string) ([]acp.ConfigOption, error) {
 	options := l.client.ConfigOptions(l.sessionID)
-	if seen != nil {
-		seen(options)
-	}
 	find := func(id string) int {
 		return slices.IndexFunc(options, func(option acp.ConfigOption) bool { return option.ID == id })
 	}
@@ -532,9 +535,6 @@ func (l *link) configure(ctx context.Context, caps acp.ProviderCapabilities, wan
 			return nil, fmt.Errorf("set the %s of %s to %s: %w", strings.ToLower(option.Name), displayName(caps), value, err)
 		}
 		options = changed
-		if seen != nil {
-			seen(options)
-		}
 	}
 	return options, nil
 }

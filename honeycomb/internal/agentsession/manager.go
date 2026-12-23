@@ -31,11 +31,12 @@ const (
 type Config struct {
 	Store    Store
 	AgentFor AgentFor
-	// LaunchFor says where the agent of a session runs. Without it every agent
-	// runs in the project folder.
+	// LaunchFor says where the agent of a session runs. The session names the
+	// agent that is about to start, also when it was left to the default.
+	// Without LaunchFor every agent runs in the project folder.
 	LaunchFor func(ctx context.Context, stored Session) (Launch, error)
-	// OptionsSeen reports the options of an agent whenever it described them.
-	// It must not block.
+	// OptionsSeen reports the options an agent describes once the picks of the
+	// session are applied. It must not block.
 	OptionsSeen func(stored Session, options []acp.ConfigOption)
 	// Publish reports an update. It must not block.
 	Publish func(topic Topic, sessionID string)

@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 )
 
 func (b *bench) pick(id string, options map[string]string) {
@@ -109,6 +111,14 @@ func TestProbeListsWhatCanBePicked(t *testing.T) {
 	if got := ids(options); got != "model=big of small,big; thought_level=low of low,high" {
 		t.Errorf("options of the big model = %s", got)
 	}
+	for _, line := range b.prompts() {
+		if !strings.Contains(line, agenttest.Deleted) {
+			t.Errorf("a probe left %q behind", line)
+		}
+	}
+	if got := len(b.prompts()); got != 2 {
+		t.Errorf("%d conversations were deleted, want one per probe", got)
+	}
 	if transcript := b.store.Transcript("s1", 10); len(transcript) != 0 {
 		t.Errorf("a probe wrote %+v", transcript)
 	}
@@ -116,6 +126,35 @@ func TestProbeListsWhatCanBePicked(t *testing.T) {
 	b.stop(b.m)
 	if _, err := b.m.Probe(t.Context(), Session{ProjectRoot: b.project}); !errors.Is(err, ErrClosed) {
 		t.Errorf("Probe of a closed manager = %v, want ErrClosed", err)
+	}
+}
+
+func TestProbeSaysThatTheAgentIsNotReady(t *testing.T) {
+	b := newBench(t, func(cfg *Config) {
+		cfg.StartTimeout = 300 * time.Millisecond
+		cfg.LaunchFor = func(_ context.Context, stored Session) (Launch, error) {
+			return Launch{WorkingDir: stored.ProjectRoot, Env: map[string]string{agenttest.EnvSilent: "1"}}, nil
+		}
+	})
+	_, err := b.m.Probe(t.Context(), Session{Agent: "tester", ProjectRoot: b.project})
+	if err == nil || err.Error() != "the agent was not ready within 300ms" {
+		t.Errorf("Probe of a silent agent = %v", err)
+	}
+}
+
+func TestOnlyAppliedOptionsAreSeen(t *testing.T) {
+	var seen []string
+	b := newBench(t, func(cfg *Config) {
+		cfg.OptionsSeen = func(stored Session, options []acp.ConfigOption) {
+			seen = append(seen, stored.Agent+" "+stored.Options["model"]+"="+options[0].Current)
+		}
+	})
+	b.pick("s1", map[string]string{"model": "ancient"})
+	b.ask("s1", "model")
+	b.pick("s1", map[string]string{"model": "big"})
+	b.ask("s1", "model")
+	if !slices.Equal(seen, []string{"tester big=big"}) {
+		t.Errorf("seen = %q", seen)
 	}
 }
 

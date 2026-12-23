@@ -84,6 +84,13 @@ type Session struct {
 	Options map[string]string
 }
 
+// runBy returns the session with the agent that really runs it: a session
+// without an agent of its own gets the default one.
+func (s Session) runBy(caps acp.ProviderCapabilities) Session {
+	s.Agent = caps.ID
+	return s
+}
+
 // Launch is where and how the agent of a session runs.
 type Launch struct {
 	// WorkingDir is the folder the agent works in.

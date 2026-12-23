@@ -58,6 +58,13 @@ func (m *agentOptionsMemory) put(key string, options []client.AgentOption, now t
 	m.known[key] = rememberedOptions{options: options, at: now}
 }
 
+// forget drops every answer. A changed agent may offer something else.
+func (m *agentOptionsMemory) forget() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clear(m.known)
+}
+
 func agentOptions(options []acp.ConfigOption) []client.AgentOption {
 	out := make([]client.AgentOption, 0, len(options))
 	for _, option := range options {
