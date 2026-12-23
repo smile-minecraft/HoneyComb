@@ -827,10 +827,9 @@ func (m *Model) browserPreviewBody() {
 							if m.ws.preview.Title != "" {
 								ui.Text(m.ws.preview.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 							}
-							ui.Text(strings.ToUpper(string(m.ws.preview.Kind))).Style(
-								m.metaText(), s.Padding(2, 6), s.Radius(4),
-								s.Background(m.tok("bgElevated")), s.TextColor(m.tok("accentHoney")),
-							)
+							if kind := previewKindLabel(string(m.ws.preview.Kind)); kind != "" {
+								ui.Text(kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+							}
 							if m.ws.preview.Status > 0 {
 								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 							}
@@ -848,4 +847,21 @@ func (m *Model) browserPreviewBody() {
 			})
 		})
 	})
+}
+
+// previewKindLabel formats a preview kind in normal case.
+func previewKindLabel(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "html":
+		return "HTML"
+	case "markdown":
+		return "Markdown"
+	case "text":
+		return "Text"
+	case "":
+		return ""
+	default:
+		k := strings.TrimSpace(kind)
+		return strings.ToUpper(k[:1]) + k[1:]
+	}
 }

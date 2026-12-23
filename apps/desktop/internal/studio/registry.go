@@ -167,15 +167,15 @@ func (m *Model) registryLink() *daemonlink.Link {
 func (m *Model) registryAvailable() *daemonlink.Link {
 	link := m.registryLink()
 	if link == nil {
-		m.registry.notice.Set("honeycombd is not connected yet. Start it from the Services panel, then reload.")
+		m.registry.notice.Set("Background service is not connected yet. Check Settings > General, then reload.")
 		return nil
 	}
 	return link
 }
 
-// unsupportedNotice is the message the panels show when an older honeycombd
-// does not serve the registry methods.
-const unsupportedNotice = "This honeycombd version does not serve subscriptions or the ACP registry yet. Update honeycombd to use these panels."
+// unsupportedNotice is the message the panels show when an older background
+// service does not serve the registry methods.
+const unsupportedNotice = "This background service version does not support subscriptions or the agent registry yet. Update the background service to use these panels."
 
 // unsupportedError reports whether err is the method-not-found answer of an
 // older daemon, recording the notice when it is.
@@ -422,7 +422,7 @@ func (m *Model) discoverModels() {
 func (m *Model) discoverPlan(planID string) ([]daemonlink.SubscriptionModel, error) {
 	link := m.registryLink()
 	if link == nil {
-		return nil, errors.New("honeycombd is not connected")
+		return nil, errors.New("background service is not connected")
 	}
 	ctx, cancel := linkContext()
 	defer cancel()
@@ -501,9 +501,9 @@ func (m *Model) searchAgents() {
 		}
 		m.registry.results.Set(results)
 		if len(results) == 0 {
-			m.registry.notice.Set("No ACP agent matches that search.")
+			m.registry.notice.Set("No agent matches that search.")
 		} else {
-			m.registry.notice.Set(fmt.Sprintf("%d ACP agent(s) found.", len(results)))
+			m.registry.notice.Set(fmt.Sprintf("%d agent(s) found.", len(results)))
 		}
 		return nil
 	})
@@ -522,7 +522,7 @@ func (m *Model) registerCustomAgent() {
 	id := strings.TrimSpace(m.registry.customID.Peek())
 	command := strings.TrimSpace(m.registry.customCMD.Peek())
 	if id == "" || command == "" {
-		m.registry.notice.Set("A custom ACP agent needs an identifier and a command.")
+		m.registry.notice.Set("A custom agent needs an identifier and a command.")
 		return
 	}
 	m.act(func() error {
@@ -542,7 +542,7 @@ func (m *Model) registerCustomAgent() {
 		m.registry.customID.Set("")
 		m.registry.customCMD.Set("")
 		m.registry.customArg.Set("")
-		m.registry.notice.Set("Registered the ACP agent " + agent.Title() + ".")
+		m.registry.notice.Set("Registered the agent " + agent.Title() + ".")
 		m.refreshRegistry()
 		return nil
 	})
@@ -563,7 +563,7 @@ func (m *Model) removeCustomAgent(id string) {
 			}
 			return err
 		}
-		m.registry.notice.Set("Removed the ACP agent " + id + ".")
+		m.registry.notice.Set("Removed the agent " + id + ".")
 		m.refreshRegistry()
 		return nil
 	})

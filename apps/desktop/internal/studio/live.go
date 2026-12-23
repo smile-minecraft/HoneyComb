@@ -149,7 +149,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		}
 		model.live.reason = opts.DemoReason
 		if model.live.reason == "" {
-			model.live.reason = "honeycombd is not connected"
+			model.live.reason = "Background service is not connected"
 		}
 		// The demo workspace explains one Intellect finding of its own, so a
 		// window standing in for an unreachable daemon still shows the
@@ -236,7 +236,7 @@ func (m *Model) Mode() DataMode { return m.mode }
 // window runs on the demo workspace.
 func (m *Model) ModeDetail() string {
 	if m.mode == ModeLive && m.live.link != nil {
-		return "honeycombd " + m.live.snapshot.Health.Version + " at " + m.live.link.Endpoint()
+		return "Background service " + m.live.snapshot.Health.Version + " at " + m.live.link.Endpoint()
 	}
 	return m.live.reason
 }

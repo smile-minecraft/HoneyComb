@@ -263,7 +263,6 @@ func (m *Model) conversationStreamView() {
 			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
-		ui.Show(func() bool { return m.openedImage.Get() != "" }, m.openedImageView)
 	})
 }
 
@@ -530,13 +529,6 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				ui.Text(message.Author).Style(
 					m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
 				)
-				if message.Badge != "" {
-					token := "accentBot"
-					if message.Badge == stage.BadgeApp {
-						token = "accentHoney"
-					}
-					m.conversationChip(string(message.Badge), token)
-				}
 				ui.Text(stage.FormatClock(message.Timestamp)).Style(
 					m.metaText(), s.TextColor(m.tok("textMuted")),
 				)
@@ -624,10 +616,8 @@ func stepDetailLine(detail string) string {
 
 // conversationResultCard renders one subagent result inside an open work group.
 func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
-	meta := string(result.Role)
-	if model := strings.TrimSpace(result.Model); model != "" {
-		meta += " / " + model
-	}
+	role := strings.TrimSpace(string(result.Role))
+	model := strings.TrimSpace(result.Model)
 	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
 	ui.Column().Label("Subagent result "+result.Title).Style(
 		s.Width(s.Fill), s.Padding(6, 0, 2, conversationStepIcon+conversationStepGap), s.Gap(3),
@@ -648,7 +638,12 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 			if result.Verdict != "" {
 				m.conversationChip(string(result.Verdict), conversationVerdictToken(result.Verdict))
 			}
-			ui.Text(meta).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			if role != "" {
+				ui.Text(role).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+			if model != "" {
+				ui.Text(model).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			}
 		})
 		if result.Summary != "" {
 			ui.Text(result.Summary).Style(
@@ -686,7 +681,6 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 					s.TextColor(m.tok("textPrimary"))),
 			)
-			ui.Text(fmt.Sprintf("Rev %d", entry.Revision)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		if !held {
 			ui.Text("The host no longer serves this card.").Style(

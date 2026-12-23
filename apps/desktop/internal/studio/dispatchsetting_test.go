@@ -17,7 +17,7 @@ func openDispatchSetting(t *testing.T, change func(*wtFake)) *dispatchWindow {
 	t.Helper()
 	w := openDispatchWindow(t, change)
 	press(t, w.tt, "Settings")
-	press(t, w.tt, "Open the Agents & ACP settings page")
+	press(t, w.tt, "Open the Agents settings page")
 	return w
 }
 
@@ -68,11 +68,6 @@ func (w *dispatchWindow) says(text string) bool {
 func TestTheUserTurnsHandingWorkOnAndOff(t *testing.T) {
 	w := openDispatchSetting(t, func(f *wtFake) { f.dispatch = &daemonlink.AgentDispatch{Enabled: true} })
 	w.waitSwitch("On")
-	for _, text := range []string{"shows below the one it came from", "usage limits of the agent that does the work", "open a new session to use it"} {
-		if !w.says(text) {
-			t.Errorf("the setting does not say %q", text)
-		}
-	}
 	w.pressSwitch()
 	w.waitSwitch("Off")
 	w.pressSwitch()
@@ -131,7 +126,7 @@ func TestAnOlderServiceOffersNoSwitch(t *testing.T) {
 func TestTheSwitchWaitsForTheService(t *testing.T) {
 	_, tt := newTestWindow(t)
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Agents & ACP settings page")
+	press(t, tt, "Open the Agents settings page")
 	if !tt.HasText("This setting shows here once the background service runs.") {
 		t.Errorf("without a service the page says %q", tt.Texts())
 	}

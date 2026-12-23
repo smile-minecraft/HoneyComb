@@ -245,14 +245,16 @@ func (m *Model) sortAgents(agents []daemonlink.ACPAgent) {
 }
 
 // agentRow draws one agent, what is missing, and the one thing to do about it.
-func (m *Model) agentRow(agent daemonlink.ACPAgent) {
+// allowPrimary lets only the first setup action in a view use a filled primary
+// button, keeping at most one primary button per view.
+func (m *Model) agentRow(agent daemonlink.ACPAgent, allowPrimary bool) {
 	stage := m.agentStage(agent)
 	name := agent.Title()
 	ui.Row().Label(name+" agent").Style(s.Width(s.Fill), s.Padding(8, 0), s.Gap(12), s.Align(s.Center)).Children(func() {
 		ui.Row().Style(
 			s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(cornerControl),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.Background(m.tok("bgSurface")),
 		).Children(func() {
 			m.agentLogoView(agent.ID, 20, "textPrimary")
 		})
@@ -273,13 +275,13 @@ func (m *Model) agentRow(agent daemonlink.ACPAgent) {
 			ui.Text("Setting up...").Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok("textSecondary")))
 		case stage == agentNeedsConnector:
 			setUp := func() { m.installConnector(agent.ID) }
-			if len(m.readyAgents()) == 0 {
+			if allowPrimary && len(m.readyAgents()) == 0 {
 				m.primaryButton("Set up", setUp).Label("Set up " + name)
 			} else {
 				m.textButton("Set up", never, setUp).Label("Set up " + name)
 			}
 		case stage == agentNeedsModel:
-			m.textButton("Choose a model", never, func() { m.openSettingsPage(settingsTabSubscriptions) }).Label("Choose a model for " + name)
+			m.textButton("Choose a model", never, func() { m.openSettingsPage(settingsTabModels) }).Label("Choose a model for " + name)
 		case installCommand(agent) != "":
 			m.textButton("Copy install command", never, func() { m.copyInstallCommand(agent) }).Label("Copy the install command of " + name)
 		}
@@ -313,12 +315,16 @@ func (m *Model) agentStageText(agent daemonlink.ACPAgent, stage agentStage) stri
 
 // openSettingsPage opens one page of the settings panel.
 func (m *Model) openSettingsPage(page string) {
+	target := normalizeSettingsTab(page)
 	m.act(func() error {
 		if m.shell.Onboarding().IsOpen() {
 			m.shell.Onboarding().Close()
 		}
 		m.shell.OpenSettings()
-		m.settingsTab.Set(page)
+		m.settingsTab.Set(target)
+		if target == settingsTabModels || target == settingsTabAgents || target == settingsTabIntegrations || target == settingsTabGeneral {
+			m.refreshRegistry()
+		}
 		return nil
 	})
 }

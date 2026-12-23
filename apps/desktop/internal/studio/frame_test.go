@@ -108,9 +108,12 @@ func TestStatusCardStaysReachableNextToACollapsedSidebar(t *testing.T) {
 	model, tt := sizedWindow(t, 1200, 800)
 	click(t, tt, "Toggle usage drawer")
 	tt.Key(ui.Cmd, ui.KeyB)
-	card := box(t, tt, "Usage drawer")
-	if card.X+card.W > app.RailWidth || card.H != app.UsageHandleHeight {
-		t.Errorf("status card = %+v, want it inside the rail", card)
+	if _, ok := tt.Find("Usage drawer"); ok {
+		t.Error("usage drawer stayed visible while the sidebar is collapsed")
+	}
+	settings := box(t, tt, "Settings")
+	if settings.X+settings.W > app.RailWidth {
+		t.Errorf("settings button = %+v, want it inside the rail", settings)
 	}
 	click(t, tt, "Settings")
 	if !model.Shell().SettingsOpen() {

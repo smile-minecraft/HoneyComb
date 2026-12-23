@@ -633,7 +633,6 @@ func (m *Model) openMessageImage(sessionID, imageID string) {
 		Height:    h,
 		Bytes:     len(state.Data),
 		Bitmap:    big,
-		Source:    lightboxSourceConversation,
 		FocusBack: true,
 	})
 }
@@ -816,14 +815,4 @@ func (m *Model) messageImagesView(message stage.BotMessage) {
 			}
 		}
 	})
-}
-
-// openedImageView shows the image opened from the conversation (message
-// attachment, composer thumbnail, or conversation Markdown) over the stage.
-func (m *Model) openedImageView() {
-	lb := m.activeLightbox()
-	if lb == nil || lb.Source != lightboxSourceConversation {
-		return
-	}
-	m.imageLightboxView()
 }

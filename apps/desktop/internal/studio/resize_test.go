@@ -35,7 +35,8 @@ func TestSidebarDividerDragClampResetAndStatusCardSync(t *testing.T) {
 	tt.Drag(start, ui.Point{X: start.X + 72, Y: start.Y})
 	tt.Frame()
 	assertApprox(t, "widened sidebar width", box(t, tt, "Sidebar").W, 320)
-	assertApprox(t, "widened status card width", box(t, tt, "Usage drawer").W, app.RailWidth+320)
+	assertApprox(t, "widened status card left edge", box(t, tt, "Usage drawer").X, app.RailWidth)
+	assertApprox(t, "widened status card width", box(t, tt, "Usage drawer").W, 320)
 	assertApprox(t, "stage width after widening sidebar", box(t, tt, "Stage").W, 1440-app.RailWidth-320-app.DeckDefaultWidth)
 
 	// Drag left far past minimum -> clamps to SidebarMinWidth (180).
@@ -44,7 +45,7 @@ func TestSidebarDividerDragClampResetAndStatusCardSync(t *testing.T) {
 	tt.Drag(start, ui.Point{X: start.X - 300, Y: start.Y})
 	tt.Frame()
 	assertApprox(t, "clamped min sidebar width", box(t, tt, "Sidebar").W, app.SidebarMinWidth)
-	assertApprox(t, "clamped min status card width", box(t, tt, "Usage drawer").W, app.RailWidth+app.SidebarMinWidth)
+	assertApprox(t, "clamped min status card width", box(t, tt, "Usage drawer").W, app.SidebarMinWidth)
 
 	// Drag right far past maximum -> clamps to SidebarMaxWidth (420).
 	handle = box(t, tt, "Resize sidebar")
@@ -52,14 +53,14 @@ func TestSidebarDividerDragClampResetAndStatusCardSync(t *testing.T) {
 	tt.Drag(start, ui.Point{X: start.X + 400, Y: start.Y})
 	tt.Frame()
 	assertApprox(t, "clamped max sidebar width", box(t, tt, "Sidebar").W, app.SidebarMaxWidth)
-	assertApprox(t, "clamped max status card width", box(t, tt, "Usage drawer").W, app.RailWidth+app.SidebarMaxWidth)
+	assertApprox(t, "clamped max status card width", box(t, tt, "Usage drawer").W, app.SidebarMaxWidth)
 
 	// Double-click resets sidebar back to default 248 px.
 	handle = box(t, tt, "Resize sidebar")
 	tt.ClickCount(handle.Center(), 2)
 	tt.Frame()
 	assertApprox(t, "reset sidebar width", box(t, tt, "Sidebar").W, app.SidebarDefaultWidth)
-	assertApprox(t, "reset status card width", box(t, tt, "Usage drawer").W, app.RailWidth+app.SidebarDefaultWidth)
+	assertApprox(t, "reset status card width", box(t, tt, "Usage drawer").W, app.SidebarDefaultWidth)
 
 	// Collapsing the sidebar hides its resize handle.
 	tt.Key(ui.Cmd, ui.KeyB)

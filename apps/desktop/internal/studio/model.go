@@ -189,6 +189,11 @@ type Model struct {
 	stageCanvasFocus func()
 	// settingsTab names the open page of the settings panel.
 	settingsTab *ui.Signal[string]
+	// themesExpanded, modelsExpanded and notificationsExpanded control whether
+	// long lists show every item or only the initial summary.
+	themesExpanded        *ui.Signal[bool]
+	modelsExpanded        *ui.Signal[bool]
+	notificationsExpanded *ui.Signal[bool]
 	// registry holds the editing state of the subscription, model and agent
 	// panels the settings window and the setup wizard both draw.
 	registry registryState
@@ -248,20 +253,23 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		composerDraft:   ui.NewSignal(""),
 		composerFocus:   ui.NewSignal(false),
 
-		composerImagesRev: ui.NewSignal(uint64(0)),
-		composerNotice:    ui.NewSignal(""),
-		composerDrop:      ui.NewSignal(false),
-		openedImage:       ui.NewSignal(""),
-		themeImport:       ui.NewSignal(""),
-		settingsTab:       ui.NewSignal(settingsTabAppearance),
-		registry:          newRegistryState(),
-		options:           newOptionPicker(),
-		accounts:          newAccountsState(),
-		fonts:             newTypographyState(),
-		daemon:            newDaemonState(),
-		wizardOpen:        ui.NewSignal(false),
-		inspectorWorkID:   ui.NewSignal(""),
-		spotWidgetID:      ui.NewSignal(""),
+		composerImagesRev:     ui.NewSignal(uint64(0)),
+		composerNotice:        ui.NewSignal(""),
+		composerDrop:          ui.NewSignal(false),
+		openedImage:           ui.NewSignal(""),
+		themeImport:           ui.NewSignal(""),
+		settingsTab:           ui.NewSignal(settingsTabGeneral),
+		themesExpanded:        ui.NewSignal(false),
+		modelsExpanded:        ui.NewSignal(false),
+		notificationsExpanded: ui.NewSignal(false),
+		registry:              newRegistryState(),
+		options:               newOptionPicker(),
+		accounts:              newAccountsState(),
+		fonts:                 newTypographyState(),
+		daemon:                newDaemonState(),
+		wizardOpen:            ui.NewSignal(false),
+		inspectorWorkID:       ui.NewSignal(""),
+		spotWidgetID:          ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},
 	}

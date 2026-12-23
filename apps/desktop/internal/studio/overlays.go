@@ -204,14 +204,32 @@ func (m *Model) notificationsView() {
 					})
 				}).Label("Close notifications")
 			})
-			ui.ScrollView().Style(s.MinHeight(0)).Children(func() {
+			ui.ScrollView().Label("Notifications list").Style(s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					items := m.read().Notifications().Items()
 					if len(items) == 0 {
 						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10, 14), s.TextColor(m.tok("textMuted")))
+						return
 					}
+					expanded := m.notificationsExpanded.Get()
+					shown := 0
 					for _, item := range slices.Backward(items) {
+						if !expanded && shown >= listPreviewLimit {
+							break
+						}
 						m.notificationRow(item)
+						shown++
+					}
+					if len(items) > listPreviewLimit {
+						label := fmt.Sprintf("Show more (%d)", len(items)-shown)
+						if expanded {
+							label = "Show less"
+						}
+						ui.Row().Style(s.Padding(6, 14, 8, 14)).Children(func() {
+							m.textButton(label, never, func() {
+								m.notificationsExpanded.Set(!expanded)
+							}).Label(showMoreButtonLabel("notifications", expanded))
+						})
 					}
 				})
 			})
@@ -266,17 +284,20 @@ func sinceWhen(at, now time.Time) string {
 
 func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			stateColor := "textMuted"
 			if plugin.Enabled() {
 				stateColor = "statusSuccess"
 			}
-			ui.Text(strings.ToUpper(plugin.State)).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(stateColor)))
+			ui.Text(pluginStateLabel(plugin.State)).Style(m.metaText(), s.TextColor(m.tok(stateColor)))
 		})
-		summary := fmt.Sprintf("%s runtime  ·  %d channels  ·  %d surfaces  ·  %d commands",
-			plugin.Runtime, len(plugin.Contributes.Channels), len(plugin.Contributes.Surfaces), len(plugin.Contributes.Commands))
-		ui.Text(summary).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Text(plugin.Runtime+" runtime").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d channels", len(plugin.Contributes.Channels))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d surfaces", len(plugin.Contributes.Surfaces))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d commands", len(plugin.Contributes.Commands))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		})
 		if plugin.Reason != "" {
 			ui.Text(plugin.Reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		}
@@ -284,7 +305,7 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 				for _, sf := range plugin.Contributes.Surfaces {
 					surfaceID := sf.ID
-					m.textButton("Open "+sf.Title, func() bool { return false }, func() {
+					m.textButton("Open "+sf.Title, never, func() {
 						m.act(func() error {
 							if _, err := m.shell.Deck().OpenSurface(surfaceID); err != nil {
 								return err
@@ -302,22 +323,25 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 func (m *Model) localPluginRow(plugin app.PluginView) {
 	id := plugin.ID
 	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-			state := "DISABLED"
+			state := "Disabled"
 			color := "textMuted"
 			if plugin.Enabled {
-				state = "ENABLED"
+				state = "Enabled"
 				color = "statusSuccess"
 			}
-			ui.Text(state).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok(color)))
+			ui.Text(state).Style(m.metaText(), s.TextColor(m.tok(color)))
 		})
 		if plugin.Description != "" {
 			ui.Text(plugin.Description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
-		summary := fmt.Sprintf("%s  ·  %d channels  ·  %d surfaces  ·  %d commands",
-			plugin.Runtime, plugin.Channels, plugin.Surfaces, plugin.Commands)
-		ui.Text(summary).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
+			ui.Text(plugin.Runtime).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d channels", plugin.Channels)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d surfaces", plugin.Surfaces)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(fmt.Sprintf("%d commands", plugin.Commands)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		})
 		ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 			label := "Enable"
 			if plugin.Enabled {
@@ -329,7 +353,7 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 				})
 			})
 			if plugin.Permissions.RequiresTrust && !plugin.Trusted {
-				m.textButton("Trust", func() bool { return false }, func() {
+				m.textButton("Trust", never, func() {
 					m.act(func() error {
 						return m.shell.Settings().TrustPlugin(id)
 					})
@@ -337,6 +361,15 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 			}
 		})
 	})
+}
+
+// pluginStateLabel formats a daemon plugin state in normal sentence case.
+func pluginStateLabel(state string) string {
+	s := strings.TrimSpace(strings.ToLower(state))
+	if s == "" {
+		return "Unknown"
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // themeKindLabel says what kind of theme an option is.

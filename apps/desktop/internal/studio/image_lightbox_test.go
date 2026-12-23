@@ -27,7 +27,6 @@ func TestImageLightboxZoomSwitchAndDismiss(t *testing.T) {
 		Height: 60,
 		Bytes:  2048,
 		Bitmap: bmp,
-		Source: lightboxSourceDeck,
 	})
 	tt.Frame()
 
@@ -74,7 +73,6 @@ func TestImageLightboxZoomSwitchAndDismiss(t *testing.T) {
 		Height: 32,
 		Bytes:  128,
 		SVG:    svg,
-		Source: lightboxSourceDeck,
 	})
 	tt.Frame()
 	if !tt.HasText("mark.svg") || !tt.HasText("32 x 32") {

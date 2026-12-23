@@ -251,7 +251,7 @@ func (t *terminalSession) start() {
 	}
 	m := t.m
 	if m.mode != ModeLive || m.live.link == nil {
-		t.setStatus(termUnavailable, "The native terminal runs shells through honeycombd. Start honeycombd and reopen Studio to get a live shell.")
+		t.setStatus(termUnavailable, "The native terminal runs shells through the background service. Start the background service and reopen Studio to get a live shell.")
 		return
 	}
 	link := m.live.link
@@ -272,7 +272,7 @@ func (t *terminalSession) start() {
 	if session, ok := m.selectedSession(); ok && t.termKey == "session:"+session.ID && sessionID == "" {
 		sessionID = session.ID
 	}
-	t.setStatus(termConnecting, "Opening a shell through honeycombd")
+	t.setStatus(termConnecting, "Opening a shell through the background service")
 	gen, size := t.beginStart(), t.size
 	start := daemonlink.PTYStart{Cols: uint16(size.cols), Rows: uint16(size.rows)}
 	if sessionID != "" {
@@ -392,10 +392,10 @@ func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 	}
 	m := t.m
 	if m.mode != ModeLive || m.live.link == nil {
-		t.setStatus(termUnavailable, "The sign-in runs through honeycombd. Start honeycombd and reopen Studio to sign an account in.")
+		t.setStatus(termUnavailable, "The sign-in runs through the background service. Start the background service and reopen Studio to sign an account in.")
 		return
 	}
-	t.setStatus(termConnecting, "Opening the sign-in through honeycombd")
+	t.setStatus(termConnecting, "Opening the sign-in through the background service")
 	link := m.live.link
 	gen, size := t.beginStart(), t.size
 	// A sign-in that starts again shows its own output, not the one of the

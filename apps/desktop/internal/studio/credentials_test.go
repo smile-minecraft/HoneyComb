@@ -12,36 +12,34 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
 )
 
-// TestCredentialNoticeTellsWhatIsWrong opens both pages that take credentials
-// for every way the daemon may keep them.
+// TestCredentialNoticeTellsWhatIsWrong opens the Models & Keys page for every
+// way the daemon may keep credentials.
 func TestCredentialNoticeTellsWhatIsWrong(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
-	for _, page := range []string{"Subscriptions", "API Keys"} {
-		press(t, tt, "Open the "+page+" settings page")
-		for _, tc := range []struct {
-			name   string
-			status daemonlink.CredentialsStatus
-			want   string
-		}{
-			{"healthy", daemonlink.CredentialsStatus{State: "ready"}, ""},
-			{"unknown to an older daemon", daemonlink.CredentialsStatus{}, ""},
-			{"damaged", daemonlink.CredentialsStatus{State: daemonlink.CredentialsCorrupt, NeedsReentry: true}, "is damaged"},
-			{"locked", daemonlink.CredentialsStatus{State: "key_missing", NeedsReentry: true}, "Unlock the keychain"},
-			{"locked without a keychain", daemonlink.CredentialsStatus{State: "key_missing", NeedsReentry: true, Fallback: true}, "Unlock the keychain"},
-			{"key in a file", daemonlink.CredentialsStatus{State: "ready", Fallback: true}, "no keychain"},
-		} {
-			model.registry.credentials.Set(tc.status)
-			tt.Frame()
-			shown := ""
-			for _, text := range tt.Texts() {
-				if strings.Contains(text, "saved keys") {
-					shown = text
-				}
+	press(t, tt, "Open the Models & Keys settings page")
+	for _, tc := range []struct {
+		name   string
+		status daemonlink.CredentialsStatus
+		want   string
+	}{
+		{"healthy", daemonlink.CredentialsStatus{State: "ready"}, ""},
+		{"unknown to an older daemon", daemonlink.CredentialsStatus{}, ""},
+		{"damaged", daemonlink.CredentialsStatus{State: daemonlink.CredentialsCorrupt, NeedsReentry: true}, "is damaged"},
+		{"locked", daemonlink.CredentialsStatus{State: "key_missing", NeedsReentry: true}, "Unlock the keychain"},
+		{"locked without a keychain", daemonlink.CredentialsStatus{State: "key_missing", NeedsReentry: true, Fallback: true}, "Unlock the keychain"},
+		{"key in a file", daemonlink.CredentialsStatus{State: "ready", Fallback: true}, "no keychain"},
+	} {
+		model.registry.credentials.Set(tc.status)
+		tt.Frame()
+		shown := ""
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, "saved keys") {
+				shown = text
 			}
-			if (tc.want == "") != (shown == "") || !strings.Contains(shown, tc.want) {
-				t.Errorf("%s, %s: the page says %q, want %q", page, tc.name, shown, tc.want)
-			}
+		}
+		if (tc.want == "") != (shown == "") || !strings.Contains(shown, tc.want) {
+			t.Errorf("%s: the page says %q, want %q", tc.name, shown, tc.want)
 		}
 	}
 }
@@ -70,7 +68,8 @@ func TestADamagedKeyIsEnteredAgain(t *testing.T) {
 	model.live.link = dialDaemon(t, daemontest.StartIn(t, daemontest.Binary(t), first.DataDir, first.Socket))
 	model.refreshRegistry()
 	press(t, tt, "Settings")
-	press(t, tt, "Open the API Keys settings page")
+	press(t, tt, "Open the Models & Keys settings page")
+	reveal(t, tt, "Settings body", "API key kept-plan")
 	if !tt.HasText("The saved key can not be read") || !containsRenderedText(tt.Texts(), "is damaged") {
 		t.Fatalf("the page does not tell that the key is lost: status %+v, plans %+v", model.registry.credentials.Peek(), model.registry.plans.Peek())
 	}

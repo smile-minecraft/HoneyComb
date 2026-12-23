@@ -12,27 +12,66 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
-// The pages of the settings panel, in the order its tab row shows them.
+// The five pages of the settings view, in the order the left navigation shows
+// them. Legacy page IDs remain as constants and map through normalizeSettingsTab.
 const (
-	settingsTabAppearance    = "appearance"
+	settingsTabGeneral      = "general"
+	settingsTabAppearance   = "appearance"
+	settingsTabAgents       = "agents"
+	settingsTabModels       = "models"
+	settingsTabIntegrations = "integrations"
+
+	// Legacy tab IDs kept for backward-compatible internal callers.
 	settingsTabFonts         = "fonts"
 	settingsTabSubscriptions = "subscriptions"
 	settingsTabAPIKeys       = "api-keys"
-	settingsTabAgents        = "agents"
 	settingsTabBackground    = "background"
 )
 
-// settingsPages names the settings panel pages for its tab row.
+// listPreviewLimit is the number of rows shown before offering "Show more".
+const listPreviewLimit = 8
+
+// settingsPages names the five settings categories shown in the left rail of
+// the centered settings view.
 var settingsPages = []struct {
 	ID    string
 	Label string
 }{
-	{ID: settingsTabAppearance, Label: "Appearance & Zoom"},
-	{ID: settingsTabFonts, Label: "Fonts"},
-	{ID: settingsTabSubscriptions, Label: "Subscriptions"},
-	{ID: settingsTabAPIKeys, Label: "API Keys"},
-	{ID: settingsTabAgents, Label: "Agents & ACP"},
-	{ID: settingsTabBackground, Label: "Background & Plugins"},
+	{ID: settingsTabGeneral, Label: "General"},
+	{ID: settingsTabAppearance, Label: "Appearance"},
+	{ID: settingsTabAgents, Label: "Agents"},
+	{ID: settingsTabModels, Label: "Models & Keys"},
+	{ID: settingsTabIntegrations, Label: "Integrations"},
+}
+
+// normalizeSettingsTab maps legacy settings page IDs onto the five current
+// categories so callers using older constants still land on the right page.
+func normalizeSettingsTab(id string) string {
+	switch id {
+	case settingsTabGeneral, settingsTabBackground:
+		return settingsTabGeneral
+	case settingsTabAppearance, settingsTabFonts:
+		return settingsTabAppearance
+	case settingsTabAgents:
+		return settingsTabAgents
+	case settingsTabModels, settingsTabSubscriptions, settingsTabAPIKeys:
+		return settingsTabModels
+	case settingsTabIntegrations:
+		return settingsTabIntegrations
+	default:
+		return settingsTabGeneral
+	}
+}
+
+// settingsPageTitle returns the display label for a normalized settings tab ID.
+func settingsPageTitle(id string) string {
+	norm := normalizeSettingsTab(id)
+	for _, page := range settingsPages {
+		if page.ID == norm {
+			return page.Label
+		}
+	}
+	return "General"
 }
 
 // typographyState holds the custom family fields of the three text roles, so a
@@ -52,77 +91,132 @@ func newTypographyState() typographyState {
 	}
 }
 
-// settingsInset is the left edge every line of the settings panel shares.
-const settingsInset = 16
+// settingsInset is the horizontal padding every settings content section shares.
+const settingsInset = 24
 
-// settingsView draws the settings panel the gear opens: the tab row, the
-// open page, and the plugin and data source rows the background page shows.
+// settingsNavWidth is the fixed width of the left navigation column.
+const settingsNavWidth = 196
+
+// settingsView draws the centered two-column settings overlay with a dimmed
+// backdrop that closes on click or Escape.
 func (m *Model) settingsView() {
 	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
-		m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
-			s.Position(s.Absolute), s.Left(8), s.Bottom(app.UsageHandleHeight+8), s.Width(600), s.Height(592), s.MaxHeight(s.Percent(88)),
-			s.Padding(14, 0), s.Gap(10), s.Radius(cornerPanel),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
-		).Children(func() {
-			ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center), s.Padding(0, settingsInset)).Children(func() {
-				ui.Text("Settings").Style(m.titleText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-				m.textButton("Close", func() bool { return false }, func() {
-					m.act(func() error {
-						m.shell.CloseSettings()
-						return nil
-					})
-				}).Label("Close settings")
+		closeSettings := func() {
+			m.act(func() error {
+				m.shell.CloseSettings()
+				return nil
 			})
-			m.settingsTabRow()
-			ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Gap(12), s.Padding(4, settingsInset)).Children(func() {
-					m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
-					m.settingsPage(settingsTabFonts, m.settingsFontsPage)
-					m.settingsPage(settingsTabSubscriptions, m.settingsSubscriptionsPage)
-					m.settingsPage(settingsTabAPIKeys, m.settingsAPIKeysPage)
-					m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
-					m.settingsPage(settingsTabBackground, m.settingsBackgroundPage)
+		}
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Align(s.Center), s.Justify(s.Center),
+		).Children(func() {
+			asButton(ui.Box()).TabStop(false).FocusRing(false).Label("Close settings backdrop").Style(
+				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+				s.Background(func() s.Color { return m.pal.Get().Canvas.Alpha(0.55) }),
+			).OnClick(closeSettings)
+			m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
+				s.Width(920), s.MaxWidth(s.Percent(92)), s.Height(680), s.MaxHeight(s.Percent(88)),
+				s.Overflow(s.Clip), s.Radius(cornerPanel),
+				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+				s.Shadow(s.BoxShadow{Y: 14, Blur: 38, Color: s.RGBA(0, 0, 0, 0.4)}),
+			).Children(func() {
+				ui.Row().Style(fillBox).Children(func() {
+					m.settingsNavColumn()
+					m.settingsContentColumn(closeSettings)
 				})
 			})
-			ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
-				m.metaText(), s.SingleLine(false), s.Padding(0, settingsInset), s.TextColor(m.tok("signalRed")),
-			)
 		})
 	})
 }
 
-// settingsTabRow draws the page tabs, wrapping the row across the panel width.
-func (m *Model) settingsTabRow() {
-	tabRow().Label("Settings tabs").Style(
-		s.Gap(16), s.NoShrink(true), s.Wrap(true), s.Padding(0, settingsInset),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+// settingsNavColumn draws the fixed-width left category list.
+func (m *Model) settingsNavColumn() {
+	ui.Column().Label("Settings navigation").Style(
+		s.Width(settingsNavWidth), s.NoShrink(true), s.Height(s.Fill),
+		s.Padding(16, 10), s.Gap(8),
+		s.Background(m.tok("bgSidebar")),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		for _, page := range settingsPages {
-			id, label := page.ID, page.Label
-			m.tab(label, func() bool { return m.settingsTab.Get() == id }, func() {
-				m.settingsTab.Set(id)
-				if id == settingsTabSubscriptions || id == settingsTabAPIKeys || id == settingsTabAgents || id == settingsTabBackground {
-					m.refreshRegistry()
-				}
-			}).Label("Open the " + label + " settings page")
-		}
+		ui.Text("Settings").Style(
+			m.titleText(), s.Padding(2, 10, 6, 10), s.TextColor(m.tok("textPrimary")),
+		)
+		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(2)).Children(func() {
+			for _, page := range settingsPages {
+				id, label := page.ID, page.Label
+				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
+				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
+					s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(cornerControl),
+					s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Background(func() s.Color {
+						if active() {
+							return m.pal.Get().Active
+						}
+						return s.Transparent
+					}),
+				).OnClick(func() {
+					m.settingsTab.Set(id)
+					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations || id == settingsTabGeneral {
+						m.refreshRegistry()
+					}
+				})
+				m.hoverFill(row, cornerControl)
+				row.Children(func() {
+					ui.Text(label).Style(
+						m.uiText(13, s.FontWeight(s.Regular), s.SingleLine(true)),
+						s.TextColor(func() s.Color {
+							if active() {
+								return m.pal.Get().Text
+							}
+							return m.pal.Get().TextSecondary
+						}),
+					)
+				})
+			}
+		})
 	})
 }
 
-// settingsPage draws one settings page while its tab is the open one.
+// settingsContentColumn draws the right-hand shared content container.
+func (m *Model) settingsContentColumn(closeSettings func()) {
+	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		ui.Row().Style(
+			s.Height(52), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, settingsInset), s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			ui.Text(func() string {
+				return settingsPageTitle(m.settingsTab.Get())
+			}).Style(m.titleText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			m.textButton("Close", never, closeSettings).Label("Close settings")
+		})
+		ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Gap(16), s.Padding(16, settingsInset, 24, settingsInset)).Children(func() {
+				m.settingsPage(settingsTabGeneral, m.settingsGeneralPage)
+				m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
+				m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
+				m.settingsPage(settingsTabModels, m.settingsModelsPage)
+				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
+			})
+		})
+		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
+			m.metaText(), s.SingleLine(false), s.Padding(6, settingsInset, 10, settingsInset), s.TextColor(m.tok("signalRed")),
+		)
+	})
+}
+
+// settingsPage draws one settings page while its category is open.
 func (m *Model) settingsPage(id string, build func()) {
-	ui.Show(func() bool { return m.settingsTab.Get() == id }, func() {
-		ui.Column().Label("Settings page " + id).Style(s.Gap(10)).Children(build)
+	ui.Show(func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }, func() {
+		ui.Column().Label("Settings page " + id).Style(s.Gap(12)).Children(build)
 	})
 }
 
 // settingsHeading draws one section heading of a settings page.
 func (m *Model) settingsHeading(title string) {
-	ui.Text(title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+	ui.Text(title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
 }
 
-// settingsHint draws a short explanation under a control.
+// settingsHint draws a short status or empty-state line in a settings section.
 func (m *Model) settingsHint(text string) {
 	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 }
@@ -140,8 +234,40 @@ func (m *Model) settingsNotice() {
 	)
 }
 
-// settingsAppearancePage holds the interface zoom, the colour theme, the accent
-// lock and the VS Code theme import.
+// settingsGeneralPage holds the background service status, menu bar running
+// toggle, updates and data directory.
+func (m *Model) settingsGeneralPage() {
+	m.settingsHeading("Background service")
+	m.settingsCard("Service", func() {
+		ui.Dynamic(func() {
+			m.read()
+			m.serviceRow("")
+			if dir := strings.TrimSpace(m.DataDir()); dir != "" {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("Data directory").Style(m.uiText(12, s.FontWeight(s.Medium)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+					ui.Text(dir).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
+				})
+			}
+		})
+	})
+	m.settingsHeading("Menu bar")
+	m.settingsCard("Menu bar presence", func() {
+		ui.Row().Tooltip("When enabled, closing the window hides it to the menu bar instead of quitting.").Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+			on := func() bool { return m.read().Settings().BackgroundRun() }
+			asSwitch(m.textButton("Background run", on, func() {
+				m.act(func() error {
+					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
+					return err
+				})
+			}), on).Label("Toggle background running")
+		})
+	})
+	m.updatesSection()
+}
+
+// settingsAppearancePage holds colour theme, VS Code theme import, accent lock,
+// interface zoom and typography.
 func (m *Model) settingsAppearancePage() {
 	importTheme := func() {
 		m.act(func() error {
@@ -153,40 +279,33 @@ func (m *Model) settingsAppearancePage() {
 			return err
 		})
 	}
-	m.settingsHeading("Interface zoom")
-	m.settingsCard("Zoom controls", func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
-			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
-				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
-				s.TextColor(m.tok("textPrimary")),
-			)
-			m.textButton("Zoom in", func() bool { return false }, func() { m.adjustZoom(1) }).Label("Zoom in")
-			m.textButton("Reset", func() bool { return false }, func() {
-				m.act(func() error {
-					_, err := m.shell.ZoomReset()
-					return err
-				})
-			}).Label("Reset the interface zoom")
-		})
-		m.settingsHint("Cmd +, Cmd -, Cmd 0 zoom the whole window: panes, buttons, icons and text together.")
-		ui.Show(func() bool { return m.read().ZoomHeld() }, func() {
-			m.settingsHint("This window has no room for more. Make it larger to zoom further.")
-		})
-	})
 	m.settingsHeading("Colour theme")
 	ui.Dynamic(func() {
+		themes := m.read().Settings().Themes()
+		expanded := m.themesExpanded.Get()
+		visible := visibleThemeOptions(themes, expanded)
 		ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Colour themes").Children(func() {
-			for _, option := range m.read().Settings().Themes() {
+			for _, option := range visible {
 				m.themeRow(option)
 			}
 		})
+		if len(themes) > listPreviewLimit {
+			label := fmt.Sprintf("Show more (%d)", len(themes)-len(visible))
+			if expanded {
+				label = "Show less"
+			}
+			ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
+				m.textButton(label, never, func() {
+					m.themesExpanded.Set(!expanded)
+				}).Label(showMoreButtonLabel("themes", expanded))
+			})
+		}
 	})
-	m.settingsHeading("Import VS Code theme (JSON / JSONC)")
+	m.settingsHeading("Import VS Code theme")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.themeImport).Placeholder("Path to *-color-theme.json or .jsonc").
 			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButton("Import", func() bool { return false }, importTheme).Label("Import theme")
+		m.textButton("Import theme", never, importTheme).Label("Import theme")
 	})
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -200,6 +319,64 @@ func (m *Model) settingsAppearancePage() {
 			}), on)
 		})
 	})
+	m.settingsHeading("Interface zoom")
+	m.settingsCard("Zoom controls", func() {
+		ui.Row().Tooltip("Shortcuts: Cmd +, Cmd -, Cmd 0").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.textButton("Zoom out", never, func() { m.adjustZoom(-1) }).Label("Zoom out")
+			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
+				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
+				s.TextColor(m.tok("textPrimary")),
+			)
+			m.textButton("Zoom in", never, func() { m.adjustZoom(1) }).Label("Zoom in")
+			m.textButton("Reset", never, func() {
+				m.act(func() error {
+					_, err := m.shell.ZoomReset()
+					return err
+				})
+			}).Label("Reset the interface zoom")
+		})
+		ui.Show(func() bool { return m.read().ZoomHeld() }, func() {
+			m.settingsHint("This window has no room for more. Make it larger to zoom further.")
+		})
+	})
+	m.settingsHeading("Typography")
+	m.fontRoleCard("Interface text", app.FontRoleUI, m.fonts.ui, func() int { return m.appearance().UIFontSize }, func() string { return m.appearance().UIFontFamily })
+	m.fontRoleCard("Code and diff", app.FontRoleCode, m.fonts.code, func() int { return m.appearance().CodeFontSize }, func() string { return m.appearance().CodeFontFamily })
+	m.fontRoleCard("Terminal", app.FontRoleTerminal, m.fonts.term, func() int { return m.appearance().TerminalFontSize }, func() string { return m.appearance().TerminalFontFamily })
+}
+
+// visibleThemeOptions returns the themes to render: all when expanded, or the
+// first listPreviewLimit items (always keeping the active theme visible).
+func visibleThemeOptions(themes []app.ThemeOption, expanded bool) []app.ThemeOption {
+	if expanded || len(themes) <= listPreviewLimit {
+		return themes
+	}
+	visible := make([]app.ThemeOption, 0, listPreviewLimit)
+	activeIncluded := false
+	for i := 0; i < listPreviewLimit; i++ {
+		if themes[i].Active {
+			activeIncluded = true
+		}
+		visible = append(visible, themes[i])
+	}
+	if !activeIncluded {
+		for _, option := range themes[listPreviewLimit:] {
+			if option.Active {
+				visible[listPreviewLimit-1] = option
+				break
+			}
+		}
+	}
+	return visible
+}
+
+// showMoreButtonLabel gives each "Show more" / "Show less" button a stable
+// accessibility label scoped to its list.
+func showMoreButtonLabel(list string, expanded bool) string {
+	if expanded {
+		return "Show less " + list
+	}
+	return "Show more " + list
 }
 
 // adjustZoom steps the interface zoom one notch in or out.
@@ -280,16 +457,6 @@ func clampFontSize(size, low, high int) int {
 	return size
 }
 
-// settingsFontsPage holds the three text roles: the interface, the code editor
-// and the terminal.
-func (m *Model) settingsFontsPage() {
-	m.settingsHeading("Typography")
-	m.settingsHint("Each role has its own family and size. Changes apply at once to the window, the code editor and the terminal.")
-	m.fontRoleCard("Interface text", app.FontRoleUI, m.fonts.ui, func() int { return m.appearance().UIFontSize }, func() string { return m.appearance().UIFontFamily })
-	m.fontRoleCard("Code and diff", app.FontRoleCode, m.fonts.code, func() int { return m.appearance().CodeFontSize }, func() string { return m.appearance().CodeFontFamily })
-	m.fontRoleCard("Terminal", app.FontRoleTerminal, m.fonts.term, func() int { return m.appearance().TerminalFontSize }, func() string { return m.appearance().TerminalFontFamily })
-}
-
 // fontRoleCard draws one text role: its size stepper, the preset families and
 // a field for any other installed family.
 func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size func() int, current func() string) {
@@ -299,16 +466,16 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(func() string {
 					if fontMissing(installedFamilies(), current()) {
-						return current() + " is not installed, so the system font is used"
+						return current() + " is not installed, using system font"
 					}
 					return current()
 				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
-			m.textButton("Smaller", func() bool { return false }, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
+			m.textButton("Smaller", never, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
 			ui.Text(func() string { return fmt.Sprintf("%d pt", size()) }).Style(
 				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),
 			)
-			m.textButton("Larger", func() bool { return false }, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
+			m.textButton("Larger", never, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
 		})
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, option := range m.shell.Settings().FontPresets() {
@@ -325,23 +492,44 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 			ui.TextInput(field).Placeholder("Custom family name").
 				OnSubmit(func() { m.setFontFamily(role, field.Peek()) }).
 				Label("Custom "+title+" family").Style(s.Grow(1), s.MinWidth(0))
-			m.textButton("Apply", func() bool { return false }, func() {
+			m.textButton("Apply", never, func() {
 				m.setFontFamily(role, field.Peek())
 			}).Label("Apply the custom " + title + " family")
 		})
 	})
 }
 
-// settingsSubscriptionsPage holds the subscription import form, the stored
-// plans and the WorkBee model selection.
-func (m *Model) settingsSubscriptionsPage() {
+// settingsModelsPage holds WorkBee model selection (once), subscriptions and
+// API keys.
+func (m *Model) settingsModelsPage() {
 	ui.Dynamic(func() {
 		if m.registry.unsupported.Get() {
 			m.settingsHint(unsupportedNotice)
 		}
 	})
 	m.credentialNotice()
-	m.settingsHeading("Import a subscription")
+	m.settingsNotice()
+	m.settingsHeading("WorkBee model")
+	m.settingsCard("WorkBee model selector", func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(func() string {
+				if current := m.registry.workbee.Get(); current != "" {
+					return "WorkBee runs " + current
+				}
+				return "No model selected yet"
+			}).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			m.textButton("Discover models", never, func() {
+				m.act(func() error {
+					m.discoverModels()
+					return nil
+				})
+			}).Label("Discover the models of every plan")
+		})
+		ui.Dynamic(func() {
+			m.modelsSection()
+		})
+	})
+	m.settingsHeading("Subscriptions")
 	m.settingsCard("Subscription form", func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range subscriptionVendors {
@@ -355,7 +543,7 @@ func (m *Model) settingsSubscriptionsPage() {
 			if subscriptionVendorByID(m.registry.subVendor.Get()).Kind != "openkodo" {
 				return
 			}
-			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			ui.Row().Tooltip("Pick the wire protocol your OpenKodo deployment serves (openai-responses recommended).").Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, option := range openKodoProtocols {
 					protocol := option
 					m.textButton(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
@@ -363,40 +551,34 @@ func (m *Model) settingsSubscriptionsPage() {
 					}).Label("Use the " + protocol + " protocol for OpenKodo")
 				}
 			})
-			m.settingsHint("OpenKodo speaks openai-responses (recommended), openai and anthropic. Pick the protocol your deployment serves.")
 		})
-		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (blank uses the vendor default)").
+		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (optional)").
 			Label("Subscription base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.subToken).Placeholder("Token").
 			Password(true).Label("Subscription token").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Save subscription", func() bool { return false }, func() {
+			m.textButton("Save subscription", never, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
 				})
 			}).Label("Save the subscription")
-			m.textButton("Discover models", func() bool { return false }, func() {
-				m.act(func() error {
-					m.discoverModels()
-					return nil
-				})
-			}).Label("Discover the models of every plan")
 		})
-		m.settingsHint("A subscription is a coding plan you pay for: OpenCode Go, Command Code, OpenKodo or Copilot. Pick the plan, paste the token it issued, and leave the base URL blank to use its own endpoint.")
-		m.authPolicyLegend()
+		ui.Dynamic(func() {
+			m.plansSection(m.subscriptionPlans(), "Subscription")
+		})
 	})
-	m.settingsHeading("Paste a subscription document")
+	m.settingsHeading("Subscription document")
 	m.settingsCard("Subscription document", func() {
-		ui.TextInput(m.registry.document).Placeholder("Paste a subscription JSON").
-			OnSubmit(func() {
-				m.act(func() error {
-					m.importSubscription()
-					return nil
-				})
-			}).Label("Subscription document").Style(s.MinWidth(0))
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.textButton("Import document", func() bool { return false }, func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.TextInput(m.registry.document).Placeholder("Paste a subscription JSON").
+				OnSubmit(func() {
+					m.act(func() error {
+						m.importSubscription()
+						return nil
+					})
+				}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0))
+			m.textButton("Import document", never, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
@@ -404,32 +586,7 @@ func (m *Model) settingsSubscriptionsPage() {
 			}).Label("Import the subscription document")
 		})
 	})
-	m.settingsNotice()
-	m.settingsHeading("WorkBee model")
-	m.settingsCard("WorkBee model", func() {
-		ui.Dynamic(func() {
-			current := m.registry.workbee.Get()
-			label := "No model selected yet"
-			if current != "" {
-				label = "WorkBee runs " + current
-			}
-			ui.Text(label).Style(m.bodyText(), s.TextColor(m.tok("textPrimary")))
-			m.modelsSection()
-			m.plansSection(m.subscriptionPlans(), "Subscription")
-		})
-	})
-}
-
-// settingsAPIKeysPage holds the API key form, the stored API key plans and
-// the WorkBee model selection.
-func (m *Model) settingsAPIKeysPage() {
-	ui.Dynamic(func() {
-		if m.registry.unsupported.Get() {
-			m.settingsHint(unsupportedNotice)
-		}
-	})
-	m.credentialNotice()
-	m.settingsHeading("Save an API key")
+	m.settingsHeading("API Keys")
 	m.settingsCard("API key form", func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, vendor := range apiKeyVendors {
@@ -439,38 +596,19 @@ func (m *Model) settingsAPIKeysPage() {
 				}).Label("Use the " + title + " vendor")
 			}
 		})
-		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (blank uses the vendor default)").
+		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (optional)").
 			Label("API key base URL").Style(s.MinWidth(0))
 		ui.TextInput(m.registry.apiKey).Placeholder("API key").
 			Password(true).Label("API key").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Save API key", func() bool { return false }, func() {
+			m.textButton("Save API key", never, func() {
 				m.act(func() error {
 					m.saveAPIKey()
 					return nil
 				})
 			}).Label("Save the API key")
-			m.textButton("Discover models", func() bool { return false }, func() {
-				m.act(func() error {
-					m.discoverModels()
-					return nil
-				})
-			}).Label("Discover the models of every plan")
 		})
-		m.settingsHint("An API key plan is stored under its own plan id, so it can sit beside a subscription for the same vendor. Magpie is a gateway: pick it and enter the gateway base URL and the key it issued.")
-		m.authPolicyLegend()
-	})
-	m.settingsNotice()
-	m.settingsHeading("WorkBee model")
-	m.settingsCard("WorkBee model", func() {
 		ui.Dynamic(func() {
-			current := m.registry.workbee.Get()
-			label := "No model selected yet"
-			if current != "" {
-				label = "WorkBee runs " + current
-			}
-			ui.Text(label).Style(m.bodyText(), s.TextColor(m.tok("textPrimary")))
-			m.modelsSection()
 			m.plansSection(m.apiKeyPlans(), "API key")
 		})
 	})
@@ -480,22 +618,21 @@ func (m *Model) settingsAPIKeysPage() {
 func (m *Model) modelsSection() {
 	models := m.registry.models.Get()
 	if len(models) == 0 {
-		m.settingsHint("No models discovered yet. Save a subscription or an API key and discover its models.")
+		m.settingsHint("No models discovered yet. Save a subscription or API key and discover models.")
 		return
 	}
-	ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Models").Style(s.Gap(4)).Children(func() {
-		for _, model := range models {
+	expanded := m.modelsExpanded.Get()
+	current := m.registry.workbee.Get()
+	visible := visibleModels(models, current, expanded)
+	ui.Column().Role(ui.RoleRadioGroup).FocusGroup(ui.Vertical).Label("Models").Style(s.Gap(2)).Children(func() {
+		for _, model := range visible {
 			id := model.ID
 			if id == "" {
 				continue
 			}
 			title := model.Title()
-			subtitle := id + "  ·  " + authTypeLabel(model.ResolvedAuthType())
-			if model.PlanName != "" {
-				subtitle += "  ·  " + model.PlanName
-			}
-			row := asChoice(ui.Row(), m.registry.workbee.Peek() == id).Label("Model "+id).Style(
-				s.Padding(6, settingsInset), s.Margin(0, -settingsInset), s.Gap(8), s.Cursor(s.CursorPointer),
+			row := asChoice(ui.Row(), current == id).Label("Model "+id).Style(
+				s.Padding(6, settingsInset), s.Margin(0, -settingsInset), s.Gap(10), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				s.Background(func() s.Color {
 					if m.registry.workbee.Get() == id {
 						return m.pal.Get().Active
@@ -505,11 +642,52 @@ func (m *Model) modelsSection() {
 			).OnClick(func() { m.selectWorkBeeModel(id) })
 			m.hoverFill(row, 0)
 			row.Children(func() {
-				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-				ui.Text(subtitle).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Regular), s.Grow(1), s.MinWidth(0), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(id).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				ui.Text(authTypeLabel(model.ResolvedAuthType())).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				if model.PlanName != "" {
+					ui.Text(model.PlanName).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
 			})
 		}
 	})
+	if len(models) > listPreviewLimit {
+		label := fmt.Sprintf("Show more (%d)", len(models)-len(visible))
+		if expanded {
+			label = "Show less"
+		}
+		ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
+			m.textButton(label, never, func() {
+				m.modelsExpanded.Set(!expanded)
+			}).Label(showMoreButtonLabel("models", expanded))
+		})
+	}
+}
+
+// visibleModels returns the models to render: all when expanded, or the first
+// listPreviewLimit items (always keeping the currently selected WorkBee model
+// visible).
+func visibleModels(models []daemonlink.SubscriptionModel, selectedID string, expanded bool) []daemonlink.SubscriptionModel {
+	if expanded || len(models) <= listPreviewLimit {
+		return models
+	}
+	visible := make([]daemonlink.SubscriptionModel, 0, listPreviewLimit)
+	selectedIncluded := selectedID == ""
+	for i := 0; i < listPreviewLimit; i++ {
+		if models[i].ID == selectedID {
+			selectedIncluded = true
+		}
+		visible = append(visible, models[i])
+	}
+	if !selectedIncluded {
+		for _, model := range models[listPreviewLimit:] {
+			if model.ID == selectedID {
+				visible[listPreviewLimit-1] = model
+				break
+			}
+		}
+	}
+	return visible
 }
 
 // plansSection lists the stored plans, each with a remove action.
@@ -525,9 +703,9 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 			}
 			row := ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(planTitle(plan)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-				ui.Text(authPolicyLabel(plan)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(authPolicyLabel(plan)).Tooltip(authPolicyTooltip).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				if plan.CredentialPreview != "" {
-					ui.Text(plan.CredentialPreview).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					ui.Text(plan.CredentialPreview).Style(m.monoText(), s.TextColor(m.tok("textMuted")))
 				}
 				ui.Text(plan.Kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				if strings.ToLower(strings.TrimSpace(plan.Kind)) == "commandcode" {
@@ -537,7 +715,6 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						zdr = "ZDR on"
 						action = "Turn ZDR off"
 					}
-					ui.Text(zdr).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 					m.textButton(zdr, func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
 				}
 				for _, option := range openKodoProtocolOptions(plan) {
@@ -546,7 +723,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						m.setPlanProtocol(plan, protocol)
 					}).Label("Use the " + protocol + " protocol for " + id)
 				}
-				m.textButton("Remove", func() bool { return false }, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
+				m.textButton("Remove", never, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
 			if plan.CredentialState == daemonlink.CredentialNeedsReentry {
@@ -556,7 +733,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 	})
 }
 
-// authTypeLabel names a plan classification for a model row subtitle.
+// authTypeLabel names a plan classification for a model row.
 func authTypeLabel(authType string) string {
 	if authType == daemonlink.AuthTypeSubscription {
 		return "Subscription"
@@ -572,15 +749,15 @@ func planTitle(plan daemonlink.SubscriptionPlan) string {
 	return plan.ID
 }
 
-// settingsAgentsPage lists the ACP agents, searches the registry and registers
-// a custom agent.
+// settingsAgentsPage lists installed and known agents, agent handoff, accounts,
+// registry search and custom agent registration.
 func (m *Model) settingsAgentsPage() {
 	ui.Dynamic(func() {
 		if m.registry.unsupported.Get() {
 			m.settingsHint(unsupportedNotice)
 		}
 	})
-	m.settingsHeading("ACP agents")
+	m.settingsHeading("Agents")
 	m.settingsCard("Agent inventory", func() {
 		ui.Dynamic(func() { m.agentRows() })
 	})
@@ -591,38 +768,37 @@ func (m *Model) settingsAgentsPage() {
 	})
 	m.settingsHeading("Accounts")
 	ui.Dynamic(func() { m.accountsSection() })
-	m.settingsHeading("ACP registry")
+	m.settingsHeading("Agent registry")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.registry.query).Placeholder("Search the ACP registry").
+		ui.TextInput(m.registry.query).Placeholder("Search the agent registry").
 			OnSubmit(func() {
 				m.act(func() error {
 					m.searchAgents()
 					return nil
 				})
-			}).Label("ACP registry search").Style(s.Grow(1), s.MinWidth(0))
-		m.textButton("Search", func() bool { return false }, func() {
+			}).Label("Agent registry search").Style(s.Grow(1), s.MinWidth(0))
+		m.textButton("Search", never, func() {
 			m.act(func() error {
 				m.searchAgents()
 				return nil
 			})
-		}).Label("Search the ACP registry")
+		}).Label("Search the agent registry")
 	})
 	m.settingsNotice()
 	ui.Dynamic(func() { m.registryResults() })
-	m.settingsHeading("Custom ACP agent")
+	m.settingsHeading("Custom agent")
 	m.settingsCard("Custom agent form", func() {
-		ui.TextInput(m.registry.customID).Placeholder("Agent id").Label("Custom ACP agent id").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.customCMD).Placeholder("Command, for example my-agent").Label("Custom ACP agent command").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.customArg).Placeholder("Arguments, for example --stdio").Label("Custom ACP agent arguments").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customID).Placeholder("Agent id").Label("Custom agent id").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customCMD).Placeholder("Command, for example my-agent").Label("Custom agent command").Style(s.MinWidth(0))
+		ui.TextInput(m.registry.customArg).Placeholder("Arguments, for example --stdio").Label("Custom agent arguments").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.textButton("Register agent", func() bool { return false }, func() {
+			m.textButton("Register agent", never, func() {
 				m.act(func() error {
 					m.registerCustomAgent()
 					return nil
 				})
-			}).Label("Register the custom ACP agent")
+			}).Label("Register custom agent")
 		})
-		m.settingsHint("Any ACP server works: HoneyComb starts the command and speaks ACP over its stdio.")
 	})
 }
 
@@ -635,13 +811,18 @@ func (m *Model) agentRows() {
 	}
 	m.sortAgents(agents)
 	ui.Column().Children(func() {
+		usedPrimary := false
 		for _, agent := range agents {
-			m.agentRow(agent)
+			allowPrimary := !usedPrimary && m.agentStage(agent) == agentNeedsConnector
+			if allowPrimary {
+				usedPrimary = true
+			}
+			m.agentRow(agent, allowPrimary)
 		}
 	})
 }
 
-// agentBadge draws the installed or missing state of one ACP agent.
+// agentBadge draws the installed or missing state of one agent.
 func (m *Model) agentBadge(agent daemonlink.ACPAgent) {
 	label := "Not installed"
 	color := "textMuted"
@@ -652,7 +833,7 @@ func (m *Model) agentBadge(agent daemonlink.ACPAgent) {
 	ui.Text(label).Style(m.metaText(), s.NoWrap(true), s.TextColor(m.tok(color)))
 }
 
-// registryResults lists the entries one ACP registry search returned.
+// registryResults lists the entries one agent registry search returned.
 func (m *Model) registryResults() {
 	results := m.registry.results.Get()
 	if len(results) == 0 {
@@ -662,15 +843,16 @@ func (m *Model) registryResults() {
 		for _, entry := range results {
 			ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(entry.Title()).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-					summary := entry.ID
-					if entry.Category != "" {
-						summary = entry.ID + "  ·  " + entry.Category
-					}
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(entry.Title()).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+						ui.Text(entry.ID).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+						if entry.Category != "" {
+							ui.Text(entry.Category).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+						}
+					})
 					if entry.Description != "" {
-						summary = summary + "  ·  " + entry.Description
+						ui.Text(entry.Description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					}
-					ui.Text(summary).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				})
 				m.agentBadge(entry)
 			})
@@ -678,43 +860,15 @@ func (m *Model) registryResults() {
 	})
 }
 
-// settingsBackgroundPage holds the background running switch, the plugins and
-// the data source row.
-func (m *Model) settingsBackgroundPage() {
-	m.settingsHeading("Background service")
-	m.settingsCard("Service", func() {
-		ui.Dynamic(func() {
-			m.read()
-			m.serviceRow("")
-			if dir := strings.TrimSpace(m.DataDir()); dir != "" {
-				ui.Text("Data directory: "+dir).Style(m.monoText(), s.Width(s.Fill), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
-			}
-		})
-	})
-	m.settingsHeading("Background running")
-	m.settingsCard("Menu bar presence", func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-				m.settingsHint("With this on, closing the window hides it to the menu bar instead of quitting.")
-			})
-			on := func() bool { return m.read().Settings().BackgroundRun() }
-			asSwitch(m.textButton("Background run", on, func() {
-				m.act(func() error {
-					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
-					return err
-				})
-			}), on).Label("Toggle background running")
-		})
-	})
-	m.updatesSection()
+// settingsIntegrationsPage holds plugins, Magpie Gateway and CC Switch.
+func (m *Model) settingsIntegrationsPage() {
 	m.settingsHeading("Plugins")
 	ui.Dynamic(func() {
 		m.read()
 		if m.mode == ModeLive {
 			livePlugins := m.Snapshot().Plugins
 			if len(livePlugins) == 0 {
-				m.settingsHint("No plugins installed on honeycombd.")
+				m.settingsHint("No plugins installed.")
 				return
 			}
 			for _, plugin := range livePlugins {

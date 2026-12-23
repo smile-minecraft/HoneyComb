@@ -106,6 +106,7 @@ func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
 	tt.Resize(app.LayoutMinWidth, app.LayoutMinHeight)
 	model.refresh()
 	press(t, tt, "Settings")
+	press(t, tt, "Open the Appearance settings page")
 	for range 3 {
 		tt.Frame()
 	}
@@ -219,24 +220,24 @@ func TestFontsReachTheInterfaceCodeAndTerminal(t *testing.T) {
 func TestZoomAndFontsSurviveASettingsRoundTrip(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
+	press(t, tt, "Open the Appearance settings page")
+	reveal(t, tt, "Settings body", "Zoom in")
 	press(t, tt, "Zoom in")
 	if zoom := model.Shell().UIScale(); zoom <= app.DefaultUIScale {
 		t.Fatalf("zoom after the settings Zoom in = %v, want more than %v", zoom, app.DefaultUIScale)
 	}
+	reveal(t, tt, "Settings body", "Reset the interface zoom")
 	press(t, tt, "Reset the interface zoom")
 	if zoom := model.Shell().UIScale(); math.Abs(zoom-app.DefaultUIScale) > 0.0001 {
 		t.Fatalf("zoom after Reset = %v, want %v", zoom, app.DefaultUIScale)
 	}
-	press(t, tt, "Open the Fonts settings page")
-	if got := model.settingsTab.Peek(); got != settingsTabFonts {
-		t.Fatalf("settings tab = %q, want %q", got, settingsTabFonts)
-	}
 	// Each role says on the page what it is for, not only to a screen reader.
 	for _, title := range []string{"Interface text", "Code and diff", "Terminal"} {
 		if !slices.Contains(tt.Texts(), title) {
-			t.Fatalf("the fonts page does not show %q: %q", title, tt.Texts())
+			t.Fatalf("the appearance page does not show %q: %q", title, tt.Texts())
 		}
 	}
+	reveal(t, tt, "Settings body", "Use JetBrains Mono")
 	press(t, tt, "Use JetBrains Mono")
 	if got := model.Shell().Appearance().CodeFontFamily; got != "JetBrains Mono" {
 		t.Errorf("code font after the quick pick = %q, want JetBrains Mono", got)

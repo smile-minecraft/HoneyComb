@@ -88,6 +88,7 @@ func (m *Model) View() {
 		m.settingsView()
 		m.onboardingView()
 		m.sessionDialogsView()
+		ui.Show(func() bool { return m.openedImage.Get() != "" }, m.imageLightboxView)
 	})
 	m.paletteView()
 }

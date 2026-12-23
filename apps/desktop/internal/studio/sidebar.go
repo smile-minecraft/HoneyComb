@@ -182,12 +182,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			m.iconView(icon, 16, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(row.Title).Label("Title of "+row.Title).Style(m.bodyText(), s.TextColor(m.tok(row.Foreground)), s.FontWeight(func() s.Weight {
-				if row.Selected || row.Unread > 0 {
-					return s.Semibold
-				}
-				return s.Regular
-			}()))
+			ui.Text(row.Title).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}

@@ -122,7 +122,9 @@ func TestStageOverlaysRepaintOnThemeHotSwitch(t *testing.T) {
 	if !model.Shell().SettingsOpen() {
 		t.Fatal("settings did not open")
 	}
+	click(t, tt, "Open the Appearance settings page")
 	click(t, tt, "Theme Daylight Honeycomb")
+	click(t, tt, "Close settings")
 	tt.Frame()
 	if _, ok := tt.Find("Hex card popover"); !ok {
 		t.Fatal("the theme switch closed the hex card popover")

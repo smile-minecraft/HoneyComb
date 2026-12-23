@@ -16,8 +16,8 @@ func TestProblemsAreWordedForPeople(t *testing.T) {
 	}{
 		{&daemonlink.RPCError{Code: -32010, Message: "the project changed in the same files: main.go"}, "The project changed in the same files: main.go"},
 		{&daemonlink.RPCError{Code: -32010}, "honeycombd refused the request (-32010)"},
-		{fmt.Errorf("%w: dial unix /tmp/x.sock: refused", daemonlink.ErrUnavailable), "honeycombd does not answer. Open Settings, then Services, to check it."},
-		{fmt.Errorf("%w: %w", daemonlink.ErrUnavailable, context.DeadlineExceeded), "honeycombd took too long to answer. Try again."},
+		{fmt.Errorf("%w: dial unix /tmp/x.sock: refused", daemonlink.ErrUnavailable), "The background service does not answer. Open Settings, then General, to check it."},
+		{fmt.Errorf("%w: %w", daemonlink.ErrUnavailable, context.DeadlineExceeded), "The background service took too long to answer. Try again."},
 		{errors.New("daemonlink: decode session.state result: EOF"), "Decode session.state result: EOF"},
 	} {
 		if got := sentence(tc.err); got != tc.want {

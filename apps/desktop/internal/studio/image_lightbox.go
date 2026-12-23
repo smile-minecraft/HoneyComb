@@ -21,15 +21,6 @@ const (
 	lightboxZoomActual
 )
 
-// lightboxSource records which host surface opened the lightbox so each pane
-// only mounts the overlay when it owns the active image until top-level wiring.
-type lightboxSource uint8
-
-const (
-	lightboxSourceConversation lightboxSource = iota
-	lightboxSourceDeck
-)
-
 // lightboxImage holds the active image shown by the unified image lightbox.
 type lightboxImage struct {
 	ID        string
@@ -41,7 +32,6 @@ type lightboxImage struct {
 	SVG       *ui.SVG
 	Problem   string
 	Zoom      lightboxZoom
-	Source    lightboxSource
 	FocusBack bool
 }
 
@@ -129,7 +119,6 @@ func (m *Model) activeLightbox() *lightboxImage {
 		Height:    h,
 		Bytes:     len(state.Data),
 		Bitmap:    state.Big,
-		Source:    lightboxSourceConversation,
 		FocusBack: true,
 	}
 }
@@ -158,7 +147,6 @@ func (m *Model) openComposerImage(img composerImage) {
 		Height:    h,
 		Bytes:     len(img.Data),
 		Bitmap:    big,
-		Source:    lightboxSourceConversation,
 		FocusBack: true,
 	})
 }
@@ -193,12 +181,11 @@ func (m *Model) openWorkspaceImageLightbox(rel string, asset *workspaceImageAsse
 		Bitmap:  big,
 		SVG:     asset.svg,
 		Problem: asset.problem,
-		Source:  lightboxSourceDeck,
 	})
 }
 
 // openMarkdownImageLightbox opens an inline Markdown image in the lightbox.
-func (m *Model) openMarkdownImageLightbox(label, address string, bitmap *ui.Bitmap, svg *ui.SVG, bytesLen int, source lightboxSource) {
+func (m *Model) openMarkdownImageLightbox(label, address string, bitmap *ui.Bitmap, svg *ui.SVG, bytesLen int, focusBack bool) {
 	if bitmap == nil && svg == nil {
 		return
 	}
@@ -226,8 +213,7 @@ func (m *Model) openMarkdownImageLightbox(label, address string, bitmap *ui.Bitm
 		Bytes:     bytesLen,
 		Bitmap:    bitmap,
 		SVG:       svg,
-		Source:    source,
-		FocusBack: source == lightboxSourceConversation,
+		FocusBack: focusBack,
 	})
 }
 

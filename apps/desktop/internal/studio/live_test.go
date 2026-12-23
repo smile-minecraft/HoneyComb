@@ -310,7 +310,7 @@ func TestRealWorkspaceDeckFilesDiffPreviewPRAndTerminal(t *testing.T) {
 	click(t, tt, "Project documents")
 	click(t, tt, "Preview README.md")
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return tt.HasText("Live Studio") && tt.HasText("MARKDOWN")
+		return tt.HasText("Live Studio") && tt.HasText("Markdown")
 	}, "Markdown file preview renders")
 
 	click(t, tt, "Project documents")
@@ -415,6 +415,8 @@ func TestVSCodeThemeImportJSONCAndHotSwitchPerformance(t *testing.T) {
 	}
 
 	click(t, tt, "Settings")
+	click(t, tt, "Open the Appearance settings page")
+	reveal(t, tt, "Settings body", "Import VS Code theme path")
 	if err := tt.Focus("Import VS Code theme path"); err != nil {
 		t.Fatalf("Focus(Import VS Code theme path): %v", err)
 	}

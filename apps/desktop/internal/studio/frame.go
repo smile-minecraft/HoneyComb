@@ -50,9 +50,12 @@ func (m *Model) titleBarView() {
 			ui.Text(func() string { return m.sidebarTitle() }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
 			ui.Dynamic(func() {
-				m.read()
+				shell := m.read()
 				session, ok := m.selectedSession()
 				if !ok || session.WorktreePath == "" || session.WorktreeBranch == "" {
+					return
+				}
+				if shell.SidebarVisible() && session.WorktreeBranch == m.currentUsageBranch() {
 					return
 				}
 				tooltip := "Working copy: " + session.WorktreePath
@@ -150,8 +153,18 @@ func (m *Model) stageHeaderView() {
 		})
 		ui.Dynamic(func() {
 			icon, title := m.stageTitle()
-			m.iconView(icon, 18, "textMuted")
 			shell := m.read()
+			if shell.Stage().View() == stage.ViewConversation {
+				if agentID := m.activeSessionAgent(); agentID != "" && agentLogoSVG(agentID) != nil {
+					ui.Row().Label("Stage agent logo "+agentID).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+						m.agentLogoView(agentID, 18, "textPrimary")
+					})
+				} else {
+					m.iconView(icon, 18, "textMuted")
+				}
+			} else {
+				m.iconView(icon, 18, "textMuted")
+			}
 			m.dispatchedFromView()
 			hexMap := shell.Stage().View() == stage.ViewHexMap
 			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
@@ -201,15 +214,14 @@ func (m *Model) stageTitle() (icon, title string) {
 	return sidebar.IconSession, "New session"
 }
 
-// statusCardView is the bar at the bottom left of the window: what the agents
-// have used, the branch they work on, and the settings. It grows upwards into
-// the usage drawer.
+// statusCardView is the bar at the bottom of the sidebar: what the agents
+// have used and the branch they work on. It grows upwards into the usage drawer
+// and hides with the sidebar.
 func (m *Model) statusCardView() {
-	ui.Column().Label("Usage drawer").Style(
-		s.Position(s.Absolute), s.Left(0), s.Bottom(0),
+	ui.Column().Label("Usage drawer").Hidden(func() bool { return !m.read().SidebarVisible() }).Style(
+		s.Position(s.Absolute), s.Left(app.RailWidth), s.Bottom(0),
 		s.Width(func() s.Length {
-			width := float32(m.read().Layout().SidebarWidth)
-			return s.Px(app.RailWidth + width)
+			return s.Px(float32(m.read().Layout().SidebarWidth))
 		}),
 		s.Height(func() s.Length {
 			if m.usageOpen() {
@@ -233,17 +245,25 @@ func (m *Model) statusCardView() {
 		ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
 			s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
 		ui.Row().Style(
-			s.Height(app.UsageHandleHeight-1), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(0, 15, 0, 0), s.Gap(8),
+			s.Height(app.UsageHandleHeight-1), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
 		).Children(func() {
-			ui.Show(func() bool { return m.read().SidebarVisible() }, m.usageBar)
-			m.iconButton("settings", "Settings", func() bool { return m.read().SettingsOpen() }, func() {
-				m.clickRail(rail.KindSettings, "")
-			})
+			m.usageBar()
 		})
 		// The usage hint is an ambient tier 0 marker over the handle, so the
 		// card keeps its height while a finding is visible.
 		m.intellectUsageHintView()
 	})
+}
+
+// currentUsageBranch returns the branch name shown in the usage bar.
+func (m *Model) currentUsageBranch() string {
+	if branch := m.read().Usage().Bar().Branch; branch != "" {
+		return branch
+	}
+	if branch := m.ws.tree.Branch; branch != "" {
+		return branch
+	}
+	return ""
 }
 
 // usageOpen reports whether the drawer shows its rows. Without the sidebar
@@ -257,7 +277,7 @@ func (m *Model) usageOpen() bool {
 // full the context is.
 func (m *Model) usageBar() {
 	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Style(
-		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 0, 0, sidebarInset), s.Gap(5),
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(5),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.act(func() error {
@@ -270,10 +290,7 @@ func (m *Model) usageBar() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			m.iconView("git-branch", 13, "textMuted")
 			ui.Text(func() string {
-				if branch := m.read().Usage().Bar().Branch; branch != "" {
-					return branch
-				}
-				if branch := m.ws.tree.Branch; branch != "" {
+				if branch := m.currentUsageBranch(); branch != "" {
 					return branch
 				}
 				return "No branch"

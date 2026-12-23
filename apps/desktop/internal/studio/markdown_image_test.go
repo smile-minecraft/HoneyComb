@@ -136,8 +136,8 @@ func TestBrowserMarkdownImageOpensLightboxOnClick(t *testing.T) {
 	click(t, tt, "Ours")
 	tt.Frame()
 	lb := model.activeLightbox()
-	if lb == nil || lb.Source != lightboxSourceDeck || lb.Name != "Ours" {
-		t.Fatalf("clicking Browser markdown image did not open deck lightbox: %+v", lb)
+	if lb == nil || lb.FocusBack || lb.Name != "Ours" {
+		t.Fatalf("clicking Browser markdown image did not open lightbox: %+v", lb)
 	}
 	if _, ok := tt.Find("Close the image"); !ok {
 		t.Errorf("markdown lightbox missing close button (texts %q)", tt.Texts())
@@ -171,7 +171,7 @@ func TestConversationMarkdownLoadsProjectImageAndRefusesOutside(t *testing.T) {
 	click(t, tt, "Ours")
 	tt.Frame()
 	lb := model.activeLightbox()
-	if lb == nil || lb.Source != lightboxSourceConversation || lb.Name != "Ours" {
-		t.Fatalf("clicking conversation markdown image did not open conversation lightbox: %+v", lb)
+	if lb == nil || !lb.FocusBack || lb.Name != "Ours" {
+		t.Fatalf("clicking conversation markdown image did not open lightbox: %+v", lb)
 	}
 }
