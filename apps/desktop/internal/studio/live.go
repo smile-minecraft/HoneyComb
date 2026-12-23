@@ -468,11 +468,21 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
-		if m.nextAgent().ID == "" {
+		next := m.nextAgent()
+		if next.ID == "" {
 			m.restoreDraft(text)
 			m.restoreImages(images)
 			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
 			m.openAgentSetup()
+			return
+		}
+		if m.chosenAccountRemoved(next.ID) {
+			// The picked account is gone: the message waits for another pick
+			// instead of going out in the default account.
+			m.restoreDraft(text)
+			m.restoreImages(images)
+			m.status.Set("Account removed. Pick another account.")
+			m.refresh()
 			return
 		}
 		m.createSessionWith(text, images)

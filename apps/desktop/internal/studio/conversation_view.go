@@ -797,6 +797,10 @@ func (m *Model) conversationComposerView() {
 				m.rev.Get()
 				return m.sessionAccountRemoved()
 			}, m.accountRemovedNoticeView)
+			ui.Show(func() bool {
+				m.rev.Get()
+				return m.nextAccountRemoved()
+			}, m.nextAccountRemovedNoticeView)
 			ui.Show(m.composerDrop.Get, m.composerDropHintView)
 			area := ui.TextAreaBase(draft).Lines(1, conversationComposerLines).Placeholder(m.composerPlaceholder)
 			area.OnTextKey(func(key ui.TextKey) bool {

@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -277,5 +278,127 @@ func TestAClosedTerminalDoesNotReopenASignInFromALateAnswer(t *testing.T) {
 	}
 	if draft := model.accounts.signIn["acc-2"]; draft == nil || draft.busy {
 		t.Fatalf("the late answer of Home did not settle its own draft: %+v", draft)
+	}
+}
+
+// TestARemovedChosenAccountNeverFallsBackToTheDefault checks a new
+// conversation keeps the account that was picked when the account list stops
+// holding it: the pick stays and says it was removed, sending is held back
+// with what was written kept, and only picking another account sends it.
+func TestARemovedChosenAccountNeverFallsBackToTheDefault(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	model, tt, link, _ := openAccountWindow(t, stub)
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Default sign-in") }, "the account picker offers the default account")
+	pickNewAccount(t, tt, "Account: Default sign-in", "Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Work") }, "the picked account shows")
+
+	stub.dropAccountFromList("acc-1")
+	snap, err := link.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	model.applyEvents([]daemonlink.Event{{Type: daemonlink.EventAccountChanged}}, snap)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Work (removed)") }, "the pick says the account was removed")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account removed. Pick another account.") }, "the composer says to pick another account")
+	if got := model.newAccount(); got != "acc-1" {
+		t.Fatalf("newAccount = %q, want the removed pick acc-1 kept, not the default", got)
+	}
+
+	click(t, tt, "Account: Work (removed)")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Default sign-in") }, "the picker still offers another account")
+	click(t, tt, "Account: Work (removed)")
+
+	sendMessage(t, tt, "Hello")
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if got := len(stub.createdSessions()); got != 0 {
+			t.Fatalf("created %d sessions while the picked account is removed, want none", got)
+		}
+		if got := model.composerDraft.Peek(); got != "Hello" {
+			t.Fatalf("composer draft = %q, want the message kept", got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	pickNewAccount(t, tt, "Account: Work (removed)", "Default sign-in")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.newAccount() == "" }, "the default account is picked")
+	waitUntil(t, tt, 5*time.Second, func() bool { return !tt.HasText("Account: Work (removed)") }, "the removed pick is gone")
+	click(t, tt, "Send message")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	if got := stub.createdSessions()[0]; got.Account != "" {
+		t.Errorf("created = %+v, want the default account after picking it", got)
+	}
+}
+
+// TestARemovingTheChosenAccountLeavesThePickMarkedRemoved checks removing the
+// account the new conversation is set to run in, from the settings panel,
+// leaves the pick on it and marks it removed instead of switching the
+// conversation to the default account.
+func TestARemovingTheChosenAccountLeavesThePickMarkedRemoved(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Default sign-in") }, "the account picker offers the default account")
+	pickNewAccount(t, tt, "Account: Default sign-in", "Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.newAccount() == "acc-1" }, "the picked account is set")
+
+	openAccountsSettings(t, tt)
+	pressAccount(t, tt, "Remove Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		draft := model.accounts.remove["acc-1"]
+		return draft != nil && draft.checked
+	}, "the conversations of the account show")
+	pressAccount(t, tt, "Confirm removing Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.accountNameByID("acc-1") == "" }, "the account is gone from the list")
+	press(t, tt, "Close settings")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Work (removed)") }, "the pick says the account was removed")
+	if got := model.newAccount(); got != "acc-1" {
+		t.Errorf("newAccount = %q, want the removed pick acc-1 kept", got)
+	}
+}
+
+// TestAChosenAccountIsStillSentWhenTheListCannotTellItIsGone checks a daemon
+// that does not serve the account list does not turn the picked account into
+// a removed one: the pick is sent as it was, and only a loaded, supported
+// list that lacks the account reports it gone.
+func TestAChosenAccountIsStillSentWhenTheListCannotTellItIsGone(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	model, tt, link, _ := openAccountWindow(t, stub)
+	click(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Default sign-in") }, "the account picker offers the default account")
+	pickNewAccount(t, tt, "Account: Default sign-in", "Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.newAccount() == "acc-1" }, "the picked account is set")
+
+	snap, err := link.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	snap.Missing = append(snap.Missing, "accounts")
+	model.applyEvents([]daemonlink.Event{{Type: daemonlink.EventAccountChanged}}, snap)
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.accounts.unsupported }, "the window knows the list is not served")
+	if got := model.newAccount(); got != "acc-1" {
+		t.Fatalf("newAccount = %q, want acc-1 kept", got)
+	}
+	if tt.HasText("Account: Work (removed)") {
+		t.Error("the pick is marked removed although the list cannot say it is gone")
+	}
+	sendMessage(t, tt, "Hello")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	if got := stub.createdSessions()[0]; got.Account != "acc-1" {
+		t.Errorf("created = %+v, want account acc-1", got)
+	}
+
+	model.accounts.list.Agents[0].Accounts = nil
+	model.accounts.loaded = false
+	if model.chosenAccountRemoved("claude") {
+		t.Error("an unloaded account list reported the picked account removed")
 	}
 }

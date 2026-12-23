@@ -81,10 +81,12 @@ type signInDraft struct {
 
 // accountChoice names the account the next conversation was set to run in.
 // The choice belongs to the agent it was made for: another agent runs on its
-// own default account.
+// own default account. The name last seen for the account is kept so the pick
+// can still say which account it is when the list stops holding it.
 type accountChoice struct {
 	agent string
 	id    string
+	name  string
 }
 
 // accountsState is every agent account the daemon reported, what the settings
@@ -266,8 +268,18 @@ func (m *Model) setAccounts(list daemonlink.AccountList) {
 			delete(m.accounts.signIn, id)
 		}
 	}
-	if id := m.accounts.chosen.id; id != "" && !present[id] {
-		m.accounts.chosen = accountChoice{}
+	// The pick of a new conversation stays when the list stops holding its
+	// account: it is marked removed and sending waits for another pick, so a
+	// message never quietly goes out in the default account instead. While
+	// the account is still listed, its latest name is kept with the pick.
+	if id := m.accounts.chosen.id; id != "" && present[id] {
+		for _, entry := range list.Agents {
+			for _, account := range entry.Accounts {
+				if account.ID == id {
+					m.accounts.chosen.name = account.Name
+				}
+			}
+		}
 	}
 }
 
@@ -340,6 +352,9 @@ func (m *Model) renameAccountInList(id, name string) {
 			}
 		}
 	}
+	if m.accounts.chosen.id == id {
+		m.accounts.chosen.name = name
+	}
 }
 
 // removeAccountFromList drops one added account from the list the window
@@ -358,9 +373,9 @@ func (m *Model) removeAccountFromList(id string) {
 	delete(m.accounts.editing, id)
 	delete(m.accounts.remove, id)
 	delete(m.accounts.signIn, id)
-	if m.accounts.chosen.id == id {
-		m.accounts.chosen = accountChoice{}
-	}
+	// The pick of a new conversation that held this account stays, with the
+	// name it had, so the conversation marks it removed instead of quietly
+	// running in the default account.
 }
 
 // revealRefusal scrolls a refusal into view as it appears: the person pressed
@@ -860,32 +875,70 @@ func (m *Model) closeSignIn() {
 	m.refresh()
 }
 
+// chosenAccountRemoved reports whether the account picked for the next
+// conversation of an agent is one the loaded list no longer holds. An
+// unloaded, unsupported or missing list cannot tell, and then the pick is
+// left as it is.
+func (m *Model) chosenAccountRemoved(agent string) bool {
+	id := m.accounts.chosen.id
+	if id == "" || m.accounts.chosen.agent != agent {
+		return false
+	}
+	if !m.accounts.loaded || m.accounts.unsupported {
+		return false
+	}
+	entry, ok := m.accountAgent(agent)
+	if !ok || !entry.Supported {
+		return false
+	}
+	for _, account := range entry.Accounts {
+		if account.ID == id {
+			return false
+		}
+	}
+	return true
+}
+
+// chosenAccountName is what the pick of the next conversation of an agent is
+// called: the account's name in the list, or the name it had when the list no
+// longer holds it.
+func (m *Model) chosenAccountName(entry daemonlink.AccountAgent) string {
+	id := m.accounts.chosen.id
+	if id == "" {
+		return accountDefaultName(entry)
+	}
+	for _, account := range entry.Accounts {
+		if account.ID == id {
+			return account.Name
+		}
+	}
+	if name := strings.TrimSpace(m.accounts.chosen.name); name != "" {
+		return name
+	}
+	return id
+}
+
 // newAccount is the added account the next conversation of the agent in use
-// runs in. Empty is the default account of the agent.
+// runs in. Empty is the default account of the agent. The pick is reported
+// even when the list no longer holds it: sending such a conversation is held
+// back until another account is picked, never sent in the default account.
 func (m *Model) newAccount() string {
 	next := m.nextAgent()
 	if next.ID == "" || m.accounts.chosen.agent != next.ID {
 		return ""
 	}
-	id := m.accounts.chosen.id
-	if id == "" {
-		return ""
-	}
-	entry, ok := m.accountAgent(next.ID)
-	if !ok || !entry.Supported {
-		return ""
-	}
-	for _, account := range entry.Accounts {
-		if account.ID == id {
-			return id
-		}
-	}
-	return ""
+	return m.accounts.chosen.id
 }
 
 // chooseAccount picks the account the next conversation of an agent runs in.
 func (m *Model) chooseAccount(agent, id string) {
-	m.accounts.chosen = accountChoice{agent: agent, id: id}
+	choice := accountChoice{agent: agent, id: id}
+	if id != "" {
+		if account, _, ok := m.accountByID(id); ok {
+			choice.name = account.Name
+		}
+	}
+	m.accounts.chosen = choice
 	m.refresh()
 }
 
@@ -933,6 +986,20 @@ func (m *Model) sessionAccountRemoved() bool {
 		}
 	}
 	return false
+}
+
+// nextAccountRemoved reports whether a new conversation is set to run in an
+// account the daemon no longer lists, which holds its next message back until
+// another account is picked.
+func (m *Model) nextAccountRemoved() bool {
+	if _, ok := m.selectedSession(); ok {
+		return false
+	}
+	next := m.nextAgent()
+	if next.ID == "" {
+		return false
+	}
+	return m.chosenAccountRemoved(next.ID)
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,16 +1235,16 @@ func (m *Model) accountPicker() {
 		return
 	}
 	entry, ok := m.accountAgent(next.ID)
-	if !ok || !entry.Supported || len(entry.Accounts) == 0 {
+	if !ok || !entry.Supported {
 		return
 	}
-	label := accountDefaultName(entry)
-	if id := m.newAccount(); id != "" {
-		for _, account := range entry.Accounts {
-			if account.ID == id {
-				label = account.Name
-			}
-		}
+	removed := m.chosenAccountRemoved(next.ID)
+	if len(entry.Accounts) == 0 && !removed {
+		return
+	}
+	label := m.chosenAccountName(entry)
+	if removed {
+		label += " (removed)"
 	}
 	open := m.accounts.pickerOpen
 	button := asButton(ui.Row()).Label("Account: "+label).Style(
@@ -1216,6 +1283,14 @@ func (m *Model) accountPicker() {
 // can not answer, and what to do about it.
 func (m *Model) accountRemovedNoticeView() {
 	ui.Text("The account this conversation runs in was removed, so the agent can no longer answer here. Start a new conversation and pick another account to continue.").Label("Account removed notice").Style(
+		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+	)
+}
+
+// nextAccountRemovedNoticeView says why a new conversation can not be sent
+// while the account it is set to run in was removed, and what to do about it.
+func (m *Model) nextAccountRemovedNoticeView() {
+	ui.Text("Account removed. Pick another account.").Label("Next account removed notice").Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
 	)
 }

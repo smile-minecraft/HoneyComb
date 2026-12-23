@@ -156,8 +156,17 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 // restoreDraft puts a message that was not sent back into the composer, unless
 // the user already typed something else.
 func (m *Model) restoreDraft(text string) {
-	if strings.TrimSpace(m.composerDraft.Peek()) == "" {
-		m.composerDraft.Set(text)
+	if strings.TrimSpace(m.composerDraft.Peek()) != "" {
+		return
+	}
+	m.composerDraft.Set(text)
+	// The conversation on screen keeps its own copy of the draft for the keys
+	// it handles: hand the text back to it too, so sending again sends it
+	// instead of the empty draft the failed send left there.
+	if conversation := m.shell.Stage().Conversation(); conversation != nil {
+		if current := m.composerDraft.Peek(); conversation.Composer().Draft != current {
+			conversation.SetDraft(current)
+		}
 	}
 }
 
