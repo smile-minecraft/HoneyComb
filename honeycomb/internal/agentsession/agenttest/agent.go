@@ -77,6 +77,26 @@ type agent struct {
 	asked    int
 	answers  map[string]chan json.RawMessage
 	sessions int
+	model    string
+	effort   string
+}
+
+// options offers two models. Only the big one can think harder.
+func (a *agent) options() []map[string]any {
+	choice := func(value, name string) map[string]string { return map[string]string{"value": value, "name": name} }
+	out := []map[string]any{{
+		"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": a.model,
+		"options": []map[string]any{
+			{"group": "all", "name": "All", "options": []map[string]string{choice("small", "Small"), choice("big", "Big")}},
+		},
+	}}
+	if a.model == "big" {
+		out = append(out, map[string]any{
+			"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": a.effort,
+			"options": []map[string]string{choice("low", "Low"), choice("high", "High")},
+		})
+	}
+	return out
 }
 
 func (a *agent) send(m message) {
@@ -113,6 +133,8 @@ func (a *agent) serve(in io.Reader) {
 			Result json.RawMessage `json:"result"`
 			Params struct {
 				Cwd       string `json:"cwd"`
+				ConfigID  string `json:"configId"`
+				Value     string `json:"value"`
 				SessionID string `json:"sessionId"`
 				Prompt    []struct {
 					Text string `json:"text"`
@@ -140,7 +162,18 @@ func (a *agent) serve(in io.Reader) {
 			}
 			a.cwd = p.Cwd
 			a.sessions++
-			a.reply(request.ID, map[string]any{"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions)})
+			a.model, a.effort = "small", "low"
+			a.reply(request.ID, map[string]any{
+				"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions), "configOptions": a.options(),
+			})
+		case "session/set_config_option":
+			switch p.ConfigID {
+			case "model":
+				a.model = p.Value
+			case "effort":
+				a.effort = p.Value
+			}
+			a.reply(request.ID, map[string]any{"configOptions": a.options()})
 		case "session/load":
 			if strings.HasPrefix(p.SessionID, "lost") {
 				a.fail(request.ID, "no such conversation")
@@ -148,7 +181,8 @@ func (a *agent) serve(in io.Reader) {
 			}
 			a.cwd = p.Cwd
 			a.say(p.SessionID, ReplayedText)
-			a.reply(request.ID, map[string]any{})
+			a.model, a.effort = "small", "low"
+			a.reply(request.ID, map[string]any{"configOptions": a.options()})
 		case "session/cancel":
 			a.mu.Lock()
 			if a.cancel != nil {
@@ -180,6 +214,8 @@ func (a *agent) serve(in io.Reader) {
 //
 //	say TEXT          write a reply
 //	echo              write the whole prompt back
+//	model             say which model and effort answer
+//	env NAME          say the value of an environment variable
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
@@ -206,6 +242,10 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 		}
 	case "echo":
 		a.say(session, prompt)
+	case "model":
+		a.say(session, a.model+" "+a.effort)
+	case "env":
+		a.say(session, rest+"="+os.Getenv(rest))
 	case "write", "remove":
 		name, content, _ := strings.Cut(rest, " ")
 		a.say(session, "Editing "+name+".")

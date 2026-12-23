@@ -31,6 +31,12 @@ const (
 type Config struct {
 	Store    Store
 	AgentFor AgentFor
+	// LaunchFor says where the agent of a session runs. Without it every agent
+	// runs in the project folder.
+	LaunchFor func(ctx context.Context, stored Session) (Launch, error)
+	// OptionsSeen reports the options of an agent whenever it described them.
+	// It must not block.
+	OptionsSeen func(stored Session, options []acp.ConfigOption)
 	// Publish reports an update. It must not block.
 	Publish func(topic Topic, sessionID string)
 	// Announce reports a moment of a turn. It must not block.
@@ -61,6 +67,14 @@ type Manager struct {
 func New(cfg Config) (*Manager, error) {
 	if cfg.Store == nil || cfg.AgentFor == nil {
 		return nil, errors.New("agent sessions need a store and an agent resolver")
+	}
+	if cfg.LaunchFor == nil {
+		cfg.LaunchFor = func(_ context.Context, stored Session) (Launch, error) {
+			return Launch{WorkingDir: stored.ProjectRoot}, nil
+		}
+	}
+	if cfg.OptionsSeen == nil {
+		cfg.OptionsSeen = func(Session, []acp.ConfigOption) {}
 	}
 	if cfg.Publish == nil {
 		cfg.Publish = func(Topic, string) {}

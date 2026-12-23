@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -386,10 +388,6 @@ func (s *session) bringUp(ctx context.Context, stored Session, text, promptID st
 	s.agent = caps
 	s.mu.Unlock()
 
-	if err := checkFolder(stored.ProjectRoot); err != nil {
-		return "", err
-	}
-
 	if s.link != nil {
 		select {
 		case <-s.link.client.Done():
@@ -403,6 +401,9 @@ func (s *session) bringUp(ctx context.Context, stored Session, text, promptID st
 		if err != nil {
 			return "", err
 		}
+	}
+	if err := s.configure(ctx, caps, stored); err != nil {
+		return "", err
 	}
 
 	if handoff != "" {
@@ -429,6 +430,13 @@ func checkFolder(root string) error {
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
 func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, promptID string) (handoff string, err error) {
+	launch, err := s.m.cfg.LaunchFor(ctx, stored)
+	if err != nil {
+		return "", err
+	}
+	if err := checkFolder(launch.WorkingDir); err != nil {
+		return "", err
+	}
 	// The process outlives this turn, so it hangs on a context of its own.
 	life, end := context.WithCancel(s.ctx)
 	options := append([]acp.Option{
@@ -436,7 +444,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		acp.WithEventHandler(s.observe),
 		acp.WithPermissionHandler(s.ask),
 	}, s.m.cfg.ClientOptions...)
-	client, err := acp.Start(life, caps, acp.AgentProfile{ProviderID: caps.ID, WorkingDir: stored.ProjectRoot}, options...)
+	client, err := acp.Start(life, caps, launch.profile(caps.ID), options...)
 	if err != nil {
 		end()
 		return "", fmt.Errorf("start %s: %w", displayName(caps), err)
@@ -472,6 +480,63 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	}
 	s.link = live
 	return handoff, nil
+}
+
+// configure brings the options of the live conversation in line with what the
+// user picked. It runs before every turn, so a pick made between two messages
+// reaches the agent without starting it again.
+func (s *session) configure(ctx context.Context, caps acp.ProviderCapabilities, stored Session) error {
+	_, err := s.link.configure(ctx, caps, stored.Options, func(options []acp.ConfigOption) {
+		s.m.cfg.OptionsSeen(stored, options)
+	})
+	return err
+}
+
+// configure sets the wanted values, the model first because what else can be
+// picked depends on it, and returns the options as they are then. seen, when
+// set, is told about every description the agent gave.
+func (l *link) configure(ctx context.Context, caps acp.ProviderCapabilities, wanted map[string]string, seen func([]acp.ConfigOption)) ([]acp.ConfigOption, error) {
+	options := l.client.ConfigOptions(l.sessionID)
+	if seen != nil {
+		seen(options)
+	}
+	find := func(id string) int {
+		return slices.IndexFunc(options, func(option acp.ConfigOption) bool { return option.ID == id })
+	}
+	order := slices.Sorted(maps.Keys(wanted))
+	slices.SortStableFunc(order, func(a, b string) int {
+		rank := func(id string) int {
+			if at := find(id); at >= 0 && options[at].Category == acp.OptionCategoryModel {
+				return 0
+			}
+			return 1
+		}
+		return rank(a) - rank(b)
+	})
+	for _, id := range order {
+		value, at := wanted[id], find(id)
+		// Not every model has every option, and the effort of one model need
+		// not exist for the next. Such a pick waits for a model it fits.
+		if at < 0 || options[at].Current == value {
+			continue
+		}
+		option := options[at]
+		if !option.Offers(value) {
+			if option.Category == acp.OptionCategoryModel {
+				return nil, fmt.Errorf("%s does not offer the model %s any more; pick another one", displayName(caps), value)
+			}
+			continue
+		}
+		changed, err := l.client.SetConfigOption(ctx, l.sessionID, id, value)
+		if err != nil {
+			return nil, fmt.Errorf("set the %s of %s to %s: %w", strings.ToLower(option.Name), displayName(caps), value, err)
+		}
+		options = changed
+		if seen != nil {
+			seen(options)
+		}
+	}
+	return options, nil
 }
 
 // handoff renders the conversation before the message with the given id for
@@ -599,7 +664,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	if err != nil && !errors.Is(err, ErrStopped) && !errors.Is(err, ErrClosed) {
 		status, problem = StatusFailed, sentence(err)
 		if signedOut(err) {
-			problem = fmt.Sprintf("%s is not signed in. Open it in a terminal to sign in, then send the message again.", s.agentName())
+			problem = signInError(s.agentName()).Error()
 		}
 	}
 	s.mu.Lock()
@@ -637,6 +702,10 @@ func sentence(err error) string {
 		text += "."
 	}
 	return text
+}
+
+func signInError(name string) error {
+	return fmt.Errorf("%s is not signed in. Open it in a terminal to sign in, then send the message again.", name)
 }
 
 // signedOut reports an agent that wants its user to sign in. The protocol has

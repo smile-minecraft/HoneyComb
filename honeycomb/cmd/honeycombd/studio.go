@@ -66,6 +66,8 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodWorkUpdate:        d.handleWorkUpdate,
 		client.MethodSessionCreate:     d.handleSessionCreate,
 		client.MethodSessionRename:     d.handleSessionRename,
+		client.MethodSessionConfigure:  d.handleSessionConfigure,
+		client.MethodAgentOptions:      d.handleAgentOptions,
 		client.MethodSessionDelete:     d.handleSessionDelete,
 		client.MethodSessionSend:       d.handleSessionSend,
 		client.MethodNotificationsPush: d.handleNotificationsPush,
@@ -367,6 +369,11 @@ func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) 
 	if err := d.checkSessionAgent(p.Agent); err != nil {
 		return nil, err
 	}
+	picked, err := pickedOptions(p.Options)
+	if err != nil {
+		return nil, err
+	}
+	p.Options = picked
 	session, err := d.sessions.Create(p)
 	if err != nil {
 		return nil, invalidParams("%v", err)

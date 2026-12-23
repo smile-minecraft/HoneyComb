@@ -79,6 +79,23 @@ type Session struct {
 	// ResumeID is the provider's own id of the conversation, empty until the
 	// provider opened one.
 	ResumeID string
+	// Options are the values the user picked for the options of the agent, by
+	// option id. An option without one keeps the default of the agent.
+	Options map[string]string
+}
+
+// Launch is where and how the agent of a session runs.
+type Launch struct {
+	// WorkingDir is the folder the agent works in.
+	WorkingDir string
+	// Env is added to the environment of the process.
+	Env map[string]string
+	// MCPServers are offered to an agent that takes them.
+	MCPServers []protocol.MCPServerSpec
+}
+
+func (l Launch) profile(provider string) acp.AgentProfile {
+	return acp.AgentProfile{ProviderID: provider, WorkingDir: l.WorkingDir, Env: l.Env, MCPServers: l.MCPServers}
 }
 
 // Message is one stored transcript entry, used to brief an agent that cannot
