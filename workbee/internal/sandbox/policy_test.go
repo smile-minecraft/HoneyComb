@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -486,6 +487,44 @@ func TestCheckCommandReadOnly(t *testing.T) {
 			err := policy.CheckCommand(tc.args)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("CheckCommand(%q) error = %v, want %v", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestCheckPathBackslashFileNameStaysOutOfScope pins that a backslash only
+// separates directories on Windows. Elsewhere "src\secret.txt" is an ordinary
+// file in the repository root and must not satisfy a "src/**" scope.
+func TestCheckPathBackslashFileNameStaysOutOfScope(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	mustMkdir(t, filepath.Join(root, "src"))
+
+	type pathCase struct {
+		name    string
+		rel     string
+		wantErr error
+	}
+	cases := []pathCase{
+		{"slash path inside scope", filepath.Join("src", "app.go"), nil},
+		{"slash path outside scope", filepath.Join("docs", "guide.md"), ErrScopeViolation},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, pathCase{"backslash path inside scope", `src\secret.txt`, nil})
+	} else {
+		cases = append(cases, pathCase{"backslash file name in root", `src\secret.txt`, ErrScopeViolation})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := Policy{Role: RoleWorker, WorktreeRoot: root, ScopePaths: []string{"src/**"}}
+			_, err := policy.CheckPath(filepath.Join(root, tc.rel), true)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("CheckPath(%q) error = %v, want nil", tc.rel, err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CheckPath(%q) error = %v, want %v", tc.rel, err, tc.wantErr)
 			}
 		})
 	}

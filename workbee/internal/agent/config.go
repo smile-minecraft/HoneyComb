@@ -180,6 +180,8 @@ type Config struct {
 	// Publish performs the guarded publish of the publishPr tool. Nil uses
 	// worktree.PublishPR with PRClient and Git.
 	Publish PublishFunc
+	// SyncBase performs the syncBase tool. Nil uses worktree.SyncBase.
+	SyncBase SyncBaseFunc
 	// PRClient performs the pull request calls of the publishPr tool.
 	PRClient worktree.PRClient
 	// Git overrides the git CLI runner used by publishPr. Nil means
@@ -313,7 +315,9 @@ Operating rules:
 - Never weaken, skip or delete an existing test to make a suite pass, and never add bypasses such as lint suppressions or ignored errors.
 - Use runPreset for verification commands and codemode when a task needs multi step analysis over many files.
 - Report what you changed, what you verified and what risks remain. Facts only: if something was not executed, say so.
-- When the change is verified, call publishPr with an English Conventional Commit message and an English pull request title. You never merge a pull request yourself.
+- Call publishPr only when the task explicitly asks for a pull request. Before publishing, call publishPr with preview: true to review the files, the pull request client state and the guardrail violations, then publish with an English Conventional Commit message and an English pull request title. The client preflight refuses a missing or logged out gh CLI and a non GitHub remote before any commit or push. You never merge a pull request yourself.
+- Call syncBase to merge the latest base branch into the current branch. The base branch is resolved from the remote default; when it cannot be resolved the tool reports the reason and never assumes main.
+- After syncBase reports conflicts: edit every conflicted file inside your scope paths, then call syncBase with action finish and resolvedFiles listing every conflicted path. You cannot run git add, so syncBase checks, stages and commits the listed paths itself; only listed paths enter the merge commit and other worktree changes are reported back instead. Modify/delete and binary conflicts have no conflict markers and count as resolved only when listed. A conflicted file outside your scope paths cannot be edited: call syncBase with action abort and report it. Never rebase, reset, stash or force push.
 - If work is blocked, stop and describe the blocker instead of guessing.`
 
 // reviewerSystemPrompt opens the transcript of every reviewer run.
