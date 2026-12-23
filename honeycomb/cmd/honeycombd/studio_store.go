@@ -225,20 +225,6 @@ func (s *sessionStore) where(keep func(sessionRecord) bool) []client.Session {
 	return out
 }
 
-// Create adds one session.
-func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	session, err := s.newSessionLocked(in)
-	if err != nil {
-		return client.Session{}, err
-	}
-	if err := s.addLocked(session); err != nil {
-		return client.Session{}, err
-	}
-	return session, nil
-}
-
 // Reserve gives a session its id without adding it: what the session needs can
 // be made while nobody can find it. Add or Release has to follow. The number of
 // the id is stored at once, so an id whose daemon died before the session was
@@ -260,11 +246,12 @@ func (s *sessionStore) Reserve(in client.SessionCreate) (client.Session, error) 
 	return session, nil
 }
 
-// Add adds a session that Reserve prepared, whole and in one write.
-func (s *sessionStore) Add(session client.Session) error {
+// Add adds a session that Reserve prepared, whole and in one write. With a first
+// message it is in the transcript before anybody can find the session.
+func (s *sessionStore) Add(session client.Session, first *client.SessionSend) (client.SessionMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.addLocked(session)
+	return s.addLocked(session, first)
 }
 
 // Release gives up what Reserve prepared. It changes nothing for a session that
@@ -302,12 +289,22 @@ func (s *sessionStore) newSessionLocked(in client.SessionCreate) (client.Session
 }
 
 // addLocked adds one session and stores it; the caller holds the lock.
-func (s *sessionStore) addLocked(session client.Session) error {
+func (s *sessionStore) addLocked(session client.Session, first *client.SessionSend) (client.SessionMessage, error) {
+	var message client.SessionMessage
 	record := sessionRecord{Session: session, Messages: []client.SessionMessage{}}
+	if first != nil {
+		draft, err := newMessage(*first, nil)
+		if err != nil {
+			return message, err
+		}
+		message = s.stampLocked(draft, session.ID)
+		record.Messages = append(record.Messages, message)
+		record.Session.MessageCount = 1
+	}
 	if session.ParentID != "" {
 		parent := s.indexLocked(session.ParentID)
 		if parent < 0 {
-			return fmt.Errorf("%w: %s", errSessionNotFound, session.ParentID)
+			return client.SessionMessage{}, fmt.Errorf("%w: %s", errSessionNotFound, session.ParentID)
 		}
 		if owner, stored := s.state.Sessions[parent].workingCopy(); stored != nil && session.Worktree == nil {
 			record.Shared = &sharedCopy{Owner: owner, Copy: *stored}
@@ -316,9 +313,9 @@ func (s *sessionStore) addLocked(session client.Session) error {
 	s.state.Sessions = append(s.state.Sessions, record)
 	if err := s.persistLocked(); err != nil {
 		s.state.Sessions = s.state.Sessions[:len(s.state.Sessions)-1]
-		return err
+		return client.SessionMessage{}, err
 	}
-	return nil
+	return message, nil
 }
 
 // Messages returns the newest limit messages of one session, oldest first.
@@ -345,6 +342,36 @@ func (s *sessionStore) Messages(sessionID string, limit int) ([]client.SessionMe
 // images the caller stored for the message; a message that carries images may
 // have no text at all.
 func (s *sessionStore) Send(in client.SessionSend, attachments []client.SessionAttachment) (client.SessionMessage, error) {
+	draft, err := newMessage(in, attachments)
+	if err != nil {
+		return client.SessionMessage{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(strings.TrimSpace(in.SessionID))
+	if index < 0 {
+		return client.SessionMessage{}, fmt.Errorf("%w: %s", errSessionNotFound, in.SessionID)
+	}
+	record := &s.state.Sessions[index]
+	message := s.stampLocked(draft, record.Session.ID)
+	previous := record.Messages
+	previousSession := record.Session
+	record.Messages = append(record.Messages, message)
+	if len(record.Messages) > maxMessagesPerSession {
+		record.Messages = append([]client.SessionMessage(nil), record.Messages[len(record.Messages)-maxMessagesPerSession:]...)
+	}
+	record.Session.MessageCount = len(record.Messages)
+	record.Session.UpdatedAt = message.CreatedAt
+	if err := s.persistLocked(); err != nil {
+		record.Messages = previous
+		record.Session = previousSession
+		return client.SessionMessage{}, err
+	}
+	return message, nil
+}
+
+// newMessage checks a message and fills in what the caller may leave out.
+func newMessage(in client.SessionSend, attachments []client.SessionAttachment) (client.SessionMessage, error) {
 	text := strings.TrimRight(in.Text, " \t\r\n")
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
 		return client.SessionMessage{}, errors.New("text is required")
@@ -364,33 +391,15 @@ func (s *sessionStore) Send(in client.SessionSend, attachments []client.SessionA
 	if author == "" {
 		author = "You"
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	index := s.indexLocked(strings.TrimSpace(in.SessionID))
-	if index < 0 {
-		return client.SessionMessage{}, fmt.Errorf("%w: %s", errSessionNotFound, in.SessionID)
-	}
-	record := &s.state.Sessions[index]
+	return client.SessionMessage{Role: role, Author: author, Text: text, Attachments: append([]client.SessionAttachment(nil), attachments...)}, nil
+}
+
+// stampLocked gives a message its id and its time; the caller holds the lock.
+func (s *sessionStore) stampLocked(message client.SessionMessage, sessionID string) client.SessionMessage {
 	s.state.NextID++
-	stamp := s.now().UTC()
-	message := client.SessionMessage{
-		ID: fmt.Sprintf("msg-%d", s.state.NextID), SessionID: record.Session.ID,
-		Role: role, Author: author, Text: text, Attachments: append([]client.SessionAttachment(nil), attachments...), CreatedAt: stamp,
-	}
-	previous := record.Messages
-	previousSession := record.Session
-	record.Messages = append(record.Messages, message)
-	if len(record.Messages) > maxMessagesPerSession {
-		record.Messages = append([]client.SessionMessage(nil), record.Messages[len(record.Messages)-maxMessagesPerSession:]...)
-	}
-	record.Session.MessageCount = len(record.Messages)
-	record.Session.UpdatedAt = stamp
-	if err := s.persistLocked(); err != nil {
-		record.Messages = previous
-		record.Session = previousSession
-		return client.SessionMessage{}, err
-	}
-	return message, nil
+	message.ID, message.SessionID = fmt.Sprintf("msg-%d", s.state.NextID), sessionID
+	message.CreatedAt = s.now().UTC()
+	return message
 }
 
 // indexLocked finds a session; the caller holds the lock.

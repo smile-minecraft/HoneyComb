@@ -17,6 +17,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -402,55 +403,112 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	session, err := d.openSession(ctx, p)
+	opening, err := d.prepareSession(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	return session, nil
+	if _, err := d.addSession(ctx, opening, nil); err != nil {
+		return nil, err
+	}
+	return opening.session, nil
 }
 
-// openSession makes a session, for the user or for the agent of another one,
-// and tells every shell about it.
-func (d *Daemon) openSession(ctx context.Context, p client.SessionCreate) (client.Session, error) {
+// prepareSession makes everything a session needs, for the user or for the agent
+// of another one, while nobody can find it.
+func (d *Daemon) prepareSession(ctx context.Context, p client.SessionCreate) (*openingSession, error) {
 	p.Account = strings.TrimSpace(p.Account)
 	agent, err := d.sessionAgentFor(p.Agent, p.Account)
 	if err != nil {
-		return client.Session{}, err
+		return nil, err
 	}
 	p.Agent = agent
 	if err := d.checkSessionAgent(p.Agent); err != nil {
-		return client.Session{}, err
+		return nil, err
 	}
 	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
-		return client.Session{}, err
+		return nil, err
 	}
 	picked, err := pickedOptions(p.Options)
 	if err != nil {
-		return client.Session{}, err
+		return nil, err
 	}
 	p.Options = picked
-	var session client.Session
+	opening := &openingSession{}
 	if p.Worktree {
 		// Nobody hears of the session before its copy stands: a message or a
 		// terminal that found it earlier would work in the project folder of the
 		// user instead.
-		if session, err = d.createSessionInCopy(ctx, p); err != nil {
-			return client.Session{}, err
+		if opening, err = d.prepareSessionInCopy(ctx, p); err != nil {
+			return nil, err
 		}
-	} else if err = d.addSessionForAccount(p.Account, func() error {
-		var made error
-		session, made = d.sessions.Create(p)
-		return made
-	}); errors.Is(err, errAccountGoneForSession) {
-		return client.Session{}, refused(fmt.Errorf("%w; open a new conversation with another account", err))
-	} else if err != nil {
-		return client.Session{}, invalidParams("%v", err)
+	} else if opening.session, err = d.sessions.Reserve(p); err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	return opening, nil
+}
+
+// openingSession is a session that has everything it needs and that nobody can
+// find yet. It ends with addSession, or with dropOpening when it is not wanted
+// after all. That is the last moment to take it back: a session somebody could
+// have written in is never deleted by the daemon itself.
+type openingSession struct {
+	session client.Session
+	// made is the working copy that was made for it, if it has one.
+	made *sessionworktree.Copy
+}
+
+// addSession puts a prepared session into the list, together with its first
+// message when it has one, and tells every shell about it. One that can not be
+// added is dropped.
+func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first *client.SessionSend) (client.SessionMessage, error) {
+	defer d.sessions.Release(opening.session.ID)
+	var message client.SessionMessage
+	if err := d.addSessionForAccount(opening.session.Account, func() error {
+		var err error
+		message, err = d.sessions.Add(opening.session, first)
+		return err
+	}); err != nil {
+		cleanup := d.dropOpening(ctx, opening)
+		switch {
+		case errors.Is(err, errAccountGoneForSession):
+			reason := fmt.Errorf("%w; open a new conversation with another account", err)
+			if cleanup != nil {
+				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
+			}
+			return message, refused(reason)
+		case errors.Is(err, errSessionNotFound):
+			// Its parent was deleted while it was being made.
+			return message, refused(errors.Join(errParentDeleted, cleanup))
+		}
+		return message, internalError(errors.Join(err, cleanup))
 	}
 	// The event is what every connected shell and every paired device sees, so
 	// it names the copy but not the folders of this computer; a local shell
 	// reads the folders from session.list.
-	d.publish(eventSessionCreated, session.WithoutWorktreePaths())
-	return session, nil
+	if first != nil {
+		opening.session.MessageCount = 1
+	}
+	d.publish(eventSessionCreated, opening.session.WithoutWorktreePaths())
+	if first != nil {
+		d.publish(eventSessionMessage, message)
+	}
+	return message, nil
+}
+
+// dropOpening gives up a session that was never added. A copy without the
+// session that owns it is a folder nobody can find again, so it goes along. It
+// was made for this session and never worked, so its branch goes with it.
+func (d *Daemon) dropOpening(ctx context.Context, opening *openingSession) error {
+	d.sessions.Release(opening.session.ID)
+	if opening.made == nil {
+		return nil
+	}
+	back, err := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, *opening.made,
+		sessionworktree.BranchRemoval{Name: opening.made.Branch, Whatever: true})
+	if back.Notice != "" {
+		err = errors.Join(err, errors.New(back.Notice))
+	}
+	return err
 }
 
 // handleSessionRename answers session.rename.
@@ -510,7 +568,12 @@ func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteReques
 	if !ok {
 		return client.SessionDeleteResult{}, notFound("session %q is not found", id)
 	}
-	if _, busy := d.deleting.LoadOrStore(id, struct{}{}); busy {
+	// The mark goes up between two tasks that start: one that is in the list by
+	// now counts below as one that works in the copy, and a later one is refused.
+	d.dispatch.mu.Lock()
+	_, busy := d.deleting.LoadOrStore(id, struct{}{})
+	d.dispatch.mu.Unlock()
+	if busy {
 		return client.SessionDeleteResult{}, refused(fmt.Errorf("session %q is being deleted already", id))
 	}
 	defer d.deleting.Delete(id)
@@ -637,7 +700,16 @@ func (d *Daemon) sendMessage(ctx context.Context, p client.SessionSend) (client.
 		return fail(invalidParams("%v", err))
 	}
 	d.publish(eventSessionMessage, message)
+	delivery, err = d.deliverMessage(ctx, message)
+	if err != nil {
+		return fail(err)
+	}
+	return message, delivery, nil
+}
 
+// deliverMessage hands a stored message to the agent of its session and says
+// what became of it.
+func (d *Daemon) deliverMessage(ctx context.Context, message client.SessionMessage) (delivery orchestrator.AgentDelivery, err error) {
 	// The transcript is the durable record of the message; handing it to a live
 	// agent goes through the same session action router a GenUI agent_reply
 	// uses, so both paths deliver a prompt the same way. Only a message the user
@@ -664,18 +736,18 @@ func (d *Daemon) sendMessage(ctx context.Context, p client.SessionSend) (client.
 			Attachments: messageAttachments(message),
 		})
 		if err != nil {
-			return fail(internalError(err))
+			return delivery, internalError(err)
 		}
 		if d.agents != nil && delivery.State == orchestrator.DeliveryDenied {
 			// The message is in the transcript already, so the refusal goes
 			// right below it instead of making the caller send it twice.
 			notice := "The agent did not get this message: " + delivery.Message + "."
 			if err := (agentStore{d: d}).Notice(message.SessionID, notice); err != nil {
-				return fail(internalError(err))
+				return delivery, internalError(err)
 			}
 		}
 	}
-	return message, delivery, nil
+	return delivery, nil
 }
 
 // sessionProject reports the project of one stored session, or an empty string

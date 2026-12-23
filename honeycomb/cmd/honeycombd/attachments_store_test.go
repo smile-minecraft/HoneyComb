@@ -52,9 +52,12 @@ func openTestSessions(t *testing.T, dir string) *sessionStore {
 // session registers one session and answers its id.
 func (f *attachmentFixture) session(t *testing.T) string {
 	t.Helper()
-	created, err := f.daemon.sessions.Create(client.SessionCreate{ProjectID: "project-1", Title: "Studio"})
+	created, err := f.daemon.sessions.Reserve(client.SessionCreate{ProjectID: "project-1", Title: "Studio"})
 	if err != nil {
-		t.Fatalf("sessions.Create() error = %v", err)
+		t.Fatalf("sessions.Reserve() error = %v", err)
+	}
+	if _, err := f.daemon.sessions.Add(created, nil); err != nil {
+		t.Fatalf("sessions.Add() error = %v", err)
 	}
 	return created.ID
 }

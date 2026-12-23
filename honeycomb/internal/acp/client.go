@@ -254,7 +254,7 @@ type clientConfig struct {
 	permissionHandler func(context.Context, PermissionRequest) PermissionDecision
 	processEnv        func(AgentProfile) ProcessEnv
 	// secrets are taken out of everything the agent writes.
-	secrets []string
+	secrets []secret
 }
 
 // ProcessEnv describes the environment adjustments a host applies to one
@@ -332,6 +332,9 @@ type Client struct {
 	nextID    atomic.Int64
 
 	stderr *tailBuffer
+	// held is the end of a streamed reply that waits for what comes next. It
+	// belongs to the read loop.
+	held *heldText
 
 	pendingMu     sync.Mutex
 	pending       map[string]chan *rpcMessage
@@ -1252,6 +1255,7 @@ func (c *Client) readLoop() {
 			if c.transport != nil {
 				_ = c.transport.wait()
 			}
+			c.releaseHeld()
 			c.failPending()
 			return
 		}
@@ -1265,6 +1269,8 @@ func (c *Client) dispatch(message *rpcMessage) {
 	hasID := len(message.ID) > 0 && !bytes.Equal(bytes.TrimSpace(message.ID), []byte("null"))
 	switch {
 	case message.Method == "" && hasID:
+		// The answer to a prompt ends the reply that was streamed before it.
+		c.releaseHeld()
 		c.handleResponse(message)
 	case message.Method == "":
 		// A response without an id cannot be matched; ignore it.
@@ -1595,6 +1601,13 @@ func (c *Client) ingest(raw RawEvent) {
 			raw.TurnID = turn.id
 		}
 	}
+	if raw, ok := c.withhold(raw); ok {
+		c.forward(raw)
+	}
+}
+
+// forward makes one raw event of the agent an event of the stream.
+func (c *Client) forward(raw RawEvent) {
 	event, ok, err := c.normalizer.Normalize(raw)
 	if err != nil || !ok {
 		return

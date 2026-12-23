@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
@@ -319,47 +318,6 @@ func TestStoppingAParentStopsWhatItHandedOut(t *testing.T) {
 	if got := parent.get(taken.TaskID, 20); got.Status != taskDone || got.Result != "back" {
 		t.Errorf("after the user was done = %+v", got)
 	}
-}
-
-// TestAStopOvertakesATaskThatStarts stops a parent while its task is still being
-// made: here it waits to hear which models the agent has.
-func TestAStopOvertakesATaskThatStarts(t *testing.T) {
-	d := startAgentDaemon(t)
-	parent := d.callerOf(d.open("Plan the garden"))
-	asked := &modelQuestion{done: make(chan struct{}), options: []client.AgentOption{{
-		ID: "model", Category: client.AgentOptionModel, Choices: []client.AgentOptionChoice{{Value: "small", Name: "Small"}},
-	}}}
-	key := agentOptionsKey(agentsession.Session{Agent: "tester", ProjectRoot: d.root})
-	d.daemon.dispatch.askMu.Lock()
-	d.daemon.dispatch.asking[key] = asked
-	d.daemon.dispatch.askMu.Unlock()
-
-	failed := make(chan error, 1)
-	go func() {
-		failed <- parent.try(methodDispatchStart, dispatchParams{Agent: "tester", Text: "say hi", Model: "small"}, nil)
-	}()
-	for deadline := time.Now().Add(20 * time.Second); d.placesTaken(parent.session.ID) == 0; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the task never took a place")
-		}
-	}
-	d.daemon.stopHandedOut(parent.session.ID)
-	close(asked.done)
-	if err := <-failed; rpcCode(err) != codeRefused || !strings.Contains(err.Error(), "was stopped") {
-		t.Fatalf("the overtaken task = %v", err)
-	}
-	if children := d.daemon.sessions.Children(parent.session.ID); len(children) != 0 {
-		t.Errorf("the overtaken task left %+v behind", children)
-	}
-	if taken := d.placesTaken(parent.session.ID); taken != 0 {
-		t.Errorf("the overtaken task still holds %d places", taken)
-	}
-}
-
-func (d *agentDaemon) placesTaken(parentID string) int {
-	d.daemon.dispatch.mu.Lock()
-	defer d.daemon.dispatch.mu.Unlock()
-	return d.daemon.dispatch.starting[parentID]
 }
 
 // TestDeletingAParentLeavesItsTasks turns them into ordinary conversations.

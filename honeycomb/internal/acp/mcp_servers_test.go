@@ -73,6 +73,9 @@ func TestAnHTTPServerNeedsAnAgentThatTakesOne(t *testing.T) {
 func TestSecretsAreTakenOutOfWhatAnAgentSays(t *testing.T) {
 	client := &Client{}
 	WithSecrets("", "s3cret")(&client.cfg)
+	if len(client.cfg.secrets) != 1 {
+		t.Fatalf("%d secrets, want the empty one left out", len(client.cfg.secrets))
+	}
 	message := rpcMessage{
 		Params: json.RawMessage(`{"text":"it is s3cret, s3cret"}`),
 		Result: json.RawMessage(`{"value":"s3cret"}`),

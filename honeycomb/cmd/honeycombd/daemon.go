@@ -362,7 +362,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		pty:           hpty.NewManager(),
 		plugins:       host,
 		acp:           acpState,
-		lookPath:      daemonLookPath,
+		lookPath:      agentLookPath,
 		log:           normalized.Log,
 		logger:        logger,
 		logFile:       logFile,

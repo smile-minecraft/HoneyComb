@@ -1,8 +1,6 @@
 package acp
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -82,45 +80,4 @@ func (c *Client) checkMCPTransports() error {
 		}
 	}
 	return nil
-}
-
-// removedSecret stands where an agent repeated a secret of its host.
-const removedSecret = "[removed]"
-
-// WithSecrets names values the agent is given and must never be heard repeating:
-// they are taken out of everything it writes, its error output included, before
-// a transcript, an event or a log can hold them.
-func WithSecrets(values ...string) Option {
-	return func(cfg *clientConfig) {
-		for _, value := range values {
-			if value != "" {
-				cfg.secrets = append(cfg.secrets, value)
-			}
-		}
-	}
-}
-
-// hideSecrets takes the secrets of the host out of one message of the agent.
-func (c *Client) hideSecrets(message *rpcMessage) {
-	for _, secret := range c.cfg.secrets {
-		hide := func(raw json.RawMessage) json.RawMessage {
-			if !bytes.Contains(raw, []byte(secret)) {
-				return raw
-			}
-			return bytes.ReplaceAll(raw, []byte(secret), []byte(removedSecret))
-		}
-		message.Params, message.Result = hide(message.Params), hide(message.Result)
-		if message.Error != nil {
-			message.Error.Message = strings.ReplaceAll(message.Error.Message, secret, removedSecret)
-			message.Error.Data = hide(message.Error.Data)
-		}
-	}
-}
-
-// withoutSecrets takes the secrets of the host out of a text of the agent.
-func (c *Client) withoutSecrets(text string) string {
-	for _, secret := range c.cfg.secrets {
-		text = strings.ReplaceAll(text, secret, removedSecret)
-	}
-	return text
 }

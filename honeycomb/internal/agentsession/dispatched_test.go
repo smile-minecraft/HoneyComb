@@ -125,6 +125,10 @@ func TestWhatALaunchWasGivenEndsWithItsProcess(t *testing.T) {
 	if got := b.store.replies("s1"); len(got) != 1 || strings.Contains(got[0], secret) || !strings.HasPrefix(got[0], name+"=") {
 		t.Errorf("replies = %q, want the secret taken out", got)
 	}
+	b.ask("s1", "spell "+name)
+	if got := b.store.replies("s1"); got[len(got)-1] != "it is [removed], all of it" {
+		t.Errorf("reply = %q, want the secret taken out of what came in pieces", got[len(got)-1])
+	}
 	if ended.Load() != 0 {
 		t.Error("the launch ended while its process runs")
 	}

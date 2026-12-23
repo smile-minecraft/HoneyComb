@@ -1028,7 +1028,10 @@ func TestACopyIsTakenBackWhenItsSessionCannotBeStored(t *testing.T) {
 	in := client.SessionCreate{ID: "roses", ProjectID: d.project.ID, Title: "Roses", Worktree: true}
 	done := make(chan error, 1)
 	go func() {
-		_, err := d.daemon.createSessionInCopy(context.Background(), in)
+		opening, err := d.daemon.prepareSessionInCopy(context.Background(), in)
+		if err == nil {
+			_, err = d.daemon.addSession(context.Background(), opening, nil)
+		}
 		done <- err
 	}()
 	waitForFile(t, started)

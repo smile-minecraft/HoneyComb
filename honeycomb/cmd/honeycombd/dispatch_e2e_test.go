@@ -59,6 +59,8 @@ func startBuiltDaemon(t *testing.T, binary, dataDir string, output *lockedBuffer
 	socket := filepath.Join(shortSocketDir(t), testSocketName)
 	cmd := exec.Command(binary, "-data-dir", dataDir, "-socket", socket, "-credential-key", "file", "-agent", AgentAuto)
 	cmd.Stdout, cmd.Stderr = output, output
+	// This one looks for agents by itself. TestMain put stand-ins for all of them
+	// in front of PATH, so a test that lets it start any but the test agents fails.
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -107,13 +109,32 @@ func (d *agentDaemon) says(id, line string) string {
 	return ""
 }
 
-// tool has the agent of a session call a tool, and decodes the answer.
+// tool has the agent of a session call a tool, and decodes what HoneyComb says in
+// the answer.
 func (d *agentDaemon) tool(id, name, arguments string, out any) {
 	d.t.Helper()
 	answer := d.says(id, "mcp call "+name+" "+arguments)
-	if err := json.Unmarshal([]byte(answer), out); err != nil {
+	facts, _, _ := strings.Cut(answer, "\n")
+	if err := json.Unmarshal([]byte(facts), out); err != nil {
 		d.t.Fatalf("%s %s answered %q", name, arguments, answer)
 	}
+}
+
+// result has the agent of a session wait for a task, and returns how it stands
+// and what its agent answered.
+func (d *agentDaemon) result(id, taskID string) dispatchTask {
+	d.t.Helper()
+	answer := d.says(id, `mcp call get_task {"task_id":`+quoted(taskID)+`,"wait_seconds":20}`)
+	facts, written, _ := strings.Cut(answer, "\n")
+	var task dispatchTask
+	if err := json.Unmarshal([]byte(facts), &task); err != nil {
+		d.t.Fatalf("get_task answered %q", answer)
+	}
+	if _, block, ok := strings.Cut(written, "\n--- result of "+taskID+" "); ok {
+		code, rest, _ := strings.Cut(block, "\n")
+		task.Result, _, _ = strings.Cut(rest, "\n--- end "+code)
+	}
+	return task
 }
 
 func quoted(value string) string {
@@ -165,7 +186,7 @@ func callServer(t *testing.T, saved, token, tool, arguments string) string {
 		}
 	}()
 	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + arguments +
-		`,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}` + "\n"
+		`,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}` + "\n"
 	if _, err := in.Write([]byte(request)); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +251,7 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 
 	var task dispatchTask
 	d.tool(parent, "start_task", `{"agent":"hermit","task":"say <wet> & red","title":"Water"}`, &task)
-	d.tool(parent, "get_task", `{"task_id":`+quoted(task.TaskID)+`,"wait_seconds":20}`, &task)
+	task = d.result(parent, task.TaskID)
 	if task.Status != taskDone || task.Result != "<wet> & red" || task.Agent != "hermit" || task.Title != "Water" {
 		t.Errorf("the finished task = %+v", task)
 	}
@@ -241,7 +262,7 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	// A task has no dispatch server, even with an agent that could take one.
 	var inner dispatchTask
 	d.tool(parent, "start_task", `{"agent":"gardener","task":"mcp servers","own_copy":true}`, &inner)
-	d.tool(parent, "get_task", `{"task_id":`+quoted(inner.TaskID)+`,"wait_seconds":20}`, &inner)
+	inner = d.result(parent, inner.TaskID)
 	if inner.Result != "servers:" || inner.Folder == "" {
 		t.Errorf("the task of a task = %+v", inner)
 	}
@@ -272,6 +293,12 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	d.rest(parent)
 	for _, one := range running[1:] {
 		d.rest(one.TaskID)
+	}
+
+	// An agent that tells its token in pieces tells nothing.
+	d.says(parent, "mcp spell")
+	if got := d.lines(parent); !strings.HasSuffix(got[len(got)-1], "it is [removed], all of it") {
+		t.Errorf("the spelled token = %q", got[len(got)-1])
 	}
 
 	// The token of a process is good for that process alone.
@@ -311,8 +338,7 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	if child, ok := d2.listed(task.TaskID); !ok || child.ParentID != parent {
 		t.Errorf("the child after a restart = %+v, %v", child, ok)
 	}
-	var again dispatchTask
-	d2.tool(parent, "get_task", `{"task_id":`+quoted(task.TaskID)+`}`, &again)
+	again := d2.result(parent, task.TaskID)
 	if again.Status != taskIdle || again.Result != task.Result {
 		t.Errorf("the task after a restart = %+v", again)
 	}

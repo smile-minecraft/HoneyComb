@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,7 +27,27 @@ func TestMain(m *testing.M) {
 	}
 	keyring.MockInit()
 	agenttest.RunIfAgent()
-	os.Exit(m.Run())
+	sprung, err := agenttest.TrapRealAgents()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "keep the tests away from real agents:", err)
+		os.Exit(1)
+	}
+	agentLookPath = onlyByPath
+	code := m.Run()
+	if err := sprung(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// onlyByPath finds a program that is named by its whole path, as the test agent
+// is, and nothing that merely lies on PATH.
+func onlyByPath(command string) (string, error) {
+	if !filepath.IsAbs(command) {
+		return "", fmt.Errorf("%s: %w", command, exec.ErrNotFound)
+	}
+	return exec.LookPath(command)
 }
 
 // agentDaemon is a daemon whose sessions are answered by the test agent.

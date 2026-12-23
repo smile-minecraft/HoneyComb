@@ -100,22 +100,22 @@ func copyOf(stored *client.SessionWorktree) sessionworktree.Copy {
 	}
 }
 
-// createSessionInCopy makes a session with a working copy of its own. The copy
-// comes first and the session is added with it in one write, so a session that
-// can be found always knows where it works. A failure takes back only what this
-// call made.
-func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreate) (client.Session, error) {
+// prepareSessionInCopy prepares a session with a working copy of its own. The
+// copy comes first and the session is added with it in one write, so a session
+// that can be found always knows where it works. A failure takes back only what
+// this call made.
+func (d *Daemon) prepareSessionInCopy(ctx context.Context, in client.SessionCreate) (*openingSession, error) {
 	root := d.projectRoot(strings.TrimSpace(in.ProjectID))
 	if root == "" {
-		return client.Session{}, notFound("project %q is not found", in.ProjectID)
+		return nil, notFound("project %q is not found", in.ProjectID)
 	}
 	session, err := d.sessions.Reserve(in)
 	if err != nil {
-		return client.Session{}, invalidParams("%v", err)
+		return nil, invalidParams("%v", err)
 	}
-	defer d.sessions.Release(session.ID)
 	if !safeSessionFolder(session.ID) {
-		return client.Session{}, invalidParams("the session id %q cannot name a folder of its own", session.ID)
+		d.sessions.Release(session.ID)
+		return nil, invalidParams("the session id %q cannot name a folder of its own", session.ID)
 	}
 	made, err := sessionworktree.Create(ctx, d.worktreeGit, sessionworktree.Request{
 		Project:   root,
@@ -125,34 +125,13 @@ func (d *Daemon) createSessionInCopy(ctx context.Context, in client.SessionCreat
 		BaseRef:   in.BaseRef,
 	})
 	if err != nil {
-		return client.Session{}, refused(err)
+		d.sessions.Release(session.ID)
+		return nil, refused(err)
 	}
 	session.Worktree = &client.SessionWorktree{
 		Path: made.Path, Root: made.Root, Branch: made.Branch, BaseCommit: made.BaseCommit, Notice: made.Notice,
 	}
-	if err := d.addSessionForAccount(session.Account, func() error { return d.sessions.Add(session) }); err != nil {
-		// A copy without the session that owns it is a folder nobody can find
-		// again, so it goes with the failure. The copy was made by this call
-		// and never worked, so its branch goes with it.
-		back, taken := sessionworktree.Remove(context.WithoutCancel(ctx), d.worktreeGit, made,
-			sessionworktree.BranchRemoval{Name: made.Branch, Whatever: true})
-		cleanup := taken
-		if back.Notice != "" {
-			cleanup = errors.Join(cleanup, errors.New(back.Notice))
-		}
-		if errors.Is(err, errAccountGoneForSession) {
-			reason := fmt.Errorf("%w; open a new conversation with another account", err)
-			if cleanup != nil {
-				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
-			}
-			return client.Session{}, refused(reason)
-		}
-		if cleanup != nil {
-			return client.Session{}, internalError(errors.Join(err, cleanup))
-		}
-		return client.Session{}, internalError(err)
-	}
-	return session, nil
+	return &openingSession{session: session, made: &made}, nil
 }
 
 // sessionCopy is the working copy a session works in, looked at right before an
