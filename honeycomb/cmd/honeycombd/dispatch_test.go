@@ -1,0 +1,470 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+// taskCaller speaks to the daemon the way the dispatch server of one session does.
+type taskCaller struct {
+	d       *agentDaemon
+	token   string
+	session client.Session
+}
+
+// callerOf gives a session a token of its own, as the start of its agent would.
+func (d *agentDaemon) callerOf(session client.Session) *taskCaller {
+	d.t.Helper()
+	token, _, err := d.daemon.dispatch.issue(session.ID)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return &taskCaller{d: d, token: token, session: session}
+}
+
+func (d *agentDaemon) open(title string) client.Session {
+	d.t.Helper()
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": title, "agent": "tester"}, &session)
+	return session
+}
+
+func (c *taskCaller) try(method string, p dispatchParams, out any) error {
+	c.d.t.Helper()
+	p.Token = c.token
+	return c.d.try(method, p, out)
+}
+
+func (c *taskCaller) task(method string, p dispatchParams) dispatchTask {
+	c.d.t.Helper()
+	var task dispatchTask
+	if err := c.try(method, p, &task); err != nil {
+		c.d.t.Fatalf("%s: %v", method, err)
+	}
+	return task
+}
+
+func (c *taskCaller) start(text string) dispatchTask {
+	c.d.t.Helper()
+	return c.task(methodDispatchStart, dispatchParams{Agent: "tester", Text: text})
+}
+
+func (c *taskCaller) get(id string, wait int) dispatchTask {
+	c.d.t.Helper()
+	return c.task(methodDispatchTask, dispatchParams{TaskID: id, WaitSeconds: wait})
+}
+
+// refused fails the test unless a call is turned down with these words.
+func (c *taskCaller) refused(method string, p dispatchParams, code int, words string) {
+	c.d.t.Helper()
+	if err := c.try(method, p, nil); rpcCode(err) != code || !strings.Contains(err.Error(), words) {
+		c.d.t.Errorf("%s = %v, want error %d with %q", method, err, code, words)
+	}
+}
+
+func (d *agentDaemon) listed(id string) (client.Session, bool) {
+	d.t.Helper()
+	var sessions []client.Session
+	d.call(client.MethodSessionList, map[string]string{"projectId": d.project.ID}, &sessions)
+	for _, session := range sessions {
+		if session.ID == id {
+			return session, true
+		}
+	}
+	return client.Session{}, false
+}
+
+// TestATaskIsAConversationOfItsOwn follows one task: what the parent reads about
+// it, what the user finds, and another message to it.
+func TestATaskIsAConversationOfItsOwn(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	started := parent.task(methodDispatchStart, dispatchParams{Agent: "tester", Text: "  Water the roses.\nsay They are wet.", Model: "big"})
+	if started.TaskID == "" || started.Title != "Water the roses." || started.Agent != "tester" || started.Folder != "" {
+		t.Fatalf("started = %+v", started)
+	}
+	done := parent.get(started.TaskID, 20)
+	if done.Status != taskDone || done.Result != "They are wet." {
+		t.Fatalf("done = %+v", done)
+	}
+	child, ok := d.listed(started.TaskID)
+	if !ok || child.ParentID != parent.session.ID || child.ProjectID != d.project.ID || child.Options["model"] != "big" {
+		t.Fatalf("child = %+v", child)
+	}
+	var messages []client.SessionMessage
+	d.call(client.MethodSessionMessages, map[string]string{"sessionId": child.ID}, &messages)
+	if len(messages) != 2 || messages[0].Role != client.SessionRoleUser || messages[0].Author != "Test Agent" {
+		t.Errorf("transcript = %+v, want the task in the name of the agent that wrote it", messages)
+	}
+
+	again := parent.task(methodDispatchSend, dispatchParams{TaskID: child.ID, Text: "model"})
+	if again.TaskID != child.ID {
+		t.Errorf("send = %+v", again)
+	}
+	if got := parent.get(child.ID, 20); got.Status != taskDone || got.Result != "big low" {
+		t.Errorf("after another message = %+v", got)
+	}
+	var list struct {
+		Tasks []dispatchTask `json:"tasks"`
+	}
+	if err := parent.try(methodDispatchTask, dispatchParams{}, &list); err != nil || len(list.Tasks) != 1 || list.Tasks[0].Result != "" {
+		t.Errorf("tasks = %+v, %v", list, err)
+	}
+	if got := parent.task(methodDispatchStop, dispatchParams{TaskID: child.ID}); got.Status != taskDone {
+		t.Errorf("stopping a finished task = %+v", got)
+	}
+}
+
+func TestTheAgentsAndTheirModels(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	var answer struct {
+		Agents []dispatchAgent `json:"agents"`
+	}
+	if err := parent.try(methodDispatchAgents, dispatchParams{Agent: "tester"}, &answer); err != nil {
+		t.Fatal(err)
+	}
+	want := dispatchAgent{ID: "tester", Name: "Test Agent", DefaultModel: "small", Models: []dispatchModel{{"small", "Small"}, {"big", "Big"}}}
+	if len(answer.Agents) != 1 || fmt.Sprint(answer.Agents[0]) != fmt.Sprint(want) {
+		t.Errorf("agents = %+v, want %+v", answer.Agents, want)
+	}
+	if err := parent.try(methodDispatchAgents, dispatchParams{}, &answer); err != nil || len(answer.Agents) == 0 {
+		t.Errorf("every agent = %+v, %v", answer.Agents, err)
+	}
+}
+
+func TestATaskThatCanNotStartIsRefused(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	for name, tc := range map[string]struct {
+		p     dispatchParams
+		words string
+	}{
+		"no agent":      {dispatchParams{Text: "say hi"}, "tester"},
+		"unknown agent": {dispatchParams{Agent: "gardener", Text: "say hi"}, `"gardener" is not known; the agents here are`},
+		"no task":       {dispatchParams{Agent: "tester", Text: " \n"}, "empty"},
+		"huge task":     {dispatchParams{Agent: "tester", Text: strings.Repeat("x", maxMessageBytes+1)}, "at most"},
+		"unknown model": {dispatchParams{Agent: "tester", Text: "say hi", Model: "huge"}, `no model "huge"; it has small, big`},
+		"no repository": {dispatchParams{Agent: "tester", Text: "say hi", OwnCopy: true}, ""},
+	} {
+		if err := parent.try(methodDispatchStart, tc.p, nil); err == nil || !strings.Contains(err.Error(), tc.words) {
+			t.Errorf("%s: %v, want an error with %q", name, err, tc.words)
+		}
+	}
+	if children := d.daemon.sessions.Children(parent.session.ID); len(children) != 0 {
+		t.Errorf("a refused task left %+v behind", children)
+	}
+	if taken := d.placesTaken(parent.session.ID); taken != 0 {
+		t.Errorf("refused tasks still hold %d places", taken)
+	}
+}
+
+// TestOnlyTheParentReachesATask covers who a caller is: the session its token
+// belongs to, whatever else it says.
+func TestOnlyTheParentReachesATask(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent, other := d.callerOf(d.open("Plan the garden")), d.callerOf(d.open("Something else"))
+	task := parent.start("say done")
+	parent.get(task.TaskID, 20)
+
+	for _, method := range []string{methodDispatchTask, methodDispatchSend, methodDispatchStop} {
+		other.refused(method, dispatchParams{TaskID: task.TaskID, Text: "say mine"}, codeNotFound, "you handed out no task")
+		parent.refused(method, dispatchParams{TaskID: other.session.ID, Text: "say mine"}, codeNotFound, "you handed out no task")
+	}
+	child, _ := d.listed(task.TaskID)
+	d.callerOf(child).refused(methodDispatchStart, dispatchParams{Agent: "tester", Text: "say deeper"}, codeRefused, "handed out itself")
+
+	for name, token := range map[string]string{"none": "", "made up": strings.Repeat("0", 64), "an id": parent.session.ID} {
+		forged := &taskCaller{d: d, token: token, session: parent.session}
+		for _, method := range []string{methodDispatchAgents, methodDispatchStart, methodDispatchTask, methodDispatchSend, methodDispatchStop} {
+			if err := forged.try(method, dispatchParams{Agent: "tester", Text: "say hi", TaskID: task.TaskID}, nil); !errors.Is(err, client.ErrUnauthorized) {
+				t.Errorf("%s with token %s = %v, want unauthorized", method, name, err)
+			}
+		}
+	}
+	d.call(client.MethodSessionDelete, map[string]string{"sessionId": parent.session.ID}, nil)
+	if err := parent.try(methodDispatchTask, dispatchParams{}, nil); !errors.Is(err, client.ErrUnauthorized) {
+		t.Errorf("a caller whose session was deleted = %v, want unauthorized", err)
+	}
+}
+
+// TestDispatchStaysOffTheAuthenticatedListener keeps a phone away from all of
+// it.
+func TestDispatchStaysOffTheAuthenticatedListener(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	for _, method := range []string{
+		methodDispatchAgents, methodDispatchStart, methodDispatchTask, methodDispatchSend, methodDispatchStop, client.MethodAgentDispatchSet,
+	} {
+		if !remoteMethodMissing(t, started.daemon.RemoteHandler(), started, method) {
+			t.Errorf("%s is served on the authenticated listener", method)
+		}
+	}
+}
+
+// TestOnlySoManyTasksAtATime starts more tasks than may work, all at once.
+func TestOnlySoManyTasksAtATime(t *testing.T) {
+	d := startAgentDaemon(t)
+	parents := []*taskCaller{d.callerOf(d.open("One")), d.callerOf(d.open("Two")), d.callerOf(d.open("Three"))}
+	burst := func(c *taskCaller) (started []string, errs []error) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for range maxTasksPerSession + 2 {
+			wg.Go(func() {
+				var task dispatchTask
+				err := c.try(methodDispatchStart, dispatchParams{Agent: "tester", Text: "hang"}, &task)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					errs = append(errs, err)
+					return
+				}
+				started = append(started, task.TaskID)
+			})
+		}
+		wg.Wait()
+		return started, errs
+	}
+	var first string
+	for _, parent := range parents[:2] {
+		started, errs := burst(parent)
+		if len(started) != maxTasksPerSession || len(errs) != 2 {
+			t.Fatalf("%d tasks started, errors %v", len(started), errs)
+		}
+		for _, err := range errs {
+			if rpcCode(err) != codeRefused || !strings.Contains(err.Error(), "4 tasks of this conversation work already") {
+				t.Errorf("one too many = %v", err)
+			}
+		}
+		if got := len(d.daemon.sessions.Children(parent.session.ID)); got != maxTasksPerSession {
+			t.Errorf("%d conversations, want no empty one", got)
+		}
+		first = started[0]
+	}
+	parents[2].refused(methodDispatchStart, dispatchParams{Agent: "tester", Text: "hang"}, codeRefused, "8 tasks work already in all conversations")
+	// A message to a task that works needs no new place.
+	parents[1].task(methodDispatchSend, dispatchParams{TaskID: first, Text: "say later"})
+	if got := parents[1].task(methodDispatchStop, dispatchParams{TaskID: first}); got.Status != taskStopped {
+		t.Errorf("stopped = %+v", got)
+	}
+	parents[2].start("hang")
+	parents[1].refused(methodDispatchSend, dispatchParams{TaskID: first, Text: "say on"}, codeRefused, "8 tasks")
+	for _, parent := range parents {
+		d.daemon.stopHandedOut(parent.session.ID)
+	}
+}
+
+// TestStoppingAParentStopsWhatItHandedOut also covers the exception: the task
+// the user works with goes on, and is still the user's to stop.
+func TestStoppingAParentStopsWhatItHandedOut(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	left, taken := parent.start("hang"), parent.start("say ready")
+	parent.get(taken.TaskID, 20)
+	d.send(taken.TaskID, "hang")
+	parent.refused(methodDispatchSend, dispatchParams{TaskID: taken.TaskID, Text: "say no"}, codeRefused, "the user works with this agent now")
+	parent.refused(methodDispatchStop, dispatchParams{TaskID: taken.TaskID}, codeRefused, "only the user can stop it")
+	if got := parent.get(taken.TaskID, 0); got.Status != taskRunning || !strings.Contains(got.Note, "the user works") {
+		t.Errorf("a task the user took over = %+v", got)
+	}
+
+	// The parent rests, but what it handed out does not: stopping it is no error.
+	d.call(client.MethodSessionCancel, map[string]string{"sessionId": parent.session.ID}, nil)
+	if got := parent.get(left.TaskID, 20); got.Status != taskStopped {
+		t.Errorf("the task of a stopped parent = %+v", got)
+	}
+	if got := parent.get(taken.TaskID, 0); got.Status != taskRunning {
+		t.Errorf("the turn of the user was stopped with the parent: %+v", got)
+	}
+	if err := d.try(client.MethodSessionCancel, map[string]string{"sessionId": parent.session.ID}, nil); err == nil {
+		t.Error("stopping a parent with nothing left to stop was no error")
+	}
+	d.call(client.MethodSessionCancel, map[string]string{"sessionId": taken.TaskID}, nil)
+	d.rest(taken.TaskID)
+	parent.task(methodDispatchSend, dispatchParams{TaskID: taken.TaskID, Text: "say back"})
+	if got := parent.get(taken.TaskID, 20); got.Status != taskDone || got.Result != "back" {
+		t.Errorf("after the user was done = %+v", got)
+	}
+}
+
+// TestAStopOvertakesATaskThatStarts stops a parent while its task is still being
+// made: here it waits to hear which models the agent has.
+func TestAStopOvertakesATaskThatStarts(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	asked := &modelQuestion{done: make(chan struct{}), options: []client.AgentOption{{
+		ID: "model", Category: client.AgentOptionModel, Choices: []client.AgentOptionChoice{{Value: "small", Name: "Small"}},
+	}}}
+	key := agentOptionsKey(agentsession.Session{Agent: "tester", ProjectRoot: d.root})
+	d.daemon.dispatch.askMu.Lock()
+	d.daemon.dispatch.asking[key] = asked
+	d.daemon.dispatch.askMu.Unlock()
+
+	failed := make(chan error, 1)
+	go func() {
+		failed <- parent.try(methodDispatchStart, dispatchParams{Agent: "tester", Text: "say hi", Model: "small"}, nil)
+	}()
+	for deadline := time.Now().Add(20 * time.Second); d.placesTaken(parent.session.ID) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the task never took a place")
+		}
+	}
+	d.daemon.stopHandedOut(parent.session.ID)
+	close(asked.done)
+	if err := <-failed; rpcCode(err) != codeRefused || !strings.Contains(err.Error(), "was stopped") {
+		t.Fatalf("the overtaken task = %v", err)
+	}
+	if children := d.daemon.sessions.Children(parent.session.ID); len(children) != 0 {
+		t.Errorf("the overtaken task left %+v behind", children)
+	}
+	if taken := d.placesTaken(parent.session.ID); taken != 0 {
+		t.Errorf("the overtaken task still holds %d places", taken)
+	}
+}
+
+func (d *agentDaemon) placesTaken(parentID string) int {
+	d.daemon.dispatch.mu.Lock()
+	defer d.daemon.dispatch.mu.Unlock()
+	return d.daemon.dispatch.starting[parentID]
+}
+
+// TestDeletingAParentLeavesItsTasks turns them into ordinary conversations.
+func TestDeletingAParentLeavesItsTasks(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("hang")
+	d.call(client.MethodSessionDelete, map[string]string{"sessionId": parent.session.ID}, nil)
+	child, ok := d.listed(task.TaskID)
+	if !ok || child.ParentID != "" {
+		t.Fatalf("child = %+v, %v, want it without a parent", child, ok)
+	}
+	if !d.daemon.agents.Busy()[child.ID] {
+		t.Error("the task was stopped with the deletion of its parent")
+	}
+	// Now it is the user's alone, and may hand out work itself.
+	d.call(client.MethodSessionCancel, map[string]string{"sessionId": child.ID}, nil)
+	d.rest(child.ID)
+	d.callerOf(child).start("say hello")
+}
+
+// TestATaskWorksWhereItsParentWorks covers both kinds of folder: that of the
+// parent, and a copy that starts from what the parent committed.
+func TestATaskWorksWhereItsParentWorks(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	owner := createCopy(t, d, "Roses", map[string]any{"agent": "tester"})
+	parent := d.callerOf(owner)
+	if err := os.WriteFile(filepath.Join(owner.Worktree.Path, "tulips.txt"), []byte("yellow\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, owner.Worktree.Path, "tulips")
+
+	shared := parent.start("write shared.txt here")
+	if got := parent.get(shared.TaskID, 20); got.Status != taskDone || got.Folder != "" {
+		t.Fatalf("shared = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(owner.Worktree.Path, "shared.txt")); err != nil {
+		t.Errorf("the task did not work in the copy of its parent: %v", err)
+	}
+	own := parent.task(methodDispatchStart, dispatchParams{Agent: "tester", Text: "write own.txt here", OwnCopy: true})
+	if own.Folder == "" || own.Folder == owner.Worktree.Path || own.Branch == "" {
+		t.Fatalf("own = %+v", own)
+	}
+	parent.get(own.TaskID, 20)
+	for _, name := range []string{"own.txt", "tulips.txt"} {
+		if _, err := os.Stat(filepath.Join(own.Folder, name)); err != nil {
+			t.Errorf("the copy of the task has no %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(owner.Worktree.Path, "own.txt")); err == nil {
+		t.Error("the task with a copy wrote into that of its parent")
+	}
+
+	// The copy is still worked in, so deleting its owner asks first even though
+	// nothing in it would be lost.
+	commitIn(t, owner.Worktree.Path, "shared")
+	var asked client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: owner.ID}, &asked)
+	if asked.OK || asked.Confirmation != client.SessionWorktreeConfirmNeeded {
+		t.Fatalf("deleting the owner of a shared copy = %+v, want a question", asked)
+	}
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: owner.ID, Worktree: client.SessionWorktreeKeep}, &asked)
+	if !asked.OK {
+		t.Fatalf("delete = %+v", asked)
+	}
+	d.send(shared.TaskID, "write after.txt here")
+	d.rest(shared.TaskID)
+	if _, err := os.Stat(filepath.Join(owner.Worktree.Path, "after.txt")); err != nil {
+		t.Errorf("the task lost its folder with its parent: %v", err)
+	}
+}
+
+// TestTheUserTurnsDispatchOff covers both directions of the switch, and that it
+// is kept.
+func TestTheUserTurnsDispatchOff(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	state, err := d.client.AgentDispatch(testContext(t))
+	if err != nil || !state.Enabled {
+		t.Fatalf("agent.dispatch.get = %+v, %v, want it on", state, err)
+	}
+	if state, err = d.client.SetAgentDispatch(testContext(t), false); err != nil || state.Enabled {
+		t.Fatalf("agent.dispatch.set = %+v, %v", state, err)
+	}
+	parent.refused(methodDispatchAgents, dispatchParams{}, codeRefused, "turned off")
+	if err := d.try(client.MethodAgentDispatchSet, map[string]any{}, nil); rpcCode(err) != codeInvalidParams {
+		t.Errorf("a set without a value = %v", err)
+	}
+	d = reopen(t, d)
+	if d.daemon.settings.AgentDispatch() {
+		t.Error("the switch was forgotten")
+	}
+	without := d.open("No dispatch")
+	d.send(without.ID, "mcp servers")
+	d.rest(without.ID)
+	if got := d.daemon.lastReply(without.ID); got != "servers:" {
+		t.Errorf("an agent with dispatch off has %q", got)
+	}
+}
+
+func TestTaskTitle(t *testing.T) {
+	long := strings.Repeat("é", 80)
+	for _, tc := range []struct{ title, text, want string }{
+		{" Water  the\nroses ", "x", "Water the roses"},
+		{"", "\n\n First line \nsecond", "First line"},
+		{"", long, strings.Repeat("é", maxTaskTitleRunes-1) + "…"},
+	} {
+		if got := taskTitle(tc.title, tc.text); got != tc.want {
+			t.Errorf("taskTitle(%q, %q) = %q, want %q", tc.title, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestAWaitEndsWhenTheTaskAsksTheUser returns to the parent instead of waiting
+// for an answer it can not give.
+func TestAWaitEndsWhenTheTaskAsksTheUser(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("ask")
+	awaitPermission(t, d, task.TaskID)
+	begun := time.Now()
+	got := parent.get(task.TaskID, 1)
+	if got.Status != taskWaiting || got.Question != "Run a command" {
+		t.Errorf("task = %+v", got)
+	}
+	if waited := time.Since(begun); waited < 900*time.Millisecond || waited > 10*time.Second {
+		t.Errorf("a wait of a second for a task that waits already took %v", waited)
+	}
+	state := awaitPermission(t, d, task.TaskID)
+	d.call(client.MethodSessionPermissionRespond, map[string]string{"sessionId": task.TaskID, "permissionId": state.Permissions[0].ID, "choiceId": "once"}, nil)
+	if got := parent.get(task.TaskID, 20); got.Status != taskDone || got.Result != "answer: once" {
+		t.Errorf("after the answer = %+v", got)
+	}
+}

@@ -77,6 +77,9 @@ func dispatchFailure(err error) error {
 	if errors.As(err, &refused) {
 		return errors.New(refused.Message)
 	}
+	if errors.Is(err, client.ErrUnauthorized) {
+		return errors.New(dispatchOver)
+	}
 	return fmt.Errorf("HoneyComb could not be reached: %w", err)
 }
 

@@ -355,6 +355,9 @@ type dispatchTask struct {
 	Note   string `json:"note,omitempty"`
 }
 
+// dispatchOver answers a token that belongs to no agent that runs.
+const dispatchOver = "this conversation can not hand out work: it has ended, or was started again since"
+
 // dispatchCall decodes a call and finds the session that makes it. The token is
 // the only proof there is: whatever else the caller says about itself is not
 // even read.
@@ -367,7 +370,7 @@ func (d *Daemon) dispatchCall(params json.RawMessage) (dispatchParams, sessionRe
 	p.Token = ""
 	parent, found := d.sessions.Find(id)
 	if !ok || !found {
-		return p, sessionRecord{}, &gateway.RPCError{Code: codeUnauthorized, Message: "this conversation can not hand out work: it has ended, or was started again since"}
+		return p, sessionRecord{}, &gateway.RPCError{Code: codeUnauthorized, Message: dispatchOver}
 	}
 	switch {
 	case d.agents == nil:
