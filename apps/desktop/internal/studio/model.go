@@ -165,6 +165,9 @@ type Model struct {
 	// registry holds the editing state of the subscription, model and agent
 	// panels the settings window and the setup wizard both draw.
 	registry registryState
+	// options holds the model and thought level menus below the composer: the
+	// answer of the agent in use, and the values the user picked for it.
+	options optionPicker
 	// fonts holds the custom family fields of the three text roles.
 	fonts typographyState
 	// daemon records the local honeycombd the Services page reports.
@@ -225,6 +228,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		themeImport:       ui.NewSignal(""),
 		settingsTab:       ui.NewSignal(settingsTabAppearance),
 		registry:          newRegistryState(),
+		options:           newOptionPicker(),
 		fonts:             newTypographyState(),
 		daemon:            newDaemonState(),
 		wizardOpen:        ui.NewSignal(false),
@@ -313,6 +317,7 @@ func (m *Model) refresh() {
 			m.status.Set(err.Error())
 		}
 	}
+	m.syncOptions()
 	m.rev.Set(m.rev.Peek() + 1)
 }
 
