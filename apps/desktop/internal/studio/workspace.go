@@ -229,19 +229,16 @@ func (m *Model) showTreeFor(ws *workspaceState, tree workspace.Tree, first bool,
 	if err != nil {
 		if ws.sessionID != "" {
 			if info, statErr := os.Stat(ws.root); statErr != nil || !info.IsDir() {
-				ws.gone = true
-				ws.goneReason = "The working copy folder of this session no longer exists: " + ws.root
-				ws.treeErr = ws.goneReason
-				ws.tree = workspace.Tree{}
-				ws.treeLoaded = false
-				ws.changed = nil
+				m.markWorkspaceGone(ws)
 				return
 			}
 		}
 		ws.treeErr = err.Error()
 		return
 	}
-	ws.gone, ws.goneReason = false, ""
+	if ws.gone {
+		m.markWorkspaceReturned(ws)
+	}
 	ws.tree, ws.treeErr = tree, ""
 	ws.treeLoaded = true
 	ws.changed = nil

@@ -2,6 +2,7 @@ package studio
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -68,12 +69,53 @@ func TestOpenPreviewSaysItsCopyWentAway(t *testing.T) {
 	if err := os.MkdirAll(copyPath, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(copyPath, "notes.md"), []byte("back again\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 	if err := model.applySnapshot(fake.snapshot()); err != nil {
 		t.Fatalf("applySnapshot: %v", err)
 	}
-	if _, prevErr := model.Preview(); prevErr != "" {
-		t.Fatalf("preview error = %q after the folder came back, want none", prevErr)
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		preview, prevErr := model.Preview()
+		return prevErr == "" && strings.Contains(preview.Markdown, "back again")
+	}, "the preview to read the folder that came back")
+}
+
+// TestOpenDiffForgetsTheReasonOnceItsCopyIsBack brings a clean folder back:
+// with no changed file to load, nothing else would take the reason away.
+func TestOpenDiffForgetsTheReasonOnceItsCopyIsBack(t *testing.T) {
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "copy.txt")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath && tt.HasText("copy.txt") }, "the copy files")
+	click(t, tt, "Editor")
+	click(t, tt, "Diff")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("No uncommitted changes in this workspace.") }, "the clean diff")
+	if err := os.RemoveAll(copyPath); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
 	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("no longer exists") }, "the diff to say its copy went away")
+	if err := os.MkdirAll(copyPath, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(copyPath, "copy.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("No uncommitted changes in this workspace.") && !tt.HasText("no longer exists")
+	}, "the clean diff again")
 }
 
 // TestMissingWorkingCopyExplainsItselfEverywhere deletes the copy folder from

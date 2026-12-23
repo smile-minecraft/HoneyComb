@@ -2,6 +2,7 @@ package studio
 
 import (
 	"os"
+	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
@@ -64,41 +65,72 @@ func (m *Model) refreshWorkspacePresence(ws *workspaceState) {
 	info, err := os.Stat(ws.root)
 	exists := err == nil && info.IsDir()
 	if !exists {
-		if !ws.gone {
-			ws.gone = true
-			ws.goneReason = "The working copy folder of this session no longer exists: " + ws.root
-			if ws.pr != nil {
-				ws.pr.stop()
-			}
-			m.closeTerminalForSession(ws.sessionID)
-			if ws.preview.Source != "" || ws.loading {
-				ws.loading = false
-				ws.prevErr = ws.goneReason
-			}
-			if ws == m.ws {
-				defer m.refresh()
-			}
-		}
-		ws.treeErr = ws.goneReason
-		ws.tree = workspace.Tree{}
-		ws.treeLoaded = false
-		ws.changed = nil
-		if ws.files != nil {
-			ws.files.diffPath, ws.files.diffOld, ws.files.diffNew = "", "", ""
-		}
-		ws.diffErr = ws.goneReason
+		m.markWorkspaceGone(ws)
 		return
 	}
 	if ws.gone {
-		if ws.prevErr == ws.goneReason {
-			ws.prevErr = ""
-		}
-		ws.gone, ws.goneReason = false, ""
 		m.showTreeFor(ws, ws.tree, false, nil)
 		if tree, err := scanRoot(ws.root); err == nil {
 			m.showTreeFor(ws, tree, true, nil)
 		}
 	}
+}
+
+// markWorkspaceGone says in every surface of a session that its working copy
+// folder is not there any more, and stops what ran in it.
+func (m *Model) markWorkspaceGone(ws *workspaceState) {
+	if !ws.gone {
+		ws.gone = true
+		ws.goneReason = "The working copy folder of this session no longer exists: " + ws.root
+		if ws.pr != nil {
+			ws.pr.stop()
+		}
+		m.closeTerminalForSession(ws.sessionID)
+		if ws.preview.Source != "" || ws.loading {
+			ws.loading = false
+			ws.prevErr = ws.goneReason
+		}
+		if ws == m.ws {
+			defer m.refresh()
+		}
+	}
+	ws.treeErr = ws.goneReason
+	ws.tree = workspace.Tree{}
+	ws.treeLoaded = false
+	ws.changed = nil
+	if ws.files != nil {
+		ws.files.diffPath, ws.files.diffOld, ws.files.diffNew = "", "", ""
+	}
+	ws.diffErr = ws.goneReason
+}
+
+// markWorkspaceReturned takes that reason off every surface once the folder is
+// there again, and reads the previewed document from the folder that came back.
+func (m *Model) markWorkspaceReturned(ws *workspaceState) {
+	reason := ws.goneReason
+	ws.gone, ws.goneReason = false, ""
+	if ws.diffErr == reason {
+		ws.diffErr = ""
+	}
+	if ws.prevErr != reason {
+		return
+	}
+	ws.prevErr = ""
+	source := ws.preview.Source
+	if source == "" || strings.Contains(source, "://") {
+		return
+	}
+	ws.loading = true
+	ws.prevGen++
+	root, gen := ws.root, ws.prevGen
+	m.async(func() func() {
+		preview, err := workspace.PreviewFile(root, source)
+		return func() {
+			if ws.prevGen == gen {
+				m.applyPreviewFor(ws, preview, err)
+			}
+		}
+	})
 }
 
 // pruneWorktreeStates stops the state and terminal of every working copy whose
