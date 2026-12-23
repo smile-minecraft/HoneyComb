@@ -338,10 +338,19 @@ func (s *Shell) applyThemeUpdate(update ThemeUpdate) {
 	}
 }
 
+// ZoomMinContentWidth and ZoomMinContentHeight are the smallest zoomed content
+// dimensions the shell preserves when zooming in. Using 640x420 lets a 960x640
+// window zoom up to 1.5x and a 1280x800 laptop window reach MaxUIScale (1.75x)
+// while still preventing runaway zoom on small windows.
+const (
+	ZoomMinContentWidth  = 640
+	ZoomMinContentHeight = 420
+)
+
 // Zoom is the interface zoom the window shows: the one the settings hold, held
 // to what leaves the panes the room they need. A larger window shows more of it.
 func (s *Shell) Zoom() float64 {
-	fits := min(s.cfg.Layout.WindowWidth/LayoutMinWidth, s.cfg.Layout.WindowHeight/LayoutMinHeight)
+	fits := min(s.cfg.Layout.WindowWidth/ZoomMinContentWidth, s.cfg.Layout.WindowHeight/ZoomMinContentHeight)
 	return min(s.settings.UIScale(), max(fits, 1))
 }
 

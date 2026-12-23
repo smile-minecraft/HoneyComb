@@ -309,6 +309,30 @@ func (m *Model) Shell() *app.Shell { return m.shell }
 // Palette returns the palette currently shown, without tracking it.
 func (m *Model) Palette() *Palette { return m.pal.Peek() }
 
+// ZoomIn raises the interface zoom one step.
+func (m *Model) ZoomIn() {
+	m.act(func() error {
+		_, err := m.shell.ZoomIn()
+		return err
+	})
+}
+
+// ZoomOut lowers the interface zoom one step.
+func (m *Model) ZoomOut() {
+	m.act(func() error {
+		_, err := m.shell.ZoomOut()
+		return err
+	})
+}
+
+// ZoomReset restores the interface zoom to 100 percent.
+func (m *Model) ZoomReset() {
+	m.act(func() error {
+		_, err := m.shell.ZoomReset()
+		return err
+	})
+}
+
 // resolvePalette resolves the shell's active palette.
 func (m *Model) resolvePalette() (*Palette, error) {
 	return newPalette(m.shell.ActivePalette(), m.shell.Themes().Active(), m.shell.ThemeGeneration())

@@ -54,6 +54,15 @@ func (m *Model) stageView() {
 	}).OnScroll(func(e ui.ScrollEvent) bool {
 		return m.stageScroll(e)
 	}).OnKey(func(k ui.KeyEvent) bool {
+		if !canvas.Focused() {
+			// Escape still closes a native stage overlay when focus sits inside
+			// a child element of the stage, while all other keys belong to the
+			// focused child (such as the conversation composer).
+			if k.Mods == 0 && k.Key == ui.KeyEscape && m.closeStageOverlay() {
+				return true
+			}
+			return false
+		}
 		return m.stageKey(k)
 	}).Children(func() {
 		m.stageHeaderView()
@@ -124,10 +133,19 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 	}
 	switch k.Key {
 	case ui.Key1:
+		if m.composerFocus != nil && m.composerFocus.Peek() {
+			return false
+		}
 		m.handleKey(app.KeyEvent{Key: "1"})
 	case ui.Key2:
+		if m.composerFocus != nil && m.composerFocus.Peek() {
+			return false
+		}
 		m.handleKey(app.KeyEvent{Key: "2"})
 	case ui.Key3:
+		if m.composerFocus != nil && m.composerFocus.Peek() {
+			return false
+		}
 		m.handleKey(app.KeyEvent{Key: "3"})
 	case ui.KeyEscape:
 		// A native overlay closes before the shell sees the key, so Escape

@@ -41,6 +41,9 @@ func TestDefaultKeymapCoversTheShortcutMatrix(t *testing.T) {
 		"1":             ActionStageHexMap,
 		"2":             ActionStageKanban,
 		"3":             ActionStageConversation,
+		"mod+1":         ActionStageHexMap,
+		"mod+2":         ActionStageKanban,
+		"mod+3":         ActionStageConversation,
 	}
 	byChord := map[string]Binding{}
 	for _, binding := range bindings {
@@ -94,6 +97,9 @@ func TestKeymapSkipsSurfaceKeysInsideTextInput(t *testing.T) {
 		{name: "surface key blocked in text input", event: chordEvent(0, "d", true), wantOK: false},
 		{name: "surface key allowed outside text input", event: chordEvent(0, "d", false), wantOK: true, wantActio: ActionOpenDiff},
 		{name: "stage key blocked in text input", event: chordEvent(0, "2", true), wantOK: false},
+		{name: "cmd stage hex map allowed in text input", event: chordEvent(ModCmd, "1", true), wantOK: true, wantActio: ActionStageHexMap},
+		{name: "cmd stage kanban allowed in text input", event: chordEvent(ModCmd, "2", true), wantOK: true, wantActio: ActionStageKanban},
+		{name: "cmd stage conversation allowed in text input", event: chordEvent(ModCmd, "3", true), wantOK: true, wantActio: ActionStageConversation},
 		{name: "palette chord still works in text input", event: chordEvent(ModCmd, "k", true), wantOK: true, wantActio: ActionOpenPalette},
 		{name: "escape still closes overlays in text input", event: chordEvent(0, "esc", true), wantOK: true, wantActio: ActionEscape},
 		{name: "unknown chord is not resolved", event: chordEvent(0, "z", false), wantOK: false},

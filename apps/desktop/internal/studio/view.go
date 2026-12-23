@@ -106,6 +106,11 @@ func (m *Model) shortcuts() {
 	chord(ui.Cmd|ui.Shift, ui.KeyN, "n", app.ModCmd|app.ModShift)
 	chord(ui.Cmd|ui.Alt, ui.KeyBracketRight, "]", app.ModCmd|app.ModAlt)
 	chord(ui.Cmd|ui.Alt, ui.KeyBracketLeft, "[", app.ModCmd|app.ModAlt)
+	// Stage view switching with a command modifier works from any focus,
+	// including inside text inputs such as the conversation composer.
+	chord(ui.Cmd, ui.Key1, "1", app.ModCmd)
+	chord(ui.Cmd, ui.Key2, "2", app.ModCmd)
+	chord(ui.Cmd, ui.Key3, "3", app.ModCmd)
 	// Interface zoom and the setup wizard: Cmd += zooms in, Cmd - zooms out,
 	// Cmd 0 resets the zoom and Cmd Shift O reopens the wizard.
 	chord(ui.Cmd, ui.KeyEqual, "=", app.ModCmd)

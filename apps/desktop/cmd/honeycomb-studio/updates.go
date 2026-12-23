@@ -24,6 +24,32 @@ func installUpdates(model *studio.Model) {
 	})
 }
 
+// buildViewMenuItems returns the macOS View menu items. Custom zoom items bind
+// directly to the Studio model so zoom accelerators keep working even when a
+// text input owns keyboard focus (unlike mygo's built-in RoleViewMenu zoom
+// roles, which route through SurfaceCommand and are swallowed by text editors).
+func buildViewMenuItems(desk *studioWindow) []*mygo.MenuItem {
+	return []*mygo.MenuItem{
+		{Label: "Zoom In", Accelerator: "CmdOrCtrl+=", Click: func(*mygo.MenuItem, *mygo.Window) {
+			if desk != nil && desk.model != nil {
+				desk.model.ZoomIn()
+			}
+		}},
+		{Label: "Zoom Out", Accelerator: "CmdOrCtrl+-", Click: func(*mygo.MenuItem, *mygo.Window) {
+			if desk != nil && desk.model != nil {
+				desk.model.ZoomOut()
+			}
+		}},
+		{Label: "Actual Size", Accelerator: "CmdOrCtrl+0", Click: func(*mygo.MenuItem, *mygo.Window) {
+			if desk != nil && desk.model != nil {
+				desk.model.ZoomReset()
+			}
+		}},
+		mygo.Separator(),
+		{Role: mygo.RoleToggleFullScreen},
+	}
+}
+
 // installMenu sets the menu bar of macOS. The other systems have none: the
 // settings hold what its app menu does.
 func installMenu(desk *studioWindow) {
@@ -50,7 +76,7 @@ func installMenu(desk *studioWindow) {
 		}},
 		{Role: mygo.RoleFileMenu},
 		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu},
+		{Label: "View", Submenu: buildViewMenuItems(desk)},
 		{Role: mygo.RoleWindowMenu},
 	}))
 }
