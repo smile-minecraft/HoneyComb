@@ -983,7 +983,9 @@ func TestAConversationIsAskedAboutOnceWhenItsLevelHasGone(t *testing.T) {
 
 	// The conversation holds a thought level its agent does not offer, as one
 	// picked for another model does.
-	reportSessionOptions(t, model, session.ID, map[string]string{daemonlink.AgentOptionThoughtLevel: "xhigh"})
+	held := map[string]string{daemonlink.AgentOptionThoughtLevel: "xhigh"}
+	stub.setOptions(session.ID, held)
+	reportSessionOptions(t, model, session.ID, held)
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		asked := stub.asked()
 		return len(asked) > 0 && asked[len(asked)-1].Options[daemonlink.AgentOptionThoughtLevel] == "xhigh"
@@ -1102,7 +1104,7 @@ func TestASlowRefusedPickDoesNotLandOverANewerOne(t *testing.T) {
 	// goes through.
 	click(t, tt, "Model: Claude Sonnet 4.5")
 	click(t, tt, "GPT 5")
-	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "Model: GPT 5")
 	click(t, tt, "Claude Opus 4.1")
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Opus 4.1") }, "the model picked last shows")
 
@@ -1166,4 +1168,57 @@ func optionsField(params map[string]any) map[string]string {
 		}
 	}
 	return options
+}
+
+// TestAModelPickedAgainBringsItsLevelsBack covers a model, another one, and the
+// first again: the levels are always those of the model that shows.
+func TestAModelPickedAgainBringsItsLevelsBack(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent()}
+	_, tt, _, _ := openOptionWindow(t, stub)
+
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Claude Sonnet 4.5") }, "the models of the agent show")
+	for _, step := range []struct{ from, to, level string }{
+		{"Model: Claude Sonnet 4.5", "GPT 5", "Thought level: Medium"},
+		{"Model: GPT 5", "Claude Haiku 4.5", "Thought level: Low"},
+		{"Model: Claude Haiku 4.5", "GPT 5", "Thought level: Medium"},
+	} {
+		click(t, tt, step.from)
+		click(t, tt, step.to)
+		waitUntil(t, tt, 5*time.Second, func() bool {
+			return tt.HasText("Model: "+step.to) && tt.HasText(step.level)
+		}, step.to+" shows with its own levels")
+	}
+}
+
+// TestAPickOfOneOptionDoesNotHideTheFailureOfAnother covers a model that is
+// refused after a level was picked: the model is taken back, the level stays.
+func TestAPickOfOneOptionDoesNotHideTheFailureOfAnother(t *testing.T) {
+	release := make(chan struct{})
+	stub := &optionStub{
+		agents: claudeAgent(),
+		holdConfigure: func(params daemonlink.SessionConfigureParams) (<-chan struct{}, bool) {
+			return release, params.Options[daemonlink.AgentOptionModel] == "opus"
+		},
+		answerConfigure: func(params daemonlink.SessionConfigureParams) *daemonlink.RPCError {
+			if params.Options[daemonlink.AgentOptionModel] == "opus" {
+				return &daemonlink.RPCError{Code: -32010, Message: "the agent is not taking picks"}
+			}
+			return nil
+		},
+	}
+	_, tt, _ := runningOptionWindow(t, stub)
+
+	click(t, tt, "Model: Claude Sonnet 4.5")
+	click(t, tt, "Claude Opus 4.1")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Model: Claude Opus 4.1") && tt.HasText("Thought level: High")
+	}, "the model picked shows")
+	click(t, tt, "Thought level: High")
+	click(t, tt, "Maximum")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Thought level: Maximum") }, "the level picked shows")
+	close(release)
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Could not change the model: the agent is not taking picks") &&
+			tt.HasText("Model: Claude Sonnet 4.5") && tt.HasText("Thought level: Maximum")
+	}, "the refused model is taken back and the level stays")
 }

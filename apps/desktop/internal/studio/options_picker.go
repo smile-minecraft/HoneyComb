@@ -288,17 +288,25 @@ type optionPicker struct {
 	// an older one is dropped, and loading says whether an answer is still out.
 	asked   int
 	loading bool
-	// known holds the key of every question already put to the agent, whether
-	// its answer landed or not: the same question is not put twice. An answer
-	// that takes a pick away does not turn into another question, which is why
-	// the key of the question itself is what is remembered.
+	// known holds the keys of the questions the menus answer now: the one put
+	// last, and the ones it led to. The same question is not put twice in a row,
+	// whether its answer landed or not, and an answer that takes a pick away does
+	// not turn into another question. A question from before the last one is
+	// asked again, because the menus show another answer since.
 	known map[string]bool
-	// configuring numbers, for each conversation, the picks it is being told:
-	// an answer to an older pick never lands over a newer one.
-	configuring map[string]int
+	// configuring numbers, for each option of each conversation, the picks it is
+	// being told: an answer to an older pick never lands over a newer one, and
+	// a pick of one option says nothing about another.
+	configuring map[configuredOption]int
 	// unsupported says the daemon does not serve agent.options at all, so no
 	// menu ever shows.
 	unsupported bool
+}
+
+// configuredOption names one option of one conversation.
+type configuredOption struct {
+	Session string
+	Option  string
 }
 
 // optionNote is the line under the menus that says a pick shows in the next
@@ -319,7 +327,7 @@ func newOptionPicker() optionPicker {
 		picked:       map[string]map[string]string{},
 		sessionPicks: map[string]map[string]string{},
 		known:        map[string]bool{},
-		configuring:  map[string]int{},
+		configuring:  map[configuredOption]int{},
 	}
 }
 
@@ -354,6 +362,7 @@ func (m *Model) syncOptions() {
 	if m.options.known[question.key()] && m.options.menu.Peek().For == target {
 		return
 	}
+	clear(m.options.known)
 	m.askOptions(optionAsk{Target: target, Question: question, Picks: picks}, false)
 }
 
@@ -619,15 +628,17 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 		m.options.sessionPicks[session] = map[string]string{}
 	}
 	m.options.sessionPicks[session][option.ID] = value
-	m.options.configuring[session]++
-	configured := m.options.configuring[session]
+	m.refresh()
+	turn := configuredOption{Session: session, Option: option.ID}
+	m.options.configuring[turn]++
+	configured := m.options.configuring[turn]
 	asked := map[string]string{option.ID: value}
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
 		err := link.ConfigureSession(ctx, session, asked)
 		return func() {
-			if m.options.configuring[session] != configured {
+			if m.options.configuring[turn] != configured {
 				// A newer pick is out: its answer is the one that counts, and a
 				// slow one of an older pick lands on nothing.
 				return
@@ -636,6 +647,9 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 				// The conversation runs with what it was told before: the pick
 				// that failed is taken back and the one it had is what is left.
 				if held {
+					if m.options.sessionPicks[session] == nil {
+						m.options.sessionPicks[session] = map[string]string{}
+					}
 					m.options.sessionPicks[session][option.ID] = previous
 				} else {
 					delete(m.options.sessionPicks[session], option.ID)
@@ -662,6 +676,7 @@ func (m *Model) askCurrentOptions(fresh bool) {
 		return
 	}
 	picks := m.optionPicks(agent, session)
+	clear(m.options.known)
 	m.askOptions(optionAsk{
 		Target:   optionTarget{Agent: agent, ProjectID: project, Session: session},
 		Question: optionQuestion{Agent: agent, ProjectID: project, Options: picks},
