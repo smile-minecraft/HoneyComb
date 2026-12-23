@@ -374,8 +374,11 @@ func (m *Model) revealRefusal(draft *accountDraft, refused ui.Element) {
 // an agent, or "" when the name can be sent. The daemon refuses an empty name
 // and a name longer than it keeps; a second account with the name another one
 // of the agent already has would only make the two indistinguishable in the
-// window, so that is refused here too. exceptID is the account the name is
-// being given to, empty when a new account is being named.
+// window, so that is refused here too. The default account's name is refused
+// for a new account and for a rename alike: an added account under that name
+// could not be told apart from the sign-in the computer already has.
+// exceptID is the account the name is being given to, empty when a new
+// account is being named.
 func (m *Model) accountNameProblem(agent, exceptID, name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -388,10 +391,8 @@ func (m *Model) accountNameProblem(agent, exceptID, name string) string {
 	if !ok {
 		return ""
 	}
-	if exceptID == "" {
-		if def := accountDefaultName(entry); strings.EqualFold(def, name) {
-			return fmt.Sprintf("The default account of this agent is called %q. Pick another name.", def)
-		}
+	if def := accountDefaultName(entry); strings.EqualFold(def, name) {
+		return fmt.Sprintf("The default account of this agent is called %q. Pick another name.", def)
 	}
 	for _, account := range entry.Accounts {
 		if account.ID != exceptID && strings.EqualFold(strings.TrimSpace(account.Name), name) {
