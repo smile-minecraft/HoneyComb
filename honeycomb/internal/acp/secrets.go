@@ -151,7 +151,8 @@ type stream struct {
 	kind      protocol.AgentStreamEventKind
 }
 
-// spoken is how far a stream has gone on.
+// spoken is how far a stream has gone on. It outlives the turn, and even one that
+// was given up: whatever the agent says next may go on with the same secret.
 type spoken struct {
 	// tail is its end as the agent wrote it, one letter short of a piece.
 	tail string
@@ -242,20 +243,6 @@ func (c *Client) releaseHeld() {
 	held.event.Text, _ = c.speak(held.stream, held.event.Text, 0)
 	if held.event.Text != "" {
 		c.forward(held.event)
-	}
-}
-
-// closeStreams ends the streams of a session whose turn is over: what is still
-// held goes on first, and then nothing is kept of them. The next turn starts new
-// ones.
-func (c *Client) closeStreams(sessionID string) {
-	c.streamMu.Lock()
-	defer c.streamMu.Unlock()
-	c.releaseHeld()
-	for from := range c.spoken {
-		if from.sessionID == sessionID {
-			delete(c.spoken, from)
-		}
 	}
 }
 

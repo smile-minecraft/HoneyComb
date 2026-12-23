@@ -571,7 +571,7 @@ func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteReques
 	// The mark goes up between two tasks that start: one that is in the list by
 	// now counts below as one that works in the copy, and a later one is refused.
 	d.dispatch.mu.Lock()
-	_, busy := d.deleting.LoadOrStore(id, struct{}{})
+	_, busy := d.deleting.LoadOrStore(id, false)
 	d.dispatch.mu.Unlock()
 	if busy {
 		return client.SessionDeleteResult{}, refused(fmt.Errorf("session %q is being deleted already", id))
@@ -595,6 +595,7 @@ func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteReques
 			// The agents of these stop only when the copy they work in goes.
 			defer d.agents.ForgetSession(sharing.ID)
 		}
+		d.deleting.Store(id, true)
 		if err := d.agents.CloseSession(ctx, id); err != nil {
 			return client.SessionDeleteResult{}, internalError(err)
 		}

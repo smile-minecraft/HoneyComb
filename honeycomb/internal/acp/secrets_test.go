@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -298,34 +299,97 @@ func TestATurnEndsWithItsLastWords(t *testing.T) {
 	}
 }
 
-// TestNothingIsKeptOfASessionThatIsOver covers a client that serves many turns
-// and sessions. What it keeps to read a stream goes with the turn, after the held
-// end was told, and the rest goes with the agent.
-func TestNothingIsKeptOfASessionThatIsOver(t *testing.T) {
+// TestASecretToldOverSeveralTurnsIsTakenOut cuts the secret where a turn ends. The
+// next letters come with the next turn, or late and in no turn at all because the
+// host gave the turn up. Read one after the other the words hold no piece of it.
+func TestASecretToldOverSeveralTurnsIsTakenOut(t *testing.T) {
+	inPieces := func(size int) (parts []string) {
+		rest := testSecret
+		for ; len(rest) > size; rest = rest[size:] {
+			parts = append(parts, rest[:size])
+		}
+		return append(parts, rest)
+	}
+	for name, parts := range map[string][]string{
+		"a few letters more": {testSecret[:11], testSecret[11:14]},
+		"one letter more":    {testSecret[:11], testSecret[11:12], testSecret[12:]},
+		"ones":               inPieces(1),
+		"twos":               inPieces(2),
+		"threes":             inPieces(3),
+		"elevens":            inPieces(11),
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, late %v", name, late), func(t *testing.T) {
+				client, collector, ctx, sessionID := startPreludeClient(t, mockConfig{BlockPrompt: true}, WithSecrets(testSecret))
+				tell := func(text string) {
+					client.ingest(RawEvent{Type: "agent_message_chunk", SessionID: sessionID, Text: text})
+				}
+				turn := func(text string) {
+					ctx, giveUp := context.WithCancel(ctx)
+					defer giveUp()
+					over := make(chan struct{})
+					go func() {
+						defer close(over)
+						_, _ = client.Prompt(ctx, sessionID, "hello")
+					}()
+					// The agent thinks aloud once and then waits.
+					waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Kind == protocol.StreamEventThinking })
+					tell(text)
+					giveUp()
+					<-over
+				}
+				turn("It is " + parts[0])
+				for _, part := range parts[1:] {
+					if late {
+						tell(part)
+					} else {
+						turn(part)
+					}
+				}
+				turn(".")
+				waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return strings.HasSuffix(event.Text, ".") })
+				got := said(collector.snapshot(), protocol.StreamEventText)
+				if !strings.HasPrefix(got, "It is ") || !strings.HasSuffix(got, ".") || leaks(got) {
+					t.Errorf("text = %q", got)
+				}
+			})
+		}
+	}
+}
+
+// TestNothingIsKeptOfAnAgentThatIsGone covers a client that serves several
+// sessions. The end of a stream stays from one turn to the next, because the next
+// words may go on with the same secret, and goes with the agent.
+func TestNothingIsKeptOfAnAgentThatIsGone(t *testing.T) {
 	client, collector, ctx, sessionID := startPreludeClient(t, mockConfig{Prelude: "pi v1.11.0", Answer: "Done 4f0c9e7"}, WithSecrets(testSecret))
 	kept := func() (streams, preludes int) {
 		client.streamMu.Lock()
 		defer client.streamMu.Unlock()
 		client.preludeMu.Lock()
 		defer client.preludeMu.Unlock()
+		for from, words := range client.spoken {
+			if len(words.tail) >= secretPieceBytes {
+				t.Errorf("%d letters of %+v are kept", len(words.tail), from)
+			}
+		}
 		return len(client.spoken), len(client.preludes)
 	}
-	silent, err := client.NewSession(ctx)
-	if err != nil {
+	// One session never says a word.
+	if _, err := client.NewSession(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Another session is in the middle of its words and keeps its place.
-	client.ingest(RawEvent{Type: "agent_message_chunk", SessionID: "other", TurnID: "turn", Text: "It is " + testSecret[:20]})
-	result, err := client.Prompt(ctx, sessionID, "hello")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Text == "4f0c9e7" })
-	if got := turnText(collector, result.TurnID); got != "Done 4f0c9e7" {
-		t.Errorf("turn text = %q, want all of it", got)
+	for range 3 {
+		result, err := client.Prompt(ctx, sessionID, "hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Text == "4f0c9e7" })
+		if got := turnText(collector, result.TurnID); got != "Done 4f0c9e7" {
+			t.Errorf("turn text = %q, want all of it", got)
+		}
 	}
 	if streams, preludes := kept(); streams != 1 || preludes != 1 {
-		t.Errorf("after the turn %d streams and %d announcements are kept, want those of %q and %q", streams, preludes, "other", silent)
+		t.Errorf("after the turns %d streams and %d announcements are kept, want one of each", streams, preludes)
 	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)

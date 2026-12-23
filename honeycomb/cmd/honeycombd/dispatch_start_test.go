@@ -111,7 +111,7 @@ func TestATaskThatIsNotWantedAnyMoreLeavesNothing(t *testing.T) {
 		"parent deleted": {func(d *agentDaemon, id string) {
 			d.call(client.MethodSessionDelete, map[string]string{"sessionId": id}, nil)
 		}, "was"},
-		"parent being deleted": {func(d *agentDaemon, id string) { d.daemon.deleting.Store(id, struct{}{}) }, "was deleted"},
+		"parent being deleted": {func(d *agentDaemon, id string) { d.daemon.deleting.Store(id, false) }, "was deleted"},
 		"turned off": {func(d *agentDaemon, _ string) {
 			d.call(client.MethodAgentDispatchSet, client.AgentDispatch{}, nil)
 		}, "turned off"},
@@ -281,7 +281,7 @@ func TestATaskThatIsBeingDeletedIsCalledDeleted(t *testing.T) {
 		}))
 	}
 
-	d.daemon.deleting.Store(task.TaskID, struct{}{})
+	d.daemon.deleting.Store(task.TaskID, true)
 	if err := d.daemon.agents.CloseSession(ctx, task.TaskID); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +322,12 @@ func TestATaskWhoseAgentIsStoppedForAnotherReasonIsNotCalledDeleted(t *testing.T
 	for _, method := range []string{methodDispatchTask, methodDispatchSend, methodDispatchStop} {
 		parent.refused(method, dispatchParams{TaskID: task.TaskID, Text: "say more"}, codeRefused, "is being stopped")
 	}
+	// So does one the user is only asked about.
+	d.daemon.deleting.Store(task.TaskID, false)
+	for _, method := range []string{methodDispatchTask, methodDispatchSend, methodDispatchStop} {
+		parent.refused(method, dispatchParams{TaskID: task.TaskID, Text: "say more"}, codeRefused, "is being stopped")
+	}
+	d.daemon.deleting.Delete(task.TaskID)
 	d.daemon.agents.ForgetSession(task.TaskID)
 	if got := parent.get(task.TaskID, 0); got.Result != "hi" {
 		t.Errorf("the task = %+v, want it back", got)
