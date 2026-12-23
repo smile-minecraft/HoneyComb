@@ -1,12 +1,10 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -38,21 +36,7 @@ type Runner func(ctx context.Context, dir, name string, args ...string) ([]byte,
 
 // ExecRunner runs commands on the local machine.
 func ExecRunner(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	if _, err := exec.LookPath(name); err != nil {
-		if name == "gh" {
-			return nil, ErrGHUnavailable
-		}
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return out, nil
+	return runCommand(ctx, dir, name, "", args...)
 }
 
 // prFields are the gh JSON fields the panel reads.
