@@ -1056,23 +1056,16 @@ func (c *Client) processEnv() []string {
 		adjusted = c.cfg.processEnv(c.profile)
 	}
 	for _, key := range adjusted.Unset {
-		delete(env, key)
-		if runtime.GOOS == "windows" {
-			for existing := range env {
-				if strings.EqualFold(existing, key) {
-					delete(env, existing)
-				}
-			}
-		}
+		unsetEnv(env, key, runtime.GOOS)
 	}
 	for key, value := range c.profile.Env {
-		env[key] = value
+		setEnv(env, key, value, runtime.GOOS)
 	}
 	for key, value := range adjusted.Set {
-		env[key] = value
+		setEnv(env, key, value, runtime.GOOS)
 	}
 	if path := c.IsolatedMCPConfigPath(); path != "" {
-		env[MCPConfigEnvVar] = path
+		setEnv(env, MCPConfigEnvVar, path, runtime.GOOS)
 	}
 	keys := make([]string, 0, len(env))
 	for key := range env {
@@ -1084,6 +1077,27 @@ func (c *Client) processEnv() []string {
 		out = append(out, key+"="+env[key])
 	}
 	return out
+}
+
+// unsetEnv removes a variable. Windows does not tell a name from the same name
+// written differently, so there every spelling of it goes.
+func unsetEnv(env map[string]string, key, goos string) {
+	delete(env, key)
+	if goos != "windows" {
+		return
+	}
+	for existing := range env {
+		if strings.EqualFold(existing, key) {
+			delete(env, existing)
+		}
+	}
+}
+
+// setEnv sets a variable in the place of every spelling the host has of it, so
+// the value of the host never answers instead.
+func setEnv(env map[string]string, key, value, goos string) {
+	unsetEnv(env, key, goos)
+	env[key] = value
 }
 
 // call performs a JSON-RPC request and waits for its response.

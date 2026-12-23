@@ -764,7 +764,8 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 		if strings.ContainsAny(key, "=\x00") {
 			return nil, invalidParams("env key %q is invalid", key)
 		}
-		env = append(env, key+"="+value)
+		// The value of the caller takes the place of the one of the host.
+		env = append(dropEnvKeys(env, []string{key}), key+"="+value)
 	}
 	session, err := d.pty.Start(hpty.StartRequest{
 		Command: command, Args: p.Args, Dir: dir, Env: env, Cols: p.Cols, Rows: p.Rows,

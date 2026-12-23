@@ -142,11 +142,17 @@ var verifiedAccountIsolations = map[string]agentAccountIsolation{
 	// inherited, so the variable reaches the agent itself. Its login manager
 	// reads CODEX_API_KEY first ("API key via env var takes precedence over any
 	// other auth method"), then CODEX_ACCESS_TOKEN as the identity of a
-	// workload, and the default env_key of a model provider is OPENAI_API_KEY:
-	// all three are removed, so the sign-in in auth.json of the account answers.
+	// workload, and the default env_key of a model provider is OPENAI_API_KEY. A
+	// workload identity comes from the OPENAI_ variables codex itself never hands
+	// to its children, and it answers ahead of a stored sign-in too. All of them
+	// are removed, so the sign-in in auth.json of the account answers.
 	"codex": {
-		ConfigEnv:        "CODEX_HOME",
-		CredentialEnvs:   []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"},
+		ConfigEnv: "CODEX_HOME",
+		CredentialEnvs: []string{
+			"CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY",
+			"OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN_SOURCE",
+			"OPENAI_SPIFFE_AUDIENCE", "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+		},
 		LoginCommand:     "codex",
 		LoginArgs:        []string{"login"},
 		LoginHint:        "Sign in to this account in the browser codex opens, then close the terminal.",
@@ -155,18 +161,36 @@ var verifiedAccountIsolations = map[string]agentAccountIsolation{
 	},
 	// Pi reads PI_CODING_AGENT_DIR as its agent folder and keeps auth.json in it,
 	// so two folders are two sign-ins. The ACP connector HoneyComb starts
-	// (pi-acp) runs the pi command with the environment it inherited. No variable
-	// is removed for an account: Pi reads the credential stored in that folder
-	// first and consults the environment only when nothing is stored ("A stored
-	// credential owns the provider"), so the sign-in of the account is what
-	// answers. The one case left is an account that was never signed in: with
-	// nothing stored, Pi would use an ambient key of the host until it is.
+	// (pi-acp) runs the pi command with the environment it inherited. Pi reads
+	// the credential stored in that folder first and consults the environment for
+	// every provider nothing is stored for, so a key of the host would answer for
+	// an account that was not signed in to that provider: the key variables Pi
+	// knows are removed. The cloud credentials of AWS and Google stay, because
+	// they belong to the programs an agent runs as much as to Pi.
 	"pi": {
-		ConfigEnv:        "PI_CODING_AGENT_DIR",
+		ConfigEnv: "PI_CODING_AGENT_DIR",
+		CredentialEnvs: []string{
+			"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+			"ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_SERVICE_ACCOUNT_ID",
+			"ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_WORKSPACE_ID", "COPILOT_GITHUB_TOKEN",
+			"ANT_LING_API_KEY", "QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY",
+			"QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+			"QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "OPENAI_API_KEY", "AZURE_OPENAI_API_KEY",
+			"NVIDIA_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY",
+			"GOOGLE_CLOUD_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY",
+			"XAI_API_KEY", "TYPESAFE_API_KEY", "RADIUS_API_KEY",
+			"OPENROUTER_API_KEY", "AI_GATEWAY_API_KEY", "ZAI_API_KEY",
+			"ZAI_CODING_CN_API_KEY", "MISTRAL_API_KEY", "MINIMAX_API_KEY",
+			"MINIMAX_CN_API_KEY", "MOONSHOT_API_KEY", "HF_TOKEN",
+			"FIREWORKS_API_KEY", "TOGETHER_API_KEY", "BASETEN_API_KEY",
+			"OPENCODE_API_KEY", "KIMI_API_KEY", "META_API_KEY",
+			"CLOUDFLARE_API_KEY", "XIAOMI_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+			"XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+		},
 		LoginCommand:     "pi",
 		LoginHint:        "Run /login, sign in to this account, and close the terminal.",
 		Source:           "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/config.ts",
-		CredentialSource: "https://github.com/earendil-works/pi/blob/main/packages/ai/src/auth/resolve.ts",
+		CredentialSource: "https://github.com/earendil-works/pi/blob/main/packages/ai/src/env-api-keys.ts",
 	},
 }
 
@@ -309,6 +333,11 @@ func (a *agentAccounts) makeFolderLocked(id string) (string, error) {
 	folder := a.folder(id)
 	if err := os.MkdirAll(folder, accountDirMode); err != nil {
 		return "", fmt.Errorf("honeycombd: create the settings folder of an account: %w", err)
+	}
+	// A link in the place of the folder would lead the mode below, and the
+	// sign-in after it, to a folder this daemon did not make.
+	if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
+		return "", errors.New("honeycombd: the settings folder of the account is not a folder this daemon made; remove it by hand")
 	}
 	_ = os.Chmod(folder, accountDirMode)
 	return folder, nil
@@ -801,8 +830,7 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 	}
 	// The probes of the agent options are cancelled and waited for, and the
 	// sign-in terminals are closed, before the folder goes.
-	stopping = errors.Join(stopping, store.stopUses(ctx, account.ID))
-	d.closeAccountTerminals(ctx, account.ID)
+	stopping = errors.Join(stopping, store.stopUses(ctx, account.ID), d.closeAccountTerminals(ctx, account.ID))
 	result := client.AccountRemoveResult{Removed: true, ID: account.ID, Sessions: inUse, Folder: folder}
 	switch {
 	case p.DeleteFolder && stopping != nil:
@@ -821,9 +849,9 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 
 // closeAccountTerminals closes the sign-in terminals of one account and waits
 // for their processes, or gives up with ctx.
-func (d *Daemon) closeAccountTerminals(ctx context.Context, id string) {
+func (d *Daemon) closeAccountTerminals(ctx context.Context, id string) error {
 	if d.accounts == nil || d.pty == nil {
-		return
+		return nil
 	}
 	for _, ptyID := range d.accounts.takeTerminals(id) {
 		session, ok := d.pty.Session(ptyID)
@@ -840,9 +868,10 @@ func (d *Daemon) closeAccountTerminals(ctx context.Context, id string) {
 		select {
 		case <-waited:
 		case <-ctx.Done():
-			return
+			return fmt.Errorf("wait for a sign-in terminal of the account to end: %w", ctx.Err())
 		}
 	}
+	return nil
 }
 
 // handleAccountLogin answers account.login: how that account signs in.
@@ -1072,7 +1101,7 @@ func (d *Daemon) accountEnv(agent, accountID string) (map[string]string, error) 
 		return nil, fmt.Errorf("the settings variable %s of the account %q is one this daemon refuses to set", isolation.ConfigEnv, account.Name)
 	}
 	folder := d.accounts.folder(account.ID)
-	if info, err := os.Stat(folder); err != nil || !info.IsDir() {
+	if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
 		// The path stays out of the message: a paired device reads this state too.
 		return nil, fmt.Errorf("the settings folder of the account %q is gone; sign the account in again or open a new conversation with another account", account.Name)
 	}

@@ -1040,14 +1040,18 @@ func TestTheVariablesOfAnAccountLeaveTheCredentialsOfTheHostOut(t *testing.T) {
 	if codexEnv["CODEX_HOME"] != store.folder(codex.ID) {
 		t.Errorf("CODEX_HOME = %q, want %q", codexEnv["CODEX_HOME"], store.folder(codex.ID))
 	}
-	for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
+	for _, key := range []string{
+		"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+		"OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+	} {
 		if !slices.Contains(d.accountUnsetEnv("codex", codexEnv), key) {
 			t.Errorf("a codex account launch keeps %s", key)
 		}
 	}
 
-	// Pi reads the credential of its folder first and the environment only when
-	// nothing is stored, so an account launch removes nothing there.
+	// Pi asks the environment for every provider its folder holds no credential
+	// for, so the keys of the host go, and the credentials other programs share
+	// stay.
 	pi, err := store.add("pi", "Work")
 	if err != nil {
 		t.Fatalf("adding a pi account: %v", err)
@@ -1059,8 +1063,16 @@ func TestTheVariablesOfAnAccountLeaveTheCredentialsOfTheHostOut(t *testing.T) {
 	if piEnv["PI_CODING_AGENT_DIR"] != store.folder(pi.ID) {
 		t.Errorf("PI_CODING_AGENT_DIR = %q, want %q", piEnv["PI_CODING_AGENT_DIR"], store.folder(pi.ID))
 	}
-	if removed := d.accountUnsetEnv("pi", piEnv); len(removed) != 0 {
-		t.Errorf("a pi account launch removed %v, want nothing", removed)
+	removed = d.accountUnsetEnv("pi", piEnv)
+	for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"} {
+		if !slices.Contains(removed, key) {
+			t.Errorf("a pi account launch keeps %s", key)
+		}
+	}
+	for _, key := range []string{"AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "PI_CODING_AGENT_DIR"} {
+		if slices.Contains(removed, key) {
+			t.Errorf("a pi account launch removes %s", key)
+		}
 	}
 
 	// A launch that names no account removes nothing at all.
@@ -1127,5 +1139,46 @@ func TestARemovalIsFinishedWhenTheCallerHangsUp(t *testing.T) {
 	}
 	if result := answer.(client.AccountRemoveResult); !result.Removed || !result.FolderRemoved || result.FolderError != "" {
 		t.Fatalf("result = %+v, want the account and its folder gone", result)
+	}
+}
+
+// TestALinkInThePlaceOfAnAccountFolderIsNotUsed covers a folder that was swapped
+// for a link: neither a sign-in nor a conversation follows it, and the folder it
+// points at keeps its mode.
+func TestALinkInThePlaceOfAnAccountFolderIsNotUsed(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	store := d.daemon.accounts
+	account, err := store.add("tester", "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := store.folder(account.ID)
+	if err := os.Remove(folder); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	if err := os.Chmod(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, folder); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	if _, err := store.ensureFolder(account.ID); err == nil {
+		t.Error("a sign-in follows a link")
+	}
+	if _, err := d.daemon.accountEnv("tester", account.ID); err == nil {
+		t.Error("a conversation follows a link")
+	}
+	after, err := os.Stat(elsewhere)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() {
+		t.Errorf("the mode of the folder behind the link = %v, want %v", after.Mode(), before.Mode())
 	}
 }
