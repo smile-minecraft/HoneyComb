@@ -23,6 +23,8 @@ func TestSessionConfigLeavesBaseBranchUnresolved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunnerFactory: %v", err)
 	}
+	// The runner holds a lock in the data directory until it is closed.
+	t.Cleanup(func() { _ = runner.Close() })
 	config := broker.sessionConfig(&runState{spec: spec}, beeDeps{runner: runner})
 	if config.BaseBranch != "" {
 		t.Fatalf("session base branch = %q, want it unresolved at startup", config.BaseBranch)
