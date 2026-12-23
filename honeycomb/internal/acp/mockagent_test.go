@@ -30,6 +30,10 @@ type mockConfig struct {
 	LoadSession bool
 	// BlockPrompt makes session/prompt wait for session/cancel before answering.
 	BlockPrompt bool
+	// Prelude is the startup chatter the agent announces in the session/new
+	// result (_meta.piAcp.startupInfo) and then sends as an agent_message_chunk
+	// before its first answer, the way pi-acp does.
+	Prelude string
 }
 
 // TestMain re-executes the test binary as a mock ACP agent when the server
@@ -62,6 +66,7 @@ type mockAgent struct {
 	mu          sync.Mutex
 	nextSession int
 	pending     map[string]string
+	preludeSent bool
 }
 
 // serveMockAgent answers ACP requests from in until the stream closes.
@@ -110,7 +115,13 @@ func (a *mockAgent) handle(message *rpcMessage) error {
 		}); err != nil {
 			return err
 		}
-		return a.respond(message.ID, map[string]any{"sessionId": sessionID})
+		result := map[string]any{"sessionId": sessionID}
+		if a.cfg.Prelude != "" {
+			result["_meta"] = map[string]any{
+				"piAcp": map[string]any{"startupInfo": a.cfg.Prelude},
+			}
+		}
+		return a.respond(message.ID, result)
 	case "session/load":
 		if !a.cfg.LoadSession {
 			return a.respondError(message.ID, rpcCodeMethodNotFound, "session/load is not supported")
@@ -167,6 +178,20 @@ func (a *mockAgent) handlePrompt(message *rpcMessage) error {
 		a.pending[params.SessionID] = string(message.ID)
 		a.mu.Unlock()
 		return nil
+	}
+	if a.cfg.Prelude != "" {
+		a.mu.Lock()
+		prelude := !a.preludeSent
+		a.preludeSent = true
+		a.mu.Unlock()
+		if prelude {
+			if err := a.notify(params.SessionID, map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"content":       map[string]any{"type": "text", "text": a.cfg.Prelude},
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	for _, update := range promptUpdates(text) {
 		if err := a.notify(params.SessionID, update); err != nil {
