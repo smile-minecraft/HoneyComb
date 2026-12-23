@@ -1114,3 +1114,18 @@ func TestAPairedDeviceNeverReadsTheFolderOfAnAccount(t *testing.T) {
 		t.Errorf("maskAccountPath() = %q, want the text unchanged", got)
 	}
 }
+
+func TestARemovalIsFinishedWhenTheCallerHangsUp(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Second")
+	gone, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	answer, err := d.daemon.handleAccountRemove(gone, []byte(`{"id":"`+account.ID+`","confirm":true,"deleteFolder":true}`))
+	if err != nil {
+		t.Fatalf("remove = %v, want the removal finished", err)
+	}
+	if result := answer.(client.AccountRemoveResult); !result.Removed || !result.FolderRemoved || result.FolderError != "" {
+		t.Fatalf("result = %+v, want the account and its folder gone", result)
+	}
+}

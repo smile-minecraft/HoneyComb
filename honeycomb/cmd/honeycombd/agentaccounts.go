@@ -27,6 +27,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -40,6 +41,9 @@ const (
 	// accountDirMode keeps a settings folder to its owner: everything the agent
 	// stores in it belongs to one person on this computer.
 	accountDirMode = 0o700
+	// accountStopTimeout bounds how long a removal waits for what still runs in
+	// the account.
+	accountStopTimeout = 30 * time.Second
 	// maxAccountNameBytes bounds the name a person gives an account.
 	maxAccountNameBytes = 64
 	// accountIDPrefix marks an identifier this daemon minted.
@@ -774,28 +778,37 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 		}
 		return nil, internalError(err)
 	}
+	// The account is gone now, so the rest is finished even when the caller hangs
+	// up, and a step that fails is reported with the result instead of hiding it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountStopTimeout)
+	defer cancel()
+	var stopping error
+	// A conversation opened between the first look and the removal counts too.
+	inUse = d.accountSessions(account.ID)
 	// What runs in the account stops, and the conversations stay with a last line
 	// that says what happened to them.
 	for _, session := range inUse {
 		if d.agents != nil {
 			if err := d.agents.CloseSession(ctx, session.ID); err != nil {
-				return nil, internalError(err)
+				stopping = errors.Join(stopping, err)
 			}
 			d.agents.ForgetSession(session.ID)
 		}
 		notice := fmt.Sprintf("The account %q was removed, so this conversation stopped. It can not continue: open a new conversation and pick another account, or the default sign-in.", account.Name)
 		if err := (agentStore{d: d}).Notice(session.ID, notice); err != nil {
-			return nil, internalError(err)
+			d.logger.Warn("could not note the removal of an account in a conversation", daemonlog.ErrorKey, err)
 		}
 	}
 	// The probes of the agent options are cancelled and waited for, and the
 	// sign-in terminals are closed, before the folder goes.
-	if err := store.stopUses(ctx, account.ID); err != nil {
-		return nil, internalError(err)
-	}
+	stopping = errors.Join(stopping, store.stopUses(ctx, account.ID))
 	d.closeAccountTerminals(ctx, account.ID)
 	result := client.AccountRemoveResult{Removed: true, ID: account.ID, Sessions: inUse, Folder: folder}
-	if p.DeleteFolder {
+	switch {
+	case p.DeleteFolder && stopping != nil:
+		// Something may still write into the folder, so it stays.
+		result.FolderError = "the folder was kept because the account is still in use: " + stopping.Error()
+	case p.DeleteFolder:
 		removed, err := d.deleteAccountFolder(account)
 		result.FolderRemoved = removed
 		if err != nil {
