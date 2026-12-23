@@ -724,7 +724,11 @@ func TestLeadDerivesTaskWorktreesBelowTheConfiguredWorktreeRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() = %v", err)
 	}
-	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	t.Cleanup(func() {
+		if err := rt.Close(context.Background()); err != nil {
+			t.Errorf("Close() in cleanup = %v", err)
+		}
+	})
 
 	if got := rt.WorktreeRoot(); got != worktreeRoot {
 		t.Fatalf("WorktreeRoot() = %q, want %q", got, worktreeRoot)
@@ -769,6 +773,114 @@ func TestLeadDerivesTaskWorktreesBelowTheConfiguredWorktreeRoot(t *testing.T) {
 	}
 	if !strings.HasPrefix(spec.WorktreePath, worktreeRoot+string(filepath.Separator)) {
 		t.Errorf("spawned worktree %q is outside the configured root %q", spec.WorktreePath, worktreeRoot)
+	}
+}
+
+// blockingBroker holds the first spawn in flight until the test releases it, so
+// a Close can be tried while a run is still starting. Everything else behaves
+// like the stub broker.
+type blockingBroker struct {
+	*stubBroker
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// Spawn reports that a run is in flight, waits for the release of the test and
+// then behaves like the stub broker.
+func (b *blockingBroker) Spawn(ctx context.Context, spec swarm.RunSpec) (swarm.RunHandle, error) {
+	first := false
+	b.once.Do(func() { first = true })
+	if first {
+		close(b.entered)
+		<-b.release
+	}
+	return b.stubBroker.Spawn(ctx, spec)
+}
+
+// TestCloseWaitsForARunInFlightBeforeItClosesTheStore pins the shutdown order a
+// host relies on: a run that is still starting outlives a Close whose deadline
+// ends first, that Close reports the deadline and leaves the store open, because
+// closing the database under an actor that still queries it is what keeps
+// hivework.db busy on Windows. Once the run ended, Close finishes the shutdown
+// and only then refuses queries.
+func TestCloseWaitsForARunInFlightBeforeItClosesTheStore(t *testing.T) {
+	ctx := testContext(t)
+	root := t.TempDir()
+	stub := &stubBroker{}
+	broker := &blockingBroker{stubBroker: stub, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(broker.release) }) }
+
+	rt, err := Open(ctx, Config{
+		DBPath:  filepath.Join(root, "hivework.db"),
+		DataDir: filepath.Join(root, "broker"),
+		BrokerBuilder: func(cfg swarm.Config) (swarm.Broker, error) {
+			stub.cfg = cfg
+			return broker, nil
+		},
+		Supervisor: SupervisorConfig{
+			DefaultProjectID: "proj-1",
+			WorktreeRoot:     filepath.Join(root, "worktrees"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+	t.Cleanup(func() {
+		release()
+		if err := rt.Close(context.Background()); err != nil {
+			t.Errorf("Close() in cleanup = %v", err)
+		}
+	})
+
+	if _, err := rt.Engine().EnsureDomain(ctx, engine.EnsureDomainInput{DomainID: "work", Slug: "work", Name: "Work"}); err != nil {
+		t.Fatalf("EnsureDomain() = %v", err)
+	}
+	if _, err := rt.Engine().RegisterProject(ctx, engine.RegisterProjectInput{
+		ProjectID: "proj-1", DomainID: "work", Name: "Project 1", CommonDir: root, RootPath: root,
+	}); err != nil {
+		t.Fatalf("RegisterProject() = %v", err)
+	}
+	if _, err := rt.Engine().CreateWork(ctx, engine.CreateWorkInput{
+		ProjectID: "proj-1", Kind: "task", Title: "Close waits for the run in flight", Risk: "low", Actor: "lead",
+		BaseCommit: "1111111111111111111111111111111111111111",
+	}); err != nil {
+		t.Fatalf("CreateWork() = %v", err)
+	}
+	lead, err := rt.Supervisor().ProjectLead("proj-1", "work")
+	if err != nil {
+		t.Fatalf("ProjectLead() = %v", err)
+	}
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() = %v", err)
+	}
+	select {
+	case <-broker.entered:
+	case <-ctx.Done():
+		t.Fatal("the lead never handed a run to the broker")
+	}
+
+	// The broker holds the run, so a Close whose deadline ends first must report
+	// the deadline instead of closing the store under the actor still running.
+	shortCtx, cancelShort := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancelShort()
+	if err := rt.Close(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close() with a short deadline = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if _, err := rt.Engine().ListDomains(ctx); err != nil {
+		t.Fatalf("ListDomains() after a Close that could not join = %v, want the store still open", err)
+	}
+
+	release()
+	if err := rt.Close(ctx); err != nil {
+		t.Fatalf("Close() after the run ended = %v", err)
+	}
+	if _, err := rt.Engine().ListDomains(ctx); err == nil {
+		t.Fatal("ListDomains() after Close() succeeded, want the store closed")
+	}
+	if err := rt.Close(ctx); err != nil {
+		t.Fatalf("second Close() = %v", err)
 	}
 }
 
