@@ -1,10 +1,11 @@
 // Package acpserver implements the standalone WorkBee ACP server: a JSON-RPC
 // 2.0 endpoint over stdio that exposes the swarm broker to an ACP client.
 //
-// The server answers initialize, session/new, session/load, session/prompt and
-// session/cancel. A prompt is dispatched as one bee run, and the run events are
-// streamed back as session/update notifications while the prompt call is still
-// open, so a client sees progress before the turn ends.
+// The server answers initialize, session/new, session/load,
+// session/set_config_option, session/prompt and session/cancel. A prompt is
+// dispatched as one bee run, and the run events are streamed back as
+// session/update notifications while the prompt call is still open, so a client
+// sees progress before the turn ends.
 //
 // A dispatched prompt may lead with a single HTML tracking comment:
 //
@@ -43,6 +44,8 @@ const (
 	MethodSessionLoad   = "session/load"
 	MethodSessionPrompt = "session/prompt"
 	MethodSessionCancel = "session/cancel"
+	// MethodSetConfigOption picks a value for one option of a session.
+	MethodSetConfigOption = "session/set_config_option"
 	// MethodSessionUpdate is the notification the server streams to the client.
 	MethodSessionUpdate = "session/update"
 )

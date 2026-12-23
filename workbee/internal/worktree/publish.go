@@ -128,6 +128,11 @@ type PublishRequest struct {
 	Files []string
 	// Client performs the pull request calls.
 	Client PRClient
+	// Approve, when set, decides about the exact content of the publish after
+	// every guardrail passed and before anything is staged, committed or
+	// pushed. The publish then carries the approved tree or fails. A preview
+	// never asks for it and returns the candidate instead.
+	Approve ApproveFunc
 	// Git overrides the git CLI runner. Nil means CLIGit.
 	Git GitRunner
 }
@@ -160,6 +165,9 @@ type PublishResult struct {
 	Violations []GuardViolation
 	// AllowedFiles lists the allowFiles entries that were applied.
 	AllowedFiles []AllowedFile
+	// Candidate is what Approve would decide about. Only a preview with an
+	// Approve hook and no guardrail violation sets it.
+	Candidate *PublishCandidate
 }
 
 // normalized applies the documented defaults to a publish request.
@@ -266,10 +274,14 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if err := preflightClient(ctx, req.Client); err != nil {
 		return nil, err
 	}
+	approved, err := approveCandidate(ctx, git, probe, req, report)
+	if err != nil {
+		return nil, err
+	}
 	staged := changePaths(candidate)
 	commitSHA := ""
 	if len(candidate) > 0 {
-		commitSHA, err = commitCandidate(ctx, git, dir, report.Stage, candidate, identityArgs, req.CommitMessage)
+		commitSHA, err = commitCandidate(ctx, git, dir, report.Stage, candidate, identityArgs, req.CommitMessage, approved)
 		if err != nil {
 			return nil, err
 		}
@@ -288,6 +300,9 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 		StagedFiles:  staged,
 		Files:        describeChanges(probe.dir, report.Changes),
 		AllowedFiles: report.Allowed,
+	}
+	if err := requirePushedCommit(ctx, git, dir, req.HeadBranch, commitSHA, approved); err != nil {
+		return result, err
 	}
 	if _, err := git.Run(ctx, dir, "push", "--set-upstream", req.Remote, req.HeadBranch); err != nil {
 		return result, fmt.Errorf("worktree: push %s to %s: %w", req.HeadBranch, req.Remote, err)
@@ -324,7 +339,17 @@ func previewPublish(ctx context.Context, req PublishRequest, probe *repoProbe) (
 	if err := verifyCheckout(ctx, probe.git, probe.dir, req); err != nil {
 		violations = append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 	}
+	// What an approval would look at can only be told for a change the guardrails
+	// let through.
+	var preview *PublishCandidate
+	if req.Approve != nil && len(report.Violations) == 0 {
+		var err error
+		if preview, err = describeCandidate(ctx, probe.git, probe, req, report); err != nil {
+			return nil, err
+		}
+	}
 	return &PublishResult{
+		Candidate:    preview,
 		Branch:       req.HeadBranch,
 		BaseBranch:   req.BaseBranch,
 		Remote:       req.Remote,

@@ -149,6 +149,9 @@ type Registry struct {
 	role  protocol.SubagentRole
 	tools map[string]*Tool
 	order []string
+	// gate, when set, may refuse a tool the role allows. It is set while the
+	// session is built and never changes afterwards.
+	gate func(tool *Tool) error
 }
 
 // newRegistry builds an empty registry for role.
@@ -251,6 +254,11 @@ func (r *Registry) Call(ctx context.Context, name string, args json.RawMessage) 
 	}
 	if role == protocol.RoleReviewer && !tool.ReadOnly {
 		return Result{}, &PolicyDenyError{Tool: name, Reason: "the reviewer role is read-only"}
+	}
+	if r.gate != nil {
+		if err := r.gate(tool); err != nil {
+			return Result{}, err
+		}
 	}
 	return tool.handler(ctx, Call{Name: name, Args: args})
 }
