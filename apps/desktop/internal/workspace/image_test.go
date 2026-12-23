@@ -1,11 +1,17 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"golang.org/x/image/bmp"
 )
 
 func TestImagePathStaysInTheProject(t *testing.T) {
@@ -78,5 +84,93 @@ func TestReadImageRefusesWhatIsNotAPictureOfTheProject(t *testing.T) {
 		if data, err := ReadImage(root, rel, 100); err == nil {
 			t.Errorf("ReadImage(%q) followed a link out of the project: %q", rel, data)
 		}
+	}
+}
+
+func TestIsImagePathAndIsSVGPath(t *testing.T) {
+	imagePaths := []string{
+		"a.png", "A.PNG", "dir/photo.jpg", "dir/photo.JPEG",
+		"anim.gif", "hero.webp", "icon.bmp", "logo.svg", "LOGO.SVG",
+	}
+	for _, p := range imagePaths {
+		if !IsImagePath(p) {
+			t.Errorf("IsImagePath(%q) = false, want true", p)
+		}
+	}
+	nonImagePaths := []string{
+		"", "README.md", "main.go", "index.html", "archive.tar.gz", "png", ".gitignore",
+	}
+	for _, p := range nonImagePaths {
+		if IsImagePath(p) {
+			t.Errorf("IsImagePath(%q) = true, want false", p)
+		}
+	}
+	if !IsSVGPath("assets/logo.SVG") || !IsSVGPath("icon.svg") {
+		t.Error("IsSVGPath did not recognize .svg extensions")
+	}
+	if IsSVGPath("photo.png") || IsSVGPath("svg") {
+		t.Error("IsSVGPath matched a non-SVG path")
+	}
+}
+
+func TestReadImageInfoExtractsMetadataAndEnforcesLimits(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 24, 12))
+	img.Set(0, 0, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "assets", "banner.png"), pngBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var bmpBuf bytes.Buffer
+	if err := bmp.Encode(&bmpBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "assets", "tile.bmp"), bmpBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>`)
+	if err := os.WriteFile(filepath.Join(root, "assets", "mark.svg"), svgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	data, meta, err := ReadImageInfo(root, "assets/banner.png", 0)
+	if err != nil {
+		t.Fatalf("ReadImageInfo(png): %v", err)
+	}
+	if len(data) != meta.Bytes || meta.Width != 24 || meta.Height != 12 || meta.Format != "png" || meta.SVG {
+		t.Errorf("png meta = %+v, want 24x12 png non-SVG", meta)
+	}
+
+	_, bmpMeta, err := ReadImageInfo(root, "assets/tile.bmp", 0)
+	if err != nil {
+		t.Fatalf("ReadImageInfo(bmp): %v", err)
+	}
+	if bmpMeta.Width != 24 || bmpMeta.Height != 12 || bmpMeta.Format != "bmp" || bmpMeta.SVG {
+		t.Errorf("bmp meta = %+v, want 24x12 bmp non-SVG", bmpMeta)
+	}
+
+	_, svgMeta, err := ReadImageInfo(root, "assets/mark.svg", 0)
+	if err != nil {
+		t.Fatalf("ReadImageInfo(svg): %v", err)
+	}
+	if !svgMeta.SVG || svgMeta.Format != "svg" || svgMeta.Bytes != len(svgBytes) {
+		t.Errorf("svg meta = %+v, want SVG format with %d bytes", svgMeta, len(svgBytes))
+	}
+
+	if _, _, err := ReadImageInfo(root, "assets/banner.png", 8); !errors.Is(err, ErrImageRefused) {
+		t.Errorf("ReadImageInfo over limit err = %v, want ErrImageRefused", err)
+	}
+	if _, _, err := ReadImageInfo(root, "../outside.png", 0); !errors.Is(err, ErrOutsideRoot) {
+		t.Errorf("ReadImageInfo outside root err = %v, want ErrOutsideRoot", err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -18,22 +19,23 @@ import (
 // images gives the pictures of the document by the address the document names
 // them with.
 func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
-	m.markdownBlocks(source, 10, images)
+	m.markdownBlocks(source, 10, images, lightboxSourceDeck)
 }
 
 // markdownColumn renders a Markdown document natively at the given block gap.
 // It is the single entry the GenUI markdown primitive and the browser preview
-// share, so both draw the same blocks with the same typography. Its pictures are
-// named and not shown: where they come from is nobody's project.
+// share, so both draw the same blocks with the same typography. When a project
+// root is open, relative project image paths are loaded safely within the root;
+// outside or missing paths stay named as text.
 func (m *Model) markdownColumn(source string, gap float32) {
-	m.markdownBlocks(source, gap, nil)
+	m.markdownBlocks(source, gap, nil, lightboxSourceConversation)
 }
 
-func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap) {
+func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap, lbSource lightboxSource) {
 	blocks := parseMarkdownBlocks(source)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		for _, block := range blocks {
-			m.renderMarkdownBlock(block, images)
+			m.renderMarkdownBlock(block, images, lbSource)
 		}
 	})
 }
@@ -246,7 +248,7 @@ func splitTableRow(trimmed string) []string {
 	return out
 }
 
-func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap) {
+func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, lbSource lightboxSource) {
 	switch b.kind {
 	case mdHeading:
 		size := float32(13)
@@ -271,7 +273,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap) {
 			s.Width(s.Fill), s.Padding(2, 12),
 			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
-			m.markdownProse(b.text, "textSecondary", images)
+			m.markdownProse(b.text, "textSecondary", images, lbSource)
 		})
 	case mdCode:
 		lineCount := strings.Count(b.text, "\n") + 1
@@ -302,7 +304,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap) {
 				ui.Text(marker).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				m.markdownProse(b.text, "textSecondary", images)
+				m.markdownProse(b.text, "textSecondary", images, lbSource)
 			})
 		})
 	case mdTable:
@@ -315,7 +317,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap) {
 			}
 		})
 	default:
-		m.markdownProse(b.text, "textSecondary", images)
+		m.markdownProse(b.text, "textSecondary", images, lbSource)
 	}
 }
 
@@ -357,20 +359,54 @@ type mdSpan struct {
 	url  string
 }
 
+type resolvedMarkdownImage struct {
+	bitmap *ui.Bitmap
+	svg    *ui.SVG
+	bytes  int
+}
+
+func (m *Model) resolveMarkdownImage(sp mdSpan, images map[string]*ui.Bitmap) (resolvedMarkdownImage, bool) {
+	if sp.kind != mdSpanImage {
+		return resolvedMarkdownImage{}, false
+	}
+	if bitmap := images[sp.url]; bitmap != nil {
+		return resolvedMarkdownImage{bitmap: bitmap}, true
+	}
+	if images != nil || m.ws == nil || m.ws.root == "" || m.files == nil {
+		return resolvedMarkdownImage{}, false
+	}
+	rel, ok := workspace.ImagePath(".", sp.url)
+	if !ok || !workspace.IsImagePath(rel) {
+		return resolvedMarkdownImage{}, false
+	}
+	asset := m.files.image(rel)
+	if asset == nil || asset.problem != "" {
+		return resolvedMarkdownImage{}, false
+	}
+	if asset.svg != nil {
+		return resolvedMarkdownImage{svg: asset.svg, bytes: asset.meta.Bytes}, true
+	}
+	if asset.preview != nil {
+		return resolvedMarkdownImage{bitmap: asset.preview, bytes: asset.meta.Bytes}, true
+	}
+	return resolvedMarkdownImage{}, false
+}
+
 // markdownProse draws the words of one block and the pictures between them. A
 // picture that is at hand stands on a line of its own, as wide as it is and no
-// wider than the text; any other is named in its place.
-func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.Bitmap) {
+// wider than the text, and opens in the lightbox when clicked; any other is
+// named in its place.
+func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.Bitmap, lbSource lightboxSource) {
 	spans := parseMarkdownInline(text)
-	at := func(sp mdSpan) *ui.Bitmap {
-		if sp.kind != mdSpanImage {
-			return nil
-		}
-		return images[sp.url]
-	}
+	resolved := make([]resolvedMarkdownImage, len(spans))
+	hasResolved := make([]bool, len(spans))
 	pictures := false
-	for _, sp := range spans {
-		pictures = pictures || at(sp) != nil
+	for i, sp := range spans {
+		if pic, ok := m.resolveMarkdownImage(sp, images); ok {
+			resolved[i] = pic
+			hasResolved[i] = true
+			pictures = true
+		}
 	}
 	if !pictures {
 		m.richMarkdownText(spans, defaultColor)
@@ -384,18 +420,37 @@ func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.B
 			}
 			words = nil
 		}
-		for _, sp := range spans {
-			bitmap := at(sp)
-			if bitmap == nil {
+		for i, sp := range spans {
+			if !hasResolved[i] {
 				words = append(words, sp)
 				continue
 			}
 			flush()
-			width, height := bitmap.Size()
-			ui.Image(bitmap).Label(imageCaption(sp)).Style(
+			pic := resolved[i]
+			caption := imageCaption(sp)
+			url := sp.url
+			if pic.svg != nil {
+				w, h := pic.svg.Size()
+				if w <= 0 || h <= 0 {
+					w, h = 160, 120
+				}
+				el := ui.Image(pic.svg).Label(caption).Tooltip("Open "+caption).Style(
+					s.Width(w), s.MaxWidth(s.Percent(100)), s.Height(s.Auto), s.AspectRatio(w/h),
+					s.Radius(cornerControl), s.Cursor(s.CursorPointer),
+				)
+				el.OnClick(func() {
+					m.openMarkdownImageLightbox(caption, url, nil, pic.svg, pic.bytes, lbSource)
+				})
+				continue
+			}
+			width, height := pic.bitmap.Size()
+			el := ui.Image(pic.bitmap).Label(caption).Tooltip("Open "+caption).Style(
 				s.Width(float32(width)), s.MaxWidth(s.Percent(100)), s.Height(s.Auto), s.AspectRatio(float32(width)/float32(height)),
-				s.Radius(cornerControl),
+				s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 			)
+			el.OnClick(func() {
+				m.openMarkdownImageLightbox(caption, url, pic.bitmap, nil, pic.bytes, lbSource)
+			})
 		}
 		flush()
 	})

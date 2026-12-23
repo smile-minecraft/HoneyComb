@@ -479,8 +479,40 @@ func (st imageState) stamp() string {
 // name the daemon gives them: an image is named by its content, so the same
 // picture is read once however many messages carry it.
 type transcriptImages struct {
-	mu     sync.Mutex
-	states map[string]imageState
+	mu       sync.Mutex
+	states   map[string]imageState
+	lightbox *lightboxImage
+}
+
+func (c *transcriptImages) setLightbox(img lightboxImage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	copied := img
+	c.lightbox = &copied
+}
+
+func (c *transcriptImages) getLightbox() *lightboxImage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lightbox == nil {
+		return nil
+	}
+	copied := *c.lightbox
+	return &copied
+}
+
+func (c *transcriptImages) setLightboxZoom(zoom lightboxZoom) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lightbox != nil {
+		c.lightbox.Zoom = zoom
+	}
+}
+
+func (c *transcriptImages) clearLightbox() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lightbox = nil
 }
 
 // get answers what is known about one image.
@@ -544,6 +576,7 @@ func (c *transcriptImages) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.states = map[string]imageState{}
+	c.lightbox = nil
 }
 
 // imageStateOf answers what the window knows about one image of a message, and
@@ -584,17 +617,30 @@ func (m *Model) openMessageImage(sessionID, imageID string) {
 	if state.Problem != "" || len(state.Data) == 0 {
 		return
 	}
-	if state.Big == nil {
-		m.images.setBig(imageID, decodeImage(state.Data, imagePreviewSide))
+	big := state.Big
+	if big == nil {
+		big = decodeImage(state.Data, imagePreviewSide)
+		m.images.setBig(imageID, big)
 	}
-	m.openedImage.Set(imageID)
-	m.refresh()
+	w, h, _ := imageSize(state.Data)
+	if (w <= 0 || h <= 0) && big != nil {
+		w, h = big.Size()
+	}
+	m.openImageLightbox(lightboxImage{
+		ID:        imageID,
+		Name:      imageKind(imageMIME(state.Data)),
+		Width:     w,
+		Height:    h,
+		Bytes:     len(state.Data),
+		Bitmap:    big,
+		Source:    lightboxSourceConversation,
+		FocusBack: true,
+	})
 }
 
 // closeOpenedImage puts the opened image away.
 func (m *Model) closeOpenedImage() {
-	m.openedImage.Set("")
-	m.refresh()
+	m.closeImageLightbox()
 }
 
 // openedImageState answers the image the window shows at full size, or nil
@@ -667,9 +713,15 @@ func (m *Model) composerImagesRow() {
 				s.NoShrink(true), s.Radius(cornerControl), s.Overflow(s.Clip),
 				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			).Children(func() {
-				ui.Row().Label("Attached "+image.Name).Style(
+				thumb := ui.Row().Label("Attached "+image.Name).Style(
 					s.Width(composerThumbSide), s.Height(composerThumbSide), s.Overflow(s.Clip),
-				).Children(func() {
+					s.Align(s.Center), s.Justify(s.Center),
+				)
+				if !image.Preparing && len(image.Data) > 0 {
+					thumb = asButton(thumb).Tooltip("Preview " + image.Name).Style(s.Cursor(s.CursorPointer)).
+						OnClick(func() { m.openComposerImage(image) })
+				}
+				thumb.Children(func() {
 					if image.Preparing {
 						ui.Text("Preparing").Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
 						return
@@ -766,46 +818,12 @@ func (m *Model) messageImagesView(message stage.BotMessage) {
 	})
 }
 
-// openedImageView shows the image a thumbnail was opened from, over the whole
-// conversation, with the button that puts it away again.
+// openedImageView shows the image opened from the conversation (message
+// attachment, composer thumbnail, or conversation Markdown) over the stage.
 func (m *Model) openedImageView() {
-	state := m.openedImageState()
-	if state == nil {
+	lb := m.activeLightbox()
+	if lb == nil || lb.Source != lightboxSourceConversation {
 		return
 	}
-	// The opened image takes the keyboard while it shows, so Escape puts it
-	// away, and the focus goes back to the field the message is typed in.
-	ui.Column().Label("Opened image").Role(ui.RoleDialog).Focusable().TabStop(false).FocusRing(false).
-		AutoFocus().OnKey(func(k ui.KeyEvent) bool {
-		if k.Key != ui.KeyEscape || k.Mods != 0 {
-			return false
-		}
-		m.act(func() error {
-			m.closeOpenedImage()
-			return nil
-		})
-		m.composerFocus.Set(true)
-		return true
-	}).Style(
-		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
-		s.Align(s.Center), s.Justify(s.Center), s.Gap(8), s.Padding(20),
-		s.Background(func() s.Color { return m.pal.Get().Token("bgCanvas").Alpha(0.94) }),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
-			asButton(ui.Row()).Label("Close the image").Tooltip("Close the image").Style(
-				s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Align(s.Center),
-				s.Cursor(s.CursorPointer), s.Background(m.tok("bgSurface")),
-			).OnClick(m.closeOpenedImage).Children(func() {
-				ui.Text("Close").Style(m.uiText(12, s.TextColor(m.tok("textPrimary"))))
-			})
-		})
-		ui.Row().Style(s.Grow(1), s.Width(s.Fill), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			if state.Big == nil {
-				ui.Text("This image can not be shown at full size.").Style(
-					m.uiText(12, s.TextColor(m.tok("textSecondary"))))
-				return
-			}
-			ui.Image(state.Big).Style(s.Width(s.Fill), s.Height(s.Fill))
-		})
-	})
+	m.imageLightboxView()
 }

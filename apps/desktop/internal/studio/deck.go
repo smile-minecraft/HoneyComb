@@ -19,11 +19,24 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// workspaceImageAsset caches one decoded workspace image so repainting the
+// Files inline preview or Editor image viewer never decodes bytes again.
+type workspaceImageAsset struct {
+	path    string
+	meta    workspace.ImageMeta
+	data    []byte
+	preview *ui.Bitmap
+	big     *ui.Bitmap
+	svg     *ui.SVG
+	problem string
+}
+
 // deckBuffers holds the texts the deck editor and diff viewer show: the demo
 // texts, or files read from the project root on first use.
 type deckBuffers struct {
 	root     string
 	contents map[string]string
+	images   map[string]*workspaceImageAsset
 	diffPath string
 	diffOld  string
 	diffNew  string
@@ -34,6 +47,9 @@ type deckBuffers struct {
 // text reports the contents of one file, reading it from the project root
 // the first time it is shown.
 func (b *deckBuffers) text(path string) string {
+	if workspace.IsImagePath(path) && !workspace.IsSVGPath(path) {
+		return ""
+	}
 	if text, ok := b.contents[path]; ok {
 		return text
 	}
@@ -46,6 +62,75 @@ func (b *deckBuffers) text(path string) string {
 	}
 	b.contents[path] = text
 	return text
+}
+
+// image reads, decodes and caches one workspace image within b.root.
+func (b *deckBuffers) image(rel string) *workspaceImageAsset {
+	if b.images != nil {
+		if cached, ok := b.images[rel]; ok {
+			return cached
+		}
+	} else {
+		b.images = map[string]*workspaceImageAsset{}
+	}
+	asset := &workspaceImageAsset{path: rel}
+	if b.root == "" {
+		if raw, ok := b.contents[rel]; ok && workspace.IsSVGPath(rel) {
+			data := []byte(raw)
+			asset.data = data
+			asset.meta = workspace.ImageMeta{Path: rel, Bytes: len(data), Format: "svg", SVG: true}
+			if parsed, err := ui.ParseSVG(data); err == nil {
+				asset.svg = parsed
+				w, h := parsed.Size()
+				if w > 0 && h > 0 {
+					asset.meta.Width, asset.meta.Height = int(w), int(h)
+				}
+			} else {
+				asset.problem = "Could not render SVG image."
+			}
+			b.images[rel] = asset
+			return asset
+		}
+		asset.problem = "No project folder open."
+		b.images[rel] = asset
+		return asset
+	}
+	data, meta, err := workspace.ReadImageInfo(b.root, rel, workspace.DefaultMaxImageBytes)
+	if err != nil {
+		asset.problem = err.Error()
+		b.images[rel] = asset
+		return asset
+	}
+	asset.data = data
+	asset.meta = meta
+	if meta.SVG {
+		parsed, parseErr := ui.ParseSVG(data)
+		if parseErr != nil {
+			asset.problem = "Could not render SVG image."
+		} else {
+			asset.svg = parsed
+			if asset.meta.Width <= 0 || asset.meta.Height <= 0 {
+				w, h := parsed.Size()
+				if w > 0 && h > 0 {
+					asset.meta.Width, asset.meta.Height = int(w), int(h)
+				}
+			}
+		}
+		b.images[rel] = asset
+		return asset
+	}
+	preview := decodeWorkspaceBitmap(data, previewImageSide)
+	if preview == nil {
+		asset.problem = "Could not decode image."
+	} else {
+		asset.preview = preview
+		if asset.meta.Width <= 0 || asset.meta.Height <= 0 {
+			w, h := preview.Size()
+			asset.meta.Width, asset.meta.Height = w, h
+		}
+	}
+	b.images[rel] = asset
+	return asset
 }
 
 func newDeckBuffers(demo Demo) *deckBuffers {
@@ -157,6 +242,10 @@ func (m *Model) deckView() {
 			ui.Show(surfaceMenu, func() {
 				m.surfaceMenu(surfaceMenu)
 			})
+			ui.Show(func() bool {
+				lb := m.activeLightbox()
+				return lb != nil && lb.Source == lightboxSourceDeck
+			}, m.imageLightboxView)
 		})
 	})
 }
@@ -355,7 +444,11 @@ func (m *Model) filesPane() {
 			}
 			ui.Row().Style(s.Height(30), s.Padding(0, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
 				ui.Text(path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
-				if workspace.PreviewKindFor(path, "") != workspace.PreviewText {
+				if workspace.IsImagePath(path) {
+					m.textButton("Expand", func() bool { return false }, func() {
+						m.openWorkspaceImageLightbox(path, m.files.image(path))
+					}).Label("Expand image")
+				} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
 					m.textButton("Preview", func() bool { return false }, func() {
 						m.act(func() error {
 							if err := m.shell.Deck().Activate(deck.TabBrowser); err != nil {
@@ -374,6 +467,10 @@ func (m *Model) filesPane() {
 					})
 				})
 			})
+			if workspace.IsImagePath(path) {
+				m.workspaceImageView(path, true)
+				return
+			}
 			pal := m.pal.Peek()
 			state := m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))
 			state.Font = key.font
@@ -508,6 +605,13 @@ func (m *Model) editorPane(key deckKey) {
 			})
 			return
 		}
+		if workspace.IsImagePath(m.files.diffPath) {
+			ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Text("Image file").Style(m.uiText(13, s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary"))))
+				ui.Text(filepath.Base(m.files.diffPath)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			})
+			return
+		}
 		diff := m.files.diffState(key.layout, theme)
 		diff.Font = key.font
 		ui.Text(func() string {
@@ -523,9 +627,73 @@ func (m *Model) editorPane(key deckKey) {
 		})
 		return
 	}
+	if workspace.IsImagePath(key.path) {
+		m.workspaceImageView(key.path, false)
+		return
+	}
 	state := m.files.codeState(key.path, theme)
 	state.Font = key.font
 	editor.View(state).Label("Code editor").Style(s.Grow(1), s.Width(s.Fill))
+}
+
+// workspaceImageView renders a native raster or SVG preview for a workspace
+// image file inside the Files inline preview or the Editor tab.
+func (m *Model) workspaceImageView(rel string, compact bool) {
+	asset := m.files.image(rel)
+	name := filepath.Base(rel)
+	pad := float32(16)
+	if compact {
+		pad = 10
+	}
+	ui.Column().Label("Image viewer").Style(
+		s.Grow(1), s.MinHeight(0), s.Width(s.Fill),
+	).Children(func() {
+		ui.Box().Style(
+			s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Padding(pad),
+			s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip),
+		).Children(func() {
+			switch {
+			case asset.problem != "":
+				ui.Text(asset.problem).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			case asset.svg != nil:
+				asButton(ui.Box()).Label("Preview "+name).Tooltip("Open "+name).Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					m.openWorkspaceImageLightbox(rel, asset)
+				}).Children(func() {
+					ui.Image(asset.svg).Label(name).Style(s.Width(s.Fill), s.Height(s.Fill))
+				})
+			case asset.preview != nil:
+				asButton(ui.Box()).Label("Preview "+name).Tooltip("Open "+name).Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				).OnClick(func() {
+					m.openWorkspaceImageLightbox(rel, asset)
+				}).Children(func() {
+					ui.Image(asset.preview).Label(name).Style(s.Width(s.Fill), s.Height(s.Fill))
+				})
+			default:
+				ui.Text("Could not decode image.").Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+			}
+		})
+		ui.Row().Label("Image metadata").Style(
+			s.Height(30), s.NoShrink(true), s.Width(s.Fill), s.Padding(0, 12), s.Gap(12), s.Align(s.Center),
+		).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Text(name).Style(m.metaText(), s.SingleLine(true), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				if dims := formatImageDimensions(asset.meta.Width, asset.meta.Height); dims != "" {
+					ui.Text(dims).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+				if asset.meta.Bytes > 0 {
+					ui.Text(humanSize(asset.meta.Bytes)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+			})
+			if !compact && asset.problem == "" && (asset.preview != nil || asset.svg != nil) {
+				m.textButton("Expand", func() bool { return false }, func() {
+					m.openWorkspaceImageLightbox(rel, asset)
+				}).Label("Expand image")
+			}
+		})
+	})
 }
 
 // linkedItemsPane lists the project's work items and jumps to any item in the

@@ -26,6 +26,8 @@ const (
 	PreviewMarkdown PreviewKind = "markdown"
 	// PreviewHTML is an HTML page converted to Markdown for native rendering.
 	PreviewHTML PreviewKind = "html"
+	// PreviewImage is a raster or SVG image rendered natively.
+	PreviewImage PreviewKind = "image"
 	// PreviewText is plain text shown in a code block.
 	PreviewText PreviewKind = "text"
 )
@@ -62,7 +64,12 @@ func PreviewKindFor(name, contentType string) PreviewKind {
 			return PreviewHTML
 		case mediaType == "text/markdown":
 			return PreviewMarkdown
+		case strings.HasPrefix(mediaType, "image/"):
+			return PreviewImage
 		}
+	}
+	if IsImagePath(name) {
+		return PreviewImage
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".html", ".htm", ".xhtml":

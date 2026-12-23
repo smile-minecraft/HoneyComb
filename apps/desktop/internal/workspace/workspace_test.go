@@ -406,3 +406,29 @@ func TestGridRunsKeepEveryCharacterInItsCells(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewKindForRecognizesImages(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+		want        PreviewKind
+	}{
+		{"logo.png", "", PreviewImage},
+		{"photo.JPG", "", PreviewImage},
+		{"photo.jpeg", "", PreviewImage},
+		{"anim.gif", "", PreviewImage},
+		{"hero.webp", "", PreviewImage},
+		{"tile.bmp", "", PreviewImage},
+		{"icon.svg", "", PreviewImage},
+		{"blob", "image/png", PreviewImage},
+		{"blob", "image/svg+xml; charset=utf-8", PreviewImage},
+		{"README.md", "", PreviewMarkdown},
+		{"index.html", "", PreviewHTML},
+		{"main.go", "", PreviewText},
+	}
+	for _, tc := range cases {
+		if got := PreviewKindFor(tc.name, tc.contentType); got != tc.want {
+			t.Errorf("PreviewKindFor(%q, %q) = %q, want %q", tc.name, tc.contentType, got, tc.want)
+		}
+	}
+}

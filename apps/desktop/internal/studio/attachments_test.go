@@ -493,3 +493,30 @@ func TestTheTranscriptTellsLoadingFromFailureFromReady(t *testing.T) {
 		t.Errorf("the picture that is there has no thumbnail (texts %q)", tt.Texts())
 	}
 }
+
+func TestComposerThumbnailOpensLightbox(t *testing.T) {
+	model, tt := conversationWindow(t)
+	click(t, tt, "studio-native-app")
+	picture := testImage(t, 48, 24)
+	model.setComposerImages([]composerImage{{
+		ID: 42, Name: "shot.png", Data: picture, Bitmap: decodeImage(picture, composerThumbSide),
+	}})
+	tt.Frame()
+
+	click(t, tt, "Attached shot.png")
+	tt.Frame()
+	if model.openedImage.Peek() == "" {
+		t.Fatal("clicking composer thumbnail did not open lightbox")
+	}
+	if !tt.HasText("shot.png") || !tt.HasText("48 x 24") {
+		t.Errorf("composer lightbox missing metadata (texts %q)", tt.Texts())
+	}
+	if _, ok := tt.Find("Close the image"); !ok {
+		t.Errorf("composer lightbox missing close button (texts %q)", tt.Texts())
+	}
+	click(t, tt, "Close the image")
+	tt.Frame()
+	if model.openedImage.Peek() != "" {
+		t.Errorf("composer lightbox stayed open as %q", model.openedImage.Peek())
+	}
+}

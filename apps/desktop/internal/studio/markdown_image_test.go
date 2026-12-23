@@ -125,3 +125,53 @@ func TestAConversationNamesPicturesAndReadsNone(t *testing.T) {
 		t.Errorf("texts = %q, want both pictures named", got)
 	}
 }
+
+func TestBrowserMarkdownImageOpensLightboxOnClick(t *testing.T) {
+	model, tt, _ := openBrowserPanel(t)
+	model.setRoot(pictureProject(t))
+	model.browserSubmit("README.md")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(model.ws.prevImages) > 0 }, "the picture to be read")
+	tt.Frame()
+
+	click(t, tt, "Ours")
+	tt.Frame()
+	lb := model.activeLightbox()
+	if lb == nil || lb.Source != lightboxSourceDeck || lb.Name != "Ours" {
+		t.Fatalf("clicking Browser markdown image did not open deck lightbox: %+v", lb)
+	}
+	if _, ok := tt.Find("Close the image"); !ok {
+		t.Errorf("markdown lightbox missing close button (texts %q)", tt.Texts())
+	}
+	click(t, tt, "Close the image")
+	tt.Frame()
+	if model.openedImage.Peek() != "" {
+		t.Errorf("markdown lightbox stayed open as %q", model.openedImage.Peek())
+	}
+}
+
+func TestConversationMarkdownLoadsProjectImageAndRefusesOutside(t *testing.T) {
+	model, _ := newTestWindow(t)
+	model.setRoot(pictureProject(t))
+	tt := ui.NewTester(func() {
+		model.markdownColumn("![Ours](docs/x.png)\n\n![Escaped](docs/escaped.png)\n\n![Outside](../outside.png)", 8)
+	}, 500, 300)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	box, ok := tt.Find("Ours")
+	if !ok || box.W != 40 || box.H != 20 {
+		t.Fatalf("project markdown image = %+v, %v, want 40x20", box, ok)
+	}
+	for _, blocked := range []string{"Escaped", "Outside"} {
+		if !tt.HasText("Image: " + blocked) {
+			t.Errorf("outside/escaped markdown image %q was not kept as text stand-in (texts %q)", blocked, tt.Texts())
+		}
+	}
+
+	click(t, tt, "Ours")
+	tt.Frame()
+	lb := model.activeLightbox()
+	if lb == nil || lb.Source != lightboxSourceConversation || lb.Name != "Ours" {
+		t.Fatalf("clicking conversation markdown image did not open conversation lightbox: %+v", lb)
+	}
+}
