@@ -682,6 +682,9 @@ func TestTheSignInOfAnAccountIsTheAgentOfThatAccount(t *testing.T) {
 			t.Errorf("a sign-in took %q from the caller", key)
 		}
 	}
+	if _, err := d.accountSignIn(t, &client.PTYStart{AccountID: account.ID, SessionID: "session-1"}); err == nil {
+		t.Error("a sign-in took the place of the terminal of a conversation")
+	}
 	if _, err := d.accountSignIn(t, &client.PTYStart{AccountID: "acc-nothere"}); err == nil {
 		t.Error("a sign-in started for an account that does not exist")
 	}

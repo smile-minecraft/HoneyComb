@@ -1314,6 +1314,9 @@ func (d *Daemon) accountPTYStart(p *client.PTYStart) ([]string, func(), error) {
 	if accountID == "" {
 		return nil, func() {}, nil
 	}
+	if strings.TrimSpace(p.SessionID) != "" {
+		return nil, nil, invalidParams("accountId and sessionId cannot both say what the terminal is for")
+	}
 	login, err := d.accountLogin(accountID)
 	if err != nil {
 		return nil, nil, err

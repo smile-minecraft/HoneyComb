@@ -345,6 +345,8 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodSessionCreate, map[string]string{"projectId": project.ID, "title": "x"}},
 		{client.MethodSessionRename, map[string]string{"sessionId": session.ID, "title": "x"}},
 		{client.MethodSessionDelete, map[string]string{"sessionId": session.ID}},
+		{client.MethodSessionWorktreeCheck, map[string]string{"projectId": project.ID}},
+		{client.MethodSessionWorktreeCheck, map[string]string{"sessionId": session.ID}},
 		{client.MethodSessionConfigure, map[string]any{"sessionId": session.ID, "options": map[string]string{"model": "big"}}},
 		{client.MethodAgentOptions, map[string]string{"agent": "tester", "projectId": project.ID}},
 		{client.MethodSystemShutdown, nil},
@@ -552,5 +554,109 @@ func TestPairedDeviceCannotReachATerminal(t *testing.T) {
 	}
 	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("attaching to a terminal answered %+v, want 503", resp)
+	}
+}
+
+// TestAPairedDeviceNeverSeesTheFoldersOfACopy proves the answers and the events
+// a paired device receives name no folder of this computer: a phone learns that
+// a session has a working copy, the branch it is on and the commit it started
+// from, while the local socket still gets the folder itself.
+func TestAPairedDeviceNeverSeesTheFoldersOfACopy(t *testing.T) {
+	h := newRemoteHarness(t, t.TempDir())
+	ctx := testContext(t)
+
+	var project struct {
+		ID string `json:"id"`
+	}
+	root := gardenRepo(t, nil)
+	raw, err := h.local.Call(ctx, client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": root})
+	if err != nil {
+		t.Fatalf("project.register error = %v", err)
+	}
+	if err := callUnmarshal(raw, &project); err != nil {
+		t.Fatal(err)
+	}
+	var created client.Session
+	raw, err = h.local.Call(ctx, client.MethodSessionCreate, map[string]any{
+		"projectId": project.ID, "title": "Roses", "agent": "tester", "worktree": true,
+	})
+	if err != nil {
+		t.Fatalf("session.create error = %v", err)
+	}
+	if err := callUnmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Worktree == nil || created.Worktree.Path == "" {
+		t.Fatalf("the session of a copy = %+v", created)
+	}
+
+	_, remote := h.pair("phone")
+	sessions, err := remote.Sessions(ctx, "")
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("remote session.list = %+v, %v", sessions, err)
+	}
+	seen := sessions[0]
+	if seen.Worktree == nil {
+		t.Fatalf("a paired device was not told that the session has a copy: %+v", seen)
+	}
+	if seen.Worktree.Branch != created.Worktree.Branch || seen.Worktree.BaseCommit != created.Worktree.BaseCommit {
+		t.Errorf("the copy a paired device reads = %+v, want branch %q from %q",
+			seen.Worktree, created.Worktree.Branch, created.Worktree.BaseCommit)
+	}
+	if seen.Worktree.Path != "" || seen.Worktree.Root != "" {
+		t.Errorf("a paired device was told the folders of the copy: %+v", seen.Worktree)
+	}
+	encoded, err := json.Marshal(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"path"`) || strings.Contains(string(encoded), `"root"`) {
+		t.Errorf("the answer of a paired device carries a folder: %s", encoded)
+	}
+
+	// The local socket the app uses still gets the folders.
+	raw, err = h.local.Call(ctx, client.MethodSessionList, map[string]string{"projectId": project.ID})
+	if err != nil {
+		t.Fatalf("local session.list error = %v", err)
+	}
+	var local []client.Session
+	if err := callUnmarshal(raw, &local); err != nil {
+		t.Fatal(err)
+	}
+	if len(local) != 1 || local[0].Worktree == nil || local[0].Worktree.Path != created.Worktree.Path || local[0].Worktree.Root != created.Worktree.Root {
+		t.Fatalf("the local session.list = %+v, want the folders %q and %q", local, created.Worktree.Path, created.Worktree.Root)
+	}
+
+	// The events a paired device receives are the same log, so they name no
+	// folder either: the folders of a copy are read from session.list.
+	events, err := remote.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatal("the event stream ended before the event of the session arrived")
+			}
+			payload := string(event.Payload)
+			if strings.Contains(payload, created.Worktree.Path) || strings.Contains(payload, created.Worktree.Root) ||
+				strings.Contains(payload, `"path"`) || strings.Contains(payload, `"root"`) {
+				t.Errorf("the event %s names a folder of the copy: %s", event.Type, payload)
+			}
+			if event.Type != eventSessionCreated {
+				continue
+			}
+			if !strings.Contains(payload, created.Worktree.Branch) {
+				t.Errorf("the event of a session with a copy = %s, want the branch %q in it", payload, created.Worktree.Branch)
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("waiting for the event of the session: %v", ctx.Err())
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the event of the session")
+		}
 	}
 }

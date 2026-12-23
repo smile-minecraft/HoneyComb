@@ -814,6 +814,7 @@ func (m *Model) conversationComposerView() {
 				ui.Dynamic(func() {
 					m.read()
 					m.agentPicker()
+					m.optionPickers()
 				})
 				ui.Spacer()
 				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)

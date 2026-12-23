@@ -46,6 +46,9 @@ type sessionStore struct {
 	path  string
 	now   func() time.Time
 	state sessionFile
+	// reserved holds the ids of the sessions that are being made and that nobody
+	// can find yet.
+	reserved map[string]struct{}
 }
 
 // loadSessions reads sessions.json; a missing file is an empty store and a
@@ -166,8 +169,58 @@ func (s *sessionStore) List(projectID string) []client.Session {
 	return out
 }
 
-// Create opens a session.
+// Create adds one session.
 func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, err := s.newSessionLocked(in)
+	if err != nil {
+		return client.Session{}, err
+	}
+	if err := s.addLocked(session); err != nil {
+		return client.Session{}, err
+	}
+	return session, nil
+}
+
+// Reserve gives a session its id without adding it: what the session needs can
+// be made while nobody can find it. Add or Release has to follow. The number of
+// the id is stored at once, so an id whose daemon died before the session was
+// added is not given out again.
+func (s *sessionStore) Reserve(in client.SessionCreate) (client.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, err := s.newSessionLocked(in)
+	if err != nil {
+		return client.Session{}, err
+	}
+	if err := s.persistLocked(); err != nil {
+		return client.Session{}, err
+	}
+	if s.reserved == nil {
+		s.reserved = map[string]struct{}{}
+	}
+	s.reserved[session.ID] = struct{}{}
+	return session, nil
+}
+
+// Add adds a session that Reserve prepared, whole and in one write.
+func (s *sessionStore) Add(session client.Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addLocked(session)
+}
+
+// Release gives up what Reserve prepared. It changes nothing for a session that
+// was added.
+func (s *sessionStore) Release(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reserved, id)
+}
+
+// newSessionLocked builds a session of its own id; the caller holds the lock.
+func (s *sessionStore) newSessionLocked(in client.SessionCreate) (client.Session, error) {
 	title := strings.TrimSpace(in.Title)
 	project := strings.TrimSpace(in.ProjectID)
 	if title == "" || project == "" {
@@ -177,27 +230,29 @@ func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
 	if tier == "" {
 		tier = defaultSessionTier
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
 		s.state.NextID++
 		id = fmt.Sprintf("session-%d", s.state.NextID)
 	}
-	if s.indexLocked(id) >= 0 {
+	if _, taken := s.reserved[id]; taken || s.indexLocked(id) >= 0 {
 		return client.Session{}, fmt.Errorf("session %q already exists", id)
 	}
 	stamp := s.now().UTC()
-	session := client.Session{
+	return client.Session{
 		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Account: in.Account, Options: in.Options,
 		CreatedAt: stamp, UpdatedAt: stamp,
-	}
+	}, nil
+}
+
+// addLocked adds one session and stores it; the caller holds the lock.
+func (s *sessionStore) addLocked(session client.Session) error {
 	s.state.Sessions = append(s.state.Sessions, sessionRecord{Session: session, Messages: []client.SessionMessage{}})
 	if err := s.persistLocked(); err != nil {
 		s.state.Sessions = s.state.Sessions[:len(s.state.Sessions)-1]
-		return client.Session{}, err
+		return err
 	}
-	return session, nil
+	return nil
 }
 
 // Messages returns the newest limit messages of one session, oldest first.

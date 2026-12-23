@@ -117,13 +117,16 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
+	// The picks of the menus go with the session: they are what its agent runs
+	// with from the first message on.
+	options := m.optionPicks(agent, "")
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
 	from := m.composerSession()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSession(ctx, project, sessionTitleOf(text, images), agent)
+		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitleOf(text, images), agent, options)
 		var snap daemonlink.Snapshot
 		if err == nil {
 			snap, err = link.Load(ctx)
