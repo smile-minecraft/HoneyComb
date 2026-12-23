@@ -89,6 +89,7 @@ type spawnArguments struct {
 	TimeLimitSeconds int64            `json:"timeLimitSeconds,omitempty"`
 	MaxTotalTokens   int64            `json:"maxTotalTokens,omitempty"`
 	MaxCostUSD       float64          `json:"maxCostUsd,omitempty"`
+	Careful          bool             `json:"careful,omitempty"`
 	MCPServers       []mcpServerInput `json:"mcpServers,omitempty"`
 }
 
@@ -120,6 +121,7 @@ var (
     "timeLimitSeconds": {"type": "integer", "minimum": 0, "description": "Wall clock budget in seconds, 0 for the default limit."},
     "maxTotalTokens": {"type": "integer", "minimum": 0, "description": "Token budget, 0 for unlimited."},
     "maxCostUsd": {"type": "number", "minimum": 0, "description": "Cost budget in US dollars, 0 for unlimited."},
+    "careful": {"type": "boolean", "description": "Careful mode: the bee lists what can go wrong first, the harness checks its tests, and an independent reviewer must accept the change before it is published. Off by default."},
     "mcpServers": {
       "type": "array",
       "description": "MCP servers the bee may call. Environment and headers are not accepted over this tool.",
@@ -249,6 +251,7 @@ func (s *Server) handleBeeSpawn(ctx context.Context, arguments json.RawMessage) 
 		ScopePaths:     orDefaultStrings(args.ScopePaths, s.cfg.Defaults.ScopePaths),
 		AllowedPresets: orDefaultStrings(args.AllowedPresets, s.cfg.Defaults.AllowedPresets),
 		LocalIPC:       s.cfg.Defaults.LocalIPC,
+		Careful:        args.Careful || s.cfg.Defaults.Careful,
 		Budget:         s.budgetFrom(args),
 		MCPServers:     orDefaultServers(toMCPServerSpecs(args.MCPServers), s.cfg.Defaults.MCPServers),
 		EventSink:      s.cfg.Defaults.EventSink,

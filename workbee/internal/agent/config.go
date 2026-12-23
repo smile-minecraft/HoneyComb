@@ -220,6 +220,9 @@ type Config struct {
 	// Instructions opens the transcript as the first user message.
 	Instructions string
 
+	// Careful turns on careful mode for a worker. It is off by default.
+	Careful CarefulConfig
+
 	// Context bounds the context window and its governance thresholds.
 	Context ContextConfig
 	// Limits bounds steps, wall clock time, stalls and budget.
@@ -239,6 +242,9 @@ type Config struct {
 	// MCP lists the connected MCP servers whose tools are bridged into the tool
 	// registry. Their tools keep the read-only marker of their server.
 	MCP []*mcpclient.Client
+
+	// projectRules replaces the rules read from the worktree.
+	projectRules *projectRules
 }
 
 // normalized applies defaults and returns a copy of c.

@@ -14,6 +14,9 @@ const (
 const (
 	AgentOptionModel        = "model"
 	AgentOptionThoughtLevel = "thought_level"
+	// AgentOptionCarefulMode is WorkBee's own category: ACP leaves names that
+	// start with an underscore to the agents.
+	AgentOptionCarefulMode = "_careful_mode"
 )
 
 // AgentOptionChoice is one value an agent option takes, as the daemon words

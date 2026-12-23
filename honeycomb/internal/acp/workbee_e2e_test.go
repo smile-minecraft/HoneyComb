@@ -149,6 +149,27 @@ func TestClientRealWorkbeeACPProcessLifecycle(t *testing.T) {
 		t.Fatal("NewSession() returned an empty session id")
 	}
 
+	// Careful mode has to come through as a list to pick from, off at first.
+	careful := func(options []ConfigOption) string {
+		t.Helper()
+		if len(options) != 1 || options[0].ID != "careful_mode" || !options[0].Offers("on") || !options[0].Offers("off") {
+			t.Fatalf("workbee options = %+v, want careful mode", options)
+		}
+		return options[0].Current
+	}
+	if got := careful(client.ConfigOptions(sessionID)); got != "off" {
+		t.Fatalf("careful mode starts %q, want off", got)
+	}
+	for _, value := range []string{"on", "off"} {
+		options, err := client.SetConfigOption(ctx, sessionID, "careful_mode", value)
+		if err != nil {
+			t.Fatalf("SetConfigOption(%s) = %v", value, err)
+		}
+		if got := careful(options); got != value {
+			t.Fatalf("careful mode = %q after picking %q", got, value)
+		}
+	}
+
 	result, err := client.Prompt(ctx, sessionID, "Write note.txt with a short greeting.")
 	if err != nil {
 		t.Fatalf("Prompt() = %v (stderr: %s)", err, client.Stderr())

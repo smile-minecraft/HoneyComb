@@ -121,6 +121,9 @@ func (s *Session) registerCoreTools() error {
 			return err
 		}
 	}
+	if s.careful != nil {
+		return s.registry.register(s.riskListTool())
+	}
 	return nil
 }
 
@@ -205,6 +208,11 @@ func (s *Session) checkPath(tool, path string, write bool) (string, error) {
 	resolved, err := s.sandbox.Policy().CheckPath(trimmed, write)
 	if err != nil {
 		return "", &PolicyDenyError{Tool: tool, Reason: err.Error()}
+	}
+	if write && s.careful != nil {
+		if top, _, _ := strings.Cut(s.relativePath(resolved), "/"); strings.EqualFold(top, ".git") {
+			return "", &PolicyDenyError{Tool: tool, Reason: "careful mode does not let the repository settings change"}
+		}
 	}
 	return resolved, nil
 }
