@@ -220,14 +220,18 @@ func TestCreatePullRequestOnDefaultBranchMakesABranchAndCommits(t *testing.T) {
 	if result.Branch != "feat/add-the-pull-request-panel" {
 		t.Errorf("branch = %q, want the name made from the title", result.Branch)
 	}
-	// The commit is the twelfth command the flow runs, and the push names it.
-	sha := fmt.Sprintf("%040d", 12)
+	// The commit is the fifteenth command the flow runs, and the push names it.
+	sha := fmt.Sprintf("%040d", 15)
 	want := []string{
 		"git rev-parse --is-inside-work-tree",
 		"git remote -v",
 		"git symbolic-ref --quiet --short HEAD",
 		"git symbolic-ref --quiet --short refs/remotes/origin/HEAD",
 		"git ls-remote --symref origin HEAD",
+		// What the commit would refuse is read before a branch is made.
+		"git rev-parse --quiet --verify MERGE_HEAD",
+		"git status --porcelain=v1 -z --untracked-files=all",
+		"git rev-parse --show-prefix",
 		"git symbolic-ref --quiet --short HEAD",
 		"git switch --create feat/add-the-pull-request-panel",
 		"git symbolic-ref --quiet --short HEAD",
@@ -338,8 +342,8 @@ func TestCreatePullRequestSkipsTheCommitWithoutChanges(t *testing.T) {
 			if !strings.Contains(err.Error(), "has a change to commit") {
 				t.Errorf("error = %v, want it to say the chosen files have no change to commit", err)
 			}
-			if f.ran("git commit") || f.ran("git push") || f.ran("gh pr create") {
-				t.Errorf("commands = %v, want nothing committed, pushed or opened", f.seen())
+			if f.ran("git switch") || f.ran("git commit") || f.ran("git push") || f.ran("gh pr create") {
+				t.Errorf("commands = %v, want no branch, commit, push or pull request", f.seen())
 			}
 		})
 	}
@@ -1293,6 +1297,9 @@ func TestCreatePullRequestRefusesAPartlyStagedFileForReal(t *testing.T) {
 	}
 	if got := prGit(t, root, "rev-parse", "HEAD"); got != base {
 		t.Errorf("HEAD = %s, want %s", got, base)
+	}
+	if got := prGit(t, root, "branch", "--show-current"); got != "main" {
+		t.Errorf("branch = %q, want the one the user was on", got)
 	}
 	if prGitMayFail(t, bare, "rev-parse", "--verify", "refs/heads/feat/a-half-staged-file") == 0 {
 		t.Error("the remote holds the branch of a flow that refused to commit")

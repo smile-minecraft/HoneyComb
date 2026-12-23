@@ -882,3 +882,125 @@ func TestPullRequestPanelDropsTheAnswerOfAPullRequestItLeft(t *testing.T) {
 		})
 	}
 }
+
+// holdAnswers keeps the answers of a window back, the way a slow network does,
+// and returns what lets the next one land.
+func holdAnswers(t *testing.T, model *Model) func() {
+	t.Helper()
+	held := make(chan func(), 16)
+	model.post = func(apply func()) { held <- apply }
+	return func() {
+		t.Helper()
+		select {
+		case apply := <-held:
+			apply()
+		case <-time.After(3 * time.Second):
+			t.Fatal("no answer arrived")
+		}
+	}
+}
+
+// TestPullRequestPanelSaysOnTheListWhatCameOfAPageItLeft covers an answer that
+// lands on the list: the list names the pull request it is about, and the page
+// of the next pull request shows no word of it.
+func TestPullRequestPanelSaysOnTheListWhatCameOfAPageItLeft(t *testing.T) {
+	approve := func(t *testing.T, tt *ui.Tester) { click(t, tt, "Approve this pull request") }
+	merge := func(t *testing.T, tt *ui.Tester) {
+		click(t, tt, "Squash and merge")
+		prWaitTexts(t, tt, "Confirm merge")
+		click(t, tt, "Confirm merge")
+	}
+	for _, tc := range []struct {
+		name, reaches, fails, want string
+		send                       func(t *testing.T, tt *ui.Tester)
+	}{
+		{name: "approval", reaches: "gh pr review", want: "Pull request #7: approval sent.", send: approve},
+		{name: "merge", reaches: "gh pr merge", want: "Pull request #7: merged with squash and merge.", send: merge},
+		{name: "failed merge", reaches: "gh pr merge", fails: "the base branch was modified", want: "Pull request #7: not merged. ", send: merge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newPRPanelEnv()
+			env.
+				on("gh pr list --state open ", prPanelListOf(t, 7, 8)).
+				on("gh pr view 8 --json ", prPanelDetailFor(t, 8, "b41d0f9c2a7e5d3b1f0a9c8e7d6c5b4a3f2e1d09")).
+				on("gh pr diff 8", prPanelPatch)
+			if tc.fails != "" {
+				env.onErr(tc.reaches, tc.fails)
+			}
+			model, tt := prPanel(t, env)
+			click(t, tt, "PR #7 Pull request 7")
+			prWaitTexts(t, tt, "Head commit 9f2c1ab")
+			land := holdAnswers(t, model)
+			tc.send(t, tt)
+			click(t, tt, "Back to the pull request list")
+			land()
+			tt.Frame()
+
+			state := model.prState()
+			if state.view != prViewList || state.acting || state.notice != "" {
+				t.Fatalf("view %v, acting %v, notice %q, want an idle list", state.view, state.acting, state.notice)
+			}
+			if !strings.HasPrefix(state.outcome, tc.want) || !tt.HasText(state.outcome) {
+				t.Errorf("the list says %q, want it to start with %q", state.outcome, tc.want)
+			}
+			if tc.fails != "" && !strings.Contains(state.outcome, tc.fails) {
+				t.Errorf("the list says %q, want the cause %q", state.outcome, tc.fails)
+			}
+			if tc.name == "merge" {
+				// The merged pull request leaves the list with a new read.
+				land()
+				tt.Frame()
+			}
+			outcome := state.outcome
+			click(t, tt, "PR #8 Pull request 8")
+			land()
+			tt.Frame()
+			if state.number != 8 || state.detail.Number != 8 || state.notice != "" || tt.HasText(outcome) {
+				t.Errorf("page = #%d with #%d and %q, want #8 without a word of #7", state.number, state.detail.Number, state.notice)
+			}
+		})
+	}
+}
+
+// TestPullRequestPanelStaysOnThePageOpenedAfterTheForm covers a create flow that
+// ends after the user left its form: the page they opened keeps its place and
+// the words typed there, and the list says what came of the form.
+func TestPullRequestPanelStaysOnThePageOpenedAfterTheForm(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fails %v", fails), func(t *testing.T) {
+			env := newPRPanelEnv()
+			if fails {
+				env.onErr("git push origin ", "connection reset by peer")
+			}
+			model, tt := prPanel(t, env)
+			click(t, tt, "Create pull request")
+			prWaitTexts(t, tt, "CHANGES TO COMMIT")
+			for label, text := range map[string]string{"Pull request title": "Add the panel", "Commit message": "Add the panel"} {
+				if err := tt.Focus(label); err != nil {
+					t.Fatalf("Focus(%s): %v", label, err)
+				}
+				tt.Type(text)
+			}
+			land := holdAnswers(t, model)
+			click(t, tt, "Create pull request")
+			state := model.prState()
+			click(t, tt, "Back to the pull request list")
+			click(t, tt, "PR #7 Add the panel")
+			state.review.Set("half a thought")
+			for state.busy || state.detailBusy {
+				land()
+			}
+			tt.Frame()
+			if state.view != prViewDetail || state.number != 7 || state.review.Peek() != "half a thought" {
+				t.Fatalf("view %v on #%d with %q, want the page the user opened as they left it", state.view, state.number, state.review.Peek())
+			}
+			want := "is open for"
+			if fails {
+				want = "connection reset by peer"
+			}
+			if !strings.Contains(state.outcome, want) {
+				t.Errorf("outcome = %q, want %q", state.outcome, want)
+			}
+		})
+	}
+}

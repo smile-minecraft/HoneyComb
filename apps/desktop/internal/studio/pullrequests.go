@@ -93,6 +93,9 @@ type prFlowState struct {
 	reviewErr error
 	mergeErr  error
 	notice    string
+	// outcome is what came of an action whose page the user left before its
+	// answer arrived. The list shows it, with the number it belongs to.
+	outcome string
 }
 
 // newPRFlowState starts the panel with an empty form and every file chosen.
@@ -251,6 +254,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 	}
 	m.prBar("Pull Requests", nil, "", func() {
 		m.textButton("Refresh", func() bool { return false }, func() {
+			state.outcome = ""
 			m.loadPullRequests()
 			m.refresh()
 		}).Label("Refresh pull requests")
@@ -262,6 +266,9 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					m.primaryButton("Create pull request", func() { m.openPRCreate(state) })
 				})
+				if state.outcome != "" {
+					m.prNoticeBlock(state.outcome)
+				}
 				if m.ws.prBusy {
 					ui.Text("Loading pull requests via gh...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
@@ -337,10 +344,21 @@ func (m *Model) openPRDetail(state *prFlowState, number int) {
 // closePRDetail returns to the list.
 func (m *Model) closePRDetail(state *prFlowState) {
 	state.view = prViewList
+	// The answers this page still waits for belong to a page nobody shows.
+	state.detailGen++
+	state.detailBusy = false
 	state.confirm = false
 	state.reviewErr, state.mergeErr = nil, nil
 	state.notice = ""
 	m.refresh()
+}
+
+// prOutcome words what came of an action on one pull request.
+func prOutcome(number int, done, failed string, err error) string {
+	if err != nil {
+		return fmt.Sprintf("Pull request #%d: %s. %v", number, failed, err)
+	}
+	return fmt.Sprintf("Pull request #%d: %s.", number, done)
 }
 
 // loadPRDetail reads one pull request: what it says, how its checks went, what
@@ -677,6 +695,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	// into the page that took its place.
 	gen := state.detailGen
 	state.acting = true
+	state.outcome = ""
 	state.reviewErr = nil
 	state.notice = ""
 	m.async(func() func() {
@@ -688,9 +707,10 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 				return
 			}
 			if gen != state.detailGen || state.number != number {
-				// Only the busy mark belongs to this page: the review is done
-				// and its answer is dropped.
+				// The page that sent the review is gone, so its outcome goes to
+				// the list instead of into the page that took its place.
 				state.acting = false
+				state.outcome = prOutcome(number, reviewActionTitle(action)+" sent", reviewActionTitle(action)+" not sent", err)
 				m.refresh()
 				return
 			}
@@ -830,6 +850,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	// the user opened meanwhile is never told about this merge.
 	gen := state.detailGen
 	state.acting = true
+	state.outcome = ""
 	state.mergeErr = nil
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
@@ -841,6 +862,10 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			}
 			if gen != state.detailGen || state.number != number {
 				state.acting = false
+				state.outcome = prOutcome(number, "merged with "+strings.ToLower(workspace.PRMergeTitle(choice)), "not merged", err)
+				if err == nil {
+					m.loadPullRequests()
+				}
 				m.refresh()
 				return
 			}
@@ -1030,7 +1055,7 @@ func (m *Model) prCreateBranch(state *prFlowState) {
 	m.prSection("Branch")
 	if state.repoRead && state.repoErr == nil && !state.repo.OnDefaultBranch() {
 		ui.Text(state.repo.Current).Style(m.metaText(), s.Font("monospace"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
-		m.prHint("The commit and the push go to this branch.")
+		m.prHint("The commit and the push go to this branch. When the remote says it is the default branch, the flow makes a new one instead.")
 		return
 	}
 	ui.TextInput(state.branch).Label("Branch name").Placeholder(workspace.BranchFromTitle(state.title.Peek())).Style(
@@ -1073,6 +1098,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 	state.busy = true
 	state.err = nil
 	state.notice = ""
+	state.outcome = ""
 	state.step = workspace.StepInspect
 	report := func(step workspace.PRStep) {
 		apply := func() {
@@ -1098,6 +1124,20 @@ func (m *Model) createPullRequest(state *prFlowState) {
 			}
 			state.busy = false
 			state.step = ""
+			if state.view != prViewCreate {
+				// The user left the form: what came of it is said on the list,
+				// and the page they are on now stays the one they opened.
+				state.outcome = "The pull request could not be opened. "
+				if err == nil {
+					state.outcome = fmt.Sprintf("Pull request #%d is open for %s.", result.Number, result.Branch)
+					m.resetPRCreateForm(state)
+					m.loadPullRequests()
+				} else {
+					state.outcome += err.Error()
+				}
+				m.refresh()
+				return
+			}
 			state.run = *run
 			state.err = err
 			if err != nil {

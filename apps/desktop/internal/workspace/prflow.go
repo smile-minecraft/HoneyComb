@@ -422,6 +422,12 @@ func CreatePullRequest(ctx context.Context, sh Shell, req PRCreateRequest, run *
 	}
 
 	if !run.Finished(StepBranch) {
+		// What the commit would refuse is refused before the flow makes a branch:
+		// a form that has to change first must not leave the work tree on a
+		// branch named after its old title.
+		if _, err := checkCommit(ctx, sh, req); err != nil {
+			return fail(StepCommit, err)
+		}
 		report(StepBranch)
 		branch, err := prepareBranch(ctx, sh, req, run)
 		if err != nil {
@@ -693,24 +699,9 @@ func literalSpecs(paths []string) []string {
 // chose no file skips the commit; a form that chose files and has nothing to
 // commit fails instead of carrying on to a pull request of no change.
 func commitChanges(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCreateRun) (bool, string, error) {
-	files := literalPaths(req.Files)
-	if len(files) == 0 {
-		return false, "", nil
-	}
-	if strings.TrimSpace(req.Message) == "" {
-		return false, "", errors.New("a commit message is required to commit the chosen files")
-	}
-	// A work tree in the middle of a merge carries the merge itself into the
-	// commit, which is not the change the form chose.
-	if _, err := sh.do(ctx, req.Root, "git", "", "rev-parse", "--quiet", "--verify", "MERGE_HEAD"); err == nil {
-		return false, "", errors.New("a merge is in progress in this work tree: finish it before a pull request commits")
-	}
-	plan, err := planCommit(ctx, sh, req.Root, files)
-	if err != nil {
+	plan, err := checkCommit(ctx, sh, req)
+	if err != nil || len(plan.Commit) == 0 {
 		return false, "", err
-	}
-	if len(plan.Commit) == 0 {
-		return false, "", fmt.Errorf("none of the chosen files has a change to commit; change one or choose none of them")
 	}
 	added, err := addIntentToAdd(ctx, sh, req.Root, plan.Untracked)
 	if err != nil {
@@ -738,6 +729,32 @@ func commitChanges(ctx context.Context, sh Shell, req PRCreateRequest, run *PRCr
 		return true, "", err
 	}
 	return true, strings.TrimSpace(string(out)), nil
+}
+
+// checkCommit reads what a commit of the chosen files would carry and refuses
+// what can not be committed. It changes nothing. A form that chose no file gets
+// an empty plan.
+func checkCommit(ctx context.Context, sh Shell, req PRCreateRequest) (commitPlan, error) {
+	files := literalPaths(req.Files)
+	if len(files) == 0 {
+		return commitPlan{}, nil
+	}
+	if strings.TrimSpace(req.Message) == "" {
+		return commitPlan{}, errors.New("a commit message is required to commit the chosen files")
+	}
+	// A work tree in the middle of a merge carries the merge itself into the
+	// commit, which is not the change the form chose.
+	if _, err := sh.do(ctx, req.Root, "git", "", "rev-parse", "--quiet", "--verify", "MERGE_HEAD"); err == nil {
+		return commitPlan{}, errors.New("a merge is in progress in this work tree: finish it before a pull request commits")
+	}
+	plan, err := planCommit(ctx, sh, req.Root, files)
+	if err != nil {
+		return commitPlan{}, err
+	}
+	if len(plan.Commit) == 0 {
+		return commitPlan{}, errors.New("none of the chosen files has a change to commit; change one or choose none of them")
+	}
+	return plan, nil
 }
 
 // commitPlan is what a commit of the chosen files carries.
