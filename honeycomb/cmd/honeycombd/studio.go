@@ -61,15 +61,18 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodWorkGet:             d.handleWorkGet,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
-		client.MethodProjectRegister:   d.handleProjectRegister,
-		client.MethodWorkCreate:        d.handleWorkCreate,
-		client.MethodWorkUpdate:        d.handleWorkUpdate,
-		client.MethodSessionCreate:     d.handleSessionCreate,
-		client.MethodSessionRename:     d.handleSessionRename,
-		client.MethodSessionConfigure:  d.handleSessionConfigure,
-		client.MethodAgentOptions:      d.handleAgentOptions,
-		client.MethodSessionDelete:     d.handleSessionDelete,
-		client.MethodSessionSend:       d.handleSessionSend,
+		client.MethodProjectRegister:  d.handleProjectRegister,
+		client.MethodWorkCreate:       d.handleWorkCreate,
+		client.MethodWorkUpdate:       d.handleWorkUpdate,
+		client.MethodSessionCreate:    d.handleSessionCreate,
+		client.MethodSessionRename:    d.handleSessionRename,
+		client.MethodSessionConfigure: d.handleSessionConfigure,
+		client.MethodAgentOptions:     d.handleAgentOptions,
+		client.MethodSessionDelete:    d.handleSessionDelete,
+		client.MethodSessionSend:      d.handleSessionSend,
+		// The images of a message are read on the local socket alone: a paired
+		// device reads the transcript, never the pictures in it.
+		client.MethodSessionAttachment: d.handleSessionAttachment,
 		client.MethodNotificationsPush: d.handleNotificationsPush,
 		client.MethodUsageReport:       d.handleUsageReport,
 		client.MethodPluginRender:      d.handlePluginRender,
@@ -426,6 +429,7 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 			return nil, internalError(err)
 		}
 	}
+	images := d.attachmentIDs(id)
 	removed, err := d.sessions.Delete(id)
 	if err != nil {
 		if errors.Is(err, errSessionNotFound) {
@@ -433,6 +437,9 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 		}
 		return nil, internalError(err)
 	}
+	// The images of the transcript go with it; an image another session still
+	// holds stays.
+	d.dropSessionAttachments(images)
 	if d.agents != nil {
 		d.agents.ForgetSession(id)
 	}
@@ -466,8 +473,25 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	message, err := d.sessions.Send(p)
+	// An agent that already said in its handshake that it takes no images gets
+	// no message with images at all: the message is refused here, before it is
+	// stored, so nothing has to be undone and no image is dropped on the way.
+	if len(p.Attachments) > 0 && d.agents != nil {
+		if supported, known := d.agents.ImagesSupported(strings.TrimSpace(p.SessionID)); known && !supported {
+			return nil, invalidParams("%s does not accept images in a prompt", d.agentNameOf(strings.TrimSpace(p.SessionID)))
+		}
+	}
+	// The images travel inside this call: they are checked and stored before
+	// the message that names them is written, so a transcript never points at
+	// an image that is not there. A send that fails after that takes the images
+	// it stored back out again.
+	attachments, cleanup, err := d.stageAttachments(strings.TrimSpace(p.SessionID), p.Attachments)
 	if err != nil {
+		return nil, invalidParams("%v", err)
+	}
+	message, err := d.sessions.Send(p, attachments)
+	if err != nil {
+		cleanup()
 		if errors.Is(err, errSessionNotFound) {
 			return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
 		}
@@ -494,10 +518,11 @@ func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) 
 			actor = orchestrator.DefaultRouterActor
 		}
 		delivery, err := d.genuiRouter.DeliverAgentMessage(agentsession.WithPromptID(ctx, message.ID), orchestrator.SessionMessage{
-			SessionID: message.SessionID,
-			ProjectID: d.sessionProject(message.SessionID),
-			Actor:     actor,
-			Text:      message.Text,
+			SessionID:   message.SessionID,
+			ProjectID:   d.sessionProject(message.SessionID),
+			Actor:       actor,
+			Text:        message.Text,
+			Attachments: messageAttachments(message),
 		})
 		if err != nil {
 			return nil, internalError(err)

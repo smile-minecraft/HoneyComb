@@ -63,6 +63,10 @@ type Options struct {
 	// PickFolder opens the native folder dialog and returns the chosen folder,
 	// or an empty path when the user cancels. Nil disables adding projects.
 	PickFolder func() (string, error)
+	// PickImages opens the native file dialog for images and returns the
+	// chosen paths, or none when the user cancels. Nil disables attaching
+	// images by the dialog; dropping and pasting them still work.
+	PickImages func() ([]string, error)
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
@@ -146,6 +150,8 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.loadIntellectDemo()
 		model.prRunner = opts.PRRunner
 		model.pickFolder = opts.PickFolder
+		model.pickImages = opts.PickImages
+		model.pickImages = opts.PickImages
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
@@ -191,6 +197,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	model.mode = ModeLive
 	model.prRunner = opts.PRRunner
 	model.pickFolder = opts.PickFolder
+	model.pickImages = opts.PickImages
 	model.daemon.DataDir = opts.DataDir
 	model.daemon.Binary = opts.DaemonBinary
 	model.daemon.Start = opts.StartDaemon
@@ -406,6 +413,9 @@ func (m *Model) loadTranscript() {
 			}
 			conversation := m.shell.Stage().Conversation()
 			conversation.Clear()
+			// The images of the transcript that left the window go with it: the
+			// ones this transcript carries are read again as they show.
+			m.images.forget()
 			for _, message := range daemonlink.Messages(messages) {
 				conversation.AppendMessage(message)
 			}
@@ -430,46 +440,65 @@ func (m *Model) isSession(id string) bool {
 // selected session on the daemon, which stores and broadcasts it; the demo
 // window shows it locally.
 func (m *Model) sendMessage(text string) {
+	m.sendMessageImages(text, nil)
+}
+
+// sendMessageImages delivers what the composer sent together with the images
+// it held. A message may be images alone.
+func (m *Model) sendMessageImages(text string, images [][]byte) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		return
 	}
 	if m.mode != ModeLive {
-		conversation := m.shell.Stage().Conversation()
-		conversation.AppendMessage(stage.BotMessage{
-			ID:        fmt.Sprintf("local-%d", len(conversation.Entries())+1),
-			SessionID: m.shell.Sidebar().SelectedID(),
-			Author:    "You",
-			FromUser:  true,
-			Timestamp: m.now(),
-			Text:      text,
-		})
+		m.echoLocalMessage(text, images)
 		return
 	}
 	session, ok := m.selectedSession()
 	if !ok {
 		if m.nextAgent().ID == "" {
 			m.restoreDraft(text)
+			m.restoreImages(images)
 			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
 			m.openAgentSetup()
 			return
 		}
-		m.createSessionWith(text)
+		m.createSessionWith(text, images)
 		return
 	}
-	m.postMessage(session.ID, text)
+	m.postMessage(session.ID, text, images)
+}
+
+// echoLocalMessage shows a message the demo workspace sent, images and all.
+func (m *Model) echoLocalMessage(text string, images [][]byte) {
+	conversation := m.shell.Stage().Conversation()
+	id := fmt.Sprintf("local-%d", len(conversation.Entries())+1)
+	attachments := make([]stage.MessageImage, 0, len(images))
+	for index, data := range images {
+		attachments = append(attachments, m.keepLocalImage(fmt.Sprintf("%s-image-%d", id, index+1), data))
+	}
+	conversation.AppendMessage(stage.BotMessage{
+		ID:          id,
+		SessionID:   m.shell.Sidebar().SelectedID(),
+		Author:      "You",
+		FromUser:    true,
+		Timestamp:   m.now(),
+		Text:        text,
+		Attachments: attachments,
+	})
 }
 
 // postMessage sends one message to a session on the daemon.
-func (m *Model) postMessage(sessionID, text string) {
+func (m *Model) postMessage(sessionID, text string, images [][]byte) {
 	link := m.live.link
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		message, err := link.Send(ctx, sessionID, text)
+		message, err := link.SendWithImages(ctx, sessionID, text, images)
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
+				m.restoreImages(images)
 				m.status.Set("Message not sent: " + reason(err))
 				m.refresh()
 				return

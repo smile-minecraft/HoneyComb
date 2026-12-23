@@ -33,6 +33,9 @@ const (
 	MethodSessionMessages = "session.messages"
 	// MethodSessionSend posts a message to one session.
 	MethodSessionSend = "session.send"
+	// MethodSessionAttachment returns the bytes of one image of a session
+	// message. It is served on the local socket only.
+	MethodSessionAttachment = "session.attachment"
 	// MethodSessionRename changes the title of one session.
 	MethodSessionRename = "session.rename"
 	// MethodSessionConfigure picks options of the agent for one session.
@@ -185,22 +188,58 @@ type AgentOptionsParams struct {
 	Fresh bool `json:"fresh,omitempty"`
 }
 
-// SessionMessage is one entry of a session transcript.
+// SessionMessage is one entry of a session transcript. A message may carry
+// images, and a message of images alone has no text.
 type SessionMessage struct {
-	ID        string    `json:"id"`
-	SessionID string    `json:"sessionId"`
-	Role      string    `json:"role"`
-	Author    string    `json:"author"`
-	Text      string    `json:"text"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string              `json:"id"`
+	SessionID   string              `json:"sessionId"`
+	Role        string              `json:"role"`
+	Author      string              `json:"author"`
+	Text        string              `json:"text"`
+	Attachments []SessionAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time           `json:"createdAt"`
 }
 
-// SessionSend is the payload of session.send.
+// SessionAttachment is one image stored for a session message. The transcript
+// holds only this reference: the bytes live in the attachment folder of the
+// data directory and are read through session.attachment.
+type SessionAttachment struct {
+	// ID names the stored image and is derived from its content.
+	ID string `json:"id"`
+	// MIMEType is the type the daemon detected in the bytes.
+	MIMEType string `json:"mimeType"`
+	// Bytes is the size of the stored image.
+	Bytes int `json:"bytes"`
+	// Width and Height are the pixel size of the image.
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// SessionAttachmentDraft is one image a caller sends with session.send. It
+// carries the bytes and nothing else: the daemon detects the format itself and
+// never reads a file the caller names.
+type SessionAttachmentDraft struct {
+	// Data is the base64 of the image.
+	Data string `json:"data"`
+}
+
+// SessionAttachmentData is the answer of session.attachment: one stored image
+// with its bytes.
+type SessionAttachmentData struct {
+	SessionID  string            `json:"sessionId"`
+	Attachment SessionAttachment `json:"attachment"`
+	// Data is the base64 of the stored image.
+	Data string `json:"data"`
+}
+
+// SessionSend is the payload of session.send. A message may be images alone,
+// which is why the text may be empty beside them.
 type SessionSend struct {
-	SessionID string `json:"sessionId"`
-	Text      string `json:"text"`
-	Author    string `json:"author,omitempty"`
-	Role      string `json:"role,omitempty"`
+	SessionID   string                   `json:"sessionId"`
+	Text        string                   `json:"text"`
+	Author      string                   `json:"author,omitempty"`
+	Role        string                   `json:"role,omitempty"`
+	Attachments []SessionAttachmentDraft `json:"attachments,omitempty"`
 }
 
 // SessionRename is the payload of session.rename.
@@ -691,6 +730,13 @@ func (b *rpcBase) SessionMessages(ctx context.Context, sessionID string) ([]Sess
 func (b *rpcBase) SendMessage(ctx context.Context, send SessionSend) (SessionMessage, error) {
 	var out SessionMessage
 	return out, b.callInto(ctx, MethodSessionSend, send, &out)
+}
+
+// SessionAttachment returns one image stored for a session message.
+func (b *rpcBase) SessionAttachment(ctx context.Context, sessionID, attachmentID string) (SessionAttachmentData, error) {
+	params := map[string]string{"sessionId": sessionID, "attachmentId": attachmentID}
+	var out SessionAttachmentData
+	return out, b.callInto(ctx, MethodSessionAttachment, params, &out)
 }
 
 // RenameSession changes the title of one session and returns the session.

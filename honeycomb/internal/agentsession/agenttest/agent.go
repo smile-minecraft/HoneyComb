@@ -6,6 +6,7 @@ package agenttest
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,9 @@ const (
 	EnvSignedOut = "HONEYCOMB_TEST_AGENT_SIGNED_OUT"
 	// EnvSilent makes the agent start and never say a word.
 	EnvSilent = "HONEYCOMB_TEST_AGENT_SILENT"
+	// EnvNoImages makes the agent declare in its handshake that it takes no
+	// images in a prompt.
+	EnvNoImages = "HONEYCOMB_TEST_AGENT_NO_IMAGES"
 )
 
 // Deleted stands in the log for the prompt when a conversation is deleted.
@@ -137,13 +141,11 @@ func (a *agent) serve(in io.Reader) {
 			Method string          `json:"method"`
 			Result json.RawMessage `json:"result"`
 			Params struct {
-				Cwd       string `json:"cwd"`
-				ConfigID  string `json:"configId"`
-				Value     string `json:"value"`
-				SessionID string `json:"sessionId"`
-				Prompt    []struct {
-					Text string `json:"text"`
-				} `json:"prompt"`
+				Cwd       string  `json:"cwd"`
+				ConfigID  string  `json:"configId"`
+				Value     string  `json:"value"`
+				SessionID string  `json:"sessionId"`
+				Prompt    []block `json:"prompt"`
 			} `json:"params"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &request) != nil {
@@ -164,6 +166,7 @@ func (a *agent) serve(in io.Reader) {
 			}
 			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{
 				"loadSession": true, "sessionCapabilities": map[string]any{"delete": map[string]any{}},
+				"promptCapabilities": map[string]any{"image": os.Getenv(EnvNoImages) == ""},
 			}})
 		case "session/delete":
 			record(p.SessionID, Deleted)
@@ -209,7 +212,7 @@ func (a *agent) serve(in io.Reader) {
 			a.cancel = cancel
 			a.mu.Unlock()
 			go func() {
-				reason := a.act(p.SessionID, p.Prompt[0].Text, cancel)
+				reason := a.act(p.SessionID, promptText(p.Prompt), promptImages(p.Prompt), cancel)
 				a.mu.Lock()
 				a.cancel = nil
 				a.mu.Unlock()
@@ -235,6 +238,64 @@ func record(session, prompt string) {
 	}
 }
 
+// block is one block of the prompt the agent was sent.
+type block struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	MIMEType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+// promptText joins the text blocks of a prompt. A prompt of images alone has
+// no text at all.
+func promptText(prompt []block) string {
+	parts := make([]string, 0, len(prompt))
+	for _, b := range prompt {
+		if b.Type == "text" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// promptImages decodes the images of a prompt, so a test can see what really
+// arrived.
+func promptImages(prompt []block) []image {
+	images := make([]image, 0, len(prompt))
+	for _, b := range prompt {
+		if b.Type != "image" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(b.Data)
+		if err != nil {
+			images = append(images, image{MIMEType: b.MIMEType, Bytes: -1})
+			continue
+		}
+		images = append(images, image{MIMEType: b.MIMEType, Bytes: len(raw), Content: raw})
+	}
+	return images
+}
+
+// image is one image of a prompt as the agent received it.
+type image struct {
+	MIMEType string
+	Bytes    int
+	Content  []byte
+}
+
+// imageReport says what images came with the prompt, by type and size. The
+// content of an image never lands in the transcript of a test.
+func imageReport(images []image) string {
+	if len(images) == 0 {
+		return "no images"
+	}
+	parts := make([]string, 0, len(images))
+	for _, received := range images {
+		parts = append(parts, fmt.Sprintf("%s %d bytes", received.MIMEType, received.Bytes))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // act carries out the last line of the prompt:
 //
 //	say TEXT          write a reply
@@ -251,8 +312,14 @@ func record(session, prompt string) {
 //	deaf              wait forever and ignore being stopped
 //	crash             write to stderr and die
 //	quiet             finish without a word
-func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
+//	image             say which images came with the prompt
+func (a *agent) act(session, prompt string, images []image, cancel <-chan struct{}) string {
 	record(session, prompt)
+	if strings.TrimSpace(prompt) == "" && len(images) > 0 {
+		// A prompt of images alone says nothing else: report what arrived.
+		a.say(session, imageReport(images))
+		return "end_turn"
+	}
 	lines := strings.Split(strings.TrimSpace(prompt), "\n")
 	verb, rest, _ := strings.Cut(lines[len(lines)-1], " ")
 	switch verb {
@@ -260,6 +327,8 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 		for _, word := range strings.SplitAfter(rest, " ") {
 			a.say(session, word)
 		}
+	case "image":
+		a.say(session, imageReport(images))
 	case "echo":
 		a.say(session, prompt)
 	case "model":

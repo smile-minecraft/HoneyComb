@@ -694,43 +694,19 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	return result.SessionID, nil
 }
 
-// Prompt sends a text prompt and waits for the agent to finish the turn.
+// Prompt sends a text prompt and waits for the agent to finish the turn. A
+// prompt that carries more than text goes through PromptContent.
 func (c *Client) Prompt(ctx context.Context, sessionID string, text string) (PromptResult, error) {
 	if err := c.requireInitialized(); err != nil {
 		return PromptResult{}, err
 	}
-	trimmedSession := strings.TrimSpace(sessionID)
-	if trimmedSession == "" {
+	if strings.TrimSpace(sessionID) == "" {
 		return PromptResult{}, fmt.Errorf("%w: session id is required for session/prompt", ErrProtocol)
 	}
 	if strings.TrimSpace(text) == "" {
 		return PromptResult{}, fmt.Errorf("%w: prompt text is required for session/prompt", ErrProtocol)
 	}
-	turn, err := c.beginTurn(trimmedSession)
-	if err != nil {
-		return PromptResult{}, err
-	}
-	defer c.endTurn(trimmedSession)
-
-	params := map[string]any{
-		"sessionId": trimmedSession,
-		"prompt":    []map[string]string{{"type": "text", "text": text}},
-	}
-	var result PromptResult
-	result.TurnID = turn.id
-	callErr := c.call(ctx, "session/prompt", params, &result)
-	status := turnStatus(result.StopReason, callErr)
-	if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) {
-		// An abandoned turn leaves the agent running, so ask it to stop and
-		// release any permission request that is still waiting for a human.
-		_ = c.notifyCancel(trimmedSession, turn)
-		c.cancelSessionPermissions(trimmedSession)
-	}
-	c.finishTurn(trimmedSession, turn, status)
-	if callErr != nil {
-		return PromptResult{TurnID: turn.id}, callErr
-	}
-	return result, nil
+	return c.PromptContent(ctx, sessionID, []ContentBlock{{Type: BlockTypeText, Text: text}})
 }
 
 // turnStatus maps a prompt outcome onto the terminal status of its work group.
