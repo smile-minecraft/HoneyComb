@@ -166,8 +166,11 @@ func newPRPanelEnv() *prPanelEnv {
 		on("git rev-parse --is-inside-work-tree", "true\n").
 		on("git remote -v", "origin\tgit@github.com:acme/app.git (fetch)\norigin\tgit@github.com:acme/app.git (push)\n").
 		on("git symbolic-ref --quiet --short refs/remotes/origin/HEAD", "origin/main\n").
+		on("git ls-remote --symref origin HEAD", "ref: refs/heads/main\tHEAD\n9f2c1ab44e1d3f1c0d0f1c9d2a3b4c5d6e7f8091\tHEAD\n").
+		on("git rev-parse --show-prefix", "\n").
 		onErr("git rev-parse --quiet --verify MERGE_HEAD", "fatal: Needed a single revision").
-		on("git push --set-upstream origin ", "").
+		on("git push origin ", "").
+		on("git branch --set-upstream-to=", "").
 		on("gh pr list --head ", "[]\n").
 		on("gh pr list --state open ", prPanelList).
 		on("gh pr create ", "https://github.com/acme/app/pull/7\n").
@@ -383,7 +386,7 @@ func TestPullRequestPanelCreatesAPullRequest(t *testing.T) {
 
 func TestPullRequestPanelContinuesAtTheStepThatFailed(t *testing.T) {
 	env := newPRPanelEnv()
-	env.onErr("git push --set-upstream origin ", "git push --set-upstream origin feat/add-the-panel: exit status 1: connection reset by peer")
+	env.onErr("git push origin ", "git push origin feat/add-the-panel: exit status 1: connection reset by peer")
 	model, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
 	if err := tt.Focus("Pull request title"); err != nil {
@@ -417,8 +420,11 @@ func TestPullRequestPanelContinuesAtTheStepThatFailed(t *testing.T) {
 	if got := env.times("git commit"); got != 1 {
 		t.Errorf("the retry committed again: %d commits in all, want 1", got)
 	}
-	if got := env.times("git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel"); got != 2 {
+	if got := env.times("git push origin "); got != 2 {
 		t.Errorf("pushes = %d, want the one that failed and the retry", got)
+	}
+	if got := env.lastIs("git push origin "); !strings.HasSuffix(got, ":refs/heads/feat/add-the-panel") {
+		t.Errorf("push = %q, want the branch it makes", got)
 	}
 }
 
@@ -500,6 +506,9 @@ func TestPullRequestPanelSaysWhyAnApprovalIsRefused(t *testing.T) {
 	_, tt := openPullRequestPanel(t, env)
 	click(t, tt, "Approve this pull request")
 	prWaitTexts(t, tt, "The review did not go through", "GitHub does not let you approve your own pull request")
+	if tt.HasText("The merge did not go through") {
+		t.Errorf("a review that failed is told as a merge that did not go through: %q", tt.Texts())
+	}
 }
 
 func TestPullRequestPanelMergesOnlyAfterAConfirmation(t *testing.T) {
@@ -535,6 +544,9 @@ func TestPullRequestPanelSaysWhyAMergeDidNotGoThrough(t *testing.T) {
 	prWaitTexts(t, tt, "Confirm merge")
 	click(t, tt, "Confirm merge")
 	prWaitTexts(t, tt, "The merge did not go through", "blocked by a failing check")
+	if tt.HasText("The review did not go through") {
+		t.Errorf("a merge that failed is told as a review that did not go through: %q", tt.Texts())
+	}
 }
 
 func TestPullRequestPanelDropsAnAnswerForAProjectItLeft(t *testing.T) {
@@ -710,7 +722,7 @@ func TestPullRequestPanelAsksForABranchWhenItCannotReadTheDefault(t *testing.T) 
 // answer the words it held, not these.
 func TestPullRequestPanelStartsAgainWhenTheFormChanged(t *testing.T) {
 	env := newPRPanelEnv()
-	env.onErr("git push --set-upstream origin ", "git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel: exit status 1: connection reset by peer")
+	env.onErr("git push origin ", "git push origin feat/add-the-panel: exit status 1: connection reset by peer")
 	_, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
 	if err := tt.Focus("Pull request title"); err != nil {
@@ -743,7 +755,7 @@ func TestPullRequestPanelStartsAgainWhenTheFormChanged(t *testing.T) {
 // that stopped: a form the user leaves and opens again starts at the beginning.
 func TestPullRequestPanelForgetsTheRunWhenTheFormIsLeft(t *testing.T) {
 	env := newPRPanelEnv()
-	env.onErr("git push --set-upstream origin ", "git push --set-upstream origin HEAD:refs/heads/feat/add-the-panel: exit status 1: connection reset by peer")
+	env.onErr("git push origin ", "git push origin feat/add-the-panel: exit status 1: connection reset by peer")
 	model, tt := prPanel(t, env)
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "CHANGES TO COMMIT")
@@ -752,5 +764,121 @@ func TestPullRequestPanelForgetsTheRunWhenTheFormIsLeft(t *testing.T) {
 	prWaitTexts(t, tt, "CHANGES TO COMMIT")
 	if got := model.prState().run.Done; len(got) != 0 {
 		t.Errorf("progress = %v, want a form that starts at the beginning", got)
+	}
+}
+
+// TestPullRequestPanelDropsTheAnswerOfAPullRequestItLeft covers the answers of
+// the three actions of a detail page: each one is about the pull request the
+// page showed, so an answer that comes back after the user opened another pull
+// request only clears the busy mark and writes no notice, no error and no read
+// of the page it left.
+func TestPullRequestPanelDropsTheAnswerOfAPullRequestItLeft(t *testing.T) {
+	const nextHead = "b41d0f9c2a7e5d3b1f0a9c8e7d6c5b4a3f2e1d09"
+	cases := []struct {
+		name    string
+		reaches string
+		send    func(t *testing.T, tt *ui.Tester)
+	}{
+		{
+			name:    "approval",
+			reaches: "gh pr review",
+			send: func(t *testing.T, tt *ui.Tester) {
+				click(t, tt, "Approve this pull request")
+			},
+		},
+		{
+			name:    "comment",
+			reaches: "gh pr comment",
+			send: func(t *testing.T, tt *ui.Tester) {
+				if err := tt.Focus("Review comment"); err != nil {
+					t.Fatalf("Focus(Review comment): %v", err)
+				}
+				tt.Type("One more word")
+				click(t, tt, "Send the comment")
+			},
+		},
+		{
+			name:    "merge",
+			reaches: "gh pr merge",
+			send: func(t *testing.T, tt *ui.Tester) {
+				click(t, tt, "Squash and merge")
+				prWaitTexts(t, tt, "Confirm merge")
+				click(t, tt, "Confirm merge")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newPRPanelEnv()
+			env.
+				on("gh pr list --state open ", prPanelListOf(t, 7, 8)).
+				on("gh pr view 8 --json ", prPanelDetailFor(t, 8, nextHead)).
+				on("gh pr diff 8", prPanelPatch)
+			model, tt := prPanel(t, env)
+			click(t, tt, "PR #7 Pull request 7")
+			waitUntil(t, tt, 3*time.Second, func() bool { return tt.HasText("Head commit 9f2c1ab") }, "the detail of #7 to arrive")
+
+			// From here on the answers are held back, the way a slow network
+			// holds them.
+			var mu sync.Mutex
+			var held []func()
+			model.post = func(apply func()) {
+				mu.Lock()
+				held = append(held, apply)
+				mu.Unlock()
+			}
+			takeHeld := func(want int) []func() {
+				t.Helper()
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					mu.Lock()
+					if len(held) >= want {
+						out := slices.Clone(held)
+						held = nil
+						mu.Unlock()
+						return out
+					}
+					mu.Unlock()
+					if time.Now().After(deadline) {
+						t.Fatalf("held answers = %d, want %d", len(held), want)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+
+			tc.send(t, tt)
+			waitUntil(t, tt, 3*time.Second, func() bool { return env.ranAny(tc.reaches) }, tc.name+" to reach GitHub")
+
+			// The user goes back and opens #8 while the answer of #7 is still on
+			// its way.
+			click(t, tt, "Back to the pull request list")
+			click(t, tt, "PR #8 Pull request 8")
+			for _, apply := range takeHeld(2) {
+				apply()
+			}
+			tt.Frame()
+
+			state := model.prState()
+			if state.number != 8 || state.detail.Number != 8 {
+				t.Fatalf("page = #%d with #%d, want #8", state.number, state.detail.Number)
+			}
+			if state.acting || state.detailBusy {
+				t.Errorf("busy = acting %v, reading %v, want a page that waits for nothing", state.acting, state.detailBusy)
+			}
+			if state.notice != "" {
+				t.Errorf("notice = %q, want no word of #7", state.notice)
+			}
+			if state.reviewErr != nil || state.mergeErr != nil {
+				t.Errorf("errors = %v / %v, want no word of #7", state.reviewErr, state.mergeErr)
+			}
+			for _, word := range []string{"#7: approval sent.", "#7: comment sent.", "#7 merged with", "The review did not go through", "The merge did not go through"} {
+				if tt.HasText(word) {
+					t.Errorf("the page of #8 shows %q of the pull request it took the place of", word)
+				}
+			}
+			if !tt.HasText("Head commit " + nextHead[:7]) {
+				t.Errorf("the page of #8 shows no detail of its own (texts %q)", tt.Texts())
+			}
+		})
 	}
 }

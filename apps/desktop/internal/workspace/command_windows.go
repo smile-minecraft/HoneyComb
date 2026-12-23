@@ -9,10 +9,14 @@ import (
 )
 
 // ownProcessGroup starts a command in a process group of its own and ends the
-// tree under it when its time runs out. Windows has no signal that reaches a
-// whole group, so the tree is ended by its own command, and the pipes of any
-// helper it misses are closed after waitDelay.
-func ownProcessGroup(cmd *exec.Cmd) {
+// tree under it when its time runs out.
+//
+// Windows has no signal that asks a whole group to stop, so the tree is ended
+// hard: a command that cleans up after itself when it is asked politely gets no
+// chance to do that here, and a git hook that was writing the index can leave
+// its lock behind. The pipes of a helper the kill misses are closed after
+// waitDelay.
+func ownProcessGroup(cmd *exec.Cmd, _ <-chan struct{}) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

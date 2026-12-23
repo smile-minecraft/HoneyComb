@@ -24,16 +24,22 @@ var (
 
 // waitDelay bounds how long a stopped command may keep its output pipes open.
 // A helper the command started can hold them after the command itself is gone,
-// and without this bound the read of its output never ends.
-const waitDelay = 5 * time.Second
+// and without this bound the read of its output never ends. It is longer than
+// signalGrace, so a command that ends when it is asked politely is still waited
+// for before its pipes are dropped.
+const waitDelay = 12 * time.Second
+
+// signalGrace is how long a stopped command gets to end after the polite
+// signal, before the group it leads is ended hard.
+const signalGrace = 3 * time.Second
 
 // commandEnv is the environment every git and gh command of the deck runs with:
-// no prompt on a terminal, no editor, no pager, and paths the deck sends read
-// as the files they name instead of as patterns.
+// no prompt on a terminal, no editor, no pager. The paths the deck sends carry
+// their own :(literal) magic instead of an environment flag, so a hook the
+// command runs still reads its own pathspecs the way its author wrote them.
 var commandEnv = []string{
 	"GIT_TERMINAL_PROMPT=0",
 	"GIT_OPTIONAL_LOCKS=0",
-	"GIT_LITERAL_PATHSPECS=1",
 	"GIT_EDITOR=true",
 	"GIT_PAGER=cat",
 	"GH_PROMPT_DISABLED=1",
@@ -73,8 +79,12 @@ func runCommand(ctx context.Context, dir, name, stdin string, args ...string) ([
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	ownProcessGroup(cmd)
+	// done tells the escalation of a stopped group that the command was reaped,
+	// so an id the system handed to another process is never signalled.
+	done := make(chan struct{})
+	ownProcessGroup(cmd, done)
 	out, err := cmd.Output()
+	close(done)
 	if err != nil {
 		return nil, commandFailure(ctx, name, args, err, stderr.String())
 	}

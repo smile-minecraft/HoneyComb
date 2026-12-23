@@ -90,7 +90,8 @@ type prFlowState struct {
 	confirm    bool
 
 	acting    bool
-	actionErr error
+	reviewErr error
+	mergeErr  error
 	notice    string
 }
 
@@ -327,7 +328,7 @@ func (m *Model) openPRDetail(state *prFlowState, number int) {
 	state.diffPath = ""
 	state.diffErr = nil
 	state.confirm = false
-	state.actionErr = nil
+	state.reviewErr, state.mergeErr = nil, nil
 	state.review.Set("")
 	m.loadPRDetail(state, number)
 	m.refresh()
@@ -337,7 +338,7 @@ func (m *Model) openPRDetail(state *prFlowState, number int) {
 func (m *Model) closePRDetail(state *prFlowState) {
 	state.view = prViewList
 	state.confirm = false
-	state.actionErr = nil
+	state.reviewErr, state.mergeErr = nil, nil
 	state.notice = ""
 	m.refresh()
 }
@@ -619,8 +620,8 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 	ui.TextAreaBase(state.review).Lines(2, 5).Label("Review comment").Placeholder("Say what you think, or what to change").Style(
 		s.Width(s.Fill), s.MinWidth(0),
 	)
-	if state.actionErr != nil {
-		m.prErrorBlock("The review did not go through", state.actionErr, "")
+	if state.reviewErr != nil {
+		m.prErrorBlock("The review did not go through", state.reviewErr, "")
 	}
 	if state.acting {
 		ui.Text("Talking to GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
@@ -650,7 +651,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 		return
 	}
 	if state.number != number || state.detail.Number != number {
-		state.actionErr = fmt.Errorf("pull request #%d is no longer the one on this page, so nothing was sent; open it again", number)
+		state.reviewErr = fmt.Errorf("pull request #%d is no longer the one on this page, so nothing was sent; open it again", number)
 		m.refresh()
 		return
 	}
@@ -658,20 +659,25 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	switch action {
 	case workspace.ReviewComment:
 		if strings.TrimSpace(text) == "" {
-			state.actionErr = errors.New("a comment needs some words in it")
+			state.reviewErr = errors.New("a comment needs some words in it")
 			m.refresh()
 			return
 		}
 	case workspace.ReviewRequestChanges:
 		if strings.TrimSpace(text) == "" {
-			state.actionErr = errors.New("requesting changes needs a comment that says what to change")
+			state.reviewErr = errors.New("requesting changes needs a comment that says what to change")
 			m.refresh()
 			return
 		}
 	}
 	ws, shell := m.ws, m.prShell()
+	// The answer belongs to the page that sent it: the user may go back and
+	// open another pull request while the review is on its way, and an answer
+	// of the page that is gone must not write a notice, an error or a reload
+	// into the page that took its place.
+	gen := state.detailGen
 	state.acting = true
-	state.actionErr = nil
+	state.reviewErr = nil
 	state.notice = ""
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
@@ -681,8 +687,15 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 			if m.ws != ws {
 				return
 			}
+			if gen != state.detailGen || state.number != number {
+				// Only the busy mark belongs to this page: the review is done
+				// and its answer is dropped.
+				state.acting = false
+				m.refresh()
+				return
+			}
 			state.acting = false
-			state.actionErr = err
+			state.reviewErr = err
 			if err == nil {
 				state.review.Set("")
 				state.notice = fmt.Sprintf("Pull request #%d: %s sent.", number, reviewActionTitle(action))
@@ -735,8 +748,8 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 		if detail.Conflicting() {
 			m.prHint("GitHub reports a conflict with " + detail.BaseRefName + ". Resolve it in the branch before merging.")
 		}
-		if state.actionErr != nil {
-			m.prErrorBlock("The merge did not go through", state.actionErr, "")
+		if state.mergeErr != nil {
+			m.prErrorBlock("The merge did not go through", state.mergeErr, "")
 		}
 		if state.acting {
 			ui.Text("Merging on GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
@@ -748,7 +761,7 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 		}
 		m.primaryButton(workspace.PRMergeTitle(method), func() {
 			state.confirm = true
-			state.actionErr = nil
+			state.mergeErr = nil
 			m.refresh()
 		})
 	})
@@ -801,20 +814,23 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	}
 	if state.number != detail.Number || state.detail.Number != detail.Number || state.detail.HeadRefOID != detail.HeadRefOID {
 		state.confirm = false
-		state.actionErr = fmt.Errorf("pull request #%d is no longer the one this page showed, so nothing was merged; reload it first", detail.Number)
+		state.mergeErr = fmt.Errorf("pull request #%d is no longer the one this page showed, so nothing was merged; reload it first", detail.Number)
 		m.refresh()
 		return
 	}
 	if err := workspace.ValidCommitSHA(detail.HeadRefOID); err != nil {
 		state.confirm = false
-		state.actionErr = fmt.Errorf("%w. Reload the pull request before merging.", err)
+		state.mergeErr = fmt.Errorf("%w. Reload the pull request before merging.", err)
 		m.refresh()
 		return
 	}
 	ws, shell := m.ws, m.prShell()
 	number, head, choice := detail.Number, detail.HeadRefOID, method
+	// The answer belongs to the pull request of the page that sent it: a page
+	// the user opened meanwhile is never told about this merge.
+	gen := state.detailGen
 	state.acting = true
-	state.actionErr = nil
+	state.mergeErr = nil
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
@@ -823,8 +839,13 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			if m.ws != ws {
 				return
 			}
+			if gen != state.detailGen || state.number != number {
+				state.acting = false
+				m.refresh()
+				return
+			}
 			state.acting = false
-			state.actionErr = err
+			state.mergeErr = err
 			state.confirm = false
 			if err == nil {
 				state.notice = fmt.Sprintf("Pull request #%d merged with %s.", number, strings.ToLower(workspace.PRMergeTitle(choice)))
@@ -847,7 +868,7 @@ func (m *Model) openPRCreate(state *prFlowState) {
 	state.err = nil
 	state.step = ""
 	state.notice = ""
-	state.actionErr = nil
+	state.reviewErr, state.mergeErr = nil, nil
 	state.confirm = false
 	m.loadPRRepository(state)
 	m.refresh()
