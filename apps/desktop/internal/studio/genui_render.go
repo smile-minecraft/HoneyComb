@@ -366,14 +366,7 @@ func (g *genuiRender) tableNode(node *pluginui.Node) {
 
 func (g *genuiRender) codeViewNode(node *pluginui.Node) {
 	m := g.m
-	buf := editor.NewBuffer(strings.Join(node.Props.Lines, "\n"))
-	if node.Props.Language != "" {
-		if lang := editor.LanguageNamed(node.Props.Language); lang != nil {
-			buf.SetLanguage(lang)
-		} else {
-			buf.SetLanguage(editor.LanguageFor("file." + node.Props.Language))
-		}
-	}
+	buf := codeBuffer(strings.Join(node.Props.Lines, "\n"), node.Props.Language)
 	pal := m.pal.Peek()
 	theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 	theme.Background = pal.Elevated
@@ -668,9 +661,9 @@ func (g *genuiRender) progressNode(node *pluginui.Node) {
 func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 	m := g.m
 	props := node.Props
-	language := editor.LanguageFor(props.Path)
+	language := languageForPath(props.Path)
 	if props.Language != "" {
-		if named := editor.LanguageNamed(props.Language); named != nil {
+		if named := languageNamed(props.Language); named != nil {
 			language = named
 		}
 	}

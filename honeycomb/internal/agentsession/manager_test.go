@@ -433,6 +433,46 @@ func TestASignedOutAgentIsSentToSignIn(t *testing.T) {
 	}
 }
 
+func TestAFailedRunSaysWhatToDoAboutTheModel(t *testing.T) {
+	b := newBench(t, nil)
+	want := "WorkBee has no model or API key it can use. Pick a model in Settings, under Subscriptions or API Keys."
+	state := b.ask("s1", "refuse model_not_configured anthropic: status 401: authentication_error: x-api-key header is required")
+	if state.Status != StatusFailed || state.Error != want {
+		t.Fatalf("state = %+v, want %q", state, want)
+	}
+	if got := b.store.replies("s1"); len(got) != 0 {
+		t.Errorf("transcript = %q, want nothing said for a run that failed", got)
+	}
+	// The next message starts a fresh agent and the conversation goes on.
+	state = b.ask("s1", "say better")
+	if state.Status != StatusIdle || state.Error != "" {
+		t.Errorf("state = %+v, want the next message to work", state)
+	}
+	if got := b.store.replies("s1"); fmt.Sprint(got) != "[better]" {
+		t.Errorf("transcript = %q", got)
+	}
+}
+
+func TestAFailedRunForAnotherReasonShowsTheShortReason(t *testing.T) {
+	b := newBench(t, nil)
+	want := "Anthropic: status 529: overloaded_error: Overloaded."
+	state := b.ask("s1", "refuse run_failed anthropic: status 529: overloaded_error: Overloaded")
+	if state.Status != StatusFailed || state.Error != want {
+		t.Fatalf("state = %+v, want %q", state, want)
+	}
+}
+
+func TestAnAgentsOwnErrorKeepsItsWording(t *testing.T) {
+	b := newBench(t, nil)
+	state := b.ask("s1", "refuse  something else entirely")
+	if state.Status != StatusFailed {
+		t.Fatalf("state = %+v, want a failed session", state)
+	}
+	if !strings.Contains(state.Error, "something else entirely") {
+		t.Errorf("state error = %q, want the words of the agent", state.Error)
+	}
+}
+
 func TestProblemsBeforeTheAgentStarts(t *testing.T) {
 	b := newBench(t, func(cfg *Config) {
 		cfg.AgentFor = func(string) (acp.ProviderCapabilities, error) {
