@@ -862,7 +862,7 @@ func TestPullRequestPanelDropsTheAnswerOfAPullRequestItLeft(t *testing.T) {
 			if state.number != 8 || state.detail.Number != 8 {
 				t.Fatalf("page = #%d with #%d, want #8", state.number, state.detail.Number)
 			}
-			if state.acting || state.detailBusy {
+			if len(state.acting) > 0 || state.detailBusy {
 				t.Errorf("busy = acting %v, reading %v, want a page that waits for nothing", state.acting, state.detailBusy)
 			}
 			if state.notice != "" {
@@ -937,21 +937,24 @@ func TestPullRequestPanelSaysOnTheListWhatCameOfAPageItLeft(t *testing.T) {
 			tt.Frame()
 
 			state := model.prState()
-			if state.view != prViewList || state.acting || state.notice != "" {
+			if state.view != prViewList || len(state.acting) > 0 || state.notice != "" {
 				t.Fatalf("view %v, acting %v, notice %q, want an idle list", state.view, state.acting, state.notice)
 			}
-			if !strings.HasPrefix(state.outcome, tc.want) || !tt.HasText(state.outcome) {
-				t.Errorf("the list says %q, want it to start with %q", state.outcome, tc.want)
+			if len(state.outcomes) != 1 {
+				t.Fatalf("the list says %q, want one outcome", state.outcomes)
 			}
-			if tc.fails != "" && !strings.Contains(state.outcome, tc.fails) {
-				t.Errorf("the list says %q, want the cause %q", state.outcome, tc.fails)
+			outcome := state.outcomes[0]
+			if !strings.HasPrefix(outcome, tc.want) || !tt.HasText(outcome) {
+				t.Errorf("the list says %q, want it to start with %q", outcome, tc.want)
+			}
+			if tc.fails != "" && !strings.Contains(outcome, tc.fails) {
+				t.Errorf("the list says %q, want the cause %q", outcome, tc.fails)
 			}
 			if tc.name == "merge" {
 				// The merged pull request leaves the list with a new read.
 				land()
 				tt.Frame()
 			}
-			outcome := state.outcome
 			click(t, tt, "PR #8 Pull request 8")
 			land()
 			tt.Frame()
@@ -998,9 +1001,152 @@ func TestPullRequestPanelStaysOnThePageOpenedAfterTheForm(t *testing.T) {
 			if fails {
 				want = "connection reset by peer"
 			}
-			if !strings.Contains(state.outcome, want) {
-				t.Errorf("outcome = %q, want %q", state.outcome, want)
+			if len(state.outcomes) != 1 || !strings.Contains(state.outcomes[0], want) {
+				t.Errorf("outcomes = %q, want one with %q", state.outcomes, want)
 			}
 		})
+	}
+}
+
+// TestPullRequestPanelKeepsTheFormOfALaterVisit covers a create flow that ends
+// after the user left its form and came back to it: new words stay, the page
+// stays, and the form says what came of the flow. Words nobody changed were
+// sent, so they are cleared.
+func TestPullRequestPanelKeepsTheFormOfALaterVisit(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, want string
+		fails             bool
+	}{
+		{name: "changed words", title: "The next change", want: "The next change"},
+		{name: "changed words after a failure", title: "The next change", want: "The next change", fails: true},
+		{name: "same words", title: "Add the panel", want: ""},
+		{name: "same words after a failure", title: "Add the panel", want: "Add the panel", fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newPRPanelEnv()
+			if tc.fails {
+				env.onErr("git push origin ", "connection reset by peer")
+			}
+			model, tt := prPanel(t, env)
+			click(t, tt, "Create pull request")
+			prWaitTexts(t, tt, "CHANGES TO COMMIT")
+			state := model.prState()
+			state.title.Set("Add the panel")
+			state.message.Set("Add the panel")
+			tt.Frame()
+			land := holdAnswers(t, model)
+			click(t, tt, "Create pull request")
+			click(t, tt, "Back to the pull request list")
+			click(t, tt, "Create pull request")
+			state.title.Set(tc.title)
+			for state.busy || state.repoBusy || model.ws.prBusy {
+				land()
+			}
+			tt.Frame()
+			if state.view != prViewCreate || state.title.Peek() != tc.want {
+				t.Fatalf("view %v with title %q, want the form with %q", state.view, state.title.Peek(), tc.want)
+			}
+			if state.err != nil || state.runPlan != "" || len(state.run.Done) != 0 {
+				t.Errorf("err %v, plan %q, run %+v, want a form that starts a flow of its own", state.err, state.runPlan, state.run)
+			}
+			if len(state.outcomes) != 1 || !tt.HasText(state.outcomes[0]) {
+				t.Errorf("the form says %q, want what came of the flow", state.outcomes)
+			}
+		})
+	}
+}
+
+// TestPullRequestPanelKeepsPullRequestsApart covers two pull requests with a
+// merge on its way at the same time: one never locks the other, both outcomes
+// stay on the list, and the words of a review that never arrived are still
+// there.
+func TestPullRequestPanelKeepsPullRequestsApart(t *testing.T) {
+	env := newPRPanelEnv()
+	env.
+		on("gh pr list --state open ", prPanelListOf(t, 7, 8)).
+		on("gh pr view 8 --json ", prPanelDetailFor(t, 8, "b41d0f9c2a7e5d3b1f0a9c8e7d6c5b4a3f2e1d09")).
+		on("gh pr diff 8", prPanelPatch).
+		onErr("gh pr review 7", "the connection was lost")
+	model, tt := prPanel(t, env)
+	state := model.prState()
+	click(t, tt, "PR #7 Pull request 7")
+	prWaitTexts(t, tt, "Head commit 9f2c1ab")
+	state.review.Set("Please split this")
+	land := holdAnswers(t, model)
+	click(t, tt, "Request changes to this pull request")
+	waitUntil(t, tt, 3*time.Second, func() bool { return env.ranAny("gh pr review 7") }, "the review of #7 to reach GitHub")
+	time.Sleep(50 * time.Millisecond)
+
+	click(t, tt, "Back to the pull request list")
+	click(t, tt, "PR #8 Pull request 8")
+	if state.review.Peek() != "" {
+		t.Errorf("the review of #8 starts with %q, want no words of #7", state.review.Peek())
+	}
+	for state.detailBusy {
+		land()
+	}
+	tt.Frame()
+	if tt.HasText("Talking to GitHub...") || tt.HasText("Merging on GitHub...") {
+		t.Error("the page of #8 waits for an answer about #7")
+	}
+	click(t, tt, "Approve this pull request")
+	click(t, tt, "Back to the pull request list")
+	for len(state.acting) > 0 && len(state.outcomes) < 2 {
+		land()
+	}
+	tt.Frame()
+	if len(state.outcomes) != 2 || !tt.HasText(state.outcomes[0]) || !tt.HasText(state.outcomes[1]) {
+		t.Fatalf("the list says %q, want what came of both", state.outcomes)
+	}
+	click(t, tt, "PR #7 Pull request 7")
+	if state.review.Peek() != "Please split this" {
+		t.Errorf("the review of #7 = %q, want the words that never arrived", state.review.Peek())
+	}
+}
+
+// TestPullRequestPanelTellsThePageThatOpenedAgain covers a merge that lands
+// after the user left the page of its pull request and opened it again: the
+// page says so and reads the pull request once more.
+func TestPullRequestPanelTellsThePageThatOpenedAgain(t *testing.T) {
+	env := newPRPanelEnv()
+	model, tt := prPanel(t, env)
+	state := model.prState()
+	click(t, tt, "PR #7 Add the panel")
+	prWaitTexts(t, tt, "Head commit 9f2c1ab")
+	land := holdAnswers(t, model)
+	click(t, tt, "Squash and merge")
+	prWaitTexts(t, tt, "Confirm merge")
+	click(t, tt, "Confirm merge")
+	click(t, tt, "Back to the pull request list")
+	click(t, tt, "PR #7 Add the panel")
+	reads := state.detailGen
+	for len(state.acting) > 0 || state.detailBusy {
+		land()
+	}
+	tt.Frame()
+	if want := "Pull request #7 merged with squash and merge."; state.notice != want || !tt.HasText(want) {
+		t.Errorf("the page says %q, want %q", state.notice, want)
+	}
+	if state.detailGen <= reads || len(state.outcomes) != 0 {
+		t.Errorf("reads %d then %d, outcomes %q, want one more read and nothing for the list", reads, state.detailGen, state.outcomes)
+	}
+}
+
+// TestPullRequestListReadsAgainAfterAChangeDuringARead covers a merge that lands
+// while the list is being read: the answer on its way is older than the merge,
+// so the list is read once more.
+func TestPullRequestListReadsAgainAfterAChangeDuringARead(t *testing.T) {
+	env := newPRPanelEnv()
+	model, _ := prPanel(t, env)
+	land := holdAnswers(t, model)
+	before := env.times("gh pr list")
+	model.loadPullRequests()
+	model.loadPullRequests()
+	model.loadPullRequests()
+	for model.ws.prBusy {
+		land()
+	}
+	if got := env.times("gh pr list") - before; got != 2 {
+		t.Errorf("reads = %d, want the one on its way and one after it", got)
 	}
 }

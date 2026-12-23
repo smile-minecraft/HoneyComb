@@ -34,6 +34,7 @@ type workspaceState struct {
 	prErr    error
 	prLoaded bool
 	prBusy   bool
+	prAgain  bool
 	// pr is the pull request panel of this project: the page it shows, the
 	// form that opens a pull request and the pull request it reads. It sits
 	// with the root so a window that switches project starts again.
@@ -313,6 +314,9 @@ func (m *Model) Preview() (workspace.Preview, string) { return m.ws.preview, m.w
 // loadPullRequests lists the pull requests of the project root through gh.
 func (m *Model) loadPullRequests() {
 	if m.ws.prBusy {
+		// The read on its way may be older than what this one is asked for, for
+		// example a merge that just landed, so another one follows it.
+		m.ws.prAgain = true
 		return
 	}
 	root := m.ws.root
@@ -334,6 +338,10 @@ func (m *Model) loadPullRequests() {
 			ws.prBusy = false
 			ws.prLoaded = true
 			ws.prs, ws.prErr = prs, workspace.ClassifyPRError(err)
+			if ws.prAgain {
+				ws.prAgain = false
+				m.loadPullRequests()
+			}
 			m.refresh()
 		}
 	})

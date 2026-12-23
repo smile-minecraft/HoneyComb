@@ -89,13 +89,51 @@ type prFlowState struct {
 	method     workspace.PRMergeMethod
 	confirm    bool
 
-	acting    bool
+	// acting names the pull requests whose review or merge is on its way to
+	// GitHub, so one of them never holds up another.
+	acting    map[int]bool
 	reviewErr error
 	mergeErr  error
 	notice    string
-	// outcome is what came of an action whose page the user left before its
-	// answer arrived. The list shows it, with the number it belongs to.
-	outcome string
+	// reviews keeps the words typed into the review of a pull request whose
+	// page the user left, so they are there again when it opens.
+	reviews map[int]string
+	// createGen counts the visits of the create form: a flow of an earlier
+	// visit never moves the page or the words of a later one.
+	createGen uint64
+	// outcomes is what came of the actions whose page the user left before the
+	// answer arrived, each with what it belongs to. The list shows them.
+	outcomes []string
+}
+
+// prMaxOutcomes is how many outcomes the list keeps.
+const prMaxOutcomes = 5
+
+// addOutcome keeps one more outcome for the list.
+func (s *prFlowState) addOutcome(text string) {
+	s.outcomes = append(s.outcomes, text)
+	if extra := len(s.outcomes) - prMaxOutcomes; extra > 0 {
+		s.outcomes = slices.Delete(s.outcomes, 0, extra)
+	}
+}
+
+// showsDetail reports whether the panel shows the page of one pull request.
+func (s *prFlowState) showsDetail(number int) bool {
+	return s.view == prViewDetail && s.number == number
+}
+
+// reviewSent clears the words of a review that arrived. Words typed since then
+// were never sent, so they stay.
+func (s *prFlowState) reviewSent(number int, text string) {
+	if s.number == number {
+		if s.review.Peek() == text {
+			s.review.Set("")
+		}
+		return
+	}
+	if s.reviews[number] == text {
+		delete(s.reviews, number)
+	}
 }
 
 // newPRFlowState starts the panel with an empty form and every file chosen.
@@ -112,6 +150,8 @@ func newPRFlowState() *prFlowState {
 		draft:   ui.NewSignal(false),
 		review:  ui.NewSignal(""),
 		include: map[string]*ui.Signal[bool]{},
+		acting:  map[int]bool{},
+		reviews: map[int]string{},
 	}
 }
 
@@ -246,6 +286,13 @@ func (m *Model) prNoticeBlock(text string) {
 	)
 }
 
+// prOutcomeBlocks says what came of the actions whose page the user left.
+func (m *Model) prOutcomeBlocks(state *prFlowState) {
+	for _, outcome := range state.outcomes {
+		m.prNoticeBlock(outcome)
+	}
+}
+
 // pullRequestListPane lists the open pull requests and offers the way to open
 // another one.
 func (m *Model) pullRequestListPane(state *prFlowState) {
@@ -254,7 +301,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 	}
 	m.prBar("Pull Requests", nil, "", func() {
 		m.textButton("Refresh", func() bool { return false }, func() {
-			state.outcome = ""
+			state.outcomes = nil
 			m.loadPullRequests()
 			m.refresh()
 		}).Label("Refresh pull requests")
@@ -266,9 +313,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					m.primaryButton("Create pull request", func() { m.openPRCreate(state) })
 				})
-				if state.outcome != "" {
-					m.prNoticeBlock(state.outcome)
-				}
+				m.prOutcomeBlocks(state)
 				if m.ws.prBusy {
 					ui.Text("Loading pull requests via gh...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
@@ -327,8 +372,17 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 
 // openPRDetail shows one pull request and reads it.
 func (m *Model) openPRDetail(state *prFlowState, number int) {
+	if state.number != number {
+		if words := state.review.Peek(); words != "" {
+			state.reviews[state.number] = words
+		} else {
+			delete(state.reviews, state.number)
+		}
+		state.review.Set(state.reviews[number])
+	}
 	state.view = prViewDetail
 	state.number = number
+	state.outcomes = nil
 	state.detail = workspace.PRDetail{}
 	state.detailErr = nil
 	state.diff = nil
@@ -336,7 +390,6 @@ func (m *Model) openPRDetail(state *prFlowState, number int) {
 	state.diffErr = nil
 	state.confirm = false
 	state.reviewErr, state.mergeErr = nil, nil
-	state.review.Set("")
 	m.loadPRDetail(state, number)
 	m.refresh()
 }
@@ -641,7 +694,7 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 	if state.reviewErr != nil {
 		m.prErrorBlock("The review did not go through", state.reviewErr, "")
 	}
-	if state.acting {
+	if state.acting[detail.Number] {
 		ui.Text("Talking to GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		return
 	}
@@ -661,7 +714,7 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 // sendPRReview sends one review through gh. GitHub refuses an approval of a
 // pull request its author wrote, and the panel says so in those words.
 func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PRReviewAction) {
-	if state.acting {
+	if state.acting[number] {
 		return
 	}
 	root := m.workDir()
@@ -689,13 +742,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 		}
 	}
 	ws, shell := m.ws, m.prShell()
-	// The answer belongs to the page that sent it: the user may go back and
-	// open another pull request while the review is on its way, and an answer
-	// of the page that is gone must not write a notice, an error or a reload
-	// into the page that took its place.
-	gen := state.detailGen
-	state.acting = true
-	state.outcome = ""
+	state.acting[number] = true
 	state.reviewErr = nil
 	state.notice = ""
 	m.async(func() func() {
@@ -706,18 +753,20 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 			if m.ws != ws {
 				return
 			}
-			if gen != state.detailGen || state.number != number {
-				// The page that sent the review is gone, so its outcome goes to
-				// the list instead of into the page that took its place.
-				state.acting = false
-				state.outcome = prOutcome(number, reviewActionTitle(action)+" sent", reviewActionTitle(action)+" not sent", err)
+			delete(state.acting, number)
+			if err == nil {
+				state.reviewSent(number, text)
+			}
+			if !state.showsDetail(number) {
+				// The answer belongs to the pull request it was sent for. Its
+				// page is gone, so the list says what came of it, and the page
+				// that took its place shows no word of it.
+				state.addOutcome(prOutcome(number, reviewActionTitle(action)+" sent", reviewActionTitle(action)+" not sent", err))
 				m.refresh()
 				return
 			}
-			state.acting = false
 			state.reviewErr = err
 			if err == nil {
-				state.review.Set("")
 				state.notice = fmt.Sprintf("Pull request #%d: %s sent.", number, reviewActionTitle(action))
 				m.loadPRDetail(state, number)
 			}
@@ -771,7 +820,7 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 		if state.mergeErr != nil {
 			m.prErrorBlock("The merge did not go through", state.mergeErr, "")
 		}
-		if state.acting {
+		if state.acting[detail.Number] {
 			ui.Text("Merging on GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			return
 		}
@@ -825,7 +874,7 @@ func (m *Model) prMergeConfirm(state *prFlowState, detail workspace.PRDetail, me
 // mergePullRequest merges the pull request the panel shows, at the head commit
 // the screen showed.
 func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, method workspace.PRMergeMethod) {
-	if state.acting {
+	if state.acting[detail.Number] {
 		return
 	}
 	root := m.workDir()
@@ -846,11 +895,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	}
 	ws, shell := m.ws, m.prShell()
 	number, head, choice := detail.Number, detail.HeadRefOID, method
-	// The answer belongs to the pull request of the page that sent it: a page
-	// the user opened meanwhile is never told about this merge.
-	gen := state.detailGen
-	state.acting = true
-	state.outcome = ""
+	state.acting[number] = true
 	state.mergeErr = nil
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
@@ -860,16 +905,17 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			if m.ws != ws {
 				return
 			}
-			if gen != state.detailGen || state.number != number {
-				state.acting = false
-				state.outcome = prOutcome(number, "merged with "+strings.ToLower(workspace.PRMergeTitle(choice)), "not merged", err)
+			delete(state.acting, number)
+			if !state.showsDetail(number) {
+				// A page the user opened meanwhile is never told about this
+				// merge: the list is.
+				state.addOutcome(prOutcome(number, "merged with "+strings.ToLower(workspace.PRMergeTitle(choice)), "not merged", err))
 				if err == nil {
 					m.loadPullRequests()
 				}
 				m.refresh()
 				return
 			}
-			state.acting = false
 			state.mergeErr = err
 			state.confirm = false
 			if err == nil {
@@ -886,12 +932,17 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 // repository it works in.
 func (m *Model) openPRCreate(state *prFlowState) {
 	state.view = prViewCreate
+	state.outcomes = nil
 	// The form starts a flow of its own: the branch and the commit of a run
-	// that stopped before belong to the words it held, not to these.
+	// that stopped before belong to the words it held, not to these. A flow of
+	// an earlier visit that still runs keeps its step on the screen.
+	state.createGen++
 	state.run = workspace.PRCreateRun{}
 	state.runPlan = ""
 	state.err = nil
-	state.step = ""
+	if !state.busy {
+		state.step = ""
+	}
 	state.notice = ""
 	state.reviewErr, state.mergeErr = nil, nil
 	state.confirm = false
@@ -938,6 +989,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 		state.view = prViewList
 		// The form the user leaves is done with: a next visit starts a flow of
 		// its own instead of carrying this branch and this commit.
+		state.createGen++
 		state.run = workspace.PRCreateRun{}
 		state.runPlan = ""
 		state.err = nil
@@ -945,6 +997,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 	}, "Back to the pull request list", nil)
 	ui.ScrollView().Label("Create a pull request").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Column().Style(s.Padding(10, 12), s.Gap(12)).Children(func() {
+			m.prOutcomeBlocks(state)
 			if state.repoErr != nil {
 				m.prErrorBlock("This folder can not open a pull request yet", state.repoErr, "")
 			} else if state.repoBusy {
@@ -1095,10 +1148,10 @@ func (m *Model) createPullRequest(state *prFlowState) {
 	}
 	run := state.run.Clone()
 	ws, shell, post := m.ws, m.prShell(), m.post
+	gen, sent := state.createGen, prFormWords(state)
 	state.busy = true
 	state.err = nil
 	state.notice = ""
-	state.outcome = ""
 	state.step = workspace.StepInspect
 	report := func(step workspace.PRStep) {
 		apply := func() {
@@ -1124,16 +1177,26 @@ func (m *Model) createPullRequest(state *prFlowState) {
 			}
 			state.busy = false
 			state.step = ""
-			if state.view != prViewCreate {
-				// The user left the form: what came of it is said on the list,
-				// and the page they are on now stays the one they opened.
-				state.outcome = "The pull request could not be opened. "
-				if err == nil {
-					state.outcome = fmt.Sprintf("Pull request #%d is open for %s.", result.Number, result.Branch)
+			if err == nil {
+				// The words that were sent are done with. Words the user changed
+				// since then belong to the next pull request.
+				if prFormWords(state) == sent {
 					m.resetPRCreateForm(state)
-					m.loadPullRequests()
+				}
+				m.loadPullRequests()
+			}
+			if gen != state.createGen || state.view != prViewCreate {
+				// The user left the form: what came of it is said on the list
+				// and on the form, and the page they are on now stays the one
+				// they opened.
+				if err != nil {
+					state.addOutcome("The pull request could not be opened. " + err.Error())
 				} else {
-					state.outcome += err.Error()
+					state.addOutcome(fmt.Sprintf("Pull request #%d is open for %s.", result.Number, result.Branch))
+				}
+				if state.view == prViewCreate {
+					// The flow may have moved the repository to another branch.
+					m.loadPRRepository(state)
 				}
 				m.refresh()
 				return
@@ -1149,8 +1212,6 @@ func (m *Model) createPullRequest(state *prFlowState) {
 			if result.Existing {
 				state.notice = fmt.Sprintf("Pull request #%d was already open for %s.", result.Number, result.Branch)
 			}
-			m.resetPRCreateForm(state)
-			m.loadPullRequests()
 			if result.Number > 0 {
 				m.openPRDetail(state, result.Number)
 			}
@@ -1189,6 +1250,23 @@ func prRunPlan(req workspace.PRCreateRequest) string {
 		fmt.Fprintf(&plan, "%d:%s", len(field), field)
 	}
 	return plan.String()
+}
+
+// prFormWords is everything the user can change in the create form, as one
+// string. The changed files themselves stay out of it: a commit takes them off
+// the list without the user touching the form.
+func prFormWords(state *prFlowState) string {
+	left := make([]string, 0, len(state.include))
+	for path, sig := range state.include {
+		if !sig.Peek() {
+			left = append(left, path)
+		}
+	}
+	slices.Sort(left)
+	return fmt.Sprintf("%q", append(left,
+		state.title.Peek(), state.message.Peek(), state.branch.Peek(), state.base.Peek(), state.body.Peek(),
+		fmt.Sprint(state.draft.Peek()),
+	))
 }
 
 // resetPRCreateForm clears the form after a pull request opened, and chooses
