@@ -198,6 +198,7 @@ func sessionRow(session Session) Row {
 		Section:        SectionSessions,
 		Title:          session.Title,
 		Icon:           icon,
+		Agent:          strings.TrimSpace(session.Agent),
 		Marker:         marker.Key,
 		Running:        session.Running,
 		Unread:         session.Unread,

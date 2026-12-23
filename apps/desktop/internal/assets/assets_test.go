@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // expectedIcons is the minimum icon set HoneyComb Studio's shell requires.
@@ -288,6 +290,111 @@ func TestWithoutEmoji(t *testing.T) {
 	for in, want := range cases {
 		if got := WithoutEmoji(in); got != want {
 			t.Errorf("WithoutEmoji(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// expectedAgentLogos lists all 16 built-in and community ACP agents in sorted order.
+var expectedAgentLogos = []string{
+	"amp", "antigravity", "claude", "cline", "codex", "cursor-agent",
+	"gemini", "goose", "kimi", "kiro", "omp", "openclaw",
+	"opencode", "pi", "qwen", "workbee",
+}
+
+func TestListAgentLogosCoversAllSixteenAgents(t *testing.T) {
+	got := ListAgentLogos()
+	if !sort.StringsAreSorted(got) {
+		t.Fatalf("ListAgentLogos must be sorted, got %v", got)
+	}
+	if len(got) != len(expectedAgentLogos) {
+		t.Fatalf("ListAgentLogos returned %d entries (%v), want %d (%v)", len(got), got, len(expectedAgentLogos), expectedAgentLogos)
+	}
+	for i, want := range expectedAgentLogos {
+		if got[i] != want {
+			t.Errorf("ListAgentLogos()[%d] = %q, want %q", i, got[i], want)
+		}
+	}
+}
+
+func TestAgentLogoSVGsParseAndUseCurrentColor(t *testing.T) {
+	for _, id := range expectedAgentLogos {
+		id := id
+		t.Run(id, func(t *testing.T) {
+			data, ok := AgentLogoSVG(id)
+			if !ok {
+				t.Fatalf("AgentLogoSVG(%q) returned ok=false", id)
+			}
+			if len(data) == 0 {
+				t.Fatalf("AgentLogoSVG(%q) returned empty bytes", id)
+			}
+			if err := ValidateZeroEmojiIn("agent:"+id, data); err != nil {
+				t.Fatalf("AgentLogoSVG(%q) failed zero-emoji validation: %v", id, err)
+			}
+			svgText := string(data)
+			for _, want := range []string{
+				"<svg",
+				`xmlns="http://www.w3.org/2000/svg"`,
+				`viewBox="0 0 24 24"`,
+				"currentColor",
+				"</svg>",
+			} {
+				if !strings.Contains(svgText, want) {
+					t.Errorf("agent logo %q is missing %q", id, want)
+				}
+			}
+			if got := strings.Count(svgText, "<svg"); got != 1 {
+				t.Errorf("agent logo %q has %d <svg> roots, want 1", id, got)
+			}
+			if strings.Contains(svgText, `fill="#`) || strings.Contains(svgText, `stroke="#`) {
+				t.Errorf("agent logo %q hard-codes a hex colour", id)
+			}
+			parsed, err := ui.ParseSVG(data)
+			if err != nil {
+				t.Fatalf("ui.ParseSVG(%q) failed: %v", id, err)
+			}
+			if unsupported := parsed.Unsupported(); len(unsupported) > 0 {
+				t.Errorf("agent logo %q uses unsupported SVG features: %v", id, unsupported)
+			}
+		})
+	}
+}
+
+func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
+	aliases := map[string]string{
+		"CLAUDE":          "claude",
+		"  Claude-Code  ": "claude",
+		"claude-agent":    "claude",
+		"cursor":          "cursor-agent",
+		"Cursor":          "cursor-agent",
+		"gemini-cli":      "gemini",
+		"GEMINI-CLI":      "gemini",
+		"kimi-code":       "kimi",
+		"qwen-code":       "qwen",
+		"openai":          "codex",
+		"OpenAI":          "codex",
+		"WorkBee":         "workbee",
+	}
+	for input, wantCanonical := range aliases {
+		if got := CanonicalAgentLogoID(input); got != wantCanonical {
+			t.Errorf("CanonicalAgentLogoID(%q) = %q, want %q", input, got, wantCanonical)
+		}
+		gotBytes, ok := AgentLogoSVG(input)
+		if !ok {
+			t.Errorf("AgentLogoSVG(%q) returned ok=false, want true", input)
+			continue
+		}
+		wantBytes, ok := AgentLogoSVG(wantCanonical)
+		if !ok {
+			t.Fatalf("AgentLogoSVG(%q) returned ok=false", wantCanonical)
+		}
+		if string(gotBytes) != string(wantBytes) {
+			t.Errorf("AgentLogoSVG(%q) bytes differ from canonical %q", input, wantCanonical)
+		}
+	}
+
+	for _, bad := range []string{"", "   ", "custom-agent", "unknown", "../workbee-worker", "svg/agents/claude", "claude.svg"} {
+		if data, ok := AgentLogoSVG(bad); ok || len(data) != 0 {
+			t.Errorf("AgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", bad, len(data), ok)
 		}
 	}
 }
