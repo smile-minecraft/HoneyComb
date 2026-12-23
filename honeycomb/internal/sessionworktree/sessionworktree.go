@@ -2,6 +2,8 @@ package sessionworktree
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -168,7 +170,7 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 	if err := os.MkdirAll(filepath.Dir(folder), 0o750); err != nil {
 		return Copy{}, fmt.Errorf("create the folder for working copies: %w", err)
 	}
-	branch, err := branchFor(ctx, git, request.Project, request.Title, request.SessionID)
+	branch, err := reserveBranch(ctx, git, request.Project, request.Title, request.SessionID, commit)
 	if err != nil {
 		if gaveUp := ctx.Err(); gaveUp != nil {
 			return Copy{}, fmt.Errorf("making the working copy was cancelled: %w", gaveUp)
@@ -176,14 +178,13 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 		return Copy{}, err
 	}
 	// Only what this call makes may be taken back below: the folder was checked
-	// to be absent above and branchFor hands out a name no branch has, so both
-	// belong to this call and to nothing older.
+	// to be absent above and the branch was made by reserveBranch, so both belong
+	// to this call and to nothing older.
 	//
-	// --no-track: the branch belongs to this copy, not to the branch it starts
-	// from. --end-of-options: the folder and the commit are data, not flags.
-	// The budget is the one of a checkout, not of a look at a folder.
-	if _, err := git.runFor(ctx, git.addTimeout(), request.Project, "worktree", "add", "--no-track", "-b", branch, "--end-of-options", folder, commit); err != nil {
-		return Copy{}, failCreate(ctx, git, request.Project, folder, branch, fmt.Errorf("make the working copy: %w", err))
+	// --end-of-options: the folder and the branch are data, not flags. The budget
+	// is the one of a checkout, not of a look at a folder.
+	if _, err := git.runFor(ctx, git.addTimeout(), request.Project, "worktree", "add", "--end-of-options", folder, branch); err != nil {
+		return Copy{}, failCreate(ctx, git, request.Project, folder, branch, commit, fmt.Errorf("make the working copy: %w", err))
 	}
 	made := Copy{Path: folder, Root: folder, Branch: branch, BaseCommit: commit, Notice: notice}
 	if support.Relative != "" && support.Relative != "." {
@@ -191,7 +192,7 @@ func Create(ctx context.Context, git Git, request Request) (Copy, error) {
 		// A project folder git does not follow yet - an empty one, for one - has
 		// no folder in the copy, so the copy gets one for it.
 		if err := os.MkdirAll(made.Path, 0o750); err != nil {
-			return Copy{}, failCreate(ctx, git, request.Project, folder, branch,
+			return Copy{}, failCreate(ctx, git, request.Project, folder, branch, commit,
 				fmt.Errorf("create the project folder inside the working copy: %w", err))
 		}
 	}
@@ -206,8 +207,8 @@ const cleanupTimeout = 30 * time.Second
 // failCreate takes back what a failed Create made and reports what, if
 // anything, it could not take back, so the caller learns what is left in the
 // project folder instead of finding it later.
-func failCreate(ctx context.Context, git Git, project, folder, branch string, cause error) error {
-	if left := takeBack(ctx, git, project, folder, branch); left != "" {
+func failCreate(ctx context.Context, git Git, project, folder, branch, commit string, cause error) error {
+	if left := takeBack(ctx, git, project, folder, branch, commit); left != "" {
 		return fmt.Errorf("%w; the copy was taken back except for %s", cause, left)
 	}
 	return cause
@@ -219,20 +220,24 @@ func failCreate(ctx context.Context, git Git, project, folder, branch string, ca
 // asked for the copy. It reports what it could not remove as one sentence, or
 // an empty string when nothing was left.
 //
-// A git that was ended in the middle of `worktree add` leaves its registration
-// locked, and git refuses to remove a locked worktree, so the unlock comes
-// first. The folder an unfinished add wrote has to go as well: it is a folder
-// inside the data directory that no session knows, and a later add of the same
-// session would refuse it.
-func takeBack(ctx context.Context, git Git, project, folder, branch string) string {
+// A git that was ended in the middle of `worktree add` may leave a registration
+// it did not finish writing, and git refuses to list any worktree of the
+// repository while one is unreadable. So the registration is found by its files
+// and taken away as the folder it is, without asking git about it.
+func takeBack(ctx context.Context, git Git, project, folder, branch, commit string) string {
 	cleaning, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
 	var left []string
-	// The unlock of a worktree that is not locked, or not a worktree at all,
-	// fails without changing anything, so its answer says nothing worth an
-	// error of its own.
-	_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "unlock", "--", folder)
-	_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "remove", "--force", "--", folder)
+	common, err := git.runFor(cleaning, cleanupTimeout, project, "rev-parse", "--git-common-dir")
+	if err != nil {
+		left = append(left, "the registration of "+folder+" in the project")
+	} else {
+		for _, admin := range registrationsFor(pathFrom(project, common), folder) {
+			if err := removeFolder(cleaning, admin); err != nil {
+				left = append(left, "the registration "+admin)
+			}
+		}
+	}
 	if _, err := os.Lstat(folder); err == nil {
 		// The folder is the one this call named inside the data directory and it
 		// was absent before: os.RemoveAll removes a link without following it,
@@ -241,19 +246,11 @@ func takeBack(ctx context.Context, git Git, project, folder, branch string) stri
 			left = append(left, "the folder "+folder)
 		}
 	}
-	if branch != "" {
-		_, _ = git.runFor(cleaning, cleanupTimeout, project, "update-ref", "-d", "refs/heads/"+branch)
-		if _, err := git.runFor(cleaning, cleanupTimeout, project, "rev-parse", "--verify", "--end-of-options", "refs/heads/"+branch); err == nil {
-			left = append(left, "the branch "+branch)
-		}
-	}
-	// A registration of a folder that is gone is dropped by a prune, which is
-	// what tells a copy that failed from one a later call would trip over.
-	if listed, err := git.runFor(cleaning, cleanupTimeout, project, "worktree", "list", "--porcelain"); err == nil && listsWorktree(listed, folder) {
-		_, _ = git.runFor(cleaning, cleanupTimeout, project, "worktree", "prune")
-		if after, err := git.runFor(cleaning, cleanupTimeout, project, "worktree", "list", "--porcelain"); err != nil || listsWorktree(after, folder) {
-			left = append(left, "the registration of "+folder+" in the project")
-		}
+	ref := "refs/heads/" + branch
+	// The commit is named, so the branch only goes while it is still the one this
+	// call made.
+	if _, err := git.runFor(cleaning, cleanupTimeout, project, "update-ref", "-d", ref, commit); err != nil {
+		left = append(left, "the branch "+branch)
 	}
 	return englishList(left)
 }
@@ -267,6 +264,17 @@ func removeFolder(ctx context.Context, folder string) error {
 		err := os.RemoveAll(folder)
 		if err == nil || try == tries {
 			return err
+		}
+		if try == 1 {
+			// A folder without the write bit, as a module cache leaves them, keeps
+			// its files. WalkDir follows no link.
+			_ = filepath.WalkDir(folder, func(path string, entry os.DirEntry, err error) error {
+				if entry != nil && entry.IsDir() {
+					_ = os.Chmod(path, 0o700)
+				}
+				return nil
+			})
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -480,53 +488,215 @@ type Removed struct {
 	Notice string
 }
 
-// Remove deletes a copy with git worktree remove --force and drops the branch
-// it owns under the terms the caller names. It refuses a folder git does not
-// list as a worktree of the repository, so a folder that is not a copy is never
-// deleted, and it never runs git inside the project folder of the user.
+// Remove deletes a copy and drops the branch it owns under the terms the caller
+// names. It refuses a folder that is not a worktree of a repository, so a folder
+// that is not a copy is never deleted, and it never runs git inside the project
+// folder of the user.
+//
+// The folder is first moved to a name of its own, and what was moved is looked
+// at again before anything is deleted: whatever takes the place of the copy in
+// the meantime - a link to another copy, for one - is never followed. For the
+// same reason the registration is taken away as the folder git keeps for this
+// copy, instead of asking git to find a worktree by its path.
 func Remove(ctx context.Context, git Git, copy Copy, branch BranchRemoval) (Removed, error) {
 	root := filepath.Clean(strings.TrimSpace(copy.Root))
 	if root == "" || root == "." || root == string(filepath.Separator) {
 		return Removed{}, errors.New("the working copy holds no repository to remove")
 	}
-	if _, err := os.Lstat(root); err != nil {
+	before, err := os.Lstat(root)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Removed{}, fmt.Errorf("the working copy %s is already gone", root)
 		}
 		return Removed{}, fmt.Errorf("look at the working copy: %w", err)
 	}
-	listed, err := git.run(ctx, root, "worktree", "list", "--porcelain")
+	if !before.IsDir() {
+		return Removed{}, fmt.Errorf("%s is not a folder this copy was made in, so nothing was deleted", root)
+	}
+	if err := ctx.Err(); err != nil {
+		return Removed{}, fmt.Errorf("removing the working copy was cancelled: %w", err)
+	}
+	registered, err := registrationOf(root, root)
 	if err != nil {
 		return Removed{}, err
 	}
-	if !listsWorktree(listed, root) {
-		return Removed{}, fmt.Errorf("%s is not a worktree of its repository, so nothing was deleted", root)
+	if _, err := os.Lstat(filepath.Join(registered.admin, "locked")); err == nil {
+		return Removed{}, fmt.Errorf("the working copy %s is locked, so nothing was deleted", root)
 	}
-	common, err := git.run(ctx, root, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return Removed{}, err
-	}
-	common = strings.TrimSpace(common)
-	if common == "" {
-		return Removed{}, errors.New("the repository of the working copy does not say where it keeps its data")
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(root, filepath.FromSlash(common))
-	}
-	// The removal runs from the folder of the copies, named by its data
-	// directory as one argument: git then has no working directory inside the
-	// folder it deletes, which Windows would refuse, and the project folder is
-	// never the folder git runs in.
+
+	// A removal that started is finished: a caller that hangs up does not stop
+	// it, and a large copy gets the time a large copy takes.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), git.addTimeout())
+	defer cancel()
 	outside := filepath.Dir(root)
-	gitDir := "--git-dir=" + filepath.Clean(common)
-	// A removal that started is finished: half of a copy is neither a worktree
-	// git still removes nor a folder anybody can work in, so a caller that hangs
-	// up does not stop it, and a large copy gets the time a large copy takes.
-	ctx = context.WithoutCancel(ctx)
-	if _, err := git.runFor(ctx, git.addTimeout(), outside, gitDir, "worktree", "remove", "--force", "--", root); err != nil {
-		return Removed{}, err
+	aside, err := os.MkdirTemp(outside, removingPrefix)
+	if err != nil {
+		return Removed{}, fmt.Errorf("prepare the removal of the working copy: %w", err)
 	}
-	return dropBranch(ctx, git, outside, gitDir, strings.TrimSpace(copy.BaseCommit), branch)
+	moved := filepath.Join(aside, "copy")
+	if err := os.Rename(root, moved); err != nil {
+		_ = os.Remove(aside)
+		return Removed{}, fmt.Errorf("the working copy is still in use, so nothing was deleted: %w", err)
+	}
+	after, err := os.Lstat(moved)
+	if err == nil && !os.SameFile(before, after) {
+		err = errors.New("another folder took its place")
+	}
+	if err == nil {
+		var again registration
+		if again, err = registrationOf(moved, root); err == nil && again != registered {
+			err = errors.New("it changed its repository")
+		}
+	}
+	if err != nil {
+		if back := os.Rename(moved, root); back != nil {
+			return Removed{}, fmt.Errorf("the working copy changed while it was being removed, and it is now at %s: %w", moved, errors.Join(err, back))
+		}
+		_ = os.Remove(aside)
+		return Removed{}, fmt.Errorf("the working copy changed while it was being removed, so nothing was deleted: %w", err)
+	}
+	// This is what git itself does for a worktree it removes: the folder it keeps
+	// for the worktree goes, and with it the registration.
+	if err := removeFolder(ctx, registered.admin); err != nil {
+		return Removed{}, fmt.Errorf("take the working copy out of its repository: %w", err)
+	}
+	removed, err := dropBranch(ctx, git, outside, "--git-dir="+registered.common, strings.TrimSpace(copy.BaseCommit), branch)
+	// What an earlier removal could not finish is tried again with this one.
+	left := false
+	for _, folder := range setAside(outside) {
+		if removeFolder(ctx, folder) != nil && folder == aside {
+			left = true
+		}
+	}
+	if left {
+		notice := "some files of the working copy could not be deleted and are at " + aside
+		if removed.Notice != "" {
+			notice += "; " + removed.Notice
+		}
+		removed.Notice = notice
+	}
+	return removed, err
+}
+
+// removingPrefix starts the name of a folder that holds a copy on its way out.
+const removingPrefix = ".removing-"
+
+// setAside lists the folders of removals that did not finish, next to the
+// copies.
+func setAside(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var folders []string
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), removingPrefix) {
+			folders = append(folders, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return folders
+}
+
+// registration is where a repository keeps what it knows about one worktree.
+type registration struct {
+	// admin is the folder of the worktree inside the repository.
+	admin string
+	// common is the data folder of the repository itself.
+	common string
+}
+
+// registrationOf reads which repository the worktree that lies in folder belongs
+// to. Both sides have to agree: the worktree names its folder in the repository,
+// and that folder names root as its worktree.
+func registrationOf(folder, root string) (registration, error) {
+	refuse := func(why error) (registration, error) {
+		return registration{}, fmt.Errorf("%s is not a worktree of its repository, so nothing was deleted: %w", root, why)
+	}
+	// A project folder keeps a .git folder; a worktree keeps a file there.
+	if info, err := os.Lstat(filepath.Join(folder, ".git")); err != nil {
+		return refuse(err)
+	} else if !info.Mode().IsRegular() {
+		return refuse(errors.New("it holds a repository of its own"))
+	}
+	raw, err := os.ReadFile(filepath.Join(folder, ".git"))
+	if err != nil {
+		return refuse(err)
+	}
+	named, ok := strings.CutPrefix(firstLine(string(raw)), "gitdir:")
+	if !ok || strings.TrimSpace(named) == "" {
+		return refuse(errors.New("it names no repository"))
+	}
+	admin := pathFrom(root, named)
+	if filepath.Base(filepath.Dir(admin)) != "worktrees" {
+		return refuse(errors.New("the repository it names keeps no worktrees there"))
+	}
+	back, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		return refuse(err)
+	}
+	if !sameEntry(filepath.Dir(pathFrom(admin, string(back))), root) {
+		return refuse(errors.New("the repository knows another folder by that name"))
+	}
+	shared, err := os.ReadFile(filepath.Join(admin, "commondir"))
+	if err != nil {
+		return refuse(err)
+	}
+	common := pathFrom(admin, string(shared))
+	if !sameEntry(filepath.Dir(filepath.Dir(admin)), common) {
+		return refuse(errors.New("the repository it names is not the one that keeps it"))
+	}
+	return registration{admin: admin, common: common}, nil
+}
+
+// registrationsFor lists the folders a repository keeps for a worktree at
+// folder. One that was never finished does not say where its worktree is, but
+// git names it after the folder, and the folder of a copy is named after its
+// session, so no other worktree has that name.
+func registrationsFor(common, folder string) []string {
+	kept := filepath.Join(common, "worktrees")
+	entries, err := os.ReadDir(kept)
+	if err != nil {
+		return nil
+	}
+	var found []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		admin := filepath.Join(kept, entry.Name())
+		back, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil || strings.TrimSpace(string(back)) == "" {
+			// git adds a number to a name that is taken.
+			if strings.TrimRight(entry.Name(), "0123456789") == strings.TrimRight(filepath.Base(folder), "0123456789") &&
+				strings.HasPrefix(entry.Name(), filepath.Base(folder)) {
+				found = append(found, admin)
+			}
+			continue
+		}
+		if sameEntry(filepath.Dir(pathFrom(admin, string(back))), folder) {
+			found = append(found, admin)
+		}
+	}
+	return found
+}
+
+// pathFrom reads a path git wrote into one of its files: absolute, or relative
+// to base.
+func pathFrom(base, written string) string {
+	path := filepath.FromSlash(strings.TrimSpace(written))
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(base, path)
+	}
+	return filepath.Clean(path)
+}
+
+// sameEntry reports whether two paths are one entry of one folder. The links
+// above the entry are followed; the entry itself is not, so a link never passes
+// for the folder it points at.
+func sameEntry(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return equalPath(filepath.Join(ResolvePath(filepath.Dir(a)), filepath.Base(a)),
+		filepath.Join(ResolvePath(filepath.Dir(b)), filepath.Base(b)))
 }
 
 // dropBranch drops the branch a copy owned, on the terms the caller named, and
@@ -547,7 +717,15 @@ func dropBranch(ctx context.Context, git Git, dir, gitDir, base string, branch B
 	}
 	oid = firstLine(oid)
 	kept := ""
+	listed, err := git.run(ctx, dir, gitDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return Removed{}, err
+	}
 	switch {
+	case usesBranch(listed, ref):
+		// The copy is gone from that list, so whoever works on the branch now is
+		// somebody else: the project folder, or another session.
+		kept = fmt.Sprintf("the branch %s is in use in another folder, so it was kept", name)
 	case branch.Whatever:
 		// The caller confirmed the copy away, so the branch goes with it
 		// wherever it points.
@@ -582,6 +760,17 @@ func dropBranch(ctx context.Context, git Git, dir, gitDir, base string, branch B
 		removed.Notice = others.Notice
 	}
 	return removed, nil
+}
+
+// usesBranch reports whether git worktree list, in its porcelain shape, names a
+// worktree that is on ref.
+func usesBranch(listed, ref string) bool {
+	for _, line := range strings.Split(listed, "\n") {
+		if strings.TrimSpace(line) == "branch "+ref {
+			return true
+		}
+	}
+	return false
 }
 
 // noticeAboutOthers names the branches the repository still holds besides the
@@ -659,21 +848,6 @@ func equalPath(a, b string) bool {
 	return a == b
 }
 
-// listsWorktree reports whether git worktree list, in its porcelain shape,
-// names root as one of its worktrees.
-func listsWorktree(listed, root string) bool {
-	for _, line := range strings.Split(listed, "\n") {
-		path, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree ")
-		if !ok {
-			continue
-		}
-		if SamePath(filepath.FromSlash(path), root) {
-			return true
-		}
-	}
-	return false
-}
-
 // hasChanges reports whether a repository folder holds work no commit has:
 // changes it tracks, changes it stages, or files it does not follow yet.
 func hasChanges(ctx context.Context, git Git, dir string) (bool, error) {
@@ -684,11 +858,14 @@ func hasChanges(ctx context.Context, git Git, dir string) (bool, error) {
 	return strings.TrimSpace(strings.ReplaceAll(out, "\x00", "")) != "", nil
 }
 
-// branchFor names the branch of a copy: the readable part of the title, then
-// the short id of the session. A taken name gets a number, so two sessions with
-// one title never fight over a branch.
-func branchFor(ctx context.Context, git Git, project, title, sessionID string) (string, error) {
+// reserveBranch makes the branch of a copy at commit and returns its name: the
+// readable part of the title, then the short id of the session. A taken name
+// gets a number. The branch is made on the condition that nobody has it, so of
+// two calls that want one name only one gets it, and a call that fails never
+// takes back the branch of another.
+func reserveBranch(ctx context.Context, git Git, project, title, sessionID, commit string) (string, error) {
 	base := branchPrefix + slug(title) + "-" + shortID(sessionID)
+	var refused error
 	for try := 1; try <= maxBranchTries; try++ {
 		name := base
 		if try > 1 {
@@ -697,14 +874,19 @@ func branchFor(ctx context.Context, git Git, project, title, sessionID string) (
 		if _, err := git.run(ctx, project, "check-ref-format", "--branch", name); err != nil {
 			continue
 		}
-		// show-ref --verify --quiet says nothing and fails for a branch nobody
-		// made, which is exactly the answer that lets the name be used.
-		if _, err := git.run(ctx, project, "show-ref", "--verify", "--quiet", "refs/heads/"+name); err == nil {
-			continue
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
-		return name, nil
+		// An empty old value makes git refuse a branch that is there already. The
+		// call is not ended with the caller: nobody could say afterwards whether
+		// the branch was made, and by whom.
+		_, err := git.run(context.WithoutCancel(ctx), project, "update-ref", "refs/heads/"+name, commit, "")
+		if err == nil {
+			return name, nil
+		}
+		refused = err
 	}
-	return "", fmt.Errorf("no free branch name near %q", base)
+	return "", fmt.Errorf("no free branch name near %q: %w", base, refused)
 }
 
 // slug turns a session title into the readable part of a branch name. Only
@@ -750,7 +932,11 @@ func shortID(sessionID string) string {
 	}
 	out := strings.Trim(name.String(), "-")
 	if len(out) > maxShortIDLength {
-		out = strings.Trim(out[:maxShortIDLength], "-")
+		// Two long ids may start alike, so the end of a shortened one is drawn
+		// from all of it.
+		sum := sha256.Sum256([]byte(sessionID))
+		mark := hex.EncodeToString(sum[:4])
+		out = strings.Trim(out[:maxShortIDLength-len(mark)-1], "-") + "-" + mark
 	}
 	if out == "" {
 		return "new"

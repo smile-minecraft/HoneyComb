@@ -876,8 +876,8 @@ func TestATerminalOfASessionIsClosedBeforeItsCopyGoes(t *testing.T) {
 	}
 }
 
-// TestARemovalThatStartedIsFinishedAndWakesNoAgent holds git at the moment it
-// removes a copy: the caller hangs up, a message arrives, and still the copy and
+// TestARemovalThatStartedIsFinishedAndWakesNoAgent holds git in the middle
+// of a removal, while it drops the branch of the copy: the caller hangs up, a message arrives, and still the copy and
 // the session are gone and no agent was started for them.
 func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 	if goruntime.GOOS == "windows" {
@@ -891,7 +891,7 @@ func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 	}
 	dir := t.TempDir()
 	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
-	script := "#!/bin/sh\ncase \"$*\" in *'worktree remove'*)\n\ttouch '" + started + "'\n\twhile [ ! -e '" + release +
+	script := "#!/bin/sh\ncase \"$*\" in *'update-ref -d'*)\n\ttouch '" + started + "'\n\twhile [ ! -e '" + release +
 		"' ]; do sleep 0.05; done;;\nesac\nexec '" + real + "' \"$@\"\n"
 	slow := filepath.Join(dir, "git")
 	if err := os.WriteFile(slow, []byte(script), 0o755); err != nil {
@@ -916,7 +916,7 @@ func TestARemovalThatStartedIsFinishedAndWakesNoAgent(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("git was never asked to remove the copy")
+			t.Fatal("git was never asked to drop the branch of the copy")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

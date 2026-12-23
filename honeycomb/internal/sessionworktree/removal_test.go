@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -347,4 +349,181 @@ func TestAGitThatIsEndedTakesItsChildrenAlong(t *testing.T) {
 	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder of the failed copy came back: %v", err)
 	}
+}
+
+// TestCopiesMadeAtOnceNeverShareABranch covers two sessions that want one name:
+// each gets a branch of its own, and none loses it to the other.
+func TestCopiesMadeAtOnceNeverShareABranch(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	parent := t.TempDir()
+	const copies = 6
+	made := make([]Copy, copies)
+	failed := make([]error, copies)
+	var wait sync.WaitGroup
+	for i := range copies {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			made[i], failed[i] = Create(context.Background(), git, Request{
+				Project: repo, Folder: filepath.Join(parent, "copy-"+strconv.Itoa(i)), Title: "Roses", SessionID: "session-same",
+			})
+		}()
+	}
+	wait.Wait()
+	seen := map[string]bool{}
+	for i, one := range made {
+		if failed[i] != nil {
+			t.Errorf("copy %d = %v", i, failed[i])
+			continue
+		}
+		if seen[one.Branch] {
+			t.Errorf("two copies share the branch %s", one.Branch)
+		}
+		seen[one.Branch] = true
+		if got := runGit(t, one.Root, "rev-parse", "HEAD"); got != one.BaseCommit {
+			t.Errorf("copy %d stands at %q, want %q", i, got, one.BaseCommit)
+		}
+	}
+}
+
+func TestAReservedBranchIsNeverTakenOver(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	ctx := context.Background()
+	head := runGit(t, repo, "rev-parse", "HEAD")
+	first, err := reserveBranch(ctx, git, repo, "Roses", "session-same", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reserveBranch(ctx, git, repo, "Roses", "session-same", head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("one branch was given out twice: %s", first)
+	}
+}
+
+func TestLongSessionIDsThatStartAlikeStayApart(t *testing.T) {
+	one, other := shortID("aaaaaaaaaaaaaaaa-1"), shortID("aaaaaaaaaaaaaaaa-2")
+	if one == other || len(one) > maxShortIDLength || len(other) > maxShortIDLength {
+		t.Errorf("short ids = %q and %q", one, other)
+	}
+}
+
+// TestRemoveKeepsABranchSomebodyElseWorksOn covers a branch that went to another
+// folder after the agent of the copy left it: even a confirmed removal of the
+// copy leaves the commits of the other one alone.
+func TestRemoveKeepsABranchSomebodyElseWorksOn(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := makeCopy(t, git, repo, "session-a")
+	runGit(t, made.Root, "checkout", "--detach")
+	other := filepath.Join(t.TempDir(), "other")
+	runGit(t, repo, "worktree", "add", other, made.Branch)
+	writeFiles(t, other, map[string]string{"roses.txt": "white\n"})
+	commit(t, other, "work of somebody else")
+	head := runGit(t, other, "rev-parse", "HEAD")
+
+	removed, err := Remove(context.Background(), git, made, BranchRemoval{Name: made.Branch, Whatever: true})
+	if err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+	if removed.Branch != "" || !strings.Contains(removed.Notice, "in use in another folder") {
+		t.Errorf("removed = %+v", removed)
+	}
+	if got := runGit(t, repo, "rev-parse", made.Branch); got != head {
+		t.Errorf("the branch of the other folder = %q, want %q", got, head)
+	}
+}
+
+// TestRemoveNeverFollowsALink covers a copy that was replaced by a link to
+// another copy, with the registration of the first one gone.
+func TestRemoveNeverFollowsALink(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	victim, target := makeCopy(t, git, repo, "session-victim"), makeCopy(t, git, repo, "session-target")
+	writeFiles(t, victim.Root, map[string]string{"notes.txt": "keep me\n"})
+	if err := os.Rename(target.Root, target.Root+"-elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "worktree", "prune")
+	if err := os.Symlink(victim.Root, target.Root); err != nil {
+		t.Skipf("this machine makes no symbolic links: %v", err)
+	}
+	if _, err := Remove(context.Background(), git, target, BranchRemoval{Name: target.Branch, Whatever: true}); err == nil {
+		t.Error("a link was removed as if it were a copy")
+	}
+	// The files of the link's target do not pass for those of the copy either.
+	if _, err := registrationOf(target.Root, target.Root); err == nil {
+		t.Error("the registration behind a link passes for the one of the copy")
+	}
+	if got := readFile(t, filepath.Join(victim.Root, "notes.txt")); got != "keep me\n" {
+		t.Errorf("the other copy lost its file: %q", got)
+	}
+	runGit(t, victim.Root, "status", "--porcelain")
+}
+
+// TestRemoveDeletesFoldersWithoutTheWriteBit covers what a module cache leaves
+// in a copy, and the rest of a removal that was cut short before.
+func TestRemoveDeletesFoldersWithoutTheWriteBit(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	made := makeCopy(t, git, repo, "session-sealed")
+	sealed := filepath.Join(made.Root, "cache", "module")
+	writeFiles(t, made.Root, map[string]string{"cache/module/file.txt": "x\n"})
+	if err := os.Chmod(sealed, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(made.Root)
+	writeFiles(t, parent, map[string]string{removingPrefix + "old/copy/file.txt": "x\n"})
+	removed, err := Remove(context.Background(), git, made, BranchRemoval{Name: made.Branch, Whatever: true})
+	if err != nil || removed.Notice != "" {
+		t.Fatalf("Remove() = %+v, %v", removed, err)
+	}
+	if left, err := os.ReadDir(parent); err != nil || len(left) != 0 {
+		t.Errorf("left next to the copies = %v, %v", left, err)
+	}
+	if listed := runGit(t, repo, "worktree", "list"); strings.Contains(listed, "session-sealed") {
+		t.Errorf("git still lists the copy: %s", listed)
+	}
+}
+
+// TestAnUnfinishedRegistrationIsTakenBack covers a git that was ended before it
+// wrote where its worktree is: git reads no worktree of the repository until
+// that folder is gone.
+func TestAnUnfinishedRegistrationIsTakenBack(t *testing.T) {
+	git := testGit(t)
+	repo := newRepo(t, map[string]string{"roses.txt": "red\n"})
+	kept := makeCopy(t, git, repo, "session-1")
+	folder := filepath.Join(t.TempDir(), "session-12")
+	half := filepath.Join(repo, ".git", "worktrees", "session-12")
+	if err := os.MkdirAll(half, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, half, map[string]string{"locked": "initializing\n", "gitdir": ""})
+	head := runGit(t, repo, "rev-parse", "HEAD")
+	runGit(t, repo, "branch", "honeycomb/half")
+	if left := takeBack(context.Background(), git, repo, folder, "honeycomb/half", head); left != "" {
+		t.Errorf("left = %q", left)
+	}
+	if _, err := os.Lstat(half); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unfinished registration is still there: %v", err)
+	}
+	if listed := runGit(t, repo, "worktree", "list", "--porcelain"); !strings.Contains(listed, kept.Branch) {
+		t.Errorf("the other copy lost its registration: %s", listed)
+	}
+}
+
+// makeCopy makes one copy in a folder of its own, named after its session.
+func makeCopy(t *testing.T, git Git, repo, session string) Copy {
+	t.Helper()
+	made, err := Create(context.Background(), git, Request{
+		Project: repo, Folder: filepath.Join(t.TempDir(), session), Title: "Roses", SessionID: session,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return made
 }

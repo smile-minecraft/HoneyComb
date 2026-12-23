@@ -231,6 +231,10 @@ type Daemon struct {
 	// replaces it to drive a computer without git.
 	worktreeGit sessionworktree.Git
 
+	// deleting holds the id of every session that is being deleted, so a second
+	// call for it does not run into the first.
+	deleting sync.Map
+
 	// ptyMu guards ptySessions, which remembers the session each terminal of
 	// pty.start belongs to, so deleting a session closes its terminals before
 	// their working copy is removed.

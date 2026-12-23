@@ -477,6 +477,10 @@ func (d *Daemon) handleSessionDelete(ctx context.Context, params json.RawMessage
 	if !ok {
 		return nil, notFound("session %q is not found", id)
 	}
+	if _, busy := d.deleting.LoadOrStore(id, struct{}{}); busy {
+		return nil, refused(fmt.Errorf("session %q is being deleted already", id))
+	}
+	defer d.deleting.Delete(id)
 	asked, question, err := d.askAboutSessionWorktree(ctx, record, choice)
 	if err != nil {
 		return nil, err
