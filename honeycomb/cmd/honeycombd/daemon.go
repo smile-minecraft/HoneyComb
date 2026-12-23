@@ -189,8 +189,10 @@ type Daemon struct {
 
 	// connectors installs what drives agents that do not speak ACP.
 	connectors *connectorInstalls
-	// lookPath locates an ACP agent executable. Nil uses exec.LookPath, so a
-	// test installs its own probe and never depends on the host toolchain.
+	// lookPath locates an ACP agent executable. The daemon looks for workbee
+	// beside itself first, so the app launches the workbee it ships. Nil uses
+	// exec.LookPath, so a test installs its own probe and never depends on the
+	// host toolchain.
 	lookPath func(string) (string, error)
 	// httpClient performs subscription model discovery. Nil uses a bounded
 	// default client, so a test injects its own transport.
@@ -323,6 +325,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		pty:           hpty.NewManager(),
 		plugins:       host,
 		acp:           acpState,
+		lookPath:      daemonLookPath,
 		log:           normalized.Log,
 		logger:        logger,
 		logFile:       logFile,

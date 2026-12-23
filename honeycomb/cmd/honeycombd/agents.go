@@ -78,7 +78,7 @@ func (d *Daemon) installedAgent(id string, caps acp.ProviderCapabilities) (acp.P
 	entry, err := d.acp.registry.Lookup(id)
 	if err == nil {
 		if command, args, ok := entry.ResolveCommand(d.lookPath); ok {
-			caps.Command, caps.Args = command, args
+			caps.Command, caps.Args = launchCommand(command), args
 			return caps, nil
 		}
 		if entry.Connector != nil && d.commandInstalled(entry.Connector.CLI) {

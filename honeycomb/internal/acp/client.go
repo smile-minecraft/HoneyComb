@@ -360,6 +360,11 @@ type Client struct {
 	deliver  chan struct{}
 	handlers sync.WaitGroup
 
+	// preludes is the startup chatter a session announced, still waiting to be
+	// seen and dropped.
+	preludeMu sync.Mutex
+	preludes  map[string]string
+
 	permSeq     atomic.Int64
 	permMu      sync.Mutex
 	perms       map[string]*pendingPermission
@@ -631,6 +636,20 @@ type sessionParams struct {
 // sessionResult is the payload returned by session/new and session/load.
 type sessionResult struct {
 	SessionID string `json:"sessionId"`
+	// Meta carries what the agent announces about the session. pi-acp names the
+	// startup chatter it sends as a message chunk here, so the host can tell an
+	// announcement from an answer.
+	Meta struct {
+		PiAcp struct {
+			StartupInfo string `json:"startupInfo"`
+		} `json:"piAcp"`
+	} `json:"_meta"`
+}
+
+// prelude returns the startup chatter the agent announced for the session, as
+// it announced it.
+func (r sessionResult) prelude() string {
+	return r.Meta.PiAcp.StartupInfo
 }
 
 // NewSession creates an ACP session using the client profile. mcpServers is
@@ -649,6 +668,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if strings.TrimSpace(result.SessionID) == "" {
 		return "", fmt.Errorf("%w: session/new returned an empty session id", ErrProtocol)
 	}
+	c.notePrelude(result.SessionID, result.prelude())
 	return result.SessionID, nil
 }
 
@@ -670,8 +690,10 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 		return "", err
 	}
 	if strings.TrimSpace(result.SessionID) == "" {
+		c.notePrelude(trimmed, result.prelude())
 		return trimmed, nil
 	}
+	c.notePrelude(result.SessionID, result.prelude())
 	return result.SessionID, nil
 }
 
@@ -1552,9 +1574,63 @@ func (c *Client) ingest(raw RawEvent) {
 	if err != nil || !ok {
 		return
 	}
+	event, keep := c.dropPrelude(event)
+	if !keep {
+		return
+	}
 	// Apply rejects only invalid events, which Normalize already validated.
 	_, _ = c.aggregator.Apply(event)
 	c.publish(event)
+}
+
+// notePrelude remembers the startup chatter a session announced, so the chunk
+// that repeats it is not read as an answer.
+func (c *Client) notePrelude(sessionID string, prelude string) {
+	if sessionID == "" || strings.TrimSpace(prelude) == "" {
+		return
+	}
+	c.preludeMu.Lock()
+	defer c.preludeMu.Unlock()
+	if c.preludes == nil {
+		c.preludes = make(map[string]string)
+	}
+	c.preludes[sessionID] = prelude
+}
+
+// dropPrelude removes the startup chatter a session announced from the front of
+// one text event, and reports the event that is left and whether anything of it
+// is left at all.
+//
+// A few agents open a session with a page of chatter that is not an answer:
+// pi-acp announces its version, its skills and the MCP servers that need
+// attention, and sends the same text as a message chunk. The agent names that
+// text in its session/new result, so exactly that text is dropped: the moment
+// the agent writes anything else, its words are left alone.
+func (c *Client) dropPrelude(event protocol.AgentStreamEvent) (protocol.AgentStreamEvent, bool) {
+	if event.Kind != protocol.StreamEventText || event.Text == "" {
+		return event, true
+	}
+	c.preludeMu.Lock()
+	defer c.preludeMu.Unlock()
+	prelude, pending := c.preludes[event.SessionID]
+	if !pending {
+		return event, true
+	}
+	if strings.HasPrefix(prelude, event.Text) {
+		// The chunk is the opening of the announced chatter.
+		if rest := prelude[len(event.Text):]; rest != "" {
+			c.preludes[event.SessionID] = rest
+		} else {
+			delete(c.preludes, event.SessionID)
+		}
+		return event, false
+	}
+	delete(c.preludes, event.SessionID)
+	if strings.HasPrefix(event.Text, prelude) {
+		// The chatter and the answer arrived as one chunk.
+		event.Text = event.Text[len(prelude):]
+	}
+	return event, true
 }
 
 // publish hands a normalized event to the configured handler. With a handler

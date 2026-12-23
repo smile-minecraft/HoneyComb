@@ -600,6 +600,8 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		status, problem = StatusFailed, sentence(err)
 		if signedOut(err) {
 			problem = fmt.Sprintf("%s is not signed in. Open it in a terminal to sign in, then send the message again.", s.agentName())
+		} else if reason := failedRun(err); reason != "" {
+			problem = reason
 		}
 	}
 	s.mu.Lock()

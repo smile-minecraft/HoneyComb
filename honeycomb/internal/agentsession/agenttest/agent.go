@@ -77,6 +77,16 @@ type agent struct {
 	asked    int
 	answers  map[string]chan json.RawMessage
 	sessions int
+	// failure is what the next prompt answers with instead of a result.
+	failure *promptFailure
+}
+
+// promptFailure is a JSON-RPC error a prompt answers with, the way a hosted
+// agent reports a run that could not finish.
+type promptFailure struct {
+	code    int
+	message string
+	data    map[string]any
 }
 
 func (a *agent) send(m message) {
@@ -165,7 +175,15 @@ func (a *agent) serve(in io.Reader) {
 				reason := a.act(p.SessionID, p.Prompt[0].Text, cancel)
 				a.mu.Lock()
 				a.cancel = nil
+				failure := a.failure
+				a.failure = nil
 				a.mu.Unlock()
+				if failure != nil {
+					a.send(message{ID: request.ID, Error: map[string]any{
+						"code": failure.code, "message": failure.message, "data": failure.data,
+					}})
+					return
+				}
 				a.reply(request.ID, map[string]any{"stopReason": reason})
 			}()
 		default:
@@ -190,6 +208,7 @@ func (a *agent) serve(in io.Reader) {
 //	deaf              wait forever and ignore being stopped
 //	crash             write to stderr and die
 //	quiet             finish without a word
+//	refuse REASON MESSAGE  fail the prompt as a run that could not finish
 func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 	if path := os.Getenv(envLog); path != "" {
 		if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
@@ -206,6 +225,16 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 		}
 	case "echo":
 		a.say(session, prompt)
+	case "refuse":
+		reason, message, _ := strings.Cut(rest, " ")
+		a.mu.Lock()
+		a.failure = &promptFailure{
+			code:    -32011,
+			message: message,
+			data:    map[string]any{"reason": reason, "runId": "run-test"},
+		}
+		a.mu.Unlock()
+		return "cancelled"
 	case "write", "remove":
 		name, content, _ := strings.Cut(rest, " ")
 		a.say(session, "Editing "+name+".")
