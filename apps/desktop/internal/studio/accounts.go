@@ -472,8 +472,13 @@ func (m *Model) startRename(id string) {
 	m.refresh()
 }
 
-// cancelRename stops editing a name and forgets what was typed.
+// cancelRename stops editing a name and forgets what was typed. A rename
+// already on its way to the daemon stays: dropping it would leave the field
+// gone and the answer with nowhere to land, so the ask's result is waited for.
 func (m *Model) cancelRename(id string) {
+	if draft := m.accounts.rename[id]; draft != nil && draft.busy {
+		return
+	}
 	delete(m.accounts.editing, id)
 	delete(m.accounts.rename, id)
 	m.refresh()
@@ -516,6 +521,7 @@ func (m *Model) saveRename(id string) {
 	draft.busy, draft.err = true, ""
 	draft.asked++
 	asked := draft.asked
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
 		defer cancel()
@@ -564,6 +570,7 @@ func (m *Model) askRemoveAccount(id string) {
 	draft.busy, draft.err = true, ""
 	draft.asked++
 	asked := draft.asked
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
 		defer cancel()
@@ -588,8 +595,13 @@ func (m *Model) askRemoveAccount(id string) {
 }
 
 // cancelRemoveAccount closes the removal of one added account without
-// removing anything.
+// removing anything. A confirmed removal already on its way to the daemon
+// stays: the daemon finishes it whether the window keeps the confirmation or
+// not, so the window keeps waiting for the answer that says what became of it.
 func (m *Model) cancelRemoveAccount(id string) {
+	if draft := m.accounts.remove[id]; draft != nil && draft.busy {
+		return
+	}
 	delete(m.accounts.remove, id)
 	m.refresh()
 }
@@ -630,6 +642,7 @@ func (m *Model) confirmRemoveAccount(id string) {
 	draft.busy, draft.err = true, ""
 	draft.asked++
 	asked := draft.asked
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), accountRemoveTimeout)
 		defer cancel()
@@ -983,10 +996,10 @@ func (m *Model) accountRow(account daemonlink.Account) {
 				ui.TextInput(draft.name).Placeholder("Account name").Label("New name for "+account.Name).Style(s.Grow(1), s.MinWidth(0))
 				m.textButton("Save", func() bool { return false }, func() {
 					m.saveRename(account.ID)
-				}).Label("Save the name of " + account.Name)
+				}).Label("Save the name of " + account.Name).Disabled(draft.busy)
 				m.textButton("Cancel", func() bool { return false }, func() {
 					m.cancelRename(account.ID)
-				}).Label("Cancel renaming " + account.Name)
+				}).Label("Cancel renaming " + account.Name).Disabled(draft.busy)
 			} else {
 				ui.Text(account.Name).Label("Account name").Style(m.uiText(13, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 				m.textButton("Rename", func() bool { return false }, func() {
@@ -1000,6 +1013,9 @@ func (m *Model) accountRow(account daemonlink.Account) {
 				}).Label("Remove " + account.Name)
 			}
 		})
+		if draft := m.accounts.rename[account.ID]; draft != nil && draft.busy {
+			ui.Text("Renaming the account...").Label("Rename state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		}
 		if draft := m.accounts.rename[account.ID]; draft != nil && draft.err != "" {
 			refused := ui.Text(draft.err).Label("Rename error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 			m.revealRefusal(draft, refused)
@@ -1069,11 +1085,14 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButton("Remove account", func() bool { return false }, func() {
 				m.confirmRemoveAccount(account.ID)
-			}).Label("Confirm removing " + account.Name)
+			}).Label("Confirm removing " + account.Name).Disabled(draft.busy)
 			m.textButton("Keep it", func() bool { return false }, func() {
 				m.cancelRemoveAccount(account.ID)
-			}).Label("Keep " + account.Name)
+			}).Label("Keep " + account.Name).Disabled(draft.busy)
 		})
+		if draft.busy {
+			ui.Text("Removing the account...").Label("Remove state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		}
 	})
 }
 
