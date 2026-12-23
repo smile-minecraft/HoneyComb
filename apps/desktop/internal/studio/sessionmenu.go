@@ -123,12 +123,14 @@ func (m *Model) changeSession(failed string, change func(context.Context, *daemo
 		defer cancel()
 		err := change(ctx, link)
 		var snap daemonlink.Snapshot
+		var gen uint64
 		if err == nil {
+			gen = m.beginAccountsRead()
 			snap, err = link.Load(ctx)
 		}
 		return func() {
 			if err == nil {
-				err = m.applySnapshot(snap)
+				err = m.applySnapshotAt(snap, gen)
 			}
 			if err != nil {
 				m.status.Set(failed + reason(err))

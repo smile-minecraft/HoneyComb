@@ -109,6 +109,9 @@ type Session struct {
 	Tier      string `json:"tier"`
 	Running   bool   `json:"running"`
 	Agent     string `json:"agent,omitempty"`
+	// Account is the added account the session runs in. Empty is the default
+	// account of its agent: the sign-in this computer already has.
+	Account string `json:"account,omitempty"`
 	// Options are the values the user picked for the options of the agent,
 	// as session.configure and session.create set them.
 	Options      map[string]string `json:"options,omitempty"`
@@ -214,6 +217,10 @@ type PTYStart struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Cols    uint16            `json:"cols,omitempty"`
 	Rows    uint16            `json:"rows,omitempty"`
+	// AccountID asks for the sign-in of an added account instead of a command:
+	// the command, the folder and the environment then come from the daemon,
+	// and SessionID, Dir and Command may not be given with it.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // Event is one entry of the gateway event stream.

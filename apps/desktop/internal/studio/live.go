@@ -253,8 +253,16 @@ func (m *Model) LiveReloads() int {
 }
 
 // applySnapshot feeds one daemon snapshot into the shell. It keeps every
-// selection, so an update arriving while the user works changes only data.
+// selection, so an update arriving while the user works changes only data. The
+// snapshot's account list counts as the read it is, taken when this call is
+// made.
 func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
+	return m.applySnapshotAt(snap, m.beginAccountsRead())
+}
+
+// applySnapshotAt feeds one daemon snapshot whose account list was read under
+// gen, so an answer that lands after a newer list read does not replace it.
+func (m *Model) applySnapshotAt(snap daemonlink.Snapshot, gen uint64) error {
 	m.live.mu.Lock()
 	m.live.snapshot = snap
 	m.live.mu.Unlock()
@@ -271,6 +279,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	}
 	m.applyProjectData()
 	m.applyAgents(snap)
+	m.applyAccounts(snap, gen)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}
@@ -467,11 +476,21 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 	}
 	session, ok := m.selectedSession()
 	if !ok {
-		if m.nextAgent().ID == "" {
+		next := m.nextAgent()
+		if next.ID == "" {
 			m.restoreDraft(text)
 			m.restoreImages(images)
 			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
 			m.openAgentSetup()
+			return
+		}
+		if m.chosenAccountRemoved(next.ID) {
+			// The picked account is gone: the message waits for another pick
+			// instead of going out in the default account.
+			m.restoreDraft(text)
+			m.restoreImages(images)
+			m.status.Set("Account removed. Pick another account.")
+			m.refresh()
 			return
 		}
 		m.createSessionWith(text, images)
@@ -619,13 +638,14 @@ func (m *Model) startLive(c *ui.Context) {
 				})
 				continue
 			}
+			gen := m.beginAccountsRead()
 			snap, ok := loadAgain(ctx, link.Load, func(err error) {
 				c.Post(func() { m.status.Set(refreshFailed + reason(err)) })
 			})
 			if !ok {
 				return
 			}
-			c.Post(func() { m.applyEvents(batch, snap) })
+			c.Post(func() { m.applyEventsAt(batch, snap, gen) })
 		}
 	}()
 }
@@ -664,7 +684,15 @@ func loadAgain(ctx context.Context, load func(context.Context) (daemonlink.Snaps
 }
 
 // applyEvents applies one coalesced batch of daemon events on the main thread.
+// The snapshot's account list counts as the read it is, taken when this call
+// is made.
 func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) {
+	m.applyEventsAt(batch, snap, m.beginAccountsRead())
+}
+
+// applyEventsAt applies one coalesced batch of daemon events whose snapshot's
+// account list was read under gen.
+func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot, gen uint64) {
 	if strings.HasPrefix(m.status.Peek(), refreshFailed) {
 		m.status.Set("")
 	}
@@ -672,7 +700,7 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) 
 	m.live.reloads++
 	m.live.mu.Unlock()
 	m.noteSeq(batch)
-	if err := m.applySnapshot(snap); err != nil {
+	if err := m.applySnapshotAt(snap, gen); err != nil {
 		m.status.Set(err.Error())
 	}
 	for _, ev := range batch {
@@ -775,15 +803,24 @@ func (m *Model) syncThemeToDaemon() {
 }
 
 // Close stops following the daemon, closes the terminal and closes the browser
-// panel's web view.
+// panel's web view. It waits a bounded while for the daemon to be told the
+// terminals it opened are closed, so their processes are ended before the
+// window leaves, but a daemon that does not answer cannot hold it.
 func (m *Model) Close() {
 	m.StopFollowing()
 	m.closeTerminal()
 	m.closeBrowserView()
 	if m.live.link != nil {
+		waitCtx, cancel := context.WithTimeout(context.Background(), terminalCloseWait)
+		_ = m.live.link.WaitPTYCloses(waitCtx)
+		cancel()
 		_ = m.live.link.Close()
 	}
 }
+
+// terminalCloseWait bounds how long closing the window waits for the daemon
+// to be told the terminals it opened are closed.
+const terminalCloseWait = 2 * time.Second
 
 // ShowView opens a stage view and selects the sidebar row that stands for
 // it, so a view picked on the command line and the sidebar agree.

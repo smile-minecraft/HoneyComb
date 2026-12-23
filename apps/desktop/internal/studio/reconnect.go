@@ -76,6 +76,12 @@ func (m *Model) declareLost(ctx context.Context) {
 	lost := &m.daemon.lost
 	m.live.reason = "It stopped. Nothing new shows until it runs again."
 	m.term.daemonLost()
+	if m.signIn != nil {
+		// The sign-in ran in the daemon too: it ended with it, and the panel
+		// is the terminal the person uses again.
+		m.signIn.term.daemonLost()
+		m.signIn = nil
+	}
 	if m.daemon.Start != nil && m.Snapshot().Health.Managed {
 		now := time.Now()
 		recent := lost.restarts[:0]
