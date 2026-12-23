@@ -4,7 +4,7 @@ English | [繁體中文](./README.zh-TW.md)
 
 HoneyComb is a desktop coding workspace built in pure Go (`HoneyComb Studio`) backed by a local background service (`honeycombd`). It runs the coding agents you already have installed on your computer, using the Agent Client Protocol (ACP), alongside a task board, a hexagonal task map, a file viewer, diffs, a terminal, and GitHub pull requests.
 
-Studio is a native desktop program rendered by MyGo without a WebView or cgo. Your agents keep their own accounts, subscriptions, and permission settings. HoneyComb does not add an approval layer of its own: whether an agent asks before editing files or running commands depends on that agent's configuration, and Studio notifies you when an agent asks a question.
+Studio is a native desktop program rendered by MyGo without cgo. Your agents keep their own accounts, subscriptions, and permission settings. HoneyComb does not add an approval layer of its own: whether an agent asks before editing files or running commands depends on that agent's configuration, and Studio displays permission prompts and notifies you when an agent asks a question. When you open a web page in the Browser panel, Studio uses the operating system's web view (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) in an isolated untrusted session.
 
 HoneyComb is built for developers who use CLI coding agents such as Claude Code, Codex, OpenCode, Pi, or Gemini CLI and want one local window to run conversations, inspect file changes, use a terminal, and track project tasks.
 
@@ -39,7 +39,12 @@ When you open HoneyComb Studio, it starts `honeycombd` automatically and opens a
 1. Agents: Shows which coding agents are installed and ready, and what is missing. If an installed agent needs an ACP connector (`Claude Code`, `Codex`, or `Pi`), click the setup button to install its npm connector package into `~/.honeycomb/connectors` using your local `npm` (Node.js required).
 2. Project: Choose a project folder (no Git repository is required) or continue with an existing project. Studio then opens a new conversation in that folder with the cursor ready in the message box.
 
-Each conversation runs its agent directly inside the project folder you selected. To preview the interface without starting a background service or creating data, launch the binary with `-demo`.
+By default, a conversation runs its agent directly inside the project folder you selected. To preview the interface without starting a background service or creating data, launch the binary with `-demo`.
+
+- Per-conversation working copies: Turn on `Own working copy` above the composer for a new conversation to give it an isolated Git worktree and branch under `<data-dir>/worktrees/sessions/<sessionID>`.
+- Repository requirement: The project folder must be a non-bare Git repository with at least one commit; otherwise the switch stays off and explains why.
+- Workspace panels per conversation: Switching conversations switches the right-hand deck panels (Files, Editor, Diff, Terminal, Pull Request) between each conversation's working copy and the project folder.
+- Safe cleanup on delete: Deleting a conversation whose working copy has uncommitted, untracked, or unpushed changes prompts whether to keep or delete the working copy and branch.
 
 ## What You Can Do
 
@@ -56,6 +61,13 @@ Each conversation runs its agent directly inside the project folder you selected
 Switch between three main views in the center stage:
 
 - Conversation: Stream agent messages, tool calls, inline diffs, and interactive cards, and answer agent permission prompts when they appear.
+  - Model and thought level: Pick the agent's model and thought level from menus below the composer (with search when more than 8 choices exist). Your last pick is remembered per agent and account for the next conversation, and changes in an active conversation take effect on the next message.
+  - Agent accounts: For agents whose CLI isolates settings via a documented environment variable (`Claude Code` via `CLAUDE_CONFIG_DIR`, `Codex` via `CODEX_HOME`, `Pi` via `PI_CODING_AGENT_DIR`), manage additional accounts in Settings under `Agents & ACP` (add, rename, sign in inside an isolated Studio terminal, or remove with optional settings-folder cleanup) and pick which account a new conversation uses below the composer.
+  - Images: Attach PNG, JPEG, GIF, or WebP images by pasting from the clipboard, dragging and dropping onto the composer, or using the attach button (up to 4 images per message, 3840 KiB per image, 10 MB total; oversized PNG/JPEG screenshots are automatically scaled to fit within 2576 px on the longest side). Sent images appear as thumbnails in the transcript and open at full size (`Esc` to close).
+  - Agent-to-agent dispatch:
+    - An agent can hand tasks to another agent through `honeycombd`'s built-in MCP server (`list_agents`, `start_task`, `get_task`, `send_message`, `stop_task`), with dispatched conversations listed under the parent conversation in the sidebar.
+    - Concurrent dispatched tasks are capped at 4 per conversation and 8 across all conversations; dispatched child sessions cannot dispatch further, and an agent can inspect or stop only tasks it started.
+    - Turn dispatch on or off in Settings under `Agents & ACP` (`Let agents hand work to other agents`); agents without dynamic MCP support run normally without dispatch tools.
 - Hex Map: View project plans and tasks from HiveWork as a hexagonal graph with WorkBee worker indicators.
 - Task Board: Track work items across status columns on a kanban board.
 
@@ -68,11 +80,26 @@ Switch between three main views in the center stage:
 Open and collapse workspace panels on the right side of the window:
 
 - Files: Project file tree with Git status markers and an inline preview pane.
-- Editor and Diff: Read-only code viewer and split or unified Git diff viewer.
-- Browser: Local preview for project Markdown/HTML files and loopback dev servers (`localhost`, `127.0.0.1`, `::1`).
-- Terminal: Native pseudo-terminal shell inside your project folder.
-- Pull Request: Lists open GitHub pull requests using your local `gh` CLI.
+- Editor and Diff: Read-only code viewer and split or unified Git diff viewer with syntax highlighting for MyGo's built-in languages plus Blood (`.blood`) and 40 additional languages and config formats (including Elixir, Erlang, Haskell, OCaml, F#, Clojure, Julia, PowerShell, LaTeX, Solidity, Nim, Crystal, Odin, Gleam, Elm, D, Fortran, Pascal, Ada, Assembly, GLSL/HLSL/WGSL/Metal, Prisma, Starlark, Just, Nushell, CUE, VHDL, and Astro).
+- Browser: Open `http` and `https` web pages in an isolated system web view with back, forward, reload/stop, an address bar, `Open in system browser`, `Clear data`, and responsive width presets (`Mobile`, `Tablet`, `Desktop`), alongside local Markdown and HTML preview for project files. On machines or headless windows without a system web view (such as missing `WebView2` on Windows or `WebKitGTK` on Linux), the panel shows a notice with `Open in system browser` and keeps the project Markdown/HTML preview.
+- Terminal: Native pseudo-terminal shell (`ConPTY` on Windows) running in your project folder via `honeycombd`, with `Restart`, xterm-compatible VT rendering, 256/truecolor output, wide CJK and emoji cell alignment, platform IME composition, scrollback (`Shift+PageUp` / `Shift+PageDown` or scroll), and automatic fallback to the system monospace font when a chosen font is unavailable. (Requires a live daemon; unavailable in `-demo` mode.)
+- Pull Request: Create, inspect, review, and merge GitHub pull requests using your local `git` and `gh` CLI (without shell interpolation): choose changed files, commit message, branch, base branch, title, description, and draft status to commit, push, and open a PR (resuming from the failed step on retry); read PR descriptions, checks, conversations, files, and diffs; submit `Comment`, `Approve`, or `Request changes`; and merge with a repository-allowed method (`Squash`, `Merge`, or `Rebase`) after confirming the reviewed head commit SHA.
 - Other surfaces: Linked items, device panel, side chat, and declarative panels from trusted workspace plugins (`plugin.toml`).
+
+### HiveWork and WorkBee
+
+- HiveWork verification contracts and hygiene: Run `hivework verify-contracts [--root <dir>] [--json]` to scan a worktree and print suggested `.hivework/verify-contracts.json` entries (including per-subproject `dir` fields and Blood `blood check`, `blood test`, `blood lint` presets) without executing commands or writing files. HiveWork also scans per-language bypass directives (such as `@ts-ignore`, `eslint-disable`, and `//nolint`) before allowing a work item into review.
+- WorkBee sandbox caches and toolchains: WorkBee stores sandbox toolchain caches (`Go`, `npm`/`pnpm`/`yarn`/`bun`, `pip`/`uv`/`ruff`/`mypy`/`pytest`, Cargo target, Gradle, and temp directories) under `<data-dir>/cache/toolchains/<project>` instead of inside your project checkout, pruning caches unused for 7 days or exceeding a 4 GiB total cap (while keeping `GOMODCACHE` and `CARGO_HOME` in their existing locations). Read-only WorkBee sessions allow Blood (`blood check`, `blood test`, `blood fmt --check`) and read-only check/test verbs across 30+ toolchains while blocking install, publish, clear, and in-place format commands.
+- WorkBee `--local-ipc`: Off by default; available on macOS Seatbelt sandboxes (`workbee run`, `workbee acp`, `workbee mcp`) to allow loopback TCP/UDP, Unix sockets inside writable directories, and PTYs for local tests while keeping outbound network blocked. See [Data and Privacy](#data-and-privacy) for the macOS Seatbelt boundary.
+- WorkBee publish gate (`publishPr` and `syncBase`):
+  - Before staging, committing, pushing, or opening or updating a PR, `publishPr` checks protected branches (refusing `main`, `master`, the remote default branch, or the PR base branch), declared `scopePaths`, forbidden and secret paths (`.env`, `.db`/`.sqlite`, `.log`, `.pem`/`.key`, and internal tool folders), English non-placeholder commit and PR text without AI attribution or internal IDs, and Conventional Commits when most recent commits on the base branch use them.
+  - New files are checked against cache and editor artifact rules, nested Git repositories, executable binaries, a 1 MiB per-file limit, and a 300-file count limit, with `preview: true` dry-run and explicit `allowFiles` waivers (never waiving forbidden or out-of-scope paths).
+  - `syncBase` (`merge`, `finish`, `abort`) fetches and merges the remote base branch into the worker branch and refuses conflicts outside `scopePaths`.
+- WorkBee careful mode:
+  - Off by default; enable it with `--careful` (`workbee run`, `workbee acp`, `workbee mcp`) or per conversation via the `careful_mode` (`off`/`on`) option (`Careful mode` below the composer in Studio).
+  - The worker must submit a risk list (`submitRiskList`, up to 50 risks) before editing files or running non-read-only commands, and each test-backed risk counts only after the harness sees that exact command fail and then pass without test-file edits in between (passing again after the final edit).
+  - Calling `publishPr` runs an independent read-only review (up to 3 rejection or failure rounds, 15 minutes and 60 steps per review); if the reviewer rejects or fails to reach a verdict, nothing is staged, committed, or pushed.
+  - Limits: each test command must select one test in one package without cached or skipped results; binary, non-UTF-8, Git LFS, or submodule changes are refused; diffs larger than `min(256 KiB, 40% of context budget)` (256 KiB at the default 200K token window) are rejected without review; and `git` invoked indirectly by `make`, `just`, or `go run` is not seen by command-line inspection.
 
 ### Notifications, Themes, Accessibility, and Updates
 
@@ -84,22 +111,26 @@ Open and collapse workspace panels on the right side of the window:
 
 ## Data and Privacy
 
-HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), and installed ACP connectors (`connectors/`) under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
+HoneyComb stores all local state, SQLite databases (`honeycomb.db`), settings (`settings.json`, `studio.json`), session transcripts (`sessions.json`), notifications (`notifications.json`), logs (`logs/honeycombd.log`), installed ACP connectors (`connectors/`), isolated agent account settings folders (`accounts/<id>/`, `0700` permissions), and WorkBee sandbox toolchain caches (`cache/toolchains/<project>/`) under `~/.honeycomb` by default. You can change this location with `-data-dir` or `HONEYCOMB_DATA_DIR`. Only your account can open the directory.
+
+For added agent accounts, HoneyComb only creates and isolates the settings folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or `PI_CODING_AGENT_DIR`) and strips host credential environment variables that would override that folder; it never reads, stores, or logs account sign-in credentials.
 
 API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them. When the saved keys can not be read, Settings says why and lets you enter them again.
+
+WorkBee's `--local-ipc` flag is off by default and supported only in the macOS Seatbelt sandbox (Linux rejects it; Windows continues to refuse sandbox command execution). Because macOS Seatbelt's `localhost` rule matches every local interface address and inbound rules cannot be narrowed to loopback, enabling `--local-ipc` allows processes inside the sandbox to connect to any local loopback service on your computer (and cannot exclude peers reaching a `0.0.0.0` listener). Enable it only for local tests.
 
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
 - Coding agents, model providers, and bots: Agents you run use their own CLI accounts and endpoints. WorkBee models and optional Discord or Telegram bots connect to the providers you configure.
 - One-click connector install: Clicking to install a missing ACP connector runs `npm install --prefix <data-dir>/connectors --ignore-scripts --no-audit --no-fund` via your local `npm`.
 - Update checks: Packaged macOS Studio builds with an updater key query GitHub Releases (`smile-minecraft/HoneyComb`) daily when automatic update checks are enabled, sending no user data.
-- GitHub Pull Request panel: Invokes your local `gh` CLI when you view pull requests.
-- Browser preview: Only reads project files (`file://`) and loopback URLs (`localhost`, `127.0.0.1`, `::1`); external URLs are blocked.
+- GitHub Pull Request panel: Invokes your local `git` and `gh` CLI when you list, inspect, create, review, or merge pull requests.
+- Browser panel: Opens `http` and `https` URLs (plus `about:blank` top-level navigation; `window.open` stays inside the panel) in an untrusted system web view (`honeycomb-studio-browser` session) with no Go bridge, no access to app content, all page permissions denied (camera, microphone, location, notifications), and all downloads blocked (offering `Open in system browser` instead). Other schemes such as `file:`, `javascript:`, and `data:` are blocked. Clicking `Clear data` deletes cookies, storage, and caches only for Studio's browser session without touching other apps or system browsers.
 
 ## Known Limitations
 
 - Platform verification: Interactive desktop testing has only been run on macOS Apple Silicon (`darwin/arm64`). Windows and Linux ship CLI archives and raw Studio binaries with no installers; automated tests exercise `honeycombd` and Studio live tests on Windows, but Windows and Linux GUIs have not been manually tested.
-- WorkBee on Windows: WorkBee refuses to run commands there, because Windows offers it no way to keep a command inside the project folder or off the network. Other agents are not affected.
+- WorkBee on Windows and `--local-ipc`: WorkBee refuses to run commands on Windows, because Windows offers it no way to keep a command inside the project folder or off the network. `--local-ipc` is supported only on macOS Seatbelt and rejected on Linux. Other agents are not affected.
 - Canvas accessibility: The Hex Map and Task Board are painted on canvases, so individual hexagons and cards inside them cannot be navigated one by one with a keyboard or screen reader.
 - Discord and Telegram bots: Both adapters are tested against local HTTP and WebSocket protocol stand-ins rather than live Discord or Telegram cloud services.
 
