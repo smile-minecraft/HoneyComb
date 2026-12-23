@@ -919,12 +919,26 @@ func TestTheComposerKeepsItsMenusReadableBesideTheDeck(t *testing.T) {
 			t.Errorf("%q ends at %v, past the composer at %v", name, control.X+control.W, edge)
 		}
 	}
+	// The lines grow upwards: the buttons stay at the bottom.
+	agent, _ := tt.Find("Agent: Claude Code")
+	send, _ := tt.Find("Send message")
+	if agent.Y > send.Y {
+		t.Errorf("the menus start at %v, below the buttons at %v", agent.Y, send.Y)
+	}
 	for button, value := range map[string]string{"Model: Claude Sonnet 4.5": "Claude Sonnet 4.5", "Effort: Default": "Default"} {
 		menu, _ := tt.Find(button)
 		title, _ := tt.Find(value)
 		if title.W < 30 || menu.W < title.W {
 			t.Errorf("%q shows %v of its value in %v, want it readable", button, title.W, menu.W)
 		}
+	}
+
+	tt.Resize(DefaultWindowWidth, DefaultWindowHeight)
+	tt.Frame()
+	agent, _ = tt.Find("Agent: Claude Code")
+	send, _ = tt.Find("Send message")
+	if off := (agent.Y + agent.H/2) - (send.Y + send.H/2); off < -1 || off > 1 {
+		t.Errorf("the menus stand %v off the middle of the buttons", off)
 	}
 }
 

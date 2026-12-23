@@ -821,7 +821,7 @@ func (m *Model) conversationComposerView() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.End)).Children(func() {
 				// The menus take a second line when one is too narrow, so that they
 				// keep the value they are set to and never push the send button out.
-				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.MinHeight(32)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.AlignContent(s.Center), s.MinHeight(iconButtonSize)).Children(func() {
 					ui.Dynamic(func() {
 						m.read()
 						m.agentPicker()
