@@ -615,9 +615,15 @@ func TestManyChoicesAreSearchedAndMovedByKeys(t *testing.T) {
 		}
 		return []daemonlink.AgentOption{{ID: "model", Name: "Model", Category: daemonlink.AgentOptionModel, Current: current, Choices: choices}}
 	}}
-	_, tt, _, _ := openOptionWindow(t, stub)
+	model, tt, _, _ := openOptionWindow(t, stub)
 
 	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Model: Model 000") }, "the models of the agent show")
+	// The row the menus sit in is made again when the daemon answers whether
+	// the project can keep a working copy. A menu opened before that answer
+	// lands is counted with the nodes of the row, not its own.
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.worktree.checkReady && !model.worktree.checking
+	}, "the daemon says whether the project can keep a working copy")
 	before := tt.Stats().Made
 	click(t, tt, "Model: Model 000")
 	if made := tt.Stats().Made - before; made > 120 {
