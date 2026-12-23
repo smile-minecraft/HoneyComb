@@ -35,7 +35,10 @@ const (
 // structure (headings, paragraphs, lists, links, code and tables) without
 // scripts or styles.
 type Preview struct {
-	Source   string
+	Source string
+	// Path is the slash path of the project file the document is, or "" for one
+	// from anywhere else. The pictures of the document are found from there.
+	Path     string
 	Kind     PreviewKind
 	Title    string
 	Markdown string
@@ -106,6 +109,7 @@ func PreviewFile(root, rel string) (Preview, error) {
 		return Preview{}, err
 	}
 	preview := RenderPreview(text, rel, PreviewKindFor(rel, ""))
+	preview.Path = rel
 	preview.Fetched = time.Now()
 	return preview, nil
 }
