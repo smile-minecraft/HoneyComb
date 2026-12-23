@@ -200,7 +200,22 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	// the reported files and the staged files come from it, so a path that
 	// would not reach the commit, such as an ignored file or a change whose
 	// worktree content is back at HEAD, never appears in a result.
-	plan, err := planCandidateCommit(ctx, git, dir, listed, basePaths)
+	//
+	// Staging writes every file into the object store, so untracked files that
+	// are refused by name, size or number stop the request before that: a
+	// forgotten dependency folder is reported, not copied into the repository.
+	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
+	scopes := normalizeScopePaths(req.ScopePaths)
+	allowed, allowViolations := resolveAllowFiles(dir, req.AllowFiles, scopes)
+	untracked, err := refusedUntracked(ctx, git, dir, checker, allowed, basePaths)
+	if err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+		return report
+	}
+	plan := candidatePlan{Changes: untracked}
+	if len(untracked) == 0 {
+		plan, err = planCandidateCommit(ctx, git, dir, listed, basePaths)
+	}
 	if err != nil {
 		report.Nested = plan.Nested
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
@@ -216,7 +231,6 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	report.Working = plan.Changes
 	report.Ahead = ahead
 	report.Stage = plan.Stage
-	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
 	changes := mergeChanges(dir, plan.Changes, ahead)
 	report.Changes = changes
 	if len(changes) == 0 {
@@ -226,7 +240,6 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		})
 		return report
 	}
-	scopes := normalizeScopePaths(req.ScopePaths)
 	if len(scopes) == 0 {
 		report.Violations = append(report.Violations, GuardViolation{
 			Code:    CodeMissingScope,
@@ -234,7 +247,6 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		})
 		return report
 	}
-	allowed, allowViolations := resolveAllowFiles(dir, req.AllowFiles, scopes)
 	report.Violations = append(report.Violations, allowViolations...)
 	applied := make([]AllowedFile, 0, len(allowed))
 	appliedSeen := map[string]struct{}{}
@@ -278,6 +290,36 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 	}
 	report.Allowed = applied
 	return report
+}
+
+// refusedUntracked returns the untracked files, and every other worktree change
+// beside them, when at least one untracked file is refused by the artifact
+// checks or there are more of them than one change may add. It returns nothing
+// when the files may be staged to find out what a commit would carry.
+func refusedUntracked(ctx context.Context, git GitRunner, dir string, checker *artifactChecker, allowed map[string]string, basePaths map[string]struct{}) ([]FileChange, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	changes, err := worktreeChanges(ctx, git, dir, basePaths)
+	if err != nil {
+		return nil, err
+	}
+	refused, count := false, 0
+	for _, change := range changes {
+		// A file the base commit already holds is not new, and a nested
+		// repository is reported by the candidate with a reason of its own.
+		if !change.New || !strings.HasPrefix(change.Status, "??") || isNestedRepository(dir, change) {
+			continue
+		}
+		count++
+		if _, ok := allowed[normalizePath(change.Path)]; !ok && len(checker.check(change)) > 0 {
+			refused = true
+		}
+	}
+	if refused || (checker.maxFiles > 0 && count > checker.maxFiles) {
+		return changes, nil
+	}
+	return nil, nil
 }
 
 // resolveAllowFiles validates allowFiles entries. Sensitive files, forbidden

@@ -457,3 +457,24 @@ func TestSyncBaseIgnoresNetZeroWorktreeChanges(t *testing.T) {
 		requireSyncWithoutCommit(t, repo)
 	})
 }
+
+// TestPublishCandidateRefusedFilesAreNeverCopiedIntoTheRepository forgets a
+// dependency folder in the worktree: it is reported without writing its files
+// into the object store first.
+func TestPublishCandidateRefusedFilesAreNeverCopiedIntoTheRepository(t *testing.T) {
+	repo, req := attackRepo(t, attackFile{Path: "workbee/keep.go", Content: "package workbee\n"})
+	writeAttackFile(t, repo.work, "workbee/node_modules/dep/index.js", "module.exports = 1\n")
+	writeAttackFile(t, repo.work, "workbee/feature.go", "package workbee\n")
+	before := mustRawGit(t, repo.git, repo.work, "count-objects", "-v")
+	state := indexState(t, repo)
+	preview := attackPreview(t, req)
+	if preview.Ready || len(preview.Violations) == 0 {
+		t.Fatalf("preview = %+v, want the dependency folder refused", preview)
+	}
+	if after := mustRawGit(t, repo.git, repo.work, "count-objects", "-v"); after != before {
+		t.Errorf("a refused preview wrote objects:\nbefore %s\nafter %s", before, after)
+	}
+	if after := indexState(t, repo); after != state {
+		t.Errorf("a refused preview changed the index:\nbefore %s\nafter %s", state, after)
+	}
+}
