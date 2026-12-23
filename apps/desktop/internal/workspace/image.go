@@ -1,19 +1,55 @@
 package workspace
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 )
+
+// DefaultMaxImageBytes bounds the size of one workspace image read when no
+// smaller limit is requested.
+const DefaultMaxImageBytes int64 = 10 << 20
 
 // ErrImageRefused reports a file a preview does not read as a picture: one that
 // is no plain file, or one that is too large.
 var ErrImageRefused = errors.New("workspace: not a picture the preview shows")
+
+// ImageMeta describes a workspace image file without decoding its full pixels.
+type ImageMeta struct {
+	Path   string
+	Bytes  int
+	Width  int
+	Height int
+	Format string
+	SVG    bool
+}
+
+// IsSVGPath reports whether name has an SVG file extension.
+func IsSVGPath(name string) bool {
+	return strings.EqualFold(filepath.Ext(name), ".svg")
+}
+
+// IsImagePath reports whether name has a supported image file extension.
+func IsImagePath(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg":
+		return true
+	}
+	return false
+}
 
 // ImagePath resolves the address a document of the project gives a picture to
 // the slash path of a project file, the way GitHub does: from the folder of the
@@ -80,4 +116,31 @@ func ReadImage(root, rel string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrImageRefused, rel, limit)
 	}
 	return data, nil
+}
+
+// ReadImageInfo reads one workspace image within root up to limit bytes (or
+// DefaultMaxImageBytes when limit <= 0) and extracts its basic metadata.
+func ReadImageInfo(root, rel string, limit int64) ([]byte, ImageMeta, error) {
+	if limit <= 0 {
+		limit = DefaultMaxImageBytes
+	}
+	data, err := ReadImage(root, rel, limit)
+	if err != nil {
+		return nil, ImageMeta{}, err
+	}
+	meta := ImageMeta{
+		Path:  rel,
+		Bytes: len(data),
+		SVG:   IsSVGPath(rel),
+	}
+	if meta.SVG {
+		meta.Format = "svg"
+		return data, meta, nil
+	}
+	if cfg, format, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+		meta.Width = cfg.Width
+		meta.Height = cfg.Height
+		meta.Format = format
+	}
+	return data, meta, nil
 }
