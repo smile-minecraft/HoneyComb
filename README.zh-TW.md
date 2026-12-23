@@ -81,9 +81,9 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 - 檔案（Files）：顯示專案檔案樹、Git 狀態標記與下方程式碼預覽。
 - 編輯器與差異（Editor / Diff）：唯讀程式碼檢視器與 Split / Unified Git 差異檢視，支援 MyGo 內建語言及 Blood（`.blood`）與另外 40 種程式語言與設定檔格式的高亮顯示（包含 Elixir、Erlang、Haskell、OCaml、F#、Clojure、Julia、PowerShell、LaTeX、Solidity、Nim、Crystal、Odin、Gleam、Elm、D、Fortran、Pascal、Ada、Assembly、GLSL/HLSL/WGSL/Metal、Prisma、Starlark、Just、Nushell、CUE、VHDL、Astro 等）。
-- 瀏覽（Browser）：在隔離的系統 WebView 中開啟 `http` 與 `https` 網頁，提供上一頁、下一頁、重新載入／停止、網址列、以系統瀏覽器開啟（`Open in system browser`）、清除資料（`Clear data`）與寬度切換（`Mobile`、`Tablet`、`Desktop`），同時保留專案內 Markdown／HTML 檔案的本機預覽。在沒有系統 WebView 的環境（例如無頭算繪，或 Windows 缺少 `WebView2`／Linux 缺少 `WebKitGTK`）會顯示提示卡片與系統瀏覽器開啟按鈕，並維持專案 Markdown／HTML 預覽功能。
+- 瀏覽（Browser）：在隔離的系統 WebView 中開啟 `http` 與 `https` 網頁，提供上一頁、下一頁、重新載入／停止、網址列、以系統瀏覽器開啟（`Open in system browser`）、清除資料（`Clear data`）與寬度切換（`Mobile` 為 390 px、`Tablet` 為 768 px、`Desktop` 為面板寬度；網頁比面板寬時會等比例縮小，比例顯示在網頁標題旁）。`Docs` 選單可開啟專案內 Markdown／HTML 檔案的本機預覽，並顯示專案內的 PNG、JPEG、GIF 與 WebP 圖片；遠端圖片只顯示名稱，不會下載。在沒有系統 WebView 的環境（例如無頭算繪，或 Windows 缺少 `WebView2`／Linux 缺少 `WebKitGTK`）會顯示提示卡片與系統瀏覽器開啟按鈕，並維持專案 Markdown／HTML 預覽功能。
 - 終端機（Terminal）：透過 `honeycombd` 在專案資料夾內開啟原生 PTY 終端機（Windows 使用 `ConPTY`），支援 `Restart` 重啟、xterm 相容 VT 繪製、256 色與真彩色輸出、中日韓寬字元與 emoji 雙格對齊、系統輸入法（IME）組字、捲動回看（`Shift+PageUp` / `Shift+PageDown` 或滑鼠捲動），並在指定字型未安裝時自動回退至系統等寬字型（示範模式 `-demo` 下不提供）。
-- Pull Request：透過本機 `git` 與 `gh` CLI 直接在視窗內建立、檢視、審查與合併 GitHub Pull Request（不經過 shell 執行）：勾選變更檔案、填寫 commit 訊息、分支名稱、基準分支、標題、說明與 Draft 狀態，依序 commit、push 並開立 PR（失敗時可從中斷步驟接續）；檢視 PR 說明、檢查狀態、討論串、變更檔案與 diff；送出 `Comment`、`Approve` 或 `Request changes`；並在確認所檢視的 head commit SHA 後，依儲存庫允許的合併方式（`Squash`、`Merge` 或 `Rebase`）完成合併。
+- Pull Request：透過本機 `git` 與 `gh` CLI 直接在視窗內建立、檢視、審查與合併 GitHub Pull Request（不經過 shell 執行）：勾選變更檔案、填寫 commit 訊息、分支名稱、基準分支、標題、說明與 Draft 狀態，依序 commit、push 並開立 PR（失敗時可從中斷步驟接續）；檢視 PR 說明、檢查狀態、討論串、變更檔案與 diff；送出 `Comment`、`Approve` 或 `Request changes`；並在確認合併方式與所檢視的 head commit SHA 後，依儲存庫允許的合併方式（`Squash`、`Merge` 或 `Rebase`）完成合併。回到面板或視窗時，若清單或開啟中的 PR 已超過 30 秒未更新，會在背景重新讀取。
 - 其他面板：關聯項目、裝置面板、側邊對話，以及受信任工作區插件（`plugin.toml`）宣告的介面。
 
 ### HiveWork 與 WorkBee
@@ -105,7 +105,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 - 系統通知與 Dock 數字：當代理完成回合、失敗或停下來等待你的回覆時，Studio 會發出系統通知並更新 Dock 未讀數字（你正在看該對話時不會重複通知）。點擊通知會直接開啟對應對話並標記為已讀。
 - 鍵盤與螢幕閱讀器操作：視窗外框、側邊欄、檔案樹、設定、通知中心與設定精靈的所有控制項皆具備標籤、角色與鍵盤焦點。蜂巢圖與看板畫布內部的個別項目目前除外，詳見[已知限制](#已知限制)。
-- 主題切換與匯入：內建三款主題（`midnight-plum-dark`、`daylight-honeycomb`、`honeycomb-contrast`），也支援匯入 VS Code 的 `*-color-theme.json`／`.jsonc` 檔案並即時熱切換。
+- 主題切換與匯入：內建四款主題（`midnight-plum-dark`、`daylight-honeycomb`、`honeycomb-contrast`、`paper-hive-light`），也支援匯入 VS Code 的 `*-color-theme.json`／`.jsonc` 檔案並即時熱切換。
 - 背景服務生命週期：結束 Studio 時會一併停止它啟動的 `honeycombd`（若仍有代理正在執行會先詢問確認）；如果是你手動啟動的 `honeycombd`，Studio 不會將它關閉。若 Studio 啟動的背景服務意外中斷，也會自動重新啟動。
 - 簽章更新：透過 macOS 打包發行的 Studio 會從 GitHub Releases 檢查更新，並在驗證簽章後才安裝；自動檢查與自動安裝皆可在設定中關閉。
 
