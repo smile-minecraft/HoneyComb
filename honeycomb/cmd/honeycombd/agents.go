@@ -138,6 +138,7 @@ func (s agentStore) Session(id string) (agentsession.Session, bool) {
 	return agentsession.Session{
 		ID: id, Title: record.Session.Title, ProjectRoot: s.d.projectRoot(record.Session.ProjectID),
 		Agent: record.Session.Agent, ResumeID: record.ResumeID, Options: record.Session.Options,
+		Account: record.Session.Account,
 	}, true
 }
 

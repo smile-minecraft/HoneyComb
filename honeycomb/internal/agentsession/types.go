@@ -79,6 +79,9 @@ type Session struct {
 	// ResumeID is the provider's own id of the conversation, empty until the
 	// provider opened one.
 	ResumeID string
+	// Account is the added account the session runs in, empty for the default
+	// account of the agent: the sign-in the person already has.
+	Account string
 	// Options are the values the user picked for the options of the agent, by
 	// option id. An option without one keeps the default of the agent.
 	Options map[string]string

@@ -1,0 +1,657 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+// testAccountConfigEnv is the variable the test agent takes as its settings
+// folder. A session says "env NAME" and gets the value its own process was
+// started with, which is how a test sees which folder reached which account.
+const testAccountConfigEnv = "HONEYCOMB_TEST_AGENT_ACCOUNT_DIR"
+
+// useTestAgentAccounts teaches a daemon that the test agent keeps two of its
+// sign-ins apart the way a real agent does: one settings folder per account,
+// named by a variable the agent itself reads.
+func useTestAgentAccounts(t *testing.T, d *Daemon) {
+	t.Helper()
+	caps, err := agenttest.Capabilities("tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.accounts.setIsolation("tester", agentAccountIsolation{
+		ConfigEnv:    testAccountConfigEnv,
+		LoginCommand: caps.Command,
+		LoginHint:    "Run /login in the terminal.",
+		Source:       "the test agent",
+	})
+}
+
+// declareTestAgentAs adds one more name for the test binary, so a test has two
+// agents that both run.
+func declareTestAgentAs(t *testing.T, d *Daemon, id string) {
+	t.Helper()
+	caps, err := agenttest.Capabilities(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.acp.matrix.Register(caps); err != nil {
+		t.Fatal(err)
+	}
+	d.accounts.setIsolation(id, agentAccountIsolation{
+		ConfigEnv:    testAccountConfigEnv,
+		LoginCommand: caps.Command,
+		LoginHint:    "Run /login in the terminal.",
+		Source:       "the test agent",
+	})
+}
+
+// addAccount adds one account and returns it.
+func (d *agentDaemon) addAccount(agent, name string) client.Account {
+	d.t.Helper()
+	var account client.Account
+	d.call(client.MethodAccountAdd, map[string]string{"agent": agent, "name": name}, &account)
+	return account
+}
+
+// accountSession opens a session with an agent and an account, either of which
+// may stay empty for the default.
+func (d *agentDaemon) accountSession(title, agent, account string) client.Session {
+	d.t.Helper()
+	params := map[string]string{"projectId": d.project.ID, "title": title}
+	if agent != "" {
+		params["agent"] = agent
+	}
+	if account != "" {
+		params["account"] = account
+	}
+	var session client.Session
+	d.call(client.MethodSessionCreate, params, &session)
+	return session
+}
+
+// accountFolder is where the daemon keeps the settings folder of one account.
+func (d *agentDaemon) accountFolder(id string) string {
+	return filepath.Join(d.dir, accountsDirName, id)
+}
+
+// transcript returns everything a conversation holds.
+func (d *agentDaemon) transcript(sessionID string) []client.SessionMessage {
+	d.t.Helper()
+	var messages []client.SessionMessage
+	d.call(client.MethodSessionMessages, map[string]string{"sessionId": sessionID}, &messages)
+	return messages
+}
+
+// lastAnswer returns the newest answer of the agent in a transcript.
+func (d *agentDaemon) lastAnswer(sessionID string) string {
+	d.t.Helper()
+	var messages []client.SessionMessage
+	d.call(client.MethodSessionMessages, map[string]string{"sessionId": sessionID}, &messages)
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == client.SessionRoleAgent {
+			return messages[i].Text
+		}
+	}
+	return ""
+}
+
+// restartAgentDaemon closes a daemon and starts a new one on the same data
+// directory, so a test proves what survives a restart.
+func restartAgentDaemon(t *testing.T, old *agentDaemon) *agentDaemon {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	defer cancel()
+	if err := old.daemon.Close(ctx); err != nil {
+		t.Fatalf("Close() of the first daemon error = %v", err)
+	}
+	if err := old.client.Close(); err != nil {
+		t.Fatalf("closing the first client: %v", err)
+	}
+	cfg := Config{DataDir: old.dir, SocketPath: filepath.Join(shortSocketDir(t), testSocketName), Version: "test"}
+	useTestAgent(t)(&cfg)
+	daemon, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := daemon.Start(testContext(t)); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := daemon.Close(ctx); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+	local, err := client.NewLocalClient(client.LocalConfig{SocketPath: daemon.SocketPath()})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = local.Close() })
+	next := &agentDaemon{
+		t:          t,
+		testDaemon: &testDaemon{daemon: daemon, socket: daemon.SocketPath(), dir: old.dir, client: local},
+		project:    old.project,
+		root:       old.root,
+	}
+	declareTestAgent(t, next.daemon)
+	useTestAgentAccounts(t, next.daemon)
+	return next
+}
+
+// TestTwoAccountsOfOneAgentRunAtTheSameTime is the point of the feature: one
+// agent, two sign-ins, two conversations, both working at once, each in the
+// settings folder of its own account.
+func TestTwoAccountsOfOneAgentRunAtTheSameTime(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	work := d.addAccount("tester", "Work")
+	home := d.addAccount("tester", "Home")
+	if work.ID == home.ID || !validAccountID(work.ID) || !validAccountID(home.ID) {
+		t.Fatalf("account ids = %q and %q", work.ID, home.ID)
+	}
+	first := d.accountSession("Roses", "", work.ID)
+	second := d.accountSession("Tulips", "", home.ID)
+	if first.Account != work.ID || second.Account != home.ID {
+		t.Fatalf("sessions = %+v and %+v", first, second)
+	}
+
+	// Both turns are in flight at the same time: the second send does not wait
+	// for the first conversation to rest.
+	d.send(first.ID, "env "+testAccountConfigEnv)
+	d.send(second.ID, "env "+testAccountConfigEnv)
+	d.rest(first.ID)
+	d.rest(second.ID)
+
+	if got, want := d.lastAnswer(first.ID), testAccountConfigEnv+"="+d.accountFolder(work.ID); got != want {
+		t.Errorf("first account = %q, want %q", got, want)
+	}
+	if got, want := d.lastAnswer(second.ID), testAccountConfigEnv+"="+d.accountFolder(home.ID); got != want {
+		t.Errorf("second account = %q, want %q", got, want)
+	}
+	// The folders of the accounts are their own, and neither turn leaked into the
+	// environment of the daemon.
+	if os.Getenv(testAccountConfigEnv) != "" {
+		t.Errorf("the daemon process took %s = %q", testAccountConfigEnv, os.Getenv(testAccountConfigEnv))
+	}
+	if info, err := os.Stat(d.accountFolder(work.ID)); err != nil || !info.IsDir() {
+		t.Fatalf("the settings folder of the account = %v, %v", info, err)
+	}
+	if goruntime.GOOS != "windows" {
+		// What an agent stores in a settings folder belongs to one person.
+		for _, folder := range []string{d.accountFolder(work.ID), filepath.Join(d.dir, accountsDirName)} {
+			info, err := os.Stat(folder)
+			if err != nil {
+				t.Fatalf("stat %s: %v", folder, err)
+			}
+			if mode := info.Mode().Perm(); mode != accountDirMode {
+				t.Errorf("%s mode = %o, want %o", folder, mode, accountDirMode)
+			}
+		}
+	}
+}
+
+// TestTheDefaultAccountAddsNoVariable pins the implicit account: it is the
+// sign-in this computer already has, so nothing is added to the process at all.
+func TestTheDefaultAccountAddsNoVariable(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	if d.addAccount("tester", "Work").ID == "" {
+		t.Fatal("adding an account returned no id")
+	}
+	session := d.accountSession("Roses", "tester", "")
+	if session.Account != "" {
+		t.Fatalf("session account = %q, want the default one", session.Account)
+	}
+	if got, want := d.reply(session.ID, "env "+testAccountConfigEnv), testAccountConfigEnv+"="; got != want {
+		t.Errorf("default account = %q, want %q", got, want)
+	}
+}
+
+// TestAnAccountSurvivesARestart keeps the account of a conversation over a new
+// daemon of the same data directory, and the next turn still runs in it.
+func TestAnAccountSurvivesARestart(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "", account.ID)
+	if got, want := d.reply(session.ID, "env "+testAccountConfigEnv), testAccountConfigEnv+"="+d.accountFolder(account.ID); got != want {
+		t.Fatalf("before the restart = %q, want %q", got, want)
+	}
+
+	next := restartAgentDaemon(t, d)
+	var sessions []client.Session
+	next.call(client.MethodSessionList, map[string]string{"projectId": next.project.ID}, &sessions)
+	found := false
+	for _, stored := range sessions {
+		if stored.ID != session.ID {
+			continue
+		}
+		found = true
+		if stored.Account != account.ID {
+			t.Fatalf("account after the restart = %q, want %q", stored.Account, account.ID)
+		}
+	}
+	if !found {
+		t.Fatalf("the conversation is gone after the restart: %+v", sessions)
+	}
+	if got, want := next.reply(session.ID, "env "+testAccountConfigEnv), testAccountConfigEnv+"="+next.accountFolder(account.ID); got != want {
+		t.Errorf("after the restart = %q, want %q", got, want)
+	}
+	var stored []client.Account
+	var listed client.AccountList
+	next.call(client.MethodAccountList, nil, &listed)
+	for _, group := range listed.Agents {
+		if group.ID == "tester" {
+			stored = group.Accounts
+		}
+	}
+	if len(stored) != 1 || stored[0].ID != account.ID || stored[0].Name != "Work" {
+		t.Errorf("accounts after the restart = %+v", stored)
+	}
+}
+
+// TestARemovedAccountStopsTheNextMessage proves the daemon never falls back to
+// the default account: the next message is refused, and it says which account the
+// conversation lost.
+func TestARemovedAccountStopsTheNextMessage(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "", account.ID)
+	d.reply(session.ID, "env "+testAccountConfigEnv)
+	before := d.transcript(session.ID)
+	var removed client.AccountRemoveResult
+	d.call(client.MethodAccountRemove, map[string]any{"id": account.ID, "confirm": true}, &removed)
+	if !removed.Removed || removed.FolderRemoved {
+		t.Fatalf("remove = %+v, want the account removed and the folder kept", removed)
+	}
+
+	err := d.try(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "env " + testAccountConfigEnv}, nil)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != codeRefused {
+		t.Fatalf("sending to a conversation of a removed account error = %v, want refused", err)
+	}
+	if !strings.Contains(rpcErr.Message, account.ID) {
+		t.Errorf("error = %q, want the account %s named", rpcErr.Message, account.ID)
+	}
+	if got := d.transcript(session.ID); len(got) != len(before) {
+		t.Errorf("the message was stored anyway: %+v", got)
+	}
+	// The conversation keeps the account it was opened with; it did not slide to
+	// the default one.
+	var sessions []client.Session
+	d.call(client.MethodSessionList, map[string]string{"projectId": d.project.ID}, &sessions)
+	for _, stored := range sessions {
+		if stored.ID == session.ID && stored.Account != account.ID {
+			t.Errorf("session account = %q, want %q", stored.Account, account.ID)
+		}
+	}
+}
+
+// TestAChatWhoseFolderIsGoneFails names the other way an account can be lost: the
+// settings folder itself disappears, and the message is refused before it is
+// stored.
+func TestAChatWhoseFolderIsGoneFails(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "", account.ID)
+	d.reply(session.ID, "env "+testAccountConfigEnv)
+	if err := os.RemoveAll(d.accountFolder(account.ID)); err != nil {
+		t.Fatal(err)
+	}
+	err := d.try(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "env " + testAccountConfigEnv}, nil)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != codeRefused {
+		t.Fatalf("sending to a conversation whose folder is gone error = %v, want refused", err)
+	}
+	if !strings.Contains(rpcErr.Message, "Work") {
+		t.Errorf("error = %q, want the account named", rpcErr.Message)
+	}
+	// The folder of a settings directory never reaches a reader of this answer.
+	if strings.Contains(rpcErr.Message, d.accountFolder(account.ID)) {
+		t.Errorf("error = %q, want no folder path", rpcErr.Message)
+	}
+}
+
+// TestTheLaunchOfAnAccountNamesItsFolder pins what an account adds to the
+// process of its agent, and that a folder which went away is refused there too.
+func TestTheLaunchOfAnAccountNamesItsFolder(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "", account.ID)
+	launch, err := d.daemon.launchFor(context.Background(), agentsession.Session{
+		ID: session.ID, Agent: "tester", Account: account.ID, ProjectRoot: d.root,
+	})
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+	if launch.WorkingDir != d.root {
+		t.Errorf("working directory = %q, want %q", launch.WorkingDir, d.root)
+	}
+	if got := launch.Env[testAccountConfigEnv]; got != d.accountFolder(account.ID) {
+		t.Errorf("%s = %q, want %q", testAccountConfigEnv, got, d.accountFolder(account.ID))
+	}
+	plain, err := d.daemon.launchFor(context.Background(), agentsession.Session{
+		ID: session.ID, Agent: "tester", ProjectRoot: d.root,
+	})
+	if err != nil {
+		t.Fatalf("launchFor() without an account error = %v", err)
+	}
+	if len(plain.Env) != 0 {
+		t.Errorf("the default account added %+v", plain.Env)
+	}
+
+	// A folder that went away is refused at the launch, which is how a conversation
+	// of a shell restarted later still reports the account it lost.
+	if err := os.RemoveAll(d.accountFolder(account.ID)); err != nil {
+		t.Fatal(err)
+	}
+	err = d.try(client.MethodAgentOptions, map[string]any{
+		"agent": "tester", "projectId": d.project.ID, "account": account.ID,
+	}, nil)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("agent.options through a folder that is gone error = %v", err)
+	}
+	if !strings.Contains(rpcErr.Message, "Work") || strings.Contains(rpcErr.Message, d.accountFolder(account.ID)) {
+		t.Errorf("error = %q, want the account named and no folder path", rpcErr.Message)
+	}
+}
+
+// TestAnAccountOfAnotherAgentIsRefused keeps a conversation on the agent its
+// account belongs to, and refuses one that does not.
+func TestAnAccountOfAnotherAgentIsRefused(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	declareTestAgentAs(t, d.daemon, "tester-two")
+	other := d.addAccount("tester-two", "Other")
+	err := d.try(client.MethodSessionCreate, map[string]string{
+		"projectId": d.project.ID, "title": "Roses", "agent": "tester", "account": other.ID,
+	}, nil)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("session with a foreign account error = %v, want invalid params", err)
+	}
+	if err := d.try(client.MethodSessionCreate, map[string]string{
+		"projectId": d.project.ID, "title": "Roses", "agent": "tester", "account": "acc-nothere",
+	}, nil); err == nil {
+		t.Fatal("a session took an account that does not exist")
+	}
+	// The account of another agent works with its own agent.
+	session := d.accountSession("Roses", "tester-two", other.ID)
+	if got, want := d.reply(session.ID, "env "+testAccountConfigEnv), testAccountConfigEnv+"="+d.accountFolder(other.ID); got != want {
+		t.Errorf("second agent = %q, want %q", got, want)
+	}
+}
+
+// TestTheOptionsOfOneAccountAreNotThoseOfAnother pins the memory of the options:
+// two sign-ins of one agent reach different models, so an answer is good for one
+// account only.
+func TestTheOptionsOfOneAccountAreNotThoseOfAnother(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	work := d.addAccount("tester", "Work")
+	home := d.addAccount("tester", "Home")
+	ask := map[string]any{"agent": "tester", "projectId": d.project.ID}
+	var options []client.AgentOption
+	ask["account"] = work.ID
+	d.call(client.MethodAgentOptions, ask, &options)
+	ask["account"] = home.ID
+	d.call(client.MethodAgentOptions, ask, &options)
+
+	stored := agentsession.Session{Agent: "tester", ProjectRoot: d.root, Account: work.ID}
+	if agentOptionsKey(stored) == agentOptionsKey(agentsession.Session{Agent: "tester", ProjectRoot: d.root, Account: home.ID}) {
+		t.Error("two accounts share one memory of the options")
+	}
+	if agentOptionsKey(stored) == agentOptionsKey(agentsession.Session{Agent: "tester", ProjectRoot: d.root}) {
+		t.Error("an account shares the memory of the default account")
+	}
+	if err := d.try(client.MethodAgentOptions, map[string]any{
+		"agent": "tester", "projectId": d.project.ID, "account": "acc-nothere",
+	}, nil); err == nil {
+		t.Error("agent.options asked through an account that does not exist")
+	}
+}
+
+// TestRemovingAnAccountAsksFirstAndKeepsTheFolder is the protection of a remove:
+// a conversation that still uses the account is reported, nothing is removed
+// before the confirmation, and the settings folder stays unless it is asked for.
+func TestRemovingAnAccountAsksFirstAndKeepsTheFolder(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := d.accountSession("Roses", "", account.ID)
+	d.reply(session.ID, "env "+testAccountConfigEnv)
+
+	var asked client.AccountRemoveResult
+	d.call(client.MethodAccountRemove, map[string]any{"id": account.ID}, &asked)
+	if asked.Removed {
+		t.Fatalf("remove without a confirmation = %+v", asked)
+	}
+	if len(asked.Sessions) != 1 || asked.Sessions[0].ID != session.ID {
+		t.Fatalf("sessions in use = %+v", asked.Sessions)
+	}
+	if asked.Folder != d.accountFolder(account.ID) {
+		t.Errorf("folder = %q, want %q", asked.Folder, d.accountFolder(account.ID))
+	}
+	if _, err := os.Stat(d.accountFolder(account.ID)); err != nil {
+		t.Fatalf("the folder went with an unconfirmed remove: %v", err)
+	}
+
+	var kept client.AccountRemoveResult
+	d.call(client.MethodAccountRemove, map[string]any{"id": account.ID, "confirm": true}, &kept)
+	if !kept.Removed || kept.FolderRemoved {
+		t.Fatalf("confirmed remove = %+v, want the folder kept", kept)
+	}
+	if _, err := os.Stat(d.accountFolder(account.ID)); err != nil {
+		t.Fatalf("the folder went without being asked for: %v", err)
+	}
+
+	// The folder goes only when the caller asks for it.
+	second := d.addAccount("tester", "Home")
+	var gone client.AccountRemoveResult
+	d.call(client.MethodAccountRemove, map[string]any{"id": second.ID, "confirm": true, "deleteFolder": true}, &gone)
+	if !gone.Removed || !gone.FolderRemoved {
+		t.Fatalf("remove with the folder = %+v", gone)
+	}
+	if _, err := os.Stat(d.accountFolder(second.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder is still there: %v", err)
+	}
+}
+
+// TestRemovingAnAccountNeverFollowsALink refuses a settings folder that was
+// replaced by a link, so a remove can not delete what the link points at.
+func TestRemovingAnAccountNeverFollowsALink(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		// A link needs a privilege Windows runners do not grant.
+		return
+	}
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	precious := filepath.Join(t.TempDir(), "precious")
+	if err := os.MkdirAll(precious, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(d.accountFolder(account.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(precious, d.accountFolder(account.ID)); err != nil {
+		t.Fatal(err)
+	}
+	err := d.try(client.MethodAccountRemove, map[string]any{"id": account.ID, "confirm": true, "deleteFolder": true}, nil)
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("remove of a linked folder error = %v, want invalid params", err)
+	}
+	if info, err := os.Stat(precious); err != nil || !info.IsDir() {
+		t.Fatalf("what the link pointed at = %v, %v", info, err)
+	}
+	// The account is still there, because the remove did not finish.
+	var listed client.AccountList
+	d.call(client.MethodAccountList, nil, &listed)
+	for _, group := range listed.Agents {
+		for _, kept := range group.Accounts {
+			if kept.ID == account.ID {
+				return
+			}
+		}
+	}
+	t.Error("the account was removed although its folder was refused")
+}
+
+// TestTheAccountIdCarriesNoUserInput pins that the daemon mints the identifier:
+// a name that looks like a path never becomes one.
+func TestTheAccountIdCarriesNoUserInput(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "../../escape")
+	if !validAccountID(account.ID) {
+		t.Fatalf("account id = %q", account.ID)
+	}
+	if got := d.accountFolder(account.ID); filepath.Dir(got) != filepath.Join(d.dir, accountsDirName) {
+		t.Fatalf("folder = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(d.dir, "escape")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a name became a folder: %v", err)
+	}
+	if err := d.try(client.MethodAccountAdd, map[string]string{"agent": "tester"}, nil); err == nil {
+		t.Error("an account was added without a name")
+	}
+}
+
+// TestAccountListSaysWhichAgentsKeepSignInsApart pins the verified table and the
+// agents that were checked and refused.
+func TestAccountListSaysWhichAgentsKeepSignInsApart(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	// An agent the catalog does not carry is listed as soon as it holds an account,
+	// so the user can still see and remove one.
+	work := d.addAccount("tester", "Work")
+	var listed client.AccountList
+	d.call(client.MethodAccountList, nil, &listed)
+	supported := map[string]string{}
+	refused := map[string]string{}
+	for _, group := range listed.Agents {
+		if group.Supported {
+			supported[group.ID] = group.ConfigEnv
+			if group.DefaultAccount.ID != "" || group.DefaultAccount.Agent != group.ID {
+				t.Errorf("%s default account = %+v", group.ID, group.DefaultAccount)
+			}
+			if group.LoginHint == "" {
+				t.Errorf("%s says nothing about its sign-in", group.ID)
+			}
+			continue
+		}
+		refused[group.ID] = group.Reason
+		if group.Accounts == nil {
+			t.Errorf("%s lists nil accounts", group.ID)
+		}
+	}
+	for agent, variable := range map[string]string{
+		"claude": "CLAUDE_CONFIG_DIR",
+		"codex":  "CODEX_HOME",
+		"pi":     "PI_CODING_AGENT_DIR",
+		"tester": testAccountConfigEnv,
+	} {
+		if supported[agent] != variable {
+			t.Errorf("%s takes %q, want %q", agent, supported[agent], variable)
+		}
+	}
+	if reason := refused["opencode"]; !strings.Contains(reason, "XDG") {
+		t.Errorf("OpenCode reason = %q", reason)
+	}
+	for _, group := range listed.Agents {
+		if group.ID == "tester" && (len(group.Accounts) != 1 || group.Accounts[0].ID != work.ID) {
+			t.Errorf("the test agent lists %+v", group.Accounts)
+		}
+	}
+	if err := d.try(client.MethodAccountAdd, map[string]string{"agent": "opencode", "name": "Work"}, nil); err == nil {
+		t.Error("an account was added for an agent that keeps no second sign-in")
+	}
+}
+
+// TestTheSignInOfAnAccountIsTheAgentOfThatAccount pins the login path: the daemon
+// decides the command, the folder and the environment, and a caller hands in none
+// of them.
+func TestTheSignInOfAnAccountIsTheAgentOfThatAccount(t *testing.T) {
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	caps, err := agenttest.Capabilities("tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := d.addAccount("tester", "Work")
+	var login client.AccountLogin
+	d.call(client.MethodAccountLogin, map[string]string{"accountId": account.ID}, &login)
+	if login.Command != caps.Command || login.Folder != d.accountFolder(account.ID) || login.Hint == "" ||
+		login.AccountName != "Work" || login.Agent != "tester" {
+		t.Fatalf("login = %+v", login)
+	}
+
+	start := client.PTYStart{AccountID: account.ID, Env: map[string]string{"TERM_PROGRAM": "shell"}}
+	if err := d.daemon.accountPTYStart(&start); err != nil {
+		t.Fatalf("accountPTYStart() error = %v", err)
+	}
+	if start.Command != caps.Command || start.Dir != d.accountFolder(account.ID) {
+		t.Fatalf("terminal = %+v", start)
+	}
+	if got := start.Env[testAccountConfigEnv]; got != d.accountFolder(account.ID) {
+		t.Errorf("%s = %q, want %q", testAccountConfigEnv, got, d.accountFolder(account.ID))
+	}
+	if start.Env["TERM_PROGRAM"] != "shell" {
+		t.Errorf("the caller's own variable was dropped: %+v", start.Env)
+	}
+
+	// The variable of the account and the ones that say what runs belong to the
+	// daemon, so a caller can not hand them in.
+	for _, key := range []string{testAccountConfigEnv, strings.ToLower(testAccountConfigEnv), "PATH", "path", "HOME"} {
+		refused := client.PTYStart{AccountID: account.ID, Env: map[string]string{key: "/tmp/elsewhere"}}
+		if err := d.daemon.accountPTYStart(&refused); err == nil {
+			t.Errorf("a sign-in took %q from the caller", key)
+		}
+	}
+	if err := d.daemon.accountPTYStart(&client.PTYStart{AccountID: "acc-nothere"}); err == nil {
+		t.Error("a sign-in started for an account that does not exist")
+	}
+	if err := d.daemon.accountPTYStart(&client.PTYStart{Command: "sh"}); err != nil {
+		t.Errorf("a plain terminal was changed: %v", err)
+	}
+}
+
+// TestAnAccountNeverKeepsAProtectedVariable checks the guard in the launch: no
+// account may point an agent at a variable that says what runs or where the home
+// of the person is.
+func TestAnAccountNeverKeepsAProtectedVariable(t *testing.T) {
+	for _, key := range protectedEnvKeys {
+		if !isProtectedEnvKey(strings.ToLower(key)) {
+			t.Errorf("%q is not protected in any case", key)
+		}
+	}
+	d := startAgentDaemon(t)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	d.daemon.accounts.setIsolation("tester", agentAccountIsolation{ConfigEnv: "PATH", LoginCommand: "sh"})
+	launch, err := d.daemon.launchFor(context.Background(), agentsession.Session{
+		ID: "session-1", Agent: "tester", Account: account.ID, ProjectRoot: d.root,
+	})
+	if err == nil {
+		t.Fatalf("the launch took a protected variable: %+v", launch)
+	}
+	if !strings.Contains(err.Error(), "PATH") {
+		t.Errorf("error = %q, want the variable named", err)
+	}
+}

@@ -189,7 +189,7 @@ func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
 	}
 	stamp := s.now().UTC()
 	session := client.Session{
-		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Options: in.Options,
+		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Account: in.Account, Options: in.Options,
 		CreatedAt: stamp, UpdatedAt: stamp,
 	}
 	s.state.Sessions = append(s.state.Sessions, sessionRecord{Session: session, Messages: []client.SessionMessage{}})

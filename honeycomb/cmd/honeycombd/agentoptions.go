@@ -31,10 +31,12 @@ type rememberedOptions struct {
 	at      time.Time
 }
 
-// agentOptionsKey names one question: which agent, where, with what picked.
+// agentOptionsKey names one question: which agent, which account of it, where,
+// with what picked. The account belongs in the key because two sign-ins of one
+// agent reach different models and different limits.
 func agentOptionsKey(stored agentsession.Session) string {
 	// The encoder sorts the keys of a map.
-	raw, _ := json.Marshal([]any{stored.Agent, stored.ProjectRoot, stored.Options})
+	raw, _ := json.Marshal([]any{stored.Agent, stored.Account, stored.ProjectRoot, stored.Options})
 	return string(raw)
 }
 
@@ -96,6 +98,10 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	if err := d.checkSessionAgent(p.Agent); err != nil {
 		return nil, err
 	}
+	p.Account = strings.TrimSpace(p.Account)
+	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
+		return nil, err
+	}
 	root := d.projectRoot(strings.TrimSpace(p.ProjectID))
 	if root == "" {
 		return nil, notFound("project %q is not found", p.ProjectID)
@@ -104,7 +110,7 @@ func (d *Daemon) handleAgentOptions(ctx context.Context, params json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	question := agentsession.Session{Agent: p.Agent, ProjectRoot: root, Options: picked}
+	question := agentsession.Session{Agent: p.Agent, Account: p.Account, ProjectRoot: root, Options: picked}
 	key := agentOptionsKey(question)
 	if !p.Fresh {
 		if known, ok := d.agentOptions.get(key, d.cfg.Now()); ok {
@@ -174,11 +180,17 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 	return record.Session, nil
 }
 
-// launchFor says where and how the agent of a session runs.
+// launchFor says where and how the agent of a session runs. The account of the
+// session adds the variable that points the agent at its own settings folder;
+// it stays with this launch, so two accounts run at the same time without
+// seeing each other.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
 	launch := agentsession.Launch{WorkingDir: stored.ProjectRoot}
 	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {
 		launch.Env = maps.Clone(spec.Env)
+	}
+	if err := d.applyAccountEnv(&launch, stored); err != nil {
+		return agentsession.Launch{}, err
 	}
 	return launch, nil
 }

@@ -90,7 +90,9 @@ func (d *Daemon) registerStudioMethods() error {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
-	return nil
+	// The accounts of the coding agents stay on the trusted socket: the settings
+	// folder of an account is nobody else's business.
+	return d.registerAccountMethods()
 }
 
 // publish appends one Studio event to the gateway log.
@@ -369,6 +371,10 @@ func (d *Daemon) handleSessionCreate(_ context.Context, params json.RawMessage) 
 	if err := d.checkSessionAgent(p.Agent); err != nil {
 		return nil, err
 	}
+	p.Account = strings.TrimSpace(p.Account)
+	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
+		return nil, err
+	}
 	picked, err := pickedOptions(p.Options)
 	if err != nil {
 		return nil, err
@@ -464,6 +470,9 @@ func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage
 func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionSend
 	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.checkAccountOfSession(strings.TrimSpace(p.SessionID)); err != nil {
 		return nil, err
 	}
 	message, err := d.sessions.Send(p)
@@ -728,6 +737,9 @@ type ptyStartResult struct {
 func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any, error) {
 	var p client.PTYStart
 	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.accountPTYStart(&p); err != nil {
 		return nil, err
 	}
 	command := strings.TrimSpace(p.Command)

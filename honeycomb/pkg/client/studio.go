@@ -67,6 +67,18 @@ const (
 	MethodPTYStart = "pty.start"
 	// MethodPTYClose closes a pseudo-terminal.
 	MethodPTYClose = "pty.close"
+	// MethodAccountList returns the coding agents with the accounts added to
+	// them.
+	MethodAccountList = "account.list"
+	// MethodAccountAdd adds an account: a name for a settings folder of an agent.
+	MethodAccountAdd = "account.add"
+	// MethodAccountRename renames one added account.
+	MethodAccountRename = "account.rename"
+	// MethodAccountRemove removes one added account, or reports the
+	// conversations that still use it.
+	MethodAccountRemove = "account.remove"
+	// MethodAccountLogin returns the sign-in command of one account.
+	MethodAccountLogin = "account.login"
 	// MethodACPList returns every ACP agent the daemon can drive.
 	MethodACPList = "acp.list"
 	// MethodACPRegistrySearch searches the ACP agent registry.
@@ -120,6 +132,9 @@ type Session struct {
 	Running   bool   `json:"running"`
 	// Agent is the coding agent of the session, empty until its first turn.
 	Agent string `json:"agent,omitempty"`
+	// Account is the added account the session runs in. Empty is the default
+	// account: the sign-in this computer already has.
+	Account string `json:"account,omitempty"`
 	// Options are the values the user picked for the options of the agent, by
 	// option id.
 	Options      map[string]string `json:"options,omitempty"`
@@ -137,6 +152,9 @@ type SessionCreate struct {
 	Running   bool   `json:"running,omitempty"`
 	// Agent is the coding agent the session uses. Empty selects the default.
 	Agent string `json:"agent,omitempty"`
+	// Account is the added account of that agent the session runs in. Empty
+	// selects the default account. The account is fixed once the session exists.
+	Account string `json:"account,omitempty"`
 	// Options are values for the options agent.options lists, by option id.
 	Options map[string]string `json:"options,omitempty"`
 }
@@ -181,6 +199,9 @@ type AgentOptionsParams struct {
 	Agent     string            `json:"agent"`
 	ProjectID string            `json:"projectId"`
 	Options   map[string]string `json:"options,omitempty"`
+	// Account is the added account of the agent to ask through. Empty asks about
+	// the default account. Two accounts of one agent may offer different models.
+	Account string `json:"account,omitempty"`
 	// Fresh asks the agent again instead of answering from memory.
 	Fresh bool `json:"fresh,omitempty"`
 }
@@ -282,6 +303,10 @@ type PTYStart struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Cols    uint16            `json:"cols,omitempty"`
 	Rows    uint16            `json:"rows,omitempty"`
+	// AccountID asks for the sign-in of an added account instead of a command:
+	// the command, the folder and the environment then come from the daemon, and
+	// Env may not name a variable of that account.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // PTYSession is the answer of pty.start.
@@ -290,6 +315,115 @@ type PTYSession struct {
 	Path string `json:"path"`
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+}
+
+// Account is one added account of a coding agent: a name for a settings folder
+// of that agent. HoneyComb keeps the folder, the agent keeps everything inside
+// it; no credential of an account ever passes through HoneyComb.
+type Account struct {
+	// ID is a random identifier the daemon minted. It is never user input and it
+	// names the settings folder of the account.
+	ID string `json:"id"`
+	// Agent is the provider id of the coding agent the account belongs to.
+	Agent string `json:"agent"`
+	// Name is what the user calls the account.
+	Name string `json:"name"`
+	// CreatedAt is when the account was added.
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AccountAgent is one coding agent of account.list: whether it keeps two
+// sign-ins apart, and the accounts that were added for it.
+type AccountAgent struct {
+	// ID is the provider id of the agent.
+	ID string `json:"id"`
+	// DisplayName is the human readable name of the agent.
+	DisplayName string `json:"displayName"`
+	// Supported reports that the agent documents a variable pointing it at its
+	// settings folder, which is what keeps two accounts apart.
+	Supported bool `json:"supported"`
+	// ConfigEnv is that variable. Empty when the agent offers no accounts.
+	ConfigEnv string `json:"configEnv,omitempty"`
+	// LoginHint says what the person does inside the sign-in terminal.
+	LoginHint string `json:"loginHint,omitempty"`
+	// Docs is where the agent documents that variable, so a shell can show where
+	// the promise comes from.
+	Docs string `json:"docs,omitempty"`
+	// Reason says why an agent offers no accounts.
+	Reason string `json:"reason,omitempty"`
+	// DefaultAccount is the sign-in this computer already has. Its id is empty,
+	// it adds no variable at all, and it can not be renamed or removed.
+	DefaultAccount Account `json:"defaultAccount"`
+	// Accounts are the accounts the user added for this agent.
+	Accounts []Account `json:"accounts"`
+}
+
+// AccountList is the answer of account.list: one entry per coding agent.
+type AccountList struct {
+	Agents []AccountAgent `json:"agents"`
+}
+
+// AccountAdd is the payload of account.add.
+type AccountAdd struct {
+	// Agent is the provider id the account belongs to.
+	Agent string `json:"agent"`
+	// Name is what the user calls the account.
+	Name string `json:"name"`
+}
+
+// AccountRename is the payload of account.rename.
+type AccountRename struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AccountRemove is the payload of account.remove. A first call without Confirm
+// only reports the conversations that still use the account; a second one with
+// Confirm removes it, and DeleteFolder also removes its settings folder.
+type AccountRemove struct {
+	ID           string `json:"id"`
+	Confirm      bool   `json:"confirm,omitempty"`
+	DeleteFolder bool   `json:"deleteFolder,omitempty"`
+}
+
+// AccountSession is one conversation that still names an account.
+type AccountSession struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Running bool   `json:"running,omitempty"`
+}
+
+// AccountRemoveResult is the answer of account.remove.
+type AccountRemoveResult struct {
+	// Removed reports that the account is gone. A call without Confirm removes
+	// nothing while conversations still use it, and says which ones.
+	Removed bool   `json:"removed"`
+	ID      string `json:"id"`
+	// Sessions are the conversations that still name the account.
+	Sessions []AccountSession `json:"sessions,omitempty"`
+	// Folder is the settings folder of the account. It stays on disk unless the
+	// caller asked for DeleteFolder.
+	Folder string `json:"folder"`
+	// FolderRemoved reports that the folder was deleted with the account.
+	FolderRemoved bool `json:"folderRemoved,omitempty"`
+}
+
+// AccountLogin is the answer of account.login: the sign-in of one account, as
+// the daemon starts it. A shell shows Command, Args and Hint and then asks
+// pty.start for a terminal with AccountID, so the environment of the sign-in
+// stays with the daemon.
+type AccountLogin struct {
+	AccountID   string `json:"accountId"`
+	AccountName string `json:"accountName"`
+	Agent       string `json:"agent"`
+	// Command is the executable of the agent that signs in.
+	Command string `json:"command"`
+	// Args are its arguments.
+	Args []string `json:"args,omitempty"`
+	// Folder is the settings folder the daemon points the agent at.
+	Folder string `json:"folder"`
+	// Hint tells the person what to do inside the program.
+	Hint string `json:"hint"`
 }
 
 // ACP agent sources reported by ACPAgentInfo.Source.
@@ -755,6 +889,57 @@ func (b *rpcBase) PluginContributionList(ctx context.Context) ([]PluginContribut
 func (b *rpcBase) StartPTY(ctx context.Context, start PTYStart) (PTYSession, error) {
 	var out PTYSession
 	return out, b.callInto(ctx, MethodPTYStart, start, &out)
+}
+
+// Accounts returns the coding agents with the accounts added to them, and
+// whether an agent can keep two of its sign-ins apart at all.
+func (b *rpcBase) Accounts(ctx context.Context) (AccountList, error) {
+	var out AccountList
+	return out, b.callInto(ctx, MethodAccountList, nil, &out)
+}
+
+// AddAccount adds one account for a coding agent.
+func (b *rpcBase) AddAccount(ctx context.Context, add AccountAdd) (Account, error) {
+	if strings.TrimSpace(add.Agent) == "" {
+		return Account{}, fmt.Errorf("%w: agent id is required", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(add.Name) == "" {
+		return Account{}, fmt.Errorf("%w: account name is required", ErrInvalidConfig)
+	}
+	var out Account
+	return out, b.callInto(ctx, MethodAccountAdd, add, &out)
+}
+
+// RenameAccount renames one added account.
+func (b *rpcBase) RenameAccount(ctx context.Context, rename AccountRename) (Account, error) {
+	if strings.TrimSpace(rename.ID) == "" {
+		return Account{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	if strings.TrimSpace(rename.Name) == "" {
+		return Account{}, fmt.Errorf("%w: account name is required", ErrInvalidConfig)
+	}
+	var out Account
+	return out, b.callInto(ctx, MethodAccountRename, rename, &out)
+}
+
+// RemoveAccount removes one added account. The first call answers the
+// conversations that still use it; a call with Confirm removes the account, and
+// DeleteFolder also removes its settings folder.
+func (b *rpcBase) RemoveAccount(ctx context.Context, remove AccountRemove) (AccountRemoveResult, error) {
+	if strings.TrimSpace(remove.ID) == "" {
+		return AccountRemoveResult{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	var out AccountRemoveResult
+	return out, b.callInto(ctx, MethodAccountRemove, remove, &out)
+}
+
+// AccountLogin returns the sign-in command of one account.
+func (b *rpcBase) AccountLogin(ctx context.Context, accountID string) (AccountLogin, error) {
+	if strings.TrimSpace(accountID) == "" {
+		return AccountLogin{}, fmt.Errorf("%w: account id is required", ErrInvalidConfig)
+	}
+	var out AccountLogin
+	return out, b.callInto(ctx, MethodAccountLogin, map[string]string{"accountId": accountID}, &out)
 }
 
 // callInto sends one call and decodes its result into out.
