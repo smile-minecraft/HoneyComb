@@ -135,6 +135,10 @@ type RunSpec struct {
 	// TCP/UDP, bind/connect unix sockets in writable directories and allocate
 	// PTYs. It is off by default; Linux and Windows reject it.
 	LocalIPC bool
+	// Careful makes a worker name what can go wrong before it changes files,
+	// prove the tests it names, and pass an independent review before it
+	// publishes. It is off by default and changes nothing about a reviewer.
+	Careful bool
 	// Budget bounds the run.
 	Budget BudgetSpec
 	// MCPServers lists the MCP servers the bee may call.
