@@ -74,28 +74,18 @@ func TestPlanTagsAndControlsRender(t *testing.T) {
 		{ID: "openai-key", Name: "OpenAI key", Kind: "openai", AuthType: daemonlink.AuthTypeAPIKey, AuthPolicy: daemonlink.AuthPolicyDirectKey},
 	})
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Subscriptions settings page")
+	press(t, tt, "Open the Models & Keys settings page")
 	texts := tt.Texts()
-	for _, want := range []string{"Coding Plan", "OAuth + ACP", "ACP Only", "ZDR on", "OpenKodo speaks openai-responses (recommended), openai and anthropic"} {
-		// The legend and the OpenKodo hint sit on the subscription page; the
-		// protocol pills are drawn once an OpenKodo plan exists.
+	for _, want := range []string{"Coding Plan", "OAuth + ACP", "ACP Only", "ZDR on", "API Key"} {
 		if !containsRenderedText(texts, want) {
-			t.Errorf("the Subscriptions page is missing %q: %q", want, texts)
+			t.Errorf("the Models & Keys page is missing %q: %q", want, texts)
 		}
-	}
-	if !containsRenderedText(texts, "API Key") {
-		t.Errorf("the Subscriptions page legend is missing the API Key tag: %q", texts)
 	}
 	if !containsRenderedText(texts, "openai-responses") || !containsRenderedText(texts, "anthropic") {
 		t.Errorf("the OpenKodo protocol switch is missing: %q", texts)
 	}
-
-	press(t, tt, "Open the API Keys settings page")
-	if !containsRenderedText(tt.Texts(), "API Key") || !containsRenderedText(tt.Texts(), "ACP Only") {
-		t.Errorf("the API Keys page legend is missing: %q", tt.Texts())
-	}
-	if !containsRenderedText(tt.Texts(), "SAVE AN API KEY") && !hasUpperText(tt.Texts(), "SAVE AN API KEY") {
-		t.Errorf("the API Keys page is missing its heading: %q", tt.Texts())
+	if !hasUpperText(texts, "API KEYS") {
+		t.Errorf("the Models & Keys page is missing the API Keys heading: %q", texts)
 	}
 }
 
@@ -126,7 +116,7 @@ func TestBackgroundShowsMagpieAndCCSwitch(t *testing.T) {
 		},
 	})
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Background & Plugins settings page")
+	press(t, tt, "Open the Integrations settings page")
 	texts := tt.Texts()
 	for _, want := range []string{
 		"MAGPIE GATEWAY", "CC SWITCH", "Online", "magpie 0.9.1", "Route groups", "Cached quotas",

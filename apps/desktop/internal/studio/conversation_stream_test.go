@@ -343,9 +343,6 @@ func TestInlineCardPatchKeepsTheFormDraft(t *testing.T) {
 	if !tt.HasText("Ready") {
 		t.Error("the patched badge never reached the widget tree")
 	}
-	if !tt.HasText("Rev 2") {
-		t.Error("the card did not show its new revision")
-	}
 	if tt.HasText("Draft") {
 		t.Error("the pre-patch badge content is still painted")
 	}

@@ -154,6 +154,7 @@ func TestThemeSwitchRepaintsTheWindow(t *testing.T) {
 	if !model.Shell().SettingsOpen() {
 		t.Fatal("settings did not open")
 	}
+	click(t, tt, "Open the Appearance settings page")
 	click(t, tt, "Theme Daylight Honeycomb")
 	if got := model.Palette().ThemeID; got != theme.PresetDaylightHoneycombID {
 		t.Fatalf("palette theme = %q, want daylight", got)

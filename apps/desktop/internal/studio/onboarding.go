@@ -92,15 +92,20 @@ func (m *Model) wizardAgentsStep() {
 		return
 	}
 	ui.Column().Label("Agents").Children(func() {
+		usedPrimary := false
 		for i, agent := range m.setupAgents() {
 			if i > 0 {
 				ui.Box().Style(s.Height(1), s.Background(m.tok("borderHairline")))
 			}
-			m.agentRow(agent)
+			allowPrimary := !usedPrimary && m.agentStage(agent) == agentNeedsConnector
+			if allowPrimary {
+				usedPrimary = true
+			}
+			m.agentRow(agent, allowPrimary)
 		}
 	})
 	m.settingsNotice()
-	m.settingsHint("HoneyComb works with more agents, and with any other that speaks the Agent Client Protocol. You find them in Settings, under Agents.")
+	m.settingsHint("More agents and custom agents are available in Settings under Agents.")
 }
 
 // wizardProjectStep opens a folder, or goes on with a project that is there.
@@ -162,7 +167,7 @@ func (m *Model) serviceRow(prefix string) {
 		}
 	})
 	if m.DaemonBinary() == "" && m.Mode() != ModeLive {
-		m.settingsHint("honeycombd was not found next to HoneyComb Studio, in HONEYCOMBD_BIN or on the PATH. Install HoneyComb again, or set the variable.")
+		m.settingsHint("The background service binary was not found next to HoneyComb Studio, in HONEYCOMBD_BIN or on the PATH. Reinstall HoneyComb or set the variable.")
 	}
 }
 

@@ -100,14 +100,12 @@ func (m *Model) dispatchSetting() {
 		m.settingsHint("This setting shows here once the background service runs.")
 		return
 	case state.unsupported:
-		m.settingsHint("In this background service agents cannot hand work to each other yet. Update honeycombd to use it.")
+		m.settingsHint("In this background service agents cannot hand work to each other yet. Update the background service to use it.")
 		return
 	}
-	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text("Let agents hand work to other agents").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-			m.settingsHint("An agent can open a new session and give part of its work to another agent. That session shows below the one it came from, and counts toward the usage limits of the agent that does the work.")
-		})
+	const dispatchTooltip = "An agent can open a new session and hand part of its work to another agent, which counts toward that agent's usage limits. Turning this off takes effect at once; turning it on applies to new sessions."
+	ui.Row().Tooltip(dispatchTooltip).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Text("Let agents hand work to other agents").Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		if !state.known {
 			return
 		}
@@ -117,19 +115,17 @@ func (m *Model) dispatchSetting() {
 		}
 		on := func() bool { return state.enabled }
 		asSwitch(m.textButton(label, on, func() { m.setDispatchSwitch(!state.enabled) }), on).
-			Label("Let agents hand work to other agents").Disabled(state.saving)
+			Label("Let agents hand work to other agents").Tooltip(dispatchTooltip).Disabled(state.saving)
 	})
 	switch {
 	case state.err != "":
 		ui.Text(state.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		if !state.known {
 			ui.Row().Children(func() {
-				m.textButton("Try again", func() bool { return false }, m.readDispatchSwitch).Label("Read the handing work setting again")
+				m.textButton("Try again", never, m.readDispatchSwitch).Label("Read the handing work setting again")
 			})
 		}
 	case !state.known:
 		m.settingsHint("Reading this setting...")
-	default:
-		m.settingsHint("Turning this off takes effect at once, and work already handed out goes on. Turning it on reaches an agent when it starts, so open a new session to use it.")
 	}
 }

@@ -1014,14 +1014,13 @@ func (m *Model) nextAccountRemoved() bool {
 func (m *Model) accountsSection() {
 	m.rev.Get()
 	if m.accounts.unsupported {
-		m.settingsHint("This background service does not keep agent accounts yet. Update honeycombd to add accounts.")
+		m.settingsHint("This background service does not keep agent accounts yet. Update the background service to add accounts.")
 		return
 	}
 	if !m.accounts.loaded {
 		m.settingsHint("The accounts show here once the background service runs.")
 		return
 	}
-	m.settingsHint("An added account is a second sign-in for the same agent, in a settings folder of its own. HoneyComb keeps neither the sign-in nor any credential: the agent's own sign-in runs in a Studio terminal.")
 	if m.accounts.notice != "" {
 		notice := captioned("Accounts notice", func() {
 			ui.Text(m.accounts.notice).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
@@ -1106,11 +1105,8 @@ func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
 	name := accountAgentName(entry)
 	ui.Column().Label("Accounts of " + name).Style(s.Gap(6)).Children(func() {
 		ui.Text(name).Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		ui.Row().Label("Default account of "+name).Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
-				ui.Text("The default account: the sign-in this computer already has. It stays as it is.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
-			})
+		ui.Row().Label("Default account of "+name).Tooltip("The sign-in this computer already has.").Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
+			ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		})
 		for _, account := range entry.Accounts {
 			m.accountRow(account)

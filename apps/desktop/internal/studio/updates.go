@@ -64,13 +64,14 @@ func (m *Model) updatesSection() {
 	})
 }
 
-// updateRow draws a title and a hint with a control at the end.
+// updateRow draws a title with its explanation in a tooltip and a control at the end.
 func (m *Model) updateRow(title, hint string, control func()) {
-	ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-			m.settingsHint(hint)
-		})
+	row := ui.Row().Style(s.Gap(10), s.Align(s.Center))
+	if hint != "" {
+		row.Tooltip(hint)
+	}
+	row.Children(func() {
+		ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		control()
 	})
 }

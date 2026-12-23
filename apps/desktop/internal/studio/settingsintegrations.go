@@ -11,20 +11,17 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
-// authPolicyLegend states the plain text auth policy tags every subscription
-// page shows, including the ACP Only rule.
-func (m *Model) authPolicyLegend() {
-	m.settingsHint("Plan tags: API Key, Coding Plan, OAuth + ACP, ACP Only. An ACP Only subscription is signed in through an ACP agent and is never stored as a direct credential.")
-}
+// authPolicyTooltip explains the auth policy tags shown on stored plan rows.
+const authPolicyTooltip = "Plan tags: API Key, Coding Plan, OAuth + ACP, ACP Only. An ACP Only subscription signs in through an agent and is never stored as a direct credential."
 
-// magpieStatusSection renders the Magpie Gateway rows of the Background and
-// Plugins page: connection state, endpoint, model and route group counts and
-// the cached quota summary. It never shows the gateway key.
+// magpieStatusSection renders the Magpie Gateway rows of the Integrations page:
+// connection state, endpoint, model and route group counts and the cached quota
+// summary. It never shows the gateway key.
 func (m *Model) magpieStatusSection() {
 	status := m.registry.magpieStatus.Get()
 	quotas := m.registry.magpieQuotas.Get()
 	if status.State == "" && quotas.State == "" {
-		m.settingsHint("Magpie Gateway has not been probed yet. Connect honeycombd and open this page again, or add a Magpie gateway plan on the API Keys page.")
+		m.settingsHint("Magpie Gateway has not been checked yet. Connect the background service or add a Magpie gateway plan in Models & Keys.")
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {
@@ -190,9 +187,10 @@ func quotaPairText(remaining, limit *float64, unit string) string {
 // the import can take and the ones it refuses, and the candidate list.
 func (m *Model) ccswitchSection() {
 	ui.TextInput(m.registry.ccswitchDir).Placeholder("CC Switch data folder (absolute path)").
+		Tooltip("Enter a CC Switch data folder and inspect it to preview providers. Subscriptions tied to an agent are never imported as direct credentials.").
 		Label("CC Switch data folder").Style(s.MinWidth(0))
 	ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-		m.textButton("Inspect CC Switch", func() bool { return false }, func() {
+		m.textButton("Inspect CC Switch", never, func() {
 			m.act(func() error {
 				m.inspectCCSwitch()
 				return nil
@@ -201,7 +199,7 @@ func (m *Model) ccswitchSection() {
 		asSwitch(m.textButton("Store secrets", m.registry.ccswitchSecrets.Get, func() {
 			m.registry.ccswitchSecrets.Set(!m.registry.ccswitchSecrets.Peek())
 		}), m.registry.ccswitchSecrets.Get).Label("Store the secrets of CC Switch during an import")
-		m.textButton("Import direct keys", func() bool { return false }, func() {
+		m.textButton("Import direct keys", never, func() {
 			m.act(func() error {
 				m.importCCSwitch()
 				return nil
@@ -210,7 +208,6 @@ func (m *Model) ccswitchSection() {
 	})
 	snapshot := m.registry.ccswitchSnapshot.Get()
 	if strings.TrimSpace(snapshot.ConfigDir) == "" && snapshot.TotalProviders == 0 && len(snapshot.Candidates) == 0 {
-		m.settingsHint("Enter a CC Switch data folder and inspect it to preview its providers. Nothing is read until you do, and an ACP Only subscription is never imported as a direct credential.")
 		return
 	}
 	ui.Column().Style(s.Gap(4)).Children(func() {

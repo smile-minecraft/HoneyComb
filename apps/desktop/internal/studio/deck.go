@@ -242,10 +242,6 @@ func (m *Model) deckView() {
 			ui.Show(surfaceMenu, func() {
 				m.surfaceMenu(surfaceMenu)
 			})
-			ui.Show(func() bool {
-				lb := m.activeLightbox()
-				return lb != nil && lb.Source == lightboxSourceDeck
-			}, m.imageLightboxView)
 		})
 	})
 }
@@ -310,8 +306,8 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			m.deckHintDot()
 		}
 		if tab.Pinned {
-			ui.Text("PIN").Style(
-				s.Font("monospace"), s.FontSize(9), s.NoWrap(true), s.NoShrink(true), s.TextColor(m.tok(color)),
+			ui.Text("Pinned").Tooltip("Pinned tab").Style(
+				m.uiText(10, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok(color)),
 			)
 		}
 	})
@@ -745,6 +741,24 @@ func (m *Model) linkedItemsPane() {
 	})
 }
 
+// devicePlatformLabel formats a simulator or emulator platform in normal case.
+func devicePlatformLabel(platform deck.DevicePlatform) string {
+	switch strings.ToLower(strings.TrimSpace(string(platform))) {
+	case "ios":
+		return "iOS"
+	case "android":
+		return "Android"
+	case "macos":
+		return "macOS"
+	default:
+		s := strings.TrimSpace(string(platform))
+		if s == "" {
+			return "Device"
+		}
+		return strings.ToUpper(s[:1]) + s[1:]
+	}
+}
+
 // devicePane draws the local simulator/emulator mirror controls.
 func (m *Model) devicePane() {
 	appDraft := ui.NewSignal("com.example.honeycomb")
@@ -753,7 +767,7 @@ func (m *Model) devicePane() {
 		ui.Dynamic(func() {
 			dev := m.read().Deck().Device()
 			ui.Column().Style(s.Gap(6)).Children(func() {
-				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), strings.ToUpper(string(dev.Platform())))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
+				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), devicePlatformLabel(dev.Platform()))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
 				ui.Text("Phase: "+string(dev.Phase())).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 				if dev.AppID() != "" {
 					ui.Text("Running app: "+dev.AppID()).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))

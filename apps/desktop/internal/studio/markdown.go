@@ -19,7 +19,7 @@ import (
 // images gives the pictures of the document by the address the document names
 // them with.
 func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
-	m.markdownBlocks(source, 10, images, lightboxSourceDeck)
+	m.markdownBlocks(source, 10, images, false)
 }
 
 // markdownColumn renders a Markdown document natively at the given block gap.
@@ -28,14 +28,14 @@ func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
 // root is open, relative project image paths are loaded safely within the root;
 // outside or missing paths stay named as text.
 func (m *Model) markdownColumn(source string, gap float32) {
-	m.markdownBlocks(source, gap, nil, lightboxSourceConversation)
+	m.markdownBlocks(source, gap, nil, true)
 }
 
-func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap, lbSource lightboxSource) {
+func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap, focusBack bool) {
 	blocks := parseMarkdownBlocks(source)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		for _, block := range blocks {
-			m.renderMarkdownBlock(block, images, lbSource)
+			m.renderMarkdownBlock(block, images, focusBack)
 		}
 	})
 }
@@ -248,7 +248,7 @@ func splitTableRow(trimmed string) []string {
 	return out
 }
 
-func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, lbSource lightboxSource) {
+func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, focusBack bool) {
 	switch b.kind {
 	case mdHeading:
 		size := float32(13)
@@ -273,7 +273,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, lbS
 			s.Width(s.Fill), s.Padding(2, 12),
 			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
-			m.markdownProse(b.text, "textSecondary", images, lbSource)
+			m.markdownProse(b.text, "textSecondary", images, focusBack)
 		})
 	case mdCode:
 		lineCount := strings.Count(b.text, "\n") + 1
@@ -304,7 +304,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, lbS
 				ui.Text(marker).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				m.markdownProse(b.text, "textSecondary", images, lbSource)
+				m.markdownProse(b.text, "textSecondary", images, focusBack)
 			})
 		})
 	case mdTable:
@@ -317,7 +317,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, lbS
 			}
 		})
 	default:
-		m.markdownProse(b.text, "textSecondary", images, lbSource)
+		m.markdownProse(b.text, "textSecondary", images, focusBack)
 	}
 }
 
@@ -396,7 +396,7 @@ func (m *Model) resolveMarkdownImage(sp mdSpan, images map[string]*ui.Bitmap) (r
 // picture that is at hand stands on a line of its own, as wide as it is and no
 // wider than the text, and opens in the lightbox when clicked; any other is
 // named in its place.
-func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.Bitmap, lbSource lightboxSource) {
+func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.Bitmap, focusBack bool) {
 	spans := parseMarkdownInline(text)
 	resolved := make([]resolvedMarkdownImage, len(spans))
 	hasResolved := make([]bool, len(spans))
@@ -439,7 +439,7 @@ func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.B
 					s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 				)
 				el.OnClick(func() {
-					m.openMarkdownImageLightbox(caption, url, nil, pic.svg, pic.bytes, lbSource)
+					m.openMarkdownImageLightbox(caption, url, nil, pic.svg, pic.bytes, focusBack)
 				})
 				continue
 			}
@@ -449,7 +449,7 @@ func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.B
 				s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 			)
 			el.OnClick(func() {
-				m.openMarkdownImageLightbox(caption, url, pic.bitmap, nil, pic.bytes, lbSource)
+				m.openMarkdownImageLightbox(caption, url, pic.bitmap, nil, pic.bytes, focusBack)
 			})
 		}
 		flush()

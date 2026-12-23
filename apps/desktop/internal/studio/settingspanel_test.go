@@ -59,22 +59,22 @@ func reveal(t *testing.T, tt *ui.Tester, panel, name string) {
 	}
 }
 
-// TestSettingsPanelShowsEveryPage walks the settings tab row and checks each
-// page renders its own heading content.
+// TestSettingsPanelShowsEveryPage walks the settings left navigation and checks
+// each page renders its own heading content.
 func TestSettingsPanelShowsEveryPage(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	want := map[string]string{
-		settingsTabAppearance:    "INTERFACE ZOOM",
-		settingsTabFonts:         "TYPOGRAPHY",
-		settingsTabSubscriptions: "IMPORT A SUBSCRIPTION",
-		settingsTabAPIKeys:       "SAVE AN API KEY",
-		settingsTabAgents:        "ACP AGENTS",
-		settingsTabBackground:    "BACKGROUND RUNNING",
+		settingsTabGeneral:      "BACKGROUND SERVICE",
+		settingsTabAppearance:   "COLOUR THEME",
+		settingsTabAgents:       "AGENTS",
+		settingsTabModels:       "WORKBEE MODEL",
+		settingsTabIntegrations: "PLUGINS",
 	}
-	for tab, heading := range want {
-		label := settingsPageLabel(t, tab)
-		press(t, tt, "Open the "+label+" settings page")
+	for _, page := range settingsPages {
+		tab := page.ID
+		heading := want[tab]
+		press(t, tt, "Open the "+page.Label+" settings page")
 		if got := model.settingsTab.Peek(); got != tab {
 			t.Fatalf("settings tab = %q, want %q", got, tab)
 		}
@@ -117,7 +117,7 @@ func settingsPageLabel(t *testing.T, id string) string {
 func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Subscriptions settings page")
+	press(t, tt, "Open the Models & Keys settings page")
 	press(t, tt, "Discover the models of every plan")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Fatalf("discover notice = %q, want the not connected explanation", got)
@@ -125,6 +125,7 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 	if got := model.registry.models.Peek(); len(got) != 0 {
 		t.Errorf("models = %v, want none without a daemon", got)
 	}
+	reveal(t, tt, "Settings body", "Save the subscription")
 	press(t, tt, "Save the subscription")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Errorf("save notice = %q, want the not connected explanation", got)
@@ -136,29 +137,29 @@ func TestSubscriptionPanelReportsAMissingDaemon(t *testing.T) {
 func TestAgentPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Agents & ACP settings page")
+	press(t, tt, "Open the Agents settings page")
 	if !tt.HasText("The agents show here once the background service runs.") {
 		t.Fatalf("the agents page does not say why it lists none: %q", tt.Texts())
 	}
-	reveal(t, tt, "Settings body", "Search the ACP registry")
-	press(t, tt, "Search the ACP registry")
+	reveal(t, tt, "Settings body", "Search the agent registry")
+	press(t, tt, "Search the agent registry")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Fatalf("search notice = %q, want the not connected explanation", got)
 	}
-	reveal(t, tt, "Settings body", "Register the custom ACP agent")
-	press(t, tt, "Register the custom ACP agent")
+	reveal(t, tt, "Settings body", "Register custom agent")
+	press(t, tt, "Register custom agent")
 	if got := model.registry.notice.Peek(); got == "" {
 		t.Error("an empty custom agent form registered without telling the user")
 	}
 }
 
-// TestBackgroundRunSwitchPersists proves the background page toggle reaches
+// TestBackgroundRunSwitchPersists proves the general page toggle reaches
 // the shell settings the window close handler reads.
 func TestBackgroundRunSwitchPersists(t *testing.T) {
 	model, tt := newTestWindow(t)
 	before := model.Shell().Settings().BackgroundRun()
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Background & Plugins settings page")
+	press(t, tt, "Open the General settings page")
 	press(t, tt, "Toggle background running")
 	if got := model.Shell().Settings().BackgroundRun(); got == before {
 		t.Fatal("the switch did not flip background running")
@@ -290,7 +291,8 @@ func planIDs(plans []daemonlink.SubscriptionPlan) string {
 func TestAPIKeyPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
-	press(t, tt, "Open the API Keys settings page")
+	press(t, tt, "Open the Models & Keys settings page")
+	reveal(t, tt, "Settings body", "Save the API key")
 	press(t, tt, "Save the API key")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "honeycombd is not connected") {
 		t.Fatalf("save notice = %q, want the not connected explanation", got)
