@@ -34,6 +34,10 @@ type workspaceState struct {
 	prErr    error
 	prLoaded bool
 	prBusy   bool
+	// pr is the pull request panel of this project: the page it shows, the
+	// form that opens a pull request and the pull request it reads. It sits
+	// with the root so a window that switches project starts again.
+	pr *prFlowState
 }
 
 // decodeJSON decodes an event payload.
@@ -305,14 +309,20 @@ func (m *Model) loadPullRequests() {
 		m.ws.prLoaded, m.ws.prErr = true, errors.New("open a project with a root to list its pull requests")
 		return
 	}
-	m.ws.prBusy = true
+	ws := m.ws
+	ws.prBusy = true
 	runner := m.prRunner
 	m.async(func() func() {
 		prs, err := workspace.PullRequests(context.Background(), runner, root, 30)
 		return func() {
-			m.ws.prBusy = false
-			m.ws.prLoaded = true
-			m.ws.prs, m.ws.prErr = prs, err
+			// A window that switched project while gh ran drops the answer: it
+			// belongs to the folder the window left.
+			if m.ws != ws {
+				return
+			}
+			ws.prBusy = false
+			ws.prLoaded = true
+			ws.prs, ws.prErr = prs, workspace.ClassifyPRError(err)
 			m.refresh()
 		}
 	})
