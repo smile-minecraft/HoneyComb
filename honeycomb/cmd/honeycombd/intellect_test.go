@@ -313,9 +313,9 @@ func TestIntellectObservationReadsTheDaemonWorkStore(t *testing.T) {
 	if published[0].ProjectID != project.ID {
 		t.Fatalf("directive project = %q, want %q", published[0].ProjectID, project.ID)
 	}
-	for _, workID := range []string{first.WorkID, second.WorkID} {
-		if !strings.Contains(published[0].Reason, workID) {
-			t.Fatalf("reason = %q, want it to name %q", published[0].Reason, workID)
+	for _, work := range []struct{ id, title string }{{first.WorkID, "First task"}, {second.WorkID, "Second task"}} {
+		if !strings.Contains(published[0].Reason, work.title) || strings.Contains(published[0].Reason, work.id) {
+			t.Fatalf("reason = %q, want it to name %q by title and not by id", published[0].Reason, work.title)
 		}
 	}
 	events := intellectDirectiveEvents(t, started.daemon.events)
