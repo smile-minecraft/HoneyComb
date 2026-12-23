@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,14 @@ import (
 
 // accountAskTimeout bounds one ask about the accounts of the agents.
 const accountAskTimeout = 20 * time.Second
+
+// accountRemoveTimeout bounds the removal a person confirmed. The daemon
+// finishes it even when the window stops waiting: it waits for what still
+// runs in the account before the settings folder goes, and that wait is
+// longer than accountAskTimeout. A window that gives up says that the outcome
+// is unknown and reads the list again, instead of claiming the account is
+// still there.
+var accountRemoveTimeout = 60 * time.Second
 
 // maxAccountNameBytes is the longest name honeycombd keeps for an added
 // account. A longer name is refused here with a message of its own, instead
@@ -36,6 +45,11 @@ type accountDraft struct {
 	busy bool
 	// asked counts the asks that were sent from this field.
 	asked int
+	// errShown is the refusal the section scrolled into view. A refusal
+	// shows under the field it is about, which a long page can hold below the
+	// fold when the person presses the button beside that field, so a new one
+	// is scrolled to as it appears.
+	errShown string
 }
 
 // removeDraft is the removal of one added account, decided in two steps: the
@@ -92,6 +106,16 @@ type accountsState struct {
 	chosen accountChoice
 	// notice is the outcome of the last thing the section did.
 	notice string
+	// noticeReveal asks the section to scroll that outcome into view: a
+	// removal is reported after the row it was about is gone, so the line
+	// above the list is the only place it shows.
+	noticeReveal bool
+	// listGen counts the reads of the account list. Each read, and each
+	// snapshot, takes the next number: a list replaces the one on screen only
+	// when it is newer, however late its answer lands.
+	listGen uint64
+	// listShown is the number of the read whose list is on screen.
+	listShown uint64
 }
 
 // newAccountsState starts an empty accounts section.
@@ -180,8 +204,11 @@ func accountDefaultName(entry daemonlink.AccountAgent) string {
 	return defaultAccountFallback
 }
 
-// applyAccounts takes the agent accounts one snapshot reported.
+// applyAccounts takes the agent accounts one snapshot reported. The snapshot
+// is a read of its own, so it takes the next number and an answer of an older
+// account.list read does not replace it.
 func (m *Model) applyAccounts(snap daemonlink.Snapshot) {
+	m.nextAccountsRead()
 	if slices.Contains(snap.Missing, "accounts") {
 		m.accounts.unsupported = true
 		m.accounts.loaded = true
@@ -189,6 +216,14 @@ func (m *Model) applyAccounts(snap daemonlink.Snapshot) {
 	}
 	m.accounts.unsupported = false
 	m.setAccounts(snap.Accounts)
+}
+
+// nextAccountsRead takes the number of one read of the account list, and
+// makes it the one on screen.
+func (m *Model) nextAccountsRead() uint64 {
+	m.accounts.listGen++
+	m.accounts.listShown = m.accounts.listGen
+	return m.accounts.listGen
 }
 
 // setAccounts replaces the listed accounts, dropping the drafts, editing and
@@ -213,8 +248,12 @@ func (m *Model) setAccounts(list daemonlink.AccountList) {
 			delete(m.accounts.editing, id)
 		}
 	}
-	for id := range m.accounts.remove {
-		if !present[id] {
+	for id, draft := range m.accounts.remove {
+		// A removal that is out keeps its place: the daemon publishes the
+		// change before it answers, so this list may already be the state
+		// after the removal while its answer, the folder it kept and the
+		// reason the folder could not go, is still on its way.
+		if !present[id] && !draft.busy {
 			delete(m.accounts.remove, id)
 		}
 	}
@@ -236,6 +275,8 @@ func (m *Model) reloadAccounts() {
 	if link == nil {
 		return
 	}
+	m.accounts.listGen++
+	gen := m.accounts.listGen
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -243,6 +284,11 @@ func (m *Model) reloadAccounts() {
 		if err != nil {
 			if daemonlink.IsMethodNotFound(err) {
 				return func() {
+					if gen <= m.accounts.listShown {
+						// A newer read is on screen: this one is older than it.
+						return
+					}
+					m.accounts.listShown = gen
 					m.accounts.unsupported = true
 					m.accounts.loaded = true
 					m.refresh()
@@ -251,6 +297,10 @@ func (m *Model) reloadAccounts() {
 			return nil
 		}
 		return func() {
+			if gen <= m.accounts.listShown {
+				return
+			}
+			m.accounts.listShown = gen
 			m.accounts.unsupported = false
 			m.setAccounts(list)
 			m.refresh()
@@ -307,6 +357,17 @@ func (m *Model) removeAccountFromList(id string) {
 	if m.accounts.chosen.id == id {
 		m.accounts.chosen = accountChoice{}
 	}
+}
+
+// revealRefusal scrolls a refusal into view as it appears: the person pressed
+// the button beside the field it is about, and a long page may hold that line
+// below the fold, where nothing would seem to have happened.
+func (m *Model) revealRefusal(draft *accountDraft, refused ui.Element) {
+	if draft.errShown == draft.err {
+		return
+	}
+	draft.errShown = draft.err
+	refused.ScrollIntoView(ui.ScrollIntoViewOptions{})
 }
 
 // accountNameProblem says what is wrong with a name for an added account of
@@ -569,7 +630,7 @@ func (m *Model) confirmRemoveAccount(id string) {
 	draft.asked++
 	asked := draft.asked
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), accountRemoveTimeout)
 		defer cancel()
 		result, err := link.RemoveAccount(ctx, daemonlink.AccountRemove{ID: id, Confirm: true, DeleteFolder: deleteFolder})
 		return func() {
@@ -578,23 +639,53 @@ func (m *Model) confirmRemoveAccount(id string) {
 			}
 			draft.busy = false
 			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					// The daemon finishes a confirmed removal even when the
+					// window stops waiting for it, so the window may neither
+					// say the account is gone nor that it is there: it reads
+					// the list and says that the outcome is unknown.
+					delete(m.accounts.remove, id)
+					m.accounts.notice = fmt.Sprintf("The removal of the account %q took longer than the window waits for its answer, so whether it is gone is unknown. The accounts below are what the daemon reports now.", account.Name)
+					m.accounts.noticeReveal = true
+					m.refresh()
+					m.reloadAccounts()
+					return
+				}
 				draft.err = "Could not remove the account: " + reason(err)
 				m.refresh()
 				return
 			}
 			m.removeAccountFromList(id)
-			switch {
-			case result.FolderError != "":
-				m.accounts.notice = fmt.Sprintf("Removed the account %q. Its settings folder could not be deleted: %s", account.Name, result.FolderError)
-			case result.FolderRemoved:
-				m.accounts.notice = fmt.Sprintf("Removed the account %q and deleted its settings folder.", account.Name)
-			default:
-				m.accounts.notice = fmt.Sprintf("Removed the account %q. Its settings folder stays at %s.", account.Name, result.Folder)
-			}
+			m.accounts.notice = removalNotice(account.Name, result)
+			m.accounts.noticeReveal = true
 			m.refresh()
 			m.reloadAccounts()
 		}
 	})
+}
+
+// removalNotice words what became of the settings folder of a removed
+// account: whether it went with the account, where it stays, or why it could
+// not go.
+func removalNotice(name string, result daemonlink.AccountRemoveResult) string {
+	switch {
+	case result.FolderError != "":
+		reason := strings.TrimSpace(result.FolderError)
+		if reason != "" && !strings.HasSuffix(reason, ".") && !strings.HasSuffix(reason, "!") && !strings.HasSuffix(reason, "?") {
+			reason += "."
+		}
+		notice := fmt.Sprintf("Removed the account %q. Its settings folder could not be deleted: %s", name, reason)
+		if folder := strings.TrimSpace(result.Folder); folder != "" {
+			notice += " The folder is still at " + folder + "."
+		}
+		return notice
+	case result.FolderRemoved:
+		return fmt.Sprintf("Removed the account %q and deleted its settings folder.", name)
+	case result.Folder != "":
+		return fmt.Sprintf("Removed the account %q. Its settings folder stays at %s.", name, result.Folder)
+	default:
+		return fmt.Sprintf("Removed the account %q. Its settings folder stays where it was.", name)
+	}
 }
 
 // signInAccount asks how one added account signs in and opens that sign-in
@@ -687,7 +778,7 @@ func (m *Model) openSignIn(login daemonlink.AccountLogin) {
 		hint:    login.Hint,
 	}
 	m.signIn = signIn
-	term.startAccount(login.AccountID, func() { m.endSignIn(term) })
+	term.startAccount(login.AccountID, func(code int) { m.endSignIn(term, code) })
 	m.act(func() error {
 		m.shell.CloseSettings()
 		_, err := m.shell.Deck().OpenSurface(deck.SurfaceIDTerminal)
@@ -696,18 +787,37 @@ func (m *Model) openSignIn(login daemonlink.AccountLogin) {
 	m.refresh()
 }
 
-// endSignIn forgets a sign-in terminal whose process ended, so the panel is
-// the terminal the person uses again.
-func (m *Model) endSignIn(term *terminalSession) {
+// endSignIn takes in a sign-in whose process ended with code. A sign-in that
+// ended well leaves the panel showing the terminal the person uses again; one
+// that ended with anything else stays, with the code it ended with, so the
+// reason can be read and the sign-in tried again.
+func (m *Model) endSignIn(term *terminalSession, code int) {
 	m.async(func() func() {
 		return func() {
 			if m.signIn == nil || m.signIn.term != term {
+				return
+			}
+			if code != 0 {
+				m.refresh()
 				return
 			}
 			m.signIn = nil
 			m.refresh()
 		}
 	})
+}
+
+// retrySignIn starts the sign-in of the account on screen again, after the
+// last one ended or could not open.
+func (m *Model) retrySignIn(signIn *signInSession) {
+	if signIn == nil || m.signIn != signIn {
+		return
+	}
+	term := signIn.term
+	term.close()
+	term.setStatus(termIdle, "")
+	term.startAccount(signIn.account, func(code int) { m.endSignIn(term, code) })
+	m.refresh()
 }
 
 // closeSignIn closes the sign-in terminal and puts the terminal panel back on
@@ -773,6 +883,14 @@ func (m *Model) sessionAccount(record daemonlink.Session) (string, bool) {
 	return "", true
 }
 
+// agentKeepsAccounts reports whether an agent has accounts added for it. The
+// default sign-in is worth naming only when another account could have been
+// picked instead.
+func (m *Model) agentKeepsAccounts(agent string) bool {
+	entry, ok := m.accountAgent(agent)
+	return ok && len(entry.Accounts) > 0
+}
+
 // sessionAccountRemoved reports whether the selected conversation names an
 // account the daemon no longer lists, which its next message is refused for.
 func (m *Model) sessionAccountRemoved() bool {
@@ -806,7 +924,11 @@ func (m *Model) accountsSection() {
 	}
 	m.settingsHint("An added account is a second sign-in for the same agent, in a settings folder of its own. HoneyComb keeps neither the sign-in nor any credential: the agent's own sign-in runs in a Studio terminal.")
 	if m.accounts.notice != "" {
-		ui.Text(m.accounts.notice).Label("Accounts notice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		notice := ui.Text(m.accounts.notice).Label("Accounts notice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		if m.accounts.noticeReveal {
+			m.accounts.noticeReveal = false
+			notice.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
 	}
 	if len(m.accounts.list.Agents) == 0 {
 		m.settingsHint("The background service reports no coding agent.")
@@ -878,7 +1000,8 @@ func (m *Model) accountRow(account daemonlink.Account) {
 			}
 		})
 		if draft := m.accounts.rename[account.ID]; draft != nil && draft.err != "" {
-			ui.Text(draft.err).Label("Rename error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			refused := ui.Text(draft.err).Label("Rename error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			m.revealRefusal(draft, refused)
 		}
 		if draft := m.accounts.signIn[account.ID]; draft != nil && draft.err != "" {
 			ui.Text(draft.err).Label("Sign-in error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
@@ -969,7 +1092,8 @@ func (m *Model) addAccountRow(entry daemonlink.AccountAgent) {
 		}).Label("Add an account for " + name)
 	})
 	if draft.err != "" {
-		ui.Text(draft.err).Label("Add account error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		refused := ui.Text(draft.err).Label("Add account error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		m.revealRefusal(draft, refused)
 	}
 }
 
@@ -990,6 +1114,12 @@ func (m *Model) accountPicker() {
 				continue
 			}
 			label, removed := m.sessionAccount(record)
+			// The default sign-in of an agent that has no second account is
+			// the only account there is: naming it on every conversation would
+			// only add a line that says nothing.
+			if label != "" && record.Account == "" && !m.agentKeepsAccounts(record.Agent) {
+				label = ""
+			}
 			switch {
 			case removed:
 				ui.Text("Account removed").Label("Account of this conversation").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))

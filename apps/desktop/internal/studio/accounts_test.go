@@ -45,6 +45,8 @@ type accountStub struct {
 	holdOptions       func(daemonlink.AgentOptionsParams) (<-chan struct{}, bool)
 	holdAdd           func(daemonlink.AccountAdd) (<-chan struct{}, bool)
 	holdRename        func(daemonlink.AccountRename) (<-chan struct{}, bool)
+	holdRemove        func(daemonlink.AccountRemove) (<-chan struct{}, bool)
+	holdList          func(call int) (<-chan struct{}, bool)
 	refuseAdd         string
 	refuseRename      string
 	removeFolderError string
@@ -173,8 +175,19 @@ func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
 		case daemonlink.MethodAccountList:
 			s.mu.Lock()
 			s.listCalls++
+			call := s.listCalls
 			agents := slices.Clone(s.agents)
+			hold := s.holdList
 			s.mu.Unlock()
+			if hold != nil {
+				if release, held := hold(call); held {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
 			writeResult(w, daemonlink.AccountList{Agents: agents})
 			return
 		case daemonlink.MethodAccountAdd:
@@ -263,6 +276,19 @@ func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
 				s.agents[i].Accounts = kept
 			}
 			s.mu.Unlock()
+			// The daemon changes the list and publishes account.changed before
+			// it answers, so the window may see the account gone while the
+			// answer of the removal is still on its way.
+			hold := s.holdRemove
+			if hold != nil {
+				if release, held := hold(remove); held {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
 			result.Removed = true
 			if remove.DeleteFolder {
 				if folderError != "" {
@@ -691,7 +717,7 @@ func TestRemovingAnAccountShowsAFolderThatCouldNotBeDeleted(t *testing.T) {
 	pressAccount(t, tt, "Delete the settings folder of Work too")
 	pressAccount(t, tt, "Confirm removing Work")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.accountNameByID("acc-1") == "" }, "the account is removed")
-	reveal(t, tt, "Settings body", `Removed the account "Work". Its settings folder could not be deleted: the folder holds files another program opened`)
+	reveal(t, tt, "Settings body", `Removed the account "Work". Its settings folder could not be deleted: the folder holds files another program opened. The folder is still at /accounts/acc-1.`)
 }
 
 // TestSigningInOpensATerminalOfItsOwnThatAsksForTheAccount checks the sign-in
@@ -747,6 +773,289 @@ func TestSigningInOpensATerminalOfItsOwnThatAsksForTheAccount(t *testing.T) {
 	if got := model.Terminal(); got != before {
 		t.Error("the panel lost the terminal the person uses")
 	}
+}
+
+// TestARemovalShowsItsResultWhenTheChangeArrivesFirst checks a confirmed
+// removal whose change the daemon published before it answered: the list the
+// window rereads no longer holds the account, and the answer still says what
+// became of its settings folder.
+func TestARemovalShowsItsResultWhenTheChangeArrivesFirst(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	), removeFolderError: "the folder holds files another program opened"}
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 4)
+	stub.holdRemove = func(remove daemonlink.AccountRemove) (<-chan struct{}, bool) {
+		if !remove.Confirm {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, link, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Remove Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		draft := model.accounts.remove["acc-1"]
+		return draft != nil && draft.checked
+	}, "the conversations of the account show")
+	reveal(t, tt, "Settings body", "Delete the settings folder of Work too")
+	pressAccount(t, tt, "Delete the settings folder of Work too")
+	pressAccount(t, tt, "Confirm removing Work")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal never reached the daemon")
+	}
+	// The daemon publishes the change before its answer: the window reads the
+	// list, which no longer holds the account.
+	snap, err := link.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	model.applyEvents([]daemonlink.Event{{Type: daemonlink.EventAccountChanged}}, snap)
+	tt.Frame()
+	if draft := model.accounts.remove["acc-1"]; draft == nil {
+		t.Fatal("the answer of a removal that is out lost its place when the list changed")
+	}
+	close(release)
+	const want = "Removed the account \"Work\". Its settings folder could not be deleted: the folder holds files another program opened. The folder is still at /accounts/acc-1."
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText(want) }, "the removal says what became of the settings folder")
+	tt.Frame()
+	tt.Frame()
+	if !shownInPanel(tt, "Settings body", "Accounts notice") {
+		t.Fatalf("the result of the removal is not on screen: %q", tt.Texts())
+	}
+	if model.accountNameByID("acc-1") != "" {
+		t.Error("the removed account still shows in the list")
+	}
+}
+
+// TestARemovalThatTakesTooLongSaysTheResultIsUnknown checks a removal the
+// window stopped waiting for says that the outcome is unknown and reads the
+// list again, instead of claiming the account is still there.
+func TestARemovalThatTakesTooLongSaysTheResultIsUnknown(t *testing.T) {
+	held := accountRemoveTimeout
+	accountRemoveTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { accountRemoveTimeout = held })
+
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	release := make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	stub.holdRemove = func(remove daemonlink.AccountRemove) (<-chan struct{}, bool) {
+		if !remove.Confirm {
+			return nil, false
+		}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Remove Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		draft := model.accounts.remove["acc-1"]
+		return draft != nil && draft.checked
+	}, "the conversations of the account show")
+	reads := stub.calls().listCalls
+	pressAccount(t, tt, "Confirm removing Work")
+	waitUntil(t, tt, 10*time.Second, func() bool {
+		return tt.HasText("took longer than the window waits for its answer, so whether it is gone is unknown")
+	}, "the window says that the outcome of the removal is unknown")
+	waitUntil(t, tt, 5*time.Second, func() bool { return stub.calls().listCalls > reads }, "the accounts are read again after the removal that took too long")
+	if tt.HasText("Could not remove the account") {
+		t.Errorf("a removal that took too long claims it failed: %q", tt.Texts())
+	}
+}
+
+// TestAFailedSignInKeepsItsTerminalAndOffersToTryAgain checks a sign-in that
+// could not open, or ended with anything but zero, stays on screen with the
+// reason and a way to try it again, and that one that ended well gives the
+// panel back to the terminal the person uses.
+func TestAFailedSignInKeepsItsTerminalAndOffersToTryAgain(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	)}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Sign in to Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Could not open the sign-in: pty unavailable in the test")
+	}, "why the sign-in did not open shows")
+	signIn := model.signIn
+	if signIn == nil {
+		t.Fatal("the sign-in pane closed itself after it could not open")
+	}
+	if !tt.HasText("Try again") {
+		t.Errorf("a sign-in that could not open offers no second try: %q", tt.Texts())
+	}
+
+	click(t, tt, "Try the sign-in again")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.calls().ptys) == 2 }, "the second try asks the daemon for a terminal again")
+
+	// The sign-in command ends with anything but zero: the pane stays, with
+	// what ended it.
+	signIn.term.end(1, "The sign-in ended with code 1")
+	model.endSignIn(signIn.term, 1)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("The sign-in ended with code 1") }, "the code the sign-in ended with shows")
+	if model.signIn != signIn {
+		t.Error("a sign-in that ended with an error closed its pane")
+	}
+
+	// A sign-in that ended well leaves the panel to the terminal the person
+	// uses.
+	signIn.term.end(0, "The sign-in ended with code 0")
+	model.endSignIn(signIn.term, 0)
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.signIn == nil }, "a sign-in that ended well closes its pane")
+	waitUntil(t, tt, 5*time.Second, func() bool { return !tt.HasText("Close sign-in") }, "the panel shows the usual terminal again")
+}
+
+// TestAnOlderAccountListNeverReplacesANewerOne checks two reads of the
+// account list that answer out of order: the older list never lands over the
+// newer one, however late it answers.
+func TestAnOlderAccountListNeverReplacesANewerOne(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+	), nextID: 1}
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 2)
+	latch := make(chan struct{}, 1)
+	stub.holdList = func(int) (<-chan struct{}, bool) {
+		select {
+		case <-latch:
+			arrived <- struct{}{}
+			return release, true
+		default:
+			return nil, false
+		}
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+
+	// Only the read the test asks for is held: the window read the accounts
+	// while it opened.
+	latch <- struct{}{}
+	model.reloadAccounts()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first read of the accounts never reached the daemon")
+	}
+	home := stub.addAccountToList("claude", "Home")
+	model.reloadAccounts()
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.accountNameByID(home.ID) == "Home" }, "the newer list shows")
+
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if model.accountNameByID(home.ID) != "Home" {
+			t.Fatal("an older read of the accounts replaced a newer one")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestAConversationNamesItsAccountOnlyWhenThereIsAChoice checks a
+// conversation of an agent without added accounts says nothing about its
+// account, and names it once another account could have been picked.
+func TestAConversationNamesItsAccountOnlyWhenThereIsAChoice(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents()}
+	model, tt, link, _ := openAccountWindow(t, stub)
+	click(t, tt, "New session")
+	sendMessage(t, tt, "Plant three roses")
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	created := stub.createdSessions()[0]
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		session, ok := model.selectedSession()
+		return ok && session.ID == created.ID
+	}, "the new conversation shows")
+	tt.Frame()
+	if tt.HasText("Default sign-in") {
+		t.Errorf("a conversation of an agent without added accounts names its default sign-in: %q", tt.Texts())
+	}
+
+	stub.addAccountToList("claude", "Work")
+	snap, err := link.Load(context.Background())
+	if err != nil {
+		t.Fatalf("load snapshot: %v", err)
+	}
+	model.applyEvents([]daemonlink.Event{{Type: daemonlink.EventAccountChanged}}, snap)
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.agentKeepsAccounts("claude") }, "the added account shows")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Default sign-in") }, "the account of the conversation shows once there is a choice")
+}
+
+// TestAnAccountErrorShowsUnderItsFieldWithoutScrolling checks the refusal of
+// an add shows in the settings page as it appears, under the field it is
+// about, so a person who pressed the button beside that field sees it.
+func TestAnAccountErrorShowsUnderItsFieldWithoutScrolling(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(), refuseAdd: "the daemon refused the name"}
+	_, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+	reveal(t, tt, "Settings body", "Add an account for Claude Code")
+	typeAccount(t, tt, "New account name for Claude Code", "Work")
+	pressAccount(t, tt, "Add an account for Claude Code")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Could not add the account: the daemon refused the name")
+	}, "the refusal shows")
+	tt.Frame()
+	tt.Frame()
+	if !shownInPanel(tt, "Settings body", "Add account error") {
+		t.Fatalf("the refusal of an add is not on screen in the settings page: %q", tt.Texts())
+	}
+}
+
+// shownInPanel reports whether the element labeled name is on screen inside
+// the panel labeled panel.
+func shownInPanel(tt *ui.Tester, panel, name string) bool {
+	area, ok := tt.Find(panel)
+	if !ok {
+		return false
+	}
+	box, ok := tt.Find(name)
+	if !ok {
+		return false
+	}
+	return box.Y >= area.Y-1 && box.Y+box.H <= area.Y+area.H+1
+}
+
+// TestATerminalWhoseShellComesBackAfterItMovedOnKeepsNothing checks a start
+// whose answer lands after the terminal was closed or started again takes no
+// shell, and one whose process ended before the answer stays ended.
+func TestATerminalWhoseShellComesBackAfterItMovedOnKeepsNothing(t *testing.T) {
+	model, tt := newTestWindow(t)
+	term := model.Terminal()
+
+	open := term.beginStart()
+	if !term.takes(open) {
+		t.Fatal("the start of an untouched terminal takes its answer")
+	}
+	term.close()
+	if term.takes(open) {
+		t.Error("a terminal that was closed takes the answer of its start")
+	}
+
+	again := term.beginStart()
+	restarted := term.beginStart()
+	if term.takes(again) {
+		t.Error("a terminal that was started again takes the answer of the start before it")
+	}
+	if !term.takes(restarted) {
+		t.Error("the last start of a terminal takes its answer")
+	}
+
+	ended := term.beginStart()
+	term.end(1, "Process exited with code 1")
+	if term.takes(ended) {
+		t.Error("a terminal whose process ended takes the answer of its start")
+	}
+	if status, _ := term.Status(); status != termExited {
+		t.Fatalf("status = %q, want the terminal to stay ended", status)
+	}
+	tt.Frame()
 }
 
 // TestNewConversationOffersNoAccountChoiceWithoutAddedAccounts checks an

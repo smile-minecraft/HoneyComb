@@ -49,6 +49,11 @@ type terminalSession struct {
 	detail   string
 	exitCode int
 
+	// gen numbers the starts of this terminal: an answer that opens a
+	// pseudo-terminal lands only when it belongs to the start the terminal is
+	// on, and a start that is no longer on screen closes what comes back.
+	gen int
+
 	// composing is the text an input method is composing at the cursor.
 	composing   string
 	composeAt   int
@@ -97,11 +102,13 @@ func (t *terminalSession) Composing() string {
 	return t.composing
 }
 
-// setStatus records the terminal state.
+// setStatus records the terminal state, and asks the pane to be built anew:
+// what a sign-in offers follows the state it is in.
 func (t *terminalSession) setStatus(status, detail string) {
 	t.mu.Lock()
 	t.status, t.detail = status, detail
 	t.mu.Unlock()
+	t.changed()
 }
 
 // start opens a shell on the daemon in the project root. A demo window has
@@ -120,6 +127,7 @@ func (t *terminalSession) start() {
 	link := m.live.link
 	root := m.ws.root
 	cols, rows := t.cols, t.rows
+	gen := t.beginStart()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -132,34 +140,78 @@ func (t *terminalSession) start() {
 				t.changed()
 			},
 			Exit: func(code int) {
-				t.mu.Lock()
-				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("Process exited with code %d", code)
-				t.pty = nil
-				t.mu.Unlock()
-				t.changed()
+				t.end(code, fmt.Sprintf("Process exited with code %d", code))
 			},
 		})
 		return func() {
 			if err != nil {
+				if !t.takes(gen) {
+					return
+				}
 				t.setStatus(termFailed, "Could not open a shell: "+err.Error())
 				m.refresh()
 				return
 			}
-			t.mu.Lock()
-			t.pty = pty
-			t.status, t.detail = termRunning, "Shell "+session.ID+" in "+displayRoot(root)
-			t.mu.Unlock()
+			if !t.adopt(pty, gen, "Shell "+session.ID+" in "+displayRoot(root)) {
+				// The terminal was closed, started again, or its shell ended
+				// before this answer landed: nothing on screen holds the
+				// shell, so the daemon must not keep it either.
+				_ = pty.Close()
+				return
+			}
 			m.refresh()
 		}
 	})
+}
+
+// beginStart takes the number of one start of the terminal, which the answer
+// of the daemon is matched against when it lands.
+func (t *terminalSession) beginStart() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gen++
+	t.exitCode = 0
+	return t.gen
+}
+
+// takes reports whether the answer of the start numbered gen may still land:
+// a terminal that was closed or started again, or whose process already
+// ended, takes no answer.
+func (t *terminalSession) takes(gen int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return gen == t.gen && t.status != termExited
+}
+
+// adopt gives the terminal the pseudo-terminal the daemon just opened. It
+// reports false, for the caller to close pty, when the answer does not belong
+// to the start the terminal is on.
+func (t *terminalSession) adopt(pty *daemonlink.PTY, gen int, detail string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if gen != t.gen || t.status == termExited {
+		return false
+	}
+	t.pty = pty
+	t.status, t.detail = termRunning, detail
+	return true
+}
+
+// end records that the process of the terminal ended with code.
+func (t *terminalSession) end(code int, detail string) {
+	t.mu.Lock()
+	t.status, t.exitCode, t.detail = termExited, code, detail
+	t.pty = nil
+	t.mu.Unlock()
+	t.changed()
 }
 
 // startAccount opens the sign-in of one added account in place of a shell:
 // the daemon runs the command of the agent in the settings folder of the
 // account and puts the variable of the account in its environment, so the
 // credentials stay with the agent and never pass through HoneyComb. ended is
-// called once the sign-in ends, whichever way it ends.
-func (t *terminalSession) startAccount(accountID string, ended func()) {
+// called with the code the sign-in ended with, whichever way it ends.
+func (t *terminalSession) startAccount(accountID string, ended func(code int)) {
 	status, _ := t.Status()
 	if status == termConnecting || status == termRunning {
 		return
@@ -172,6 +224,13 @@ func (t *terminalSession) startAccount(accountID string, ended func()) {
 	t.setStatus(termConnecting, "Opening the sign-in through honeycombd")
 	link := m.live.link
 	cols, rows := t.cols, t.rows
+	gen := t.beginStart()
+	// A sign-in that starts again shows its own output, not the one of the
+	// attempt before it.
+	t.mu.Lock()
+	t.scroll = 0
+	t.mu.Unlock()
+	_, _ = t.screen.Write([]byte("[2J[H"))
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -184,26 +243,28 @@ func (t *terminalSession) startAccount(accountID string, ended func()) {
 				t.changed()
 			},
 			Exit: func(code int) {
-				t.mu.Lock()
-				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("The sign-in ended with code %d", code)
-				t.pty = nil
-				t.mu.Unlock()
-				t.changed()
+				t.end(code, fmt.Sprintf("The sign-in ended with code %d", code))
 				if ended != nil {
-					ended()
+					ended(code)
 				}
 			},
 		})
 		return func() {
 			if err != nil {
+				if !t.takes(gen) {
+					return
+				}
 				t.setStatus(termFailed, "Could not open the sign-in: "+err.Error())
 				m.refresh()
 				return
 			}
-			t.mu.Lock()
-			t.pty = pty
-			t.status, t.detail = termRunning, "Sign-in "+session.ID
-			t.mu.Unlock()
+			if !t.adopt(pty, gen, "Sign-in "+session.ID) {
+				// The terminal was closed or started again, or the sign-in
+				// ended, before this answer landed: nothing on screen holds
+				// it, so the daemon must not keep it either.
+				_ = pty.Close()
+				return
+			}
 			m.refresh()
 		}
 	})
@@ -256,9 +317,12 @@ func (t *terminalSession) daemonLost() {
 	t.changed()
 }
 
-// close detaches from the shell.
+// close detaches from the shell, and takes the number of the start it is on
+// with it, so an answer that is still on its way lands nowhere and the daemon
+// is told to close that shell.
 func (t *terminalSession) close() {
 	t.mu.Lock()
+	t.gen++
 	pty := t.pty
 	t.pty = nil
 	t.mu.Unlock()
@@ -601,9 +665,9 @@ func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 }
 
 // signInPane draws the sign-in terminal of one added account: the agent and
-// the account it is for, what the person does in it, and a way to close it.
-// The terminal the person uses is untouched and comes back once the sign-in
-// ends.
+// the account it is for, what the person does in it, and a way to close it or
+// try it again once it failed. The terminal the person uses is untouched and
+// comes back once the sign-in ends well.
 func (m *Model) signInPane(signIn *signInSession) {
 	term := signIn.term
 	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
@@ -611,11 +675,21 @@ func (m *Model) signInPane(signIn *signInSession) {
 			m.rev.Get()
 			term.statusRev.Get()
 			label := signIn.title()
-			if status, detail := term.Status(); status == termFailed && detail != "" {
+			if status, detail := term.Status(); (status == termFailed || status == termExited) && detail != "" {
 				return label + "  " + detail
 			}
 			return label
 		}).Label("Sign-in terminal status").Style(m.metaText(), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Dynamic(func() {
+			// The sign-in may fail or end long after the pane was built, so
+			// the second try appears with the state that asks for it.
+			term.statusRev.Get()
+			if status, _ := term.Status(); status == termFailed || status == termExited {
+				m.textButton("Try again", func() bool { return false }, func() {
+					m.retrySignIn(signIn)
+				}).Label("Try the sign-in again")
+			}
+		})
 		m.textButton("Close sign-in", func() bool { return false }, func() {
 			m.closeSignIn()
 		}).Label("Close the sign-in terminal")
