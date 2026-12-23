@@ -162,6 +162,9 @@ type Daemon struct {
 	agents *agentsession.Manager
 	// agentOptions remembers what the agents let the user pick.
 	agentOptions agentOptionsMemory
+	// accounts holds the added accounts of the coding agents: one name, one
+	// settings folder, and no credential of HoneyComb's own.
+	accounts *agentAccounts
 
 	// genui is the presentation runtime of this boot: its store lives in the
 	// genui/ directory of the data directory, it publishes into the event log and
@@ -312,6 +315,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err != nil {
 		return nil, err
 	}
+	accounts, err := openAgentAccounts(normalized.DataDir, normalized.Now)
+	if err != nil {
+		return nil, err
+	}
 	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
 	if err != nil {
 		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
@@ -341,6 +348,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		settings:      settings,
 		secrets:       secrets,
 		sessions:      sessions,
+		accounts:      accounts,
 		notifications: notifications,
 		events:        gateway.NewMemoryEventSource(),
 		readModels:    gateway.NewReadModelStore(),

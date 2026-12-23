@@ -103,7 +103,9 @@ func (d *Daemon) registerStudioMethods() error {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
-	return nil
+	// The accounts of the coding agents stay on the trusted socket: the settings
+	// folder of an account is nobody else's business.
+	return d.registerAccountMethods()
 }
 
 // publish appends one Studio event to the gateway log.
@@ -400,8 +402,16 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
-	p.Agent = strings.TrimSpace(p.Agent)
+	p.Account = strings.TrimSpace(p.Account)
+	agent, err := d.sessionAgentFor(p.Agent, p.Account)
+	if err != nil {
+		return nil, err
+	}
+	p.Agent = agent
 	if err := d.checkSessionAgent(p.Agent); err != nil {
+		return nil, err
+	}
+	if err := d.checkSessionAccount(p.Agent, p.Account); err != nil {
 		return nil, err
 	}
 	picked, err := pickedOptions(p.Options)
@@ -551,6 +561,9 @@ func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage
 func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionSend
 	if err := decodeParams(params, &p); err != nil {
+		return nil, err
+	}
+	if err := d.checkAccountOfSession(strings.TrimSpace(p.SessionID)); err != nil {
 		return nil, err
 	}
 	// An agent that already said in its handshake that it takes no images gets
@@ -832,6 +845,11 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
 	}
+	unset, endAccountUse, err := d.accountPTYStart(&p)
+	if err != nil {
+		return nil, err
+	}
+	defer endAccountUse()
 	command := strings.TrimSpace(p.Command)
 	if command == "" {
 		command = defaultShell()
@@ -854,12 +872,13 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 			return nil, invalidParams("dir %q is not a directory", dir)
 		}
 	}
-	env := append(os.Environ(), "TERM=xterm-256color")
+	env := dropEnvKeys(append(os.Environ(), "TERM=xterm-256color"), unset)
 	for key, value := range p.Env {
 		if strings.ContainsAny(key, "=\x00") {
 			return nil, invalidParams("env key %q is invalid", key)
 		}
-		env = append(env, key+"="+value)
+		// The value of the caller takes the place of the one of the host.
+		env = append(dropEnvKeys(env, []string{key}), key+"="+value)
 	}
 	session, err := d.pty.Start(hpty.StartRequest{
 		Command: command, Args: p.Args, Dir: dir, Env: env, Cols: p.Cols, Rows: p.Rows,
@@ -867,6 +886,7 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	if err != nil {
 		return nil, internalError(err)
 	}
+	d.noteAccountTerminal(p.AccountID, session.ID())
 	// A terminal of a session is remembered as its own, so deleting the session
 	// closes it before the working copy it stands in is removed.
 	d.rememberTerminal(session.ID(), owner)
