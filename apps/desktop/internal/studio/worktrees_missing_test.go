@@ -3,6 +3,7 @@ package studio
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,105 @@ func TestOpenDiffForgetsTheReasonOnceItsCopyIsBack(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return tt.HasText("No uncommitted changes in this workspace.") && !tt.HasText("no longer exists")
 	}, "the clean diff again")
+}
+
+// TestOpenTerminalStartsOverOnceItsCopyIsBack keeps the terminal on screen
+// while the copy goes and comes back: it ends, says why, and opens a shell in
+// the folder that is there again.
+func TestOpenTerminalStartsOverOnceItsCopyIsBack(t *testing.T) {
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "copy.txt")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath }, "the copy folder")
+	click(t, tt, "Open a surface")
+	click(t, tt, "Terminal")
+	running := func() bool {
+		status, _ := model.Terminal().Status()
+		return status == termRunning
+	}
+	waitUntil(t, tt, 5*time.Second, running, "the shell of the copy")
+	if err := os.RemoveAll(copyPath); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("no longer exists") }, "the open terminal to say its copy went away")
+	if err := os.MkdirAll(copyPath, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := model.applySnapshot(fake.snapshot()); err != nil {
+		t.Fatalf("applySnapshot: %v", err)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return running() && !tt.HasText("no longer exists")
+	}, "a shell in the folder that came back")
+	if got := len(fake.recorded("pty.start")); got != 2 {
+		t.Fatalf("pty.start called %d times, want one shell before and one after", got)
+	}
+}
+
+// TestACopyThatCannotBeReadYetIsNotBack puts something in the place of the
+// folder that cannot be scanned: the window keeps saying the copy is missing
+// and picks it up once it can be read.
+func TestACopyThatCannotBeReadYetIsNotBack(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		// Neither keeps the owner of a folder from reading it.
+		return
+	}
+	root := worktreeDir(t, "project", "root.txt")
+	copyPath := worktreeDir(t, "project-copy", "notes.md")
+	fake := newWTFake(t, root)
+	fake.addSession(daemonlink.Session{
+		ID: "sess-a", Title: "Copy session",
+		Worktree: &daemonlink.SessionWorktree{Path: copyPath, Branch: "feat/copy"},
+	})
+	model, tt := fake.openWindow(t)
+	selectWorktreeSession(t, model, "sess-a")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.Root() == copyPath }, "the copy folder")
+	model.navigatePreview("notes.md")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		preview, _ := model.Preview()
+		return preview.Source != ""
+	}, "the preview of the copy")
+	look := func() {
+		t.Helper()
+		if err := model.applySnapshot(fake.snapshot()); err != nil {
+			t.Fatalf("applySnapshot: %v", err)
+		}
+	}
+	if err := os.RemoveAll(copyPath); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	look()
+	if err := os.MkdirAll(copyPath, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(copyPath, "notes.md"), []byte("back again\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := os.Chmod(copyPath, 0); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(copyPath, 0o755) })
+	look()
+	if !model.ws.gone {
+		t.Fatal("a folder that cannot be read was taken for the copy that came back")
+	}
+	if err := os.Chmod(copyPath, 0o755); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	look()
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		preview, prevErr := model.Preview()
+		return !model.ws.gone && prevErr == "" && strings.Contains(preview.Markdown, "back again")
+	}, "the preview to read the folder once it can be read")
 }
 
 // TestMissingWorkingCopyExplainsItselfEverywhere deletes the copy folder from

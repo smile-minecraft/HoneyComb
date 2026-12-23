@@ -69,7 +69,8 @@ func (m *Model) refreshWorkspacePresence(ws *workspaceState) {
 		return
 	}
 	if ws.gone {
-		m.showTreeFor(ws, ws.tree, false, nil)
+		// A folder that cannot be read yet is not back: the next look at it
+		// tries again.
 		if tree, err := scanRoot(ws.root); err == nil {
 			m.showTreeFor(ws, tree, true, nil)
 		}
@@ -109,6 +110,9 @@ func (m *Model) markWorkspaceGone(ws *workspaceState) {
 func (m *Model) markWorkspaceReturned(ws *workspaceState) {
 	reason := ws.goneReason
 	ws.gone, ws.goneReason = false, ""
+	if ws == m.ws {
+		defer m.refresh()
+	}
 	if ws.diffErr == reason {
 		ws.diffErr = ""
 	}

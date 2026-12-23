@@ -99,8 +99,9 @@ type deckKey struct {
 	// the key so a zoom or font change remakes them instead of the pane
 	// reading the settings in its own body.
 	font editor.Font
-	// gone is why the folder the editor shows cannot be read any more: the
-	// pane says so instead of keeping the text of a folder that is not there.
+	// gone is why the folder the deck shows cannot be read any more. A pane
+	// says so instead of keeping what it read from a folder that is not there,
+	// and starts over once the folder is back.
 	gone string
 }
 
@@ -174,6 +175,9 @@ func (m *Model) deckContentKey() deckKey {
 		key.layout = shell.Deck().Editor().DiffLayout()
 		key.diffPath = m.files.diffPath
 		key.textGen = m.files.gen
+	}
+	if key.tab != deck.TabBrowser {
+		// The browser keeps its page, and says it in the preview itself.
 		key.gone = m.worktreeMissingReason()
 	}
 	return key
