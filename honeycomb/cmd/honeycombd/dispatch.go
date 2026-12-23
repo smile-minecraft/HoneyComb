@@ -66,6 +66,9 @@ const (
 	stopWait = 15 * time.Second
 	// maxListedModels bounds the models of one agent when every agent is listed.
 	maxListedModels = 15
+	// maxFoundModels bounds them when one agent is asked about. An agent that
+	// reaches many vendors offers hundreds, more than a tool may answer with.
+	maxFoundModels = 100
 	// maxTaskResultBytes bounds the reply a task answers with. The whole reply
 	// is in the conversation.
 	maxTaskResultBytes = 32 << 10
@@ -304,7 +307,8 @@ func (d *Daemon) handleAgentDispatchSet(_ context.Context, params json.RawMessag
 // thing that says who is asking.
 type dispatchParams struct {
 	Token string `json:"token"`
-	// Agent, Title, Model and OwnCopy describe a new task.
+	// Agent, Title, Model and OwnCopy describe a new task. Listing the agents
+	// takes the first alone, and Model as a part of the names it looks for.
 	Agent   string `json:"agent,omitempty"`
 	Title   string `json:"title,omitempty"`
 	Model   string `json:"model,omitempty"`
@@ -443,7 +447,7 @@ func (d *Daemon) handleDispatchAgents(ctx context.Context, params json.RawMessag
 		}
 		select {
 		case <-asked.done:
-			agents[i].describeModels(asked, only != "")
+			agents[i].describeModels(asked, only != "", p.Model)
 		default:
 			agents[i].Note = "it has not said yet which models it has; list the agents again in a moment"
 		}
@@ -451,8 +455,9 @@ func (d *Daemon) handleDispatchAgents(ctx context.Context, params json.RawMessag
 	return map[string]any{"agents": agents}, nil
 }
 
-// describeModels fills in what an agent said about its models.
-func (a *dispatchAgent) describeModels(asked *modelQuestion, all bool) {
+// describeModels fills in what an agent said about its models: those whose id or
+// name holds the text looked for, and more of them when it was asked for alone.
+func (a *dispatchAgent) describeModels(asked *modelQuestion, alone bool, search string) {
 	if asked.err != nil {
 		a.Note = "it could not say which models it has: " + spoken(asked.err)
 		return
@@ -463,11 +468,19 @@ func (a *dispatchAgent) describeModels(asked *modelQuestion, all bool) {
 		return
 	}
 	a.DefaultModel = option.Current
+	limit, note := maxListedModels, "name this agent to list more of its models"
+	if alone {
+		limit, note = maxFoundModels, "look for a part of a name with model_search"
+	}
+	search = strings.ToLower(strings.TrimSpace(search))
 	for _, choice := range option.Choices {
-		if !all && len(a.Models) == maxListedModels {
-			a.MoreModels = len(option.Choices) - len(a.Models)
-			a.Note = "name this agent to list all of its models"
-			return
+		if !strings.Contains(strings.ToLower(choice.Value+"\n"+choice.Name), search) {
+			continue
+		}
+		if len(a.Models) == limit {
+			a.MoreModels++
+			a.Note = note
+			continue
 		}
 		model := dispatchModel{ID: choice.Value}
 		if choice.Name != choice.Value {

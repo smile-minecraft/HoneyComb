@@ -142,6 +142,32 @@ func TestTheAgentsAndTheirModels(t *testing.T) {
 	}
 }
 
+// TestAnAgentWithManyModelsIsCutShort covers an agent that reaches many vendors.
+func TestAnAgentWithManyModelsIsCutShort(t *testing.T) {
+	option := client.AgentOption{ID: "model", Category: client.AgentOptionModel}
+	for i := range 500 {
+		option.Choices = append(option.Choices, client.AgentOptionChoice{Value: fmt.Sprintf("vendor/m%03d", i), Name: fmt.Sprintf("Model %d", i)})
+	}
+	asked := &modelQuestion{options: []client.AgentOption{option}}
+	for _, tc := range []struct {
+		alone         bool
+		search        string
+		listed, other int
+	}{
+		{false, "", maxListedModels, 500 - maxListedModels},
+		{true, "", maxFoundModels, 500 - maxFoundModels},
+		{true, " VENDOR/M49", 10, 0},
+		{true, "model 499", 1, 0},
+		{true, "none of them", 0, 0},
+	} {
+		var agent dispatchAgent
+		agent.describeModels(asked, tc.alone, tc.search)
+		if len(agent.Models) != tc.listed || agent.MoreModels != tc.other || (agent.Note != "") != (tc.other > 0) {
+			t.Errorf("alone %v, search %q: %d models, %d more, note %q", tc.alone, tc.search, len(agent.Models), agent.MoreModels, agent.Note)
+		}
+	}
+}
+
 func TestATaskThatCanNotStartIsRefused(t *testing.T) {
 	d := startAgentDaemon(t)
 	parent := d.callerOf(d.open("Plan the garden"))

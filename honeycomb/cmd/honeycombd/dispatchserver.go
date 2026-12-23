@@ -94,7 +94,6 @@ func readable(answer json.RawMessage) (string, error) {
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", " ")
 	if err := encoder.Encode(value); err != nil {
 		return "", fmt.Errorf("write down the answer of HoneyComb: %w", err)
 	}
@@ -121,7 +120,8 @@ func dispatchTool[A any](name, description, schema string, readOnly bool, call f
 func dispatchTools(ask func(ctx context.Context, method string, p dispatchParams) (string, error)) []mcpstdio.Tool {
 	type (
 		agentsArguments struct {
-			Agent string `json:"agent"`
+			Agent       string `json:"agent"`
+			ModelSearch string `json:"model_search"`
 		}
 		startArguments struct {
 			Agent   string `json:"agent"`
@@ -146,9 +146,10 @@ func dispatchTools(ask func(ctx context.Context, method string, p dispatchParams
 	return []mcpstdio.Tool{
 		dispatchTool("list_agents",
 			"List the coding agents on this computer that a task can be handed to, with the models each of them offers.",
-			`{"type":"object","properties":{"agent":{"type":"string","description":"List this agent alone, with all of its models."}},"additionalProperties":false}`,
+			`{"type":"object","properties":{"agent":{"type":"string","description":"List this agent alone, with more of its models."},`+
+				`"model_search":{"type":"string","description":"Only models whose id or name contains this."}},"additionalProperties":false}`,
 			true, func(ctx context.Context, a agentsArguments) (string, error) {
-				return ask(ctx, methodDispatchAgents, dispatchParams{Agent: a.Agent})
+				return ask(ctx, methodDispatchAgents, dispatchParams{Agent: a.Agent, Model: a.ModelSearch})
 			}),
 		dispatchTool("start_task",
 			fmt.Sprintf("Hand a task to another agent. It starts in a new conversation the user can see, and this returns at once with the task_id. At most %d tasks of yours work at the same time.", maxTasksPerSession),
