@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,9 +194,16 @@ func TestBrokerReleasesToolCacheWhenItsRunnerEnds(t *testing.T) {
 		cache := newLifecycleCache(t)
 		broker := newTestBroker(t, &stubClient{answer: "never sent"}, func(cfg *Config) {
 			cfg.RunnerFactory = cache.factory()
+			// Every reading moves one second forward, so the limit is over
+			// before the first step whatever the resolution of the OS clock.
+			start := time.Now()
+			var readings atomic.Int64
+			cfg.Now = func() time.Time {
+				return start.Add(time.Duration(readings.Add(1)) * time.Second)
+			}
 		})
 		spec := newTestSpec(t, "run-time-limit")
-		spec.Budget.TimeLimit = time.Nanosecond
+		spec.Budget.TimeLimit = time.Second
 		status := spawnAndWait(t, broker, spec)
 		if status.State != StateCompleted {
 			t.Fatalf("state = %q, want %q (error %q)", status.State, StateCompleted, status.Error)
