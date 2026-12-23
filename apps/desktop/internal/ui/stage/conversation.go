@@ -62,6 +62,21 @@ type BotMessage struct {
 	Timestamp time.Time
 	Text      string
 	Streaming bool
+	// Attachments are the images of the message. The bytes are not carried
+	// here: the window reads an image by the reference inside it, so a
+	// transcript stays small and a message may be images alone.
+	Attachments []MessageImage
+}
+
+// MessageImage is one image a transcript message carries. It names the stored
+// image; Data holds the bytes once the window read them, and Problem says why
+// it could not.
+type MessageImage struct {
+	ID       string
+	MIMEType string
+	Bytes    int
+	Width    int
+	Height   int
 }
 
 // EntryKind distinguishes bot messages from collapsible work groups and

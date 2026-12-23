@@ -285,7 +285,7 @@ func readStream(ctx context.Context, out chan<- Event, src wsSource, resume, obs
 	// the peer to answer the closing handshake, and a stream that is being
 	// re-dialled from zero must not wait for a daemon that is already gone.
 	defer conn.CloseNow()
-	conn.SetReadLimit(maxResponseBytes)
+	conn.SetReadLimit(MaxResponseBytes)
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {

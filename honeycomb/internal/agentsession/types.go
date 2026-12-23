@@ -111,6 +111,20 @@ type Message struct {
 	ID   string
 	Role string
 	Text string
+	// Images is how many images the message carries. The images themselves are
+	// not carried into a briefed conversation; the brief only says they were
+	// there.
+	Images int
+}
+
+// Attachment is one stored image of a session message, as the agent reads it.
+type Attachment struct {
+	// ID names the stored image.
+	ID string
+	// MIMEType is the type the daemon detected in the bytes.
+	MIMEType string
+	// Data are the bytes of the image.
+	Data []byte
 }
 
 // Store is the durable side of the sessions.
@@ -125,6 +139,9 @@ type Store interface {
 	Reply(id, author, text string) error
 	// Notice stores a line of the daemon itself.
 	Notice(id, text string) error
+	// Attachment reads one image stored for a message of a session, and fails
+	// for an image the session does not hold.
+	Attachment(id, attachmentID string) (Attachment, error)
 	// SetRunning marks a session as working in every list that shows it.
 	SetRunning(id string, running bool) error
 }

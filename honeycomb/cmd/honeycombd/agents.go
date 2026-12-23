@@ -179,7 +179,7 @@ func (s agentStore) Transcript(id string, limit int) []agentsession.Message {
 	}
 	out := make([]agentsession.Message, 0, len(messages))
 	for _, message := range messages {
-		out = append(out, agentsession.Message{ID: message.ID, Role: message.Role, Text: message.Text})
+		out = append(out, agentsession.Message{ID: message.ID, Role: message.Role, Text: message.Text, Images: len(message.Attachments)})
 	}
 	return out
 }
@@ -196,7 +196,7 @@ func (s agentStore) Notice(id, text string) error {
 
 // add stores one message and tells every shell about it.
 func (s agentStore) add(in client.SessionSend) error {
-	message, err := s.d.sessions.Send(in)
+	message, err := s.d.sessions.Send(in, nil)
 	if err != nil {
 		return err
 	}
