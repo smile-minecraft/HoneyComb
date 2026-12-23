@@ -493,7 +493,13 @@ func param(params []int, i, def int) int {
 // csi applies one control sequence.
 func (s *Screen) csi(final byte) {
 	private, params := s.csiParams()
-	s.wrapPending = false
+	switch final {
+	case 'm', 'n', 'c', 'h', 'l', 'p', 'q', 's', 't':
+		// Colours, modes, queries and cursor shapes leave the cursor where it is, so a line
+		// that is full still wraps before its next character.
+	default:
+		s.wrapPending = false
+	}
 	grid := s.grid()
 	switch final {
 	case 'A':
@@ -615,6 +621,7 @@ func (s *Screen) mode(params []int, on bool) {
 				s.cx, s.cy = s.savedX, s.savedY
 			}
 			s.top, s.bottom = 0, s.rows-1
+			s.wrapPending = false
 		case 2004:
 			s.bracketedPasting = on
 		}

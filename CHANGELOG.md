@@ -37,7 +37,7 @@ All notable changes to HoneyComb are documented in this file.
 - Fixed kanban board horizontal scrolling and daily cleanup of expired spill logs.
 - Starting on a data directory that links to a missing place, such as a drive that is not connected, says which link is broken. `honeycombd version` prints the version, and other extra arguments are refused instead of starting the service.
 - A background service that is busy for a moment no longer looks lost to Studio.
-- Code, diffs, and the terminal keep their columns when the chosen font is not installed, by falling back to the system's monospaced font, and Settings says so. Chinese, Japanese, Korean, and emoji characters fill their two cells in the terminal.
+- Code, diffs, and the terminal keep their columns when the chosen font is not installed, by falling back to the system's monospaced font, and Settings says so. Chinese, Japanese, Korean, and emoji characters fill their two cells in the terminal. A colour that starts exactly at the right edge no longer makes the next character replace the last one on the line.
 - The model, plan, and credential selected in Settings are the ones WorkBee runs with.
 - Upgraded Go and workspace dependencies to resolve reported vulnerabilities and added `govulncheck` scanning to CI.
 

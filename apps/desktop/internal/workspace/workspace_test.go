@@ -367,6 +367,22 @@ func TestFetchFollowsNoRedirectAwayFromThisComputer(t *testing.T) {
 	}
 }
 
+// TestScreenWrapsAFullLineAcrossAColourChange proves a colour that starts at
+// the edge of the screen does not make the next character replace the last one.
+func TestScreenWrapsAFullLineAcrossAColourChange(t *testing.T) {
+	screen := NewScreen(5, 4, func([]byte) {})
+	_, _ = screen.Write([]byte("12345\x1b[7m6\x1b[?25l\x1b[0m789\x1b[31m0\x1b[6nab"))
+	if got, want := screen.Text(), "12345\n67890\nab"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	// Moving the cursor ends the pending wrap.
+	screen = NewScreen(5, 4, nil)
+	_, _ = screen.Write([]byte("12345\x1b[1Gx"))
+	if got, want := screen.Text(), "x2345"; got != want {
+		t.Errorf("text after a cursor move = %q, want %q", got, want)
+	}
+}
+
 func TestRuneWidth(t *testing.T) {
 	for r, want := range map[rune]int{
 		'a': 1, 'é': 1, '❯': 1, '─': 1, '…': 1, '中': 2, 'あ': 2, '한': 2, '，': 2, '✅': 2, '😀': 2, '\u0301': 0, '\ufe0f': 0,
