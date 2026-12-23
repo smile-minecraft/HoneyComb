@@ -818,15 +818,18 @@ func (m *Model) conversationComposerView() {
 			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
 				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Dynamic(func() {
-					m.read()
-					m.agentPicker()
-					m.accountPicker()
-					m.optionPickers()
-					m.newConversationWorktreeToggle()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.End)).Children(func() {
+				// The menus take a second line when one is too narrow, so that they
+				// keep the value they are set to and never push the send button out.
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.MinHeight(32)).Children(func() {
+					ui.Dynamic(func() {
+						m.read()
+						m.agentPicker()
+						m.accountPicker()
+						m.optionPickers()
+						m.newConversationWorktreeToggle()
+					})
 				})
-				ui.Spacer()
 				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)
 				send := m.iconButton("send", "Send message", func() bool {
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
