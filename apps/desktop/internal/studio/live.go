@@ -253,8 +253,16 @@ func (m *Model) LiveReloads() int {
 }
 
 // applySnapshot feeds one daemon snapshot into the shell. It keeps every
-// selection, so an update arriving while the user works changes only data.
+// selection, so an update arriving while the user works changes only data. The
+// snapshot's account list counts as the read it is, taken when this call is
+// made.
 func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
+	return m.applySnapshotAt(snap, m.beginAccountsRead())
+}
+
+// applySnapshotAt feeds one daemon snapshot whose account list was read under
+// gen, so an answer that lands after a newer list read does not replace it.
+func (m *Model) applySnapshotAt(snap daemonlink.Snapshot, gen uint64) error {
 	m.live.mu.Lock()
 	m.live.snapshot = snap
 	m.live.mu.Unlock()
@@ -271,7 +279,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	}
 	m.applyProjectData()
 	m.applyAgents(snap)
-	m.applyAccounts(snap)
+	m.applyAccounts(snap, gen)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}
@@ -630,13 +638,14 @@ func (m *Model) startLive(c *ui.Context) {
 				})
 				continue
 			}
+			gen := m.beginAccountsRead()
 			snap, ok := loadAgain(ctx, link.Load, func(err error) {
 				c.Post(func() { m.status.Set(refreshFailed + reason(err)) })
 			})
 			if !ok {
 				return
 			}
-			c.Post(func() { m.applyEvents(batch, snap) })
+			c.Post(func() { m.applyEventsAt(batch, snap, gen) })
 		}
 	}()
 }
@@ -675,7 +684,15 @@ func loadAgain(ctx context.Context, load func(context.Context) (daemonlink.Snaps
 }
 
 // applyEvents applies one coalesced batch of daemon events on the main thread.
+// The snapshot's account list counts as the read it is, taken when this call
+// is made.
 func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) {
+	m.applyEventsAt(batch, snap, m.beginAccountsRead())
+}
+
+// applyEventsAt applies one coalesced batch of daemon events whose snapshot's
+// account list was read under gen.
+func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot, gen uint64) {
 	if strings.HasPrefix(m.status.Peek(), refreshFailed) {
 		m.status.Set("")
 	}
@@ -683,7 +700,7 @@ func (m *Model) applyEvents(batch []daemonlink.Event, snap daemonlink.Snapshot) 
 	m.live.reloads++
 	m.live.mu.Unlock()
 	m.noteSeq(batch)
-	if err := m.applySnapshot(snap); err != nil {
+	if err := m.applySnapshotAt(snap, gen); err != nil {
 		m.status.Set(err.Error())
 	}
 	for _, ev := range batch {

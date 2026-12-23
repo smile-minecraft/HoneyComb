@@ -45,6 +45,9 @@ type accountStub struct {
 	ptyCloseAnswered int
 	dialTimeout      time.Duration
 	allowPTY         bool
+	// noEvents answers the event stream with a refusal, so a test that does
+	// not watch the event stream is not handed snapshots nothing asked for.
+	noEvents bool
 
 	offers            func(daemonlink.AgentOptionsParams) []daemonlink.AgentOption
 	holdOptions       func(daemonlink.AgentOptionsParams) (<-chan struct{}, bool)
@@ -168,6 +171,13 @@ func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
 	}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/rpc" {
+			s.mu.Lock()
+			noEvents := s.noEvents
+			s.mu.Unlock()
+			if noEvents && strings.HasPrefix(r.URL.Path, "/ws") {
+				http.Error(w, "the event stream is off in this test", http.StatusServiceUnavailable)
+				return
+			}
 			proxy.ServeHTTP(w, r)
 			return
 		}

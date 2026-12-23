@@ -57,7 +57,9 @@ func (m *Model) addProject() {
 		defer cancel()
 		project, err := link.RegisterProject(ctx, filepath.Base(root), root)
 		var snap daemonlink.Snapshot
+		var gen uint64
 		if err == nil {
+			gen = m.beginAccountsRead()
 			snap, err = link.Load(ctx)
 		}
 		return func() {
@@ -68,7 +70,7 @@ func (m *Model) addProject() {
 				return
 			}
 			m.act(func() error {
-				if err := m.applySnapshot(snap); err != nil {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
 				if _, err := m.shell.SelectProject(project.ID); err != nil {
@@ -130,7 +132,9 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		defer cancel()
 		session, err := link.CreateSessionWithAccount(ctx, project, sessionTitleOf(text, images), agent, account, options)
 		var snap daemonlink.Snapshot
+		var gen uint64
 		if err == nil {
+			gen = m.beginAccountsRead()
 			snap, err = link.Load(ctx)
 		}
 		return func() {
@@ -142,7 +146,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 				return
 			}
 			m.act(func() error {
-				if err := m.applySnapshot(snap); err != nil {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
 				_, err := m.shell.SelectChannel(session.ID)

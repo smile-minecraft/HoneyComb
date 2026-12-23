@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -116,11 +117,14 @@ type accountsState struct {
 	// removal is reported after the row it was about is gone, so the line
 	// above the list is the only place it shows.
 	noticeReveal bool
-	// listGen counts the reads of the account list. Each read, and each
-	// snapshot, takes the next number: a list replaces the one on screen only
-	// when it is newer, however late its answer lands.
-	listGen uint64
-	// listShown is the number of the read whose list is on screen.
+	// listGen counts the reads of the account list. Each read takes the next
+	// number before it asks the daemon: a list replaces the one on screen only
+	// when it is newer, however late its answer lands. The counter is atomic
+	// because an answer is read from a worker and only its number is compared
+	// on the main loop.
+	listGen atomic.Uint64
+	// listShown is the number of the read whose list is on screen. It lives on
+	// the main loop alone.
 	listShown uint64
 }
 
@@ -210,11 +214,14 @@ func accountDefaultName(entry daemonlink.AccountAgent) string {
 	return defaultAccountFallback
 }
 
-// applyAccounts takes the agent accounts one snapshot reported. The snapshot
-// is a read of its own, so it takes the next number and an answer of an older
-// account.list read does not replace it.
-func (m *Model) applyAccounts(snap daemonlink.Snapshot) {
-	m.nextAccountsRead()
+// applyAccounts takes the agent accounts one snapshot reported, read under
+// gen. The snapshot's accounts are older than the list on screen when a newer
+// read was answered in the meantime, and then they do not replace it.
+func (m *Model) applyAccounts(snap daemonlink.Snapshot, gen uint64) {
+	if gen <= m.accounts.listShown {
+		return
+	}
+	m.accounts.listShown = gen
 	if slices.Contains(snap.Missing, "accounts") {
 		m.accounts.unsupported = true
 		m.accounts.loaded = true
@@ -224,12 +231,10 @@ func (m *Model) applyAccounts(snap daemonlink.Snapshot) {
 	m.setAccounts(snap.Accounts)
 }
 
-// nextAccountsRead takes the number of one read of the account list, and
-// makes it the one on screen.
-func (m *Model) nextAccountsRead() uint64 {
-	m.accounts.listGen++
-	m.accounts.listShown = m.accounts.listGen
-	return m.accounts.listGen
+// beginAccountsRead takes the number of one read of the account list, before
+// the read asks the daemon, so the answer is placed by when its read began.
+func (m *Model) beginAccountsRead() uint64 {
+	return m.accounts.listGen.Add(1)
 }
 
 // setAccounts replaces the listed accounts, dropping the drafts, editing and
@@ -291,8 +296,7 @@ func (m *Model) reloadAccounts() {
 	if link == nil {
 		return
 	}
-	m.accounts.listGen++
-	gen := m.accounts.listGen
+	gen := m.beginAccountsRead()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()

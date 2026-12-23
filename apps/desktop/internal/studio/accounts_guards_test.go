@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,5 +401,63 @@ func TestAChosenAccountIsStillSentWhenTheListCannotTellItIsGone(t *testing.T) {
 	model.accounts.loaded = false
 	if model.chosenAccountRemoved("claude") {
 		t.Error("an unloaded account list reported the picked account removed")
+	}
+}
+
+// TestAnOldAccountListDoesNotUndoANewerRead checks that an account list read
+// that started earlier and answers later does not put back the older list:
+// the accounts of the newer read and the pick made from them stay.
+func TestAnOldAccountListDoesNotUndoANewerRead(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(), noEvents: true}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	click(t, tt, "New session")
+
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	var held atomic.Bool
+	stub.mu.Lock()
+	stub.holdList = func(int) (<-chan struct{}, bool) {
+		if !held.CompareAndSwap(false, true) {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	stub.mu.Unlock()
+
+	sendMessage(t, tt, "Hello")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the account list read of the new session never reached the daemon")
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(stub.createdSessions()) == 1 }, "the session is created")
+	createdID := stub.createdSessions()[0].ID
+
+	stub.addAccountToList("claude", "Work")
+	model.reloadAccounts()
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.accountNameByID("acc-1") == "Work" }, "the account added while the older read waits shows")
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Account: Default sign-in") }, "the picker offers the added account")
+	pickNewAccount(t, tt, "Account: Default sign-in", "Work")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.newAccount() == "acc-1" }, "the added account is picked")
+
+	close(release)
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		session, ok := model.selectedSession()
+		return ok && session.ID == createdID
+	}, "the session of the sent message opens once the older snapshot lands")
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if got := model.accountNameByID("acc-1"); got != "Work" {
+			t.Fatalf("the older account list replaced the newer one: acc-1 name = %q", got)
+		}
+		if tt.HasText("Account: Work (removed)") || tt.HasText("Account removed. Pick another account.") {
+			t.Fatal("the older account list marked the picked account removed")
+		}
+		if got := model.newAccount(); got != "acc-1" {
+			t.Fatalf("newAccount = %q, want acc-1 kept after the older list arrived", got)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
