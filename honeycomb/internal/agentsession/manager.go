@@ -71,7 +71,13 @@ func New(cfg Config) (*Manager, error) {
 	}
 	if cfg.LaunchFor == nil {
 		cfg.LaunchFor = func(_ context.Context, stored Session) (Launch, error) {
-			return Launch{WorkingDir: stored.ProjectRoot}, nil
+			// A session that owns a working copy works there, so a project folder
+			// is only the default.
+			dir := stored.ProjectRoot
+			if stored.WorkDir != "" {
+				dir = stored.WorkDir
+			}
+			return Launch{WorkingDir: dir}, nil
 		}
 	}
 	if cfg.OptionsSeen == nil {

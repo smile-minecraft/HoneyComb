@@ -31,6 +31,7 @@ import (
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/runtime"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	bee "github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
@@ -223,6 +224,10 @@ type Daemon struct {
 	// in Close, so a second daemon in the same directory is refused before it
 	// opens the settings, the database or the plugin root.
 	lock *dataDirLock
+
+	// worktreeGit makes and deletes the working copies of sessions. A test
+	// replaces it to drive a computer without git.
+	worktreeGit sessionworktree.Git
 }
 
 // New validates cfg, claims its data directory and builds a daemon that is not
@@ -332,6 +337,13 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		stopAsked:     make(chan struct{}),
 		connectors:    newConnectorInstalls(),
 		lock:          lock,
+		// git runs out of process, never through a shell, and every call points
+		// core.hooksPath at a folder that does not exist, so no hook of a project
+		// runs while the daemon works on a copy.
+		worktreeGit: sessionworktree.Git{
+			Binary:  "git",
+			NoHooks: filepath.Join(normalized.DataDir, worktreesDirName, noHooksDirName),
+		},
 	}
 
 	// A data directory that names a bot token gets a bot gateway; one that does

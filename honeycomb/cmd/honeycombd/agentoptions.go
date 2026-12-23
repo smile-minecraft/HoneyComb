@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -174,9 +176,21 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 	return record.Session, nil
 }
 
-// launchFor says where and how the agent of a session runs.
+// launchFor says where and how the agent of a session runs: in the working copy
+// the session owns, or in the project folder of a session without one.
+//
+// A copy that is gone is an error. The agent never falls back to the project
+// folder, because a conversation that was opened for a copy must not start
+// editing the files of the user.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
-	launch := agentsession.Launch{WorkingDir: stored.ProjectRoot}
+	dir := stored.ProjectRoot
+	if copy := stored.WorkDir; copy != "" {
+		if info, err := os.Stat(copy); err != nil || !info.IsDir() {
+			return agentsession.Launch{}, fmt.Errorf("the working copy of this session is gone: %s", copy)
+		}
+		dir = copy
+	}
+	launch := agentsession.Launch{WorkingDir: dir}
 	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {
 		launch.Env = maps.Clone(spec.Env)
 	}

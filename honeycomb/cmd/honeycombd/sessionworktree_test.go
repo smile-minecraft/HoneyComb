@@ -1,0 +1,718 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+// requireGitForTest names what these tests need: a real git, because a working
+// copy is a thing git makes.
+func requireGitForTest(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("these tests drive a real git: %v", err)
+	}
+}
+
+// gitIn runs git in a folder for a test, without the GIT_* variables of the
+// machine and without the hooks of a repository.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	requireGitForTest(t)
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(strings.ToUpper(name), "GIT_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	argv := append([]string{"-c", "core.hooksPath=" + filepath.Join(os.TempDir(), "honeycombd-test-no-hooks")}, args...)
+	cmd := exec.Command("git", argv...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var out, complaint bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &complaint
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("git %v in %s: %v: %s", args, dir, err, complaint.String())
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// commitIn commits everything a test wrote in a repository, with a fixed author.
+func commitIn(t *testing.T, dir, message string) {
+	t.Helper()
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "-c", "user.name=HoneyComb", "-c", "user.email=honeycomb@example.com",
+		"-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+}
+
+// gardenRepo makes the project folder of a test into a git repository with one
+// commit, so its sessions can be given working copies.
+func gardenRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "garden")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "symbolic-ref", "HEAD", "refs/heads/main")
+	if len(files) == 0 {
+		files = map[string]string{"roses.txt": "red\n"}
+	}
+	for name, text := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitIn(t, root, "first")
+	return root
+}
+
+// startCopiedDaemon starts a daemon over a data directory a test names, so the
+// test can quit the daemon and open it again.
+func startCopiedDaemon(t *testing.T, dir string, mutate func(*Config)) *testDaemon {
+	t.Helper()
+	cfg := Config{
+		DataDir:    dir,
+		SocketPath: filepath.Join(shortSocketDir(t), testSocketName),
+		Version:    "test",
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	daemon, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := daemon.Start(testContext(t)); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	t.Cleanup(func() { _ = daemon.Close(context.Background()) })
+	local, err := client.NewLocalClient(client.LocalConfig{SocketPath: daemon.SocketPath()})
+	if err != nil {
+		t.Fatalf("NewLocalClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = local.Close() })
+	return &testDaemon{daemon: daemon, socket: daemon.SocketPath(), dir: dir, client: local}
+}
+
+// startGardenDaemon starts a daemon whose project is a git repository.
+func startGardenDaemon(t *testing.T, files map[string]string) *agentDaemon {
+	t.Helper()
+	d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, useTestAgent(t))}
+	declareTestAgent(t, d.daemon)
+	d.root = gardenRepo(t, files)
+	d.call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": d.root}, &d.project)
+	return d
+}
+
+// reopen quits the daemon of a test and opens another one over the same data
+// directory, the way a user who quits the app and opens it again does.
+func reopen(t *testing.T, d *agentDaemon) *agentDaemon {
+	t.Helper()
+	if err := d.daemon.Close(testContext(t)); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	again := &agentDaemon{t: t, testDaemon: startCopiedDaemon(t, d.dir, useTestAgent(t))}
+	declareTestAgent(t, again.daemon)
+	again.root, again.project = d.root, d.project
+	return again
+}
+
+// createCopy opens a session that owns a working copy.
+func createCopy(t *testing.T, d *agentDaemon, title string, params map[string]any) client.Session {
+	t.Helper()
+	payload := map[string]any{"projectId": d.project.ID, "title": title, "worktree": true}
+	for name, value := range params {
+		payload[name] = value
+	}
+	var session client.Session
+	d.call(client.MethodSessionCreate, payload, &session)
+	if session.Worktree == nil {
+		t.Fatalf("session %q was opened without a working copy", title)
+	}
+	return session
+}
+
+// waitForFile waits for a file a command of this test writes.
+func waitForFile(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if raw, err := os.ReadFile(path); err == nil {
+			return string(raw)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never appeared", path)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// sameFolder compares two folders the way the platform does.
+func sameFolder(a, b string) bool {
+	left, right := filepath.Clean(a), filepath.Clean(b)
+	if goruntime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
+}
+
+// TestTwoConversationsOfWorkInTwoCopies proves the point of the feature: two
+// sessions of one project edit the same file and never meet, and the project
+// folder itself stays as it was.
+func TestTwoConversationsOfWorkInTwoCopies(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	head := gitIn(t, d.root, "rev-parse", "HEAD")
+	first := createCopy(t, d, "Roses", nil)
+	second := createCopy(t, d, "Tulips", nil)
+
+	for _, session := range []client.Session{first, second} {
+		want := filepath.Join(d.dir, worktreesDirName, sessionsWorktreeDirName, session.ID)
+		if !sameFolder(session.Worktree.Root, want) {
+			t.Errorf("root of %s = %q, want %q", session.ID, session.Worktree.Root, want)
+		}
+		if !strings.HasPrefix(session.Worktree.Branch, "honeycomb/") {
+			t.Errorf("branch of %s = %q", session.ID, session.Worktree.Branch)
+		}
+		if session.Worktree.BaseCommit != head {
+			t.Errorf("base commit of %s = %q, want %q", session.ID, session.Worktree.BaseCommit, head)
+		}
+	}
+	if sameFolder(first.Worktree.Path, second.Worktree.Path) {
+		t.Fatalf("two sessions share the folder %q", first.Worktree.Path)
+	}
+
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": first.ID, "text": "write roses.txt white"}, nil)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": second.ID, "text": "write roses.txt yellow"}, nil)
+	d.rest(first.ID)
+	d.rest(second.ID)
+
+	for _, want := range []struct {
+		path string
+		text string
+	}{
+		{filepath.Join(first.Worktree.Path, "roses.txt"), "white\n"},
+		{filepath.Join(second.Worktree.Path, "roses.txt"), "yellow\n"},
+	} {
+		if raw, err := os.ReadFile(want.path); err != nil || string(raw) != want.text {
+			t.Errorf("%s = %q, %v, want %q", want.path, raw, err, want.text)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(d.root, "roses.txt")); err != nil || string(raw) != "red\n" {
+		t.Errorf("the project folder = %q, %v, want its own content", raw, err)
+	}
+	if got := gitIn(t, d.root, "status", "--porcelain"); got != "" {
+		t.Errorf("the project folder changed: %q", got)
+	}
+	if got := gitIn(t, d.root, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+		t.Errorf("the project branch = %q", got)
+	}
+}
+
+// TestACopyIsTheSameFolderAfterARestart proves a session resumes in the copy it
+// was opened with, not in the project folder.
+func TestACopyIsTheSameFolderAfterARestart(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	copyPath := session.Worktree.Path
+
+	again := reopen(t, d)
+	var sessions []client.Session
+	again.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 1 || sessions[0].Worktree == nil || !sameFolder(sessions[0].Worktree.Path, copyPath) {
+		t.Fatalf("sessions after the restart = %+v", sessions)
+	}
+	again.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, &client.SessionMessage{})
+	again.rest(session.ID)
+
+	if raw, err := os.ReadFile(filepath.Join(copyPath, "roses.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the copy after the restart = %q, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(d.root, "roses.txt")); err != nil || string(raw) != "red\n" {
+		t.Errorf("the project folder after the restart = %q, %v", raw, err)
+	}
+	if got := gitIn(t, d.root, "status", "--porcelain"); got != "" {
+		t.Errorf("the project folder changed: %q", got)
+	}
+}
+
+// TestACopyOfAProjectInASubdirectory proves the agent of a copy works in the
+// matching subdirectory, not in the root of the copy.
+func TestACopyOfAProjectInASubdirectory(t *testing.T) {
+	root := gardenRepo(t, map[string]string{"roses.txt": "red\n", "sub/deep/garden.txt": "green\n"})
+	d := &agentDaemon{t: t, testDaemon: startTestDaemon(t, useTestAgent(t))}
+	declareTestAgent(t, d.daemon)
+	d.root = filepath.Join(root, "sub", "deep")
+	d.call(client.MethodProjectRegister, map[string]string{"name": "deep", "rootPath": d.root}, &d.project)
+
+	session := createCopy(t, d, "Roses", nil)
+	wantRoot := filepath.Join(d.dir, worktreesDirName, sessionsWorktreeDirName, session.ID)
+	if !sameFolder(session.Worktree.Root, wantRoot) {
+		t.Errorf("root = %q, want the root of the copy %q", session.Worktree.Root, wantRoot)
+	}
+	wantPath := filepath.Join(wantRoot, "sub", "deep")
+	if !sameFolder(session.Worktree.Path, wantPath) {
+		t.Errorf("path = %q, want the project folder inside the copy %q", session.Worktree.Path, wantPath)
+	}
+
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write garden.txt white"}, nil)
+	d.rest(session.ID)
+	if raw, err := os.ReadFile(filepath.Join(wantPath, "garden.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the copy = %q, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(d.root, "garden.txt")); err != nil || string(raw) != "green\n" {
+		t.Errorf("the project folder = %q, %v", raw, err)
+	}
+}
+
+// TestATitleGitCannotReadStillGetsABranch proves a Chinese title gives a branch
+// name git and two file systems accept.
+func TestATitleGitCannotReadStillGetsABranch(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "修正玫瑰的顏色", nil)
+	branch := session.Worktree.Branch
+	if !strings.HasPrefix(branch, "honeycomb/") {
+		t.Fatalf("branch = %q", branch)
+	}
+	if got := gitIn(t, d.root, "check-ref-format", "--branch", branch); got != branch {
+		t.Errorf("git reads the branch as %q", got)
+	}
+	if got := gitIn(t, d.root, "branch", "--list", branch); !strings.Contains(got, branch) {
+		t.Errorf("the branch of the copy is not in the repository: %q", got)
+	}
+}
+
+// TestACopyIsRefusedWithAClearSentence covers every reason a project cannot give
+// a session a working copy, and checks that no session is left behind.
+func TestACopyIsRefusedWithAClearSentence(t *testing.T) {
+	t.Run("no git", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		d.daemon.worktreeGit.Binary = filepath.Join(t.TempDir(), "no-such-git")
+		assertCopyRefused(t, d, "git is not installed")
+	})
+
+	t.Run("not a repository", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		plain := filepath.Join(t.TempDir(), "plain")
+		if err := os.MkdirAll(plain, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var project client.Project
+		d.call(client.MethodProjectRegister, map[string]string{"name": "plain", "rootPath": plain}, &project)
+		err := d.try(client.MethodSessionCreate, map[string]any{"projectId": project.ID, "title": "Roses", "worktree": true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "is not a git repository") {
+			t.Fatalf("session.create error = %v, want a sentence about the folder", err)
+		}
+		assertNoSessions(t, d)
+	})
+
+	t.Run("bare repository", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		bare := filepath.Join(t.TempDir(), "bare.git")
+		gitIn(t, t.TempDir(), "init", "-q", "--bare", bare)
+		var project client.Project
+		d.call(client.MethodProjectRegister, map[string]string{"name": "bare", "rootPath": bare}, &project)
+		err := d.try(client.MethodSessionCreate, map[string]any{"projectId": project.ID, "title": "Roses", "worktree": true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "bare repository") {
+			t.Fatalf("session.create error = %v, want a sentence about a bare repository", err)
+		}
+		assertNoSessions(t, d)
+	})
+
+	t.Run("no commit yet", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		fresh := filepath.Join(t.TempDir(), "fresh")
+		if err := os.MkdirAll(fresh, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, fresh, "init", "-q")
+		var project client.Project
+		d.call(client.MethodProjectRegister, map[string]string{"name": "fresh", "rootPath": fresh}, &project)
+		err := d.try(client.MethodSessionCreate, map[string]any{"projectId": project.ID, "title": "Roses", "worktree": true}, nil)
+		if err == nil || !strings.Contains(err.Error(), "no commits yet") {
+			t.Fatalf("session.create error = %v, want a sentence about an empty history", err)
+		}
+		assertNoSessions(t, d)
+	})
+}
+
+// assertCopyRefused checks that a session with a copy was refused with a
+// sentence and that nothing was left behind.
+func assertCopyRefused(t *testing.T, d *agentDaemon, sentence string) {
+	t.Helper()
+	err := d.try(client.MethodSessionCreate, map[string]any{"projectId": d.project.ID, "title": "Roses", "worktree": true}, nil)
+	if err == nil || !strings.Contains(err.Error(), sentence) {
+		t.Fatalf("session.create error = %v, want a sentence with %q", err, sentence)
+	}
+	assertNoSessions(t, d)
+}
+
+// assertNoSessions checks that a daemon holds no session and no copy.
+func assertNoSessions(t *testing.T, d *agentDaemon) {
+	t.Helper()
+	var sessions []client.Session
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 0 {
+		t.Errorf("a refused session was kept: %+v", sessions)
+	}
+	entries, err := os.ReadDir(filepath.Join(d.dir, worktreesDirName, sessionsWorktreeDirName))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read the folder of the copies: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a refused session left a folder: %v", entries)
+	}
+	if branches := gitIn(t, d.root, "branch", "--list", "honeycomb/*"); branches != "" {
+		t.Errorf("a refused session left a branch: %q", branches)
+	}
+}
+
+// TestAFailedCopyTakesTheSessionBack proves a copy that cannot be made leaves no
+// session, no folder and no branch.
+func TestAFailedCopyTakesTheSessionBack(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	err := d.try(client.MethodSessionCreate, map[string]any{
+		"projectId": d.project.ID, "title": "Roses", "worktree": true, "baseRef": "no-such-branch",
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
+		t.Fatalf("session.create error = %v, want a sentence about the base", err)
+	}
+	assertNoSessions(t, d)
+}
+
+// TestDeletingASessionAndItsCopy covers what happens to a copy that holds
+// nothing, and to one a user confirms away.
+func TestDeletingASessionAndItsCopy(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+
+	clean := createCopy(t, d, "Clean", nil)
+	var result client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: clean.ID}, &result)
+	if !result.OK || result.Worktree == nil || result.Worktree.Action != client.SessionWorktreeRemoved {
+		t.Fatalf("session.delete of a clean copy = %+v", result)
+	}
+	if _, err := os.Lstat(clean.Worktree.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy of a clean session is still there: %v", err)
+	}
+	if branches := gitIn(t, d.root, "branch", "--list", clean.Worktree.Branch); branches != "" {
+		t.Errorf("the branch of a clean session is still there: %q", branches)
+	}
+
+	dirty := createCopy(t, d, "Dirty", nil)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": dirty.ID, "text": "write roses.txt white"}, nil)
+	d.rest(dirty.ID)
+
+	var asked client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: dirty.ID}, &asked)
+	if asked.OK || asked.Confirmation != client.SessionWorktreeConfirmNeeded {
+		t.Fatalf("session.delete of a copy that holds work = %+v", asked)
+	}
+	if asked.Worktree == nil || asked.Worktree.Action != client.SessionWorktreeKept || asked.Worktree.Reason == "" {
+		t.Fatalf("the copy of a kept session = %+v", asked.Worktree)
+	}
+	var sessions []client.Session
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 1 || sessions[0].ID != dirty.ID {
+		t.Fatalf("sessions after an unanswered delete = %+v", sessions)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dirty.Worktree.Path, "roses.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the copy was touched: %q, %v", raw, err)
+	}
+
+	var discarded client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: dirty.ID, Worktree: client.SessionWorktreeDiscard}, &discarded)
+	if !discarded.OK || discarded.Worktree == nil || discarded.Worktree.Action != client.SessionWorktreeRemoved {
+		t.Fatalf("session.delete with a confirmed copy = %+v", discarded)
+	}
+	if _, err := os.Lstat(dirty.Worktree.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the confirmed copy is still there: %v", err)
+	}
+	if branches := gitIn(t, d.root, "branch", "--list", dirty.Worktree.Branch); branches != "" {
+		t.Errorf("the branch of a confirmed copy is still there: %q", branches)
+	}
+
+	kept := createCopy(t, d, "Kept", nil)
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": kept.ID, "text": "write roses.txt white"}, nil)
+	d.rest(kept.ID)
+	var keptResult client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: kept.ID, Worktree: client.SessionWorktreeKeep}, &keptResult)
+	if !keptResult.OK || keptResult.Worktree == nil || keptResult.Worktree.Action != client.SessionWorktreeKept {
+		t.Fatalf("session.delete that keeps a copy = %+v", keptResult)
+	}
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 0 {
+		t.Errorf("sessions after deleting them all = %+v", sessions)
+	}
+	if raw, err := os.ReadFile(filepath.Join(kept.Worktree.Path, "roses.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the kept copy = %q, %v", raw, err)
+	}
+}
+
+// TestDeletingASessionKeepsCommitsNoRemoteHolds proves a commit of a copy keeps
+// it until a remote branch holds the work.
+func TestDeletingASessionKeepsCommitsNoRemoteHolds(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	if err := os.WriteFile(filepath.Join(session.Worktree.Path, "roses.txt"), []byte("white\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, session.Worktree.Path, "white roses")
+
+	var asked client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &asked)
+	if asked.OK || asked.Worktree == nil || asked.Worktree.Action != client.SessionWorktreeKept ||
+		!strings.Contains(asked.Worktree.Reason, "no remote branch holds") {
+		t.Fatalf("session.delete of an unpushed commit = %+v", asked)
+	}
+
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	gitIn(t, t.TempDir(), "init", "-q", "--bare", remote)
+	gitIn(t, session.Worktree.Path, "remote", "add", "origin", remote)
+	gitIn(t, session.Worktree.Path, "push", "-q", "origin", session.Worktree.Branch)
+	gitIn(t, session.Worktree.Path, "fetch", "-q", "origin")
+
+	var report client.SessionWorktreeReport
+	d.call(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{SessionID: session.ID}, &report)
+	if report.Session == nil || !report.Session.Removable || report.Session.NeedsConfirmation {
+		t.Fatalf("the report of a pushed copy = %+v", report.Session)
+	}
+
+	var removed client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &removed)
+	if !removed.OK || removed.Worktree == nil || removed.Worktree.Action != client.SessionWorktreeRemoved {
+		t.Fatalf("session.delete of a pushed copy = %+v", removed)
+	}
+}
+
+// TestASessionWhoseCopyIsGone proves a session never falls back to the project
+// folder when its copy disappeared, and that deleting it still works.
+func TestASessionWhoseCopyIsGone(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	if err := os.RemoveAll(session.Worktree.Root); err != nil {
+		t.Fatal(err)
+	}
+
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+	state := d.rest(session.ID)
+	if state.Status != agentsession.StatusFailed || !strings.Contains(state.Error, "working copy of this session is gone") {
+		t.Fatalf("the turn of a session without its copy = %+v", state)
+	}
+	if raw, readErr := os.ReadFile(filepath.Join(d.root, "roses.txt")); readErr != nil || string(raw) != "red\n" {
+		t.Errorf("the agent worked in the project folder: %q, %v", raw, readErr)
+	}
+
+	var result client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: session.ID}, &result)
+	if !result.OK || result.Worktree == nil || result.Worktree.Action != client.SessionWorktreeGone {
+		t.Fatalf("session.delete of a session whose copy is gone = %+v", result)
+	}
+	var sessions []client.Session
+	d.call(client.MethodSessionList, nil, &sessions)
+	if len(sessions) != 0 {
+		t.Errorf("the session was kept = %+v", sessions)
+	}
+}
+
+// TestACopyThatLeadsSomewhereElseIsNeverDeleted proves the daemon deletes only
+// the folder it gave a session: a link, or a record that names another folder,
+// is never followed and never removed.
+func TestACopyThatLeadsSomewhereElseIsNeverDeleted(t *testing.T) {
+	t.Run("link", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		session := createCopy(t, d, "Roses", nil)
+		elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(elsewhere, "notes.txt"), []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(session.Worktree.Root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, session.Worktree.Root); err != nil {
+			t.Skipf("this machine cannot make a link: %v", err)
+		}
+		defer func() { _ = os.Remove(session.Worktree.Root) }()
+
+		err := d.try(client.MethodSessionDelete, client.SessionDeleteRequest{
+			SessionID: session.ID, Worktree: client.SessionWorktreeDiscard,
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Fatalf("session.delete through a link error = %v", err)
+		}
+		if raw, readErr := os.ReadFile(filepath.Join(elsewhere, "notes.txt")); readErr != nil || string(raw) != "keep me" {
+			t.Errorf("the folder behind the link = %q, %v", raw, readErr)
+		}
+		var sessions []client.Session
+		d.call(client.MethodSessionList, nil, &sessions)
+		if len(sessions) != 1 {
+			t.Errorf("the session of a refused delete = %+v", sessions)
+		}
+	})
+
+	t.Run("record that names another folder", func(t *testing.T) {
+		d := startGardenDaemon(t, nil)
+		session := createCopy(t, d, "Roses", nil)
+		elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(elsewhere, "notes.txt"), []byte("keep me"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.daemon.sessions.update(session.ID, func(record *sessionRecord) {
+			record.Session.Worktree = &client.SessionWorktree{Path: elsewhere, Root: elsewhere, Branch: "main"}
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		err := d.try(client.MethodSessionDelete, client.SessionDeleteRequest{
+			SessionID: session.ID, Worktree: client.SessionWorktreeDiscard,
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "not the folder this daemon gives a session") {
+			t.Fatalf("session.delete of a copy recorded elsewhere error = %v", err)
+		}
+		if raw, readErr := os.ReadFile(filepath.Join(elsewhere, "notes.txt")); readErr != nil || string(raw) != "keep me" {
+			t.Errorf("the folder the record named = %q, %v", raw, readErr)
+		}
+	})
+}
+
+// TestTheWorkingCopyReportArrivesBeforeAnythingHappens proves the read that lets
+// a shell ask first, and the sentences of the reasons.
+func TestTheWorkingCopyReportArrivesBeforeAnythingHappens(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	var report client.SessionWorktreeReport
+	d.call(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{ProjectID: d.project.ID}, &report)
+	if report.Project == nil || !report.Project.CanCreate || report.Project.Root == "" || report.Project.Relative != "." {
+		t.Fatalf("report of a repository = %+v", report.Project)
+	}
+
+	plain := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var project client.Project
+	d.call(client.MethodProjectRegister, map[string]string{"name": "plain", "rootPath": plain}, &project)
+	report = client.SessionWorktreeReport{}
+	d.call(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{ProjectID: project.ID}, &report)
+	if report.Project == nil || report.Project.CanCreate || !strings.Contains(report.Project.Reason, "is not a git repository") {
+		t.Fatalf("report of a plain folder = %+v", report.Project)
+	}
+
+	session := createCopy(t, d, "Roses", nil)
+	report = client.SessionWorktreeReport{}
+	d.call(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{SessionID: session.ID}, &report)
+	if report.Session == nil || !report.Session.Exists || !report.Session.Removable || report.Session.NeedsConfirmation {
+		t.Fatalf("report of a fresh copy = %+v", report.Session)
+	}
+	if !sameFolder(report.Session.Path, session.Worktree.Path) || report.Session.Branch != session.Worktree.Branch {
+		t.Errorf("report = %+v, session = %+v", report.Session, session.Worktree)
+	}
+
+	if err := os.WriteFile(filepath.Join(session.Worktree.Path, "roses.txt"), []byte("white\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report = client.SessionWorktreeReport{}
+	d.call(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{SessionID: session.ID}, &report)
+	if report.Session == nil || report.Session.Removable || !report.Session.NeedsConfirmation || !report.Session.Uncommitted {
+		t.Fatalf("report of a changed copy = %+v", report.Session)
+	}
+
+	if err := d.try(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{}, nil); err == nil {
+		t.Error("a report without a project or a session was answered")
+	}
+	if err := d.try(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{ProjectID: "ghost"}, nil); err == nil {
+		t.Error("a report of an unknown project was answered")
+	}
+	if err := d.try(client.MethodSessionWorktreeCheck, client.SessionWorktreeCheck{SessionID: "ghost"}, nil); err == nil {
+		t.Error("a report of an unknown session was answered")
+	}
+}
+
+// TestASessionTerminalKnowsItsCopy proves where a terminal of a session opens,
+// without starting a shell: the copy the session owns, or the project folder.
+func TestASessionTerminalKnowsItsCopy(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	var plain client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Plain"}, &plain)
+	dir, err := d.daemon.sessionTerminalDir(plain.ID)
+	if err != nil || !sameFolder(dir, d.root) {
+		t.Fatalf("terminal of a session without a copy = %q, %v, want %q", dir, err, d.root)
+	}
+
+	session := createCopy(t, d, "Roses", nil)
+	dir, err = d.daemon.sessionTerminalDir(session.ID)
+	if err != nil || !sameFolder(dir, session.Worktree.Path) {
+		t.Fatalf("terminal of a session with a copy = %q, %v, want %q", dir, err, session.Worktree.Path)
+	}
+	if _, err := d.daemon.sessionTerminalDir("ghost"); err == nil {
+		t.Error("a terminal opened for an unknown session")
+	}
+	if err := os.RemoveAll(session.Worktree.Root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.daemon.sessionTerminalDir(session.ID); err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Errorf("a terminal of a session whose copy is gone = %v", err)
+	}
+}
+
+// TestTheTerminalOfASessionOpensInItsCopy proves a shell of a session starts in
+// the working copy the session owns.
+func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	command, args := "cmd.exe", []string{"/c", "cd > where.txt"}
+	if goruntime.GOOS != "windows" {
+		command, args = "/bin/sh", []string{"-c", "pwd > where.txt"}
+	}
+	var term client.PTYSession
+	d.call(client.MethodPTYStart, client.PTYStart{SessionID: session.ID, Command: command, Args: args, Cols: 100, Rows: 30}, &term)
+	t.Cleanup(func() {
+		_ = d.try(client.MethodPTYClose, map[string]string{"id": term.ID}, nil)
+	})
+	where := strings.TrimSpace(waitForFile(t, filepath.Join(session.Worktree.Path, "where.txt")))
+	if !sameFolder(where, session.Worktree.Path) {
+		t.Errorf("the terminal opened in %q, want %q", where, session.Worktree.Path)
+	}
+}
+
+// TestASessionTerminalRefusesWhatItCannotOpen proves pty.start answers a
+// sessionId it cannot open before any shell is started.
+func TestASessionTerminalRefusesWhatItCannotOpen(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID, Dir: t.TempDir()}, nil); err == nil {
+		t.Error("pty.start took both a session and a folder")
+	}
+	if err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: "ghost"}, nil); err == nil {
+		t.Error("pty.start of an unknown session was answered")
+	}
+	if err := os.RemoveAll(session.Worktree.Root); err != nil {
+		t.Fatal(err)
+	}
+	err := d.try(client.MethodPTYStart, client.PTYStart{SessionID: session.ID}, nil)
+	if err == nil || !strings.Contains(err.Error(), "is gone") {
+		t.Errorf("pty.start of a session whose copy is gone = %v", err)
+	}
+}
