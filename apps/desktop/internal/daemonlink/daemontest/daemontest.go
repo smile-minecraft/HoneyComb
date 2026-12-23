@@ -32,9 +32,10 @@ const (
 	// staleTempAge is how old a leftover build file must be before it is
 	// swept, so a sweep never removes the output of a running build.
 	staleTempAge = time.Hour
-	// staleWorkspaceAge is how long the binary of a checkout nobody tests any
-	// more stays.
-	staleWorkspaceAge = 7 * 24 * time.Hour
+	// unusedAge is how long a checkout may go without building or running its
+	// binary before a later build sweeps its directory. Every build and every use
+	// dates the directory, so only checkouts nobody tests any more are swept.
+	unusedAge = 6 * time.Hour
 )
 
 var (
@@ -61,11 +62,14 @@ func Binary(t testing.TB) string {
 	if buildErr != nil {
 		t.Skipf("honeycombd is not buildable here: %v", buildErr)
 	}
+	touchBinary(buildPath)
 	return buildPath
 }
 
 // buildSharedBinary builds honeycombd into the shared directory and returns
-// the path of the installed binary.
+// the path of the installed binary. The build sweeps the directories nobody
+// used for unusedAge and dates its own, so the shared directory only ever holds
+// the binaries of the checkouts that are still in use.
 func buildSharedBinary() (string, error) {
 	goTool, err := exec.LookPath("go")
 	if err != nil {
@@ -80,10 +84,11 @@ func buildSharedBinary() (string, error) {
 		workspace = string(bytes.TrimSpace(out))
 	}
 	dir := workspaceDir(shared, workspace)
-	removeStaleWorkspaces(shared)
+	removeUnusedWorkspaces(shared)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
+	touchDir(dir)
 	removeStaleTemps(dir)
 	name := binaryName
 	if runtime.GOOS == "windows" {
@@ -123,20 +128,42 @@ func workspaceDir(shared, workspace string) string {
 	return filepath.Join(shared, fmt.Sprintf("%x", sha256.Sum256([]byte(workspace)))[:12])
 }
 
-// removeStaleWorkspaces drops the directories of checkouts that built nothing
-// for staleWorkspaceAge. It is housekeeping only, so failures are ignored.
-func removeStaleWorkspaces(shared string) {
+// removeUnusedWorkspaces drops the directories of checkouts that built nothing
+// and ran nothing for unusedAge, then dates the shared directory itself so it
+// carries the time of the last use. A directory another process is running a
+// binary from cannot be removed on Windows: that failure is ignored and the
+// directory stays until a later sweep. It is housekeeping only, so failures are
+// ignored.
+func removeUnusedWorkspaces(shared string) {
 	entries, err := os.ReadDir(shared)
 	if err != nil {
 		return
 	}
-	cutoff := time.Now().Add(-staleWorkspaceAge)
+	now := time.Now()
+	cutoff := now.Add(-unusedAge)
 	for _, entry := range entries {
-		// Every build renames a file into its directory, which dates it.
+		// Every build renames a file into its directory and every use dates it,
+		// so the time of a directory is the time it was last used.
 		if info, err := entry.Info(); err == nil && entry.IsDir() && info.ModTime().Before(cutoff) {
 			_ = os.RemoveAll(filepath.Join(shared, entry.Name()))
 		}
 	}
+	_ = os.Chtimes(shared, now, now)
+}
+
+// touchBinary dates the directory of the installed binary and the shared
+// directory above it, so another test process sweeping the shared directory
+// sees this checkout in use. It is housekeeping only, so failures are ignored.
+func touchBinary(path string) {
+	dir := filepath.Dir(path)
+	touchDir(dir)
+	touchDir(filepath.Dir(dir))
+}
+
+// touchDir dates dir. It is housekeeping only, so failures are ignored.
+func touchDir(dir string) {
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
 }
 
 // reserveBuildPath creates a unique, unused name in dir for one build output
