@@ -40,6 +40,9 @@ const (
 	// identifiers such as "skipped", "xitem" or "exit" are not mistaken for
 	// the bare words "skip" or "xit".
 	matchWord
+	// matchStatement flags the needle only as the first word of a line, for
+	// a call that is an everyday word in comments and arguments.
+	matchStatement
 )
 
 // directiveLanguage names the languages the hygiene scan knows and the files
@@ -79,7 +82,7 @@ const (
 // and no bypass syntax for it has been confirmed, so nothing is guessed for
 // its files.
 var directiveLanguages = []directiveLanguage{
-	{key: langTypeScript, name: "TypeScript and JavaScript", exts: []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}},
+	{key: langTypeScript, name: "TypeScript and JavaScript", exts: []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".astro"}},
 	{key: langGo, name: "Go", exts: []string{".go"}},
 	{key: langPython, name: "Python", exts: []string{".py", ".pyi"}},
 	{key: langRust, name: "Rust", exts: []string{".rs"}},
@@ -170,14 +173,14 @@ var bannedDirectives = []bannedDirective{
 	// C#.
 	{kind: "csharp" + "-warning-disable", needle: cat("#pragma", " warning", " disable"), match: matchContains, language: langCSharp},
 	{kind: "csharp" + "-ignore", needle: cat("[", "Ignore"), match: matchWord, language: langCSharp},
-	{kind: "csharp" + "-test-skip", needle: cat("Skip", " ="), match: matchContains, language: langCSharp},
-	{kind: "csharp" + "-test-skip", needle: cat("Skip", "="), match: matchContains, language: langCSharp},
+	{kind: "csharp" + "-test-skip", needle: cat("Skip", " = \""), match: matchContains, language: langCSharp},
+	{kind: "csharp" + "-test-skip", needle: cat("Skip", "=\""), match: matchContains, language: langCSharp},
 	{kind: "csharp" + "-suppress-message", needle: cat("[", "SuppressMessage"), match: matchContains, language: langCSharp},
 
 	// Ruby.
 	{kind: "ruby" + "-rubocop-disable", needle: cat("rubocop", ":", "disable"), match: matchContains, language: langRuby},
 	{kind: "ruby" + "-test-skip", needle: cat("xit"), match: matchWord, language: langRuby},
-	{kind: "ruby" + "-test-skip", needle: cat("ski", "p"), match: matchWord, language: langRuby},
+	{kind: "ruby" + "-test-skip", needle: cat("ski", "p"), match: matchStatement, language: langRuby},
 
 	// PHP.
 	{kind: "php" + "-phpcs-ignore", needle: cat("phpcs", ":", "ignore"), match: matchContains, language: langPHP},
@@ -186,7 +189,7 @@ var bannedDirectives = []bannedDirective{
 	{kind: "php" + "-test-skip", needle: cat("markTestSkipped"), match: matchContains, language: langPHP},
 
 	// Dart.
-	{kind: "dart" + "-ignore", needle: cat("ignore", ":"), match: matchWord, language: langDart},
+	{kind: "dart" + "-ignore", needle: cat("// ", "ignore", ":"), match: matchContains, language: langDart},
 	{kind: "dart" + "-ignore-for-file", needle: cat("ignore_for_file", ":"), match: matchContains, language: langDart},
 
 	// Elixir.
@@ -206,8 +209,12 @@ func (d bannedDirective) matches(line string) bool {
 	if d.needle == "" {
 		return false
 	}
-	if d.match != matchWord {
+	switch d.match {
+	case matchContains:
 		return strings.Contains(line, d.needle)
+	case matchStatement:
+		statement := strings.TrimSpace(line)
+		return strings.HasPrefix(statement, d.needle) && !directiveWordByte(statement, len(d.needle))
 	}
 	for offset := 0; offset < len(line); {
 		index := strings.Index(line[offset:], d.needle)

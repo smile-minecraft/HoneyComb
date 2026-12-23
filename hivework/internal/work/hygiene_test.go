@@ -295,6 +295,9 @@ func TestScanDiffFlagsEveryTableRule(t *testing.T) {
 		t.Run(rule.kind+"/"+rule.needle, func(t *testing.T) {
 			path := samplePathFor(t, languages[rule.language])
 			line := "call(" + rule.needle + ")"
+			if rule.match == matchStatement {
+				line = "\t" + rule.needle + "(reason)"
+			}
 			report := ScanDiff(diffFor(path, line), nil)
 			if len(report.Banned) == 0 {
 				t.Fatalf("added %q to %s = no violation, want %q", line, path, rule.kind)
@@ -376,6 +379,27 @@ func TestScanDiffScopesRulesToTheirLanguage(t *testing.T) {
 			name: "identifiers that merely contain a directive word",
 			path: "lib/report.rb",
 			line: "skipped = true; xitem = 2; exit 1",
+		},
+		{
+			name: "a ruby comment and argument with an everyday word",
+			path: "lib/report.rb",
+			line: "rows.drop(skip) # skip the header",
+		},
+		{
+			name: "a csharp property named like the test argument",
+			path: "src/Paging.cs",
+			line: "var page = new Paging { Skip = 20, Take = 10 };",
+		},
+		{
+			name: "a dart argument named like the analyzer comment",
+			path: "lib/app.dart",
+			line: "IgnorePointer(ignore: true)",
+		},
+		{
+			name:      "a script inside a vue component",
+			path:      "src/App.vue",
+			line:      "// " + needleOf(t, kindTSIgnore),
+			wantKinds: []string{kindTSIgnore},
 		},
 		{
 			name:      "a bare skip call in ruby",
