@@ -320,3 +320,11 @@ func messagesText(messages []llm.Message) string {
 	}
 	return out.String()
 }
+
+func replaceOnce(t *testing.T, text, from, to string) string {
+	t.Helper()
+	if strings.Count(text, from) != 1 {
+		t.Fatalf("%q occurs %d times, want once", from, strings.Count(text, from))
+	}
+	return strings.Replace(text, from, to, 1)
+}

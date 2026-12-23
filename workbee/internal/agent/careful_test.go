@@ -90,6 +90,19 @@ func TestRepositoryStateStaysOutOfReach(t *testing.T) {
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"git", "push", "origin", "HEAD:feat/calc"}}, "publishPr")
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"git", "update-index", "--skip-worktree", "calc.txt"}}, "read-only")
 	wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{"gh", "pr", "create"}}, "publishPr")
+	for _, launcher := range [][]string{
+		{"uv", "run", "git", "push"}, {"npx", "--yes", "gh", "pr", "create"}, {"mise", "exec", "--", "/usr/bin/git", "commit"}, {"time", "git.exe", "push"},
+	} {
+		wantRefusal(t, session, ToolRunPreset, map[string]any{"args": launcher}, "publishPr")
+	}
+	// The sandbox refuses the general launchers for every worker.
+	for _, launcher := range []string{"env", "nice", "xargs", "timeout", "nohup"} {
+		wantRefusal(t, session, ToolRunPreset, map[string]any{"args": []string{launcher, "git", "push"}}, "launcher")
+	}
+	// A test that is about git is not a git command.
+	if text, _ := call(t, session, ToolRunPreset, map[string]any{"args": []string{"uv", "run", "pytest", "-k", "git"}}); strings.Contains(text, "publishPr") {
+		t.Fatalf("a test run was taken for git: %s", text)
+	}
 	wantRefusal(t, session, ToolWrite, map[string]any{"path": ".git/info/exclude", "content": "calc.txt\n"}, "repository settings")
 	wantRefusal(t, session, ToolCodemode, map[string]any{"script": `tools.exec("publishPr", {title: "x", commitMessage: "y"})`}, "directly")
 }
@@ -318,5 +331,115 @@ func TestOnlyARecordedFailureAndPassProveATest(t *testing.T) {
 			t.Fatalf("take said %q", text)
 		}
 		refused(t, session, "not stable")
+	})
+}
+
+// TestAProofBelongsToTheTestItWasMadeWith changes tests after their proof.
+func TestAProofBelongsToTheTestItWasMadeWith(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) (*carefulProject, *Session) {
+		project := newCarefulProject(t)
+		session := newSession(t, project.carefulConfig(t, newScriptedClient()))
+		project.proveTwo(t, session)
+		return project, session
+	}
+	settled := func(t *testing.T, session *Session) {
+		t.Helper()
+		if open, err := session.careful.check(t.Context()); err != nil || len(open) != 0 {
+			t.Fatalf("open = %v, %v; want the proof to hold", open, err)
+		}
+	}
+
+	t.Run("its file changed", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "calc_test.txt", "TestTwo 2\nTestMore 2\n")
+		text := project.runTest(t, session, "TestTwo")
+		for _, want := range []string{"calc_test.txt", "Break", "restore", "Nothing else"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("run said %q, want it to mention %q", text, want)
+			}
+		}
+		wantRefusal(t, session, ToolPublishPR, publishArgs, "R1", "calc_test.txt", "since its proof")
+
+		// The way out is short: fail once, restore, pass once.
+		write(t, session, "calc.txt", "3\n")
+		project.runTest(t, session, "TestTwo")
+		write(t, session, "calc.txt", "2\n")
+		project.runTest(t, session, "TestTwo")
+		settled(t, session)
+	})
+	t.Run("its file is back as it was", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "calc_test.txt", "TestTwo 2\nTestMore 2\n")
+		project.runTest(t, session, "TestTwo")
+		write(t, session, "calc_test.txt", "TestTwo 2\n")
+		project.runTest(t, session, "TestTwo")
+		settled(t, session)
+	})
+	t.Run("a second definition appeared", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "other_test.txt", "TestTwo anything\n")
+		project.runTest(t, session, "TestTwo")
+		wantRefusal(t, session, ToolPublishPR, publishArgs, "R1", "other_test.txt")
+	})
+	t.Run("another test file changed", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "testdata/input.txt", "x\n")
+		project.runTest(t, session, "TestTwo")
+		settled(t, session)
+	})
+	t.Run("a later failure was fixed in the test", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "calc.txt", "3\n")
+		project.runTest(t, session, "TestTwo")
+		write(t, session, "calc_test.txt", "TestTwo 3\n")
+		if text := project.runTest(t, session, "TestTwo"); !strings.Contains(text, "calc_test.txt") {
+			t.Fatalf("run said %q", text)
+		}
+		wantRefusal(t, session, ToolPublishPR, publishArgs, "R1")
+	})
+	t.Run("a later failure was fixed together with a helper", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		write(t, session, "calc.txt", "3\n")
+		project.runTest(t, session, "TestTwo")
+		write(t, session, "testdata/input.txt", "x\n")
+		write(t, session, "calc.txt", "2\n")
+		project.runTest(t, session, "TestTwo")
+		wantRefusal(t, session, ToolPublishPR, publishArgs, "R1", "unchanged test files")
+	})
+	t.Run("no file names the test", func(t *testing.T) {
+		t.Parallel()
+		project, session := start(t)
+		test := riskTest{Command: project.command("generated"), Name: "adds 1 and 2"}
+		see := func(status testStatus) string {
+			t.Helper()
+			now, err := session.careful.snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.careful.mu.Lock()
+			defer session.careful.mu.Unlock()
+			return session.careful.take(test, status, "", now)
+		}
+		write(t, session, "calc.txt", "3\n")
+		see(testFailed)
+		write(t, session, "calc.txt", "2\n")
+		if text := see(testPassed); !strings.Contains(text, "recorded") {
+			t.Fatalf("take said %q", text)
+		}
+		write(t, session, "notes.txt", "x\n")
+		if text := see(testPassed); text != "passed on the current content." {
+			t.Fatalf("take said %q after a change of no test file", text)
+		}
+		write(t, session, "testdata/input.txt", "x\n")
+		if text := see(testPassed); !strings.Contains(text, "testdata/input.txt") {
+			t.Fatalf("take said %q, want any test file to void the proof", text)
+		}
 	})
 }

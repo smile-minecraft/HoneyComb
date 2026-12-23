@@ -99,11 +99,11 @@ func (s *FileSnapshot) add(dir, path string) error {
 		if err != nil {
 			return err
 		}
-		if at := bytes.Index(content, rustTestMarker); at >= 0 {
-			s.Files[path+InlineTests] = mode + sum(content[at:])
-			content = content[:at]
+		code, tests := splitInlineTests(content)
+		if tests != nil {
+			s.Files[path+InlineTests] = mode + sum(tests)
 		}
-		s.Files[path] = mode + sum(content)
+		s.Files[path] = mode + sum(code)
 		return nil
 	}
 	file, err := os.Open(full)
@@ -117,6 +117,37 @@ func (s *FileSnapshot) add(dir, path string) error {
 	}
 	s.Files[path] = mode + hex.EncodeToString(digest.Sum(nil))
 	return nil
+}
+
+// splitInlineTests separates the code of a Rust file from its unit tests, which
+// are nil when it has none.
+func splitInlineTests(content []byte) (code, tests []byte) {
+	at := bytes.Index(content, rustTestMarker)
+	if at < 0 {
+		return content, nil
+	}
+	return content[:at], content[at:]
+}
+
+// ReadSnapshotFile reads what one entry of a snapshot of dir stands for: a file,
+// or one of the two parts of a Rust file. An entry that is no regular file has
+// no content of its own.
+func ReadSnapshotFile(dir, path string) ([]byte, error) {
+	name, inline := strings.CutSuffix(path, InlineTests)
+	full := filepath.Join(dir, filepath.FromSlash(name))
+	info, err := os.Lstat(full)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	content, err := os.ReadFile(full)
+	if err != nil || !strings.EqualFold(filepath.Ext(name), ".rs") {
+		return content, err
+	}
+	code, tests := splitInlineTests(content)
+	if inline {
+		return tests, nil
+	}
+	return code, nil
 }
 
 func sum(content []byte) string {

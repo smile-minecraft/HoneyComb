@@ -46,6 +46,9 @@ const (
 // the same step, which is how the stalled detector sees a loop.
 const fingerprintHeadBytes = 200
 
+// closingNoteTimeout bounds reading the worktree after the run is over.
+const closingNoteTimeout = 15 * time.Second
+
 // Outcome is the result of one run.
 type Outcome struct {
 	// RunID and SessionID identify the run.
@@ -190,12 +193,12 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 
 	// What the harness knows closes the run next to the last words of the
 	// worker, which may claim more than was checked.
-	closing := ""
-	switch stopReason {
-	case StopReviewLimit:
-		closing = stopDetail
-	case StopCompleted:
-		closing = s.careful.closingNote(runCtx)
+	closing := stopDetail
+	if stopReason != StopReviewLimit {
+		// A run that was cancelled still has to say what it leaves behind.
+		noteCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), closingNoteTimeout)
+		closing = s.careful.closingNote(noteCtx)
+		cancel()
 	}
 	if closing != "" {
 		finalMessage = strings.TrimSpace(finalMessage + "\n\n" + closing)

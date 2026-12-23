@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -116,12 +114,16 @@ func (r risk) settlement() string {
 // proof is what the harness saw of one listed test.
 type proof struct {
 	// red is the content the test last failed on, waiting for the pass that
-	// completes the proof.
+	// completes the proof. A new failure ends the proof before it.
 	red *worktree.FileSnapshot
 	// green is the content of the first pass after a failure with the same test
 	// files, and fixedBy the product files that changed in between.
 	green   *worktree.FileSnapshot
 	fixedBy []string
+	// definitions says which files define the test, as of red and green, which
+	// agree on that. It is empty for a name that no file holds, such as a
+	// generated one.
+	definitions testDefinitions
 	// The last run of the test, whatever it said.
 	lastStatus      testStatus
 	lastDetail      string
@@ -136,6 +138,8 @@ type carefulMode struct {
 	readOnly *sandbox.Runner
 	snapshot func(ctx context.Context) (*worktree.FileSnapshot, error)
 	readFile func(rel string) ([]byte, error)
+	// defined remembers what testDefinition said, by test, path and content.
+	defined map[string]string
 
 	mu    sync.Mutex
 	risks []risk
@@ -175,7 +179,8 @@ func newCarefulMode(cfg Config) (*carefulMode, error) {
 		snapshot: func(ctx context.Context) (*worktree.FileSnapshot, error) {
 			return worktree.SnapshotFiles(ctx, cfg.Git, root)
 		},
-		readFile: func(rel string) ([]byte, error) { return os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))) },
+		readFile: func(rel string) ([]byte, error) { return worktree.ReadSnapshotFile(root, rel) },
+		defined:  map[string]string{},
 		proofs:   map[string]*proof{},
 	}, nil
 }
@@ -201,10 +206,11 @@ const carefulSystemPrompt = `
 Careful mode is on. The harness enforces the following and does not take your word for any of it:
 - Before you change anything, call submitRiskList with every way this change can go wrong: boundary values, empty and huge input, wrong order, concurrency, cancellation, partial failure, other platforms, and test doubles that behave differently from the real thing. Until then file changes, syncBase and publishPr are refused and commands run read-only.
 - Each risk names one test (the exact runPreset command and the test name the runner prints) or a concrete reason why no test can cover it. You can add risks at any time. A submitted risk can not be removed, only settled differently with a changeNote.
-- A listed test counts once the harness saw it fail and then pass through runPreset with exactly the listed command: write the test first and run it, then change the product code without touching any test file, then run it again. A failure to compile is not a failing test, so add a stub first. A cached, skipped or unselected test proves nothing: use the verbose flag, and -count=1 for go test. If the behaviour is already correct, break the product code for a moment to see the test fail, then restore it.
+- A listed test counts once the harness saw it fail and then pass through runPreset with exactly the listed command: write the test first and run it, then change the product code without touching any test file, then run it again. A failure to compile is not a failing test, so add a stub first. Let the command select that one test in the one package that has it: a cached, skipped or unselected test anywhere in the output makes the run worthless. Use the verbose flag, and -count=1 for go test. If the behaviour is already correct, break the product code for a moment to see the test fail, then restore it.
+- Write all tests of a file before you prove any of them. A proof belongs to the test as it was: when the test changes later, or outside Go anything in its file, prove it again by breaking the product code for a moment.
 - After your last change, run every listed test again. Only the content they passed on can be published.
-- publishPr then hands the task, the risk list and the exact change to an independent reviewer that sees nothing else you wrote. A rejection comes back with findings and publishes nothing. The number of rounds is limited.
-- git changes go through publishPr and syncBase only: in runPreset git is read-only and gh is refused. Call publishPr directly, not from codemode.`
+- publishPr then hands the task, the risk list and the exact change to an independent reviewer that sees nothing else you wrote. A rejection comes back with findings and publishes nothing. The number of rounds is limited. A change that the reviewer can not read in full, such as a binary file or a submodule, is refused.
+- Commit, push and merge with publishPr and syncBase only, and call publishPr directly, not from codemode. In runPreset a git command is read-only and gh is refused. That check reads the command you give and can not see what a program starts by itself, so do not reach git or gh through another program either.`
 
 // gate refuses a tool that may change something before the risk list is in.
 func (c *carefulMode) gate(tool *Tool) error {
@@ -228,12 +234,20 @@ func (c *carefulMode) gate(tool *Tool) error {
 const submitFirst = "call submitRiskList with every way the change can go wrong and the test or the reason that settles it, then try again. Reading, searching and read-only commands work before that"
 
 // runnerFor picks the runner of a command: read-only before the risk list is in
-// and always for git, whose changes go through the publish and sync tools.
+// and always for git, whose changes belong to the publish and sync tools.
+//
+// It judges the command line. A program that starts git on its own, such as one
+// run with go run, is not seen here; what it may do is up to the sandbox. What
+// it commits to the branch still reaches the reviewer, who gets the whole
+// difference to the base branch.
 func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox.Runner, error) {
 	if c == nil {
 		return normal, nil
 	}
-	switch commandName(args) {
+	if launched := launchedCommand(args); launched == "git" || launched == "gh" {
+		return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: "careful mode does not start " + launched + " through another program; call git directly to read, and use publishPr and syncBase to change"}
+	}
+	switch commandName(args[0]) {
 	case "gh":
 		return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: "careful mode publishes through publishPr only"}
 	case "git":
@@ -247,10 +261,35 @@ func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox
 	return normal, nil
 }
 
-// commandName is the program of a command without its folder and extension.
-func commandName(args []string) string {
-	name := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(args[0]), `\`, "/")))
+// commandName is a program without its folder and extension.
+func commandName(program string) string {
+	name := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(program), `\`, "/")))
 	return strings.TrimSuffix(name, ".exe")
+}
+
+// launchers are programs that run the command in their arguments, with the
+// words that may come before it. The sandbox refuses env, nice, xargs and the
+// like for every worker; these are the ones a project may need.
+var launchers = map[string][]string{
+	"uv": {"run", "tool"}, "uvx": nil, "pipx": {"run"}, "poetry": {"run"}, "pipenv": {"run"}, "hatch": {"run"}, "rye": {"run"},
+	"npx": nil, "bunx": nil, "npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx", "run"}, "bun": {"x", "run"},
+	"mise": {"exec", "x"}, "asdf": {"exec"}, "bundle": {"exec"}, "direnv": {"exec"},
+	"time": nil, "arch": nil, "ionice": nil, "caffeinate": nil, "script": nil, "busybox": nil,
+}
+
+// launchedCommand names the program a launcher is told to run, empty for any
+// other command. It does not know which flags take a value.
+func launchedCommand(args []string) string {
+	words, ok := launchers[commandName(args[0])]
+	if !ok {
+		return ""
+	}
+	for _, arg := range args[1:] {
+		if !strings.HasPrefix(arg, "-") && !slices.Contains(words, arg) {
+			return commandName(arg)
+		}
+	}
+	return ""
 }
 
 // readOnlyNote explains a command that ran, or was refused, read-only.
@@ -258,7 +297,7 @@ func (c *carefulMode) readOnlyNote(runner *sandbox.Runner, args []string) string
 	if c == nil || runner != c.readOnly {
 		return ""
 	}
-	if commandName(args) == "git" {
+	if commandName(args[0]) == "git" {
 		return "careful mode runs git read-only; use publishPr and syncBase to commit, push and merge"
 	}
 	return "careful mode runs commands read-only until there is a risk list; " + submitFirst
@@ -332,16 +371,22 @@ func (c *carefulMode) take(test riskTest, status testStatus, detail string, now 
 	seen.lastStatus, seen.lastDetail, seen.lastFingerprint = status, detail, now.Fingerprint
 	switch status {
 	case testFailed:
-		seen.red = now
+		// Whatever made it fail may be mended in the test, so an earlier pass no
+		// longer speaks for it.
+		seen.red, seen.definitions = now, c.definitions(now, test.Name)
+		seen.green, seen.fixedBy = nil, nil
 		return "failed, recorded. Change the product code without touching test files, then run the same command again."
 	case testUnproven:
 		return "this run does not count: " + detail + "."
 	}
 	if seen.red == nil {
-		if seen.green != nil {
-			return "passed on the current content."
+		if seen.green == nil {
+			return "passed, but the harness has not seen it fail yet. Break the behaviour in the product code for a moment, run this command, restore the code and run it again."
 		}
-		return "passed, but the harness has not seen it fail yet. Break the behaviour in the product code for a moment, run this command, restore the code and run it again."
+		if stale := c.staleSince(seen, now, test.Name); len(stale) > 0 {
+			return "passed, but the test may have changed since its proof (" + joinCapped(stale, 5) + "), so the proof is void. Break the behaviour in the product code for a moment, run this command to see it fail, restore the code and run it again. Nothing else has to be redone."
+		}
+		return "passed on the current content."
 	}
 	changed := now.ChangedSince(seen.red)
 	if len(changed) == 0 {
@@ -350,34 +395,62 @@ func (c *carefulMode) take(test riskTest, status testStatus, detail string, now 
 	}
 	var tests, product []string
 	for _, file := range changed {
-		if isTestPath(file) || c.definesTest(file, test.Name) {
+		if isTestPath(file) || seen.definitions[file] != "" || c.definition(now, file, test.Name) != "" {
 			tests = append(tests, file)
 		} else {
 			product = append(product, file)
 		}
 	}
-	if len(tests) > 0 && seen.green != nil {
-		return "passed on the current content."
-	}
 	if len(tests) > 0 {
 		return "passed, but the test files changed since it failed (" + joinCapped(tests, 5) + "), so it may only pass because of that. With the tests as they are now, undo the product change for a moment, run this command to see it fail, restore the product code and run it again."
 	}
+	// The files that define the test did not change, so the definitions of the
+	// failure are the ones of the pass.
 	seen.green, seen.fixedBy, seen.red = now, product, nil
 	return "failed before and passes now with unchanged tests, recorded."
 }
 
-// definesTest reports whether a file that is not named like a test file holds
-// the test anyway. Rust files are split into both parts by the snapshot.
-func (c *carefulMode) definesTest(file, name string) bool {
-	if strings.EqualFold(path.Ext(file), ".rs") {
-		return false
+// definition says how one file of a snapshot defines a test, empty when it does
+// not. Content that can not be read never equals an earlier definition.
+func (c *carefulMode) definition(now *worktree.FileSnapshot, file, name string) string {
+	content, ok := now.Files[file]
+	if !ok {
+		return ""
 	}
-	identifier := testIdentifier.FindString(name)
-	if identifier == "" {
-		return false
+	key := name + "\x00" + file + "\x00" + content
+	if known, ok := c.defined[key]; ok {
+		return known
 	}
-	content, err := c.readFile(file)
-	return err == nil && strings.Contains(string(content), identifier)
+	source, err := c.readFile(file)
+	if err != nil {
+		return "unreadable: " + content
+	}
+	c.defined[key] = testDefinition(file, source, name)
+	return c.defined[key]
+}
+
+// definitions finds every file that defines a test.
+func (c *carefulMode) definitions(now *worktree.FileSnapshot, name string) testDefinitions {
+	found := testDefinitions{}
+	for file := range now.Files {
+		if digest := c.definition(now, file, name); digest != "" {
+			found[file] = digest
+		}
+	}
+	return found
+}
+
+// staleSince lists the files whose change voids a proof: the ones that define
+// the test differently now, and any test file when nobody knows where the test
+// is defined. Other test files only get reported to the reviewer.
+func (c *carefulMode) staleSince(seen *proof, now *worktree.FileSnapshot, name string) []string {
+	var stale []string
+	for _, file := range now.ChangedSince(seen.green) {
+		if c.definition(now, file, name) != seen.definitions[file] || len(seen.definitions) == 0 && isTestPath(file) {
+			stale = append(stale, file)
+		}
+	}
+	return stale
 }
 
 // outstanding lists what still keeps the content from being published. c.mu
@@ -393,6 +466,10 @@ func (c *carefulMode) outstanding(now *worktree.FileSnapshot) []string {
 		}
 		seen := c.proofs[item.Test.key()+"\x00"+item.Test.Name]
 		problem := ""
+		var stale []string
+		if seen != nil && seen.green != nil {
+			stale = c.staleSince(seen, now, item.Test.Name)
+		}
 		switch {
 		case seen == nil:
 			problem = "the harness never saw it run"
@@ -400,6 +477,8 @@ func (c *carefulMode) outstanding(now *worktree.FileSnapshot) []string {
 			problem = "its last run does not count: " + seen.lastDetail
 		case seen.green == nil:
 			problem = "the harness has not seen it fail and then pass with unchanged test files"
+		case len(stale) > 0:
+			problem = "the test may have changed since its proof (" + joinCapped(stale, 5) + "), so break the product code for a moment, run it to see it fail, restore the code and run it again"
 		case seen.lastFingerprint != now.Fingerprint:
 			problem = "files changed since it last ran, so run it again"
 		case seen.lastStatus == testFailed:
@@ -492,7 +571,7 @@ func (c *carefulMode) closingNote(ctx context.Context) string {
 	if len(c.risks) == 0 || c.settled == now.Fingerprint {
 		return ""
 	}
-	note := "[careful mode] This change was not published, so no independent review looked at it."
+	note := "[careful mode] The worktree holds changes that were not published, so no independent review looked at them."
 	if open := c.outstanding(now); len(open) > 0 {
 		note += " Not verified by the harness:\n- " + strings.Join(open, "\n- ")
 	}
@@ -508,7 +587,7 @@ type riskInput struct {
 	ChangeNote string    `json:"changeNote"`
 }
 
-var submitRiskListSchema = json.RawMessage(`{"type":"object","properties":{"risks":{"type":"array","description":"New risks, or submitted ones that are settled differently now. Items left out stay as they are. An empty list reports the current state.","items":{"type":"object","properties":{"id":{"type":"string","description":"Short stable id, such as R1."},"risk":{"type":"string","description":"What goes wrong, under which input or sequence, and what breaks. It can not change once submitted."},"test":{"type":"object","description":"The one test that fails when the risk is real. Give either test or reason.","properties":{"command":{"type":"array","items":{"type":"string"},"description":"The exact runPreset args, with the verbose flag of the runner so that its output names the test."},"dir":{"type":"string","description":"The runPreset dir, when it is not the worktree root."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"The runPreset env, when the command needs one."},"name":{"type":"string","description":"The test name exactly as the runner prints it."}},"required":["command","name"]},"reason":{"type":"string","description":"Concrete reason why no test can cover the risk. The reviewer judges it."},"changeNote":{"type":"string","description":"Why a submitted risk is settled differently now. Required for that, and shown to the reviewer."}},"required":["id"]}}},"required":["risks"]}`)
+var submitRiskListSchema = json.RawMessage(`{"type":"object","properties":{"risks":{"type":"array","description":"New risks, or submitted ones that are settled differently now. Items left out stay as they are. An empty list reports the current state.","items":{"type":"object","properties":{"id":{"type":"string","description":"Short stable id, such as R1."},"risk":{"type":"string","description":"What goes wrong, under which input or sequence, and what breaks. It can not change once submitted."},"test":{"type":"object","description":"The one test that fails when the risk is real. Give either test or reason.","properties":{"command":{"type":"array","items":{"type":"string"},"description":"The exact runPreset args. Select this one test in the one package that has it, with the verbose flag of the runner so that its output names the test."},"dir":{"type":"string","description":"The runPreset dir, when it is not the worktree root."},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"The runPreset env, when the command needs one."},"name":{"type":"string","description":"The test name exactly as the runner prints it."}},"required":["command","name"]},"reason":{"type":"string","description":"Concrete reason why no test can cover the risk. The reviewer judges it."},"changeNote":{"type":"string","description":"Why a submitted risk is settled differently now. Required for that, and shown to the reviewer."}},"required":["id"]}}},"required":["risks"]}`)
 
 // riskListTool is the model facing definition of submitRiskList. It changes no
 // file, which is why it works before there is a list.

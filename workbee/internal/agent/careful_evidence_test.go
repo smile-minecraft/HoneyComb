@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -28,10 +29,11 @@ func TestReadTestJudgesRunnerOutput(t *testing.T) {
 		{name: "go nothing selected", test: "TestSave", stdout: "testing: warning: no tests to run\nPASS\nok  \tx\t0.1s [no tests to run]", want: testUnproven, detail: "selected no test"},
 		{name: "go without verbose", test: "TestSave", stdout: "ok  \tx\t0.1s", want: testUnproven, detail: "go test -v"},
 		{name: "go cached", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\nok  \tx\t(cached)", want: testUnproven, detail: "-count=1"},
-		{name: "go cached elsewhere", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\nok  \tx\t0.1s\n--- PASS: TestOther (0.00s)\nok  \ty\t(cached)", want: testPassed},
-		{name: "go json", test: "TestSave", stdout: `{"Action":"output","Package":"x","Test":"TestSave","Output":"--- PASS: TestSave (0.00s)\n"}` + "\n" + `{"Action":"output","Package":"y","Output":"ok  \ty\t(cached)\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"ok  \tx\t0.1s\n"}`, want: testPassed},
+		{name: "go cached elsewhere", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\nok  \tx\t0.1s\n--- PASS: TestOther (0.00s)\nok  \ty\t(cached)", want: testUnproven, detail: "-count=1"},
+		{name: "go json", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + goJSON("", "ok  \tx\t0.1s\n"), want: testPassed},
+		{name: "go json cached elsewhere", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + `{"Action":"output","Package":"y","Output":"ok  \ty\t(cached)\n"}` + "\n" + goJSON("", "ok  \tx\t0.1s\n"), want: testUnproven, detail: "-count=1"},
 		{name: "go json cached", test: "TestSave", stdout: `{"Action":"output","Package":"x","Test":"TestSave","Output":"--- PASS: TestSave (0.00s)\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"ok  \tx\t(cached)\n"}`, want: testUnproven, detail: "cache"},
-		{name: "same name fails in one package", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nok  \tx\t0.1s\n--- FAIL: TestSave (0.00s)\nFAIL\ty\t0.1s", exit: 1, want: testFailed},
+		{name: "same name fails in one package", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nok  \tx\t0.1s\n--- FAIL: TestSave (0.00s)\nFAIL\ty\t0.1s", exit: 1, want: testUnproven, detail: "passed and as failed"},
 		{name: "failure hidden by exit code", test: "TestSave", stdout: "--- FAIL: TestSave (0.00s)", want: testUnproven, detail: "exited with code 0"},
 		{name: "pass in a failed command", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\n--- FAIL: TestOther (0.00s)", exit: 1, want: testUnproven, detail: "as a whole failed"},
 		{name: "name only mentioned", test: "TestSave", stdout: "running TestSave: PASS maybe", want: testUnproven},
@@ -60,6 +62,29 @@ func TestReadTestJudgesRunnerOutput(t *testing.T) {
 		{name: "dotnet", test: "SavesTwice", stdout: "  Passed App.StoreTests.SavesTwice [3 ms]", want: testPassed},
 		{name: "googletest", test: "Store.Saves", stdout: "[       OK ] Store.Saves (0 ms)", want: testPassed},
 		{name: "turbo replay", test: "saves twice", stdout: "app:test: cache hit, replaying logs abc\n \u2713 saves twice 3ms", want: testUnproven, detail: "cache"},
+
+		// What a test prints must not hide what the runner says.
+		{name: "text like a summary hides the cache", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nok spoof text\nPASS\nok  \tx\t(cached)", want: testUnproven, detail: "-count=1"},
+		{name: "summary glued to other output", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\nno newlineok  \tx\t(cached)\tcoverage: 10.0% of statements", want: testUnproven, detail: "-count=1"},
+		{name: "json text like a summary hides the cache", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + goJSON("", "ok spoof text\n") + goJSON("", "ok  \tx\t(cached)\n"), want: testUnproven, detail: "-count=1"},
+		{name: "json summary in pieces", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + goJSON("", "ok  \tx\t") + goJSON("", "(cached)\n"), want: testUnproven, detail: "-count=1"},
+		{name: "json summary in pieces of other tests", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + goJSON("TestOther", "ok  \tx") + goJSON("", "\t(cached)\n"), want: testUnproven, detail: "-count=1"},
+		{name: "json behind text without a newline", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + "noise" + goJSON("", "ok  \tx\t(cached)\n"), want: testUnproven, detail: "-count=1"},
+		{name: "json result as an event", test: "TestSave", stdout: `{"Action":"fail","Package":"x","Test":"TestSave"}` + "\n", exit: 1, want: testFailed},
+		{name: "json skip behind a printed pass", test: "TestSave", stdout: goJSON("TestSave", "--- PASS: TestSave (0.00s)\n") + `{"Action":"skip","Package":"x","Test":"TestSave"}` + "\n", want: testUnproven, detail: "skipped"},
+		{name: "printed pass and nothing selected", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\ntesting: warning: no tests to run\nPASS\nok  \tx\t0.1s [no tests to run]", want: testUnproven, detail: "one package"},
+		{name: "printed failure and a broken build", test: "TestSave", stdout: "--- FAIL: TestSave (0.00s)\nFAIL\tx [build failed]", exit: 1, want: testUnproven, detail: "did not compile"},
+		{name: "printed failure and a broken cargo build", test: "saves", stdout: "test saves ... FAILED", stderr: "error: could not compile `x` (lib) due to 1 previous error", exit: 101, want: testUnproven, detail: "did not compile"},
+		{name: "printed failure of a passing test", test: "TestSave", stdout: "--- FAIL: TestSave (0.00s)\n--- PASS: TestSave (0.00s)\n--- FAIL: TestOther (0.00s)", exit: 1, want: testUnproven, detail: "passed and as failed"},
+		{name: "printed pass and a glued skip", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nnoise--- SKIP: TestSave (0.00s)\nPASS\nok  \tx\t0.1s", want: testUnproven, detail: "skipped"},
+		{name: "glued failure", test: "TestSave", stdout: "noise--- FAIL: TestSave (0.00s)\nFAIL", exit: 1, want: testFailed},
+		{name: "pytest printed pass and a skip on its own line", test: "test_save", stdout: "a.py::test_save \nb.py::test_save PASSED\nSKIPPED (no database)   [100%]", want: testUnproven, detail: "skipped"},
+		{name: "unittest printed pass and a skip on its own line", test: "test_save", stderr: "test_save (a.B.test_save) ... \ntest_save (a.B) ... ok\nskipped 'no database'", want: testUnproven, detail: "skipped"},
+		{name: "node printed pass and a skip", test: "saves twice", stdout: "\u2714 saves twice (1ms)\n\ufe63 saves twice (0.1ms) # SKIP", want: testUnproven, detail: "skipped"},
+		{name: "tap printed pass and a skip", test: "saves twice", stdout: "ok 1 - saves twice\nok 1 - saves twice # Skip no database", want: testUnproven, detail: "skipped"},
+		{name: "nx replay with colours", test: "saves twice", stdout: "nx run app:test  [\x1b[2mlocal cache\x1b[22m]\n \u2713 saves twice 3ms", want: testUnproven, detail: "cache"},
+		{name: "open colour code before a summary", test: "TestSave", stdout: "--- PASS: TestSave (0.00s)\nPASS\n\x1b[ok  \tx\t(cached)", want: testUnproven, detail: "-count=1"},
+		{name: "open colour code before a skip", test: "test_save", stdout: "b.py::test_save PASSED\n\x1b[SKIPPED (no database)", want: testUnproven, detail: "skipped"},
 		{name: "name with pattern characters", test: "a.*(b)", stdout: " \u2713 axx(b) 3ms", want: testUnproven},
 	}
 	for _, testCase := range cases {
@@ -73,6 +98,16 @@ func TestReadTestJudgesRunnerOutput(t *testing.T) {
 	}
 }
 
+// goJSON is one output event of go test -json.
+func goJSON(test, output string) string {
+	event := map[string]string{"Action": "output", "Package": "x", "Output": output}
+	if test != "" {
+		event["Test"] = test
+	}
+	encoded, _ := json.Marshal(event)
+	return string(encoded) + "\n"
+}
+
 func TestReadTestIgnoresRunsThatWereCutShort(t *testing.T) {
 	t.Parallel()
 	failed := "--- FAIL: TestSave (0.00s)"
@@ -80,6 +115,9 @@ func TestReadTestIgnoresRunsThatWereCutShort(t *testing.T) {
 		"timeout": {Stdout: failed, ExitCode: 1, TimedOut: true},
 		"memory":  {Stdout: failed, ExitCode: 1, OOMKilled: true},
 		"sandbox": {Stdout: failed, ExitCode: 1, SandboxBlockedIPC: true},
+		// The part that is missing may hold the line that takes the result back.
+		"long failure": {Stdout: failed, ExitCode: 1, Truncated: true},
+		"long pass":    {Stdout: "--- PASS: TestSave (0.00s)", Truncated: true},
 	} {
 		if status, detail := readTest("TestSave", outcome); status != testUnproven {
 			t.Errorf("%s: readTest = %v, %q; want no proof", name, status, detail)

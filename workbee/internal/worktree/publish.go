@@ -131,7 +131,7 @@ type PublishRequest struct {
 	// Approve, when set, decides about the exact content of the publish after
 	// every guardrail passed and before anything is staged, committed or
 	// pushed. The publish then carries the approved tree or fails. A preview
-	// never asks for it.
+	// never asks for it and returns the candidate instead.
 	Approve ApproveFunc
 	// Git overrides the git CLI runner. Nil means CLIGit.
 	Git GitRunner
@@ -165,6 +165,9 @@ type PublishResult struct {
 	Violations []GuardViolation
 	// AllowedFiles lists the allowFiles entries that were applied.
 	AllowedFiles []AllowedFile
+	// Candidate is what Approve would decide about. Only a preview with an
+	// Approve hook and no guardrail violation sets it.
+	Candidate *PublishCandidate
 }
 
 // normalized applies the documented defaults to a publish request.
@@ -336,7 +339,17 @@ func previewPublish(ctx context.Context, req PublishRequest, probe *repoProbe) (
 	if err := verifyCheckout(ctx, probe.git, probe.dir, req); err != nil {
 		violations = append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 	}
+	// What an approval would look at can only be told for a change the guardrails
+	// let through.
+	var preview *PublishCandidate
+	if req.Approve != nil && len(report.Violations) == 0 {
+		var err error
+		if preview, err = describeCandidate(ctx, probe.git, probe, req, report); err != nil {
+			return nil, err
+		}
+	}
 	return &PublishResult{
+		Candidate:    preview,
 		Branch:       req.HeadBranch,
 		BaseBranch:   req.BaseBranch,
 		Remote:       req.Remote,

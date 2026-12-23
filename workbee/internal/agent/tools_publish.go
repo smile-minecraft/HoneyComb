@@ -164,8 +164,14 @@ func (s *Session) publishPreviewResult(ctx context.Context, requested bool, outc
 		if err != nil {
 			return Result{Text: "publishPr failed: " + err.Error(), IsError: true}, nil
 		}
+		review := "runs when you publish"
+		if outcome.Candidate != nil {
+			if err := s.reviewable(*outcome.Candidate); err != nil {
+				ready, review = false, "not possible: "+err.Error()
+			}
+		}
 		summary["ready"] = ready && len(open) == 0
-		summary["carefulMode"] = map[string]any{"openRisks": stringList(open), "independentReview": "runs when you publish"}
+		summary["carefulMode"] = map[string]any{"openRisks": stringList(open), "independentReview": review}
 	}
 	encoded, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {

@@ -3,6 +3,7 @@ package worktree
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,39 +145,92 @@ func TestAnApprovalAfterCancellationApprovesNothing(t *testing.T) {
 	}
 }
 
-func TestPreviewAsksForNoApproval(t *testing.T) {
+func TestPreviewShowsTheCandidateAndAsksForNoApproval(t *testing.T) {
 	t.Parallel()
 	_, req, asked := approvalRepo(t, nil)
 	req.Preview = true
-	if _, err := PublishPR(context.Background(), req); err != nil {
+	result, err := PublishPR(context.Background(), req)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if result.Candidate == nil || !strings.Contains(result.Candidate.Diff, "+package worktree") {
+		t.Fatalf("candidate = %+v, want what a publish would ask about", result.Candidate)
 	}
 	if len(*asked) != 0 {
 		t.Fatal("a preview asked for an approval")
 	}
 }
 
-// TestCandidateDiffHidesNothing covers the ways a repository can keep a file
-// out of a diff, and a change without a common base.
-func TestCandidateDiffHidesNothing(t *testing.T) {
+// TestCandidateNamesWhatItCanNotShow covers the ways a change can carry
+// content that its diff does not show.
+func TestCandidateNamesWhatItCanNotShow(t *testing.T) {
 	t.Parallel()
 	repo := newTestRepo(t)
-	writeFile(t, filepath.Join(repo.work, ".gitattributes"), "*.txt -diff\n")
-	writeFile(t, filepath.Join(repo.work, "plain.txt"), "hidden words\n")
-	writeFile(t, filepath.Join(repo.work, "image.bin"), "\x00\x01")
+	file := func(name string) string { return filepath.Join(repo.work, filepath.FromSlash(name)) }
+	commit := func(message string) {
+		t.Helper()
+		mustGit(t, repo.git, repo.work, "commit", "--allow-empty", "-m", message)
+	}
+	const oldLink, newLink = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	// The configuration of the repository must not shorten what is shown.
+	mustGit(t, repo.git, repo.work, "config", "diff.ignoreSubmodules", "all")
+	mustGit(t, repo.git, repo.work, "config", "diff.submodule", "log")
+	writeFile(t, file("old.bin"), "\x00\x01")
+	writeFile(t, file("run.sh"), "echo hi\n")
+	writeFile(t, file(".gitmodules"), "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n\tignore = all\n")
 	mustGit(t, repo.git, repo.work, "add", "--all")
-	mustGit(t, repo.git, repo.work, "commit", "-m", "feat: files")
+	mustGit(t, repo.git, repo.work, "update-index", "--add", "--cacheinfo", "160000,"+oldLink+",lib", "--cacheinfo", "160000,"+oldLink+",gone")
+	commit("feat: base")
+
+	writeFile(t, file(".gitattributes"), "*.txt -diff\nsneaky.dat text diff\n")
+	writeFile(t, file("plain.txt"), "hidden words\n")
+	writeFile(t, file("image.bin"), "\x00\x01")
+	writeFile(t, file("sneaky.dat"), "looks like text\n\x00\x01\n")
+	writeFile(t, file("latin.md"), "caf\xe9\n")
+	writeFile(t, file("model.weights"), "version https://git-lfs.github.com/spec/v1\noid sha256:"+strings.Repeat("ab", 32)+"\nsize 12\n")
+	if err := os.Remove(file("old.bin")); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo.git, repo.work, "add", "--", ".gitattributes", "plain.txt", "image.bin", "sneaky.dat", "latin.md", "model.weights", "old.bin")
+	blob := mustGit(t, repo.git, repo.work, "rev-parse", "HEAD:run.sh")
+	target := mustGit(t, repo.git, repo.work, "rev-parse", "HEAD:README.md")
+	mustGit(t, repo.git, repo.work, "update-index", "--add", "--cacheinfo", "100755,"+blob+",run.sh",
+		"--cacheinfo", "120000,"+target+",link", "--cacheinfo", "160000,"+newLink+",lib")
+	mustGit(t, repo.git, repo.work, "update-index", "--force-remove", "gone")
+	commit("feat: files")
 	tree := mustGit(t, repo.git, repo.work, "rev-parse", "HEAD^{tree}")
-	for _, base := range []string{mustGit(t, repo.git, repo.work, "rev-parse", "HEAD~1"), ""} {
-		diff, unshown, err := candidateDiff(context.Background(), repo.git, repo.work, base, tree)
-		if err != nil {
-			t.Fatal(err)
+
+	change, err := candidateDiff(context.Background(), repo.git, repo.work, mustGit(t, repo.git, repo.work, "rev-parse", "HEAD~1"), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"+hidden words", "old mode 100644\nnew mode 100755", "new file mode 120000", "+# demo"} {
+		if !strings.Contains(change.Diff, want) {
+			t.Errorf("the diff does not show %q:\n%s", want, change.Diff)
 		}
-		if !strings.Contains(diff, "+hidden words") || len(unshown) != 1 || unshown[0] != "image.bin" {
-			t.Fatalf("base %q: unshown = %v, diff =\n%s", base, unshown, diff)
+	}
+	reasons := map[string]string{}
+	for _, file := range change.Unreadable {
+		reasons[file.Path] = file.Reason
+	}
+	for path, want := range map[string]string{"image.bin": "binary", "sneaky.dat": "binary", "latin.md": "UTF-8", "model.weights": "LFS", "lib": "submodule"} {
+		if !strings.Contains(reasons[path], want) {
+			t.Errorf("%s: reason = %q, want %q", path, reasons[path], want)
 		}
-		if strings.Contains(diff, "+# demo") != (base == "") {
-			t.Fatalf("base %q: diff =\n%s", base, diff)
-		}
+	}
+	if len(reasons) != 5 {
+		t.Errorf("unreadable = %+v, want five files", change.Unreadable)
+	}
+	if got := strings.Join(change.Removed, " "); got != "gone old.bin" {
+		t.Errorf("removed = %q, want the deleted files whose content is not shown", got)
+	}
+
+	// Without a common base everything is new.
+	change, err = candidateDiff(context.Background(), repo.git, repo.work, "", tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(change.Diff, "+hidden words") || !strings.Contains(change.Diff, "+# demo") || len(change.Unreadable) != 5 || len(change.Removed) != 0 {
+		t.Fatalf("change without a base = %+v", change)
 	}
 }

@@ -44,9 +44,8 @@ func (s *Session) approveCandidate(ctx context.Context, candidate worktree.Publi
 	if known {
 		return nil
 	}
-	limit := min(maxReviewDiffBytes, int(float64(s.cfg.Context.MaxTokens)*4*reviewDiffShare))
-	if len(candidate.Diff) > limit {
-		return fmt.Errorf("the change is %d bytes long and the independent review reads at most %d, so careful mode can not publish it; split it into smaller pull requests", len(candidate.Diff), limit)
+	if err := s.reviewable(candidate); err != nil {
+		return err
 	}
 
 	s.emit(ctx, EventRunReview, map[string]any{"state": "started", "diffBytes": len(candidate.Diff)})
@@ -63,6 +62,22 @@ func (s *Session) approveCandidate(ctx context.Context, candidate worktree.Publi
 		"state": "finished", "verdict": string(review.Verdict), "findings": len(review.Findings),
 	})
 	return c.noteReview(key, review)
+}
+
+// reviewable refuses a change the reviewer could not read in full. No review
+// starts for it, so it does not use up a round.
+func (s *Session) reviewable(candidate worktree.PublishCandidate) error {
+	if len(candidate.Unreadable) > 0 {
+		var files []string
+		for _, file := range candidate.Unreadable {
+			files = append(files, fmt.Sprintf("%s (%s)", file.Path, file.Reason))
+		}
+		return fmt.Errorf("the independent review can not read %s, so careful mode can not publish this change; publish these files in a pull request of their own without careful mode, or turn careful mode off", joinCapped(files, 20))
+	}
+	if limit := min(maxReviewDiffBytes, int(float64(s.cfg.Context.MaxTokens)*4*reviewDiffShare)); len(candidate.Diff) > limit {
+		return fmt.Errorf("the change is %d bytes long and the independent review reads at most %d, so careful mode can not publish it; split it into smaller pull requests", len(candidate.Diff), limit)
+	}
+	return nil
 }
 
 // noteReviewFailure counts a review without a verdict. It never lets the change
@@ -260,8 +275,8 @@ func (c *carefulMode) brief(ctx context.Context, task string, candidate worktree
 	for _, file := range candidate.Files {
 		fmt.Fprintf(&files, "%s %s\n", file.Status, file.Path)
 	}
-	for _, path := range candidate.Unshown {
-		fmt.Fprintf(&files, "binary, not in the diff: %s\n", path)
+	for _, path := range candidate.Removed {
+		fmt.Fprintf(&files, "deleted, content not shown: %s\n", path)
 	}
 	for _, waived := range candidate.Allowed {
 		fmt.Fprintf(&files, "the author waived the check for generated files of %s: %s\n", waived.Path, waived.Reason)
