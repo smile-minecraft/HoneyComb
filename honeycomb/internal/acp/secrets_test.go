@@ -298,6 +298,43 @@ func TestATurnEndsWithItsLastWords(t *testing.T) {
 	}
 }
 
+// TestNothingIsKeptOfASessionThatIsOver covers a client that serves many turns
+// and sessions. What it keeps to read a stream goes with the turn, after the held
+// end was told, and the rest goes with the agent.
+func TestNothingIsKeptOfASessionThatIsOver(t *testing.T) {
+	client, collector, ctx, sessionID := startPreludeClient(t, mockConfig{Prelude: "pi v1.11.0", Answer: "Done 4f0c9e7"}, WithSecrets(testSecret))
+	kept := func() (streams, preludes int) {
+		client.streamMu.Lock()
+		defer client.streamMu.Unlock()
+		client.preludeMu.Lock()
+		defer client.preludeMu.Unlock()
+		return len(client.spoken), len(client.preludes)
+	}
+	silent, err := client.NewSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another session is in the middle of its words and keeps its place.
+	client.ingest(RawEvent{Type: "agent_message_chunk", SessionID: "other", TurnID: "turn", Text: "It is " + testSecret[:20]})
+	result, err := client.Prompt(ctx, sessionID, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Text == "4f0c9e7" })
+	if got := turnText(collector, result.TurnID); got != "Done 4f0c9e7" {
+		t.Errorf("turn text = %q, want all of it", got)
+	}
+	if streams, preludes := kept(); streams != 1 || preludes != 1 {
+		t.Errorf("after the turn %d streams and %d announcements are kept, want those of %q and %q", streams, preludes, "other", silent)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if streams, preludes := kept(); streams != 0 || preludes != 0 {
+		t.Errorf("after the end %d streams and %d announcements are kept", streams, preludes)
+	}
+}
+
 // TestAPieceOfASecretCountsAsOne covers a text that was cut in the middle of it.
 func TestAPieceOfASecretCountsAsOne(t *testing.T) {
 	client := &Client{}

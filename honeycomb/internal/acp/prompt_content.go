@@ -88,7 +88,7 @@ func (c *Client) PromptContent(ctx context.Context, sessionID string, blocks []C
 	defer func() {
 		c.endTurn(trimmedSession)
 		// An agent that was told to stop may have gone on until just now.
-		c.finishStream()
+		c.closeStreams(trimmedSession)
 	}()
 
 	params := map[string]any{

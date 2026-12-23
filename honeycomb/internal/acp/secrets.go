@@ -245,6 +245,31 @@ func (c *Client) releaseHeld() {
 	}
 }
 
+// closeStreams ends the streams of a session whose turn is over: what is still
+// held goes on first, and then nothing is kept of them. The next turn starts new
+// ones.
+func (c *Client) closeStreams(sessionID string) {
+	c.streamMu.Lock()
+	defer c.streamMu.Unlock()
+	c.releaseHeld()
+	for from := range c.spoken {
+		if from.sessionID == sessionID {
+			delete(c.spoken, from)
+		}
+	}
+}
+
+// forgetSessions drops what is kept about the sessions of an agent that has
+// ended, also about one that never said a word.
+func (c *Client) forgetSessions() {
+	c.streamMu.Lock()
+	clear(c.spoken)
+	c.streamMu.Unlock()
+	c.preludeMu.Lock()
+	clear(c.preludes)
+	c.preludeMu.Unlock()
+}
+
 // finishStream lets go of what is still held, because nothing may follow it.
 func (c *Client) finishStream() {
 	c.streamMu.Lock()

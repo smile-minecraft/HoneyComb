@@ -296,16 +296,55 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	}
 
 	// An agent that tells its token in pieces tells nothing.
-	d.says(parent, "mcp spell")
-	spelled := d.lines(parent)
-	if _, told, _ := strings.Cut(spelled[len(spelled)-1], "all of itit is "); len(told) > len("abc[removed], all of it") || !strings.HasSuffix(told, "[removed], all of it") {
-		t.Errorf("the spelled token = %q", spelled[len(spelled)-1])
-	}
+	spelled := d.says(parent, "mcp spell")
 
 	// The token of a process is good for that process alone.
 	saved := filepath.Join(t.TempDir(), "server.json")
 	if got := d.says(parent, "mcp save "+saved); got != "saved" {
 		t.Fatalf("save = %q", got)
+	}
+	var before struct {
+		Env []struct{ Name, Value string }
+	}
+	raw, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &before); err != nil {
+		t.Fatal(err)
+	}
+	// The agent said "it is VALUE, all of it" about each variable of the server.
+	token, said := "", ""
+	for _, variable := range before.Env {
+		if variable.Name == dispatchTokenEnv {
+			token = variable.Value
+		}
+		said += "it is " + variable.Value + ", all of it"
+	}
+	if len(token) != 64 {
+		t.Fatalf("the token has %d characters", len(token))
+	}
+	start, end, _ := strings.Cut(said, token)
+	first, found := strings.CutPrefix(spelled, start)
+	first, rest := strings.TrimSuffix(first, "[removed]"+end), first
+	if !found || first == rest || !strings.HasPrefix(token, first) {
+		t.Errorf("the spelled variables = %q, want everything but the token", spelled)
+	}
+	heard := append(d.lines(parent), spelled)
+	events, err := d.client.ListEvents(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		heard = append(heard, string(event.Payload))
+	}
+	for _, text := range append(heard, strings.Join(heard, "")) {
+		for i := 0; i+12 <= len(token); i++ {
+			if strings.Contains(text, token[i:i+12]) {
+				t.Errorf("%q holds a piece of the token", text)
+				break
+			}
+		}
 	}
 	if got := callServer(t, saved, "", "get_task", `{}`); !strings.Contains(got, task.TaskID) {
 		t.Errorf("the token of a running agent = %q", got)
@@ -320,16 +359,6 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	}
 	if got := d.says(parent, `mcp call get_task {"task_id":`+quoted(task.TaskID)+`}`); !strings.Contains(got, taskDone) {
 		t.Errorf("the next process of the same conversation = %q", got)
-	}
-	var before struct {
-		Env []struct{ Name, Value string }
-	}
-	raw, err := os.ReadFile(saved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &before); err != nil {
-		t.Fatal(err)
 	}
 
 	// Everything is still there after a restart, except the old tokens.
@@ -346,15 +375,6 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	stop2()
 
 	// The token went to the agent and nowhere else.
-	token := ""
-	for _, variable := range before.Env {
-		if variable.Name == dispatchTokenEnv {
-			token = variable.Value
-		}
-	}
-	if len(token) != 64 {
-		t.Fatalf("the token has %d characters", len(token))
-	}
 	if strings.Contains(output.String(), token) {
 		t.Error("honeycombd logged a token")
 	}

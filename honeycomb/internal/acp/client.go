@@ -1262,6 +1262,7 @@ func (c *Client) readLoop() {
 				_ = c.transport.wait()
 			}
 			c.finishStream()
+			c.forgetSessions()
 			c.failPending()
 			return
 		}
