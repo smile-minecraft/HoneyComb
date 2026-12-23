@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -337,10 +338,30 @@ func (s *Shell) applyThemeUpdate(update ThemeUpdate) {
 	}
 }
 
-// Layout resolves the pane geometry for the current window width.
+// Zoom is the interface zoom the window shows: the one the settings hold, held
+// to what leaves the panes the room they need. A larger window shows more of it.
+func (s *Shell) Zoom() float64 {
+	fits := min(s.cfg.Layout.WindowWidth/LayoutMinWidth, s.cfg.Layout.WindowHeight/LayoutMinHeight)
+	return min(s.settings.UIScale(), max(fits, 1))
+}
+
+// ZoomHeld reports whether the window is too small for the zoom the settings
+// hold.
+func (s *Shell) ZoomHeld() bool { return s.settings.UIScale() > s.Zoom()+zoomNoise }
+
+// zoomNoise is a difference of two zooms nobody can see.
+const zoomNoise = 0.005
+
+// contentSize is the size of the window as its zoomed content measures it.
+func (s *Shell) contentSize() (width, height float64) {
+	zoom := s.Zoom()
+	return s.cfg.Layout.WindowWidth / zoom, s.cfg.Layout.WindowHeight / zoom
+}
+
+// Layout resolves the pane geometry for the current window width, in the
+// lengths of the zoomed content.
 func (s *Shell) Layout() Layout {
-	width := s.cfg.Layout.WindowWidth
-	height := s.cfg.Layout.WindowHeight
+	width, height := s.contentSize()
 	sidebarWidth := s.sidebar.Width()
 	if !s.SidebarVisible() {
 		sidebarWidth = 0
@@ -370,7 +391,8 @@ func (s *Shell) openDeckWidth() float64 {
 	if s.deck.Collapsed() {
 		return 0
 	}
-	room := s.cfg.Layout.WindowWidth - RailWidth - StageMinWidth
+	width, _ := s.contentSize()
+	room := width - RailWidth - StageMinWidth
 	return min(float64(s.deck.Width()), max(room, deck.MinWidth))
 }
 
@@ -381,7 +403,8 @@ func (s *Shell) SidebarVisible() bool {
 		return false
 	}
 	deckWidth := s.openDeckWidth()
-	return deckWidth == 0 || s.cfg.Layout.WindowWidth-RailWidth-s.sidebar.Width()-deckWidth >= StageMinWidth
+	width, _ := s.contentSize()
+	return deckWidth == 0 || width-RailWidth-s.sidebar.Width()-deckWidth >= StageMinWidth
 }
 
 // Bounds resolves the rectangle of every pane.
@@ -947,13 +970,23 @@ func (s *Shell) SetUIScale(scale float64) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetUIScale(scale) })
 }
 
-// ZoomIn raises the interface zoom one step and persists it.
+// ZoomIn raises the interface zoom one step and persists it. It stops where the
+// window has no room for more.
 func (s *Shell) ZoomIn() (AppearanceUpdate, error) {
+	if s.ZoomHeld() {
+		return s.settings.Appearance(), nil
+	}
 	return s.applyAppearance(s.settings.ZoomIn)
 }
 
-// ZoomOut lowers the interface zoom one step and persists it.
+// ZoomOut lowers the interface zoom one step and persists it. A step that the
+// window has no room to show starts from the zoom on screen, so that each press
+// is seen.
 func (s *Shell) ZoomOut() (AppearanceUpdate, error) {
+	if s.ZoomHeld() {
+		below := math.Floor((s.Zoom()-2*zoomNoise)/UIScaleStep) * UIScaleStep
+		return s.SetUIScale(below)
+	}
 	return s.applyAppearance(s.settings.ZoomOut)
 }
 
@@ -979,6 +1012,7 @@ func (s *Shell) applyAppearance(change func() (AppearanceUpdate, error)) (Appear
 	if err != nil {
 		return AppearanceUpdate{}, err
 	}
+	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.persist(); err != nil {
 		return update, err
 	}

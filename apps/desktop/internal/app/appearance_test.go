@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -461,5 +462,49 @@ func TestZoomKeybindingsAndCommandsDriveTheShell(t *testing.T) {
 	}
 	if !shell.Onboarding().IsOpen() {
 		t.Fatal("app.onboarding must reopen the welcome wizard")
+	}
+}
+
+func TestZoomIsHeldToTheRoomOfTheWindow(t *testing.T) {
+	shell, err := NewShell(Options{})
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	if err := shell.ResizeWindow(1280, 900); err != nil {
+		t.Fatalf("ResizeWindow failed: %v", err)
+	}
+	for range 10 {
+		if _, err := shell.ZoomIn(); err != nil {
+			t.Fatalf("ZoomIn failed: %v", err)
+		}
+	}
+	if got := shell.Zoom(); math.Abs(got-1280.0/LayoutMinWidth) > 0.001 {
+		t.Fatalf("zoom of a window of 1280 px = %v, want what leaves %d px", got, LayoutMinWidth)
+	}
+	if !shell.ZoomHeld() || shell.UIScale() != 1.4 {
+		t.Fatalf("held = %v at %v, want zooming in to stop at the first step the window can not show", shell.ZoomHeld(), shell.UIScale())
+	}
+	shown := shell.Zoom()
+	if _, err := shell.ZoomOut(); err != nil {
+		t.Fatalf("ZoomOut failed: %v", err)
+	}
+	if got := shell.Zoom(); got >= shown || got != 1.3 {
+		t.Fatalf("zoom out from %v = %v, want a step that shows", shown, got)
+	}
+	// The narrowest window has room for the shipped size, and for less.
+	if err := shell.ResizeWindow(LayoutMinWidth, LayoutMinHeight); err != nil {
+		t.Fatalf("ResizeWindow failed: %v", err)
+	}
+	if got := shell.Zoom(); got != 1 {
+		t.Fatalf("zoom of the narrowest window = %v, want 1", got)
+	}
+	if _, err := shell.SetUIScale(MinUIScale); err != nil {
+		t.Fatalf("SetUIScale failed: %v", err)
+	}
+	if got := shell.Zoom(); got != MinUIScale {
+		t.Fatalf("zoom = %v, want %v", got, MinUIScale)
+	}
+	if got, want := shell.Layout().WindowWidth, LayoutMinWidth/MinUIScale; math.Abs(got-want) > 0.01 {
+		t.Fatalf("the panes share %v px, want %v", got, want)
 	}
 }

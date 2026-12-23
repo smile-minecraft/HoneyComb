@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"math"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -10,8 +11,8 @@ import (
 )
 
 // fillBox stretches an element across its parent. Text styles are built per
-// model in typography.go, so they follow the interface zoom and the three font
-// roles the appearance settings hold.
+// model in typography.go, so they follow the three font roles the appearance
+// settings hold.
 var fillBox = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 
 // View is the Studio window content. The title bar and the rail are the frame of
@@ -42,12 +43,21 @@ func (m *Model) View() {
 			m.onAppearance(p.Dark)
 		}
 	})
+	ui.Watch(func() float32 {
+		m.rev.Get()
+		return float32(m.shell.Zoom())
+	}, func(zoom, _ float32) { c.SetZoom(zoom) })
 	size := c.Size()
 	ui.Watch(size.Get, func(sz, _ ui.Size) {
 		if sz.Width <= 0 || sz.Height <= 0 {
 			return
 		}
-		m.act(func() error { return m.shell.ResizeWindow(float64(sz.Width), float64(sz.Height)) })
+		// The content measures itself zoomed; the shell keeps the size of the
+		// window. Whole numbers keep the two from chasing each other's rounding.
+		zoom := float64(c.Zoom())
+		m.act(func() error {
+			return m.shell.ResizeWindow(math.Round(float64(sz.Width)*zoom), math.Round(float64(sz.Height)*zoom))
+		})
 	})
 	m.shortcuts()
 	ui.Box().Style(fillBox, s.Background(m.tok("bgRail")), s.TextColor(m.tok("textPrimary"))).Children(func() {

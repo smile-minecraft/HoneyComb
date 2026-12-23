@@ -96,6 +96,28 @@ func TestBrowserPreviewSaysHowMuchOfTheWidthFits(t *testing.T) {
 	}
 }
 
+// TestBrowserPagesGrowWithTheInterface zooms the window in: the page grows with
+// the panel around it and still sees the width of the chosen device.
+func TestBrowserPagesGrowWithTheInterface(t *testing.T) {
+	model, tt, host := openBrowserPanel(t)
+	model.browserSubmit("example.com/start")
+	host.finish()
+	frames(tt)
+	if _, err := model.Shell().SetUIScale(1.25); err != nil {
+		t.Fatalf("SetUIScale: %v", err)
+	}
+	model.refresh()
+	frames(tt)
+	if zoom := host.view().zoom; math.Abs(zoom-1.25) > 0.001 {
+		t.Errorf("zoom = %v, want the page as large as the interface, 1.25", zoom)
+	}
+	click(t, tt, "Width: tablet")
+	frames(tt)
+	if got := seenWidth(t, tt, host.view()); math.Abs(got-browserTabletWidth) > 0.5 {
+		t.Errorf("the page sees %.2f px, want %d", got, browserTabletWidth)
+	}
+}
+
 func TestBrowserZoomNeverEnlarges(t *testing.T) {
 	for _, test := range []struct {
 		room, device float32

@@ -654,9 +654,10 @@ func browserZoom(room, device float32) float64 {
 }
 
 // browserFit zooms the page to the room it stands in, so that it sees the width
-// of the chosen device even where the panel is narrower.
+// of the chosen device even where the panel is narrower. The page grows with the
+// interface around it, which the web view does not do by itself.
 func (m *Model) browserFit(room float32) {
-	zoom := browserZoom(room, m.browserDeviceWidth())
+	zoom := browserZoom(room, m.browserDeviceWidth()) * float64(m.ctx.Zoom())
 	if m.web.view == nil || room <= 0 || zoom == m.web.zoom {
 		return
 	}
