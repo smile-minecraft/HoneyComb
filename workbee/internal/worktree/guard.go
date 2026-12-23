@@ -2,13 +2,14 @@ package worktree
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 )
 
 // Violation codes reported inside GuardError.
@@ -511,64 +512,15 @@ func forbiddenPathReason(path string) string {
 	return ""
 }
 
-// pathInScope reports whether path matches at least one scope pattern.
-func pathInScope(scopes []string, path string) bool {
+// pathInScope reports whether path matches at least one scope pattern when
+// patterns and path are interpreted inside root. It delegates to the sandbox
+// so file writes and guarded publishing cannot disagree about scope.
+func pathInScope(root string, scopes []string, path string) bool {
 	normalized := normalizePath(path)
 	if normalized == "" {
 		return false
 	}
-	for _, scope := range scopes {
-		expression, err := compileScopePattern(scope)
-		if err != nil {
-			continue
-		}
-		if expression.MatchString(normalized) {
-			return true
-		}
-	}
-	return false
-}
-
-// compileScopePattern turns a scope glob into an anchored regular expression.
-// "**" spans directory separators, "*" stays inside one segment, "?" matches a
-// single character, a trailing slash means "everything below", and a pattern
-// without wildcards also matches everything below it.
-func compileScopePattern(pattern string) (*regexp.Regexp, error) {
-	normalized := normalizeScopeGlob(pattern)
-	if normalized == "" {
-		return nil, errors.New("worktree: empty scope pattern")
-	}
-	if strings.HasSuffix(normalized, "/") {
-		normalized += "**"
-	}
-	hasWildcard := strings.ContainsAny(normalized, "*?")
-	var builder strings.Builder
-	// (?s) keeps "." matching file names that contain newlines.
-	builder.WriteString("(?s)^")
-	for index := 0; index < len(normalized); {
-		switch {
-		case strings.HasPrefix(normalized[index:], "**/"):
-			builder.WriteString("(?:[^/]+/)*")
-			index += 3
-		case strings.HasPrefix(normalized[index:], "**"):
-			builder.WriteString(".*")
-			index += 2
-		case normalized[index] == '*':
-			builder.WriteString("[^/]*")
-			index++
-		case normalized[index] == '?':
-			builder.WriteString("[^/]")
-			index++
-		default:
-			builder.WriteString(regexp.QuoteMeta(string(normalized[index])))
-			index++
-		}
-	}
-	if !hasWildcard {
-		builder.WriteString("(?:/.*)?")
-	}
-	builder.WriteString("$")
-	return regexp.Compile(builder.String())
+	return sandbox.PathInScope(root, scopes, normalized)
 }
 
 // normalizePath renders a repository-relative path in the form git reports.
@@ -587,13 +539,6 @@ func normalizePath(path string) string {
 	}
 	normalized = strings.TrimPrefix(normalized, "/")
 	return normalized
-}
-
-// normalizeScopeGlob renders a scope pattern. Unlike file paths, a pattern may
-// be written with Windows separators on any platform, so its backslashes always
-// become slashes. Paths reported by git are never converted outside Windows.
-func normalizeScopeGlob(pattern string) string {
-	return normalizePath(strings.ReplaceAll(pattern, "\\", "/"))
 }
 
 // cleanRequestedPath validates a caller supplied path and returns its

@@ -9,15 +9,23 @@ import (
 // urlPattern finds absolute URLs inside git and gh output.
 var urlPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]+`)
 
+// scpPattern finds scp-like git remotes such as user@host:owner/repo.git and
+// masks only the user. An ordinary email address has no colon after the host
+// and stays untouched, and the host and path remain so the message still names
+// the remote.
+var scpPattern = regexp.MustCompile(`(^|[\s"'<>\(\[])([^\s@:/\\]+)@([A-Za-z0-9][A-Za-z0-9.-]*):(\S+)`)
+
 // redactSecrets removes credentials and query strings from every URL found in
-// text. git and gh both echo remote URLs in their failures, so a token embedded
-// in a remote such as https://oauth2:<token>@host/repo.git would otherwise
-// reach a log, a tool result or an error message.
+// text, and the user from scp-like remotes. git and gh both echo remote URLs
+// in their failures, so a token embedded in a remote such as
+// https://oauth2:<token>@host/repo.git would otherwise reach a log, a tool
+// result or an error message.
 func redactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	return urlPattern.ReplaceAllStringFunc(text, redactURL)
+	redacted := urlPattern.ReplaceAllStringFunc(text, redactURL)
+	return scpPattern.ReplaceAllString(redacted, "${1}${3}:${4}")
 }
 
 // redactURL drops the userinfo, the query and the fragment of rawURL. The

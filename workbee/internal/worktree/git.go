@@ -50,7 +50,7 @@ func (e *GitCommandError) Error() string {
 	// remote URL may carry a token in its userinfo, so the command line and the
 	// captured output are masked before they reach an error message.
 	if e.cause != nil {
-		return fmt.Sprintf("%s (in %s): %v", redactSecrets(command), e.Dir, e.cause)
+		return fmt.Sprintf("%s (in %s): %s", redactSecrets(command), e.Dir, redactSecrets(e.cause.Error()))
 	}
 	detail := strings.TrimSpace(e.Result.Stderr)
 	if detail == "" {

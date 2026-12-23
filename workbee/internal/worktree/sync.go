@@ -198,7 +198,9 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 	if err != nil {
 		return nil, err
 	}
-	working, err := worktreeChanges(ctx, git, dir)
+	// Only the paths matter here; ValidateCommitRequest below judges newness
+	// against the base commit.
+	working, err := worktreeChanges(ctx, git, dir, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +239,7 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 	if _, err := git.Run(ctx, dir, mergeArgs...); err != nil {
 		conflicts, conflictErr := conflictFiles(ctx, git, dir)
 		if conflictErr == nil && len(conflicts) > 0 {
-			inScope, outOfScope := partitionConflictPaths(req.ScopePaths, conflicts)
+			inScope, outOfScope := partitionConflictPaths(dir, req.ScopePaths, conflicts)
 			result.Result = SyncResultConflicts
 			result.ConflictFiles = inScope
 			result.OutOfScopeConflictFiles = outOfScope
@@ -284,7 +286,7 @@ func finishSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBase
 	// A binary or modify/delete conflict carries no markers, so listing it is
 	// enough to accept whatever is on disk. Paths outside the scope must never
 	// be settled that way.
-	if inScope, outOfScope := partitionConflictPaths(req.ScopePaths, unmerged); len(outOfScope) > 0 {
+	if inScope, outOfScope := partitionConflictPaths(dir, req.ScopePaths, unmerged); len(outOfScope) > 0 {
 		result.Result = SyncResultConflicts
 		result.ConflictFiles = inScope
 		result.OutOfScopeConflictFiles = outOfScope
@@ -342,13 +344,13 @@ func finishSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBase
 		return nil, err
 	}
 	if len(remaining) > 0 {
-		inScope, outOfScope := partitionConflictPaths(req.ScopePaths, remaining)
+		inScope, outOfScope := partitionConflictPaths(dir, req.ScopePaths, remaining)
 		result.Result = SyncResultConflicts
 		result.ConflictFiles = inScope
 		result.OutOfScopeConflictFiles = outOfScope
 		return result, nil
 	}
-	working, err := worktreeChanges(ctx, git, dir)
+	working, err := worktreeChanges(ctx, git, dir, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -400,10 +402,10 @@ func abortSyncBase(ctx context.Context, git GitRunner, dir string, result *SyncB
 // partitionConflictPaths splits conflicted paths into the ones inside the
 // declared scope and the ones outside it. An empty scope list restricts
 // nothing.
-func partitionConflictPaths(scopes, paths []string) (inScope, outOfScope []string) {
+func partitionConflictPaths(root string, scopes, paths []string) (inScope, outOfScope []string) {
 	normalized := normalizePaths(scopes)
 	for _, path := range paths {
-		if len(normalized) == 0 || pathInScope(normalized, path) {
+		if len(normalized) == 0 || pathInScope(root, normalized, path) {
 			inScope = append(inScope, path)
 			continue
 		}

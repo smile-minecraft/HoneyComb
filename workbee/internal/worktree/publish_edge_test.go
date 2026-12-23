@@ -391,14 +391,14 @@ func TestWindowsPathsNormalizeAndMatchScope(t *testing.T) {
 		}
 	}
 	scopes := normalizePaths([]string{"workbee\\**\\*.go"})
-	if !pathInScope(scopes, "workbee/internal/worktree/pool.go") {
+	if !pathInScope("", scopes, "workbee/internal/worktree/pool.go") {
 		t.Errorf("scope %q did not match a slash path", scopes)
 	}
-	if pathInScope(scopes, "workbee/internal/worktree/pool.txt") {
+	if pathInScope("", scopes, "workbee/internal/worktree/pool.txt") {
 		t.Errorf("scope %q matched a non Go file", scopes)
 	}
 	if runtime.GOOS == "windows" {
-		if !pathInScope(scopes, "workbee\\internal\\worktree\\pool.go") {
+		if !pathInScope("", scopes, "workbee\\internal\\worktree\\pool.go") {
 			t.Errorf("scope %q did not match a Windows style path", scopes)
 		}
 		if reason := forbiddenPathReason("workbee\\.project-doc\\notes.md"); reason == "" {
@@ -409,10 +409,10 @@ func TestWindowsPathsNormalizeAndMatchScope(t *testing.T) {
 	// Outside Windows the scope pattern still converts its separators, but a
 	// backslash file name is a different file at the repository root and must
 	// never match the scope.
-	if pathInScope(scopes, "workbee\\internal\\worktree\\pool.go") {
+	if pathInScope("", scopes, "workbee\\internal\\worktree\\pool.go") {
 		t.Errorf("scope %q matched a root level file whose name contains backslashes", scopes)
 	}
-	if pathInScope([]string{"workbee/**"}, "workbee\\evil.txt") {
+	if pathInScope("", []string{"workbee/**"}, "workbee\\evil.txt") {
 		t.Error("scope workbee/** matched a root level file named workbee\\evil.txt")
 	}
 	if reason := forbiddenPathReason("workbee\\.project-doc\\notes.md"); reason != "" {

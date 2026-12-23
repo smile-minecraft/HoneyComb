@@ -60,6 +60,12 @@ func evaluateRequest(ctx context.Context, req PublishRequest, publish bool, prob
 			// request goes, so the remote is not queried for its default. The
 			// local tracking HEAD still guards a differently named default.
 			defaultBranch = known
+		} else if cached, err, ok := probe.cachedRemoteDefaultBranch(); ok {
+			// The request started with an empty base branch, so resolved()
+			// already learned the remote default over ls-remote. Reuse that
+			// answer instead of failing because refs/remotes/<remote>/HEAD is
+			// missing locally.
+			defaultBranch, defaultErr = cached, err
 		} else {
 			defaultErr = probe.missingRemoteDefaultReason()
 		}
@@ -155,19 +161,26 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			Message: "a merge is in progress; finish or abort it with syncBase before publishing",
 		})
 	}
-	working, err := worktreeChanges(ctx, git, dir)
+	// One base commit tree decides newness for worktree, ahead and explicitly
+	// listed paths, and the artifact checks reuse it for tracked directories.
+	baseCommit, basePaths, err := probe.baseTree(base)
 	if err != nil {
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
-	ahead, err := aheadChanges(ctx, git, dir, probe, base)
+	working, err := worktreeChanges(ctx, git, dir, basePaths)
+	if err != nil {
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+		return report
+	}
+	ahead, err := aheadChanges(ctx, git, dir, probe, base, baseCommit, basePaths)
 	if err != nil {
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
 	report.Working = working
 	report.Ahead = ahead
-	checker := newArtifactChecker(ctx, git, dir, req.MaxNewFileBytes, req.MaxNewFiles)
+	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
 	explicit := make([]FileChange, 0, len(req.Files))
 	for _, raw := range req.Files {
 		requested, reason := cleanRequestedPath(raw)
@@ -181,17 +194,19 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			continue
 		}
 		// The status scan stays authoritative, but a listed path that the scan
-		// does not report still has a real state: a path HEAD already tracks is
-		// a modification, anything else is a new file that must pass the
-		// artifact checks instead of being waved through.
-		newFile := !checker.pathTracked(requested)
+		// does not report still follows the same rule: new when the base
+		// commit lacks it and it was not deleted.
+		deleted := !pathExists(dir, requested)
+		newFile := !baseTreeHas(basePaths, requested) && !deleted
 		status := "M"
-		if newFile {
+		if deleted {
+			status = "D"
+		} else if newFile {
 			status = "??"
 		}
 		explicit = append(explicit, FileChange{Path: requested, Status: status, New: newFile})
 	}
-	changes := mergeChanges(working, ahead, explicit)
+	changes := mergeChanges(dir, working, ahead, explicit)
 	report.Changes = changes
 	if len(changes) == 0 {
 		report.Violations = append(report.Violations, GuardViolation{
@@ -208,7 +223,7 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		})
 		return report
 	}
-	allowed, allowViolations := resolveAllowFiles(req.AllowFiles, scopes)
+	allowed, allowViolations := resolveAllowFiles(dir, req.AllowFiles, scopes)
 	report.Violations = append(report.Violations, allowViolations...)
 	applied := make([]AllowedFile, 0, len(allowed))
 	appliedSeen := map[string]struct{}{}
@@ -218,7 +233,7 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			report.Violations = append(report.Violations, GuardViolation{Code: CodeForbiddenFile, Path: path, Message: reason})
 			continue
 		}
-		if !pathInScope(scopes, path) {
+		if !pathInScope(dir, scopes, path) {
 			report.Violations = append(report.Violations, GuardViolation{
 				Code:    CodeOutOfScope,
 				Path:    path,
@@ -256,7 +271,7 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 
 // resolveAllowFiles validates allowFiles entries. Sensitive files, forbidden
 // directories and paths outside the declared scope can never be allowed.
-func resolveAllowFiles(entries []AllowedFile, scopes []string) (map[string]string, []GuardViolation) {
+func resolveAllowFiles(root string, entries []AllowedFile, scopes []string) (map[string]string, []GuardViolation) {
 	allowed := map[string]string{}
 	var violations []GuardViolation
 	for _, entry := range entries {
@@ -277,7 +292,7 @@ func resolveAllowFiles(entries []AllowedFile, scopes []string) (map[string]strin
 			})
 			continue
 		}
-		if !pathInScope(scopes, path) {
+		if !pathInScope(root, scopes, path) {
 			violations = append(violations, GuardViolation{
 				Code:    CodeOutOfScope,
 				Path:    path,

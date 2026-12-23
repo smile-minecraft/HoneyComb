@@ -1,7 +1,6 @@
 package worktree
 
 import (
-	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -45,8 +44,8 @@ var generatedDirNames = []string{
 }
 
 // genericBuildDirNames are shared names that may legitimately be tracked in a
-// repository. They are only flagged when HEAD does not already track files
-// below them.
+// repository. They are only flagged when the base commit does not already
+// track files below them.
 var genericBuildDirNames = []string{"target", "build", "dist", "out", "bin", "obj"}
 
 // editorDirNames are editor specific state directories.
@@ -73,16 +72,17 @@ var editorFileSuffixes = map[string]string{
 
 // artifactChecker evaluates the new file guardrails of one request.
 type artifactChecker struct {
-	ctx      context.Context
-	git      GitRunner
-	dir      string
-	maxBytes int64
-	maxFiles int
-	tracked  map[string]bool
+	dir       string
+	maxBytes  int64
+	maxFiles  int
+	basePaths map[string]struct{}
+	tracked   map[string]bool
 }
 
-// newArtifactChecker applies the documented defaults to request limits.
-func newArtifactChecker(ctx context.Context, git GitRunner, dir string, maxBytes int64, maxFiles int) *artifactChecker {
+// newArtifactChecker applies the documented defaults to request limits. The
+// base commit tree is shared with the change listing so every newness check
+// in one request uses the same snapshot.
+func newArtifactChecker(dir string, maxBytes int64, maxFiles int, basePaths map[string]struct{}) *artifactChecker {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxNewFileBytes
 	}
@@ -90,12 +90,11 @@ func newArtifactChecker(ctx context.Context, git GitRunner, dir string, maxBytes
 		maxFiles = DefaultMaxNewFiles
 	}
 	return &artifactChecker{
-		ctx:      ctx,
-		git:      git,
-		dir:      dir,
-		maxBytes: maxBytes,
-		maxFiles: maxFiles,
-		tracked:  map[string]bool{},
+		dir:       dir,
+		maxBytes:  maxBytes,
+		maxFiles:  maxFiles,
+		basePaths: basePaths,
+		tracked:   map[string]bool{},
 	}
 }
 
@@ -159,8 +158,8 @@ func (c *artifactChecker) check(change FileChange) []GuardViolation {
 
 // matchDirectory returns the first generated or editor directory. Cache
 // specific directory names always match. Directories whose name is generically
-// shared with source trees (target, build, dist, ...) are exempt when HEAD
-// tracks files below them.
+// shared with source trees (target, build, dist, ...) are exempt when the base
+// commit tracks files below them.
 func (c *artifactChecker) matchDirectory(directories []string) (string, string) {
 	for index, segment := range directories {
 		lower := strings.ToLower(segment)
@@ -173,8 +172,9 @@ func (c *artifactChecker) matchDirectory(directories []string) (string, string) 
 		}
 		if containsName(genericBuildDirNames, lower) {
 			// target, build, dist and similar names may be legitimate
-			// source directories. Only exempt them when HEAD already
-			// tracks files below the directory.
+			// source directories. Only exempt them when the base commit
+			// already tracks files below the directory, so committing a
+			// build file on the branch cannot unlock the directory.
 			if c.directoryTracked(prefix) {
 				continue
 			}
@@ -206,32 +206,21 @@ func containsName(names []string, candidate string) bool {
 	return false
 }
 
-// pathTracked reports whether HEAD already tracks exactly relPath. A path that
-// a caller listed explicitly but the status scan does not report is a
-// modification when HEAD tracks it and a new file otherwise.
-func (c *artifactChecker) pathTracked(relPath string) bool {
-	res, err := c.git.Run(c.ctx, c.dir, "--literal-pathspecs", "ls-tree", "--name-only", "-z", "HEAD", "--", relPath)
-	if err != nil {
-		return false
-	}
-	for _, path := range parseZList(res.Stdout) {
-		if path == relPath {
-			return true
-		}
-	}
-	return false
-}
-
-// directoryTracked reports whether HEAD tracks any file below relDir. It is
-// only consulted for generic build directory names.
+// directoryTracked reports whether the base commit tracks any file below
+// relDir. It is only consulted for generic build directory names, and it reads
+// the same base commit tree the change listing uses instead of HEAD.
 func (c *artifactChecker) directoryTracked(relDir string) bool {
 	if tracked, ok := c.tracked[relDir]; ok {
 		return tracked
 	}
-	// Literal pathspecs keep glob characters in directory names from matching
-	// unrelated files, and the trailing -- keeps the path out of options.
-	res, err := c.git.Run(c.ctx, c.dir, "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", relDir)
-	tracked := err == nil && len(parseZList(res.Stdout)) > 0
+	tracked := false
+	prefix := relDir + "/"
+	for path := range c.basePaths {
+		if path == relDir || strings.HasPrefix(path, prefix) {
+			tracked = true
+			break
+		}
+	}
 	c.tracked[relDir] = tracked
 	return tracked
 }

@@ -381,17 +381,55 @@ func (p Policy) matchDenied(rel string) (string, bool) {
 	return "", false
 }
 
-func (p Policy) matchScope(root, rel string) bool {
-	for _, raw := range p.ScopePaths {
-		pat, ok := normalizeScopePattern(root, raw)
+// PathInScope reports whether rel matches at least one scope pattern when
+// both are interpreted relative to root. It is the single scope matcher shared
+// by sandbox file checks and guarded publishing: "**" spans directories, "*"
+// and "?" stay inside one segment, a trailing slash means the whole subtree,
+// a pattern without wildcards covers the path itself and everything below it,
+// and an absolute pattern is resolved under root while anything outside root
+// never matches. Backslashes in patterns are separators on every platform;
+// backslashes in rel are separators only on Windows.
+func PathInScope(root string, scopes []string, rel string) bool {
+	if rel == "" || strings.IndexByte(rel, 0) >= 0 {
+		return false
+	}
+	target := strings.TrimLeft(filepath.ToSlash(rel), "/")
+	if target == "" {
+		return false
+	}
+	canonical := ""
+	if strings.TrimSpace(root) != "" {
+		if resolved, err := canonicalRoot(root); err == nil {
+			canonical = resolved
+		}
+	}
+	for _, raw := range scopes {
+		pattern, ok := normalizeScopePattern(canonical, raw)
 		if !ok {
 			continue
 		}
-		if matchGlob(pat, rel) {
+		if matchScopePattern(pattern, target) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchScopePattern applies a normalized scope pattern to a relative path.
+func matchScopePattern(pattern, target string) bool {
+	if matchGlob(pattern, target) {
+		return true
+	}
+	// A pattern without wildcards names a path and covers that path itself
+	// plus everything below it, so "workbee" and "workbee/" behave the same.
+	if strings.ContainsAny(pattern, "*?") {
+		return false
+	}
+	return matchGlob(pattern+"/**", target)
+}
+
+func (p Policy) matchScope(root, rel string) bool {
+	return PathInScope(root, p.ScopePaths, rel)
 }
 
 func normalizeScopePattern(root, raw string) (string, bool) {
@@ -400,6 +438,9 @@ func normalizeScopePattern(root, raw string) (string, bool) {
 		return "", false
 	}
 	if filepath.IsAbs(trimmed) {
+		if root == "" {
+			return "", false
+		}
 		resolved, err := resolvePath(filepath.Clean(trimmed), 0)
 		if err != nil {
 			return "", false
@@ -494,17 +535,20 @@ func matchSegment(pattern, name string) bool {
 	return pi == len(pattern)
 }
 
+// baseName returns the last path segment. A backslash is an ordinary file
+// name character outside Windows, so "foo\\.env" is one root level file name
+// instead of a path inside a directory called "foo".
 func baseName(path string) string {
-	cleaned := strings.ReplaceAll(path, "\\", "/")
-	if idx := strings.LastIndexByte(cleaned, '/'); idx >= 0 {
-		return cleaned[idx+1:]
+	if idx := strings.LastIndexByte(path, '/'); idx >= 0 {
+		return path[idx+1:]
 	}
-	return cleaned
+	return path
 }
 
 func commandBase(arg string) string {
-	base := baseName(strings.TrimSpace(arg))
-	return strings.ToLower(base)
+	// Commands are matched by name against the deny list, so both separators
+	// count on every platform: C:\Windows\System32\cmd.exe is cmd.exe.
+	return strings.ToLower(baseName(strings.ReplaceAll(strings.TrimSpace(arg), "\\", "/")))
 }
 
 func isForbiddenShell(program string) bool {

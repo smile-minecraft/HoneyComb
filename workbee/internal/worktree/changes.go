@@ -15,7 +15,8 @@ type FileChange struct {
 	// Status is the porcelain XY status for worktree changes or the
 	// name-status letter for commits ahead of the base branch.
 	Status string
-	// New reports whether the path is newly added or untracked.
+	// New reports whether the path is absent from the base commit tree and
+	// is not a deletion.
 	New bool
 }
 
@@ -27,113 +28,163 @@ type PublishFile struct {
 	Size   int64  `json:"size"`
 }
 
-// parsePorcelainChanges decodes git status --porcelain=v1 -z output. Renamed
-// and copied entries consume the following NUL separated original path.
-func parsePorcelainChanges(output string) []FileChange {
+// baseTreeHas reports whether path exists in the base commit tree.
+func baseTreeHas(basePaths map[string]struct{}, path string) bool {
+	_, ok := basePaths[path]
+	return ok
+}
+
+// deletionStatus reports whether a porcelain or diff status records a
+// deletion. The status scan runs with --no-renames, so a rename appears as a
+// deletion plus an addition instead of a status letter that hides the newness
+// of the destination.
+func deletionStatus(status string) bool {
+	return strings.Contains(status, "D")
+}
+
+// parsePorcelainChanges decodes git status --porcelain=v1 -z output produced
+// with --no-renames. Rename or copy records mean the command ran without
+// --no-renames, which would hide one side of a rename, so they are an error
+// rather than something to unwrap quietly.
+func parsePorcelainChanges(output string) ([]FileChange, error) {
 	records := strings.Split(output, "\x00")
 	changes := make([]FileChange, 0, len(records))
-	for index := 0; index < len(records); index++ {
-		record := records[index]
+	for _, record := range records {
+		if record == "" {
+			continue
+		}
 		if len(record) < 4 {
 			continue
 		}
 		status := record[:2]
 		path := record[3:]
-		changes = append(changes, FileChange{Path: path, Status: status, New: isNewStatus(status)})
-		if strings.ContainsAny(status, "RC") && index+1 < len(records) {
-			index++
-			if original := records[index]; original != "" {
-				changes = append(changes, FileChange{Path: original, Status: "D ", New: false})
-			}
+		if strings.ContainsAny(status, "RC") {
+			return nil, fmt.Errorf("worktree: unexpected rename or copy status %q for %q; git status must run with --no-renames", status, path)
 		}
+		changes = append(changes, FileChange{Path: path, Status: status})
 	}
-	return changes
-}
-
-// isNewStatus reports whether a porcelain status is a new or untracked file.
-func isNewStatus(status string) bool {
-	if status == "??" {
-		return true
-	}
-	return len(status) > 0 && status[0] == 'A'
+	return changes, nil
 }
 
 // worktreeChanges lists every staged, unstaged and untracked path in dir.
-func worktreeChanges(ctx context.Context, git GitRunner, dir string) ([]FileChange, error) {
-	res, err := git.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+// Newness is decided against the base commit tree: a path the base commit
+// never had is new even when its current status is a plain modification of a
+// file committed earlier on the branch.
+func worktreeChanges(ctx context.Context, git GitRunner, dir string, basePaths map[string]struct{}) ([]FileChange, error) {
+	res, err := git.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: inspect changes in %s: %w", dir, err)
 	}
-	return parsePorcelainChanges(res.Stdout), nil
+	changes, err := parsePorcelainChanges(res.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	for index := range changes {
+		changes[index].New = !deletionStatus(changes[index].Status) && !baseTreeHas(basePaths, changes[index].Path)
+	}
+	return changes, nil
 }
 
 // aheadChanges lists the files changed by commits that are already ahead of
 // the base branch. Files merged in from the base branch are not included
-// because the diff starts at the merge base.
-func aheadChanges(ctx context.Context, git GitRunner, dir string, probe *repoProbe, base string) ([]FileChange, error) {
-	baseCommit, err := probe.bestBaseCommit(base)
-	if err != nil {
-		return nil, err
-	}
-	if baseCommit == "" {
+// because the diff starts at the merge base, and newness is decided by the
+// base commit tree so a committed file stays new when a later commit or the
+// worktree touches it again.
+func aheadChanges(ctx context.Context, git GitRunner, dir string, probe *repoProbe, base, baseCommit string, basePaths map[string]struct{}) ([]FileChange, error) {
+	if strings.TrimSpace(base) == "" {
 		return nil, nil
 	}
-	// Rename detection would report only the destination of a committed
-	// rename, hiding the deletion of a file outside the scope and smuggling a
-	// large binary in as a modification instead of a new file.
+	if baseCommit == "" {
+		// No common ancestor: the empty tree is the base, so every file in
+		// HEAD is new.
+		res, err := git.Run(ctx, dir, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("worktree: list files at HEAD when %s shares no history: %w", base, err)
+		}
+		paths := parseZList(res.Stdout)
+		changes := make([]FileChange, 0, len(paths))
+		for _, path := range paths {
+			changes = append(changes, FileChange{Path: path, Status: "A", New: true})
+		}
+		return changes, nil
+	}
 	allRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", baseCommit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list files ahead of %s: %w", base, err)
-	}
-	addedRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=A", baseCommit, "HEAD")
-	if err != nil {
-		return nil, fmt.Errorf("worktree: list added files ahead of %s: %w", base, err)
 	}
 	deletedRes, err := git.Run(ctx, dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=D", baseCommit, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: list deleted files ahead of %s: %w", base, err)
 	}
-	added := map[string]struct{}{}
-	for _, path := range parseZList(addedRes.Stdout) {
-		added[path] = struct{}{}
-	}
 	deleted := map[string]struct{}{}
 	for _, path := range parseZList(deletedRes.Stdout) {
 		deleted[path] = struct{}{}
 	}
-	changes := make([]FileChange, 0, len(parseZList(allRes.Stdout)))
-	for _, path := range parseZList(allRes.Stdout) {
-		_, isNew := added[path]
+	paths := parseZList(allRes.Stdout)
+	changes := make([]FileChange, 0, len(paths))
+	for _, path := range paths {
 		_, isDeleted := deleted[path]
+		newFile := !isDeleted && !baseTreeHas(basePaths, path)
 		status := "M"
-		if isNew {
-			status = "A"
-		} else if isDeleted {
+		if isDeleted {
 			status = "D"
+		} else if newFile {
+			status = "A"
 		}
-		changes = append(changes, FileChange{Path: path, Status: status, New: isNew})
+		changes = append(changes, FileChange{Path: path, Status: status, New: newFile})
 	}
 	return changes, nil
 }
 
 // mergeChanges combines worktree, ahead and explicitly listed paths without
-// duplicates. Worktree entries win because they describe the freshest state.
-func mergeChanges(changes ...[]FileChange) []FileChange {
-	seen := map[string]struct{}{}
+// duplicates. Worktree entries are the freshest, but when one path has both a
+// staged deletion and an untracked record the file on disk decides: an
+// existing file is checked, so the non-deletion entry wins.
+func mergeChanges(dir string, lists ...[]FileChange) []FileChange {
+	index := map[string]int{}
 	merged := make([]FileChange, 0)
-	for _, list := range changes {
+	for _, list := range lists {
 		for _, change := range list {
 			if change.Path == "" {
 				continue
 			}
-			if _, ok := seen[change.Path]; ok {
+			position, ok := index[change.Path]
+			if !ok {
+				index[change.Path] = len(merged)
+				merged = append(merged, change)
 				continue
 			}
-			seen[change.Path] = struct{}{}
-			merged = append(merged, change)
+			merged[position] = preferExistingChange(dir, merged[position], change)
 		}
 	}
 	return merged
+}
+
+// preferExistingChange resolves two reports of the same path against the
+// file on disk.
+func preferExistingChange(dir string, current, next FileChange) FileChange {
+	exists := pathExists(dir, current.Path)
+	currentDeleted := deletionStatus(current.Status)
+	nextDeleted := deletionStatus(next.Status)
+	if exists {
+		if currentDeleted && !nextDeleted {
+			return next
+		}
+		return current
+	}
+	if !currentDeleted && nextDeleted {
+		return next
+	}
+	return current
+}
+
+// pathExists reports whether rel names an entry on disk under dir.
+func pathExists(dir, rel string) bool {
+	if dir == "" || rel == "" {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+	return err == nil
 }
 
 // changePaths returns the paths of changes in order.

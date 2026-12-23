@@ -51,7 +51,7 @@ type GhCommandError struct {
 func (e *GhCommandError) Error() string {
 	command := "gh " + strings.Join(e.Args, " ")
 	if e.cause != nil {
-		return fmt.Sprintf("%s (in %s): %v", redactSecrets(command), e.Dir, e.cause)
+		return fmt.Sprintf("%s (in %s): %s", redactSecrets(command), e.Dir, redactSecrets(e.cause.Error()))
 	}
 	detail := strings.TrimSpace(e.Result.Stderr)
 	if detail == "" {
@@ -171,7 +171,7 @@ func (c GhCLIClient) CreatePR(ctx context.Context, spec PRSpec) (*PR, error) {
 	}
 	link := extractPRURL(stdout)
 	if link == "" {
-		return nil, fmt.Errorf("worktree: gh pr create returned no pull request URL: %q", strings.TrimSpace(stdout))
+		return nil, fmt.Errorf("worktree: gh pr create returned no pull request URL: %q", redactSecrets(strings.TrimSpace(stdout)))
 	}
 	number := 0
 	if _, after, found := strings.Cut(link, "/pull/"); found {

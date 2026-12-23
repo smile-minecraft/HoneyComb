@@ -367,17 +367,49 @@ func verifyCheckout(ctx context.Context, git GitRunner, dir string, req PublishR
 	return nil
 }
 
-// stageChanges stages exactly the approved paths and reports what was staged.
-// Literal pathspecs keep names such as "[ab].txt" or "*.txt" from being read
-// as globs that would stage files nobody checked, and the staged list is
-// verified to be a subset of the approved paths before any commit.
+// stageChanges stages the approved paths that still have unstaged worktree
+// changes and reports what was staged. Fully staged entries (a clean "D ",
+// "A " or "M ") are not passed to git add again, because a staged deletion no
+// longer has an on-disk path for git add to match. Literal pathspecs keep
+// names such as "[ab].txt" or "*.txt" from being read as globs that would
+// stage files nobody checked, and the staged list is verified to be a subset
+// of the approved paths before any commit.
 func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("worktree: no changes to stage for commit")
 	}
-	args := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
-	if _, err := git.Run(ctx, dir, args...); err != nil {
-		return nil, fmt.Errorf("worktree: stage changes: %w", err)
+	approved := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		approved[path] = struct{}{}
+	}
+	statusRes, err := git.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+	if err != nil {
+		return nil, fmt.Errorf("worktree: inspect changes before staging: %w", err)
+	}
+	working, err := parsePorcelainChanges(statusRes.Stdout)
+	if err != nil {
+		return nil, err
+	}
+	pending := make([]string, 0, len(paths))
+	queued := make(map[string]struct{}, len(paths))
+	for _, change := range working {
+		if _, ok := approved[change.Path]; !ok {
+			continue
+		}
+		if !hasUnstagedWorktreeChange(change.Status) {
+			continue
+		}
+		if _, done := queued[change.Path]; done {
+			continue
+		}
+		queued[change.Path] = struct{}{}
+		pending = append(pending, change.Path)
+	}
+	if len(pending) > 0 {
+		args := append([]string{"--literal-pathspecs", "add", "--"}, pending...)
+		if _, err := git.Run(ctx, dir, args...); err != nil {
+			return nil, fmt.Errorf("worktree: stage changes: %w", err)
+		}
 	}
 	// --no-renames keeps a staged rename from hiding the removal of the old
 	// path, so the staged list can be compared with the approved paths.
@@ -388,10 +420,6 @@ func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string
 	staged := parseZList(res.Stdout)
 	if len(staged) == 0 {
 		return nil, errors.New("worktree: no changes staged for commit")
-	}
-	approved := make(map[string]struct{}, len(paths))
-	for _, path := range paths {
-		approved[path] = struct{}{}
 	}
 	var unexpected []string
 	for _, path := range staged {
@@ -409,6 +437,16 @@ func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string
 		return nil, fmt.Errorf("worktree: staged paths %q were not approved for this commit and the index was restored", unexpected)
 	}
 	return staged, nil
+}
+
+// hasUnstagedWorktreeChange reports whether a porcelain XY status still has a
+// worktree change to stage, including the "??" untracked status. A blank
+// worktree column means the entry is already fully staged.
+func hasUnstagedWorktreeChange(status string) bool {
+	if len(status) != 2 {
+		return false
+	}
+	return status[1] != ' '
 }
 
 // preflightClient asks a client that supports preflight to verify its
@@ -518,38 +556,34 @@ func firstPR(candidates ...*PR) *PR {
 	return nil
 }
 
-// gitChangedFiles lists every path that differs from HEAD in dir.
+// gitChangedFiles lists every path that differs from HEAD in dir. Rename
+// detection is disabled so a rename reports the deleted old path and the new
+// destination as separate entries, matching the guarded change listing.
 func gitChangedFiles(ctx context.Context, git GitRunner, dir string) ([]string, error) {
-	res, err := git.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	res, err := git.Run(ctx, dir, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: inspect changes in %s: %w", dir, err)
 	}
-	return parsePorcelainZ(res.Stdout), nil
+	return parsePorcelainZ(res.Stdout)
 }
 
-// parsePorcelainZ decodes git status --porcelain=v1 -z output.
-func parsePorcelainZ(output string) []string {
+// parsePorcelainZ decodes git status --porcelain=v1 -z output produced with
+// --no-renames. A rename or copy status is an error instead of an unwrapped
+// record because it would hide one side of the rename.
+func parsePorcelainZ(output string) ([]string, error) {
 	records := strings.Split(output, "\x00")
 	paths := make([]string, 0, len(records))
-	for index := 0; index < len(records); index++ {
-		record := records[index]
+	for _, record := range records {
 		if len(record) < 4 {
 			continue
 		}
 		status := record[:2]
-		paths = append(paths, record[3:])
 		if strings.ContainsAny(status, "RC") {
-			// Renames and copies record the original path next; check both
-			// paths so moving a file into scope cannot bypass guardrails.
-			if index+1 < len(records) {
-				index++
-				if records[index] != "" {
-					paths = append(paths, records[index])
-				}
-			}
+			return nil, fmt.Errorf("worktree: unexpected rename or copy status %q for %q; git status must run with --no-renames", status, record[3:])
 		}
+		paths = append(paths, record[3:])
 	}
-	return paths
+	return paths, nil
 }
 
 // parseZList decodes NUL separated path output.

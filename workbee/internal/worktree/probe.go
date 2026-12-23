@@ -18,6 +18,19 @@ type repoProbe struct {
 	dir    string
 	remote string
 	cache  map[string]probeEntry
+
+	baseTrees map[string]baseTreeEntry
+
+	remoteDefaultSet bool
+	remoteDefault    string
+	remoteDefaultErr error
+}
+
+// baseTreeEntry is the cached base commit tree of one base branch.
+type baseTreeEntry struct {
+	commit string
+	paths  map[string]struct{}
+	err    error
 }
 
 // probeEntry is one memoised git invocation.
@@ -33,11 +46,12 @@ func newRepoProbe(ctx context.Context, git GitRunner, dir, remote string) *repoP
 		remote = defaultRemote
 	}
 	return &repoProbe{
-		ctx:    ctx,
-		git:    git,
-		dir:    dir,
-		remote: remote,
-		cache:  map[string]probeEntry{},
+		ctx:       ctx,
+		git:       git,
+		dir:       dir,
+		remote:    remote,
+		cache:     map[string]probeEntry{},
+		baseTrees: map[string]baseTreeEntry{},
 	}
 }
 
@@ -66,6 +80,28 @@ func (p *repoProbe) text(args ...string) (string, error) {
 // a branch name: an unreachable remote or an unknown default is an error that
 // explains why the base branch could not be resolved.
 func (p *repoProbe) remoteDefaultBranch() (string, error) {
+	if p.remoteDefaultSet {
+		return p.remoteDefault, p.remoteDefaultErr
+	}
+	branch, err := p.remoteDefaultBranchUncached()
+	p.remoteDefaultSet = true
+	p.remoteDefault = branch
+	p.remoteDefaultErr = err
+	return branch, err
+}
+
+// cachedRemoteDefaultBranch returns a previously resolved remote default
+// branch without running git again. It lets a request whose base branch was
+// just resolved over ls-remote reuse that answer for the protected branch
+// check instead of failing because the local tracking HEAD is absent.
+func (p *repoProbe) cachedRemoteDefaultBranch() (string, error, bool) {
+	if !p.remoteDefaultSet {
+		return "", nil, false
+	}
+	return p.remoteDefault, p.remoteDefaultErr, true
+}
+
+func (p *repoProbe) remoteDefaultBranchUncached() (string, error) {
 	if p.dir == "" {
 		return "", errors.New("worktree: resolving the base branch needs a repository directory")
 	}
@@ -191,6 +227,36 @@ func (p *repoProbe) mergeBase(baseRef string) (string, error) {
 		return "", fmt.Errorf("worktree: find merge base of %s and HEAD: %w", baseRef, err)
 	}
 	return value, nil
+}
+
+// baseTree returns the merge base commit of base and HEAD together with
+// every path present in that base commit tree. Without a common ancestor the
+// base is the empty tree, so the set is empty and every path counts as new.
+// The lookup runs once per probe regardless of how many callers need it.
+func (p *repoProbe) baseTree(base string) (string, map[string]struct{}, error) {
+	base = strings.TrimSpace(base)
+	if entry, ok := p.baseTrees[base]; ok {
+		return entry.commit, entry.paths, entry.err
+	}
+	commit, err := p.bestBaseCommit(base)
+	if err != nil {
+		p.baseTrees[base] = baseTreeEntry{err: err}
+		return "", nil, err
+	}
+	paths := map[string]struct{}{}
+	if commit != "" {
+		res, err := p.run("ls-tree", "-r", "-z", "--name-only", commit)
+		if err != nil {
+			wrapped := fmt.Errorf("worktree: list files at base commit %s: %w", commit, err)
+			p.baseTrees[base] = baseTreeEntry{err: wrapped}
+			return "", nil, wrapped
+		}
+		for _, path := range parseZList(res.Stdout) {
+			paths[path] = struct{}{}
+		}
+	}
+	p.baseTrees[base] = baseTreeEntry{commit: commit, paths: paths}
+	return commit, paths, nil
 }
 
 // bestBaseCommit picks the merge base closest to HEAD among the local base
