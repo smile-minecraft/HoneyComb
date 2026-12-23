@@ -1,0 +1,726 @@
+package studio
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/browser"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+)
+
+// browserPanel is the state of the Browser surface: the system web view that
+// shows a web page, or the Markdown and HTML preview where the window has no
+// web view.
+//
+// The page lives on the window and not in the element tree, so switching deck
+// tabs, collapsing the deck or opening a dialog hides the page and keeps it.
+type browserPanel struct {
+	// host makes the panel's web views. It is nil in a window that has
+	// none: a headless render or a test.
+	host browser.Host
+	// view is the panel's web view, made the first time the panel opens
+	// an address.
+	view browser.View
+	// state is what the panel shows of the page.
+	state browser.State
+	// draft is the address bar. It lives on the window, not in the element
+	// tree, so a navigation the page starts by itself never clears what the
+	// user is typing.
+	draft *ui.Signal[string]
+	// shown is what the panel itself last put in the address bar. While draft
+	// still says that, nobody is typing.
+	shown string
+	// document is set while a project document covers the page. The page stays
+	// open behind it.
+	document bool
+	// unavailable is why the window could not make its web view, or "".
+	unavailable string
+	// stopping is set while the panel stops a page itself, so the load the
+	// engine cancels is not reported as a failure.
+	stopping bool
+}
+
+// newBrowserPanel returns the panel of a window that has no web view yet.
+func newBrowserPanel() *browserPanel {
+	return &browserPanel{draft: ui.NewSignal("")}
+}
+
+// SetBrowserHost gives the model the window that makes the panel's web views.
+// A window without one, as a headless render, keeps the Markdown and HTML
+// preview in place of a page.
+func (m *Model) SetBrowserHost(host browser.Host) {
+	m.web.host = host
+	m.refresh()
+}
+
+// browserWebMode reports whether the panel shows a page rather than its
+// preview: a web view is open, or the panel refused or could not open one.
+func (m *Model) browserWebMode() bool {
+	return !m.web.document && (m.web.view != nil || m.web.unavailable != "" || m.web.state.Refusal() != "")
+}
+
+// browserShowAddress puts an address of the panel in the address bar.
+func (m *Model) browserShowAddress(address string) {
+	m.web.shown = address
+	m.web.draft.Set(address)
+}
+
+// browserUncover shows the page again that a project document covers. It
+// reports whether one did.
+func (m *Model) browserUncover() bool {
+	if !m.web.document || m.web.view == nil {
+		return false
+	}
+	m.web.document = false
+	m.browserShowAddress(m.web.state.Address())
+	m.refresh()
+	return true
+}
+
+// browserPane draws the Browser surface: the toolbar, the project documents and
+// the page, or the Markdown and HTML preview where the window has no web view.
+func (m *Model) browserPane() {
+	m.watchIntellectTextInput(m.web.draft)
+	m.browserSyncDraft()
+	ui.Row().Style(
+		s.Height(44), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		m.iconButton("arrow-left", "Back", browserNeverActive, m.browserBack)
+		m.iconButton("arrow-right", "Forward", browserNeverActive, m.browserForward)
+		ui.Dynamic(func() {
+			m.read()
+			if m.browserWebMode() && m.web.state.Loading() {
+				m.iconButton("close", "Stop loading", browserNeverActive, m.browserStop)
+				return
+			}
+			m.iconButton("reload", "Reload", browserNeverActive, m.browserReload)
+		})
+		field := ui.TextInput(m.web.draft).
+			Placeholder("example.com or README.md").
+			OnSubmit(func() { m.browserSubmit(m.web.draft.Peek()) })
+		field.Label("Address").Style(s.Grow(1), s.MinWidth(0))
+		field.OnFocus(func(in bool) {
+			if in {
+				field.SetTextSelection(0, utf8.RuneCountInString(m.web.draft.Peek()))
+			}
+		})
+		ui.Dynamic(func() {
+			m.read()
+			m.web.draft.Get()
+			if m.browserExternalAddress() != "" {
+				m.iconButton("external-link", "Open in system browser", browserNeverActive, m.browserOpenExternal)
+			}
+		})
+	})
+	m.browserSubRow()
+	// Both bodies are built with the deck content and only one shows, so a
+	// page keeps its state while the preview shows and the other way round.
+	ui.Column().Label("Browser body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Column().Label("Browser preview").Hidden(func() bool {
+			m.read()
+			return m.browserWebMode()
+		}).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			m.browserPreviewBody()
+		})
+		ui.Column().Label("Browser page").Hidden(func() bool {
+			m.read()
+			return !m.browserWebMode()
+		}).Style(s.Grow(1), s.MinHeight(0)).Children(func() {
+			m.browserWebBody()
+		})
+	})
+}
+
+// browserNeverActive is the active state of a button that is never pressed in.
+func browserNeverActive() bool { return false }
+
+// browserSubRow draws the project documents the panel previews in one click,
+// and the width the panel shows a page or a preview in.
+func (m *Model) browserSubRow() {
+	ui.Row().Style(
+		s.Height(34), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		if docs := m.previewDocFiles(); len(docs) > 0 {
+			ui.Text("Docs:").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.ScrollView().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					for _, doc := range docs {
+						p := doc
+						m.textButton(filepath.Base(p), func() bool {
+							m.read()
+							return !m.browserWebMode() && m.ws.preview.Source == p
+						}, func() {
+							m.navigatePreview(p)
+						}).Label("Preview " + p)
+					}
+				})
+			})
+		} else {
+			ui.Box().Style(s.Grow(1))
+		}
+		for _, viewport := range deck.BrowserViewportValues() {
+			vp := viewport
+			m.textButton(strings.ToUpper(string(vp[:1]))+string(vp[1:]), func() bool {
+				m.read()
+				return m.shell.Deck().Browser().Viewport() == vp
+			}, func() {
+				m.act(func() error { return m.shell.Deck().Browser().SetViewport(vp) })
+			}).Label("Width: " + string(vp))
+		}
+		if m.web.host != nil {
+			// Only a window with a web view keeps site data of its own.
+			m.textButton("Clear data", browserNeverActive, m.browserClearData).Label("Clear browsing data")
+		}
+	})
+}
+
+// browserSyncDraft fills an empty address bar with what the panel shows.
+func (m *Model) browserSyncDraft() {
+	if m.web.draft.Peek() != "" {
+		return
+	}
+	address := m.web.state.Address()
+	if address == "" {
+		address = m.ws.preview.Source
+	}
+	if address == "" {
+		address = m.shell.Deck().Browser().URL()
+	}
+	if address != "" && address != "about:blank" {
+		m.browserShowAddress(address)
+	}
+}
+
+// browserSubmit opens what the user typed in the address bar: a web address in
+// the panel's web view, or a project file in the preview.
+func (m *Model) browserSubmit(raw string) {
+	address := strings.TrimSpace(raw)
+	if address == "" {
+		return
+	}
+	if m.browserIsAddress(address) {
+		m.browserOpen(address)
+		return
+	}
+	m.navigatePreview(address)
+}
+
+// browserIsAddress reports whether address names a web page rather than a
+// project file: an http or https address, an address of another scheme the
+// panel refuses with a sentence, or a host that is no file of the project.
+func (m *Model) browserIsAddress(address string) bool {
+	if scheme := browser.Scheme(address); scheme != "" {
+		return true
+	}
+	return !m.projectHasFile(address) && browser.LooksLikeHost(address)
+}
+
+// projectHasFile reports whether path names a file of the open project, or of
+// the demo workspace when no project is open.
+func (m *Model) projectHasFile(path string) bool {
+	path = strings.TrimPrefix(strings.TrimSpace(path), "/")
+	if path == "" {
+		return false
+	}
+	if m.ws.root == "" {
+		_, ok := m.demo.Contents[path]
+		return ok
+	}
+	info, err := os.Stat(filepath.Join(m.ws.root, filepath.FromSlash(path)))
+	return err == nil && !info.IsDir()
+}
+
+// browserOpen opens a web address in the panel's web view, or shows why it
+// cannot. It reports false when the window has no system web view, and the
+// panel keeps its preview.
+func (m *Model) browserOpen(address string) bool {
+	if m.web.host == nil {
+		return false
+	}
+	m.web.stopping, m.web.document = false, false
+	resolved, err := browser.Resolve(address)
+	if err != nil {
+		m.web.state.Refuse(err)
+		m.refresh()
+		return true
+	}
+	if !m.browserMakeView() {
+		// The panel shows why the window has no web view, and what the
+		// address is worth in the system browser.
+		m.web.state.Begin(resolved)
+		m.browserShowAddress(resolved)
+		m.refresh()
+		return true
+	}
+	m.web.state.Begin(resolved)
+	m.browserShowAddress(resolved)
+	if err := m.web.view.Load(resolved); err != nil {
+		m.web.state.Fail(resolved, err.Error())
+	}
+	m.browserSyncHistory()
+	m.refresh()
+	return true
+}
+
+// browserMakeView makes the panel's web view the first time the panel opens an
+// address, or records why the window has none.
+func (m *Model) browserMakeView() bool {
+	if m.web.view != nil {
+		return true
+	}
+	view, err := m.web.host.NewView(browser.Hooks{
+		Navigate:   m.browserAllowNavigation,
+		OpenWindow: m.browserOpenWindow,
+		Download:   m.browserRefuseDownload,
+		Title:      m.browserTitle,
+		Address:    m.browserCommitted,
+		Finished:   m.browserFinished,
+		Failed:     m.browserFailed,
+	})
+	if err != nil {
+		m.web.unavailable = browser.CleanText(err.Error(), 200)
+		m.refresh()
+		return false
+	}
+	m.web.view = view
+	m.web.unavailable = ""
+	return true
+}
+
+// browserBack goes to the page before this one, or from a project document back
+// to the page it covers.
+func (m *Model) browserBack() {
+	if m.web.view == nil || m.browserUncover() {
+		return
+	}
+	m.web.view.Back()
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserForward goes to the page after this one.
+func (m *Model) browserForward() {
+	if m.web.view == nil || m.web.document {
+		return
+	}
+	m.web.view.Forward()
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserReload loads the page again, or the preview the panel shows while it
+// has no page.
+func (m *Model) browserReload() {
+	if m.web.view == nil || m.web.document {
+		m.reloadPreview()
+		return
+	}
+	m.web.stopping = false
+	m.web.state.Begin(m.web.state.Address())
+	m.web.view.Reload()
+	m.refresh()
+}
+
+// reloadPreview loads the preview address again: the panel's reload before it
+// has a page, and in a window with no system web view.
+func (m *Model) reloadPreview() {
+	address := strings.TrimSpace(m.web.draft.Peek())
+	m.act(func() error {
+		m.shell.Deck().Browser().Reload()
+		return nil
+	})
+	if address != "" && address != "about:blank" {
+		m.navigatePreview(address)
+	}
+}
+
+// browserStop stops the page that is on its way.
+func (m *Model) browserStop() {
+	if m.web.view == nil {
+		return
+	}
+	m.web.stopping = true
+	m.web.view.Stop()
+	m.web.state.Finish()
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserRetry opens the address the panel shows again, after a page that did
+// not load.
+func (m *Model) browserRetry() {
+	address := m.web.state.Address()
+	if address == "" {
+		address = strings.TrimSpace(m.web.draft.Peek())
+	}
+	if !m.browserOpen(address) {
+		m.navigatePreview(address)
+	}
+}
+
+// browserExternalAddress is the web address the system browser can open for the
+// panel: the page, or one in the address bar. A project document has none.
+func (m *Model) browserExternalAddress() string {
+	if m.browserWebMode() && m.web.state.Address() != "" {
+		return m.web.state.Address()
+	}
+	if address := strings.TrimSpace(m.web.draft.Peek()); address != "" && m.browserIsAddress(address) {
+		return address
+	}
+	return ""
+}
+
+// browserOpenExternal opens the address the panel shows in the system browser.
+func (m *Model) browserOpenExternal() {
+	address := m.browserExternalAddress()
+	if address == "" {
+		return
+	}
+	resolved, err := browser.Resolve(address)
+	if err != nil {
+		m.web.state.Refuse(err)
+		m.refresh()
+		return
+	}
+	if m.ctx == nil {
+		return
+	}
+	m.ctx.OpenURL(resolved)
+}
+
+// browserAllowNavigation decides a top-level navigation the page asked for: a
+// link, a script's navigation or a redirect. Only http, https and about:blank
+// go ahead.
+func (m *Model) browserAllowNavigation(address string) bool {
+	if err := browser.CheckTopLevel(address); err != nil {
+		m.web.state.Refuse(err)
+		m.refresh()
+		return false
+	}
+	m.web.stopping = false
+	m.web.state.Begin(address)
+	m.refresh()
+	return true
+}
+
+// browserOpenWindow opens a window the page asked for in the panel itself: an
+// http or https address loads here, and anything else is refused. No window of
+// its own is ever opened.
+func (m *Model) browserOpenWindow(address string) bool {
+	if err := browser.CheckTopLevel(address); err != nil {
+		m.web.state.Refuse(err)
+		m.refresh()
+		return false
+	}
+	if m.web.view == nil {
+		return false
+	}
+	m.web.stopping = false
+	m.web.state.Begin(address)
+	m.browserFollow(address)
+	if err := m.web.view.Load(address); err != nil {
+		m.web.state.Fail(address, err.Error())
+	}
+	m.browserSyncHistory()
+	m.refresh()
+	return true
+}
+
+// browserRefuseDownload stops a download the page started and says so.
+func (m *Model) browserRefuseDownload(name string) bool {
+	// The engine reports the navigation that became the download as failed. The
+	// page it started from is still there.
+	m.web.stopping = m.web.state.Loading()
+	m.web.state.RefuseDownload(name)
+	if m.web.view != nil && m.web.view.URL() != "" {
+		m.browserCommitted(m.web.view.URL())
+	}
+	m.refresh()
+	return false
+}
+
+// browserFollow keeps the address bar at the page, unless the user is typing in
+// it or a project document shows.
+func (m *Model) browserFollow(address string) {
+	if !m.web.document && m.web.draft.Peek() == m.web.shown {
+		m.browserShowAddress(address)
+	}
+}
+
+// browserClearData deletes the cookies, the storage and the caches the
+// panel's pages kept, and says what it did.
+func (m *Model) browserClearData() {
+	if m.web.host == nil {
+		return
+	}
+	if err := m.web.host.ClearBrowsingData(); err != nil {
+		m.web.state.Notify("Browsing data was not cleared: " + err.Error())
+		m.refresh()
+		return
+	}
+	m.web.state.Notify("Browsing data cleared: the cookies and site data of this panel are gone.")
+	m.refresh()
+}
+
+// browserDismissNotice clears what the panel told the user of something it
+// stopped, such as a download.
+func (m *Model) browserDismissNotice() {
+	m.web.state.DismissNotice()
+	m.refresh()
+}
+
+// browserTitle records the page's own title, cleaned for display.
+func (m *Model) browserTitle(title string) {
+	m.web.state.SetTitle(title)
+	m.refresh()
+}
+
+// browserCommitted records the address the page navigated to. An address the
+// panel does not allow, as one a redirect reached, stops the page there.
+func (m *Model) browserCommitted(address string) {
+	if err := browser.CheckTopLevel(address); err != nil {
+		m.web.state.Refuse(err)
+		if m.web.view != nil {
+			m.web.view.Stop()
+		}
+		m.refresh()
+		return
+	}
+	m.web.state.Commit(address)
+	m.browserFollow(m.web.state.Address())
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserFinished records a page that finished loading.
+func (m *Model) browserFinished() {
+	m.web.stopping = false
+	m.web.state.Finish()
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserFailed records a page that did not load. A load the panel stopped, and
+// one another navigation replaced, are not failures.
+func (m *Model) browserFailed(address, detail string) {
+	if m.web.stopping {
+		m.web.stopping = false
+		return
+	}
+	if m.web.view != nil && m.web.view.IsLoading() {
+		return
+	}
+	m.web.state.Fail(address, detail)
+	m.browserSyncHistory()
+	m.refresh()
+}
+
+// browserSyncHistory records whether the page can go back and forward.
+func (m *Model) browserSyncHistory() {
+	if m.web.view == nil {
+		m.web.state.History(false, false)
+		return
+	}
+	m.web.state.History(m.web.view.CanGoBack(), m.web.view.CanGoForward())
+}
+
+// closeBrowserView closes the panel's web view, as the window closes.
+func (m *Model) closeBrowserView() {
+	if m.web.view != nil {
+		m.web.view.Destroy()
+		m.web.view = nil
+	}
+}
+
+// browserWebBody draws the page: the system web view, or what stands in for it
+// while it loads, fails or is refused.
+func (m *Model) browserWebBody() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
+		ui.Column().Label("Browser frame").Style(
+			s.Width(func() s.Length {
+				switch m.read().Deck().Browser().Viewport() {
+				case deck.BrowserViewportMobile:
+					return s.Px(220)
+				case deck.BrowserViewportTablet:
+					return s.Px(320)
+				default:
+					return s.Fill
+				}
+			}),
+			s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		).Children(func() {
+			ui.Row().Style(s.Height(28), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Background(m.tok("bgElevated"))).Children(func() {
+				ui.Text(func() string {
+					m.read()
+					if title := m.web.state.Title(); title != "" {
+						return title
+					}
+					return browser.CleanText(m.web.state.Address(), 300)
+				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			})
+			ui.Dynamic(func() {
+				m.read()
+				notice := m.web.state.Notice()
+				if notice == "" {
+					return
+				}
+				ui.Row().Style(
+					s.NoShrink(true), s.Padding(6, 10), s.Gap(8),
+					s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+				).Children(func() {
+					ui.Text(notice).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+					m.textButton("Dismiss", browserNeverActive, m.browserDismissNotice).Label("Dismiss notice")
+				})
+			})
+			ui.Dynamic(func() {
+				m.read()
+				if m.web.state.Loading() && m.web.view != nil {
+					ui.Row().Style(s.Height(24), s.NoShrink(true), s.Padding(0, 10), s.Background(m.tok("bgElevated"))).Children(func() {
+						ui.Text("Loading "+browserPageHost(m.web.state.Address())+"...").Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+					})
+				}
+			})
+			ui.Dynamic(func() {
+				m.read()
+				switch {
+				case m.web.unavailable != "":
+					m.browserCard("No system web view", "Web pages open in the system's own web view: WebView2 on Windows and WebKitGTK on Linux. This machine has none, so the panel keeps its preview. "+m.web.unavailable, func() {
+						m.textButton("Open in system browser", browserNeverActive, m.browserOpenExternal)
+					})
+				case m.web.state.Refusal() != "":
+					m.browserCard("Address blocked", m.web.state.Refusal(), func() {
+						ui.Text("Enter an http or https address to open a page here.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+					})
+				case m.web.state.Failure() != "":
+					m.browserCard("Page did not load", m.web.state.Failure(), func() {
+						m.textButton("Try again", browserNeverActive, m.browserRetry)
+						m.textButton("Open in system browser", browserNeverActive, m.browserOpenExternal)
+					})
+				case m.web.view == nil:
+					m.browserCard("Browse the web", "Enter a web address to open it here. Pages load in the system web view, as nobody's own: they get no permission, open no window and save no download.", nil)
+				default:
+					ui.WebView(m.web.view.Native()).Label("Web page").Style(s.Grow(1), s.MinHeight(0))
+				}
+			})
+		})
+	})
+}
+
+// browserCard draws one state of the page: what happened, and what answers it.
+func (m *Model) browserCard(title, detail string, actions func()) {
+	ui.ScrollView().Label(title).Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+		ui.Column().Style(
+			s.Padding(12), s.Radius(cornerControl), s.Gap(8),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		).Children(func() {
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+			if detail != "" {
+				ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			}
+			if actions != nil {
+				ui.Row().Style(s.Gap(6)).Children(actions)
+			}
+		})
+	})
+}
+
+// browserPageHost is the host of an address, for the loading line.
+func browserPageHost(address string) string {
+	rest := address
+	if i := strings.Index(rest, "://"); i >= 0 {
+		rest = rest[i+3:]
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if rest == "" {
+		return "the page"
+	}
+	return browser.CleanText(rest, 60)
+}
+
+// browserPreviewBody draws the Markdown and HTML preview: the view the panel
+// keeps for project documents, and for every address in a window that has no
+// system web view.
+func (m *Model) browserPreviewBody() {
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Padding(16), s.Align(s.Center), s.Background(m.tok("bgCanvas"))).Children(func() {
+		ui.Column().Label("Preview frame").Style(
+			s.Width(func() s.Length {
+				switch m.read().Deck().Browser().Viewport() {
+				case deck.BrowserViewportMobile:
+					return s.Px(220)
+				case deck.BrowserViewportTablet:
+					return s.Px(320)
+				default:
+					return s.Fill
+				}
+			}),
+			s.Grow(1), s.MinHeight(0), s.Radius(cornerControl), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		).Children(func() {
+			ui.Row().Style(s.Height(28), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Background(m.tok("bgElevated"))).Children(func() {
+				for i := 0; i < 3; i++ {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(m.tok("borderDefault")))
+				}
+				ui.Text(func() string {
+					m.read()
+					if m.ws.preview.Source != "" {
+						return m.ws.preview.Source
+					}
+					return m.shell.Deck().Browser().URL()
+				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			})
+			ui.ScrollView().Label("Preview document").Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
+				ui.Dynamic(func() {
+					m.read()
+					m.pal.Get()
+					if m.ws.loading {
+						ui.Text("Loading preview...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+						return
+					}
+					if m.ws.prevErr != "" {
+						ui.Column().Style(
+							s.Padding(12), s.Radius(cornerControl), s.Gap(4),
+							s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
+						).Children(func() {
+							ui.Text("Preview unavailable").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+							ui.Text(m.ws.prevErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						})
+						return
+					}
+					if m.ws.preview.Markdown != "" {
+						ui.Row().Style(s.Gap(8), s.Padding(0, 0, 8, 0)).Children(func() {
+							if m.ws.preview.Title != "" {
+								ui.Text(m.ws.preview.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+							}
+							ui.Text(strings.ToUpper(string(m.ws.preview.Kind))).Style(
+								m.metaText(), s.Padding(2, 6), s.Radius(4),
+								s.Background(m.tok("bgElevated")), s.TextColor(m.tok("accentHoney")),
+							)
+							if m.ws.preview.Status > 0 {
+								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+							}
+						})
+						m.markdownView(m.ws.preview.Markdown)
+						return
+					}
+					ui.Column().Style(s.Gap(10)).Children(func() {
+						ui.Text("HoneyComb").Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
+						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(s.FontSize(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						ui.Text("Enter a web address (such as localhost:3000) or a project file path (such as README.md).").
+							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+					})
+				})
+			})
+		})
+	})
+}

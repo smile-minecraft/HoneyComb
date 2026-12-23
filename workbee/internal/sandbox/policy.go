@@ -725,7 +725,7 @@ func checkReadOnlyCommand(program string, args []string) error {
 			return fmt.Errorf("%w: in-place editing with %q is not allowed", ErrReadOnly, program)
 		}
 	}
-	return nil
+	return checkReadOnlyToolchain(program, args)
 }
 
 func hasInPlaceFlag(args []string) bool {

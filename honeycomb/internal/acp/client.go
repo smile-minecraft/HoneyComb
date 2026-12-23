@@ -50,6 +50,8 @@ const (
 	defaultStderrTailBytes = 4096
 	processWaitDelay       = 3 * time.Second
 	clientInfoName         = "honeycomb"
+	// endWait bounds the wait for a provider that closed its input to end.
+	endWait = 2 * time.Second
 	// stderrSnippetBytes bounds the provider stderr tail quoted in errors.
 	stderrSnippetBytes = 512
 	// turnIDPrefix and permissionIDPrefix keep generated ids readable.
@@ -1108,6 +1110,9 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 
 	if err := c.write(message); err != nil {
 		c.removePending(id)
+		if errors.Is(err, ErrTransport) && c.ended(ctx) {
+			return c.transportFailure(method)
+		}
 		return err
 	}
 	select {
@@ -1128,6 +1133,20 @@ func (c *Client) call(ctx context.Context, method string, params any, out any) e
 		}
 		return nil
 	}
+}
+
+// ended waits for the end of a provider that does not read any more, which is
+// when its last words are complete. It reports false when the provider lives on.
+func (c *Client) ended(ctx context.Context) bool {
+	timer := time.NewTimer(endWait)
+	defer timer.Stop()
+	select {
+	case <-c.done:
+		return true
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return false
 }
 
 // notify writes a JSON-RPC notification without waiting for a response.

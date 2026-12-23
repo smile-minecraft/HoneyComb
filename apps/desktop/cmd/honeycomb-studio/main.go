@@ -26,6 +26,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/browser"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
@@ -452,6 +453,7 @@ func openWindow(model *studio.Model, opts options) error {
 			StateKey:        "honeycomb-studio",
 			Content:         ui.View(model.View),
 		})
+		model.SetBrowserHost(browser.NewMyGoHost(window))
 		desk = newStudioWindow(model, window)
 		if err := desk.install(); err != nil {
 			fmt.Fprintf(os.Stderr, "honeycomb-studio: menu bar item unavailable: %v\n", err)
