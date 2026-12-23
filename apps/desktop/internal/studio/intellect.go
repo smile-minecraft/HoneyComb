@@ -342,12 +342,14 @@ func (m *Model) intellectStageHintView() {
 			_, ok := hint()
 			return ok
 		}, func() {
-			ui.Text(func() string {
-				d, _ := hint()
-				return d.Reason
-			}).Label("Stage hint").Style(
-				m.metaText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textMuted")),
-			).TooltipTruncated()
+			ui.Row().Label("Stage hint").Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+				ui.Text(func() string {
+					d, _ := hint()
+					return d.Reason
+				}).Style(
+					m.metaText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textMuted")),
+				).TooltipTruncated()
+			})
 		})
 	})
 }

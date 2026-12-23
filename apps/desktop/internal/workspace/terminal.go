@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"golang.org/x/text/width"
 )
 
 // Colour values of a terminal cell. A value below zero is the theme's default
@@ -352,17 +354,16 @@ func (s *Screen) endOSC() {
 }
 
 // RuneWidth reports how many cells a rune fills: two for East Asian wide and
-// full-width characters, zero for combining marks, one otherwise.
+// full-width characters and for emoji, zero for combining marks, one otherwise.
 func RuneWidth(r rune) int {
 	switch {
 	case r == 0:
 		return 0
 	case r >= 0x0300 && r <= 0x036f, r >= 0x200b && r <= 0x200f, r >= 0xfe00 && r <= 0xfe0f:
 		return 0
-	case r >= 0x1100 && r <= 0x115f, r >= 0x2e80 && r <= 0x303e, r >= 0x3041 && r <= 0x33ff,
-		r >= 0x3400 && r <= 0x4dbf, r >= 0x4e00 && r <= 0x9fff, r >= 0xa000 && r <= 0xa4cf,
-		r >= 0xac00 && r <= 0xd7a3, r >= 0xf900 && r <= 0xfaff, r >= 0xfe30 && r <= 0xfe4f,
-		r >= 0xff00 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6, r >= 0x20000 && r <= 0x3fffd:
+	}
+	switch width.LookupRune(r).Kind() {
+	case width.EastAsianWide, width.EastAsianFullwidth:
 		return 2
 	}
 	return 1
@@ -809,6 +810,37 @@ func (s *Screen) Text() string {
 		lines = append(lines, RowText(row))
 	}
 	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+// A GridRun is a piece of a line that is drawn at its own column.
+type GridRun struct {
+	Text string
+	// Col is the column the run starts at, counted from the start of the line,
+	// and Width how many cells it fills.
+	Col, Width int
+}
+
+// GridRuns splits a line into the pieces that keep to the cells when they are
+// drawn. Only ASCII is sure to be as wide as its cells: every other character
+// may come from another font, with an advance that moves all that follows, so it
+// is a run of its own. A character without a width joins the one before it.
+func GridRuns(text string) []GridRun {
+	var out []GridRun
+	col, ascii := 0, false
+	for _, r := range text {
+		cells := RuneWidth(r)
+		switch {
+		case len(out) > 0 && (cells == 0 || ascii && r < utf8.RuneSelf):
+			last := &out[len(out)-1]
+			last.Text += string(r)
+			last.Width += cells
+		default:
+			out = append(out, GridRun{Text: string(r), Col: col, Width: cells})
+			ascii = r < utf8.RuneSelf
+		}
+		col += cells
+	}
+	return out
 }
 
 // ColumnOf reports the cell column where rune index i of a row's text

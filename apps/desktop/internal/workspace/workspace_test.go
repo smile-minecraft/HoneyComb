@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +364,29 @@ func TestFetchFollowsNoRedirectAwayFromThisComputer(t *testing.T) {
 	}
 	if _, err := Fetch(ctx, server.Client(), "", server.URL+"/loop"); err == nil || ctx.Err() != nil {
 		t.Errorf("endless redirect: %v, want an error in time", err)
+	}
+}
+
+func TestRuneWidth(t *testing.T) {
+	for r, want := range map[rune]int{
+		'a': 1, 'é': 1, '❯': 1, '─': 1, '…': 1, '中': 2, 'あ': 2, '한': 2, '，': 2, '✅': 2, '😀': 2, '\u0301': 0, '\ufe0f': 0,
+	} {
+		if got := RuneWidth(r); got != want {
+			t.Errorf("RuneWidth(%q) = %d, want %d", r, got, want)
+		}
+	}
+}
+
+func TestGridRunsKeepEveryCharacterInItsCells(t *testing.T) {
+	for text, want := range map[string][]GridRun{
+		"":            nil,
+		"ls -la":      {{"ls -la", 0, 6}},
+		"中文|end":      {{"中", 0, 2}, {"文", 2, 2}, {"|end", 4, 4}},
+		"a ❯ b":       {{"a ", 0, 2}, {"❯", 2, 1}, {" b", 3, 2}},
+		"ab e\u0301x": {{"ab e\u0301x", 0, 5}},
+	} {
+		if got := GridRuns(text); !slices.Equal(got, want) {
+			t.Errorf("GridRuns(%q) = %v, want %v", text, got, want)
+		}
 	}
 }

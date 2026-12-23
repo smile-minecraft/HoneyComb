@@ -286,7 +286,7 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 			if span.Bold {
 				st = t.m.terminalConstText(terminalFontSize, s.FontWeight(s.Bold))
 			}
-			p.Text(p.ShapeText(text, st, 0), x, top+1, fg)
+			t.paintText(p, text, st, x, top+1, fg)
 		}
 	}
 	cx, cy, visible := t.screen.Cursor()
@@ -297,11 +297,24 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 		if composing != "" {
 			width := float32(workspace.ColumnOf(composing, len([]rune(composing)))) * t.cellW
 			p.Fill(ui.Rect{X: x, Y: top, W: width, H: t.cellH}, pal.Token("bgElevated"), 2)
-			p.Text(p.ShapeText(composing, t.m.terminalConstText(terminalFontSize), 0), x, top+1, pal.Token("textPrimary"))
+			t.paintText(p, composing, t.m.terminalConstText(terminalFontSize), x, top+1, pal.Token("textPrimary"))
 			p.Fill(ui.Rect{X: x, Y: top + t.cellH - 2, W: width, H: 1.5}, pal.Token("accentHoney"), 0)
 		} else {
 			p.Fill(ui.Rect{X: x, Y: top, W: t.cellW, H: t.cellH}, pal.Token("accentHoney"), 1)
 		}
+	}
+}
+
+// paintText draws text from x on with every character in its own cells. One
+// that fills two cells sits in the middle of them.
+func (t *terminalSession) paintText(p *ui.Painter, text string, st s.Attr, x, y float32, color s.Color) {
+	for _, run := range workspace.GridRuns(text) {
+		layout := p.ShapeText(run.Text, st, 0)
+		left := x + float32(run.Col)*t.cellW
+		if run.Width == 2 {
+			left += max(0, (2*t.cellW-layout.Width)/2)
+		}
+		p.Text(layout, left, y, color)
 	}
 }
 
