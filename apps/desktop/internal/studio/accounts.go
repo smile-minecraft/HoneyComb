@@ -102,6 +102,10 @@ type accountsState struct {
 	editing    map[string]bool          // by account id
 	remove     map[string]*removeDraft  // by account id
 	signIn     map[string]*signInDraft  // by account id
+	// signInAsked counts the asks for a sign-in across all accounts. An
+	// answer that arrives after another account was asked for, or after the
+	// sign-in was closed, must not put its terminal on screen.
+	signInAsked int
 
 	chosen accountChoice
 	// notice is the outcome of the last thing the section did.
@@ -725,8 +729,9 @@ func (m *Model) signInAccount(id string) {
 		return
 	}
 	draft.busy, draft.err = true, ""
-	draft.asked++
-	asked := draft.asked
+	m.accounts.signInAsked++
+	asked := m.accounts.signInAsked
+	draft.asked = asked
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
 		defer cancel()
@@ -739,6 +744,12 @@ func (m *Model) signInAccount(id string) {
 			if err != nil {
 				draft.err = "Could not start the sign-in: " + reason(err)
 				m.refresh()
+				return
+			}
+			if asked != m.accounts.signInAsked {
+				// Another account's sign-in was asked for, or the sign-in was
+				// closed, while this answer was on its way: it settles only
+				// its own draft and leaves the panel as the person left it.
 				return
 			}
 			m.openSignIn(login)
@@ -837,6 +848,9 @@ func (m *Model) retrySignIn(signIn *signInSession) {
 // closeSignIn closes the sign-in terminal and puts the terminal panel back on
 // the terminal the person uses.
 func (m *Model) closeSignIn() {
+	// A sign-in answer still on its way must not open the panel that was
+	// just closed.
+	m.accounts.signInAsked++
 	signIn := m.signIn
 	if signIn == nil {
 		return

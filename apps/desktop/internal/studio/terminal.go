@@ -358,6 +358,9 @@ func (m *Model) closeTerminal() {
 		m.term.close()
 	}
 	if m.signIn != nil {
+		// A sign-in answer still on its way must not reopen the panel the
+		// window is closing.
+		m.accounts.signInAsked++
 		m.signIn.term.close()
 		m.signIn = nil
 	}

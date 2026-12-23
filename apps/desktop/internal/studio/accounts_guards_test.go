@@ -134,3 +134,148 @@ func TestKeepingARemovalAlreadyConfirmedSeesItThrough(t *testing.T) {
 		t.Errorf("the removed account still shows in the list: %q", got)
 	}
 }
+
+// TestALateSignInAnswerDoesNotReplaceTheAccountChosenLater checks that when
+// two sign-ins are asked for and the later one opens first, the earlier
+// answer settles its own account without taking the panel over.
+func TestALateSignInAnswerDoesNotReplaceTheAccountChosenLater(t *testing.T) {
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+		daemonlink.Account{ID: "acc-2", Agent: "claude", Name: "Home", CreatedAt: fixedNow()},
+	)}
+	stub.holdLogin = func(id string) (<-chan struct{}, bool) {
+		if id != "acc-1" {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Sign in to Work")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sign-in of Work never reached the daemon")
+	}
+	pressAccount(t, tt, "Sign in to Home")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.signIn != nil && model.signIn.account == "acc-2"
+	}, "the sign-in of Home opens")
+
+	close(release)
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if model.signIn == nil || model.signIn.account != "acc-2" {
+			t.Fatalf("the late answer of Work replaced the sign-in of Home")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if draft := model.accounts.signIn["acc-1"]; draft == nil || draft.busy {
+		t.Fatalf("the late answer of Work did not settle its own draft: %+v", draft)
+	}
+}
+
+// TestAClosedSignInDoesNotReopenFromALateAnswer checks closing the sign-in
+// panel stops a sign-in still on its way from opening it again.
+func TestAClosedSignInDoesNotReopenFromALateAnswer(t *testing.T) {
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+		daemonlink.Account{ID: "acc-2", Agent: "claude", Name: "Home", CreatedAt: fixedNow()},
+	)}
+	stub.holdLogin = func(id string) (<-chan struct{}, bool) {
+		if id != "acc-2" {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Sign in to Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.signIn != nil && model.signIn.account == "acc-1"
+	}, "the sign-in of Work opens")
+	openAccountsSettings(t, tt)
+	pressAccount(t, tt, "Sign in to Home")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sign-in of Home never reached the daemon")
+	}
+	press(t, tt, "Close settings")
+	click(t, tt, "Close the sign-in terminal")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.signIn == nil
+	}, "the sign-in of Work closes")
+
+	close(release)
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if model.signIn != nil {
+			t.Fatalf("a late answer of Home reopened a closed sign-in")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if draft := model.accounts.signIn["acc-2"]; draft == nil || draft.busy {
+		t.Fatalf("the late answer of Home did not settle its own draft: %+v", draft)
+	}
+}
+
+// TestAClosedTerminalDoesNotReopenASignInFromALateAnswer checks closing the
+// window's terminal panel stops a sign-in still on its way from reopening.
+func TestAClosedTerminalDoesNotReopenASignInFromALateAnswer(t *testing.T) {
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	stub := &accountStub{agents: accountStubAgents(
+		daemonlink.Account{ID: "acc-1", Agent: "claude", Name: "Work", CreatedAt: fixedNow()},
+		daemonlink.Account{ID: "acc-2", Agent: "claude", Name: "Home", CreatedAt: fixedNow()},
+	)}
+	stub.holdLogin = func(id string) (<-chan struct{}, bool) {
+		if id != "acc-2" {
+			return nil, false
+		}
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	openAccountsSettings(t, tt)
+
+	pressAccount(t, tt, "Sign in to Work")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.signIn != nil && model.signIn.account == "acc-1"
+	}, "the sign-in of Work opens")
+	openAccountsSettings(t, tt)
+	pressAccount(t, tt, "Sign in to Home")
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sign-in of Home never reached the daemon")
+	}
+	model.closeTerminal()
+	tt.Frame()
+	if model.signIn != nil {
+		t.Fatal("closing the terminal left the sign-in open")
+	}
+
+	close(release)
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if model.signIn != nil {
+			t.Fatalf("a late answer of Home reopened a closed terminal")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if draft := model.accounts.signIn["acc-2"]; draft == nil || draft.busy {
+		t.Fatalf("the late answer of Home did not settle its own draft: %+v", draft)
+	}
+}
