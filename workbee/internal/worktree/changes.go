@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -71,8 +70,8 @@ func worktreeChanges(ctx context.Context, git GitRunner, dir string) ([]FileChan
 // aheadChanges lists the files changed by commits that are already ahead of
 // the base branch. Files merged in from the base branch are not included
 // because the diff starts at the merge base.
-func aheadChanges(ctx context.Context, git GitRunner, dir, remote, base string) ([]FileChange, error) {
-	baseCommit, err := bestBaseCommit(ctx, git, dir, remote, base)
+func aheadChanges(ctx context.Context, git GitRunner, dir string, probe *repoProbe, base string) ([]FileChange, error) {
+	baseCommit, err := probe.bestBaseCommit(base)
 	if err != nil {
 		return nil, err
 	}
@@ -112,55 +111,6 @@ func aheadChanges(ctx context.Context, git GitRunner, dir, remote, base string) 
 		changes = append(changes, FileChange{Path: path, Status: status, New: isNew})
 	}
 	return changes, nil
-}
-
-// bestBaseCommit picks the merge base closest to HEAD among the local base
-// branch and its remote tracking branch. A stale local base therefore does not
-// count commits that already landed on the remote base, while a local-only
-// base commit before the branch point is not counted as branch work.
-func bestBaseCommit(ctx context.Context, git GitRunner, dir, remote, base string) (string, error) {
-	remote = strings.TrimSpace(remote)
-	if remote == "" {
-		remote = defaultRemote
-	}
-	base = strings.TrimSpace(base)
-	if base == "" {
-		base = defaultBaseBranch
-	}
-	candidates := []string{
-		"refs/remotes/" + remote + "/" + base,
-		"refs/heads/" + base,
-	}
-	best := ""
-	bestDistance := int64(-1)
-	seen := map[string]struct{}{}
-	for _, ref := range candidates {
-		if _, ok := seen[ref]; ok {
-			continue
-		}
-		seen[ref] = struct{}{}
-		if res, err := git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref); err != nil || strings.TrimSpace(res.Stdout) == "" {
-			continue
-		}
-		baseCommit, err := mergeBaseCommit(ctx, git, dir, ref)
-		if err != nil {
-			return "", err
-		}
-		if baseCommit == "" {
-			continue
-		}
-		distance := int64(0)
-		if res, err := git.Run(ctx, dir, "rev-list", "--count", baseCommit+"..HEAD"); err == nil {
-			if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(res.Stdout), 10, 64); parseErr == nil {
-				distance = parsed
-			}
-		}
-		if best == "" || distance < bestDistance {
-			best = baseCommit
-			bestDistance = distance
-		}
-	}
-	return best, nil
 }
 
 // mergeChanges combines worktree, ahead and explicitly listed paths without

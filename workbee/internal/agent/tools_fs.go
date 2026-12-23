@@ -142,14 +142,14 @@ func (s *Session) withWorkerTools(catalog map[string]*Tool) map[string]*Tool {
 	}
 	catalog[ToolPublishPR] = &Tool{
 		Name:        ToolPublishPR,
-		Description: "Commit the scoped change in the worktree, push the head branch and open a draft or ready pull request. It never merges. Use preview: true first to inspect the files and guardrail violations without changing anything.",
+		Description: "Commit the scoped change in the worktree, push the head branch and open a draft or ready pull request. It never merges. Preflight (gh CLI, login, GitHub remote) runs before the first commit or push. Use preview: true first to inspect the files, the client preflight and the guardrail violations without changing anything.",
 		Parameters:  publishSchema,
 		ReadOnly:    false,
 		handler:     s.toolPublishPR,
 	}
 	catalog[ToolSyncBase] = &Tool{
 		Name:        ToolSyncBase,
-		Description: "Fetch the remote base branch and merge it into the current branch without rebasing, resetting or force pushing. Dirty changes need commitMessage and pass the publish checks first. Conflicts keep the merge open so the worker can resolve them and call action finish or abort.",
+		Description: "Fetch the remote base branch and merge it into the current branch without rebasing, resetting or force pushing. Dirty changes need commitMessage and pass the publish checks first. Conflicts keep the merge open: edit the conflicted files, then call action finish with resolvedFiles listing every conflicted path, because the worker cannot run git add and syncBase stages the listed paths itself. Other worktree changes stay out of the merge commit. Conflicted files outside scopePaths can only be aborted and reported.",
 		Parameters:  syncBaseSchema,
 		ReadOnly:    false,
 		handler:     s.toolSyncBase,

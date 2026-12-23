@@ -1,7 +1,6 @@
 package worktree
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"strings"
@@ -18,11 +17,11 @@ const conventionalHistoryLimit = 20
 // validateConventionalCommits enforces Conventional Commit subjects only when
 // more than half of the recent non merge commits on the base branch follow the
 // convention.
-func validateConventionalCommits(ctx context.Context, git GitRunner, dir, remote, base, commitMessage, prTitle string) []GuardViolation {
-	if dir == "" {
+func validateConventionalCommits(probe *repoProbe, base, commitMessage, prTitle string) []GuardViolation {
+	if probe == nil || probe.dir == "" || strings.TrimSpace(base) == "" {
 		return nil
 	}
-	if !projectFollowsConventionalCommits(ctx, git, dir, remote, base) {
+	if !projectFollowsConventionalCommits(probe, base) {
 		return nil
 	}
 	var violations []GuardViolation
@@ -47,12 +46,12 @@ func validateConventionalCommits(ctx context.Context, git GitRunner, dir, remote
 
 // projectFollowsConventionalCommits inspects the recent non merge commits on
 // the base branch and reports whether more than half use Conventional Commits.
-func projectFollowsConventionalCommits(ctx context.Context, git GitRunner, dir, remote, base string) bool {
-	ref := currentBaseBranchRef(ctx, git, dir, remote, base)
+func projectFollowsConventionalCommits(probe *repoProbe, base string) bool {
+	ref := probe.currentBaseRef(base)
 	if strings.TrimSpace(ref) == "" {
 		return false
 	}
-	res, err := git.Run(ctx, dir, "log", "--no-merges", "-n", fmt.Sprintf("%d", conventionalHistoryLimit), "--format=%s", ref, "--")
+	res, err := probe.run("log", "--no-merges", "-n", fmt.Sprintf("%d", conventionalHistoryLimit), "--format=%s", ref, "--")
 	if err != nil {
 		return false
 	}

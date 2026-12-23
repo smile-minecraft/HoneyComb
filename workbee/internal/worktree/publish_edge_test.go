@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -152,12 +153,29 @@ func TestPublishPRHandlesAwkwardFileNames(t *testing.T) {
 	repo, req := newGuardRepo(t)
 	req.Client = &fakePRClient{}
 	req.ScopePaths = []string{"workbee/**"}
+	// Every platform tests these names. Leading dashes and spaces, spaces
+	// inside a name and non ASCII characters are valid everywhere.
 	names := []string{
 		"workbee/notes with spaces.md",
-		"workbee/line\nbreak.md",
 		"workbee/中文 檔名.md",
 		"workbee/-leading-dash.md",
-		"workbee/ leading and trailing .md ",
+		"workbee/ leading space.md",
+		"workbee/name#with%odd&chars+x.txt",
+	}
+	if runtime.GOOS != "windows" {
+		// Windows rejects these characters in file names, so only the other
+		// platforms can create them.
+		names = append(names,
+			"workbee/line\nbreak.md",
+			"workbee/star*name.md",
+			"workbee/colon:name.md",
+			"workbee/query?name.md",
+			"workbee/quote\"name.md",
+			"workbee/angle<name>.md",
+			"workbee/pipe|name.md",
+			"workbee/trailing space.md ",
+			"workbee/trailing dot.md.",
+		)
 	}
 	for _, name := range names {
 		writeFile(t, filepath.Join(repo.work, filepath.FromSlash(name)), "content of "+name+"\n")

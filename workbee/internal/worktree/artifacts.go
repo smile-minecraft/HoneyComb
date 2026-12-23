@@ -212,9 +212,9 @@ func (c *artifactChecker) directoryTracked(relDir string) bool {
 	if tracked, ok := c.tracked[relDir]; ok {
 		return tracked
 	}
-	// "HEAD -- <path> --" ensures the path is never parsed as an option and
-	// spaces or newlines in names survive the NUL terminated listing.
-	res, err := c.git.Run(c.ctx, c.dir, "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", relDir)
+	// Literal pathspecs keep glob characters in directory names from matching
+	// unrelated files, and the trailing -- keeps the path out of options.
+	res, err := c.git.Run(c.ctx, c.dir, "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", relDir)
 	tracked := err == nil && len(parseZList(res.Stdout)) > 0
 	c.tracked[relDir] = tracked
 	return tracked

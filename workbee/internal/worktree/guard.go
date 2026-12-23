@@ -51,6 +51,9 @@ const (
 	CodeCommitConvention = "conventional_commit"
 	// CodeMergeInProgress marks a publish attempted during an unfinished merge.
 	CodeMergeInProgress = "merge_in_progress"
+	// CodePullRequestClient marks a pull request transport that cannot work,
+	// such as a missing gh CLI, a missing login or a non GitHub remote.
+	CodePullRequestClient = "pull_request_client"
 )
 
 // Field names reported inside GuardViolation.

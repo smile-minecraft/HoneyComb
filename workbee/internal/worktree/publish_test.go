@@ -26,6 +26,19 @@ type fakePRClient struct {
 	marked    []string
 	calls     []string
 	nextID    int
+	// preflightErr fails the client preflight and preflightCalls counts it.
+	preflightErr   error
+	preflightCalls int
+}
+
+// Preflight implements PreflightClient so every publish records one preflight
+// call before it touches the repository.
+func (c *fakePRClient) Preflight(_ context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.record("preflight")
+	c.preflightCalls++
+	return c.preflightErr
 }
 
 func (c *fakePRClient) record(call string) {
@@ -180,7 +193,7 @@ func TestPublishPRCreatesPullRequest(t *testing.T) {
 	}
 
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "create"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "create"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -227,7 +240,7 @@ func TestPublishPRMarksExistingDraftReady(t *testing.T) {
 	}
 
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "mark_ready:pr-7", "update:pr-7"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "mark_ready:pr-7", "update:pr-7"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -271,7 +284,7 @@ func TestPublishPRUpdatesExistingReadyPullRequest(t *testing.T) {
 		t.Errorf("action = %q, want %q", result.Action, ActionUpdated)
 	}
 	calls := client.snapshot()
-	wantCalls := []string{"find:" + publishRequestBranch, "update:pr-9"}
+	wantCalls := []string{"preflight", "find:" + publishRequestBranch, "update:pr-9"}
 	if !reflect.DeepEqual(calls, wantCalls) {
 		t.Errorf("client calls = %v, want %v", calls, wantCalls)
 	}
@@ -543,8 +556,8 @@ func TestPublishPRReportsPushFailure(t *testing.T) {
 	if got := repo.remoteRef(t, "refs/heads/"+publishRequestBranch); got != "" {
 		t.Errorf("remote refs/heads/%s = %q, want the push rejected", publishRequestBranch, got)
 	}
-	if calls := client.snapshot(); len(calls) != 0 {
-		t.Errorf("client calls = %v, want none after a failed push", calls)
+	if calls := client.snapshot(); !reflect.DeepEqual(calls, []string{"preflight"}) {
+		t.Errorf("client calls = %v, want only the preflight after a failed push", calls)
 	}
 }
 

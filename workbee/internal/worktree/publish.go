@@ -67,6 +67,14 @@ type PRClient interface {
 	UpdatePR(ctx context.Context, prID string, spec PRSpec) (*PR, error)
 }
 
+// PreflightClient is the optional capability of a PRClient that verifies its
+// transport (the gh CLI, the login and the remote host) before the publish
+// mutates the repository. PublishPR calls it at most once per publish.
+type PreflightClient interface {
+	// Preflight reports whether the pull request transport can work.
+	Preflight(ctx context.Context) error
+}
+
 // AllowedFile waives the new file guardrails of one path with a reason.
 type AllowedFile struct {
 	// Path is the repository relative path to allow.
@@ -164,17 +172,22 @@ func (req PublishRequest) normalized() PublishRequest {
 }
 
 // resolved fills the head branch from the checkout when it is empty and the
-// base branch from the remote default branch when it is empty.
-func (req PublishRequest) resolved(ctx context.Context, git GitRunner, dir string) (PublishRequest, error) {
+// base branch from the remote default branch when it is empty. A base branch
+// that cannot be resolved is an error, never a silent fallback to main.
+func (req PublishRequest) resolved(ctx context.Context, probe *repoProbe) (PublishRequest, error) {
 	req = req.normalized()
 	if req.HeadBranch == "" {
-		branch, err := CurrentBranch(ctx, git, dir)
+		branch, err := CurrentBranch(ctx, probe.git, probe.dir)
 		if err != nil {
 			return req, err
 		}
 		req.HeadBranch = branch
 	}
-	req.BaseBranch = ResolveBaseBranch(ctx, git, dir, req.Remote, req.BaseBranch)
+	base, err := probe.resolveBaseBranch(req.BaseBranch)
+	if err != nil {
+		return req, err
+	}
+	req.BaseBranch = base
 	return req, nil
 }
 
@@ -210,15 +223,16 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if dir == "" {
 		return nil, errors.New("worktree: publish request requires WorktreePath or RepoRoot")
 	}
-	resolved, err := req.resolved(ctx, git, dir)
+	probe := newRepoProbe(ctx, git, dir, req.Remote)
+	resolved, err := req.resolved(ctx, probe)
 	if err != nil {
 		return nil, err
 	}
 	req = resolved
 	if req.Preview {
-		return previewPublish(ctx, req, git, dir)
+		return previewPublish(ctx, req, probe)
 	}
-	report := evaluatePublishRequest(ctx, req)
+	report := evaluateRequest(ctx, req, true, probe)
 	if len(report.Violations) > 0 {
 		return nil, &GuardError{Violations: report.Violations}
 	}
@@ -228,12 +242,24 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if err := verifyCheckout(ctx, git, dir, req); err != nil {
 		return nil, err
 	}
-	working, err := worktreeChanges(ctx, git, dir)
-	if err != nil {
-		return nil, err
+	// The evaluation already ran these lookups; reuse them instead of
+	// forking git again for the same request.
+	working := report.Working
+	ahead := report.Ahead
+	// The commit identity is resolved before the preflight and before the
+	// first repository mutation, so a missing identity never leaves a
+	// preflight, a commit or a push behind.
+	var identityArgs []string
+	if len(working) > 0 || (len(ahead) == 0 && len(req.Files) > 0) {
+		identityArgs, err = commitIdentityArgs(ctx, git, dir, req)
+		if err != nil {
+			return nil, err
+		}
 	}
-	ahead, err := aheadChanges(ctx, git, dir, req.Remote, req.BaseBranch)
-	if err != nil {
+	// Preflight runs before the first repository mutation so a broken gh CLI,
+	// a missing login or a non GitHub remote never leaves a commit or a push
+	// behind.
+	if err := preflightClient(ctx, req.Client); err != nil {
 		return nil, err
 	}
 	var staged []string
@@ -241,10 +267,6 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if len(working) > 0 {
 		stagePaths := mergePaths(changePaths(working), normalizePaths(req.Files))
 		staged, err = stageChanges(ctx, git, dir, stagePaths)
-		if err != nil {
-			return nil, err
-		}
-		identityArgs, err := commitIdentityArgs(ctx, git, dir, req)
 		if err != nil {
 			return nil, err
 		}
@@ -259,10 +281,6 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 		// The caller explicitly listed paths that the status scan does not
 		// report, so they still need to be staged and committed.
 		staged, err = stageChanges(ctx, git, dir, normalizePaths(req.Files))
-		if err != nil {
-			return nil, err
-		}
-		identityArgs, err := commitIdentityArgs(ctx, git, dir, req)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +305,7 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 		Remote:       req.Remote,
 		CommitSHA:    commitSHA,
 		StagedFiles:  staged,
-		Files:        describeChanges(dir, report.Changes),
+		Files:        describeChanges(probe.dir, report.Changes),
 		AllowedFiles: report.Allowed,
 	}
 	if _, err := git.Run(ctx, dir, "push", "--set-upstream", req.Remote, req.HeadBranch); err != nil {
@@ -306,10 +324,15 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 
 // previewPublish runs the publish guardrails without mutating the repository.
 // It still reports files and violations when the request is not publishable.
-func previewPublish(ctx context.Context, req PublishRequest, git GitRunner, dir string) (*PublishResult, error) {
-	report := evaluatePublishRequest(ctx, req)
+func previewPublish(ctx context.Context, req PublishRequest, probe *repoProbe) (*PublishResult, error) {
+	report := evaluateRequest(ctx, req, true, probe)
 	violations := append([]GuardViolation(nil), report.Violations...)
-	if err := verifyCheckout(ctx, git, dir, req); err != nil {
+	if req.Client != nil {
+		if err := preflightClient(ctx, req.Client); err != nil {
+			violations = append(violations, GuardViolation{Code: CodePullRequestClient, Message: err.Error()})
+		}
+	}
+	if err := verifyCheckout(ctx, probe.git, probe.dir, req); err != nil {
 		violations = append(violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 	}
 	return &PublishResult{
@@ -318,7 +341,7 @@ func previewPublish(ctx context.Context, req PublishRequest, git GitRunner, dir 
 		Remote:       req.Remote,
 		Preview:      true,
 		Ready:        len(violations) == 0,
-		Files:        describeChanges(dir, report.Changes),
+		Files:        describeChanges(probe.dir, report.Changes),
 		Violations:   violations,
 		AllowedFiles: report.Allowed,
 	}, nil
@@ -343,11 +366,14 @@ func verifyCheckout(ctx context.Context, git GitRunner, dir string, req PublishR
 }
 
 // stageChanges stages exactly the approved paths and reports what was staged.
+// Literal pathspecs keep names such as "[ab].txt" or "*.txt" from being read
+// as globs that would stage files nobody checked, and the staged list is
+// verified to be a subset of the approved paths before any commit.
 func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("worktree: no changes to stage for commit")
 	}
-	args := append([]string{"add", "--"}, paths...)
+	args := append([]string{"--literal-pathspecs", "add", "--"}, paths...)
 	if _, err := git.Run(ctx, dir, args...); err != nil {
 		return nil, fmt.Errorf("worktree: stage changes: %w", err)
 	}
@@ -359,7 +385,39 @@ func stageChanges(ctx context.Context, git GitRunner, dir string, paths []string
 	if len(staged) == 0 {
 		return nil, errors.New("worktree: no changes staged for commit")
 	}
+	approved := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		approved[path] = struct{}{}
+	}
+	var unexpected []string
+	for _, path := range staged {
+		if _, ok := approved[path]; !ok {
+			unexpected = append(unexpected, path)
+		}
+	}
+	if len(unexpected) > 0 {
+		// Restore the index to HEAD so nothing unapproved stays staged, then
+		// fail closed.
+		resetArgs := append([]string{"--literal-pathspecs", "reset", "-q", "HEAD", "--"}, staged...)
+		if _, resetErr := git.Run(ctx, dir, resetArgs...); resetErr != nil {
+			return nil, fmt.Errorf("worktree: staged paths %q were not approved for this commit and could not be unstaged: %w", unexpected, resetErr)
+		}
+		return nil, fmt.Errorf("worktree: staged paths %q were not approved for this commit and the index was restored", unexpected)
+	}
 	return staged, nil
+}
+
+// preflightClient asks a client that supports preflight to verify its
+// transport before the publish touches the repository.
+func preflightClient(ctx context.Context, client PRClient) error {
+	checker, ok := client.(PreflightClient)
+	if !ok {
+		return nil
+	}
+	if err := checker.Preflight(ctx); err != nil {
+		return fmt.Errorf("worktree: pull request preflight failed: %w", err)
+	}
+	return nil
 }
 
 // commitIdentityArgs resolves the commit identity and renders the git -c flags

@@ -135,9 +135,6 @@ type GhCLIClient struct {
 // FindPRByBranch returns the open pull request for branch, or nil when there
 // is none.
 func (c GhCLIClient) FindPRByBranch(ctx context.Context, branch string) (*PR, error) {
-	if err := c.preflight(ctx); err != nil {
-		return nil, err
-	}
 	stdout, err := c.run(ctx, "", "pr", "list",
 		"--head="+branch,
 		"--state=open",
@@ -158,9 +155,6 @@ func (c GhCLIClient) FindPRByBranch(ctx context.Context, branch string) (*PR, er
 
 // CreatePR opens a new pull request with the body passed over stdin.
 func (c GhCLIClient) CreatePR(ctx context.Context, spec PRSpec) (*PR, error) {
-	if err := c.preflight(ctx); err != nil {
-		return nil, err
-	}
 	args := []string{
 		"pr", "create",
 		"--head=" + spec.Branch,
@@ -204,9 +198,6 @@ func (c GhCLIClient) CreatePR(ctx context.Context, spec PRSpec) (*PR, error) {
 
 // MarkReady turns a draft pull request into a ready one.
 func (c GhCLIClient) MarkReady(ctx context.Context, prID string) (*PR, error) {
-	if err := c.preflight(ctx); err != nil {
-		return nil, err
-	}
 	if _, err := c.run(ctx, "", "pr", "ready", prID); err != nil {
 		return nil, err
 	}
@@ -219,9 +210,6 @@ func (c GhCLIClient) MarkReady(ctx context.Context, prID string) (*PR, error) {
 
 // UpdatePR refreshes the title and body of an existing pull request.
 func (c GhCLIClient) UpdatePR(ctx context.Context, prID string, spec PRSpec) (*PR, error) {
-	if err := c.preflight(ctx); err != nil {
-		return nil, err
-	}
 	args := []string{
 		"pr", "edit", prID,
 		"--title=" + spec.Title,
@@ -275,14 +263,16 @@ func (p ghPR) pr() *PR {
 	}
 }
 
-// preflight checks the gh installation, login and remote before any mutation
-// so each failure has one clear, actionable message.
-func (c GhCLIClient) preflight(ctx context.Context) error {
+// Preflight implements PreflightClient. It checks the gh installation, the
+// github.com login and the remote before any mutation so each failure has one
+// clear, actionable message. PublishPR calls it once per publish instead of
+// repeating it for every pull request call.
+func (c GhCLIClient) Preflight(ctx context.Context) error {
 	if strings.TrimSpace(c.Dir) == "" {
 		return errors.New("worktree: the GitHub CLI client needs a repository directory")
 	}
 	runner := c.runner()
-	if _, err := runner.Run(ctx, c.Dir, "", "auth", "status"); err != nil {
+	if _, err := runner.Run(ctx, c.Dir, "", "auth", "status", "--hostname", "github.com"); err != nil {
 		if errors.Is(err, ErrGhNotInstalled) {
 			return err
 		}
@@ -307,7 +297,7 @@ func (c GhCLIClient) preflight(ctx context.Context) error {
 	return nil
 }
 
-// run executes one gh command after preflight.
+// run executes one gh command.
 func (c GhCLIClient) run(ctx context.Context, stdin string, args ...string) (string, error) {
 	res, err := c.runner().Run(ctx, c.Dir, stdin, args...)
 	if err != nil {

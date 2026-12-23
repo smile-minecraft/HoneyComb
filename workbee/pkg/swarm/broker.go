@@ -552,17 +552,16 @@ func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
 	remote := "origin"
 	dir := strings.TrimSpace(spec.WorktreePath)
 	branch := strings.TrimSpace(spec.BranchName)
+	// The base branch stays empty here: resolving it can reach the network
+	// (git ls-remote), which must not happen while a worker starts. The
+	// publishPr and syncBase tools resolve it with their own context when
+	// they really need it, and an unresolvable default is reported instead
+	// of being guessed as main.
 	base := ""
-	if dir != "" {
-		if branch == "" {
-			if current, err := worktree.CurrentBranch(ctx, git, dir); err == nil {
-				branch = current
-			}
+	if dir != "" && branch == "" {
+		if current, err := worktree.CurrentBranch(ctx, git, dir); err == nil {
+			branch = current
 		}
-		base = worktree.ResolveBaseBranch(ctx, git, dir, remote, "")
-	}
-	if base == "" {
-		base = "main"
 	}
 	return agent.Config{
 		Role:           spec.Role,

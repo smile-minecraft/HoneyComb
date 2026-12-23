@@ -197,18 +197,22 @@ func TestSyncBaseConflictKeepsMergeAndBlocksPublish(t *testing.T) {
 		t.Fatal("finish with unresolved conflicts completed the merge")
 	}
 
+	// The worker cannot run git add: it edits the file and lists the path.
 	writeFile(t, filepath.Join(repo.work, "workbee", "conflict.txt"), "resolved content\n")
-	mustGit(t, repo.git, repo.work, "add", "--", "workbee/conflict.txt")
 	finished, err := SyncBase(context.Background(), SyncBaseRequest{
-		WorktreePath: repo.work,
-		Action:       SyncActionFinish,
-		Git:          repo.git,
+		WorktreePath:  repo.work,
+		Action:        SyncActionFinish,
+		ResolvedFiles: []string{"workbee/conflict.txt"},
+		Git:           repo.git,
 	})
 	if err != nil {
 		t.Fatalf("finish resolved error = %v", err)
 	}
 	if finished.Result != SyncResultFinished || !finished.Merged {
 		t.Fatalf("finish resolved = %+v, want finished", finished)
+	}
+	if !reflect.DeepEqual(finished.ResolvedFiles, []string{"workbee/conflict.txt"}) {
+		t.Errorf("ResolvedFiles = %v, want [workbee/conflict.txt]", finished.ResolvedFiles)
 	}
 	if syncInProgress(t, repo) {
 		t.Fatal("merge still in progress after finish")

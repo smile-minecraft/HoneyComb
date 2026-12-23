@@ -13,20 +13,26 @@ type guardReport struct {
 	Violations []GuardViolation
 	Allowed    []AllowedFile
 	Changes    []FileChange
+	// Working and Ahead are the lookups behind Changes so callers reuse them
+	// instead of running the same git commands again.
+	Working []FileChange
+	Ahead   []FileChange
 }
 
 // evaluatePublishRequest checks every guardrail of a publish request.
 func evaluatePublishRequest(ctx context.Context, req PublishRequest) guardReport {
-	return evaluateRequest(ctx, req, true)
+	return evaluateRequest(ctx, req, true, nil)
 }
 
 // evaluateCommitRequest checks the file and commit message guardrails without
 // the pull request fields.
 func evaluateCommitRequest(ctx context.Context, req PublishRequest) []GuardViolation {
-	return evaluateRequest(ctx, req, false).Violations
+	return evaluateRequest(ctx, req, false, nil).Violations
 }
 
-func evaluateRequest(ctx context.Context, req PublishRequest, publish bool) guardReport {
+// evaluateRequest runs every guardrail of one request. A non-nil probe shares
+// the read-only git lookups with the caller that already resolved the branches.
+func evaluateRequest(ctx context.Context, req PublishRequest, publish bool, probe *repoProbe) guardReport {
 	var report guardReport
 	git := gitOrCLI(req.Git)
 	dir := req.workDir()
@@ -34,31 +40,43 @@ func evaluateRequest(ctx context.Context, req PublishRequest, publish bool) guar
 	if remote == "" {
 		remote = defaultRemote
 	}
+	if probe == nil {
+		probe = newRepoProbe(ctx, git, dir, remote)
+	}
 	branch := strings.TrimSpace(req.HeadBranch)
 	base := strings.TrimSpace(req.BaseBranch)
-	if dir != "" && base == "" {
-		base = ResolveBaseBranch(ctx, git, dir, remote, base)
+	defaultBranch, defaultErr := "", error(nil)
+	if dir != "" {
+		defaultBranch, defaultErr = probe.remoteDefaultBranch()
 	}
-	if base == "" {
-		base = defaultBaseBranch
+	if base == "" && dir != "" {
+		if defaultErr != nil {
+			report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: defaultErr.Error()})
+		} else {
+			base = defaultBranch
+		}
 	}
 
 	if publish {
 		report.Violations = append(report.Violations, validateHeadBranch(branch)...)
 		report.Violations = append(report.Violations, validateBranchPair(branch, base)...)
-		report.Violations = append(report.Violations, validateProtectedRemoteBranch(ctx, git, dir, remote, branch)...)
+		report.Violations = append(report.Violations,
+			validateProtectedRemoteBranch(probe, dir, branch, defaultBranch, defaultErr)...)
 	}
 	report.Violations = append(report.Violations, validateContent(FieldCommitMessage, req.CommitMessage)...)
 	if publish {
 		report.Violations = append(report.Violations, validateContent(FieldPRTitle, req.PRTitle)...)
 		report.Violations = append(report.Violations, validateContent(FieldPRBody, req.PRBody)...)
 	}
-	report.Violations = append(report.Violations, validateConventionalCommits(ctx, git, dir, remote, base, req.CommitMessage, titleForConvention(req, publish))...)
+	report.Violations = append(report.Violations,
+		validateConventionalCommits(probe, base, req.CommitMessage, titleForConvention(req, publish))...)
 
-	fileReport := evaluateFileGuardrails(ctx, req, git, dir, remote, base)
+	fileReport := evaluateFileGuardrails(ctx, req, git, probe, dir, remote, base)
 	report.Violations = append(report.Violations, fileReport.Violations...)
 	report.Allowed = append(report.Allowed, fileReport.Allowed...)
 	report.Changes = fileReport.Changes
+	report.Working = fileReport.Working
+	report.Ahead = fileReport.Ahead
 	return report
 }
 
@@ -70,14 +88,24 @@ func titleForConvention(req PublishRequest, publish bool) string {
 }
 
 // validateProtectedRemoteBranch rejects a push onto the remote default branch
-// even when it is neither main nor master.
-func validateProtectedRemoteBranch(ctx context.Context, git GitRunner, dir, remote, branch string) []GuardViolation {
+// even when it is neither main nor master. When the remote default branch
+// cannot be resolved the check fails closed and explains why, instead of
+// assuming main.
+func validateProtectedRemoteBranch(probe *repoProbe, dir, branch, defaultBranch string, defaultErr error) []GuardViolation {
 	if dir == "" || branch == "" {
 		return nil
 	}
-	defaultBranch := remoteDefaultBranchName(ctx, git, dir, remote)
+	if defaultErr != nil {
+		return []GuardViolation{{
+			Code:    CodeGitFailure,
+			Message: fmt.Sprintf("cannot verify that branch %q is not the remote default branch: %v", branch, defaultErr),
+		}}
+	}
 	if defaultBranch == "" {
-		return nil
+		return []GuardViolation{{
+			Code:    CodeGitFailure,
+			Message: fmt.Sprintf("cannot verify that branch %q is not the remote default branch because remote %q reports no default branch", branch, probe.remote),
+		}}
 	}
 	if strings.EqualFold(normalizeBranchName(branch), normalizeBranchName(defaultBranch)) {
 		for _, protected := range protectedBranches {
@@ -102,7 +130,7 @@ func normalizeBranchName(branch string) string {
 
 // evaluateFileGuardrails collects the changed files, checks scope and
 // forbidden paths, and runs the new file checks on untracked or added files.
-func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunner, dir, remote, base string) guardReport {
+func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunner, probe *repoProbe, dir, remote, base string) guardReport {
 	var report guardReport
 	if dir == "" {
 		report.Violations = append(report.Violations, GuardViolation{
@@ -124,11 +152,13 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
-	ahead, err := aheadChanges(ctx, git, dir, remote, base)
+	ahead, err := aheadChanges(ctx, git, dir, probe, base)
 	if err != nil {
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
+	report.Working = working
+	report.Ahead = ahead
 	explicit := make([]FileChange, 0, len(req.Files))
 	for _, path := range normalizePaths(req.Files) {
 		explicit = append(explicit, FileChange{Path: path, Status: "??", New: false})
