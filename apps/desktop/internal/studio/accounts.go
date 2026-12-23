@@ -1,0 +1,1057 @@
+package studio
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
+)
+
+// accountAskTimeout bounds one ask about the accounts of the agents.
+const accountAskTimeout = 20 * time.Second
+
+// maxAccountNameBytes is the longest name honeycombd keeps for an added
+// account. A longer name is refused here with a message of its own, instead
+// of by the daemon in its own words.
+const maxAccountNameBytes = 64
+
+// defaultAccountFallback names the default account of an agent when the
+// daemon does not give it a name.
+const defaultAccountFallback = "Default sign-in"
+
+// accountDraft is what one name field of the accounts section holds while
+// the person edits it. An answer lands on the draft it was asked from, so it
+// never writes into another account's field, and it clears the field only
+// when nothing was typed there since.
+type accountDraft struct {
+	name *ui.Signal[string]
+	err  string
+	busy bool
+	// asked counts the asks that were sent from this field.
+	asked int
+}
+
+// removeDraft is the removal of one added account, decided in two steps: the
+// question the daemon answers with the conversations that still use the
+// account and its settings folder, then the removal the person confirms.
+type removeDraft struct {
+	busy  bool
+	asked int
+	// checked reports that the daemon answered the question.
+	checked bool
+	// sessions are the conversations that still name the account.
+	sessions []daemonlink.AccountSession
+	// folder is the settings folder of the account.
+	folder string
+	// deleteFolder is the person's own choice to delete the settings folder
+	// with the account. It starts off, so the folder stays unless they say
+	// otherwise.
+	deleteFolder bool
+	err          string
+}
+
+// signInDraft is the ask for the sign-in of one added account, kept per
+// account so an answer only opens the terminal the person asked for.
+type signInDraft struct {
+	busy  bool
+	asked int
+	err   string
+}
+
+// accountChoice names the account the next conversation was set to run in.
+// The choice belongs to the agent it was made for: another agent runs on its
+// own default account.
+type accountChoice struct {
+	agent string
+	id    string
+}
+
+// accountsState is every agent account the daemon reported, what the settings
+// panel holds while the person edits them, and the account picked for the
+// next conversation.
+type accountsState struct {
+	list        daemonlink.AccountList
+	loaded      bool
+	unsupported bool
+
+	// pickerOpen tracks whether the accounts of a new conversation show.
+	pickerOpen *ui.Signal[bool]
+	add        map[string]*accountDraft // by agent id
+	rename     map[string]*accountDraft // by account id, while editing a name
+	editing    map[string]bool          // by account id
+	remove     map[string]*removeDraft  // by account id
+	signIn     map[string]*signInDraft  // by account id
+
+	chosen accountChoice
+	// notice is the outcome of the last thing the section did.
+	notice string
+}
+
+// newAccountsState starts an empty accounts section.
+func newAccountsState() accountsState {
+	return accountsState{
+		pickerOpen: ui.NewSignal(false),
+		add:        map[string]*accountDraft{},
+		rename:     map[string]*accountDraft{},
+		editing:    map[string]bool{},
+		remove:     map[string]*removeDraft{},
+		signIn:     map[string]*signInDraft{},
+	}
+}
+
+// addDraft is the field the person types a new account name into.
+func (m *Model) addDraft(agent string) *accountDraft {
+	draft, ok := m.accounts.add[agent]
+	if !ok {
+		draft = &accountDraft{name: ui.NewSignal("")}
+		m.accounts.add[agent] = draft
+	}
+	return draft
+}
+
+// renameDraft is the field the name of one added account is edited in.
+func (m *Model) renameDraft(id string) *accountDraft {
+	draft, ok := m.accounts.rename[id]
+	if !ok {
+		draft = &accountDraft{name: ui.NewSignal("")}
+		m.accounts.rename[id] = draft
+	}
+	return draft
+}
+
+// removeDraft is the two-step removal of one added account.
+func (m *Model) removeDraft(id string) *removeDraft {
+	draft, ok := m.accounts.remove[id]
+	if !ok {
+		draft = &removeDraft{}
+		m.accounts.remove[id] = draft
+	}
+	return draft
+}
+
+// signInDraft is the ask for the sign-in of one added account.
+func (m *Model) signInDraft(id string) *signInDraft {
+	draft, ok := m.accounts.signIn[id]
+	if !ok {
+		draft = &signInDraft{}
+		m.accounts.signIn[id] = draft
+	}
+	return draft
+}
+
+// accountAgent is the report of one coding agent in the account list.
+func (m *Model) accountAgent(agent string) (daemonlink.AccountAgent, bool) {
+	for _, entry := range m.accounts.list.Agents {
+		if entry.ID == agent {
+			return entry, true
+		}
+	}
+	return daemonlink.AccountAgent{}, false
+}
+
+// accountByID finds one added account and the agent that keeps it.
+func (m *Model) accountByID(id string) (daemonlink.Account, daemonlink.AccountAgent, bool) {
+	if id == "" {
+		return daemonlink.Account{}, daemonlink.AccountAgent{}, false
+	}
+	for _, entry := range m.accounts.list.Agents {
+		for _, account := range entry.Accounts {
+			if account.ID == id {
+				return account, entry, true
+			}
+		}
+	}
+	return daemonlink.Account{}, daemonlink.AccountAgent{}, false
+}
+
+// accountDefaultName is the name of the default account of one agent: the
+// sign-in this computer already has.
+func accountDefaultName(entry daemonlink.AccountAgent) string {
+	if name := strings.TrimSpace(entry.DefaultAccount.Name); name != "" {
+		return name
+	}
+	return defaultAccountFallback
+}
+
+// applyAccounts takes the agent accounts one snapshot reported.
+func (m *Model) applyAccounts(snap daemonlink.Snapshot) {
+	if slices.Contains(snap.Missing, "accounts") {
+		m.accounts.unsupported = true
+		m.accounts.loaded = true
+		return
+	}
+	m.accounts.unsupported = false
+	m.setAccounts(snap.Accounts)
+}
+
+// setAccounts replaces the listed accounts, dropping the drafts, editing and
+// picks of accounts the daemon no longer lists, so what the person typed for
+// one account never shows on another.
+func (m *Model) setAccounts(list daemonlink.AccountList) {
+	m.accounts.list = list
+	m.accounts.loaded = true
+	present := map[string]bool{}
+	for _, entry := range list.Agents {
+		for _, account := range entry.Accounts {
+			present[account.ID] = true
+		}
+	}
+	for id := range m.accounts.rename {
+		if !present[id] {
+			delete(m.accounts.rename, id)
+		}
+	}
+	for id := range m.accounts.editing {
+		if !present[id] {
+			delete(m.accounts.editing, id)
+		}
+	}
+	for id := range m.accounts.remove {
+		if !present[id] {
+			delete(m.accounts.remove, id)
+		}
+	}
+	for id := range m.accounts.signIn {
+		if !present[id] {
+			delete(m.accounts.signIn, id)
+		}
+	}
+	if id := m.accounts.chosen.id; id != "" && !present[id] {
+		m.accounts.chosen = accountChoice{}
+	}
+}
+
+// reloadAccounts reads every coding agent and the accounts kept for it again,
+// so a change the window just made, or a daemon that came back, shows its
+// list.
+func (m *Model) reloadAccounts() {
+	link := m.live.link
+	if link == nil {
+		return
+	}
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		list, err := link.Accounts(ctx)
+		if err != nil {
+			if daemonlink.IsMethodNotFound(err) {
+				return func() {
+					m.accounts.unsupported = true
+					m.accounts.loaded = true
+					m.refresh()
+				}
+			}
+			return nil
+		}
+		return func() {
+			m.accounts.unsupported = false
+			m.setAccounts(list)
+			m.refresh()
+		}
+	})
+}
+
+// addAccountToList puts one added account into the list the window read, so
+// its row shows before the daemon's event rereads the list.
+func (m *Model) addAccountToList(agent string, account daemonlink.Account) {
+	for i := range m.accounts.list.Agents {
+		entry := &m.accounts.list.Agents[i]
+		if entry.ID != agent {
+			continue
+		}
+		for _, kept := range entry.Accounts {
+			if kept.ID == account.ID {
+				return
+			}
+		}
+		entry.Accounts = append(entry.Accounts, account)
+		return
+	}
+}
+
+// renameAccountInList gives one account in the list the window read its new
+// name, so its row shows the name before the daemon's event rereads it.
+func (m *Model) renameAccountInList(id, name string) {
+	for i := range m.accounts.list.Agents {
+		for j := range m.accounts.list.Agents[i].Accounts {
+			if m.accounts.list.Agents[i].Accounts[j].ID == id {
+				m.accounts.list.Agents[i].Accounts[j].Name = name
+			}
+		}
+	}
+}
+
+// removeAccountFromList drops one added account from the list the window
+// read and forgets everything the window held about it.
+func (m *Model) removeAccountFromList(id string) {
+	for i := range m.accounts.list.Agents {
+		kept := m.accounts.list.Agents[i].Accounts[:0]
+		for _, account := range m.accounts.list.Agents[i].Accounts {
+			if account.ID != id {
+				kept = append(kept, account)
+			}
+		}
+		m.accounts.list.Agents[i].Accounts = kept
+	}
+	delete(m.accounts.rename, id)
+	delete(m.accounts.editing, id)
+	delete(m.accounts.remove, id)
+	delete(m.accounts.signIn, id)
+	if m.accounts.chosen.id == id {
+		m.accounts.chosen = accountChoice{}
+	}
+}
+
+// accountNameProblem says what is wrong with a name for an added account of
+// an agent, or "" when the name can be sent. The daemon refuses an empty name
+// and a name longer than it keeps; a second account with the name another one
+// of the agent already has would only make the two indistinguishable in the
+// window, so that is refused here too. exceptID is the account the name is
+// being given to, empty when a new account is being named.
+func (m *Model) accountNameProblem(agent, exceptID, name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "Enter a name for the account."
+	}
+	if len(name) > maxAccountNameBytes {
+		return fmt.Sprintf("An account name can be at most %d bytes long.", maxAccountNameBytes)
+	}
+	entry, ok := m.accountAgent(agent)
+	if !ok {
+		return ""
+	}
+	if exceptID == "" {
+		if def := accountDefaultName(entry); strings.EqualFold(def, name) {
+			return fmt.Sprintf("The default account of this agent is called %q. Pick another name.", def)
+		}
+	}
+	for _, account := range entry.Accounts {
+		if account.ID != exceptID && strings.EqualFold(strings.TrimSpace(account.Name), name) {
+			return fmt.Sprintf("This agent already has an account called %q.", name)
+		}
+	}
+	return ""
+}
+
+// addAccount sends one new account of an agent with the name typed into its
+// row. A refusal keeps the typed name and says why; the name that was sent is
+// cleared only when nothing was typed since.
+func (m *Model) addAccount(agent string) {
+	draft := m.addDraft(agent)
+	if draft.busy {
+		return
+	}
+	entry, ok := m.accountAgent(agent)
+	if !ok || !entry.Supported {
+		draft.err = "This agent does not keep accounts."
+		m.refresh()
+		return
+	}
+	name := strings.TrimSpace(draft.name.Peek())
+	if problem := m.accountNameProblem(agent, "", name); problem != "" {
+		draft.err = problem
+		m.refresh()
+		return
+	}
+	link := m.live.link
+	if link == nil {
+		draft.err = "The background service is not running, so no account was added."
+		m.refresh()
+		return
+	}
+	typed := draft.name.Peek()
+	draft.busy, draft.err = true, ""
+	draft.asked++
+	asked := draft.asked
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		defer cancel()
+		account, err := link.AddAccount(ctx, daemonlink.AccountAdd{Agent: agent, Name: name})
+		return func() {
+			if m.accounts.add[agent] != draft || draft.asked != asked {
+				return
+			}
+			draft.busy = false
+			if err != nil {
+				draft.err = "Could not add the account: " + reason(err)
+				m.refresh()
+				return
+			}
+			if draft.name.Peek() == typed {
+				draft.name.Set("")
+			}
+			m.addAccountToList(agent, account)
+			m.accounts.notice = fmt.Sprintf("Added the account %q.", account.Name)
+			m.refresh()
+			m.reloadAccounts()
+		}
+	})
+}
+
+// startRename opens the name of one added account for editing, with its name
+// in the field.
+func (m *Model) startRename(id string) {
+	account, _, ok := m.accountByID(id)
+	if !ok || m.accounts.editing[id] {
+		return
+	}
+	draft := m.renameDraft(id)
+	draft.name.Set(account.Name)
+	draft.err = ""
+	draft.busy = false
+	m.accounts.editing[id] = true
+	m.refresh()
+}
+
+// cancelRename stops editing a name and forgets what was typed.
+func (m *Model) cancelRename(id string) {
+	delete(m.accounts.editing, id)
+	delete(m.accounts.rename, id)
+	m.refresh()
+}
+
+// saveRename sends the name typed for one added account. A refusal keeps the
+// typed name and says why; a name typed after the ask was sent stays in the
+// field, so only what was sent leaves it.
+func (m *Model) saveRename(id string) {
+	draft := m.renameDraft(id)
+	if draft.busy {
+		return
+	}
+	account, _, ok := m.accountByID(id)
+	if !ok {
+		delete(m.accounts.editing, id)
+		delete(m.accounts.rename, id)
+		m.refresh()
+		return
+	}
+	name := strings.TrimSpace(draft.name.Peek())
+	if name == account.Name {
+		delete(m.accounts.editing, id)
+		delete(m.accounts.rename, id)
+		m.refresh()
+		return
+	}
+	if problem := m.accountNameProblem(account.Agent, id, name); problem != "" {
+		draft.err = problem
+		m.refresh()
+		return
+	}
+	link := m.live.link
+	if link == nil {
+		draft.err = "The background service is not running, so the account keeps its name."
+		m.refresh()
+		return
+	}
+	typed := draft.name.Peek()
+	draft.busy, draft.err = true, ""
+	draft.asked++
+	asked := draft.asked
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		defer cancel()
+		updated, err := link.RenameAccount(ctx, daemonlink.AccountRename{ID: id, Name: name})
+		return func() {
+			if m.accounts.rename[id] != draft || draft.asked != asked {
+				return
+			}
+			draft.busy = false
+			if err != nil {
+				draft.err = "Could not rename the account: " + reason(err)
+				m.refresh()
+				return
+			}
+			m.renameAccountInList(id, updated.Name)
+			if draft.name.Peek() == typed {
+				delete(m.accounts.editing, id)
+				delete(m.accounts.rename, id)
+			}
+			m.accounts.notice = fmt.Sprintf("Renamed the account to %q.", updated.Name)
+			m.refresh()
+			m.reloadAccounts()
+		}
+	})
+}
+
+// askRemoveAccount asks the daemon about one added account without removing
+// it: the answer names the conversations that still use it and where its
+// settings folder is, which is what the person decides the removal on.
+func (m *Model) askRemoveAccount(id string) {
+	draft := m.removeDraft(id)
+	if draft.busy {
+		return
+	}
+	if _, _, ok := m.accountByID(id); !ok {
+		delete(m.accounts.remove, id)
+		m.refresh()
+		return
+	}
+	link := m.live.link
+	if link == nil {
+		draft.err = "The background service is not running, so nothing was checked."
+		m.refresh()
+		return
+	}
+	draft.busy, draft.err = true, ""
+	draft.asked++
+	asked := draft.asked
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		defer cancel()
+		result, err := link.RemoveAccount(ctx, daemonlink.AccountRemove{ID: id})
+		return func() {
+			if m.accounts.remove[id] != draft || draft.asked != asked {
+				return
+			}
+			draft.busy = false
+			if err != nil {
+				draft.err = "Could not check the account: " + reason(err)
+				m.refresh()
+				return
+			}
+			draft.checked = true
+			draft.sessions = result.Sessions
+			draft.folder = result.Folder
+			draft.deleteFolder = false
+			m.refresh()
+		}
+	})
+}
+
+// cancelRemoveAccount closes the removal of one added account without
+// removing anything.
+func (m *Model) cancelRemoveAccount(id string) {
+	delete(m.accounts.remove, id)
+	m.refresh()
+}
+
+// toggleDeleteFolder flips the person's own choice to delete the settings
+// folder with the account. It starts off, so keeping the folder is what
+// happens unless they say otherwise.
+func (m *Model) toggleDeleteFolder(id string) {
+	draft := m.accounts.remove[id]
+	if draft == nil || !draft.checked || draft.busy {
+		return
+	}
+	draft.deleteFolder = !draft.deleteFolder
+	m.refresh()
+}
+
+// confirmRemoveAccount removes one added account the person confirmed. The
+// settings folder is deleted only when they chose it; an error deleting the
+// folder is shown with the account gone either way.
+func (m *Model) confirmRemoveAccount(id string) {
+	draft := m.accounts.remove[id]
+	if draft == nil || draft.busy || !draft.checked {
+		return
+	}
+	account, _, ok := m.accountByID(id)
+	if !ok {
+		delete(m.accounts.remove, id)
+		m.refresh()
+		return
+	}
+	link := m.live.link
+	if link == nil {
+		draft.err = "The background service is not running, so the account was not removed."
+		m.refresh()
+		return
+	}
+	deleteFolder := draft.deleteFolder
+	draft.busy, draft.err = true, ""
+	draft.asked++
+	asked := draft.asked
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		defer cancel()
+		result, err := link.RemoveAccount(ctx, daemonlink.AccountRemove{ID: id, Confirm: true, DeleteFolder: deleteFolder})
+		return func() {
+			if m.accounts.remove[id] != draft || draft.asked != asked {
+				return
+			}
+			draft.busy = false
+			if err != nil {
+				draft.err = "Could not remove the account: " + reason(err)
+				m.refresh()
+				return
+			}
+			m.removeAccountFromList(id)
+			switch {
+			case result.FolderError != "":
+				m.accounts.notice = fmt.Sprintf("Removed the account %q. Its settings folder could not be deleted: %s", account.Name, result.FolderError)
+			case result.FolderRemoved:
+				m.accounts.notice = fmt.Sprintf("Removed the account %q and deleted its settings folder.", account.Name)
+			default:
+				m.accounts.notice = fmt.Sprintf("Removed the account %q. Its settings folder stays at %s.", account.Name, result.Folder)
+			}
+			m.refresh()
+			m.reloadAccounts()
+		}
+	})
+}
+
+// signInAccount asks how one added account signs in and opens that sign-in
+// in the deck's terminal panel. The terminal the person already uses stays
+// open; the panel shows it again once the sign-in ends.
+func (m *Model) signInAccount(id string) {
+	draft := m.signInDraft(id)
+	if draft.busy {
+		return
+	}
+	if _, _, ok := m.accountByID(id); !ok {
+		delete(m.accounts.signIn, id)
+		m.refresh()
+		return
+	}
+	if m.signIn != nil && m.signIn.account == id {
+		return
+	}
+	link := m.live.link
+	if link == nil {
+		draft.err = "The background service is not running, so the sign-in did not open."
+		m.refresh()
+		return
+	}
+	draft.busy, draft.err = true, ""
+	draft.asked++
+	asked := draft.asked
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), accountAskTimeout)
+		defer cancel()
+		login, err := link.AccountLogin(ctx, id)
+		return func() {
+			if m.accounts.signIn[id] != draft || draft.asked != asked {
+				return
+			}
+			draft.busy = false
+			if err != nil {
+				draft.err = "Could not start the sign-in: " + reason(err)
+				m.refresh()
+				return
+			}
+			m.openSignIn(login)
+		}
+	})
+}
+
+// signInSession is the terminal of the sign-in of one added account while
+// the deck's terminal panel shows it.
+type signInSession struct {
+	term    *terminalSession
+	account string
+	agent   string
+	name    string
+	hint    string
+}
+
+// title names the sign-in on the terminal panel and the account it is for.
+func (s *signInSession) title() string {
+	label := "Sign in"
+	if s.agent != "" {
+		label += " to " + s.agent
+	}
+	if s.name != "" {
+		label += " in the account " + fmt.Sprintf("%q", s.name)
+	}
+	return label
+}
+
+// openSignIn opens the sign-in of one added account in a terminal of its
+// own and shows it in the deck's terminal panel. The terminal the person uses
+// is not closed or replaced: it is back in the panel when the sign-in ends.
+func (m *Model) openSignIn(login daemonlink.AccountLogin) {
+	if login.AccountID == "" {
+		return
+	}
+	if m.signIn != nil {
+		if m.signIn.account == login.AccountID {
+			m.refresh()
+			return
+		}
+		// Another account's sign-in was open: it is this account's now.
+		m.closeSignIn()
+	}
+	term := newTerminal(m)
+	signIn := &signInSession{
+		term:    term,
+		account: login.AccountID,
+		agent:   m.agentTitle(login.Agent),
+		name:    login.AccountName,
+		hint:    login.Hint,
+	}
+	m.signIn = signIn
+	term.startAccount(login.AccountID, func() { m.endSignIn(term) })
+	m.act(func() error {
+		m.shell.CloseSettings()
+		_, err := m.shell.Deck().OpenSurface(deck.SurfaceIDTerminal)
+		return err
+	})
+	m.refresh()
+}
+
+// endSignIn forgets a sign-in terminal whose process ended, so the panel is
+// the terminal the person uses again.
+func (m *Model) endSignIn(term *terminalSession) {
+	m.async(func() func() {
+		return func() {
+			if m.signIn == nil || m.signIn.term != term {
+				return
+			}
+			m.signIn = nil
+			m.refresh()
+		}
+	})
+}
+
+// closeSignIn closes the sign-in terminal and puts the terminal panel back on
+// the terminal the person uses.
+func (m *Model) closeSignIn() {
+	signIn := m.signIn
+	if signIn == nil {
+		return
+	}
+	m.signIn = nil
+	signIn.term.close()
+	m.refresh()
+}
+
+// newAccount is the added account the next conversation of the agent in use
+// runs in. Empty is the default account of the agent.
+func (m *Model) newAccount() string {
+	next := m.nextAgent()
+	if next.ID == "" || m.accounts.chosen.agent != next.ID {
+		return ""
+	}
+	id := m.accounts.chosen.id
+	if id == "" {
+		return ""
+	}
+	entry, ok := m.accountAgent(next.ID)
+	if !ok || !entry.Supported {
+		return ""
+	}
+	for _, account := range entry.Accounts {
+		if account.ID == id {
+			return id
+		}
+	}
+	return ""
+}
+
+// chooseAccount picks the account the next conversation of an agent runs in.
+func (m *Model) chooseAccount(agent, id string) {
+	m.accounts.chosen = accountChoice{agent: agent, id: id}
+	m.refresh()
+}
+
+// sessionAccount names the account a conversation runs in. It reports
+// removed when the account list no longer holds the account the conversation
+// names: the daemon refuses the next message of such a conversation.
+func (m *Model) sessionAccount(record daemonlink.Session) (string, bool) {
+	if !m.accounts.loaded || m.accounts.unsupported {
+		return "", false
+	}
+	entry, ok := m.accountAgent(record.Agent)
+	if !ok {
+		return "", false
+	}
+	if record.Account == "" {
+		return accountDefaultName(entry), false
+	}
+	for _, account := range entry.Accounts {
+		if account.ID == record.Account {
+			return account.Name, false
+		}
+	}
+	return "", true
+}
+
+// sessionAccountRemoved reports whether the selected conversation names an
+// account the daemon no longer lists, which its next message is refused for.
+func (m *Model) sessionAccountRemoved() bool {
+	session, ok := m.selectedSession()
+	if !ok {
+		return false
+	}
+	for _, record := range m.Snapshot().Sessions {
+		if record.ID == session.ID && record.Agent != "" {
+			_, removed := m.sessionAccount(record)
+			return removed
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Settings: the "Agent accounts" block
+
+// accountsSection draws every coding agent with the accounts kept for it and
+// the controls that add, rename, remove and sign in to them.
+func (m *Model) accountsSection() {
+	m.rev.Get()
+	if m.accounts.unsupported {
+		m.settingsHint("This background service does not keep agent accounts yet. Update honeycombd to add accounts.")
+		return
+	}
+	if !m.accounts.loaded {
+		m.settingsHint("The accounts show here once the background service runs.")
+		return
+	}
+	m.settingsHint("An added account is a second sign-in for the same agent, in a settings folder of its own. HoneyComb keeps neither the sign-in nor any credential: the agent's own sign-in runs in a Studio terminal.")
+	if m.accounts.notice != "" {
+		ui.Text(m.accounts.notice).Label("Accounts notice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+	}
+	if len(m.accounts.list.Agents) == 0 {
+		m.settingsHint("The background service reports no coding agent.")
+		return
+	}
+	m.settingsCard("Agent accounts", func() {
+		ui.Column().Style(s.Gap(14)).Children(func() {
+			for _, entry := range m.accounts.list.Agents {
+				m.accountAgentBlock(entry)
+			}
+		})
+	})
+}
+
+// accountAgentBlock draws the accounts of one coding agent.
+func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
+	name := entry.DisplayName
+	if name == "" {
+		name = entry.ID
+	}
+	ui.Column().Label("Accounts of " + name).Style(s.Gap(6)).Children(func() {
+		ui.Text(name).Label("Agent name").Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		if !entry.Supported {
+			reason := strings.TrimSpace(entry.Reason)
+			if reason == "" {
+				reason = "This agent keeps one sign-in on this computer."
+			}
+			m.settingsHint(reason)
+			return
+		}
+		ui.Row().Label("Default account of "+name).Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(accountDefaultName(entry)).Label("Default account name").Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+				ui.Text("The default account: the sign-in this computer already has. It stays as it is.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			})
+		})
+		for _, account := range entry.Accounts {
+			m.accountRow(account)
+		}
+		m.addAccountRow(entry)
+	})
+}
+
+// accountRow draws one added account with its name field, its buttons and
+// whatever it holds while the person edits it.
+func (m *Model) accountRow(account daemonlink.Account) {
+	ui.Column().Label("Account "+account.Name).Style(s.Gap(6), s.Padding(0, 4)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			if m.accounts.editing[account.ID] {
+				draft := m.renameDraft(account.ID)
+				ui.TextInput(draft.name).Placeholder("Account name").Label("New name for "+account.Name).Style(s.Grow(1), s.MinWidth(0))
+				m.textButton("Save", func() bool { return false }, func() {
+					m.saveRename(account.ID)
+				}).Label("Save the name of " + account.Name)
+				m.textButton("Cancel", func() bool { return false }, func() {
+					m.cancelRename(account.ID)
+				}).Label("Cancel renaming " + account.Name)
+			} else {
+				ui.Text(account.Name).Label("Account name").Style(m.uiText(13, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				m.textButton("Rename", func() bool { return false }, func() {
+					m.startRename(account.ID)
+				}).Label("Rename " + account.Name)
+				m.textButton("Sign in", func() bool { return false }, func() {
+					m.signInAccount(account.ID)
+				}).Label("Sign in to " + account.Name)
+				m.textButton("Remove", func() bool { return false }, func() {
+					m.askRemoveAccount(account.ID)
+				}).Label("Remove " + account.Name)
+			}
+		})
+		if draft := m.accounts.rename[account.ID]; draft != nil && draft.err != "" {
+			ui.Text(draft.err).Label("Rename error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+		if draft := m.accounts.signIn[account.ID]; draft != nil && draft.err != "" {
+			ui.Text(draft.err).Label("Sign-in error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+		m.accountRemoveView(account)
+	})
+}
+
+// accountRemoveView draws the removal the person is deciding for one added
+// account: its conversations that still use it, its settings folder, the
+// choice to delete that folder, and the confirmation.
+func (m *Model) accountRemoveView(account daemonlink.Account) {
+	draft := m.accounts.remove[account.ID]
+	if draft == nil {
+		return
+	}
+	if draft.err != "" {
+		ui.Text(draft.err).Label("Remove error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+	}
+	if !draft.checked {
+		if draft.busy {
+			ui.Text("Checking the account...").Label("Remove state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		}
+		return
+	}
+	ui.Column().Label("Remove the account "+account.Name).Style(
+		s.Padding(8, 10), s.Gap(6), s.Radius(cornerControl), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Background(m.tok("bgSurface")),
+	).Children(func() {
+		ui.Text("Remove the account "+fmt.Sprintf("%q", account.Name)+"?").Label("Remove question").Style(m.uiText(12, s.FontWeight(s.Semibold)), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+		if len(draft.sessions) == 0 {
+			ui.Text("No conversation uses this account.").Label("Account sessions").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		} else {
+			ui.Text("Conversations that still use this account:").Label("Account sessions").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			ui.Column().Label("Account sessions list").Style(s.Gap(2)).Children(func() {
+				for _, session := range draft.sessions {
+					title := strings.TrimSpace(session.Title)
+					if title == "" {
+						title = "Untitled conversation"
+					}
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(title).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+						if session.Running {
+							ui.Text("Running").Label("Running conversation").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
+						}
+					})
+				}
+			})
+			ui.Text("A message in one of these conversations is refused once the account is gone: open a new conversation with another account to continue.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		}
+		if draft.folder != "" {
+			ui.Text("Its settings folder is "+draft.folder).Label("Account settings folder").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		}
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.textButton("Delete the folder too", func() bool { return draft.deleteFolder }, func() {
+				m.toggleDeleteFolder(account.ID)
+			}).Label("Delete the settings folder of " + account.Name + " too")
+			ui.Text(func() string {
+				if draft.deleteFolder {
+					return "The settings folder is deleted with the account."
+				}
+				return "The settings folder stays where it is."
+			}).Label("Folder choice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.textButton("Remove account", func() bool { return false }, func() {
+				m.confirmRemoveAccount(account.ID)
+			}).Label("Confirm removing " + account.Name)
+			m.textButton("Keep it", func() bool { return false }, func() {
+				m.cancelRemoveAccount(account.ID)
+			}).Label("Keep " + account.Name)
+		})
+	})
+}
+
+// addAccountRow draws the field and button that add an account to one agent.
+func (m *Model) addAccountRow(entry daemonlink.AccountAgent) {
+	name := entry.DisplayName
+	if name == "" {
+		name = entry.ID
+	}
+	draft := m.addDraft(entry.ID)
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.TextInput(draft.name).OnSubmit(func() {
+			m.addAccount(entry.ID)
+		}).Placeholder("New account name").Label("New account name for "+name).Style(s.Grow(1), s.MinWidth(0))
+		m.textButton("Add", func() bool { return false }, func() {
+			m.addAccount(entry.ID)
+		}).Label("Add an account for " + name)
+	})
+	if draft.err != "" {
+		ui.Text(draft.err).Label("Add account error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The composer: which account a conversation runs in
+
+// accountPicker shows the account of the conversation on screen, and for a
+// new conversation the account it will run in. Only an agent that keeps
+// added accounts offers a choice; its default account is what a new
+// conversation runs in until the person picks another.
+func (m *Model) accountPicker() {
+	if m.mode != ModeLive || m.shell.Rail().ActiveProjectID() == "" {
+		return
+	}
+	if session, ok := m.selectedSession(); ok {
+		for _, record := range m.Snapshot().Sessions {
+			if record.ID != session.ID || record.Agent == "" {
+				continue
+			}
+			label, removed := m.sessionAccount(record)
+			switch {
+			case removed:
+				ui.Text("Account removed").Label("Account of this conversation").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
+			case label != "":
+				ui.Text(label).Label("Account of this conversation").Style(m.metaText(), s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+		}
+		return
+	}
+	next := m.nextAgent()
+	if next.ID == "" {
+		return
+	}
+	entry, ok := m.accountAgent(next.ID)
+	if !ok || !entry.Supported || len(entry.Accounts) == 0 {
+		return
+	}
+	label := accountDefaultName(entry)
+	if id := m.newAccount(); id != "" {
+		for _, account := range entry.Accounts {
+			if account.ID == id {
+				label = account.Name
+			}
+		}
+	}
+	open := m.accounts.pickerOpen
+	button := asButton(ui.Row()).Label("Account: "+label).Style(
+		s.Height(24), s.Padding(0, 6), s.Margin(0, 0, 0, -6), s.Gap(4), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(func() {
+		open.Set(!open.Peek())
+	})
+	m.hoverFill(button, cornerControl)
+	button.Children(func() {
+		ui.Text(label).Label("Account name of the new conversation").Style(m.uiText(12, s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
+		m.iconView("chevron-down", 12, "textMuted")
+	})
+	ui.Popover(button, open, func(panel ui.Element) {
+		panel.Label("Accounts").Style(
+			s.Width(240), s.Padding(6), s.Gap(0), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
+		)
+		chosen := m.newAccount()
+		m.pickerRow(accountDefaultName(entry), chosen == "", func() {
+			open.Set(false)
+			m.chooseAccount(next.ID, "")
+			m.composerFocus.Set(true)
+		})
+		for _, account := range entry.Accounts {
+			id := account.ID
+			m.pickerRow(account.Name, chosen == id, func() {
+				open.Set(false)
+				m.chooseAccount(next.ID, id)
+				m.composerFocus.Set(true)
+			})
+		}
+	}, ui.Placement{Side: ui.SideTop, Offset: 6})
+}
+
+// accountRemovedNoticeView says why a conversation whose account was removed
+// can not answer, and what to do about it.
+func (m *Model) accountRemovedNoticeView() {
+	ui.Text("The account this conversation runs in was removed, so the agent can no longer answer here. Start a new conversation and pick another account to continue.").Label("Account removed notice").Style(
+		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+	)
+}

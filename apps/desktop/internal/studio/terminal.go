@@ -154,6 +154,61 @@ func (t *terminalSession) start() {
 	})
 }
 
+// startAccount opens the sign-in of one added account in place of a shell:
+// the daemon runs the command of the agent in the settings folder of the
+// account and puts the variable of the account in its environment, so the
+// credentials stay with the agent and never pass through HoneyComb. ended is
+// called once the sign-in ends, whichever way it ends.
+func (t *terminalSession) startAccount(accountID string, ended func()) {
+	status, _ := t.Status()
+	if status == termConnecting || status == termRunning {
+		return
+	}
+	m := t.m
+	if m.mode != ModeLive || m.live.link == nil {
+		t.setStatus(termUnavailable, "The sign-in runs through honeycombd. Start honeycombd and reopen Studio to sign an account in.")
+		return
+	}
+	t.setStatus(termConnecting, "Opening the sign-in through honeycombd")
+	link := m.live.link
+	cols, rows := t.cols, t.rows
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		defer cancel()
+		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{AccountID: accountID, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+			Output: func(data []byte) {
+				_, _ = t.screen.Write(data)
+				t.changed()
+			},
+			Title: func(_ string) {
+				t.changed()
+			},
+			Exit: func(code int) {
+				t.mu.Lock()
+				t.status, t.exitCode, t.detail = termExited, code, fmt.Sprintf("The sign-in ended with code %d", code)
+				t.pty = nil
+				t.mu.Unlock()
+				t.changed()
+				if ended != nil {
+					ended()
+				}
+			},
+		})
+		return func() {
+			if err != nil {
+				t.setStatus(termFailed, "Could not open the sign-in: "+err.Error())
+				m.refresh()
+				return
+			}
+			t.mu.Lock()
+			t.pty = pty
+			t.status, t.detail = termRunning, "Sign-in "+session.ID
+			t.mu.Unlock()
+			m.refresh()
+		}
+	})
+}
+
 // displayRoot shortens a root for the status line.
 func displayRoot(root string) string {
 	if root == "" {
@@ -212,10 +267,15 @@ func (t *terminalSession) close() {
 	}
 }
 
-// closeTerminal detaches the deck's terminal, if one was opened.
+// closeTerminal detaches the deck's terminal, if one was opened, and the
+// sign-in terminal of an account, if one was open.
 func (m *Model) closeTerminal() {
 	if m.term != nil {
 		m.term.close()
+	}
+	if m.signIn != nil {
+		m.signIn.term.close()
+		m.signIn = nil
 	}
 }
 
@@ -492,10 +552,30 @@ func (t *terminalSession) scrollBy(lines int) {
 }
 
 // terminalPane draws the native terminal: a status bar over a focusable
-// canvas that takes typed and composed text.
+// canvas that takes typed and composed text. While the sign-in of an added
+// account runs, the panel shows that sign-in; the terminal the person uses
+// stays open and the panel shows it again once the sign-in ends.
 func (m *Model) terminalPane() {
+	if signIn := m.signIn; signIn != nil {
+		m.signInPane(signIn)
+		return
+	}
 	term := m.Terminal()
 	term.start()
+	m.terminalStatusRow(term, func() {
+		m.textButton("Restart", func() bool { return false }, func() {
+			term.close()
+			term.setStatus(termIdle, "")
+			term.start()
+			m.refresh()
+		}).Label("Restart terminal")
+	})
+	m.terminalCanvas(term)
+}
+
+// terminalStatusRow draws the status line of a terminal: what it runs, how
+// large it is, and the action beside them.
+func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Text(func() string {
 			m.rev.Get()
@@ -516,13 +596,42 @@ func (m *Model) terminalPane() {
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
 		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
-		m.textButton("Restart", func() bool { return false }, func() {
-			term.close()
-			term.setStatus(termIdle, "")
-			term.start()
-			m.refresh()
-		}).Label("Restart terminal")
+		trailing()
 	})
+}
+
+// signInPane draws the sign-in terminal of one added account: the agent and
+// the account it is for, what the person does in it, and a way to close it.
+// The terminal the person uses is untouched and comes back once the sign-in
+// ends.
+func (m *Model) signInPane(signIn *signInSession) {
+	term := signIn.term
+	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Text(func() string {
+			m.rev.Get()
+			term.statusRev.Get()
+			label := signIn.title()
+			if status, detail := term.Status(); status == termFailed && detail != "" {
+				return label + "  " + detail
+			}
+			return label
+		}).Label("Sign-in terminal status").Style(m.metaText(), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		m.textButton("Close sign-in", func() bool { return false }, func() {
+			m.closeSignIn()
+		}).Label("Close the sign-in terminal")
+	})
+	if signIn.hint != "" {
+		ui.Text(signIn.hint).Label("Sign-in instructions").Style(
+			m.metaText(), s.SingleLine(false), s.NoShrink(true), s.Padding(6, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+			s.TextColor(m.tok("textSecondary")),
+		)
+	}
+	m.terminalCanvas(term)
+}
+
+// terminalCanvas is the focusable screen of one terminal: it draws the cells
+// and takes typed and composed text.
+func (m *Model) terminalCanvas(term *terminalSession) {
 	el := ui.Box().Label("Terminal screen").Focusable().Role(ui.RoleTextField).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Cursor(s.CursorText), s.Background(m.tok("bgSurface")),
 	)

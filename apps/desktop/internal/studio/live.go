@@ -266,6 +266,7 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	}
 	m.applyProjectData()
 	m.applyAgents(snap)
+	m.applyAccounts(snap)
 	if err := m.shell.SyncNotifications(daemonlink.Notifications(snap.Notifications), validBadge(snap.Badge, m.now())); err != nil {
 		return err
 	}

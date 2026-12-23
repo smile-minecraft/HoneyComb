@@ -580,6 +580,8 @@ func (m *Model) settingsAgentsPage() {
 	m.settingsCard("Agent inventory", func() {
 		ui.Dynamic(func() { m.agentRows() })
 	})
+	m.settingsHeading("Accounts")
+	ui.Dynamic(func() { m.accountsSection() })
 	m.settingsHeading("ACP registry")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.registry.query).Placeholder("Search the ACP registry").
