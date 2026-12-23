@@ -91,6 +91,28 @@ func runCommand(ctx context.Context, dir, name, stdin string, args ...string) ([
 	return out, nil
 }
 
+// CommandError is a git or gh command that failed. It keeps the command apart
+// from what it said, so a panel can show one without the other.
+type CommandError struct {
+	// Line is the command with its arguments.
+	Line string
+	// Err is how it ended.
+	Err error
+	// Detail is what it printed about it, "" when it said nothing.
+	Detail string
+}
+
+// Error names the command, how it ended and what it printed.
+func (e *CommandError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("%s: %v: %s", e.Line, e.Err, e.Detail)
+	}
+	return fmt.Sprintf("%s: %v", e.Line, e.Err)
+}
+
+// Unwrap returns how the command ended.
+func (e *CommandError) Unwrap() error { return e.Err }
+
 // commandFailure names the command that failed, what it printed, and whether it
 // ran out of time or was stopped: "signal: killed" alone says neither.
 func commandFailure(ctx context.Context, name string, args []string, err error, stderr string) error {
@@ -101,8 +123,5 @@ func commandFailure(ctx context.Context, name string, args []string, err error, 
 	case errors.Is(ctx.Err(), context.Canceled):
 		return fmt.Errorf("%w: %s was stopped with the project it belongs to", ErrCancelled, line)
 	}
-	if detail := strings.TrimSpace(stderr); detail != "" {
-		return fmt.Errorf("%s: %v: %s", line, err, redactSecrets(detail))
-	}
-	return fmt.Errorf("%s: %v", line, err)
+	return &CommandError{Line: line, Err: err, Detail: redactSecrets(strings.TrimSpace(stderr))}
 }

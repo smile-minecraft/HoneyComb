@@ -115,13 +115,13 @@ func (m *Model) dispatchSetting() {
 		if state.enabled {
 			label = "On"
 		}
-		m.textButton(label, func() bool { return state.enabled }, func() { m.setDispatchSwitch(!state.enabled) }).
-			Label("Let agents hand work to other agents").Checked(func() bool { return state.enabled }).
-			Disabled(state.saving)
+		on := func() bool { return state.enabled }
+		asSwitch(m.textButton(label, on, func() { m.setDispatchSwitch(!state.enabled) }), on).
+			Label("Let agents hand work to other agents").Disabled(state.saving)
 	})
 	switch {
 	case state.err != "":
-		ui.Text(state.err).Label("Handing work setting error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		ui.Text(state.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		if !state.known {
 			ui.Row().Children(func() {
 				m.textButton("Try again", func() bool { return false }, m.readDispatchSwitch).Label("Read the handing work setting again")

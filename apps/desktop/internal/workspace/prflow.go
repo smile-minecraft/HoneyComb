@@ -101,19 +101,19 @@ func ClassifyPRError(err error) error {
 	text := strings.ToLower(err.Error())
 	switch {
 	case containsAny(text, "executable file not found", "command not found"):
-		return fmt.Errorf("%w: %v", ErrGHUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrGHUnavailable, err)
 	case containsAny(text, "not logged into any github hosts", "gh auth login", "no oauth token", "not authenticated", "authentication token"):
-		return fmt.Errorf("%w: %v", ErrGHNotLoggedIn, err)
+		return fmt.Errorf("%w: %w", ErrGHNotLoggedIn, err)
 	case containsAny(text, "not a git repository"):
-		return fmt.Errorf("%w: %v", ErrNotGitRepository, err)
+		return fmt.Errorf("%w: %w", ErrNotGitRepository, err)
 	case containsAny(text, "no git remotes found", "none of the git remotes configured", "no remotes found"):
-		return fmt.Errorf("%w: %v", ErrNoGitHubRemote, err)
+		return fmt.Errorf("%w: %w", ErrNoGitHubRemote, err)
 	case containsAny(text, "can not approve your own", "cannot approve your own", "can not request changes on your own"):
-		return fmt.Errorf("%w: %v", ErrOwnPullRequest, err)
+		return fmt.Errorf("%w: %w", ErrOwnPullRequest, err)
 	case containsAny(text, "ran out of time", "signal: killed", "dial tcp", "no such host", "i/o timeout", "timeout", "network is unreachable",
 		"connection refused", "connection reset", "tls handshake", "temporary failure in name resolution",
 		"context deadline exceeded", "unexpected eof"):
-		return fmt.Errorf("%w: %v", ErrNetwork, err)
+		return fmt.Errorf("%w: %w", ErrNetwork, err)
 	}
 	return err
 }

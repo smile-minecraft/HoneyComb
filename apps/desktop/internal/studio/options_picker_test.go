@@ -882,6 +882,66 @@ func TestNarrowWindowCutsTheModelName(t *testing.T) {
 	}
 }
 
+// TestTheComposerKeepsItsMenusReadableBesideTheDeck opens the window at the
+// width of a small laptop with the deck open, where the composer is too narrow
+// for all its menus on one line: each still names its value, and every control stays inside
+// the composer.
+func TestTheComposerKeepsItsMenusReadableBesideTheDeck(t *testing.T) {
+	stub := &optionStub{agents: claudeAgent(), offers: func(daemonlink.AgentOptionsParams) []daemonlink.AgentOption {
+		return []daemonlink.AgentOption{
+			{
+				ID: "model", Name: "Model", Category: daemonlink.AgentOptionModel, Current: "sonnet",
+				Choices: []daemonlink.AgentOptionChoice{{Value: "sonnet", Name: "Claude Sonnet 4.5"}},
+			},
+			{
+				ID: "effort", Name: "Effort", Category: daemonlink.AgentOptionThoughtLevel, Current: "default",
+				Choices: []daemonlink.AgentOptionChoice{{Value: "default", Name: "Default"}},
+			},
+		}
+	}}
+	_, tt, _, _ := openOptionWindow(t, stub)
+	waitUntil(t, tt, 5*time.Second, func() bool { return tt.HasText("Effort: Default") }, "the menus show")
+	tt.Resize(1280, 853)
+	tt.Frame()
+
+	composer, ok := tt.Find("Conversation composer")
+	if !ok {
+		t.Fatalf("the composer is gone: %q", tt.Texts())
+	}
+	edge := composer.X + composer.W - conversationComposerInset
+	for _, name := range []string{"Agent: Claude Code", "Model: Claude Sonnet 4.5", "Effort: Default", "Own working copy", "Attach images", "Send message"} {
+		control, found := tt.Find(name)
+		if !found {
+			t.Errorf("%q is gone: %q", name, tt.Texts())
+			continue
+		}
+		if control.X+control.W > edge {
+			t.Errorf("%q ends at %v, past the composer at %v", name, control.X+control.W, edge)
+		}
+	}
+	// The lines grow upwards: the buttons stay at the bottom.
+	agent, _ := tt.Find("Agent: Claude Code")
+	send, _ := tt.Find("Send message")
+	if agent.Y > send.Y {
+		t.Errorf("the menus start at %v, below the buttons at %v", agent.Y, send.Y)
+	}
+	for button, value := range map[string]string{"Model: Claude Sonnet 4.5": "Claude Sonnet 4.5", "Effort: Default": "Default"} {
+		menu, _ := tt.Find(button)
+		title, _ := tt.Find(value)
+		if title.W < 30 || menu.W < title.W {
+			t.Errorf("%q shows %v of its value in %v, want it readable", button, title.W, menu.W)
+		}
+	}
+
+	tt.Resize(DefaultWindowWidth, DefaultWindowHeight)
+	tt.Frame()
+	agent, _ = tt.Find("Agent: Claude Code")
+	send, _ = tt.Find("Send message")
+	if off := (agent.Y + agent.H/2) - (send.Y + send.H/2); off < -1 || off > 1 {
+		t.Errorf("the menus stand %v off the middle of the buttons", off)
+	}
+}
+
 // runningOptionWindow opens a window whose conversation already runs, so that
 // the menus are about a session and not about one still to be made.
 func runningOptionWindow(t *testing.T, stub *optionStub) (*Model, *ui.Tester, optionStubSession) {

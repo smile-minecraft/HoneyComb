@@ -13,19 +13,10 @@ import (
 )
 
 // appearance reads the live appearance settings and tracks the shell revision,
-// so every style that depends on the interface zoom or the three font roles
-// repaints as soon as the settings window changes them.
+// so every style that depends on the three font roles repaints as soon as the settings window changes them.
 func (m *Model) appearance() app.AppearanceUpdate {
 	m.rev.Get()
 	return m.shell.Appearance()
-}
-
-// zoomOf reports a usable interface zoom factor.
-func zoomOf(scale float64) float32 {
-	if scale <= 0 {
-		return float32(app.DefaultUIScale)
-	}
-	return float32(scale)
 }
 
 // fontSizeOf scales a configured font size from its shipped default, so an
@@ -37,30 +28,25 @@ func fontSizeOf(size, fallback int) float32 {
 	return float32(size) / float32(fallback)
 }
 
-// scaled multiplies a length in DIPs by the interface zoom.
-func (m *Model) scaled(px float32) float32 {
-	return px * zoomOf(m.appearance().UIScale)
-}
-
 // uiFontSize is the size an interface element of px base size renders at: the
-// configured interface font size scaled from the shipped default, then zoomed.
+// configured interface font size scaled from the shipped default.
 func (m *Model) uiFontSize(px float32) float32 {
 	a := m.appearance()
-	return px * fontSizeOf(a.UIFontSize, app.DefaultUIFontSize) * zoomOf(a.UIScale)
+	return px * fontSizeOf(a.UIFontSize, app.DefaultUIFontSize)
 }
 
 // codeFontSize is the size code text of px base size renders at, following the
-// code font size and the interface zoom.
+// code font size.
 func (m *Model) codeFontSize(px float32) float32 {
 	a := m.appearance()
-	return px * fontSizeOf(a.CodeFontSize, app.DefaultCodeFontSize) * zoomOf(a.UIScale)
+	return px * fontSizeOf(a.CodeFontSize, app.DefaultCodeFontSize)
 }
 
 // terminalFontSize is the size terminal text of px base size renders at,
-// following the terminal font size and the interface zoom.
+// following the terminal font size.
 func (m *Model) terminalFontSize(px float32) float32 {
 	a := m.appearance()
-	return px * fontSizeOf(a.TerminalFontSize, app.DefaultTerminalFontSize) * zoomOf(a.UIScale)
+	return px * fontSizeOf(a.TerminalFontSize, app.DefaultTerminalFontSize)
 }
 
 // uiFontFamily reports the configured interface font family.
@@ -128,7 +114,7 @@ func (m *Model) terminalFontFamily() string {
 }
 
 // uiText styles interface copy at px base size with the configured interface
-// font family, following the interface font size and the interface zoom.
+// font family, following the interface font size.
 func (m *Model) uiText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(func() string { return m.uiFontFamily() }),
@@ -138,7 +124,7 @@ func (m *Model) uiText(px float32, extra ...s.Attr) s.Attr {
 }
 
 // codeText styles code copy at px base size with the configured editor font
-// family, following the code font size and the interface zoom.
+// family, following the code font size.
 func (m *Model) codeText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(func() string { return m.codeFontFamily() }),
@@ -192,8 +178,7 @@ func (m *Model) terminalConstText(px float32, extra ...s.Attr) s.Attr {
 }
 
 // terminalText styles a terminal cell at px base size with the configured
-// terminal font family, following the terminal font size and the interface
-// zoom.
+// terminal font family, following the terminal font size.
 func (m *Model) terminalText(px float32, extra ...s.Attr) s.Attr {
 	attrs := []s.Attr{
 		s.Font(func() string { return m.terminalFontFamily() }),
@@ -204,7 +189,7 @@ func (m *Model) terminalText(px float32, extra ...s.Attr) s.Attr {
 }
 
 // terminalMeasureKey names the terminal font a measured cell size belongs to,
-// so a change in family, size or zoom measures the cells again.
+// so a change in family or size measures the cells again.
 func (m *Model) terminalMeasureKey() string {
 	return m.terminalFontFamily() + "|" + fmt.Sprintf("%.2f", m.terminalFontSize(terminalFontSize))
 }
@@ -221,5 +206,5 @@ func (m *Model) editorFont() editor.Font {
 	if size <= 0 {
 		size = app.DefaultCodeFontSize
 	}
-	return editor.Font{Family: m.codeFontFamily(), Size: size * zoomOf(a.UIScale)}
+	return editor.Font{Family: m.codeFontFamily(), Size: size}
 }

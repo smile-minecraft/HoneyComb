@@ -157,7 +157,7 @@ func (m *Model) settingsAppearancePage() {
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButton("Zoom out", func() bool { return false }, func() { m.adjustZoom(-1) }).Label("Zoom out")
-			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.appearance().UIScale*100+0.5)) }).Style(
+			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
 				s.TextColor(m.tok("textPrimary")),
 			)
@@ -169,7 +169,10 @@ func (m *Model) settingsAppearancePage() {
 				})
 			}).Label("Reset the interface zoom")
 		})
-		m.settingsHint("Cmd +, Cmd -, Cmd 0 zoom the whole window: interface copy, code and terminal text together.")
+		m.settingsHint("Cmd +, Cmd -, Cmd 0 zoom the whole window: panes, buttons, icons and text together.")
+		ui.Show(func() bool { return m.read().ZoomHeld() }, func() {
+			m.settingsHint("This window has no room for more. Make it larger to zoom further.")
+		})
 	})
 	m.settingsHeading("Colour theme")
 	ui.Dynamic(func() {
@@ -188,12 +191,13 @@ func (m *Model) settingsAppearancePage() {
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text("Keep the amber accent on every theme").Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
-			m.textButton("Accent lock", func() bool { return m.read().Settings().PreserveHoneyAccent() }, func() {
+			on := func() bool { return m.read().Settings().PreserveHoneyAccent() }
+			asSwitch(m.textButton("Accent lock", on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
 					return err
 				})
-			}).Label("Toggle accent lock")
+			}), on)
 		})
 	})
 }
@@ -694,12 +698,13 @@ func (m *Model) settingsBackgroundPage() {
 				ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("With this on, closing the window hides it to the menu bar instead of quitting.")
 			})
-			m.textButton("Background run", func() bool { return m.read().Settings().BackgroundRun() }, func() {
+			on := func() bool { return m.read().Settings().BackgroundRun() }
+			asSwitch(m.textButton("Background run", on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
 					return err
 				})
-			}).Label("Toggle background running")
+			}), on).Label("Toggle background running")
 		})
 	})
 	m.updatesSection()

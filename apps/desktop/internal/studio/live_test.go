@@ -307,11 +307,13 @@ func TestRealWorkspaceDeckFilesDiffPreviewPRAndTerminal(t *testing.T) {
 
 	// 2. Markdown & HTML preview (plus loopback HTTP preview)
 	click(t, tt, "Browser")
+	click(t, tt, "Project documents")
 	click(t, tt, "Preview README.md")
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return tt.HasText("Live Studio") && tt.HasText("MARKDOWN")
 	}, "Markdown file preview renders")
 
+	click(t, tt, "Project documents")
 	click(t, tt, "Preview docs/guide.html")
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return tt.HasText("Studio Guide") && tt.HasText("Pure Go HTML preview.") && tt.HasText("HTML")

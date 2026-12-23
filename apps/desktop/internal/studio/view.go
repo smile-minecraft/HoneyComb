@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"math"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -10,8 +11,8 @@ import (
 )
 
 // fillBox stretches an element across its parent. Text styles are built per
-// model in typography.go, so they follow the interface zoom and the three font
-// roles the appearance settings hold.
+// model in typography.go, so they follow the three font roles the appearance
+// settings hold.
 var fillBox = s.Of(s.Width(s.Fill), s.Height(s.Fill))
 
 // View is the Studio window content. The title bar and the rail are the frame of
@@ -42,12 +43,27 @@ func (m *Model) View() {
 			m.onAppearance(p.Dark)
 		}
 	})
+	ui.Watch(func() float32 {
+		m.rev.Get()
+		return float32(m.shell.Zoom())
+	}, func(zoom, _ float32) { c.SetZoom(zoom) })
 	size := c.Size()
+	var window ui.Size
 	ui.Watch(size.Get, func(sz, _ ui.Size) {
 		if sz.Width <= 0 || sz.Height <= 0 {
 			return
 		}
-		m.act(func() error { return m.shell.ResizeWindow(float64(sz.Width), float64(sz.Height)) })
+		// The content measures itself zoomed; the shell keeps the size of the
+		// window. A new zoom changes the first alone, and what is worked back
+		// from it is the same window give or take a rounding: taking that for a
+		// new size would set another zoom, which would come back here for good.
+		zoom := c.Zoom()
+		now := ui.Size{Width: sz.Width * zoom, Height: sz.Height * zoom}
+		if sameLength(now.Width, window.Width) && sameLength(now.Height, window.Height) {
+			return
+		}
+		window = now
+		m.act(func() error { return m.shell.ResizeWindow(float64(now.Width), float64(now.Height)) })
 	})
 	m.shortcuts()
 	ui.Box().Style(fillBox, s.Background(m.tok("bgRail")), s.TextColor(m.tok("textPrimary"))).Children(func() {
@@ -73,6 +89,10 @@ func (m *Model) View() {
 	})
 	m.paletteView()
 }
+
+// sameLength reports whether two sides of the window differ by a rounding
+// alone. A dense screen has half lengths, so a real change is at least that.
+func sameLength(a, b float32) bool { return math.Abs(float64(a-b)) < 0.25 }
 
 // shortcuts routes the window chords through the shell's keyboard matrix.
 func (m *Model) shortcuts() {
@@ -117,6 +137,19 @@ func asButton(el ui.Element) ui.Element { return el.Focusable().Role(ui.RoleButt
 // asChoice makes an element one choice of several, of which one is taken.
 func asChoice(el ui.Element, taken bool) ui.Element {
 	return el.Focusable().Role(ui.RoleRadio).Checked(taken)
+}
+
+// asSwitch makes a button one that turns something on and off. Assistive
+// technology reads its name, that it is a switch, and which way it is set; the
+// name says what it switches and never which way.
+func asSwitch(el ui.Element, on func() bool) ui.Element {
+	return el.Role(ui.RoleSwitch).Checked(on)
+}
+
+// captioned groups what build draws under a name for assistive technology. A
+// text says itself: a label of its own would be read in its place.
+func captioned(label string, build func()) ui.Element {
+	return ui.Column().Label(label).Children(build)
 }
 
 // insetRing draws the focus ring inside of an element that reaches to the edges
@@ -275,7 +308,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 // textButton draws a small button with a word on it.
 func (m *Model) textButton(label string, active func() bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active() {
 				return m.pal.Get().Active
@@ -292,7 +325,7 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 	).OnClick(onClick)
 	m.hoverFill(el, cornerControl)
 	el.Children(func() {
-		ui.Text(label).Style(s.FontSize(12), s.NoWrap(true), s.TextColor(func() s.Color {
+		ui.Text(label).Style(s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(func() s.Color {
 			if active() {
 				return m.pal.Get().Text
 			}

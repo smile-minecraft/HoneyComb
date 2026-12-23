@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"path"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -13,18 +14,26 @@ import (
 // markdownView renders a Markdown document natively using MyGo elements and the
 // active Studio theme palette. Used by the Browser preview pane for both
 // Markdown files and HTML pages converted to Markdown.
-func (m *Model) markdownView(source string) {
-	m.markdownColumn(source, 10)
+//
+// images gives the pictures of the document by the address the document names
+// them with.
+func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
+	m.markdownBlocks(source, 10, images)
 }
 
 // markdownColumn renders a Markdown document natively at the given block gap.
 // It is the single entry the GenUI markdown primitive and the browser preview
-// share, so both draw the same blocks with the same typography.
+// share, so both draw the same blocks with the same typography. Its pictures are
+// named and not shown: where they come from is nobody's project.
 func (m *Model) markdownColumn(source string, gap float32) {
+	m.markdownBlocks(source, gap, nil)
+}
+
+func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap) {
 	blocks := parseMarkdownBlocks(source)
 	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
 		for _, block := range blocks {
-			m.renderMarkdownBlock(block)
+			m.renderMarkdownBlock(block, images)
 		}
 	})
 }
@@ -237,7 +246,7 @@ func splitTableRow(trimmed string) []string {
 	return out
 }
 
-func (m *Model) renderMarkdownBlock(b mdBlock) {
+func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap) {
 	switch b.kind {
 	case mdHeading:
 		size := float32(13)
@@ -251,7 +260,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 		case 4:
 			size = 14
 		}
-		ui.Text(b.text).Style(
+		ui.Text(nameImages(b.text)).Style(
 			s.FontSize(size), s.FontWeight(s.Bold), s.SingleLine(false),
 			s.TextColor(m.tok("textPrimary")), s.Padding(4, 0, 2, 0),
 		)
@@ -262,7 +271,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 			s.Width(s.Fill), s.Padding(2, 12),
 			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
-			m.richMarkdownText(b.text, "textSecondary")
+			m.markdownProse(b.text, "textSecondary", images)
 		})
 	case mdCode:
 		lineCount := strings.Count(b.text, "\n") + 1
@@ -293,7 +302,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 				ui.Text(marker).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				m.richMarkdownText(b.text, "textSecondary")
+				m.markdownProse(b.text, "textSecondary", images)
 			})
 		})
 	case mdTable:
@@ -306,7 +315,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock) {
 			}
 		})
 	default:
-		m.richMarkdownText(b.text, "textSecondary")
+		m.markdownProse(b.text, "textSecondary", images)
 	}
 }
 
@@ -324,7 +333,7 @@ func (m *Model) renderMarkdownTableRow(cells []string, header bool) {
 		s.Background(m.tok(bg)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		for _, cell := range cells {
-			ui.Text(cell).Style(s.FontSize(12), s.FontWeight(weight), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok(fg)))
+			ui.Text(nameImages(cell)).Style(s.FontSize(12), s.FontWeight(weight), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok(fg)))
 		}
 	})
 }
@@ -337,6 +346,9 @@ const (
 	mdSpanItalic
 	mdSpanCode
 	mdSpanLink
+	// mdSpanImage is a picture: its text says what it shows, and its url is
+	// where it is, or "" when the document names it some other way.
+	mdSpanImage
 )
 
 type mdSpan struct {
@@ -345,8 +357,96 @@ type mdSpan struct {
 	url  string
 }
 
-func (m *Model) richMarkdownText(text, defaultColor string) {
+// markdownProse draws the words of one block and the pictures between them. A
+// picture that is at hand stands on a line of its own, as wide as it is and no
+// wider than the text; any other is named in its place.
+func (m *Model) markdownProse(text, defaultColor string, images map[string]*ui.Bitmap) {
 	spans := parseMarkdownInline(text)
+	at := func(sp mdSpan) *ui.Bitmap {
+		if sp.kind != mdSpanImage {
+			return nil
+		}
+		return images[sp.url]
+	}
+	pictures := false
+	for _, sp := range spans {
+		pictures = pictures || at(sp) != nil
+	}
+	if !pictures {
+		m.richMarkdownText(spans, defaultColor)
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+		var words []mdSpan
+		flush := func() {
+			if hasWords(words) {
+				m.richMarkdownText(words, defaultColor)
+			}
+			words = nil
+		}
+		for _, sp := range spans {
+			bitmap := at(sp)
+			if bitmap == nil {
+				words = append(words, sp)
+				continue
+			}
+			flush()
+			width, height := bitmap.Size()
+			ui.Image(bitmap).Label(imageCaption(sp)).Style(
+				s.Width(float32(width)), s.MaxWidth(s.Percent(100)), s.Height(s.Auto), s.AspectRatio(float32(width)/float32(height)),
+				s.Radius(cornerControl),
+			)
+		}
+		flush()
+	})
+}
+
+// hasWords reports whether spans hold more than blank space.
+func hasWords(spans []mdSpan) bool {
+	for _, sp := range spans {
+		if sp.kind == mdSpanImage || strings.TrimSpace(sp.text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// imageCaption is what a picture shows in a few words: what the document says
+// of it, or else the name of its file.
+func imageCaption(sp mdSpan) string {
+	if text := strings.TrimSpace(sp.text); text != "" {
+		return text
+	}
+	address, _, _ := strings.Cut(sp.url, "?")
+	if name := path.Base(address); name != "." && name != "/" && !strings.HasPrefix(address, "data:") {
+		return name
+	}
+	return "no description"
+}
+
+// imageStandIn is what stands where a picture is not shown.
+func imageStandIn(sp mdSpan) string { return "Image: " + imageCaption(sp) }
+
+// nameImages puts the name of every picture of a line in its place, for a line
+// that is drawn as plain text.
+func nameImages(text string) string {
+	if !strings.Contains(text, "![") {
+		return text
+	}
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if sp, end, ok := parseMarkdownImage(text, i); ok {
+			out.WriteString(imageStandIn(sp))
+			i = end
+			continue
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
+}
+
+func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) {
 	ui.RichText(func() {
 		for _, sp := range spans {
 			switch sp.kind {
@@ -365,11 +465,94 @@ func (m *Model) richMarkdownText(text, defaultColor string) {
 				} else {
 					ui.Text(sp.text).Style(s.TextColor(m.tok("accentHoney")))
 				}
+			case mdSpanImage:
+				ui.Text(imageStandIn(sp)).Style(
+					s.FontSize(12), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("textMuted")),
+				)
 			default:
 				ui.Text(sp.text).Style(s.TextColor(m.tok(defaultColor)))
 			}
 		}
 	}).Style(s.FontSize(13), s.TextColor(m.tok(defaultColor)))
+}
+
+// parseMarkdownImage reads the picture that starts at text[i], as
+// ![what it shows](where "title"), ![what it shows][name], or either of them as
+// the words of a link. It answers where the picture ends.
+func parseMarkdownImage(text string, i int) (mdSpan, int, bool) {
+	rest := text[i:]
+	if strings.HasPrefix(rest, "[![") {
+		sp, end, ok := parseMarkdownImage(text, i+1)
+		if !ok || !strings.HasPrefix(text[end:], "](") {
+			return mdSpan{}, 0, false
+		}
+		link := strings.IndexByte(text[end:], ')')
+		if link < 0 {
+			return mdSpan{}, 0, false
+		}
+		return sp, end + link + 1, true
+	}
+	if !strings.HasPrefix(rest, "![") {
+		return mdSpan{}, 0, false
+	}
+	alt := strings.IndexByte(rest, ']')
+	if alt < 0 || alt+1 >= len(rest) {
+		return mdSpan{}, 0, false
+	}
+	sp := mdSpan{kind: mdSpanImage, text: rest[2:alt]}
+	var closing byte
+	switch rest[alt+1] {
+	case '(':
+		closing = ')'
+	case '[':
+		closing = ']'
+	default:
+		return mdSpan{}, 0, false
+	}
+	length := strings.IndexByte(rest[alt+2:], closing)
+	if length < 0 {
+		return mdSpan{}, 0, false
+	}
+	if closing == ')' {
+		sp.url = imageAddress(rest[alt+2 : alt+2+length])
+	}
+	return sp, i + alt + 2 + length + 1, true
+}
+
+// imageAddress is the address between the parentheses of a picture, without the
+// title that may follow it.
+func imageAddress(inside string) string {
+	inside = strings.TrimSpace(inside)
+	if strings.HasPrefix(inside, "<") {
+		if end := strings.IndexByte(inside, '>'); end > 0 {
+			return inside[1:end]
+		}
+	}
+	if fields := strings.Fields(inside); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+// markdownImages lists the addresses of the pictures a document shows, each
+// once, in the order they come.
+func markdownImages(source string) []string {
+	var addresses []string
+	seen := map[string]bool{}
+	for _, block := range parseMarkdownBlocks(source) {
+		switch block.kind {
+		case mdParagraph, mdListItem, mdQuote:
+		default:
+			continue
+		}
+		for _, sp := range parseMarkdownInline(block.text) {
+			if sp.kind == mdSpanImage && sp.url != "" && !seen[sp.url] {
+				seen[sp.url] = true
+				addresses = append(addresses, sp.url)
+			}
+		}
+	}
+	return addresses
 }
 
 func parseMarkdownInline(text string) []mdSpan {
@@ -386,6 +569,12 @@ func parseMarkdownInline(text string) []mdSpan {
 		if text[i] == '\\' && i+1 < len(text) {
 			plain.WriteByte(text[i+1])
 			i += 2
+			continue
+		}
+		if sp, end, ok := parseMarkdownImage(text, i); ok {
+			flushPlain()
+			spans = append(spans, sp)
+			i = end
 			continue
 		}
 		if text[i] == '`' {

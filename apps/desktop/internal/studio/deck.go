@@ -96,7 +96,7 @@ type deckKey struct {
 	gen    uint64
 	theme  string
 	// font is the editor font the code and diff views draw with, carried in
-	// the key so a zoom or font change remakes them instead of the pane
+	// the key so a font change remakes them instead of the pane
 	// reading the settings in its own body.
 	font editor.Font
 	// gone is why the folder the deck shows cannot be read any more. A pane

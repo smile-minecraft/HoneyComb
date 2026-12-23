@@ -12,15 +12,15 @@ HoneyComb is built for developers who use CLI coding agents such as Claude Code,
 
 ## Install
 
-Version `0.1.0` was published on 2026-12-19, and `0.2.0` is currently in preparation (not yet released). Check [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases) for available builds.
+The latest version is `0.2.0`, released on 2026-12-24. Get it from [GitHub Releases](https://github.com/smile-minecraft/HoneyComb/releases).
 
 ### macOS (Apple Silicon)
 
 1. Download the macOS disk image (`.dmg`) from Releases.
 2. Open the disk image and drag `HoneyComb Studio.app` to `Applications`.
-3. Starting with `0.2.0`, the app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
+3. The app bundles `honeycombd`, `hc`, `hivework`, and `workbee`, so you do not need to install separate backend binaries.
 
-The `0.1.0` disk image is not notarized by Apple. macOS blocks it the first time; allow it under System Settings, Privacy & Security, Open Anyway. This page describes `0.2.0`, so until that release, [build from source](#build-from-source-clis-and-architecture) to get everything below.
+The disk image is signed and notarized by Apple. If you use `0.1.0`, download `0.2.0` by hand once: `0.1.0` cannot update itself. Later versions install from within the app.
 
 ### Windows and Linux
 
@@ -81,9 +81,9 @@ Open and collapse workspace panels on the right side of the window:
 
 - Files: Project file tree with Git status markers and an inline preview pane.
 - Editor and Diff: Read-only code viewer and split or unified Git diff viewer with syntax highlighting for MyGo's built-in languages plus Blood (`.blood`) and 40 additional languages and config formats (including Elixir, Erlang, Haskell, OCaml, F#, Clojure, Julia, PowerShell, LaTeX, Solidity, Nim, Crystal, Odin, Gleam, Elm, D, Fortran, Pascal, Ada, Assembly, GLSL/HLSL/WGSL/Metal, Prisma, Starlark, Just, Nushell, CUE, VHDL, and Astro).
-- Browser: Open `http` and `https` web pages in an isolated system web view with back, forward, reload/stop, an address bar, `Open in system browser`, `Clear data`, and responsive width presets (`Mobile`, `Tablet`, `Desktop`), alongside local Markdown and HTML preview for project files. On machines or headless windows without a system web view (such as missing `WebView2` on Windows or `WebKitGTK` on Linux), the panel shows a notice with `Open in system browser` and keeps the project Markdown/HTML preview.
+- Browser: Open `http` and `https` web pages in an isolated system web view with back, forward, reload/stop, an address bar, `Open in system browser`, `Clear data`, and responsive width presets (`Mobile` at 390 px, `Tablet` at 768 px, and `Desktop` at the width of the panel; a page wider than the panel is scaled down to fit, and the scale shows beside the page title). The `Docs` menu opens local Markdown and HTML preview for project files, including PNG, JPEG, GIF, and WebP images that belong to the project; remote images are named and never fetched. On machines or headless windows without a system web view (such as missing `WebView2` on Windows or `WebKitGTK` on Linux), the panel shows a notice with `Open in system browser` and keeps the project Markdown/HTML preview.
 - Terminal: Native pseudo-terminal shell (`ConPTY` on Windows) running in your project folder via `honeycombd`, with `Restart`, xterm-compatible VT rendering, 256/truecolor output, wide CJK and emoji cell alignment, platform IME composition, scrollback (`Shift+PageUp` / `Shift+PageDown` or scroll), and automatic fallback to the system monospace font when a chosen font is unavailable. (Requires a live daemon; unavailable in `-demo` mode.)
-- Pull Request: Create, inspect, review, and merge GitHub pull requests using your local `git` and `gh` CLI (without shell interpolation): choose changed files, commit message, branch, base branch, title, description, and draft status to commit, push, and open a PR (resuming from the failed step on retry); read PR descriptions, checks, conversations, files, and diffs; submit `Comment`, `Approve`, or `Request changes`; and merge with a repository-allowed method (`Squash`, `Merge`, or `Rebase`) after confirming the reviewed head commit SHA.
+- Pull Request: Create, inspect, review, and merge GitHub pull requests using your local `git` and `gh` CLI (without shell interpolation): choose changed files, commit message, branch, base branch, title, description, and draft status to commit, push, and open a PR (resuming from the failed step on retry); read PR descriptions, checks, conversations, files, and diffs; submit `Comment`, `Approve`, or `Request changes`; and merge with a repository-allowed method (`Squash`, `Merge`, or `Rebase`) after confirming the merge method and the reviewed head commit SHA. The list and the open pull request refresh in the background when you return to the panel or the window and they are more than 30 seconds old.
 - Other surfaces: Linked items, device panel, side chat, and declarative panels from trusted workspace plugins (`plugin.toml`).
 
 ### HiveWork and WorkBee
@@ -105,7 +105,7 @@ Open and collapse workspace panels on the right side of the window:
 
 - Notifications and Dock badge: Studio sends system notifications and updates the Dock unread count when an agent finishes, fails, or stops to ask a question (unless you are already looking at that conversation). Clicking a notification jumps to the conversation and marks it read.
 - Keyboard and screen reader support: Controls across the window frame, sidebar, file tree, settings, notifications, and setup wizard carry accessibility labels, roles, and keyboard focus. Items inside the Hex Map and Task Board canvases are excluded; see [Known Limitations](#known-limitations).
-- Themes: Includes three built-in themes (`midnight-plum-dark`, `daylight-honeycomb`, `honeycomb-contrast`) and imports VS Code `*-color-theme.json` or `.jsonc` theme files with immediate hot-switching.
+- Themes: Includes four built-in themes (`midnight-plum-dark`, `daylight-honeycomb`, `honeycomb-contrast`, `paper-hive-light`) and imports VS Code `*-color-theme.json` or `.jsonc` theme files with immediate hot-switching.
 - Service lifecycle: Closing Studio stops the `honeycombd` process that Studio started (prompting first if an agent is mid-turn); if you started `honeycombd` yourself, Studio leaves it running. Studio also restarts its managed background service automatically if it stops unexpectedly.
 - Signed updates: Packaged macOS Studio builds check GitHub Releases for signed updates and verify the signature before installing. Automatic checks and installs can be turned off in Settings.
 
@@ -177,5 +177,5 @@ More documentation:
 
 - [CLI and Source Build Reference](./docs/cli.md): Full flags for all seven binaries, macOS `.dmg` packaging, verification scripts, and release automation.
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
-- [Changelog](./CHANGELOG.md): Release notes for `0.1.0` and upcoming `0.2.0` changes.
+- [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)

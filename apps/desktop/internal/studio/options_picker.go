@@ -741,7 +741,7 @@ func (m *Model) optionPickers() {
 		m.optionNote()
 	case menu.Loading:
 		ui.Text("Loading the options...").Label("Loading the options of the agent...").Style(
-			m.uiText(12, s.SingleLine(true)), s.Height(24), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
+			m.uiText(12, s.SingleLine(true)), s.Padding(4, 0), s.MinHeight(24), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
 		)
 	}
 }

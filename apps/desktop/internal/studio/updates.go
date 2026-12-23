@@ -48,12 +48,12 @@ func (m *Model) updatesSection() {
 					if on() {
 						text = "On"
 					}
-					m.textButton(text, on, func() {
+					asSwitch(m.textButton(text, on, func() {
 						m.act(func() error {
 							set(!on())
 							return nil
 						})
-					}).Label(label)
+					}), on).Label(label)
 				})
 			}
 			toggle("Look for updates every day", "The app asks GitHub for the newest version and sends nothing about you.",

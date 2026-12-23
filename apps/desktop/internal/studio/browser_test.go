@@ -99,6 +99,7 @@ type fakeBrowserView struct {
 	canForward bool
 	url        string
 	loading    bool
+	zoom       float64
 }
 
 func (v *fakeBrowserView) Native() ui.NativeWebView { return v.native }
@@ -115,11 +116,12 @@ func (v *fakeBrowserView) Forward() { v.forwards++; v.loading = false }
 func (v *fakeBrowserView) Reload()  { v.reloads++; v.loading = true }
 func (v *fakeBrowserView) Stop()    { v.stops++; v.loading = false }
 
-func (v *fakeBrowserView) CanGoBack() bool    { return v.canBack }
-func (v *fakeBrowserView) CanGoForward() bool { return v.canForward }
-func (v *fakeBrowserView) URL() string        { return v.url }
-func (v *fakeBrowserView) IsLoading() bool    { return v.loading }
-func (v *fakeBrowserView) Destroy()           { v.destroys++ }
+func (v *fakeBrowserView) CanGoBack() bool        { return v.canBack }
+func (v *fakeBrowserView) CanGoForward() bool     { return v.canForward }
+func (v *fakeBrowserView) URL() string            { return v.url }
+func (v *fakeBrowserView) IsLoading() bool        { return v.loading }
+func (v *fakeBrowserView) SetZoom(factor float64) { v.zoom = factor }
+func (v *fakeBrowserView) Destroy()               { v.destroys++ }
 
 // openBrowserPanel mounts the Studio window with a fake host and shows the
 // Browser surface.

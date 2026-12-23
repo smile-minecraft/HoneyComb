@@ -1023,7 +1023,9 @@ func (m *Model) accountsSection() {
 	}
 	m.settingsHint("An added account is a second sign-in for the same agent, in a settings folder of its own. HoneyComb keeps neither the sign-in nor any credential: the agent's own sign-in runs in a Studio terminal.")
 	if m.accounts.notice != "" {
-		notice := ui.Text(m.accounts.notice).Label("Accounts notice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		notice := captioned("Accounts notice", func() {
+			ui.Text(m.accounts.notice).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		})
 		if m.accounts.noticeReveal {
 			m.accounts.noticeReveal = false
 			notice.ScrollIntoView(ui.ScrollIntoViewOptions{})
@@ -1035,32 +1037,78 @@ func (m *Model) accountsSection() {
 	}
 	m.settingsCard("Agent accounts", func() {
 		ui.Column().Style(s.Gap(14)).Children(func() {
+			var single []daemonlink.AccountAgent
 			for _, entry := range m.accounts.list.Agents {
-				m.accountAgentBlock(entry)
+				if entry.Supported {
+					m.accountAgentBlock(entry)
+				} else {
+					single = append(single, entry)
+				}
 			}
+			m.singleAccountAgents(single)
 		})
 	})
 }
 
-// accountAgentBlock draws the accounts of one coding agent.
-func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
-	name := entry.DisplayName
-	if name == "" {
-		name = entry.ID
+// accountAgentName is what the window calls one agent of the account list.
+func accountAgentName(entry daemonlink.AccountAgent) string {
+	if entry.DisplayName != "" {
+		return entry.DisplayName
 	}
-	ui.Column().Label("Accounts of " + name).Style(s.Gap(6)).Children(func() {
-		ui.Text(name).Label("Agent name").Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		if !entry.Supported {
-			reason := strings.TrimSpace(entry.Reason)
-			if reason == "" {
-				reason = "This agent keeps one sign-in on this computer."
-			}
-			m.settingsHint(reason)
-			return
+	return entry.ID
+}
+
+// commonAccountRefusal is the part of a reason that every agent without a
+// documented setting shares. The paragraph about them says it once for all.
+const commonAccountRefusal = "no documented setting that keeps two of its sign-ins apart"
+
+// accountRefusalNotes puts the longer reasons the background service gives for
+// single agents in a sentence.
+var accountRefusalNotes = map[string]string{
+	"opencode": "OpenCode shares its sign-in folder with the programs it runs.",
+}
+
+// singleAccountText says once for all the agents that keep one sign-in which
+// ones they are, and why.
+func singleAccountText(agents []daemonlink.AccountAgent) string {
+	names := make([]string, 0, len(agents))
+	var notes []string
+	for _, entry := range agents {
+		names = append(names, accountAgentName(entry))
+		if note, ok := accountRefusalNotes[entry.ID]; ok {
+			notes = append(notes, note)
+		} else if reason := strings.TrimSpace(entry.Reason); reason != "" && !strings.Contains(reason, commonAccountRefusal) {
+			notes = append(notes, reason)
 		}
+	}
+	text := names[0] + " keeps the one sign-in this computer already has, because it has no documented way to keep two apart."
+	if last := len(names) - 1; last > 0 {
+		text = strings.Join(names[:last], ", ") + " and " + names[last] +
+			" keep the one sign-in this computer already has, because they have no documented way to keep two apart."
+	}
+	return strings.Join(append([]string{text}, notes...), " ")
+}
+
+// singleAccountAgents draws the agents that keep one sign-in, all in one
+// paragraph: there is nothing to do for any of them.
+func (m *Model) singleAccountAgents(agents []daemonlink.AccountAgent) {
+	if len(agents) == 0 {
+		return
+	}
+	captioned("Agents with one account", func() {
+		ui.Text("Agents with one account").Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		m.settingsHint(singleAccountText(agents))
+	}).Style(s.Gap(6))
+}
+
+// accountAgentBlock draws the accounts of one coding agent that keeps several.
+func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
+	name := accountAgentName(entry)
+	ui.Column().Label("Accounts of " + name).Style(s.Gap(6)).Children(func() {
+		ui.Text(name).Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
 		ui.Row().Label("Default account of "+name).Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(accountDefaultName(entry)).Label("Default account name").Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 				ui.Text("The default account: the sign-in this computer already has. It stays as it is.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			})
 		})
@@ -1086,7 +1134,7 @@ func (m *Model) accountRow(account daemonlink.Account) {
 					m.cancelRename(account.ID)
 				}).Label("Cancel renaming " + account.Name).Disabled(draft.busy)
 			} else {
-				ui.Text(account.Name).Label("Account name").Style(m.uiText(13, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				ui.Text(account.Name).Style(m.uiText(13, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 				m.textButton("Rename", func() bool { return false }, func() {
 					m.startRename(account.ID)
 				}).Label("Rename " + account.Name)
@@ -1099,14 +1147,14 @@ func (m *Model) accountRow(account daemonlink.Account) {
 			}
 		})
 		if draft := m.accounts.rename[account.ID]; draft != nil && draft.busy {
-			ui.Text("Renaming the account...").Label("Rename state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text("Renaming the account...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 		if draft := m.accounts.rename[account.ID]; draft != nil && draft.err != "" {
-			refused := ui.Text(draft.err).Label("Rename error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			refused := ui.Text(draft.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 			m.revealRefusal(draft, refused)
 		}
 		if draft := m.accounts.signIn[account.ID]; draft != nil && draft.err != "" {
-			ui.Text(draft.err).Label("Sign-in error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			ui.Text(draft.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 		}
 		m.accountRemoveView(account)
 	})
@@ -1121,22 +1169,22 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 		return
 	}
 	if draft.err != "" {
-		ui.Text(draft.err).Label("Remove error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		ui.Text(draft.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 	}
 	if !draft.checked {
 		if draft.busy {
-			ui.Text("Checking the account...").Label("Remove state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text("Checking the account...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 		return
 	}
 	ui.Column().Label("Remove the account "+account.Name).Style(
 		s.Padding(8, 10), s.Gap(6), s.Radius(cornerControl), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Background(m.tok("bgSurface")),
 	).Children(func() {
-		ui.Text("Remove the account "+fmt.Sprintf("%q", account.Name)+"?").Label("Remove question").Style(m.uiText(12, s.FontWeight(s.Semibold)), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+		ui.Text("Remove the account "+fmt.Sprintf("%q", account.Name)+"?").Style(m.uiText(12, s.FontWeight(s.Semibold)), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 		if len(draft.sessions) == 0 {
-			ui.Text("No conversation uses this account.").Label("Account sessions").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			ui.Text("No conversation uses this account.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 		} else {
-			ui.Text("Conversations that still use this account:").Label("Account sessions").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			ui.Text("Conversations that still use this account:").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			ui.Column().Label("Account sessions list").Style(s.Gap(2)).Children(func() {
 				for _, session := range draft.sessions {
 					title := strings.TrimSpace(session.Title)
@@ -1146,7 +1194,7 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Text(title).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 						if session.Running {
-							ui.Text("Running").Label("Running conversation").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
+							ui.Text("Running").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
 						}
 					})
 				}
@@ -1154,18 +1202,19 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 			ui.Text("A message in one of these conversations is refused once the account is gone: open a new conversation with another account to continue.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 		if draft.folder != "" {
-			ui.Text("Its settings folder is "+draft.folder).Label("Account settings folder").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			ui.Text("Its settings folder is "+draft.folder).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 		}
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Delete the folder too", func() bool { return draft.deleteFolder }, func() {
+			deletes := func() bool { return draft.deleteFolder }
+			asSwitch(m.textButton("Delete the folder too", deletes, func() {
 				m.toggleDeleteFolder(account.ID)
-			}).Label("Delete the settings folder of " + account.Name + " too")
+			}), deletes).Label("Delete the settings folder of " + account.Name + " too")
 			ui.Text(func() string {
 				if draft.deleteFolder {
 					return "The settings folder is deleted with the account."
 				}
 				return "The settings folder stays where it is."
-			}).Label("Folder choice").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			}).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButton("Remove account", func() bool { return false }, func() {
@@ -1176,7 +1225,7 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 			}).Label("Keep " + account.Name).Disabled(draft.busy)
 		})
 		if draft.busy {
-			ui.Text("Removing the account...").Label("Remove state").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text("Removing the account...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }
@@ -1197,7 +1246,9 @@ func (m *Model) addAccountRow(entry daemonlink.AccountAgent) {
 		}).Label("Add an account for " + name)
 	})
 	if draft.err != "" {
-		refused := ui.Text(draft.err).Label("Add account error").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		refused := captioned("Add account error", func() {
+			ui.Text(draft.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		})
 		m.revealRefusal(draft, refused)
 	}
 }
@@ -1227,9 +1278,9 @@ func (m *Model) accountPicker() {
 			}
 			switch {
 			case removed:
-				ui.Text("Account removed").Label("Account of this conversation").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
+				ui.Text("Account removed").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
 			case label != "":
-				ui.Text(label).Label("Account of this conversation").Style(m.metaText(), s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				ui.Text(label).Label("Account of this conversation: "+label).Style(m.metaText(), s.SingleLine(true), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			}
 		}
 		return
@@ -1258,7 +1309,7 @@ func (m *Model) accountPicker() {
 	})
 	m.hoverFill(button, cornerControl)
 	button.Children(func() {
-		ui.Text(label).Label("Account name of the new conversation").Style(m.uiText(12, s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(label).Style(m.uiText(12, s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
 		m.iconView("chevron-down", 12, "textMuted")
 	})
 	ui.Popover(button, open, func(panel ui.Element) {
@@ -1286,7 +1337,7 @@ func (m *Model) accountPicker() {
 // accountRemovedNoticeView says why a conversation whose account was removed
 // can not answer, and what to do about it.
 func (m *Model) accountRemovedNoticeView() {
-	ui.Text("The account this conversation runs in was removed, so the agent can no longer answer here. Start a new conversation and pick another account to continue.").Label("Account removed notice").Style(
+	ui.Text("The account this conversation runs in was removed, so the agent can no longer answer here. Start a new conversation and pick another account to continue.").Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
 	)
 }
@@ -1294,7 +1345,7 @@ func (m *Model) accountRemovedNoticeView() {
 // nextAccountRemovedNoticeView says why a new conversation can not be sent
 // while the account it is set to run in was removed, and what to do about it.
 func (m *Model) nextAccountRemovedNoticeView() {
-	ui.Text("Account removed. Pick another account.").Label("Next account removed notice").Style(
+	ui.Text("Account removed. Pick another account.").Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
 	)
 }

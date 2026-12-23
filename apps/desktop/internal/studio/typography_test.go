@@ -27,46 +27,137 @@ func differingPixels(a, b *image.RGBA) int {
 	return count
 }
 
-// TestZoomShortcutsScaleEveryTextRole drives the zoom shortcuts through the
-// window model: every text role follows the zoom factor, the window repaints,
-// and Cmd+0 puts the interface back to its shipped size.
-func TestZoomShortcutsScaleEveryTextRole(t *testing.T) {
+// TestZoomScalesTheWholeInterface drives the zoom shortcuts through the window:
+// the panes, the buttons and the icons grow with the text, the panes still fill
+// the window, and Cmd+0 puts it all back.
+func TestZoomScalesTheWholeInterface(t *testing.T) {
 	model, tt := newTestWindow(t)
-	if got := model.scaled(12); math.Abs(float64(got-12)) > 0.01 {
-		t.Fatalf("scaled(12) at the shipped zoom = %v, want 12", got)
+	tt.Frame()
+	names := []string{"Title bar", "Project rail", "Sidebar", "Settings", "Notifications"}
+	before := map[string]ui.Rect{}
+	for _, name := range names {
+		box, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("%q is not on the screen (texts %q)", name, tt.Texts())
+		}
+		before[name] = box
+	}
+	image := tt.Image()
+	for range 3 {
+		model.handleKey(app.KeyEvent{Key: "=", Modifiers: app.ModCmd})
 	}
 	tt.Frame()
-	before := tt.Image()
-	model.handleKey(app.KeyEvent{Key: "=", Modifiers: app.ModCmd})
 	tt.Frame()
-	zoom := model.Shell().UIScale()
-	if zoom <= app.DefaultUIScale {
-		t.Fatalf("zoom after Cmd+= = %v, want more than %v", zoom, app.DefaultUIScale)
+	zoom := float32(model.Shell().UIScale())
+	if math.Abs(float64(zoom-1.3)) > 0.001 {
+		t.Fatalf("zoom after three Cmd+= = %v, want 1.3", zoom)
 	}
-	want := func(px float32) float32 { return px * float32(zoom) }
-	for _, probe := range []struct {
-		role     string
-		got, exp float32
-	}{
-		{"interface length", model.scaled(12), want(12)},
-		{"ui text", model.uiFontSize(13), want(13)},
-		{"code text", model.codeFontSize(13), want(13)},
-		{"terminal text", model.terminalFontSize(13), want(13)},
-	} {
-		if math.Abs(float64(probe.got-probe.exp)) > 0.01 {
-			t.Errorf("%s = %v, want %v", probe.role, probe.got, probe.exp)
+	near := func(got, want float32) bool { return math.Abs(float64(got-want)) < 1 }
+	for _, name := range names {
+		was := before[name]
+		box, ok := tt.Find(name)
+		if !ok {
+			t.Errorf("%q is gone at %v", name, zoom)
+			continue
+		}
+		if !near(box.H, was.H*zoom) && name != "Project rail" && name != "Sidebar" {
+			t.Errorf("%q is %.1f high at %v, want %.1f", name, box.H, zoom, was.H*zoom)
+		}
+		if !near(box.W, was.W*zoom) && name != "Title bar" {
+			t.Errorf("%q is %.1f wide at %v, want %.1f", name, box.W, zoom, was.W*zoom)
 		}
 	}
-	if differingPixels(before, tt.Image()) == 0 {
+	if bar, _ := tt.Find("Title bar"); !near(bar.W, DefaultWindowWidth) {
+		t.Errorf("the title bar is %.1f wide, want the window's %d", bar.W, DefaultWindowWidth)
+	}
+	if rail, _ := tt.Find("Project rail"); !near(rail.Y+rail.H, before["Project rail"].Y+before["Project rail"].H) {
+		t.Errorf("the rail ends at %.1f, want it to end with the window", rail.Y+rail.H)
+	}
+	if differingPixels(image, tt.Image()) == 0 {
 		t.Error("the window did not repaint at the new zoom")
 	}
+	// The zoom is one of the window: text has no second one of its own.
+	if got := model.uiFontSize(13); math.Abs(float64(got-13)) > 0.01 {
+		t.Errorf("interface text is %v in the zoomed window, want 13", got)
+	}
+
 	model.handleKey(app.KeyEvent{Key: "-", Modifiers: app.ModCmd})
-	if lowered := model.Shell().UIScale(); lowered >= zoom {
+	if lowered := float32(model.Shell().UIScale()); lowered >= zoom {
 		t.Errorf("zoom after Cmd+- = %v, want less than %v", lowered, zoom)
 	}
 	model.handleKey(app.KeyEvent{Key: "0", Modifiers: app.ModCmd})
-	if reset := model.Shell().UIScale(); math.Abs(reset-app.DefaultUIScale) > 0.0001 {
-		t.Errorf("zoom after Cmd+0 = %v, want %v", reset, app.DefaultUIScale)
+	tt.Frame()
+	tt.Frame()
+	for _, name := range names {
+		if box, _ := tt.Find(name); !near(box.W, before[name].W) || !near(box.H, before[name].H) {
+			t.Errorf("%q is %v after Cmd+0, want %v", name, box, before[name])
+		}
+	}
+}
+
+// TestZoomStopsWhereTheWindowHasNoRoom keeps zooming a small window in: the
+// panes keep the room they need, the settings say why, and a larger window goes
+// on to the zoom that was asked for.
+func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
+	model, tt := newTestWindow(t)
+	if _, err := model.Shell().SetUIScale(app.MaxUIScale); err != nil {
+		t.Fatalf("SetUIScale: %v", err)
+	}
+	tt.Resize(1200, 860)
+	model.refresh()
+	press(t, tt, "Settings")
+	for range 3 {
+		tt.Frame()
+	}
+	if zoom := model.Shell().Zoom(); math.Abs(zoom-1.25) > 0.001 {
+		t.Errorf("zoom of a window of 1200 px = %v, want 1.25", zoom)
+	}
+	if layout := model.Shell().Layout(); math.Abs(layout.WindowWidth-app.LayoutMinWidth) > 1 {
+		t.Errorf("the panes share %.1f px, want the %d they need", layout.WindowWidth, app.LayoutMinWidth)
+	}
+	if !tt.HasText("125%") || !hasTextWith(tt, "This window has no room for more.") {
+		t.Errorf("the settings do not say the zoom is held (texts %q)", tt.Texts())
+	}
+	if _, ok := tt.Find("Close settings"); !ok {
+		t.Error("the settings can not be closed")
+	}
+	tt.Resize(1760, 1200)
+	for range 3 {
+		tt.Frame()
+	}
+	if zoom := model.Shell().Zoom(); math.Abs(zoom-app.MaxUIScale) > 0.001 {
+		t.Errorf("zoom of a large window = %v, want %v", zoom, app.MaxUIScale)
+	}
+	if hasTextWith(tt, "This window has no room for more.") {
+		t.Error("the settings still say the zoom is held")
+	}
+}
+
+// TestZoomSettlesInAWindowOfHalfSizes drags a window through the sizes a dense
+// screen has, which are not whole, while the zoom is held to the window. The
+// size and the zoom follow each other, and must not keep each other busy.
+func TestZoomSettlesInAWindowOfHalfSizes(t *testing.T) {
+	model, tt := newTestWindow(t)
+	for _, scale := range []float64{1.3, app.MaxUIScale} {
+		if _, err := model.Shell().SetUIScale(scale); err != nil {
+			t.Fatalf("SetUIScale: %v", err)
+		}
+		model.refresh()
+		for _, size := range []ui.Size{
+			{Width: 1061.5, Height: 731.5}, {Width: 1055.5, Height: 800}, {Width: 1056, Height: 703.5},
+			{Width: 1103.5, Height: 735.5}, {Width: 1279.5, Height: 853.5}, {Width: 960.5, Height: 640.5},
+			{Width: 1333.25, Height: 900.75}, {Width: 1700.5, Height: 1130.5},
+		} {
+			tt.Resize(size.Width, size.Height)
+			tt.Frame()
+			want := min(scale, float64(size.Width)/app.LayoutMinWidth, float64(size.Height)/app.LayoutMinHeight)
+			if got := model.Shell().Zoom(); math.Abs(got-want) > 0.003 {
+				t.Errorf("zoom %v of a window of %v = %v, want %v", scale, size, got, want)
+			}
+			if bar, _ := tt.Find("Title bar"); math.Abs(float64(bar.W-size.Width)) > 1 {
+				t.Errorf("the title bar is %v wide in a window of %v", bar.W, size)
+			}
+		}
 	}
 }
 

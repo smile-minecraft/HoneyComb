@@ -129,5 +129,8 @@ func (v *mygoView) URL() string { return v.view.Page().URL() }
 // IsLoading reports whether a page is on its way.
 func (v *mygoView) IsLoading() bool { return v.view.Page().IsLoading() }
 
+// SetZoom draws the page at factor times its size.
+func (v *mygoView) SetZoom(factor float64) { v.view.Page().SetZoomFactor(factor) }
+
 // Destroy closes the page and its view.
 func (v *mygoView) Destroy() { v.view.Destroy() }

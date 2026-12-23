@@ -554,7 +554,7 @@ func TestPullRequestPanelMergesOnlyAfterAConfirmation(t *testing.T) {
 	env := newPRPanelEnv()
 	model, tt := openPullRequestPanel(t, env)
 	click(t, tt, "Squash and merge")
-	prWaitTexts(t, tt, `Merge #7 "Add the panel" into main?`, "still 9f2c1ab")
+	prWaitTexts(t, tt, `Merge #7 "Add the panel" into main with squash and merge?`, "still 9f2c1ab")
 	if env.ranAny("gh pr merge") {
 		t.Fatalf("the merge ran before the user confirmed it: %q", env.lastIs("gh pr merge"))
 	}

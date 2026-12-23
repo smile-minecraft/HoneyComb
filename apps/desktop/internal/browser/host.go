@@ -45,6 +45,10 @@ type View interface {
 	CanGoForward() bool
 	URL() string
 	IsLoading() bool
+	// SetZoom draws the page at factor times its size, 1 being its own. The
+	// page lays out in the room it has divided by factor, so a page drawn
+	// smaller sees a wider window.
+	SetZoom(factor float64)
 	// Destroy closes the page and its view. The window closing does it too.
 	Destroy()
 }

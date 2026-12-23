@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,15 @@ import (
 // read, a review or a merge. The flow that creates a pull request runs several
 // commands in a row and carries a timeout of its own per command.
 const prTimeout = 2 * time.Minute
+
+const (
+	// prStale is how old what the panel shows may get before it is read again
+	// as the user comes back to it.
+	prStale = 30 * time.Second
+	// prSettle is how long newer facts wait after the user left the review
+	// field, so that the click which left it finds its button still there.
+	prSettle = 400 * time.Millisecond
+)
 
 // prView is the page the pull request panel shows.
 type prView int
@@ -83,6 +93,17 @@ type prFlowState struct {
 	diff      []workspace.PRFileDiff
 	diffPath  string
 	diffErr   error
+
+	// detailAt is when the panel last asked for the pull request it shows, so
+	// one that grew old is read again when the user comes back to it.
+	detailAt time.Time
+	// waiting puts newer facts on the page. It is held while they would get in
+	// the way of the user, who writes a review or decides on a merge.
+	waiting func()
+	// reviewArea is the field the review is written in, and reviewSize how
+	// large it is on the screen.
+	reviewArea ui.Element
+	reviewSize ui.Reader[ui.Size]
 
 	methods    workspace.PRMergeMethods
 	methodsErr error
@@ -181,6 +202,19 @@ func (s *prFlowState) root() string {
 	return ""
 }
 
+// atWork reports whether the user is in the middle of something the page must
+// not move under: writing a review, or deciding on a merge.
+func (s *prFlowState) atWork() bool {
+	return s.confirm || s.acting[s.number] || s.reviewArea.Valid() && s.reviewArea.Focused()
+}
+
+// remade reports whether the page was made anew and is not on the screen yet.
+// The review field only has the focus back once it is, so until then nobody can
+// tell whether the user writes in it.
+func (s *prFlowState) remade() bool {
+	return s.reviewArea.Valid() && s.reviewSize.Peek() == (ui.Size{})
+}
+
 // alive reports whether the folder of this panel is still kept.
 func (s *prFlowState) alive(m *Model) bool {
 	return s.owner == nil || m.workspaceAlive(s.owner)
@@ -248,6 +282,13 @@ func (m *Model) prSelectAll(state *prFlowState, chosen bool) {
 // pullRequestPane draws the pull request surface: the list, the form that
 // opens a pull request and the detail of one pull request.
 func (m *Model) pullRequestPane() {
+	// The pane is made as its tab opens, and stays while the deck is folded.
+	m.renewPullRequests()
+	ui.Watch(func() bool { return m.read().Deck().Collapsed() }, func(collapsed, _ bool) {
+		if !collapsed {
+			m.renewPullRequests()
+		}
+	})
 	ui.Dynamic(func() {
 		m.read()
 		if reason := m.worktreeMissingReason(); reason != "" {
@@ -300,6 +341,43 @@ func (m *Model) prHint(text string) {
 	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 }
 
+// prTextArea is a field of the panel for several lines of text, from least to
+// most of them. It has the frame, the inset and the focus of the one-line
+// fields beside it.
+func (m *Model) prTextArea(text *ui.Signal[string], least, most int, label, placeholder string) ui.Element {
+	return ui.TextArea(text).Lines(least, most).Label(label).Placeholder(placeholder).Style(
+		s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0),
+	)
+}
+
+// prProblem puts what stopped a git or gh command in the words of the person
+// who meets it: what is wrong and what to do about it. The command itself is
+// not one of them. A cause nobody foresaw keeps everything the command said.
+func prProblem(err error) string {
+	switch {
+	case errors.Is(err, workspace.ErrGHUnavailable):
+		return "The GitHub CLI (gh) is not installed. Get it from cli.github.com, sign in with \"gh auth login\", and try again."
+	case errors.Is(err, workspace.ErrGHNotLoggedIn):
+		return "The GitHub CLI is not signed in. Run \"gh auth login\" in the terminal and try again."
+	case errors.Is(err, workspace.ErrNotGitRepository):
+		return "This folder is not a git repository. Run \"git init\" in the terminal, or open a project that is one."
+	case errors.Is(err, workspace.ErrNoGitHubRemote):
+		return "This project is not connected to GitHub: none of its git remotes points there. Run \"git remote add origin\" with the address of the repository in the terminal, and try again."
+	case errors.Is(err, workspace.ErrOwnPullRequest):
+		return "GitHub does not let you approve your own pull request or request changes to it. You can still send a comment."
+	case errors.Is(err, workspace.ErrTimedOut):
+		return "This took too long and was stopped. Check the connection and try again."
+	case errors.Is(err, workspace.ErrNetwork):
+		text := "GitHub could not be reached. Check the connection and try again."
+		var failed *workspace.CommandError
+		if errors.As(err, &failed) && failed.Detail != "" {
+			text += " (" + failed.Detail + ")"
+		}
+		return text
+	}
+	return err.Error()
+}
+
 // prErrorBlock says what went wrong, in the words of the cause the command
 // reported.
 func (m *Model) prErrorBlock(headline string, err error, step workspace.PRStep) {
@@ -309,7 +387,7 @@ func (m *Model) prErrorBlock(headline string, err error, step workspace.PRStep) 
 	).Children(func() {
 		ui.Text(headline).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("signalRed")))
 		if err != nil {
-			ui.Text(err.Error()).Style(m.uiText(12, s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+			ui.Text(prProblem(err)).Style(m.uiText(12, s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
 		}
 		if step != "" {
 			ui.Text("Stopped at: "+workspace.PRStepTitle(step)).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
@@ -353,7 +431,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 					m.primaryButton("Create pull request", func() { m.openPRCreate(state) })
 				})
 				m.prOutcomeBlocks(state)
-				if m.ws.prBusy {
+				if m.ws.prBusy && !m.ws.prQuiet {
 					ui.Text("Loading pull requests via gh...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
 				}
@@ -433,47 +511,94 @@ func (m *Model) openPRDetail(state *prFlowState, number int) {
 	m.refresh()
 }
 
-// closePRDetail returns to the list.
+// closePRDetail returns to the list, and reads it again when it grew old.
 func (m *Model) closePRDetail(state *prFlowState) {
 	state.view = prViewList
 	// The answers this page still waits for belong to a page nobody shows.
 	state.detailGen++
 	state.detailBusy = false
+	state.waiting = nil
 	state.confirm = false
 	state.reviewErr, state.mergeErr = nil, nil
 	state.notice = ""
+	m.renewPullRequests()
 	m.refresh()
 }
 
 // prOutcome words what came of an action on one pull request.
 func prOutcome(number int, done, failed string, err error) string {
 	if err != nil {
-		return fmt.Sprintf("Pull request #%d: %s. %v", number, failed, err)
+		return fmt.Sprintf("Pull request #%d: %s. %s", number, failed, prProblem(err))
 	}
 	return fmt.Sprintf("Pull request #%d: %s.", number, done)
 }
 
+// prRead is everything the page of one pull request is drawn from.
+type prRead struct {
+	detail     workspace.PRDetail
+	diff       []workspace.PRFileDiff
+	methods    workspace.PRMergeMethods
+	err        error
+	diffErr    error
+	methodsErr error
+}
+
 // loadPRDetail reads one pull request: what it says, how its checks went, what
 // was said about it, the files it changes and the merge methods GitHub allows.
+// The page is empty until it is there.
 func (m *Model) loadPRDetail(state *prFlowState, number int) {
-	root := state.root()
-	ws := state.owner
-	if root == "" || number <= 0 || !state.alive(m) {
+	if state.root() == "" || number <= 0 || !state.alive(m) {
 		return
 	}
-	shell := m.prShell()
-	state.detailGen++
-	gen := state.detailGen
 	state.detailBusy = true
 	state.detail = workspace.PRDetail{}
 	state.detailErr = nil
 	state.diff, state.diffErr = nil, nil
+	m.readPRDetail(state, number, func(read prRead) {
+		state.detailBusy = false
+		m.showPRDetail(state, read)
+	})
+}
+
+// renewPRDetail reads the pull request on the page again behind it: the page
+// stays as it is until the answer lands, and stays when there is none.
+func (m *Model) renewPRDetail(state *prFlowState) {
+	m.readPRDetail(state, state.number, func(read prRead) {
+		if read.err != nil {
+			return
+		}
+		if read.diffErr != nil {
+			read.diff, read.diffErr = state.diff, state.diffErr
+		}
+		if read.methodsErr != nil {
+			read.methods, read.methodsErr = state.methods, state.methodsErr
+		}
+		if state.detailErr == nil && reflect.DeepEqual(read, prRead{
+			detail: state.detail, diff: state.diff, methods: state.methods,
+			diffErr: state.diffErr, methodsErr: state.methodsErr,
+		}) {
+			return
+		}
+		state.waiting = func() { m.showPRDetail(state, read) }
+		m.showWaitingPRDetail(state)
+	})
+}
+
+// readPRDetail asks GitHub for one pull request and hands the answer to land on
+// the window's thread.
+func (m *Model) readPRDetail(state *prFlowState, number int, land func(prRead)) {
+	root, ws, shell := state.root(), state.owner, m.prShell()
+	state.detailGen++
+	gen := state.detailGen
+	state.waiting = nil
+	state.detailAt = m.now()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
-		detail, err := workspace.ViewPullRequest(ctx, shell, root, number)
-		diff, diffErr := workspace.PRDiff(ctx, shell, root, number)
-		methods, methodsErr := workspace.ReadMergeMethods(ctx, shell, root)
+		var read prRead
+		read.detail, read.err = workspace.ViewPullRequest(ctx, shell, root, number)
+		read.diff, read.diffErr = workspace.PRDiff(ctx, shell, root, number)
+		read.methods, read.methodsErr = workspace.ReadMergeMethods(ctx, shell, root)
 		return func() {
 			// An answer of an older read, or of another pull request than the
 			// one the page shows, is dropped: the page is the pull request the
@@ -481,24 +606,76 @@ func (m *Model) loadPRDetail(state *prFlowState, number int) {
 			if !m.workspaceAlive(ws) || gen != state.detailGen || state.number != number {
 				return
 			}
-			state.detailBusy = false
-			state.detail, state.detailErr = detail, err
-			state.diff, state.diffErr = diff, diffErr
-			state.methods, state.methodsErr = methods, methodsErr
-			if state.method == "" || !methods.Allows(state.method) {
-				if allowed := methods.Allowed(); len(allowed) > 0 {
-					state.method = allowed[0]
-				}
-			}
-			if !slices.ContainsFunc(diff, func(file workspace.PRFileDiff) bool { return file.Path == state.diffPath }) {
-				state.diffPath = ""
-			}
-			if state.diffPath == "" && len(diff) > 0 {
-				state.diffPath = diff[0].Path
-			}
-			m.refresh()
+			land(read)
 		}
 	})
+}
+
+// showPRDetail puts what was read on the page.
+func (m *Model) showPRDetail(state *prFlowState, read prRead) {
+	state.detail, state.detailErr = read.detail, read.err
+	state.diff, state.diffErr = read.diff, read.diffErr
+	state.methods, state.methodsErr = read.methods, read.methodsErr
+	if state.method == "" || !read.methods.Allows(state.method) {
+		if allowed := read.methods.Allowed(); len(allowed) > 0 {
+			state.method = allowed[0]
+		}
+	}
+	if !slices.ContainsFunc(read.diff, func(file workspace.PRFileDiff) bool { return file.Path == state.diffPath }) {
+		state.diffPath = ""
+	}
+	if state.diffPath == "" && len(read.diff) > 0 {
+		state.diffPath = read.diff[0].Path
+	}
+	m.refresh()
+}
+
+// showWaitingPRDetail puts the newer facts that wait on the page, unless the
+// user is still in the middle of something there.
+func (m *Model) showWaitingPRDetail(state *prFlowState) {
+	if state.waiting == nil || !state.alive(m) {
+		return
+	}
+	if state.remade() && !m.shell.Deck().Collapsed() {
+		m.showWaitingPRDetailSoon(state)
+		return
+	}
+	if state.atWork() {
+		return
+	}
+	show := state.waiting
+	state.waiting = nil
+	show()
+}
+
+// showWaitingPRDetailSoon does so in a moment: the click that took the focus
+// off the review is often on a button of this very page, which must still be
+// there when the button is let go.
+func (m *Model) showWaitingPRDetailSoon(state *prFlowState) {
+	if state.waiting != nil {
+		m.after(state.ctl, prSettle, func() { m.showWaitingPRDetail(state) })
+	}
+}
+
+// renewPullRequests reads what the pull request panel shows again when it grew
+// old. It runs when the user comes to the panel or back to the window, never by
+// itself, and does nothing while the panel is not on the screen.
+func (m *Model) renewPullRequests() {
+	d, state := m.shell.Deck(), m.ws.pr
+	if state == nil || d.Collapsed() || d.Active() != deck.TabPullRequest || !state.alive(m) || state.root() == "" {
+		return
+	}
+	switch state.view {
+	case prViewDetail:
+		m.showWaitingPRDetail(state)
+		if state.number > 0 && !state.detailBusy && !state.acting[state.number] && m.now().Sub(state.detailAt) >= prStale {
+			m.renewPRDetail(state)
+		}
+	case prViewList:
+		if m.ws.prLoaded && !m.ws.prBusy && m.now().Sub(m.ws.prAt) >= prStale {
+			m.readPullRequestsFor(m.ws, true)
+		}
+	}
 }
 
 // pullRequestDetailPane shows one pull request: its description, its checks,
@@ -659,7 +836,7 @@ func (m *Model) prSay(author, kind, body string) {
 func (m *Model) prDetailFiles(state *prFlowState, detail workspace.PRDetail) {
 	m.prSection("Files")
 	if state.diffErr != nil {
-		m.prHint("The changes could not be read: " + state.diffErr.Error())
+		m.prHint("The changes could not be read: " + prProblem(state.diffErr))
 		return
 	}
 	if len(state.diff) == 0 {
@@ -728,9 +905,13 @@ func (m *Model) prDiffView(file workspace.PRFileDiff) {
 // prDetailReview sends a comment, an approval or a request for changes.
 func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 	m.prSection("Review")
-	ui.TextAreaBase(state.review).Lines(2, 5).Label("Review comment").Placeholder("Say what you think, or what to change").Style(
-		s.Width(s.Fill), s.MinWidth(0),
-	)
+	state.reviewArea = m.prTextArea(state.review, 2, 5, "Review comment", "Say what you think, or what to change").
+		OnFocus(func(in bool) {
+			if !in {
+				m.showWaitingPRDetailSoon(state)
+			}
+		})
+	state.reviewSize = state.reviewArea.Size()
 	if state.reviewErr != nil {
 		m.prErrorBlock("The review did not go through", state.reviewErr, "")
 	}
@@ -738,7 +919,7 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 		ui.Text("Talking to GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		return
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		m.textButton("Comment", func() bool { return false }, func() {
 			m.sendPRReview(state, detail.Number, workspace.ReviewComment)
 		}).Label("Send the comment")
@@ -816,6 +997,7 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 				state.notice = fmt.Sprintf("Pull request #%d: %s sent.", number, reviewActionTitle(action))
 				m.loadPRDetail(state, number)
 			}
+			m.showWaitingPRDetail(state)
 			m.refresh()
 		}
 	})
@@ -837,7 +1019,7 @@ func reviewActionTitle(action workspace.PRReviewAction) string {
 func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 	m.prSection("Merge")
 	if state.methodsErr != nil {
-		m.prHint("The merge methods of this repository could not be read: " + state.methodsErr.Error())
+		m.prHint("The merge methods of this repository could not be read: " + prProblem(state.methodsErr))
 		return
 	}
 	methods := state.methods.Allowed()
@@ -850,7 +1032,7 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 		method = methods[0]
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			for _, allowed := range methods {
 				choice := allowed
 				m.textButton(prMergeChoiceName(choice), func() bool { return method == choice }, func() {
@@ -897,20 +1079,21 @@ func prMergeChoiceName(method workspace.PRMergeMethod) string {
 }
 
 // prMergeConfirm asks once more, naming the pull request, the branch it goes
-// into and the commit that is merged.
+// into, how it is merged and the commit that is.
 func (m *Model) prMergeConfirm(state *prFlowState, detail workspace.PRDetail, method workspace.PRMergeMethod) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Gap(6), s.Padding(8, 10), s.Radius(cornerControl),
 		s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 	).Children(func() {
-		ui.Text(fmt.Sprintf("Merge #%d %q into %s?", detail.Number, detail.Title, detail.BaseRefName)).Style(
+		ui.Text(fmt.Sprintf("Merge #%d %q into %s with %s?", detail.Number, detail.Title, detail.BaseRefName, strings.ToLower(workspace.PRMergeTitle(method)))).Style(
 			m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")),
 		)
 		m.prHint(fmt.Sprintf("GitHub merges it only while the head commit is still %s.", shortSHA(detail.HeadRefOID)))
-		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
 			m.primaryButton("Confirm merge", func() { m.mergePullRequest(state, detail, method) })
 			m.textButton("Cancel", func() bool { return false }, func() {
 				state.confirm = false
+				m.showWaitingPRDetail(state)
 				m.refresh()
 			}).Label("Cancel the merge")
 		})
@@ -972,6 +1155,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 				m.loadPullRequestsFor(ws)
 				m.loadPRDetail(state, number)
 			}
+			m.showWaitingPRDetail(state)
 			m.refresh()
 		}
 	})
@@ -1060,9 +1244,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 			}
 			m.prCreateFiles(state)
 			m.prSection("Commit message")
-			ui.TextAreaBase(state.message).Lines(2, 5).Label("Commit message").Placeholder("Describe the change").Style(
-				s.Width(s.Fill), s.MinWidth(0),
-			)
+			m.prTextArea(state.message, 2, 5, "Commit message", "Describe the change")
 			m.prCreateBranch(state)
 			m.prSection("Base branch")
 			ui.TextInput(state.base).Label("Base branch").Placeholder(state.repo.DefaultBranch).Style(s.Width(s.Fill), s.MinWidth(0))
@@ -1074,9 +1256,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 			m.prSection("Title")
 			ui.TextInput(state.title).Label("Pull request title").Placeholder("A short title").Style(s.Width(s.Fill), s.MinWidth(0))
 			m.prSection("Description")
-			ui.TextAreaBase(state.body).Lines(3, 8).Label("Pull request description").Placeholder("What changes and why").Style(
-				s.Width(s.Fill), s.MinWidth(0),
-			)
+			m.prTextArea(state.body, 3, 8, "Pull request description", "What changes and why")
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text("Open as a draft").Style(m.uiText(12, s.Grow(1), s.MinWidth(0), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
 				ui.Dynamic(func() {
@@ -1085,10 +1265,10 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 					if on {
 						label = "On"
 					}
-					m.textButton(label, func() bool { return on }, func() {
+					asSwitch(m.textButton(label, func() bool { return on }, func() {
 						state.draft.Set(!state.draft.Peek())
 						m.refresh()
-					}).Label("Open as a draft")
+					}), func() bool { return on }).Label("Open as a draft")
 				})
 			})
 			if state.err != nil {
