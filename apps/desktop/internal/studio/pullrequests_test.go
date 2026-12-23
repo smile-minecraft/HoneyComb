@@ -329,7 +329,10 @@ func TestPullRequestPanelShowsTheListAndOpensTheForm(t *testing.T) {
 
 	click(t, tt, "Create pull request")
 	prWaitTexts(t, tt, "COMMIT MESSAGE", "main.go", "1 of 1 chosen", "BRANCH", "BASE BRANCH", "TITLE", "DESCRIPTION", "Open as a draft")
-	if !model.prState().repoRead || model.prState().repo.Current != "main" {
+	// The changed files and the branches are two reads, so the files being on
+	// the screen does not mean the branches are.
+	waitUntil(t, tt, 3*time.Second, func() bool { return model.prState().repoRead }, "the branches of the repository to be read")
+	if model.prState().repo.Current != "main" {
 		t.Errorf("repository = %+v, want the branch it read", model.prState().repo)
 	}
 
