@@ -10,6 +10,7 @@
 //	<data>/spill/sandbox              sandbox output spill files
 //	<data>/spill/codemode             CodeMode output spill files
 //	<data>/cache                      caches, e.g. the models.dev catalog
+//	<data>/cache/toolchains           per-project sandbox toolchain caches
 //	<data>/worktrees/<name>-<hash>    the linked worktree pool of one repository
 //
 // A Layout is a value: it reads no environment, keeps no global state and its
@@ -29,11 +30,12 @@ import (
 
 // Directory names below a data root.
 const (
-	spillDirName     = "spill"
-	sandboxDirName   = "sandbox"
-	codemodeDirName  = "codemode"
-	cacheDirName     = "cache"
-	worktreesDirName = "worktrees"
+	spillDirName      = "spill"
+	sandboxDirName    = "sandbox"
+	codemodeDirName   = "codemode"
+	cacheDirName      = "cache"
+	toolchainsDirName = "toolchains"
+	worktreesDirName  = "worktrees"
 )
 
 // volumesRoot is the mount table of macOS: every external volume appears as
@@ -127,6 +129,10 @@ func (l Layout) CodemodeSpillDir() string { return l.below(spillDirName, codemod
 // CacheDir reports <data>/cache, the directory of every on-disk cache, such as
 // the models.dev catalog.
 func (l Layout) CacheDir() string { return l.below(cacheDirName) }
+
+// ToolchainCacheDir reports <data>/cache/toolchains, the per-project cache
+// root of sandboxed toolchains (Go, npm, pip, cargo and similar caches).
+func (l Layout) ToolchainCacheDir() string { return l.below(cacheDirName, toolchainsDirName) }
 
 // WorktreesDir reports <data>/worktrees, the parent of every repository pool.
 func (l Layout) WorktreesDir() string { return l.below(worktreesDirName) }

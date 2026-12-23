@@ -194,6 +194,13 @@ func renderCommandResult(args []string, outcome sandbox.CommandResult) string {
 	if outcome.Truncated {
 		out.WriteString("\n[the sandbox truncated this output; read the spill file for the full stream]\n")
 	}
+	if outcome.SandboxBlockedIPC {
+		out.WriteString("\n[sandbox note: the OS sandbox blocked this command from using local IPC (sockets or pseudo-terminals). " +
+			"This is a sandbox restriction, not evidence that the program is broken; do not report the blocked behavior as verified. " +
+			"Local IPC stays disabled by default and cannot be enabled by tool arguments or repository files. " +
+			"The user can enable it for a run with `workbee run --local-ipc` (or RunSpec.LocalIPC for embedders) on macOS; " +
+			"Linux rejects it and Windows keeps refusing execution.]\n")
+	}
 	return out.String()
 }
 

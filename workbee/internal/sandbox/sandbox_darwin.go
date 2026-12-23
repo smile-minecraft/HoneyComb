@@ -51,7 +51,18 @@ func probeSeatbelt() error {
 
 // BuildSeatbeltProfile renders a deny-by-default Seatbelt profile for p. Read-only
 // policies deny all file writes; writable policies allow writes only beneath the
-// canonical worktree root and spill directory.
+// canonical worktree root and spill directory. A policy with ToolCacheRoot also
+// allows writes to the per-project toolchain cache leaves, including for read-only
+// reviewer policies.
+//
+// When p.LocalIPC is set the profile additionally allows loopback TCP/UDP
+// binding, inbound and outbound connections, unix sockets below the writable
+// directories and PTYs. Seatbelt's "localhost" host matches every address
+// assigned to a local interface, not only 127.0.0.1, and adding a remote-ip
+// filter to network-inbound makes bind fail with EPERM even on loopback, so
+// these rules cannot exclude other machines that can route to a 0.0.0.0
+// listener; LocalIPC is for local tests only. Validate rejects LocalIPC on
+// platforms other than macOS.
 func BuildSeatbeltProfile(p Policy) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
@@ -60,27 +71,42 @@ func BuildSeatbeltProfile(p Policy) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rootLiteral, err := seatbeltLiteral(root)
+	cacheLeaves, err := existingToolCacheLeafDirs(p)
 	if err != nil {
-		return "", fmt.Errorf("sandbox: worktree root is not valid in a Seatbelt profile: %w", err)
+		return "", err
 	}
-
-	var writePaths []string
-	if !p.IsReadOnly() {
-		writePaths = append(writePaths, rootLiteral)
-		if strings.TrimSpace(p.SpillDir) != "" {
-			spill, spillErr := profilePath(p.SpillDir)
+	var writeDirs []string
+	if p.IsReadOnly() {
+		if p.SpillDir != "" {
+			spillPath, spillErr := profilePath(p.SpillDir)
 			if spillErr != nil {
 				return "", spillErr
 			}
-			if spill != root {
-				spillLiteral, literalErr := seatbeltLiteral(spill)
-				if literalErr != nil {
-					return "", fmt.Errorf("sandbox: spill directory is not valid in a Seatbelt profile: %w", literalErr)
-				}
-				writePaths = append(writePaths, spillLiteral)
+			if !isInsideDir(spillPath, p.WorktreeRoot) {
+				writeDirs = append(writeDirs, spillPath)
 			}
 		}
+		writeDirs = append(writeDirs, cacheLeaves...)
+	} else {
+		writeDirs = append(writeDirs, root)
+		if strings.TrimSpace(p.SpillDir) != "" {
+			spillPath, spillErr := profilePath(p.SpillDir)
+			if spillErr != nil {
+				return "", spillErr
+			}
+			if spillPath != root {
+				writeDirs = append(writeDirs, spillPath)
+			}
+		}
+		writeDirs = append(writeDirs, cacheLeaves...)
+	}
+	writeLiterals := make([]string, 0, len(writeDirs))
+	for _, dir := range writeDirs {
+		literal, literalErr := seatbeltLiteral(dir)
+		if literalErr != nil {
+			return "", fmt.Errorf("sandbox: %q is not valid in a Seatbelt profile: %w", dir, literalErr)
+		}
+		writeLiterals = append(writeLiterals, literal)
 	}
 
 	var profile strings.Builder
@@ -93,33 +119,40 @@ func BuildSeatbeltProfile(p Policy) (string, error) {
 	profile.WriteString("(allow mach-lookup)\n")
 	profile.WriteString("(allow file-read*)\n")
 	profile.WriteString("(deny network*)\n")
+	if p.LocalIPC {
+		profile.WriteString("(allow network-bind (local ip \"localhost:*\"))\n")
+		profile.WriteString("(allow network-inbound (local ip \"localhost:*\"))\n")
+		profile.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+		for _, literal := range writeLiterals {
+			profile.WriteString("(allow network-bind (subpath \"")
+			profile.WriteString(literal)
+			profile.WriteString("\"))\n")
+			profile.WriteString("(allow network-outbound (subpath \"")
+			profile.WriteString(literal)
+			profile.WriteString("\"))\n")
+		}
+	}
 	if p.IsReadOnly() {
 		profile.WriteString("(deny file-write*)\n")
 		profile.WriteString("(allow file-write-data (literal \"/dev/null\"))\n")
-		if p.SpillDir != "" {
-			spillPath, err := profilePath(p.SpillDir)
-			if err != nil {
-				return "", err
-			}
-			if !isInsideDir(spillPath, p.WorktreeRoot) {
-				spillLit, err := seatbeltLiteral(spillPath)
-				if err != nil {
-					return "", fmt.Errorf("sandbox: invalid spill path: %w", err)
-				}
-				profile.WriteString("(allow file-write* (subpath \"")
-				profile.WriteString(spillLit)
-				profile.WriteString("\"))\n")
-			}
+		for _, literal := range writeLiterals {
+			profile.WriteString("(allow file-write* (subpath \"")
+			profile.WriteString(literal)
+			profile.WriteString("\"))\n")
 		}
 	} else {
 		profile.WriteString("(allow file-write-data (literal \"/dev/null\"))\n")
 		profile.WriteString("(allow file-write*")
-		for _, literal := range writePaths {
+		for _, literal := range writeLiterals {
 			profile.WriteString(" (subpath \"")
 			profile.WriteString(literal)
 			profile.WriteString("\")")
 		}
 		profile.WriteString(")\n")
+	}
+	if p.LocalIPC {
+		profile.WriteString("(allow file-write-data file-ioctl (literal \"/dev/ptmx\"))\n")
+		profile.WriteString("(allow file-write-data file-ioctl (regex \"^/dev/ttys[0-9]+$\"))\n")
 	}
 	return profile.String(), nil
 }
@@ -161,8 +194,14 @@ type darwinIsolation struct {
 }
 
 func newPlatformIsolation(p Policy, program string, argv []string) (platformIsolation, error) {
+	return newDarwinIsolationWithProbe(p, program, argv, Probe)
+}
+
+// newDarwinIsolationWithProbe lets tests inject a failing Probe to verify the
+// AllowUnisolated degradation path without a broken sandbox-exec.
+func newDarwinIsolationWithProbe(p Policy, program string, argv []string, probe func() error) (platformIsolation, error) {
 	iso := &darwinIsolation{}
-	if err := Probe(); err != nil {
+	if err := probe(); err != nil {
 		if !p.AllowUnisolated {
 			return nil, fmt.Errorf("%w: %v", ErrIsolationUnavailable, err)
 		}
@@ -176,6 +215,8 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 	iso.useSeatbelt = true
 	return iso, nil
 }
+
+func (d *darwinIsolation) enforcesIsolation() bool { return d.useSeatbelt }
 
 func (d *darwinIsolation) wrap(cmd *exec.Cmd) error {
 	if d.useSeatbelt {

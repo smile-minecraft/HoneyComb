@@ -49,13 +49,14 @@ const (
 )
 
 type linuxHelperConfig struct {
-	ReadOnly        bool   `json:"readOnly"`
-	WorktreeRoot    string `json:"worktreeRoot"`
-	SpillDir        string `json:"spillDir"`
-	MaxMemoryBytes  int64  `json:"maxMemoryBytes"`
-	CPUSeconds      uint64 `json:"cpuSeconds"`
-	NoFile          uint64 `json:"noFile"`
-	AllowUnisolated bool   `json:"allowUnisolated"`
+	ReadOnly        bool     `json:"readOnly"`
+	WorktreeRoot    string   `json:"worktreeRoot"`
+	SpillDir        string   `json:"spillDir"`
+	ToolCacheDirs   []string `json:"toolCacheDirs,omitempty"`
+	MaxMemoryBytes  int64    `json:"maxMemoryBytes"`
+	CPUSeconds      uint64   `json:"cpuSeconds"`
+	NoFile          uint64   `json:"noFile"`
+	AllowUnisolated bool     `json:"allowUnisolated"`
 }
 
 func init() {
@@ -214,6 +215,14 @@ func applyLandlock(cfg linuxHelperConfig) error {
 			return err
 		}
 	}
+	for _, dir := range cfg.ToolCacheDirs {
+		if dir == "" {
+			continue
+		}
+		if err := addLandlockRule(rulesetFD, dir, accessFS); err != nil {
+			return err
+		}
+	}
 	if errno := restrictLandlock(rulesetFD); errno != 0 {
 		return fmt.Errorf("landlock restrict_self: %w", errno)
 	}
@@ -265,15 +274,22 @@ func Probe() error {
 }
 
 type linuxIsolation struct {
-	self   string
-	config string
+	self     string
+	config   string
+	enforced bool
 }
 
 func newPlatformIsolation(p Policy, program string, argv []string) (platformIsolation, error) {
-	if !p.AllowUnisolated {
-		if err := Probe(); err != nil {
+	enforced := true
+	if err := Probe(); err != nil {
+		if !p.AllowUnisolated {
 			return nil, fmt.Errorf("%w: %v", ErrIsolationUnavailable, err)
 		}
+		enforced = false
+	}
+	cacheDirs, err := existingToolCacheLeafDirs(p)
+	if err != nil {
+		return nil, err
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -288,6 +304,7 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 		ReadOnly:        p.IsReadOnly(),
 		WorktreeRoot:    p.WorktreeRoot,
 		SpillDir:        p.SpillDir,
+		ToolCacheDirs:   cacheDirs,
 		MaxMemoryBytes:  p.MaxMemoryBytes,
 		CPUSeconds:      cpuSeconds,
 		NoFile:          1024,
@@ -297,8 +314,10 @@ func newPlatformIsolation(p Policy, program string, argv []string) (platformIsol
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: encode helper configuration: %w", err)
 	}
-	return &linuxIsolation{self: absSelf, config: string(data)}, nil
+	return &linuxIsolation{self: absSelf, config: string(data), enforced: enforced}, nil
 }
+
+func (l *linuxIsolation) enforcesIsolation() bool { return l.enforced }
 
 func (l *linuxIsolation) wrap(cmd *exec.Cmd) error {
 	target := cmd.Path

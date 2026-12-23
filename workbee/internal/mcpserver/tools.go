@@ -248,6 +248,7 @@ func (s *Server) handleBeeSpawn(ctx context.Context, arguments json.RawMessage) 
 		BranchName:     firstNonEmpty(args.BranchName, s.cfg.Defaults.BranchName),
 		ScopePaths:     orDefaultStrings(args.ScopePaths, s.cfg.Defaults.ScopePaths),
 		AllowedPresets: orDefaultStrings(args.AllowedPresets, s.cfg.Defaults.AllowedPresets),
+		LocalIPC:       s.cfg.Defaults.LocalIPC,
 		Budget:         s.budgetFrom(args),
 		MCPServers:     orDefaultServers(toMCPServerSpecs(args.MCPServers), s.cfg.Defaults.MCPServers),
 		EventSink:      s.cfg.Defaults.EventSink,
