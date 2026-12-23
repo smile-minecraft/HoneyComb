@@ -9,6 +9,7 @@
 //	hivework search   [--db path] [--layer layer] [--project id] [--limit n] <query>
 //	hivework migrate  --from-smilework <src.db> [--db path] [--domain slug] [--dry-run] [--json]
 //	hivework mcp      [--db path]
+//	hivework verify-contracts [--root dir] [--json]
 package main
 
 import (
@@ -69,6 +70,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSearch(ctx, args[1:], stdout, stderr)
 	case "migrate":
 		return runMigrate(ctx, args[1:], stdout, stderr)
+	case "verify-contracts":
+		return runVerifyContracts(ctx, args[1:], stdout, stderr)
 	case "mcp":
 		return runMCP(ctx, args[1:], stdout, stderr)
 	case "version", "--version", "-version":
@@ -114,6 +117,11 @@ const usageText = "hivework - governance engine, MCP server and migrator\n" +
 	"\n" +
 	"  hivework mcp     [--db <path>]\n" +
 	"        Serve the Model Context Protocol over stdio.\n" +
+	"\n" +
+	"  hivework verify-contracts [--root <dir>] [--json]\n" +
+	"        Suggest verification contracts for the project files in a worktree.\n" +
+	"        Nothing runs and nothing is written: --json prints a document that can\n" +
+	"        be saved as .hivework/verify-contracts.json.\n" +
 	"\n" +
 	"  hivework version | help\n" +
 	"\n" +

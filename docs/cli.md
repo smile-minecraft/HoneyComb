@@ -119,10 +119,19 @@ hivework score   [--db <path>] [--role worker|reviewer|lead] [--model <name>] [-
 hivework search  [--db <path>] [--layer global|domain|project] [--domain <id>] [--project <id>] [--limit <n>] [--tag <t>] [--kind <k>] [--retired] [--json] <query>
 hivework migrate --from-smilework <source.db> --db <target.db> [--domain <slug>] [--dry-run] [--json]
 hivework mcp     [--db <path>]
+hivework verify-contracts [--root <dir>] [--json]
 hivework version
 ```
 
 `hivework migrate` imports SmileWork databases idempotently (re-running skips already-migrated rows) and requires `--db` or `HIVEWORK_DB`.
+
+`hivework verify-contracts` scans a worktree for project files and prints the verification contracts it suggests for them. It executes nothing and writes nothing; `--json` prints the document shape that can be saved directly:
+
+```sh
+hivework verify-contracts --root . --json > .hivework/verify-contracts.json
+```
+
+A suggested contract may carry an optional `dir` field naming the worktree relative directory its command runs in, which is what a repository holding several projects needs.
 
 ## WorkBee (`workbee`)
 
