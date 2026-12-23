@@ -75,7 +75,7 @@ func (m *Model) noteConnection(ctx context.Context, up bool) {
 func (m *Model) declareLost(ctx context.Context) {
 	lost := &m.daemon.lost
 	m.live.reason = "It stopped. Nothing new shows until it runs again."
-	m.term.daemonLost()
+	m.terminalsDaemonLost()
 	if m.signIn != nil {
 		// The sign-in ran in the daemon too: it ended with it, and the panel
 		// is the terminal the person uses again.

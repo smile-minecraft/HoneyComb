@@ -282,6 +282,25 @@ func TestAClosedTerminalDoesNotReopenASignInFromALateAnswer(t *testing.T) {
 	}
 }
 
+// TestClosingTheWindowEndsTheSignIn closes the window while a sign-in runs:
+// the daemon must be told, or the sign-in would go on with nobody watching it.
+func TestClosingTheWindowEndsTheSignIn(t *testing.T) {
+	fake := newWTFake(t, worktreeDir(t, "project", "root.txt"))
+	model, tt := fake.openWindow(t)
+	model.openSignIn(daemonlink.AccountLogin{AccountID: "acc-1", Agent: "claude", AccountName: "Work"})
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		status, _ := model.signIn.term.Status()
+		return status == termRunning
+	}, "the sign-in of Work runs")
+	model.Close()
+	if model.signIn != nil {
+		t.Fatal("closing the window left the sign-in open")
+	}
+	if got := fake.closedPTYs(); len(got) != 1 {
+		t.Fatalf("the daemon was asked to close %v, want the sign-in", got)
+	}
+}
+
 // TestARemovedChosenAccountNeverFallsBackToTheDefault checks a new
 // conversation keeps the account that was picked when the account list stops
 // holding it: the pick stays and says it was removed, sending is held back

@@ -174,6 +174,24 @@ func waitForFile(t *testing.T, path string) string {
 	}
 }
 
+// waitForLine waits for the line a command of this test writes to a file. A
+// shell makes the file before it writes to it, so a file that is there may
+// still be empty.
+func waitForLine(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		text := waitForFile(t, path)
+		if strings.HasSuffix(text, "\n") {
+			return strings.TrimSpace(text)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never held a whole line, only %q", path, text)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // sameFolder compares two folders the way the platform does.
 func sameFolder(a, b string) bool {
 	left, right := filepath.Clean(a), filepath.Clean(b)
@@ -699,7 +717,7 @@ func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
 	t.Cleanup(func() {
 		_ = d.try(client.MethodPTYClose, map[string]string{"id": term.ID}, nil)
 	})
-	where := strings.TrimSpace(waitForFile(t, filepath.Join(session.Worktree.Path, "where.txt")))
+	where := waitForLine(t, filepath.Join(session.Worktree.Path, "where.txt"))
 	// The shell writes the folder the way the machine spells it, so on macOS a
 	// folder under /var comes back as /private/var: SamePath tells the two
 	// apart from two different folders.

@@ -285,3 +285,33 @@ func TestShellRegistersBuiltinAndPluginCommands(t *testing.T) {
 		t.Fatal("the theme commands must be searchable by name")
 	}
 }
+
+func TestSyncKeepsTheIndexInStep(t *testing.T) {
+	palette := NewPalette()
+	for _, command := range []Command{
+		{ID: "open.a", Title: "Open A"}, {ID: "theme", Title: "Theme"}, {ID: "open.b", Title: "Open B"},
+	} {
+		if err := palette.Register(command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := palette.Sync("open.", []Command{{ID: "open.c", Title: "Open C"}, {ID: "open.a", Title: "Open Roses"}}); err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, command := range palette.Commands() {
+		titles = append(titles, command.Title)
+	}
+	if got := strings.Join(titles, ", "); got != "Open Roses, Theme, Open C" {
+		t.Errorf("commands = %q", got)
+	}
+	if got := palette.Search("Open B", 0); len(got) != 0 {
+		t.Errorf("a command that left is found: %+v", got)
+	}
+	if err := palette.Sync("open.", []Command{{ID: "theme", Title: "Theme"}}); !errors.Is(err, ErrInvalidCommand) {
+		t.Errorf("a command of another prefix = %v, want it refused", err)
+	}
+	if palette.Len() != 3 {
+		t.Errorf("a refused sync leaves %d commands, want the 3 there were", palette.Len())
+	}
+}

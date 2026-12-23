@@ -98,9 +98,18 @@ func (l *Link) RenameSession(ctx context.Context, sessionID, title string) error
 }
 
 // DeleteSession stops the agent of a session and removes the session with its
-// messages. The files of the project stay as they are.
-func (l *Link) DeleteSession(ctx context.Context, sessionID string) error {
-	return l.Call(ctx, MethodSessionDelete, map[string]string{"sessionId": sessionID}, nil)
+// messages. Worktree tells what to do with the working copy the session owns:
+// "", keep or discard. When the daemon will not delete the copy without an
+// answer, the result carries SessionWorktreeConfirmNeeded and the session and
+// its copy still exist.
+func (l *Link) DeleteSession(ctx context.Context, sessionID, worktree string) (SessionDeleteResult, error) {
+	params := map[string]string{"sessionId": sessionID}
+	if worktree != "" {
+		params["worktree"] = worktree
+	}
+	var out SessionDeleteResult
+	err := l.Call(ctx, MethodSessionDelete, params, &out)
+	return out, err
 }
 
 // SessionRun reads what the agent of one session is doing.

@@ -47,6 +47,9 @@ type Model struct {
 	paletteQuery *ui.Signal[string]
 	// surfaceMenuOpen tracks whether the "+ Open a surface" menu is open.
 	surfaceMenuOpen *ui.Signal[bool]
+	// sidebarStops are the rows of the sidebar the arrow keys go through, in the
+	// order they show.
+	sidebarStops []sidebarStop
 	// sessions has the dialogs that rename and delete a session.
 	sessions sessionDialogs
 	// agentPickerOpen tracks whether the agents of a new conversation show.
@@ -87,10 +90,25 @@ type Model struct {
 	// their standard input, which is how the pull request flows send a commit
 	// message, a description, a comment or a review body.
 	prInputRunner workspace.InputRunner
-	// ws is the real project data behind the deck.
+	// ws is the workspace the deck shows now: the working copy of the open
+	// session, or the project folder when it has none.
 	ws *workspaceState
+	// workspaces keeps one workspace state per folder while a project stays
+	// open, so switching sessions keeps open files, diffs and pull request
+	// flows of every folder.
+	workspaces map[string]*workspaceState
+	// projectRoot is the folder of the open project, which is where sessions
+	// without a working copy work.
+	projectRoot string
 	// term is the deck's native terminal, made when its tab first opens.
 	term *terminalSession
+	// terms keeps one terminal per session, so switching sessions never
+	// closes the shell of another conversation.
+	terms map[string]*terminalSession
+	// worktree is the Own working copy switch and the check behind it.
+	worktree worktreeUI
+	// worktreeDelete is the question about the copy of a session being deleted.
+	worktreeDelete worktreeDeleteUI
 	// accounts is every agent account the daemon reported, what the settings
 	// panel holds while the person edits them, and the account picked for the
 	// next conversation.
@@ -251,6 +269,9 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 	}
 	m.pal = ui.NewSignal(pal)
 	m.files = newDeckBuffers(demo)
+	m.workspaces = map[string]*workspaceState{"": m.ws}
+	m.ws.files = m.files
+	m.terms = map[string]*terminalSession{}
 	m.registerStudioCommands()
 	// The demo workspace carries its own inline GenUI cards, so a window with
 	// no daemon still shows every kind of card the stream can hold.
@@ -356,16 +377,7 @@ func (m *Model) registerStudioCommands() {
 	} {
 		_ = index.Register(command)
 	}
-	for _, session := range m.shell.Sessions() {
-		id := session.ID
-		_ = index.Register(app.Command{
-			ID: "studio.session." + id, Title: "Open Session: " + session.Title, Category: "Sessions",
-			Run: func() error {
-				_, err := m.shell.SelectChannel(id)
-				return err
-			},
-		})
-	}
+	m.syncSessionCommands()
 	for _, bot := range m.shell.Bots() {
 		id := bot.ID
 		_ = index.Register(app.Command{
@@ -417,6 +429,28 @@ func (m *Model) registerStudioCommands() {
 				},
 			})
 		}
+	}
+}
+
+// sessionCommandPrefix starts the id of the commands that open a session.
+const sessionCommandPrefix = "studio.session.open."
+
+// syncSessionCommands brings the sessions the command palette finds in step
+// with the sidebar: a new title is found, and a deleted session is not.
+func (m *Model) syncSessionCommands() {
+	var commands []app.Command
+	for _, session := range m.shell.Sessions() {
+		id := session.ID
+		commands = append(commands, app.Command{
+			ID: sessionCommandPrefix + id, Title: "Open Session: " + session.Title, Category: "Sessions",
+			Run: func() error {
+				_, err := m.shell.SelectChannel(id)
+				return err
+			},
+		})
+	}
+	if err := m.shell.Index().Sync(sessionCommandPrefix, commands); err != nil {
+		m.status.Set(err.Error())
 	}
 }
 

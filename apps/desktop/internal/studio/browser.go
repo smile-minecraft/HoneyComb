@@ -83,6 +83,24 @@ func (m *Model) browserUncover() bool {
 	return true
 }
 
+// resetBrowserDocument leaves the preview mode when the window switches
+// project: a project document of the project left must not cover the browser
+// of the next one.
+func (m *Model) resetBrowserDocument() {
+	if !m.web.document {
+		return
+	}
+	m.web.document = false
+	address := m.web.state.Address()
+	if address == "" {
+		address = m.shell.Deck().Browser().URL()
+	}
+	if address == "about:blank" {
+		address = ""
+	}
+	m.browserShowAddress(address)
+}
+
 // browserPane draws the Browser surface: the toolbar, the project documents and
 // the page, or the Markdown and HTML preview where the window has no web view.
 func (m *Model) browserPane() {
@@ -188,6 +206,11 @@ func (m *Model) browserSyncDraft() {
 		return
 	}
 	address := m.web.state.Address()
+	if address == "" && m.web.document {
+		// The document covers the page the deck's browser holds, so clearing
+		// the address bar goes back to that page rather than to the document.
+		address = m.shell.Deck().Browser().URL()
+	}
 	if address == "" {
 		address = m.ws.preview.Source
 	}
@@ -425,7 +448,7 @@ func (m *Model) browserOpenWindow(address string) bool {
 	}
 	m.web.stopping = false
 	m.web.state.Begin(address)
-	m.browserFollow(address)
+	m.browserFollow(m.web.state.Address())
 	if err := m.web.view.Load(address); err != nil {
 		m.web.state.Fail(address, err.Error())
 	}
@@ -437,8 +460,10 @@ func (m *Model) browserOpenWindow(address string) bool {
 // browserRefuseDownload stops a download the page started and says so.
 func (m *Model) browserRefuseDownload(name string) bool {
 	// The engine reports the navigation that became the download as failed. The
-	// page it started from is still there.
-	m.web.stopping = m.web.state.Loading()
+	// page it started from is still there. No stop is pending afterwards: a
+	// failure that arrives when no load is in flight belongs to a navigation the
+	// panel already settled.
+	m.web.stopping = false
 	m.web.state.RefuseDownload(name)
 	if m.web.view != nil && m.web.view.URL() != "" {
 		m.browserCommitted(m.web.view.URL())
@@ -515,6 +540,11 @@ func (m *Model) browserFailed(address, detail string) {
 		m.web.stopping = false
 		return
 	}
+	if !m.web.state.Loading() {
+		// The panel is not waiting for a page: a failure of a load it stopped
+		// or of a download it refused leaves the page where it is.
+		return
+	}
 	if m.web.view != nil && m.web.view.IsLoading() {
 		return
 	}
@@ -538,6 +568,26 @@ func (m *Model) closeBrowserView() {
 		m.web.view.Destroy()
 		m.web.view = nil
 	}
+}
+
+// browserNoticeRow shows what the panel told the user of something it stopped
+// or did, such as a refused download or cleared browsing data. Both the web
+// view and the document preview show it.
+func (m *Model) browserNoticeRow() {
+	ui.Dynamic(func() {
+		m.read()
+		notice := m.web.state.Notice()
+		if notice == "" {
+			return
+		}
+		ui.Row().Style(
+			s.NoShrink(true), s.Padding(6, 10), s.Gap(8),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			ui.Text(notice).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			m.textButton("Dismiss", browserNeverActive, m.browserDismissNotice).Label("Dismiss notice")
+		})
+	})
 }
 
 // browserWebBody draws the page: the system web view, or what stands in for it
@@ -567,20 +617,7 @@ func (m *Model) browserWebBody() {
 					return browser.CleanText(m.web.state.Address(), 300)
 				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			})
-			ui.Dynamic(func() {
-				m.read()
-				notice := m.web.state.Notice()
-				if notice == "" {
-					return
-				}
-				ui.Row().Style(
-					s.NoShrink(true), s.Padding(6, 10), s.Gap(8),
-					s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-				).Children(func() {
-					ui.Text(notice).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-					m.textButton("Dismiss", browserNeverActive, m.browserDismissNotice).Label("Dismiss notice")
-				})
-			})
+			m.browserNoticeRow()
 			ui.Dynamic(func() {
 				m.read()
 				if m.web.state.Loading() && m.web.view != nil {
@@ -679,6 +716,7 @@ func (m *Model) browserPreviewBody() {
 					return m.shell.Deck().Browser().URL()
 				}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			})
+			m.browserNoticeRow()
 			ui.ScrollView().Label("Preview document").Style(s.Grow(1), s.MinHeight(0), s.Padding(16)).Children(func() {
 				ui.Dynamic(func() {
 					m.read()

@@ -44,6 +44,15 @@ func (m *Model) titleBarView() {
 		ui.Row().Style(fillBox, s.Position(s.Absolute), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Text(func() string { return m.sidebarTitle() }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
+			ui.Dynamic(func() {
+				m.read()
+				path, branch, ok := m.selectedWorktree()
+				if !ok || branch == "" {
+					return
+				}
+				ui.Text(branch).Label("Working copy branch").Tooltip("Working copy: "+path).Style(
+					m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+			})
 			if m.mode == ModeDemo {
 				reason := "Demo mode"
 				if detail := m.ModeDetail(); detail != "" {
@@ -134,6 +143,7 @@ func (m *Model) stageHeaderView() {
 			icon, title := m.stageTitle()
 			m.iconView(icon, 18, "textMuted")
 			shell := m.read()
+			m.dispatchedFromView()
 			hexMap := shell.Stage().View() == stage.ViewHexMap
 			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
 				ui.Text(title).Label("Stage title").Style(m.titleText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()

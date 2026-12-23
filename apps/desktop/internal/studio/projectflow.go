@@ -100,9 +100,15 @@ func (m *Model) startNewSession() error {
 	if m.shell.Rail().ActiveProjectID() == "" {
 		return errors.New("Add a project first, then start a session in it.")
 	}
+	onNew := m.shell.Sidebar().SelectedID() == ""
 	if err := m.shell.StartConversation(); err != nil {
 		return err
 	}
+	m.turnToNewConversation(onNew)
+	// A new conversation starts without a working copy of its own, and asks
+	// the daemon whether this project can give it one.
+	m.worktree.own = false
+	m.requestWorktreeCheck()
 	// There is one thing to do in an empty conversation.
 	m.composerFocus.Set(true)
 	return nil
@@ -124,37 +130,79 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	// fixed once the session exists.
 	account := m.newAccount()
 	options := m.optionPicks(agent, account, "")
+	worktree := m.worktreeOwnForCreate()
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
-	from := m.composerSession()
+	here := m.newConversationHere()
+	from := here.composer()
+	if worktree {
+		if m.worktree.creating == nil {
+			m.worktree.creating = map[newConversation]bool{}
+		}
+		m.worktree.creating[here] = true
+		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
+		m.refresh()
+	}
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(worktree))
 		defer cancel()
-		session, err := link.CreateSessionWithAccount(ctx, project, sessionTitleOf(text, images), agent, account, options)
+		session, err := m.createSessionRequest(ctx, link, project, sessionTitleOf(text, images), agent, account, options, worktree)
 		var snap daemonlink.Snapshot
 		var gen uint64
 		if err == nil {
 			gen = m.beginAccountsRead()
-			snap, err = link.Load(ctx)
+			// The budget above is for the copy: the link bounds each read.
+			snap, err = link.Load(context.Background())
 		}
 		return func() {
+			delete(m.worktree.creating, here)
+			// A copy can take minutes. A person who went on to something else
+			// meanwhile stays there, and is told what became of it.
+			waiting := m.composerSession() == from
 			if err != nil {
-				m.restoreDraft(text)
-				m.restoreImagesTo(from, images)
-				m.status.Set("Could not start the session: " + reason(err))
+				why := "Could not start the session: " + reason(err)
+				if waiting {
+					m.restoreFirstDraft(text)
+					m.restoreImagesTo(from, images)
+				} else {
+					m.parkMessage(here, text, images)
+					why += " Its message waits under New session."
+				}
+				m.status.Set(why)
 				m.refresh()
 				return
 			}
+			if waiting {
+				m.worktree.own = false
+			}
+			// What waits in the composer of this conversation belongs to it.
+			m.moveComposerImages(from, session.ID)
 			m.act(func() error {
 				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
+				if !waiting {
+					return nil
+				}
 				_, err := m.shell.SelectChannel(session.ID)
 				return err
 			})
+			if !waiting {
+				m.status.Set("The conversation \"" + session.Title + "\" is ready and got your message.")
+			}
 			m.postMessage(session.ID, text, images)
 		}
 	})
+}
+
+// restoreFirstDraft puts the message a conversation was to begin with back into
+// its composer, ahead of what was written there while it was being made.
+func (m *Model) restoreFirstDraft(text string) {
+	if written := m.composerDraft.Peek(); strings.TrimSpace(written) != "" && strings.TrimSpace(text) != "" {
+		m.setComposerDraft(text + "\n\n" + written)
+		return
+	}
+	m.restoreDraft(text)
 }
 
 // restoreDraft puts a message that was not sent back into the composer, unless
@@ -163,6 +211,11 @@ func (m *Model) restoreDraft(text string) {
 	if strings.TrimSpace(m.composerDraft.Peek()) != "" {
 		return
 	}
+	m.setComposerDraft(text)
+}
+
+// setComposerDraft puts text into the composer.
+func (m *Model) setComposerDraft(text string) {
 	m.composerDraft.Set(text)
 	// The conversation on screen keeps its own copy of the draft for the keys
 	// it handles: hand the text back to it too, so sending again sends it

@@ -824,6 +824,7 @@ func (m *Model) conversationComposerView() {
 					m.agentPicker()
 					m.accountPicker()
 					m.optionPickers()
+					m.newConversationWorktreeToggle()
 				})
 				ui.Spacer()
 				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)
@@ -837,6 +838,7 @@ func (m *Model) conversationComposerView() {
 					return s.Transparent
 				}))
 			})
+			m.newConversationWorktreeHint()
 		})
 	})
 }

@@ -91,7 +91,11 @@ type prFlowState struct {
 
 	// acting names the pull requests whose review or merge is on its way to
 	// GitHub, so one of them never holds up another.
-	acting    map[int]bool
+	acting map[int]bool
+	// reviewing and merging tell which kind of action is in flight for one
+	// pull request, so one section never reports the other's work.
+	reviewing map[int]bool
+	merging   map[int]bool
 	reviewErr error
 	mergeErr  error
 	notice    string
@@ -104,6 +108,9 @@ type prFlowState struct {
 	// outcomes is what came of the actions whose page the user left before the
 	// answer arrived, each with what it belongs to. The list shows them.
 	outcomes []string
+	// owner is the folder whose pull request panel this state is. Every git and
+	// gh command of the panel works in that folder.
+	owner *workspaceState
 }
 
 // prMaxOutcomes is how many outcomes the list keeps.
@@ -140,18 +147,20 @@ func (s *prFlowState) reviewSent(number int, text string) {
 func newPRFlowState() *prFlowState {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &prFlowState{
-		ctl:     ctx,
-		ctlEnd:  cancel,
-		title:   ui.NewSignal(""),
-		message: ui.NewSignal(""),
-		branch:  ui.NewSignal(""),
-		base:    ui.NewSignal(""),
-		body:    ui.NewSignal(""),
-		draft:   ui.NewSignal(false),
-		review:  ui.NewSignal(""),
-		include: map[string]*ui.Signal[bool]{},
-		acting:  map[int]bool{},
-		reviews: map[int]string{},
+		ctl:       ctx,
+		ctlEnd:    cancel,
+		title:     ui.NewSignal(""),
+		message:   ui.NewSignal(""),
+		branch:    ui.NewSignal(""),
+		base:      ui.NewSignal(""),
+		body:      ui.NewSignal(""),
+		draft:     ui.NewSignal(false),
+		review:    ui.NewSignal(""),
+		include:   map[string]*ui.Signal[bool]{},
+		acting:    map[int]bool{},
+		reviewing: map[int]bool{},
+		merging:   map[int]bool{},
+		reviews:   map[int]string{},
 	}
 }
 
@@ -160,7 +169,29 @@ func (m *Model) prState() *prFlowState {
 	if m.ws.pr == nil {
 		m.ws.pr = newPRFlowState()
 	}
+	m.ws.pr.owner = m.ws
 	return m.ws.pr
+}
+
+// root is the folder this panel works in, fixed when the state was made.
+func (s *prFlowState) root() string {
+	if s.owner != nil {
+		return s.owner.root
+	}
+	return ""
+}
+
+// alive reports whether the folder of this panel is still kept.
+func (s *prFlowState) alive(m *Model) bool {
+	return s.owner == nil || m.workspaceAlive(s.owner)
+}
+
+// changedFiles are the changed files of the folder this panel works in.
+func (s *prFlowState) changedFiles() []deck.FileEntry {
+	if s.owner != nil {
+		return s.owner.changed
+	}
+	return nil
 }
 
 // stop ends the git and gh commands this panel started, so a window that leaves
@@ -197,7 +228,7 @@ func (s *prFlowState) prInclude(path string) *ui.Signal[bool] {
 // prChosen counts the changed files the form keeps chosen.
 func (m *Model) prChosen(state *prFlowState) int {
 	chosen := 0
-	for _, entry := range m.ws.changed {
+	for _, entry := range state.changedFiles() {
 		if sig := state.include[entry.Path]; sig != nil && !sig.Peek() {
 			continue
 		}
@@ -208,7 +239,7 @@ func (m *Model) prChosen(state *prFlowState) int {
 
 // prSelectAll chooses every changed file, or clears the choice.
 func (m *Model) prSelectAll(state *prFlowState, chosen bool) {
-	for _, entry := range m.ws.changed {
+	for _, entry := range state.changedFiles() {
 		state.prInclude(entry.Path).Set(chosen)
 	}
 	m.refresh()
@@ -219,6 +250,14 @@ func (m *Model) prSelectAll(state *prFlowState, chosen bool) {
 func (m *Model) pullRequestPane() {
 	ui.Dynamic(func() {
 		m.read()
+		if reason := m.worktreeMissingReason(); reason != "" {
+			m.prBar("Pull requests", nil, "", nil)
+			ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+				ui.Text("Nothing is read from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			})
+			return
+		}
 		state := m.prState()
 		switch state.view {
 		case prViewCreate:
@@ -417,11 +456,12 @@ func prOutcome(number int, done, failed string, err error) string {
 // loadPRDetail reads one pull request: what it says, how its checks went, what
 // was said about it, the files it changes and the merge methods GitHub allows.
 func (m *Model) loadPRDetail(state *prFlowState, number int) {
-	root := m.workDir()
-	if root == "" || number <= 0 {
+	root := state.root()
+	ws := state.owner
+	if root == "" || number <= 0 || !state.alive(m) {
 		return
 	}
-	ws, shell := m.ws, m.prShell()
+	shell := m.prShell()
 	state.detailGen++
 	gen := state.detailGen
 	state.detailBusy = true
@@ -438,7 +478,7 @@ func (m *Model) loadPRDetail(state *prFlowState, number int) {
 			// An answer of an older read, or of another pull request than the
 			// one the page shows, is dropped: the page is the pull request the
 			// user opened last, and nothing else may fill it.
-			if m.ws != ws || gen != state.detailGen || state.number != number {
+			if !m.workspaceAlive(ws) || gen != state.detailGen || state.number != number {
 				return
 			}
 			state.detailBusy = false
@@ -694,7 +734,7 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 	if state.reviewErr != nil {
 		m.prErrorBlock("The review did not go through", state.reviewErr, "")
 	}
-	if state.acting[detail.Number] {
+	if state.reviewing[detail.Number] {
 		ui.Text("Talking to GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		return
 	}
@@ -717,8 +757,8 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 	if state.acting[number] {
 		return
 	}
-	root := m.workDir()
-	if root == "" || number <= 0 {
+	root := state.root()
+	if root == "" || number <= 0 || !state.alive(m) {
 		return
 	}
 	if state.number != number || state.detail.Number != number {
@@ -741,21 +781,27 @@ func (m *Model) sendPRReview(state *prFlowState, number int, action workspace.PR
 			return
 		}
 	}
-	ws, shell := m.ws, m.prShell()
+	ws, shell := state.owner, m.prShell()
 	state.acting[number] = true
+	state.reviewing[number] = true
 	state.reviewErr = nil
 	state.notice = ""
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		err := workspace.ReviewPullRequest(ctx, shell, root, number, action, text)
 		return func() {
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			delete(state.acting, number)
+			delete(state.reviewing, number)
 			if err == nil {
 				state.reviewSent(number, text)
+				// A review can leave the list behind: read it again so the
+				// review state of each pull request is the one GitHub holds now.
+				m.loadPullRequestsFor(ws)
 			}
 			if !state.showsDetail(number) {
 				// The answer belongs to the pull request it was sent for. Its
@@ -820,7 +866,7 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 		if state.mergeErr != nil {
 			m.prErrorBlock("The merge did not go through", state.mergeErr, "")
 		}
-		if state.acting[detail.Number] {
+		if state.merging[detail.Number] {
 			ui.Text("Merging on GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			return
 		}
@@ -877,8 +923,8 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 	if state.acting[detail.Number] {
 		return
 	}
-	root := m.workDir()
-	if root == "" || detail.Number <= 0 {
+	root := state.root()
+	if root == "" || detail.Number <= 0 || !state.alive(m) {
 		return
 	}
 	if state.number != detail.Number || state.detail.Number != detail.Number || state.detail.HeadRefOID != detail.HeadRefOID {
@@ -893,25 +939,28 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 		m.refresh()
 		return
 	}
-	ws, shell := m.ws, m.prShell()
+	ws, shell := state.owner, m.prShell()
 	number, head, choice := detail.Number, detail.HeadRefOID, method
 	state.acting[number] = true
+	state.merging[number] = true
 	state.mergeErr = nil
+	m.refresh()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(state.ctl, prTimeout)
 		defer cancel()
 		err := workspace.MergePullRequest(ctx, shell, root, number, choice, head)
 		return func() {
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			delete(state.acting, number)
+			delete(state.merging, number)
 			if !state.showsDetail(number) {
 				// A page the user opened meanwhile is never told about this
 				// merge: the list is.
 				state.addOutcome(prOutcome(number, "merged with "+strings.ToLower(workspace.PRMergeTitle(choice)), "not merged", err))
 				if err == nil {
-					m.loadPullRequests()
+					m.loadPullRequestsFor(ws)
 				}
 				m.refresh()
 				return
@@ -920,7 +969,7 @@ func (m *Model) mergePullRequest(state *prFlowState, detail workspace.PRDetail, 
 			state.confirm = false
 			if err == nil {
 				state.notice = fmt.Sprintf("Pull request #%d merged with %s.", number, strings.ToLower(workspace.PRMergeTitle(choice)))
-				m.loadPullRequests()
+				m.loadPullRequestsFor(ws)
 				m.loadPRDetail(state, number)
 			}
 			m.refresh()
@@ -946,6 +995,10 @@ func (m *Model) openPRCreate(state *prFlowState) {
 	state.notice = ""
 	state.reviewErr, state.mergeErr = nil, nil
 	state.confirm = false
+	// A commit that landed but whose push failed takes its files off the
+	// changed list. Read it again, so the next try does not send files that no
+	// longer have a change and can retry the push of what is still there.
+	m.reloadChangedFilesFor(state.owner)
 	m.loadPRRepository(state)
 	m.refresh()
 }
@@ -954,8 +1007,8 @@ func (m *Model) openPRCreate(state *prFlowState) {
 // default branch the flow makes a new branch, on a branch of its own it commits
 // where it is.
 func (m *Model) loadPRRepository(state *prFlowState) {
-	root := m.workDir()
-	if root == "" {
+	root := state.root()
+	if root == "" || !state.alive(m) {
 		state.repoErr = errors.New("open a project folder first")
 		state.repoRead = true
 		return
@@ -963,7 +1016,7 @@ func (m *Model) loadPRRepository(state *prFlowState) {
 	if state.repoBusy {
 		return
 	}
-	ws, shell := m.ws, m.prShell()
+	ws, shell := state.owner, m.prShell()
 	state.repoBusy = true
 	state.repoErr = nil
 	m.async(func() func() {
@@ -971,13 +1024,15 @@ func (m *Model) loadPRRepository(state *prFlowState) {
 		defer cancel()
 		repo, err := workspace.ReadRepository(ctx, shell, root)
 		return func() {
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			state.repoBusy = false
 			state.repoRead = true
 			state.repo, state.repoErr = repo, err
-			m.refresh()
+			if ws == m.ws {
+				m.refresh()
+			}
 		}
 	})
 }
@@ -1058,12 +1113,13 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 // commit.
 func (m *Model) prCreateFiles(state *prFlowState) {
 	m.prSection("Changes to commit")
-	if len(m.ws.changed) == 0 {
+	changed := state.changedFiles()
+	if len(changed) == 0 {
 		m.prHint("No uncommitted changes. The flow opens the pull request without a commit.")
 		return
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-		for _, entry := range m.ws.changed {
+		for _, entry := range changed {
 			item := entry
 			sig := state.prInclude(item.Path)
 			row := asButton(ui.Row()).Label("Include "+item.Path).Checked(func() bool { return sig.Peek() }).Style(
@@ -1096,7 +1152,7 @@ func (m *Model) prCreateFiles(state *prFlowState) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 		m.textButton("All", func() bool { return false }, func() { m.prSelectAll(state, true) }).Label("Select every changed file")
 		m.textButton("None", func() bool { return false }, func() { m.prSelectAll(state, false) }).Label("Choose no changed file")
-		ui.Text(fmt.Sprintf("%d of %d chosen", m.prChosen(state), len(m.ws.changed))).Style(
+		ui.Text(fmt.Sprintf("%d of %d chosen", m.prChosen(state), len(state.changedFiles()))).Style(
 			m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")),
 		)
 	})
@@ -1133,8 +1189,8 @@ func (m *Model) createPullRequest(state *prFlowState) {
 	if state.busy {
 		return
 	}
-	root := m.workDir()
-	if root == "" {
+	root := state.root()
+	if root == "" || !state.alive(m) {
 		state.err = errors.New("open a project folder first")
 		m.refresh()
 		return
@@ -1147,7 +1203,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 		state.runPlan = plan
 	}
 	run := state.run.Clone()
-	ws, shell, post := m.ws, m.prShell(), m.post
+	ws, shell, post := state.owner, m.prShell(), m.post
 	gen, sent := state.createGen, prFormWords(state)
 	state.busy = true
 	state.err = nil
@@ -1155,11 +1211,13 @@ func (m *Model) createPullRequest(state *prFlowState) {
 	state.step = workspace.StepInspect
 	report := func(step workspace.PRStep) {
 		apply := func() {
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			state.step = step
-			m.refresh()
+			if ws == m.ws {
+				m.refresh()
+			}
 		}
 		if post == nil {
 			apply()
@@ -1172,7 +1230,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 		defer cancel()
 		result, err := workspace.CreatePullRequest(ctx, shell, request, run, report)
 		return func() {
-			if m.ws != ws {
+			if !m.workspaceAlive(ws) {
 				return
 			}
 			state.busy = false
@@ -1183,7 +1241,7 @@ func (m *Model) createPullRequest(state *prFlowState) {
 				if prFormWords(state) == sent {
 					m.resetPRCreateForm(state)
 				}
-				m.loadPullRequests()
+				m.loadPullRequestsFor(ws)
 			}
 			if gen != state.createGen || state.view != prViewCreate {
 				// The user left the form: what came of it is said on the list
@@ -1222,8 +1280,9 @@ func (m *Model) createPullRequest(state *prFlowState) {
 
 // prCreateRequest reads the form into what the flow sends.
 func (m *Model) prCreateRequest(state *prFlowState, root string) workspace.PRCreateRequest {
-	files := make([]string, 0, len(m.ws.changed))
-	for _, entry := range m.ws.changed {
+	changed := state.changedFiles()
+	files := make([]string, 0, len(changed))
+	for _, entry := range changed {
 		if sig := state.include[entry.Path]; sig != nil && !sig.Peek() {
 			continue
 		}

@@ -39,8 +39,13 @@ type Controller struct {
 	overview  []Row
 	plugins   []pluginSection
 	sessions  []Row
+	// tops has the index of the row every session belongs under.
+	tops      []int
 	bots      []Row
 	selection map[rail.Mode]string
+	// folded has the sessions whose dispatched sessions are hidden. It also
+	// remembers those of projects that are not open.
+	folded map[string]bool
 }
 
 // NewController builds a sidebar controller. Row identifiers must be unique
@@ -50,6 +55,7 @@ func NewController(cfg Config) (*Controller, error) {
 	c := &Controller{
 		mode:      rail.ModeProject,
 		selection: map[rail.Mode]string{},
+		folded:    map[string]bool{},
 	}
 
 	seen := make(map[string]struct{}, len(cfg.Sessions)+len(cfg.Bots)+len(cfg.PluginChannels)+2)
@@ -92,6 +98,7 @@ func NewController(cfg Config) (*Controller, error) {
 		}
 		c.sessions = append(c.sessions, sessionRow(session))
 	}
+	c.tops = topRows(c.sessions)
 
 	for i, bot := range cfg.Bots {
 		if err := bot.Validate(); err != nil {
@@ -197,9 +204,10 @@ func sessionRow(session Session) Row {
 		Background: TokenBgSidebar,
 		Foreground: TokenTextSecondary,
 		Accent:     marker.Token,
-	}
-	if session.Running {
-		row.DotToken = TokenStatusSuccess
+		Worktree:   session.WorktreePath != "",
+		Waiting:    session.Waiting,
+		ParentID:   session.ParentID,
+		DotToken:   dotToken(session.Running, session.Waiting),
 	}
 	return row
 }
@@ -484,7 +492,7 @@ func (c *Controller) Sections() []SectionView {
 	sections = append(sections, SectionView{
 		Section: SectionSessions,
 		Title:   SessionsTitle,
-		Rows:    c.render(c.sessions),
+		Rows:    c.render(c.arrangedSessions()),
 	})
 	return sections
 }
@@ -510,7 +518,8 @@ func (c *Controller) SearchField() SearchField {
 
 // Reload replaces the sessions, bots and plugin channels, as when honeycombd
 // reports a new session or a plugin is enabled. The mode, the collapse state,
-// the search query and every selection that still exists survive the reload.
+// the search query, the folded sessions and every selection that still exists
+// survive the reload.
 func (c *Controller) Reload(cfg Config) error {
 	next, err := NewController(cfg)
 	if err != nil {
@@ -519,6 +528,7 @@ func (c *Controller) Reload(cfg Config) error {
 	c.overview = next.overview
 	c.plugins = next.plugins
 	c.sessions = next.sessions
+	c.tops = next.tops
 	c.bots = next.bots
 	for mode, id := range c.selection {
 		if _, ok := c.rowByIDInMode(id, mode); !ok {
