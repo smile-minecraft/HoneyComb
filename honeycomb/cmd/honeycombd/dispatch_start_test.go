@@ -159,7 +159,7 @@ func TestATaskItsAgentNeverGotStaysWithTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message, err := d.daemon.addSession(ctx, opening, &client.SessionSend{Role: client.SessionRoleUser, Author: "Test Agent", Text: "say task"})
+	_, message, err := d.daemon.addSession(ctx, opening, &client.SessionSend{Role: client.SessionRoleUser, Author: "Test Agent", Text: "say task"})
 	if err != nil {
 		t.Fatal(err)
 	}

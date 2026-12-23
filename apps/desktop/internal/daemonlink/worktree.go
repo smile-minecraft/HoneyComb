@@ -30,6 +30,15 @@ type SessionWorktree struct {
 	Base   string `json:"base,omitempty"`
 }
 
+// WorkingCopy is the working copy a session works in, its own or that of
+// another session, or nil for a session that works in the project folder.
+func (s Session) WorkingCopy() *SessionWorktree {
+	if s.Worktree != nil {
+		return s.Worktree
+	}
+	return s.SharedWorktree
+}
+
 // SessionWorktreeCheckProject is the answer session.worktree.check gives about
 // a project.
 type SessionWorktreeCheckProject struct {

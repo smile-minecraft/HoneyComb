@@ -94,9 +94,11 @@ type liveState struct {
 	// window closes.
 	genuiStarted bool
 	genuiCancel  context.CancelFunc
-	reason       string
-	project      string
-	session      string
+	// genuiStatus is the last status line of the GenUI feed.
+	genuiStatus string
+	reason      string
+	project     string
+	session     string
 	// transcript is the session whose messages the window holds. It differs
 	// from session while the messages of that one are on their way.
 	transcript string
@@ -736,6 +738,9 @@ func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot
 			m.loadTranscript()
 			m.invalidatePluginSurfaces()
 			m.invalidateWorkspace()
+			m.followDispatchSwitch()
+		case daemonlink.EventAgentDispatchChanged:
+			m.followDispatchSwitch()
 		case "work.changed":
 			m.invalidateWorkspace()
 		case "plugin.changed":

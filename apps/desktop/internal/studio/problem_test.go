@@ -25,3 +25,17 @@ func TestProblemsAreWordedForPeople(t *testing.T) {
 		}
 	}
 }
+
+func TestFullSentence(t *testing.T) {
+	for text, want := range map[string]string{
+		"":                               "",
+		"it is gone: /tmp/plan-copy":     "It is gone: /tmp/plan-copy.",
+		"It ended.":                      "It ended.",
+		"honeycombd stopped":             "honeycombd stopped.",
+		" the copy was kept as asked\n ": "The copy was kept as asked.",
+	} {
+		if got := fullSentence(text); got != want {
+			t.Errorf("fullSentence(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

@@ -407,10 +407,11 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 	if err != nil {
 		return nil, err
 	}
-	if _, err := d.addSession(ctx, opening, nil); err != nil {
+	session, _, err := d.addSession(ctx, opening, nil)
+	if err != nil {
 		return nil, err
 	}
-	return opening.session, nil
+	return session, nil
 }
 
 // prepareSession makes everything a session needs, for the user or for the agent
@@ -458,14 +459,16 @@ type openingSession struct {
 }
 
 // addSession puts a prepared session into the list, together with its first
-// message when it has one, and tells every shell about it. One that can not be
-// added is dropped.
-func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first *client.SessionSend) (client.SessionMessage, error) {
+// message when it has one, and tells every shell about it. It returns the session
+// as it is in the list, with the copy it shares. One that can not be added is
+// dropped.
+func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first *client.SessionSend) (client.Session, client.SessionMessage, error) {
 	defer d.sessions.Release(opening.session.ID)
+	var session client.Session
 	var message client.SessionMessage
 	if err := d.addSessionForAccount(opening.session.Account, func() error {
 		var err error
-		message, err = d.sessions.Add(opening.session, first)
+		session, message, err = d.sessions.Add(opening.session, first)
 		return err
 	}); err != nil {
 		cleanup := d.dropOpening(ctx, opening)
@@ -475,24 +478,21 @@ func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first 
 			if cleanup != nil {
 				reason = fmt.Errorf("%w (the working copy was taken back: %v)", reason, cleanup)
 			}
-			return message, refused(reason)
+			return session, message, refused(reason)
 		case errors.Is(err, errSessionNotFound):
 			// Its parent was deleted while it was being made.
-			return message, refused(errors.Join(errParentDeleted, cleanup))
+			return session, message, refused(errors.Join(errParentDeleted, cleanup))
 		}
-		return message, internalError(errors.Join(err, cleanup))
+		return session, message, internalError(errors.Join(err, cleanup))
 	}
 	// The event is what every connected shell and every paired device sees, so
 	// it names the copy but not the folders of this computer; a local shell
 	// reads the folders from session.list.
-	if first != nil {
-		opening.session.MessageCount = 1
-	}
-	d.publish(eventSessionCreated, opening.session.WithoutWorktreePaths())
+	d.publish(eventSessionCreated, session.WithoutWorktreePaths())
 	if first != nil {
 		d.publish(eventSessionMessage, message)
 	}
-	return message, nil
+	return session, message, nil
 }
 
 // dropOpening gives up a session that was never added. A copy without the

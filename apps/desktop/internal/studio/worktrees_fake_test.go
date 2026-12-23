@@ -42,6 +42,10 @@ type wtFake struct {
 	runs map[string]daemonlink.SessionRun
 	// badge is what badge.state answers, when set.
 	badge *protocol.NotificationBadgeState
+	// dispatch is what agent.dispatch.get answers, and dispatchErr fails it and
+	// agent.dispatch.set. Without either the fake is a daemon without them.
+	dispatch    *daemonlink.AgentDispatch
+	dispatchErr string
 
 	canCreate bool
 	whyNot    string
@@ -227,6 +231,10 @@ func (f *wtFake) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.servePTY(w, r)
 		return
 	}
+	if r.URL.Path == "/ws" {
+		f.serveEvents(w, r)
+		return
+	}
 	if r.URL.Path != "/rpc" {
 		http.NotFound(w, r)
 		return
@@ -273,6 +281,17 @@ func (f *wtFake) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
+}
+
+// serveEvents is the event stream of a daemon that runs and has nothing to say.
+// Without it the window takes the fake for one that stopped, and ends its shells.
+func (f *wtFake) serveEvents(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.CloseNow() }()
+	_, _, _ = conn.Read(r.Context())
 }
 
 func (f *wtFake) servePTY(w http.ResponseWriter, r *http.Request) {
@@ -397,6 +416,17 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 			return nil, wtErr("method not found")
 		}
 		return *f.badge, nil
+	case daemonlink.MethodAgentDispatchGet, daemonlink.MethodAgentDispatchSet:
+		switch {
+		case f.dispatchErr != "":
+			return nil, &daemonlink.RPCError{Code: -32603, Message: f.dispatchErr}
+		case f.dispatch == nil:
+			return nil, wtErr("method not found")
+		}
+		if enabled, ok := params["enabled"].(bool); ok {
+			f.dispatch.Enabled = enabled
+		}
+		return *f.dispatch, nil
 	case "session.send":
 		return map[string]any{"id": "msg-1", "sessionId": stringParam(params, "sessionId"), "role": "user", "text": stringParam(params, "text"), "createdAt": fixedNow()}, nil
 	case "session.delete":

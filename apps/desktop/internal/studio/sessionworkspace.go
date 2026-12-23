@@ -7,8 +7,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
 
-// syncSessionWorkspace points the deck at the folder of the open session: its
-// working copy when it has one, the project folder otherwise. States of folders
+// syncSessionWorkspace points the deck at the folder of the open session: the
+// working copy it works in, or the project folder when there is none. States of folders
 // the window leaves stay alive, so coming back keeps open files, diffs and
 // running pull request flows.
 func (m *Model) syncSessionWorkspace() {
@@ -86,7 +86,11 @@ func (m *Model) markWorkspaceGone(ws *workspaceState) {
 		if ws.pr != nil {
 			ws.pr.stop()
 		}
-		m.closeTerminalForSession(ws.sessionID)
+		for _, t := range m.terms {
+			if t.sessionID == ws.sessionID || t.root == ws.root {
+				m.closeTerminalForSession(t.sessionID)
+			}
+		}
 		if ws.preview.Source != "" || ws.loading {
 			ws.loading = false
 			ws.prevErr = ws.goneReason
@@ -137,14 +141,14 @@ func (m *Model) markWorkspaceReturned(ws *workspaceState) {
 	})
 }
 
-// pruneWorktreeStates stops the state and terminal of every working copy whose
-// session no longer exists or points at another folder.
+// pruneWorktreeStates stops the state of every working copy no session works in
+// any more, and the terminal of every session that left.
 func (m *Model) pruneWorktreeStates() {
 	alive := map[string]string{}
 	for _, session := range m.Snapshot().Sessions {
 		alive[session.ID] = ""
-		if session.Worktree != nil {
-			alive[session.ID] = session.Worktree.Path
+		if worktree := session.WorkingCopy(); worktree != nil {
+			alive[session.ID] = worktree.Path
 		}
 	}
 	for key, ws := range m.workspaces {
@@ -154,12 +158,8 @@ func (m *Model) pruneWorktreeStates() {
 		if path, ok := alive[ws.sessionID]; ok && path == ws.root {
 			continue
 		}
-		ws.removed = true
-		if ws.pr != nil {
-			ws.pr.stop()
-		}
-		delete(m.workspaces, key)
 		m.closeTerminalForSession(ws.sessionID)
+		m.leaveWorkspace(key, ws)
 	}
 	for _, t := range m.terms {
 		if t.sessionID == "" {
@@ -172,33 +172,44 @@ func (m *Model) pruneWorktreeStates() {
 	}
 }
 
-// dropSessionWorkspace stops the workspace state and terminal of a session
-// whose copy is gone with the session.
+// leaveWorkspace takes the session of a working copy off its state. The state
+// goes on for another session that works in the same copy, and stops when there
+// is none.
+func (m *Model) leaveWorkspace(key string, ws *workspaceState) {
+	left := ws.sessionID
+	for _, session := range m.Snapshot().Sessions {
+		if worktree := session.WorkingCopy(); session.ID != left && worktree != nil && worktree.Path == ws.root {
+			ws.sessionID = session.ID
+			m.refreshWorkspacePresence(ws)
+			return
+		}
+	}
+	ws.removed = true
+	if ws.pr != nil {
+		ws.pr.stop()
+	}
+	delete(m.workspaces, key)
+}
+
+// dropSessionWorkspace takes a deleted session off the folder it worked in and
+// closes its terminal. A folder that went with it is noticed by the sessions
+// that shared it.
 func (m *Model) dropSessionWorkspace(sessionID string) {
 	if sessionID == "" {
 		return
 	}
+	session, _ := m.sessionByID(sessionID)
+	folder := session.WorktreePath
 	for key, ws := range m.workspaces {
-		if ws == nil || ws.sessionID != sessionID {
-			continue
+		switch {
+		case ws == nil:
+		case ws.sessionID == sessionID:
+			m.leaveWorkspace(key, ws)
+		case ws.root == folder:
+			m.refreshWorkspacePresence(ws)
 		}
-		ws.removed = true
-		if ws.pr != nil {
-			ws.pr.stop()
-		}
-		delete(m.workspaces, key)
 	}
 	m.closeTerminalForSession(sessionID)
-}
-
-// selectedWorktree reports the working copy of the open session, when it has
-// one.
-func (m *Model) selectedWorktree() (path, branch string, ok bool) {
-	session, found := m.selectedSession()
-	if !found || session.WorktreePath == "" {
-		return "", "", false
-	}
-	return session.WorktreePath, session.WorktreeBranch, true
 }
 
 // worktreeMissingReason reports why the shown folder cannot be used, when its

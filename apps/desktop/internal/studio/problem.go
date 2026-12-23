@@ -28,11 +28,22 @@ func reason(err error) string {
 
 // sentence words an error for the user on a line of its own. Names that are
 // written in lower case stay that way.
-func sentence(err error) string {
-	text := reason(err)
+func sentence(err error) string { return startSentence(reason(err)) }
+
+func startSentence(text string) string {
 	first, size := utf8.DecodeRuneInString(text)
 	if size == 0 || strings.HasPrefix(text, "honeycombd") {
 		return text
 	}
 	return string(unicode.ToUpper(first)) + text[size:]
+}
+
+// fullSentence makes a text that others stand beside a sentence of its own, so
+// the next one does not run on from it.
+func fullSentence(text string) string {
+	text = startSentence(strings.TrimSpace(text))
+	if text != "" && !strings.ContainsAny(text[len(text)-1:], ".!?") {
+		text += "."
+	}
+	return text
 }

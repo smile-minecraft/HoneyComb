@@ -57,15 +57,16 @@ func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) 
 			title = session.ID
 		}
 		var worktreePath, worktreeBranch string
-		if session.Worktree != nil {
-			worktreePath = session.Worktree.Path
-			worktreeBranch = session.Worktree.Branch
+		if worktree := session.WorkingCopy(); worktree != nil {
+			worktreePath = worktree.Path
+			worktreeBranch = worktree.Branch
 		}
 		out = append(out, sidebar.Session{
 			ID: session.ID, Title: title, Tier: tier, Running: session.Running,
 			Unread: badge.ByChannel[session.ID], Icon: sidebar.IconSession,
 			WorktreePath: worktreePath, WorktreeBranch: worktreeBranch,
-			ParentID: session.ParentID, Waiting: session.Waiting,
+			WorktreeShared: session.Worktree == nil && worktreePath != "",
+			ParentID:       session.ParentID, Waiting: session.Waiting,
 		})
 	}
 	return out

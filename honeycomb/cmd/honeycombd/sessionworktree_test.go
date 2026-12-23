@@ -1030,7 +1030,7 @@ func TestACopyIsTakenBackWhenItsSessionCannotBeStored(t *testing.T) {
 	go func() {
 		opening, err := d.daemon.prepareSessionInCopy(context.Background(), in)
 		if err == nil {
-			_, err = d.daemon.addSession(context.Background(), opening, nil)
+			_, _, err = d.daemon.addSession(context.Background(), opening, nil)
 		}
 		done <- err
 	}()

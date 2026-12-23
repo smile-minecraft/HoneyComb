@@ -156,6 +156,11 @@ type Session struct {
 	// one. Such a session works on a branch of its own, so two conversations of
 	// one project never edit the same files.
 	Worktree *SessionWorktree `json:"worktree,omitempty"`
+	// SharedWorktree is the working copy of another session this one works in
+	// without owning it: deleting this session leaves that copy alone. It stays
+	// when the owner is deleted, so its folder may be gone. A session has at
+	// most one of the two.
+	SharedWorktree *SessionWorktree `json:"sharedWorktree,omitempty"`
 	// ParentID is the session whose agent handed this one its work. It is empty
 	// for a session the user opened, and becomes empty when that session is
 	// deleted: this one is an ordinary conversation from then on.
@@ -193,12 +198,11 @@ func (w *SessionWorktree) WithoutPaths() *SessionWorktree {
 }
 
 // WithoutWorktreePaths is the session as an answer or an event that reaches a
-// paired device shows it: the copy is still named, its folders are not.
+// paired device shows it: the copy it owns or shares is still named, its
+// folders are not.
 func (s Session) WithoutWorktreePaths() Session {
-	if s.Worktree == nil {
-		return s
-	}
 	s.Worktree = s.Worktree.WithoutPaths()
+	s.SharedWorktree = s.SharedWorktree.WithoutPaths()
 	return s
 }
 

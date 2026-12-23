@@ -287,9 +287,16 @@ func (s *genuiSync) nextRetryDelay() (time.Duration, bool) {
 }
 
 // statusOnUI shows a line in the stage footer from the thread that owns it: the
-// sync goroutine never writes a signal the view is bound to.
+// sync goroutine never writes a signal the view is bound to. The feed fails and
+// tries again by itself, so its line replaces no other one: that may say what
+// became of something the user just did.
 func (m *Model) statusOnUI(message string) {
-	m.postToUI(func() { m.status.Set(message) })
+	m.postToUI(func() {
+		if shown := m.status.Peek(); shown == "" || shown == m.live.genuiStatus {
+			m.live.genuiStatus = message
+			m.status.Set(message)
+		}
+	})
 }
 
 // applyGenUIEvent folds one transport event into the feed and reports whether

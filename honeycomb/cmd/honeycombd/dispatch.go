@@ -807,7 +807,7 @@ func (d *Daemon) addTask(ctx context.Context, parent sessionRecord, opening *ope
 		}
 		return client.SessionMessage{}, err
 	}
-	message, err := d.addSession(ctx, opening, &client.SessionSend{
+	_, message, err := d.addSession(ctx, opening, &client.SessionSend{
 		Role: client.SessionRoleUser, Author: d.authorOf(parent.Session.ID), Text: text,
 	})
 	if err != nil {

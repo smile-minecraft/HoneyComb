@@ -56,7 +56,7 @@ func (f *attachmentFixture) session(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("sessions.Reserve() error = %v", err)
 	}
-	if _, err := f.daemon.sessions.Add(created, nil); err != nil {
+	if _, _, err := f.daemon.sessions.Add(created, nil); err != nil {
 		t.Fatalf("sessions.Add() error = %v", err)
 	}
 	return created.ID

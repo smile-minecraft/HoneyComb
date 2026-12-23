@@ -95,6 +95,15 @@ Flags:
 
 The daemon appends its own directory to `PATH` last, so a packaged app finds the tools it ships without taking precedence over the ones the user installed. `workbee` is the exception: when a `workbee` executable sits beside the daemon (`workbee.exe` on Windows), the daemon prefers that copy for agent detection (`acp.list`), agent options, and the session it launches, and launches it by its own path. A `workbee` installed elsewhere can be older and lack the `acp` subcommand. When the daemon carries no `workbee`, the one on `PATH` is used. Every other command, including the commands an agent runs itself, keeps resolving through `PATH`.
 
+`honeycombd mcp-dispatch` is the stdio MCP server through which a coding agent hands work to another agent. It takes no flags. The daemon offers it, under the name `honeycomb-dispatch`, to every agent it starts that accepts MCP servers, and the agent then runs it; there is normally no reason to run it by hand. It serves `list_agents`, `start_task`, `get_task`, `send_message`, and `stop_task`, and passes each call on to the daemon that started the agent.
+
+The daemon sets its environment through the agent, and without both variables the command prints a message and exits with code `2`:
+
+- `HONEYCOMB_DISPATCH_SOCKET`: Unix socket of the daemon to call
+- `HONEYCOMB_DISPATCH_TOKEN`: secret that stands for one session; the daemon makes it when the agent starts and drops it when that agent ends
+
+A session that was handed out itself is not offered the server, so work is handed on once. The user turns all of this off in Studio, under Settings, Agents & ACP; the daemon keeps the choice as `agentDispatchOff` in `settings.json`.
+
 `hc` is the control-plane CLI for `honeycombd`. Commands that talk to the daemon accept `--socket <path>` (or read `$HONEYCOMB_SOCKET` / `$HONEYCOMB_DATA_DIR/honeycombd.sock`):
 
 ```sh

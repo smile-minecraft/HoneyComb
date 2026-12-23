@@ -46,11 +46,15 @@ func (m *Model) titleBarView() {
 				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
 			ui.Dynamic(func() {
 				m.read()
-				path, branch, ok := m.selectedWorktree()
-				if !ok || branch == "" {
+				session, ok := m.selectedSession()
+				if !ok || session.WorktreePath == "" || session.WorktreeBranch == "" {
 					return
 				}
-				ui.Text(branch).Label("Working copy branch").Tooltip("Working copy: "+path).Style(
+				tooltip := "Working copy: " + session.WorktreePath
+				if session.WorktreeShared {
+					tooltip = "Working copy shared with another session: " + session.WorktreePath
+				}
+				ui.Text(session.WorktreeBranch).Label("Working copy branch").Tooltip(tooltip).Style(
 					m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 			})
 			if m.mode == ModeDemo {
