@@ -240,7 +240,7 @@ func (s *sessionStore) newSessionLocked(in client.SessionCreate) (client.Session
 	}
 	stamp := s.now().UTC()
 	return client.Session{
-		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Options: in.Options,
+		ID: id, ProjectID: project, Title: title, Tier: tier, Running: in.Running, Agent: in.Agent, Account: in.Account, Options: in.Options,
 		CreatedAt: stamp, UpdatedAt: stamp,
 	}, nil
 }

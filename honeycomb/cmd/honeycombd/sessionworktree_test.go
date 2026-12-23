@@ -1109,3 +1109,33 @@ func TestWhatATerminalWroteWhileItEndedIsAskedAbout(t *testing.T) {
 		t.Error("the session is gone")
 	}
 }
+
+// TestAConversationOfAnAccountWorksInItsCopy proves the two go together: the
+// agent runs in the copy of its session with the settings of its account, and
+// the project folder stays as it was.
+func TestAConversationOfAnAccountWorksInItsCopy(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	session := createCopy(t, d, "Roses", map[string]any{"agent": "tester", "account": account.ID})
+	if session.Account != account.ID {
+		t.Fatalf("account = %q, want %q", session.Account, account.ID)
+	}
+	launch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID: session.ID, ProjectRoot: d.root, Agent: "tester", Account: account.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameFolder(launch.WorkingDir, session.Worktree.Path) || launch.Env[testAccountConfigEnv] != d.accountFolder(account.ID) {
+		t.Errorf("launch = %+v, want the copy and the settings of the account", launch)
+	}
+	d.call(client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "write roses.txt white"}, nil)
+	d.rest(session.ID)
+	if raw, err := os.ReadFile(filepath.Join(session.Worktree.Path, "roses.txt")); err != nil || string(raw) != "white\n" {
+		t.Errorf("the copy = %q, %v", raw, err)
+	}
+	if got := gitIn(t, d.root, "status", "--porcelain"); got != "" {
+		t.Errorf("the project folder changed: %q", got)
+	}
+}

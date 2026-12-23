@@ -127,3 +127,19 @@ func TestClientProcessEnvRemovesWorkBeeSettingsFromThirdPartyAgents(t *testing.T
 		})
 	}
 }
+
+// TestSetEnvReplacesEverySpellingOnWindows covers a host that writes a variable
+// in another case: Windows takes both for the same one, so only the value of the
+// launch may be left there.
+func TestSetEnvReplacesEverySpellingOnWindows(t *testing.T) {
+	env := map[string]string{"claude_config_dir": "host", "PATH": "p"}
+	setEnv(env, "CLAUDE_CONFIG_DIR", "account", "windows")
+	if len(env) != 2 || env["CLAUDE_CONFIG_DIR"] != "account" || env["PATH"] != "p" {
+		t.Errorf("the environment on Windows = %v", env)
+	}
+	env = map[string]string{"claude_config_dir": "host"}
+	setEnv(env, "CLAUDE_CONFIG_DIR", "account", "linux")
+	if len(env) != 2 || env["claude_config_dir"] != "host" {
+		t.Errorf("the environment elsewhere = %v", env)
+	}
+}
