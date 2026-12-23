@@ -74,6 +74,10 @@ type Session struct {
 	ID          string
 	Title       string
 	ProjectRoot string
+	// WorkDir is the folder the session works in when that is not the project
+	// folder itself: the working copy of a session that owns one. Empty means
+	// the project folder.
+	WorkDir string
 	// Agent is the provider id the session uses, empty until its first turn.
 	Agent string
 	// ResumeID is the provider's own id of the conversation, empty until the
