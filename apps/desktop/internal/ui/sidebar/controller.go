@@ -197,6 +197,7 @@ func sessionRow(session Session) Row {
 		Background: TokenBgSidebar,
 		Foreground: TokenTextSecondary,
 		Accent:     marker.Token,
+		Worktree:   session.WorktreePath != "",
 	}
 	if session.Running {
 		row.DotToken = TokenStatusSuccess

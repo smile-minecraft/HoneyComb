@@ -225,6 +225,9 @@ type Session struct {
 	Running bool
 	Unread  int64
 	Icon    string
+	// WorktreePath is the working copy this session owns, when it has one.
+	WorktreePath   string
+	WorktreeBranch string
 }
 
 // Validate returns an error when the session cannot be rendered.
@@ -286,9 +289,11 @@ type Row struct {
 	Background  string
 	Foreground  string
 	DetailToken string
-	DotToken    string
-	Accent      string
-	Badge       Badge
+	// Worktree marks a session that works in its own copy of the project.
+	Worktree bool
+	DotToken string
+	Accent   string
+	Badge    Badge
 }
 
 // Tokens returns every distinct theme token the row references in a stable

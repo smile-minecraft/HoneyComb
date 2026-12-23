@@ -159,6 +159,11 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
 		})
+		if row.Kind == sidebar.RowKindSession && row.Worktree {
+			ui.Row().Label("Working copy").Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+				m.iconView("branch", 13, "textMuted")
+			})
+		}
 		if row.Running || row.Online {
 			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(m.tok(firstToken(row.DotToken, "statusSuccess"))))
 		}

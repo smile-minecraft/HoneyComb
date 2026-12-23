@@ -303,6 +303,10 @@ func (m *Model) filesPane() {
 	ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(6, 0)).Children(func() {
 		ui.Dynamic(func() {
 			shell := m.read()
+			if reason := m.worktreeMissingReason(); reason != "" {
+				ui.Text(reason+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
+				return
+			}
 			if m.ws.treeErr != "" {
 				ui.Text("Could not scan project files: "+m.ws.treeErr).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
 			}
@@ -453,6 +457,13 @@ func (m *Model) editorPane(key deckKey) {
 			}).Label("Toggle diff layout")
 		}
 	})
+	if reason := m.worktreeMissingReason(); reason != "" {
+		ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
+			ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			ui.Text("Nothing is read from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		})
+		return
+	}
 	if key.mode == deck.EditorModeDiff {
 		if len(m.ws.changed) > 0 {
 			ui.ScrollView().Label("Changed files").Style(

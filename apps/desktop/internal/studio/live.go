@@ -216,6 +216,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		_, _ = model.shell.SelectChannel(sidebar.ChannelHexMapID)
 	}
 	model.loadActiveSession()
+	model.syncSessionWorkspace()
 	if _, ok := model.selectedSession(); !ok && len(snap.Sessions) > 0 {
 		model.loadUsage(snap.Sessions[0].ID)
 	}
@@ -276,6 +277,8 @@ func (m *Model) applySnapshot(snap daemonlink.Snapshot) error {
 	}
 	m.registerStudioCommands()
 	m.attend()
+	m.syncSessionWorkspace()
+	m.attendWorktreeDelete()
 	return nil
 }
 
@@ -331,6 +334,7 @@ func (m *Model) syncSelection() {
 	if selected != m.live.session {
 		m.loadActiveSession()
 	}
+	m.syncSessionWorkspace()
 }
 
 // selectedSession reports the selected sidebar session, if one is.
@@ -778,7 +782,7 @@ func (m *Model) syncThemeToDaemon() {
 // panel's web view.
 func (m *Model) Close() {
 	m.StopFollowing()
-	m.closeTerminal()
+	m.stopWorkspaces()
 	m.closeBrowserView()
 	if m.live.link != nil {
 		_ = m.live.link.Close()

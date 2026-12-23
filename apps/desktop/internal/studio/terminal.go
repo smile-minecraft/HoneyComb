@@ -63,6 +63,11 @@ type terminalSession struct {
 	rev         *atomic.Uint64
 	statusRev   *ui.Signal[uint64]
 	sentResizes int
+	// key ties the terminal to the session (or folder) whose shell it runs, so
+	// switching sessions leaves the shells of the others alive.
+	termKey   string
+	sessionID string
+	root      string
 }
 
 // newTerminal builds an idle terminal over an 80 by 24 screen.
@@ -72,12 +77,83 @@ func newTerminal(m *Model) *terminalSession {
 	return t
 }
 
-// Terminal reports the deck's terminal, creating it on first use.
-func (m *Model) Terminal() *terminalSession {
-	if m.term == nil {
-		m.term = newTerminal(m)
+// terminalKey names the terminal of the open session, or of the folder when no
+// session is open.
+func (m *Model) terminalKey() string {
+	if session, ok := m.selectedSession(); ok {
+		return "session:" + session.ID
 	}
-	return m.term
+	return "dir:" + m.ws.root
+}
+
+// Terminal reports the terminal of the open session, creating it on first use.
+func (m *Model) Terminal() *terminalSession {
+	key := m.terminalKey()
+	if m.term != nil && m.term.termKey == key {
+		return m.term
+	}
+	if t := m.terms[key]; t != nil {
+		m.term = t
+		return t
+	}
+	t := newTerminal(m)
+	t.termKey = key
+	t.root = m.ws.root
+	if session, ok := m.selectedSession(); ok {
+		t.sessionID = session.ID
+	}
+	if m.terms == nil {
+		m.terms = map[string]*terminalSession{}
+	}
+	m.terms[key] = t
+	m.term = t
+	return t
+}
+
+// syncTerminal points the deck at the terminal of the open session without
+// creating one: a terminal the window opened before is shown again.
+func (m *Model) syncTerminal() {
+	if m.term != nil && m.term.termKey == m.terminalKey() {
+		return
+	}
+	m.term = m.terms[m.terminalKey()]
+}
+
+// closeAllTerminals detaches and closes every terminal of the window.
+func (m *Model) closeAllTerminals() {
+	for key, t := range m.terms {
+		t.close()
+		delete(m.terms, key)
+	}
+	m.term = nil
+}
+
+// closeTerminalForSession detaches and closes the terminal of one session.
+func (m *Model) closeTerminalForSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	key := "session:" + sessionID
+	if t := m.terms[key]; t != nil {
+		t.close()
+		delete(m.terms, key)
+		if m.term == t {
+			m.term = nil
+		}
+	}
+}
+
+// terminalsDaemonLost tells every terminal that the daemon went away.
+func (m *Model) terminalsDaemonLost() {
+	for _, t := range m.terms {
+		t.daemonLost()
+	}
+	if m.term == nil {
+		return
+	}
+	if _, ok := m.terms[m.term.termKey]; !ok {
+		m.term.daemonLost()
+	}
 }
 
 // Screen reports the terminal's screen model.
@@ -116,14 +192,37 @@ func (t *terminalSession) start() {
 		t.setStatus(termUnavailable, "The native terminal runs shells through honeycombd. Start honeycombd and reopen Studio to get a live shell.")
 		return
 	}
-	t.setStatus(termConnecting, "Opening a shell through honeycombd")
 	link := m.live.link
-	root := m.ws.root
+	// The folder and the session of the shell are fixed at the start: a
+	// conversation switch while the daemon opens it must not move it.
+	root, sessionID := t.root, t.sessionID
+	if sessionID == "" && t.termKey == m.terminalKey() {
+		root = m.ws.root
+	}
+	if t.termKey == m.terminalKey() && m.ws.gone {
+		status, detail := t.Status()
+		if status != termFailed || detail != m.ws.goneReason {
+			t.setStatus(termFailed, m.ws.goneReason)
+			m.refresh()
+		}
+		return
+	}
+	if session, ok := m.selectedSession(); ok && t.termKey == "session:"+session.ID && sessionID == "" {
+		sessionID = session.ID
+	}
+	t.setStatus(termConnecting, "Opening a shell through honeycombd")
+	start := daemonlink.PTYStart{Cols: uint16(t.cols), Rows: uint16(t.rows)}
+	if sessionID != "" {
+		start.SessionID = sessionID
+	} else {
+		start.Dir = root
+	}
 	cols, rows := t.cols, t.rows
+	start.Cols, start.Rows = uint16(cols), uint16(rows)
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		pty, session, err := link.StartPTY(ctx, daemonlink.PTYStart{Dir: root, Cols: uint16(cols), Rows: uint16(rows)}, daemonlink.PTYHandlers{
+		pty, session, err := link.StartPTY(ctx, start, daemonlink.PTYHandlers{
 			Output: func(data []byte) {
 				_, _ = t.screen.Write(data)
 				t.changed()
@@ -212,11 +311,9 @@ func (t *terminalSession) close() {
 	}
 }
 
-// closeTerminal detaches the deck's terminal, if one was opened.
+// closeTerminal closes every terminal the window opened.
 func (m *Model) closeTerminal() {
-	if m.term != nil {
-		m.term.close()
-	}
+	m.closeAllTerminals()
 }
 
 // measure reads the monospace cell size once per theme or font change.

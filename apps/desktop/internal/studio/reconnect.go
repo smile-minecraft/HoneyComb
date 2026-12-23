@@ -75,7 +75,7 @@ func (m *Model) noteConnection(ctx context.Context, up bool) {
 func (m *Model) declareLost(ctx context.Context) {
 	lost := &m.daemon.lost
 	m.live.reason = "It stopped. Nothing new shows until it runs again."
-	m.term.daemonLost()
+	m.terminalsDaemonLost()
 	if m.daemon.Start != nil && m.Snapshot().Health.Managed {
 		now := time.Now()
 		recent := lost.restarts[:0]

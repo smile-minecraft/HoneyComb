@@ -101,6 +101,10 @@ func (m *Model) startNewSession() error {
 	if err := m.shell.StartConversation(); err != nil {
 		return err
 	}
+	// A new conversation starts without a working copy of its own, and asks
+	// the daemon whether this project can give it one.
+	m.worktree.own = false
+	m.requestWorktreeCheck()
 	// There is one thing to do in an empty conversation.
 	m.composerFocus.Set(true)
 	return nil
@@ -120,13 +124,14 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	// The picks of the menus go with the session: they are what its agent runs
 	// with from the first message on.
 	options := m.optionPicks(agent, "")
+	worktree := m.worktreeOwnForCreate()
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
 	from := m.composerSession()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitleOf(text, images), agent, options)
+		session, err := m.createSessionRequest(ctx, link, project, sessionTitleOf(text, images), agent, options, worktree)
 		var snap daemonlink.Snapshot
 		if err == nil {
 			snap, err = link.Load(ctx)
@@ -139,6 +144,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 				m.refresh()
 				return
 			}
+			m.worktree.own = false
 			m.act(func() error {
 				if err := m.applySnapshot(snap); err != nil {
 					return err
