@@ -62,6 +62,11 @@ const (
 	// CodePullRequestClient marks a pull request transport that cannot work,
 	// such as a missing gh CLI, a missing login or a non GitHub remote.
 	CodePullRequestClient = "pull_request_client"
+	// CodeCommitIdentity marks a missing commit identity before a commit.
+	CodeCommitIdentity = "commit_identity"
+	// CodeNestedRepository marks a nested git repository inside the worktree,
+	// which a publish would otherwise turn into a gitlink nobody reviewed.
+	CodeNestedRepository = "nested_repository"
 )
 
 // Field names reported inside GuardViolation.

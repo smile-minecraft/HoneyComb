@@ -523,6 +523,9 @@ func TestPublishPRStagesOnlyApprovedFiles(t *testing.T) {
 	writeFile(t, filepath.Join(repo.work, ".gitignore"), "scratch.tmp\n")
 	mustGit(t, repo.git, repo.work, "add", "--", ".gitignore")
 	mustGit(t, repo.git, repo.work, "commit", "-m", "chore: ignore scratch files")
+	// The pull request compares against the remote base branch, so the ignore
+	// rule has to reach the remote instead of travelling with the branch.
+	mustGit(t, repo.git, repo.work, "push", "origin", "main")
 	mustGit(t, repo.git, repo.work, "checkout", "-b", publishRequestBranch)
 	writeFile(t, filepath.Join(repo.work, "workbee", "internal", "worktree", "pool.go"), "package worktree\n")
 	writeFile(t, filepath.Join(repo.work, "scratch.tmp"), "scratch\n")

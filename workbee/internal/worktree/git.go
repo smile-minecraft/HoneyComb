@@ -77,9 +77,38 @@ type CLIGit struct {
 	Timeout time.Duration
 }
 
+// GitEnvRunner is the optional capability of a GitRunner that accepts extra
+// environment variables for one invocation. CLIGit implements it, and a test
+// runner that only implements GitRunner keeps working for every command that
+// needs no extra environment.
+type GitEnvRunner interface {
+	RunWithEnv(ctx context.Context, dir string, env []string, args ...string) (GitResult, error)
+}
+
+// gitWithEnv runs one git command with extra environment variables layered over
+// the runner environment. It fails instead of silently dropping env, because
+// dropping GIT_INDEX_FILE would turn a read-only candidate lookup into a
+// mutation of the repository index.
+func gitWithEnv(ctx context.Context, git GitRunner, dir string, env []string, args ...string) (GitResult, error) {
+	if len(env) == 0 {
+		return git.Run(ctx, dir, args...)
+	}
+	runner, ok := git.(GitEnvRunner)
+	if !ok {
+		return GitResult{}, fmt.Errorf("worktree: the git runner %T cannot carry environment variables, so GIT_INDEX_FILE cannot isolate the commit candidate", git)
+	}
+	return runner.RunWithEnv(ctx, dir, env, args...)
+}
+
 // Run implements GitRunner. Repository hooks are disabled for every call so
 // hooks installed in a worktree can never run during guarded automation.
 func (g CLIGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
+	return g.RunWithEnv(ctx, dir, nil, args...)
+}
+
+// RunWithEnv implements GitEnvRunner. The extra environment variables are
+// layered over the configured Env for this one invocation.
+func (g CLIGit) RunWithEnv(ctx context.Context, dir string, env []string, args ...string) (GitResult, error) {
 	timeout := g.Timeout
 	if timeout <= 0 {
 		timeout = defaultGitTimeout
@@ -92,7 +121,9 @@ func (g CLIGit) Run(ctx context.Context, dir string, args ...string) (GitResult,
 	runArgs := append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", runArgs...)
 	cmd.Dir = dir
-	cmd.Env = childenv.Strip(append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), g.Env...))
+	overlay := append([]string{"GIT_TERMINAL_PROMPT=0"}, g.Env...)
+	overlay = append(overlay, env...)
+	cmd.Env = childenv.Strip(append(os.Environ(), overlay...))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

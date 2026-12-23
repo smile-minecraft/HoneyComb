@@ -198,13 +198,14 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 	if err != nil {
 		return nil, err
 	}
-	// Only the paths matter here; ValidateCommitRequest below judges newness
-	// against the base commit.
-	working, err := worktreeChanges(ctx, git, dir, nil)
+	// The commit candidate is the same one a publish uses, so a net zero
+	// worktree state never turns into an empty commit that fails the sync.
+	// ValidateCommitRequest below judges newness against the base commit.
+	plan, err := planCandidateCommit(ctx, git, dir, nil, nil)
 	if err != nil {
 		return nil, err
 	}
-	if len(working) > 0 {
+	if len(plan.Changes) > 0 {
 		if strings.TrimSpace(req.CommitMessage) == "" {
 			return nil, errors.New("worktree: the worktree has uncommitted changes; provide commitMessage so they can be committed before merging")
 		}
@@ -212,16 +213,11 @@ func mergeSyncBase(ctx context.Context, git GitRunner, dir string, req SyncBaseR
 		if err := ValidateCommitRequest(ctx, preq); err != nil {
 			return nil, err
 		}
-		staged, err := stageChanges(ctx, git, dir, changePaths(working))
-		if err != nil {
+		if _, err := commitCandidate(ctx, git, dir, plan.Stage, plan.Changes, identityArgs, req.CommitMessage); err != nil {
 			return nil, err
 		}
-		commitArgs := append(append([]string(nil), identityArgs...), "commit", "--no-verify", "-m", req.CommitMessage)
-		if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
-			return nil, fmt.Errorf("worktree: commit dirty changes before syncing: %w", err)
-		}
 		result.CommitCreated = true
-		result.StagedFiles = staged
+		result.StagedFiles = changePaths(plan.Changes)
 	}
 	beforeMerge, err := headCommit(ctx, git, dir)
 	if err != nil {

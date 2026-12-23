@@ -80,6 +80,9 @@ func TestPublishGuardAllowsTrackedBuildDirectory(t *testing.T) {
 	writeFile(t, filepath.Join(repo.work, "build", "README.md"), "tracked build scripts\n")
 	mustGit(t, repo.git, repo.work, "add", "--", "build/README.md")
 	mustGit(t, repo.git, repo.work, "commit", "-m", "chore: track build directory")
+	// The pull request compares against the remote base branch, so the tracked
+	// directory only counts as tracked once the base commit reached the remote.
+	mustGit(t, repo.git, repo.work, "push", "origin", "main")
 	mustGit(t, repo.git, repo.work, "checkout", "-b", publishRequestBranch)
 	writeFile(t, filepath.Join(repo.work, "build", "assets.txt"), "legit tracked asset\n")
 	writeFile(t, filepath.Join(repo.work, "node_modules", "pkg", "index.js"), "dep\n")

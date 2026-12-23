@@ -13,10 +13,17 @@ type guardReport struct {
 	Violations []GuardViolation
 	Allowed    []AllowedFile
 	Changes    []FileChange
-	// Working and Ahead are the lookups behind Changes so callers reuse them
-	// instead of running the same git commands again.
+	// Working holds the commit candidate: the exact worktree changes a commit
+	// would carry. Ahead holds the files changed by commits already on the
+	// branch. Both are the lookups behind Changes so callers reuse them instead
+	// of running the same git commands again.
 	Working []FileChange
 	Ahead   []FileChange
+	// Stage lists the paths that produce the candidate changes once the request
+	// is allowed to write the repository index.
+	Stage stagePlan
+	// Nested lists nested git repositories found while planning the candidate.
+	Nested []string
 }
 
 // evaluatePublishRequest checks every guardrail of a publish request.
@@ -91,6 +98,8 @@ func evaluateRequest(ctx context.Context, req PublishRequest, publish bool, prob
 	report.Changes = fileReport.Changes
 	report.Working = fileReport.Working
 	report.Ahead = fileReport.Ahead
+	report.Stage = fileReport.Stage
+	report.Nested = fileReport.Nested
 	return report
 }
 
@@ -168,20 +177,12 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
-	working, err := worktreeChanges(ctx, git, dir, basePaths)
-	if err != nil {
-		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
-		return report
-	}
 	ahead, err := aheadChanges(ctx, git, dir, probe, base, baseCommit, basePaths)
 	if err != nil {
 		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
 		return report
 	}
-	report.Working = working
-	report.Ahead = ahead
-	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
-	explicit := make([]FileChange, 0, len(req.Files))
+	listed := make([]string, 0, len(req.Files))
 	for _, raw := range req.Files {
 		requested, reason := cleanRequestedPath(raw)
 		if reason != "" {
@@ -193,20 +194,30 @@ func evaluateFileGuardrails(ctx context.Context, req PublishRequest, git GitRunn
 			})
 			continue
 		}
-		// The status scan stays authoritative, but a listed path that the scan
-		// does not report still follows the same rule: new when the base
-		// commit lacks it and it was not deleted.
-		deleted := !pathExists(dir, requested)
-		newFile := !baseTreeHas(basePaths, requested) && !deleted
-		status := "M"
-		if deleted {
-			status = "D"
-		} else if newFile {
-			status = "??"
-		}
-		explicit = append(explicit, FileChange{Path: requested, Status: status, New: newFile})
+		listed = append(listed, requested)
 	}
-	changes := mergeChanges(dir, working, ahead, explicit)
+	// The commit candidate is the only worktree change set: every guardrail,
+	// the reported files and the staged files come from it, so a path that
+	// would not reach the commit, such as an ignored file or a change whose
+	// worktree content is back at HEAD, never appears in a result.
+	plan, err := planCandidateCommit(ctx, git, dir, listed, basePaths)
+	if err != nil {
+		report.Nested = plan.Nested
+		report.Violations = append(report.Violations, GuardViolation{Code: CodeGitFailure, Message: err.Error()})
+		return report
+	}
+	for _, path := range plan.Nested {
+		report.Violations = append(report.Violations, GuardViolation{
+			Code:    CodeNestedRepository,
+			Path:    path,
+			Message: fmt.Sprintf("%q is a nested git repository inside the worktree; remove it, add it to .gitignore, or register it as a submodule before publishing", path),
+		})
+	}
+	report.Working = plan.Changes
+	report.Ahead = ahead
+	report.Stage = plan.Stage
+	checker := newArtifactChecker(dir, req.MaxNewFileBytes, req.MaxNewFiles, basePaths)
+	changes := mergeChanges(dir, plan.Changes, ahead)
 	report.Changes = changes
 	if len(changes) == 0 {
 		report.Violations = append(report.Violations, GuardViolation{

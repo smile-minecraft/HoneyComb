@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -174,45 +173,40 @@ func (p *repoProbe) resolvedBaseBranch() string {
 	return branch
 }
 
-// currentBaseRef returns the ref that best represents base. When both the
-// local branch and the remote tracking branch exist it picks the descendant of
-// the two so newly fetched base commits are inspected while an unpushed local
-// base branch still wins. It falls back to the base branch name when neither
-// exists.
+// baseRefCandidates lists the refs that may stand for base, most authoritative
+// first: the remote tracking branch a pull request is compared against, then
+// the local base branch for a repository without a remote tracking branch, then
+// the raw name so a tag or another commitish still resolves.
+func (p *repoProbe) baseRefCandidates(base string) []string {
+	return []string{
+		"refs/remotes/" + p.remote + "/" + base,
+		"refs/heads/" + base,
+		base,
+	}
+}
+
+// currentBaseRef returns the ref that best represents base. The remote tracking
+// branch always wins over a local base branch, even when the local branch is
+// further ahead, because the pull request brings the commits the local branch
+// has and the remote does not. The local branch is only used when the
+// repository has no remote tracking branch for base.
 func (p *repoProbe) currentBaseRef(base string) string {
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return ""
 	}
-	local := "refs/heads/" + base
-	tracking := "refs/remotes/" + p.remote + "/" + base
-	localExists := p.refExists(local)
-	trackingExists := p.refExists(tracking)
-	switch {
-	case localExists && trackingExists:
-		if p.isAncestor(local, tracking) {
-			return tracking
+	for _, ref := range p.baseRefCandidates(base) {
+		if p.refExists(ref) {
+			return ref
 		}
-		return local
-	case trackingExists:
-		return tracking
-	case localExists:
-		return local
-	default:
-		return base
 	}
+	return base
 }
 
 // refExists reports whether ref resolves to a commit.
 func (p *repoProbe) refExists(ref string) bool {
 	value, err := p.text("rev-parse", "--verify", "--quiet", ref)
 	return err == nil && value != ""
-}
-
-// isAncestor reports whether ancestor is reachable from descendant.
-func (p *repoProbe) isAncestor(ancestor, descendant string) bool {
-	_, err := p.run("merge-base", "--is-ancestor", ancestor, descendant)
-	return err == nil
 }
 
 // mergeBase reports the merge base of baseRef and HEAD. It returns an empty
@@ -259,22 +253,17 @@ func (p *repoProbe) baseTree(base string) (string, map[string]struct{}, error) {
 	return commit, paths, nil
 }
 
-// bestBaseCommit picks the merge base closest to HEAD among the local base
-// branch and its remote tracking branch. A stale local base therefore does not
-// count commits that already landed on the remote base, while a local-only
-// base commit before the branch point is not counted as branch work.
+// bestBaseCommit picks the merge base of the authoritative base ref and HEAD.
+// The remote tracking branch wins whenever it exists, so a local base branch
+// that holds commits nobody pushed cannot shrink the file list a pull request
+// would bring in. The local branch is used only when the repository has no
+// remote tracking branch for base.
 func (p *repoProbe) bestBaseCommit(base string) (string, error) {
 	base = strings.TrimSpace(base)
 	if base == "" {
 		return "", nil
 	}
-	candidates := []string{
-		"refs/remotes/" + p.remote + "/" + base,
-		"refs/heads/" + base,
-	}
-	best := ""
-	bestDistance := int64(-1)
-	for _, ref := range candidates {
+	for _, ref := range p.baseRefCandidates(base) {
 		if !p.refExists(ref) {
 			continue
 		}
@@ -285,16 +274,7 @@ func (p *repoProbe) bestBaseCommit(base string) (string, error) {
 		if baseCommit == "" {
 			continue
 		}
-		distance := int64(0)
-		if res, err := p.run("rev-list", "--count", baseCommit+"..HEAD"); err == nil {
-			if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(res.Stdout), 10, 64); parseErr == nil {
-				distance = parsed
-			}
-		}
-		if best == "" || distance < bestDistance {
-			best = baseCommit
-			bestDistance = distance
-		}
+		return baseCommit, nil
 	}
-	return best, nil
+	return "", nil
 }

@@ -245,14 +245,16 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 		return nil, err
 	}
 	// The evaluation already ran these lookups; reuse them instead of
-	// forking git again for the same request.
-	working := report.Working
+	// forking git again for the same request. The candidate is the only
+	// worktree change set, so a net zero worktree state never reaches this
+	// point as a change and never creates an empty commit.
+	candidate := report.Working
 	ahead := report.Ahead
 	// The commit identity is resolved before the preflight and before the
 	// first repository mutation, so a missing identity never leaves a
 	// preflight, a commit or a push behind.
 	var identityArgs []string
-	if len(working) > 0 || (len(ahead) == 0 && len(req.Files) > 0) {
+	if len(candidate) > 0 {
 		identityArgs, err = commitIdentityArgs(ctx, git, dir, req)
 		if err != nil {
 			return nil, err
@@ -264,42 +266,19 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 	if err := preflightClient(ctx, req.Client); err != nil {
 		return nil, err
 	}
-	var staged []string
+	staged := changePaths(candidate)
 	commitSHA := ""
-	if len(working) > 0 {
-		stagePaths := mergePaths(changePaths(working), cleanRequestedPaths(req.Files))
-		staged, err = stageChanges(ctx, git, dir, stagePaths)
+	if len(candidate) > 0 {
+		commitSHA, err = commitCandidate(ctx, git, dir, report.Stage, candidate, identityArgs, req.CommitMessage)
 		if err != nil {
 			return nil, err
 		}
-		commitArgs := append(identityArgs, "commit", "--no-verify", "-m", req.CommitMessage)
-		if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
-			return nil, fmt.Errorf("worktree: commit changes: %w", err)
-		}
+	} else if len(ahead) > 0 {
+		// The candidate is empty, but the branch already carries commits the
+		// base branch does not have, so they are pushed without another commit.
 		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
 			return nil, err
 		}
-	} else if len(ahead) == 0 && len(req.Files) > 0 {
-		// The caller explicitly listed paths that the status scan does not
-		// report, so they still need to be staged and committed.
-		staged, err = stageChanges(ctx, git, dir, cleanRequestedPaths(req.Files))
-		if err != nil {
-			return nil, err
-		}
-		commitArgs := append(identityArgs, "commit", "--no-verify", "-m", req.CommitMessage)
-		if _, err := git.Run(ctx, dir, commitArgs...); err != nil {
-			return nil, fmt.Errorf("worktree: commit changes: %w", err)
-		}
-		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
-			return nil, err
-		}
-	} else {
-		// A previous attempt already committed and may even have pushed the
-		// branch. Continue from HEAD without creating another commit.
-		if commitSHA, err = headCommit(ctx, git, dir); err != nil {
-			return nil, err
-		}
-		staged = changePaths(report.Changes)
 	}
 	result := &PublishResult{
 		Branch:       req.HeadBranch,
@@ -329,6 +308,14 @@ func PublishPR(ctx context.Context, req PublishRequest) (*PublishResult, error) 
 func previewPublish(ctx context.Context, req PublishRequest, probe *repoProbe) (*PublishResult, error) {
 	report := evaluateRequest(ctx, req, true, probe)
 	violations := append([]GuardViolation(nil), report.Violations...)
+	// A commit is only created when the candidate is not empty, so the preview
+	// checks the identity exactly when the publish would need it and reports
+	// the same message the publish fails with.
+	if len(report.Working) > 0 {
+		if _, err := commitIdentityArgs(ctx, probe.git, probe.dir, req); err != nil {
+			violations = append(violations, GuardViolation{Code: CodeCommitIdentity, Message: err.Error()})
+		}
+	}
 	if req.Client != nil {
 		if err := preflightClient(ctx, req.Client); err != nil {
 			violations = append(violations, GuardViolation{Code: CodePullRequestClient, Message: err.Error()})

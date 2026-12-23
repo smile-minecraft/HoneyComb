@@ -22,10 +22,25 @@ type countingGit struct {
 }
 
 func (c *countingGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
+	c.record(args)
+	return c.inner.Run(ctx, dir, args...)
+}
+
+// RunWithEnv implements GitEnvRunner so the candidate index lookups still run
+// through the counting wrapper.
+func (c *countingGit) RunWithEnv(ctx context.Context, dir string, env []string, args ...string) (GitResult, error) {
+	c.record(args)
+	if runner, ok := c.inner.(GitEnvRunner); ok {
+		return runner.RunWithEnv(ctx, dir, env, args...)
+	}
+	return c.inner.Run(ctx, dir, args...)
+}
+
+// record keeps one invocation for the ls-remote assertions.
+func (c *countingGit) record(args []string) {
 	c.mu.Lock()
 	c.calls = append(c.calls, append([]string(nil), args...))
 	c.mu.Unlock()
-	return c.inner.Run(ctx, dir, args...)
 }
 
 // count reports how many recorded invocations start with prefix.

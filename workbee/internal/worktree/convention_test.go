@@ -73,6 +73,9 @@ func TestPublishGuardSkipsConventionalCheckForFreeFormHistory(t *testing.T) {
 	commitOnMain(t, repo, "docs/b.md", "b\n", "fix typo in readme")
 	commitOnMain(t, repo, "docs/c.md", "c\n", "tidy structure")
 	commitOnMain(t, repo, "docs/d.md", "d\n", "drop unused notes")
+	// The history the pull request is judged against is the remote base
+	// branch, so the free-form commits have to reach the remote.
+	mustGit(t, repo.git, repo.work, "push", "origin", "main")
 	mustGit(t, repo.git, repo.work, "checkout", "-b", publishRequestBranch)
 	writeFile(t, filepath.Join(repo.work, "workbee", "internal", "worktree", "pool.go"), "package worktree\n")
 
