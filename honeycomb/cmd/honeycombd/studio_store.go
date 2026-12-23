@@ -56,6 +56,17 @@ func (r sessionRecord) workingCopy() (owner string, stored *client.SessionWorktr
 	return "", nil
 }
 
+// shown is the session as an answer or an event names it: with the working copy
+// it shares, which is stored beside the session and not in it.
+func (r sessionRecord) shown() client.Session {
+	session := r.Session
+	if r.Shared != nil {
+		shared := r.Shared.Copy
+		session.SharedWorktree = &shared
+	}
+	return session
+}
+
 // sessionFile is the on-disk shape of sessions.json.
 type sessionFile struct {
 	Sessions []sessionRecord `json:"sessions"`
@@ -149,7 +160,7 @@ func (s *sessionStore) Rename(id, title string) (client.Session, error) {
 		s.state.Sessions[index] = previous
 		return client.Session{}, err
 	}
-	return s.state.Sessions[index].Session, nil
+	return s.state.Sessions[index].shown(), nil
 }
 
 // Delete removes one session and its transcript, returning the session that
@@ -192,7 +203,7 @@ func (s *sessionStore) List(projectID string) []client.Session {
 		if projectID != "" && record.Session.ProjectID != projectID {
 			continue
 		}
-		out = append(out, record.Session)
+		out = append(out, record.shown())
 	}
 	return out
 }
@@ -219,7 +230,7 @@ func (s *sessionStore) where(keep func(sessionRecord) bool) []client.Session {
 	var out []client.Session
 	for _, record := range s.state.Sessions {
 		if keep(record) {
-			out = append(out, record.Session)
+			out = append(out, record.shown())
 		}
 	}
 	return out
@@ -236,7 +247,7 @@ func (s *sessionStore) Create(in client.SessionCreate) (client.Session, error) {
 	if err := s.addLocked(session); err != nil {
 		return client.Session{}, err
 	}
-	return session, nil
+	return s.state.Sessions[len(s.state.Sessions)-1].shown(), nil
 }
 
 // Reserve gives a session its id without adding it: what the session needs can

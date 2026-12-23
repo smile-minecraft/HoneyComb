@@ -42,6 +42,10 @@ type wtFake struct {
 	runs map[string]daemonlink.SessionRun
 	// badge is what badge.state answers, when set.
 	badge *protocol.NotificationBadgeState
+	// dispatch is what agent.dispatch.get answers, and dispatchErr fails it and
+	// agent.dispatch.set. Without either the fake is a daemon without them.
+	dispatch    *daemonlink.AgentDispatch
+	dispatchErr string
 
 	canCreate bool
 	whyNot    string
@@ -397,6 +401,17 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 			return nil, wtErr("method not found")
 		}
 		return *f.badge, nil
+	case daemonlink.MethodAgentDispatchGet, daemonlink.MethodAgentDispatchSet:
+		switch {
+		case f.dispatchErr != "":
+			return nil, &daemonlink.RPCError{Code: -32603, Message: f.dispatchErr}
+		case f.dispatch == nil:
+			return nil, wtErr("method not found")
+		}
+		if enabled, ok := params["enabled"].(bool); ok {
+			f.dispatch.Enabled = enabled
+		}
+		return *f.dispatch, nil
 	case "session.send":
 		return map[string]any{"id": "msg-1", "sessionId": stringParam(params, "sessionId"), "role": "user", "text": stringParam(params, "text"), "createdAt": fixedNow()}, nil
 	case "session.delete":

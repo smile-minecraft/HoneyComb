@@ -191,7 +191,11 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		// A folded row speaks for the rows it hides, and leaves out the mark that
 		// tells the least, so its title keeps some room.
 		if row.Kind == sidebar.RowKindSession && row.Worktree && !row.Dispatched.Folded {
-			ui.Row().Label("Working copy").Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			label := "Working copy"
+			if row.WorktreeShared {
+				label = "Shared working copy"
+			}
+			ui.Row().Label(label).Tooltip(label).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				m.iconView("branch", 13, "textMuted")
 			})
 		}

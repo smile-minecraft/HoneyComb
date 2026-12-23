@@ -113,6 +113,8 @@ type Model struct {
 	// panel holds while the person edits them, and the account picked for the
 	// next conversation.
 	accounts accountsState
+	// dispatch is whether agents may hand work to other agents.
+	dispatch dispatchSwitch
 	// signIn is the sign-in terminal of one added account while the deck's
 	// terminal panel shows it. The terminal the person uses stays as it is.
 	signIn *signInSession

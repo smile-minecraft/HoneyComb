@@ -36,8 +36,8 @@ type workspaceState struct {
 	open string
 	// expanded files the file tree had open when the window left the folder.
 	expanded []string
-	// sessionID is the session that owns this working copy, or "" for the
-	// project folder.
+	// sessionID is a session that works in this working copy, or "" for the
+	// project folder. Sessions that share a copy share its state.
 	sessionID string
 	// gone tells that the working copy folder no longer exists on disk.
 	gone       bool

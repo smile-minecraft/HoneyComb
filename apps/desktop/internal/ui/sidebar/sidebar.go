@@ -225,9 +225,12 @@ type Session struct {
 	Running bool
 	Unread  int64
 	Icon    string
-	// WorktreePath is the working copy this session owns, when it has one.
+	// WorktreePath is the working copy this session works in, when it does not
+	// work in the project folder.
 	WorktreePath   string
 	WorktreeBranch string
+	// WorktreeShared is whether that copy belongs to another session.
+	WorktreeShared bool
 	// ParentID is the session this one was dispatched from, when it was.
 	ParentID string
 	// Waiting is whether the agent waits for an answer of the user.
@@ -293,11 +296,13 @@ type Row struct {
 	Background  string
 	Foreground  string
 	DetailToken string
-	// Worktree marks a session that works in its own copy of the project.
-	Worktree bool
-	DotToken string
-	Accent   string
-	Badge    Badge
+	// Worktree marks a session that works in a copy of the project, and
+	// WorktreeShared one whose copy belongs to another session.
+	Worktree       bool
+	WorktreeShared bool
+	DotToken       string
+	Accent         string
+	Badge          Badge
 	// Waiting marks a session whose agent waits for an answer of the user.
 	Waiting bool
 	// ParentID is the session a session was dispatched from, when it was.

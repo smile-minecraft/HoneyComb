@@ -193,21 +193,22 @@ func sessionRow(session Session) Row {
 		icon = IconSession
 	}
 	row := Row{
-		ID:         session.ID,
-		Kind:       RowKindSession,
-		Section:    SectionSessions,
-		Title:      session.Title,
-		Icon:       icon,
-		Marker:     marker.Key,
-		Running:    session.Running,
-		Unread:     session.Unread,
-		Background: TokenBgSidebar,
-		Foreground: TokenTextSecondary,
-		Accent:     marker.Token,
-		Worktree:   session.WorktreePath != "",
-		Waiting:    session.Waiting,
-		ParentID:   session.ParentID,
-		DotToken:   dotToken(session.Running, session.Waiting),
+		ID:             session.ID,
+		Kind:           RowKindSession,
+		Section:        SectionSessions,
+		Title:          session.Title,
+		Icon:           icon,
+		Marker:         marker.Key,
+		Running:        session.Running,
+		Unread:         session.Unread,
+		Background:     TokenBgSidebar,
+		Foreground:     TokenTextSecondary,
+		Accent:         marker.Token,
+		Worktree:       session.WorktreePath != "",
+		WorktreeShared: session.WorktreeShared,
+		Waiting:        session.Waiting,
+		ParentID:       session.ParentID,
+		DotToken:       dotToken(session.Running, session.Waiting),
 	}
 	return row
 }

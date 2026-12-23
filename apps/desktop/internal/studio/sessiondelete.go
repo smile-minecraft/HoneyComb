@@ -71,7 +71,7 @@ func (m *Model) deleteSession(id string) {
 	session, _ := m.sessionByID(id)
 	m.worktreeDelete.inflight[id] = true
 	m.async(func() func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(session.WorktreePath != ""))
+		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(session.WorktreePath != "" && !session.WorktreeShared))
 		defer cancel()
 		result, err := link.DeleteSession(ctx, id, "")
 		var snap daemonlink.Snapshot

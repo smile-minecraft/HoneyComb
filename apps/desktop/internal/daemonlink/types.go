@@ -117,6 +117,9 @@ type Session struct {
 	Options map[string]string `json:"options,omitempty"`
 	// Worktree is the working copy this session owns, when it has one.
 	Worktree *SessionWorktree `json:"worktree,omitempty"`
+	// SharedWorktree is the working copy of another session this one works in
+	// without owning it.
+	SharedWorktree *SessionWorktree `json:"sharedWorktree,omitempty"`
 	// ParentID is the session whose agent dispatched this one, empty for a
 	// session a person started.
 	ParentID     string    `json:"parentId,omitempty"`

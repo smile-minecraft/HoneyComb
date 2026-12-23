@@ -188,6 +188,7 @@ func (m *Model) AttachLink(ctx context.Context, link *daemonlink.Link) error {
 		m.loadUsage(snap.Sessions[0].ID)
 	}
 	m.refreshRegistry()
+	m.readDispatchSwitch()
 	if m.ctx != nil {
 		m.startLive(m.ctx)
 	}

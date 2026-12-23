@@ -736,6 +736,9 @@ func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot
 			m.loadTranscript()
 			m.invalidatePluginSurfaces()
 			m.invalidateWorkspace()
+			m.followDispatchSwitch()
+		case daemonlink.EventAgentDispatchChanged:
+			m.followDispatchSwitch()
 		case "work.changed":
 			m.invalidateWorkspace()
 		case "plugin.changed":

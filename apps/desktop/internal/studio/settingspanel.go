@@ -580,6 +580,11 @@ func (m *Model) settingsAgentsPage() {
 	m.settingsCard("Agent inventory", func() {
 		ui.Dynamic(func() { m.agentRows() })
 	})
+	m.settingsHeading("Handing work between agents")
+	m.readDispatchSwitch()
+	m.settingsCard("Handing work between agents", func() {
+		ui.Dynamic(func() { m.dispatchSetting() })
+	})
 	m.settingsHeading("Accounts")
 	ui.Dynamic(func() { m.accountsSection() })
 	m.settingsHeading("ACP registry")
