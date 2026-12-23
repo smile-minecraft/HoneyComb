@@ -37,9 +37,14 @@ type accountStub struct {
 	removeCalls []daemonlink.AccountRemove
 	loginCalls  []string
 	ptyStarts   []map[string]any
+	ptyCloses   []map[string]any
 	questions   []daemonlink.AgentOptionsParams
 	created     []accountStubSession
 	listCalls   int
+
+	ptyCloseAnswered int
+	dialTimeout      time.Duration
+	allowPTY         bool
 
 	offers            func(daemonlink.AgentOptionsParams) []daemonlink.AgentOption
 	holdOptions       func(daemonlink.AgentOptionsParams) (<-chan struct{}, bool)
@@ -47,6 +52,8 @@ type accountStub struct {
 	holdRename        func(daemonlink.AccountRename) (<-chan struct{}, bool)
 	holdRemove        func(daemonlink.AccountRemove) (<-chan struct{}, bool)
 	holdList          func(call int) (<-chan struct{}, bool)
+	holdLogin         func(accountID string) (<-chan struct{}, bool)
+	holdPTYClose      func(id string) (<-chan struct{}, bool)
 	refuseAdd         string
 	refuseRename      string
 	removeFolderError string
@@ -143,6 +150,12 @@ func (s *accountStub) createdSessions() []accountStubSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.created)
+}
+
+func (s *accountStub) ptyCloseCounts() (calls, answered int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.ptyCloses), s.ptyCloseAnswered
 }
 
 func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
@@ -318,19 +331,57 @@ func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
 					}
 				}
 			}
+			hold := s.holdLogin
 			s.mu.Unlock()
 			if login.AccountID == "" {
 				writeRefusal(w, &daemonlink.RPCError{Code: -32602, Message: "no such account"})
 				return
 			}
+			if hold != nil {
+				if release, held := hold(login.AccountID); held {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
 			writeResult(w, login)
+			return
+		case daemonlink.MethodPTYClose:
+			var params map[string]any
+			_ = json.Unmarshal(request.Params, &params)
+			s.mu.Lock()
+			s.ptyCloses = append(s.ptyCloses, params)
+			hold := s.holdPTYClose
+			s.mu.Unlock()
+			if hold != nil {
+				if release, held := hold(stringField(params, "id")); held {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+			s.mu.Lock()
+			s.ptyCloseAnswered++
+			s.mu.Unlock()
+			writeResult(w, map[string]any{})
 			return
 		case daemonlink.MethodPTYStart:
 			var params map[string]any
 			_ = json.Unmarshal(request.Params, &params)
 			s.mu.Lock()
 			s.ptyStarts = append(s.ptyStarts, params)
+			allow := s.allowPTY
 			s.mu.Unlock()
+			if allow {
+				forward, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": request.Method, "params": params})
+				recorder := forwardTo(r, proxy, forward)
+				copyResponse(w, recorder)
+				return
+			}
 			// A pseudo-terminal starts a process the sandbox may refuse to
 			// start: the stub says so after noting what the window asked for.
 			writeRefusal(w, &daemonlink.RPCError{Code: -32000, Message: "pty unavailable in the test"})
@@ -397,7 +448,13 @@ func (s *accountStub) front(t *testing.T, socket string) *daemonlink.Link {
 	if !ok {
 		t.Fatalf("stub listens on %v", server.Listener.Addr())
 	}
-	link, err := daemonlink.Dial(app.Endpoint{Host: address.IP.String(), Port: address.Port}, 5*time.Second)
+	s.mu.Lock()
+	timeout := s.dialTimeout
+	s.mu.Unlock()
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	link, err := daemonlink.Dial(app.Endpoint{Host: address.IP.String(), Port: address.Port}, timeout)
 	if err != nil {
 		t.Fatal(err)
 	}
