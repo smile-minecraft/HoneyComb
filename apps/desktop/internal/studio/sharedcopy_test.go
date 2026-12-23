@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -159,13 +160,54 @@ func TestDeletingABorrowerLeavesTheCopyInUse(t *testing.T) {
 	}
 }
 
+// removeHeldFolder deletes a folder the window may be reading. Windows keeps a
+// folder while a program stands in it, as the git of a scan does, so it is tried
+// again for a moment like honeycombd does.
+func removeHeldFolder(folder string) error {
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if err := os.RemoveAll(folder); err == nil || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+// TestAFailedDeletionKeepsItsReasonOnScreen has the daemon refuse to delete a
+// copy that is in use while the window goes on failing at something else in the
+// background: the user reads why the deletion failed, and nothing is lost.
+func TestAFailedDeletionKeepsItsReasonOnScreen(t *testing.T) {
+	const why = "the working copy is still in use, so nothing was deleted"
+	w, shared := openSharedCopyWindow(t)
+	w.fake.deleteHook = func(string, string) (daemonlink.SessionDeleteResult, error) {
+		return daemonlink.SessionDeleteResult{}, &daemonlink.RPCError{Code: -32009, Message: why}
+	}
+	w.open("Plant roses")
+	w.open("Plan the garden")
+	w.delete("Plan the garden")
+	waitUntil(t, w.tt, 5*time.Second, func() bool { return w.says(why) }, "the reason")
+	for range 2 {
+		w.statusOnUI("GenUI snapshot failed: method not found")
+		w.tt.Frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	w.tt.Frame()
+	if !w.says("Could not delete the session: ") || !w.says(why) {
+		t.Errorf("the reason went away: %q", w.tt.Texts())
+	}
+	if _, ok := w.row("Plan the garden"); !ok || w.Root() != shared {
+		t.Errorf("a deletion that failed changed the window: root %q", w.Root())
+	}
+	if _, err := os.Stat(filepath.Join(shared, "shared.txt")); err != nil {
+		t.Error(err)
+	}
+}
+
 // TestABorrowerSaysItsCopyWentWithTheOwner deletes the owner together with the
 // copy: the session that borrowed it says the folder is gone, and never shows
 // the project folder instead.
 func TestABorrowerSaysItsCopyWentWithTheOwner(t *testing.T) {
 	w, shared := openSharedCopyWindow(t)
 	w.fake.deleteHook = func(id, _ string) (daemonlink.SessionDeleteResult, error) {
-		if err := os.RemoveAll(shared); err != nil {
+		if err := removeHeldFolder(shared); err != nil {
 			return daemonlink.SessionDeleteResult{}, err
 		}
 		w.fake.removeSessionLocked(id)
@@ -185,6 +227,10 @@ func TestABorrowerSaysItsCopyWentWithTheOwner(t *testing.T) {
 		return !ok && len(w.fake.closedPTYs()) == 1
 	}, "the owner to go and the shell in its copy to end")
 	w.open("Plant roses")
+	click(t, w.tt, "Files")
+	waitUntil(t, w.tt, 5*time.Second, func() bool {
+		return w.says("no longer exists: " + shared + ". Nothing is shown from the project folder in its place.")
+	}, "the files to say the copy is gone, in two sentences")
 	click(t, w.tt, "Open a surface")
 	click(t, w.tt, "Terminal")
 	if w.Root() != shared {

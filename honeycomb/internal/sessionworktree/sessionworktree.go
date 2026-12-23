@@ -397,6 +397,25 @@ func removeFolder(ctx context.Context, folder string) error {
 	}
 }
 
+// moveFolder renames a folder. Windows refuses that while a program stands in
+// the folder or below it, which the shell that was just closed and the git of a
+// window that shows the copy do for a moment longer: it is tried again for a
+// few seconds. A rename that fails moved nothing.
+func moveFolder(ctx context.Context, from, to string) error {
+	const tries, pause = 13, 250 * time.Millisecond
+	for try := 1; ; try++ {
+		err := os.Rename(from, to)
+		if err == nil || try == tries || errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
+}
+
 // Verdict is what deleting the working copy of a session would lose.
 type Verdict struct {
 	// Removable reports that the copy holds nothing that deleting it would lose:
@@ -665,9 +684,9 @@ func Remove(ctx context.Context, git Git, copy Copy, branch BranchRemoval) (Remo
 		return Removed{}, fmt.Errorf("prepare the removal of the working copy: %w", err)
 	}
 	moved := filepath.Join(aside, "copy")
-	if err := os.Rename(root, moved); err != nil {
+	if err := moveFolder(ctx, root, moved); err != nil {
 		_ = os.Remove(aside)
-		return Removed{}, fmt.Errorf("the working copy is still in use, so nothing was deleted: %w", err)
+		return Removed{}, fmt.Errorf("the working copy is still in use, so nothing was deleted; close the programs that use it and try again: %w", err)
 	}
 	after, err := os.Lstat(moved)
 	if err == nil && !os.SameFile(before, after) {

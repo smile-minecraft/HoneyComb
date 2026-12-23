@@ -319,7 +319,7 @@ func (m *Model) filesPane() {
 		ui.Dynamic(func() {
 			shell := m.read()
 			if reason := m.worktreeMissingReason(); reason != "" {
-				ui.Text(reason+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
+				ui.Text(fullSentence(reason)+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
 				return
 			}
 			if m.ws.treeErr != "" {

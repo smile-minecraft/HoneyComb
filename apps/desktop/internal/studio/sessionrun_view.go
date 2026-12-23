@@ -40,7 +40,7 @@ func (m *Model) sessionRunView() {
 				m.permissionCard(prompt)
 			}
 			if run.Status == daemonlink.RunFailed && run.Error != "" {
-				m.runLine(run.Error+" Send a message to try again.", "signalRed")
+				m.runLine(fullSentence(run.Error)+" Send a message to try again.", "signalRed")
 			}
 			for _, problem := range []string{m.run.notice, m.run.readError} {
 				if problem != "" {

@@ -94,9 +94,11 @@ type liveState struct {
 	// window closes.
 	genuiStarted bool
 	genuiCancel  context.CancelFunc
-	reason       string
-	project      string
-	session      string
+	// genuiStatus is the last status line of the GenUI feed.
+	genuiStatus string
+	reason      string
+	project     string
+	session     string
 	// transcript is the session whose messages the window holds. It differs
 	// from session while the messages of that one are on their way.
 	transcript string

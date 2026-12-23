@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -70,6 +73,93 @@ func TestASharedCopyIsNamedAndNeverOwned(t *testing.T) {
 		t.Fatal("the copy is still there")
 	}
 	shares(second)
+}
+
+// openShellIn starts a shell of a session that stays in its folder until it is
+// closed, and waits until it stands there.
+func openShellIn(t *testing.T, d *agentDaemon, id, folder string) {
+	t.Helper()
+	started := filepath.Join(folder, "shell-"+id+".txt")
+	command, args := "/bin/sh", []string{"-c", "echo here > '" + started + "'; read line"}
+	if goruntime.GOOS == "windows" {
+		command, args = "cmd.exe", []string{"/k", "echo here > shell-" + id + ".txt"}
+	}
+	d.call(client.MethodPTYStart, client.PTYStart{SessionID: id, Command: command, Args: args, Cols: 80, Rows: 24}, nil)
+	waitForFile(t, started)
+}
+
+// TestDeletingACopyWithAShellOfABorrowerInIt deletes the owner while both
+// sessions have a shell open in the copy. Windows would keep a folder a shell
+// stands in, so both are ended first.
+func TestDeletingACopyWithAShellOfABorrowerInIt(t *testing.T) {
+	d := startGardenDaemon(t, nil)
+	owner := createCopy(t, d, "Roses", map[string]any{"agent": "tester"})
+	parent := d.callerOf(owner)
+	borrower := parent.start("say one").TaskID
+	parent.get(borrower, 20)
+	openShellIn(t, d, owner.ID, owner.Worktree.Path)
+	openShellIn(t, d, borrower, owner.Worktree.Path)
+
+	var result client.SessionDeleteResult
+	d.call(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: owner.ID, Worktree: client.SessionWorktreeDiscard}, &result)
+	if !result.OK || result.Worktree == nil || result.Worktree.Action != client.SessionWorktreeRemoved || result.Worktree.Notice != "" {
+		t.Errorf("session.delete = %+v, %+v", result, result.Worktree)
+	}
+	if _, err := os.Lstat(owner.Worktree.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if _, ok := d.listed(borrower); !ok {
+		t.Error("the borrower went with the copy")
+	}
+}
+
+// TestACopyInUseStaysWithItsSessions has a program HoneyComb knows nothing of
+// keep the copy: the user is told, and both sessions and every file stay.
+func TestACopyInUseStaysWithItsSessions(t *testing.T) {
+	if os.Geteuid() == 0 {
+		return // Nothing keeps root from moving a folder.
+	}
+	d := startGardenDaemon(t, nil)
+	owner := createCopy(t, d, "Roses", map[string]any{"agent": "tester"})
+	parent := d.callerOf(owner)
+	borrower := parent.start("write tulips.txt yellow").TaskID
+	parent.get(borrower, 20)
+	if goruntime.GOOS == "windows" {
+		held := exec.Command("ping", "-n", "60", "127.0.0.1")
+		held.Dir = owner.Worktree.Path
+		if err := held.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = held.Process.Kill()
+			_ = held.Wait()
+		}()
+	} else {
+		if err := os.Chmod(owner.Worktree.Root, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(owner.Worktree.Root, 0o700) }()
+	}
+
+	err := d.try(client.MethodSessionDelete, client.SessionDeleteRequest{SessionID: owner.ID, Worktree: client.SessionWorktreeDiscard}, nil)
+	if err == nil || !strings.Contains(err.Error(), "still in use, so nothing was deleted; close the programs that use it and try again") {
+		t.Errorf("session.delete = %v, want it to say what to do", err)
+	}
+	for _, name := range []string{"roses.txt", "tulips.txt"} {
+		if _, err := os.Stat(filepath.Join(owner.Worktree.Path, name)); err != nil {
+			t.Errorf("the copy lost %s: %v", name, err)
+		}
+	}
+	for _, id := range []string{owner.ID, borrower} {
+		if _, ok := d.listed(id); !ok {
+			t.Errorf("session %s is gone", id)
+		}
+	}
+	d.send(borrower, "say still here")
+	d.rest(borrower)
+	if got := d.daemon.lastReply(borrower); got != "still here" {
+		t.Errorf("the borrower answers %q after the failed deletion", got)
+	}
 }
 
 // TestAPairedDeviceNeverSeesTheFoldersOfASharedCopy is the same promise as for
