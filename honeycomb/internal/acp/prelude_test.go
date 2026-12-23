@@ -91,13 +91,12 @@ func TestChatterAndAnswerInOneChunkLeaveTheAnswer(t *testing.T) {
 func TestAnAgentThatTalksAboutSomethingElseKeepsItsWords(t *testing.T) {
 	client, collector, _, sessionID := startPreludeClient(t, mockConfig{Prelude: piStartupInfo})
 
-	client.ingest(RawEvent{
-		Type:      "agent_message_chunk",
-		SessionID: sessionID,
-		TurnID:    "turn-other",
-		Text:      "a real answer",
-	})
-	if got := waitForTurnText(t, collector, "turn-other"); got != "a real answer" {
+	// The first word spells the start of the chatter, and is an answer.
+	for _, text := range []string{"pi", " is a real answer"} {
+		client.ingest(RawEvent{Type: "agent_message_chunk", SessionID: sessionID, TurnID: "turn-other", Text: text})
+	}
+	waitForEvent(t, collector.ch, func(event protocol.AgentStreamEvent) bool { return event.Text == " is a real answer" })
+	if got := turnText(collector, "turn-other"); got != "pi is a real answer" {
 		t.Fatalf("turn text = %q, want the words of the agent untouched", got)
 	}
 }

@@ -365,6 +365,10 @@ type Client struct {
 	preludeMu sync.Mutex
 	preludes  map[string]string
 
+	// options are the settings each conversation offers, by session id.
+	optionsMu sync.Mutex
+	options   map[string][]ConfigOption
+
 	permSeq     atomic.Int64
 	permMu      sync.Mutex
 	perms       map[string]*pendingPermission
@@ -570,6 +574,14 @@ type AgentCapabilities struct {
 	LoadSession        bool               `json:"loadSession"`
 	PromptCapabilities PromptCapabilities `json:"promptCapabilities"`
 	MCPCapabilities    MCPCapabilities    `json:"mcpCapabilities"`
+	// SessionCapabilities are the optional session methods the agent answers.
+	SessionCapabilities SessionCapabilities `json:"sessionCapabilities"`
+}
+
+// SessionCapabilities mirrors the ACP sessionCapabilities object. A method is
+// offered when its object is present.
+type SessionCapabilities struct {
+	Delete *struct{} `json:"delete,omitempty"`
 }
 
 // PromptCapabilities mirrors the ACP promptCapabilities object.
@@ -635,7 +647,8 @@ type sessionParams struct {
 
 // sessionResult is the payload returned by session/new and session/load.
 type sessionResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string          `json:"sessionId"`
+	ConfigOptions json.RawMessage `json:"configOptions"`
 	// Meta carries what the agent announces about the session. pi-acp names the
 	// startup chatter it sends as a message chunk here, so the host can tell an
 	// announcement from an answer.
@@ -669,6 +682,9 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%w: session/new returned an empty session id", ErrProtocol)
 	}
 	c.notePrelude(result.SessionID, result.prelude())
+	// The conversation works without its options, so a list that can not be
+	// read only means that there is nothing to pick from.
+	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
 	return result.SessionID, nil
 }
 
@@ -690,9 +706,11 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 		return "", err
 	}
 	if strings.TrimSpace(result.SessionID) == "" {
-		c.notePrelude(trimmed, result.prelude())
-		return trimmed, nil
+		result.SessionID = trimmed
 	}
+	// The conversation works without its options, so a list that can not be
+	// read only means that there is nothing to pick from.
+	_ = c.rememberOptions(result.SessionID, result.ConfigOptions)
 	c.notePrelude(result.SessionID, result.prelude())
 	return result.SessionID, nil
 }
@@ -1275,6 +1293,9 @@ func (c *Client) handleNotification(message *rpcMessage) {
 	if message.Method != "session/update" {
 		return
 	}
+	if bytes.Contains(message.Params, []byte("config_option_update")) {
+		c.observeOptions(message.Params)
+	}
 	c.ingestUpdate(message.Params)
 }
 
@@ -1616,19 +1637,11 @@ func (c *Client) dropPrelude(event protocol.AgentStreamEvent) (protocol.AgentStr
 	if !pending {
 		return event, true
 	}
-	if strings.HasPrefix(prelude, event.Text) {
-		// The chunk is the opening of the announced chatter.
-		if rest := prelude[len(event.Text):]; rest != "" {
-			c.preludes[event.SessionID] = rest
-		} else {
-			delete(c.preludes, event.SessionID)
-		}
-		return event, false
-	}
+	// It comes first and in one piece, or not at all.
 	delete(c.preludes, event.SessionID)
-	if strings.HasPrefix(event.Text, prelude) {
-		// The chatter and the answer arrived as one chunk.
-		event.Text = event.Text[len(prelude):]
+	if rest, found := strings.CutPrefix(event.Text, prelude); found {
+		event.Text = rest
+		return event, rest != ""
 	}
 	return event, true
 }

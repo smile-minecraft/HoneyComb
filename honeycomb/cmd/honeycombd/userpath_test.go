@@ -43,7 +43,11 @@ func TestMergePathKeepsTheOrderAndAddsWhatIsMissing(t *testing.T) {
 // reports that directory, which holds the executable the lookup starts from.
 func ownDaemonDir(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	// The daemon reports the directory it really runs from.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	self := filepath.Join(dir, programFile("honeycombd"))
 	if err := os.WriteFile(self, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)

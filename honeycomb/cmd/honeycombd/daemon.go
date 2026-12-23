@@ -159,6 +159,8 @@ type Daemon struct {
 	// agents runs the coding agent of every session. Nil keeps sessions plain
 	// transcripts.
 	agents *agentsession.Manager
+	// agentOptions remembers what the agents let the user pick.
+	agentOptions agentOptionsMemory
 
 	// genui is the presentation runtime of this boot: its store lives in the
 	// genui/ directory of the data directory, it publishes into the event log and

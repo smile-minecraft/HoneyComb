@@ -24,7 +24,12 @@ const (
 	envLog   = "HONEYCOMB_TEST_AGENT_LOG"
 	// EnvSignedOut makes the agent refuse conversations until its user signs in.
 	EnvSignedOut = "HONEYCOMB_TEST_AGENT_SIGNED_OUT"
+	// EnvSilent makes the agent start and never say a word.
+	EnvSilent = "HONEYCOMB_TEST_AGENT_SILENT"
 )
+
+// Deleted stands in the log for the prompt when a conversation is deleted.
+const Deleted = "(deleted)"
 
 // ReplayedText is what the agent replays when a conversation is resumed.
 const ReplayedText = "replayed history"
@@ -77,6 +82,8 @@ type agent struct {
 	asked    int
 	answers  map[string]chan json.RawMessage
 	sessions int
+	model    string
+	effort   string
 	// failure is what the next prompt answers with instead of a result.
 	failure *promptFailure
 }
@@ -87,6 +94,24 @@ type promptFailure struct {
 	code    int
 	message string
 	data    map[string]any
+}
+
+// options offers two models. Only the big one can think harder.
+func (a *agent) options() []map[string]any {
+	choice := func(value, name string) map[string]string { return map[string]string{"value": value, "name": name} }
+	out := []map[string]any{{
+		"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": a.model,
+		"options": []map[string]any{
+			{"group": "all", "name": "All", "options": []map[string]string{choice("small", "Small"), choice("big", "Big")}},
+		},
+	}}
+	if a.model == "big" {
+		out = append(out, map[string]any{
+			"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": a.effort,
+			"options": []map[string]string{choice("low", "Low"), choice("high", "High")},
+		})
+	}
+	return out
 }
 
 func (a *agent) send(m message) {
@@ -123,6 +148,8 @@ func (a *agent) serve(in io.Reader) {
 			Result json.RawMessage `json:"result"`
 			Params struct {
 				Cwd       string `json:"cwd"`
+				ConfigID  string `json:"configId"`
+				Value     string `json:"value"`
 				SessionID string `json:"sessionId"`
 				Prompt    []struct {
 					Text string `json:"text"`
@@ -142,7 +169,15 @@ func (a *agent) serve(in io.Reader) {
 				waiting <- request.Result
 			}
 		case "initialize":
-			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}})
+			if os.Getenv(EnvSilent) != "" {
+				continue
+			}
+			a.reply(request.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{
+				"loadSession": true, "sessionCapabilities": map[string]any{"delete": map[string]any{}},
+			}})
+		case "session/delete":
+			record(p.SessionID, Deleted)
+			a.reply(request.ID, map[string]any{})
 		case "session/new":
 			if os.Getenv(EnvSignedOut) != "" {
 				a.fail(request.ID, "Authentication required")
@@ -150,7 +185,18 @@ func (a *agent) serve(in io.Reader) {
 			}
 			a.cwd = p.Cwd
 			a.sessions++
-			a.reply(request.ID, map[string]any{"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions)})
+			a.model, a.effort = "small", "low"
+			a.reply(request.ID, map[string]any{
+				"sessionId": fmt.Sprintf("conversation-%d-%d", os.Getpid(), a.sessions), "configOptions": a.options(),
+			})
+		case "session/set_config_option":
+			switch p.ConfigID {
+			case "model":
+				a.model = p.Value
+			case "effort":
+				a.effort = p.Value
+			}
+			a.reply(request.ID, map[string]any{"configOptions": a.options()})
 		case "session/load":
 			if strings.HasPrefix(p.SessionID, "lost") {
 				a.fail(request.ID, "no such conversation")
@@ -158,7 +204,8 @@ func (a *agent) serve(in io.Reader) {
 			}
 			a.cwd = p.Cwd
 			a.say(p.SessionID, ReplayedText)
-			a.reply(request.ID, map[string]any{})
+			a.model, a.effort = "small", "low"
+			a.reply(request.ID, map[string]any{"configOptions": a.options()})
 		case "session/cancel":
 			a.mu.Lock()
 			if a.cancel != nil {
@@ -194,10 +241,24 @@ func (a *agent) serve(in io.Reader) {
 	}
 }
 
+// record appends one line to the log.
+func record(session, prompt string) {
+	path := os.Getenv(envLog)
+	if path == "" {
+		return
+	}
+	if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_, _ = fmt.Fprintf(file, "%d %s %q\n", os.Getpid(), session, prompt)
+		_ = file.Close()
+	}
+}
+
 // act carries out the last line of the prompt:
 //
 //	say TEXT          write a reply
 //	echo              write the whole prompt back
+//	model             say which model and effort answer
+//	env NAME          say the value of an environment variable
 //	write FILE TEXT   write a file of the copy, with a tool call around it
 //	remove FILE       delete a file of the copy
 //	ask               ask for permission and say what the answer was
@@ -210,12 +271,7 @@ func (a *agent) serve(in io.Reader) {
 //	quiet             finish without a word
 //	refuse REASON MESSAGE  fail the prompt as a run that could not finish
 func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
-	if path := os.Getenv(envLog); path != "" {
-		if file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			_, _ = fmt.Fprintf(file, "%d %s %q\n", os.Getpid(), session, prompt)
-			_ = file.Close()
-		}
-	}
+	record(session, prompt)
 	lines := strings.Split(strings.TrimSpace(prompt), "\n")
 	verb, rest, _ := strings.Cut(lines[len(lines)-1], " ")
 	switch verb {
@@ -235,6 +291,10 @@ func (a *agent) act(session, prompt string, cancel <-chan struct{}) string {
 		}
 		a.mu.Unlock()
 		return "cancelled"
+	case "model":
+		a.say(session, a.model+" "+a.effort)
+	case "env":
+		a.say(session, rest+"="+os.Getenv(rest))
 	case "write", "remove":
 		name, content, _ := strings.Cut(rest, " ")
 		a.say(session, "Editing "+name+".")
