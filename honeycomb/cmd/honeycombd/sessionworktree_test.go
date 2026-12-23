@@ -9,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/sessionworktree"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
@@ -1137,5 +1139,140 @@ func TestAConversationOfAnAccountWorksInItsCopy(t *testing.T) {
 	}
 	if got := gitIn(t, d.root, "status", "--porcelain"); got != "" {
 		t.Errorf("the project folder changed: %q", got)
+	}
+}
+
+// TestASessionIsNotMadeForAnAccountRemovedWhileItsCopyWasMade proves a copy
+// made for a conversation whose account left the list in the meantime is taken
+// back: no session points at the removed account and no copy or branch stays.
+func TestASessionIsNotMadeForAnAccountRemovedWhileItsCopyWasMade(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the git that waits is a shell script")
+	}
+	d := startGardenDaemon(t, nil)
+	useTestAgentAccounts(t, d.daemon)
+	account := d.addAccount("tester", "Work")
+	started, release := holdGit(t, d, "worktree add")
+
+	params, err := json.Marshal(client.SessionCreate{
+		ID: "roses", ProjectID: d.project.ID, Title: "Roses", Worktree: true,
+		Agent: "tester", Account: account.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		session client.Session
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		answer, err := d.daemon.handleSessionCreate(context.Background(), params)
+		if err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		session, _ := answer.(client.Session)
+		done <- outcome{session: session}
+	}()
+	waitForFile(t, started)
+
+	removal, err := json.Marshal(map[string]any{"id": account.ID, "confirm": true, "deleteFolder": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := d.daemon.handleAccountRemove(context.Background(), removal)
+	if err != nil {
+		t.Fatalf("account.remove() error = %v", err)
+	}
+	if result := answer.(client.AccountRemoveResult); !result.Removed || !result.FolderRemoved {
+		t.Fatalf("account.remove() = %+v, want the account and its folder gone", result)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("session.create never finished")
+	}
+	var rpcErr *gateway.RPCError
+	if !errors.As(got.err, &rpcErr) || rpcErr.Code != codeRefused || !strings.Contains(rpcErr.Message, "account") {
+		t.Fatalf("session.create of an account removed while its copy was made error = %v, want refused", got.err)
+	}
+	if _, ok := d.daemon.sessions.Find("roses"); ok {
+		t.Error("the session of the removed account was stored")
+	}
+	if _, err := os.Lstat(d.daemon.sessionWorktreeFolder("roses")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the working copy of the refused session is still there: %v", err)
+	}
+	if listed := gitIn(t, d.root, "worktree", "list", "--porcelain"); strings.Contains(listed, d.daemon.sessionWorktreeFolder("roses")) {
+		t.Errorf("git still knows the refused working copy: %q", listed)
+	}
+}
+
+// TestDeletingASessionWhoseCopyIsRemovedWhileATerminalEnds removes the copy of
+// a session from outside while the terminal of that session is still being
+// closed, and proves the conversation is deleted all the same.
+func TestDeletingASessionWhoseCopyIsRemovedWhileATerminalEnds(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the shell of this test is a shell script")
+	}
+	d := startGardenDaemon(t, nil)
+	session := createCopy(t, d, "Roses", nil)
+	dir := t.TempDir()
+	release := filepath.Join(dir, "release")
+	ready := filepath.Join(dir, "ready")
+	child := filepath.Join(dir, "child")
+	script := filepath.Join(dir, "shell")
+	childBody := "#!/bin/sh\ntrap '' HUP TERM\nwhile [ ! -e " + strconv.Quote(release) + " ]; do sleep 0.05; done\n"
+	if err := os.WriteFile(child, []byte(childBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptBody := "#!/bin/sh\n" + strconv.Quote(child) + " &\necho ready > " + strconv.Quote(ready) + "\nwait\n"
+	if err := os.WriteFile(script, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var term client.PTYSession
+	d.call(client.MethodPTYStart, client.PTYStart{SessionID: session.ID, Command: "/bin/sh", Args: []string{script}, Cols: 80, Rows: 24}, &term)
+	waitForFile(t, ready)
+
+	params, err := json.Marshal(client.SessionDeleteRequest{SessionID: session.ID, Worktree: client.SessionWorktreeDiscard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.daemon.handleSessionDelete(context.Background(), params)
+		done <- err
+	}()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, live := d.daemon.pty.Session(term.ID); !live {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the deletion never closed the terminal of the session")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := os.Rename(session.Worktree.Root, filepath.Join(dir, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("session.delete of a copy removed while its terminal ended = %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("session.delete never finished")
+	}
+	if _, ok := d.daemon.sessions.Find(session.ID); ok {
+		t.Error("the session is still stored")
 	}
 }

@@ -819,19 +819,27 @@ func (d *Daemon) handleAccountRemove(ctx context.Context, params json.RawMessage
 	// agent options and a sign-in terminal of it are refused, so nothing new
 	// starts in a folder that is about to go away. A write that fails leaves the
 	// list as it was and touches nothing else.
-	if _, err := store.remove(account.ID); err != nil {
+	// The list and the conversations of the account are read in one turn with
+	// a session being added for it, so a removal sees every conversation that
+	// made it into the list before the account left and an addition sees the
+	// account gone once the removal has taken it.
+	d.accountGate.Lock()
+	_, err = store.remove(account.ID)
+	if err != nil {
+		d.accountGate.Unlock()
 		if errors.Is(err, errAccountNotFound) {
 			return nil, notFound("the account %q is not found", id)
 		}
 		return nil, internalError(err)
 	}
+	// A conversation opened between the first look and the removal counts too.
+	inUse = d.accountSessions(account.ID)
+	d.accountGate.Unlock()
 	// The account is gone now, so the rest is finished even when the caller hangs
 	// up, and a step that fails is reported with the result instead of hiding it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountStopTimeout)
 	defer cancel()
 	var stopping error
-	// A conversation opened between the first look and the removal counts too.
-	inUse = d.accountSessions(account.ID)
 	// What runs in the account stops, and the conversations stay with a last line
 	// that says what happened to them.
 	for _, session := range inUse {
@@ -1060,6 +1068,32 @@ func (d *Daemon) checkSessionAccount(agentID, accountID string) error {
 	return nil
 }
 
+// beforeAccountSendCheck runs while the account of a conversation is held for
+// the check a send takes of it, before the settings folder is looked at. Tests
+// replace it to hold a send at that point.
+var beforeAccountSendCheck = func(accountID string) {}
+
+// errAccountGoneForSession reports that the account named by a conversation
+// left the list while the conversation was being made.
+var errAccountGoneForSession = errors.New("the account of this conversation was removed while it was being made")
+
+// addSessionForAccount runs add, which puts a session of the account into the
+// list, only while that account is still there, in the same turn as a removal
+// reads the list: a removal that goes first is seen here, and a removal that
+// comes after sees the new session.
+func (d *Daemon) addSessionForAccount(accountID string, add func() error) error {
+	accountID = strings.TrimSpace(accountID)
+	if d.accounts == nil || accountID == "" {
+		return add()
+	}
+	d.accountGate.Lock()
+	defer d.accountGate.Unlock()
+	if _, ok := d.accounts.find(accountID); !ok {
+		return fmt.Errorf("%w: %s", errAccountGoneForSession, accountID)
+	}
+	return add()
+}
+
 // checkAccountOfSession refuses the next message of a conversation whose account
 // is gone, before the message is stored: nothing is ever sent to another
 // settings folder, and nothing lands in a transcript that points at one.
@@ -1081,7 +1115,18 @@ func (d *Daemon) checkAccountOfSession(sessionID string) error {
 		}
 		agent = caps.ID
 	}
-	if _, err := d.accountEnv(agent, record.Session.Account); err != nil {
+	accountID := strings.TrimSpace(record.Session.Account)
+	// The folder of the account is looked at while a use of the account is
+	// held, so a removal waits for this look before it deletes the folder. The
+	// use ends with the look: the message after it starts its own use if it
+	// needs the account again.
+	_, release, err := d.useAccount(accountID, context.Background())
+	if err != nil {
+		return refused(err)
+	}
+	defer release()
+	beforeAccountSendCheck(accountID)
+	if _, err := d.accountEnv(agent, accountID); err != nil {
 		return refused(err)
 	}
 	return nil
