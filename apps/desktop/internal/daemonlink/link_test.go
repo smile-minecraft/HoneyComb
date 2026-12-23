@@ -286,6 +286,11 @@ func TestClosingATerminalEndsItsProcess(t *testing.T) {
 	if err := pty.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer closeCancel()
+	if !link.WaitPTYCloses(closeCtx) {
+		t.Fatal("the daemon was not told to end the terminal inside the wait")
+	}
 	if _, err := link.AttachPTY(session.ID, daemonlink.PTYHandlers{}); err == nil {
 		t.Error("the daemon still runs the terminal after it was closed")
 	}

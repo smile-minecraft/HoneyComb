@@ -803,15 +803,24 @@ func (m *Model) syncThemeToDaemon() {
 }
 
 // Close stops following the daemon, closes the terminal and closes the browser
-// panel's web view.
+// panel's web view. It waits a bounded while for the daemon to be told the
+// terminals it opened are closed, so their processes are ended before the
+// window leaves, but a daemon that does not answer cannot hold it.
 func (m *Model) Close() {
 	m.StopFollowing()
 	m.closeTerminal()
 	m.closeBrowserView()
 	if m.live.link != nil {
+		waitCtx, cancel := context.WithTimeout(context.Background(), terminalCloseWait)
+		_ = m.live.link.WaitPTYCloses(waitCtx)
+		cancel()
 		_ = m.live.link.Close()
 	}
 }
+
+// terminalCloseWait bounds how long closing the window waits for the daemon
+// to be told the terminals it opened are closed.
+const terminalCloseWait = 2 * time.Second
 
 // ShowView opens a stage view and selects the sidebar row that stands for
 // it, so a view picked on the command line and the sidebar agree.

@@ -68,6 +68,13 @@ type Link struct {
 	stream   *http.Client
 	timeout  time.Duration
 	nextID   atomic.Uint64
+
+	// closing holds the terminals whose process the daemon is still being
+	// told to end. closingDone is closed when the set becomes empty, so a
+	// window that leaves waits for the closes it started.
+	closeMu     sync.Mutex
+	closing     map[*PTY]struct{}
+	closingDone chan struct{}
 }
 
 // Dial builds a link to endpoint. It does not contact the daemon; Health does.
@@ -361,12 +368,13 @@ func (l *Link) LastSeq(ctx context.Context) (int64, error) {
 // binary frames carry bytes both ways and text frames carry resize, title and
 // exit control messages.
 type PTY struct {
-	id   string
-	link *Link
-	conn *websocket.Conn
-	ctx  context.Context
-	stop context.CancelFunc
-	once sync.Once
+	id     string
+	link   *Link
+	conn   *websocket.Conn
+	ctx    context.Context
+	stop   context.CancelFunc
+	once   sync.Once
+	closed chan struct{}
 }
 
 // ptyCloseTimeout bounds how long closing a terminal waits for the daemon to
@@ -406,7 +414,7 @@ func (l *Link) AttachPTY(id string, handlers PTYHandlers) (*PTY, error) {
 		cancel()
 		return nil, err
 	}
-	p := &PTY{id: id, link: l, conn: conn, ctx: ctx, stop: cancel}
+	p := &PTY{id: id, link: l, conn: conn, ctx: ctx, stop: cancel, closed: make(chan struct{})}
 	go p.read(handlers)
 	return p, nil
 }
@@ -471,18 +479,85 @@ func (p *PTY) Resize(cols, rows int) error {
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
+// WaitClosed waits until the daemon was told to end the terminal's process,
+// or until ctx ends. It reports whether the close finished.
+func (p *PTY) WaitClosed(ctx context.Context) bool {
+	select {
+	case <-p.closed:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// beginPTYClose keeps one terminal among the closes the link waits for.
+func (l *Link) beginPTYClose(p *PTY) {
+	l.closeMu.Lock()
+	if l.closing == nil {
+		l.closing = map[*PTY]struct{}{}
+	}
+	if l.closingDone == nil {
+		l.closingDone = make(chan struct{})
+	}
+	l.closing[p] = struct{}{}
+	l.closeMu.Unlock()
+}
+
+// endPTYClose takes one finished close out and wakes waiters when the last
+// one is done.
+func (l *Link) endPTYClose(p *PTY) {
+	l.closeMu.Lock()
+	delete(l.closing, p)
+	var done chan struct{}
+	if len(l.closing) == 0 && l.closingDone != nil {
+		done = l.closingDone
+		l.closingDone = nil
+	}
+	l.closeMu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
+// WaitPTYCloses waits until every terminal close this link started is done,
+// or until ctx ends. It reports whether the closes finished.
+func (l *Link) WaitPTYCloses(ctx context.Context) bool {
+	for {
+		l.closeMu.Lock()
+		done := l.closingDone
+		l.closeMu.Unlock()
+		if done == nil {
+			return true
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
 // Close detaches from the terminal and ends its process on the daemon. The
 // daemon keeps a terminal nobody is attached to, so only detaching would leave
 // the shell, or a sign-in and the account it holds, running unseen. A process
 // that ended by itself is not an error.
+//
+// Close returns once the terminal is detached: telling the daemon to end the
+// process happens on its own, so closing a terminal or leaving a window does
+// not wait on a daemon that answers slowly. WaitClosed tells when the daemon
+// was told.
 func (p *PTY) Close() error {
-	var err error
 	p.once.Do(func() {
 		p.stop()
-		err = p.conn.Close(websocket.StatusNormalClosure, "")
-		ctx, cancel := context.WithTimeout(context.Background(), ptyCloseTimeout)
-		defer cancel()
-		_ = p.link.Call(ctx, MethodPTYClose, map[string]string{"id": p.id}, nil)
+		p.link.beginPTYClose(p)
+		go func() {
+			defer close(p.closed)
+			defer p.link.endPTYClose(p)
+			ctx, cancel := context.WithTimeout(context.Background(), ptyCloseTimeout)
+			defer cancel()
+			_ = p.link.Call(ctx, MethodPTYClose, map[string]string{"id": p.id}, nil)
+			_ = p.conn.Close(websocket.StatusNormalClosure, "")
+		}()
 	})
-	return err
+	return nil
 }

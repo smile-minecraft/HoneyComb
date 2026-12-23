@@ -504,3 +504,47 @@ func TestAConfirmedRemovalIsNotCutShortByTheLinkTimeout(t *testing.T) {
 		return tt.HasText(`Removed the account "Work". Its settings folder stays at /accounts/acc-1.`)
 	}, "the confirmed removal finishes although it outlasts the link timeout")
 }
+
+// TestClosingATerminalDoesNotWaitForTheDaemonToAnswer checks closing a
+// terminal or leaving the window does not wait for a slow answer to
+// pty.close, while closing the window still waits a bounded while for the
+// daemon to be told, so the process is ended before the window leaves.
+func TestClosingATerminalDoesNotWaitForTheDaemonToAnswer(t *testing.T) {
+	stub := &accountStub{agents: accountStubAgents(), allowPTY: true, noEvents: true}
+	release := make(chan struct{})
+	arrived := make(chan struct{}, 1)
+	stub.holdPTYClose = func(id string) (<-chan struct{}, bool) {
+		arrived <- struct{}{}
+		return release, true
+	}
+	model, tt, _, _ := openAccountWindow(t, stub)
+	click(t, tt, "Open a surface")
+	click(t, tt, "Terminal")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		status, _ := model.Terminal().Status()
+		return status == termRunning
+	}, "the terminal runs")
+
+	start := time.Now()
+	model.Terminal().close()
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("closing the terminal took %v, want it to return without waiting for the daemon", elapsed)
+	}
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the daemon was never told to close the terminal")
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		close(release)
+	}()
+	closeStart := time.Now()
+	model.Close()
+	if elapsed := time.Since(closeStart); elapsed < 100*time.Millisecond {
+		t.Errorf("Model.Close returned after %v, want it to wait for the answer of pty.close before leaving", elapsed)
+	}
+	if calls, answered := stub.ptyCloseCounts(); calls != 1 || answered != 1 {
+		t.Errorf("pty.close calls = %d answered = %d, want 1 and 1", calls, answered)
+	}
+}
