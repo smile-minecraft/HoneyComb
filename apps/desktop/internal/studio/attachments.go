@@ -109,13 +109,19 @@ func (m *Model) attachImages(sources []imageSource) string {
 // not it is the one on screen. A message that failed hands its images back to
 // the conversation it was written for, never to another one.
 func (m *Model) attachImagesTo(sessionID string, sources []imageSource) string {
-	held := m.composerImagesOf(sessionID)
-	if len(held)+len(sources) > maxComposerImages {
+	if len(m.composerImagesOf(sessionID))+len(sources) > maxComposerImages {
 		return fmt.Sprintf("A message carries at most %d images.", maxComposerImages)
 	}
+	m.holdImages(sessionID, sources)
+	return ""
+}
+
+// holdImages puts images into the composer of one session and prepares them.
+func (m *Model) holdImages(sessionID string, sources []imageSource) {
 	if len(sources) == 0 {
-		return ""
+		return
 	}
+	held := m.composerImagesOf(sessionID)
 	slots := make([]composerImage, 0, len(sources))
 	ids := make([]int, 0, len(sources))
 	for _, source := range sources {
@@ -131,7 +137,6 @@ func (m *Model) attachImagesTo(sessionID string, sources []imageSource) string {
 	for index, source := range sources {
 		m.prepareComposerImage(sessionID, ids[index], source)
 	}
-	return ""
 }
 
 // prepareComposerImage reads, shrinks, encodes and previews one image off the
@@ -152,6 +157,13 @@ func (m *Model) prepareComposerImage(sessionID string, id int, source imageSourc
 // of the work is dropped with it: a removed image never comes back and never
 // counts twice.
 func (m *Model) applyComposerImage(sessionID string, id int, data []byte, bitmap *ui.Bitmap, problem string) {
+	// The conversation it was chosen in may have got its session meanwhile,
+	// and its images went along.
+	for composer, images := range m.composerImages {
+		if slices.ContainsFunc(images, func(image composerImage) bool { return image.ID == id }) {
+			sessionID = composer
+		}
+	}
 	held := m.composerImagesOf(sessionID)
 	index := -1
 	for i, image := range held {
@@ -292,7 +304,10 @@ func (m *Model) removeComposerImage(index int) {
 
 // composerSession names the conversation the composer writes to.
 func (m *Model) composerSession() string {
-	return m.shell.Sidebar().SelectedID()
+	if id := m.shell.Sidebar().SelectedID(); id != "" {
+		return id
+	}
+	return m.newConversationHere().composer()
 }
 
 // moveComposerImages hands the images waiting in one composer to another one,
@@ -397,7 +412,9 @@ func (m *Model) restoreImagesTo(sessionID string, images [][]byte) {
 	for _, data := range images {
 		sources = append(sources, imageSource{Name: "Image", Data: data})
 	}
-	_ = m.attachImagesTo(sessionID, sources)
+	// Images handed back are never turned away for being too many beside the
+	// ones chosen meanwhile: the person decides which of them stay.
+	m.holdImages(sessionID, sources)
 }
 
 // sessionTitleOf names a session after the message that started it. A message

@@ -37,11 +37,13 @@ type wtFake struct {
 	sessions []daemonlink.Session
 	agents   []daemonlink.ACPAgent
 
-	canCreate      bool
-	whyNot         string
-	checkInfo      map[string]daemonlink.SessionWorktreeCheckSession
-	checkErr       string
-	createErr      string
+	canCreate bool
+	whyNot    string
+	checkInfo map[string]daemonlink.SessionWorktreeCheckSession
+	checkErr  string
+	createErr string
+	// createErrOnce fails the next session.create alone.
+	createErrOnce  string
 	createWorktree *daemonlink.SessionWorktree
 	createHook     func(params map[string]any) (daemonlink.Session, error)
 	createDelay    time.Duration
@@ -331,6 +333,10 @@ func (f *wtFake) answer(method string, params map[string]any) (any, error) {
 				return nil, err
 			}
 			return session, nil
+		}
+		if why := f.createErrOnce; why != "" {
+			f.createErrOnce = ""
+			return nil, wtErr(why)
 		}
 		if f.createErr != "" {
 			return nil, wtErr(f.createErr)

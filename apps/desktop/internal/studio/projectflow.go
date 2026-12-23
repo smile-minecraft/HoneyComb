@@ -100,13 +100,14 @@ func (m *Model) startNewSession() error {
 	if m.shell.Rail().ActiveProjectID() == "" {
 		return errors.New("Add a project first, then start a session in it.")
 	}
+	onNew := m.shell.Sidebar().SelectedID() == ""
 	if err := m.shell.StartConversation(); err != nil {
 		return err
 	}
+	m.turnToNewConversation(onNew)
 	// A new conversation starts without a working copy of its own, and asks
 	// the daemon whether this project can give it one.
 	m.worktree.own = false
-	m.worktree.opened++
 	m.requestWorktreeCheck()
 	// There is one thing to do in an empty conversation.
 	m.composerFocus.Set(true)
@@ -132,8 +133,8 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	worktree := m.worktreeOwnForCreate()
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
-	from := m.composerSession()
 	here := m.newConversationHere()
+	from := here.composer()
 	if worktree {
 		if m.worktree.creating == nil {
 			m.worktree.creating = map[newConversation]bool{}
@@ -155,22 +156,27 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		}
 		return func() {
 			delete(m.worktree.creating, here)
+			// A copy can take minutes. A person who went on to something else
+			// meanwhile stays there, and is told what became of it.
+			waiting := m.composerSession() == from
 			if err != nil {
-				m.restoreDraft(text)
-				m.restoreImagesTo(from, images)
-				m.status.Set("Could not start the session: " + reason(err))
+				why := "Could not start the session: " + reason(err)
+				if waiting {
+					m.restoreFirstDraft(text)
+					m.restoreImagesTo(from, images)
+				} else {
+					m.parkMessage(here, text, images)
+					why += " Its message waits under New session."
+				}
+				m.status.Set(why)
 				m.refresh()
 				return
 			}
-			// A copy can take minutes. A person who went on to something else
-			// meanwhile stays there, and is told the conversation is ready.
-			waiting := m.newConversationHere() == here && m.composerSession() == from
 			if waiting {
 				m.worktree.own = false
-				// What was added to the composer meanwhile is for this
-				// conversation: it goes along with the text beside it.
-				m.moveComposerImages(from, session.ID)
 			}
+			// What waits in the composer of this conversation belongs to it.
+			m.moveComposerImages(from, session.ID)
 			m.act(func() error {
 				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
@@ -189,12 +195,27 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	})
 }
 
+// restoreFirstDraft puts the message a conversation was to begin with back into
+// its composer, ahead of what was written there while it was being made.
+func (m *Model) restoreFirstDraft(text string) {
+	if written := m.composerDraft.Peek(); strings.TrimSpace(written) != "" && strings.TrimSpace(text) != "" {
+		m.setComposerDraft(text + "\n\n" + written)
+		return
+	}
+	m.restoreDraft(text)
+}
+
 // restoreDraft puts a message that was not sent back into the composer, unless
 // the user already typed something else.
 func (m *Model) restoreDraft(text string) {
 	if strings.TrimSpace(m.composerDraft.Peek()) != "" {
 		return
 	}
+	m.setComposerDraft(text)
+}
+
+// setComposerDraft puts text into the composer.
+func (m *Model) setComposerDraft(text string) {
 	m.composerDraft.Set(text)
 	// The conversation on screen keeps its own copy of the draft for the keys
 	// it handles: hand the text back to it too, so sending again sends it

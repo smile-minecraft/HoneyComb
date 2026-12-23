@@ -2,6 +2,9 @@ package studio
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -29,15 +32,73 @@ type worktreeUI struct {
 	// creating holds the new conversations whose working copy is being made,
 	// which takes as long as writing every file of the project.
 	creating map[newConversation]bool
-	// opened counts the new conversations the person started, so two empty
-	// ones of a project are told apart.
-	opened uint64
+	// opened is the number of the new conversation the window shows, so the
+	// empty ones of a project are told apart, and numbered is the last number
+	// given out.
+	opened, numbered uint64
+	// parked are the first messages of conversations that could not be made
+	// after the person went on to something else. Each waits for New session.
+	parked []parkedMessage
+}
+
+// parkedMessage is what a conversation that could not be made was to begin
+// with. Its images wait in the composer of that conversation.
+type parkedMessage struct {
+	conversation newConversation
+	text         string
 }
 
 // newConversation is one conversation that has no session yet.
 type newConversation struct {
 	project string
 	opened  uint64
+}
+
+// composer names the composer of a conversation that has no session yet.
+func (c newConversation) composer() string {
+	return fmt.Sprintf("new:%s:%d", c.project, c.opened)
+}
+
+// numberNewConversation answers a new conversation of a project nothing was
+// written in before.
+func (m *Model) numberNewConversation(project string) newConversation {
+	m.worktree.numbered++
+	return newConversation{project: project, opened: m.worktree.numbered}
+}
+
+// parkMessage keeps the message of a conversation that could not be made, with
+// its images, out of the composers of the other conversations.
+func (m *Model) parkMessage(from newConversation, text string, images [][]byte) {
+	parked := parkedMessage{conversation: m.numberNewConversation(from.project), text: text}
+	m.moveComposerImages(from.composer(), parked.conversation.composer())
+	m.restoreImagesTo(parked.conversation.composer(), images)
+	m.worktree.parked = append(m.worktree.parked, parked)
+}
+
+// turnToNewConversation decides which new conversation New session opens: the
+// one whose message is parked when the composer is empty, another one when the
+// one the window was on is still being made, and the same one otherwise.
+// onNew is whether the window was on a new conversation before.
+func (m *Model) turnToNewConversation(onNew bool) {
+	here := m.newConversationHere()
+	if strings.TrimSpace(m.composerDraft.Peek()) == "" && len(m.composerImagesOf(here.composer())) == 0 {
+		for i, parked := range m.worktree.parked {
+			if parked.conversation.project == here.project {
+				m.worktree.parked = slices.Delete(m.worktree.parked, i, i+1)
+				m.worktree.opened = parked.conversation.opened
+				m.restoreDraft(parked.text)
+				return
+			}
+		}
+	}
+	if m.worktree.creating[here] {
+		next := m.numberNewConversation(here.project)
+		m.worktree.opened = next.opened
+		if onNew {
+			// What is written but not sent goes along, words and images alike.
+			m.moveComposerImages(here.composer(), next.composer())
+		}
+	}
 }
 
 // newConversationHere is the new conversation the window is on, when no

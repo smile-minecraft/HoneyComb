@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
@@ -189,8 +191,9 @@ func TestAnImageWrittenOnWhileTheCopyIsMadeStaysWithItsWords(t *testing.T) {
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
 	click(t, tt, "Own working copy")
+	image := testImage(t, maxComposerImageSide+400, 900)
 	model.sendMessage("Make the page faster")
-	model.sendMessageImages("Like this", [][]byte{testImage(t, 2, 2)})
+	model.sendMessageImages("Like this", [][]byte{image})
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		_, ok := model.selectedSession()
 		return ok && len(composerImages(model)) == 1
@@ -198,9 +201,10 @@ func TestAnImageWrittenOnWhileTheCopyIsMadeStaysWithItsWords(t *testing.T) {
 	if got := model.composerDraft.Peek(); got != "Like this" {
 		t.Fatalf("draft = %q, want the words of the image", got)
 	}
-	if left := model.composerImagesOf(""); len(left) != 0 {
-		t.Fatalf("%d images stayed behind in the empty conversation", len(left))
+	if len(model.composerImages) != 1 {
+		t.Fatalf("images wait in %d composers, want only the conversation that opened", len(model.composerImages))
 	}
+	waitUntil(t, tt, 5*time.Second, func() bool { return !model.composerPreparing() }, "the image to be ready to send")
 }
 
 // TestANewSessionIsNotTheOneWhoseCopyIsMade presses New session while a copy
@@ -252,6 +256,74 @@ func TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre(t *testing.T) {
 	}, "the notice that the conversation is ready")
 	if session, _ := model.selectedSession(); session.ID != "sess-a" {
 		t.Fatalf("selected session = %q, want the one the person opened", session.ID)
+	}
+}
+
+// openOwnCopyConversation opens a new conversation with the Own working copy
+// switch on.
+func openOwnCopyConversation(t *testing.T, model *Model, tt *ui.Tester) {
+	t.Helper()
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
+	click(t, tt, "Own working copy")
+	if !model.worktreeOwnForCreate() {
+		t.Fatal("the switch did not turn on")
+	}
+}
+
+// TestAFailedConversationStaysOutOfTheNextOne fails the first of two
+// conversations while the second one is on its way: what the first was to
+// begin with never reaches the second, and New session brings it back.
+func TestAFailedConversationStaysOutOfTheNextOne(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 200 * time.Millisecond
+	fake.createErrOnce = "the disk is full"
+	model, tt := fake.openWindow(t)
+	openOwnCopyConversation(t, model, tt)
+	model.sendMessageImages("First words", [][]byte{testImage(t, 2, 2)})
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(fake.recorded(daemonlink.MethodSessionCreate)) == 1
+	}, "the first conversation on its way")
+	press(t, tt, "New session")
+	model.sendMessage("Second words")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, ok := model.selectedSession()
+		return ok && len(model.worktree.creating) == 0 && len(model.worktree.parked) == 1
+	}, "the second conversation to open and the first to fail")
+	tt.Frame()
+	if draft, images := model.composerDraft.Peek(), len(composerImages(model)); draft != "" || images != 0 {
+		t.Fatalf("the second conversation holds draft %q and %d images of the first", draft, images)
+	}
+	press(t, tt, "New session")
+	if draft, images := model.composerDraft.Peek(), len(composerImages(model)); draft != "First words" || images != 1 {
+		t.Fatalf("New session holds draft %q and %d images, want the message that failed", draft, images)
+	}
+	if len(model.worktree.parked) != 0 {
+		t.Fatal("the message is still parked after New session brought it back")
+	}
+}
+
+// TestAFailureKeepsWhatWasWrittenOnMeanwhile fails a conversation whose person
+// wrote on while it was being made: both messages are in the composer.
+func TestAFailureKeepsWhatWasWrittenOnMeanwhile(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	fake.createDelay = 200 * time.Millisecond
+	fake.createErrOnce = "the disk is full"
+	model, tt := fake.openWindow(t)
+	openOwnCopyConversation(t, model, tt)
+	image := testImage(t, 2, 2)
+	model.sendMessageImages("First words", [][]byte{image})
+	model.sendMessageImages("Written on", [][]byte{image})
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(model.worktree.creating) == 0 }, "the conversation to fail")
+	if got, want := model.composerDraft.Peek(), "First words\n\nWritten on"; got != want {
+		t.Fatalf("draft = %q, want %q", got, want)
+	}
+	if got := len(composerImages(model)); got != 2 {
+		t.Fatalf("%d images in the composer, want both", got)
 	}
 }
 
