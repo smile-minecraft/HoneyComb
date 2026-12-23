@@ -35,6 +35,10 @@ type prPanelEnv struct {
 	// status is what the work tree holds, as git status --porcelain=v1 -z
 	// prints it.
 	status string
+	// gate holds the answers of the commands that start with gatePrefix until
+	// gate is closed, so a test can make one answer land after a newer one.
+	gatePrefix string
+	gate       chan struct{}
 }
 
 // prPanelRule answers the commands that start with prefix.
@@ -65,11 +69,37 @@ func (e *prPanelEnv) recover() {
 	e.rules = slices.DeleteFunc(e.rules, func(rule prPanelRule) bool { return rule.err != nil })
 }
 
-// answer is what the machine says about one command.
-func (e *prPanelEnv) answer(name string, args []string, input string) ([]byte, error) {
+// late makes the answer of the commands that start with prefix wait until the
+// returned function is called, or the test ends, so a test can let the answer
+// of one pull request land after the answer of another.
+func (e *prPanelEnv) late(t *testing.T, prefix string) func() {
+	t.Helper()
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(open)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.gatePrefix, e.gate = prefix, release
+	return open
+}
+
+// waitLate holds the answer of one command while the test keeps it back.
+func (e *prPanelEnv) waitLate(joined string) {
+	e.mu.Lock()
+	gate, prefix := e.gate, e.gatePrefix
+	e.mu.Unlock()
+	if gate != nil && strings.HasPrefix(joined, prefix) {
+		<-gate
+	}
+}
+
+// answer is what the machine says about one command.
+func (e *prPanelEnv) answer(name string, args []string, input string) ([]byte, error) {
 	joined := strings.Join(append([]string{name}, args...), " ")
+	e.waitLate(joined)
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.ran = append(e.ran, joined)
 	e.stdin = append(e.stdin, input)
 	switch {
@@ -456,6 +486,15 @@ func TestPullRequestPanelSendsReviews(t *testing.T) {
 	env := newPRPanelEnv()
 	model, tt := openPullRequestPanel(t, env)
 
+	// The page reads the pull request again once a review is in, and shows no
+	// form until that answer lands.
+	focusForm := func() {
+		t.Helper()
+		waitUntil(t, tt, 3*time.Second, func() bool {
+			return !model.prState().detailBusy && tt.Focus("Review comment") == nil
+		}, "the review form to come back")
+	}
+
 	// A request for changes needs words.
 	click(t, tt, "Request changes to this pull request")
 	prWaitTexts(t, tt, "requesting changes needs a comment that says what to change")
@@ -480,18 +519,15 @@ func TestPullRequestPanelSendsReviews(t *testing.T) {
 		t.Errorf("the review text stayed in the form: %q", got)
 	}
 
-	if err := tt.Focus("Review comment"); err != nil {
-		t.Fatalf("Focus(Review comment): %v", err)
-	}
+	focusForm()
 	tt.Type("Looks good to me")
 	click(t, tt, "Approve this pull request")
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		return env.lastIs("gh pr review") == "gh pr review 7 --approve --body-file=-"
 	}, "the approval to reach GitHub")
+	prWaitTexts(t, tt, "Pull request #7: approval sent.")
 
-	if err := tt.Focus("Review comment"); err != nil {
-		t.Fatalf("Focus(Review comment): %v", err)
-	}
+	focusForm()
 	tt.Type("One more word")
 	click(t, tt, "Send the comment")
 	waitUntil(t, tt, 3*time.Second, func() bool { return env.ranAny("gh pr comment") }, "the comment to reach GitHub")
@@ -644,21 +680,37 @@ func TestPullRequestPanelKeepsThePullRequestItOpenedLast(t *testing.T) {
 		held = append(held, apply)
 		mu.Unlock()
 	}
+	// The read of the pull request the user left is slow: it lands only after
+	// the answer of the pull request opened last, whatever the order the
+	// machine answers in.
+	release := env.late(t, "gh pr view 7 --json ")
+	takeHeld := func(what string) func() {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			mu.Lock()
+			if len(held) > 0 {
+				apply := held[0]
+				held = held[1:]
+				mu.Unlock()
+				return apply
+			}
+			mu.Unlock()
+			if time.Now().After(deadline) {
+				t.Fatalf("the answer of %s did not come", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	click(t, tt, "PR #7 Pull request 7")
 	click(t, tt, "Back")
 	click(t, tt, "PR #8 Pull request 8")
-	mu.Lock()
-	answers := slices.Clone(held)
-	held = nil
-	mu.Unlock()
-	if len(answers) != 2 {
-		t.Fatalf("held answers = %d, want one per pull request opened", len(answers))
-	}
 
 	// The answer of the pull request opened last lands first, then the slow
 	// answer of the one the user left.
-	answers[1]()
-	answers[0]()
+	takeHeld("PR #8")()
+	release()
+	takeHeld("PR #7")()
 	tt.Frame()
 	state := model.prState()
 	if state.number != 8 || state.detail.Number != 8 {
