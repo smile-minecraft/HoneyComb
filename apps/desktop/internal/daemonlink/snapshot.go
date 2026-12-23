@@ -23,6 +23,7 @@ type Snapshot struct {
 	Plugins       []Plugin
 	Theme         ThemeState
 	Agents        []ACPAgent
+	Accounts      AccountList
 	WorkBeeModel  string
 	Missing       []string
 }
@@ -67,6 +68,7 @@ func (l *Link) Load(ctx context.Context) (Snapshot, error) {
 		{"badge", MethodBadgeState, nil, &snap.Badge},
 		{"plugins", MethodPluginContributions, nil, &snap.Plugins},
 		{"theme", MethodThemeGet, nil, &snap.Theme},
+		{"accounts", MethodAccountList, nil, &snap.Accounts},
 	} {
 		if err := optional(step.name, step.method, step.params, step.out); err != nil {
 			return snap, err

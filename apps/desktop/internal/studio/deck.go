@@ -88,9 +88,13 @@ type deckKey struct {
 	layout   deck.DiffLayout
 	diffPath string
 	textGen  uint64
-	root     string
-	gen      uint64
-	theme    string
+	// signIn is the added account whose sign-in terminal the panel shows
+	// instead of the terminal the person uses, empty when there is none: the
+	// sign-in end has to remake the pane, which a refresh alone does not.
+	signIn string
+	root   string
+	gen    uint64
+	theme  string
 	// font is the editor font the code and diff views draw with, carried in
 	// the key so a zoom or font change remakes them instead of the pane
 	// reading the settings in its own body.
@@ -158,6 +162,9 @@ func (m *Model) deckContentKey() deckKey {
 	shell := m.read()
 	pal := m.pal.Get()
 	key := deckKey{tab: shell.Deck().Active(), root: m.ws.root, gen: pal.Generation, theme: pal.ThemeID, font: m.editorFont()}
+	if m.signIn != nil {
+		key.signIn = m.signIn.account
+	}
 	if key.tab == deck.TabEditor {
 		key.path = shell.Deck().Editor().Path()
 		key.mode = shell.Deck().Editor().Mode()

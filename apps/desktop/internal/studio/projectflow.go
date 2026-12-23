@@ -57,7 +57,9 @@ func (m *Model) addProject() {
 		defer cancel()
 		project, err := link.RegisterProject(ctx, filepath.Base(root), root)
 		var snap daemonlink.Snapshot
+		var gen uint64
 		if err == nil {
+			gen = m.beginAccountsRead()
 			snap, err = link.Load(ctx)
 		}
 		return func() {
@@ -68,7 +70,7 @@ func (m *Model) addProject() {
 				return
 			}
 			m.act(func() error {
-				if err := m.applySnapshot(snap); err != nil {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
 				if _, err := m.shell.SelectProject(project.ID); err != nil {
@@ -117,18 +119,22 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
-	// The picks of the menus go with the session: they are what its agent runs
-	// with from the first message on.
-	options := m.optionPicks(agent, "")
+	// The account and the picks of the menus go with the session: they are
+	// what its agent runs with from the first message on, and the account is
+	// fixed once the session exists.
+	account := m.newAccount()
+	options := m.optionPicks(agent, account, "")
 	// The images go back to where the message was written, whatever is on screen
 	// by then.
 	from := m.composerSession()
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		session, err := link.CreateSessionWithOptions(ctx, project, sessionTitleOf(text, images), agent, options)
+		session, err := link.CreateSessionWithAccount(ctx, project, sessionTitleOf(text, images), agent, account, options)
 		var snap daemonlink.Snapshot
+		var gen uint64
 		if err == nil {
+			gen = m.beginAccountsRead()
 			snap, err = link.Load(ctx)
 		}
 		return func() {
@@ -140,7 +146,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 				return
 			}
 			m.act(func() error {
-				if err := m.applySnapshot(snap); err != nil {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
 					return err
 				}
 				_, err := m.shell.SelectChannel(session.ID)
@@ -154,8 +160,17 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 // restoreDraft puts a message that was not sent back into the composer, unless
 // the user already typed something else.
 func (m *Model) restoreDraft(text string) {
-	if strings.TrimSpace(m.composerDraft.Peek()) == "" {
-		m.composerDraft.Set(text)
+	if strings.TrimSpace(m.composerDraft.Peek()) != "" {
+		return
+	}
+	m.composerDraft.Set(text)
+	// The conversation on screen keeps its own copy of the draft for the keys
+	// it handles: hand the text back to it too, so sending again sends it
+	// instead of the empty draft the failed send left there.
+	if conversation := m.shell.Stage().Conversation(); conversation != nil {
+		if current := m.composerDraft.Peek(); conversation.Composer().Draft != current {
+			conversation.SetDraft(current)
+		}
 	}
 }
 
