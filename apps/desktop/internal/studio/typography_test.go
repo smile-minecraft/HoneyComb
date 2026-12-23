@@ -133,6 +133,34 @@ func TestZoomStopsWhereTheWindowHasNoRoom(t *testing.T) {
 	}
 }
 
+// TestZoomSettlesInAWindowOfHalfSizes drags a window through the sizes a dense
+// screen has, which are not whole, while the zoom is held to the window. The
+// size and the zoom follow each other, and must not keep each other busy.
+func TestZoomSettlesInAWindowOfHalfSizes(t *testing.T) {
+	model, tt := newTestWindow(t)
+	for _, scale := range []float64{1.3, app.MaxUIScale} {
+		if _, err := model.Shell().SetUIScale(scale); err != nil {
+			t.Fatalf("SetUIScale: %v", err)
+		}
+		model.refresh()
+		for _, size := range []ui.Size{
+			{Width: 1061.5, Height: 731.5}, {Width: 1055.5, Height: 800}, {Width: 1056, Height: 703.5},
+			{Width: 1103.5, Height: 735.5}, {Width: 1279.5, Height: 853.5}, {Width: 960.5, Height: 640.5},
+			{Width: 1333.25, Height: 900.75}, {Width: 1700.5, Height: 1130.5},
+		} {
+			tt.Resize(size.Width, size.Height)
+			tt.Frame()
+			want := min(scale, float64(size.Width)/app.LayoutMinWidth, float64(size.Height)/app.LayoutMinHeight)
+			if got := model.Shell().Zoom(); math.Abs(got-want) > 0.003 {
+				t.Errorf("zoom %v of a window of %v = %v, want %v", scale, size, got, want)
+			}
+			if bar, _ := tt.Find("Title bar"); math.Abs(float64(bar.W-size.Width)) > 1 {
+				t.Errorf("the title bar is %v wide in a window of %v", bar.W, size)
+			}
+		}
+	}
+}
+
 // TestFontsReachTheInterfaceCodeAndTerminal sets the three font roles and
 // checks the helpers the panes draw with follow them, string family by family
 // and the editor font through the deck key.

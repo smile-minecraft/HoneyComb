@@ -138,7 +138,7 @@ func TestBrowserZoomNeverEnlarges(t *testing.T) {
 // TestBrowserCardsKeepTheirButtonsInside checks the actions of a card stay in
 // it at every width of the panel, down to one far narrower than the deck gets.
 func TestBrowserCardsKeepTheirButtonsInside(t *testing.T) {
-	for _, width := range []float32{218, 260, 320, 395} {
+	for _, width := range []float32{190, 218, 260, 320, 395} {
 		model, tt := newTestWindow(t)
 		tt.Frame()
 		card := ui.NewTester(func() {
