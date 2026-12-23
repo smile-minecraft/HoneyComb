@@ -38,16 +38,90 @@ func adoptUserPath() {
 }
 
 // adoptOwnPath extends PATH with the directory of the daemon itself: a packaged
-// app brings workbee along there. A workbee the user installed comes first.
+// app brings the tools it ships along there. The directory is appended, so the
+// user's own PATH keeps deciding what the agents and their commands run.
+// workbee is the exception, and daemonLookPath resolves it.
 func adoptOwnPath() {
-	self, err := os.Executable()
-	if err != nil {
+	dir := ownDir()
+	if dir == "" {
 		return
+	}
+	_ = os.Setenv("PATH", mergePath(os.Getenv("PATH"), []string{dir}))
+}
+
+// bundledWorkbee is the coding agent HoneyComb ships beside the daemon.
+const bundledWorkbee = "workbee"
+
+// executablePath names the running binary. A test replaces it to act as if the
+// daemon lived somewhere else.
+var executablePath = os.Executable
+
+// ownDir returns the directory the daemon runs from, with symlinks resolved so a
+// packaged app is seen where its files really are. It reports an empty string
+// when the daemon cannot tell where it runs from.
+func ownDir() string {
+	self, err := executablePath()
+	if err != nil || self == "" {
+		return ""
 	}
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
-	_ = os.Setenv("PATH", mergePath(os.Getenv("PATH"), []string{filepath.Dir(self)}))
+	return filepath.Dir(self)
+}
+
+// programFile names a program in a directory. Windows keeps executables under an
+// .exe suffix.
+func programFile(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
+// ownProgram returns the path of the program name the daemon carries in its own
+// directory, and an empty string when it carries none that can run.
+func ownProgram(name string) string {
+	dir := ownDir()
+	if dir == "" || name == "" {
+		return ""
+	}
+	path := filepath.Join(dir, programFile(name))
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+	if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+		return ""
+	}
+	return path
+}
+
+// daemonLookPath locates an agent executable. A packaged app ships its own
+// workbee next to the daemon, and a workbee the user installed elsewhere can be
+// older and lack the acp subcommand, so the bundled copy wins. Every other
+// command, and workbee when the app carries none, is looked up on PATH: an
+// agent's own commands keep resolving where the user installed them.
+func daemonLookPath(name string) (string, error) {
+	if name == bundledWorkbee {
+		if own := ownProgram(bundledWorkbee); own != "" {
+			return own, nil
+		}
+	}
+	return exec.LookPath(name)
+}
+
+// launchCommand returns the executable a session launches for command. The
+// bundled workbee is launched by its path, so the workbee a user has on PATH
+// cannot take its place; every other command keeps its bare name.
+func launchCommand(command string) string {
+	if command != bundledWorkbee {
+		return command
+	}
+	if own := ownProgram(bundledWorkbee); own != "" {
+		return own
+	}
+	return command
 }
 
 // mergePath appends the directories a path misses. Relative entries are left

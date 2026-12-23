@@ -471,6 +471,12 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 	if err := s.store.save(session); err != nil {
 		return nil, newError(codeInternalError, "session/prompt: "+err.Error(), nil)
 	}
+	// A run that failed is an error, not an answer: a client that only reads the
+	// result would show an empty turn and call the session idle. A run the user
+	// cancelled stays a result, because stopping is what they asked for.
+	if status.State == swarm.StateFailed {
+		return nil, runFailedError(status, runID)
+	}
 
 	return promptResult{
 		StopReason:        acpStopReason(status),

@@ -29,6 +29,9 @@ type stubClient struct {
 	answer string
 	usage  llm.Usage
 	gate   <-chan struct{}
+	// streamErr makes every request fail, which is how a test makes a run fail
+	// the way a refused key does.
+	streamErr error
 
 	mu       sync.Mutex
 	requests []llm.StreamRequest
@@ -44,6 +47,9 @@ func (c *stubClient) Stream(ctx context.Context, req llm.StreamRequest) (<-chan 
 	c.mu.Lock()
 	c.requests = append(c.requests, req)
 	c.mu.Unlock()
+	if c.streamErr != nil {
+		return nil, c.streamErr
+	}
 	c.inFlight.Add(1)
 
 	events := make(chan llm.StreamEvent)
