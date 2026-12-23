@@ -31,10 +31,10 @@ func TestMain(m *testing.M) {
 }
 
 // fakeTestRunner behaves like go test -v for a project in which calc.txt is the
-// product and calc_test.txt lists "<test name> <expected content>" lines.
+// product and calc_test.py lists "<test name> <expected content>" lines.
 func fakeTestRunner(args []string) int {
 	product, _ := os.ReadFile("calc.txt")
-	tests, _ := os.ReadFile("calc_test.txt")
+	tests, _ := os.ReadFile("calc_test.py")
 	if slices.Contains(args, "-rewrite") {
 		_ = os.WriteFile("calc.txt", []byte("rewritten "+time.Now().String()), 0o600)
 	}
@@ -141,8 +141,8 @@ func newCarefulProject(t *testing.T) *carefulProject {
 	project.mustGit(t, project.bare, "init", "--bare", "--initial-branch=main", ".")
 	project.mustGit(t, env.root, "init", "--initial-branch=main", ".")
 	env.writeFile(t, "calc.txt", "1\n")
-	env.writeFile(t, "calc_test.txt", "TestOld 1\n")
-	project.mustGit(t, env.root, "add", "--", "calc.txt", "calc_test.txt")
+	env.writeFile(t, "calc_test.py", "TestOld 1\n")
+	project.mustGit(t, env.root, "add", "--", "calc.txt", "calc_test.py")
 	project.mustGit(t, env.root, "commit", "-m", "chore: seed")
 	project.mustGit(t, env.root, "remote", "add", "origin", project.bare)
 	project.mustGit(t, env.root, "push", "origin", "main")
@@ -263,7 +263,7 @@ var publishArgs = map[string]any{
 func (p *carefulProject) proveTwo(t *testing.T, session *Session) {
 	t.Helper()
 	submit(t, session, p.testRisk("R1", "TestTwo"))
-	write(t, session, "calc_test.txt", "TestTwo 2\n")
+	write(t, session, "calc_test.py", "TestTwo 2\n")
 	if text := p.runTest(t, session, "TestTwo"); !strings.Contains(text, "TestTwo: failed, recorded") {
 		t.Fatalf("the failing run said %q", text)
 	}

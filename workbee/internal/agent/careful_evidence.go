@@ -271,8 +271,8 @@ func testLines(name string, streams ...string) []string {
 }
 
 var (
-	testDirectory = regexp.MustCompile(`^(?:tests?|testdata|__tests__|__mocks__|__snapshots__|__fixtures__|.*[A-Za-z0-9]Tests?)$`)
-	testFileName  = regexp.MustCompile(`(?:_test\.\w+|[._-](?:test|spec)\.\w+|_spec\.rb|Tests?\.(?:java|kt|kts|scala|swift|cs|groovy|php))$|^(?:test_.*\.py|conftest\.py)$`)
+	testDirectory = regexp.MustCompile(`^(?:tests?|testdata|test[-_].+|.+[-_]tests?|testutils?|testhelpers?|e2e|fixtures?|goldens?|mocks|cypress|__(?:tests|mocks|snapshots|fixtures)__|.*[A-Za-z0-9]Tests?)$`)
+	testFileName  = regexp.MustCompile(`(?:_test\.\w+|[._-](?:test|spec|e2e|cy)\.\w+|_spec\.rb|Tests?\.(?:java|kt|kts|scala|swift|cs|groovy|php)|\.(?:snap|golden))$|^(?:test_.*\.py|conftest\.py)$`)
 )
 
 // isTestPath reports whether a path holds tests or what only tests use.

@@ -169,7 +169,11 @@ func TestIsTestPath(t *testing.T) {
 		"src/a.test.tsx": true, "src/a.spec.ts": true, "pkg/test_a.py": true, "conftest.py": true,
 		"src/test/java/A.java": true, "StoreTests.swift": true, "AppTests/Fake.swift": true, "spec/a_spec.rb": true,
 		"src/lib.rs#inline-tests": true,
-		"a/b.go":                  false, "latest/a.go": false, "contest.py": false, "src/attest.ts": false,
+		"fixtures/a.json":         true, "pkg/fixture/a.go": true, "e2e/login.ts": true, "src/__snapshots__/a.snap": true, "src/a.snap": true,
+		"src/__fixtures__/a.ts": true, "src/test-utils/render.ts": true, "test_data/a.csv": true, "testutil/fake.go": true,
+		"integration-tests/a.rs": true, "cypress/support/a.ts": true, "src/login.cy.ts": true, "src/login.e2e.ts": true, "want/a.golden": true, "internal/mocks/store.go": true,
+		"src/latest-data/a.ts": false, "src/contest/a.ts": false, "src/e2e.ts": false, "src/snapshots/store.go": false,
+		"a/b.go": false, "latest/a.go": false, "contest.py": false, "src/attest.ts": false,
 		"src/lib.rs": false, "testing.go": false, "docs/tests.md": false,
 	} {
 		if got := isTestPath(path); got != want {

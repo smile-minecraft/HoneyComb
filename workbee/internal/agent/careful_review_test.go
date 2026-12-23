@@ -131,6 +131,36 @@ func TestRepeatedRejectionsStopTheRun(t *testing.T) {
 	}
 }
 
+// TestTheLastRoundNamesOpenRisksToo changes the content while the last review
+// runs, so the run stops with a rejection and with a test that has to run again.
+func TestTheLastRoundNamesOpenRisksToo(t *testing.T) {
+	t.Parallel()
+	var project *carefulProject
+	var session *Session
+	reviews := 0
+	project, session = reviewedSession(t, func(_ context.Context, request llm.StreamRequest) scriptedTurn {
+		if !isReviewer(request) {
+			return toolTurn(t, ToolPublishPR, publishArgs)
+		}
+		if reviews++; reviews == DefaultMaxReviewRounds {
+			project.writeFile(t, "late.txt", "x\n")
+		}
+		return verdictTurn(t, "reject")
+	})
+	outcome, err := session.Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.StopReason != StopReviewLimit {
+		t.Fatalf("stopped with %s", outcome.StopReason)
+	}
+	for _, want := range []string{"last round", "handle zero", "Not verified by the harness", "R1: test TestTwo", "run it again"} {
+		if !strings.Contains(outcome.FinalMessage, want) {
+			t.Errorf("final message does not mention %q: %s", want, outcome.FinalMessage)
+		}
+	}
+}
+
 // TestAReviewWithoutAVerdictNeverPasses covers the ways a review can end
 // without an answer.
 func TestAReviewWithoutAVerdictNeverPasses(t *testing.T) {
@@ -413,10 +443,13 @@ func TestReviewerSeesTestFilesThatChangedAfterAProof(t *testing.T) {
 		brief = messagesText(request.Messages)
 		return verdictTurn(t, "approve")
 	})
-	write(t, session, "testdata/input.txt", "x\n")
+	for _, file := range []string{"testdata/input.txt", "e2e/login.ts", "fixtures/user.json", "src/__snapshots__/a.snap", "notes.txt"} {
+		write(t, session, file, "x\n")
+	}
 	project.runTest(t, session, "TestTwo")
 	must(t, session, ToolPublishPR, publishArgs)
-	if !strings.Contains(brief, "test files changed after that proof: testdata/input.txt") {
+	if !strings.Contains(brief, "test files changed after that proof: e2e/login.ts, fixtures/user.json, src/__snapshots__/a.snap, testdata/input.txt\n") ||
+		!strings.Contains(brief, "other files changed after that proof: notes.txt\n") {
 		t.Fatalf("the reviewer was not told about the helper:\n%s", brief)
 	}
 }

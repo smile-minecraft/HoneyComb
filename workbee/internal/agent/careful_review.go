@@ -302,14 +302,19 @@ func (c *carefulMode) renderRisks(now *worktree.FileSnapshot) string {
 			continue
 		}
 		fmt.Fprintf(&out, "  recorded: failed first, passed after changes to %s with the same test files, passes on this change\n", joinCapped(seen.fixedBy, 20))
-		var later []string
+		var tests, others []string
 		for _, file := range now.ChangedSince(seen.green) {
-			if isTestPath(file) {
-				later = append(later, file)
+			if isTestPath(file) || seen.definitions[file] != "" {
+				tests = append(tests, file)
+			} else {
+				others = append(others, file)
 			}
 		}
-		if len(later) > 0 {
-			fmt.Fprintf(&out, "  test files changed after that proof: %s\n", joinCapped(later, 20))
+		if len(tests) > 0 {
+			fmt.Fprintf(&out, "  test files changed after that proof: %s\n", joinCapped(tests, 40))
+		}
+		if len(others) > 0 {
+			fmt.Fprintf(&out, "  other files changed after that proof: %s\n", joinCapped(others, 20))
 		}
 	}
 	return out.String()

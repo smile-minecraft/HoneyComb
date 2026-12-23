@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -138,8 +139,10 @@ type carefulMode struct {
 	readOnly *sandbox.Runner
 	snapshot func(ctx context.Context) (*worktree.FileSnapshot, error)
 	readFile func(rel string) ([]byte, error)
-	// defined remembers what testDefinition said, by test, path and content.
-	defined map[string]string
+	// defined remembers what testDefinition said, by test, path and content, and
+	// embedded the go:embed patterns, by path and content.
+	defined  map[string]string
+	embedded map[string][]string
 
 	mu    sync.Mutex
 	risks []risk
@@ -181,6 +184,7 @@ func newCarefulMode(cfg Config) (*carefulMode, error) {
 		},
 		readFile: func(rel string) ([]byte, error) { return worktree.ReadSnapshotFile(root, rel) },
 		defined:  map[string]string{},
+		embedded: map[string][]string{},
 		proofs:   map[string]*proof{},
 	}, nil
 }
@@ -207,7 +211,7 @@ Careful mode is on. The harness enforces the following and does not take your wo
 - Before you change anything, call submitRiskList with every way this change can go wrong: boundary values, empty and huge input, wrong order, concurrency, cancellation, partial failure, other platforms, and test doubles that behave differently from the real thing. Until then file changes, syncBase and publishPr are refused and commands run read-only.
 - Each risk names one test (the exact runPreset command and the test name the runner prints) or a concrete reason why no test can cover it. You can add risks at any time. A submitted risk can not be removed, only settled differently with a changeNote.
 - A listed test counts once the harness saw it fail and then pass through runPreset with exactly the listed command: write the test first and run it, then change the product code without touching any test file, then run it again. A failure to compile is not a failing test, so add a stub first. Let the command select that one test in the one package that has it: a cached, skipped or unselected test anywhere in the output makes the run worthless. Use the verbose flag, and -count=1 for go test. If the behaviour is already correct, break the product code for a moment to see the test fail, then restore it.
-- Write all tests of a file before you prove any of them. A proof belongs to the test as it was: when the test changes later, or outside Go anything in its file, prove it again by breaking the product code for a moment.
+- Write all tests of a file before you prove any of them. A proof belongs to the test as it was: when anything in its file changes later, except for other functions in a Go file, prove it again by breaking the product code for a moment.
 - After your last change, run every listed test again. Only the content they passed on can be published.
 - publishPr then hands the task, the risk list and the exact change to an independent reviewer that sees nothing else you wrote. A rejection comes back with findings and publishes nothing. The number of rounds is limited. A change that the reviewer can not read in full, such as a binary file or a submodule, is refused.
 - Commit, push and merge with publishPr and syncBase only, and call publishPr directly, not from codemode. In runPreset a git command is read-only and gh is refused. That check reads the command you give and can not see what a program starts by itself, so do not reach git or gh through another program either.`
@@ -244,8 +248,10 @@ func (c *carefulMode) runnerFor(args []string, normal *sandbox.Runner) (*sandbox
 	if c == nil {
 		return normal, nil
 	}
-	if launched := launchedCommand(args); launched == "git" || launched == "gh" {
-		return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: "careful mode does not start " + launched + " through another program; call git directly to read, and use publishPr and syncBase to change"}
+	if word := launchedCommand(args); word != "" {
+		return nil, &PolicyDenyError{Tool: ToolRunPreset, Reason: fmt.Sprintf(
+			"careful mode refuses %s as an argument of %s, because %[2]s can start other programs and only publishPr and syncBase may change the repository; call git directly to read. If this is not about running %[1]s, such as a test filter, word the argument differently",
+			word, commandName(args[0]))}
 	}
 	switch commandName(args[0]) {
 	case "gh":
@@ -267,26 +273,38 @@ func commandName(program string) string {
 	return strings.TrimSuffix(name, ".exe")
 }
 
-// launchers are programs that run the command in their arguments, with the
-// words that may come before it. The sandbox refuses env, nice, xargs and the
-// like for every worker; these are the ones a project may need.
-var launchers = map[string][]string{
-	"uv": {"run", "tool"}, "uvx": nil, "pipx": {"run"}, "poetry": {"run"}, "pipenv": {"run"}, "hatch": {"run"}, "rye": {"run"},
-	"npx": nil, "bunx": nil, "npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx", "run"}, "bun": {"x", "run"},
-	"mise": {"exec", "x"}, "asdf": {"exec"}, "bundle": {"exec"}, "direnv": {"exec"},
-	"time": nil, "arch": nil, "ionice": nil, "caffeinate": nil, "script": nil, "busybox": nil,
-}
+// launchers are programs that run the command in their arguments. The sandbox
+// refuses env, nice, xargs and the like for every worker; these are the ones a
+// project may need.
+var launchers = func() map[string]bool {
+	known := map[string]bool{}
+	for _, name := range strings.Fields(`
+		uv uvx pipx poetry pipenv pdm hatch rye pixi conda mamba micromamba npx bunx npm pnpm pnpx yarn bun deno corepack volta fnm
+		mise asdf rtx bundle direnv dotenv dotenvx cross-env time arch ionice taskset flock caffeinate script unbuffer busybox toybox
+		parallel watchexec entr hyperfine strace ltrace`) {
+		known[name] = true
+	}
+	return known
+}()
 
-// launchedCommand names the program a launcher is told to run, empty for any
-// other command. It does not know which flags take a value.
+// launchedCommand reports whether a launcher may be told to run git or gh. It
+// does not work out which argument is the command, because that takes knowing
+// every flag of every launcher: the bare word anywhere in the arguments is
+// enough. It returns the word, empty when there is none.
 func launchedCommand(args []string) string {
-	words, ok := launchers[commandName(args[0])]
-	if !ok {
+	if !launchers[commandName(args[0])] {
 		return ""
 	}
 	for _, arg := range args[1:] {
-		if !strings.HasPrefix(arg, "-") && !slices.Contains(words, arg) {
-			return commandName(arg)
+		for _, word := range strings.FieldsFunc(arg, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`=;|&()<>{}"'`+"`$,", r) }) {
+			word = commandName(word)
+			if at := strings.Index(word, "@"); at > 0 {
+				word = word[:at] // A package with its version.
+			}
+			switch word = strings.TrimSuffix(word, path.Ext(word)); word {
+			case "git", "gh":
+				return word
+			}
 		}
 	}
 	return ""
@@ -384,7 +402,7 @@ func (c *carefulMode) take(test riskTest, status testStatus, detail string, now 
 			return "passed, but the harness has not seen it fail yet. Break the behaviour in the product code for a moment, run this command, restore the code and run it again."
 		}
 		if stale := c.staleSince(seen, now, test.Name); len(stale) > 0 {
-			return "passed, but the test may have changed since its proof (" + joinCapped(stale, 5) + "), so the proof is void. Break the behaviour in the product code for a moment, run this command to see it fail, restore the code and run it again. Nothing else has to be redone."
+			return "passed, but the test may have changed since its proof (" + joinCapped(stale, 5) + "), so the proof is void." + goFileNote(stale) + " Break the behaviour in the product code for a moment, run this command to see it fail, restore the code and run it again. Nothing else has to be redone."
 		}
 		return "passed on the current content."
 	}
@@ -393,11 +411,14 @@ func (c *carefulMode) take(test riskTest, status testStatus, detail string, now 
 		seen.lastStatus, seen.lastDetail = testUnproven, "it failed and passed on the same files, so its result is not stable"
 		return "this run does not count: " + seen.lastDetail + "."
 	}
-	var tests, product []string
+	tests := differentDefinitions(seen.definitions, c.definitions(now, test.Name))
+	var product []string
 	for _, file := range changed {
-		if isTestPath(file) || seen.definitions[file] != "" || c.definition(now, file, test.Name) != "" {
+		switch {
+		case slices.Contains(tests, file):
+		case isTestPath(file) || seen.definitions[file] != "":
 			tests = append(tests, file)
-		} else {
+		default:
 			product = append(product, file)
 		}
 	}
@@ -429,28 +450,85 @@ func (c *carefulMode) definition(now *worktree.FileSnapshot, file, name string) 
 	return c.defined[key]
 }
 
-// definitions finds every file that defines a test.
+// definitions finds every file that defines a test. What a Go file embeds is
+// part of what it defines.
 func (c *carefulMode) definitions(now *worktree.FileSnapshot, name string) testDefinitions {
 	found := testDefinitions{}
 	for file := range now.Files {
-		if digest := c.definition(now, file, name); digest != "" {
-			found[file] = digest
+		digest := c.definition(now, file, name)
+		if digest == "" {
+			continue
 		}
+		if patterns := c.embedsOf(now, file); len(patterns) > 0 {
+			parts := []string{digest}
+			for _, other := range slices.Sorted(maps.Keys(now.Files)) {
+				if embeds(patterns, path.Dir(file), other) {
+					parts = append(parts, other, now.Files[other])
+				}
+			}
+			digest = digestOf(parts...)
+		}
+		found[file] = digest
 	}
 	return found
+}
+
+func (c *carefulMode) embedsOf(now *worktree.FileSnapshot, file string) []string {
+	if !strings.EqualFold(path.Ext(file), ".go") {
+		return nil
+	}
+	key := file + "\x00" + now.Files[file]
+	patterns, ok := c.embedded[key]
+	if !ok {
+		// A file that can not be read has a definition that never matches.
+		source, _ := c.readFile(file)
+		patterns = goEmbeds(source)
+		c.embedded[key] = patterns
+	}
+	return patterns
+}
+
+// differentDefinitions lists the files that define a test differently, or in
+// only one of the two states. A renamed file is a different one: its name can
+// decide whether it is built.
+func differentDefinitions(before, after testDefinitions) []string {
+	var files []string
+	for file, digest := range after {
+		if before[file] != digest {
+			files = append(files, file)
+		}
+	}
+	for file := range before {
+		if after[file] == "" {
+			files = append(files, file)
+		}
+	}
+	slices.Sort(files)
+	return files
 }
 
 // staleSince lists the files whose change voids a proof: the ones that define
 // the test differently now, and any test file when nobody knows where the test
 // is defined. Other test files only get reported to the reviewer.
 func (c *carefulMode) staleSince(seen *proof, now *worktree.FileSnapshot, name string) []string {
-	var stale []string
+	stale := differentDefinitions(seen.definitions, c.definitions(now, name))
+	if len(seen.definitions) > 0 {
+		return stale
+	}
 	for _, file := range now.ChangedSince(seen.green) {
-		if c.definition(now, file, name) != seen.definitions[file] || len(seen.definitions) == 0 && isTestPath(file) {
+		if isTestPath(file) && !slices.Contains(stale, file) {
 			stale = append(stale, file)
 		}
 	}
 	return stale
+}
+
+// goFileNote explains why a proof ended that seems untouched.
+func goFileNote(stale []string) string {
+	if !slices.ContainsFunc(stale, func(file string) bool { return strings.EqualFold(path.Ext(file), ".go") }) {
+		return ""
+	}
+	return " In a Go file everything but the other functions counts, including imports, build constraints and embedded files."
 }
 
 // outstanding lists what still keeps the content from being published. c.mu
@@ -478,7 +556,7 @@ func (c *carefulMode) outstanding(now *worktree.FileSnapshot) []string {
 		case seen.green == nil:
 			problem = "the harness has not seen it fail and then pass with unchanged test files"
 		case len(stale) > 0:
-			problem = "the test may have changed since its proof (" + joinCapped(stale, 5) + "), so break the product code for a moment, run it to see it fail, restore the code and run it again"
+			problem = "the test may have changed since its proof (" + joinCapped(stale, 5) + "), so break the product code for a moment, run it to see it fail, restore the code and run it again." + goFileNote(stale)
 		case seen.lastFingerprint != now.Fingerprint:
 			problem = "files changed since it last ran, so run it again"
 		case seen.lastStatus == testFailed:
@@ -572,10 +650,26 @@ func (c *carefulMode) closingNote(ctx context.Context) string {
 		return ""
 	}
 	note := "[careful mode] The worktree holds changes that were not published, so no independent review looked at them."
-	if open := c.outstanding(now); len(open) > 0 {
-		note += " Not verified by the harness:\n- " + strings.Join(open, "\n- ")
+	if open := openNote(c.outstanding(now)); open != "" {
+		note += " " + open
 	}
 	return note
+}
+
+// haltedNote closes a run that the reviews stopped: why, and what else is open.
+func (c *carefulMode) haltedNote(ctx context.Context) string {
+	open, err := c.check(ctx)
+	if err != nil {
+		open = []string{err.Error()}
+	}
+	return strings.TrimSpace(c.haltReason() + "\n\n" + openNote(open))
+}
+
+func openNote(open []string) string {
+	if len(open) == 0 {
+		return ""
+	}
+	return "Not verified by the harness:\n- " + strings.Join(open, "\n- ")
 }
 
 // riskInput is one item of a submitRiskList call.

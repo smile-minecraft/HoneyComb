@@ -193,13 +193,15 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 
 	// What the harness knows closes the run next to the last words of the
 	// worker, which may claim more than was checked.
-	closing := stopDetail
-	if stopReason != StopReviewLimit {
-		// A run that was cancelled still has to say what it leaves behind.
-		noteCtx, cancel := context.WithTimeout(context.WithoutCancel(runCtx), closingNoteTimeout)
+	// A run that was cancelled still has to say what it leaves behind.
+	noteCtx, cancelNote := context.WithTimeout(context.WithoutCancel(runCtx), closingNoteTimeout)
+	closing := ""
+	if stopReason == StopReviewLimit {
+		closing = s.careful.haltedNote(noteCtx)
+	} else {
 		closing = s.careful.closingNote(noteCtx)
-		cancel()
 	}
+	cancelNote()
 	if closing != "" {
 		finalMessage = strings.TrimSpace(finalMessage + "\n\n" + closing)
 	}
