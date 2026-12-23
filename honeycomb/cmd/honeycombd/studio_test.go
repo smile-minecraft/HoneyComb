@@ -19,6 +19,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -402,6 +403,63 @@ func TestStudioBotsAndUsage(t *testing.T) {
 	call(t, started, client.MethodUsageGet, map[string]string{"sessionId": "s1"}, &got)
 	if got.Context.UsedTokens != 40000 || got.UpdatedAt.IsZero() {
 		t.Fatalf("usage.get = %+v", got)
+	}
+}
+
+// TestAPairedDeviceNeverReadsTheWorkingCopyOfAUsageSnapshot proves the git
+// summary of a usage snapshot names the branch of a working copy but never the
+// folder it lives in to a paired device, while the local socket reads it.
+func TestAPairedDeviceNeverReadsTheWorkingCopyOfAUsageSnapshot(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	worktree := filepath.Join(t.TempDir(), "copy")
+	snap := protocol.UsageAndContextSnapshot{
+		SessionID: "s1", ProjectID: "honeycomb",
+		Context: protocol.ContextThreshold{UsedTokens: 40000, MaxTokens: 200000},
+		Git: &protocol.GitStatusSummary{
+			Branch: "honeycomb/roses", WorktreePath: worktree, Ahead: 1, UncommittedFiles: 2,
+		},
+		UpdatedAt: time.Now().UTC(),
+	}
+	call(t, started, client.MethodUsageReport, snap, nil)
+	params, err := json.Marshal(map[string]string{"sessionId": "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localAnswer, err := started.daemon.handleUsageGet(testContext(t), params)
+	if err != nil {
+		t.Fatalf("usage.get on the local socket error = %v", err)
+	}
+	local := localAnswer.(protocol.UsageAndContextSnapshot)
+	if local.Git == nil || local.Git.WorktreePath != worktree {
+		t.Fatalf("usage.get on the local socket = %+v, want the working copy %q", local.Git, worktree)
+	}
+	localAnswer, err = started.daemon.handleUsageGet(
+		gateway.WithIdentity(testContext(t), gateway.LocalIdentity()), params)
+	if err != nil {
+		t.Fatalf("usage.get with the local identity error = %v", err)
+	}
+	if got := localAnswer.(protocol.UsageAndContextSnapshot); got.Git == nil || got.Git.WorktreePath != worktree {
+		t.Fatalf("usage.get with the local identity = %+v, want the working copy %q", got.Git, worktree)
+	}
+
+	phoneAnswer, err := started.daemon.handleUsageGet(
+		gateway.WithIdentity(testContext(t), gateway.DeviceIdentity("device-1", "Phone")), params)
+	if err != nil {
+		t.Fatalf("usage.get from a paired device error = %v", err)
+	}
+	phone := phoneAnswer.(protocol.UsageAndContextSnapshot)
+	if phone.Git == nil {
+		t.Fatalf("usage.get from a paired device lost the git summary: %+v", phone)
+	}
+	if phone.Git.WorktreePath != "" {
+		t.Errorf("a paired device read the working copy %q", phone.Git.WorktreePath)
+	}
+	if phone.Git.Branch != "honeycomb/roses" || phone.Git.UncommittedFiles != 2 {
+		t.Errorf("the summary of a paired device = %+v, want the branch and counts", phone.Git)
+	}
+	if local.Git == phone.Git {
+		t.Error("the answer of a paired device and the local one point at one summary")
 	}
 }
 

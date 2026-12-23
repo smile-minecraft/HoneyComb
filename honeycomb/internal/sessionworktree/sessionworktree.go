@@ -89,13 +89,51 @@ func InspectProject(ctx context.Context, git Git, folder string) Support {
 	if _, err := git.run(ctx, folder, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"); err != nil {
 		return Support{Reason: ErrNoCommits.Error()}
 	}
-	root = ResolvePath(filepath.FromSlash(strings.TrimSpace(root)))
-	folder = ResolvePath(folder)
+	root = diskPath(ResolvePath(filepath.FromSlash(strings.TrimSpace(root))))
+	folder = diskPath(ResolvePath(folder))
 	relative := "."
-	if rel, err := filepath.Rel(root, folder); err == nil && rel != "" {
+	if rel, err := filepath.Rel(root, folder); err == nil && rel != "" && filepath.IsLocal(rel) {
 		relative = rel
 	}
 	return Support{OK: true, Root: root, Relative: relative}
+}
+
+// diskPath returns path with every folder above it named the way the storage
+// names it. Each step is found by the identity of the folder, not by the
+// spelling of its name, so a registered path that spells a folder in another
+// case still reads as the folder on storage that ignores case, while two
+// folders that differ only in case stay apart on storage that tells them apart.
+func diskPath(path string) string {
+	clean := filepath.Clean(path)
+	steps := make([]string, 0, 8)
+	current := clean
+	for {
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		info, err := os.Stat(current)
+		if err != nil {
+			return clean
+		}
+		name := filepath.Base(current)
+		if entries, err := os.ReadDir(parent); err == nil {
+			for _, entry := range entries {
+				entryInfo, err := entry.Info()
+				if err == nil && os.SameFile(info, entryInfo) {
+					name = entry.Name()
+					break
+				}
+			}
+		}
+		steps = append(steps, name)
+		current = parent
+	}
+	steps = append(steps, current)
+	for i, j := 0, len(steps)-1; i < j; i, j = i+1, j-1 {
+		steps[i], steps[j] = steps[j], steps[i]
+	}
+	return filepath.Join(steps...)
 }
 
 // FolderInside checks that path is a folder inside root, or root itself, and
@@ -361,12 +399,27 @@ func Assess(ctx context.Context, git Git, copy Copy) (Verdict, error) {
 	if root == "" {
 		return Verdict{}, errors.New("the working copy holds no repository")
 	}
+	gone := Verdict{Removable: true, Gone: true, Reason: "the working copy is already gone"}
 	if _, err := os.Lstat(root); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Verdict{Removable: true, Gone: true, Reason: "the working copy is already gone"}, nil
+			return gone, nil
 		}
 		return Verdict{}, fmt.Errorf("look at the working copy: %w", err)
 	}
+	verdict, err := assess(ctx, git, copy, root)
+	if err != nil {
+		// A copy that went away while git looked at it fails that look, and the
+		// answer is the same as for one that was gone before.
+		if _, look := os.Lstat(root); errors.Is(look, os.ErrNotExist) {
+			return gone, nil
+		}
+		return Verdict{}, err
+	}
+	return verdict, nil
+}
+
+// assess is Assess for a copy whose folder is there.
+func assess(ctx context.Context, git Git, copy Copy, root string) (Verdict, error) {
 	// --untracked-files=all and -z: every file the copy added counts, and no
 	// name is quoted or escaped in a way a reader has to undo. --ignored brings
 	// the files and folders git was told to forget, which deleting the copy
