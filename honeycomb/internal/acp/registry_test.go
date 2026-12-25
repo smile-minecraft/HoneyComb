@@ -494,7 +494,7 @@ func TestRegistryFetchRemoteErrors(t *testing.T) {
 		{"not found", http.StatusNotFound, "{}"},
 		{"malformed json", http.StatusOK, "not json"},
 		{"empty body", http.StatusOK, ""},
-		{"missing entries field", http.StatusOK, `{"agents":[]}`},
+		{"missing entries field", http.StatusOK, `{"version":"1.0.0"}`},
 		{"entry without command", http.StatusOK, `[{"id":"broken"}]`},
 		{"entry without id", http.StatusOK, `[{"command":"broken"}]`},
 	}
@@ -1101,5 +1101,190 @@ func TestCustomAgentStartsACPClient(t *testing.T) {
 	}
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close() error: %v", err)
+	}
+}
+
+// officialACPRegistryPayload is a trimmed copy of the official ACP Registry v1
+// document: an "agents" array carrying icon URLs and launch distributions.
+const officialACPRegistryPayload = `{
+	"version": "1.0.0",
+	"agents": [
+		{
+			"id": "claude-acp",
+			"name": "Claude Agent",
+			"description": "Anthropic Claude Code over ACP.",
+			"icon": "https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg",
+			"website": "https://claude.com/product/claude-code",
+			"repository": "https://github.com/anthropics/claude-agent-acp",
+			"distribution": {
+				"npx": {"package": "@agentclientprotocol/claude-agent-acp@latest", "args": ["--experimental"], "env": {}}
+			}
+		},
+		{
+			"id": "goose",
+			"name": "Goose",
+			"description": "Block Goose local agent.",
+			"icon": "goose.svg",
+			"repository": "https://github.com/block/goose",
+			"distribution": {
+				"uvx": {"package": "goose-acp", "args": []},
+				"binary": {
+					"linux-x86_64": {"archive": "https://example.test/goose.tar.gz", "cmd": "./goose", "args": ["acp"]}
+				}
+			}
+		},
+		{
+			"id": "no-launch",
+			"name": "No Launch",
+			"description": "Publishes no distribution at all.",
+			"icon": "no-launch.svg"
+		}
+	]
+}`
+
+func TestDefaultRegistryEntriesCarryOfficialACPRegistryIcons(t *testing.T) {
+	official := map[string]string{
+		"amp":          "amp-acp.svg",
+		"antigravity":  "antigravity-acp.svg",
+		"claude":       "claude-acp.svg",
+		"cline":        "cline.svg",
+		"codex":        "codex-acp.svg",
+		"cursor-agent": "cursor.svg",
+		"gemini":       "gemini.svg",
+		"goose":        "goose.svg",
+		"kimi":         "kimi-code.svg",
+		"kiro":         "kiro.svg",
+		"opencode":     "opencode.svg",
+		"pi":           "pi-acp.svg",
+		"qwen":         "qwen-code.svg",
+	}
+	entries := DefaultRegistryEntries()
+	for id, file := range official {
+		entry, ok := findRegistryEntry(entries, id)
+		if !ok {
+			t.Fatalf("builtin entry %q is missing from DefaultRegistryEntries", id)
+		}
+		want := DefaultACPRegistryIconBaseURL + file
+		if entry.Icon != want {
+			t.Errorf("entry %q icon = %q, want %q", id, entry.Icon, want)
+		}
+		if !strings.HasPrefix(entry.Icon, "https://") {
+			t.Errorf("entry %q icon %q is not an https URL", id, entry.Icon)
+		}
+	}
+
+	for _, id := range []string{"omp", "openclaw", "workbee"} {
+		entry, ok := findRegistryEntry(entries, id)
+		if !ok {
+			t.Fatalf("builtin entry %q is missing from DefaultRegistryEntries", id)
+		}
+		if entry.Icon != "" {
+			t.Errorf("entry %q icon = %q, want empty: the official ACP Registry does not list it", id, entry.Icon)
+		}
+	}
+
+	if !strings.HasPrefix(DefaultACPRegistryURL, "https://") || !strings.HasSuffix(DefaultACPRegistryURL, "/registry.json") {
+		t.Errorf("DefaultACPRegistryURL = %q, want the official https registry document", DefaultACPRegistryURL)
+	}
+	if !strings.HasSuffix(DefaultACPRegistryIconBaseURL, "/") {
+		t.Errorf("DefaultACPRegistryIconBaseURL = %q, want a directory prefix", DefaultACPRegistryIconBaseURL)
+	}
+}
+
+func findRegistryEntry(entries []RegistryEntry, id string) (RegistryEntry, bool) {
+	for _, entry := range entries {
+		if entry.ID == id {
+			return entry, true
+		}
+	}
+	return RegistryEntry{}, false
+}
+
+func TestRegistryFetchRemoteOfficialACPRegistryPayload(t *testing.T) {
+	registry := NewRegistry()
+	server := newRegistryTestServer(t, http.StatusOK, officialACPRegistryPayload)
+
+	merged, err := registry.FetchRemote(t.Context(), server.url(), server.client())
+	if err != nil {
+		t.Fatalf("FetchRemote() error: %v", err)
+	}
+	if len(merged) != 2 {
+		t.Fatalf("FetchRemote() = %+v, want the two launchable official agents", merged)
+	}
+
+	claude, err := registry.Lookup("claude-acp")
+	if err != nil {
+		t.Fatalf("Lookup(claude-acp) error: %v", err)
+	}
+	if claude.DisplayName != "Claude Agent" {
+		t.Errorf("claude-acp displayName = %q, want Claude Agent", claude.DisplayName)
+	}
+	if claude.Icon != "https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg" {
+		t.Errorf("claude-acp icon = %q, want the official CDN URL", claude.Icon)
+	}
+	if claude.Command != "npx" {
+		t.Errorf("claude-acp command = %q, want npx", claude.Command)
+	}
+	if !slices.Equal(claude.Args, []string{"-y", "@agentclientprotocol/claude-agent-acp@latest", "--experimental"}) {
+		t.Errorf("claude-acp args = %v, want the npx launch", claude.Args)
+	}
+	if claude.Homepage != "https://claude.com/product/claude-code" {
+		t.Errorf("claude-acp homepage = %q, want its website", claude.Homepage)
+	}
+	if claude.Category != RegistryCategoryCommunity {
+		t.Errorf("claude-acp category = %q, want %q", claude.Category, RegistryCategoryCommunity)
+	}
+	if claude.Source != RegistrySourceRemote {
+		t.Errorf("claude-acp source = %q, want %q", claude.Source, RegistrySourceRemote)
+	}
+
+	goose, err := registry.Lookup("goose")
+	if err != nil {
+		t.Fatalf("Lookup(goose) error: %v", err)
+	}
+	if goose.Icon != DefaultACPRegistryIconBaseURL+"goose.svg" {
+		t.Errorf("goose icon = %q, want the relative icon resolved against the CDN root", goose.Icon)
+	}
+	if goose.Homepage != "https://github.com/block/goose" {
+		t.Errorf("goose homepage = %q, want its repository", goose.Homepage)
+	}
+	if goose.Command != "uvx" && goose.Command != "goose" {
+		t.Errorf("goose command = %q, want the uvx or native binary launch", goose.Command)
+	}
+
+	if _, err := registry.Lookup("no-launch"); !errors.Is(err, ErrUnknownRegistryEntry) {
+		t.Errorf("Lookup(no-launch) error = %v, want ErrUnknownRegistryEntry: an entry without a launch is dropped", err)
+	}
+}
+
+func TestOfficialDistributionCommandArgs(t *testing.T) {
+	distribution := officialDistribution{
+		Npx: &officialPackage{Package: "amp-acp@latest", Args: []string{"--acp"}},
+		Uvx: &officialPackage{Package: "goose-acp"},
+		Binary: map[string]officialBinary{
+			"darwin-aarch64": {Cmd: "./amp-acp", Args: []string{"--acp"}},
+			"linux-x86_64":   {Cmd: "./amp-acp", Args: nil},
+		},
+	}
+
+	command, args := distribution.commandArgs("darwin", "arm64")
+	if command != "amp-acp" || !slices.Equal(args, []string{"--acp"}) {
+		t.Errorf("commandArgs(darwin, arm64) = (%q, %v), want the native binary", command, args)
+	}
+
+	command, args = distribution.commandArgs("windows", "amd64")
+	if command != "npx" || !slices.Equal(args, []string{"-y", "amp-acp@latest", "--acp"}) {
+		t.Errorf("commandArgs(windows, amd64) = (%q, %v), want the npx launch", command, args)
+	}
+
+	packageOnly := officialDistribution{Uvx: &officialPackage{Package: "goose-acp", Args: []string{" "}}}
+	command, args = packageOnly.commandArgs("darwin", "arm64")
+	if command != "uvx" || !slices.Equal(args, []string{"goose-acp"}) {
+		t.Errorf("commandArgs(uvx) = (%q, %v), want uvx goose-acp", command, args)
+	}
+
+	empty := officialDistribution{}
+	if command, args := empty.commandArgs("linux", "amd64"); command != "" || args != nil {
+		t.Errorf("commandArgs(empty) = (%q, %v), want no launch", command, args)
 	}
 }

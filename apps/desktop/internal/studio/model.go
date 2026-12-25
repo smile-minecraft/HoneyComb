@@ -10,6 +10,7 @@ package studio
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -198,6 +199,10 @@ type Model struct {
 	// registry holds the editing state of the subscription, model and agent
 	// panels the settings window and the setup wizard both draw.
 	registry registryState
+	// logoClient fetches the provider logos the official ACP Registry publishes
+	// for agents the window has not embedded. A test injects its own client; a
+	// demo window leaves it nil, so it never reaches the network.
+	logoClient *http.Client
 	// options holds the model and thought level menus below the composer: the
 	// answer of the agent in use, and the values the user picked for it.
 	options optionPicker

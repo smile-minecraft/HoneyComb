@@ -294,14 +294,22 @@ func TestWithoutEmoji(t *testing.T) {
 	}
 }
 
-// expectedAgentLogos lists all 16 built-in and community ACP agents in sorted order.
-var expectedAgentLogos = []string{
+// officialAgentLogos lists the provider logos of the official ACP Registry in
+// sorted order. Their SVGs keep the viewBox each provider published, so no test
+// may pin one grid.
+var officialAgentLogos = []string{
 	"amp", "antigravity", "claude", "cline", "codex", "cursor-agent",
-	"gemini", "goose", "kimi", "kiro", "omp", "openclaw",
-	"opencode", "pi", "qwen", "workbee",
+	"gemini", "goose", "kimi", "kiro", "opencode", "pi", "qwen",
 }
 
-func TestListAgentLogosCoversAllSixteenAgents(t *testing.T) {
+// expectedAgentLogos lists every agent logo ID: the 13 providers of the
+// official ACP Registry plus WorkBee, which reuses WorkBeeSVG.
+var expectedAgentLogos = []string{
+	"amp", "antigravity", "claude", "cline", "codex", "cursor-agent",
+	"gemini", "goose", "kimi", "kiro", "opencode", "pi", "qwen", "workbee",
+}
+
+func TestListAgentLogosCoversOfficialRegistryAndWorkBee(t *testing.T) {
 	got := ListAgentLogos()
 	if !sort.StringsAreSorted(got) {
 		t.Fatalf("ListAgentLogos must be sorted, got %v", got)
@@ -316,8 +324,8 @@ func TestListAgentLogosCoversAllSixteenAgents(t *testing.T) {
 	}
 }
 
-func TestAgentLogoSVGsParseAndUseCurrentColor(t *testing.T) {
-	for _, id := range expectedAgentLogos {
+func TestAgentLogoSVGsAreOfficialRegistryOriginals(t *testing.T) {
+	for _, id := range officialAgentLogos {
 		id := id
 		t.Run(id, func(t *testing.T) {
 			data, ok := AgentLogoSVG(id)
@@ -334,7 +342,7 @@ func TestAgentLogoSVGsParseAndUseCurrentColor(t *testing.T) {
 			for _, want := range []string{
 				"<svg",
 				`xmlns="http://www.w3.org/2000/svg"`,
-				`viewBox="0 0 24 24"`,
+				`viewBox="`,
 				"currentColor",
 				"</svg>",
 			} {
@@ -359,16 +367,57 @@ func TestAgentLogoSVGsParseAndUseCurrentColor(t *testing.T) {
 	}
 }
 
+func TestWorkBeeLogoReusesWorkBeeSVG(t *testing.T) {
+	data, ok := AgentLogoSVG("workbee")
+	if !ok {
+		t.Fatal("AgentLogoSVG(workbee) returned ok=false")
+	}
+	want, err := WorkBeeSVG(WorkBeeWorker)
+	if err != nil {
+		t.Fatalf("WorkBeeSVG(worker) returned error: %v", err)
+	}
+	if string(data) != string(want) {
+		t.Error("AgentLogoSVG(workbee) does not return the WorkBeeSVG worker character")
+	}
+	if strings.Contains(string(data), "currentColor") {
+		t.Error("the WorkBee character is a full colour drawing, want no currentColor")
+	}
+	parsed, err := ui.ParseSVG(data)
+	if err != nil {
+		t.Fatalf("ui.ParseSVG(workbee) failed: %v", err)
+	}
+	if unsupported := parsed.Unsupported(); len(unsupported) > 0 {
+		t.Errorf("workbee logo uses unsupported SVG features: %v", unsupported)
+	}
+}
+
+func TestAgentLogosSkipProvidersOutsideOfficialRegistry(t *testing.T) {
+	for _, id := range []string{"omp", "openclaw"} {
+		if data, ok := AgentLogoSVG(id); ok || len(data) != 0 {
+			t.Errorf("AgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", id, len(data), ok)
+		}
+	}
+	if data, ok := AgentLogoSVG("oh-my-pi"); ok || len(data) != 0 {
+		t.Errorf("AgentLogoSVG(oh-my-pi) = (%d bytes, %v), want (nil, false)", len(data), ok)
+	}
+}
+
 func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
 	aliases := map[string]string{
+		"amp-acp":         "amp",
+		"AMP-ACP":         "amp",
+		"antigravity-acp": "antigravity",
 		"CLAUDE":          "claude",
 		"  Claude-Code  ": "claude",
 		"claude-agent":    "claude",
+		"claude-acp":      "claude",
+		"codex-acp":       "codex",
 		"cursor":          "cursor-agent",
 		"Cursor":          "cursor-agent",
 		"gemini-cli":      "gemini",
 		"GEMINI-CLI":      "gemini",
 		"kimi-code":       "kimi",
+		"pi-acp":          "pi",
 		"qwen-code":       "qwen",
 		"openai":          "codex",
 		"OpenAI":          "codex",
@@ -392,7 +441,7 @@ func TestAgentLogoAliasesAndUnknownIDs(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"", "   ", "custom-agent", "unknown", "../workbee-worker", "svg/agents/claude", "claude.svg"} {
+	for _, bad := range []string{"", "   ", "custom-agent", "unknown", "omp", "openclaw", "../workbee-worker", "svg/agents/claude", "claude.svg"} {
 		if data, ok := AgentLogoSVG(bad); ok || len(data) != 0 {
 			t.Errorf("AgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", bad, len(data), ok)
 		}

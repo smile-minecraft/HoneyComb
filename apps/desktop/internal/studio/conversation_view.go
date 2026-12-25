@@ -380,7 +380,7 @@ func (m *Model) emptyConversationView() {
 	agentID := m.activeSessionAgent()
 	ui.Column().Style(s.Gap(6), s.Padding(0, 0, 6, 0), s.MaxWidth(560)).Children(func() {
 		ui.Row().Children(func() {
-			if agentID != "" && agentLogoSVG(agentID) != nil {
+			if agentID != "" && m.agentLogo(agentID).valid() {
 				m.agentLogoView(agentID, 32, "accentHoney")
 				return
 			}

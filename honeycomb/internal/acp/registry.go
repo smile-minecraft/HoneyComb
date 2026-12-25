@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -59,6 +60,14 @@ const maxRegistryResponseBytes = 4 << 20
 // defaultRegistryTimeout is used when FetchRemote is called without an
 // injected http.Client.
 const defaultRegistryTimeout = 15 * time.Second
+
+// DefaultACPRegistryURL is the official ACP Registry document. HoneyComb reads
+// provider metadata and provider logos from it instead of drawing its own.
+const DefaultACPRegistryURL = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
+
+// DefaultACPRegistryIconBaseURL resolves the relative icon paths the official
+// ACP Registry document publishes.
+const DefaultACPRegistryIconBaseURL = "https://cdn.agentclientprotocol.com/registry/v1/latest/"
 
 // CustomAgentSpec declares an arbitrary ACP executable the host should be able
 // to run. It is the user facing form of ProviderCapabilities: it carries no
@@ -220,6 +229,9 @@ type RegistryEntry struct {
 	Connector *Connector `json:"-"`
 	// Homepage is the project URL.
 	Homepage string `json:"homepage,omitempty"`
+	// Icon is the provider logo URL published by the official ACP Registry. It
+	// is empty for providers the registry does not list.
+	Icon string `json:"icon,omitempty"`
 	// Tags are free form keywords used by Search.
 	Tags []string `json:"tags,omitempty"`
 	// Category groups the entry, for example "core" or "community".
@@ -283,6 +295,7 @@ func (e RegistryEntry) normalized() RegistryEntry {
 	}
 	out.LegacyCommands = legacy
 	out.Category = strings.TrimSpace(out.Category)
+	out.Icon = strings.TrimSpace(out.Icon)
 	out.Source = strings.TrimSpace(out.Source)
 	return out
 }
@@ -637,15 +650,191 @@ func decodeRegistryEntries(body []byte) ([]RegistryEntry, error) {
 		return entries, nil
 	}
 	var envelope struct {
-		Entries []RegistryEntry `json:"entries"`
+		Entries []RegistryEntry         `json:"entries"`
+		Agents  []officialRegistryAgent `json:"agents"`
 	}
 	if err := json.Unmarshal(trimmed, &envelope); err != nil {
 		return nil, fmt.Errorf("%w: decoding registry document: %v", ErrRegistryFetch, err)
 	}
-	if envelope.Entries == nil {
+	switch {
+	case envelope.Entries != nil:
+		return envelope.Entries, nil
+	case envelope.Agents != nil:
+		return decodeOfficialRegistryAgents(envelope.Agents), nil
+	default:
 		return nil, fmt.Errorf("%w: registry document has no entries field", ErrRegistryFetch)
 	}
-	return envelope.Entries, nil
+}
+
+// officialRegistryAgent mirrors one agent of the official ACP Registry v1
+// document, which lists its providers under an "agents" array.
+type officialRegistryAgent struct {
+	// ID is the registry identifier of the provider.
+	ID string `json:"id"`
+	// Name is the human readable provider name.
+	Name string `json:"name"`
+	// Description is a short summary of the provider.
+	Description string `json:"description"`
+	// Icon is the provider logo, published as a CDN URL or a relative path.
+	Icon string `json:"icon"`
+	// Website is the project page.
+	Website string `json:"website"`
+	// Repository is the source repository, used when Website is empty.
+	Repository string `json:"repository"`
+	// Distribution lists every way the provider can be launched.
+	Distribution officialDistribution `json:"distribution"`
+}
+
+// officialDistribution lists the launches the official ACP Registry publishes
+// for one agent: two package managers and a native binary per platform.
+type officialDistribution struct {
+	// Npx runs the agent through npx.
+	Npx *officialPackage `json:"npx"`
+	// Uvx runs the agent through uvx.
+	Uvx *officialPackage `json:"uvx"`
+	// Binary maps a platform key such as "darwin-aarch64" onto a download.
+	Binary map[string]officialBinary `json:"binary"`
+}
+
+// officialPackage is one package manager launch of an official registry agent.
+type officialPackage struct {
+	// Package is the package the manager installs.
+	Package string `json:"package"`
+	// Args are extra arguments passed after the package name.
+	Args []string `json:"args"`
+}
+
+// officialBinary is one native download of an official registry agent.
+type officialBinary struct {
+	// Cmd is the executable of the archive, often prefixed with "./".
+	Cmd string `json:"cmd"`
+	// Args are the arguments passed to Cmd.
+	Args []string `json:"args"`
+}
+
+// decodeOfficialRegistryAgents converts the agents of an official ACP Registry
+// v1 document into catalog entries. Entries without an identifier or without a
+// launch command are dropped: they could never be started.
+func decodeOfficialRegistryAgents(agents []officialRegistryAgent) []RegistryEntry {
+	entries := make([]RegistryEntry, 0, len(agents))
+	for _, agent := range agents {
+		id := strings.TrimSpace(agent.ID)
+		if id == "" {
+			continue
+		}
+		command, args := agent.Distribution.commandArgs(runtime.GOOS, runtime.GOARCH)
+		if command == "" {
+			continue
+		}
+		homepage := strings.TrimSpace(agent.Website)
+		if homepage == "" {
+			homepage = strings.TrimSpace(agent.Repository)
+		}
+		entries = append(entries, RegistryEntry{
+			ID:          id,
+			DisplayName: strings.TrimSpace(agent.Name),
+			Description: strings.TrimSpace(agent.Description),
+			Command:     command,
+			Args:        args,
+			Homepage:    homepage,
+			Icon:        officialIconURL(agent.Icon),
+			Category:    RegistryCategoryCommunity,
+		})
+	}
+	return entries
+}
+
+// officialIconURL resolves the icon of an official registry entry. The registry
+// publishes both absolute CDN URLs and paths relative to the CDN root.
+func officialIconURL(raw string) string {
+	icon := strings.TrimSpace(raw)
+	if icon == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(icon); err == nil && parsed.Scheme != "" {
+		return icon
+	}
+	return DefaultACPRegistryIconBaseURL + strings.TrimLeft(icon, "/")
+}
+
+// commandArgs picks the launch command of the entry for one platform: the
+// native binary the registry ships for it, else a package manager invocation.
+// Both results are empty when the entry publishes no launch at all.
+func (d officialDistribution) commandArgs(goos, goarch string) (string, []string) {
+	if target, ok := d.binaryFor(goos, goarch); ok {
+		if cmd, args := target.launch(); cmd != "" {
+			return cmd, args
+		}
+	}
+	if d.Npx != nil {
+		if pkg := strings.TrimSpace(d.Npx.Package); pkg != "" {
+			return "npx", append([]string{"-y", pkg}, trimRegistryArgs(d.Npx.Args)...)
+		}
+	}
+	if d.Uvx != nil {
+		if pkg := strings.TrimSpace(d.Uvx.Package); pkg != "" {
+			return "uvx", append([]string{pkg}, trimRegistryArgs(d.Uvx.Args)...)
+		}
+	}
+	keys := make([]string, 0, len(d.Binary))
+	for key := range d.Binary {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if cmd, args := d.Binary[key].launch(); cmd != "" {
+			return cmd, args
+		}
+	}
+	return "", nil
+}
+
+// binaryFor looks up the binary the registry publishes for one platform. Its
+// keys combine the operating system with the architecture name it uses, for
+// example "darwin-aarch64" or "windows-x86_64".
+func (d officialDistribution) binaryFor(goos, goarch string) (officialBinary, bool) {
+	for _, arch := range registryArchNames(goarch) {
+		if target, ok := d.Binary[goos+"-"+arch]; ok {
+			return target, true
+		}
+	}
+	return officialBinary{}, false
+}
+
+// registryArchNames lists the architecture spellings the official registry
+// uses for one Go architecture, most specific first.
+func registryArchNames(goarch string) []string {
+	switch goarch {
+	case "amd64":
+		return []string{"x86_64", "amd64", "x64"}
+	case "arm64":
+		return []string{"aarch64", "arm64"}
+	case "386":
+		return []string{"x86", "i686", "386"}
+	default:
+		return []string{goarch}
+	}
+}
+
+// launch returns the executable and arguments of a binary download, without
+// the relative path prefix the archives use.
+func (b officialBinary) launch() (string, []string) {
+	cmd := strings.TrimPrefix(strings.TrimSpace(b.Cmd), "./")
+	if cmd == "" {
+		return "", nil
+	}
+	return cmd, trimRegistryArgs(b.Args)
+}
+
+// trimRegistryArgs copies args without blank entries.
+func trimRegistryArgs(args []string) []string {
+	var out []string
+	for _, arg := range args {
+		if trimmed := strings.TrimSpace(arg); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 // ResolveCommand returns the command and arguments to launch the entry with.
@@ -776,6 +965,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Command:     "amp-acp",
 			InstallHint: "Install the Amp CLI from https://ampcode.com/manual#get-started, then: npm install -g amp-acp",
 			Homepage:    "https://github.com/tao12345666333/amp-acp",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/amp-acp.svg",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCore,
 			Featured:    true,
@@ -790,6 +980,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:           []string{"acp"},
 			InstallHint:    "Install the Antigravity CLI from https://antigravity.google/docs/cli/acp/",
 			Homepage:       "https://antigravity.google",
+			Icon:           "https://cdn.agentclientprotocol.com/registry/v1/latest/antigravity-acp.svg",
 			Tags:           []string{"acp", "coding", "cli"},
 			Category:       RegistryCategoryCore,
 			Source:         RegistrySourceBuiltin,
@@ -806,6 +997,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 				CLI:      "claude", CLIHint: "npm install -g @anthropic-ai/claude-code",
 			},
 			Homepage: "https://github.com/agentclientprotocol/claude-agent-acp",
+			Icon:     "https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg",
 			Tags:     []string{"acp", "coding", "anthropic", "cli"},
 			Category: RegistryCategoryCore,
 			Featured: true,
@@ -822,6 +1014,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 				CLI:      "codex", CLIHint: "npm install -g @openai/codex",
 			},
 			Homepage: "https://github.com/agentclientprotocol/codex-acp",
+			Icon:     "https://cdn.agentclientprotocol.com/registry/v1/latest/codex-acp.svg",
 			Tags:     []string{"acp", "coding", "openai", "cli"},
 			Category: RegistryCategoryCore,
 			Featured: true,
@@ -859,6 +1052,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"acp"},
 			InstallHint: "curl -fsSL https://opencode.ai/install | bash",
 			Homepage:    "https://opencode.ai",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/opencode.svg",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCore,
 			Featured:    true,
@@ -875,6 +1069,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 				CLI:      "pi", CLIHint: "npm install -g @earendil-works/pi-coding-agent",
 			},
 			Homepage: "https://github.com/svkozak/pi-acp",
+			Icon:     "https://cdn.agentclientprotocol.com/registry/v1/latest/pi-acp.svg",
 			Tags:     []string{"acp", "coding", "cli"},
 			Category: RegistryCategoryCore,
 			Source:   RegistrySourceBuiltin,
@@ -900,6 +1095,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"--acp"},
 			InstallHint: "npm install -g cline",
 			Homepage:    "https://cline.bot",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/cline.svg",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
@@ -912,6 +1108,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"acp"},
 			InstallHint: "curl https://cursor.com/install -fsS | bash",
 			Homepage:    "https://cursor.com/docs/cli/acp",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/cursor.svg",
 			Tags:        []string{"acp", "coding", "cli"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
@@ -924,6 +1121,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"--acp"},
 			InstallHint: "npm install -g @google/gemini-cli",
 			Homepage:    "https://github.com/google-gemini/gemini-cli",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/gemini.svg",
 			Tags:        []string{"acp", "coding", "google", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Featured:    true,
@@ -937,6 +1135,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"acp"},
 			InstallHint: "brew install block-goose-cli",
 			Homepage:    "https://block.github.io/goose",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/goose.svg",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
@@ -949,6 +1148,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"acp"},
 			InstallHint: "npm install -g @moonshot-ai/kimi-code",
 			Homepage:    "https://github.com/MoonshotAI/kimi-code",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/kimi-code.svg",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,
@@ -962,6 +1162,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:           []string{"acp"},
 			InstallHint:    "Install the Kiro CLI from https://kiro.dev/docs/cli/acp/",
 			Homepage:       "https://kiro.dev",
+			Icon:           "https://cdn.agentclientprotocol.com/registry/v1/latest/kiro.svg",
 			Tags:           []string{"acp", "coding", "cli"},
 			Category:       RegistryCategoryCommunity,
 			Source:         RegistrySourceBuiltin,
@@ -974,6 +1175,7 @@ func DefaultRegistryEntries() []RegistryEntry {
 			Args:        []string{"--acp"},
 			InstallHint: "npm install -g @qwen-code/qwen-code",
 			Homepage:    "https://github.com/QwenLM/qwen-code",
+			Icon:        "https://cdn.agentclientprotocol.com/registry/v1/latest/qwen-code.svg",
 			Tags:        []string{"acp", "coding", "cli", "open-source"},
 			Category:    RegistryCategoryCommunity,
 			Source:      RegistrySourceBuiltin,

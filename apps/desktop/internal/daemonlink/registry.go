@@ -68,6 +68,10 @@ type ACPAgent struct {
 	Featured       bool     `json:"featured,omitempty"`
 	Installed      bool     `json:"installed,omitempty"`
 	Source         string   `json:"source,omitempty"`
+
+	// Icon is the provider logo URL the official ACP Registry publishes. It is
+	// empty for the providers the registry does not list.
+	Icon string `json:"icon,omitempty"`
 }
 
 // Title names the agent for a list row, falling back to its identifier.

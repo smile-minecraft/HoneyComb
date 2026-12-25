@@ -155,7 +155,7 @@ func (m *Model) stageHeaderView() {
 			icon, title := m.stageTitle()
 			shell := m.read()
 			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewConversation {
-				if agentID := m.activeSessionAgent(); agentID != "" && agentLogoSVG(agentID) != nil {
+				if agentID := m.activeSessionAgent(); agentID != "" && m.agentLogo(agentID).valid() {
 					ui.Row().Label("Stage agent logo "+agentID).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 						m.agentLogoView(agentID, 18, "textPrimary")
 					})
