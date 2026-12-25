@@ -21,6 +21,8 @@ func TestDetectMascot(t *testing.T) {
 		{"deepseek-r1", MascotDeepSeek},
 		{"qwen-3-coder", MascotQwen},
 		{"kimi-k2", MascotQwen},
+		{"glm-4.5", MascotGLM},
+		{"zhipu/chatglm", MascotGLM},
 		{"group/workbee", MascotWorkBee},
 		{"custom-local-llm", MascotDefault},
 		{"", MascotDefault},
@@ -28,6 +30,12 @@ func TestDetectMascot(t *testing.T) {
 	for _, tc := range cases {
 		if got := DetectMascot(tc.model); got != tc.want {
 			t.Errorf("DetectMascot(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+	for _, kind := range ListMascotKinds() {
+		theme := MascotThemeFor(kind)
+		if theme.Label == "" || theme.BarFill == "" || theme.RimTopLeft == "" {
+			t.Errorf("MascotThemeFor(%q) incomplete: %+v", kind, theme)
 		}
 	}
 }
@@ -69,6 +77,27 @@ func TestAllMascotSVGsParseCleanlyAndHaveNoEmoji(t *testing.T) {
 					t.Fatalf("mascot %s/%s/%d invalid size %vx%v", kind, action, frame, w, h)
 				}
 			}
+		}
+	}
+}
+
+func TestIsometricCubeGeometryFitsCanvas(t *testing.T) {
+	if MascotHexRadiusRatio <= 0 || MascotHexRadiusRatio > 1 {
+		t.Fatalf("MascotHexRadiusRatio = %v, want in (0, 1]", MascotHexRadiusRatio)
+	}
+	corners := [][3]float64{
+		{0, 0, 0},
+		{isoCubeLen, 0, 0},
+		{0, isoCubeLen, 0},
+		{isoCubeLen, isoCubeLen, 0},
+		{0, 0, isoCubeLen},
+		{isoCubeLen, 0, isoCubeLen},
+		{0, isoCubeLen, isoCubeLen},
+	}
+	for _, c := range corners {
+		x, y := isoPt(c[0], c[1], c[2])
+		if x < 0 || x > 200 || y < 0 || y > 200 {
+			t.Fatalf("isoPt(%v) = (%.1f, %.1f), escapes 200x200 SVG canvas", c, x, y)
 		}
 	}
 }

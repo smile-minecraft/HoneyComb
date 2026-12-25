@@ -226,6 +226,10 @@ var catalog = map[Locale]map[string]string{
 		"Show fewer tasks":      "收合子任務",
 
 		// Honeycomb / Hex Map
+		"No active agents":  "目前沒有執行中的代理",
+		"Risk":              "風險",
+		"Token Cost":        "用量成本",
+		"Critical Path":     "關鍵路徑",
 		"No plan tiles yet": "尚未有計畫任務格",
 		"Each task of a plan becomes a tile on this map.": "計畫底下的每個子任務會成為一個蜂巢格。",
 		"Start a session and ask for a plan.":             "開啟會話並請代理建立計畫。",
@@ -373,6 +377,10 @@ var catalog = map[Locale]map[string]string{
 		"Show fewer tasks":      "收起子任务",
 
 		// Honeycomb / Hex Map
+		"No active agents":  "当前没有运行中的代理",
+		"Risk":              "风险",
+		"Token Cost":        "用量成本",
+		"Critical Path":     "关键路径",
 		"No plan tiles yet": "暂无计划任务格",
 		"Each task of a plan becomes a tile on this map.": "计划下的每个子任务都会成为一个蜂巢格。",
 		"Start a session and ask for a plan.":             "开始会话并让代理创建计划。",
@@ -520,6 +528,10 @@ var catalog = map[Locale]map[string]string{
 		"Show fewer tasks":      "サブタスクを折りたたむ",
 
 		// Honeycomb / Hex Map
+		"No active agents":  "稼働中のエージェントはありません",
+		"Risk":              "リスク",
+		"Token Cost":        "トークンコスト",
+		"Critical Path":     "クリティカルパス",
 		"No plan tiles yet": "プランタイルがありません",
 		"Each task of a plan becomes a tile on this map.": "プランの各サブタスクがこのハニカムに配置されます。",
 		"Start a session and ask for a plan.":             "セッションを開始してプランを作成してください。",

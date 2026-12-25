@@ -344,17 +344,25 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 			if isHexCardCommand(cmd.Tag) {
 				continue
 			}
-			if hexMapActive && (cmd.Tag == "bee.body" || cmd.Tag == "bee.wing" || cmd.Tag == "bee.pause") {
-				if !mascotDrawn {
-					paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
-					mascotDrawn = true
+			if hexMapActive {
+				// Keep the Honeycomb view free of ambient ghost hexes and
+				// text-only unoccupied tiles; paintHexMascotOverlay owns the
+				// sculpted 3D isometric agent cubes.
+				if strings.HasPrefix(cmd.Tag, "hex.") || strings.HasPrefix(cmd.Tag, "bee.") {
+					if !mascotDrawn {
+						paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion(), m.t("No active agents"))
+						mascotDrawn = true
+					}
+					continue
 				}
-				continue
 			}
 			if cmd.Tag == "hex.title" {
 				cmd.Rect = clearOfBees(cmd.Rect, bees)
 			}
 			paintCommand(p, pal, cmd, dx, dy)
+		}
+		if hexMapActive && !mascotDrawn {
+			paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion(), m.t("No active agents"))
 		}
 	})
 	if animate {

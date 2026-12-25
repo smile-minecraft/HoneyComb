@@ -272,17 +272,11 @@ func (m *Model) conversationPlanCardsView() {
 	})
 }
 
-// conversationPlanCard renders one clean inline plan card: title, completion
-// ratio, segmented progress track, clickable subtask rows, and the one-click
-// lead takeover & auto-dispatch button.
+// conversationPlanCard renders one minimal tree-diagram inline plan card:
+// root plan header with completion count and one-click lead dispatch button,
+// connected by crisp hairline tree branches to each clickable child subtask.
 func (m *Model) conversationPlanCard(plan conversationPlan) {
 	total := len(plan.Subtasks)
-	doneRatio := float32(0)
-	activeRatio := float32(0)
-	if total > 0 {
-		doneRatio = float32(plan.DoneCount) / float32(total)
-		activeRatio = float32(plan.RunningCount+plan.ReviewCount) / float32(total)
-	}
 	planID := plan.ID
 	expanded := m.planDispatch.expanded[planID]
 	dispatching := m.planDispatch.dispatching[planID]
@@ -291,84 +285,30 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 	canDispatch := !allDone && !dispatching && (plan.OpenCount > 0 || plan.Status == protocol.WorkStatusOpen)
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
-		s.Width(s.Fill), s.Padding(14), s.Gap(10), s.Radius(cornerPanel),
+		s.Width(s.Fill), s.Padding(10, 14, 10, 14), s.Gap(0), s.Radius(cornerPanel),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		// Header row: plan icon + title + concise done ratio.
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.iconView("hex-map", 16, "accentHoney")
+		// Root tree node: status indicator + plan title + fraction + primary action.
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.planRootDot(allDone, orchestrated || plan.RunningCount > 0, plan.BlockedCount > 0, total > 0)
 			ui.Text(plan.Title).Style(
-				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 				s.TextColor(m.tok("textPrimary")),
 			).TooltipTruncated()
 			if total > 0 {
-				ui.Text(m.tf("%d / %d done", plan.DoneCount, total)).Style(
-					m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
+				ui.Text(fmt.Sprintf("%d/%d", plan.DoneCount, total)).Style(
+					m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")),
 				)
 			}
-		})
-
-		// Segmented linear progress track (done + active/review).
-		if total > 0 {
-			ui.Box().Style(s.Width(s.Fill), s.Height(4), s.Radius(2), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 2)
-				doneW := r.W * doneRatio
-				if doneW > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 2)
-				}
-				activeW := r.W * activeRatio
-				if activeW > 0 {
-					if doneW+activeW > r.W {
-						activeW = r.W - doneW
-					}
-					p.Fill(ui.Rect{X: r.X + doneW, Y: r.Y, W: activeW, H: r.H}, pal.Honey, 2)
-				}
-			})
-		}
-
-		// Subtask list (summary-first, capped at planPreviewLimit with Show more).
-		if total > 0 {
-			visible := plan.Subtasks
-			if !expanded && len(visible) > planPreviewLimit {
-				visible = visible[:planPreviewLimit]
-			}
-			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
-				for _, st := range visible {
-					m.planSubtaskRow(planID, st)
-				}
-			})
-			if len(plan.Subtasks) > planPreviewLimit {
-				label := m.tf("Show more tasks (%d)", len(plan.Subtasks)-len(visible))
-				if expanded {
-					label = m.t("Show fewer tasks")
-				}
-				ui.Row().Children(func() {
-					m.textButton(label, never, func() {
-						m.planDispatch.expanded[planID] = !expanded
-						m.refresh()
-					}).Label("Toggle subtasks " + planID)
-				})
-			}
-		}
-
-		// Footer action bar: live orchestration status + secondary Hex Map link + primary Run plan button.
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
 			switch {
 			case allDone:
-				ui.Text(m.t("All tasks completed")).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("statusSuccess")))
+				ui.Text(m.t("All tasks completed")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("statusSuccess")))
 			case dispatching:
-				ui.Text(m.t("Dispatching...")).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("accentHoney")))
+				ui.Text(m.t("Dispatching...")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			case orchestrated || plan.RunningCount > 0:
-				statusText := m.t("Lead orchestrating")
-				if plan.RunningCount > 0 {
-					statusText = statusText + "  " + m.tf("%d running", plan.RunningCount)
-				}
-				ui.Text(statusText).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
-			default:
-				ui.Spacer()
+				ui.Text(m.t("Lead orchestrating")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
 			}
-			m.textButton(m.t("View in Hex Map"), never, func() {
+			m.textButton(m.t("Hex Map"), never, func() {
 				m.act(func() error {
 					_, err := m.shell.SelectChannel(sidebar.ChannelHexMapID)
 					return err
@@ -380,15 +320,103 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 				}).Label("Run plan " + planID)
 			}
 		})
+
+		// Hairline tree branches descending seamlessly from the root plan node.
+		if total > 0 {
+			visible := plan.Subtasks
+			hasMoreLeaf := len(plan.Subtasks) > planPreviewLimit
+			if !expanded && hasMoreLeaf {
+				visible = visible[:planPreviewLimit]
+			}
+			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
+				for idx, st := range visible {
+					isLast := idx == len(visible)-1 && !hasMoreLeaf
+					m.planSubtaskTreeRow(planID, st, isLast)
+				}
+				if hasMoreLeaf {
+					label := m.tf("Show more (%d)", len(plan.Subtasks)-len(visible))
+					if expanded {
+						label = m.t("Show less")
+					}
+					moreRow := asButton(ui.Row()).Label("Toggle subtasks "+planID).Style(
+						s.Width(s.Fill), s.Height(26), s.Padding(0, 6, 0, 0), s.Gap(0), s.Radius(cornerControl),
+						s.Align(s.Center), s.Cursor(s.CursorPointer),
+					).OnClick(func() {
+						m.planDispatch.expanded[planID] = !expanded
+						m.refresh()
+					})
+					m.hoverFill(moreRow, cornerControl)
+					moreRow.Children(func() {
+						m.planTreeConnector(true)
+						ui.Text(label).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					})
+				}
+			})
+		}
 	})
 }
 
-// planSubtaskRow renders one full-width clickable subtask row inside a plan card.
-func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
+// planRootDot renders the compact root node indicator with a downward stem stub
+// so the hairline tree trunk flows seamlessly from the plan header into child rows.
+func (m *Model) planRootDot(allDone, running, blocked, hasChildren bool) {
+	ui.Box().Style(s.Width(10), s.Height(s.Fill), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		cx := r.X + 4.5
+		cy := r.Y + r.H/2
+		if hasChildren {
+			p.Line(cx, cy+4.5, cx, r.Y+r.H, 1, pal.Border.Alpha(0.75))
+		}
+		dotRect := ui.Rect{X: cx - 4, Y: cy - 4, W: 8, H: 8}
+		switch {
+		case allDone:
+			p.Fill(dotRect, pal.Success, 4)
+		case blocked:
+			p.Fill(dotRect, pal.Danger, 4)
+		case running:
+			p.Fill(dotRect, pal.Honey, 4)
+		default:
+			p.Border(dotRect, pal.Muted, 1.5, 4)
+		}
+	})
+}
+
+// planTreeConnector paints the crisp 1px vertical trunk and horizontal branch
+// elbow (├ or └) connecting one child subtask row to the plan root.
+func (m *Model) planTreeConnector(isLast bool) {
+	ui.Box().Style(s.Width(22), s.Height(s.Fill), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		lineCol := pal.Border.Alpha(0.75)
+		stemX := r.X + 4.5
+		midY := r.Y + r.H/2
+		if isLast {
+			p.Line(stemX, r.Y, stemX, midY, 1, lineCol)
+		} else {
+			p.Line(stemX, r.Y, stemX, r.Y+r.H, 1, lineCol)
+		}
+		p.Line(stemX, midY, r.X+18, midY, 1, lineCol)
+	})
+}
+
+// planTreeContinuation paints a vertical continuation stem beside an expanded
+// subtask detail block whenever further sibling rows follow below it.
+func (m *Model) planTreeContinuation(hasNext bool) {
+	ui.Box().Style(s.Width(22), s.Height(s.Fill), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		if !hasNext {
+			return
+		}
+		pal := m.pal.Peek()
+		stemX := r.X + 4.5
+		p.Line(stemX, r.Y, stemX, r.Y+r.H, 1, pal.Border.Alpha(0.75))
+	})
+}
+
+// planSubtaskTreeRow renders one minimal clickable tree branch row inside a
+// conversation plan card.
+func (m *Model) planSubtaskTreeRow(planID string, st conversationSubtask, isLast bool) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl),
+		s.Width(s.Fill), s.Height(28), s.Padding(0, 6, 0, 0), s.Gap(0), s.Radius(cornerControl),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if isOpen {
@@ -406,66 +434,73 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 	})
 	m.hoverFill(row, cornerControl)
 	row.Children(func() {
-		m.planStatusMark(st.Status)
-		titleColor := "textPrimary"
-		if st.Status == protocol.WorkStatusDone {
-			titleColor = "textSecondary"
-		}
-		ui.Text(st.Title).Style(
-			m.uiText(12, s.FontWeight(s.Regular), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
-			s.TextColor(m.tok(titleColor)),
-		).TooltipTruncated()
-		if st.Status == protocol.WorkStatusBlocked {
-			m.conversationChip(m.t("Blocked"), "signalRed")
-		}
-		if st.Owner != "" {
-			if logoID := inferAgentLogoID(st.Owner); logoID != "" {
-				m.agentLogoView(logoID, 14, "textSecondary")
+		m.planTreeConnector(isLast && !isOpen)
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(7), s.Align(s.Center)).Children(func() {
+			m.planStatusMark(st.Status)
+			titleColor := "textPrimary"
+			if st.Status == protocol.WorkStatusDone {
+				titleColor = "textSecondary"
 			}
-			ui.Text(st.Owner).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-		} else {
-			ui.Text(m.t(planStatusLabel(st.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-		}
-		m.iconView("chevron-right", 12, "textMuted")
+			ui.Text(st.Title).Style(
+				m.uiText(12.5, s.FontWeight(s.Regular), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+				s.TextColor(m.tok(titleColor)),
+			).TooltipTruncated()
+			if st.Status == protocol.WorkStatusBlocked {
+				ui.Text(m.t("Blocked")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("signalRed")))
+			}
+			if st.Owner != "" {
+				if logoID := inferAgentLogoID(st.Owner); logoID != "" {
+					m.agentLogoView(logoID, 12, "textMuted")
+				}
+				ui.Text(st.Owner).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+		})
 	})
 
 	if isOpen {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(4, 12, 8, 28), s.Gap(4)).Children(func() {
-			for _, criterion := range st.Acceptance {
-				ui.Text(criterion).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-			}
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
-				if st.BranchName != "" {
-					ui.Text(st.BranchName).Style(m.monoText(), s.TextColor(m.tok("textMuted")))
+		ui.Row().Style(s.Width(s.Fill)).Children(func() {
+			m.planTreeContinuation(!isLast)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Padding(2, 8, 6, 18), s.Gap(4)).Children(func() {
+				for _, criterion := range st.Acceptance {
+					ui.Text(criterion).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 				}
-				ui.Spacer()
-				m.textButton(m.t("View in Hex Map"), never, func() {
-					m.act(func() error {
-						_, err := m.shell.LocateInHexMap(taskID)
-						return err
-					})
-				}).Label("Locate subtask " + taskID)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
+					if st.BranchName != "" {
+						ui.Text(st.BranchName).Style(m.monoText(), s.TextColor(m.tok("textMuted")))
+					}
+					ui.Spacer()
+					m.textButton(m.t("View in Hex Map"), never, func() {
+						m.act(func() error {
+							_, err := m.shell.LocateInHexMap(taskID)
+							return err
+						})
+					}).Label("Locate subtask " + taskID)
+				})
 			})
 		})
 	}
 }
 
-// planStatusMark paints a minimal semantic status glyph for one subtask.
+// planStatusMark paints a minimal semantic status dot or checkmark for one subtask.
 func (m *Model) planStatusMark(status protocol.WorkStatus) {
 	switch status {
 	case protocol.WorkStatusDone:
-		m.iconView("check", 14, "statusSuccess")
+		m.iconView("check", 12, "statusSuccess")
 	case protocol.WorkStatusInProgress:
-		ui.Row().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok("accentHoney")))
+		ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok("accentHoney")))
 		})
 	case protocol.WorkStatusReview:
-		m.iconView("inspect", 14, "statusReview")
+		ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok("statusReview")))
+		})
 	case protocol.WorkStatusBlocked:
-		m.iconView("warning", 14, "signalRed")
+		ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok("signalRed")))
+		})
 	default:
-		ui.Row().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.BorderWidth(1.5), s.BorderColor(m.tok("textMuted")))
+		ui.Row().Style(s.Width(12), s.Height(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.BorderWidth(1.4), s.BorderColor(m.tok("textMuted")))
 		})
 	}
 }
@@ -621,26 +656,59 @@ func (m *Model) dispatchPlanDemo(plan conversationPlan) {
 
 	// Reflect newly dispatched subagents onto the live Honeycomb map immediately.
 	hexSnap := m.shell.Stage().HexMap().Snapshot()
+	occupied := make(map[protocol.AxialCoord]bool, len(hexSnap.Tiles))
+	existingByWork := make(map[string]int, len(hexSnap.Tiles))
 	for i := range hexSnap.Tiles {
-		tile := &hexSnap.Tiles[i]
-		if pick, ok := assignedByID[tile.WorkID]; ok {
-			tile.State = protocol.HexTileInProgress
-			tile.Bee = &protocol.WorkBeeInstance{
-				RunID:          "run-" + tile.WorkID,
-				Name:           pick.name,
-				Role:           protocol.RunRoleWorker,
-				Variant:        protocol.BeeVisualWorkerAmber,
-				Model:          pick.model,
-				TaskID:         tile.WorkID,
-				CurrentStep:    "Implementing " + tile.ShortTitle,
-				Status:         protocol.WorkBeeStatusRunning,
-				ElapsedMs:      int64((15 * time.Second).Milliseconds()),
-				BranchName:     "feat/" + tile.WorkID,
-				ContextPercent: 18,
-				Steps:          2,
-				MaxSteps:       30,
-				Action:         "coding",
+		occupied[hexSnap.Tiles[i].Coord] = true
+		existingByWork[hexSnap.Tiles[i].WorkID] = i
+	}
+	candidateSlots := []protocol.AxialCoord{
+		{Q: 0, R: 1}, {Q: 1, R: 1}, {Q: -1, R: 0}, {Q: -1, R: 1},
+		{Q: 3, R: -1}, {Q: 2, R: -2}, {Q: 1, R: -2}, {Q: -1, R: -1},
+	}
+	nextFreeSlot := func() protocol.AxialCoord {
+		for _, c := range candidateSlots {
+			if !occupied[c] {
+				occupied[c] = true
+				return c
 			}
+		}
+		coord := protocol.AxialCoord{Q: len(hexSnap.Tiles), R: 1}
+		occupied[coord] = true
+		return coord
+	}
+	for _, item := range items {
+		pick, ok := assignedByID[item.ID]
+		if !ok {
+			continue
+		}
+		bee := &protocol.WorkBeeInstance{
+			RunID:          "run-" + item.ID,
+			Name:           pick.name,
+			Role:           protocol.RunRoleWorker,
+			Variant:        protocol.BeeVisualWorkerAmber,
+			Model:          pick.model,
+			TaskID:         item.ID,
+			CurrentStep:    "Implementing " + item.Title,
+			Status:         protocol.WorkBeeStatusRunning,
+			ElapsedMs:      int64((15 * time.Second).Milliseconds()),
+			BranchName:     "feat/" + item.ID,
+			ContextPercent: 18,
+			Steps:          2,
+			MaxSteps:       30,
+			Action:         "coding",
+		}
+		if idx, exists := existingByWork[item.ID]; exists {
+			hexSnap.Tiles[idx].State = protocol.HexTileInProgress
+			hexSnap.Tiles[idx].Bee = bee
+		} else {
+			hexSnap.Tiles = append(hexSnap.Tiles, protocol.HexTile{
+				Coord:      nextFreeSlot(),
+				WorkID:     item.ID,
+				ShortTitle: item.Title,
+				State:      protocol.HexTileInProgress,
+				Bee:        bee,
+			})
 		}
 	}
 	hexSnap.UpdatedAt = m.now()

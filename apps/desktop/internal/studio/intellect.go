@@ -504,7 +504,7 @@ func (m *Model) hexLensTabs() {
 	hexMap := m.read().Stage().HexMap()
 	tabRow().Label("Hex map lens").Style(s.Gap(14), s.NoShrink(true), s.Margin(0, 0, 0, 8)).Children(func() {
 		for _, lens := range stage.LensValues() {
-			m.tab(lens.Label(), func() bool { return hexMap.Lens() == lens }, func() {
+			m.tab(m.t(lens.Label()), func() bool { return hexMap.Lens() == lens }, func() {
 				m.act(func() error { return hexMap.SetLens(lens) })
 			}).Label("Hex map lens " + lens.Label()).Style(s.Height(stage.HeaderHeight))
 		}
