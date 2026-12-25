@@ -21,6 +21,8 @@ func TestDetectMascot(t *testing.T) {
 		{"deepseek-r1", MascotDeepSeek},
 		{"qwen-3-coder", MascotQwen},
 		{"kimi-k2", MascotQwen},
+		{"glm-4.5", MascotGLM},
+		{"zhipu/chatglm", MascotGLM},
 		{"group/workbee", MascotWorkBee},
 		{"custom-local-llm", MascotDefault},
 		{"", MascotDefault},
@@ -28,6 +30,12 @@ func TestDetectMascot(t *testing.T) {
 	for _, tc := range cases {
 		if got := DetectMascot(tc.model); got != tc.want {
 			t.Errorf("DetectMascot(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+	for _, kind := range ListMascotKinds() {
+		theme := MascotThemeFor(kind)
+		if theme.Label == "" || theme.BarFill == "" || theme.RimTopLeft == "" {
+			t.Errorf("MascotThemeFor(%q) incomplete: %+v", kind, theme)
 		}
 	}
 }

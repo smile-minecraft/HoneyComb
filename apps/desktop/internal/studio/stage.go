@@ -335,15 +335,6 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	}
 	p.Clip(r, 0, func() {
 		hexMapActive := controller.View() == stage.ViewHexMap
-		var hexSnap protocol.PlanHexMapSnapshot
-		var activeByTask map[string]protocol.WorkBeeInstance
-		var hexLayout stage.HexLayout
-		if hexMapActive {
-			hexSnap = controller.HexMap().Snapshot()
-			activeByTask = activeBeeLookup(hexSnap)
-			hexLayout = controller.HexMap().Layout()
-		}
-		emptyCubeDepthDrawn := false
 		mascotDrawn := false
 		for _, cmd := range commands {
 			// The hex info card is a native floating popover. HexMapView.Render
@@ -353,27 +344,25 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 			if isHexCardCommand(cmd.Tag) {
 				continue
 			}
-			if hexMapActive && !emptyCubeDepthDrawn && cmd.Layer >= stage.LayerContent {
-				paintEmptyHexCubeDepth(p, pal, controller, dx, dy)
-				emptyCubeDepthDrawn = true
-			}
-			if hexMapActive && (cmd.Tag == "bee.body" || cmd.Tag == "bee.wing" || cmd.Tag == "bee.pause") {
-				if !mascotDrawn {
-					paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
-					mascotDrawn = true
-				}
-				continue
-			}
-			if cmd.Tag == "hex.title" {
-				if hexMapActive && hasActiveBeeTile(hexSnap, activeByTask, cmd.Rect.Center(), hexLayout) {
+			if hexMapActive {
+				// Keep the Honeycomb view free of ambient ghost hexes and
+				// text-only unoccupied tiles; paintHexMascotOverlay owns the
+				// sculpted 3D isometric agent cubes.
+				if strings.HasPrefix(cmd.Tag, "hex.") || strings.HasPrefix(cmd.Tag, "bee.") {
+					if !mascotDrawn {
+						paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion(), m.t("No active agents"))
+						mascotDrawn = true
+					}
 					continue
 				}
+			}
+			if cmd.Tag == "hex.title" {
 				cmd.Rect = clearOfBees(cmd.Rect, bees)
 			}
 			paintCommand(p, pal, cmd, dx, dy)
 		}
-		if hexMapActive && !emptyCubeDepthDrawn {
-			paintEmptyHexCubeDepth(p, pal, controller, dx, dy)
+		if hexMapActive && !mascotDrawn {
+			paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion(), m.t("No active agents"))
 		}
 	})
 	if animate {

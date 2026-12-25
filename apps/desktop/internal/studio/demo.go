@@ -233,47 +233,61 @@ func demoHexMap(now time.Time) protocol.PlanHexMapSnapshot {
 	tile := func(q, r int, id, title string, state protocol.HexTileState, bee *protocol.WorkBeeInstance) protocol.HexTile {
 		return protocol.HexTile{Coord: protocol.AxialCoord{Q: q, R: r}, WorkID: id, ShortTitle: title, State: state, Bee: bee}
 	}
-	lead := &protocol.WorkBeeInstance{
-		RunID: "run-lead", Name: "Gemini Lead", Role: protocol.RunRoleLead, Variant: protocol.BeeVisualWorkerAmber,
-		Model: "gemini-4-hydrogen", TaskID: "native-window", CurrentStep: "Coordinating plan subtasks",
-		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (6 * time.Minute).Milliseconds(),
-		BranchName: "feat/native-window", ContextPercent: 44, Steps: 12, MaxSteps: 40, Action: "thinking", IsLead: true,
+	claudeBee := &protocol.WorkBeeInstance{
+		RunID: "run-claude", Name: "Claude", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "claude-opus-4-6", TaskID: "stage-canvas", CurrentStep: "Reviewing layout guidelines",
+		Status: protocol.WorkBeeStatusIdle, ElapsedMs: (5 * time.Minute).Milliseconds(),
+		BranchName: "feat/stage-canvas", ContextPercent: 62, Steps: 18, MaxSteps: 30, Action: "idle",
 	}
-	claudeWorker := &protocol.WorkBeeInstance{
-		RunID: "run-stage", Name: "Claude Worker", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
-		Model: "claude-opus-4-6", TaskID: "stage-canvas", CurrentStep: "Writing stage draw commands",
+	gptBee := &protocol.WorkBeeInstance{
+		RunID: "run-gpt", Name: "GPT", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "gpt-5.3-codex", TaskID: "rail-view", CurrentStep: "Running desktop test suite",
 		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (3 * time.Minute).Milliseconds(),
-		BranchName: "feat/stage-canvas", ContextPercent: 62, Steps: 18, MaxSteps: 30, Action: "coding",
+		BranchName: "feat/rail-view", ContextPercent: 48, Steps: 14, MaxSteps: 30, Action: "running",
 	}
-	reviewer := &protocol.WorkBeeInstance{
-		RunID: "run-review", Name: "Codex Reviewer", Role: protocol.RunRoleReviewer, Variant: protocol.BeeVisualReviewerBlue,
-		Model: "gpt-5.3-codex", TaskID: "theme-switch", CurrentStep: "Inspecting theme diff",
-		Status: protocol.WorkBeeStatusReviewing, ElapsedMs: (4 * time.Minute).Milliseconds(),
-		ContextPercent: 35, Steps: 7, MaxSteps: 20, Action: "inspecting",
+	deepseekBee := &protocol.WorkBeeInstance{
+		RunID: "run-deepseek", Name: "DeepSeek", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "deepseek-r1", TaskID: "sidebar-view", CurrentStep: "Writing state transitions",
+		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (4 * time.Minute).Milliseconds(),
+		BranchName: "feat/sidebar-view", ContextPercent: 54, Steps: 16, MaxSteps: 30, Action: "coding",
 	}
-	halted := &protocol.WorkBeeInstance{
-		RunID: "run-halted", Name: "WorkBee Worker", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualHaltedGray,
+	qwenBee := &protocol.WorkBeeInstance{
+		RunID: "run-qwen", Name: "Qwen", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "qwen-3-coder", TaskID: "theme-switch", CurrentStep: "Planning palette tokens",
+		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (2 * time.Minute).Milliseconds(),
+		BranchName: "feat/theme-switch", ContextPercent: 36, Steps: 9, MaxSteps: 25, Action: "thinking",
+	}
+	geminiLead := &protocol.WorkBeeInstance{
+		RunID: "run-lead", Name: "Gemini Lead", Role: protocol.RunRoleLead, Variant: protocol.BeeVisualReviewerBlue,
+		Model: "gemini-4-hydrogen", TaskID: "native-window", CurrentStep: "Inspecting subtask diffs",
+		Status: protocol.WorkBeeStatusReviewing, ElapsedMs: (6 * time.Minute).Milliseconds(),
+		BranchName: "feat/native-window", ContextPercent: 44, Steps: 12, MaxSteps: 40, Action: "inspecting", IsLead: true,
+	}
+	glmBee := &protocol.WorkBeeInstance{
+		RunID: "run-glm", Name: "GLM", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "glm-4.5", TaskID: "usage-drawer", CurrentStep: "Verifying quota checklist",
+		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (7 * time.Minute).Milliseconds(),
+		BranchName: "feat/usage-drawer", ContextPercent: 72, Steps: 21, MaxSteps: 30, Action: "coding",
+	}
+	workbeeBlocked := &protocol.WorkBeeInstance{
+		RunID: "run-halted", Name: "WorkBee", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualHaltedGray,
 		Model: "group/workbee", TaskID: "daemon-link", CurrentStep: "Waiting for the socket path",
 		Status: protocol.WorkBeeStatusBlocked, ElapsedMs: (12 * time.Minute).Milliseconds(),
-		ContextPercent: 84, Steps: 28, MaxSteps: 30, Action: "blocked",
+		BranchName: "feat/daemon-link", ContextPercent: 84, Steps: 28, MaxSteps: 30, Action: "blocked",
 	}
 	return protocol.PlanHexMapSnapshot{
 		ProjectID: demoProjectID,
 		PlanID:    "studio-m5",
 		PlanTitle: "Studio native app",
 		Tiles: []protocol.HexTile{
-			tile(0, 0, "native-window", "Native window", protocol.HexTileInProgress, lead),
-			tile(1, 0, "theme-switch", "Theme switch", protocol.HexTileReview, reviewer),
-			tile(1, -1, "rail-view", "Rail view", protocol.HexTileDone, nil),
-			tile(0, -1, "sidebar-view", "Sidebar view", protocol.HexTileDone, nil),
-			tile(-1, 0, "stage-canvas", "Stage canvas", protocol.HexTileInProgress, claudeWorker),
-			tile(-1, 1, "deck-editor", "Deck editor", protocol.HexTileOpen, nil),
-			tile(0, 1, "daemon-link", "Daemon link", protocol.HexTileBlocked, halted),
-			tile(2, -1, "palette", "Cmd+K palette", protocol.HexTileDone, nil),
-			tile(2, -2, "usage-drawer", "Usage drawer", protocol.HexTileReview, nil),
-			tile(1, 1, "headless-tests", "Headless tests", protocol.HexTileOpen, nil),
-			tile(-2, 1, "plugin-ui", "Plugin UI", protocol.HexTileOpen, nil),
-			tile(-1, -1, "icon-atlas", "Icon atlas", protocol.HexTileDone, nil),
+			// Symmetric 7-cell honeycomb: Lead Gemini at center (0,0) surrounded by 6 subagents.
+			tile(0, 0, "native-window", "Native window", protocol.HexTileReview, geminiLead),
+			tile(0, -1, "stage-canvas", "Stage canvas", protocol.HexTileInProgress, claudeBee),
+			tile(1, -1, "rail-view", "Rail view", protocol.HexTileInProgress, gptBee),
+			tile(1, 0, "sidebar-view", "Sidebar view", protocol.HexTileInProgress, deepseekBee),
+			tile(-1, 0, "theme-switch", "Theme switch", protocol.HexTileInProgress, qwenBee),
+			tile(-1, 1, "usage-drawer", "Usage drawer", protocol.HexTileInProgress, glmBee),
+			tile(0, 1, "daemon-link", "Daemon link", protocol.HexTileBlocked, workbeeBlocked),
 		},
 		UpdatedAt: now,
 	}

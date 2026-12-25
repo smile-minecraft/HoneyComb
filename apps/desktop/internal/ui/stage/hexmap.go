@@ -12,7 +12,7 @@ import (
 // Hex map geometry and layout metrics.
 const (
 	hexSqrt3             = 1.7320508075688772
-	hexRadiusDefault     = 62.0
+	hexRadiusDefault     = 72.0
 	hexRadiusMin         = 22.0
 	hexMapPadding        = 24.0
 	ambientRingDepth     = 2

@@ -15,6 +15,7 @@ const (
 	MascotOpenAI   MascotKind = "openai"
 	MascotDeepSeek MascotKind = "deepseek"
 	MascotQwen     MascotKind = "qwen"
+	MascotGLM      MascotKind = "glm"
 	MascotWorkBee  MascotKind = "workbee"
 	MascotDefault  MascotKind = "default"
 )
@@ -37,17 +38,34 @@ const MascotFrameCount = 4
 
 // MascotHexRadiusRatio is the ratio of the inner isometric cube hexagon radius
 // (96) to half the SVG viewBox (100), so callers can align the SVG interior
-// pixel-for-pixel with a painted outer 3D hexagonal bevel rim.
+// pixel-for-pixel with the sculpted 3D hexagonal bevel rim.
 const MascotHexRadiusRatio = 96.0 / 100.0
+
+// MascotTheme exposes the sculpted 3D hexagonal housing and continuous outer
+// context capacity bar colours paired with each AI-girl character.
+type MascotTheme struct {
+	Label          string
+	RimTopLeft     string
+	RimTopRight    string
+	RimLeft        string
+	RimRight       string
+	RimBottomLeft  string
+	RimBottomRight string
+	GrooveDark     string
+	BarFill        string
+	BarHighlight   string
+	Outline        string
+}
 
 // ListMascotKinds returns every supported AI-girl character kind in stable order.
 func ListMascotKinds() []MascotKind {
 	return []MascotKind{
-		MascotGemini,
 		MascotClaude,
 		MascotOpenAI,
 		MascotDeepSeek,
 		MascotQwen,
+		MascotGemini,
+		MascotGLM,
 		MascotWorkBee,
 		MascotDefault,
 	}
@@ -62,6 +80,132 @@ func ListMascotActions() []MascotAction {
 		ActionRunning,
 		ActionBlocked,
 		ActionIdle,
+	}
+}
+
+// MascotDisplayName returns the crisp short model label printed flush along the
+// lower-left 3D bevel rim of the cube cell.
+func MascotDisplayName(kind MascotKind) string {
+	return MascotThemeFor(kind).Label
+}
+
+// MascotThemeFor returns the 3D hexagonal housing and continuous context bar
+// colour scheme matching kind.
+func MascotThemeFor(kind MascotKind) MascotTheme {
+	switch kind {
+	case MascotClaude:
+		return MascotTheme{
+			Label:          "Claude",
+			RimTopLeft:     "#EFA98B",
+			RimTopRight:    "#E29172",
+			RimLeft:        "#CE7B5E",
+			RimRight:       "#BA684C",
+			RimBottomLeft:  "#C97658",
+			RimBottomRight: "#B26044",
+			GrooveDark:     "#5B2E22",
+			BarFill:        "#FFCEB3",
+			BarHighlight:   "#FFF1E6",
+			Outline:        "#2B2432",
+		}
+	case MascotOpenAI:
+		return MascotTheme{
+			Label:          "GPT",
+			RimTopLeft:     "#82D8C4",
+			RimTopRight:    "#67C3AF",
+			RimLeft:        "#4EA997",
+			RimRight:       "#3B8F7E",
+			RimBottomLeft:  "#489F8D",
+			RimBottomRight: "#368575",
+			GrooveDark:     "#1E4E46",
+			BarFill:        "#B4F7E6",
+			BarHighlight:   "#E8FFF9",
+			Outline:        "#1E2E35",
+		}
+	case MascotDeepSeek:
+		return MascotTheme{
+			Label:          "DeepSeek",
+			RimTopLeft:     "#78A7EE",
+			RimTopRight:    "#5C8DD9",
+			RimLeft:        "#4370BC",
+			RimRight:       "#31589C",
+			RimBottomLeft:  "#3E69B3",
+			RimBottomRight: "#2D508F",
+			GrooveDark:     "#1B325E",
+			BarFill:        "#A9CEFF",
+			BarHighlight:   "#E3F0FF",
+			Outline:        "#1E273D",
+		}
+	case MascotQwen:
+		return MascotTheme{
+			Label:          "Qwen",
+			RimTopLeft:     "#B8A2EB",
+			RimTopRight:    "#9D86D6",
+			RimLeft:        "#826BC0",
+			RimRight:       "#6C55A8",
+			RimBottomLeft:  "#7D66BA",
+			RimBottomRight: "#654FA0",
+			GrooveDark:     "#372863",
+			BarFill:        "#D9C9FF",
+			BarHighlight:   "#F3EDFF",
+			Outline:        "#25213B",
+		}
+	case MascotGemini:
+		// Signature periwinkle-blue left transitioning smoothly into sakura-pink right.
+		return MascotTheme{
+			Label:          "Gemini",
+			RimTopLeft:     "#9EC0FA",
+			RimTopRight:    "#E5B2CD",
+			RimLeft:        "#6E97E0",
+			RimRight:       "#D593B4",
+			RimBottomLeft:  "#7C9EE0",
+			RimBottomRight: "#C98EB0",
+			GrooveDark:     "#343E6E",
+			BarFill:        "#CAE0FF",
+			BarHighlight:   "#FFEBF4",
+			Outline:        "#242942",
+		}
+	case MascotGLM:
+		return MascotTheme{
+			Label:          "GLM",
+			RimTopLeft:     "#A8DBF5",
+			RimTopRight:    "#8AC4E5",
+			RimLeft:        "#6AAACE",
+			RimRight:       "#528FB5",
+			RimBottomLeft:  "#63A1C7",
+			RimBottomRight: "#4C86AB",
+			GrooveDark:     "#234B69",
+			BarFill:        "#D2F1FF",
+			BarHighlight:   "#F0FAFF",
+			Outline:        "#1F2D3E",
+		}
+	case MascotWorkBee:
+		return MascotTheme{
+			Label:          "WorkBee",
+			RimTopLeft:     "#F7CC74",
+			RimTopRight:    "#E5B153",
+			RimLeft:        "#CF963A",
+			RimRight:       "#B37B26",
+			RimBottomLeft:  "#C98E34",
+			RimBottomRight: "#A97322",
+			GrooveDark:     "#573B14",
+			BarFill:        "#FFE39E",
+			BarHighlight:   "#FFF6DA",
+			Outline:        "#2E2620",
+		}
+	default:
+		return MascotTheme{
+			Label:          "Agent",
+			RimTopLeft:     "#A2AEDB",
+			RimTopRight:    "#8996C7",
+			RimLeft:        "#6E7BAE",
+			RimRight:       "#596696",
+			RimBottomLeft:  "#6774A6",
+			RimBottomRight: "#525E8C",
+			GrooveDark:     "#2B314D",
+			BarFill:        "#CCD5FA",
+			BarHighlight:   "#EDF0FF",
+			Outline:        "#222638",
+		}
 	}
 }
 
@@ -100,6 +244,10 @@ func DetectMascot(candidates ...string) MascotKind {
 			strings.Contains(s, "kimi"),
 			strings.Contains(s, "moonshot"):
 			return MascotQwen
+		case strings.Contains(s, "glm"),
+			strings.Contains(s, "zhipu"),
+			strings.Contains(s, "chatglm"):
+			return MascotGLM
 		case strings.Contains(s, "workbee"),
 			strings.Contains(s, "magpie"):
 			return MascotWorkBee
@@ -174,133 +322,255 @@ func DetectMascotAction(actionHint, status, role, currentStep string) MascotActi
 }
 
 type mascotPalette struct {
-	hairMain   string
-	hairDark   string
-	hairLight  string
-	eyeMain    string
-	eyeGlow    string
-	outfitMain string
-	outfitTrim string
-	accent     string
-	wallLeft   string
-	wallRight  string
-	floor      string
-	accessory  string
+	kind        MascotKind
+	hairTop     string
+	hairBottom  string
+	hairDark    string
+	hairSheen   string
+	eyeMain     string
+	eyeGlow     string
+	outfitMain  string
+	outfitDark  string
+	outfitTrim  string
+	bowColor    string
+	accent      string
+	wallLeftA   string
+	wallLeftB   string
+	wallRightA  string
+	wallRightB  string
+	floorA      string
+	floorB      string
+	deskTop     string
+	deskLeft    string
+	deskRight   string
+	ink         string
+	hasHeadband bool
+	longHair    bool
+	openSmile   bool
+	clipboard   bool
+	accessory   string
 }
 
 func paletteForMascot(kind MascotKind) mascotPalette {
+	const inkCol = "#2E334B"
 	switch kind {
-	case MascotGemini:
-		// Sapphire wavy hair with white frilly maid headband and side bow.
-		return mascotPalette{
-			hairMain:   "#3B66D4",
-			hairDark:   "#24429A",
-			hairLight:  "#7FA7FF",
-			eyeMain:    "#2A50B5",
-			eyeGlow:    "#6C97FA",
-			outfitMain: "#293556",
-			outfitTrim: "#F5F7FF",
-			accent:     "#82A8FF",
-			wallLeft:   "#2B2D45",
-			wallRight:  "#363957",
-			floor:      "#212236",
-			accessory:  "headband",
-		}
 	case MascotClaude:
-		// Warm terracotta bob with golden sunburst hairclip.
 		return mascotPalette{
-			hairMain:   "#CE6A48",
-			hairDark:   "#8E3F24",
-			hairLight:  "#F29E7E",
-			eyeMain:    "#7A351D",
-			eyeGlow:    "#D97D59",
-			outfitMain: "#3D2B26",
-			outfitTrim: "#F7E8D8",
-			accent:     "#F2B86B",
-			wallLeft:   "#352B36",
-			wallRight:  "#423542",
-			floor:      "#272029",
-			accessory:  "sunburst",
+			kind:       MascotClaude,
+			hairTop:    "#DF8B6B",
+			hairBottom: "#F4D5BC",
+			hairDark:   "#B05E43",
+			hairSheen:  "#FFD4BD",
+			eyeMain:    "#6C3B2B",
+			eyeGlow:    "#B86B51",
+			outfitMain: "#D97B5C",
+			outfitDark: "#B55D41",
+			outfitTrim: "#FFF8F2",
+			bowColor:   "#E68B6E",
+			accent:     "#E88C6A",
+			wallLeftA:  "#C97658",
+			wallLeftB:  "#DC8F70",
+			wallRightA: "#DC8F70",
+			wallRightB: "#EAA486",
+			floorA:     "#F6C9A6",
+			floorB:     "#E8B088",
+			deskTop:    "#F7D2B1",
+			deskLeft:   "#DEAA82",
+			deskRight:  "#C9916B",
+			ink:        "#3D2B28",
+			accessory:  "claude_star",
 		}
 	case MascotOpenAI:
-		// Emerald-teal twin-tails with geometric hexagonal hairpins.
 		return mascotPalette{
-			hairMain:   "#219B81",
-			hairDark:   "#126150",
-			hairLight:  "#64DBBE",
-			eyeMain:    "#156655",
-			eyeGlow:    "#4FC4AA",
-			outfitMain: "#1F3331",
-			outfitTrim: "#E5F8F3",
-			accent:     "#6EE7CE",
-			wallLeft:   "#25343B",
-			wallRight:  "#2F424A",
-			floor:      "#1C282E",
-			accessory:  "twintails",
+			kind:       MascotOpenAI,
+			hairTop:    "#E2FAF4",
+			hairBottom: "#93E2CE",
+			hairDark:   "#59B39E",
+			hairSheen:  "#FFFFFF",
+			eyeMain:    "#287C6D",
+			eyeGlow:    "#65C9B5",
+			outfitMain: "#3D9D8A",
+			outfitDark: "#2A7A6A",
+			outfitTrim: "#F2FFFC",
+			bowColor:   "#55B8A4",
+			accent:     "#79E0C8",
+			wallLeftA:  "#3E9685",
+			wallLeftB:  "#56B3A0",
+			wallRightA: "#58B5A2",
+			wallRightB: "#76CFC0",
+			floorA:     "#A8E8D8",
+			floorB:     "#7ED1BE",
+			deskTop:    "#B4EFE0",
+			deskLeft:   "#86D1BF",
+			deskRight:  "#6BB8A6",
+			ink:        "#233B3A",
+			openSmile:  true,
+			accessory:  "openai_knot",
 		}
 	case MascotDeepSeek:
-		// Ocean-cyan long hair with sleek silver wave hairclip.
 		return mascotPalette{
-			hairMain:   "#297CB8",
-			hairDark:   "#174C75",
-			hairLight:  "#6FC0F7",
-			eyeMain:    "#1B5482",
-			eyeGlow:    "#5AAEE8",
-			outfitMain: "#1D2F42",
-			outfitTrim: "#E6F4FF",
-			accent:     "#80C8FF",
-			wallLeft:   "#243042",
-			wallRight:  "#2E3D54",
-			floor:      "#1B2433",
-			accessory:  "waveclip",
+			kind:        MascotDeepSeek,
+			hairTop:     "#4E86E3",
+			hairBottom:  "#2D59B0",
+			hairDark:    "#1F4087",
+			hairSheen:   "#98C2FF",
+			eyeMain:     "#234994",
+			eyeGlow:     "#5D94EB",
+			outfitMain:  "#3A68BD",
+			outfitDark:  "#274B91",
+			outfitTrim:  "#F5F9FF",
+			bowColor:    "#5B8EE6",
+			accent:      "#8CC0FF",
+			wallLeftA:   "#3561AD",
+			wallLeftB:   "#4E7EC9",
+			wallRightA:  "#4F80CC",
+			wallRightB:  "#6B9CE0",
+			floorA:      "#97BDF2",
+			floorB:      "#719FE3",
+			deskTop:     "#A8CAF7",
+			deskLeft:    "#7EA8E3",
+			deskRight:   "#628ECD",
+			ink:         inkCol,
+			hasHeadband: true,
+			longHair:    true,
+			accessory:   "deepseek_whale",
 		}
 	case MascotQwen:
-		// Violet-lavender hair with star-diamond side ribbon.
 		return mascotPalette{
-			hairMain:   "#7B5CD1",
-			hairDark:   "#4D3591",
-			hairLight:  "#B59BF7",
-			eyeMain:    "#4F3694",
-			eyeGlow:    "#9B7FE8",
-			outfitMain: "#2E2547",
-			outfitTrim: "#F1EBFF",
-			accent:     "#C6B0FF",
-			wallLeft:   "#302A45",
-			wallRight:  "#3C3557",
-			floor:      "#241F36",
-			accessory:  "ribbon",
+			kind:        MascotQwen,
+			hairTop:     "#9980E3",
+			hairBottom:  "#6E57BA",
+			hairDark:    "#4D3B8F",
+			hairSheen:   "#D4C4FF",
+			eyeMain:     "#4D3A8F",
+			eyeGlow:     "#927BE0",
+			outfitMain:  "#745AB8",
+			outfitDark:  "#564094",
+			outfitTrim:  "#FAF7FF",
+			bowColor:    "#9880DC",
+			accent:      "#C6B5FF",
+			wallLeftA:   "#755DB5",
+			wallLeftB:   "#9178D1",
+			wallRightA:  "#947CD4",
+			wallRightB:  "#AE98E8",
+			floorA:      "#D2C3F7",
+			floorB:      "#B5A2EA",
+			deskTop:     "#DCD0FA",
+			deskLeft:    "#B8A7E8",
+			deskRight:   "#9C89D1",
+			ink:         "#2E274A",
+			hasHeadband: true,
+			openSmile:   true,
+			accessory:   "qwen_star",
+		}
+	case MascotGemini:
+		return mascotPalette{
+			kind:        MascotGemini,
+			hairTop:     "#8BB7F7",
+			hairBottom:  "#F2B6D2",
+			hairDark:    "#6087CC",
+			hairSheen:   "#E0EEFF",
+			eyeMain:     "#3F5FA8",
+			eyeGlow:     "#8CB2FA",
+			outfitMain:  "#6D8ED6",
+			outfitDark:  "#5170B5",
+			outfitTrim:  "#F9FBFF",
+			bowColor:    "#D9A0C4",
+			accent:      "#9DC2FF",
+			wallLeftA:   "#769FE3",
+			wallLeftB:   "#A1C1F5",
+			wallRightA:  "#BFAEE8",
+			wallRightB:  "#E8B5CF",
+			floorA:      "#DCE1FA",
+			floorB:      "#F2D1E0",
+			deskTop:     "#E5E4FA",
+			deskLeft:    "#C5C6EA",
+			deskRight:   "#DFBACD",
+			ink:         inkCol,
+			hasHeadband: true,
+			accessory:   "gemini_spark",
+		}
+	case MascotGLM:
+		return mascotPalette{
+			kind:       MascotGLM,
+			hairTop:    "#F2FAFF",
+			hairBottom: "#B4DDF5",
+			hairDark:   "#7AB1D4",
+			hairSheen:  "#FFFFFF",
+			eyeMain:    "#3275A8",
+			eyeGlow:    "#7DC2ED",
+			outfitMain: "#5FA1CC",
+			outfitDark: "#4581AB",
+			outfitTrim: "#F5FBFF",
+			bowColor:   "#87C4EB",
+			accent:     "#9ED8FA",
+			wallLeftA:  "#5E9FC7",
+			wallLeftB:  "#7DBCE0",
+			wallRightA: "#81C0E3",
+			wallRightB: "#A5D7F2",
+			floorA:     "#CEEBFB",
+			floorB:     "#A8D8F2",
+			deskTop:    "#D8F1FD",
+			deskLeft:   "#ACD7EE",
+			deskRight:  "#8EC1DE",
+			ink:        "#25384B",
+			clipboard:  true,
+			accessory:  "glm_diamond",
 		}
 	case MascotWorkBee:
-		// Honey-gold fluffy twin-buns with cute bee antennae and mini wings.
 		return mascotPalette{
-			hairMain:   "#DE9F2A",
-			hairDark:   "#966310",
-			hairLight:  "#FBD36B",
-			eyeMain:    "#73480B",
-			eyeGlow:    "#E6A832",
-			outfitMain: "#382E22",
-			outfitTrim: "#FFF4D4",
-			accent:     "#F5C249",
-			wallLeft:   "#36302B",
-			wallRight:  "#443C35",
-			floor:      "#282420",
+			kind:       MascotWorkBee,
+			hairTop:    "#FBD575",
+			hairBottom: "#DF9A32",
+			hairDark:   "#A86B18",
+			hairSheen:  "#FFF2C2",
+			eyeMain:    "#7A4D12",
+			eyeGlow:    "#E6A83A",
+			outfitMain: "#CF8E2B",
+			outfitDark: "#9E6718",
+			outfitTrim: "#FFF9E8",
+			bowColor:   "#F5C249",
+			accent:     "#FFE082",
+			wallLeftA:  "#C2862F",
+			wallLeftB:  "#DAA14A",
+			wallRightA: "#DDA44C",
+			wallRightB: "#EFC06E",
+			floorA:     "#FAE2B2",
+			floorB:     "#E8C482",
+			deskTop:    "#FCE9C0",
+			deskLeft:   "#E3C082",
+			deskRight:  "#CCA666",
+			ink:        "#3B2D1E",
+			openSmile:  true,
+			clipboard:  true,
 			accessory:  "bee",
 		}
 	default:
-		// Default neutral pearl-lilac AI-girl with HoneyComb hex hairclip.
 		return mascotPalette{
-			hairMain:   "#737AA3",
-			hairDark:   "#494F70",
-			hairLight:  "#AEB5DC",
-			eyeMain:    "#444B6E",
-			eyeGlow:    "#8C94BF",
-			outfitMain: "#2D3042",
-			outfitTrim: "#EEF0FA",
-			accent:     "#E5A93C",
-			wallLeft:   "#2D2C3F",
-			wallRight:  "#38364F",
-			floor:      "#222130",
-			accessory:  "hexclip",
+			kind:        MascotDefault,
+			hairTop:     "#B4BFE6",
+			hairBottom:  "#7D89B8",
+			hairDark:    "#55608C",
+			hairSheen:   "#E6ECFF",
+			eyeMain:     "#454F7D",
+			eyeGlow:     "#8F9BD1",
+			outfitMain:  "#6370A3",
+			outfitDark:  "#485380",
+			outfitTrim:  "#F7F9FF",
+			bowColor:    "#98A5D9",
+			accent:      "#E5B24C",
+			wallLeftA:   "#6673A3",
+			wallLeftB:   "#818EC2",
+			wallRightA:  "#8491C4",
+			wallRightB:  "#A2AEDB",
+			floorA:      "#CED6F2",
+			floorB:      "#AEBAE0",
+			deskTop:     "#D9E0F7",
+			deskLeft:    "#B2BDDD",
+			deskRight:   "#98A4C9",
+			ink:         inkCol,
+			hasHeadband: true,
+			accessory:   "hexclip",
 		}
 	}
 }
@@ -344,42 +614,25 @@ func writeIsoPolygon(b *strings.Builder, fill, stroke string, strokeW, fillOpaci
 	b.WriteString(`/>`)
 }
 
-// writeIsoBox emits a 3D isometric box spanning [u1..u2] x [v1..v2] x [h1..h2]
-// with top, front-left (v=v2), and front-right (u=u2) visible faces.
 func writeIsoBox(b *strings.Builder, u1, u2, v1, v2, h1, h2 float64, topCol, leftCol, rightCol, stroke string) {
-	// Front-left face (v = v2, faces down-left).
-	writeIsoPolygon(b, leftCol, stroke, 1.0, 1,
+	writeIsoPolygon(b, leftCol, stroke, 1.4, 1,
 		[3]float64{u1, v2, h2}, [3]float64{u2, v2, h2}, [3]float64{u2, v2, h1}, [3]float64{u1, v2, h1})
-	// Front-right face (u = u2, faces down-right).
-	writeIsoPolygon(b, rightCol, stroke, 1.0, 1,
+	writeIsoPolygon(b, rightCol, stroke, 1.4, 1,
 		[3]float64{u2, v1, h2}, [3]float64{u2, v2, h2}, [3]float64{u2, v2, h1}, [3]float64{u2, v1, h1})
-	// Top face (h = h2).
-	writeIsoPolygon(b, topCol, stroke, 1.0, 1,
+	writeIsoPolygon(b, topCol, stroke, 1.4, 1,
 		[3]float64{u1, v1, h2}, [3]float64{u2, v1, h2}, [3]float64{u2, v2, h2}, [3]float64{u1, v2, h2})
 }
 
-func writeIsoDashedLine(b *strings.Builder, a, c [3]float64, segments int, stroke string, opacity, width float64) {
+func writeIsoLine(b *strings.Builder, a, c [3]float64, stroke string, width float64) {
 	ax, ay := isoPt(a[0], a[1], a[2])
 	cx, cy := isoPt(c[0], c[1], c[2])
-	for i := 0; i < segments; i++ {
-		t0 := float64(i) / float64(segments)
-		t1 := (float64(i) + 0.54) / float64(segments)
-		if t1 > 1 {
-			t1 = 1
-		}
-		x0 := ax + (cx-ax)*t0
-		y0 := ay + (cy-ay)*t0
-		x1 := ax + (cx-ax)*t1
-		y1 := ay + (cy-ay)*t1
-		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-opacity="%.2f" stroke-width="%.1f" stroke-linecap="round"/>`,
-			x0, y0, x1, y1, stroke, opacity, width)
-	}
+	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="%.1f" stroke-linecap="round"/>`,
+		ax, ay, cx, cy, stroke, width)
 }
 
-// MascotSVG synthesises one crisp vector SVG frame of an isometric hexagonal
-// cube room housing an animated chibi AI-girl in the requested character style
-// and live action pose. Every emitted primitive is plain vector geometry
-// compatible with MyGo's GPU SVG renderer and browsers alike.
+// MascotSVG synthesises one crisp vector SVG frame of a model-themed isometric
+// cube diorama housing an animated chibi AI-girl in the requested character
+// style and live action pose.
 func MascotSVG(kind MascotKind, action MascotAction, frame int) []byte {
 	if frame < 0 {
 		frame = 0
@@ -387,21 +640,30 @@ func MascotSVG(kind MascotKind, action MascotAction, frame int) []byte {
 	f := frame % MascotFrameCount
 	pal := paletteForMascot(kind)
 
-	// Gentle vertical breathing bob across frames.
 	bobY := [4]float64{0, -1.8, 0, -0.9}[f]
 	blink := f == 3 && action != ActionBlocked && action != ActionInspecting
 
 	var b strings.Builder
-	b.Grow(6400)
+	b.Grow(9000)
 	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">`)
 
-	// 1. Hollow 3D isometric cube room (3 interior faces + architectural details).
+	// Gradients for soft anime lighting on walls, floor, and hair tips.
+	b.WriteString(`<defs>`)
+	fmt.Fprintf(&b, `<linearGradient id="wl" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.wallLeftB, pal.wallLeftA)
+	fmt.Fprintf(&b, `<linearGradient id="wr" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.wallRightA, pal.wallRightB)
+	fmt.Fprintf(&b, `<linearGradient id="fl" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.floorA, pal.floorB)
+	fmt.Fprintf(&b, `<linearGradient id="hr" x1="0" y1="0" x2="0" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="70%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.hairTop, pal.hairTop, pal.hairBottom)
+	b.WriteString(`</defs>`)
+
+	// 1. Hollow 3D isometric cube room interior.
 	renderIsometricRoom(&b, pal)
 
-	// 2. Character seated inside the cube behind the isometric desk.
-	hx, hy := 85.0, 74.0+bobY
+	// 2. Seated chibi AI-girl positioned cleanly inside the cube behind her desk.
+	hx, hy := 96.0, 82.0+bobY
 	if action == ActionInspecting {
-		hx, hy = 89.0, 72.0+bobY
+		hx, hy = 100.0, 81.0+bobY
+	} else if action == ActionThinking {
+		hx, hy = 99.0, 81.0+bobY
 	}
 	renderChibiCharacter(&b, pal, action, hx, hy, bobY, f, blink)
 
@@ -412,411 +674,448 @@ func MascotSVG(kind MascotKind, action MascotAction, frame int) []byte {
 	return []byte(b.String())
 }
 
-// renderIsometricRoom draws the three interior faces of the open isometric
-// cube (back-left wall, back-right wall, floor), baseboards, subtle window/wall
-// accents, and the dashed inner corner crease lines matching the sketch.
+// renderIsometricRoom draws the three luminous gradient interior faces of the
+// open isometric cube plus clean architectural corner crease lines.
 func renderIsometricRoom(b *strings.Builder, pal mascotPalette) {
 	L := isoCubeLen
 
-	// Back-left interior wall (u = 0).
-	writeIsoPolygon(b, pal.wallLeft, "", 0, 1,
+	// Back-left wall (u = 0).
+	writeIsoPolygon(b, "url(#wl)", "", 0, 1,
 		[3]float64{0, 0, L}, [3]float64{0, 0, 0}, [3]float64{0, L, 0}, [3]float64{0, L, L})
-	// Back-right interior wall (v = 0, catching top-left directional light).
-	writeIsoPolygon(b, pal.wallRight, "", 0, 1,
+	// Back-right wall (v = 0).
+	writeIsoPolygon(b, "url(#wr)", "", 0, 1,
 		[3]float64{0, 0, L}, [3]float64{L, 0, L}, [3]float64{L, 0, 0}, [3]float64{0, 0, 0})
 	// Isometric floor (h = 0).
-	writeIsoPolygon(b, pal.floor, "", 0, 1,
+	writeIsoPolygon(b, "url(#fl)", "", 0, 1,
 		[3]float64{0, 0, 0}, [3]float64{L, 0, 0}, [3]float64{L, L, 0}, [3]float64{0, L, 0})
 
-	// Subtle architectural baseboards grounding both walls onto the floor.
-	writeIsoPolygon(b, "#171626", "", 0, 0.42,
-		[3]float64{0, 0, 9}, [3]float64{0, L, 9}, [3]float64{0, L, 0}, [3]float64{0, 0, 0})
-	writeIsoPolygon(b, "#1E1D30", "", 0, 0.34,
-		[3]float64{0, 0, 9}, [3]float64{L, 0, 9}, [3]float64{L, 0, 0}, [3]float64{0, 0, 0})
+	// Soft upper cavity shade strips along top ceiling rim for deep recessed look.
+	writeIsoPolygon(b, "#161B2E", "", 0, 0.14,
+		[3]float64{0, 0, L}, [3]float64{0, L, L}, [3]float64{0, L, L - 10}, [3]float64{0, 0, L - 10})
+	writeIsoPolygon(b, "#161B2E", "", 0, 0.10,
+		[3]float64{0, 0, L}, [3]float64{L, 0, L}, [3]float64{L, 0, L - 10}, [3]float64{0, 0, L - 10})
 
-	// Subtle isometric studio window panel on back-right wall to reinforce 3D perspective.
-	writeIsoPolygon(b, "#FFFFFF", pal.accent, 0.8, 0.06,
-		[3]float64{46, 0, 44}, [3]float64{82, 0, 44}, [3]float64{82, 0, 78}, [3]float64{46, 0, 78})
-	// Subtle window mullion line along the wall's vertical axis.
-	wx0, wy0 := isoPt(64, 0, 44)
-	wx1, wy1 := isoPt(64, 0, 78)
-	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-opacity="0.22" stroke-width="1"/>`,
-		wx0, wy0, wx1, wy1, pal.accent)
+	// Clean crisp isometric corner seams (U0->C, C->U4, C->U2).
+	x0, y0 := isoPt(0, 0, L)
+	xc, yc := isoPt(0, 0, 0)
+	xl, yl := isoPt(0, L, 0)
+	xr, yr := isoPt(L, 0, 0)
+	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-opacity="0.34" stroke-width="1.6"/>`, x0, y0, xc, yc, pal.ink)
+	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-opacity="0.34" stroke-width="1.6"/>`, xc, yc, xl, yl, pal.ink)
+	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-opacity="0.34" stroke-width="1.6"/>`, xc, yc, xr, yr, pal.ink)
 
-	// Subtle isometric floor mat aligned to the room axes.
-	writeIsoPolygon(b, pal.accent, pal.accent, 0.8, 0.08,
-		[3]float64{12, 16, 0}, [3]float64{84, 16, 0}, [3]float64{84, 86, 0}, [3]float64{12, 86, 0})
-
-	// Crisp dashed cube corner crease lines (vertical U0->C, floor C->U4 and C->U2).
-	writeIsoDashedLine(b, [3]float64{0, 0, L - 3}, [3]float64{0, 0, 2}, 7, "#B5B3D6", 0.45, 1.4)
-	writeIsoDashedLine(b, [3]float64{0, 4, 0}, [3]float64{0, L - 4, 0}, 6, "#B5B3D6", 0.38, 1.3)
-	writeIsoDashedLine(b, [3]float64{4, 0, 0}, [3]float64{L - 4, 0, 0}, 6, "#B5B3D6", 0.38, 1.3)
-
-	// Ambient corner shadow beneath character's chair & desk.
-	writeIsoPolygon(b, "#0D0C18", "", 0, 0.34,
-		[3]float64{18, 22, 0}, [3]float64{92, 22, 0}, [3]float64{92, 88, 0}, [3]float64{18, 88, 0})
+	// Soft ambient floor shadow directly behind/beneath character & desk.
+	writeIsoPolygon(b, pal.ink, "", 0, 0.12,
+		[3]float64{18, 22, 0}, [3]float64{88, 22, 0}, [3]float64{88, 88, 0}, [3]float64{18, 88, 0})
 }
 
 func renderChibiCharacter(b *strings.Builder, pal mascotPalette, action MascotAction, hx, hy, bobY float64, frame int, blink bool) {
 	// Optional translucent bee wings behind WorkBee.
 	if pal.accessory == "bee" {
 		wingLift := [4]float64{0, -4.0, -1.2, -3.0}[frame]
-		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="16" ry="9" fill="#CBE6F0" fill-opacity="0.62"/>`, hx-36, hy+28+wingLift)
-		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="16" ry="9" fill="#CBE6F0" fill-opacity="0.62"/>`, hx+36, hy+28+wingLift)
+		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="16" ry="9" fill="#DCF4FF" fill-opacity="0.72" stroke="%s" stroke-width="1.4"/>`, hx-36, hy+28+wingLift, pal.ink)
+		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="16" ry="9" fill="#DCF4FF" fill-opacity="0.72" stroke="%s" stroke-width="1.4"/>`, hx+36, hy+28+wingLift, pal.ink)
 	}
 
-	// 1. Flowing back hair silhouette (soft wavy anime volume).
+	// 1. Flowing outlined back hair silhouette.
 	renderBackHair(b, pal, hx, hy)
 
-	// 2. Seated chibi torso & shoulders tucked behind desk.
+	// 2. Seated chibi maid/collared torso tucked cleanly behind desk.
 	ty := hy + 28
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s"/>`,
-		hx-23, ty+10, hx-22, ty-2, hx+22, ty-2, hx+23, ty+10,
-		hx+27, ty+42, hx-27, ty+42, pal.outfitMain)
-	// Crisp white collar & accent tie/ribbon.
-	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s"/>`,
-		hx-12, ty+2, hx, ty+14, hx+12, ty+2, hx+8, ty, hx, ty+8, hx-8, ty, pal.outfitTrim)
-	fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3" fill="%s"/>`, hx, ty+12, pal.accent)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="2.1" stroke-linejoin="round"/>`,
+		hx-24, ty+11, hx-22, ty-2, hx+22, ty-2, hx+24, ty+11,
+		hx+29, ty+46, hx-29, ty+46, pal.outfitMain, pal.ink)
+	// Crisp white apron front & ruffled shoulder straps.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.5" stroke-linejoin="round"/>`,
+		hx-15, ty+5, hx+15, ty+5, hx+19, ty+45, hx-19, ty+45, pal.outfitTrim, pal.ink)
+	// Crisp white V-collar.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.6" stroke-linejoin="round"/>`,
+		hx-14, ty+2, hx, ty+14, hx+14, ty+2, hx+9, ty-1, hx, ty+7, hx-9, ty-1, pal.outfitTrim, pal.ink)
+	// Cute neck ribbon bow + twin tails.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.4" stroke-linejoin="round"/>`,
+		hx-1, ty+11, hx-10, ty+7, hx-9, ty+16, pal.bowColor, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.4" stroke-linejoin="round"/>`,
+		hx+1, ty+11, hx+10, ty+7, hx+9, ty+16, pal.bowColor, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.3" stroke-linejoin="round"/>`,
+		hx-2, ty+12, hx-6, ty+22, hx-1, ty+20, pal.bowColor, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" stroke="%s" stroke-width="1.3" stroke-linejoin="round"/>`,
+		hx+2, ty+12, hx+6, ty+22, hx+1, ty+20, pal.bowColor, pal.ink)
+	fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.8" fill="%s" stroke="%s" stroke-width="1.4"/>`, hx, ty+11.5, pal.bowColor, pal.ink)
 
-	// 3. Soft round chibi anime head (warm cream skin, gentle rounded cheeks).
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="#FFF6F0"/>`,
-		hx-29, hy+2,
-		hx-29, hy-19, hx-16, hy-28, hx, hy-28,
-		hx+16, hy-28, hx+29, hy-19, hx+29, hy+2,
-		hx+29, hy+20, hx+16, hy+28, hx, hy+28,
-		hx-16, hy+28, hx-29, hy+20, hx-29, hy+2)
+	// 3. Plump round chibi anime head with clean warm dark ink contour.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="#FFF5EE" stroke="%s" stroke-width="2.1"/>`,
+		hx-30, hy+3,
+		hx-30, hy-20, hx-17, hy-29, hx, hy-29,
+		hx+17, hy-29, hx+30, hy-20, hx+30, hy+3,
+		hx+30, hy+21, hx+17, hy+29, hx, hy+29,
+		hx-17, hy+29, hx-30, hy+21, hx-30, hy+3, pal.ink)
 
-	// Soft rosy anime blush ovals under outer corners of eyes.
-	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.0" ry="3.2" fill="#F7A0AC" fill-opacity="0.56"/>`, hx-19, hy+11)
-	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.0" ry="3.2" fill="#F7A0AC" fill-opacity="0.56"/>`, hx+21, hy+11)
+	// Soft rosy anime blush ovals under outer eyes.
+	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.2" ry="3.4" fill="#F8A3B0" fill-opacity="0.62"/>`, hx-19.5, hy+12)
+	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.2" ry="3.4" fill="#F8A3B0" fill-opacity="0.62"/>`, hx+19.5, hy+12)
 
-	// 4. Expressive vertical oval anime eyes (inspired directly by reference art!).
-	ey := hy + 4.5
-	eyeShiftX := 1.2 // slight cute 3/4 glance toward isometric desk
+	// 4. Expressive vertical oval anime eyes.
+	ey := hy + 5.5
+	eyeShiftX := 0.0
 	if action == ActionInspecting {
-		eyeShiftX = [4]float64{-1.2, 0.5, 2.2, 0.5}[frame]
+		eyeShiftX = [4]float64{-1.0, 0.5, 1.5, 0.5}[frame]
 	} else if action == ActionThinking {
-		eyeShiftX = [4]float64{2.0, 2.8, 2.0, 1.0}[frame]
+		eyeShiftX = [4]float64{0.8, 1.4, 0.8, 0.2}[frame]
 	}
-	leftEyeX := hx - 11.5 + eyeShiftX
-	rightEyeX := hx + 12.5 + eyeShiftX
+	leftEyeX := hx - 12.0 + eyeShiftX
+	rightEyeX := hx + 12.0 + eyeShiftX
 
 	if blink {
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.8" stroke-linecap="round"/>`,
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.6" stroke-linecap="round"/>`,
 			leftEyeX-5, ey+1, leftEyeX, ey-3.5, leftEyeX+5, ey+1, pal.eyeMain)
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.8" stroke-linecap="round"/>`,
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.6" stroke-linecap="round"/>`,
 			rightEyeX-5, ey+1, rightEyeX, ey-3.5, rightEyeX+5, ey+1, pal.eyeMain)
 	} else {
-		// Left eye (rich vertical capsule with lower soft iris glow & upper catchlight).
-		drawAnimeEye(b, leftEyeX, ey, 4.4, 8.2, pal)
-		// Right eye.
-		drawAnimeEye(b, rightEyeX, ey, 4.4, 8.2, pal)
+		drawAnimeEye(b, leftEyeX, ey, 4.5, 8.2, pal)
+		drawAnimeEye(b, rightEyeX, ey, 4.5, 8.2, pal)
 	}
 
-	if action == ActionBlocked {
-		// Tiny worried "o" mouth when blocked.
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.2" fill="#C97676"/>`, hx+1, hy+16)
+	// Expressive chibi mouth.
+	my := hy + 16.5
+	switch {
+	case action == ActionBlocked:
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.6" fill="#E37B84" stroke="%s" stroke-width="1.3"/>`, hx, my+0.5, pal.ink)
+	case action == ActionRunning || action == ActionThinking || pal.openSmile:
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Z" fill="#F2949C" stroke="%s" stroke-width="1.4" stroke-linejoin="round"/>`,
+			hx-4.2, my-0.5, hx, my+0.5, hx+4.2, my-0.5, hx, my+5.5, hx-4.2, my-0.5, pal.ink)
+	default:
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="1.8" stroke-linecap="round"/>`,
+			hx-3.4, my, hx, my+2.8, hx+3.4, my, pal.ink)
 	}
 
-	// 5. Smooth layered front hair crown, swept bangs, and curling ahoge.
+	// 5. Smooth layered outlined front hair crown & bangs.
 	renderFrontHair(b, pal, hx, hy, frame)
 
-	// 6. Signature model hair accessory (scalloped maid headband, sunburst clip, etc.).
+	// 6. Optional white scalloped maid headband + signature brand hairclip.
 	renderAccessory(b, pal, hx, hy, frame)
 }
 
 func drawAnimeEye(b *strings.Builder, cx, cy, rx, ry float64, pal mascotPalette) {
 	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="%s"/>`, cx, cy, rx, ry, pal.eyeMain)
-	// Soft lighter lower iris highlight for luminous anime feel.
-	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="%s" fill-opacity="0.58"/>`, cx, cy+ry*0.32, rx*0.66, ry*0.38, pal.eyeGlow)
-	// Crisp top catchlight.
-	fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#FFFFFF" fill-opacity="0.92"/>`, cx-rx*0.30, cy-ry*0.38, rx*0.36)
+	fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="%.1f" ry="%.1f" fill="%s" fill-opacity="0.62"/>`, cx, cy+ry*0.30, rx*0.66, ry*0.38, pal.eyeGlow)
+	fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#FFFFFF" fill-opacity="0.95"/>`, cx-rx*0.28, cy-ry*0.36, rx*0.38)
 }
 
 func renderBackHair(b *strings.Builder, pal mascotPalette, hx, hy float64) {
-	// Lush flowing wavy back hair framing head and shoulders.
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f L%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
+	bottomY := hy + 34
+	if pal.longHair {
+		bottomY = hy + 58
+	}
+	// Back hair volume with clean dark ink contour.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f L%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="2.1" stroke-linejoin="round"/>`,
 		hx-37, hy-4,
 		hx-40, hy-38, hx-22, hy-43, hx, hy-43,
 		hx+22, hy-43, hx+40, hy-38, hx+37, hy-4,
-		hx+44, hy+24, hx+42, hy+46, hx+30, hy+56,
-		hx-30, hy+56,
-		hx-42, hy+46, hx-44, hy+24, hx-37, hy-4,
-		pal.hairDark)
+		hx+45, hy+16, hx+46, bottomY-8, hx+34, bottomY,
+		hx-34, bottomY,
+		hx-46, bottomY-8, hx-45, hy+16, hx-37, hy-4,
+		pal.ink)
 
-	// Cute flared anime ear-wing hair tufts curving out past the cheeks (matching reference!).
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-		hx-31, hy-8, hx-45, hy+4, hx-46, hy+19, hx-35, hy+24, hx-30, hy+18, hx-26, hy+10, hx-27, hy-2, pal.hairMain)
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-		hx+31, hy-8, hx+45, hy+4, hx+46, hy+19, hx+35, hy+24, hx+30, hy+18, hx+26, hy+10, hx+27, hy-2, pal.hairMain)
+	// Flared anime ear-wing side locks curving past cheeks.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="1.9" stroke-linejoin="round"/>`,
+		hx-32, hy-6, hx-46, hy+6, hx-48, hy+20, hx-36, hy+24, hx-30, hy+18, hx-27, hy+10, hx-28, hy-2, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="1.9" stroke-linejoin="round"/>`,
+		hx+32, hy-6, hx+46, hy+6, hx+48, hy+20, hx+36, hy+24, hx+30, hy+18, hx+27, hy+10, hx+28, hy-2, pal.ink)
 
-	switch pal.accessory {
-	case "twintails":
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-			hx-33, hy-16, hx-52, hy-6, hx-54, hy+26, hx-44, hy+46, hx-36, hy+38, hx-31, hy+20, hx-29, hy+2, pal.hairMain)
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-			hx+33, hy-16, hx+52, hy-6, hx+54, hy+26, hx+44, hy+46, hx+36, hy+38, hx+31, hy+20, hx+29, hy+2, pal.hairMain)
-	case "bee":
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="12.5" fill="%s"/>`, hx-30, hy-26, pal.hairMain)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="12.5" fill="%s"/>`, hx+30, hy-26, pal.hairMain)
-	case "ribbon":
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-			hx+31, hy-14, hx+50, hy-4, hx+54, hy+26, hx+43, hy+46, hx+36, hy+38, hx+31, hy+18, hx+29, hy+4, pal.hairMain)
+	if pal.accessory == "bee" {
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="12" fill="url(#hr)" stroke="%s" stroke-width="2.0"/>`, hx-30, hy-27, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="12" fill="url(#hr)" stroke="%s" stroke-width="2.0"/>`, hx+30, hy-27, pal.ink)
 	}
 }
 
 func renderFrontHair(b *strings.Builder, pal mascotPalette, hx, hy float64, frame int) {
-	// Smooth curved anime dome and gently tapered front bangs (zero jagged edges).
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-		hx-32, hy+2,
-		hx-34, hy-28, hx-17, hy-38, hx, hy-38,
-		hx+17, hy-38, hx+34, hy-28, hx+32, hy+2,
-		hx+29, hy-8, hx+24, hy-14, hx+19, hy-3,
-		hx+17, hy-13, hx+10, hy-15, hx+5, hy-1,
-		hx+1, hy-11, hx-3, hy-13, hx-7, hy-2,
-		hx-12, hy-14, hx-20, hy-12, hx-22, hy-2,
-		hx-26, hy-12, hx-30, hy-8, hx-32, hy+2,
-		pal.hairMain)
+	// Smooth curved anime dome and soft layered bangs with dark-indigo contour.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="2.0" stroke-linejoin="round"/>`,
+		hx-33, hy+3,
+		hx-35, hy-29, hx-18, hy-39, hx, hy-39,
+		hx+18, hy-39, hx+35, hy-29, hx+33, hy+3,
+		hx+30, hy-8, hx+25, hy-14, hx+20, hy-2,
+		hx+17, hy-13, hx+10, hy-15, hx+5, hy-0.5,
+		hx+1, hy-11, hx-3, hy-13, hx-7, hy-1.5,
+		hx-12, hy-14, hx-20, hy-12, hx-22, hy-1.5,
+		hx-27, hy-12, hx-31, hy-8, hx-33, hy+3,
+		pal.ink)
 
-	// Long soft side cheek locks framing the jawline.
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-		hx-31, hy-4, hx-34, hy+14, hx-30, hy+25, hx-23, hy+29, hx-25, hy+18, hx-26, hy+8, hx-25, hy-4, pal.hairMain)
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="%s"/>`,
-		hx+31, hy-4, hx+34, hy+14, hx+30, hy+25, hx+23, hy+29, hx+25, hy+18, hx+26, hy+8, hx+25, hy-4, pal.hairMain)
+	// Soft side cheek locks framing the round face.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="1.8" stroke-linejoin="round"/>`,
+		hx-32, hy-3, hx-36, hy+15, hx-31, hy+26, hx-23, hy+30, hx-25, hy+18, hx-27, hy+8, hx-26, hy-3, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="url(#hr)" stroke="%s" stroke-width="1.8" stroke-linejoin="round"/>`,
+		hx+32, hy-3, hx+36, hy+15, hx+31, hy+26, hx+23, hy+30, hx+25, hy+18, hx+27, hy+8, hx+26, hy-3, pal.ink)
 
-	// Soft anime specular crown sheen.
-	fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.65"/>`,
-		hx-18, hy-21, hx, hy-29, hx+18, hy-21, pal.hairLight)
+	// Glossy anime hair highlight band across crown.
+	fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="3.6" stroke-linecap="round" stroke-opacity="0.72"/>`,
+		hx-17, hy-20, hx, hy-28, hx+17, hy-20, pal.hairSheen)
 
-	// Graceful curling ahoge on top (animated gentle sway).
-	ahogeDX := [4]float64{0, 2.6, 1.0, -1.8}[frame]
-	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="3.8" stroke-linecap="round"/>`,
-		hx-1, hy-37, hx-6+ahogeDX, hy-50, hx-17+ahogeDX*1.3, hy-47, hx-19+ahogeDX*1.4, hy-40, pal.hairMain)
+	// Cute curling ahoge swaying subtly across frames.
+	ahogeDX := [4]float64{0, 2.2, 0.8, -1.5}[frame]
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="3.2" stroke-linecap="round"/>`,
+		hx-1, hy-38, hx-5+ahogeDX, hy-48, hx-14+ahogeDX*1.3, hy-46, hx-16+ahogeDX*1.3, hy-40, pal.ink)
+	fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="1.8" stroke-linecap="round"/>`,
+		hx-1, hy-38, hx-5+ahogeDX, hy-48, hx-14+ahogeDX*1.3, hy-46, hx-16+ahogeDX*1.3, hy-40, pal.hairTop)
 }
 
 func renderAccessory(b *strings.Builder, pal mascotPalette, hx, hy float64, frame int) {
-	switch pal.accessory {
-	case "headband":
-		// Frilly white maid headband arching across crown + blue side bow (matching reference art!).
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="#DCE3F7" stroke-width="8.5" stroke-linecap="round"/>`,
-			hx-28, hy-19, hx-20, hy-42, hx+20, hy-42, hx+28, hy-19)
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="#FFFFFF" stroke-width="6.2" stroke-linecap="round"/>`,
-			hx-28, hy-20, hx-20, hy-43, hx+20, hy-43, hx+28, hy-20)
-		// Soft lace scallops along the headband.
-		for _, pt := range [][2]float64{{-22, -28}, {-12, -34}, {0, -36}, {12, -34}, {22, -28}} {
-			fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3.6" fill="#FFFFFF"/>`, hx+pt[0], hy+pt[1])
+	// Ruffled white maid headband (DeepSeek, Qwen, Gemini, Default).
+	if pal.hasHeadband {
+		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="10.2" stroke-linecap="round"/>`,
+			hx-28, hy-19, hx-20, hy-43, hx+20, hy-43, hx+28, hy-19, pal.ink)
+		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="#FFFFFF" stroke-width="7.2" stroke-linecap="round"/>`,
+			hx-28, hy-19, hx-20, hy-43, hx+20, hy-43, hx+28, hy-19)
+		for _, pt := range [][2]float64{{-22, -29}, {-13, -35}, {0, -37}, {13, -35}, {22, -29}} {
+			fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.0" fill="#FFFFFF" stroke="%s" stroke-width="1.4"/>`, hx+pt[0], hy+pt[1], pal.ink)
 		}
-		// Cute sapphire side bow on right ear lock.
-		fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s"/>`,
-			hx+27, hy-12, hx+38, hy-18, hx+35, hy-7, pal.accent)
-		fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s"/>`,
-			hx+27, hy-12, hx+35, hy-3, hx+29, hy-1, pal.hairLight)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.8" fill="%s"/>`, hx+28, hy-12, pal.hairMain)
+		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round"/>`,
+			hx-24, hy-21, hx-17, hy-39, hx+17, hy-39, hx+24, hy-21)
+	}
 
-	case "sunburst":
-		cx, cy := hx-21, hy-19
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.2" fill="%s"/>`, cx, cy, pal.accent)
-		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="2" stroke-linecap="round"/>`, cx-7, cy, cx+7, cy, pal.accent)
-		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="2" stroke-linecap="round"/>`, cx, cy-7, cx, cy+7, pal.accent)
+	switch pal.accessory {
+	case "claude_star":
+		// Claude's signature 8-ray terracotta sunburst/asterisk hairclip on upper-left!
+		cx, cy := hx-21, hy-17
+		for _, d := range [][2]float64{{0, -7.5}, {5.4, -5.4}, {7.5, 0}, {5.4, 5.4}} {
+			fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="3.2" stroke-linecap="round"/>`,
+				cx-d[0], cy-d[1], cx+d[0], cy+d[1], pal.ink)
+			fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#F7C39B" stroke-width="1.7" stroke-linecap="round"/>`,
+				cx-d[0], cy-d[1], cx+d[0], cy+d[1])
+		}
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.6" fill="#E68867" stroke="%s" stroke-width="1.2"/>`, cx, cy, pal.ink)
 
-	case "twintails":
-		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s"/>`,
-			hx-29, hy-22, hx-24, hy-19, hx-24, hy-13, hx-29, hy-10, hx-34, hy-13, hx-34, hy-19, pal.outfitTrim)
-		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s"/>`,
-			hx+29, hy-22, hx+34, hy-19, hx+34, hy-13, hx+29, hy-10, hx+24, hy-13, hx+24, hy-19, pal.outfitTrim)
+	case "openai_knot":
+		// Mint OpenAI hexagonal rosette knot clip on upper-right!
+		cx, cy := hx+22, hy-16
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="8.0" fill="#82E0C8" stroke="%s" stroke-width="1.8"/>`, cx, cy, pal.ink)
+		for _, pt := range [][2]float64{{0, -4.2}, {3.6, -2.1}, {3.6, 2.1}, {0, 4.2}, {-3.6, 2.1}, {-3.6, -2.1}} {
+			fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.2" fill="none" stroke="%s" stroke-width="1.2"/>`, cx+pt[0], cy+pt[1], pal.ink)
+		}
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.2" fill="#E8FFF9"/>`, cx, cy)
 
-	case "waveclip":
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="3.5" stroke-linecap="round"/>`,
-			hx+16, hy-19, hx+23, hy-24, hx+30, hy-17, pal.outfitTrim)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.8" fill="%s"/>`, hx+30, hy-17, pal.accent)
+	case "deepseek_whale":
+		// Adorable mini blue DeepSeek whale hairclip on right bangs!
+		cx, cy := hx+24, hy-14
+		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f Z" fill="#5D9AF2" stroke="%s" stroke-width="1.6" stroke-linejoin="round"/>`,
+			cx-8, cy+2, cx-8, cy-6, cx+5, cy-7, cx+8, cy, cx+7, cy+6, cx-5, cy+7, cx-8, cy+2, pal.ink)
+		// Cute little whale tail fin.
+		fmt.Fprintf(b, `<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="#5D9AF2" stroke="%s" stroke-width="1.4" stroke-linejoin="round"/>`,
+			cx+7, cy-1, cx+13, cy-6, cx+12, cy+2, pal.ink)
+		// Pale belly + tiny dot eye.
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="#E8F4FF" stroke-width="2.2" stroke-linecap="round"/>`,
+			cx-5, cy+3.5, cx, cy+5, cx+4, cy+3.2)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="1.2" fill="%s"/>`, cx-3.5, cy-0.5, pal.ink)
 
-	case "ribbon":
-		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s"/>`,
-			hx+29, hy-22, hx+37, hy-15, hx+29, hy-8, hx+21, hy-15, pal.accent)
+	case "qwen_star":
+		// Crisp white-lavender 5-point star hairpin on upper-right!
+		cx, cy := hx+24, hy-16
+		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="#F2ECFF" stroke="%s" stroke-width="1.6" stroke-linejoin="round"/>`,
+			cx, cy-8.5, cx+2.4, cy-2.8, cx+8.5, cy-2.2, cx+3.8, cy+1.8, cx+5.2, cy+7.8,
+			cx, cy+4.4, cx-5.2, cy+7.8, cx-3.8, cy+1.8, cx-8.5, cy-2.2, cx-2.4, cy-2.8, pal.ink)
+
+	case "gemini_spark":
+		// Signature 4-point glowing Gemini diamond-star hairpin on upper-left!
+		cx, cy := hx-24, hy-16
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Z" fill="#BCE0FF" stroke="%s" stroke-width="1.6" stroke-linejoin="round"/>`,
+			cx, cy-9.5, cx+1.5, cy-1.5, cx+9.5, cy, cx+1.5, cy+1.5, cx, cy+9.5,
+			cx-1.5, cy+1.5, cx-9.5, cy, cx-1.5, cy-1.5, cx, cy-9.5, pal.ink)
+
+	case "glm_diamond":
+		// Crisp faceted sky-blue crystal diamond clip on upper-right!
+		cx, cy := hx+24, hy-15
+		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="#9ED8FA" stroke="%s" stroke-width="1.7" stroke-linejoin="round"/>`,
+			cx, cy-9.5, cx+6.8, cy, cx, cy+9.5, cx-6.8, cy, pal.ink)
+		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="#E8F8FF"/>`,
+			cx, cy-7.5, cx+4.2, cy, cx-4.2, cy)
 
 	case "bee":
 		wiggle := [4]float64{0, 1.8, 0, -1.8}[frame]
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="#382E22" stroke-width="2.4" stroke-linecap="round"/>`,
-			hx-12, hy-34, hx-20, hy-46, hx-24+wiggle, hy-47)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/>`, hx-24+wiggle, hy-47, pal.accent)
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="#382E22" stroke-width="2.4" stroke-linecap="round"/>`,
-			hx+12, hy-34, hx+20, hy-46, hx+24-wiggle, hy-47)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3.5" fill="%s"/>`, hx+24-wiggle, hy-47, pal.accent)
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.4" stroke-linecap="round"/>`,
+			hx-12, hy-35, hx-20, hy-47, hx-24+wiggle, hy-48, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3.8" fill="%s" stroke="%s" stroke-width="1.5"/>`, hx-24+wiggle, hy-48, pal.accent, pal.ink)
+		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="%s" stroke-width="2.4" stroke-linecap="round"/>`,
+			hx+12, hy-35, hx+20, hy-47, hx+24-wiggle, hy-48, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="3.8" fill="%s" stroke="%s" stroke-width="1.5"/>`, hx+24-wiggle, hy-48, pal.accent, pal.ink)
 
 	default:
-		// Classic white scalloped headband + golden HoneyComb hex hairclip.
-		fmt.Fprintf(b, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f" fill="none" stroke="#EEF0FA" stroke-width="5.2" stroke-linecap="round"/>`,
-			hx-27, hy-19, hx-19, hy-41, hx+19, hy-41, hx+27, hy-19)
-		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s"/>`,
-			hx+24, hy-22, hx+29, hy-19, hx+29, hy-13, hx+24, hy-10, hx+19, hy-13, hx+19, hy-19, pal.accent)
+		cx, cy := hx+24, hy-16
+		fmt.Fprintf(b, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s" stroke="%s" stroke-width="1.6" stroke-linejoin="round"/>`,
+			cx, cy-7, cx+6, cy-3.5, cx+6, cy+3.5, cx, cy+7, cx-6, cy+3.5, cx-6, cy-3.5, pal.accent, pal.ink)
 	}
 }
 
-// renderIsometricActionScene draws the 3D isometric desk strictly aligned to
-// the cube's 30-degree isometric axes, plus the animated action props & hands.
+// renderIsometricActionScene draws the foreground 3D isometric desk strictly
+// aligned to the cube's 30-degree isometric axes, plus the animated chibi hands
+// and props matching each live agent activity.
 func renderIsometricActionScene(b *strings.Builder, pal mascotPalette, action MascotAction, hx, hy, bobY float64, frame int) {
-	// Desk geometry: sits in the lower-right front half of the cube room
-	// (u in [44..92], v in [22..86]), leaving the character clearly seated
-	// behind the back-left edge (u=44) facing down-right toward her work!
-	deskH := 28.0
+	deskH := 26.0
 	if action == ActionInspecting {
 		deskH = 22.0
 	}
-	// Three visible isometric desk legs reaching the floor (h=0).
-	writeIsoBox(b, 46, 51, 79, 84, 0, deskH-6, "#BFB5A6", "#9E9486", "#877E71", "")
-	writeIsoBox(b, 85, 90, 79, 84, 0, deskH-6, "#BFB5A6", "#9E9486", "#877E71", "")
-	writeIsoBox(b, 85, 90, 24, 29, 0, deskH-6, "#BFB5A6", "#9E9486", "#877E71", "")
-	// Main 3D isometric tabletop slab (top + shaded left & right front aprons).
-	writeIsoBox(b, 44, 92, 22, 86, deskH-6, deskH, "#EFEAE0", "#D1C8BA", "#B5AB9B", "#8C8275")
+
+	// Harmonious model-tinted foreground isometric desk slab filling the lower-front wedge.
+	writeIsoBox(b, 48, 96, 26, 96, 0, deskH, pal.deskTop, pal.deskLeft, pal.deskRight, pal.ink)
 
 	switch action {
-	case ActionCoding:
-		// Isometric paper/code pad lying flat on the desk (strictly parallel to cube axes!).
-		writeIsoPolygon(b, "#FFFFFF", "#B8AFA2", 1.1, 1,
-			[3]float64{52, 42, deskH + 0.5},
-			[3]float64{82, 42, deskH + 0.5},
-			[3]float64{82, 74, deskH + 0.5},
-			[3]float64{52, 74, deskH + 0.5})
-		// Progressive animated code lines drawn in isometric coordinates across frames.
-		lineLen := [4]float64{10, 16, 22, 20}[frame]
-		writeIsoLine(b, [3]float64{58, 49, deskH + 0.8}, [3]float64{58 + lineLen, 49, deskH + 0.8}, pal.hairMain, 2.0)
-		if frame >= 1 {
-			writeIsoLine(b, [3]float64{58, 56, deskH + 0.8}, [3]float64{58 + lineLen*0.85, 56, deskH + 0.8}, "#787E96", 1.8)
-		}
-		if frame >= 2 {
-			writeIsoLine(b, [3]float64{58, 63, deskH + 0.8}, [3]float64{74, 63, deskH + 0.8}, "#787E96", 1.8)
-		}
-		// Animated chibi hand + pen writing on the isometric paper!
-		penU := [4]float64{64, 71, 75, 68}[frame]
-		penV := [4]float64{51, 56, 62, 54}[frame]
-		px, py := isoPt(penU, penV, deskH+1)
-		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="3.2" stroke-linecap="round"/>`,
-			px-11, py-16, px, py, pal.hairDark)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, px-7, py-9)
-		// Supporting left hand resting on desk edge.
-		lx, ly := isoPt(48, 70, deskH+2)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, lx, ly)
-		// Cute little ceramic mug on right corner of isometric desk (just like the sketch!).
-		mx, my := isoPt(78, 30, deskH+3)
-		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.2" ry="3.8" fill="#FFFFFF" stroke="#B5ACA0" stroke-width="1.3"/>`, mx, my)
-		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="4.2" ry="2.2" fill="%s" fill-opacity="0.55"/>`, mx, my, pal.accent)
-
-	case ActionInspecting:
-		// Isometric diff sheet on the desk that she is closely inspecting.
-		writeIsoPolygon(b, "#FFFFFF", "#B8AFA2", 1.1, 1,
-			[3]float64{54, 44, deskH + 0.5},
-			[3]float64{82, 44, deskH + 0.5},
-			[3]float64{82, 74, deskH + 0.5},
-			[3]float64{54, 74, deskH + 0.5})
-		writeIsoLine(b, [3]float64{60, 52, deskH + 0.8}, [3]float64{76, 52, deskH + 0.8}, "#34D399", 2.0)
-		writeIsoLine(b, [3]float64{60, 60, deskH + 0.8}, [3]float64{74, 60, deskH + 0.8}, "#F87171", 2.0)
-		writeIsoLine(b, [3]float64{60, 67, deskH + 0.8}, [3]float64{78, 67, deskH + 0.8}, "#787E96", 1.6)
-		// Magnifying glass held directly over her eye, visibly magnifying it (matching bottom cube in sketch!).
-		dx := [4]float64{-4.5, 0, 4.5, 0}[frame]
-		dy := [4]float64{0, -1.8, 0, 1.2}[frame]
-		lx := hx - 10.5 + dx
-		ly := hy + 4.5 + dy
-		// Handle & cute chibi hand holding the magnifying glass.
-		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="5.6" stroke-linecap="round"/>`,
-			lx-3, ly+14, lx-9, ly+34, pal.hairDark)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.6" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, lx-6, ly+25)
-		// Circular tinted glass lens.
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="15.5" fill="#D9F0FF" fill-opacity="0.55" stroke="%s" stroke-width="3.6"/>`, lx, ly, pal.hairDark)
-		// Magnified cute anime eye visible right inside the glass lens!
-		drawAnimeEye(b, lx+0.6, ly, 6.2, 10.6, pal)
-		// Crisp glass highlight arc.
-		fmt.Fprintf(b, `<path d="M%.1f %.1f A10 10 0 0 1 %.1f %.1f" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>`,
-			lx-9, ly-4, lx-2, ly-10)
-		// Other hand resting on the isometric desk edge.
-		rx, ry := isoPt(50, 66, deskH+2)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, rx, ry)
-
-	case ActionThinking:
-		// Isometric plan blueprint spread across the desk.
-		writeIsoPolygon(b, "#263659", "#6990D6", 1.1, 0.95,
-			[3]float64{52, 36, deskH + 0.5},
-			[3]float64{84, 36, deskH + 0.5},
-			[3]float64{84, 74, deskH + 0.5},
-			[3]float64{52, 74, deskH + 0.5})
-		// Mini blueprint grid lines in isometric space.
-		writeIsoLine(b, [3]float64{58, 44, deskH + 0.8}, [3]float64{76, 44, deskH + 0.8}, pal.accent, 1.8)
-		writeIsoLine(b, [3]float64{58, 54, deskH + 0.8}, [3]float64{72, 54, deskH + 0.8}, "#A8C6FF", 1.5)
-		writeIsoLine(b, [3]float64{58, 64, deskH + 0.8}, [3]float64{78, 64, deskH + 0.8}, "#A8C6FF", 1.5)
-		// Thoughtful chibi hand touching chin.
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.4" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, hx-10, hy+28)
-		// Floating isometric mini thought dots drifting toward back-right wall.
-		for i := 0; i < 3; i++ {
-			active := i == frame%3
-			r := 2.6
-			op := 0.48
-			if active {
-				r = 3.9
-				op = 0.96
-			}
-			tx, ty := isoPt(42+float64(i)*12, 8, 64+float64(i)*7+bobY)
-			fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="%s" fill-opacity="%.2f"/>`, tx, ty, r, pal.accent, op)
-		}
+	case ActionIdle:
+		// Open hardcover book resting on the isometric desk (inspired by Claude!).
+		// Subtle open-book spine & curved pages.
+		writeIsoPolygon(b, "#8E5D46", pal.ink, 1.5, 1,
+			[3]float64{56, 40, deskH + 1}, [3]float64{84, 40, deskH + 1},
+			[3]float64{84, 76, deskH + 1}, [3]float64{56, 76, deskH + 1})
+		// Left open page.
+		writeIsoPolygon(b, "#FFFBF2", pal.ink, 1.4, 1,
+			[3]float64{57, 42, deskH + 4}, [3]float64{70, 42, deskH + 2},
+			[3]float64{70, 74, deskH + 2}, [3]float64{57, 74, deskH + 4})
+		// Right open page.
+		writeIsoPolygon(b, "#FFF6E5", pal.ink, 1.4, 1,
+			[3]float64{70, 42, deskH + 2}, [3]float64{83, 42, deskH + 4},
+			[3]float64{83, 74, deskH + 4}, [3]float64{70, 74, deskH + 2})
+		// Tiny book text lines on both pages.
+		writeIsoLine(b, [3]float64{60, 49, deskH + 3.5}, [3]float64{67, 49, deskH + 2.6}, "#A69382", 1.3)
+		writeIsoLine(b, [3]float64{60, 56, deskH + 3.5}, [3]float64{67, 56, deskH + 2.6}, "#A69382", 1.3)
+		writeIsoLine(b, [3]float64{60, 63, deskH + 3.5}, [3]float64{66, 63, deskH + 2.6}, "#A69382", 1.3)
+		writeIsoLine(b, [3]float64{73, 49, deskH + 2.6}, [3]float64{80, 49, deskH + 3.5}, "#A69382", 1.3)
+		writeIsoLine(b, [3]float64{73, 56, deskH + 2.6}, [3]float64{80, 56, deskH + 3.5}, "#A69382", 1.3)
+		// Cute chibi hands resting gently on the open pages.
+		lx, ly := isoPt(55, 65, deskH+5+bobY*0.3)
+		rx, ry := isoPt(68, 42, deskH+5+bobY*0.3)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.5" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, lx, ly, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.5" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, rx, ry, pal.ink)
 
 	case ActionRunning:
-		// True 3D isometric open laptop sitting on the desk!
+		// Sleek 3D isometric silver laptop angled toward her (inspired by GPT!).
 		// Keyboard deck lying flat on desk.
-		writeIsoPolygon(b, "#2D344A", "#525D7D", 1.1, 1,
-			[3]float64{54, 42, deskH + 1},
-			[3]float64{78, 42, deskH + 1},
-			[3]float64{78, 68, deskH + 1},
-			[3]float64{54, 68, deskH + 1})
-		// Upright isometric laptop lid along u=78 facing the AI-girl.
-		writeIsoPolygon(b, "#181D2B", "#5A668A", 1.3, 1,
-			[3]float64{78, 42, deskH + 1},
-			[3]float64{82, 42, deskH + 21},
-			[3]float64{82, 68, deskH + 21},
-			[3]float64{78, 68, deskH + 1})
-		// Animated progress bar lines glowing cleanly on the isometric lid.
-		barV := [4]float64{52, 58, 64, 60}[frame]
-		writeIsoLine(b, [3]float64{80.6, 46, deskH + 14}, [3]float64{80.6, barV, deskH + 14}, pal.accent, 2.2)
-		writeIsoLine(b, [3]float64{80.6, 46, deskH + 9}, [3]float64{80.6, 62 - (barV-50)*0.4, deskH + 9}, "#5EEAD4", 2.0)
-		// Alternating animated typing hands over the isometric keyboard!
-		lh := [4]float64{4, 1.5, 4, 2}[frame]
-		rh := [4]float64{1.5, 4, 2, 4}[frame]
-		lx, ly := isoPt(56, 62, deskH+lh)
-		rx, ry := isoPt(60, 48, deskH+rh)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, lx, ly)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, rx, ry)
+		writeIsoPolygon(b, "#D4DCE6", pal.ink, 1.5, 1,
+			[3]float64{58, 44, deskH + 1.5}, [3]float64{84, 44, deskH + 1.5},
+			[3]float64{84, 72, deskH + 1.5}, [3]float64{58, 72, deskH + 1.5})
+		// Keycap rows in isometric perspective.
+		writeIsoLine(b, [3]float64{64, 50, deskH + 2}, [3]float64{79, 50, deskH + 2}, "#7F8BA0", 2.0)
+		writeIsoLine(b, [3]float64{64, 57, deskH + 2}, [3]float64{79, 57, deskH + 2}, "#7F8BA0", 2.0)
+		writeIsoLine(b, [3]float64{66, 64, deskH + 2}, [3]float64{77, 64, deskH + 2}, "#7F8BA0", 2.0)
+		// Raised metallic silver laptop lid facing her along v=72 edge (front-left angled!).
+		writeIsoPolygon(b, "#BDC8D6", pal.ink, 1.6, 1,
+			[3]float64{56, 72, deskH + 1.5}, [3]float64{84, 72, deskH + 1.5},
+			[3]float64{84, 78, deskH + 23}, [3]float64{56, 78, deskH + 23})
+		// Subtle metallic emblem on laptop back lid.
+		emX, emY := isoPt(70, 75, deskH+12.5)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="2.6" fill="#EBF2FA" stroke="%s" stroke-width="1.0"/>`, emX, emY, pal.ink)
+		// Animated alternating typing hands!
+		lh := [4]float64{4.5, 1.8, 4.5, 2.2}[frame]
+		rh := [4]float64{1.8, 4.5, 2.2, 4.5}[frame]
+		lx, ly := isoPt(60, 62, deskH+lh)
+		rx, ry := isoPt(66, 48, deskH+rh)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, lx, ly, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, rx, ry, pal.ink)
+
+	case ActionCoding:
+		// Isometric paper or checklist clipboard + animated pen (inspired by DeepSeek & GLM!).
+		if pal.clipboard {
+			writeIsoPolygon(b, "#B8936C", pal.ink, 1.5, 1,
+				[3]float64{54, 42, deskH + 1}, [3]float64{86, 42, deskH + 1},
+				[3]float64{86, 78, deskH + 1}, [3]float64{54, 78, deskH + 1})
+			// Clipboard clip at top edge.
+			writeIsoPolygon(b, "#9AA6B8", pal.ink, 1.3, 1,
+				[3]float64{65, 40, deskH + 3}, [3]float64{75, 40, deskH + 3},
+				[3]float64{75, 45, deskH + 3}, [3]float64{65, 45, deskH + 3})
+		}
+		writeIsoPolygon(b, "#FFFFFF", pal.ink, 1.4, 1,
+			[3]float64{57, 45, deskH + 1.8}, [3]float64{83, 45, deskH + 1.8},
+			[3]float64{83, 75, deskH + 1.8}, [3]float64{57, 75, deskH + 1.8})
+		// Progressive animated written lines across frames 0..3.
+		lineLen := [4]float64{10, 15, 20, 18}[frame]
+		writeIsoLine(b, [3]float64{62, 52, deskH + 2.2}, [3]float64{62 + lineLen, 52, deskH + 2.2}, pal.outfitMain, 2.0)
+		if frame >= 1 {
+			writeIsoLine(b, [3]float64{62, 59, deskH + 2.2}, [3]float64{62 + lineLen*0.85, 59, deskH + 2.2}, "#7A86A0", 1.8)
+		}
+		if frame >= 2 {
+			writeIsoLine(b, [3]float64{62, 66, deskH + 2.2}, [3]float64{76, 66, deskH + 2.2}, "#7A86A0", 1.8)
+		}
+		// Animated chibi hand + pen writing on the paper!
+		penU := [4]float64{67, 73, 77, 71}[frame]
+		penV := [4]float64{54, 59, 65, 57}[frame]
+		px, py := isoPt(penU, penV, deskH+2.5)
+		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="4.2" stroke-linecap="round"/>`,
+			px-12, py-18, px, py, pal.ink)
+		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="2.0" stroke-linecap="round"/>`,
+			px-12, py-18, px-1, py-1.5, pal.accent)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.5" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, px-7, py-10, pal.ink)
+		// Supporting hand steadying the paper.
+		lx, ly := isoPt(53, 70, deskH+3.5)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.0" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, lx, ly, pal.ink)
+
+	case ActionInspecting:
+		// Round metallic-rimmed magnifying glass held directly over her left eye
+		// visibly magnifying her iris (inspired by Gemini!).
+		dx := [4]float64{-3.5, 0, 3.5, 0}[frame]
+		dy := [4]float64{0, -1.6, 0, 1.0}[frame]
+		lx := hx - 12.0 + dx
+		ly := hy + 5.5 + dy
+		// Handle + cute chibi holding hand.
+		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="6.8" stroke-linecap="round"/>`,
+			lx-3, ly+16, lx-9, ly+36, pal.ink)
+		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#9AA8C7" stroke-width="3.6" stroke-linecap="round"/>`,
+			lx-3, ly+16, lx-9, ly+36)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="6.0" fill="#FFF5EE" stroke="%s" stroke-width="1.7"/>`, lx-6.5, ly+26, pal.ink)
+		// Glossy translucent glass lens + double-rimmed metallic bezel.
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="16.5" fill="#E3F2FF" fill-opacity="0.78" stroke="%s" stroke-width="4.8"/>`, lx, ly, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="15.0" fill="none" stroke="#DCE7FA" stroke-width="2.0"/>`, lx, ly)
+		// Magnified iris clearly visible right inside the glass!
+		drawAnimeEye(b, lx+0.5, ly, 6.8, 11.2, pal)
+		// Crisp specular reflection arc on lens glass.
+		fmt.Fprintf(b, `<path d="M%.1f %.1f A11 11 0 0 1 %.1f %.1f" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round"/>`,
+			lx-10, ly-4, lx-2, ly-11)
+		// Cute second hand resting on the isometric desk edge.
+		rx, ry := isoPt(66, 40, deskH+3.5+bobY*0.3)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, rx, ry, pal.ink)
+
+	case ActionThinking:
+		// Expressive open hands + floating translucent isometric holographic UI/code cards (inspired by Qwen!).
+		lift := [4]float64{0, -2.5, 0, -1.2}[frame]
+		// Raised chibi hands on both sides of the desk.
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.4" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, hx-26, hy+35+lift, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.4" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, hx+26, hy+35-lift*0.5, pal.ink)
+
+		// Floating translucent holographic code panel on left wall plane (u-aligned).
+		h1 := 46.0 + lift
+		writeIsoPolygon(b, "#D8E4FF", "#FFFFFF", 1.2, 0.42,
+			[3]float64{10, 62, h1}, [3]float64{10, 88, h1}, [3]float64{10, 88, h1 + 22}, [3]float64{10, 62, h1 + 22})
+		writeIsoLine(b, [3]float64{10, 66, h1 + 15}, [3]float64{10, 83, h1 + 15}, "#FFFFFF", 1.8)
+		writeIsoLine(b, [3]float64{10, 66, h1 + 9}, [3]float64{10, 79, h1 + 9}, pal.accent, 1.6)
+
+		// Lower front-left floating UI card.
+		h2 := 28.0 - lift*0.6
+		writeIsoPolygon(b, "#E6E0FF", "#FFFFFF", 1.2, 0.48,
+			[3]float64{38, 66, h2}, [3]float64{38, 90, h2}, [3]float64{38, 90, h2 + 18}, [3]float64{38, 66, h2 + 18})
+		writeIsoLine(b, [3]float64{38, 70, h2 + 11}, [3]float64{38, 86, h2 + 11}, "#FFFFFF", 1.6)
+		writeIsoLine(b, [3]float64{38, 70, h2 + 6}, [3]float64{38, 81, h2 + 6}, pal.accent, 1.5)
+
+		// Upper right floating code card.
+		h3 := 52.0 - lift*0.8
+		writeIsoPolygon(b, "#D8E4FF", "#FFFFFF", 1.2, 0.42,
+			[3]float64{62, 12, h3}, [3]float64{86, 12, h3}, [3]float64{86, 12, h3 + 20}, [3]float64{62, 12, h3 + 20})
+		writeIsoLine(b, [3]float64{66, 12, h3 + 13}, [3]float64{82, 12, h3 + 13}, "#FFFFFF", 1.7)
+		writeIsoLine(b, [3]float64{66, 12, h3 + 7}, [3]float64{77, 12, h3 + 7}, pal.accent, 1.5)
+
+		// Lower right floating mini card.
+		h4 := 28.0 + lift*0.7
+		writeIsoPolygon(b, "#E6E0FF", "#FFFFFF", 1.1, 0.44,
+			[3]float64{72, 26, h4}, [3]float64{92, 26, h4}, [3]float64{92, 26, h4 + 16}, [3]float64{72, 26, h4 + 16})
+		writeIsoLine(b, [3]float64{76, 26, h4 + 9}, [3]float64{88, 26, h4 + 9}, "#FFFFFF", 1.5)
 
 	case ActionBlocked:
-		// Isometric blocked log sheet with red error cross on desk.
-		writeIsoPolygon(b, "#3A2229", "#E5484D", 1.1, 0.95,
-			[3]float64{54, 42, deskH + 0.5},
-			[3]float64{82, 42, deskH + 0.5},
-			[3]float64{82, 72, deskH + 0.5},
-			[3]float64{54, 72, deskH + 0.5})
-		writeIsoLine(b, [3]float64{62, 50, deskH + 0.8}, [3]float64{74, 64, deskH + 0.8}, "#F87171", 2.2)
-		writeIsoLine(b, [3]float64{74, 50, deskH + 0.8}, [3]float64{62, 64, deskH + 0.8}, "#F87171", 2.2)
-		// Raised startled hands above the desk + crisp red exclamation alert badge.
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, hx-22, hy+30)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.2" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, hx+24, hy+30)
-		ax, ay := isoPt(64, 12, 72+bobY)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="11.5" fill="#E5484D"/>`, ax, ay)
+		// Isometric blocked sheet with semantic red cross + startled hands + clean red alert icon.
+		writeIsoPolygon(b, "#FFF5F5", pal.ink, 1.4, 1,
+			[3]float64{56, 44, deskH + 1.5}, [3]float64{84, 44, deskH + 1.5},
+			[3]float64{84, 74, deskH + 1.5}, [3]float64{56, 74, deskH + 1.5})
+		writeIsoLine(b, [3]float64{64, 52, deskH + 2}, [3]float64{76, 66, deskH + 2}, "#E5484D", 2.4)
+		writeIsoLine(b, [3]float64{76, 52, deskH + 2}, [3]float64{64, 66, deskH + 2}, "#E5484D", 2.4)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.5" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, hx-24, hy+33, pal.ink)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="5.5" fill="#FFF5EE" stroke="%s" stroke-width="1.6"/>`, hx+24, hy+33, pal.ink)
+		ax, ay := isoPt(66, 10, 74+bobY)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="11.5" fill="#E5484D" stroke="%s" stroke-width="1.8"/>`, ax, ay, pal.ink)
 		fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round"/>`, ax, ay-5.5, ax, ay+1)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="1.7" fill="#FFFFFF"/>`, ax, ay+5.2)
-
-	default:
-		// ActionIdle: relaxed chibi hands resting on desk + warm cup with gentle animated steam.
-		lx, ly := isoPt(52, 66, deskH+2)
-		rx, ry := isoPt(58, 48, deskH+2)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, lx, ly)
-		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="4.8" fill="#FFF6F0" stroke="#D9C3B4" stroke-width="1.2"/>`, rx, ry)
-		mx, my := isoPt(74, 34, deskH+3)
-		fmt.Fprintf(b, `<ellipse cx="%.1f" cy="%.1f" rx="6.5" ry="3.8" fill="#FFFFFF" stroke="#B5ACA0" stroke-width="1.3"/>`, mx, my)
-		steamShift := [4]float64{0, -2.0, -3.5, -1.5}[frame]
-		fmt.Fprintf(b, `<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f" fill="none" stroke="#E5E7F5" stroke-opacity="0.65" stroke-width="1.6" stroke-linecap="round"/>`,
-			mx-1, my-4+steamShift, mx-3, my-9+steamShift, mx+1, my-13+steamShift)
+		fmt.Fprintf(b, `<circle cx="%.1f" cy="%.1f" r="1.7" fill="#FFFFFF"/>`, ax, ay+5.5)
 	}
-}
-
-func writeIsoLine(b *strings.Builder, a, c [3]float64, stroke string, width float64) {
-	ax, ay := isoPt(a[0], a[1], a[2])
-	cx, cy := isoPt(c[0], c[1], c[2])
-	fmt.Fprintf(b, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="%.1f" stroke-linecap="round"/>`,
-		ax, ay, cx, cy, stroke, width)
 }
