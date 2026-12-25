@@ -256,16 +256,16 @@ func beeFor(task Work, state protocol.HexTileState, now time.Time) *protocol.Wor
 		return nil
 	}
 	bee := &protocol.WorkBeeInstance{
-		RunID: "run-" + task.WorkID, Name: owner, TaskID: task.WorkID, BranchName: task.BranchName,
+		RunID: "run-" + task.WorkID, Name: owner, Model: owner, TaskID: task.WorkID, BranchName: task.BranchName,
 		ElapsedMs: maxInt64(0, now.Sub(task.UpdatedAt).Milliseconds()),
 	}
 	switch state {
 	case protocol.HexTileInProgress:
-		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleWorker, protocol.BeeVisualWorkerAmber, protocol.WorkBeeStatusRunning, "Working on "+task.Title
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep, bee.Action = protocol.RunRoleWorker, protocol.BeeVisualWorkerAmber, protocol.WorkBeeStatusRunning, "Working on "+task.Title, "coding"
 	case protocol.HexTileReview:
-		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleReviewer, protocol.BeeVisualReviewerBlue, protocol.WorkBeeStatusReviewing, "Waiting for review"
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep, bee.Action = protocol.RunRoleReviewer, protocol.BeeVisualReviewerBlue, protocol.WorkBeeStatusReviewing, "Waiting for review", "inspecting"
 	case protocol.HexTileBlocked:
-		bee.Role, bee.Variant, bee.Status, bee.CurrentStep = protocol.RunRoleWorker, protocol.BeeVisualHaltedGray, protocol.WorkBeeStatusBlocked, "Blocked"
+		bee.Role, bee.Variant, bee.Status, bee.CurrentStep, bee.Action = protocol.RunRoleWorker, protocol.BeeVisualHaltedGray, protocol.WorkBeeStatusBlocked, "Blocked", "blocked"
 	default:
 		return nil
 	}

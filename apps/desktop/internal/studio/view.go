@@ -114,6 +114,7 @@ func (m *Model) shortcuts() {
 	chord(ui.Cmd, ui.Key1, "1", app.ModCmd)
 	chord(ui.Cmd, ui.Key2, "2", app.ModCmd)
 	chord(ui.Cmd, ui.Key3, "3", app.ModCmd)
+	ui.Shortcut(ui.Cmd, ui.Key4, func() { m.openUsagePage() })
 	// Interface zoom and the setup wizard: Cmd += zooms in, Cmd - zooms out,
 	// Cmd 0 resets the zoom and Cmd Shift O reopens the wizard.
 	chord(ui.Cmd, ui.KeyEqual, "=", app.ModCmd)
@@ -126,6 +127,9 @@ func (m *Model) shortcuts() {
 // handleKey sends one key through app.Shell.HandleKey and opens the palette
 // overlay when the shell opened its palette.
 func (m *Model) handleKey(event app.KeyEvent) {
+	if event.Key == "1" || event.Key == "2" || event.Key == "3" || event.Key == "escape" {
+		m.closeUsagePage()
+	}
 	m.act(func() error {
 		_, err := m.shell.HandleKey(event)
 		return err
@@ -315,7 +319,13 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 
 // textButton draws a small button with a word on it.
 func (m *Model) textButton(label string, active func() bool, onClick func()) ui.Element {
-	el := asButton(ui.Row()).Label(label).Style(
+	return m.textButtonDyn(func() string { return label }, active, onClick).Label(label)
+}
+
+// textButtonDyn draws a small button whose label updates reactively (for example
+// when switching interface languages).
+func (m *Model) textButtonDyn(label func() string, active func() bool, onClick func()) ui.Element {
+	el := asButton(ui.Row()).Label(label()).Style(
 		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active() {

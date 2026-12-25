@@ -107,7 +107,7 @@ func (m *Model) paletteView() {
 				cursor := shell.Palette().Cursor()
 				spots := m.spotWidgetMatches(m.paletteQuery.Peek())
 				if len(matches) == 0 && len(spots) == 0 {
-					ui.Text("No matching commands").Style(m.metaText(), s.Padding(12, 16), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.t("No matching commands")).Style(m.metaText(), s.Padding(12, 16), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				for i, match := range matches {
@@ -122,7 +122,7 @@ func (m *Model) paletteView() {
 		})
 		ui.Row().Style(s.Padding(4, 16), s.Gap(14)).Children(func() {
 			for _, hint := range []string{"Up/Down to move", "Enter to run", "Esc to close"} {
-				ui.Text(hint).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn(hint)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})
@@ -186,9 +186,9 @@ func (m *Model) notificationsView() {
 		).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Padding(0, 10, 6, 14), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
-					return fmt.Sprintf("Notifications  %d unread", m.read().Notifications().Unread())
+					return m.tf("Notifications  %d unread", m.read().Notifications().Unread())
 				}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-				m.textButton("Mark all read", func() bool { return false }, func() {
+				m.textButtonDyn(m.tDyn("Mark all read"), func() bool { return false }, func() {
 					m.act(func() error {
 						ack, err := m.shell.AcknowledgeAll()
 						if err == nil {
@@ -196,8 +196,8 @@ func (m *Model) notificationsView() {
 						}
 						return err
 					})
-				})
-				m.textButton("Close", func() bool { return false }, func() {
+				}).Label("Mark all read")
+				m.textButtonDyn(m.tDyn("Close"), func() bool { return false }, func() {
 					m.act(func() error {
 						m.shell.CloseNotifications()
 						return nil
@@ -208,7 +208,7 @@ func (m *Model) notificationsView() {
 				ui.Dynamic(func() {
 					items := m.read().Notifications().Items()
 					if len(items) == 0 {
-						ui.Text("Nothing new.").Style(m.metaText(), s.Padding(10, 14), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.t("Nothing new.")).Style(m.metaText(), s.Padding(10, 14), s.TextColor(m.tok("textMuted")))
 						return
 					}
 					expanded := m.notificationsExpanded.Get()

@@ -1,0 +1,74 @@
+package assets
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestDetectMascot(t *testing.T) {
+	cases := []struct {
+		model string
+		want  MascotKind
+	}{
+		{"gemini-2.5-pro", MascotGemini},
+		{"gemini-4-hydrogen", MascotGemini},
+		{"antigravity", MascotGemini},
+		{"claude-opus-4-6", MascotClaude},
+		{"anthropic/claude-sonnet-4", MascotClaude},
+		{"gpt-5.3-codex", MascotOpenAI},
+		{"o3-mini", MascotOpenAI},
+		{"deepseek-r1", MascotDeepSeek},
+		{"qwen-3-coder", MascotQwen},
+		{"kimi-k2", MascotQwen},
+		{"group/workbee", MascotWorkBee},
+		{"custom-local-llm", MascotDefault},
+		{"", MascotDefault},
+	}
+	for _, tc := range cases {
+		if got := DetectMascot(tc.model); got != tc.want {
+			t.Errorf("DetectMascot(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestDetectMascotAction(t *testing.T) {
+	if got := DetectMascotAction("inspecting", "running", "worker", ""); got != ActionInspecting {
+		t.Errorf("explicit action hint failed: got %q", got)
+	}
+	if got := DetectMascotAction("", "reviewing", "reviewer", "Checking diff"); got != ActionInspecting {
+		t.Errorf("reviewing status = %q, want inspecting", got)
+	}
+	if got := DetectMascotAction("", "blocked", "worker", ""); got != ActionBlocked {
+		t.Errorf("blocked status = %q, want blocked", got)
+	}
+	if got := DetectMascotAction("", "running", "worker", "Running pytest suite"); got != ActionRunning {
+		t.Errorf("running tests = %q, want running", got)
+	}
+	if got := DetectMascotAction("", "running", "lead", "Dispatching subtasks"); got != ActionThinking {
+		t.Errorf("lead dispatching = %q, want thinking", got)
+	}
+	if got := DetectMascotAction("", "running", "worker", "Editing view.go"); got != ActionCoding {
+		t.Errorf("running edit = %q, want coding", got)
+	}
+}
+
+func TestAllMascotSVGsParseCleanlyAndHaveNoEmoji(t *testing.T) {
+	for _, kind := range ListMascotKinds() {
+		for _, action := range ListMascotActions() {
+			for frame := 0; frame < MascotFrameCount; frame++ {
+				raw := MascotSVG(kind, action, frame)
+				if err := ValidateZeroEmojiIn("mascot", raw); err != nil {
+					t.Fatalf("mascot %s/%s/%d has emoji: %v", kind, action, frame, err)
+				}
+				parsed, err := ui.ParseSVG(raw)
+				if err != nil {
+					t.Fatalf("ui.ParseSVG(%s/%s/%d) failed: %v", kind, action, frame, err)
+				}
+				if w, h := parsed.Size(); w <= 0 || h <= 0 {
+					t.Fatalf("mascot %s/%s/%d invalid size %vx%v", kind, action, frame, w, h)
+				}
+			}
+		}
+	}
+}

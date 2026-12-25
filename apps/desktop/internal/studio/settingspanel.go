@@ -10,6 +10,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 )
 
 // The five pages of the settings view, in the order the left navigation shows
@@ -138,7 +139,7 @@ func (m *Model) settingsNavColumn() {
 		s.Background(m.tok("bgSidebar")),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Settings").Style(
+		ui.Text(m.tDyn("Settings")).Style(
 			m.titleText(), s.Padding(2, 10, 6, 10), s.TextColor(m.tok("textPrimary")),
 		)
 		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(2)).Children(func() {
@@ -162,7 +163,7 @@ func (m *Model) settingsNavColumn() {
 				})
 				m.hoverFill(row, cornerControl)
 				row.Children(func() {
-					ui.Text(label).Style(
+					ui.Text(m.tDyn(label)).Style(
 						m.uiText(13, s.FontWeight(s.Regular), s.SingleLine(true)),
 						s.TextColor(func() s.Color {
 							if active() {
@@ -185,9 +186,9 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Text(func() string {
-				return settingsPageTitle(m.settingsTab.Get())
+				return m.t(settingsPageTitle(m.settingsTab.Get()))
 			}).Style(m.titleText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.textButton("Close", never, closeSettings).Label("Close settings")
+			m.textButtonDyn(m.tDyn("Close"), never, closeSettings).Label("Close settings")
 		})
 		ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Gap(16), s.Padding(16, settingsInset, 24, settingsInset)).Children(func() {
@@ -213,7 +214,7 @@ func (m *Model) settingsPage(id string, build func()) {
 
 // settingsHeading draws one section heading of a settings page.
 func (m *Model) settingsHeading(title string) {
-	ui.Text(title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+	ui.Text(m.tDyn(title)).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
 }
 
 // settingsHint draws a short status or empty-state line in a settings section.
@@ -234,9 +235,21 @@ func (m *Model) settingsNotice() {
 	)
 }
 
-// settingsGeneralPage holds the background service status, menu bar running
-// toggle, updates and data directory.
+// settingsGeneralPage holds the display language, background service status,
+// menu bar running toggle, updates and data directory.
 func (m *Model) settingsGeneralPage() {
+	m.settingsHeading("Language")
+	m.settingsCard("Language selector", func() {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Interface language").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, opt := range i18n.Supported() {
+				code, label := opt.Code, opt.NativeLabel
+				active := func() bool { return m.locale() == code }
+				asChoice(m.textButton(label, active, func() {
+					m.setLocale(code)
+				}), active()).Label("Language " + string(code))
+			}
+		})
+	})
 	m.settingsHeading("Background service")
 	m.settingsCard("Service", func() {
 		ui.Dynamic(func() {
@@ -244,7 +257,7 @@ func (m *Model) settingsGeneralPage() {
 			m.serviceRow("")
 			if dir := strings.TrimSpace(m.DataDir()); dir != "" {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.Text("Data directory").Style(m.uiText(12, s.FontWeight(s.Medium)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+					ui.Text(m.t("Data directory")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
 					ui.Text(dir).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 				})
 			}
@@ -253,9 +266,9 @@ func (m *Model) settingsGeneralPage() {
 	m.settingsHeading("Menu bar")
 	m.settingsCard("Menu bar presence", func() {
 		ui.Row().Tooltip("When enabled, closing the window hides it to the menu bar instead of quitting.").Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text("Keep running in the menu bar").Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(m.tDyn("Keep running in the menu bar")).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 			on := func() bool { return m.read().Settings().BackgroundRun() }
-			asSwitch(m.textButton("Background run", on, func() {
+			asSwitch(m.textButtonDyn(m.tDyn("Background run"), on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetBackgroundRun(!m.shell.Settings().BackgroundRun())
 					return err
@@ -305,30 +318,30 @@ func (m *Model) settingsAppearancePage() {
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.themeImport).Placeholder("Path to *-color-theme.json or .jsonc").
 			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButton("Import theme", never, importTheme).Label("Import theme")
+		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
 	})
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-			ui.Text("Keep the amber accent on every theme").Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
+			ui.Text(m.tDyn("Keep the amber accent on every theme")).Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))
 			on := func() bool { return m.read().Settings().PreserveHoneyAccent() }
-			asSwitch(m.textButton("Accent lock", on, func() {
+			asSwitch(m.textButtonDyn(m.tDyn("Accent lock"), on, func() {
 				m.act(func() error {
 					_, err := m.shell.SetPreserveHoneyAccent(!m.shell.Settings().PreserveHoneyAccent())
 					return err
 				})
-			}), on)
+			}), on).Label("Accent lock")
 		})
 	})
 	m.settingsHeading("Interface zoom")
 	m.settingsCard("Zoom controls", func() {
 		ui.Row().Tooltip("Shortcuts: Cmd +, Cmd -, Cmd 0").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Zoom out", never, func() { m.adjustZoom(-1) }).Label("Zoom out")
+			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label("Zoom out")
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
 				s.TextColor(m.tok("textPrimary")),
 			)
-			m.textButton("Zoom in", never, func() { m.adjustZoom(1) }).Label("Zoom in")
-			m.textButton("Reset", never, func() {
+			m.textButtonDyn(m.tDyn("Zoom in"), never, func() { m.adjustZoom(1) }).Label("Zoom in")
+			m.textButtonDyn(m.tDyn("Reset"), never, func() {
 				m.act(func() error {
 					_, err := m.shell.ZoomReset()
 					return err
@@ -463,7 +476,7 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 	m.settingsCard(title+" font", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn(title)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(func() string {
 					if fontMissing(installedFamilies(), current()) {
 						return current() + " is not installed, using system font"
@@ -471,11 +484,11 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 					return current()
 				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
-			m.textButton("Smaller", never, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
+			m.textButtonDyn(m.tDyn("Smaller"), never, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
 			ui.Text(func() string { return fmt.Sprintf("%d pt", size()) }).Style(
 				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),
 			)
-			m.textButton("Larger", never, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
+			m.textButtonDyn(m.tDyn("Larger"), never, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
 		})
 		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
 			for _, option := range m.shell.Settings().FontPresets() {
@@ -492,7 +505,7 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 			ui.TextInput(field).Placeholder("Custom family name").
 				OnSubmit(func() { m.setFontFamily(role, field.Peek()) }).
 				Label("Custom "+title+" family").Style(s.Grow(1), s.MinWidth(0))
-			m.textButton("Apply", never, func() {
+			m.textButtonDyn(m.tDyn("Apply"), never, func() {
 				m.setFontFamily(role, field.Peek())
 			}).Label("Apply the custom " + title + " family")
 		})

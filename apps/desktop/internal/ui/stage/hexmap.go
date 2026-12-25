@@ -1,6 +1,7 @@
 package stage
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -11,7 +12,7 @@ import (
 // Hex map geometry and layout metrics.
 const (
 	hexSqrt3             = 1.7320508075688772
-	hexRadiusDefault     = 52.0
+	hexRadiusDefault     = 62.0
 	hexRadiusMin         = 22.0
 	hexMapPadding        = 24.0
 	ambientRingDepth     = 2
@@ -784,13 +785,22 @@ func (v *HexMapView) buildCard(geo hexTileState) InfoCard {
 		card.ElapsedMs = geo.Bee.ElapsedMs
 	}
 	card.ElapsedLabel = FormatDuration(card.ElapsedMs)
-	rows := make([]CardRow, 0, 5)
+	rows := make([]CardRow, 0, 8)
 	if card.Role != "" {
 		rows = append(rows, CardRow{Label: "Role", Value: card.Role})
+	}
+	if geo.Bee != nil && strings.TrimSpace(geo.Bee.Model) != "" {
+		rows = append(rows, CardRow{Label: "Model", Value: geo.Bee.Model})
 	}
 	rows = append(rows, CardRow{Label: "Task", Value: geo.Tile.ShortTitle})
 	if card.CurrentStep != "" {
 		rows = append(rows, CardRow{Label: "Step", Value: card.CurrentStep})
+	}
+	if geo.Bee != nil && geo.Bee.ContextPercent > 0 {
+		rows = append(rows, CardRow{Label: "Context", Value: fmt.Sprintf("%.0f%%", geo.Bee.ContextPercent)})
+	}
+	if geo.Bee != nil && geo.Bee.MaxSteps > 0 {
+		rows = append(rows, CardRow{Label: "Steps", Value: fmt.Sprintf("%d / %d", geo.Bee.Steps, geo.Bee.MaxSteps)})
 	}
 	rows = append(rows, CardRow{Label: "State", Value: string(geo.Tile.State)})
 	rows = append(rows, CardRow{Label: "Elapsed", Value: card.ElapsedLabel})

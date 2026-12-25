@@ -308,6 +308,7 @@ type conversationStreamListKey struct {
 	loading bool
 	noBot   bool
 	entries string
+	plans   uint64
 	theme   uint64
 }
 
@@ -326,6 +327,7 @@ func (m *Model) conversationStreamListKey() conversationStreamListKey {
 		loading: m.transcriptLoading(),
 		noBot:   m.noBotOpen(),
 		entries: strings.Join(ids, "|"),
+		plans:   m.conversationPlansDigest(),
 		theme:   m.themeGeneration(),
 	}
 }
@@ -359,11 +361,13 @@ func (m *Model) conversationStreamContent() {
 				if !m.transcriptLoading() {
 					m.emptyConversationView()
 				}
+				m.conversationPlanCardsView()
 				return
 			}
 			for _, entry := range entries {
 				m.conversationEntryView(conversationEntryID(entry), entry.Kind)
 			}
+			m.conversationPlanCardsView()
 		})
 		m.stream.bindContent(content)
 	})
@@ -532,9 +536,6 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				ui.Text(stage.FormatClock(message.Timestamp)).Style(
 					m.metaText(), s.TextColor(m.tok("textMuted")),
 				)
-				if message.Streaming {
-					m.conversationChip("Streaming", "statusSuccess")
-				}
 			})
 			if len(message.Attachments) > 0 {
 				m.messageImagesView(message)
@@ -683,7 +684,7 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 			)
 		})
 		if !held {
-			ui.Text("The host no longer serves this card.").Style(
+			ui.Text("Card unavailable.").Style(
 				m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textMuted"))),
 			)
 			return

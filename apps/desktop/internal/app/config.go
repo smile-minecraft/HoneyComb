@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
@@ -83,6 +84,8 @@ const (
 	// DefaultBackgroundRun keeps the window resident in the menu bar after it
 	// closes, so the agents keep working without a visible window.
 	DefaultBackgroundRun = true
+	// DefaultLocale is the default display language of a fresh install.
+	DefaultLocale = "en"
 )
 
 // LayoutConfig is the persisted window geometry.
@@ -128,6 +131,8 @@ type SettingsConfig struct {
 	// OnboardingCompleted records that the first run wizard was finished or
 	// skipped, so a fresh install opens the wizard and later runs do not.
 	OnboardingCompleted bool `json:"onboardingCompleted"`
+	// Locale is the preferred Studio UI display language (en, zh-TW, zh-CN, ja).
+	Locale string `json:"locale,omitempty"`
 }
 
 // BackgroundRunEnabled reports the persisted background running flag, treating
@@ -153,7 +158,14 @@ func (s SettingsConfig) normalize() SettingsConfig {
 	s.CodeFontSize = clampFontSize(s.CodeFontSize, MinCodeFontSize, MaxCodeFontSize, DefaultCodeFontSize)
 	s.TerminalFontSize = clampFontSize(s.TerminalFontSize, MinTerminalFontSize, MaxTerminalFontSize, DefaultTerminalFontSize)
 	s.BackgroundRun = normalizeBackgroundRun(s.BackgroundRun)
+	s.Locale = normalizeLocale(s.Locale)
 	return s
+}
+
+// normalizeLocale folds a display language code onto one of the supported
+// locales, defaulting to English.
+func normalizeLocale(raw string) string {
+	return string(i18n.Normalize(raw))
 }
 
 // normalizeUIScale clamps a zoom factor into the supported range, snaps it to
@@ -218,6 +230,7 @@ func defaultSettingsConfig() SettingsConfig {
 		TerminalFontSize:    DefaultTerminalFontSize,
 		BackgroundRun:       &background,
 		OnboardingCompleted: false,
+		Locale:              DefaultLocale,
 	}
 }
 

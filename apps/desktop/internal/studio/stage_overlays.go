@@ -100,6 +100,9 @@ func (m *Model) stageOverlaysView() {
 	ui.Dynamic(func() {
 		shell := m.read()
 		m.pal.Get()
+		if m.usagePageOpen.Get() {
+			return
+		}
 		controller := shell.Stage()
 		switch controller.View() {
 		case stage.ViewHexMap:
@@ -216,7 +219,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 			})
 		}
 		ui.ScrollView().Label("Hex card GenUI").Style(s.MaxHeight(hexPopoverGenuiHeight)).Children(func() {
-			m.workBeeGenuiBlock(card.Selection.WorkID, protocol.UISurfaceHexPopover, "No WorkBee GenUI actions")
+			m.workBeeGenuiBlock(card.Selection.WorkID, protocol.UISurfaceHexPopover, "")
 		})
 	})
 }
@@ -224,7 +227,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 // popoverRow draws one label and value line of the hex popover.
 func (m *Model) popoverRow(label, value string) {
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		ui.Text(label).Style(m.metaText(), s.Width(46), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.t(label)).Style(m.metaText(), s.Width(54), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		ui.Text(value).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textSecondary")))
 	})
 }
@@ -234,7 +237,7 @@ func (m *Model) popoverRow(label, value string) {
 // outcome, so both routes land in one place.
 func (m *Model) popoverAction(action stage.Button) {
 	panel := action.Panel
-	m.textButton(action.Label, func() bool { return false }, func() {
+	m.textButton(m.t(action.Label), func() bool { return false }, func() {
 		m.openStageCardPanel(panel)
 	}).Label("Open " + action.Label)
 }
@@ -301,7 +304,6 @@ func (m *Model) genuiSurfaceCard(artifact protocol.UIArtifact, density genuiDens
 	).Children(func() {
 		ui.Row().Style(s.Gap(6)).Children(func() {
 			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary")))
-			ui.Text(genuiDensityTag(density)).Style(m.monoText(), s.FontSize(9), s.TextColor(m.tok("textMuted")))
 		})
 		view, problem := m.genuiCard(artifact)
 		if problem != "" {
@@ -317,16 +319,4 @@ func (m *Model) genuiSurfaceCard(artifact protocol.UIArtifact, density genuiDens
 			ui.Text("Last event: "+line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
 	})
-}
-
-// genuiDensityTag names one density the way the deck's surface header does.
-func genuiDensityTag(density genuiDensity) string {
-	switch density {
-	case genuiDensityInline:
-		return "INLINE"
-	case genuiDensitySurface:
-		return "SURFACE"
-	default:
-		return "COMPACT"
-	}
 }

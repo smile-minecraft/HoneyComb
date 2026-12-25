@@ -233,33 +233,40 @@ func demoHexMap(now time.Time) protocol.PlanHexMapSnapshot {
 	tile := func(q, r int, id, title string, state protocol.HexTileState, bee *protocol.WorkBeeInstance) protocol.HexTile {
 		return protocol.HexTile{Coord: protocol.AxialCoord{Q: q, R: r}, WorkID: id, ShortTitle: title, State: state, Bee: bee}
 	}
-	worker := func(run, name, task, step string, elapsed time.Duration) *protocol.WorkBeeInstance {
-		return &protocol.WorkBeeInstance{
-			RunID: run, Name: name, Role: "implementer", Variant: protocol.BeeVisualWorkerAmber,
-			Model: "group/workbee", TaskID: task, CurrentStep: step, Status: protocol.WorkBeeStatusRunning,
-			ElapsedMs: elapsed.Milliseconds(), BranchName: "feat/" + task,
-		}
+	lead := &protocol.WorkBeeInstance{
+		RunID: "run-lead", Name: "Gemini Lead", Role: protocol.RunRoleLead, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "gemini-4-hydrogen", TaskID: "native-window", CurrentStep: "Coordinating plan subtasks",
+		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (6 * time.Minute).Milliseconds(),
+		BranchName: "feat/native-window", ContextPercent: 44, Steps: 12, MaxSteps: 40, Action: "thinking", IsLead: true,
+	}
+	claudeWorker := &protocol.WorkBeeInstance{
+		RunID: "run-stage", Name: "Claude Worker", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualWorkerAmber,
+		Model: "claude-opus-4-6", TaskID: "stage-canvas", CurrentStep: "Writing stage draw commands",
+		Status: protocol.WorkBeeStatusRunning, ElapsedMs: (3 * time.Minute).Milliseconds(),
+		BranchName: "feat/stage-canvas", ContextPercent: 62, Steps: 18, MaxSteps: 30, Action: "coding",
 	}
 	reviewer := &protocol.WorkBeeInstance{
-		RunID: "run-review", Name: "Reviewer Bee", Role: "reviewer", Variant: protocol.BeeVisualReviewerBlue,
-		TaskID: "theme-switch", CurrentStep: "Re-running scripts/verify.sh", Status: protocol.WorkBeeStatusReviewing,
-		ElapsedMs: (4 * time.Minute).Milliseconds(),
+		RunID: "run-review", Name: "Codex Reviewer", Role: protocol.RunRoleReviewer, Variant: protocol.BeeVisualReviewerBlue,
+		Model: "gpt-5.3-codex", TaskID: "theme-switch", CurrentStep: "Inspecting theme diff",
+		Status: protocol.WorkBeeStatusReviewing, ElapsedMs: (4 * time.Minute).Milliseconds(),
+		ContextPercent: 35, Steps: 7, MaxSteps: 20, Action: "inspecting",
 	}
 	halted := &protocol.WorkBeeInstance{
-		RunID: "run-halted", Name: "Halted Bee", Role: "implementer", Variant: protocol.BeeVisualHaltedGray,
-		TaskID: "daemon-link", CurrentStep: "Waiting for the socket path", Status: protocol.WorkBeeStatusBlocked,
-		ElapsedMs: (12 * time.Minute).Milliseconds(),
+		RunID: "run-halted", Name: "WorkBee Worker", Role: protocol.RunRoleWorker, Variant: protocol.BeeVisualHaltedGray,
+		Model: "group/workbee", TaskID: "daemon-link", CurrentStep: "Waiting for the socket path",
+		Status: protocol.WorkBeeStatusBlocked, ElapsedMs: (12 * time.Minute).Milliseconds(),
+		ContextPercent: 84, Steps: 28, MaxSteps: 30, Action: "blocked",
 	}
 	return protocol.PlanHexMapSnapshot{
 		ProjectID: demoProjectID,
 		PlanID:    "studio-m5",
 		PlanTitle: "Studio native app",
 		Tiles: []protocol.HexTile{
-			tile(0, 0, "native-window", "Native window", protocol.HexTileInProgress, worker("run-window", "Window Bee", "native-window", "Wiring the MyGo window", 6*time.Minute)),
+			tile(0, 0, "native-window", "Native window", protocol.HexTileInProgress, lead),
 			tile(1, 0, "theme-switch", "Theme switch", protocol.HexTileReview, reviewer),
 			tile(1, -1, "rail-view", "Rail view", protocol.HexTileDone, nil),
 			tile(0, -1, "sidebar-view", "Sidebar view", protocol.HexTileDone, nil),
-			tile(-1, 0, "stage-canvas", "Stage canvas", protocol.HexTileInProgress, worker("run-stage", "Canvas Bee", "stage-canvas", "Painting draw commands", 3*time.Minute)),
+			tile(-1, 0, "stage-canvas", "Stage canvas", protocol.HexTileInProgress, claudeWorker),
 			tile(-1, 1, "deck-editor", "Deck editor", protocol.HexTileOpen, nil),
 			tile(0, 1, "daemon-link", "Daemon link", protocol.HexTileBlocked, halted),
 			tile(2, -1, "palette", "Cmd+K palette", protocol.HexTileDone, nil),
@@ -352,6 +359,13 @@ func demoWorkGroups(started, ended time.Time) []protocol.TurnWorkGroup {
 }
 
 func demoUsage(now time.Time) protocol.UsageAndContextSnapshot {
+	resetNow := now
+	reset5d := now.Add(5*24*time.Hour + 13*time.Hour)
+	reset4h := now.Add(4*time.Hour + 58*time.Minute)
+	reset2d := now.Add(2*24*time.Hour + 10*time.Hour)
+	reset19d := now.Add(19*24*time.Hour + 7*time.Hour)
+	reset6d := now.Add(6*24*time.Hour + 10*time.Hour)
+	reset15d := now.Add(15*24*time.Hour + 4*time.Hour)
 	return protocol.UsageAndContextSnapshot{
 		SessionID: "studio-native",
 		ProjectID: demoProjectID,
@@ -360,8 +374,14 @@ func demoUsage(now time.Time) protocol.UsageAndContextSnapshot {
 			PruneThresholdPercent: 65, CompactThresholdPercent: 80,
 		},
 		Quotas: []protocol.QuotaBucket{
-			{Provider: "claude", Label: "5h window", Window: protocol.QuotaWindowFiveHour, Used: 31, Limit: 100, Percent: 31, PaceMarkerPercent: 40},
-			{Provider: "workbee", Label: "Weekly", Window: protocol.QuotaWindowWeekly, Used: 58, Limit: 100, Percent: 58, PaceMarkerPercent: 52},
+			{Provider: "claude", ProviderDisplay: "Claude", Label: "Session", Window: protocol.QuotaWindowFiveHour, BillingCycle: "monthly", Used: 0, Limit: 100, Percent: 0, ResetAt: &resetNow, PaceMarkerPercent: 99},
+			{Provider: "claude", ProviderDisplay: "Claude", Label: "Weekly", Window: protocol.QuotaWindowWeekly, BillingCycle: "monthly", Used: 19, Limit: 100, Percent: 19, ResetAt: &reset5d, PaceMarkerPercent: 20},
+			{Provider: "claude", ProviderDisplay: "Claude", Label: "Monthly", Window: protocol.QuotaWindowMonthly, BillingCycle: "monthly", Used: 28, Limit: 100, Percent: 28, ResetAt: &reset19d, PaceMarkerPercent: 36},
+			{Provider: "opencode", ProviderDisplay: "OpenCode", Label: "Go session", Window: protocol.QuotaWindowFiveHour, BillingCycle: "monthly", InfoTooltip: "OpenCode Go monthly subscription includes rolling 5-hour, weekly, and monthly quota windows.", Used: 0, Limit: 100, Percent: 0, ResetAt: &reset4h, PaceMarkerPercent: 2},
+			{Provider: "opencode", ProviderDisplay: "OpenCode", Label: "Go weekly", Window: protocol.QuotaWindowWeekly, BillingCycle: "monthly", Used: 100, Limit: 100, Percent: 100, ResetAt: &reset2d, PaceMarkerPercent: 65},
+			{Provider: "opencode", ProviderDisplay: "OpenCode", Label: "Go monthly", Window: protocol.QuotaWindowMonthly, BillingCycle: "monthly", Used: 67, Limit: 100, Percent: 67, ResetAt: &reset19d, PaceMarkerPercent: 36},
+			{Provider: "opencode", ProviderDisplay: "OpenCode", Label: "Shared Console budget for all spend", Window: protocol.QuotaWindowMonthly, BillingCycle: "monthly", Used: 0, Limit: 100, Percent: 0, ResetAt: &reset6d, PaceMarkerPercent: 0},
+			{Provider: "workbee", ProviderDisplay: "WorkBee", Label: "Monthly", Window: protocol.QuotaWindowMonthly, BillingCycle: "monthly", InfoTooltip: "WorkBee monthly subscription window resets every billing cycle.", Used: 42, Limit: 100, Percent: 42, ResetAt: &reset15d, PaceMarkerPercent: 48},
 		},
 		Git: &protocol.GitStatusSummary{
 			Branch: "feat/studio-native-mac-app", WorktreePath: "~/HoneyComb",
