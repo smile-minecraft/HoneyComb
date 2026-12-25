@@ -260,6 +260,7 @@ func (d *Daemon) acpAgentInfo(state *acpState, entry acp.RegistryEntry) client.A
 		Args:        append([]string(nil), entry.Args...),
 		InstallHint: entry.InstallHint,
 		Homepage:    entry.Homepage,
+		Icon:        entry.Icon,
 		Tags:        append([]string(nil), entry.Tags...),
 		Category:    entry.Category,
 		Featured:    entry.Featured,

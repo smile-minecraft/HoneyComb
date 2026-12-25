@@ -1,6 +1,11 @@
 package studio
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,10 +15,18 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// remoteAgentLogoSVG is a provider logo shaped like the ones the official ACP
+// Registry publishes: a monochrome drawing on its own grid.
+const remoteAgentLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M2 2h12v12H2z" fill="currentColor"/></svg>`
+
+// remoteColorAgentLogoSVG is a full colour provider logo, the way WorkBee
+// publishes its character.
+const remoteColorAgentLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M2 2h12v12H2z" fill="#ffcc00"/></svg>`
+
 func TestAgentLogoSVGCachesAllKnownAgents(t *testing.T) {
 	logos := assets.ListAgentLogos()
-	if len(logos) != 16 {
-		t.Fatalf("expected 16 agent logos, got %d", len(logos))
+	if len(logos) != 14 {
+		t.Fatalf("expected 14 agent logos (13 official ACP Registry providers plus WorkBee), got %d", len(logos))
 	}
 	for _, id := range logos {
 		first := agentLogoSVG(id)
@@ -31,11 +44,197 @@ func TestAgentLogoSVGCachesAllKnownAgents(t *testing.T) {
 	if got := agentLogoSVG("cursor"); got != agentLogoSVG("cursor-agent") {
 		t.Error("agentLogoSVG alias cursor did not resolve to cursor-agent")
 	}
-	if got := agentLogoSVG("unknown-custom-agent"); got != nil {
-		t.Errorf("agentLogoSVG(unknown) = %v, want nil", got)
+	if got := agentLogoSVG("claude-acp"); got != agentLogoSVG("claude") {
+		t.Error("agentLogoSVG alias claude-acp did not resolve to claude")
 	}
-	if got := agentLogoSVG(""); got != nil {
-		t.Errorf("agentLogoSVG(empty) = %v, want nil", got)
+	for _, id := range []string{"omp", "openclaw", "unknown-custom-agent", ""} {
+		if got := agentLogoSVG(id); got != nil {
+			t.Errorf("agentLogoSVG(%q) = %v, want nil", id, got)
+		}
+	}
+}
+
+func TestBundledAgentLogosReportTheirPainting(t *testing.T) {
+	// WorkBee draws its own character, so the window must keep its palette.
+	if logo := bundledAgentLogo("workbee"); !logo.valid() {
+		t.Fatal("bundledAgentLogo(workbee) has no logo")
+	} else if logo.monochrome {
+		t.Error("the WorkBee character is a full colour drawing, want monochrome=false")
+	}
+	// The official ACP Registry logos paint with currentColor.
+	for _, id := range []string{"claude", "codex", "opencode", "cursor-agent"} {
+		logo := bundledAgentLogo(id)
+		if !logo.valid() {
+			t.Fatalf("bundledAgentLogo(%q) has no logo", id)
+		}
+		if !logo.monochrome {
+			t.Errorf("bundledAgentLogo(%q) monochrome = false, want true", id)
+		}
+	}
+	for _, id := range []string{"omp", "openclaw", "unknown-custom-agent"} {
+		if logo := bundledAgentLogo(id); logo.valid() {
+			t.Errorf("bundledAgentLogo(%q) = %v, want the zero logo", id, logo.svg)
+		}
+	}
+}
+
+// agentLogoTestServer serves one provider logo and counts its requests.
+func agentLogoTestServer(t *testing.T, body string, requests *atomic.Int32) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// waitForAgentLogo polls a window until the remote logo of an agent landed.
+func waitForAgentLogo(t *testing.T, model *Model, agentID string) agentLogo {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if logo := model.agentLogo(agentID); logo.valid() {
+			return logo
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agentLogo(%q) never landed a logo", agentID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRemoteAgentLogoIsFetchedValidatedAndCached(t *testing.T) {
+	var requests atomic.Int32
+	server := agentLogoTestServer(t, remoteAgentLogoSVG, &requests)
+	model, _ := newTestWindow(t)
+	model.logoClient = server.Client()
+	model.registry.agents.Set([]daemonlink.ACPAgent{{
+		ID:   "github-copilot-cli",
+		Icon: server.URL + "/github-copilot-cli.svg",
+	}})
+
+	// While the download is on its way the window keeps its fallback icon.
+	if logo := model.agentLogo("github-copilot-cli"); logo.valid() {
+		t.Fatal("agentLogo returned a logo before the download landed")
+	}
+	logo := waitForAgentLogo(t, model, "github-copilot-cli")
+	if !logo.monochrome {
+		t.Error("a currentColor provider logo must be painted as a monochrome icon")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("icon requests = %d, want 1", got)
+	}
+
+	// The logo is cached by its URL: another window reuses it.
+	other, _ := newTestWindow(t)
+	other.logoClient = server.Client()
+	other.registry.agents.Set([]daemonlink.ACPAgent{{
+		ID:   "github-copilot-cli",
+		Icon: server.URL + "/github-copilot-cli.svg",
+	}})
+	if got := other.agentLogo("github-copilot-cli"); !got.valid() {
+		t.Error("a second window did not reuse the cached provider logo")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("icon requests = %d after the cache hit, want 1", got)
+	}
+}
+
+func TestRemoteColorAgentLogoKeepsItsPalette(t *testing.T) {
+	var requests atomic.Int32
+	server := agentLogoTestServer(t, remoteColorAgentLogoSVG, &requests)
+	model, _ := newTestWindow(t)
+	model.logoClient = server.Client()
+	model.registry.agents.Set([]daemonlink.ACPAgent{{
+		ID:   "devin",
+		Icon: server.URL + "/devin.svg",
+	}})
+
+	if logo := waitForAgentLogo(t, model, "devin"); logo.monochrome {
+		t.Error("a full colour provider logo must be painted as an image, want monochrome=false")
+	}
+}
+
+func TestRemoteAgentLogosRefuseUnsafeAnswers(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "oversized", body: strings.Repeat("a", maxAgentLogoBytes+1)},
+		{name: "not svg", body: "this is not an svg document"},
+		{name: "empty", body: ""},
+		{name: "emoji", body: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text>` + "\U0001F600" + `</text></svg>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := agentLogoTestServer(t, tc.body, &requests)
+			model, _ := newTestWindow(t)
+			model.logoClient = server.Client()
+			iconURL := server.URL + "/" + strings.ReplaceAll(tc.name, " ", "-") + ".svg"
+			model.registry.agents.Set([]daemonlink.ACPAgent{{ID: "junie", Icon: iconURL}})
+
+			if logo := model.agentLogo("junie"); logo.valid() {
+				t.Fatal("agentLogo returned a logo before the download landed")
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for requests.Load() == 0 && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Fatalf("icon requests = %d, want 1", got)
+			}
+			if logo := model.agentLogo("junie"); logo.valid() {
+				t.Error("a refused provider logo must not reach the renderer")
+			}
+		})
+	}
+}
+
+func TestAgentLogoURLPolicy(t *testing.T) {
+	allowed := []string{
+		"https://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg",
+		"http://127.0.0.1:8080/claude-acp.svg",
+		"http://localhost:8080/claude-acp.svg",
+	}
+	for _, raw := range allowed {
+		if _, ok := agentLogoURL(raw); !ok {
+			t.Errorf("agentLogoURL(%q) = false, want true", raw)
+		}
+	}
+	refused := []string{
+		"",
+		"   ",
+		"claude-acp.svg",
+		"http://cdn.agentclientprotocol.com/registry/v1/latest/claude-acp.svg",
+		"ftp://cdn.agentclientprotocol.com/claude-acp.svg",
+		"file:///tmp/claude-acp.svg",
+		"javascript:alert(1)",
+	}
+	for _, raw := range refused {
+		if got, ok := agentLogoURL(raw); ok || got != "" {
+			t.Errorf("agentLogoURL(%q) = (%q, %v), want it refused", raw, got, ok)
+		}
+	}
+}
+
+func TestDemoWindowNeverFetchesProviderLogos(t *testing.T) {
+	var requests atomic.Int32
+	server := agentLogoTestServer(t, remoteAgentLogoSVG, &requests)
+	model, _ := newTestWindow(t)
+	model.registry.agents.Set([]daemonlink.ACPAgent{{
+		ID:   "kilo",
+		Icon: server.URL + "/kilo.svg",
+	}})
+
+	if logo := model.agentLogo("kilo"); logo.valid() {
+		t.Fatal("a demo window must not resolve a remote provider logo")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := requests.Load(); got != 0 {
+		t.Errorf("icon requests = %d, want 0: a demo window never reaches the network", got)
 	}
 }
 

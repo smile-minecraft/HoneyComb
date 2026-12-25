@@ -706,6 +706,8 @@ type ACPAgentInfo struct {
 	InstallError string `json:"installError,omitempty"`
 	// Homepage is the project URL.
 	Homepage string `json:"homepage,omitempty"`
+	// Icon is the provider logo URL the official ACP Registry publishes.
+	Icon string `json:"icon,omitempty"`
 	// Tags are the keywords the agent matches in a registry search.
 	Tags []string `json:"tags,omitempty"`
 	// Category groups the agent, for example "core" or "custom".

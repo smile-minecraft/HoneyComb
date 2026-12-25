@@ -143,8 +143,8 @@ func TestShellRenderedIconKeysResolve(t *testing.T) {
 
 func TestResolveAgentLogoSVG(t *testing.T) {
 	logos := assets.ListAgentLogos()
-	if len(logos) != 16 {
-		t.Fatalf("expected 16 agent logos, got %d", len(logos))
+	if len(logos) != 14 {
+		t.Fatalf("expected 14 agent logos (13 official ACP Registry providers plus WorkBee), got %d", len(logos))
 	}
 	for _, id := range logos {
 		data, ok := ResolveAgentLogoSVG(id)
@@ -163,7 +163,10 @@ func TestResolveAgentLogoSVG(t *testing.T) {
 		}
 	}
 
-	aliasCases := []string{"claude-code", "CLAUDE-AGENT", "cursor", "gemini-cli", "kimi-code", "qwen-code", "openai"}
+	aliasCases := []string{
+		"amp-acp", "antigravity-acp", "claude-acp", "codex-acp", "pi-acp",
+		"claude-code", "CLAUDE-AGENT", "cursor", "gemini-cli", "kimi-code", "qwen-code", "openai",
+	}
 	for _, alias := range aliasCases {
 		if data, ok := ResolveAgentLogoSVG(alias); !ok || len(data) == 0 {
 			t.Errorf("ResolveAgentLogoSVG(%q) failed for known alias", alias)
@@ -173,7 +176,7 @@ func TestResolveAgentLogoSVG(t *testing.T) {
 		}
 	}
 
-	for _, unknown := range []string{"", "  ", "my-custom-agent", "../claude"} {
+	for _, unknown := range []string{"", "  ", "my-custom-agent", "omp", "openclaw", "../claude"} {
 		if data, ok := ResolveAgentLogoSVG(unknown); ok || len(data) != 0 {
 			t.Errorf("ResolveAgentLogoSVG(%q) = (%d bytes, %v), want (nil, false)", unknown, len(data), ok)
 		}

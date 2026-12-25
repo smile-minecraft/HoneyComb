@@ -1,9 +1,13 @@
 // Package assets exposes HoneyComb Studio's embedded zero-emoji vector assets:
-// the WorkBee character SVG variants and the monochrome line-icon set.
+// the WorkBee character SVG variants, the monochrome line-icon set and the
+// provider logos of the official ACP Registry.
 //
-// Every asset is a hand-authored SVG with no dependence on system emoji fonts.
-// Icons follow a 24px grid with a 1.5px round stroke; WorkBee variants keep the
-// original character geometry and differ only in their palette.
+// Every asset is an SVG with no dependence on system emoji fonts. The line icons
+// follow a 24px grid with a 1.5px round stroke, and the WorkBee variants keep
+// the original character geometry while differing only in their palette. The
+// agent logos under svg/agents are the SVGs the official ACP Registry publishes
+// (https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
+// embedded verbatim instead of being redrawn by hand.
 package assets
 
 import (
@@ -34,22 +38,33 @@ const (
 // iconDir is the embedded directory holding the monochrome line icons.
 const iconDir = "svg/icons"
 
-// agentLogoDir is the embedded directory holding the monochrome agent logos.
+// agentLogoDir is the embedded directory holding the provider logos of the
+// official ACP Registry.
 const agentLogoDir = "svg/agents"
+
+// workBeeLogoID is the canonical ID of the WorkBee logo. WorkBee has no logo of
+// its own: it reuses the original WorkBeeSVG character.
+const workBeeLogoID = "workbee"
 
 // workBeeVariants lists every supported WorkBee variant in stable order.
 var workBeeVariants = []WorkBeeVariant{WorkBeeWorker, WorkBeeReviewer, WorkBeeHalted}
 
 // agentLogoAliases maps alternate agent identifiers onto their canonical logo
-// asset ID.
+// asset ID. The "-acp" keys are the identifiers the official ACP Registry uses
+// for the same providers.
 var agentLogoAliases = map[string]string{
-	"claude-code":  "claude",
-	"claude-agent": "claude",
-	"cursor":       "cursor-agent",
-	"gemini-cli":   "gemini",
-	"kimi-code":    "kimi",
-	"qwen-code":    "qwen",
-	"openai":       "codex",
+	"amp-acp":         "amp",
+	"antigravity-acp": "antigravity",
+	"claude-acp":      "claude",
+	"claude-code":     "claude",
+	"claude-agent":    "claude",
+	"codex-acp":       "codex",
+	"cursor":          "cursor-agent",
+	"gemini-cli":      "gemini",
+	"kimi-code":       "kimi",
+	"pi-acp":          "pi",
+	"qwen-code":       "qwen",
+	"openai":          "codex",
 }
 
 var (
@@ -153,13 +168,22 @@ func CanonicalAgentLogoID(id string) string {
 
 // AgentLogoSVG returns the raw SVG bytes for a known agent logo.
 //
-// Input is normalized with CanonicalAgentLogoID, and only IDs present in the
-// embedded agent logo directory are accepted. Unknown or empty IDs return
+// Input is normalized with CanonicalAgentLogoID. WorkBee reuses the original
+// WorkBeeSVG character, while every other provider is read from the SVGs of the
+// official ACP Registry embedded under svg/agents. Unknown or empty IDs, and the
+// providers the official registry does not publish (omp and openclaw), return
 // (nil, false).
 func AgentLogoSVG(id string) ([]byte, bool) {
 	canonical := CanonicalAgentLogoID(id)
 	if canonical == "" {
 		return nil, false
+	}
+	if canonical == workBeeLogoID {
+		data, err := WorkBeeSVG(WorkBeeWorker)
+		if err != nil {
+			return nil, false
+		}
+		return data, true
 	}
 	names, err := loadAgentLogos()
 	if err != nil {
@@ -178,14 +202,17 @@ func AgentLogoSVG(id string) ([]byte, bool) {
 	return nil, false
 }
 
-// ListAgentLogos returns every embedded agent logo ID in lexicographic order.
+// ListAgentLogos returns every agent logo ID in lexicographic order: the SVGs
+// of the official ACP Registry plus WorkBee, which reuses WorkBeeSVG.
 func ListAgentLogos() []string {
 	names, err := loadAgentLogos()
 	if err != nil {
 		return nil
 	}
-	out := make([]string, len(names))
-	copy(out, names)
+	out := make([]string, 0, len(names)+1)
+	out = append(out, names...)
+	out = append(out, workBeeLogoID)
+	sort.Strings(out)
 	return out
 }
 

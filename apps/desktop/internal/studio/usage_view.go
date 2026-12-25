@@ -301,7 +301,7 @@ func (m *Model) usageEmptyView() {
 func (m *Model) usageProviderSection(group usageProviderGroup) {
 	ui.Column().Label("Usage provider "+group.DisplayName).Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			if group.LogoID != "" && agentLogoSVG(group.LogoID) != nil {
+			if group.LogoID != "" && m.agentLogo(group.LogoID).valid() {
 				m.agentLogoView(group.LogoID, 18, group.AccentToken)
 			} else {
 				m.iconView("usage", 18, group.AccentToken)

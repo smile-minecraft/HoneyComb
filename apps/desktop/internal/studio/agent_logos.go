@@ -1,8 +1,13 @@
 package studio
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,9 +18,122 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
-// agentLogoCache holds parsed vector logos keyed by their canonical agent ID.
-// A stored nil value caches a negative lookup for unknown custom agents.
+// Bounds of one provider logo fetched from the official ACP Registry: a logo
+// is decoration, so a hostile or broken answer must neither exhaust memory nor
+// hold the window.
+const (
+	// maxAgentLogoBytes is the largest icon the window accepts.
+	maxAgentLogoBytes = 64 << 10
+	// agentLogoFetchTimeout bounds one icon download.
+	agentLogoFetchTimeout = 5 * time.Second
+)
+
+// agentLogo is one resolved provider logo together with how it has to be
+// painted. The zero value reports a logo the window has none of.
+type agentLogo struct {
+	svg *ui.SVG
+	// monochrome reports that the SVG paints with currentColor only, so the
+	// theme colour applies. A full colour drawing keeps its own palette.
+	monochrome bool
+}
+
+// valid reports whether the logo holds a parsed SVG.
+func (l agentLogo) valid() bool { return l.svg != nil }
+
+// agentLogoCache holds the bundled logos keyed by their canonical agent ID. The
+// zero logo caches a negative lookup for unknown custom agents.
 var agentLogoCache sync.Map
+
+// remoteAgentLogos caches the outcome of one icon URL: the parsed logo, or the
+// zero logo when the answer was refused. Both outcomes are cached so a broken
+// provider is not fetched again for every frame.
+var remoteAgentLogos sync.Map
+
+// remoteAgentLogoFetches holds the icon URLs whose download is under way, so
+// the same URL is never requested twice at a time.
+var remoteAgentLogoFetches sync.Map
+
+// isMonochromeSVG reports whether an SVG paints with currentColor only. Such a
+// logo follows the theme colour; anything else keeps the colours it carries.
+func isMonochromeSVG(data []byte) bool {
+	text := string(data)
+	if !strings.Contains(text, "currentColor") {
+		return false
+	}
+	return !strings.Contains(text, `fill="#`) && !strings.Contains(text, `stroke="#`)
+}
+
+// parseAgentLogo validates one provider logo and reports how it has to be
+// painted. A logo that carries emoji, that does not parse or that needs SVG
+// features the renderer does not implement is refused.
+func parseAgentLogo(data []byte) agentLogo {
+	if len(data) == 0 {
+		return agentLogo{}
+	}
+	if err := assets.ValidateZeroEmojiIn("agent logo", data); err != nil {
+		return agentLogo{}
+	}
+	parsed, err := ui.ParseSVG(data)
+	if err != nil {
+		return agentLogo{}
+	}
+	if len(parsed.Unsupported()) > 0 {
+		return agentLogo{}
+	}
+	return agentLogo{svg: parsed, monochrome: isMonochromeSVG(data)}
+}
+
+// agentLogoURL reports the URL the window may fetch a provider logo from. The
+// official ACP Registry serves its icons over https; a loopback address is
+// accepted as well, so a test can serve one without reaching the network.
+func agentLogoURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "", false
+	}
+	switch parsed.Scheme {
+	case "https":
+		return parsed.String(), true
+	case "http":
+		switch parsed.Hostname() {
+		case "127.0.0.1", "::1", "localhost":
+			return parsed.String(), true
+		}
+	}
+	return "", false
+}
+
+// fetchAgentLogo downloads and validates one provider logo. Every failure is
+// reported as the zero logo, so a refused answer only costs the fallback icon.
+func fetchAgentLogo(client *http.Client, iconURL string) agentLogo {
+	ctx, cancel := context.WithTimeout(context.Background(), agentLogoFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, iconURL, nil)
+	if err != nil {
+		return agentLogo{}
+	}
+	req.Header.Set("Accept", "image/svg+xml")
+	resp, err := client.Do(req)
+	if err != nil {
+		return agentLogo{}
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAgentLogoBytes))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return agentLogo{}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAgentLogoBytes+1))
+	if err != nil || len(data) > maxAgentLogoBytes {
+		return agentLogo{}
+	}
+	return parseAgentLogo(data)
+}
 
 // agentDisplayNameAliases maps human-readable agent display names onto their
 // canonical logo IDs.
@@ -35,25 +153,113 @@ var agentDisplayNameAliases = map[string]string{
 	"halted bee":   "workbee",
 }
 
-// agentLogoSVG resolves an agent ID (or known alias) to its parsed vector SVG,
-// returning nil when no bundled logo matches.
-func agentLogoSVG(agentID string) *ui.SVG {
+// bundledAgentLogo resolves an agent ID (or known alias) to the logo embedded
+// with the window, which is the provider logo of the official ACP Registry, or
+// the WorkBee character. Unknown IDs, and the providers the official registry
+// does not publish, resolve to the zero logo.
+func bundledAgentLogo(agentID string) agentLogo {
 	canonical := assets.CanonicalAgentLogoID(agentID)
 	if canonical == "" {
-		return nil
+		return agentLogo{}
 	}
 	if cached, ok := agentLogoCache.Load(canonical); ok {
-		svg, _ := cached.(*ui.SVG)
-		return svg
+		logo, _ := cached.(agentLogo)
+		return logo
 	}
-	var svg *ui.SVG
+	var logo agentLogo
 	if data, ok := app.ResolveAgentLogoSVG(canonical); ok {
 		if parsed, err := ui.ParseSVG(data); err == nil {
-			svg = parsed
+			logo = agentLogo{svg: parsed, monochrome: isMonochromeSVG(data)}
 		}
 	}
-	agentLogoCache.Store(canonical, svg)
-	return svg
+	agentLogoCache.Store(canonical, logo)
+	return logo
+}
+
+// agentLogoSVG resolves an agent ID (or known alias) to its bundled vector SVG,
+// returning nil when no bundled logo matches.
+func agentLogoSVG(agentID string) *ui.SVG {
+	return bundledAgentLogo(agentID).svg
+}
+
+// agentLogo resolves the provider logo of one agent for this window: the logo
+// embedded with the window first, else the icon the official ACP Registry
+// publishes for an agent the window has not embedded yet. The zero logo comes
+// back while that icon is still on its way, so the caller draws the fallback.
+func (m *Model) agentLogo(agentID string) agentLogo {
+	if logo := bundledAgentLogo(agentID); logo.valid() {
+		return logo
+	}
+	canonical := assets.CanonicalAgentLogoID(agentID)
+	if canonical == "" {
+		return agentLogo{}
+	}
+	return m.remoteAgentLogo(m.agentIconURL(canonical))
+}
+
+// agentIconURL reports the provider logo URL the daemon published for an agent
+// of the official ACP Registry, or the empty string when it published none.
+func (m *Model) agentIconURL(agentID string) string {
+	for _, agent := range m.registry.agents.Get() {
+		if assets.CanonicalAgentLogoID(agent.ID) != agentID {
+			continue
+		}
+		return strings.TrimSpace(agent.Icon)
+	}
+	return ""
+}
+
+// agentLogosFetchable reports whether the window may download a provider logo.
+// Only a window talking to a daemon, or a test that injected its own client,
+// downloads one: a demo window never reaches the network.
+func (m *Model) agentLogosFetchable() bool {
+	return m.logoClient != nil || m.mode == ModeLive
+}
+
+// agentLogoClient returns the client the window downloads provider logos with.
+func (m *Model) agentLogoClient() *http.Client {
+	if m.logoClient != nil {
+		return m.logoClient
+	}
+	return &http.Client{Timeout: agentLogoFetchTimeout}
+}
+
+// remoteAgentLogo returns the cached logo of one icon URL, starting its
+// download the first time the URL is asked for. It reports the zero logo while
+// the answer is unknown, and for every URL the window may not fetch.
+func (m *Model) remoteAgentLogo(iconURL string) agentLogo {
+	safeURL, ok := agentLogoURL(iconURL)
+	if !ok {
+		return agentLogo{}
+	}
+	if cached, hit := remoteAgentLogos.Load(safeURL); hit {
+		logo, _ := cached.(agentLogo)
+		return logo
+	}
+	if !m.agentLogosFetchable() {
+		return agentLogo{}
+	}
+	m.startAgentLogoFetch(safeURL)
+	return agentLogo{}
+}
+
+// startAgentLogoFetch downloads one provider logo off the frame loop. The same
+// URL is never requested twice at a time, and a logo that arrived repaints the
+// window so it replaces the fallback icon.
+func (m *Model) startAgentLogoFetch(iconURL string) {
+	if _, busy := remoteAgentLogoFetches.LoadOrStore(iconURL, struct{}{}); busy {
+		return
+	}
+	client := m.agentLogoClient()
+	m.async(func() func() {
+		logo := fetchAgentLogo(client, iconURL)
+		remoteAgentLogoFetches.Delete(iconURL)
+		remoteAgentLogos.Store(iconURL, logo)
+		if !logo.valid() {
+			return nil
+		}
+		return m.refresh
+	})
 }
 
 // inferAgentLogoID inspects candidate strings (such as an agent ID, display
@@ -86,16 +292,28 @@ func inferAgentLogoID(candidates ...string) string {
 	return ""
 }
 
-// agentLogoView renders the vector logo for agentID in the requested palette
-// token colour, safely falling back to the generic bot icon for unknown custom
-// agents.
+// agentLogoView renders the provider logo for agentID, safely falling back to
+// the generic bot icon while the window has none. A monochrome logo takes the
+// requested palette token colour; a full colour drawing such as the WorkBee
+// character keeps its own palette.
 func (m *Model) agentLogoView(agentID string, size float32, colorToken string) {
-	svg := agentLogoSVG(agentID)
-	if svg == nil {
+	logo := m.agentLogo(agentID)
+	if !logo.valid() {
 		m.iconView("bot", size, colorToken)
 		return
 	}
-	ui.Icon(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(m.tok(colorToken)))
+	m.agentLogoElement(logo, size, size, colorToken)
+}
+
+// agentLogoElement draws one resolved provider logo at the requested size. A
+// monochrome logo is an icon that follows colorToken; a full colour drawing is
+// an image, so it keeps every colour it was published with.
+func (m *Model) agentLogoElement(logo agentLogo, width, height float32, colorToken string) {
+	if logo.monochrome {
+		ui.Icon(logo.svg).Style(s.Width(width), s.Height(height), s.NoShrink(true), s.TextColor(m.tok(colorToken)))
+		return
+	}
+	ui.Image(logo.svg).Style(s.Width(width), s.Height(height), s.NoShrink(true))
 }
 
 // agentAvatarView renders a conversation message avatar. When the message is
@@ -104,19 +322,29 @@ func (m *Model) agentLogoView(agentID string, size float32, colorToken string) {
 // user messages and unrecognized authors keep the crisp initial avatar.
 func (m *Model) agentAvatarView(agentID, author string, badge stage.AuthorBadge, avatarToken stage.Token) {
 	fill, ink := "bgElevated", "textPrimary"
-	var resolvedLogo *ui.SVG
+	var resolved agentLogo
 	if badge != "" {
 		fill, ink = firstToken(string(avatarToken), string(stage.TokenAvatarBot)), "bgCanvas"
 		if matched := inferAgentLogoID(author, agentID); matched != "" {
-			resolvedLogo = agentLogoSVG(matched)
+			resolved = bundledAgentLogo(matched)
+		}
+		if !resolved.valid() {
+			// An agent the official ACP Registry publishes a logo for, which the
+			// window has not embedded yet, is fetched by its icon URL.
+			for _, candidate := range []string{agentID, author} {
+				if logo := m.agentLogo(candidate); logo.valid() {
+					resolved = logo
+					break
+				}
+			}
 		}
 	}
 	ui.Row().Style(
 		s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(conversationAvatar/2),
 		s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok(fill)),
 	).Children(func() {
-		if resolvedLogo != nil {
-			ui.Icon(resolvedLogo).Style(s.Width(20), s.Height(20), s.NoShrink(true), s.TextColor(m.tok(ink)))
+		if resolved.valid() {
+			m.agentLogoElement(resolved, 20, 20, ink)
 			return
 		}
 		ui.Text(genuiInitial(author)).Style(

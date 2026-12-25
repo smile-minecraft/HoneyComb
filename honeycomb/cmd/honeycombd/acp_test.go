@@ -83,6 +83,46 @@ func TestACPListCoversEveryStandardProvider(t *testing.T) {
 	}
 }
 
+// TestACPListReportsOfficialRegistryIcons pins that the provider logo URL of
+// the official ACP Registry travels from the catalog through acp.list and
+// acp.registry.search, and stays empty for providers the registry does not
+// publish.
+func TestACPListReportsOfficialRegistryIcons(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	started.daemon.lookPath = acpLookPath("claude-agent-acp")
+
+	wantIcon := acp.DefaultACPRegistryIconBaseURL + "claude-acp.svg"
+
+	var agents []client.ACPAgentInfo
+	call(t, started, client.MethodACPList, nil, &agents)
+	claude, ok := acpAgentByID(agents, "claude")
+	if !ok {
+		t.Fatalf("acp.list holds no claude agent: %+v", agents)
+	}
+	if claude.Icon != wantIcon {
+		t.Errorf("acp.list claude icon = %q, want %q", claude.Icon, wantIcon)
+	}
+	for _, id := range []string{"omp", "openclaw", "workbee"} {
+		agent, ok := acpAgentByID(agents, id)
+		if !ok {
+			t.Fatalf("acp.list holds no %q agent", id)
+		}
+		if agent.Icon != "" {
+			t.Errorf("acp.list %q icon = %q, want empty", id, agent.Icon)
+		}
+	}
+
+	var hits []client.ACPAgentInfo
+	call(t, started, client.MethodACPRegistrySearch, client.ACPRegistrySearchParams{Query: "claude"}, &hits)
+	found, ok := acpAgentByID(hits, "claude")
+	if !ok {
+		t.Fatalf("acp.registry.search(claude) = %+v, want the claude entry", hits)
+	}
+	if found.Icon != wantIcon {
+		t.Errorf("acp.registry.search claude icon = %q, want %q", found.Icon, wantIcon)
+	}
+}
+
 // TestACPListAcceptsLegacyCommands pins that an agent installed under an
 // earlier command name is still listed as installed, and that resolving the
 // agent for a session falls back to the command and arguments that exist.
