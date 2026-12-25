@@ -72,3 +72,24 @@ func TestAllMascotSVGsParseCleanlyAndHaveNoEmoji(t *testing.T) {
 		}
 	}
 }
+
+func TestIsometricCubeGeometryFitsCanvas(t *testing.T) {
+	if MascotHexRadiusRatio <= 0 || MascotHexRadiusRatio > 1 {
+		t.Fatalf("MascotHexRadiusRatio = %v, want in (0, 1]", MascotHexRadiusRatio)
+	}
+	corners := [][3]float64{
+		{0, 0, 0},
+		{isoCubeLen, 0, 0},
+		{0, isoCubeLen, 0},
+		{isoCubeLen, isoCubeLen, 0},
+		{0, 0, isoCubeLen},
+		{isoCubeLen, 0, isoCubeLen},
+		{0, isoCubeLen, isoCubeLen},
+	}
+	for _, c := range corners {
+		x, y := isoPt(c[0], c[1], c[2])
+		if x < 0 || x > 200 || y < 0 || y > 200 {
+			t.Fatalf("isoPt(%v) = (%.1f, %.1f), escapes 200x200 SVG canvas", c, x, y)
+		}
+	}
+}
