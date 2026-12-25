@@ -1073,6 +1073,14 @@ func (s *Shell) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetBackgroundRun(enabled) })
 }
 
+// Locale returns the active display language code.
+func (s *Shell) Locale() string { return s.settings.Locale() }
+
+// SetLocale switches the display language and persists it.
+func (s *Shell) SetLocale(locale string) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetLocale(locale) })
+}
+
 // applyAppearance runs one settings change and writes the config back, so an
 // accepted zoom or font change survives a restart.
 func (s *Shell) applyAppearance(change func() (AppearanceUpdate, error)) (AppearanceUpdate, error) {

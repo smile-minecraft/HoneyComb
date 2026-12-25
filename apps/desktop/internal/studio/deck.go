@@ -296,7 +296,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		} else {
 			m.iconView(string(tab.Icon), 14, color)
 		}
-		ui.Text(tab.Title).Style(
+		ui.Text(m.t(tab.Title)).Style(
 			s.FontSize(12), s.NoWrap(true), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok(color)),
 		)
 		// The tier 0 hint of the deck is a quiet dot on the tab the finding
@@ -321,7 +321,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.35)}),
 	).Children(func() {
-		ui.Text("Open a surface").Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 14, 6, 14), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.t("Open a surface")).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 14, 6, 14), s.TextColor(m.tok("textMuted")))
 		for _, entry := range m.shell.Deck().Surfaces().Entries() {
 			id := entry.ID
 			row := asButton(ui.Row()).Label(entry.Title).Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
@@ -335,7 +335,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 			m.hoverFill(row, 0)
 			row.Children(func() {
 				m.iconView(string(entry.Icon), 15, "textSecondary")
-				ui.Text(entry.Title).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.t(entry.Title)).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				if entry.Shortcut != "" {
 					ui.Text(entry.Shortcut).Style(
 						s.Font("monospace"), s.FontSize(11), s.Padding(1, 6), s.Radius(4),

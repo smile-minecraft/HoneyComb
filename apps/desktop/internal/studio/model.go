@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/workspace"
 )
@@ -221,6 +222,12 @@ type Model struct {
 	// from, so painting a frame does not rebuild it.
 	hexLensRev uint64
 	hexLensSet bool
+	// planDispatch holds the interactive state of inline plan cards in the
+	// conversation stream.
+	planDispatch planDispatchState
+	// usagePageOpen tracks whether the dedicated T3 Code-style Usage page is
+	// shown in the main stage.
+	usagePageOpen *ui.Signal[bool]
 }
 
 // NewModel wraps a shell and the demo workspace it was loaded with.
@@ -272,6 +279,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		spotWidgetID:          ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},
+		planDispatch:   newPlanDispatchState(),
+		usagePageOpen:  ui.NewSignal(false),
 	}
 	pal, err := m.resolvePalette()
 	if err != nil {
@@ -438,12 +447,31 @@ func (m *Model) registerStudioCommands() {
 		})
 	}
 	_ = index.Register(app.Command{
+		ID: "studio.usage.open", Title: "Open Usage", Category: "View", Keybinding: "Cmd+4",
+		Run: func() error {
+			m.openUsagePage()
+			return nil
+		},
+	})
+	_ = index.Register(app.Command{
 		ID: "studio.theme.import", Title: "Import VS Code Theme (JSON/JSONC)", Category: "Appearance",
 		Run: func() error {
 			m.shell.OpenSettings()
 			return nil
 		},
 	})
+	for _, opt := range i18n.Supported() {
+		code := opt.Code
+		_ = index.Register(app.Command{
+			ID:       "studio.locale." + string(code),
+			Title:    "Language: " + opt.NativeLabel,
+			Category: "Language",
+			Run: func() error {
+				_, err := m.shell.SetLocale(string(code))
+				return err
+			},
+		})
+	}
 	for _, manifest := range m.shell.LivePlugins() {
 		category := manifest.Name
 		for _, contributed := range manifest.Contributes.Commands {

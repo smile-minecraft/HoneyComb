@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -156,6 +157,7 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 			terminalFontSize:    restored.TerminalFontSize,
 			backgroundRun:       restored.BackgroundRunEnabled(),
 			onboardingCompleted: restored.OnboardingCompleted,
+			locale:              restored.Locale,
 		},
 	}
 	disabled := stringSet(restored.DisabledPlugins)
@@ -481,6 +483,7 @@ func (s *SettingsController) Settings() SettingsConfig {
 		TerminalFontSize:    s.appearance.terminalFontSize,
 		BackgroundRun:       boolPointer(s.appearance.backgroundRun),
 		OnboardingCompleted: s.appearance.onboardingCompleted,
+		Locale:              s.appearance.locale,
 	}
 	for _, record := range s.plugins {
 		if !record.Enabled {
@@ -508,6 +511,7 @@ type AppearanceUpdate struct {
 	TerminalFontSize    int     `json:"terminalFontSize"`
 	BackgroundRun       bool    `json:"backgroundRun"`
 	OnboardingCompleted bool    `json:"onboardingCompleted"`
+	Locale              string  `json:"locale"`
 	Generation          uint64  `json:"generation"`
 }
 
@@ -563,6 +567,7 @@ type appearanceState struct {
 	terminalFontSize    int
 	backgroundRun       bool
 	onboardingCompleted bool
+	locale              string
 	generation          uint64
 }
 
@@ -578,6 +583,7 @@ func (a appearanceState) update() AppearanceUpdate {
 		TerminalFontSize:    a.terminalFontSize,
 		BackgroundRun:       a.backgroundRun,
 		OnboardingCompleted: a.onboardingCompleted,
+		Locale:              a.locale,
 		Generation:          a.generation,
 	}
 }
@@ -632,6 +638,24 @@ func (s *SettingsController) OnboardingCompleted() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.appearance.onboardingCompleted
+}
+
+// Locale returns the active display language code (en, zh-TW, zh-CN, ja).
+func (s *SettingsController) Locale() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.appearance.locale == "" {
+		return DefaultLocale
+	}
+	return s.appearance.locale
+}
+
+// SetLocale changes the active display language and notifies appearance listeners.
+func (s *SettingsController) SetLocale(locale string) (AppearanceUpdate, error) {
+	normalized := string(i18n.Normalize(locale))
+	return s.updateAppearance(func(state *appearanceState) {
+		state.locale = normalized
+	}), nil
 }
 
 // SetUIScale sets the interface zoom factor. Values outside MinUIScale and

@@ -130,7 +130,7 @@ func (m *Model) searchButton() {
 	m.hoverFill(button, 0)
 	button.Children(func() {
 		m.iconView("search", 16, "textMuted")
-		ui.Text("Search or jump to").Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(m.tDyn("Search or jump to")).Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
 		ui.Text(shortcut).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 	})
 }
@@ -154,7 +154,7 @@ func (m *Model) stageHeaderView() {
 		ui.Dynamic(func() {
 			icon, title := m.stageTitle()
 			shell := m.read()
-			if shell.Stage().View() == stage.ViewConversation {
+			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewConversation {
 				if agentID := m.activeSessionAgent(); agentID != "" && agentLogoSVG(agentID) != nil {
 					ui.Row().Label("Stage agent logo "+agentID).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 						m.agentLogoView(agentID, 18, "textPrimary")
@@ -165,8 +165,10 @@ func (m *Model) stageHeaderView() {
 			} else {
 				m.iconView(icon, 18, "textMuted")
 			}
-			m.dispatchedFromView()
-			hexMap := shell.Stage().View() == stage.ViewHexMap
+			if !m.usagePageOpen.Get() {
+				m.dispatchedFromView()
+			}
+			hexMap := !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewHexMap
 			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
 				captioned("Stage title", func() {
 					ui.Text(title).Style(m.titleText(), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
@@ -190,15 +192,18 @@ func (m *Model) stageHeaderView() {
 
 // stageTitle is the icon and the name of what the stage shows.
 func (m *Model) stageTitle() (icon, title string) {
+	if m.usagePageOpen.Get() {
+		return "usage", m.t("Usage")
+	}
 	shell := m.read()
 	switch shell.Stage().View() {
 	case stage.ViewHexMap:
-		return sidebar.IconHexMap, "Hex Map"
+		return sidebar.IconHexMap, m.t("Hex Map")
 	case stage.ViewKanban:
-		return sidebar.IconKanban, "Task Board"
+		return sidebar.IconKanban, m.t("Task Board")
 	}
 	if m.noBotOpen() {
-		return sidebar.IconBot, "Direct Messages"
+		return sidebar.IconBot, m.t("Direct Messages")
 	}
 	selected := shell.Sidebar().SelectedID()
 	for _, session := range shell.Sessions() {
@@ -211,7 +216,7 @@ func (m *Model) stageTitle() (icon, title string) {
 			return sidebar.IconBot, bot.Title
 		}
 	}
-	return sidebar.IconSession, "New session"
+	return sidebar.IconSession, m.t("New session")
 }
 
 // statusCardView is the bar at the bottom of the sidebar: what the agents
@@ -240,6 +245,11 @@ func (m *Model) statusCardView() {
 				for _, section := range m.read().Usage().Sections() {
 					m.usageSection(section)
 				}
+				ui.Row().Style(s.Width(s.Fill), s.Padding(4, sidebarInset, 4, sidebarInset)).Children(func() {
+					m.textButton(m.t("Open Usage"), never, func() {
+						m.openUsagePage()
+					}).Label("Open Usage page from drawer")
+				})
 			})
 		})
 		ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
@@ -293,7 +303,7 @@ func (m *Model) usageBar() {
 				if branch := m.currentUsageBranch(); branch != "" {
 					return branch
 				}
-				return "No branch"
+				return m.t("No branch")
 			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		})
 		// Without a report there is nothing to measure, and an empty bar would
@@ -305,7 +315,7 @@ func (m *Model) usageBar() {
 					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
 				}, 72)
 				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
-				ui.Text("context").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("context")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 		})
 

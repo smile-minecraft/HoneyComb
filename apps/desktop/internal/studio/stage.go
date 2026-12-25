@@ -66,9 +66,10 @@ func (m *Model) stageView() {
 		return m.stageKey(k)
 	}).Children(func() {
 		m.stageHeaderView()
-		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
+		ui.Show(func() bool { return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
+		m.usagePageView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
 		ui.Show(m.workspaceEmpty, m.emptyWorkspaceView)
@@ -318,10 +319,10 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	if !animate {
 		timeMs = 0
 	}
-	// The conversation stream is a native widget tree, so its canvas only
-	// carries the background.
+	// The conversation stream and usage page are native widget trees, so their
+	// canvas only carries the background.
 	commands := controller.Render(timeMs)
-	if controller.View() == stage.ViewConversation {
+	if m.usagePageOpen.Peek() || controller.View() == stage.ViewConversation {
 		commands = controller.RenderCanvas()
 	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })
@@ -333,12 +334,21 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 		}
 	}
 	p.Clip(r, 0, func() {
+		hexMapActive := controller.View() == stage.ViewHexMap
+		mascotDrawn := false
 		for _, cmd := range commands {
 			// The hex info card is a native floating popover. HexMapView.Render
 			// still resolves the card and still produces its card.* commands,
 			// so the map's own hit testing keeps working; the canvas skips them
 			// and the popover slot of stageOverlaysView paints the card instead.
 			if isHexCardCommand(cmd.Tag) {
+				continue
+			}
+			if hexMapActive && (cmd.Tag == "bee.body" || cmd.Tag == "bee.wing" || cmd.Tag == "bee.pause") {
+				if !mascotDrawn {
+					paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
+					mascotDrawn = true
+				}
 				continue
 			}
 			if cmd.Tag == "hex.title" {
@@ -352,13 +362,13 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	}
 }
 
-// clearOfBees moves a hex tile title below the WorkBee glyph sharing its
-// tile, so the bee and the task name never overlap.
+// clearOfBees moves a hex tile title below the character sharing its tile so
+// the character illustration and the task name never overlap.
 func clearOfBees(title stage.Rect, bees []stage.DrawCommand) stage.Rect {
 	center := title.Center()
 	for _, bee := range bees {
-		if math.Abs(center.X-bee.Center.X) < 1 && math.Abs(center.Y-bee.Center.Y) < bee.Radius*2 {
-			title.Y += bee.Radius * 1.05
+		if math.Abs(center.X-bee.Center.X) < 1 && math.Abs(center.Y-bee.Center.Y) < bee.Radius*2.6 {
+			title.Y += bee.Radius * 1.45
 			return title
 		}
 	}

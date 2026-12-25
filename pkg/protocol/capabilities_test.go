@@ -357,7 +357,7 @@ func TestQuotaBucketValidate(t *testing.T) {
 	}{
 		{name: "missing provider", mutate: func(q *QuotaBucket) { q.Provider = "" }, field: "provider"},
 		{name: "missing label", mutate: func(q *QuotaBucket) { q.Label = "" }, field: "label"},
-		{name: "invalid window", mutate: func(q *QuotaBucket) { q.Window = "monthly" }, field: "window"},
+		{name: "invalid window", mutate: func(q *QuotaBucket) { q.Window = "fortnight" }, field: "window"},
 		{name: "negative used", mutate: func(q *QuotaBucket) { q.Used = -1 }, field: "used"},
 		{name: "negative limit", mutate: func(q *QuotaBucket) { q.Limit = -1 }, field: "limit"},
 		{name: "negative percent", mutate: func(q *QuotaBucket) { q.Percent = -1 }, field: "percent"},
@@ -431,7 +431,7 @@ func TestUsageAndContextSnapshotValidate(t *testing.T) {
 		{name: "missing sessionId", mutate: func(s *UsageAndContextSnapshot) { s.SessionID = "" }, field: "sessionId"},
 		{name: "missing projectId", mutate: func(s *UsageAndContextSnapshot) { s.ProjectID = "" }, field: "projectId"},
 		{name: "invalid context", mutate: func(s *UsageAndContextSnapshot) { s.Context.MaxTokens = 0 }, field: "context.maxTokens"},
-		{name: "invalid quota", mutate: func(s *UsageAndContextSnapshot) { s.Quotas[0].Window = "monthly" }, field: "quotas[0].window"},
+		{name: "invalid quota", mutate: func(s *UsageAndContextSnapshot) { s.Quotas[0].Window = "fortnight" }, field: "quotas[0].window"},
 		{name: "invalid git", mutate: func(s *UsageAndContextSnapshot) { s.Git.Branch = "" }, field: "git.branch"},
 		{name: "missing updatedAt", mutate: func(s *UsageAndContextSnapshot) { s.UpdatedAt = time.Time{} }, field: "updatedAt"},
 	}

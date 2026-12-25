@@ -159,12 +159,14 @@ const (
 	QuotaWindowDaily QuotaWindow = "daily"
 	// QuotaWindowWeekly is the rolling weekly provider window.
 	QuotaWindowWeekly QuotaWindow = "weekly"
+	// QuotaWindowMonthly is the monthly subscription provider window.
+	QuotaWindowMonthly QuotaWindow = "monthly"
 	// QuotaWindowTask is a per-task budget window.
 	QuotaWindowTask QuotaWindow = "task"
 )
 
 var quotaWindows = newEnumSet("window",
-	QuotaWindowFiveHour, QuotaWindowDaily, QuotaWindowWeekly, QuotaWindowTask)
+	QuotaWindowFiveHour, QuotaWindowDaily, QuotaWindowWeekly, QuotaWindowMonthly, QuotaWindowTask)
 
 // QuotaWindowValues returns every defined quota window.
 func QuotaWindowValues() []QuotaWindow { return quotaWindows.Values() }
@@ -178,8 +180,11 @@ func (w QuotaWindow) Validate() error { return quotaWindows.Validate(w) }
 // QuotaBucket is one provider usage meter rendered in the usage panel.
 type QuotaBucket struct {
 	Provider          string      `json:"provider"`
+	ProviderDisplay   string      `json:"providerDisplay,omitempty"`
 	Label             string      `json:"label"`
 	Window            QuotaWindow `json:"window"`
+	BillingCycle      string      `json:"billingCycle,omitempty"`
+	InfoTooltip       string      `json:"infoTooltip,omitempty"`
 	Used              float64     `json:"used"`
 	Limit             float64     `json:"limit"`
 	Percent           float64     `json:"percent"`
@@ -313,17 +318,22 @@ func (s WorkBeeStatus) Validate() error { return workBeeStatuses.Validate(s) }
 
 // WorkBeeInstance is one running subagent marker projected onto the hex map.
 type WorkBeeInstance struct {
-	RunID       string           `json:"runId"`
-	Name        string           `json:"name"`
-	Role        string           `json:"role"`
-	Variant     BeeVisualVariant `json:"variant"`
-	Model       string           `json:"model,omitempty"`
-	TaskID      string           `json:"taskId,omitempty"`
-	CurrentStep string           `json:"currentStep,omitempty"`
-	Status      WorkBeeStatus    `json:"status"`
-	ElapsedMs   int64            `json:"elapsedMs"`
-	BranchName  string           `json:"branchName,omitempty"`
-	PRURL       string           `json:"prUrl,omitempty"`
+	RunID          string           `json:"runId"`
+	Name           string           `json:"name"`
+	Role           string           `json:"role"`
+	Variant        BeeVisualVariant `json:"variant"`
+	Model          string           `json:"model,omitempty"`
+	TaskID         string           `json:"taskId,omitempty"`
+	CurrentStep    string           `json:"currentStep,omitempty"`
+	Status         WorkBeeStatus    `json:"status"`
+	ElapsedMs      int64            `json:"elapsedMs"`
+	BranchName     string           `json:"branchName,omitempty"`
+	PRURL          string           `json:"prUrl,omitempty"`
+	ContextPercent float64          `json:"contextPercent,omitempty"`
+	Steps          int64            `json:"steps,omitempty"`
+	MaxSteps       int64            `json:"maxSteps,omitempty"`
+	Action         string           `json:"action,omitempty"`
+	IsLead         bool             `json:"isLead,omitempty"`
 }
 
 // Validate returns a *ValidationError describing every invalid WorkBee field.

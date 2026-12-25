@@ -930,8 +930,8 @@ func TestConvertQuotasToBuckets(t *testing.T) {
 		},
 	}
 	buckets := ConvertQuotasToBuckets(entries)
-	if len(buckets) != 6 {
-		t.Fatalf("buckets = %d, want 6: %+v", len(buckets), buckets)
+	if len(buckets) != 7 {
+		t.Fatalf("buckets = %d, want 7: %+v", len(buckets), buckets)
 	}
 	for index, bucket := range buckets {
 		if err := bucket.Validate(); err != nil {
@@ -1000,13 +1000,22 @@ func TestConvertQuotasToBuckets(t *testing.T) {
 		t.Errorf("bucket[3].ResetAt = %v, want 2026-04-01T00:00:00Z", wallet.ResetAt)
 	}
 
+	// deepseek monthly: monthly window maps directly to QuotaWindowMonthly.
+	monthly := buckets[4]
+	if monthly.Provider != "deepseek" || monthly.Window != protocol.QuotaWindowMonthly || monthly.Label != "DeepSeek monthly" {
+		t.Errorf("bucket[4] = %+v, want DeepSeek monthly", monthly)
+	}
+	if monthly.Used != 10 || monthly.Limit != 100 || monthly.Percent != 10 {
+		t.Errorf("bucket[4] numbers = used %v limit %v percent %v, want 10/100/10", monthly.Used, monthly.Limit, monthly.Percent)
+	}
+
 	// deepseek weekly: used 30 plus remaining 70 derives a 100 limit.
-	derived := buckets[4]
+	derived := buckets[5]
 	if derived.Provider != "deepseek" || derived.Window != protocol.QuotaWindowWeekly || derived.Label != "DeepSeek weekly" {
-		t.Errorf("bucket[4] = %+v, want DeepSeek weekly", derived)
+		t.Errorf("bucket[5] = %+v, want DeepSeek weekly", derived)
 	}
 	if derived.Used != 30 || derived.Limit != 100 || derived.Percent != 30 {
-		t.Errorf("bucket[4] numbers = used %v limit %v percent %v, want 30/100/30", derived.Used, derived.Limit, derived.Percent)
+		t.Errorf("bucket[5] numbers = used %v limit %v percent %v, want 30/100/30", derived.Used, derived.Limit, derived.Percent)
 	}
 	for _, bucket := range buckets {
 		if bucket.Provider == "deepseek" && bucket.Window == protocol.QuotaWindowDaily {
@@ -1015,12 +1024,12 @@ func TestConvertQuotasToBuckets(t *testing.T) {
 	}
 
 	// mistral: a window amount becomes a wallet bucket on its own window.
-	amountWallet := buckets[5]
+	amountWallet := buckets[6]
 	if amountWallet.Provider != "mistral" || amountWallet.Window != protocol.QuotaWindowDaily {
-		t.Errorf("bucket[5] = %+v, want the mistral amount on the daily window", amountWallet)
+		t.Errorf("bucket[6] = %+v, want the mistral amount on the daily window", amountWallet)
 	}
 	if amountWallet.Label != "mistral balance 3 EUR" || amountWallet.Limit != 3 || amountWallet.Used != 0 {
-		t.Errorf("bucket[5] = %+v, want mistral balance 3 EUR with a 3 limit", amountWallet)
+		t.Errorf("bucket[6] = %+v, want mistral balance 3 EUR with a 3 limit", amountWallet)
 	}
 }
 

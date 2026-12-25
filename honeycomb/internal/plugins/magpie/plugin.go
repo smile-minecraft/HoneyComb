@@ -161,6 +161,8 @@ func mapWindow(name string) (protocol.QuotaWindow, bool) {
 		return protocol.QuotaWindowDaily, true
 	case "weekly", "week", "7d", "1w":
 		return protocol.QuotaWindowWeekly, true
+	case "monthly", "month", "30d", "1m", "billing_cycle", "billing-cycle":
+		return protocol.QuotaWindowMonthly, true
 	case "task", "run", "per_task":
 		return protocol.QuotaWindowTask, true
 	}

@@ -86,7 +86,7 @@ func (m *Model) runStatusRow(run daemonlink.SessionRun) {
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(m.tok(token)))
 		ui.Text(text).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))))
-		m.runButton("Stop", "textSecondary", !m.run.locked(), m.stopSession)
+		m.runButton(m.t("Stop"), "textSecondary", !m.run.locked(), m.stopSession)
 	})
 }
 

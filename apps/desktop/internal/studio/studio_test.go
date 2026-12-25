@@ -180,7 +180,7 @@ func TestUsageDrawerExpands(t *testing.T) {
 	if !model.Shell().Usage().Expanded() {
 		t.Fatal("usage drawer did not expand")
 	}
-	for _, want := range []string{"Publish repository", "Context", "5h window", "Check"} {
+	for _, want := range []string{"Publish repository", "Context", "Session", "Monthly", "Check"} {
 		if !tt.HasText(want) {
 			t.Errorf("expanded drawer is missing %q", want)
 		}

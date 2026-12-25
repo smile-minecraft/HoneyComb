@@ -67,7 +67,7 @@ func (m *Model) sidebarView() {
 func (m *Model) sidebarTitle() string {
 	shell := m.read()
 	if shell.Rail().Mode() == rail.ModeBotDM {
-		return "Direct Messages"
+		return m.t("Direct Messages")
 	}
 	active := shell.Rail().ActiveProjectID()
 	for _, project := range shell.Rail().Projects() {
@@ -84,7 +84,7 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 	ui.Column().Style(s.Padding(0, 0, 12, 0)).Children(func() {
 		if !first || section.Section != sidebar.SectionOverview {
 			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
-				ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.t(section.Title)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
 					m.newSessionButton()
 				}
@@ -93,7 +93,44 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 		for _, row := range section.Rows {
 			m.sidebarRow(row)
 		}
+		if section.Section == sidebar.SectionOverview {
+			m.sidebarUsageRow()
+		}
 	})
+}
+
+// sidebarUsageRow draws the Usage overview channel right below Task Board.
+func (m *Model) sidebarUsageRow() {
+	selected := func() bool { return m.usagePageOpen.Get() }
+	el := asButton(ui.Row()).Current(current(selected())).Label("Usage").Style(
+		s.Height(sidebar.RowHeight), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if selected() {
+				return m.pal.Get().Active
+			}
+			return s.Transparent
+		}),
+	).OnClick(func() {
+		m.openUsagePage()
+	})
+	m.hoverFill(el, 0)
+	el.Children(func() {
+		accent := "textSecondary"
+		if selected() {
+			accent = "accentHoney"
+		}
+		m.iconView("usage", 16, accent)
+		ui.Text(m.tDyn("Usage")).Label("Title of Usage").Style(
+			m.bodyText(), s.FontWeight(s.Regular), s.Grow(1), s.MinWidth(0),
+			s.TextColor(func() s.Color {
+				if selected() {
+					return m.pal.Get().Text
+				}
+				return m.pal.Get().TextSecondary
+			}),
+		)
+	})
+	m.sidebarStops = append(m.sidebarStops, sidebarStop{el: el})
 }
 
 // newSessionButton opens an empty conversation in the active project.
@@ -123,7 +160,7 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 // rowFill is the ground of a row, filled while it is the selected one.
 func (m *Model) rowFill(row sidebar.Row) func() s.Color {
 	return func() s.Color {
-		if row.Selected {
+		if row.Selected && !m.usagePageOpen.Get() {
 			return m.pal.Get().Token(row.Background)
 		}
 		return s.Transparent
@@ -146,9 +183,10 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		// A bot has a second line that says what it does.
 		height = 44
 	}
-	el := asButton(ui.Row()).Current(current(row.Selected)).Label(row.Title).Style(
+	el := asButton(ui.Row()).Current(current(row.Selected && !m.usagePageOpen.Get())).Label(row.Title).Style(
 		s.Height(height), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
+		m.closeUsagePage()
 		m.act(func() error {
 			_, err := m.shell.SelectChannel(id)
 			if err == nil && row.Kind == sidebar.RowKindPlugin {
@@ -182,7 +220,11 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			m.iconView(icon, 16, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(row.Title).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
+			rowTitle := row.Title
+			if row.Kind == sidebar.RowKindChannel {
+				rowTitle = m.t(row.Title)
+			}
+			ui.Text(rowTitle).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
