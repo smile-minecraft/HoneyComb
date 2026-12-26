@@ -2,8 +2,11 @@ package app
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 )
 
@@ -222,5 +225,228 @@ func TestNewSettingsControllerRejectsBadInputs(t *testing.T) {
 	}
 	if _, err := NewSettingsController(registry, nil, SettingsConfig{ThemeID: "no-such-theme"}, fixedClock); err == nil {
 		t.Fatal("an unknown persisted theme must be rejected")
+	}
+}
+
+func TestShellLoadsExternalLanguagePacks(t *testing.T) {
+	t.Cleanup(func() {
+		if _, err := i18n.LoadExternal(i18n.ScanOptions{}); err != nil {
+			t.Errorf("restore default registry: %v", err)
+		}
+	})
+	root := t.TempDir()
+	localesDir := filepath.Join(root, "locales")
+	writeTestLocalePack(t, localesDir, "ko", "ko", "한국어", "Korean", `{"Settings": "설정"}`)
+	opts := testShellOptions(t)
+	opts.ConfigPath = filepath.Join(root, "studio.json")
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+
+	plugins := shell.LocalePlugins()
+	found := false
+	for _, plugin := range plugins {
+		if plugin.Code == i18n.Locale("ko") {
+			found = true
+			if plugin.Source != i18n.SourceLocalDir {
+				t.Errorf("ko source = %q, want %q", plugin.Source, i18n.SourceLocalDir)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("LocalePlugins() = %+v, want ko from the derived locales folder", plugins)
+	}
+
+	update, err := shell.SetLocale("ko-KR")
+	if err != nil {
+		t.Fatalf("SetLocale(ko-KR): %v", err)
+	}
+	if update.Locale != "ko" || shell.Locale() != "ko" {
+		t.Fatalf("SetLocale(ko-KR) = %q, shell.Locale() = %q, want ko", update.Locale, shell.Locale())
+	}
+	if got := i18n.T(i18n.Locale("ko"), "Settings"); got != "설정" {
+		t.Errorf("T(ko, Settings) = %q, want 설정", got)
+	}
+	persisted, err := LoadConfig(shell.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig after SetLocale: %v", err)
+	}
+	if persisted.Settings.Locale != "ko" {
+		t.Fatalf("persisted Locale = %q, want ko", persisted.Settings.Locale)
+	}
+
+	// A restart keeps the external locale because packs load before config.
+	restarted, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell restart: %v", err)
+	}
+	if restarted.Locale() != "ko" {
+		t.Fatalf("restarted Locale() = %q, want ko", restarted.Locale())
+	}
+}
+
+func TestShellLoadsPluginContributedLocales(t *testing.T) {
+	t.Cleanup(func() {
+		if _, err := i18n.LoadExternal(i18n.ScanOptions{}); err != nil {
+			t.Errorf("restore default registry: %v", err)
+		}
+	})
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "plugins", "fr-pack")
+	if err := os.MkdirAll(filepath.Join(pluginDir, "locales"), 0o755); err != nil {
+		t.Fatalf("mkdir plugin: %v", err)
+	}
+	manifest := `{
+  "id": "com.example.fr-pack",
+  "name": "French Locale Pack",
+  "version": "1.4.0",
+  "runtime": "sobek",
+  "entry": "main.js",
+  "contributes": {
+    "locales": [
+      {
+        "id": "com.example.fr-pack.fr",
+        "locale": "fr",
+        "nativeLabel": "Français",
+        "englishName": "French",
+        "aliases": ["fr-fr"],
+        "fallback": "en",
+        "path": "locales/fr.json"
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatalf("write plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "locales", "fr.json"), []byte(`{"Settings": "Paramètres"}`), 0o644); err != nil {
+		t.Fatalf("write fr messages: %v", err)
+	}
+	opts := testShellOptions(t)
+	opts.ConfigPath = filepath.Join(root, "studio.json")
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	var fr []i18n.LanguagePlugin
+	for _, plugin := range shell.LocalePlugins() {
+		if plugin.Code == i18n.Locale("fr") {
+			fr = append(fr, plugin)
+		}
+	}
+	if len(fr) != 1 {
+		t.Fatalf("locale plugins for fr = %+v, want exactly one", fr)
+	}
+	if fr[0].Source != i18n.SourcePlugin || fr[0].Version != "1.4.0" {
+		t.Errorf("fr plugin = %+v", fr[0])
+	}
+	if _, err := shell.SetLocale("fr"); err != nil {
+		t.Fatalf("SetLocale(fr): %v", err)
+	}
+	if shell.Locale() != "fr" {
+		t.Fatalf("Locale() = %q, want fr", shell.Locale())
+	}
+}
+
+func TestShellReloadLocalesPicksUpAndDropsPacks(t *testing.T) {
+	t.Cleanup(func() {
+		if _, err := i18n.LoadExternal(i18n.ScanOptions{}); err != nil {
+			t.Errorf("restore default registry: %v", err)
+		}
+	})
+	root := t.TempDir()
+	localesDir := filepath.Join(root, "locales")
+	if err := os.MkdirAll(localesDir, 0o755); err != nil {
+		t.Fatalf("mkdir locales: %v", err)
+	}
+	opts := testShellOptions(t)
+	opts.ConfigPath = filepath.Join(root, "studio.json")
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	builtins, err := shell.ReloadLocales()
+	if err != nil {
+		t.Fatalf("ReloadLocales empty: %v", err)
+	}
+	if len(builtins) != 4 {
+		t.Fatalf("built-in language plugins = %d, want 4", len(builtins))
+	}
+
+	writeTestLocalePack(t, localesDir, "ko", "ko", "한국어", "Korean", `{"Settings": "설정"}`)
+	reloaded, err := shell.ReloadLocales()
+	if err != nil {
+		t.Fatalf("ReloadLocales with ko: %v", err)
+	}
+	if len(reloaded) != 5 {
+		t.Fatalf("reloaded language plugins = %d, want 5", len(reloaded))
+	}
+	if _, err := shell.SetLocale("ko"); err != nil {
+		t.Fatalf("SetLocale(ko): %v", err)
+	}
+
+	// Removing the pack makes the active external locale fall back to English.
+	if err := os.RemoveAll(filepath.Join(localesDir, "ko")); err != nil {
+		t.Fatalf("remove ko pack: %v", err)
+	}
+	dropped, err := shell.ReloadLocales()
+	if err != nil {
+		t.Fatalf("ReloadLocales after removal: %v", err)
+	}
+	if len(dropped) != 4 {
+		t.Fatalf("language plugins after removal = %d, want 4", len(dropped))
+	}
+	if shell.Locale() != "en" {
+		t.Fatalf("Locale() after removing pack = %q, want en", shell.Locale())
+	}
+	persisted, err := LoadConfig(shell.ConfigPath())
+	if err != nil {
+		t.Fatalf("LoadConfig after reload: %v", err)
+	}
+	if persisted.Settings.Locale != "en" {
+		t.Fatalf("persisted Locale after removal = %q, want en", persisted.Settings.Locale)
+	}
+}
+
+func TestSettingsControllerReloadLocalesNotifiesFallback(t *testing.T) {
+	t.Cleanup(func() {
+		if _, err := i18n.LoadExternal(i18n.ScanOptions{}); err != nil {
+			t.Errorf("restore default registry: %v", err)
+		}
+	})
+	root := t.TempDir()
+	localesDir := filepath.Join(root, "locales")
+	writeTestLocalePack(t, localesDir, "ko", "ko", "한국어", "Korean", `{"Settings": "설정"}`)
+	registry, err := theme.NewRegistry(theme.RegistryOptions{})
+	if err != nil {
+		t.Fatalf("NewRegistry failed: %v", err)
+	}
+	controller, err := NewSettingsController(registry, nil, SettingsConfig{}, fixedClock)
+	if err != nil {
+		t.Fatalf("NewSettingsController failed: %v", err)
+	}
+	controller.localeScan = i18n.ScanOptions{LocalesDir: localesDir}
+	if err := os.RemoveAll(localesDir); err != nil {
+		t.Fatalf("remove locales: %v", err)
+	}
+	// A stale locale from an earlier scan normalizes to the default on reload.
+	controller.appearance.locale = "ko"
+	var updates []AppearanceUpdate
+	controller.SubscribeAppearance(func(update AppearanceUpdate) {
+		updates = append(updates, update)
+	})
+	plugins, err := controller.ReloadLocales()
+	if err != nil {
+		t.Fatalf("ReloadLocales failed: %v", err)
+	}
+	if len(plugins) != 4 {
+		t.Fatalf("plugins = %d, want 4 built-ins", len(plugins))
+	}
+	if controller.Locale() != "en" {
+		t.Fatalf("Locale() = %q, want en after stale pack removal", controller.Locale())
+	}
+	if len(updates) != 1 || updates[0].Locale != "en" {
+		t.Fatalf("appearance updates = %+v, want one fallback update to en", updates)
 	}
 }

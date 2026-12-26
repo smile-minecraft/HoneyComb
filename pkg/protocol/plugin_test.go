@@ -71,6 +71,18 @@ func validPluginProvider() PluginProviderContribution {
 	}
 }
 
+func validPluginLocale() PluginLocaleContribution {
+	return PluginLocaleContribution{
+		ID:          "honeycomb.lang.zh-tw",
+		Locale:      "zh-TW",
+		NativeLabel: "繁體中文",
+		EnglishName: "Traditional Chinese",
+		Aliases:     []string{"zh-hant", "zh-hk"},
+		Fallback:    "en",
+		Path:        "locales/zh-TW.json",
+	}
+}
+
 func validPluginContributes() PluginContributes {
 	return PluginContributes{
 		Channels:     []PluginChannelContribution{validPluginChannel()},
@@ -80,6 +92,7 @@ func validPluginContributes() PluginContributes {
 		EventHooks:   []PluginEventHookContribution{validPluginEventHook()},
 		Themes:       []PluginThemeContribution{validPluginTheme()},
 		Providers:    []PluginProviderContribution{validPluginProvider()},
+		Locales:      []PluginLocaleContribution{validPluginLocale()},
 	}
 }
 
@@ -147,7 +160,7 @@ func TestPluginManifestValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("json keys cover all seven extension points", func(t *testing.T) {
+	t.Run("json keys cover all eight extension points", func(t *testing.T) {
 		raw, err := json.Marshal(validPluginManifest())
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
@@ -160,7 +173,7 @@ func TestPluginManifestValidate(t *testing.T) {
 		}
 		keys := []string{
 			"channels", "surfaces", "usageActions", "commands",
-			"eventHooks", "themes", "providers",
+			"eventHooks", "themes", "providers", "locales",
 		}
 		for _, key := range keys {
 			if _, ok := decoded.Contributes[key]; !ok {
@@ -275,6 +288,9 @@ func TestPluginContributesValidate(t *testing.T) {
 			{name: "providers", mutate: func(c *PluginContributes) {
 				c.Providers = append(c.Providers, validPluginProvider())
 			}, field: "providers[1].id"},
+			{name: "locales", mutate: func(c *PluginContributes) {
+				c.Locales = append(c.Locales, validPluginLocale())
+			}, field: "locales[1].id"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -421,6 +437,44 @@ func TestPluginContributionValidate(t *testing.T) {
 				}
 				requireFieldViolation(t, broken.Validate(), field)
 			}
+		}},
+		{name: "locale", check: func(t *testing.T) {
+			contribution := validPluginLocale()
+			requireValid(t, contribution.Validate())
+			assertJSONRoundTrip(t, contribution)
+
+			for _, field := range []string{"id", "locale", "nativeLabel", "englishName", "path"} {
+				broken := contribution
+				switch field {
+				case "id":
+					broken.ID = ""
+				case "locale":
+					broken.Locale = ""
+				case "nativeLabel":
+					broken.NativeLabel = ""
+				case "englishName":
+					broken.EnglishName = ""
+				case "path":
+					broken.Path = ""
+				}
+				requireFieldViolation(t, broken.Validate(), field)
+			}
+
+			paddedLocale := contribution
+			paddedLocale.Locale = "zh TW"
+			requireFieldViolation(t, paddedLocale.Validate(), "locale")
+
+			emptyAlias := contribution
+			emptyAlias.Aliases = []string{"zh-hant", " "}
+			requireFieldViolation(t, emptyAlias.Validate(), "aliases[1]")
+
+			paddedAlias := contribution
+			paddedAlias.Aliases = []string{"zh hant"}
+			requireFieldViolation(t, paddedAlias.Validate(), "aliases[0]")
+
+			paddedFallback := contribution
+			paddedFallback.Fallback = "e n"
+			requireFieldViolation(t, paddedFallback.Validate(), "fallback")
 		}},
 	}
 	for _, tc := range cases {

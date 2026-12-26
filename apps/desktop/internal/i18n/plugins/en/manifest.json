@@ -1,0 +1,15 @@
+{
+  "id": "honeycomb.lang.en",
+  "locale": "en",
+  "nativeLabel": "English",
+  "englishName": "English",
+  "aliases": [
+    "en-us",
+    "en-gb"
+  ],
+  "version": "1.0.0",
+  "maintainers": [
+    "HoneyComb Team"
+  ],
+  "messages": "messages.json"
+}

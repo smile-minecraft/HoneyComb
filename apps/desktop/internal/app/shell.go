@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
@@ -42,6 +43,11 @@ type Options struct {
 	Scripts []usage.ProjectScript
 	// Plugins are the installed plugin manifests.
 	Plugins []protocol.PluginManifest
+	// LocalesDir and PluginsDir override the external language pack folders.
+	// When either is empty it is derived next to ConfigPath as locales/ or
+	// plugins/. Missing folders are treated as empty and never block startup.
+	LocalesDir string
+	PluginsDir string
 	// Platform selects the menu bar flavour; it defaults to the host platform.
 	Platform Platform
 	// Now injects the clock used by the notification center.
@@ -122,6 +128,11 @@ func NewShell(opts Options) (*Shell, error) {
 	if now == nil {
 		now = time.Now
 	}
+	localeScan := LocaleScanOptions(opts.ConfigPath, opts.LocalesDir, opts.PluginsDir)
+	// External language packs are optional: a missing or unreadable folder
+	// keeps the built-in languages and never blocks startup. Load them before
+	// config normalization so a persisted external locale survives the load.
+	_, _ = i18n.LoadExternal(localeScan)
 	cfg, err := resolveConfig(opts)
 	if err != nil {
 		return nil, err
@@ -149,6 +160,7 @@ func NewShell(opts Options) (*Shell, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings.localeScan = localeScan
 	platform := opts.Platform
 	if platform == "" {
 		platform = PlatformLinux
@@ -1076,9 +1088,30 @@ func (s *Shell) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
 // Locale returns the active display language code.
 func (s *Shell) Locale() string { return s.settings.Locale() }
 
-// SetLocale switches the display language and persists it.
+// SetLocale switches the display language and persists it. Any locale code or
+// alias of an active language plugin is accepted.
 func (s *Shell) SetLocale(locale string) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetLocale(locale) })
+}
+
+// LocalePlugins returns the metadata of every active language plugin.
+func (s *Shell) LocalePlugins() []i18n.LanguagePlugin {
+	return s.settings.LocalePlugins()
+}
+
+// ReloadLocales rescans the external language pack folders, merges them over
+// the built-in languages and persists any locale fallback. It returns the
+// active language plugins after the scan.
+func (s *Shell) ReloadLocales() ([]i18n.LanguagePlugin, error) {
+	plugins, err := s.settings.ReloadLocales()
+	if err != nil {
+		return nil, err
+	}
+	s.stage.SetBounds(s.Bounds().Stage)
+	if err := s.persist(); err != nil {
+		return plugins, err
+	}
+	return plugins, nil
 }
 
 // applyAppearance runs one settings change and writes the config back, so an

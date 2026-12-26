@@ -131,7 +131,8 @@ type SettingsConfig struct {
 	// OnboardingCompleted records that the first run wizard was finished or
 	// skipped, so a fresh install opens the wizard and later runs do not.
 	OnboardingCompleted bool `json:"onboardingCompleted"`
-	// Locale is the preferred Studio UI display language (en, zh-TW, zh-CN, ja).
+	// Locale is the preferred Studio UI display language: a built-in locale
+	// such as en, zh-TW, zh-CN or ja, or the code of any loaded language plugin.
 	Locale string `json:"locale,omitempty"`
 }
 
@@ -162,10 +163,29 @@ func (s SettingsConfig) normalize() SettingsConfig {
 	return s
 }
 
-// normalizeLocale folds a display language code onto one of the supported
-// locales, defaulting to English.
+// normalizeLocale folds a display language code or alias onto a locale of the
+// active i18n registry, defaulting to English. The registry includes any
+// external language plugins loaded at startup or after a reload.
 func normalizeLocale(raw string) string {
 	return string(i18n.Normalize(raw))
+}
+
+// LocaleScanOptions derives the external language pack directories. Explicit
+// LocalesDir and PluginsDir values win; otherwise the locales and plugins
+// folders sit next to the config file. An empty result simply scans nothing.
+func LocaleScanOptions(configPath, localesDir, pluginsDir string) i18n.ScanOptions {
+	locales := strings.TrimSpace(localesDir)
+	plugins := strings.TrimSpace(pluginsDir)
+	if trimmed := strings.TrimSpace(configPath); trimmed != "" && (locales == "" || plugins == "") {
+		dir := filepath.Dir(trimmed)
+		if locales == "" {
+			locales = filepath.Join(dir, "locales")
+		}
+		if plugins == "" {
+			plugins = filepath.Join(dir, "plugins")
+		}
+	}
+	return i18n.ScanOptions{LocalesDir: locales, PluginsDir: plugins}
 }
 
 // normalizeUIScale clamps a zoom factor into the supported range, snaps it to

@@ -129,6 +129,10 @@ type SettingsController struct {
 	preserveHoney bool
 
 	appearance appearanceState
+
+	// localeScan remembers the external language pack directories so a reload
+	// rescans the same folders.
+	localeScan i18n.ScanOptions
 }
 
 // NewSettingsController builds the settings controller. Installed plugin
@@ -640,7 +644,8 @@ func (s *SettingsController) OnboardingCompleted() bool {
 	return s.appearance.onboardingCompleted
 }
 
-// Locale returns the active display language code (en, zh-TW, zh-CN, ja).
+// Locale returns the active display language code, which may be a built-in
+// locale or any loaded language plugin code.
 func (s *SettingsController) Locale() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -650,7 +655,40 @@ func (s *SettingsController) Locale() string {
 	return s.appearance.locale
 }
 
-// SetLocale changes the active display language and notifies appearance listeners.
+// LocalePlugins returns the metadata of every active language plugin: the
+// built-in languages plus any loaded external language packs.
+func (s *SettingsController) LocalePlugins() []i18n.LanguagePlugin {
+	return i18n.Plugins()
+}
+
+// ReloadLocales rescans the external language pack directories configured for
+// this controller, merges them over the built-in languages and returns the
+// active language plugins. If the active locale belonged to a pack that is no
+// longer present it falls back to the default language and publishes the change.
+func (s *SettingsController) ReloadLocales() ([]i18n.LanguagePlugin, error) {
+	s.mu.RLock()
+	opts := s.localeScan
+	s.mu.RUnlock()
+	if _, err := i18n.LoadExternal(opts); err != nil {
+		return nil, fmt.Errorf("app: reload language packs: %w", err)
+	}
+	plugins := i18n.Plugins()
+	s.mu.RLock()
+	current := s.appearance.locale
+	s.mu.RUnlock()
+	if current != "" {
+		normalized := string(i18n.Normalize(current))
+		if normalized != current {
+			s.updateAppearance(func(state *appearanceState) {
+				state.locale = normalized
+			})
+		}
+	}
+	return plugins, nil
+}
+
+// SetLocale changes the active display language and notifies appearance
+// listeners. Any locale code or alias of an active language plugin is accepted.
 func (s *SettingsController) SetLocale(locale string) (AppearanceUpdate, error) {
 	normalized := string(i18n.Normalize(locale))
 	return s.updateAppearance(func(state *appearanceState) {

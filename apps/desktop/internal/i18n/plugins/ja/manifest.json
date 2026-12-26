@@ -1,0 +1,16 @@
+{
+  "id": "honeycomb.lang.ja",
+  "locale": "ja",
+  "nativeLabel": "日本語",
+  "englishName": "Japanese",
+  "aliases": [
+    "ja-jp",
+    "jp"
+  ],
+  "fallback": "en",
+  "version": "1.0.0",
+  "maintainers": [
+    "HoneyComb Team"
+  ],
+  "messages": "messages.json"
+}
