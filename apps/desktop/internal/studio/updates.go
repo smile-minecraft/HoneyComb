@@ -35,12 +35,12 @@ func (m *Model) updatesSection() {
 		ui.Dynamic(func() {
 			m.read()
 			if !host.Enabled() {
-				ui.Text("HoneyComb Studio "+host.Version).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tf("HoneyComb Studio %s", host.Version)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				m.settingsHint("This copy does not update itself. Get a new version where you got this one.")
 				return
 			}
-			m.updateRow("HoneyComb Studio "+host.Version, "Updates are signed. One that was tampered with is not installed.", func() {
-				m.textButton("Check now", func() bool { return false }, func() { host.Check() }).Label("Check for updates")
+			m.updateRow(m.tf("HoneyComb Studio %s", host.Version), "Updates are signed. One that was tampered with is not installed.", func() {
+				m.textButtonDyn(m.tDyn("Check now"), func() bool { return false }, func() { host.Check() }).Label("Check for updates")
 			})
 			toggle := func(title, hint, label string, on func() bool, set func(bool)) {
 				m.updateRow(title, hint, func() {
@@ -48,7 +48,7 @@ func (m *Model) updatesSection() {
 					if on() {
 						text = "On"
 					}
-					asSwitch(m.textButton(text, on, func() {
+					asSwitch(m.textButtonDyn(m.tDyn(text), on, func() {
 						m.act(func() error {
 							set(!on())
 							return nil
@@ -68,10 +68,10 @@ func (m *Model) updatesSection() {
 func (m *Model) updateRow(title, hint string, control func()) {
 	row := ui.Row().Style(s.Gap(10), s.Align(s.Center))
 	if hint != "" {
-		row.Tooltip(hint)
+		row.Tooltip(m.tDyn(hint))
 	}
 	row.Children(func() {
-		ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn(title)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		control()
 	})
 }

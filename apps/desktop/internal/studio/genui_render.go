@@ -673,14 +673,22 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 	pal := m.pal.Peek()
 	theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 	theme.Background = pal.Elevated
-	state := &editor.DiffState{Old: before, New: after, Theme: theme}
+	font := m.editorFont()
+	state := &editor.DiffState{
+		Old: before, New: after, Theme: theme,
+		Font: font, KeepScrollbars: true,
+	}
 	if props.Layout == protocol.UIDiffLayoutUnified {
 		state.Layout = editor.DiffUnified
 	} else {
 		state.Layout = editor.DiffSplit
 	}
+	lineHeight := float32(18)
+	if font.Size > 0 {
+		lineHeight = font.Size * 1.45
+	}
 	lines := len(strings.Split(props.OldText, "\n")) + len(strings.Split(props.NewText, "\n"))
-	height := float32(lines*18 + 20)
+	height := float32(lines)*lineHeight + 24
 	if height < g.metrics.diffMin {
 		height = g.metrics.diffMin
 	}
@@ -689,11 +697,11 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(props.Path).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+			ui.Text(props.Path).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 			if props.Layout == protocol.UIDiffLayoutSplit {
-				ui.Text("SPLIT").Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+				ui.Text("SPLIT").Style(m.sectionLabel(), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 			} else {
-				ui.Text("UNIFIED").Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+				ui.Text("UNIFIED").Style(m.sectionLabel(), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 			}
 		})
 		ui.Box().Style(

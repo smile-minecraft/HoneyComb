@@ -66,14 +66,16 @@ func (m *Model) titleBarView() {
 					m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 			})
 			if m.mode == ModeDemo {
-				reason := "Demo mode"
-				if detail := m.ModeDetail(); detail != "" {
-					reason += ": " + detail
-				}
-				ui.Text("Demo").Label(reason).Tooltip(reason).Style(
-					m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
-					s.Background(m.tok("bgActive")), s.TextColor(m.tok("accentHoney")),
-				)
+				ui.Dynamic(func() {
+					reason := m.t("Demo mode")
+					if detail := m.ModeDetail(); detail != "" {
+						reason += ": " + detail
+					}
+					ui.Text(m.t("Demo")).Label(reason).Tooltip(reason).Style(
+						m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
+						s.Background(m.tok("bgActive")), s.TextColor(m.tok("accentHoney")),
+					)
+				})
 			}
 		})
 		ui.Spacer()

@@ -294,8 +294,8 @@ func (m *Model) pullRequestPane() {
 		if reason := m.worktreeMissingReason(); reason != "" {
 			m.prBar("Pull requests", nil, "", nil)
 			ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
-				ui.Text("Nothing is read from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.t(reason)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+				ui.Text(m.t("Nothing is read from the project folder in its place.")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			})
 			return
 		}
@@ -321,7 +321,7 @@ func (m *Model) prBar(title string, onBack func(), backLabel string, action func
 		if onBack != nil {
 			m.textButton("Back", func() bool { return false }, onBack).Label(backLabel)
 		}
-		ui.Text(title).Style(
+		ui.Text(m.tDyn(title)).Style(
 			s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 			s.TextColor(m.tok("textPrimary")),
 		)
@@ -333,12 +333,12 @@ func (m *Model) prBar(title string, onBack func(), backLabel string, action func
 
 // prSection names one part of a pull request page.
 func (m *Model) prSection(title string) {
-	ui.Text(strings.ToUpper(title)).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+	ui.Text(strings.ToUpper(m.t(title))).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
 }
 
 // prHint is one line of explanation under a section.
 func (m *Model) prHint(text string) {
-	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+	ui.Text(m.tDyn(text)).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 }
 
 // prTextArea is a field of the panel for several lines of text, from least to
@@ -385,9 +385,9 @@ func (m *Model) prErrorBlock(headline string, err error, step workspace.PRStep) 
 		s.Width(s.Fill), s.Gap(3), s.Padding(8, 10), s.Radius(cornerControl),
 		s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 	).Children(func() {
-		ui.Text(headline).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("signalRed")))
+		ui.Text(m.tDyn(headline)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("signalRed")))
 		if err != nil {
-			ui.Text(prProblem(err)).Style(m.uiText(12, s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+			ui.Text(func() string { return m.t(prProblem(err)) }).Style(m.uiText(12, s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
 		}
 		if step != "" {
 			ui.Text("Stopped at: "+workspace.PRStepTitle(step)).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
@@ -417,7 +417,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 		m.loadPullRequests()
 	}
 	m.prBar("Pull Requests", nil, "", func() {
-		m.textButton("Refresh", func() bool { return false }, func() {
+		m.textButtonDyn(m.tDyn("Refresh"), func() bool { return false }, func() {
 			state.outcomes = nil
 			m.loadPullRequests()
 			m.refresh()
@@ -428,7 +428,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 			shell := m.read()
 			ui.Column().Style(s.Padding(10, 12), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					m.primaryButton("Create pull request", func() { m.openPRCreate(state) })
+					m.primaryButton(m.t("Create pull request"), func() { m.openPRCreate(state) }).Label("Create pull request")
 				})
 				m.prOutcomeBlocks(state)
 				if m.ws.prBusy && !m.ws.prQuiet {
@@ -1282,7 +1282,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 				return
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				m.primaryButton("Create pull request", func() { m.createPullRequest(state) })
+				m.primaryButton(m.t("Create pull request"), func() { m.createPullRequest(state) }).Label("Create pull request")
 			})
 		})
 	})

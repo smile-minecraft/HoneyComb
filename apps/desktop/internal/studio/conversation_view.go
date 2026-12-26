@@ -856,10 +856,10 @@ func (m *Model) conversationComposerView() {
 func (m *Model) composerPlaceholder() string {
 	m.read()
 	if m.shell.Sidebar().SelectedID() == "" {
-		return "Describe what you want changed"
+		return m.t("Describe what you want changed")
 	}
 	if m.shell.Rail().Mode() == rail.ModeProject {
-		return "Send a message"
+		return m.t("Send a message")
 	}
 	_, title := m.stageTitle()
 	return "Message " + sessionTitle(title)

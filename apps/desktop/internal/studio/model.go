@@ -127,6 +127,8 @@ type Model struct {
 	pluginSurfaces map[string]*pluginSurface
 	// themeImport mirrors the theme import path field of the settings panel.
 	themeImport *ui.Signal[string]
+	// localeNotice is the short confirmation after language packs reload.
+	localeNotice *ui.Signal[string]
 	// genui is the window's GenUI artifact feed: the inline cards the
 	// conversation stream embeds, and the deck surfaces it keeps for later.
 	genui *genuiFeed
@@ -270,6 +272,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		composerDrop:          ui.NewSignal(false),
 		openedImage:           ui.NewSignal(""),
 		themeImport:           ui.NewSignal(""),
+		localeNotice:          ui.NewSignal(""),
 		settingsTab:           ui.NewSignal(settingsTabGeneral),
 		themesExpanded:        ui.NewSignal(false),
 		modelsExpanded:        ui.NewSignal(false),

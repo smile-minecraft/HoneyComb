@@ -17,7 +17,7 @@ import (
 const (
 	kanbanPadding            = 16.0
 	kanbanColumnGap          = kanbanPadding
-	kanbanColumnCorner       = 10.0
+	kanbanColumnCorner       = 12.0
 	kanbanCollapsedWidth     = 48.0
 	kanbanColumnMinWidth     = 212.0
 	kanbanColumnMaxWidth     = 340.0
@@ -28,8 +28,8 @@ const (
 	kanbanHeaderToggleSize   = 18.0
 	kanbanLabelGap           = 6.0
 	kanbanCardGap            = 8.0
-	kanbanCardPadding        = 12.0
-	kanbanCardCorner         = 6.0
+	kanbanCardPadding        = 14.0
+	kanbanCardCorner         = 8.0
 	kanbanCardActionHeight   = 26.0
 	kanbanCardTitleLines     = 2
 	kanbanCardTitleHeight    = 18.0
@@ -41,7 +41,7 @@ const (
 	kanbanRowHeight          = 20.0
 	kanbanReviewLines        = 2
 	kanbanChipCorner         = 4.0
-	kanbanScrollbarThickness = 4.0
+	kanbanScrollbarThickness = 6.0
 	kanbanScrollbarMinThumb  = 24.0
 	kanbanScrollStep         = 96.0
 	kanbanEmptyCardWidth     = 380.0
@@ -895,7 +895,7 @@ func kanbanColumnScrollbarCommands(column KanbanColumn) []DrawCommand {
 		Height: thumbHeight,
 	}
 	return []DrawCommand{
-		roundRectCmd("kanban.column.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.5, TokenNone, 0, LayerContent),
+		roundRectCmd("kanban.column.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.75, TokenNone, 0, LayerContent),
 		roundRectCmd("kanban.column.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenBorder, 1, TokenNone, 0, LayerContent),
 	}
 }
@@ -932,7 +932,7 @@ func (v *KanbanView) horizontalScrollbarCommands() []DrawCommand {
 		Height: track.Height,
 	}
 	return []DrawCommand{
-		roundRectCmd("kanban.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.6, TokenNone, 0, LayerChrome),
+		roundRectCmd("kanban.scrollbar", track, kanbanScrollbarThickness/2, TokenTrackBg, 0.8, TokenNone, 0, LayerChrome),
 		roundRectCmd("kanban.scrollbar.thumb", thumb, kanbanScrollbarThickness/2, TokenBorder, 1, TokenNone, 0, LayerChrome),
 	}
 }

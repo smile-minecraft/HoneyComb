@@ -277,7 +277,8 @@ func (m *Model) deckContentKey() deckKey {
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Style(
-		s.Height(s.Fill), s.Padding(0, 6), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(s.Fill), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Overflow(s.Clip),
 		// A tab shrinks down to its icon and the padding around it, and no
 		// further, so the icon is never painted outside the tab it belongs to.
 		s.Shrink(1), s.MinWidth(26),
@@ -296,9 +297,9 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		} else {
 			m.iconView(string(tab.Icon), 14, color)
 		}
-		ui.Text(m.t(tab.Title)).Style(
-			s.FontSize(12), s.NoWrap(true), s.MaxLines(1), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok(color)),
-		)
+		ui.Text(m.tDyn(tab.Title)).Style(
+			m.uiText(12, s.SingleLine(true), s.Shrink(1), s.MinWidth(0)), s.TextColor(m.tok(color)),
+		).TooltipTruncated()
 		// The tier 0 hint of the deck is a quiet dot on the tab the finding
 		// addresses. It never opens the tab and never takes it away from the
 		// user: the daemon asked for nothing louder.
@@ -306,7 +307,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			m.deckHintDot()
 		}
 		if tab.Pinned {
-			ui.Text("Pinned").Tooltip("Pinned tab").Style(
+			ui.Text(m.tDyn("Pinned")).Tooltip("Pinned tab").Style(
 				m.uiText(10, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok(color)),
 			)
 		}
@@ -335,7 +336,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 			m.hoverFill(row, 0)
 			row.Children(func() {
 				m.iconView(string(entry.Icon), 15, "textSecondary")
-				ui.Text(m.t(entry.Title)).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn(entry.Title)).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				if entry.Shortcut != "" {
 					ui.Text(entry.Shortcut).Style(
 						s.Font("monospace"), s.FontSize(11), s.Padding(1, 6), s.Radius(4),
@@ -356,7 +357,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 				})
 			m.hoverFill(row, 0)
 			row.Children(func() {
-				ui.Text("Release gates surface").Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn("Release gates surface")).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			})
 		}
 	})

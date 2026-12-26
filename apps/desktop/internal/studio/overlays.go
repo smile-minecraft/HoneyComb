@@ -76,7 +76,7 @@ func (m *Model) paletteView() {
 		})
 		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 8))
 		field.Children(func() {
-			in := ui.TextInput(m.paletteQuery).Placeholder("Type a command, a session or a theme").OnSubmit(m.acceptPalette)
+			in := ui.TextInput(m.paletteQuery).Placeholder(m.tDyn("Type a command, a session or a theme")).OnSubmit(m.acceptPalette)
 			in.Label("Command query").Style(s.Width(s.Fill), s.FontSize(14))
 			in.Focus()
 		})
@@ -145,9 +145,9 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		if active {
 			color = "textPrimary"
 		}
-		ui.Text(command.Title).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		ui.Text(m.tDyn(command.Title)).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
 		if command.Category != "" {
-			ui.Text(command.Category).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn(command.Category)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 		if command.Keybinding != "" {
 			ui.Text(command.Keybinding).Style(
@@ -221,9 +221,9 @@ func (m *Model) notificationsView() {
 						shown++
 					}
 					if len(items) > listPreviewLimit {
-						label := fmt.Sprintf("Show more (%d)", len(items)-shown)
+						label := m.tf("Show more (%d)", len(items)-shown)
 						if expanded {
-							label = "Show less"
+							label = m.t("Show less")
 						}
 						ui.Row().Style(s.Padding(6, 14, 8, 14)).Children(func() {
 							m.textButton(label, never, func() {
