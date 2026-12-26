@@ -218,7 +218,48 @@ func (c PluginProviderContribution) Validate() error {
 	return v.err()
 }
 
-// PluginContributes collects the seven extension points a plugin may contribute.
+// PluginLocaleContribution points at a declarative language pack shipped with
+// a plugin. The pack is a manifest plus a flat JSON object of UI string
+// translations addressed by the English source key.
+type PluginLocaleContribution struct {
+	ID          string   `json:"id"`
+	Locale      string   `json:"locale"`
+	NativeLabel string   `json:"nativeLabel"`
+	EnglishName string   `json:"englishName"`
+	Aliases     []string `json:"aliases,omitempty"`
+	Fallback    string   `json:"fallback,omitempty"`
+	Path        string   `json:"path"`
+}
+
+// Validate returns a *ValidationError describing every invalid locale
+// contribution field.
+func (c PluginLocaleContribution) Validate() error {
+	var v ValidationError
+	requireField(&v, "id", c.ID)
+	requireField(&v, "locale", c.Locale)
+	if trimmed := strings.TrimSpace(c.Locale); trimmed != "" && strings.ContainsAny(trimmed, " \t\n\r") {
+		v.add("locale", fmt.Sprintf("must not contain whitespace (got %q)", c.Locale))
+	}
+	requireField(&v, "nativeLabel", c.NativeLabel)
+	requireField(&v, "englishName", c.EnglishName)
+	requireField(&v, "path", c.Path)
+	for i, alias := range c.Aliases {
+		trimmed := strings.TrimSpace(alias)
+		if trimmed == "" {
+			v.add(fmt.Sprintf("aliases[%d]", i), "must not be empty")
+			continue
+		}
+		if strings.ContainsAny(trimmed, " \t\n\r") {
+			v.add(fmt.Sprintf("aliases[%d]", i), fmt.Sprintf("must not contain whitespace (got %q)", alias))
+		}
+	}
+	if fallback := strings.TrimSpace(c.Fallback); fallback != "" && strings.ContainsAny(fallback, " \t\n\r") {
+		v.add("fallback", fmt.Sprintf("must not contain whitespace (got %q)", c.Fallback))
+	}
+	return v.err()
+}
+
+// PluginContributes collects the eight extension points a plugin may contribute.
 type PluginContributes struct {
 	Channels     []PluginChannelContribution     `json:"channels,omitempty"`
 	Surfaces     []PluginSurfaceContribution     `json:"surfaces,omitempty"`
@@ -227,6 +268,7 @@ type PluginContributes struct {
 	EventHooks   []PluginEventHookContribution   `json:"eventHooks,omitempty"`
 	Themes       []PluginThemeContribution       `json:"themes,omitempty"`
 	Providers    []PluginProviderContribution    `json:"providers,omitempty"`
+	Locales      []PluginLocaleContribution      `json:"locales,omitempty"`
 }
 
 // Validate returns a *ValidationError describing every invalid contribution.
@@ -281,6 +323,13 @@ func (c PluginContributes) Validate() error {
 		providerIDs = append(providerIDs, contribution.ID)
 	}
 	collectDuplicateIDs(&v, "providers", providerIDs)
+
+	localeIDs := make([]string, 0, len(c.Locales))
+	for i, contribution := range c.Locales {
+		v.absorb(fmt.Sprintf("locales[%d]", i), contribution.Validate())
+		localeIDs = append(localeIDs, contribution.ID)
+	}
+	collectDuplicateIDs(&v, "locales", localeIDs)
 
 	return v.err()
 }

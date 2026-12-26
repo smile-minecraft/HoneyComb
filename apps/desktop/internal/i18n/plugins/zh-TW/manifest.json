@@ -1,0 +1,18 @@
+{
+  "id": "honeycomb.lang.zh-tw",
+  "locale": "zh-TW",
+  "nativeLabel": "繁體中文",
+  "englishName": "Traditional Chinese",
+  "aliases": [
+    "zh-hant",
+    "zh-hk",
+    "zh-mo",
+    "tw"
+  ],
+  "fallback": "en",
+  "version": "1.0.0",
+  "maintainers": [
+    "HoneyComb Team"
+  ],
+  "messages": "messages.json"
+}
