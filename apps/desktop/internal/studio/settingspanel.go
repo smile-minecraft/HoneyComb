@@ -219,7 +219,46 @@ func (m *Model) settingsHeading(title string) {
 
 // settingsHint draws a short status or empty-state line in a settings section.
 func (m *Model) settingsHint(text string) {
-	ui.Text(text).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+	ui.Text(m.tDyn(text)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+}
+
+// languagePluginLabel names a language plugin in the selector.
+func languagePluginLabel(plugin i18n.LanguagePlugin) string {
+	if label := strings.TrimSpace(plugin.NativeLabel); label != "" {
+		return label
+	}
+	if label := strings.TrimSpace(plugin.EnglishName); label != "" {
+		return label
+	}
+	return string(plugin.Code)
+}
+
+// languageSourceLabel names where an active language plugin came from.
+func languageSourceLabel(source i18n.Source) string {
+	switch source {
+	case i18n.SourcePlugin:
+		return "Plugin"
+	case i18n.SourceLocalDir:
+		return "Custom"
+	default:
+		return "Built-in"
+	}
+}
+
+// languageCoverage returns how complete the active plugin's translation is,
+// or -1 when there is nothing meaningful to report.
+func languageCoverage(plugin i18n.LanguagePlugin) int {
+	if strings.EqualFold(string(plugin.Code), string(i18n.LocaleEN)) || plugin.TotalKeys <= 0 {
+		return -1
+	}
+	percent := plugin.TranslatedCount * 100 / plugin.TotalKeys
+	if percent < 0 {
+		return 0
+	}
+	if percent > 100 {
+		return 100
+	}
+	return percent
 }
 
 // settingsCard groups the controls of one section under its heading.
@@ -240,14 +279,50 @@ func (m *Model) settingsNotice() {
 func (m *Model) settingsGeneralPage() {
 	m.settingsHeading("Language")
 	m.settingsCard("Language selector", func() {
-		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Interface language").Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, opt := range i18n.Supported() {
-				code, label := opt.Code, opt.NativeLabel
-				active := func() bool { return m.locale() == code }
-				asChoice(m.textButton(label, active, func() {
-					m.setLocale(code)
-				}), active()).Label("Language " + string(code))
+		ui.Dynamic(func() {
+			m.read()
+			plugins := m.shell.LocalePlugins()
+			if len(plugins) == 0 {
+				for _, opt := range i18n.Supported() {
+					plugins = append(plugins, i18n.LanguagePlugin{
+						Code: opt.Code, NativeLabel: opt.NativeLabel, Source: i18n.SourceBuiltin,
+					})
+				}
 			}
+			ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Interface language").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, plugin := range plugins {
+					code, label := plugin.Code, languagePluginLabel(plugin)
+					active := func() bool { return m.locale() == code }
+					asChoice(m.textButton(label, active, func() {
+						m.setLocale(code)
+					}), active()).Label("Language " + string(code))
+				}
+			})
+			activeCode := m.locale()
+			var active *i18n.LanguagePlugin
+			for i := range plugins {
+				if plugins[i].Code == activeCode {
+					active = &plugins[i]
+					break
+				}
+			}
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				if active != nil {
+					ui.Text(m.t(languageSourceLabel(active.Source))).Style(
+						m.metaText(), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textSecondary")),
+					)
+					if percent := languageCoverage(*active); percent >= 0 {
+						ui.Text(m.tf("%d%% translated", percent)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					}
+				}
+				m.textButtonDyn(m.tDyn("Reload language packs"), never, m.reloadLocales).Label("Reload language packs")
+				ui.Text(m.localeNotice).Hidden(func() bool { return m.localeNotice.Get() == "" }).Style(
+					m.metaText(), s.SingleLine(false), s.TextColor(m.tok("statusSuccess")),
+				)
+			})
+			ui.Text(func() string {
+				return m.tf("Drop language packs in %s or install a HoneyComb plugin with contributes.locales.", m.localePacksDir())
+			}).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 	})
 	m.settingsHeading("Background service")
@@ -265,7 +340,7 @@ func (m *Model) settingsGeneralPage() {
 	})
 	m.settingsHeading("Menu bar")
 	m.settingsCard("Menu bar presence", func() {
-		ui.Row().Tooltip("When enabled, closing the window hides it to the menu bar instead of quitting.").Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Row().Tooltip(m.tDyn("When enabled, closing the window hides it to the menu bar instead of quitting.")).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Keep running in the menu bar")).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 			on := func() bool { return m.read().Settings().BackgroundRun() }
 			asSwitch(m.textButtonDyn(m.tDyn("Background run"), on, func() {
@@ -303,9 +378,9 @@ func (m *Model) settingsAppearancePage() {
 			}
 		})
 		if len(themes) > listPreviewLimit {
-			label := fmt.Sprintf("Show more (%d)", len(themes)-len(visible))
+			label := m.tf("Show more (%d)", len(themes)-len(visible))
 			if expanded {
-				label = "Show less"
+				label = m.t("Show less")
 			}
 			ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
 				m.textButton(label, never, func() {
@@ -316,7 +391,7 @@ func (m *Model) settingsAppearancePage() {
 	})
 	m.settingsHeading("Import VS Code theme")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.themeImport).Placeholder("Path to *-color-theme.json or .jsonc").
+		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
 			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
 		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
 	})
@@ -334,7 +409,7 @@ func (m *Model) settingsAppearancePage() {
 	})
 	m.settingsHeading("Interface zoom")
 	m.settingsCard("Zoom controls", func() {
-		ui.Row().Tooltip("Shortcuts: Cmd +, Cmd -, Cmd 0").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Row().Tooltip(m.tDyn("Shortcuts: Cmd +, Cmd -, Cmd 0")).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.textButtonDyn(m.tDyn("Zoom out"), never, func() { m.adjustZoom(-1) }).Label("Zoom out")
 			ui.Text(func() string { return fmt.Sprintf("%d%%", int(m.read().Zoom()*100+0.5)) }).Style(
 				m.uiText(13, s.FontWeight(s.Semibold), s.MinWidth(52), s.Justify(s.Center)),
@@ -479,13 +554,13 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 				ui.Text(m.tDyn(title)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(func() string {
 					if fontMissing(installedFamilies(), current()) {
-						return current() + " is not installed, using system font"
+						return m.tf("%s is not installed, using system font", current())
 					}
 					return current()
 				}).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 			m.textButtonDyn(m.tDyn("Smaller"), never, func() { m.stepFontSize(role, -1) }).Label("Smaller " + title + " font")
-			ui.Text(func() string { return fmt.Sprintf("%d pt", size()) }).Style(
+			ui.Text(func() string { return m.tf("%d pt", size()) }).Style(
 				m.metaText(), s.MinWidth(44), s.Justify(s.Center), s.TextColor(m.tok("textSecondary")),
 			)
 			m.textButtonDyn(m.tDyn("Larger"), never, func() { m.stepFontSize(role, 1) }).Label("Larger " + title + " font")
@@ -502,7 +577,7 @@ func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size 
 			}
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.TextInput(field).Placeholder("Custom family name").
+			ui.TextInput(field).Placeholder(m.tDyn("Custom family name")).
 				OnSubmit(func() { m.setFontFamily(role, field.Peek()) }).
 				Label("Custom "+title+" family").Style(s.Grow(1), s.MinWidth(0))
 			m.textButtonDyn(m.tDyn("Apply"), never, func() {
@@ -527,11 +602,11 @@ func (m *Model) settingsModelsPage() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(func() string {
 				if current := m.registry.workbee.Get(); current != "" {
-					return "WorkBee runs " + current
+					return m.tf("WorkBee runs %s", current)
 				}
-				return "No model selected yet"
+				return m.t("No model selected yet")
 			}).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.textButton("Discover models", never, func() {
+			m.textButtonDyn(m.tDyn("Discover models"), never, func() {
 				m.act(func() error {
 					m.discoverModels()
 					return nil
@@ -556,7 +631,7 @@ func (m *Model) settingsModelsPage() {
 			if subscriptionVendorByID(m.registry.subVendor.Get()).Kind != "openkodo" {
 				return
 			}
-			ui.Row().Tooltip("Pick the wire protocol your OpenKodo deployment serves (openai-responses recommended).").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			ui.Row().Tooltip(m.tDyn("Pick the wire protocol your OpenKodo deployment serves (openai-responses recommended).")).Style(s.Gap(6), s.Wrap(true)).Children(func() {
 				for _, option := range openKodoProtocols {
 					protocol := option
 					m.textButton(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
@@ -565,12 +640,12 @@ func (m *Model) settingsModelsPage() {
 				}
 			})
 		})
-		ui.TextInput(m.registry.subBaseURL).Placeholder("Base URL (optional)").
+		ui.TextInput(m.registry.subBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
 			Label("Subscription base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.subToken).Placeholder("Token").
+		ui.TextInput(m.registry.subToken).Placeholder(m.tDyn("Token")).
 			Password(true).Label("Subscription token").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Save subscription", never, func() {
+			m.textButtonDyn(m.tDyn("Save subscription"), never, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
@@ -584,14 +659,14 @@ func (m *Model) settingsModelsPage() {
 	m.settingsHeading("Subscription document")
 	m.settingsCard("Subscription document", func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.TextInput(m.registry.document).Placeholder("Paste a subscription JSON").
+			ui.TextInput(m.registry.document).Placeholder(m.tDyn("Paste a subscription JSON")).
 				OnSubmit(func() {
 					m.act(func() error {
 						m.importSubscription()
 						return nil
 					})
 				}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0))
-			m.textButton("Import document", never, func() {
+			m.textButtonDyn(m.tDyn("Import document"), never, func() {
 				m.act(func() error {
 					m.importSubscription()
 					return nil
@@ -609,12 +684,12 @@ func (m *Model) settingsModelsPage() {
 				}).Label("Use the " + title + " vendor")
 			}
 		})
-		ui.TextInput(m.registry.keyBaseURL).Placeholder("Base URL (optional)").
+		ui.TextInput(m.registry.keyBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
 			Label("API key base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.apiKey).Placeholder("API key").
+		ui.TextInput(m.registry.apiKey).Placeholder(m.tDyn("API key")).
 			Password(true).Label("API key").Style(s.MinWidth(0))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton("Save API key", never, func() {
+			m.textButtonDyn(m.tDyn("Save API key"), never, func() {
 				m.act(func() error {
 					m.saveAPIKey()
 					return nil
@@ -657,7 +732,7 @@ func (m *Model) modelsSection() {
 			row.Children(func() {
 				ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Regular), s.Grow(1), s.MinWidth(0), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 				ui.Text(id).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-				ui.Text(authTypeLabel(model.ResolvedAuthType())).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.t(authTypeLabel(model.ResolvedAuthType()))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 				if model.PlanName != "" {
 					ui.Text(model.PlanName).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 				}
@@ -665,9 +740,9 @@ func (m *Model) modelsSection() {
 		}
 	})
 	if len(models) > listPreviewLimit {
-		label := fmt.Sprintf("Show more (%d)", len(models)-len(visible))
+		label := m.tf("Show more (%d)", len(models)-len(visible))
 		if expanded {
-			label = "Show less"
+			label = m.t("Show less")
 		}
 		ui.Row().Style(s.Padding(4, 0, 0, 0)).Children(func() {
 			m.textButton(label, never, func() {
@@ -716,7 +791,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 			}
 			row := ui.Row().Style(s.Padding(6, 0), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 				ui.Text(planTitle(plan)).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1)), s.TextColor(m.tok("textPrimary")))
-				ui.Text(authPolicyLabel(plan)).Tooltip(authPolicyTooltip).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.t(authPolicyLabel(plan))).Tooltip(m.tDyn(authPolicyTooltip)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				if plan.CredentialPreview != "" {
 					ui.Text(plan.CredentialPreview).Style(m.monoText(), s.TextColor(m.tok("textMuted")))
 				}
@@ -728,7 +803,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						zdr = "ZDR on"
 						action = "Turn ZDR off"
 					}
-					m.textButton(zdr, func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
+					m.textButton(m.t(zdr), func() bool { return plan.ZDR }, func() { m.togglePlanZDR(plan) }).Label(action + " for " + id)
 				}
 				for _, option := range openKodoProtocolOptions(plan) {
 					protocol := option
@@ -736,7 +811,7 @@ func (m *Model) plansSection(plans []daemonlink.SubscriptionPlan, noun string) {
 						m.setPlanProtocol(plan, protocol)
 					}).Label("Use the " + protocol + " protocol for " + id)
 				}
-				m.textButton("Remove", never, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
+				m.textButton(m.t("Remove"), never, func() { m.deleteSubscription(id) }).Label("Remove the " + id + " " + strings.ToLower(noun))
 			})
 			row.Label(noun + " " + id)
 			if plan.CredentialState == daemonlink.CredentialNeedsReentry {

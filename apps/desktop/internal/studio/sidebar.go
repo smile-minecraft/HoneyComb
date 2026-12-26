@@ -220,11 +220,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			m.iconView(icon, 16, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			rowTitle := row.Title
-			if row.Kind == sidebar.RowKindChannel {
-				rowTitle = m.t(row.Title)
-			}
-			ui.Text(rowTitle).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
@@ -257,7 +253,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 // usageSection draws one drawer section.
 func (m *Model) usageSection(section usage.SectionView) {
 	ui.Column().Style(s.Padding(2, 0, 8, 0)).Children(func() {
-		ui.Text(section.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, sidebarInset), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn(section.Title)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, sidebarInset), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.usageRow(row)
 		}
@@ -299,11 +295,17 @@ func (m *Model) usageRow(row usage.Row) {
 	})
 	m.hoverFill(el, 0)
 	el.Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
 			m.iconView(row.Icon, 14, firstToken(row.Foreground, "textSecondary"))
-			ui.Text(row.Title).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))))
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(
+				m.bodyText(), s.FontSize(12), s.NoShrink(true), s.SingleLine(true),
+				s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))),
+			)
 			if row.Detail != "" {
-				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
+				ui.Text(m.tDyn(row.Detail)).Style(
+					m.metaText(), s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(45)), s.SingleLine(true),
+					s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))),
+				).TooltipTruncated()
 			}
 		})
 		if row.Meter != nil {

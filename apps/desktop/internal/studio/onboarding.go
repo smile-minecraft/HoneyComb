@@ -2,6 +2,7 @@ package studio
 
 import (
 	"fmt"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -159,11 +160,14 @@ func (m *Model) serviceRow(prefix string) {
 		state := m.ServiceState()
 		ui.Box().Style(s.Width(9), s.Height(9), s.Radius(5), s.NoShrink(true), s.Background(m.tok(serviceToken(state))))
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(prefix+state).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
-			ui.Text(m.ServiceDetail()).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			if strings.TrimSpace(prefix) != "" {
+				prefix = m.t("Background service") + ": "
+			}
+			ui.Text(prefix+m.t(state)).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(func() string { return m.t(m.ServiceDetail()) }).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		if m.CanStartDaemon() && state != serviceStarting {
-			m.primaryButton("Start again", m.retryDaemon).Label("Start the background service again")
+			m.primaryButton(m.t("Start again"), m.retryDaemon).Label("Start the background service again")
 		}
 	})
 	if m.DaemonBinary() == "" && m.Mode() != ModeLive {
