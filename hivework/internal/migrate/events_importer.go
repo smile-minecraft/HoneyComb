@@ -69,6 +69,14 @@ func (s *session) importEvents(ctx context.Context) error {
 		}
 		domainID := s.mappedID(ctx, s.domainTable, sourceDomain)
 		projectID := s.mappedID(ctx, s.projectTable, record.text("project_id", "projectId", "project"))
+		if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+			return err
+		} else if !selected {
+			// The event belongs to a project this run left out, so it is skipped
+			// with the project it describes.
+			report.Skipped++
+			continue
+		}
 		workID := s.mappedID(ctx, s.workTable, record.text("work_id", "workId", "work"))
 		createdAt := s.now()
 		if parsed, ok := parseSourceTime(record.text("created_at", "createdAt", "timestamp", "ts", "occurred_at", "occurredAt")); ok {
