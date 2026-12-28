@@ -463,3 +463,48 @@ func TestSpecAccessorsAndReadOnlyPassthrough(t *testing.T) {
 		t.Fatal("Spec() did not return a defensive copy of the headers")
 	}
 }
+func TestClientPing(t *testing.T) {
+	t.Parallel()
+	server := newFakeMCP()
+	client := newPipeClient(t, pipeSpec("ping"), server)
+	if _, err := client.Initialize(context.Background()); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if err := client.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+	if got := server.count(methodPing); got != 1 {
+		t.Fatalf("ping requests = %d, want 1", got)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := client.Ping(context.Background()); !errors.Is(err, ErrClientClosed) {
+		t.Fatalf("Ping on a closed client = %v, want ErrClientClosed", err)
+	}
+}
+
+func TestToolHintsExposeEveryAnnotation(t *testing.T) {
+	t.Parallel()
+	tool := Tool{Name: "delete_repo", Annotations: json.RawMessage(`{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false}`)}
+	hints := tool.Hints()
+	if hints.ReadOnlyHint == nil || *hints.ReadOnlyHint {
+		t.Fatalf("readOnlyHint = %v, want an explicit false", hints.ReadOnlyHint)
+	}
+	if hints.DestructiveHint == nil || !*hints.DestructiveHint {
+		t.Fatalf("destructiveHint = %v, want an explicit true", hints.DestructiveHint)
+	}
+	if hints.IdempotentHint == nil || *hints.IdempotentHint {
+		t.Fatalf("idempotentHint = %v, want an explicit false", hints.IdempotentHint)
+	}
+
+	absent := Tool{Name: "no_annotations"}.Hints()
+	if absent.ReadOnlyHint != nil || absent.DestructiveHint != nil || absent.IdempotentHint != nil {
+		t.Fatalf("hints of a tool without annotations = %+v, want every hint absent", absent)
+	}
+
+	malformed := Tool{Name: "malformed", Annotations: json.RawMessage(`{"readOnlyHint":`)}.Hints()
+	if malformed.ReadOnlyHint != nil || malformed.DestructiveHint != nil || malformed.IdempotentHint != nil {
+		t.Fatalf("hints of a malformed annotation document = %+v, want every hint absent", malformed)
+	}
+}

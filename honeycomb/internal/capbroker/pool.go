@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -132,10 +134,11 @@ type Pool struct {
 	toolCacheTTL time.Duration
 	now          func() time.Time
 
-	mu      sync.Mutex
-	closed  bool
-	entries map[string]*poolEntry
-	order   []string
+	mu          sync.Mutex
+	closed      bool
+	entries     map[string]*poolEntry
+	order       []string
+	reconcileMu sync.Mutex
 }
 
 // poolEntry owns the connection state of exactly one server.
@@ -150,6 +153,7 @@ type poolEntry struct {
 	failures   int
 	dropped    bool
 	healthy    bool
+	retired    bool
 	lastErr    error
 	tools      []ToolDescriptor
 	toolsAt    time.Time
@@ -192,22 +196,35 @@ func NewPool(launcher Launcher, specs []protocol.MCPServerSpec, opts ...PoolOpti
 	if p.maxAttempts < 1 {
 		p.maxAttempts = 1
 	}
+	if err := validatePoolSpecs(specs); err != nil {
+		return nil, err
+	}
 	for _, spec := range specs {
-		if err := spec.Validate(); err != nil {
-			return nil, fmt.Errorf("capbroker: pool spec %q: %w", spec.Name, err)
-		}
-		for _, scope := range spec.Scopes {
-			if err := validateScope(scope); err != nil {
-				return nil, fmt.Errorf("capbroker: pool spec %q: scope %q: %w", spec.Name, scope, err)
-			}
-		}
-		if _, dup := p.entries[spec.Name]; dup {
-			return nil, fmt.Errorf("capbroker: duplicate mcp server %q", spec.Name)
-		}
 		p.entries[spec.Name] = &poolEntry{name: spec.Name, spec: spec, healthy: true}
 		p.order = append(p.order, spec.Name)
 	}
 	return p, nil
+}
+
+// validatePoolSpecs checks a whole server list before a pool applies any part
+// of it, so a single invalid entry never leaves the pool half reconfigured.
+func validatePoolSpecs(specs []protocol.MCPServerSpec) error {
+	seen := make(map[string]struct{}, len(specs))
+	for _, spec := range specs {
+		if err := spec.Validate(); err != nil {
+			return fmt.Errorf("capbroker: pool spec %q: %w", spec.Name, err)
+		}
+		for _, scope := range spec.Scopes {
+			if err := validateScope(scope); err != nil {
+				return fmt.Errorf("capbroker: pool spec %q: scope %q: %w", spec.Name, scope, err)
+			}
+		}
+		if _, dup := seen[spec.Name]; dup {
+			return fmt.Errorf("capbroker: duplicate mcp server %q", spec.Name)
+		}
+		seen[spec.Name] = struct{}{}
+	}
+	return nil
 }
 
 // Names returns the pooled server names in declaration order.
@@ -220,12 +237,140 @@ func (p *Pool) Names() []string {
 // Spec returns the spec of a pooled server.
 func (p *Pool) Spec(name string) (protocol.MCPServerSpec, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	entry, ok := p.entries[name]
+	p.mu.Unlock()
 	if !ok {
 		return protocol.MCPServerSpec{}, false
 	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	return entry.spec, true
+}
+
+// changedEntry pairs a pooled server with the spec that replaces its own.
+type changedEntry struct {
+	entry *poolEntry
+	spec  protocol.MCPServerSpec
+}
+
+// Reconcile applies a new server list to the pool.
+//
+// The whole batch is validated first: when any spec is malformed, repeats a
+// server name, or carries an unknown scope the pool is left untouched and the
+// call fails closed. Otherwise servers that are new are added, servers whose
+// spec changed have their connection closed and their entry rebuilt, servers
+// that disappeared are closed and removed, and servers whose spec did not
+// change keep the live upstream connection they already have, so no session
+// sees an interruption for a server that was not touched.
+func (p *Pool) Reconcile(specs []protocol.MCPServerSpec) error {
+	if err := validatePoolSpecs(specs); err != nil {
+		return err
+	}
+	p.reconcileMu.Lock()
+	defer p.reconcileMu.Unlock()
+
+	desired := make(map[string]protocol.MCPServerSpec, len(specs))
+	order := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		desired[spec.Name] = spec
+		order = append(order, spec.Name)
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return ErrPoolClosed
+	}
+	var removed []*poolEntry
+	for _, name := range p.order {
+		if _, keep := desired[name]; keep {
+			continue
+		}
+		if entry := p.entries[name]; entry != nil {
+			removed = append(removed, entry)
+		}
+		delete(p.entries, name)
+	}
+	var changed []changedEntry
+	for _, spec := range specs {
+		entry, ok := p.entries[spec.Name]
+		if !ok {
+			p.entries[spec.Name] = &poolEntry{name: spec.Name, spec: spec, healthy: true}
+			continue
+		}
+		if entry.matchesSpec(spec) {
+			continue
+		}
+		changed = append(changed, changedEntry{entry: entry, spec: spec})
+	}
+	p.order = order
+	p.mu.Unlock()
+
+	var errs []error
+	for _, entry := range removed {
+		if err := entry.retire(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", entry.name, err))
+		}
+	}
+	for _, item := range changed {
+		if err := item.entry.reset(item.spec); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", item.entry.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// matchesSpec reports whether the entry already serves the given spec.
+func (e *poolEntry) matchesSpec(spec protocol.MCPServerSpec) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return specEqual(e.spec, spec)
+}
+
+// retire marks an entry as gone from the pool and closes its connection. A
+// later acquisition that still holds the old entry observes the retired flag
+// instead of launching an upstream nobody would ever close.
+func (e *poolEntry) retire() error {
+	e.mu.Lock()
+	e.retired = true
+	conn := e.conn
+	e.conn = nil
+	e.tools = nil
+	e.toolsAt = time.Time{}
+	e.healthy = false
+	e.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return conn.Close()
+}
+
+// reset moves an entry onto a new spec, dropping the connection of the old one.
+func (e *poolEntry) reset(spec protocol.MCPServerSpec) error {
+	e.mu.Lock()
+	conn := e.conn
+	e.conn = nil
+	e.spec = spec
+	e.tools = nil
+	e.toolsAt = time.Time{}
+	e.healthy = true
+	e.lastErr = nil
+	e.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return conn.Close()
+}
+
+// specEqual reports whether two server specs describe the same upstream.
+func specEqual(a, b protocol.MCPServerSpec) bool {
+	if a.Name != b.Name || a.Command != b.Command || a.URL != b.URL || a.ReadOnly != b.ReadOnly || a.Exposure != b.Exposure {
+		return false
+	}
+	return slices.Equal(a.Args, b.Args) &&
+		slices.Equal(a.Scopes, b.Scopes) &&
+		maps.Equal(a.Env, b.Env) &&
+		maps.Equal(a.Headers, b.Headers)
 }
 
 func (p *Pool) entry(name string) (*poolEntry, error) {
@@ -250,6 +395,9 @@ func (p *Pool) Acquire(ctx context.Context, name string) (Upstream, error) {
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
+	if entry.retired {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownServer, name)
+	}
 	if entry.conn != nil {
 		return entry.conn, nil
 	}
@@ -429,6 +577,9 @@ func (p *Pool) Close() error {
 // launchLocked launches a connection with exponential backoff. The caller holds
 // entry.mu.
 func (p *Pool) launchLocked(ctx context.Context, entry *poolEntry) (Upstream, error) {
+	if entry.retired {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownServer, entry.name)
+	}
 	if p.launcher == nil {
 		return nil, fmt.Errorf("%w: %s", ErrNoLauncher, entry.name)
 	}

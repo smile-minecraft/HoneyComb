@@ -395,3 +395,213 @@ func TestPoolHealthCheckRespectsContextCancellation(t *testing.T) {
 		t.Fatalf("status error = %q, want an availability or context error", statuses[0].Error)
 	}
 }
+func TestPoolReconcileKeepsUntouchedConnections(t *testing.T) {
+	t.Parallel()
+	alpha := testSpec(t, "alpha", []string{"domain:dev"}, false)
+	beta := testSpec(t, "beta", []string{"domain:dev"}, true)
+	launcher := newMockLauncher(nil)
+	pool := newTestPool(t, launcher.Launch, []protocol.MCPServerSpec{alpha, beta})
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	connAlpha, err := pool.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Acquire alpha: %v", err)
+	}
+	connBeta, err := pool.Acquire(context.Background(), "beta")
+	if err != nil {
+		t.Fatalf("Acquire beta: %v", err)
+	}
+	if got := launcher.launchCount(); got != 2 {
+		t.Fatalf("launches = %d, want 2", got)
+	}
+
+	if err := pool.Reconcile([]protocol.MCPServerSpec{beta, alpha}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	if got := launcher.launchCount(); got != 2 {
+		t.Fatalf("launches after Reconcile = %d, want the existing connections to be kept", got)
+	}
+	for _, upstream := range launcher.upstreams() {
+		if got := upstream.closeCountValue(); got != 0 {
+			t.Fatalf("upstream close count = %d, want 0 for an unchanged spec", got)
+		}
+	}
+	again, err := pool.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Acquire alpha after Reconcile: %v", err)
+	}
+	if again != connAlpha {
+		t.Fatal("alpha was relaunched even though its spec did not change")
+	}
+	again, err = pool.Acquire(context.Background(), "beta")
+	if err != nil {
+		t.Fatalf("Acquire beta after Reconcile: %v", err)
+	}
+	if again != connBeta {
+		t.Fatal("beta was relaunched even though its spec did not change")
+	}
+	if got := pool.Names(); len(got) != 2 || got[0] != "beta" || got[1] != "alpha" {
+		t.Fatalf("Names after Reconcile = %v, want the declaration order of the new specs", got)
+	}
+}
+
+func TestPoolReconcileAddsUpdatesAndRemovesServers(t *testing.T) {
+	t.Parallel()
+	alpha := testSpec(t, "alpha", []string{"domain:dev"}, false)
+	beta := testSpec(t, "beta", []string{"domain:dev"}, false)
+	launcher := newMockLauncher(nil)
+	pool := newTestPool(t, launcher.Launch, []protocol.MCPServerSpec{alpha, beta})
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	connAlpha, err := pool.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Acquire alpha: %v", err)
+	}
+	connBeta, err := pool.Acquire(context.Background(), "beta")
+	if err != nil {
+		t.Fatalf("Acquire beta: %v", err)
+	}
+
+	gamma := testSpec(t, "gamma", []string{"domain:dev"}, true)
+	if err := pool.Reconcile([]protocol.MCPServerSpec{beta, gamma}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	if got := pool.Names(); len(got) != 2 || got[0] != "beta" || got[1] != "gamma" {
+		t.Fatalf("Names after Reconcile = %v, want [beta gamma]", got)
+	}
+	if _, ok := pool.Spec("alpha"); ok {
+		t.Fatal("removed server alpha is still pooled")
+	}
+	if _, err := pool.Acquire(context.Background(), "alpha"); !errors.Is(err, ErrUnknownServer) {
+		t.Fatalf("Acquire of a removed server = %v, want ErrUnknownServer", err)
+	}
+	if got := upstreamFor(t, launcher, alpha.Name).closeCountValue(); got != 1 {
+		t.Fatalf("removed server close count = %d, want 1", got)
+	}
+	if got := upstreamFor(t, launcher, beta.Name).closeCountValue(); got != 0 {
+		t.Fatalf("untouched server close count = %d, want 0", got)
+	}
+	kept, err := pool.Acquire(context.Background(), "beta")
+	if err != nil {
+		t.Fatalf("Acquire beta after Reconcile: %v", err)
+	}
+	if kept != connBeta {
+		t.Fatal("beta was relaunched even though it stayed in the pool")
+	}
+	added, err := pool.Acquire(context.Background(), "gamma")
+	if err != nil {
+		t.Fatalf("Acquire gamma after Reconcile: %v", err)
+	}
+	if added == connAlpha {
+		t.Fatal("gamma reused the connection of a removed server")
+	}
+
+	// A spec change closes the old connection and rebuilds the entry.
+	updated := gamma
+	updated.Command = "mock-upstream-v2"
+	if err := pool.Reconcile([]protocol.MCPServerSpec{beta, updated}); err != nil {
+		t.Fatalf("Reconcile after spec change: %v", err)
+	}
+	if got := upstreamFor(t, launcher, gamma.Name).closeCountValue(); got != 1 {
+		t.Fatalf("replaced server close count = %d, want 1", got)
+	}
+	spec, ok := pool.Spec("gamma")
+	if !ok || spec.Command != "mock-upstream-v2" {
+		t.Fatalf("Spec gamma after Reconcile = %+v (ok=%v), want the new command", spec, ok)
+	}
+	rebuilt, err := pool.Acquire(context.Background(), "gamma")
+	if err != nil {
+		t.Fatalf("Acquire gamma after spec change: %v", err)
+	}
+	if rebuilt == added {
+		t.Fatal("gamma kept the connection of the replaced spec")
+	}
+	if got := upstreamFor(t, launcher, beta.Name).closeCountValue(); got != 0 {
+		t.Fatalf("untouched server close count = %d, want 0 after the spec change", got)
+	}
+}
+
+func TestPoolReconcileFailsClosedOnInvalidBatch(t *testing.T) {
+	t.Parallel()
+	alpha := testSpec(t, "alpha", []string{"domain:dev"}, false)
+	launcher := newMockLauncher(nil)
+	pool := newTestPool(t, launcher.Launch, []protocol.MCPServerSpec{alpha})
+	defer func() {
+		if err := pool.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+
+	conn, err := pool.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Acquire alpha: %v", err)
+	}
+
+	broken := []protocol.MCPServerSpec{
+		alpha,
+		{Name: "missing-transport", Scopes: []string{"domain:dev"}},
+	}
+	if err := pool.Reconcile(broken); err == nil {
+		t.Fatal("Reconcile accepted a spec without command or url")
+	}
+	duplicated := []protocol.MCPServerSpec{alpha, alpha}
+	if err := pool.Reconcile(duplicated); err == nil {
+		t.Fatal("Reconcile accepted a duplicated server name")
+	}
+	badScope := testSpec(t, "alpha", nil, false)
+	badScope.Scopes = []string{"unknown:value"}
+	if err := pool.Reconcile([]protocol.MCPServerSpec{badScope}); err == nil {
+		t.Fatal("Reconcile accepted an unknown scope")
+	}
+
+	if got := pool.Names(); len(got) != 1 || got[0] != "alpha" {
+		t.Fatalf("Names after rejected Reconcile = %v, want [alpha]", got)
+	}
+	if got := launcher.launchCount(); got != 1 {
+		t.Fatalf("launches = %d, want the rejected batch to leave the pool untouched", got)
+	}
+	if got := upstreamFor(t, launcher, alpha.Name).closeCountValue(); got != 0 {
+		t.Fatalf("upstream close count = %d, want 0 after a rejected batch", got)
+	}
+	again, err := pool.Acquire(context.Background(), "alpha")
+	if err != nil {
+		t.Fatalf("Acquire alpha after a rejected batch: %v", err)
+	}
+	if again != conn {
+		t.Fatal("a rejected batch replaced a healthy connection")
+	}
+}
+
+func TestPoolReconcileAfterClose(t *testing.T) {
+	t.Parallel()
+	alpha := testSpec(t, "alpha", []string{"domain:dev"}, false)
+	pool := newTestPool(t, newMockLauncher(nil).Launch, []protocol.MCPServerSpec{alpha})
+	if err := pool.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := pool.Reconcile([]protocol.MCPServerSpec{alpha}); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("Reconcile after Close = %v, want ErrPoolClosed", err)
+	}
+}
+
+// upstreamFor returns the first mock upstream launched for a server name.
+func upstreamFor(t *testing.T, launcher *mockLauncher, name string) *mockUpstream {
+	t.Helper()
+	for _, upstream := range launcher.upstreams() {
+		if upstream.spec.Name == name {
+			return upstream
+		}
+	}
+	t.Fatalf("no upstream was launched for %q", name)
+	return nil
+}
