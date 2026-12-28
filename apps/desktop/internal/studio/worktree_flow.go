@@ -17,8 +17,13 @@ import (
 // worktreeUI is the Own working copy switch of a new conversation and the
 // session.worktree.check answer behind it.
 type worktreeUI struct {
-	// own is whether the first message asks for a working copy. It starts off.
+	// own is whether the first message asks for a working copy. It starts off
+	// and is turned on once the daemon says the open project can keep one.
 	own bool
+	// userOverridden is whether the person switched the switch of the open
+	// project themselves: a choice made by hand is never turned back on for
+	// them. It goes back to false when another project opens.
+	userOverridden bool
 	// gen tells which check answer is the current one; answers of an older
 	// request or another project are dropped.
 	gen uint64
@@ -137,7 +142,7 @@ func (m *Model) worktreeCanCreate() bool {
 func (m *Model) worktreeUnavailableReason() string {
 	switch {
 	case m.worktree.checking:
-		return "Checking whether this project can keep a working copy..."
+		return m.t("Checking whether this project can keep a working copy...")
 	case !m.worktree.checkReady:
 		return ""
 	case m.worktree.checkProject != m.shell.Rail().ActiveProjectID():
@@ -146,7 +151,7 @@ func (m *Model) worktreeUnavailableReason() string {
 		if m.worktree.reason != "" {
 			return m.worktree.reason
 		}
-		return "This project cannot keep a working copy."
+		return m.t("This project cannot keep a working copy.")
 	}
 	return ""
 }
@@ -176,7 +181,9 @@ func (m *Model) requestWorktreeCheck() {
 	}
 	project := m.shell.Rail().ActiveProjectID()
 	if project != m.worktree.checkProject {
+		// Both the switch and the choice behind it belong to one project.
 		m.worktree.own = false
+		m.worktree.userOverridden = false
 	}
 	m.worktree.checkProject = project
 	m.worktree.checking = project != ""
@@ -187,14 +194,14 @@ func (m *Model) requestWorktreeCheck() {
 	gen := m.worktree.gen
 	if project == "" {
 		m.worktree.checkReady = true
-		m.worktree.reason = "Add a project first, then start a session in it."
+		m.worktree.reason = m.t("Add a project first, then start a session in it.")
 		return
 	}
 	link := m.live.link
 	if link == nil {
 		m.worktree.checking = false
 		m.worktree.checkReady = true
-		m.worktree.reason = "Connect to the background service to give a session its own working copy."
+		m.worktree.reason = m.t("Connect to the background service to give a session its own working copy.")
 		return
 	}
 	m.async(func() func() {
@@ -210,18 +217,24 @@ func (m *Model) requestWorktreeCheck() {
 			switch {
 			case err != nil:
 				m.worktree.canCreate = false
-				m.worktree.reason = "Could not check for a working copy: " + reason(err)
+				m.worktree.reason = m.t("Could not check for a working copy: ") + reason(err)
 			case report.Project == nil:
 				m.worktree.canCreate = false
-				m.worktree.reason = "The background service did not say whether this project can keep a working copy."
+				m.worktree.reason = m.t("The background service did not say whether this project can keep a working copy.")
 			default:
 				m.worktree.canCreate = report.Project.CanCreate
 				m.worktree.reason = report.Project.Reason
 			}
-			if !m.worktree.canCreate && m.worktree.own {
+			switch {
+			case !m.worktree.canCreate && m.worktree.own:
 				// The project lost the ability while the switch was on: the
 				// switch cannot stay on for a copy that would fail.
 				m.worktree.own = false
+			case m.worktree.canCreate && !m.worktree.userOverridden:
+				// A project that can keep a working copy starts with the switch
+				// on, so a session is kept out of the project's own folder
+				// unless the person turns the switch off.
+				m.worktree.own = true
 			}
 			m.refresh()
 		}
@@ -269,7 +282,7 @@ func (m *Model) newConversationWorktreeToggle() {
 		}
 		enabled := m.worktreeCanCreate()
 		own := m.worktree.own && enabled
-		row := asSwitch(asButton(ui.Row()), func() bool { return own }).Label("Own working copy").
+		row := asSwitch(asButton(ui.Row()), func() bool { return own }).Label(m.t("Own working copy")).
 			Disabled(!enabled).DimDisabled(false).
 			Style(
 				s.Height(22), s.NoShrink(true), s.Gap(6), s.Align(s.Center), s.Padding(0, 2),
@@ -279,6 +292,8 @@ func (m *Model) newConversationWorktreeToggle() {
 				return
 			}
 			m.worktree.own = !m.worktree.own
+			// From here on this project's switch is the person's to set.
+			m.worktree.userOverridden = true
 			m.refresh()
 		})
 		row.Children(func() {
@@ -298,7 +313,7 @@ func (m *Model) newConversationWorktreeToggle() {
 			if !enabled {
 				color = "textMuted"
 			}
-			ui.Text("Own working copy").Style(m.uiText(12), s.SingleLine(true), s.TextColor(m.tok(color)))
+			ui.Text(m.t("Own working copy")).Style(m.uiText(12), s.SingleLine(true), s.TextColor(m.tok(color)))
 		})
 	})
 }

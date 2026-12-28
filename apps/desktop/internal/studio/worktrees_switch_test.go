@@ -135,9 +135,10 @@ func TestReloadReadsTheFileOpenInTheViewer(t *testing.T) {
 	}
 }
 
-// TestSwitchingProjectForgetsTheOwnCopySwitch turns the switch on in one
-// project, switches to another project and starts a session there: the new
-// session must not inherit the first project's choice.
+// TestSwitchingProjectForgetsTheOwnCopySwitch turns the switch off in one
+// project, switches to another project and starts a session there: the choice
+// made in the first project must not follow the person, whose new project
+// starts the way it gives itself, with a working copy of its own.
 func TestSwitchingProjectForgetsTheOwnCopySwitch(t *testing.T) {
 	root := worktreeDir(t, "project", "root.txt")
 	other := worktreeDir(t, "other", "other.txt")
@@ -149,21 +150,22 @@ func TestSwitchingProjectForgetsTheOwnCopySwitch(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate() && tt.HasText("Own working copy")
 	}, "the switch ready")
+	ownCopyIsOn(t, model)
 	click(t, tt, "Own working copy")
-	if !model.worktreeOwnForCreate() {
-		t.Fatal("the switch did not turn on")
+	if model.worktreeOwnForCreate() {
+		t.Fatal("the switch stayed on after it was clicked off")
 	}
 	switchWorktreeProject(t, model, otherProject.ID)
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.Root() == other
 	}, "the other project's folder")
-	if model.worktreeOwnForCreate() {
-		t.Fatal("the other project kept the first project's own copy switch")
-	}
 	click(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate() && model.worktree.checkProject == otherProject.ID
 	}, "the other project's check")
+	if !model.worktreeOwnForCreate() {
+		t.Fatal("the other project's switch is off, want the copy it gives by itself")
+	}
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatalf("Focus: %v", err)
 	}
@@ -173,8 +175,8 @@ func TestSwitchingProjectForgetsTheOwnCopySwitch(t *testing.T) {
 		return len(fake.recorded(daemonlink.MethodSessionCreate)) == 1
 	}, "session.create")
 	create := fake.recorded(daemonlink.MethodSessionCreate)[0]
-	if worktree, _ := create.params["worktree"].(bool); worktree {
-		t.Fatalf("session.create params = %v, want no working copy", create.params)
+	if worktree, _ := create.params["worktree"].(bool); !worktree {
+		t.Fatalf("session.create params = %v, want a working copy of its own", create.params)
 	}
 	if got, _ := create.params["projectId"].(string); got != otherProject.ID {
 		t.Fatalf("session.create projectId = %q, want %q", got, otherProject.ID)

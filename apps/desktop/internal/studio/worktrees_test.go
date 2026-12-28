@@ -59,9 +59,52 @@ func TestNewConversationOwnWorkingCopyShowsTheDaemonReason(t *testing.T) {
 	}
 }
 
-// TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy turns the switch
-// on and checks session.create carries worktree: true and the window moves to
-// the returned copy with its branch in the title bar.
+// TestTurningTheOwnCopySwitchOffKeepsTheSessionInTheProject turns the switch
+// off by hand in a project that can keep a working copy: the session starts in
+// the project's own folder and the next conversation of that project leaves
+// the switch the way the person left it.
+func TestTurningTheOwnCopySwitchOffKeepsTheSessionInTheProject(t *testing.T) {
+	root := worktreeDir(t, "project", "README.md")
+	fake := newWTFake(t, root)
+	fake.canCreate = true
+	model, tt := fake.openWindow(t)
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.worktreeCanCreate() && tt.HasText("Own working copy")
+	}, "the switch ready")
+	ownCopyIsOn(t, model)
+	click(t, tt, "Own working copy")
+	if model.worktreeOwnForCreate() {
+		t.Fatal("the switch stayed on after it was clicked off")
+	}
+	model.createSessionWith("Make the page faster", nil)
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(fake.recorded(daemonlink.MethodSessionCreate)) == 1
+	}, "session.create")
+	create := fake.recorded(daemonlink.MethodSessionCreate)[0]
+	if worktree, _ := create.params["worktree"].(bool); worktree {
+		t.Fatalf("session.create params = %v, want no working copy", create.params)
+	}
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, ok := model.selectedSession()
+		return ok
+	}, "the conversation the message opened")
+	if got := model.Root(); got != root {
+		t.Fatalf("Root() = %q, want the folder of the project %q", got, root)
+	}
+	press(t, tt, "New session")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return model.worktreeCanCreate()
+	}, "the switch ready again")
+	if model.worktreeOwnForCreate() {
+		t.Fatal("the switch turned itself back on after the person turned it off")
+	}
+}
+
+// TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy checks a project
+// that can keep a working copy starts with the switch on: session.create
+// carries worktree: true without anyone clicking, and the window moves to the
+// returned copy with its branch in the title bar.
 func TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy(t *testing.T) {
 	root := worktreeDir(t, "project", "README.md")
 	copyPath := worktreeDir(t, "project-copy", "copy.txt")
@@ -73,10 +116,7 @@ func TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate() && tt.HasText("Own working copy")
 	}, "the switch ready")
-	click(t, tt, "Own working copy")
-	if !model.worktreeOwnForCreate() {
-		t.Fatal("the switch did not turn on")
-	}
+	ownCopyIsOn(t, model)
 	if err := tt.Focus("Message composer"); err != nil {
 		t.Fatalf("Focus: %v", err)
 	}
@@ -98,7 +138,8 @@ func TestNewConversationOwnWorkingCopyCreatesTheSessionInACopy(t *testing.T) {
 }
 
 // TestAPickedAccountAndAnOwnCopyGoTogether starts a conversation with both an
-// account and a working copy picked: neither choice may cost the other.
+// account picked and the working copy the switch gives by itself: neither
+// choice may cost the other.
 func TestAPickedAccountAndAnOwnCopyGoTogether(t *testing.T) {
 	root := worktreeDir(t, "project", "README.md")
 	fake := newWTFake(t, root)
@@ -108,7 +149,7 @@ func TestAPickedAccountAndAnOwnCopyGoTogether(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate() && tt.HasText("Own working copy")
 	}, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.chooseAccount(model.nextAgent().ID, "acc-1")
 	model.createSessionWith("Make the page faster", nil)
 	waitUntil(t, tt, 5*time.Second, func() bool {
@@ -137,7 +178,7 @@ func TestALargeCopyIsWaitedFor(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate() && tt.HasText("Own working copy")
 	}, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.createSessionWith("Make the page faster", nil)
 	if got := model.status.Peek(); !strings.Contains(got, "Making the working copy") {
 		t.Fatalf("status = %q, want it to say the copy is being made", got)
@@ -157,7 +198,7 @@ func TestWritingOnWhileTheCopyIsMadeOpensNoSecondConversation(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.sendMessage("Make the page faster")
 	model.sendMessage("And smaller")
 	if got := model.composerDraft.Peek(); got != "And smaller" {
@@ -190,7 +231,7 @@ func TestAnImageWrittenOnWhileTheCopyIsMadeStaysWithItsWords(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	image := testImage(t, maxComposerImageSide+400, 900)
 	model.sendMessage("Make the page faster")
 	model.sendMessageImages("Like this", [][]byte{image})
@@ -218,7 +259,7 @@ func TestANewSessionIsNotTheOneWhoseCopyIsMade(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.sendMessage("First conversation")
 	press(t, tt, "New session")
 	model.composerDraft.Set("Second conversation")
@@ -248,7 +289,7 @@ func TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre(t *testing.T) {
 	model, tt := fake.openWindow(t)
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.sendMessage("Make the page faster")
 	selectWorktreeSession(t, model, "sess-a")
 	waitUntil(t, tt, 5*time.Second, func() bool {
@@ -259,16 +300,22 @@ func TestACopyThatIsReadyLaterLeavesThePersonWhereTheyAre(t *testing.T) {
 	}
 }
 
-// openOwnCopyConversation opens a new conversation with the Own working copy
-// switch on.
+// ownCopyIsOn checks the switch is on without anyone clicking it: a project
+// that can keep a working copy asks for one from the start.
+func ownCopyIsOn(t *testing.T, model *Model) {
+	t.Helper()
+	if !model.worktreeOwnForCreate() {
+		t.Fatal("the own working copy switch is off for a project that can keep a copy")
+	}
+}
+
+// openOwnCopyConversation opens a new conversation of a project that can keep a
+// working copy, with the switch already on.
 func openOwnCopyConversation(t *testing.T, model *Model, tt *ui.Tester) {
 	t.Helper()
 	press(t, tt, "New session")
 	waitUntil(t, tt, 5*time.Second, func() bool { return model.worktreeCanCreate() }, "the switch ready")
-	click(t, tt, "Own working copy")
-	if !model.worktreeOwnForCreate() {
-		t.Fatal("the switch did not turn on")
-	}
+	ownCopyIsOn(t, model)
 }
 
 // TestAFailedConversationStaysOutOfTheNextOne fails the first of two
@@ -340,7 +387,7 @@ func TestCreateFailureKeepsTheMessageImagesAndOptions(t *testing.T) {
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		return model.worktreeCanCreate()
 	}, "the switch ready")
-	click(t, tt, "Own working copy")
+	ownCopyIsOn(t, model)
 	model.agentPicks("codex", "")["effort"] = "high"
 	model.composerDraft.Set("")
 	image := testImage(t, 2, 2)
