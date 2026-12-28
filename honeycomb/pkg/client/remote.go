@@ -69,7 +69,7 @@ func NewRemoteClient(cfg RemoteConfig) (*RemoteClient, error) {
 
 	client := &RemoteClient{
 		httpClient: httpClient,
-		ws:         wsSource{httpClient: httpClient, url: wsBase, header: header},
+		ws:         wsSource{httpClient: httpClient, url: wsBase, header: header, token: cfg.Token},
 		endpoint:   base,
 		policy:     cfg.Reconnect,
 		wake:       make(chan struct{}, 1),

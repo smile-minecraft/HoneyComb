@@ -97,9 +97,9 @@ func main() {
 
 // run parses the flags and either renders one frame to a PNG file or opens
 // the app and blocks until it quits. The device credential is kept in the
-// platform secure store.
+// platform secure store, which in a browser is the storage of the page.
 func run(args []string, secret string, stdout, stderr io.Writer) int {
-	return runWithSecrets(args, secret, stdout, stderr, mygoSecretStore{})
+	return runWithSecrets(args, secret, stdout, stderr, defaultSecretStore())
 }
 
 // runWithSecrets is run over an injected secret store. Tests pass a fake one so
@@ -487,7 +487,9 @@ func (c *companion) saveSettings(endpoint, deviceName string) {
 // the broker refuses it; the address and device name stay for pairing again.
 func (c *companion) restoreStored() {
 	settings, ok := c.loadSettings()
-	endpoint := ""
+	// A browser companion was served by the daemon it talks to, so the pairing
+	// sheet offers that origin instead of an empty address.
+	endpoint := defaultEndpoint()
 	deviceName := c.opts.deviceName
 	if ok {
 		endpoint = settings.Endpoint

@@ -60,6 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	socketPath := fs.String("socket", socketDefault(), "unix socket to serve (default $HONEYCOMB_SOCKET or <data-dir>/honeycombd.sock)")
 	dbPath := fs.String("db", "", "HiveWork database file (default <data-dir>/honeycomb.db)")
 	addr := fs.String("addr", "", "optional authenticated loopback TCP listener, for example 127.0.0.1:7727")
+	webDir := fs.String("web-dir", "", "companion web bundle served on the authenticated listener (default <data-dir>/web when it holds an index.html)")
 	agent := fs.String("agent", AgentAuto, "coding agent of a session that names none: an agent id, auto for the first installed one, or none")
 	credentialKey := fs.String("credential-key", credentialKeyKeychain, "where the key of the stored credentials lives: keychain, or file for a host without one")
 	managed := fs.Bool("managed", false, "the desktop shell that starts this daemon also ends it")
@@ -96,6 +97,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		SocketPath: *socketPath,
 		DBPath:     *dbPath,
 		Address:    *addr,
+		WebDir:     *webDir,
 		Version:    version,
 		Log:        stderr,
 

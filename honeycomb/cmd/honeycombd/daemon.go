@@ -61,6 +61,11 @@ type Config struct {
 	Address string
 	// DBPath is the HiveWork database file. Empty selects DataDir/honeycomb.db.
 	DBPath string
+	// WebDir is the directory of the companion web bundle the authenticated
+	// listener serves on its own origin, so a phone opens one address and
+	// reaches both the page and the API. Empty selects DataDir/web when it
+	// holds an index.html, which is where a built bundle is dropped.
+	WebDir string
 	// Version is the build version system.health reports.
 	Version string
 	// Now reports the current time. Nil selects time.Now.
@@ -119,6 +124,19 @@ func (c Config) normalized() (Config, error) {
 			return Config{}, fmt.Errorf("honeycombd: resolve database path: %w", err)
 		}
 		c.DBPath = dbPath
+	}
+	if strings.TrimSpace(c.WebDir) == "" {
+		// A bundle dropped into the data directory is served without a flag,
+		// and a data directory without one serves no page at all.
+		if candidate := filepath.Join(dataDir, webDirName); webBundlePresent(candidate) {
+			c.WebDir = candidate
+		}
+	} else {
+		webDir, err := filepath.Abs(c.WebDir)
+		if err != nil {
+			return Config{}, fmt.Errorf("honeycombd: resolve web directory: %w", err)
+		}
+		c.WebDir = webDir
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -485,6 +503,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		Pairing:     d.pairing,
 		ReadModels:  d.readModels,
 		RequireAuth: true,
+		// The companion web bundle is served beside the API on this listener:
+		// it is the origin a phone opens, so the page, the RPC route and the
+		// event stream share one origin and need no CORS.
+		WebDir: d.cfg.WebDir,
 		// No PTY: a terminal is a shell of the person at the computer, and its
 		// stream takes input, so it stays on the local socket.
 		//

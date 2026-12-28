@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +19,20 @@ import (
 // remoteStopTimeout bounds how long letting go of one remote listener may take
 // before the daemon stops waiting for it.
 const remoteStopTimeout = 5 * time.Second
+
+// webDirName is the directory inside the data directory a companion web bundle
+// is dropped into, which is where the daemon finds one without a flag.
+const webDirName = "web"
+
+// webBundleIndex is the file that makes a directory a web bundle: without it
+// there is no page for a phone to open, so the directory is not served.
+const webBundleIndex = "index.html"
+
+// webBundlePresent reports whether dir holds the index.html of a web bundle.
+func webBundlePresent(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, webBundleIndex))
+	return err == nil && !info.IsDir()
+}
 
 // validateRemoteGatewayAddr holds the listener of paired devices to a loopback
 // TCP address. The gateway refuses a wildcard or any other address reachable

@@ -109,7 +109,7 @@ func NewLocalClient(cfg LocalConfig) (*LocalClient, error) {
 
 	client := &LocalClient{
 		httpClient: httpClient,
-		ws:         wsSource{httpClient: httpClient, url: wsBase, header: header},
+		ws:         wsSource{httpClient: httpClient, url: wsBase, header: header, token: cfg.Token},
 		endpoint:   endpoint,
 		policy:     cfg.Reconnect,
 		wake:       make(chan struct{}, 1),
