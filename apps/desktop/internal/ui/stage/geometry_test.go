@@ -3,6 +3,7 @@ package stage
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTextWidthScalesWithFontSizeAndDensity(t *testing.T) {
@@ -123,5 +124,30 @@ func TestClampRangeBoundsItsValue(t *testing.T) {
 		if got := clampRange(test.value, test.low, test.high); got != test.want {
 			t.Fatalf("clampRange(%v, %v, %v) = %v, want %v", test.value, test.low, test.high, got, test.want)
 		}
+	}
+}
+
+// TestFormatClockShowsATimestampInTheLocalZone proves a timestamp the daemon
+// wrote in UTC is shown at the hour the person reading it has on their own
+// clock, whatever zone that is.
+func TestFormatClockShowsATimestampInTheLocalZone(t *testing.T) {
+	saved := time.Local
+	t.Cleanup(func() { time.Local = saved })
+	time.Local = time.FixedZone("Test+08", 8*60*60)
+
+	utc := time.Date(2026, 3, 14, 1, 5, 0, 0, time.UTC)
+	if got, want := FormatClock(utc), "09:05"; got != want {
+		t.Fatalf("FormatClock(%s) = %q, want %q: the timestamp is not read in the local zone", utc, got, want)
+	}
+	if got, want := FormatClock(utc.In(time.Local)), "09:05"; got != want {
+		t.Fatalf("FormatClock(%s) = %q, want %q: a timestamp already in the local zone must keep its hour", utc.In(time.Local), got, want)
+	}
+
+	time.Local = time.FixedZone("Test-05", -5*60*60)
+	if got, want := FormatClock(utc), "20:05"; got != want {
+		t.Fatalf("FormatClock(%s) in a zone behind UTC = %q, want %q", utc, got, want)
+	}
+	if got := FormatClock(time.Time{}); got != "" {
+		t.Fatalf("FormatClock(a zero timestamp) = %q, want no clock at all", got)
 	}
 }

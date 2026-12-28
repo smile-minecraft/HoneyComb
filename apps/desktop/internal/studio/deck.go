@@ -3,9 +3,13 @@ package studio
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -596,6 +600,7 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 		}
 	})
 	insetRing(el)
+	m.fileRowMenu(el, row)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 		if p.Pressed() {
@@ -640,6 +645,134 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 			ui.Text(row.Badge).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(16), s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.TextColor(m.tok(string(row.Token))))
 		}
 	})
+}
+
+// fileRowMenu gives one row of the Files tree its context menu: the path the
+// row shows, the path it stands for on disk, and the file manager showing
+// that path.
+func (m *Model) fileRowMenu(el ui.Element, row deck.FileRow) {
+	path := row.Path
+	abs := m.deckAbsPath(path)
+	el.ContextMenu(func(menu *ui.Menu) {
+		menu.Item(m.t("Copy path")).OnClick(func() { m.copyDeckPath(path) })
+		full := menu.Item(m.t("Copy full path")).Disabled(abs == "")
+		if abs != "" {
+			full.OnClick(func() { m.copyDeckPath(abs) })
+		}
+		menu.Separator()
+		reveal := menu.Item(m.t(revealFileName(runtime.GOOS))).Disabled(abs == "")
+		if abs != "" {
+			reveal.OnClick(func() { m.revealDeckPath(abs) })
+		}
+	})
+}
+
+// copyDeckPath puts a path on the clipboard and says in the status line what
+// came of it, so a copy that fails is never quiet.
+func (m *Model) copyDeckPath(path string) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		m.status.Set(m.t("There is no path to copy."))
+		return
+	}
+	if m.ctx == nil {
+		m.status.Set(m.t("Could not copy the path: this window has no clipboard."))
+		return
+	}
+	m.status.Set("")
+	m.ctx.WriteClipboardThen(path, func(err error) {
+		if err != nil {
+			m.status.Set(m.tf("Could not copy the path: %s", err.Error()))
+			return
+		}
+		m.status.Set(m.tf("Copied %s to the clipboard.", path))
+	})
+}
+
+// deckAbsPath is the path a row of the Files tree stands for on disk, inside
+// the folder of the open workspace: empty while the window has no folder of
+// its own, so a row of the demo tree has nothing to show on this computer.
+func (m *Model) deckAbsPath(path string) string {
+	if m.ws == nil || m.ws.root == "" || strings.TrimSpace(path) == "" {
+		return ""
+	}
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(m.ws.root, filepath.FromSlash(path))
+}
+
+// revealDeckPath shows a path in the system's file manager, off the thread
+// that draws the window: a file manager slow to start never stalls a frame,
+// and one that fails says so in the status line.
+func (m *Model) revealDeckPath(absPath string) {
+	m.status.Set("")
+	m.async(func() func() {
+		err := deckRevealPath(absPath)
+		return func() {
+			if err != nil {
+				m.status.Set(m.tf("Could not show %s in the file manager: %s", absPath, err.Error()))
+			}
+		}
+	})
+}
+
+// deckRevealPath shows a path in the system's file manager. Tests replace it
+// to see the path a menu item would show, without opening a window on the
+// desk of whoever runs them.
+var deckRevealPath = func(absPath string) error {
+	_, err := revealInFileManager(absPath)
+	return err
+}
+
+// revealTimeout bounds the ask made of the file manager: it answers as the
+// file manager takes the path, so a long wait would prove nothing.
+const revealTimeout = 10 * time.Second
+
+// revealInFileManager asks the file manager of the system to show absPath and
+// names the program it asked.
+func revealInFileManager(absPath string) (string, error) {
+	program, args, err := revealCommand(runtime.GOOS, absPath)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), revealTimeout)
+	defer cancel()
+	return program, exec.CommandContext(ctx, program, args...).Run()
+}
+
+// revealCommand is the program and the arguments that show absPath in the
+// file manager of goos: Finder selects the path on macOS, Explorer on
+// Windows, and the folder around the path opens elsewhere.
+func revealCommand(goos, absPath string) (string, []string, error) {
+	if strings.TrimSpace(absPath) == "" {
+		return "", nil, fmt.Errorf("studio: no path to show in the file manager")
+	}
+	switch goos {
+	case "darwin":
+		return "open", []string{"-R", absPath}, nil
+	case "windows":
+		return "explorer", []string{"/select," + absPath}, nil
+	default:
+		dir := absPath
+		if info, err := os.Stat(absPath); err != nil || !info.IsDir() {
+			dir = filepath.Dir(absPath)
+		}
+		return "xdg-open", []string{dir}, nil
+	}
+}
+
+// revealFileName is the menu item that shows a path in the file manager of
+// goos, named as that system names it.
+func revealFileName(goos string) string {
+	switch goos {
+	case "darwin":
+		return "Reveal in Finder"
+	case "windows":
+		return "Show in Explorer"
+	default:
+		return "Show in Folder"
+	}
 }
 
 // editorPane draws the code editor or the diff viewer of the editor tab.
