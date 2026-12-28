@@ -201,6 +201,19 @@ func TestTabletRailNamesEveryDestination(t *testing.T) {
 		math.Abs(float64(badge.Y+badge.H-(slot.Y+slot.H+3))) > 0.5 {
 		t.Errorf("unread counter %v does not sit in the corner of %v", badge, slot)
 	}
+	if math.Abs(float64(badge.H-18)) > 0.5 {
+		t.Errorf("unread counter height = %g, want 18", badge.H)
+	}
+	// A single-digit counter must form a true 1:1 circle rather than a flat oval.
+	oneDigit := testBadge()
+	oneDigit.TotalUnread = 5
+	v.apply(app.KindBadgeUpdated, oneDigit)
+	v.tt.Frame()
+	if single, ok := v.tt.Find("5"); !ok {
+		t.Fatalf("no single-digit unread counter on the rail")
+	} else if math.Abs(float64(single.W-18)) > 0.5 || math.Abs(float64(single.H-18)) > 0.5 {
+		t.Errorf("single-digit unread counter %v is not a true 18x18 circle", single)
+	}
 	project, ok := v.tt.AccessByRole(ui.RoleTab, railProjectLabel)
 	if !ok {
 		t.Fatal("no project badge on the rail")

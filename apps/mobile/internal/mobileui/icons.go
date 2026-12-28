@@ -117,3 +117,40 @@ func usageIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	polyline(p, r, color, false, [2]float32{12, 19}, [2]float32{12, 8})
 	polyline(p, r, color, false, [2]float32{18, 19}, [2]float32{18, 4})
 }
+
+// reloadStroke is the line width of the reload glyph, thinner than the tab
+// icons so it reads at the 11 px measure of a reset pill.
+const reloadStroke = 1.3
+
+// reloadIcon is the reset countdown glyph of a quota bar: a 270 degree arc with
+// an arrowhead at its tip. It is a vector path like every other glyph of the
+// companion, never a text symbol.
+func reloadIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	radius := min(r.W, r.H) * 0.34
+	if radius <= 0 {
+		return
+	}
+	const steps = 20
+	arc := new(ui.Path)
+	for i := 0; i <= steps; i++ {
+		angle := 270 * float64(i) / steps * math.Pi / 180
+		x := cx + radius*float32(math.Cos(angle))
+		y := cy + radius*float32(math.Sin(angle))
+		if i == 0 {
+			arc.MoveTo(x, y)
+		} else {
+			arc.LineTo(x, y)
+		}
+	}
+	p.StrokePath(arc, reloadStroke, color)
+	// The arrowhead closes the sweep at the top of the ring, pointing into the
+	// quarter the arc leaves open.
+	tipX, tipY := cx, cy-radius
+	barb := radius * 0.55
+	head := new(ui.Path)
+	head.MoveTo(tipX-barb, tipY-barb)
+	head.LineTo(tipX, tipY)
+	head.LineTo(tipX-barb, tipY+barb)
+	p.StrokePath(head, reloadStroke, color)
+}

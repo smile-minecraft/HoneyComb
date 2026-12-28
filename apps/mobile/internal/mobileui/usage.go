@@ -3,6 +3,7 @@ package mobileui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -27,6 +28,55 @@ const (
 	UsageNoQuotaCapacity   = "Quota limit not reported yet."
 	UsageOverLimitLabel    = "Limit reached"
 )
+
+// Measures of the usage bars: the solid, wide bars of the desktop Studio on a
+// phone and a tablet, and the compact handle of the desktop sidebar at the foot
+// of the tablet sidebar.
+const (
+	usageBarHeightPhone  = 34
+	usageBarRadiusPhone  = 7
+	usageBarHeightTablet = 44
+	usageBarRadiusTablet = 8
+	compactBarHeight     = 10
+	compactBarRadius     = 5
+)
+
+// Measures shared by the hatching, the marks and the reset pill of a bar.
+const (
+	usageBarHatchStep   = 9
+	usageBarHatchStroke = 1.15
+	usageBarMarkGuard   = 4
+	usageBarMarkCore    = 2
+	usageBarPillInset   = 7
+	usageBarPillRadius  = 5
+	usageBarPillPhone   = 20
+	usageBarPillTablet  = 24
+	usageBarPillIcon    = 11
+	usageBarPillSpace   = 13
+	usageCardLabelWidth = 196
+	usageBarBasis       = 180
+)
+
+// usageMark is one vertical threshold line inside a usage bar: where it sits
+// and the semantic colour that gives it meaning.
+type usageMark struct {
+	percent float64
+	token   app.Token
+	opacity float32
+}
+
+// alpha is the opacity of the core line of the mark; an unset mark draws solid.
+func (u usageMark) alpha() float32 {
+	if u.opacity <= 0 {
+		return 1
+	}
+	return u.opacity
+}
+
+// x is where the mark crosses a bar of the given bounds.
+func (u usageMark) x(r ui.Rect) float32 {
+	return r.X + r.W*float32(u.percent)/100
+}
 
 // usageView shows the context meter, provider quota meters and kill switch in a
 // clean de-containerized edge-to-edge layout aligned with desktop Studio.
@@ -101,15 +151,44 @@ func (m *Model) contextMeter(meter app.ContextMeter) {
 			ui.Text(UsageNoContextCapacity).Style(s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
 			return
 		}
+		tokens := fmt.Sprintf("%s of %s tokens", compactTokens(meter.UsedTokens), compactTokens(meter.MaxTokens))
+		if m.isTablet() {
+			// The tablet wears the desktop Studio meter card: the readout on the
+			// left, the wide bar beside it.
+			ui.Row().Style(m.usageCardStyle()...).Children(func() {
+				ui.Column().Style(s.Width(usageCardLabelWidth), s.NoShrink(true), s.Gap(4)).Children(func() {
+					ui.Text(tokens).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+					ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(m.tok(meter.Text)))
+					if status := contextStatus(meter); status != "" {
+						ui.Text(status).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+					}
+				})
+				m.usageBarBeside("Context bar", meter.Percent, meter.Fill, meter.Track, "", false, contextMarks(meter)...)
+			})
+			return
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(fmt.Sprintf("%s of %s tokens", compactTokens(meter.UsedTokens), compactTokens(meter.MaxTokens))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+			ui.Text(tokens).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
 			ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(meter.Text)))
 		})
-		m.track(meter.Percent, meter.Fill, meter.Track, meter.PruneThresholdPercent, meter.CompactThresholdPercent)
+		m.usageBar("Context bar", meter.Percent, meter.Fill, meter.Track, "", false, contextMarks(meter)...)
 		if status := contextStatus(meter); status != "" {
 			ui.Text(status).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 		}
 	})
+}
+
+// contextMarks are the prune and compact thresholds of a context meter, marked
+// in the review and danger colours of the desktop Studio.
+func contextMarks(meter app.ContextMeter) []usageMark {
+	var marks []usageMark
+	if meter.PruneThresholdPercent > 0 && meter.PruneThresholdPercent < 100 {
+		marks = append(marks, usageMark{percent: meter.PruneThresholdPercent, token: app.TokenStatusReview})
+	}
+	if meter.CompactThresholdPercent > 0 && meter.CompactThresholdPercent < 100 {
+		marks = append(marks, usageMark{percent: meter.CompactThresholdPercent, token: app.TokenSignalRed})
+	}
+	return marks
 }
 
 // contextStatus describes the prune and compact thresholds, skipping the ones
@@ -141,6 +220,32 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
 		sized := meter.Limit > 0
+		badge, resetsNow := m.compactResetBadge(meter.ResetAt)
+		label := quotaBarLabel(meter)
+		if m.isTablet() {
+			// The desktop Studio quota card: the window readout on the left and
+			// the wide bar with its reset pill beside it.
+			ui.Row().Style(m.usageCardStyle()...).Children(func() {
+				ui.Column().Style(s.Width(usageCardLabelWidth), s.NoShrink(true), s.Gap(4)).Children(func() {
+					ui.Text(meter.Label).Style(s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Medium))
+					ui.Text(meter.Provider+" / "+string(meter.Window)).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+					if !sized {
+						ui.Text(UsageNoQuotaCapacity).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+						return
+					}
+					ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(m.tok(quotaInk(meter))))
+					ui.Text(quotaDetail(meter)).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+					if meter.Percent >= 100 {
+						ui.Text(UsageOverLimitLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
+					}
+				})
+				if !sized {
+					return
+				}
+				m.usageBarBeside(label, meter.Percent, quotaFill(meter), meter.Track, badge, !resetsNow, quotaMarks(meter)...)
+			})
+			return
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(meter.Label).Style(s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Medium))
@@ -154,23 +259,48 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 			ui.Text(UsageNoQuotaCapacity).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 			return
 		}
-		fill := meter.Fill
-		if meter.OverPace || meter.Percent >= 100 {
-			fill = quotaInk(meter)
-		}
-		m.track(meter.Percent, fill, meter.Track, meter.PaceMarkerPercent)
-		detail := fmt.Sprintf("%s of %s", trimFloat(meter.Used), trimFloat(meter.Limit))
-		if meter.OverPace {
-			detail += ", ahead of pace"
-		}
-		if meter.ResetAt != nil {
-			detail += ", resets " + meter.ResetAt.UTC().Format("Jan 2 15:04 UTC")
-		}
-		ui.Text(detail).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		m.usageBar(label, meter.Percent, quotaFill(meter), meter.Track, badge, !resetsNow, quotaMarks(meter)...)
+		ui.Text(quotaDetail(meter)).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 		if meter.Percent >= 100 {
 			ui.Text(UsageOverLimitLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
 		}
 	})
+}
+
+// quotaBarLabel names the bar of one quota bucket for assistive technology.
+func quotaBarLabel(meter app.QuotaMeter) string {
+	return "Quota bar " + meter.Provider + " " + meter.Label
+}
+
+// quotaFill is the fill token of a quota bar: the danger and review inks take
+// over past the limit and ahead of the pace marker.
+func quotaFill(meter app.QuotaMeter) app.Token {
+	if meter.OverPace || meter.Percent >= 100 {
+		return quotaInk(meter)
+	}
+	return meter.Fill
+}
+
+// quotaMarks is the pace marker of a quota bar, drawn in the primary ink so it
+// stays legible over every fill colour.
+func quotaMarks(meter app.QuotaMeter) []usageMark {
+	if meter.PaceMarkerPercent <= 0 || meter.PaceMarkerPercent >= 100 {
+		return nil
+	}
+	return []usageMark{{percent: meter.PaceMarkerPercent, token: app.TokenTextPrimary, opacity: 0.92}}
+}
+
+// quotaDetail is the quiet line under a quota bar: the raw amounts, the pace
+// warning and the reset time the broker reported.
+func quotaDetail(meter app.QuotaMeter) string {
+	detail := fmt.Sprintf("%s of %s", trimFloat(meter.Used), trimFloat(meter.Limit))
+	if meter.OverPace {
+		detail += ", ahead of pace"
+	}
+	if meter.ResetAt != nil {
+		detail += ", resets " + meter.ResetAt.UTC().Format("Jan 2 15:04 UTC")
+	}
+	return detail
 }
 
 // quotaInk picks the percent ink of a bucket: the danger color past the limit,
@@ -208,6 +338,240 @@ func (m *Model) track(percent float64, fill, track app.Token, marks ...float64) 
 		m.pal.Get()
 		bar.Repaint()
 	})
+}
+
+// isTablet reports whether the window is wide enough for the desktop aligned
+// tablet workspace, so a usage bar picks its tablet measure.
+func (m *Model) isTablet() bool { return isTabletWidth() }
+
+// usageCardStyle is the desktop Studio meter card: a padded surface inside a
+// hairline frame, so the tablet Usage page reads like the desktop one. The card
+// wraps like the desktop card, so a narrow tablet stage puts the bar under the
+// readout instead of squeezing it.
+func (m *Model) usageCardStyle() []s.Attr {
+	return []s.Attr{
+		s.Width(s.Fill), s.Padding(16), s.Gap(16), s.Wrap(true), s.Align(s.Center), s.Radius(10),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	}
+}
+
+// usageBarBeside places a usage bar in the flexible column of a meter card, so
+// the bar takes the width beside the readout without stretching the readout.
+func (m *Model) usageBarBeside(label string, percent float64, fill, track app.Token, badge string, showReload bool, marks ...usageMark) {
+	ui.Column().Style(s.Grow(1), s.Basis(usageBarBasis), s.MinWidth(0), s.Align(s.Stretch)).Children(func() {
+		m.usageBar(label, percent, fill, track, badge, showReload, marks...)
+	})
+}
+
+// usageBar draws one wide usage bar of the Usage page: the solid, hatched bar
+// of the desktop Studio, with a hairline frame, the threshold marks of the
+// meter and the reset countdown of a quota bucket inside the track.
+func (m *Model) usageBar(label string, percent float64, fill, track app.Token, badge string, showReload bool, marks ...usageMark) {
+	height := float32(usageBarHeightPhone)
+	radius := float32(usageBarRadiusPhone)
+	pillH := float32(usageBarPillPhone)
+	if m.isTablet() {
+		height = usageBarHeightTablet
+		radius = usageBarRadiusTablet
+		pillH = usageBarPillTablet
+	}
+	bar := ui.Box().Label(label).Style(
+		s.Width(s.Fill), s.Height(height), s.Radius(radius), s.Background(m.tok(track)),
+	)
+	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		// The track base, hatched at 45 degrees and clipped to the rounded bar.
+		p.Fill(r, pal.Color(track), radius)
+		fillW := r.W * barPercent(percent) / 100
+		p.Clip(r, radius, func() {
+			hatch := usageHatch(pal)
+			for x := r.X - r.H; x < r.X+r.W+r.H; x += usageBarHatchStep {
+				p.Line(x, r.Y+r.H, x+r.H, r.Y, usageBarHatchStroke, hatch)
+			}
+			if fillW > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, blendBarFill(pal, fill), radius)
+			}
+		})
+		p.Border(r, pal.Color(app.TokenBorderHairline), 1, radius)
+		for _, mark := range marks {
+			if mark.percent <= 0 || mark.percent >= 100 {
+				continue
+			}
+			x := mark.x(r)
+			// A guard slot keeps the core line legible over the hatch and the
+			// fill alike.
+			p.Fill(ui.Rect{X: x - usageBarMarkGuard/2, Y: r.Y + 2, W: usageBarMarkGuard, H: r.H - 4}, pal.Color(app.TokenBgCanvas).Alpha(0.62), 1)
+			p.Fill(ui.Rect{X: x - usageBarMarkCore/2, Y: r.Y + 3, W: usageBarMarkCore, H: r.H - 6}, pal.Color(mark.token).Alpha(mark.alpha()), 1)
+		}
+		if badge != "" {
+			m.drawResetPill(p, pal, r, badge, showReload, fillW, pillH, marks)
+		}
+	})
+	ui.Effect(func() {
+		m.pal.Get()
+		bar.Repaint()
+	})
+}
+
+// drawResetPill paints the translucent reset countdown inside a usage bar,
+// with the vector reload glyph while the window is still counting down.
+func (m *Model) drawResetPill(p *ui.Painter, pal *Palette, r ui.Rect, badge string, showReload bool, fillW, pillH float32, marks []usageMark) {
+	layout := p.ShapeText(badge, s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true)), 0)
+	iconSpace := float32(0)
+	if showReload {
+		iconSpace = usageBarPillSpace
+	}
+	pillW := layout.Width + iconSpace + 2*usageBarPillInset
+	pill := ui.Rect{
+		X: usageBarPillX(r, fillW, pillW, marks),
+		Y: r.Y + (r.H-pillH)/2,
+		W: pillW,
+		H: pillH,
+	}
+	bg := pal.Color(app.TokenBgCanvas).Alpha(0.78)
+	if !pal.Dark {
+		bg = pal.Color(app.TokenBgElevated).Alpha(0.92)
+	}
+	p.Fill(pill, bg, usageBarPillRadius)
+	textX := pill.X + usageBarPillInset
+	if showReload {
+		reloadIcon(p, ui.Rect{X: textX, Y: pill.Y + (pillH-usageBarPillIcon)/2, W: usageBarPillIcon, H: usageBarPillIcon}, pal.Color(app.TokenTextSecondary))
+		textX += iconSpace
+	}
+	p.Text(layout, textX, pill.Y+(pillH-layout.Height)/2, pal.Color(app.TokenTextPrimary))
+}
+
+// usageBarPillX picks the inner edge of a bar for the reset pill: the side that
+// keeps the widest gap from the fill edge and from every threshold mark, so the
+// countdown never covers a mark or straddles the boundary of the fill.
+func usageBarPillX(r ui.Rect, fillW, pillW float32, marks []usageMark) float32 {
+	left := r.X + usageBarPillInset
+	right := r.X + r.W - pillW - usageBarPillInset
+	if right <= left {
+		// A bar too narrow for both insets pins the pill inside its track.
+		if x := r.X + r.W - pillW; x > r.X {
+			return x
+		}
+		return r.X
+	}
+	obstacles := make([]float32, 0, len(marks)+1)
+	obstacles = append(obstacles, r.X+fillW)
+	for _, mark := range marks {
+		if mark.percent <= 0 || mark.percent >= 100 {
+			continue
+		}
+		obstacles = append(obstacles, mark.x(r))
+	}
+	clearance := func(x float32) float32 {
+		gap := float32(math.MaxFloat32)
+		for _, o := range obstacles {
+			d := float32(0)
+			switch {
+			case o < x:
+				d = x - o
+			case o > x+pillW:
+				d = o - (x + pillW)
+			}
+			if d < gap {
+				gap = d
+			}
+		}
+		return gap
+	}
+	if clearance(right) >= clearance(left) {
+		return right
+	}
+	return left
+}
+
+// compactTrack draws the compact usage bar at the foot of the tablet sidebar,
+// the 10 px handle of the desktop Studio sidebar: a hatched track with a
+// hairline frame.
+func (m *Model) compactTrack(percent float64, fill, track app.Token) {
+	bar := ui.Box().Label("Sidebar usage track").Style(
+		s.Width(s.Fill), s.Height(compactBarHeight), s.Radius(compactBarRadius), s.Background(m.tok(track)),
+	)
+	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		p.Fill(r, pal.Color(track), compactBarRadius)
+		width := r.W * barPercent(percent) / 100
+		p.Clip(r, compactBarRadius, func() {
+			hatch := usageHatch(pal)
+			for x := r.X - r.H; x < r.X+r.W+r.H; x += usageBarHatchStep {
+				p.Line(x, r.Y+r.H, x+r.H, r.Y, 1, hatch)
+			}
+			if width > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: width, H: r.H}, blendBarFill(pal, fill), compactBarRadius)
+			}
+		})
+		p.Border(r, pal.Color(app.TokenBorderHairline), 1, compactBarRadius)
+	})
+	ui.Effect(func() {
+		m.pal.Get()
+		bar.Repaint()
+	})
+}
+
+// usageHatch is the diagonal hatching of a usage track: a quiet hairline on
+// dark themes and the default border ink on light ones.
+func usageHatch(pal *Palette) s.Color {
+	if pal.Dark {
+		return pal.Color(app.TokenBorderHairline).Alpha(0.75)
+	}
+	return pal.Color(app.TokenBorderDefault).Alpha(0.38)
+}
+
+// blendBarFill softens the fill of a usage bar over the surface token, so the
+// bar reads as solid as the desktop one while every state colour keeps its
+// identity.
+func blendBarFill(pal *Palette, fill app.Token) s.Color {
+	alpha := float32(0.42)
+	if !pal.Dark {
+		alpha = 0.30
+	}
+	return pal.Color(fill).Alpha(alpha).Over(pal.Color(app.TokenBgSurface))
+}
+
+// barPercent clamps a percentage into the 0..100 range of a usage bar.
+func barPercent(percent float64) float32 {
+	if math.IsNaN(percent) || percent < 0 {
+		return 0
+	}
+	if percent > 100 {
+		return 100
+	}
+	return float32(percent)
+}
+
+// compactResetBadge renders the countdown of a quota window as the compact
+// badge of a usage bar: "6d 21h", "2h 33m", "15m" or "resets now". It reports
+// whether the window resets within the next minute, which drops the reload
+// glyph of the badge. A bucket without a reset time shows no badge at all.
+func (m *Model) compactResetBadge(resetAt *time.Time) (string, bool) {
+	if resetAt == nil {
+		return "", false
+	}
+	left := resetAt.Sub(m.nowTime())
+	if left < time.Minute {
+		return "resets now", true
+	}
+	minutes := int(left / time.Minute)
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", minutes), false
+	}
+	hours := minutes / 60
+	if hours < 24 {
+		if rest := minutes % 60; rest > 0 {
+			return fmt.Sprintf("%dh %dm", hours, rest), false
+		}
+		return fmt.Sprintf("%dh", hours), false
+	}
+	days := hours / 24
+	if rest := hours % 24; rest > 0 {
+		return fmt.Sprintf("%dd %dh", days, rest), false
+	}
+	return fmt.Sprintf("%dd", days), false
 }
 
 func (m *Model) killState() app.KillSwitchState {

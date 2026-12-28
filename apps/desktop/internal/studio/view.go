@@ -223,8 +223,8 @@ func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
 		return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok(bg)))
 	}
 	isAlert := bg == "signalRed"
-	return ui.Row().Style(
-		s.MinWidth(18), s.MinHeight(18), s.Padding(1, 5), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+	pill := ui.Row().Style(
+		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(func() s.Color {
 			pal := m.pal.Get()
 			if isAlert {
@@ -242,7 +242,13 @@ func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
 			}
 			return pal.Border
 		}),
-	).Children(func() {
+	)
+	if len(label) <= 1 {
+		pill.Style(s.Width(18))
+	} else {
+		pill.Style(s.Padding(0, 5))
+	}
+	return pill.Children(func() {
 		ui.Text(label).Style(m.uiText(10, s.FontFeatures("tnum")), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			pal := m.pal.Get()
 			if isAlert {
@@ -263,8 +269,8 @@ func (m *Model) railBadgeView(label string, dot bool, bg, fg string) ui.Element 
 		return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok(bg)))
 	}
 	isAlert := bg == "signalRed"
-	return ui.Row().Style(
-		s.MinWidth(18), s.MinHeight(18), s.Padding(1, 4), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+	pill := ui.Row().Style(
+		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(func() s.Color {
 			pal := m.pal.Get()
 			if isAlert {
@@ -276,7 +282,13 @@ func (m *Model) railBadgeView(label string, dot bool, bg, fg string) ui.Element 
 			return pal.Elevated
 		}),
 		s.BorderWidth(1.5), s.BorderColor(m.tok("bgRail")),
-	).Children(func() {
+	)
+	if len(label) <= 1 {
+		pill.Style(s.Width(18))
+	} else {
+		pill.Style(s.Padding(0, 4))
+	}
+	return pill.Children(func() {
 		ui.Text(label).Style(m.uiText(10, s.FontFeatures("tnum")), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			pal := m.pal.Get()
 			if isAlert {

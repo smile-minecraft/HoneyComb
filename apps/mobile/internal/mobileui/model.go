@@ -877,7 +877,7 @@ func (m *Model) sidebarUsageBar() {
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-					m.track(meter.Percent, meter.Fill, meter.Track)
+					m.compactTrack(meter.Percent, meter.Fill, meter.Track)
 				})
 				ui.Text(percentLabel(meter.Percent)+" context").Style(
 					s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true), s.SingleLine(true),
@@ -1076,14 +1076,24 @@ func (m *Model) tabIcon(tab app.Tab, idx int, ink func() s.Color, surface app.To
 // baseline in the corner of an icon, instead of letting a lone digit smear to
 // the left.
 func (m *Model) cooledBadge(label string, surface app.Token) ui.Element {
-	return ui.Text(label).Style(
-		s.FontSize(10), s.FontWeight(s.Semibold), s.FontFeatures("tnum"),
-		s.Padding(1, 3), s.MinWidth(18), s.TextAlign(s.Center),
-		s.Radius(9), s.NoWrap(true), s.NoShrink(true),
+	pill := ui.Row().Label(label).Style(
+		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.cooledBadgeBg(surface)),
 		s.BorderWidth(1), s.BorderColor(m.cooledBadgeBorder),
-		s.TextColor(m.cooledBadgeInk),
 	)
+	if len(label) <= 1 {
+		pill.Style(s.Width(18))
+	} else {
+		pill.Style(s.Padding(0, 5))
+	}
+	pill.Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(10), s.FontWeight(s.Semibold), s.FontFeatures("tnum"),
+			s.SingleLine(true), s.NoWrap(true), s.TextColor(m.cooledBadgeInk),
+		)
+	})
+	return pill
 }
 
 // badgeLabel renders a tab badge counter, empty when hidden.
