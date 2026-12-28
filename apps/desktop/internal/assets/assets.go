@@ -38,7 +38,7 @@ const (
 	WorkBeeHalted WorkBeeVariant = "halted"
 )
 
-// iconDir is the embedded directory holding the monochrome line icons.
+// iconDir is the embedded directory holding the full-color Jelly vector icons.
 const iconDir = "svg/icons"
 
 // agentLogoDir is the embedded directory holding the provider logos of the

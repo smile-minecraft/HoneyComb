@@ -4,9 +4,9 @@
 // command palette, the keyboard matrix, the system menu and tray model, and the
 // local daemon connector.
 //
-// The package is pure Go with no cgo and no web view. Every colour comes from
-// the active theme palette and every glyph is an embedded monochrome SVG, so the
-// shell never carries a colour literal or a system emoji.
+// The package is pure Go with no cgo and no web view. Every UI surface colour
+// comes from the active theme palette and every glyph is an embedded Jelly
+// vector SVG, so the shell never carries a colour literal or a system emoji.
 package app
 
 import (
@@ -18,7 +18,7 @@ import (
 
 // iconAliases maps the icon keys emitted by the UI packages onto the embedded
 // SVG icon set. The UI packages name the semantic glyph they want, while
-// internal/assets owns the fixed set of twenty-five line icons; keeping the
+// internal/assets owns the embedded Jelly vector icon set; keeping the
 // mapping here means neither package has to change when a key is added.
 var iconAliases = map[string]string{
 	// Rail and sidebar keys.

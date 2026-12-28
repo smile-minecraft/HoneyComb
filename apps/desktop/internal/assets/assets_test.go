@@ -21,7 +21,7 @@ var expectedIcons = []string{
 	"trash", "warning",
 }
 
-func TestIconSVGIsValidMonochromeLineArt(t *testing.T) {
+func TestIconSVGIsValidVectorArt(t *testing.T) {
 	names := ListIcons()
 	if len(names) == 0 {
 		t.Fatal("ListIcons returned no icons")
