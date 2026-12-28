@@ -228,20 +228,30 @@ func (s *session) importProjects(ctx context.Context) error {
 			s.builder.warn("%s: row %d has no project id", table, report.Scanned)
 			continue
 		}
-		if _, mapped, err := s.lookupMapping(ctx, table, projectID); err != nil {
-			return err
-		} else if mapped {
-			report.Skipped++
-			continue
+		rootPath := normalizeProjectPath(firstNonEmpty(record.text("root_path", "rootPath", "path", "repo_path")))
+		commonDir := normalizeProjectPath(firstNonEmpty(record.text("common_dir", "commonDir", "git_dir"), rootPath, projectID))
+		if rootPath == "" {
+			rootPath = commonDir
 		}
-		present, err := s.exists(ctx, projectsTableName, "project_id", projectID)
+		name := firstNonEmpty(record.text("name", "title"), filepath.Base(rootPath), projectID)
+		legacy := projectRow{sourceID: projectID, name: name, commonDir: commonDir, rootPath: rootPath}
+
+		target, err := s.resolveProjectTarget(ctx, table, legacy)
 		if err != nil {
 			return err
 		}
-		if present {
-			if err := s.recordMapping(ctx, table, projectID, projectsTableName, projectID); err != nil {
+		if reason := s.projectSkipReason(legacy, target); reason != "" {
+			report.Skipped++
+			s.builder.warn("%s: project %q skipped because %s", table, projectID, reason)
+			continue
+		}
+		if target.existing {
+			// Align: keep the single row the target already holds and point every
+			// legacy reference at it, so one repository never becomes two projects.
+			if err := s.recordMapping(ctx, table, projectID, projectsTableName, target.id); err != nil {
 				return err
 			}
+			s.rememberProject(target)
 			report.Skipped++
 			continue
 		}
@@ -256,27 +266,6 @@ func (s *session) importProjects(ctx context.Context) error {
 			domainID = s.defaultDomainID
 			s.builder.warn("%s: project %q referenced an unknown domain; attached to %q", table, projectID, s.opts.DomainSlug)
 		}
-
-		rootPath := firstNonEmpty(record.text("root_path", "rootPath", "path", "repo_path"))
-		commonDir := firstNonEmpty(record.text("common_dir", "commonDir", "git_dir"), rootPath, projectID)
-		if commonDir == "" {
-			report.Failed++
-			s.builder.warn("%s: project %q has neither common dir nor root path", table, projectID)
-			continue
-		}
-		conflict, err := s.exists(ctx, projectsTableName, "common_dir", commonDir)
-		if err != nil {
-			return err
-		}
-		if conflict {
-			report.Failed++
-			s.builder.warn("%s: project %q skipped because common dir %q is already registered", table, projectID, commonDir)
-			continue
-		}
-		if rootPath == "" {
-			rootPath = commonDir
-		}
-		name := firstNonEmpty(record.text("name", "title"), filepath.Base(rootPath), projectID)
 		createdAt := s.sourceTime(record.text("created_at", "createdAt"))
 		updatedAt := s.sourceTime(record.text("updated_at", "updatedAt", "created_at"))
 		lastSeen := s.sourceTime(firstNonEmpty(record.text("last_seen_at", "lastSeenAt", "updated_at"), record.text("created_at")))
@@ -293,6 +282,13 @@ func (s *session) importProjects(ctx context.Context) error {
 		if err := s.recordMapping(ctx, table, projectID, projectsTableName, projectID); err != nil {
 			return err
 		}
+		s.rememberProject(projectTarget{
+			id:        projectID,
+			domainID:  domainID,
+			name:      name,
+			commonDir: commonDir,
+			rootPath:  rootPath,
+		})
 		if err := s.appendEvent(ctx, storeEvent("project.imported", domainID, projectID, map[string]any{
 			"projectId": projectID,
 			"domainId":  domainID,
@@ -323,6 +319,12 @@ func (s *session) importWorktrees(ctx context.Context) error {
 		if worktreePath == "" || projectID == "" {
 			report.Failed++
 			s.builder.warn("%s: row %d has no worktree path or project id", table, report.Scanned)
+			continue
+		}
+		if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+			return err
+		} else if !selected {
+			report.Skipped++
 			continue
 		}
 		if known, err := s.exists(ctx, projectsTableName, "project_id", projectID); err != nil {
@@ -471,8 +473,23 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 	workID := item.sourceID
 
 	projectID := s.mappedID(ctx, s.projectTable, record.text("project_id", "projectId"))
+	if projectID == "" && s.projectFilterActive() {
+		// A work item that names no project cannot belong to a project this run
+		// selected, so it is left out instead of being attached to the only
+		// project the target happens to hold.
+		s.rememberSkippedWork(workID)
+		report.Skipped++
+		return nil
+	}
 	if projectID == "" {
 		projectID = s.defaultProject(ctx)
+	}
+	if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+		return err
+	} else if !selected {
+		s.rememberSkippedWork(workID)
+		report.Skipped++
+		return nil
 	}
 	if projectID == "" {
 		report.Failed++
@@ -625,9 +642,16 @@ func (s *session) importWorkDependencies(ctx context.Context) error {
 
 	for _, record := range rows {
 		report.Scanned++
-		workID := s.mappedID(ctx, s.workTable, record.text("work_id", "workId", "task_id"))
-		dependsOn := s.mappedID(ctx, s.workTable,
-			record.text("depends_on_work_id", "depends_on", "dependsOn", "dependency_id"))
+		sourceWorkID := strings.TrimSpace(record.text("work_id", "workId", "task_id"))
+		sourceDependsOn := strings.TrimSpace(record.text("depends_on_work_id", "depends_on", "dependsOn", "dependency_id"))
+		if s.workSkipped(sourceWorkID) || s.workSkipped(sourceDependsOn) {
+			// One side of the edge was left out by a project filter, so the edge
+			// goes with it rather than looking like a broken reference.
+			report.Skipped++
+			continue
+		}
+		workID := s.mappedID(ctx, s.workTable, sourceWorkID)
+		dependsOn := s.mappedID(ctx, s.workTable, sourceDependsOn)
 		if workID == "" || dependsOn == "" || workID == dependsOn {
 			report.Failed++
 			s.builder.warn("%s: row %d has no usable work edge", table, report.Scanned)
@@ -703,9 +727,21 @@ func (s *session) importEvidence(ctx context.Context) error {
 		if projectID == "" && workID != "" {
 			projectID = s.projectOfWork(ctx, workID)
 		}
+		if projectID == "" && s.projectFilterActive() {
+			// The work item this evidence documents was left out, so the evidence
+			// is left out with it instead of being reported as broken.
+			report.Skipped++
+			continue
+		}
 		if projectID == "" {
 			report.Failed++
 			s.builder.warn("%s: evidence %q skipped because its project is unknown", table, evidenceID)
+			continue
+		}
+		if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+			return err
+		} else if !selected {
+			report.Skipped++
 			continue
 		}
 		if known, err := s.exists(ctx, projectsTableName, "project_id", projectID); err != nil {
