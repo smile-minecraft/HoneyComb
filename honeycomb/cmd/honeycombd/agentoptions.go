@@ -225,6 +225,13 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	if err := d.applyAccountEnv(&launch, stored); err != nil {
 		return agentsession.Launch{}, err
 	}
+	// The capabilities of an isolated account reach it before its agent starts:
+	// the managed skills are projected into its settings folder, and the agent is
+	// handed the bridge of the capability broker in the form it reads. A
+	// conversation without an account is the Default sign-in and is left alone.
+	if err := d.applyAccountCapabilities(&launch, stored); err != nil {
+		return agentsession.Launch{}, err
+	}
 	d.offerDispatch(&launch, stored)
 	// The capability bridge is added after the dispatch server, and its
 	// revocation is chained after the one that server ends with, so neither
