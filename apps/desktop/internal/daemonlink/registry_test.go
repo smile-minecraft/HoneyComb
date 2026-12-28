@@ -93,6 +93,14 @@ func TestOlderDaemonDegradesToMethodNotFound(t *testing.T) {
 		"subscriptions.models":   func() error { _, err := link.SubscriptionsModels(ctx); return err },
 		"workbee.model.get":      func() error { _, err := link.WorkBeeModelGet(ctx); return err },
 		"workbee.model.set":      func() error { return link.WorkBeeModelSet(ctx, "group/auto") },
+		"remoteGateway.get":      func() error { _, err := link.RemoteGatewayGet(ctx); return err },
+		"remoteGateway.set": func() error {
+			_, err := link.RemoteGatewaySet(ctx, daemonlink.RemoteGatewayUpdate{Enabled: true})
+			return err
+		},
+		"pairing.create": func() error { _, err := link.PairingCreate(ctx, "Work Phone"); return err },
+		"pairing.list":   func() error { _, err := link.PairingList(ctx); return err },
+		"pairing.revoke": func() error { return link.PairingRevoke(ctx, "device-1") },
 	}
 	for name, call := range checks {
 		err := call()

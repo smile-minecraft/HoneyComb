@@ -201,6 +201,9 @@ type Model struct {
 	// registry holds the editing state of the subscription, model and agent
 	// panels the settings window and the setup wizard both draw.
 	registry registryState
+	// companion holds the Mobile Companion section of the Integrations page:
+	// the remote listener, the pairing code and the paired devices.
+	companion companionState
 	// logoClient fetches the provider logos the official ACP Registry publishes
 	// for agents the window has not embedded. A test injects its own client; a
 	// demo window leaves it nil, so it never reaches the network.
@@ -278,6 +281,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		modelsExpanded:        ui.NewSignal(false),
 		notificationsExpanded: ui.NewSignal(false),
 		registry:              newRegistryState(),
+		companion:             newCompanionState(),
 		options:               newOptionPicker(),
 		accounts:              newAccountsState(),
 		fonts:                 newTypographyState(),
