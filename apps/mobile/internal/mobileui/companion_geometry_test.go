@@ -255,3 +255,36 @@ func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 		})
 	}
 }
+
+// The left gutter should have the same fill all the way to the edge, even
+// on high-risk cards. Risk and permission choices must remain readable.
+func TestPhoneCardGutters(t *testing.T) {
+	check := func(tt *ui.Tester, label string, inset float32) {
+		t.Helper()
+		r := boundsOf(t, tt, label)
+		img := tt.Image()
+		scale := float32(img.Bounds().Dx()) / phoneWidth
+		x, y := int((r.X-inset)*scale), int((r.Y+8)*scale)
+		if x < 0 || y >= img.Bounds().Dy() {
+			t.Fatalf("%s outside viewport: %v", label, r)
+		}
+		if img.RGBAAt(x, y) != img.RGBAAt(x+int(6*scale), y) {
+			t.Errorf("%s has a left stripe at %d,%d", label, x, y)
+		}
+	}
+	h := chatHarness(t)
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.selectTab(app.TabAgent)
+	check(h.tt, "Agent question "+testPermission().Title, 0)
+	for _, choice := range testPermission().Choices {
+		h.wantText(choice.Name)
+	}
+	v := newGenUIView(t, &fakeGenUISender{})
+	card := genuiDecisionCardArtifact(t, "art_gutter", "Release approval", protocol.ApprovalRiskHigh)
+	note := protocol.DeclarativeUINode{ID: "note", Type: protocol.UINodeCallout, Text: "Review changes.", Props: genuiProps(t, protocol.CalloutProps{Tone: protocol.UIToneWarning, Title: "Review required"})}
+	card.Tree.Children = append([]protocol.DeclarativeUINode{note}, card.Tree.Children...)
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{card}})
+	v.wantText("High risk")
+	check(v.tt, "Decision card "+card.Title, 0)
+	check(v.tt, "Review required", 12)
+}

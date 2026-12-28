@@ -80,7 +80,7 @@ func TestBotsPhoneShowsUnreadInTheListHeader(t *testing.T) {
 }
 
 // TestBotsPhoneShowsSelectedBotDetails guards the phone selection summary: a
-// selected bot shows the facts the broker reported about it under the list.
+// selected bot shows its name and status once, in the selected row.
 func TestBotsPhoneShowsSelectedBotDetails(t *testing.T) {
 	h := newHarness(t)
 	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
@@ -90,21 +90,21 @@ func TestBotsPhoneShowsSelectedBotDetails(t *testing.T) {
 	h.wantNoText("Selected bot")
 
 	h.click("Bot Review Buddy")
-	if got := shownCount(h.tt, "Selected bot"); got != 1 {
-		t.Fatalf("selected bot heading shown %d times, want 1; texts %q", got, h.tt.Texts())
+	// Keep the summary inside the selected row, without a second copy below.
+	for _, text := range []string{"Review Buddy", "reviewer / busy", "Selected"} {
+		if got := shownCount(h.tt, text); got != 1 {
+			t.Fatalf("%q shown %d times, want once", text, got)
+		}
 	}
-	// The name and the role/status line appear once in the row and once in the
-	// summary: the phone invents no field the row does not already carry.
-	if got := shownCount(h.tt, "Review Buddy"); got != 2 {
-		t.Fatalf("selected bot name shown %d times, want 2; texts %q", got, h.tt.Texts())
+	row := boundsOf(t, h.tt, "Bot Review Buddy")
+	label := boundsOf(t, h.tt, "Selected")
+	if label.Y < row.Y || label.Y+label.H > row.Y+row.H {
+		t.Fatalf("selected label %v outside bot row %v", label, row)
 	}
-	if got := shownCount(h.tt, "reviewer / busy"); got != 2 {
-		t.Fatalf("selected bot detail shown %d times, want 2; texts %q", got, h.tt.Texts())
-	}
-	summary := boundsOf(t, h.tt, botsSelectedDetailName)
-	list := boundsOf(t, h.tt, "Bot detail Review Buddy")
-	if summary.Y < list.Y+list.H-.5 {
-		t.Fatalf("selection summary %v is not under the list row %v", summary, list)
+	h.wantNoText("Selected bot")
+	h.click("Bot Core Lead")
+	if selected, ok := h.ctl.Bots().Selected(); !ok || selected.Name != "Core Lead" {
+		t.Fatal("selection did not move to Core Lead")
 	}
 }
 
@@ -126,7 +126,8 @@ func TestBotsPhoneKeepsDecisionsApartFromSelection(t *testing.T) {
 
 	v.wantText(GenUIDecisionsHeading)
 	v.wantText("Unread 7")
-	v.wantText("Selected bot")
+	v.wantText("Selected")
+	v.wantNoText("Selected bot")
 	for _, action := range []string{"GenUI reject appr_art_bots art_bots", "GenUI approve appr_art_bots art_bots"} {
 		if _, ok := v.tt.AccessByRole(ui.RoleButton, action); !ok {
 			t.Fatalf("decision entry %q is gone", action)
@@ -216,6 +217,106 @@ func TestBotsEmptyListTellsOfflineFromNoAdapter(t *testing.T) {
 	h.tt.Frame()
 	h.wantText(botsEmptyNoAdapter)
 	h.wantNoText(botsEmptyOffline)
+}
+
+// botsImplementationTerms are the words behind the bot list that the operator
+// never sees: the companion reaches a daemon that serves bots, but the empty
+// state speaks only about the computer and the next step.
+var botsImplementationTerms = []string{"honeycombd", "adapter", "daemon"}
+
+// botsHeaderHeight is the tallest the phone counter row may be: the 10 DIP top
+// padding, the 2 DIP bottom padding and one line of the 11 px counter.
+const botsHeaderHeight = 26
+
+// TestBotsEmptyCopyNamesTheNextStep guards the empty state copy: it names the
+// next step in plain words instead of the daemon or the adapter behind the
+// list, so an operator who sees no bot knows what to do.
+func TestBotsEmptyCopyNamesTheNextStep(t *testing.T) {
+	h := newHarness(t)
+	assertNoImplementationTerms(t, h.tt.Texts())
+	h.wantText(botsEmptyOffline)
+	if !strings.Contains(botsEmptyOffline, "Reconnect") {
+		t.Fatalf("offline empty state names no next step: %q", botsEmptyOffline)
+	}
+
+	h.model.SetLink(LinkState{Online: true, Label: "Connected"})
+	h.tt.Frame()
+	h.wantText(botsEmptyNoAdapter)
+	if !strings.Contains(botsEmptyNoAdapter, "Start a bot") {
+		t.Fatalf("empty bot list names no next step: %q", botsEmptyNoAdapter)
+	}
+	assertNoImplementationTerms(t, []string{botsEmptySidebar, botsEmptySidebarOff})
+}
+
+// assertNoImplementationTerms fails when any copy names a term the operator
+// cannot act on.
+func assertNoImplementationTerms(t *testing.T, texts []string) {
+	t.Helper()
+	for _, text := range texts {
+		lower := strings.ToLower(text)
+		for _, term := range botsImplementationTerms {
+			if strings.Contains(lower, term) {
+				t.Fatalf("copy names the implementation term %q in %q", term, text)
+			}
+		}
+	}
+}
+
+// TestBotsPhoneListDropsTheRedundantHeading guards the phone list header: the
+// tab bar already names the destination, so the list shows the unread counter
+// alone, on the trailing edge and in a row as short as one line, while the
+// selection stays in the list.
+func TestBotsPhoneListDropsTheRedundantHeading(t *testing.T) {
+	h := newHarness(t)
+	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.apply(app.KindBadgeUpdated, testBadge())
+
+	h.wantNoText("Directory")
+	header := boundsOf(t, h.tt, botsHeaderLabel)
+	unread := boundsOf(t, h.tt, "Unread 7")
+	if unread.Y < header.Y-.5 || unread.Y+unread.H > header.Y+header.H+.5 {
+		t.Fatalf("unread counter %v is outside the list header %v", unread, header)
+	}
+	if gutter := header.X + header.W - unread.X - unread.W; gutter < 15.5 || gutter > 16.5 {
+		t.Fatalf("unread counter gutter = %g DIP, want the 16 DIP edge of the list", gutter)
+	}
+	if header.H > botsHeaderHeight {
+		t.Fatalf("list header height = %g DIP, want at most %d", header.H, botsHeaderHeight)
+	}
+
+	h.click("Bot Review Buddy")
+	h.wantText("Selected")
+}
+
+// TestBotsPhoneListWithoutUnreadSkipsTheCounterRow guards the phone list
+// whitespace: a list with no unread bot would show an empty band above its
+// first row, so the counter row is only drawn when there is a counter.
+func TestBotsPhoneListWithoutUnreadSkipsTheCounterRow(t *testing.T) {
+	h := newHarness(t)
+	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	if _, ok := h.tt.Find(botsHeaderLabel); ok {
+		t.Fatalf("counter row drawn with no unread bot; texts %q", h.tt.Texts())
+	}
+	bare, ok := h.tt.AccessByRole(ui.RoleButton, "Bot Core Lead")
+	if !ok {
+		t.Fatalf("no bot row; texts %q", h.tt.Texts())
+	}
+
+	h.apply(app.KindBadgeUpdated, testBadge())
+	boundsOf(t, h.tt, botsHeaderLabel)
+	counted, ok := h.tt.AccessByRole(ui.RoleButton, "Bot Core Lead")
+	if !ok {
+		t.Fatalf("no bot row after the unread update; texts %q", h.tt.Texts())
+	}
+	if counted.Bounds.Y <= bare.Bounds.Y {
+		t.Fatalf("first bot row %g did not follow the counter row %g", counted.Bounds.Y, bare.Bounds.Y)
+	}
 }
 
 // TestBotsRowKeepsLongNameBadgeAndSelectionApart guards one bot row: with a

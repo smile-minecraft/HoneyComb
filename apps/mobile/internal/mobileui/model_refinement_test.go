@@ -237,3 +237,28 @@ func TestTabletRailNamesEveryDestination(t *testing.T) {
 		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), slot.X-4)
 	}
 }
+
+func TestTabletSidebarSearch(t *testing.T) {
+	h := chatHarness(t)
+	h.tt.Resize(1024, 768)
+	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
+		t.Fatal(err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	if err := h.tt.Focus("Search sessions and bots"); err != nil {
+		t.Fatal(err)
+	}
+	h.tt.Type("REVIEW")
+	h.tt.Frame()
+	h.wantText("Review Buddy")
+	h.wantNoText("Core refactor")
+	h.tt.Type("xxx")
+	h.tt.Frame()
+	h.wantText("No matches")
+	h.model.sidebarQuery.Set("")
+	h.tt.Frame()
+	h.wantText("Core refactor")
+	h.click("Agent")
+	h.wantText(AgentNewSessionLabel)
+}

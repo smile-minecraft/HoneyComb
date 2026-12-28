@@ -23,9 +23,9 @@ const (
 // Copy of the usage meters when the broker reported no capacity yet, and the
 // mark of a bucket that passed its limit.
 const (
-	UsageOfflineNotice     = "Offline. Meters may be stale until the broker reconnects."
+	UsageOfflineNotice     = "Usage may be out of date."
 	UsageNoContextCapacity = "Context window not reported yet."
-	UsageNoQuotaCapacity   = "Quota limit not reported yet."
+	UsageNoQuotaCapacity   = "Limit unavailable."
 	UsageOverLimitLabel    = "Limit reached"
 )
 
@@ -109,7 +109,7 @@ func (m *Model) usageTabletStage() {
 		m.stageHeader(app.TabUsage, "Usage", nil, nil)
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(16, 24)).Children(m.usageView)
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(16, 4)).Children(m.usageView)
 			})
 		})
 	})
@@ -167,9 +167,7 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 // the quota header row, keeping the progress bar itself light and uncluttered.
 func (m *Model) quotaResetChip(badge string, showReload bool) {
 	ui.Row().Style(
-		s.Height(22), s.Padding(0, 7), s.Gap(5), s.Align(s.Center), s.Radius(4), s.NoShrink(true),
-		s.Background(m.tok(app.TokenBgSurface)),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Height(22), s.Gap(5), s.Align(s.Center), s.NoShrink(true),
 	).Children(func() {
 		if showReload {
 			m.iconInk(reloadIcon, usageBarPillIcon, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
@@ -395,66 +393,59 @@ func (m *Model) killState() app.KillSwitchState {
 	return m.ctl.Usage().KillSwitch().State()
 }
 
-// killSwitch draws the two-step emergency stop as a restrained tinted danger
-// zone with a crisp 4px micro-radius matching the usage bars.
+// Keep the idle action aligned with the quota rows. Only an active
+// emergency needs a persistent warning surface above the workspace.
 func (m *Model) killSwitch(state app.KillSwitchState) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 0, 16), s.NoShrink(true)).Children(func() {
-		ui.Column().Label("Kill switch card").Style(
-			s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.NoShrink(true), s.Radius(4),
-			s.Background(m.tint(app.TokenSignalRed, 0.06)),
-			s.BorderWidth(1), s.BorderColor(func() s.Color {
-				if state == app.KillSwitchIdle {
-					return m.pal.Get().Color(app.TokenSignalRed).Alpha(0.24)
-				}
-				return m.pal.Get().Color(app.TokenSignalRed).Alpha(0.55)
-			}),
-		).Children(func() {
-			switch state {
-			case app.KillSwitchArmed:
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-					ui.Text(KillSwitchArmedPrompt).Style(s.Grow(1), s.MinWidth(0), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
-					ui.Text(func() string {
-						m.rev.Get()
-						end, ok := m.ctl.Usage().KillSwitch().ArmedUntil()
-						if !ok {
-							return ""
-						}
-						left := max(0, end.Sub(m.nowTime()))
-						return fmt.Sprintf("%ds", (left+time.Second-1)/time.Second)
-					}).Style(s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(m.dangerInk))
-				})
-			case app.KillSwitchEngaged:
-				ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
-				ui.Text(KillSwitchEngagedNotes).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-			default:
+	area := ui.Column().Label("Kill switch card").Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.NoShrink(true))
+	if state != app.KillSwitchIdle {
+		area.Style(s.Background(m.tint(app.TokenSignalRed, 0.06)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tint(app.TokenSignalRed, 0.4)))
+	}
+	area.Children(func() {
+		switch state {
+		case app.KillSwitchArmed:
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Text(KillSwitchArmedPrompt).Style(s.Grow(1), s.MinWidth(0), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
 				ui.Text(func() string {
-					if !m.link.Get().Online {
-						return "Offline. Reconnect to send a halt request."
+					m.rev.Get()
+					end, ok := m.ctl.Usage().KillSwitch().ArmedUntil()
+					if !ok {
+						return ""
 					}
-					return "Stops every bee and lead run of this broker."
-				}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-			}
-			if state != app.KillSwitchIdle {
-				ui.Show(func() bool { return !m.link.Get().Online }, func() {
-					ui.Text("Offline. Reconnect to send a halt request.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
-				})
-			}
-			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				switch state {
-				case app.KillSwitchIdle:
-					ui.Row().Style(s.Width(s.Fill)).Children(func() {
-						ui.Button(app.KillSwitchLabelIdle).Style(append(m.killButtonStyle(),
-							s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk),
-							s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28)),
-						)...).OnClick(m.armKillSwitch)
-					})
-				case app.KillSwitchArmed:
-					ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
-					m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
-				case app.KillSwitchEngaged:
-					ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
-				}
+					left := max(0, end.Sub(m.nowTime()))
+					return fmt.Sprintf("%ds", (left+time.Second-1)/time.Second)
+				}).Style(s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(m.dangerInk))
 			})
+		case app.KillSwitchEngaged:
+			ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
+			ui.Text(KillSwitchEngagedNotes).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+		default:
+			ui.Text(func() string {
+				if !m.link.Get().Online {
+					return "Reconnect to stop all runs."
+				}
+				return "Stops all active runs on your computer."
+			}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+		}
+		if state != app.KillSwitchIdle {
+			ui.Show(func() bool { return !m.link.Get().Online }, func() {
+				ui.Text("Reconnect to stop all runs.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
+			})
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			switch state {
+			case app.KillSwitchIdle:
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					ui.Button(app.KillSwitchLabelIdle).Style(append(m.killButtonStyle(),
+						s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk),
+						s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28)),
+					)...).OnClick(m.armKillSwitch)
+				})
+			case app.KillSwitchArmed:
+				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
+				m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
+			case app.KillSwitchEngaged:
+				ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
+			}
 		})
 	})
 }

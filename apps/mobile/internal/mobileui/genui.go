@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
-	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,21 +27,21 @@ const (
 	// GenUIActionTimeout bounds one action round trip.
 	GenUIActionTimeout = 15 * time.Second
 	// GenUINotPairedNotice is shown when no broker transport is paired.
-	GenUINotPairedNotice = "This phone is not paired with a broker yet."
+	GenUINotPairedNotice = "Pair this device with your computer first."
 	// GenUINotAuthorisedNotice explains a broker that refuses device actions.
 	GenUINotAuthorisedNotice = "This device is not authorised to decide approvals yet."
 	// GenUIDegradedNotice marks a component the phone does not render.
 	GenUIDegradedNotice = "This card uses a component the phone does not render."
 	// GenUIActionRejectedNotice explains a broker that refused the action
 	// itself, for example as invalid input. Sending it again can not work.
-	GenUIActionRejectedNotice = "The broker refused the action."
+	GenUIActionRejectedNotice = "The action was declined."
 	// GenUIActionFailedNotice is the fallback line of an action that failed for
 	// a reason the screen can not name. Internal error text never reaches the
 	// operator.
 	GenUIActionFailedNotice = "The action could not be completed."
 	// GenUIActionQueuedNotice reports an action the broker accepted and will
 	// deliver to the agent later.
-	GenUIActionQueuedNotice = "Sent. The broker will deliver the action shortly."
+	GenUIActionQueuedNotice = "Queued for delivery."
 	// GenUIActionAlreadyResolvedNotice reports a card another participant already
 	// decided, so the tap changed nothing.
 	GenUIActionAlreadyResolvedNotice = "This card was already resolved."
@@ -76,12 +76,18 @@ func (m *Model) decisionCard(card genui.DecisionCard) {
 		return
 	}
 	riskTok := m.riskToken(artifactHighestPendingRisk(artifact.Tree, card.Risk))
+	left := float32(16)
+	if isTabletWidth() {
+		left += 3
+	}
 	ui.Column().Label("Decision card "+card.Title).Style(
-		s.Width(s.Fill), s.Padding(14, 16, 14, 19), s.Gap(10),
+		s.Width(s.Fill), s.Padding(14, 16, 14, left), s.Gap(10),
 		s.Background(m.tok(app.TokenBgSurface)),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(riskTok)))
+		if isTabletWidth() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(riskTok)))
+		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			m.genuiGlyph(18, riskTok, decisionGlyph)
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -93,9 +99,6 @@ func (m *Model) decisionCard(card genui.DecisionCard) {
 						s.FontSize(11), s.MaxLines(2), s.TextColor(m.tok(app.TokenTextSecondary)),
 					)
 				}
-				ui.Text("revision "+strconv.Itoa(artifact.Revision)).Style(
-					s.FontSize(11), s.FontFeatures("tnum"), s.TextColor(m.tok(app.TokenTextMuted)),
-				)
 			})
 		})
 		m.genuiNode(artifact.ID, card.Title, artifact.Tree)
@@ -345,6 +348,9 @@ func (m *Model) genuiField(form *genuiForm, artifactID, nodeID string, field gen
 			}
 		})
 	default:
+		if title := fieldTitle(field); title != "" {
+			ui.Text(title).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+		}
 		input := ui.TextInput(signal).
 			Label("GenUI input "+field.Name+" "+nodeID+" "+artifactID).
 			Placeholder(field.Placeholder).Disabled(disabled).Style(s.Width(s.Fill), touchTarget())
@@ -354,8 +360,7 @@ func (m *Model) genuiField(form *genuiForm, artifactID, nodeID string, field gen
 	}
 }
 
-// genuiCallout renders a callout node with a quiet left accent bar instead of a
-// thick nested rounded box.
+// genuiCallout uses the tone of the heading and fill on phones.
 func (m *Model) genuiCallout(node protocol.DeclarativeUINode) {
 	props, err := genui.DecodeCallout(node)
 	if err != nil {
@@ -363,10 +368,14 @@ func (m *Model) genuiCallout(node protocol.DeclarativeUINode) {
 		return
 	}
 	toneTok := m.toneToken(props.Tone)
+	edge := float32(0)
+	if isTabletWidth() {
+		edge = 2
+	}
 	ui.Column().Style(
 		s.Width(s.Fill), s.Gap(4), s.Padding(8, 12),
 		s.Background(m.tint(toneTok, 0.08)),
-		s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok(toneTok)),
+		s.BorderWidth(0, 0, 0, edge), s.BorderColor(m.tok(toneTok)),
 	).Children(func() {
 		if title := strings.TrimSpace(props.Title); title != "" {
 			ui.Text(title).Style(
@@ -691,7 +700,7 @@ func actionErrorNotice(err error) string {
 	case errors.Is(err, genui.ErrActionRejected):
 		return GenUIActionRejectedNotice
 	case errors.Is(err, genui.ErrRetryable):
-		return "The action did not reach the broker. Tap again to resend it."
+		return "Could not send the action. Tap again to retry."
 	default:
 		// The sentinels of the store are internal: the operator gets a line
 		// that says what happened, not the error text of the package.
@@ -874,7 +883,12 @@ func approvalStatusLabel(status, previewed protocol.ApprovalStatus, hasPreview b
 	case protocol.ApprovalStatusCancelled:
 		return "Cancelled"
 	}
-	return string(status)
+	if strings.TrimSpace(string(status)) == "" {
+		return ""
+	}
+	// A status this build does not know still reads as words: the token the
+	// broker sent never reaches the operator.
+	return "Status unknown"
 }
 
 // metricTrendLabel renders the delta of a metric with the direction of its
@@ -894,12 +908,33 @@ func metricTrendLabel(trend protocol.UIMetricTrend, delta string) string {
 	}
 }
 
-// fieldTitle labels a form field.
+// fieldTitle labels a form field. A field the broker sent without a label is
+// named by the readable words of its identifier instead of the identifier
+// itself, so the operator never reads "deploy_target" on a control.
 func fieldTitle(field genui.Field) string {
 	if title := strings.TrimSpace(field.Label); title != "" {
 		return title
 	}
-	return field.Name
+	return readableLabel(field.Name)
+}
+
+// readableLabel turns an identifier the broker sent, such as "deploy_target",
+// into the words the operator reads, "Deploy target". An identifier that
+// carries no word at all stays empty, so no label is invented.
+func readableLabel(name string) string {
+	words := strings.FieldsFunc(strings.TrimSpace(name), func(r rune) bool {
+		switch r {
+		case '_', '-', '.', '/', ' ', '\t':
+			return true
+		}
+		return false
+	})
+	if len(words) > 0 {
+		runes := []rune(words[0])
+		runes[0] = unicode.ToUpper(runes[0])
+		words[0] = string(runes)
+	}
+	return strings.Join(words, " ")
 }
 
 // optionTitle labels one select option.

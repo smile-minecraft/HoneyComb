@@ -10,26 +10,32 @@ import (
 
 // Copy of the empty bot list. A broker that is not connected cannot report any
 // bot, which the operator fixes differently from a connected broker that runs
-// no adapter, so the two states never share one line.
+// no bot, so the two states never share one line. Both lines name the next
+// step in words the operator can act on, never the daemon or the adapter that
+// sits behind it.
 const (
-	botsEmptyTitle         = "No bots yet"
-	botsEmptyStageTitle    = "No bots to inspect"
-	botsEmptyOffline       = "Offline: connect to the computer running honeycombd to see the bots it serves."
-	botsEmptyNoAdapter     = "Add a bot adapter on the computer running honeycombd, such as the Discord adapter, and the bots it serves will appear here."
-	botsEmptySidebar       = "Add a bot adapter on the computer running honeycombd."
-	botsEmptySidebarOff    = "Offline: not connected to honeycombd."
-	botsSelectTitle        = "Select a bot"
-	botsSelectHint         = "Choose a bot from the sidebar to inspect its status or handle pending decisions."
-	botsSelectedHeading    = "Selected bot"
-	botsHeaderLabel        = "Bots header"
+	botsEmptyTitle      = "No bots yet"
+	botsEmptyStageTitle = "No bots to inspect"
+	botsEmptyOffline    = "Reconnect to your computer to see your bots."
+	botsEmptyNoAdapter  = "Start a bot on your computer to see it here."
+	botsEmptySidebar    = "Start a bot on your computer."
+	botsEmptySidebarOff = "Reconnect to your computer."
+	botsSelectTitle     = "Select a bot"
+	botsSelectHint      = "Choose a bot from the sidebar to inspect its status or handle pending decisions."
+	botsSelectedHeading = "Selected bot"
+	botsHeaderLabel     = "Bots header"
+	// botsHeaderPadTop keeps the unread counter clear of the decision cards
+	// above it, and botsHeaderPadBottom is the sliver between the counter and
+	// the hairline that opens the list.
+	botsHeaderPadTop       = 10
+	botsHeaderPadBottom    = 2
 	botsSelectedDetailName = "Selected bot detail"
 )
 
 // botsView lists the domain and custom bots with their unread counters in a
 // de-containerized edge-to-edge phone layout. The global decision cards keep
-// their own section above the list, the list header carries the total unread
-// counter in the same row as its title, and the selected bot shows its details
-// under the list, as the tablet stage does.
+// their own section above the list, the list shows the total unread counter
+// without a second title of its own, and selection stays in the row.
 func (m *Model) botsView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
@@ -40,13 +46,12 @@ func (m *Model) botsView() {
 			m.emptyState(botsEmptyTitle, m.botsEmptyDetail())
 			return
 		}
-		m.botsHeader(bots.BadgeLabel())
+		if label := bots.BadgeLabel(); label != "" {
+			m.botsHeader(label)
+		}
 		m.hairline()
 		for _, row := range rows {
 			m.botRow(row)
-		}
-		if selected, ok := bots.Selected(); ok {
-			m.selectedBot(selected)
 		}
 	})
 }
@@ -101,23 +106,19 @@ func (m *Model) botsTabletStage() {
 	})
 }
 
-// botsHeader draws the single header row of a bot list: the section title on
-// the left and the total unread counter on the right. Phone and tablet share
-// it, so the title and the counter never take two separate rows.
+// botsHeader draws the unread counter of the phone bot list. The destination
+// bar already names the tab, so the list carries no second title of its own:
+// the row holds the counter alone on the trailing edge and trims its vertical
+// padding, so the first bot row follows right under it.
 func (m *Model) botsHeader(label string) {
 	ui.Row().Label(botsHeaderLabel).Style(
-		s.Width(s.Fill), s.Padding(12, 16, 4, 16), s.Gap(8), s.Align(s.Center),
+		s.Width(s.Fill), s.Padding(botsHeaderPadTop, 16, botsHeaderPadBottom, 16),
+		s.Gap(8), s.Align(s.Center), s.Justify(s.End),
 	).Children(func() {
-		ui.Text("Directory").Style(
-			s.FontSize(12), s.FontWeight(s.Semibold), s.LetterSpacing(0.4),
-			s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextMuted)),
+		ui.Text("Unread "+label).Style(
+			s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+			s.TextColor(m.tok(app.TokenTextMuted)),
 		)
-		if label != "" {
-			ui.Text("Unread "+label).Style(
-				s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-				s.TextColor(m.tok(app.TokenTextMuted)),
-			)
-		}
 	})
 }
 
@@ -149,8 +150,7 @@ func (m *Model) stageGap(decisions bool) {
 }
 
 // selectedBot shows the facts the broker reported about the selected bot: its
-// name, role and availability. The phone list and the tablet stage render the
-// same section and neither invents a source the broker did not send.
+// name, role and availability. Only the tablet needs a separate summary.
 func (m *Model) selectedBot(bot app.BotSummary) {
 	m.sectionLabel(botsSelectedHeading)
 	m.hairline()
@@ -194,7 +194,7 @@ func (m *Model) botRow(row app.BotRow) {
 	})
 	el.Checked(row.Selected)
 	el.Children(func() {
-		m.genuiGlyph(20, row.Accent, botIcon)
+		m.genuiGlyph(20, app.TokenTextSecondary, botIcon)
 		ui.Column().Label("Bot detail "+row.Bot.Name).Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(3)).Children(func() {
 			ui.Text(row.Bot.Name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.SingleLine(true))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -203,7 +203,7 @@ func (m *Model) botRow(row app.BotRow) {
 			})
 		})
 		if row.Selected {
-			m.toneChip("Selected", app.TokenAccentHoney)
+			ui.Text("Selected").Style(s.FontSize(11), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
 		if label := badgeLabel(row.Unread); label != "" {
 			m.cooledBadge(label, app.TokenBgCanvas)

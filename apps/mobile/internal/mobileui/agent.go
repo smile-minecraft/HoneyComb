@@ -22,7 +22,7 @@ const (
 	// AgentEmptyTitle is the placeholder when the broker lists no sessions.
 	AgentEmptyTitle = "No agent sessions yet"
 	// AgentEmptyDetail explains where sessions come from.
-	AgentEmptyDetail = "Start a session here or on the broker, and its conversation appears here."
+	AgentEmptyDetail = "Start a session here or on your computer."
 	// AgentNoSelectionHint is shown while the list has no selected session.
 	AgentNoSelectionHint = "Choose a session to read its transcript."
 	// AgentNoMessages is the placeholder of an empty transcript.
@@ -32,7 +32,7 @@ const (
 	// AgentStopActionLabel is the accessible label of the stop button.
 	AgentStopActionLabel = "Stop the agent"
 	// AgentQuestionsHeading titles the questions the agent waits on.
-	AgentQuestionsHeading = "Waiting for your answer"
+	AgentQuestionsHeading = "Permission request"
 	// AgentTranscriptHeading titles the message transcript.
 	AgentTranscriptHeading = "Transcript"
 	// AgentDraftLabel marks the reply the agent is still writing.
@@ -45,7 +45,7 @@ const (
 	// AgentNewSessionTitle titles the new session sheet.
 	AgentNewSessionTitle = "New agent session"
 	// AgentNewSessionHelp explains the three fields of the sheet.
-	AgentNewSessionHelp = "Pick a registered project, the coding agent and a title. The conversation works in the folder of that project on your computer."
+	AgentNewSessionHelp = "The agent works in the selected project on your computer."
 	// AgentNewSessionSheetLabel names the new session sheet for assistive
 	// technology.
 	AgentNewSessionSheetLabel = "New session"
@@ -63,7 +63,7 @@ const (
 	// the broker.
 	AgentDefaultAgentLabel = "Default agent"
 	// AgentNoProjectsHint explains a broker that registered no project yet.
-	AgentNoProjectsHint = "This broker lists no projects yet. Register one on your computer first."
+	AgentNoProjectsHint = "No projects yet. Register one on your computer first."
 	// AgentCreateLabel is the text of the button that opens the session.
 	AgentCreateLabel = "Start session"
 	// AgentCreateActionLabel is the accessible label of that button.
@@ -84,14 +84,14 @@ const (
 	AgentSendingLabel = "Sending..."
 	// AgentOfflineHint explains a composer that can not send while the phone is
 	// away from the broker.
-	AgentOfflineHint = "Reconnect to the broker to write to the agent."
+	AgentOfflineHint = "Reconnect to write to the agent."
 	// AgentNoSessionHint explains a composer with no conversation open.
 	AgentNoSessionHint = "Choose a session to write to the agent."
-	// AgentOfflineLabel marks a view whose broker link is down, so a resting
-	// agent and an unreachable broker never read the same.
+	// AgentOfflineLabel names a down broker link. The header of the window
+	// already carries it, so a session never draws a second chip for it.
 	AgentOfflineLabel = "Offline"
 	// AgentOfflineDetail explains an empty list while the broker is unreachable.
-	AgentOfflineDetail = "The broker is unreachable, so the list may be out of date."
+	AgentOfflineDetail = "Reconnect to refresh the list."
 )
 
 // Notices of the Agent tab. Internal error text never reaches the operator.
@@ -176,13 +176,16 @@ func (m *Model) agentView() {
 		m.rev.Get()
 		agent := m.ctl.Agent()
 		m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
-		m.newSessionButton()
 		sessions := agent.Sessions()
 		if len(sessions) == 0 {
+			m.newSessionButton()
 			m.agentEmptyState()
 			return
 		}
-		m.sectionLabel("Sessions")
+		ui.Row().Style(s.Width(s.Fill), s.MinHeight(32), s.Padding(0, 16), s.Align(s.Center)).Children(func() {
+			ui.Text("Sessions").Style(s.Grow(1), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
+			m.newSessionAction()
+		})
 		m.hairline()
 		selectedID := agent.SelectedSessionID()
 		for _, session := range sessions {
@@ -215,17 +218,13 @@ func (m *Model) agentTabletStage() {
 			sessions := agent.Sessions()
 			session, hasSession := agent.SelectedSession()
 			m.stageHeader(app.TabAgent, "Agent", func() {
-				ui.Text(countLabel(len(sessions), "session", "sessions")).Style(
-					s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-					s.TextColor(m.tok(app.TokenTextMuted)),
-				)
+				summary := countLabel(len(sessions), "session", "sessions")
 				if hasSession {
-					ui.Text(session.Title).Style(
-						s.FontSize(13), s.SingleLine(true), s.MinWidth(0),
-						s.TextColor(m.tok(app.TokenTextSecondary)),
-					)
+					summary = sessionTitle(session)
 				}
+				ui.Text(summary).Style(s.FontSize(13), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok(app.TokenTextSecondary)))
 			}, func() {
+				m.newSessionAction()
 				if !hasSession {
 					return
 				}
@@ -244,7 +243,6 @@ func (m *Model) agentTabletStage() {
 						m.rev.Get()
 						agent := m.ctl.Agent()
 						m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
-						m.newSessionButton()
 						if len(agent.Sessions()) == 0 {
 							// An empty list is not a missing selection: nothing
 							// waits to be opened, so the stage does not ask for
@@ -311,7 +309,7 @@ func (m *Model) sessionRow(session client.Session, state client.SessionState, ha
 			}
 		})
 		if selected {
-			m.toneChip("Selected", app.TokenAccentHoney)
+			ui.Text("Selected").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
 	})
 }
@@ -412,9 +410,6 @@ func (m *Model) stateCard(session client.Session, state client.SessionState, has
 		status := sessionStatus(session, state, hasState)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MinWidth(0), s.Basis(0), s.Grow(1), s.MaxLines(1))
-			if !m.link.Get().Online {
-				m.toneChip(AgentOfflineLabel, app.TokenTextMuted)
-			}
 			m.toneChip(sessionStatusLabel(status), sessionStatusToken(status))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -566,19 +561,24 @@ func (m *Model) stopCompactButton(sessionID string, busy bool) {
 	})
 }
 
-// questionCard draws one question the agent waits on with a semantic left
-// accent bar instead of a nested rounded box.
+// questionCard keeps permission choices aligned with the phone transcript.
 func (m *Model) questionCard(sessionID string, question client.SessionPermission) {
 	title := strings.TrimSpace(question.Title)
 	if title == "" {
 		title = question.ID
 	}
+	left := float32(16)
+	if isTabletWidth() {
+		left += 3
+	}
 	ui.Column().Label("Agent question "+title).Style(
-		s.Width(s.Fill), s.Padding(12, 16, 12, 19), s.Gap(10),
-		s.Background(m.tint(app.TokenStatusReview, .06)),
+		s.Width(s.Fill), s.Padding(12, 16, 12, left), s.Gap(10),
+		s.Background(m.tok(app.TokenBgSurface)),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
-		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(app.TokenStatusReview)))
+		if isTabletWidth() {
+			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(app.TokenStatusReview)))
+		}
 		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.MaxLines(3))
 		if detail := strings.TrimSpace(question.Detail); detail != "" {
 			ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextSecondary)))
@@ -594,13 +594,15 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 			}
 			choiceID := choice.ID
 			border := app.TokenBorderDefault
-			switch choice.Kind {
-			case "allow_once":
-				border = app.TokenStatusReview
-			case "allow_session", "allow_always":
-				border = app.TokenAccentHoney
-			case "deny", "deny_once", "deny_always", "reject", "reject_once", "reject_always":
-				border = app.TokenSignalRed
+			if compact {
+				switch choice.Kind {
+				case "allow_once":
+					border = app.TokenStatusReview
+				case "allow_session", "allow_always":
+					border = app.TokenAccentHoney
+				case "deny", "deny_once", "deny_always", "reject", "reject_once", "reject_always":
+					border = app.TokenSignalRed
+				}
 			}
 			style := []s.Attr{
 				s.Background(m.tok(app.TokenBgElevated)),
@@ -691,6 +693,17 @@ func roleLabel(role string) string {
 		}
 		return role
 	}
+}
+
+// newSessionAction shares the list heading or tablet toolbar with its context.
+func (m *Model) newSessionAction() {
+	if m.opts.CreateSession == nil {
+		return
+	}
+	ui.Button(AgentNewSessionLabel).Label(AgentNewSessionActionLabel).
+		Style(touchTarget(), s.FontSize(13), s.FontWeight(s.Semibold),
+			s.Background(s.Transparent), s.TextColor(m.tok(app.TokenAccentHoney))).
+		OnClick(m.openNewSession)
 }
 
 // newSessionButton draws the button that opens the new session sheet.
@@ -808,13 +821,12 @@ func (m *Model) agentChoices() {
 func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[string]) {
 	selected := target.Peek() == value
 	row := ui.Row().Style(
-		s.Width(s.Fill), s.MinHeight(44), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.Radius(10),
-		s.Background(m.tok(app.TokenBgElevated)), s.BorderWidth(1),
-		s.Dynamic(func() s.Attr {
+		s.Width(s.Fill), s.MinHeight(44), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Background(func() s.Color {
 			if selected {
-				return s.Of(s.BorderColor(m.tok(app.TokenAccentHoney)))
+				return m.selectionFill()
 			}
-			return s.Of(s.BorderColor(m.tok(app.TokenBorderHairline)))
+			return s.Transparent
 		}),
 		s.Cursor(s.CursorPointer),
 	).Label(label)
@@ -920,8 +932,22 @@ func (m *Model) agentComposer() {
 }
 
 // composerBar draws the input and the send button, and says why the composer
-// can not send when it can not.
+// can not send when it can not. With no conversation open there is nothing to
+// write to and the stage already asks for a session, so the bar stays away
+// instead of drawing a dead input and a second hint. The draft lives in the
+// composer, so it comes back with the session.
 func (m *Model) composerBar() {
+	ui.Show(func() bool {
+		m.rev.Get()
+		return m.ctl.Agent().SelectedSessionID() != ""
+	}, func() {
+		m.composerField()
+	})
+}
+
+// composerField is the line the operator writes in, with the reason it can not
+// send above it.
+func (m *Model) composerField() {
 	size := ui.Current().Size()
 	ui.Column().Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12), s.Gap(6),
@@ -1002,11 +1028,9 @@ func (m *Model) sendButton() {
 }
 
 // composerHint explains a composer that can not send right now, empty while it
-// can.
+// can. A composer with no conversation open is not drawn at all, so only the
+// down link has a reason to name here.
 func (m *Model) composerHint() string {
-	if m.ctl.Agent().SelectedSessionID() == "" {
-		return AgentNoSessionHint
-	}
 	if !m.link.Peek().Online {
 		return AgentOfflineHint
 	}

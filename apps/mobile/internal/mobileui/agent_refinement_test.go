@@ -62,17 +62,69 @@ func TestAgentTabletEmptyListDoesNotAskForSelection(t *testing.T) {
 }
 
 // TestAgentDetailDistinguishesOffline checks that a down broker link is named
-// next to the live status instead of being read as a resting agent.
+// once, in the header that already carries it, and never a second time as a
+// chip of the session: a resting agent and an unreachable broker still never
+// read the same, and the composer keeps the reason it can not send.
 func TestAgentDetailDistinguishesOffline(t *testing.T) {
-	h := newHarness(t)
-	h.applyAgent(testSessions()...)
+	h := chatHarness(t)
 	h.selectAgent("session-core", testSessionState("session-core"))
 	h.selectTab(app.TabAgent)
 	h.wantText(AgentOfflineLabel)
+	h.wantText(AgentOfflineHint)
+	if got := countShownTexts(h.tt.Texts(), AgentOfflineLabel); got != 1 {
+		t.Fatalf("the view names the offline state %d times, want 1; texts %q", got, h.tt.Texts())
+	}
 
 	h.model.SetLink(LinkState{Label: "Connected", Online: true})
 	h.tt.Frame()
 	h.wantNoText(AgentOfflineLabel)
+	h.wantNoText(AgentOfflineHint)
+}
+
+// TestAgentComposerWaitsForASelectedSession checks that no input that can not
+// send and no second "choose a session" line stand in the way while no
+// conversation is open: the stage already asks for one. The draft the operator
+// wrote before the session opened comes back with it and still sends.
+func TestAgentComposerWaitsForASelectedSession(t *testing.T) {
+	h := chatHarness(t)
+	h.selectTab(app.TabAgent)
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt.Frame()
+
+	h.wantText(AgentNoSelectionHint)
+	h.wantNoText(AgentNoSessionHint)
+	if _, ok := h.tt.Find(AgentSendActionLabel); ok {
+		t.Fatalf("the send button stands with no conversation open; texts %q", h.tt.Texts())
+	}
+	if err := h.tt.Focus(AgentComposerLabel); err == nil {
+		t.Fatalf("the message input takes focus with no conversation open; texts %q", h.tt.Texts())
+	}
+
+	h.model.composer.text.Set("Ship it")
+	h.tt.Frame()
+	h.selectAgent("session-core", testSessionState("session-core"))
+	if got := h.model.composer.text.Peek(); got != "Ship it" {
+		t.Fatalf("the composer holds %q after the session opened, want the draft", got)
+	}
+	if _, ok := h.tt.Find(AgentSendActionLabel); !ok {
+		t.Fatalf("no send button with a conversation open; texts %q", h.tt.Texts())
+	}
+	h.click(AgentSendActionLabel)
+	want := app.SendRequest{SessionID: "session-core", Text: "Ship it"}
+	if len(h.sent) != 1 || h.sent[0] != want {
+		t.Fatalf("host received %+v, want %+v", h.sent, want)
+	}
+}
+
+// countShownTexts counts how often the view shows one text.
+func countShownTexts(texts []string, want string) int {
+	n := 0
+	for _, text := range texts {
+		if text == want {
+			n++
+		}
+	}
+	return n
 }
 
 // TestAgentStopAndLongChoicesAreTouchable checks that the stop button of the

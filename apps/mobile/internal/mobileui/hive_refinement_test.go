@@ -391,6 +391,45 @@ func TestPhoneHiveFillsTheStageAndOpensTheInfoBar(t *testing.T) {
 	h.wantText(hiveHintText)
 }
 
+// TestPhoneHiveIdleHintRidesWithThePlanTitle keeps the idle guidance out of
+// the bottom of the phone stage: with no room open the hint sits with the
+// floating plan title at the top, and the bottom of the map still answers a
+// tap on the room nearest it.
+func TestPhoneHiveIdleHintRidesWithThePlanTitle(t *testing.T) {
+	h := newHarness(t)
+	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
+	h.selectTab(app.TabHive)
+
+	canvas, ok := h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("hive map missing; texts %q", h.tt.Texts())
+	}
+	hint, ok := h.tt.Find(hiveHintText)
+	if !ok {
+		t.Fatalf("the idle hint is not on the stage; texts %q", h.tt.Texts())
+	}
+	if hint.Y+hint.H > canvas.Y+canvas.H/2 {
+		t.Fatalf("idle hint %v sits in the lower half of the map %v", hint, canvas)
+	}
+
+	layout := h.ctl.Hive().Layout()
+	scale, origin := hiveMapFit(canvas, layout)
+	lowest, lowestY := "", float32(-1)
+	for _, tile := range layout.Tiles {
+		if y := origin.Y + float32(tile.Center.Y)*scale; y > lowestY {
+			lowest, lowestY = tile.WorkID, y
+		}
+	}
+	if lowest == "" || lowestY < canvas.Y+canvas.H/2 {
+		t.Fatalf("no room sits in the lower half of the stage; lowest %q at %.0f", lowest, lowestY)
+	}
+	h.tt.ClickAt(hiveRoomPoint(layout, lowest, scale, origin))
+	h.tt.Frame()
+	if _, ok := h.tt.Find("Bee card"); !ok {
+		t.Fatalf("a tap on the lowest room %q opened no card; texts %q", lowest, h.tt.Texts())
+	}
+}
+
 // TestTabletHiveWearsTheDesktopStage checks the tablet Hive tab against the
 // desktop Studio: a stage header over the map, the plan and its task list in
 // the sidebar, and the detail popover floating over the bottom right of the
