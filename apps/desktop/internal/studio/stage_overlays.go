@@ -17,10 +17,13 @@ import (
 // rectangle the pointer can reach on any font metric.
 const overlayMargin = 12
 
-// hexPopoverGenuiHeight is how much taller than its canvas card the hex popover
-// may grow: the card rows keep the height HexMapView resolved, and the WorkBee's
-// compact GenUI block scrolls inside whatever the remaining room allows.
+// hexPopoverGenuiHeight is the scroll budget reserved for the WorkBee's compact
+// GenUI block below the popover header and metadata rows.
 const hexPopoverGenuiHeight = 220
+
+// hexPopoverChrome accounts for the native popover title bar, padding, spacing
+// and optional Agent row beyond the raw canvas card height.
+const hexPopoverChrome = 72
 
 // stageCanvasBounds returns the stage rectangle in canvas coordinates: the
 // origin paintStage offsets every draw command by, and the size the controller
@@ -167,7 +170,19 @@ func (m *Model) closeStageOverlay() bool {
 		m.clearInspector()
 		return true
 	}
+	if m.shell.Stage().View() == stage.ViewHexMap {
+		if _, ok := m.shell.Stage().HexMap().Card(); ok {
+			m.closeHexDetails()
+			return true
+		}
+	}
 	return false
+}
+
+func (m *Model) closeHexDetails() {
+	m.shell.Stage().HexMap().ClearSelection()
+	m.focusStageCanvas()
+	m.refresh()
 }
 
 // hexPopoverRect returns the placement of the hex card popover in canvas
@@ -181,8 +196,11 @@ func (m *Model) hexPopoverRect() (stage.Rect, bool) {
 		return stage.Rect{}, false
 	}
 	canvas := m.stageCanvasBounds()
+	canvas.Y += float64(stage.HeaderHeight)
+	canvas.Height -= float64(stage.HeaderHeight)
 	carry := offsetStageRect(card.Rect, m.stageOffset)
-	return placeStageOverlay(canvas, carry, card.Rect.Height+hexPopoverGenuiHeight), true
+	rect := placeStageOverlay(canvas, carry, card.Rect.Height+hexPopoverChrome+hexPopoverGenuiHeight)
+	return rect, rect.Width > 0 && rect.Height > 0
 }
 
 // stageCardPopover renders the single floating popover of the hex map: the info
@@ -203,23 +221,40 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 	ui.Column().Label("Hex card popover").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
-		s.Padding(10), s.Gap(6), s.Radius(cornerPanel), s.Overflow(s.Clip),
+		s.Padding(16), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-		s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
+		m.panelShadow(),
 	).Children(func() {
-		ui.Text(card.Title).Style(m.uiText(12, s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(m.tok("textPrimary"))))
+		title := card.Title
 		for _, row := range card.Rows {
-			m.popoverRow(row.Label, row.Value)
+			if row.Label == "Task" && row.Value != "" {
+				title = row.Value
+				break
+			}
 		}
-		if len(card.Actions) > 0 {
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				for _, action := range card.Actions {
-					m.popoverAction(action)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			ui.Text(title).Tooltip(title).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			m.textButton(m.t("Close"), never, m.closeHexDetails).Label("Close task details")
+		})
+		ui.ScrollView().Label("Hex card GenUI").Style(s.Width(s.Fill), s.MinHeight(0), s.Shrink(1)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				if title != card.Title {
+					m.popoverRow("Agent", card.Title)
 				}
+				for _, row := range card.Rows {
+					if row.Label != "Task" {
+						m.popoverRow(row.Label, row.Value)
+					}
+				}
+				if len(card.Actions) > 0 {
+					ui.Row().Style(s.Gap(6)).Children(func() {
+						for _, action := range card.Actions {
+							m.popoverAction(action)
+						}
+					})
+				}
+				m.workBeeGenuiBlock(card.Selection.WorkID, protocol.UISurfaceHexPopover, "")
 			})
-		}
-		ui.ScrollView().Label("Hex card GenUI").Style(s.MaxHeight(hexPopoverGenuiHeight)).Children(func() {
-			m.workBeeGenuiBlock(card.Selection.WorkID, protocol.UISurfaceHexPopover, "")
 		})
 	})
 }
@@ -227,8 +262,8 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 // popoverRow draws one label and value line of the hex popover.
 func (m *Model) popoverRow(label, value string) {
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		ui.Text(m.t(label)).Style(m.metaText(), s.Width(54), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-		ui.Text(value).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textSecondary")))
+		ui.Text(m.t(label)).Style(m.metaText(), s.Width(64), s.NoShrink(true), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
+		ui.Text(value).Tooltip(value).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
 	})
 }
 
@@ -303,7 +338,7 @@ func (m *Model) genuiSurfaceCard(artifact protocol.UIArtifact, density genuiDens
 		s.Padding(8, 0, 0, 0), s.Gap(6), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Row().Style(s.Gap(6)).Children(func() {
-			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary")))
+			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
 		})
 		view, problem := m.genuiCard(artifact)
 		if problem != "" {

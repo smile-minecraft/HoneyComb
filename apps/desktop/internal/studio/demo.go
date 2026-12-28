@@ -287,23 +287,29 @@ func demoWorkItems() []protocol.WorkItem {
 			Risk: protocol.RiskMedium, Acceptance: acceptance,
 		}
 	}
+	// The demo carries a real spread of risk levels so the risk lens shows a
+	// high, a medium and a low room instead of one flat colour.
+	risk := func(level protocol.RiskLevel, work protocol.WorkItem) protocol.WorkItem {
+		work.Risk = level
+		return work
+	}
 	return []protocol.WorkItem{
 		item("native-window", "Open the native Studio window", protocol.WorkStatusInProgress, protocol.PriorityHigh, "window-bee",
 			"go run opens a native window", "Closing the window exits the app"),
-		item("stage-canvas", "Paint the stage draw commands", protocol.WorkStatusInProgress, protocol.PriorityNormal, "canvas-bee",
-			"Hex map, board and transcript paint from stage.Render"),
-		item("theme-switch", "Hot switch VS Code themes", protocol.WorkStatusReview, protocol.PriorityNormal, "reviewer-bee",
-			"Every pane repaints from the active palette"),
+		risk(protocol.RiskHigh, item("stage-canvas", "Paint the stage draw commands", protocol.WorkStatusInProgress, protocol.PriorityNormal, "canvas-bee",
+			"Hex map, board and transcript paint from stage.Render")),
+		risk(protocol.RiskHigh, item("theme-switch", "Hot switch VS Code themes", protocol.WorkStatusReview, protocol.PriorityNormal, "reviewer-bee",
+			"Every pane repaints from the active palette")),
 		item("usage-drawer", "Expand the usage drawer", protocol.WorkStatusReview, protocol.PriorityLow, "lead"),
 		item("daemon-link", "Link the honeycombd socket", protocol.WorkStatusBlocked, protocol.PriorityHigh, "halted-bee",
 			"Studio reconnects after the daemon restarts"),
 		item("deck-editor", "Highlight files in the deck editor", protocol.WorkStatusOpen, protocol.PriorityNormal, ""),
 		item("headless-tests", "Cover the window with headless tests", protocol.WorkStatusOpen, protocol.PriorityNormal, ""),
-		item("plugin-ui", "Render declarative plugin panels", protocol.WorkStatusOpen, protocol.PriorityLow, ""),
-		item("rail-view", "Draw the project rail", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
-		item("sidebar-view", "Draw the channel sidebar", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
+		risk(protocol.RiskLow, item("plugin-ui", "Render declarative plugin panels", protocol.WorkStatusOpen, protocol.PriorityLow, "")),
+		risk(protocol.RiskLow, item("rail-view", "Draw the project rail", protocol.WorkStatusDone, protocol.PriorityNormal, "lead")),
+		risk(protocol.RiskLow, item("sidebar-view", "Draw the channel sidebar", protocol.WorkStatusDone, protocol.PriorityNormal, "lead")),
 		item("palette", "Command palette overlay", protocol.WorkStatusDone, protocol.PriorityNormal, "lead"),
-		item("icon-atlas", "Zero-emoji icon atlas", protocol.WorkStatusDone, protocol.PriorityLow, "lead"),
+		risk(protocol.RiskLow, item("icon-atlas", "Zero-emoji icon atlas", protocol.WorkStatusDone, protocol.PriorityLow, "lead")),
 	}
 }
 

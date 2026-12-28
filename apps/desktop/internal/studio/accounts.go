@@ -1311,7 +1311,7 @@ func (m *Model) accountPicker() {
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("Accounts").Style(
 			s.Width(240), s.Padding(6), s.Gap(0), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), m.panelShadow(),
 		)
 		chosen := m.newAccount()
 		m.pickerRow(accountDefaultName(entry), chosen == "", func() {

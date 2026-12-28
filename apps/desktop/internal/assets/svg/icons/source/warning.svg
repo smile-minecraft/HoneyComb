@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" data-aliases="alert blocked caution" data-waive-angle="equilateral warning triangle uses 60-degree sides">
+  <path d="M16.975 11.684L19.751 16.809C20.693 18.549 21.164 19.419 20.843 19.96C20.521 20.5 19.531 20.5 17.553 20.5L6.447 20.5C4.469 20.5 3.479 20.5 3.157 19.96C2.836 19.419 3.307 18.549 4.249 16.809L9.802 6.558C10.838 4.645 11.356 3.689 12 3.688C12.644 3.689 13.162 4.645 14.198 6.558Z"/>
+  <path d="M12 10.25v2.75"/>
+  <path d="M12 16.75h.01"/>
+</svg>

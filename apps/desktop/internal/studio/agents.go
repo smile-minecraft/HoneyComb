@@ -374,7 +374,7 @@ func (m *Model) agentPicker() {
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("Agents").Style(
 			s.Width(240), s.Padding(6), s.Gap(0), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), m.panelShadow(),
 		)
 		for _, agent := range m.readyAgents() {
 			m.agentPickerRow(agent.ID, agent.Title(), agent.ID == next.ID, func() {

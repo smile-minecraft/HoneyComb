@@ -288,8 +288,8 @@ func TestTileStyleForStates(t *testing.T) {
 		wantStroke      Token
 		wantStrokeWidth float64
 	}{
-		{name: "done honey", state: protocol.HexTileDone, wantFill: TokenHoney, wantFillOpacity: 0.34, wantStroke: TokenHoney, wantStrokeWidth: 1.5},
-		{name: "in progress purple", state: protocol.HexTileInProgress, wantFill: TokenBotAccent, wantFillOpacity: 0.28, wantStroke: TokenBotAccent, wantStrokeWidth: 1.5},
+		{name: "done emerald", state: protocol.HexTileDone, wantFill: TokenSuccess, wantFillOpacity: 0.34, wantStroke: TokenSuccess, wantStrokeWidth: 1.5},
+		{name: "in progress honey", state: protocol.HexTileInProgress, wantFill: TokenHoney, wantFillOpacity: 0.28, wantStroke: TokenHoney, wantStrokeWidth: 1.5},
 		{name: "review blue border", state: protocol.HexTileReview, wantFill: TokenSurface, wantFillOpacity: 1, wantStroke: TokenReview, wantStrokeWidth: 2},
 		{name: "blocked red border", state: protocol.HexTileBlocked, wantFill: TokenSurface, wantFillOpacity: 1, wantStroke: TokenDanger, wantStrokeWidth: 2},
 		{name: "open faint", state: protocol.HexTileOpen, wantFill: TokenSurface, wantFillOpacity: 0.55, wantStroke: TokenHairline, wantStrokeWidth: 1},
@@ -707,12 +707,12 @@ func TestHexMapRenderTokensAndBeeMotion(t *testing.T) {
 	}
 
 	dones := commandsWithTag(commands, "hex.tile.done")
-	if len(dones) != 1 || dones[0].Fill != TokenHoney || dones[0].Stroke != TokenHoney {
-		t.Fatalf("done tiles = %+v, want one honey tile", dones)
+	if len(dones) != 1 || dones[0].Fill != TokenSuccess || dones[0].Stroke != TokenSuccess {
+		t.Fatalf("done tiles = %+v, want one emerald tile", dones)
 	}
 	inProgress := commandsWithTag(commands, "hex.tile.in_progress")
-	if len(inProgress) != 1 || inProgress[0].Fill != TokenBotAccent {
-		t.Fatalf("in-progress tiles = %+v, want one purple tile", inProgress)
+	if len(inProgress) != 1 || inProgress[0].Fill != TokenHoney || inProgress[0].Stroke != TokenHoney {
+		t.Fatalf("in-progress tiles = %+v, want one honey tile", inProgress)
 	}
 	review := commandsWithTag(commands, "hex.tile.review")
 	if len(review) != 1 || review[0].Stroke != TokenReview || review[0].StrokeWidth != 2 {

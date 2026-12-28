@@ -64,7 +64,7 @@ func (m *Model) paletteView() {
 	})
 	ui.Dialog(m.paletteOpen, func(panel ui.Element) {
 		panel.Label("Command palette").Style(
-			s.Width(600), s.MaxWidth(s.Percent(92)), s.Padding(8, 0), s.Gap(6), s.Radius(cornerPanel),
+			s.Width(600), s.MaxWidth(s.Percent(92)), s.MaxHeight(s.Percent(88)), m.panelShadow(), s.Padding(12, 0), s.Gap(8), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		)
 		ui.Watch(m.paletteQuery.Get, func(query, _ string) {
@@ -74,10 +74,10 @@ func (m *Model) paletteView() {
 			m.shell.Palette().SetQuery(query)
 			m.refresh()
 		})
-		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 8))
+		field := ui.Box().Style(s.Width(s.Fill), s.Padding(0, 12))
 		field.Children(func() {
 			in := ui.TextInput(m.paletteQuery).Placeholder(m.tDyn("Type a command, a session or a theme")).OnSubmit(m.acceptPalette)
-			in.Label("Command query").Style(s.Width(s.Fill), s.FontSize(14))
+			in.Label("Command query").Style(s.MinHeight(36), s.Width(s.Fill), m.uiText(14))
 			in.Focus()
 		})
 		field.OnKey(func(k ui.KeyEvent) bool {
@@ -120,7 +120,7 @@ func (m *Model) paletteView() {
 				}
 			})
 		})
-		ui.Row().Style(s.Padding(4, 16), s.Gap(14)).Children(func() {
+		ui.Row().Style(s.Padding(4, 16), s.Wrap(true), s.Gap(12)).Children(func() {
 			for _, hint := range []string{"Up/Down to move", "Enter to run", "Esc to close"} {
 				ui.Text(m.tDyn(hint)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
@@ -131,7 +131,7 @@ func (m *Model) paletteView() {
 // paletteRow draws one command row.
 func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	row := asButton(ui.Row()).TabStop(false).KeepFocus().Label(command.Title).Style(
-		s.Height(34), s.Padding(0, 16), s.Gap(10), s.Cursor(s.CursorPointer),
+		s.MinHeight(36), s.Align(s.Center), s.Padding(4, 16), s.Gap(8), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
 				return m.pal.Get().Active
@@ -145,13 +145,13 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		if active {
 			color = "textPrimary"
 		}
-		ui.Text(m.tDyn(command.Title)).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		ui.Text(m.tDyn(command.Title)).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color))).TooltipTruncated()
 		if command.Category != "" {
 			ui.Text(m.tDyn(command.Category)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 		if command.Keybinding != "" {
 			ui.Text(command.Keybinding).Style(
-				s.Font("monospace"), s.FontSize(11), s.Padding(1, 6), s.Radius(4),
+				m.codeText(11, s.SingleLine(true)), s.Padding(1, 6), s.Radius(4),
 				s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.TextColor(m.tok("textMuted")),
 			)
 		}
@@ -182,12 +182,12 @@ func (m *Model) notificationsView() {
 			s.Position(s.Absolute), s.Right(10), s.Top(app.TitleBarHeight+6), s.Width(360), s.MaxHeight(460),
 			s.Padding(10, 0, 6, 0), s.Gap(4), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-			s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
+			m.panelShadow(),
 		).Children(func() {
 			ui.Row().Style(s.Gap(8), s.Padding(0, 10, 6, 14), s.Align(s.Center)).Children(func() {
 				ui.Text(func() string {
 					return m.tf("Notifications  %d unread", m.read().Notifications().Unread())
-				}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				}).Style(m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				m.textButtonDyn(m.tDyn("Mark all read"), func() bool { return false }, func() {
 					m.act(func() error {
 						ack, err := m.shell.AcknowledgeAll()
@@ -260,7 +260,7 @@ func (m *Model) notificationRow(item app.Notification) {
 	row.Children(func() {
 		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Margin(5, 0, 0, 0), s.NoShrink(true), s.Background(m.tok(severity)))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-			ui.Text(item.Title).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
+			ui.Text(item.Title).Style(m.uiText(12), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
 			if item.Body != "" {
 				ui.Text(item.Body).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
@@ -285,7 +285,7 @@ func sinceWhen(at, now time.Time) string {
 func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+			ui.Text(plugin.Name+"  "+plugin.Version).Style(m.uiText(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			stateColor := "textMuted"
 			if plugin.Enabled() {
 				stateColor = "statusSuccess"
@@ -324,14 +324,14 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 	id := plugin.ID
 	ui.Column().Style(s.Padding(8, 0), s.Gap(4), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(plugin.Name+"  "+plugin.Version).Style(s.FontSize(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+			ui.Text(plugin.Name+"  "+plugin.Version).Style(m.uiText(12), s.FontWeight(s.Medium), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			state := "Disabled"
 			color := "textMuted"
 			if plugin.Enabled {
 				state = "Enabled"
 				color = "statusSuccess"
 			}
-			ui.Text(state).Style(m.metaText(), s.TextColor(m.tok(color)))
+			ui.Text(state).Style(m.metaText(), s.TextColor(m.tok(color))).TooltipTruncated()
 		})
 		if plugin.Description != "" {
 			ui.Text(plugin.Description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))

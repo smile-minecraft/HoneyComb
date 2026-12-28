@@ -73,7 +73,7 @@ func (m *Model) spotWidgetRow(artifact protocol.UIArtifact, active bool) {
 		if artifact.WorkID != "" {
 			ui.Text(artifact.WorkID).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
-		ui.Text("SPOT").Style(m.monoText(), s.FontSize(11), s.Padding(1, 6), s.Radius(4),
+		ui.Text("SPOT").Style(m.codeText(11, s.SingleLine(true)), s.Padding(1, 6), s.Radius(4),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.TextColor(m.tok("textMuted")))
 	})
 }

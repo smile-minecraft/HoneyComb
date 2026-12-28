@@ -175,7 +175,9 @@ func (m *Model) hoverFill(el ui.Element, radius float32) ui.Element {
 		insetRing(el)
 	}
 	return el.Draw(func(p *ui.Painter, r ui.Rect) {
-		if p.Hovered() {
+		if p.Pressed() {
+			p.Fill(r, m.pal.Peek().Active, radius)
+		} else if p.Hovered() {
 			p.Fill(r, m.pal.Peek().Hover, radius)
 		}
 	})
@@ -213,21 +215,89 @@ func (m *Model) iconView(key string, size float32, color string) {
 	ui.Icon(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(m.tok(color)))
 }
 
-// badgeView draws a red unread badge, or a dot for a badge without a count.
+// badgeView draws a cooled tint-and-shade counter badge, or a dot for a badge
+// without a count. Keeping unread notifications subdued preserves full solid
+// red strictly for urgent errors or blocked nodes.
 func (m *Model) badgeView(label string, dot bool, bg, fg string) ui.Element {
 	if dot {
-		return ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(m.tok(bg)))
+		return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok(bg)))
 	}
-	return ui.Row().Style(
-		s.MinWidth(18), s.Height(18), s.Padding(0, 5), s.Radius(9), s.Justify(s.Center),
-		s.Background(m.tok(bg)), s.BorderWidth(2), s.BorderColor(m.tok("bgRail")),
-	).Children(func() {
-		ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Bold), s.NoWrap(true), s.TextColor(func() s.Color {
-			if pal := m.pal.Get(); !pal.Dark && fg == "textPrimary" {
-				// The dark text of a light theme does not read on the signal red.
-				return pal.Canvas
+	isAlert := bg == "signalRed"
+	pill := ui.Row().Style(
+		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			if isAlert {
+				if pal.Dark {
+					return pal.Danger.Alpha(0.16).Over(pal.Sidebar)
+				}
+				return pal.Danger.Alpha(0.12).Over(pal.Sidebar)
 			}
-			return m.pal.Get().Token(fg)
+			return pal.Surface
+		}),
+		s.BorderWidth(1), s.BorderColor(func() s.Color {
+			pal := m.pal.Get()
+			if isAlert {
+				return pal.Danger.Alpha(0.28)
+			}
+			return pal.Border
+		}),
+	)
+	if len(label) <= 1 {
+		pill.Style(s.Width(18))
+	} else {
+		pill.Style(s.Padding(0, 5))
+	}
+	return pill.Children(func() {
+		ui.Text(label).Style(m.uiText(10, s.FontFeatures("tnum")), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+			pal := m.pal.Get()
+			if isAlert {
+				if pal.Dark {
+					return pal.Danger.Mix(pal.Text, 0.38)
+				}
+				return pal.Danger.Mix(pal.Text, 0.16)
+			}
+			return pal.TextSecondary
+		}))
+	})
+}
+
+// railBadgeView draws a cooled counter badge composited over the rail surface
+// so overlapping an icon corner never bleeds through.
+func (m *Model) railBadgeView(label string, dot bool, bg, fg string) ui.Element {
+	if dot {
+		return ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok(bg)))
+	}
+	isAlert := bg == "signalRed"
+	pill := ui.Row().Style(
+		s.MinWidth(18), s.Height(18), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			if isAlert {
+				if pal.Dark {
+					return pal.Danger.Alpha(0.22).Over(pal.Rail)
+				}
+				return pal.Danger.Alpha(0.16).Over(pal.Rail)
+			}
+			return pal.Elevated
+		}),
+		s.BorderWidth(1.5), s.BorderColor(m.tok("bgRail")),
+	)
+	if len(label) <= 1 {
+		pill.Style(s.Width(18))
+	} else {
+		pill.Style(s.Padding(0, 4))
+	}
+	return pill.Children(func() {
+		ui.Text(label).Style(m.uiText(10, s.FontFeatures("tnum")), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+			pal := m.pal.Get()
+			if isAlert {
+				if pal.Dark {
+					return pal.Danger.Mix(pal.Text, 0.42)
+				}
+				return pal.Danger.Mix(pal.Text, 0.18)
+			}
+			return pal.TextSecondary
 		}))
 	})
 }
@@ -264,7 +334,61 @@ func (m *Model) iconButton(icon, label string, active func() bool, onClick func(
 // chipFill is the ground of a small label. The colour of a label is in its
 // ground alone: a coloured word on its own tint does not read on a light theme.
 func (m *Model) chipFill(token string) func() s.Color {
-	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.24) }
+	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.16) }
+}
+
+// segmentTab draws one raised choice inside a segmented control track, clearly
+// distinct from underlined tool tabs.
+func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.Element {
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
+		s.Height(22), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
+		s.Background(func() s.Color {
+			if !active() {
+				return s.Transparent
+			}
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Elevated
+			}
+			return pal.Canvas
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if !active() {
+				return s.Transparent
+			}
+			return m.pal.Get().Border
+		}),
+	).OnClick(onClick)
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		if active() {
+			return
+		}
+		if p.Pressed() {
+			p.Fill(r, m.pal.Peek().Active, 4)
+		} else if p.Hovered() {
+			p.Fill(r, m.pal.Peek().Hover, 4)
+		}
+	})
+	el.Children(func() {
+		ui.Text(label).Style(
+			m.uiText(11, s.SingleLine(true), s.MinWidth(0), s.Shrink(1)),
+			s.FontWeight(func() s.Weight {
+				if active() {
+					return s.Medium
+				}
+				return s.Regular
+			}),
+			s.TextColor(func() s.Color {
+				if active() {
+					return m.pal.Get().Text
+				}
+				return m.pal.Get().TextSecondary
+			}),
+		)
+	})
+	return el
 }
 
 // tabRow is a row of tabs. Tab stops at the open one, and the arrow keys move
@@ -293,24 +417,33 @@ func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element
 func (m *Model) tabMark(el ui.Element, active func() bool) {
 	insetRing(el)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		line := ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}
+		line := ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: max(0, r.W-4), H: 2}
+		line.X += 2
 		switch {
 		case active():
-			p.Fill(line, m.pal.Peek().Honey, 0)
+			p.Fill(line, m.pal.Peek().Honey, 1)
 		case p.Hovered():
 			p.Fill(line, m.pal.Peek().Border, 0)
 		}
 	})
 }
 
+func (m *Model) buttonInk(background, foreground string) func() s.Color {
+	if background == "accentHoney" {
+		return func() s.Color { return readableOn(m.pal.Get().Honey) }
+	}
+	return m.tok(foreground)
+}
+
 // primaryButton is the one thing to do in a dialog or on an empty page.
 func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.Height(28), s.Padding(0, 14), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.MinHeight(32), s.Padding(4, 16), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(m.tok("accentHoney")),
 	).OnClick(onClick)
+	m.hoverFill(el, cornerControl)
 	el.Children(func() {
-		ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			return readableOn(m.pal.Get().Honey)
 		}))
 	})
@@ -326,7 +459,7 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 // when switching interface languages).
 func (m *Model) textButtonDyn(label func() string, active func() bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label()).Style(
-		s.Height(26), s.Padding(0, 10), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Cursor(s.CursorPointer),
+		s.MinHeight(28), s.Padding(4, 12), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active() {
 				return m.pal.Get().Active
@@ -343,7 +476,7 @@ func (m *Model) textButtonDyn(label func() string, active func() bool, onClick f
 	).OnClick(onClick)
 	m.hoverFill(el, cornerControl)
 	el.Children(func() {
-		ui.Text(label).Style(s.FontSize(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(func() s.Color {
 			if active() {
 				return m.pal.Get().Text
 			}

@@ -312,10 +312,6 @@ func TestUsageShowsMeters(t *testing.T) {
 	h.apply(app.KindUsageUpdated, testUsageSnapshot())
 	h.selectTab(app.TabUsage)
 	for _, text := range []string{
-		"Session session-core",
-		"120K of 200K tokens",
-		"60%",
-		"Prune at 65%, compact at 80%",
 		"Claude Max",
 		"anthropic / 5h",
 		"42%",
@@ -326,13 +322,27 @@ func TestUsageShowsMeters(t *testing.T) {
 	} {
 		h.wantText(text)
 	}
-	// A new snapshot replaces the meters.
+	h.wantNoText("120K of 200K tokens")
+	// A new snapshot replaces the quota meters.
 	next := testUsageSnapshot()
-	next.Context.Percent = 82
-	next.Context.UsedTokens = 164000
+	next.Quotas[0].Used = 65
+	next.Quotas[0].Percent = 65
 	h.apply(app.KindUsageUpdated, next)
-	h.wantText("Compaction due")
-	h.wantText("164K of 200K tokens")
+	h.wantText("65%")
+}
+
+// hiveRoomPoint is the canvas point at the centre of one room of the map, as
+// the canvas paints it: the same fit the view uses to centre the projection.
+func hiveRoomPoint(layout app.HiveLayout, workID string, scale float32, origin ui.Point) ui.Point {
+	for _, tile := range layout.Tiles {
+		if tile.WorkID == workID {
+			return ui.Point{
+				X: origin.X + float32(tile.Center.X)*scale,
+				Y: origin.Y + float32(tile.Center.Y)*scale,
+			}
+		}
+	}
+	return ui.Point{}
 }
 
 func TestHiveSelectsBeesByListAndMap(t *testing.T) {
@@ -341,10 +351,19 @@ func TestHiveSelectsBeesByListAndMap(t *testing.T) {
 	h.selectTab(app.TabHive)
 	h.wantText("Tap a bee to see what it is working on.")
 
-	h.click("Task Companion API")
+	// The phone stage is the map alone: a tap on a room raises the compact
+	// info bar from the bottom of the screen.
+	layout := h.ctl.Hive().Layout()
+	canvas, ok := h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("hive map not found; texts %q", h.tt.Texts())
+	}
+	scale, origin := hiveMapFit(canvas, layout)
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-api", scale, origin))
+	h.tt.Frame()
 	bee, ok := h.ctl.Hive().Selected()
 	if !ok || bee.RunID != "run-api" {
-		t.Fatalf("selected bee = %+v, %v", bee, ok)
+		t.Fatalf("map tap selected %+v, %v", bee, ok)
 	}
 	h.wantText("Bee run-api")
 	h.wantText("running the test suite")
@@ -355,25 +374,53 @@ func TestHiveSelectsBeesByListAndMap(t *testing.T) {
 	if _, ok := h.ctl.Hive().Selected(); ok {
 		t.Fatal("closing the card left a bee selected")
 	}
+	h.wantText("Tap a bee to see what it is working on.")
 
-	// A tap on the map lands on the tile under the finger.
-	canvas, ok := h.tt.Find("Hive map")
+	// A second tap lands on the other running room.
+	canvas, ok = h.tt.Find("Hive map")
 	if !ok {
 		t.Fatalf("hive map not found; texts %q", h.tt.Texts())
 	}
-	var target app.HexTileView
-	for _, tile := range h.ctl.Hive().Layout().Tiles {
-		if tile.WorkID == "task-ui" {
-			target = tile
-		}
-	}
-	h.tt.ClickAt(ui.Point{X: canvas.X + float32(target.Center.X), Y: canvas.Y + float32(target.Center.Y)})
+	scale, origin = hiveMapFit(canvas, layout)
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-ui", scale, origin))
 	h.tt.Frame()
 	bee, ok = h.ctl.Hive().Selected()
 	if !ok || bee.RunID != "run-ui" {
 		t.Fatalf("map tap selected %+v, %v", bee, ok)
 	}
 	h.wantText("Bee run-ui")
+	h.click("Close bee card")
+
+	// The tablet opens the same card from the sidebar list and from the map.
+	h.tt.Resize(1024, 768)
+	h.tt.Frame()
+	h.click("Task Companion API")
+	bee, ok = h.ctl.Hive().Selected()
+	if !ok || bee.RunID != "run-api" {
+		t.Fatalf("sidebar tap selected %+v, %v", bee, ok)
+	}
+	h.wantText("Bee run-api")
+	h.wantText("running the test suite")
+	h.wantText("3m 07s")
+	h.wantText("feat/task-api")
+	h.click("Close bee card")
+	if _, ok := h.ctl.Hive().Selected(); ok {
+		t.Fatal("closing the popover left a bee selected")
+	}
+
+	canvas, ok = h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("tablet hive map not found; texts %q", h.tt.Texts())
+	}
+	scale, origin = hiveMapFit(canvas, layout)
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-ui", scale, origin))
+	h.tt.Frame()
+	bee, ok = h.ctl.Hive().Selected()
+	if !ok || bee.RunID != "run-ui" {
+		t.Fatalf("tablet map tap selected %+v, %v", bee, ok)
+	}
+	h.wantText("Bee run-ui")
+	h.click("Close bee card")
 }
 
 func TestThemeAppliesToTheWindow(t *testing.T) {

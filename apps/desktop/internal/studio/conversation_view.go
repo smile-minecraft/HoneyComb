@@ -529,7 +529,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 		}
 		m.agentAvatarView(sessionAgent, message.Author, badge, message.Avatar)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Height(18), s.Gap(7), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(message.Author).Style(
 					m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
 				)
@@ -553,7 +553,7 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	statusToken := conversationGroupToken(group.Status)
 	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
 		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(stage.CapsuleLabel(group)).Style(
-			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.Height(24), s.Gap(conversationStepGap), s.Align(s.Center),
+			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(28), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
 			m.act(func() error {
@@ -621,7 +621,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 	model := strings.TrimSpace(result.Model)
 	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
 	ui.Column().Label("Subagent result "+result.Title).Style(
-		s.Width(s.Fill), s.Padding(6, 0, 2, conversationStepIcon+conversationStepGap), s.Gap(3),
+		s.Margin(4, 0, 0, conversationStepIcon+conversationStepGap), s.Padding(12), s.Radius(cornerControl), s.Background(m.tok("bgSurface")), s.Gap(4),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if subAgent != "" {
@@ -674,7 +674,7 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 // conversationArtifactCard is the card itself.
 func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title string, artifact protocol.UIArtifact, held bool) {
 	ui.Column().Label("GenUI card "+entry.ArtifactID).Style(
-		s.Grow(1), s.MinWidth(0), s.Padding(14), s.Gap(10), s.Radius(cornerControl),
+		s.Grow(1), s.MinWidth(0), s.Padding(16), s.Gap(12), s.Radius(cornerPanel), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		s.Background(m.tok("bgSurface")),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -708,7 +708,7 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 // revision.
 func (m *Model) conversationChip(label, token string) {
 	ui.Row().Label(label).Style(
-		s.Height(16), s.Padding(0, 5), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+		s.MinHeight(20), s.Padding(2, 8), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
 		s.Background(m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(
@@ -786,9 +786,9 @@ func (m *Model) conversationComposerView() {
 		m.composerDrop.Set(over)
 	}).Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(8, 8, 6, 14), s.Gap(2), s.Radius(cornerControl),
+			s.Width(s.Fill), s.Padding(12, 12, 8, 16), s.Gap(4), s.Radius(cornerPanel),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(func() s.Color {
-				if m.composerDrop.Get() {
+				if m.composerDrop.Get() || m.composerFocus.Get() {
 					return m.pal.Get().Honey
 				}
 				return m.pal.Get().Token("borderDefault")
@@ -824,7 +824,7 @@ func (m *Model) conversationComposerView() {
 			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
 				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.End)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.End)).Children(func() {
 				// The menus take a second line when one is too narrow, so that they
 				// keep the value they are set to and never push the send button out.
 				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Wrap(true), s.Align(s.Center), s.AlignContent(s.Center), s.MinHeight(iconButtonSize)).Children(func() {
@@ -836,13 +836,15 @@ func (m *Model) conversationComposerView() {
 						m.newConversationWorktreeToggle()
 					})
 				})
-				m.iconButton("files", "Attach images", func() bool { return true }, m.pickAttachments)
+				m.iconButton("files", "Attach images", never, m.pickAttachments)
 				send := m.iconButton("send", "Send message", func() bool {
+					m.composerImagesRev.Get()
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
 				}, submit)
 				send.Style(s.Background(func() s.Color {
+					m.composerImagesRev.Get()
 					if strings.TrimSpace(draft.Get()) != "" || m.composerHasImages() {
-						return m.pal.Get().Honey.Alpha(0.22)
+						return m.pal.Get().Honey.Alpha(0.32)
 					}
 					return s.Transparent
 				}))

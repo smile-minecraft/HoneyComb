@@ -176,7 +176,7 @@ func (m *Model) lostDaemonView() {
 			ui.Column().Style(
 				s.Width(s.Fill), s.MaxWidth(520), s.Padding(12, 14), s.Radius(cornerPanel),
 				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-				s.Shadow(s.BoxShadow{Y: 6, Blur: 20, Color: s.RGBA(0, 0, 0, 0.25)}),
+				m.panelShadow(),
 			).Children(func() {
 				ui.Dynamic(func() { m.serviceRow("Background service: ") })
 			})

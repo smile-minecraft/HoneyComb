@@ -298,7 +298,17 @@ func testBee(runID, workID string, variant protocol.BeeVisualVariant, status pro
 // testPlanSnapshot returns a five tile plan with two bees.
 func testPlanSnapshot() protocol.PlanHexMapSnapshot {
 	apiBee := testBee("run-api", "task-api", protocol.BeeVisualWorkerAmber, protocol.WorkBeeStatusRunning)
+	apiBee.Model = "claude-opus-4-6"
+	apiBee.ContextPercent = 62
+	apiBee.Steps = 18
+	apiBee.MaxSteps = 30
+	apiBee.Action = "coding"
 	uiBee := testBee("run-ui", "task-ui", protocol.BeeVisualReviewerBlue, protocol.WorkBeeStatusReviewing)
+	uiBee.Model = "gemini-4-hydrogen"
+	uiBee.ContextPercent = 44
+	uiBee.Steps = 12
+	uiBee.MaxSteps = 40
+	uiBee.Action = "inspecting"
 	return protocol.PlanHexMapSnapshot{
 		ProjectID: "project-core",
 		PlanID:    "plan-companion",

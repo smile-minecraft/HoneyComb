@@ -36,7 +36,7 @@ const (
 	// of a narrow window.
 	optionButtonWidth float32 = 180
 	// optionRowHeight is the height of one row of a menu, a choice or a group.
-	optionRowHeight float32 = 30
+	optionRowHeight float32 = 32
 )
 
 // optionCategories are the options the composer has a menu of their own for, in
@@ -798,13 +798,13 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		label = title + ": " + name
 	}
 	button := asButton(ui.Row()).Label(label).Style(
-		s.Height(24), s.MaxWidth(optionButtonWidth), s.Padding(0, 6), s.Margin(0, 0, 0, 6), s.Gap(4),
+		s.MinHeight(28), s.MaxWidth(optionButtonWidth), s.Padding(0, 6), s.Margin(0, 0, 0, 6), s.Gap(4),
 		s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.openOptionMenu(option)
 	})
 	button.Children(func() {
-		ui.Text(title).Style(m.uiText(11, s.NoWrap(true)), s.TextColor(m.tok("textMuted")))
+		ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textMuted")))
 		if value != "" {
 			ui.Text(name).Style(m.uiText(12, s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		}
@@ -838,7 +838,7 @@ func (m *Model) closeOptionMenu() {
 func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption) {
 	title := optionTitle(option)
 	panel.Label(title).Style(
-		s.Width(optionMenuWidth), s.Padding(6), s.Gap(4), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
+		s.Width(optionMenuWidth), s.Padding(8), s.Gap(4), m.panelShadow(), s.Radius(cornerPanel), s.Background(m.tok("bgElevated")),
 		s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 	).Focusable().TabStop(false).FocusRing(false)
 	panel.OnKey(func(event ui.KeyEvent) bool {
@@ -871,7 +871,7 @@ func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption)
 					m.settleOptionCursor(option)
 				})
 				in.Label("Search the " + strings.ToLower(title))
-				in.Style(m.uiText(12), s.Width(s.Fill), s.MinWidth(0), s.Height(26), s.Padding(0, 6), s.Radius(cornerControl))
+				in.Style(m.uiText(12), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(32), s.Padding(0, 8), s.Radius(cornerControl))
 				in.Focus()
 			})
 			field.OnKey(func(event ui.KeyEvent) bool {

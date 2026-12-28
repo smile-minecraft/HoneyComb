@@ -48,6 +48,16 @@ type BeeCard struct {
 	BranchName string
 	// PRURL is the pull request the bee opened, when reported.
 	PRURL string
+	// ContextPercent is the context window usage of the bee, when reported.
+	ContextPercent float64
+	// Steps is the number of steps the bee has taken, when reported.
+	Steps int
+	// MaxSteps is the step budget of the bee, when reported.
+	MaxSteps int
+	// Action is the activity the bee is performing, when reported.
+	Action string
+	// IsLead reports whether the bee leads the run.
+	IsLead bool
 	// Accent is the marker accent token of the bee variant.
 	Accent Token
 	// StatusToken is the status dot token of the bee status.
@@ -170,7 +180,9 @@ func hexCorners(center Point, size float64) []Point {
 	return corners
 }
 
-// hexBorderToken returns the border token of a tile work state.
+// hexBorderToken returns the border token of a tile work state: honey for work
+// in flight, blue for review, red for blocked, emerald for sealed work and a
+// neutral border for open work.
 func hexBorderToken(state protocol.HexTileState) Token {
 	switch state {
 	case protocol.HexTileInProgress:
@@ -193,19 +205,24 @@ func beeCard(bee *protocol.WorkBeeInstance) *BeeCard {
 	}
 	elapsed := time.Duration(bee.ElapsedMs) * time.Millisecond
 	return &BeeCard{
-		RunID:       bee.RunID,
-		Name:        bee.Name,
-		Role:        bee.Role,
-		Variant:     bee.Variant,
-		Model:       bee.Model,
-		CurrentStep: bee.CurrentStep,
-		Status:      bee.Status,
-		Elapsed:     elapsed,
-		ElapsedText: FormatElapsed(elapsed),
-		BranchName:  bee.BranchName,
-		PRURL:       bee.PRURL,
-		Accent:      beeAccent(bee.Variant),
-		StatusToken: beeStatusToken(bee.Status),
+		RunID:          bee.RunID,
+		Name:           bee.Name,
+		Role:           bee.Role,
+		Variant:        bee.Variant,
+		Model:          bee.Model,
+		CurrentStep:    bee.CurrentStep,
+		Status:         bee.Status,
+		Elapsed:        elapsed,
+		ElapsedText:    FormatElapsed(elapsed),
+		BranchName:     bee.BranchName,
+		PRURL:          bee.PRURL,
+		ContextPercent: bee.ContextPercent,
+		Steps:          int(bee.Steps),
+		MaxSteps:       int(bee.MaxSteps),
+		Action:         bee.Action,
+		IsLead:         bee.IsLead,
+		Accent:         beeAccent(bee.Variant),
+		StatusToken:    beeStatusToken(bee.Status),
 	}
 }
 
@@ -221,17 +238,19 @@ func beeAccent(variant protocol.BeeVisualVariant) Token {
 	}
 }
 
-// beeStatusToken returns the status dot token of a WorkBee status.
+// beeStatusToken returns the status dot token of a WorkBee status, on the same
+// semantic scale as the task state it works on: honey while running, blue while
+// reviewing, red when blocked and neutral when paused.
 func beeStatusToken(status protocol.WorkBeeStatus) Token {
 	switch status {
 	case protocol.WorkBeeStatusRunning:
 		return TokenAccentHoney
 	case protocol.WorkBeeStatusReviewing:
-		return TokenStatusSuccess
+		return TokenStatusReview
 	case protocol.WorkBeeStatusBlocked:
 		return TokenSignalRed
 	case protocol.WorkBeeStatusPaused:
-		return TokenStatusReview
+		return TokenTextMuted
 	default:
 		return TokenTextMuted
 	}

@@ -16,8 +16,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// stageFrameRate is the paint rate of the hex map while WorkBees float.
-const stageFrameRate = 30
+// stageFrameRate is the paint rate of the hex map for staggered 300 ms poses.
+const stageFrameRate = 8
 
 // stageView draws the central stage. The hex map and the work board come from
 // stage.Controller.Render as declarative draw commands painted on one canvas;
@@ -40,12 +40,23 @@ func (m *Model) stageView() {
 		m.noteIntellectInput(intellect.FocusTextInput)
 	})
 	var canvas ui.Element
-	ui.Box().Ref(&canvas).Label("Stage").Focusable().Style(
+	roomTitle := ui.NewSignal("")
+	ui.Box().Ref(&canvas).Label("Stage").Tooltip(func() string {
+		if m.read().Stage().View() != stage.ViewHexMap || m.usagePageOpen.Get() {
+			return ""
+		}
+		return roomTitle.Get()
+	}).Focusable().Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Background(m.tok("bgCanvas")),
 	).Draw(func(p *ui.Painter, r ui.Rect) {
 		m.paintStage(p, r)
 	}).OnPointer(func(e ui.PointerEvent) {
 		m.noteStagePointer(e)
+		if e.Kind == ui.PointerMove {
+			roomTitle.Set(m.hoveredRoomTitle(e.X, e.Y))
+		} else if e.Kind == ui.PointerPress {
+			roomTitle.Set("")
+		}
 		if e.Kind != ui.PointerPress || e.Button != 0 {
 			return
 		}
@@ -93,6 +104,19 @@ func (m *Model) stageView() {
 		m.stageCanvasFocus = func() { canvas.Focus() }
 		canvas.Repaint()
 	})
+}
+
+// hoveredRoomTitle identifies a task even when several rooms use the same model.
+func (m *Model) hoveredRoomTitle(x, y float32) string {
+	c := m.shell.Stage()
+	if c.View() != stage.ViewHexMap || m.usagePageOpen.Peek() {
+		return ""
+	}
+	if rect, open := m.hexPopoverRect(); open && overlayHolds(rect, x, y) {
+		return ""
+	}
+	b := c.Bounds()
+	return c.HexMap().TaskTitleAt(stage.Point{X: b.X + float64(x), Y: b.Y + float64(y)})
 }
 
 // clickStage forwards a press at x, y of the canvas box to the shell. While
@@ -314,8 +338,9 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	// resize repaints the tree, so the frame after that is exact. Nothing else
 	// moves the canvas, so every other frame is exact too.
 	m.stageOffset = ui.Point{X: dx, Y: dy}
+	pal := m.pal.Peek()
 	timeMs := p.Now().UnixMilli()
-	animate := controller.View() == stage.ViewHexMap && hasFloatingBees(controller) && !p.ReduceMotion()
+	animate := controller.View() == stage.ViewHexMap && !m.usagePageOpen.Peek() && !p.ReduceMotion() && (hasFloatingBees(controller) || m.hasUrgentRooms(pal, controller))
 	if !animate {
 		timeMs = 0
 	}
@@ -326,13 +351,6 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 		commands = controller.RenderCanvas()
 	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })
-	pal := m.pal.Peek()
-	var bees []stage.DrawCommand
-	for _, cmd := range commands {
-		if cmd.Tag == "bee.body" && beeGlyph(cmd.Fill) != nil {
-			bees = append(bees, cmd)
-		}
-	}
 	p.Clip(r, 0, func() {
 		hexMapActive := controller.View() == stage.ViewHexMap
 		mascotDrawn := false
@@ -344,35 +362,22 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 			if isHexCardCommand(cmd.Tag) {
 				continue
 			}
-			if hexMapActive && (cmd.Tag == "bee.body" || cmd.Tag == "bee.wing" || cmd.Tag == "bee.pause") {
+			// Every lens paints the same 3D room, so the flat tile polygon and
+			// the flat lens labels give way to the room's own bevels.
+			room := hexMapActive && (strings.HasPrefix(cmd.Tag, "hex.tile.") || cmd.Tag == "hex.title" || cmd.Tag == "hex.lens.label")
+			if room || (hexMapActive && strings.HasPrefix(cmd.Tag, "bee.")) {
 				if !mascotDrawn {
-					paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
+					m.paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
 					mascotDrawn = true
 				}
 				continue
 			}
-			if cmd.Tag == "hex.title" {
-				cmd.Rect = clearOfBees(cmd.Rect, bees)
-			}
-			paintCommand(p, pal, cmd, dx, dy)
+			m.paintCommand(p, pal, cmd, dx, dy)
 		}
 	})
 	if animate {
 		p.AnimationFrameRate(stageFrameRate)
 	}
-}
-
-// clearOfBees moves a hex tile title below the character sharing its tile so
-// the character illustration and the task name never overlap.
-func clearOfBees(title stage.Rect, bees []stage.DrawCommand) stage.Rect {
-	center := title.Center()
-	for _, bee := range bees {
-		if math.Abs(center.X-bee.Center.X) < 1 && math.Abs(center.Y-bee.Center.Y) < bee.Radius*2.6 {
-			title.Y += bee.Radius * 1.45
-			return title
-		}
-	}
-	return title
 }
 
 // isHexCardCommand reports whether one stage draw command belongs to the hex
@@ -384,8 +389,29 @@ func isHexCardCommand(tag string) bool {
 
 // hasFloatingBees reports whether the hex map shows a WorkBee to animate.
 func hasFloatingBees(controller *stage.Controller) bool {
-	for _, tile := range controller.HexMap().Snapshot().Tiles {
-		if tile.Bee != nil {
+	for _, tile := range controller.HexMap().Rooms {
+		bee := tile.Bee
+		if bee == nil {
+			continue
+		}
+		if bee.Status != protocol.WorkBeeStatusBlocked && bee.Status != protocol.WorkBeeStatusPaused && bee.Status != protocol.WorkBeeStatusIdle {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUrgentRooms reports whether any room carries a breathing alert halo
+// under the active lens, so the frame rate keeps the pulse smooth on every
+// projection and not only on the resting one.
+func (m *Model) hasUrgentRooms(pal *Palette, controller *stage.Controller) bool {
+	hm := controller.HexMap()
+	lens := hm.Lens()
+	data := hm.LensData()
+	maxTokens := maxRoomTokens(lens, data)
+	for _, tile := range hm.Rooms {
+		cell, _ := hm.Cell(tile.Coord)
+		if roomDecorFor(pal, lens, tile, cell, data, maxTokens).urgent {
 			return true
 		}
 	}
@@ -393,9 +419,15 @@ func hasFloatingBees(controller *stage.Controller) bool {
 }
 
 // paintCommand paints one declarative stage command offset by dx, dy.
-func paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy float32) {
+func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy float32) {
 	fill := tokenColor(pal, cmd.Fill, cmd.FillOpacity)
 	stroke := tokenColor(pal, cmd.Stroke, 1)
+	if cmd.Tag == "hex.ambient" {
+		stroke = stroke.Alpha(float32(cmd.FillOpacity * 3))
+	}
+	if strings.HasPrefix(cmd.Tag, "hex.tile.") && cmd.Fill == stage.TokenSurface && (cmd.Stroke == stage.TokenReview || cmd.Stroke == stage.TokenDanger) {
+		fill = stroke.Alpha(0.14).Over(fill)
+	}
 	switch cmd.Kind {
 	case stage.DrawRoundRect:
 		rect := offsetRect(cmd.Rect, dx, dy)
@@ -466,7 +498,14 @@ func paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy flo
 		if width <= 0 {
 			width = 0
 		}
-		layout := p.ShapeText(cmd.Text, s.Of(s.FontSize(size), s.SingleLine(true)), width)
+		weight := s.Regular
+		switch cmd.Tag {
+		case "kanban.card.title", "kanban.column.title", "hex.title":
+			weight = s.Semibold
+		case "kanban.card.progress", "kanban.column.count":
+			weight = s.Medium
+		}
+		layout := p.ShapeText(cmd.Text, m.uiConstText(size, s.FontWeight(weight), s.SingleLine(true)), width)
 		x := rect.X
 		switch cmd.Align {
 		case stage.AlignCenter:
@@ -475,7 +514,11 @@ func paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy flo
 			x = rect.X + rect.W - layout.Width
 		}
 		y := rect.Y + (rect.H-layout.Height)/2
-		p.Text(layout, x, y, color)
+		if layout.Height > rect.H || layout.Width > rect.W {
+			p.Clip(rect, 0, func() { p.Text(layout, x, y, color) })
+		} else {
+			p.Text(layout, x, y, color)
+		}
 	}
 }
 

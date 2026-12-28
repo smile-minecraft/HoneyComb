@@ -39,10 +39,10 @@ func TestKanbanColumnsOrderAndStyles(t *testing.T) {
 		wantAccent Token
 	}{
 		{status: protocol.WorkStatusOpen, wantTitle: "Open", wantAccent: TokenTextMuted},
-		{status: protocol.WorkStatusInProgress, wantTitle: "In Progress", wantAccent: TokenBotAccent},
+		{status: protocol.WorkStatusInProgress, wantTitle: "In Progress", wantAccent: TokenHoney},
 		{status: protocol.WorkStatusReview, wantTitle: "Review", wantAccent: TokenReview},
 		{status: protocol.WorkStatusBlocked, wantTitle: "Blocked", wantAccent: TokenDanger},
-		{status: protocol.WorkStatusDone, wantTitle: "Done", wantAccent: TokenHoney},
+		{status: protocol.WorkStatusDone, wantTitle: "Done", wantAccent: TokenSuccess},
 	}
 	palette := testPalette()
 	for _, test := range tests {
@@ -354,7 +354,7 @@ func TestKanbanRenderTokens(t *testing.T) {
 	if len(columns) != 5 {
 		t.Fatalf("rendered %d column surfaces, want 5", len(columns))
 	}
-	for i, want := range []Token{TokenTextMuted, TokenBotAccent, TokenReview, TokenDanger, TokenHoney} {
+	for i, want := range []Token{TokenTextMuted, TokenHoney, TokenReview, TokenDanger, TokenSuccess} {
 		if columns[i].Fill != want || columns[i].FillOpacity > 0.12 || columns[i].StrokeWidth != 0 {
 			t.Fatalf("column %d = %+v, want a faint %q tray without an outline", i, columns[i], want)
 		}
