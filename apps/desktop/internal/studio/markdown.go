@@ -821,7 +821,11 @@ func (m *Model) markdownFileURLPath(u *url.URL) (string, bool) {
 	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
 		return "", false
 	}
-	full := filepath.FromSlash(u.Path)
+	path := u.Path
+	if len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		path = path[1:]
+	}
+	full := filepath.FromSlash(path)
 	if !filepath.IsAbs(full) {
 		return "", false
 	}

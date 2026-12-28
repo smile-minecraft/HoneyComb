@@ -59,7 +59,11 @@ func clickText(t *testing.T, tt *ui.Tester, name string) {
 // fileURL is the file address of one project file, with the line it may point
 // at.
 func fileURL(root, rel, lines string) string {
-	return "file://" + filepath.Join(root, filepath.FromSlash(rel)) + lines
+	full := filepath.ToSlash(filepath.Join(root, filepath.FromSlash(rel)))
+	if !strings.HasPrefix(full, "/") {
+		full = "/" + full
+	}
+	return "file://" + full + lines
 }
 
 // TestFileLinkOpensProjectFileInDeck covers the Markdown links that name a file
