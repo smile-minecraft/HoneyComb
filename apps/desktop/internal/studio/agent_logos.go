@@ -15,7 +15,6 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
 // Bounds of one provider logo fetched from the official ACP Registry: a logo
@@ -316,41 +315,15 @@ func (m *Model) agentLogoElement(logo agentLogo, width, height float32, colorTok
 	ui.Image(logo.svg).Style(s.Width(width), s.Height(height), s.NoShrink(true))
 }
 
-// agentAvatarView renders a conversation message avatar. When the message is
-// from an agent/bot (badge != "") and resolves to a known agent logo (from the
-// author name or session agent ID), it draws the centered agent vector logo;
-// user messages and unrecognized authors keep the crisp initial avatar.
-func (m *Model) agentAvatarView(agentID, author string, badge stage.AuthorBadge, avatarToken stage.Token) {
-	fill, ink := "bgElevated", "textPrimary"
-	var resolved agentLogo
-	if badge != "" {
-		fill, ink = firstToken(string(avatarToken), string(stage.TokenAvatarBot)), "bgCanvas"
-		if matched := inferAgentLogoID(author, agentID); matched != "" {
-			resolved = bundledAgentLogo(matched)
-		}
-		if !resolved.valid() {
-			// An agent the official ACP Registry publishes a logo for, which the
-			// window has not embedded yet, is fetched by its icon URL.
-			for _, candidate := range []string{agentID, author} {
-				if logo := m.agentLogo(candidate); logo.valid() {
-					resolved = logo
-					break
-				}
-			}
-		}
+// The chat portrait is local. Provider marks remain in the picker and sidebar.
+var chatPortrait = sync.OnceValue(func() agentLogo { return parseAgentLogo(assets.CompanionSVG()) })
+
+func (m *Model) agentAvatarView() {
+	if portrait := chatPortrait(); portrait.valid() {
+		m.agentLogoElement(portrait, conversationAvatar, conversationAvatar, "textPrimary")
+		return
 	}
-	ui.Row().Style(
-		s.Width(conversationAvatar), s.Height(conversationAvatar), s.NoShrink(true), s.Radius(conversationAvatar/2),
-		s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok(fill)),
-	).Children(func() {
-		if resolved.valid() {
-			m.agentLogoElement(resolved, 20, 20, ink)
-			return
-		}
-		ui.Text(genuiInitial(author)).Style(
-			m.uiText(14, s.FontWeight(s.Bold), s.SingleLine(true), s.TextColor(m.tok(ink))),
-		)
-	})
+	m.iconView("bot", conversationAvatar, "textSecondary")
 }
 
 // sessionAgentByID returns the agent ID bound to the given session, looking up

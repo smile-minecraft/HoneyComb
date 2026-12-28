@@ -22,11 +22,12 @@ func (m *Model) settingsCapabilitiesPage() {
 	ui.Text(m.capabilities.notice).Hidden(func() bool { return m.capabilities.notice.Get() == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
 	)
-	m.settingsHeading("MCP servers")
+	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(32), s.Radius(cornerControl))
+	m.catalogHeading("MCP servers", "Add MCP server", "Add an MCP server", m.startMCPServerForm)
 	m.settingsCard("MCP servers", func() {
 		ui.Dynamic(func() { m.mcpServersSection() })
 	})
-	m.settingsHeading("Skills")
+	m.catalogHeading("Skills", "Add skill", "Add a canonical skill", m.startSkillForm)
 	m.settingsCard("Skills", func() {
 		ui.Dynamic(func() { m.skillsSection() })
 	})
@@ -54,56 +55,125 @@ func (m *Model) mcpServersSection() {
 	case len(snapshot.Servers) == 0:
 		m.settingsHint("No MCP server yet. Add one here, or import the configuration of another tool.")
 	}
-	for _, server := range snapshot.Servers {
-		m.mcpServerRow(server)
-	}
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
-		m.textButtonDyn(m.tDyn("Add MCP server"), never, func() { m.startMCPServerForm() }).Label("Add an MCP server")
-	})
 	m.mcpServerFormView()
+	if len(snapshot.Servers) > 0 {
+		m.catalogList(func(query string) int {
+			count := 0
+			for _, server := range snapshot.Servers {
+				if !strings.Contains(strings.ToLower(server.ID+" "+server.DisplayName+" "+server.Transport()), query) {
+					continue
+				}
+				m.mcpServerRow(server)
+				count++
+			}
+			return count
+		})
+	}
 }
 
-// mcpServerRow draws one MCP server: what it is, how healthy its pooled
-// connection is, how many tools it announced and what the person can do to it.
+func (m *Model) catalogHeading(title, add, label string, onClick func()) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
+		m.textButtonDyn(m.tDyn(add), never, onClick).Label(label)
+	})
+}
+
+// Only the rows depend on the filter. Editors retain focus and unsaved values.
+func (m *Model) catalogList(build func(string) int) {
+	ui.Dynamic(func() {
+		query := strings.ToLower(strings.TrimSpace(m.capabilities.filter.Get()))
+		ui.Column().Style(s.Width(s.Fill), s.Radius(cornerPanel), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+			if build(query) == 0 {
+				ui.Text(m.t("No matches")).Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
+			}
+		})
+	})
+}
+
+func (m *Model) catalogIcon(icon string) {
+	ui.Box().Style(s.Width(32), s.Height(32), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok("bgElevated"))).Children(func() {
+		m.iconView(icon, 17, "textSecondary")
+	})
+}
+
+func (m *Model) catalogAction(icon, label, tip string, action func()) {
+	m.iconButton(icon, label, never, action).Tooltip(m.tDyn(tip))
+}
+
+func (m *Model) catalogSwitch(label string, on bool, action func()) {
+	side, fill, ink := s.Start, "borderHairline", "textSecondary"
+	if on {
+		side, fill, ink = s.End, "accentHoney", "bgCanvas"
+	}
+	asSwitch(asButton(ui.Row()), func() bool { return on }).Label(label).Style(s.Width(36), s.Height(28), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).OnClick(action).Children(func() {
+		ui.Row().Style(s.Width(36), s.Height(20), s.Radius(10), s.Background(m.tok(fill)), s.Padding(3), s.Justify(side)).Children(func() {
+			ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(m.tok(ink)))
+		})
+	})
+}
+
+func (m *Model) catalogRow(label string, content func()) {
+	ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(10, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(content)
+}
+
+func (m *Model) catalogMeta(text string) {
+	ui.Text(text).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
+}
+
 func (m *Model) mcpServerRow(server daemonlink.ManagedMCPServerView) {
 	id := server.ID
-	ui.Column().Label("MCP server "+id).Style(s.Gap(4), s.Padding(6, 0)).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Text(mcpServerTitle(server)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
-			ui.Text(id).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			ui.Text(m.t(mcpHealthLabel(server.Health))).Tooltip(m.tDyn("Connection pool health of this MCP server.")).Style(
-				m.metaText(), s.NoShrink(true), s.TextColor(m.tok(mcpHealthToken(server.Health))),
-			)
-			ui.Text(server.Transport()).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			ui.Text(m.tf("%d tools", server.ToolCount)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			if server.ReadOnly {
-				ui.Text(m.t("Read-only")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+	m.catalogRow("MCP server "+id, func() {
+		icon := "terminal"
+		if server.Transport() == daemonlink.MCPTransportHTTP {
+			icon = "browser"
+		}
+		m.catalogIcon(icon)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+				ui.Text(mcpServerTitle(server)).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+				token := mcpHealthToken(server.Health)
+				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(m.tok(token)))
+				ui.Text(m.t(mcpHealthLabel(server.Health))).Tooltip(m.tDyn("Connection pool health of this MCP server.")).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok(token)))
+			})
+			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
+				if mcpServerTitle(server) != id {
+					m.catalogMeta(id)
+				}
+				m.catalogMeta(server.Transport())
+				m.catalogMeta(m.tf("%d tools", server.ToolCount))
+				if server.ReadOnly {
+					m.catalogMeta(m.t("Read-only"))
+				}
+			})
+			if answer := m.capabilities.tests[id]; answer != "" {
+				ui.Text(answer).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
-			asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return server.Enabled }, func() {
-				m.setMCPServerEnabled(server, !server.Enabled)
-			}).Label("Turn the "+id+" MCP server on or off"), func() bool { return server.Enabled })
+			if server.Error != "" {
+				ui.Text(server.Error).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+			}
 		})
-		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Tool exposure of "+id).Style(s.Gap(6), s.Wrap(true)).Children(func() {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Tool exposure of "+id).Style(s.Align(s.Center), s.Padding(2), s.Radius(cornerControl), s.Background(m.tok("bgCanvas"))).Children(func() {
 			for _, mode := range daemonlink.MCPExposureValues() {
-				exposure := mode
-				m.textButtonDyn(func() string { return m.t(exposureLabel(exposure)) }, func() bool {
-					return capabilityExposure(server.Exposure) == exposure
-				}, func() {
-					m.setMCPExposure(server, exposure)
-				}).Label("Expose the " + id + " tools as " + exposureLabel(exposure))
+				active := capabilityExposure(server.Exposure) == mode
+				btn := asChoice(ui.Row(), active).Label("Expose the "+id+" tools as "+exposureLabel(mode)).Style(s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Radius(5), s.Cursor(s.CursorPointer)).OnClick(func() { m.setMCPExposure(server, mode) })
+				ink := "textMuted"
+				if active {
+					btn.Style(s.Background(m.tok("bgElevated")))
+					ink = "textPrimary"
+				} else {
+					m.hoverFill(btn, 5)
+				}
+				btn.Children(func() {
+					ui.Text(m.t(exposureLabel(mode))).Style(m.uiText(11, s.SingleLine(true)), s.TextColor(m.tok(ink)))
+				})
 			}
 		})
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			m.textButtonDyn(m.tDyn("Test"), never, func() { m.testMCPServer(id) }).Label("Test the " + id + " MCP server")
-			m.textButtonDyn(m.tDyn("Edit"), never, func() { m.editMCPServer(server) }).Label("Edit the " + id + " MCP server")
-			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeMCPServer(id) }).Label("Remove the " + id + " MCP server")
+		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			m.catalogAction("reload", "Test the "+id+" MCP server", "Test", func() { m.testMCPServer(id) })
+			m.catalogAction("editor", "Edit the "+id+" MCP server", "Edit", func() { m.editMCPServer(server) })
+			m.catalogAction("close", "Remove the "+id+" MCP server", "Remove", func() { m.removeMCPServer(id) })
 		})
-		if answer := m.capabilities.tests[id]; answer != "" {
-			ui.Text(answer).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-		}
-		if server.Error != "" {
-			ui.Text(server.Error).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
-		}
+		m.catalogSwitch("Turn the "+id+" MCP server on or off", server.Enabled, func() { m.setMCPServerEnabled(server, !server.Enabled) })
 	})
 }
 
@@ -224,13 +294,20 @@ func (m *Model) skillsSection() {
 	case len(snapshot.Skills) == 0:
 		m.settingsHint("No skill in the catalog yet. Write one here, or add a folder that holds SKILL.md files.")
 	}
-	for _, skill := range snapshot.Skills {
-		m.skillRow(skill)
-	}
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
-		m.textButtonDyn(m.tDyn("Add skill"), never, func() { m.startSkillForm() }).Label("Add a canonical skill")
-	})
 	m.skillFormView()
+	if len(snapshot.Skills) > 0 {
+		m.catalogList(func(query string) int {
+			count := 0
+			for _, skill := range snapshot.Skills {
+				if !strings.Contains(strings.ToLower(skill.Name+" "+skill.Description+" "+skill.Layer), query) {
+					continue
+				}
+				m.skillRow(skill)
+				count++
+			}
+			return count
+		})
+	}
 	ui.Text(m.t("Skill sources")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
 	m.settingsHint("The catalog scans these folders in order. A folder outside the canonical one is read only.")
 	for _, source := range snapshot.SkillSources {
@@ -240,10 +317,8 @@ func (m *Model) skillsSection() {
 			if source.Label != "" {
 				ui.Text(source.Label).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			}
-			asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return source.Enabled }, func() {
-				m.toggleSkillSource(path)
-			}).Label("Turn the skill source "+path+" on or off"), func() bool { return source.Enabled })
-			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeSkillSource(path) }).Label("Remove the skill source " + path)
+			m.catalogAction("close", "Remove the skill source "+path, "Remove", func() { m.removeSkillSource(path) })
+			m.catalogSwitch("Turn the skill source "+path+" on or off", source.Enabled, func() { m.toggleSkillSource(path) })
 		})
 	}
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -256,25 +331,32 @@ func (m *Model) skillsSection() {
 // what the person can do to it.
 func (m *Model) skillRow(skill daemonlink.SkillSummary) {
 	name := skill.Name
-	ui.Column().Label("Skill "+name).Style(s.Gap(2), s.Padding(4, 0)).Children(func() {
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
-			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
-			if skill.Layer != "" {
-				ui.Text(skill.Layer).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+	m.catalogRow("Skill "+name, func() {
+		m.catalogIcon("capabilities")
+		ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.Text(name).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
+				if skill.Layer != "" {
+					m.catalogMeta(skill.Layer)
+				}
+				if skill.Disabled {
+					ui.Text(m.t("Disabled")).Style(m.metaText(), s.TextColor(m.tok("statusReview")))
+				}
+			})
+			if description := strings.TrimSpace(skill.Description); description != "" {
+				m.catalogMeta(description)
 			}
-			ui.Text(m.tf("%d tokens", skill.BodyTokens)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			if skill.LazyLoad {
-				ui.Text(m.t("Lazy load")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-			}
-			if skill.Disabled {
-				ui.Text(m.t("Disabled")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("statusReview")))
-			}
-			m.textButtonDyn(m.tDyn("Edit"), never, func() { m.editSkill(name) }).Label("Edit the " + name + " skill")
-			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeSkill(name) }).Label("Remove the " + name + " skill")
 		})
-		if description := strings.TrimSpace(skill.Description); description != "" {
-			ui.Text(description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
-		}
+		ui.Column().Style(s.Align(s.End), s.Gap(3)).Children(func() {
+			m.catalogMeta(m.tf("%d tokens", skill.BodyTokens))
+			if skill.LazyLoad {
+				m.catalogMeta(m.t("Lazy load"))
+			}
+		})
+		ui.Row().Style(s.NoShrink(true)).Children(func() {
+			m.catalogAction("editor", "Edit the "+name+" skill", "Edit", func() { m.editSkill(name) })
+			m.catalogAction("close", "Remove the "+name+" skill", "Remove", func() { m.removeSkill(name) })
+		})
 	})
 }
 

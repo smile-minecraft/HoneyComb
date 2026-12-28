@@ -189,6 +189,7 @@ type capabilitiesState struct {
 	// sourcePath is the folder field the person adds an external skill source
 	// from.
 	sourcePath *ui.Signal[string]
+	filter     *ui.Signal[string]
 	// tests holds the answer of the last mcp.test of one server, by server id,
 	// worded for the row that asked.
 	tests map[string]string
@@ -206,6 +207,7 @@ func newCapabilitiesState() capabilitiesState {
 		mcp:        newMCPServerForm(),
 		skill:      newSkillForm(),
 		sourcePath: ui.NewSignal(""),
+		filter:     ui.NewSignal(""),
 		tests:      map[string]string{},
 		expanded:   map[string]bool{},
 		imports:    newCapabilityImportState(),

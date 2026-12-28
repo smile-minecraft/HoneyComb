@@ -1,0 +1,84 @@
+package studio
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+func TestCompactConversationLayout(t *testing.T) {
+	m, tt := conversationWindow(t)
+	tt.Frame()
+	appendUserMessage(t, m, tt, "bubble", "Hello")
+	row, ok := tt.Find("Message bubble")
+	if !ok {
+		t.Fatal("missing user message")
+	}
+	bubble, ok := tt.Find("Outgoing bubble")
+	if !ok || bubble.X < row.X+row.W/2 || bubble.X+bubble.W > row.X+row.W+1 {
+		t.Errorf("short outgoing message not on right: %v in %v", bubble, row)
+	}
+	m.run.session = "example"
+	m.run.run = daemonlink.SessionRun{Status: daemonlink.RunRunning, AgentName: "Codex"}
+	m.refresh()
+	tt.Frame()
+	composer, ok := tt.Find("Conversation composer")
+	if !ok {
+		t.Fatal("missing composer")
+	}
+	hint, ok := tt.Find("Session run")
+	if !ok || hint.H > 28 || hint.Y < composer.Y+composer.H-1 || !tt.HasText("Codex is working") {
+		t.Errorf("working hint %v, composer %v", hint, composer)
+	}
+}
+
+func TestActivityAndTableContent(t *testing.T) {
+	if got := conversationStepIconName(protocol.TurnWorkStep{Kind: "thinking", Label: "Thinking", Detail: "Read diff"}); got != "inspect" {
+		t.Errorf("thinking icon %s", got)
+	}
+	cells := splitTableRow("| **Wave** | `a|b` | x\\|y |")
+	if len(cells) != 3 || cells[1] != "`a|b`" || cells[2] != "x|y" {
+		t.Errorf("table cells %q", cells)
+	}
+	m, tt := conversationWindow(t)
+	tt.Frame()
+	appendUserMessage(t, m, tt, "table", "| **Wave** | `scopePaths` |\n|:---|---:|\n| **One** | `cmd/**` |")
+	if raw := strings.Join(tt.Texts(), " "); strings.Contains(raw, "**Wave**") || strings.Contains(raw, "`scopePaths`") {
+		t.Error("visible Markdown in table")
+	}
+}
+
+func TestActivitySummaryKeepsUsefulOutput(t *testing.T) {
+	for _, tc := range []struct{ label, detail, want, summary string }{
+		{"File ../../../../Users/me/.honeycomb/worktrees/sessions/session-8/apps/main.go", "Showing lines 1-20", "File apps/main.go", "Showing lines 1-20"},
+		{"MCP Tool work_create", `{"summary":"Created","data":{"verbose":true}}`, "work create", "Created"},
+		{"MCP Tool work_create", `{"data":{"long":`, "work create", ""},
+		{"go test ./...", "exit 1", "go test ./...", "exit 1"},
+	} {
+		label, detail := activitySummary(protocol.TurnWorkStep{Label: tc.label, Detail: tc.detail})
+		if label != tc.want || detail != tc.summary {
+			t.Errorf("got %q %q, want %q %q", label, detail, tc.want, tc.summary)
+		}
+	}
+	if !chatPortrait().valid() {
+		t.Error("chat portrait is not renderable")
+	}
+}
+
+func TestCatalogFilterKeepsEditor(t *testing.T) {
+	m, tt, _ := capabilityModel(t, map[string]string{daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer})
+	openCapabilitiesPage(t, tt)
+	pressInSettings(t, tt, "Edit the github MCP server")
+	m.capabilities.filter.Set("RELEASE")
+	tt.Frame()
+	if _, ok := tt.Find("MCP server github"); ok {
+		t.Error("unmatched server still shown")
+	}
+	for _, label := range []string{"Skill release-notes", "MCP server form"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Errorf("missing %s", label)
+		}
+	}
+}

@@ -32,30 +32,6 @@ const (
 	botsSelectedDetailName = "Selected bot detail"
 )
 
-// botsView lists the domain and custom bots with their unread counters in a
-// de-containerized edge-to-edge phone layout. The global decision cards keep
-// their own section above the list, the list shows the total unread counter
-// without a second title of its own, and selection stays in the row.
-func (m *Model) botsView() {
-	ui.Dynamic(func() {
-		m.rev.Get()
-		bots := m.ctl.Bots()
-		rows := bots.Rows()
-		m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
-		if len(rows) == 0 {
-			m.emptyState(botsEmptyTitle, m.botsEmptyDetail())
-			return
-		}
-		if label := bots.BadgeLabel(); label != "" {
-			m.botsHeader(label)
-		}
-		m.hairline()
-		for _, row := range rows {
-			m.botRow(row)
-		}
-	})
-}
-
 // botsTabletStage is the desktop Studio bots stage: the 48 DIP stage header
 // with the bot tally, then the pending decisions and the summary of the
 // selected bot in a centred measure. The bot list itself lives in the resident
@@ -178,8 +154,7 @@ func botDetail(bot app.BotSummary) string {
 func (m *Model) botRow(row app.BotRow) {
 	id := row.Bot.ID
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
-		s.Width(s.Fill), s.MinHeight(56), s.Padding(10, 16), s.Gap(12), s.Align(s.Center),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Width(s.Fill), s.MinHeight(64), s.Radius(12), s.Padding(8), s.Gap(10), s.Align(s.Center),
 		s.Background(func() s.Color {
 			if row.Selected {
 				return m.selectionFill()
@@ -194,11 +169,10 @@ func (m *Model) botRow(row app.BotRow) {
 	})
 	el.Checked(row.Selected)
 	el.Children(func() {
-		m.genuiGlyph(20, app.TokenTextSecondary, botIcon)
+		m.portrait(38, row.StatusToken)
 		ui.Column().Label("Bot detail "+row.Bot.Name).Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(3)).Children(func() {
-			ui.Text(row.Bot.Name).Style(s.FontSize(14), s.FontWeight(s.Medium), s.SingleLine(true))
+			ui.Text(row.Bot.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(m.tok(row.StatusToken)))
 				ui.Text(botDetail(row.Bot)).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 			})
 		})

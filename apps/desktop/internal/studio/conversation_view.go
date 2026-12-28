@@ -267,6 +267,7 @@ func (m *Model) conversationStreamView() {
 			m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.NoShrink(true), s.Padding(8, conversationComposerInset),
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
+		m.typingView()
 	})
 }
 
@@ -492,8 +493,8 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 	switch entry.Kind {
 	case stage.EntryBotMessage:
 		message := entry.Message
-		_, _ = fmt.Fprintf(hash, "message|%s|%s|%t|%s|%d|%d",
-			message.Author, string(message.Badge), message.Streaming, message.Text,
+		_, _ = fmt.Fprintf(hash, "message|%t|%s|%s|%t|%s|%d|%d",
+			message.FromUser, message.Author, string(message.Badge), message.Streaming, message.Text,
 			message.Timestamp.UnixNano(), len(message.Text))
 		// An image the window just read is part of what the message shows, so
 		// the digest carries how far its reading got.
@@ -506,8 +507,8 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 		_, _ = fmt.Fprintf(hash, "group|%s|%t|%s|%d|%d",
 			group.Title, group.Collapsed, group.Status, group.DurationMs, len(group.Steps))
 		for _, step := range group.Steps {
-			_, _ = fmt.Fprintf(hash, "|step|%s|%s|%s|%s|%d",
-				step.ID, step.Label, step.Detail, step.Status, step.DurationMs)
+			_, _ = fmt.Fprintf(hash, "|step|%s|%s|%s|%s|%s|%s|%d",
+				step.ID, step.Kind, step.FilePath, step.Label, step.Detail, step.Status, step.DurationMs)
 		}
 		for _, result := range group.SubagentResults {
 			_, _ = fmt.Fprintf(hash, "|card|%s|%s|%s|%s|%s|%d",
@@ -550,39 +551,34 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 	})
 }
 
-// conversationMessageView renders one message: the avatar in the gutter, and
-// beside it the author line above the body as Markdown in the active theme.
+// conversationMessageView keeps incoming text flush with the activity log.
 func (m *Model) conversationMessageView(message stage.BotMessage) {
-	ui.Row().Label(m.t("Message")+" "+message.ID).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
-		var sessionAgent string
-		badge := message.Badge
-		if message.FromUser {
-			badge = ""
-		} else if badge != "" {
-			sessionAgent = m.sessionAgentByID(message.SessionID)
-			if sessionAgent == "" {
-				sessionAgent = m.activeSessionAgent()
-			}
-		}
-		m.agentAvatarView(sessionAgent, message.Author, badge, message.Avatar)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(8), s.Align(s.Center)).Children(func() {
-				// The word naming the reader is the window's own, so it is
-				// written in the language the window is in; an agent's name is
-				// its own in every language.
-				author := message.Author
-				if message.FromUser {
-					author = m.t(author)
+	label := m.t("Message") + " " + message.ID
+	if message.FromUser {
+		ui.Column().Label(label).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(3)).Children(func() {
+			ui.Column().Label("Outgoing bubble").Style(s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(9, 14), s.Radius(16), s.Background(m.tok("bgElevated"))).Children(func() {
+				if len(message.Attachments) > 0 {
+					m.messageImagesView(message)
 				}
-				ui.Text(author).Style(
-					m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
-				)
-				ui.Text(stage.FormatClock(message.Timestamp)).Style(
-					m.metaText(), s.TextColor(m.tok("textMuted")),
-				)
-				if message.FromUser && strings.TrimSpace(message.Text) != "" {
+				if strings.TrimSpace(message.Text) != "" {
+					m.markdownColumn(message.Text, 6)
+				}
+			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				if strings.TrimSpace(message.Text) != "" {
 					m.conversationMessageActions(message.Text)
 				}
+			})
+		})
+		return
+	}
+	ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
+		m.agentAvatarView()
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(message.Author).Style(m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))), s.MinWidth(0)).TooltipTruncated()
+				ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			})
 			if len(message.Attachments) > 0 {
 				m.messageImagesView(message)
@@ -592,8 +588,8 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 	})
 }
 
-// conversationMessageActions puts the actions a user's own message offers at
-// the right of its author line: its words go back into the composer to be
+// conversationMessageActions puts the actions a user's own message offers under
+// its bubble: its words go back into the composer to be
 // edited, or go out again exactly as they are, without another conversation.
 //
 // Both are icon buttons named for the message they act on, and the word is the
@@ -601,7 +597,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 // the retry of the options row above the composer, which a reader of the
 // window has no way to tell apart from this one.
 func (m *Model) conversationMessageActions(text string) {
-	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.MinWidth(0), s.Gap(2), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 		m.conversationMessageAction("editor", m.t("Edit message"), m.t("Edit"), func() {
 			m.setComposerDraft(text)
 			m.composerFocus.Set(true)
@@ -657,35 +653,17 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 			ui.Text(label).Style(
 				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(statusToken))),
 			)
+			if len(group.Steps) > 1 {
+				ui.Text(m.tf("%d steps", len(group.Steps))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
 			if group.Title != "" && group.Title != named {
-				ui.Text(group.Title).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				ui.Text(group.Title).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 			}
 		})
 		if group.Collapsed {
 			return
 		}
-		for _, step := range group.Steps {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
-				ui.Row().Style(s.Width(conversationStepIcon), s.NoShrink(true), s.Justify(s.Center)).Children(func() {
-					// The marker names the work the step did, in the tone of how
-					// it went, where a dot said only that something happened.
-					m.iconView(conversationStepIconName(step), conversationStepIcon, conversationStepToken(step.Status))
-				})
-				ui.Text(step.Label).Style(
-					m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
-				)
-				if detail := stepDetailLine(step.Detail); detail != "" {
-					ui.Text(detail).Style(
-						m.uiText(11, s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted"))),
-					)
-				}
-				if step.DurationMs > 0 {
-					ui.Text(stage.FormatDuration(step.DurationMs)).Style(
-						m.metaText(), s.TextColor(m.tok("textMuted")),
-					)
-				}
-			})
-		}
+		m.activityLog(group.Steps)
 		for _, result := range group.SubagentResults {
 			m.conversationResultCard(result)
 		}
@@ -870,7 +848,7 @@ func (m *Model) conversationComposerView() {
 		m.composerFocus.Set(true)
 	}
 	ui.Row().Label(m.t("Conversation composer")).Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, 0, conversationComposerInset),
 	).OnFileDrop(m.attachFiles).OnFileDragOver(func(over bool) {
 		m.composerDrop.Set(over)
 	}).Children(func() {
@@ -1305,7 +1283,7 @@ func conversationStepToken(status protocol.TurnWorkGroupStatus) string {
 	case protocol.TurnStatusCancelled:
 		return "textMuted"
 	default:
-		return "statusSuccess"
+		return "textMuted"
 	}
 }
 
@@ -1315,6 +1293,8 @@ const conversationStepIconDefault = "bot"
 
 // conversationStepKindIcons names the icon of each kind a step reports doing.
 var conversationStepKindIcons = map[string]string{
+	"thinking": "inspect", "reasoning": "inspect", "file_change": "editor", "permission_request": "key", "subagent_report": "bot",
+
 	"read": "files", "list": "files", "view": "files", "open": "files", "load": "files",
 	"edit": "editor", "write": "editor", "apply": "editor",
 	"run": "terminal", "command": "terminal", "shell": "terminal", "exec": "terminal",
@@ -1364,6 +1344,24 @@ func conversationStepIconName(step protocol.TurnWorkStep) string {
 	if icon, ok := conversationStepKindIcons[strings.ToLower(strings.TrimSpace(step.Kind))]; ok {
 		return icon
 	}
+	if step.Kind == "tool_call" || step.Kind == "tool_result" {
+		label := strings.ToLower(strings.TrimSpace(step.Label))
+		switch {
+		case strings.HasPrefix(label, "file "), step.FilePath != "":
+			return "files"
+		case strings.HasPrefix(label, "mcp "):
+			return "plug"
+		case strings.HasPrefix(label, "thinking"):
+			return "inspect"
+		case strings.HasPrefix(label, "rg "), strings.HasPrefix(label, "grep "):
+			return "search"
+		case strings.HasPrefix(label, "git "):
+			return "branch"
+		case strings.HasPrefix(label, "$ "), strings.HasPrefix(label, "go "), strings.HasPrefix(label, "ls "), strings.HasPrefix(label, "bash "):
+			return "terminal"
+		}
+		return "plug"
+	}
 	said := step.Label + " " + step.Detail
 	for _, guess := range conversationStepIconWords {
 		if conversationStepSaid(said, guess.words) {
@@ -1399,13 +1397,4 @@ func conversationVerdictToken(verdict protocol.ReviewVerdict) string {
 	default:
 		return "textMuted"
 	}
-}
-
-// genuiInitial returns the up to two leading letters naming an author.
-func genuiInitial(name string) string {
-	runes := []rune(strings.TrimSpace(name))
-	if len(runes) == 0 {
-		return "?"
-	}
-	return strings.ToUpper(string(runes[0]))
 }
