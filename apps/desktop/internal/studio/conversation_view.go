@@ -48,6 +48,10 @@ const (
 	// conversationStatusInset is how far the stage footer line sits above the
 	// composer, so an error never paints over the field the user is typing in.
 	conversationStatusInset = conversationComposerHeight + 12
+	// conversationJumpThreshold is how far above the tail the reader has to be
+	// before the stream offers them a way back to the newest turn: a nudge of
+	// the wheel is not a departure, reading the history is.
+	conversationJumpThreshold = 24
 )
 
 // genuiStudioActor names the desktop window in every action it raises. The
@@ -278,9 +282,36 @@ func (m *Model) conversationScrollView() {
 		return m.scrollConversation(e)
 	}).Children(func() {
 		m.conversationStreamContent()
+		m.conversationJumpToBottomView()
 	})
 	m.stream.bindViewport(viewport)
 	m.anchorView()
+}
+
+// conversationJumpToBottomView is the button that floats over the corner of the
+// stream while the reader sits in the history. One press puts the newest turn
+// back in view and resumes following it, which is what a wheel back down to the
+// tail does.
+func (m *Model) conversationJumpToBottomView() {
+	ui.Show(func() bool { return m.stream.offset.Get() > conversationJumpThreshold }, func() {
+		label := m.t("Jump to bottom")
+		button := asButton(ui.Row()).Label(label).Tooltip(label).Style(
+			s.Position(s.Absolute), s.Right(conversationStreamSide), s.Bottom(conversationStreamPadding),
+			s.Height(32), s.Padding(0, 12), s.Gap(6), s.NoShrink(true),
+			s.Align(s.Center), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
+			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+			m.panelShadow(),
+		).OnClick(func() {
+			m.stream.follow()
+		})
+		m.hoverFill(button, cornerControl)
+		button.Children(func() {
+			m.iconView("chevron-down", 14, "textSecondary")
+			ui.Text(label).Style(
+				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
+			)
+		})
+	})
 }
 
 // scrollConversation routes one wheel event to the sticky-bottom scroll. A
@@ -549,12 +580,51 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				ui.Text(stage.FormatClock(message.Timestamp)).Style(
 					m.metaText(), s.TextColor(m.tok("textMuted")),
 				)
+				if message.FromUser && strings.TrimSpace(message.Text) != "" {
+					m.conversationMessageActions(message.Text)
+				}
 			})
 			if len(message.Attachments) > 0 {
 				m.messageImagesView(message)
 			}
 			m.markdownColumn(message.Text, 6)
 		})
+	})
+}
+
+// conversationMessageActions puts the actions a user's own message offers at
+// the right of its author line: its words go back into the composer to be
+// edited, or go out again exactly as they are, without another conversation.
+//
+// Both are icon buttons named for the message they act on, and the word is the
+// tooltip. A second bare "Retry" in the window would be one word too many with
+// the retry of the options row above the composer, which a reader of the
+// window has no way to tell apart from this one.
+func (m *Model) conversationMessageActions(text string) {
+	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(2), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+		m.conversationMessageAction("editor", m.t("Edit message"), m.t("Edit"), func() {
+			m.setComposerDraft(text)
+			m.composerFocus.Set(true)
+			m.refresh()
+		})
+		m.conversationMessageAction("reload", m.t("Retry message"), m.t("Retry"), func() {
+			m.sendMessage(text)
+			m.refresh()
+		})
+	})
+}
+
+// conversationMessageAction draws one quiet action of a message: its icon and
+// no ground of its own until the pointer rests on it, so the words of the
+// message keep the reader's eye.
+func (m *Model) conversationMessageAction(icon, name, tooltip string, onClick func()) {
+	button := asButton(ui.Row()).Label(name).Tooltip(tooltip).Style(
+		s.Width(22), s.Height(22), s.NoShrink(true), s.Radius(cornerControl),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(onClick)
+	m.hoverFill(button, cornerControl)
+	button.Children(func() {
+		m.iconView(icon, 14, "textMuted")
 	})
 }
 
