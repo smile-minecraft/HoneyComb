@@ -36,15 +36,19 @@ func writeTestLocalePack(t *testing.T, localesDir, dir, locale, nativeLabel, eng
 }
 
 func TestLocaleScanOptions(t *testing.T) {
+	// Derived directories follow the host separator, so build the expectations
+	// the same way the product code does instead of hardcoding slashes.
+	wantLocales := filepath.FromSlash("/data/honeycomb/locales")
+	wantPlugins := filepath.FromSlash("/data/honeycomb/plugins")
 	derived := LocaleScanOptions("/data/honeycomb/studio.json", "", "")
-	if derived.LocalesDir != "/data/honeycomb/locales" {
-		t.Errorf("LocalesDir = %q, want /data/honeycomb/locales", derived.LocalesDir)
+	if derived.LocalesDir != wantLocales {
+		t.Errorf("LocalesDir = %q, want %q", derived.LocalesDir, wantLocales)
 	}
-	if derived.PluginsDir != "/data/honeycomb/plugins" {
-		t.Errorf("PluginsDir = %q, want /data/honeycomb/plugins", derived.PluginsDir)
+	if derived.PluginsDir != wantPlugins {
+		t.Errorf("PluginsDir = %q, want %q", derived.PluginsDir, wantPlugins)
 	}
 	partial := LocaleScanOptions("/data/honeycomb/studio.json", "/custom/locales", "")
-	if partial.LocalesDir != "/custom/locales" || partial.PluginsDir != "/data/honeycomb/plugins" {
+	if partial.LocalesDir != "/custom/locales" || partial.PluginsDir != wantPlugins {
 		t.Errorf("partial overrides = %+v", partial)
 	}
 	explicit := LocaleScanOptions("/data/honeycomb/studio.json", "/a/locales", "/b/plugins")
