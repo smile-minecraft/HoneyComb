@@ -34,9 +34,9 @@ const (
 // of the tablet sidebar.
 const (
 	usageBarHeightPhone  = 14
-	usageBarRadiusPhone  = 4
+	usageBarRadiusPhone  = 5
 	usageBarHeightTablet = 14
-	usageBarRadiusTablet = 4
+	usageBarRadiusTablet = 5
 	compactBarHeight     = 10
 	compactBarRadius     = 4
 )
@@ -169,10 +169,11 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 // the quota header row, keeping the progress bar itself light and uncluttered.
 func (m *Model) quotaResetChip(badge string, showReload bool) {
 	ui.Row().Style(
-		s.Height(22), s.Gap(5), s.Align(s.Center), s.NoShrink(true),
+		s.Height(22), s.Padding(0, 8), s.Gap(5), s.Radius(mobileCornerPill), s.Align(s.Center), s.NoShrink(true),
+		s.Background(m.tok(app.TokenBgElevated)),
 	).Children(func() {
 		if showReload {
-			m.iconInk(reloadIcon, usageBarPillIcon, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
+			m.iconInk(reloadIcon, 12, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
 		}
 		ui.Text(badge).Style(
 			s.FontSize(11), s.FontFeatures("tnum"), s.FontWeight(s.Medium), s.SingleLine(true), s.NoShrink(true),
@@ -457,9 +458,9 @@ func (m *Model) killSwitch(state app.KillSwitchState) {
 // on tablets, so a tablet never draws a red band across the whole stage.
 func (m *Model) killButtonStyle() []s.Attr {
 	if isTabletWidth() {
-		return []s.Attr{s.Height(34), s.MaxWidth(240), s.Padding(0, 16), s.Radius(6), s.NoShrink(true)}
+		return []s.Attr{s.Height(34), s.MaxWidth(240), s.Padding(0, 18), s.Radius(mobileCornerPill), s.NoShrink(true), mobileJellyTap()}
 	}
-	return []s.Attr{touchTarget(), s.Width(s.Fill)}
+	return []s.Attr{touchTarget(), s.Radius(mobileCornerControl), s.Width(s.Fill)}
 }
 
 // killButton draws the red kill switch button.

@@ -60,10 +60,8 @@ func (m *Model) phoneInbox() {
 	}, func(id string) {
 		if id != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 12)).Children(func() {
-				ui.Row().Role(ui.RoleButton).Label("Back to inbox").Style(touchTarget(), s.Align(s.Center), s.Gap(6)).OnClick(func() { m.inboxSession.Set("") }).Children(func() {
-					m.genuiGlyph(18, app.TokenTextSecondary, func(p *ui.Painter, r ui.Rect, c s.Color) {
-						polyline(p, r, c, false, [2]float32{15, 5}, [2]float32{8, 12}, [2]float32{15, 19})
-					})
+				ui.Row().Role(ui.RoleButton).Label("Back to inbox").Style(touchTarget(), s.Padding(0, 12), s.Radius(mobileCornerPill), s.Align(s.Center), s.Gap(6)).OnClick(func() { m.inboxSession.Set("") }).Children(func() {
+					m.jellyIconView("arrow-left", 18)
 					ui.Text("Messages").Style(s.FontSize(14), s.FontWeight(s.Medium))
 				})
 			})
@@ -84,8 +82,10 @@ func (m *Model) phoneInbox() {
 		ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() { m.rev.Get(); m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards)) })
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 16, 2, 16), s.Gap(8)).Children(func() {
-				m.genuiGlyph(18, app.TokenTextSecondary, searchIcon)
-				ui.TextInput(m.inboxQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search chats").Placeholder("Search bots and chats").Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.FontSize(14), s.Radius(12))
+				m.jellyIconView("search", 18)
+				ui.TextInput(m.inboxQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search chats").Placeholder("Search bots and chats").Style(
+					s.Grow(1), s.MinWidth(0), s.Height(44), s.FontSize(14), s.Radius(mobileCornerControl), s.Padding(0, 12),
+				)
 			})
 			ui.Dynamic(func() {
 				m.rev.Get()
@@ -111,7 +111,7 @@ func (m *Model) inboxRail() {
 			icon  func(*ui.Painter, ui.Rect, s.Color)
 		}{{"All", agentIcon}, {"Bots", botIcon}, {"Live", usageIcon}} {
 			selected := func() bool { return m.inboxFilter.Get() == item.label }
-			ui.Column().Role(ui.RoleButton).Checked(selected).Label("Show "+item.label).Style(s.Width(46), s.Height(52), s.Gap(2), s.Radius(14), s.Align(s.Center), s.Justify(s.Center), s.Background(func() s.Color {
+			ui.Column().Role(ui.RoleButton).Checked(selected).Label("Show "+item.label).Style(s.Width(48), s.Height(54), s.Gap(3), s.Radius(mobileCornerCard), s.Align(s.Center), s.Justify(s.Center), mobileJellyDiscMotion(), s.Background(func() s.Color {
 				if selected() {
 					return m.selectionFill()
 				}
@@ -196,7 +196,7 @@ func (m *Model) inboxRows() {
 func (m *Model) inboxChat(session client.Session, state client.SessionState, known bool) {
 	title := sessionTitle(session)
 	status := sessionStatus(session, state, known)
-	ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(s.Width(s.Fill), s.MinHeight(64), s.Padding(8), s.Gap(10), s.Align(s.Center), s.Radius(12)).OnClick(func() {
+	ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(s.Width(s.Fill), s.MinHeight(64), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.Radius(mobileCornerCard), mobileJellyRowMotion()).OnClick(func() {
 		m.openInboxSession(session.ID)
 	}).Children(func() {
 		m.portrait(38, sessionStatusToken(status), sessionPortrait(session, ""))

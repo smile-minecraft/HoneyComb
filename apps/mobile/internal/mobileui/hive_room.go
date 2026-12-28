@@ -334,14 +334,26 @@ func paintRoomIcon(p *ui.Painter, icon roomIcon, rect ui.Rect, color s.Color) {
 	}
 	switch icon {
 	case roomIconCheck:
+		if svg := loadIconSVG("check"); svg != nil {
+			p.Image(svg, rect, ui.Contain)
+			return
+		}
 		line([2]float32{5, 12.5}, [2]float32{10, 17.5}, [2]float32{19, 7})
 	case roomIconSearch:
+		if svg := loadIconSVG("search"); svg != nil {
+			p.Image(svg, rect, ui.Contain)
+			return
+		}
 		var lens ui.Path
 		lx, ly := at(10.5, 10.5)
 		lens.Circle(lx, ly, 6.2*rect.W/24)
 		p.StrokePath(&lens, stroke, color)
 		line([2]float32{15.2, 15.2}, [2]float32{20, 20})
 	case roomIconWarning:
+		if svg := loadIconSVG("warning"); svg != nil {
+			p.Image(svg, rect, ui.Contain)
+			return
+		}
 		line([2]float32{12, 3.5}, [2]float32{21, 20}, [2]float32{3, 20}, [2]float32{12, 3.5})
 		line([2]float32{12, 9}, [2]float32{12, 14.5})
 		line([2]float32{12, 17.4}, [2]float32{12, 17.5})

@@ -97,7 +97,7 @@ func (p *Palette) UITheme() *ui.Theme {
 	t.Danger = p.Color(app.TokenSignalRed)
 	t.Success = p.Color(app.TokenStatusSuccess)
 	t.Focus = honey
-	t.Radius = 8
+	t.Radius = mobileCornerControl
 	themed := t.WithAccent(honey)
 	themed.Selection = honey.Alpha(0.24)
 	themed.Focus = honey
@@ -153,7 +153,7 @@ func parseColor(raw string) (s.Color, bool) {
 }
 
 func touchTarget() s.Attr {
-	return s.Of(s.MinWidth(44), s.MinHeight(44), s.Radius(6), s.NoShrink(true))
+	return s.Of(s.MinWidth(44), s.MinHeight(44), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap())
 }
 
 func (m *Model) tint(token app.Token, opacity float32) func() s.Color {

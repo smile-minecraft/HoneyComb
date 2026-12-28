@@ -137,7 +137,7 @@ func (m *Model) pairButton() {
 		return
 	}
 	ui.Show(func() bool { return !m.link.Get().Online }, func() {
-		ui.Button("Pair").Label("Pair with broker").Style(touchTarget()).OnClick(m.OpenPairing)
+		ui.Button("Pair").Label("Pair with broker").Style(touchTarget(), s.Radius(mobileCornerPill)).OnClick(m.OpenPairing)
 	})
 }
 

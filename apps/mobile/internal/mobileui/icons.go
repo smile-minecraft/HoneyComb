@@ -42,9 +42,9 @@ var iconAssets embed.FS
 
 var parsedIcons sync.Map
 
-// loadIconSVG parses and caches one embedded monochrome line icon. These SVGs
-// are built from the shared HoneyComb icon set (24x24, 1.5px squircle outline)
-// so phone, tablet and desktop Studio render identical iconography.
+// loadIconSVG parses and caches one embedded full-color Jelly vector icon.
+// These SVGs match the shared HoneyComb Jelly icon set so phone, tablet and
+// desktop Studio render identical iconography.
 func loadIconSVG(name string) *ui.SVG {
 	if cached, ok := parsedIcons.Load(name); ok {
 		svg, _ := cached.(*ui.SVG)
@@ -60,9 +60,9 @@ func loadIconSVG(name string) *ui.SVG {
 	return svg
 }
 
-func drawEmbeddedIcon(name string, p *ui.Painter, r ui.Rect, color s.Color) {
+func drawEmbeddedIcon(name string, p *ui.Painter, r ui.Rect, _ s.Color) {
 	if svg := loadIconSVG(name); svg != nil {
-		p.Icon(svg, r, color)
+		p.Image(svg, r, ui.Contain)
 	}
 }
 
@@ -119,4 +119,14 @@ func usageIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 // reloadIcon draws the reset countdown arrow glyph used inside quota bars.
 func reloadIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	drawEmbeddedIcon("reload", p, r, color)
+}
+
+// arrowLeftIcon draws the back navigation arrow glyph.
+func arrowLeftIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("arrow-left", p, r, color)
+}
+
+// checkIcon draws the confirmation checkmark glyph.
+func checkIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("check", p, r, color)
 }

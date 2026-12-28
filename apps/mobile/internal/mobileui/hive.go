@@ -119,21 +119,16 @@ func (m *Model) hiveTabletStage() {
 func (m *Model) hexLensTabs(compact bool) {
 	tabs := ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1))
 	if compact {
-		tabs.Style(s.Width(s.Fill), s.Height(44))
+		tabs.Style(s.Width(s.Fill), s.Height(44), s.Padding(4), s.Gap(4), s.Radius(mobileCornerPill), s.Background(m.mobilePillTrack()))
 	} else {
-		tabs.Style(s.Height(28), s.Padding(2), s.Gap(2), s.Radius(6),
-			s.Background(func() s.Color { return m.pal.Get().Color(app.TokenTextPrimary).Alpha(0.05) }),
-			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
+		tabs.Style(s.Height(30), s.Padding(3), s.Gap(3), s.Radius(mobileCornerPill),
+			s.Background(m.mobilePillTrack()))
 	}
 	tabs.Children(func() {
 		for _, lens := range hiveLensValues() {
 			l := lens
 			active := func() bool { return m.hiveLens.Get() == l }
-			label := l.label()
-			if compact {
-				label = l.shortLabel()
-			}
-			m.segmentTab("Hex map lens "+l.label(), label, compact, active, func() { m.hiveLens.Set(l) })
+			m.segmentTab("Hex map lens "+l.label(), l.shortLabel(), compact, active, func() { m.hiveLens.Set(l) })
 		}
 	})
 }
@@ -144,14 +139,7 @@ func (m *Model) segmentTab(name, label string, compact bool, active func() bool,
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
 	).OnClick(onClick)
 	if compact {
-		el.Style(s.Height(44), s.Grow(1), s.Basis(0), s.BorderWidth(0, 0, 2, 0), s.BorderColor(func() s.Color {
-			if active() {
-				return m.pal.Get().Color(app.TokenAccentHoney)
-			}
-			return m.pal.Get().Color(app.TokenBorderHairline)
-		}))
-	} else {
-		el.Style(s.Height(22), s.Padding(0, 8), s.Radius(4), s.Background(func() s.Color {
+		el.Style(s.Height(36), s.Grow(1), s.Basis(0), s.Radius(mobileCornerPill), mobileJellyTap(), s.Background(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
@@ -160,11 +148,17 @@ func (m *Model) segmentTab(name, label string, compact bool, active func() bool,
 				return pal.Color(app.TokenBgElevated)
 			}
 			return pal.Color(app.TokenBgCanvas)
-		}), s.BorderWidth(1), s.BorderColor(func() s.Color {
+		}))
+	} else {
+		el.Style(s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true), mobileJellyTap(), s.Background(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
-			return m.pal.Get().Color(app.TokenBorderDefault)
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Color(app.TokenBgElevated)
+			}
+			return pal.Color(app.TokenBgCanvas)
 		}))
 	}
 	el.Children(func() {
@@ -192,8 +186,8 @@ func (m *Model) segmentTab(name, label string, compact bool, active func() bool,
 func (m *Model) deckToggle() {
 	open := func() bool { return m.deckOpen(ui.Current().Size().Get().Width) }
 	btn := ui.Row().Role(ui.RoleButton).Label("Toggle deck").Style(
-		s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(6),
-		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(16),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyDiscMotion(),
 		s.Background(func() s.Color {
 			if open() {
 				return m.pal.Get().Color(app.TokenBgActive)
@@ -490,9 +484,11 @@ func (m *Model) hiveInfoBar(layout app.HiveLayout) {
 	var card ui.Element
 	ui.Column().Ref(&card).Label("Bee card").Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
-		s.Padding(12, 16), s.Gap(8),
+		s.Padding(14, 16), s.Gap(8),
+		s.Radius(mobileCornerPanel, mobileCornerPanel, 0, 0),
 		s.Background(m.tok(app.TokenBgElevated)),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		m.panelShadow(),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			m.hiveRoomThumb(tile, bee)
@@ -521,9 +517,9 @@ func (m *Model) hivePopover(layout app.HiveLayout) {
 	var card ui.Element
 	ui.Column().Ref(&card).Label("Bee card").Style(
 		s.Position(s.Absolute), s.Right(20), s.Bottom(20), s.Width(hivePopoverWidth),
-		s.Radius(12), s.Padding(16), s.Gap(8),
+		s.Radius(mobileCornerPanel), s.Padding(16), s.Gap(8),
 		s.Background(m.tok(app.TokenBgElevated)),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
+		s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 		m.panelShadow(),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {

@@ -523,7 +523,7 @@ func sessionStatusToken(status string) app.Token {
 // disabled: the phone does not offer a stop for a turn the daemon is not
 // running.
 func (m *Model) stopButton(sessionID string, busy bool) {
-	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(touchTarget())
+	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(touchTarget(), s.Radius(mobileCornerPill))
 	if !busy {
 		btn.Style(
 			s.Background(m.tok(app.TokenBgElevated)),
@@ -544,7 +544,7 @@ func (m *Model) stopButton(sessionID string, busy bool) {
 // desktop Studio keeps it beside the title instead of in the body.
 func (m *Model) stopCompactButton(sessionID string, busy bool) {
 	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(
-		s.MinHeight(28), s.Padding(4, 10), s.Radius(6), s.NoShrink(true), s.FontSize(12),
+		s.MinHeight(28), s.Padding(4, 12), s.Radius(mobileCornerPill), s.NoShrink(true), s.FontSize(12), mobileJellyTap(),
 	)
 	if !busy {
 		btn.Style(
@@ -611,7 +611,7 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 				s.TextColor(m.tok(app.TokenTextPrimary)),
 			}
 			if compact {
-				style = append(style, s.MinHeight(32), s.Padding(0, 12), s.Radius(6), s.NoShrink(true))
+				style = append(style, s.MinHeight(32), s.Padding(0, 14), s.Radius(mobileCornerPill), s.NoShrink(true), mobileJellyTap())
 			} else {
 				style = append(style, s.Width(s.Fill), touchTarget(), s.Padding(8, 12))
 			}
@@ -674,12 +674,16 @@ func (m *Model) messageRow(message client.SessionMessage) {
 			if text := strings.TrimSpace(message.Text); text != "" {
 				bubble := ui.Column().Style(s.MaxWidth(s.Percent(100)), s.MinWidth(0), s.Gap(4))
 				if outgoing {
-					bubble.Label("Sent message "+message.ID).Style(s.Padding(9, 13), s.Radius(16), s.Background(m.tok(app.TokenBgElevated)))
+					bubble.Label("Sent message "+message.ID).Style(
+						s.Padding(10, 14), s.Radius(12, 12, 4, 12), s.Background(m.tok(app.TokenBgElevated)),
+						s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+						m.mobileCardShadow(),
+					)
 				}
 				bubble.Children(func() {
 					for _, segment := range protocol.SplitMarkdownFences(text) {
 						if segment.Literal {
-							ui.Text(segment.Text).Style(s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45), s.Padding(10), s.Radius(6), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
+							ui.Text(segment.Text).Style(s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45), s.Padding(12), s.Radius(mobileCornerControl), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
 						} else if segment.Text != "" {
 							ui.Text(segment.Text).Style(s.FontSize(15), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextPrimary)))
 						}
@@ -1000,7 +1004,7 @@ func (m *Model) composerField() {
 					return !m.composerReady()
 				}).
 				OnSubmit(m.sendMessage).
-				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(44), s.Radius(20), s.Padding(0, 14), s.Background(m.tok(app.TokenBgSurface))).
+				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(44), s.Radius(mobileCornerControl), s.Padding(0, 12), s.Background(m.tok(app.TokenBgSurface))).
 				Label(AgentComposerLabel)
 			m.sendButton()
 		})
@@ -1030,7 +1034,7 @@ func (m *Model) sendButton() {
 			m.link.Get()
 			return !m.composerReady()
 		}).
-		Style(s.MinHeight(44), s.Radius(20), s.Dynamic(func() s.Attr {
+		Style(s.MinHeight(44), s.Padding(0, 16), s.Radius(mobileCornerPill), mobileJellyTap(), s.Dynamic(func() s.Attr {
 			m.rev.Get()
 			m.link.Get()
 			if !m.composerReady() {

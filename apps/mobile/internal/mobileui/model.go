@@ -307,7 +307,7 @@ const deckBreakpoint = 960
 
 // sheetCorner is the radius of the top left corner of the Studio sheet, which
 // tucks under the title bar and the rail as the desktop Studio sheet does.
-const sheetCorner = 12
+const sheetCorner = 10
 
 // sidebarRowHeight is the single line of the Studio sidebar: the desktop Studio
 // keeps every channel, session and bot on one 32 DIP row.
@@ -337,15 +337,15 @@ const (
 	tabBarHeight = 56
 	// tabIndicatorWidth and tabIndicatorHeight size the mark above the open
 	// destination on the phone bar.
-	tabIndicatorWidth  = 32
-	tabIndicatorHeight = 3
+	tabIndicatorWidth  = 36
+	tabIndicatorHeight = 4
 	// railWidth is the 64 DIP project rail of the desktop Studio.
 	railWidth = 64
 	// railSlotSize is the square of one rail slot: the 40 DIP destination tile
 	// of the desktop Studio.
 	railSlotSize = 40
 	// railSlotRadius is the corner of a rail slot.
-	railSlotRadius = 10
+	railSlotRadius = 9
 	// railIndicatorWidth and railIndicatorHeight size the mark that sits half
 	// out of the left edge of the open rail slot.
 	railIndicatorWidth  = 8
@@ -394,7 +394,7 @@ func (m *Model) View() {
 	isTablet := func() bool { return size.Get().Width >= tabletBreakpoint }
 
 	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
+		s.Width(s.Fill), s.Height(s.Fill), s.Font(mobileRoundedFontFamily),
 		s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	).Children(func() {
 		// The phone keeps the taller header that names the open destination;
@@ -550,11 +550,11 @@ func (m *Model) railSlot(label string, active func() bool, onClick func(), conte
 	el := ui.Column().Role(ui.RoleTab).Checked(active).Label(label).Style(
 		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Radius(railSlotRadius),
+		s.Radius(railSlotRadius), mobileJellyDiscMotion(),
 		s.Background(func() s.Color {
 			pal := m.pal.Get()
 			if active() {
-				return pal.Color(app.TokenAccentHoney).Alpha(0.12).Over(pal.Color(app.TokenBgSurface))
+				return pal.Color(app.TokenAccentHoney).Alpha(0.16).Over(pal.Color(app.TokenBgSurface))
 			}
 			return pal.Color(app.TokenBgSurface)
 		}),
@@ -564,7 +564,7 @@ func (m *Model) railSlot(label string, active func() bool, onClick func(), conte
 			ui.Box().Label("Active tab indicator").Style(
 				s.Position(s.Absolute), s.Left(-4), s.Top((railSlotSize-railIndicatorHeight)/2),
 				s.Width(railIndicatorWidth), s.Height(railIndicatorHeight), s.Radius(4),
-				s.Background(m.tok(app.TokenTextPrimary)),
+				s.Background(m.tok(app.TokenAccentHoney)),
 			)
 		})
 		content()
@@ -592,10 +592,10 @@ func (m *Model) railDivider() {
 func (m *Model) railSettingsButton() {
 	btn := ui.Row().Role(ui.RoleButton).Label("Settings").Style(
 		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true), s.Radius(railSlotRadius),
-		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyDiscMotion(),
 	).OnClick(m.OpenPairing)
 	btn.Children(func() {
-		m.iconInk(settingsIcon, 20, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
+		m.iconInk(settingsIcon, 22, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
 	})
 }
 
@@ -638,10 +638,9 @@ func (m *Model) tabletTitleBar() {
 				return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
 			}, func() {
 				ui.Button("Halt").Label("Arm emergency halt").Style(
-					s.Height(24), s.Padding(0, 8), s.Radius(6), s.NoShrink(true),
-					s.FontSize(12), s.FontWeight(s.Medium),
-					s.TextColor(m.dangerInk), s.Background(s.Transparent),
-					s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.20)),
+					s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true),
+					s.FontSize(12), s.FontWeight(s.Medium), mobileJellyTap(),
+					s.TextColor(m.dangerInk), s.Background(m.tint(app.TokenSignalRed, 0.12)),
 				).OnClick(m.armKillSwitch)
 			})
 			m.pairCompactButton()
@@ -657,11 +656,11 @@ func (m *Model) pairCompactButton() {
 	}
 	ui.Show(func() bool { return !m.link.Get().Online }, func() {
 		ui.Button("Pair").Label("Pair with broker").Style(
-			s.Height(24), s.Padding(0, 8), s.Radius(6), s.NoShrink(true),
-			s.FontSize(12), s.FontWeight(s.Medium),
+			s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true),
+			s.FontSize(12), s.FontWeight(s.Medium), mobileJellyTap(),
 			s.TextColor(m.tok(app.TokenTextPrimary)),
 			s.Background(m.tok(app.TokenBgSurface)),
-			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
+			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 		).OnClick(m.OpenPairing)
 	})
 }
@@ -700,7 +699,7 @@ func (m *Model) sidebarSearchRow() {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline))).Children(func() {
 		m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
 		ui.TextInput(m.sidebarQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search sessions and bots").Placeholder("Search sessions and bots").
-			Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.FontSize(12))
+			Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.FontSize(12), s.Radius(mobileCornerControl), s.Padding(0, 10))
 	})
 }
 
@@ -726,8 +725,8 @@ func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
 		return pal.Color(app.TokenTextSecondary)
 	}
 	row := ui.Row().Role(ui.RoleTab).Checked(selected).Label(label).Style(
-		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(9),
+		s.Radius(mobileCornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
 			if selected() {
 				return m.selectionFill()
@@ -736,7 +735,7 @@ func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
 		}),
 	).OnClick(func() { m.tab.Set(idx) })
 	row.Children(func() {
-		m.iconInk(tabIcon(tab), 16, ink)
+		m.iconInk(tabIcon(tab), 18, ink)
 		ui.Text(title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(ink))
 		if text := badgeLabel(badge); text != "" {
 			m.cooledBadge(text, app.TokenBgSidebar)
@@ -780,8 +779,8 @@ func (m *Model) sidebarSessionRow(session client.Session, state client.SessionSt
 	title := sessionTitle(session)
 	status := sessionStatus(session, state, hasState)
 	row := ui.Row().Role(ui.RoleButton).Label("Session "+title).Style(
-		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(8),
+		s.Radius(mobileCornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
 			if selected && tabAt(m.tab.Get()) == app.TabAgent {
 				return m.selectionFill()
@@ -851,8 +850,8 @@ func (m *Model) sidebarBots(query string) bool {
 func (m *Model) sidebarBotRow(row app.BotRow) {
 	id := row.Bot.ID
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
-		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(8),
+		s.Radius(mobileCornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
 			if row.Selected && tabAt(m.tab.Get()) == app.TabBots {
 				return m.selectionFill()
@@ -950,11 +949,16 @@ func (m *Model) stageHeader(tab app.Tab, title string, summary func(), actions f
 func (m *Model) panelShadow() s.Attr {
 	return s.Dynamic(func() s.Attr {
 		pal := m.pal.Get()
-		color := pal.Color(app.TokenTextPrimary).Alpha(0.16)
 		if pal.Dark {
-			color = pal.Color(app.TokenBgRail).Alpha(0.64)
+			return s.Shadow(
+				s.BoxShadow{Y: 4, Blur: 14, Color: pal.Color(app.TokenBgRail).Alpha(0.42)},
+				s.BoxShadow{Y: 12, Blur: 32, Color: pal.Color(app.TokenBgRail).Alpha(0.58)},
+			)
 		}
-		return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: color})
+		return s.Shadow(
+			s.BoxShadow{Y: 2, Blur: 8, Color: pal.Color(app.TokenTextPrimary).Alpha(0.08)},
+			s.BoxShadow{Y: 10, Blur: 28, Color: pal.Color(app.TokenTextPrimary).Alpha(0.14)},
+		)
 	})
 }
 
@@ -991,9 +995,8 @@ func (m *Model) header() {
 			return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
 		}, func() {
 			ui.Button("Halt").Label("Arm emergency halt").Style(
-				touchTarget(), s.FontSize(13), s.FontWeight(s.Medium),
-				s.TextColor(m.dangerInk), s.Background(s.Transparent),
-				s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.20)),
+				touchTarget(), s.Radius(mobileCornerPill), s.FontSize(13), s.FontWeight(s.Medium),
+				s.TextColor(m.dangerInk), s.Background(m.tint(app.TokenSignalRed, 0.12)),
 			).OnClick(m.armKillSwitch)
 		})
 		m.pairButton()
@@ -1058,7 +1061,7 @@ func (m *Model) tabBar() {
 			}
 			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
 				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
-				s.Align(s.Center), s.Justify(s.Center),
+				s.Align(s.Center), s.Justify(s.Center), mobileJellyRowMotion(),
 			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
 				ui.Show(selected, func() {
 					ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Justify(s.Center)).Children(func() {

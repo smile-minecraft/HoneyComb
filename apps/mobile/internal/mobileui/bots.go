@@ -154,14 +154,14 @@ func botDetail(bot app.BotSummary) string {
 func (m *Model) botRow(row app.BotRow) {
 	id := row.Bot.ID
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
-		s.Width(s.Fill), s.MinHeight(64), s.Radius(12), s.Padding(8), s.Gap(10), s.Align(s.Center),
+		s.Width(s.Fill), s.MinHeight(64), s.Radius(mobileCornerCard), s.Padding(8, 10), s.Gap(10), s.Align(s.Center),
 		s.Background(func() s.Color {
 			if row.Selected {
 				return m.selectionFill()
 			}
 			return s.Transparent
 		}),
-		s.Cursor(s.CursorPointer),
+		s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 	).OnClick(func() {
 		if err := m.ctl.Bots().Select(id); err == nil {
 			m.bump()
@@ -177,7 +177,13 @@ func (m *Model) botRow(row app.BotRow) {
 			})
 		})
 		if row.Selected {
-			ui.Text("Selected").Style(s.FontSize(11), s.TextColor(m.tok(app.TokenTextSecondary)))
+			ui.Row().Style(
+				s.Padding(3, 8), s.Gap(4), s.Radius(mobileCornerPill), s.Align(s.Center), s.NoShrink(true),
+				s.Background(m.tint(app.TokenAccentHoney, 0.14)),
+			).Children(func() {
+				m.jellyIconView("check", 12)
+				ui.Text("Selected").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(m.tok(app.TokenTextPrimary)))
+			})
 		}
 		if label := badgeLabel(row.Unread); label != "" {
 			m.cooledBadge(label, app.TokenBgCanvas)
