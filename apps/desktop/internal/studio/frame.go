@@ -355,7 +355,7 @@ func (m *Model) usageBar() {
 				m.meterTrack(func() usage.Meter {
 					b := m.read().Usage().Bar()
 					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
-				}, 72)
+				}, 84)
 				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
 				ui.Text(m.tDyn("context")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})

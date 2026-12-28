@@ -317,10 +317,23 @@ func (m *Model) usageRow(row usage.Row) {
 	})
 }
 
-// meterTrack paints a usage meter: the track, the fill and its markers.
+// meterMetrics returns a usage meter's track height and corner radius: the
+// sidebar handle carries a compact 10px bar and the usage drawer a full-width
+// 14px one, both thick enough to read as one family with the Usage page bars.
+func meterMetrics(width float32) (height, radius float32) {
+	if width > 0 {
+		return 10, 5
+	}
+	return 14, 6
+}
+
+// meterTrack paints a usage meter: the track, the fill and its markers. Both
+// sizes carry the Usage page's diagonal hatching and a 1px hairline frame, so
+// every meter in the window reads as one instrument.
 func (m *Model) meterTrack(read func() usage.Meter, width float32) {
+	height, radius := meterMetrics(width)
 	var track ui.Element
-	el := ui.Box().Ref(&track).Style(s.Height(6), s.NoShrink(true), s.Radius(3))
+	el := ui.Box().Ref(&track).Style(s.Height(height), s.NoShrink(true), s.Radius(radius))
 	if width > 0 {
 		el.Style(s.Width(width))
 	} else {
@@ -329,7 +342,11 @@ func (m *Model) meterTrack(read func() usage.Meter, width float32) {
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		meter := read()
 		pal := m.pal.Peek()
-		p.Fill(r, pal.Token(firstToken(meter.TrackToken, "trackBg")), 3)
+		p.Fill(r, pal.Token(firstToken(meter.TrackToken, "trackBg")), radius)
+		hatchCol := pal.Hairline.Alpha(0.5)
+		if !pal.Dark {
+			hatchCol = pal.Border.Alpha(0.3)
+		}
 		pct := float32(meter.Percent)
 		if pct < 0 {
 			pct = 0
@@ -337,12 +354,24 @@ func (m *Model) meterTrack(read func() usage.Meter, width float32) {
 		if pct > 100 {
 			pct = 100
 		}
-		if pct > 0 {
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pct / 100, H: r.H}, pal.Token(firstToken(meter.FillToken, "accentHoney")), 3)
+		p.Clip(r, radius, func() {
+			const step = float32(7)
+			for x := r.X - r.H; x < r.X+r.W+r.H; x += step {
+				p.Line(x, r.Y+r.H, x+r.H, r.Y, 0.9, hatchCol)
+			}
+			if pct > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pct / 100, H: r.H}, pal.Token(firstToken(meter.FillToken, "accentHoney")), radius)
+			}
+		})
+		p.Border(r, pal.Hairline, 1, radius)
+		guard := pal.Canvas.Alpha(0.58)
+		if !pal.Dark {
+			guard = pal.Canvas.Alpha(0.72)
 		}
 		for _, marker := range meter.Markers {
 			x := r.X + r.W*float32(marker.Percent)/100
-			p.Fill(ui.Rect{X: x - 0.75, Y: r.Y - 2, W: 1.5, H: r.H + 4}, pal.Token(firstToken(marker.Token, "textMuted")), 0)
+			p.Fill(ui.Rect{X: x - 2, Y: r.Y + 1, W: 4, H: r.H - 2}, guard, 2)
+			p.Fill(ui.Rect{X: x - 1, Y: r.Y + 1.5, W: 2, H: r.H - 3}, pal.Token(firstToken(marker.Token, "textMuted")), 1)
 		}
 	})
 	ui.Effect(func() {

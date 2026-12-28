@@ -484,86 +484,181 @@ func (m *Model) usagePaceGlyph(kind paceKind) {
 	})
 }
 
-// usageQuotaBar draws one wide rounded progress bar with diagonal hatch track,
-// remaining quota fill, vertical pace line, and right-aligned reset pill.
+// usageBarHeight and usageBarRadius keep every quota and context bar on the
+// Usage page at one chunky height, so both cards read as one family.
+const (
+	usageBarHeight = float32(44)
+	usageBarRadius = float32(8)
+)
+
+// usagePillInset is the breathing room between a bar edge and its pill.
+const usagePillInset = float32(8)
+
+// paintHatchedTrack fills the unfilled track and lays 45-degree diagonal
+// hatching over it, clipped to the rounded corners.
+func paintHatchedTrack(p *ui.Painter, r ui.Rect, radius float32, pal *Palette) {
+	p.Fill(r, pal.TrackBg, radius)
+	hatchCol := pal.Hairline.Alpha(0.72)
+	if !pal.Dark {
+		hatchCol = pal.Border.Alpha(0.38)
+	}
+	p.Clip(r, radius, func() {
+		const step = float32(9)
+		for x := r.X - r.H; x < r.X+r.W+r.H; x += step {
+			p.Line(x, r.Y+r.H, x+r.H, r.Y, 1.15, hatchCol)
+		}
+	})
+}
+
+// paintUsageMarker draws one high-contrast vertical marker: a dark guard slot
+// keeps the 2px line crisp over the hatching and over the fill alike.
+func paintUsageMarker(p *ui.Painter, r ui.Rect, x float32, color s.Color, pal *Palette) {
+	guard := pal.Canvas.Alpha(0.58)
+	if !pal.Dark {
+		guard = pal.Canvas.Alpha(0.72)
+	}
+	p.Fill(ui.Rect{X: x - 2, Y: r.Y + 2, W: 4, H: r.H - 4}, guard, 2)
+	p.Fill(ui.Rect{X: x - 1, Y: r.Y + 3, W: 2, H: r.H - 6}, color, 1)
+}
+
+// usagePillSlots returns the inner left and right slot positions for a pill.
+func usagePillSlots(r ui.Rect, pillW float32) (left, right float32) {
+	return r.X + usagePillInset, r.X + r.W - pillW - usagePillInset
+}
+
+// usagePillClearance reports how far a marker at x stands from a pill that
+// starts at pillX, zero when the marker stands inside the pill.
+func usagePillClearance(x, pillX, pillW float32) float32 {
+	if x <= pillX {
+		return pillX - x
+	}
+	if x >= pillX+pillW {
+		return x - (pillX + pillW)
+	}
+	return 0
+}
+
+// usagePillX returns the left edge of a pill inside a quota bar. The pill rests
+// on the left unless the remaining fill would cut through it or the pace marker
+// stands beside it, and the right slot is the roomier one.
+func usagePillX(r ui.Rect, pillW, remainingPct, paceX float32) float32 {
+	left, right := usagePillSlots(r, pillW)
+	if right <= left {
+		return left
+	}
+	remW := r.W * float32(clampFloat(float64(remainingPct), 0, 100)/100)
+	cutLeft := remW > usagePillInset && remW < pillW+24
+	paceNearLeft := paceX > 0 && paceX < left+pillW+20
+	paceNearRight := paceX > 0 && paceX > right-20
+	switch {
+	case !cutLeft && !paceNearLeft:
+		return left
+	case !paceNearRight:
+		return right
+	case usagePillClearance(paceX, left, pillW) >= usagePillClearance(paceX, right, pillW):
+		return left
+	default:
+		return right
+	}
+}
+
+// usageMarkerPillX returns the left edge of a pill inside a bar crossed by
+// threshold markers, keeping the greatest clearance from all of them.
+func usageMarkerPillX(r ui.Rect, pillW float32, markers ...float32) float32 {
+	left, right := usagePillSlots(r, pillW)
+	if right <= left {
+		return left
+	}
+	leftClear, rightClear := float32(1e9), float32(1e9)
+	for _, x := range markers {
+		if x <= 0 {
+			continue
+		}
+		if d := usagePillClearance(x, left, pillW); d < leftClear {
+			leftClear = d
+		}
+		if d := usagePillClearance(x, right, pillW); d < rightClear {
+			rightClear = d
+		}
+	}
+	if rightClear > leftClear {
+		return right
+	}
+	return left
+}
+
+// usageQuotaBar draws one wide rounded progress bar with a hatched track,
+// remaining quota fill, a vertical pace marker, and a reset pill that slides
+// clear of the fill edge and of the marker.
 func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct float64, resetText string, resetsNow bool) {
-	const barHeight = float32(36)
-	const barRadius = float32(7)
-
-	ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(barHeight), s.Radius(barRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Label("Quota bar").Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
-		// 1. Track base.
-		p.Fill(r, pal.TrackBg, barRadius)
 
-		// 2. Crisp 45-degree diagonal hatching lines across the track (clipped to rounded rect).
-		p.Clip(r, barRadius, func() {
-			hatchCol := pal.Hairline.Alpha(0.6)
-			if !pal.Dark {
-				hatchCol = pal.Border.Alpha(0.35)
-			}
-			const step = float32(9)
-			for x := r.X - r.H; x < r.X+r.W+r.H; x += step {
-				p.Line(x, r.Y+r.H, x+r.H, r.Y, 1.1, hatchCol)
-			}
+		// 1. Hatched track base.
+		paintHatchedTrack(p, r, usageBarRadius, pal)
 
-			// 3. Remaining quota bar on the left, softly blended with the provider accent.
-			remW := r.W * float32(remainingPct/100.0)
-			if remW > 0 {
+		// 2. Remaining quota bar on the left, softly blended with the provider accent.
+		remW := r.W * float32(clampFloat(remainingPct, 0, 100)/100)
+		if remW > 0 {
+			p.Clip(r, usageBarRadius, func() {
 				fillCol := blendTint(pal.Surface, pal.Token(accentToken), pal.Dark)
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: remW, H: r.H}, fillCol, barRadius)
-			}
-		})
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: remW, H: r.H}, fillCol, usageBarRadius)
+			})
+		}
 
 		// Subtle 1px outer frame for crisp bar boundaries.
-		p.Border(r, pal.Hairline, 1, barRadius)
+		p.Border(r, pal.Hairline, 1, usageBarRadius)
 
-		// 4. Vertical pace marker line (showing expected remaining quota at current window time).
+		// 3. Vertical pace marker (the remaining quota expected at this point of the window).
+		paceX := float32(0)
 		if paceMarkerPct > 0 {
 			expectedRem := clampFloat(100-paceMarkerPct, 0, 100)
-			paceX := r.X + r.W*float32(expectedRem/100.0)
+			paceX = r.X + r.W*float32(expectedRem/100)
 			if paceX < r.X+2 {
 				paceX = r.X + 2
 			}
 			if paceX > r.X+r.W-2 {
 				paceX = r.X + r.W - 2
 			}
-			p.Fill(ui.Rect{X: paceX - 1, Y: r.Y + 2, W: 2, H: r.H - 4}, pal.Text.Alpha(0.88), 1)
+			paintUsageMarker(p, r, paceX, pal.Text.Alpha(0.92), pal)
 		}
 
-		// 5. Right-aligned dark reset pill badge inside the bar.
-		if resetText != "" {
-			layout := p.ShapeText(resetText, m.uiConstText(11, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
-			iconSpace := float32(0)
-			var reloadSVG *ui.SVG
-			if !resetsNow {
-				reloadSVG = iconSVG("reload")
-				if reloadSVG != nil {
-					iconSpace = 15
-				}
-			}
-			pillW := layout.Width + iconSpace + 16
-			pillH := float32(22)
-			pillRect := ui.Rect{
-				X: r.X + r.W - pillW - 7,
-				Y: r.Y + (r.H-pillH)/2,
-				W: pillW,
-				H: pillH,
-			}
-			if pillRect.X > r.X+4 {
-				pillBg := pal.Canvas.Alpha(0.76)
-				if !pal.Dark {
-					pillBg = pal.Elevated.Alpha(0.92)
-				}
-				p.Fill(pillRect, pillBg, 5)
-				textX := pillRect.X + 8
-				if reloadSVG != nil {
-					iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-11)/2, W: 11, H: 11}
-					p.Icon(reloadSVG, iconRect, pal.TextSecondary)
-					textX += iconSpace
-				}
-				p.Text(layout, textX, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
+		// 4. Reset countdown pill, on whichever side clears the fill and the marker.
+		if resetText == "" {
+			return
+		}
+		layout := p.ShapeText(resetText, m.uiConstText(11, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
+		iconSpace := float32(0)
+		var reloadSVG *ui.SVG
+		if !resetsNow {
+			reloadSVG = iconSVG("reload")
+			if reloadSVG != nil {
+				iconSpace = 15
 			}
 		}
+		pillW := layout.Width + iconSpace + 16
+		if r.W <= pillW+16 {
+			return
+		}
+		pillH := float32(24)
+		pillRect := ui.Rect{
+			X: usagePillX(r, pillW, float32(clampFloat(remainingPct, 0, 100)), paceX),
+			Y: r.Y + (r.H-pillH)/2,
+			W: pillW,
+			H: pillH,
+		}
+		pillBg := pal.Canvas.Alpha(0.76)
+		if !pal.Dark {
+			pillBg = pal.Elevated.Alpha(0.92)
+		}
+		p.Fill(pillRect, pillBg, 6)
+		textX := pillRect.X + 8
+		if reloadSVG != nil {
+			iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-11)/2, W: 11, H: 11}
+			p.Icon(reloadSVG, iconRect, pal.TextSecondary)
+			textX += iconSpace
+		}
+		p.Text(layout, textX, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
 	})
 }
 
@@ -600,25 +695,48 @@ func (m *Model) usageContextCard(ctx protocol.ContextThreshold) {
 					ui.Text(m.t("left")).Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 				})
 			})
-			ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(36), s.Radius(7)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Label("Context bar").Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
 				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 7)
-				p.Clip(r, 7, func() {
-					usedW := r.W * float32(pct/100.0)
-					if usedW > 0 {
-						barTok := pal.Honey
-						if pct >= norm.CompactThresholdPercent {
-							barTok = pal.Danger
-						}
-						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: usedW, H: r.H}, blendTint(pal.Surface, barTok, pal.Dark), 7)
+				paintHatchedTrack(p, r, usageBarRadius, pal)
+
+				usedW := r.W * float32(pct/100.0)
+				if usedW > 0 {
+					barTok := pal.Honey
+					if pct >= norm.CompactThresholdPercent {
+						barTok = pal.Danger
 					}
-				})
-				p.Border(r, pal.Hairline, 1, 7)
-				// Prune (65%) and compact (80%) threshold lines.
+					p.Clip(r, usageBarRadius, func() {
+						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: usedW, H: r.H}, blendTint(pal.Surface, barTok, pal.Dark), usageBarRadius)
+					})
+				}
+				p.Border(r, pal.Hairline, 1, usageBarRadius)
+
+				// Prune (65%) and compact (80%) threshold markers.
 				pruneX := r.X + r.W*float32(norm.PruneThresholdPercent/100.0)
 				compactX := r.X + r.W*float32(norm.CompactThresholdPercent/100.0)
-				p.Fill(ui.Rect{X: pruneX - 0.75, Y: r.Y + 2, W: 1.5, H: r.H - 4}, pal.Review, 0)
-				p.Fill(ui.Rect{X: compactX - 0.75, Y: r.Y + 2, W: 1.5, H: r.H - 4}, pal.Danger, 0)
+				paintUsageMarker(p, r, pruneX, pal.Review, pal)
+				paintUsageMarker(p, r, compactX, pal.Danger, pal)
+
+				// Inline pill naming the two thresholds, clear of both markers.
+				pillText := fmt.Sprintf("%.0f%% / %.0f%%", norm.PruneThresholdPercent, norm.CompactThresholdPercent)
+				layout := p.ShapeText(pillText, m.uiConstText(10, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
+				pillW := layout.Width + 16
+				if r.W <= pillW+16 {
+					return
+				}
+				pillH := float32(22)
+				pillRect := ui.Rect{
+					X: usageMarkerPillX(r, pillW, pruneX, compactX),
+					Y: r.Y + (r.H-pillH)/2,
+					W: pillW,
+					H: pillH,
+				}
+				pillBg := pal.Canvas.Alpha(0.7)
+				if !pal.Dark {
+					pillBg = pal.Elevated.Alpha(0.9)
+				}
+				p.Fill(pillRect, pillBg, 6)
+				p.Text(layout, pillRect.X+8, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
 			})
 		})
 	})
