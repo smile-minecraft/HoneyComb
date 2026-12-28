@@ -96,6 +96,11 @@ func NewVirtualMCP(fw *Firewall, compiler *SkillCompiler, opts ...VirtualMCPOpti
 			return nil, err
 		}
 	}
+	// Deferred tool exposure is a property of the MCP surface, so the two
+	// broker tools that implement it are registered with the endpoint.
+	if err := fw.RegisterDeferredTools(); err != nil {
+		return nil, err
+	}
 	if compiler != nil {
 		schema := json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"layer":{"type":"string","enum":["global","domain","project"]}},"required":["name"]}`)
 		err := fw.RegisterBuiltin(BuiltinTool{

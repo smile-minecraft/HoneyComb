@@ -41,8 +41,13 @@ const (
 	codeInvalidRequest     = -32600
 	codeMethodNotFound     = -32601
 	codeInvalidParams      = -32602
+	codeInternalError      = -32603
 	codeUnsupportedVersion = -32022
 )
+
+// toolsChangedMethod is the notification that tells a client its cached list of
+// tools is out of date.
+const toolsChangedMethod = "notifications/tools/list_changed"
 
 const (
 	// maxMessageBytes bounds one line of the client.
@@ -68,11 +73,26 @@ type Tool struct {
 }
 
 // Server is a set of tools with a name.
+//
+// A server whose tools never change fills in Tools and leaves ListTools unset.
+// A server whose tools change while it runs fills in ListTools instead, either
+// giving each tool it returns a Call or setting CallTool; it then announces the
+// change with NotifyToolsChanged, and tells clients that it will by declaring
+// capabilities.tools.listChanged.
 type Server struct {
 	Name         string
 	Version      string
 	Instructions string
 	Tools        []Tool
+	// ListTools supplies the tools when they are not fixed at construction. When
+	// it is set it replaces Tools.
+	ListTools func(ctx context.Context) ([]Tool, error)
+	// CallTool runs a tool ListTools returned, in place of the Call of that tool.
+	CallTool func(ctx context.Context, name string, arguments json.RawMessage) (string, error)
+
+	mu sync.Mutex
+	// conns are the clients being served, so a change to the tools reaches them.
+	conns map[*connection]struct{}
 }
 
 // request is one message of the client. An absent id makes it a notification.
@@ -96,6 +116,13 @@ type rpcError struct {
 	Data    any    `json:"data,omitempty"`
 }
 
+// notification is a message the server sends without being asked.
+type notification struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
 // connection is one client being served.
 type connection struct {
 	server *Server
@@ -117,6 +144,8 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	c := &connection{server: s, out: out, calls: map[string]context.CancelFunc{}}
 	defer c.running.Wait()
 	defer cancel()
+	s.attach(c)
+	defer s.detach(c)
 
 	lines := bufio.NewReaderSize(in, 64<<10)
 	for {
@@ -136,6 +165,75 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			return fmt.Errorf("read from the client: %w", err)
 		}
 	}
+}
+
+// attach registers a client so a change to the tool list reaches it.
+func (s *Server) attach(c *connection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns == nil {
+		s.conns = make(map[*connection]struct{})
+	}
+	s.conns[c] = struct{}{}
+}
+
+func (s *Server) detach(c *connection) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, c)
+}
+
+// NotifyToolsChanged tells every connected client that the list of tools
+// changed, so one that caches it asks again. Each notification is written under
+// the write lock of its connection, so it never lands inside an answer. A server
+// nobody is serving yet has nobody to tell.
+func (s *Server) NotifyToolsChanged() {
+	s.mu.Lock()
+	conns := make([]*connection, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		c.write(notification{JSONRPC: "2.0", Method: toolsChangedMethod})
+	}
+}
+
+// dynamic reports whether the tools come from a provider that can change.
+func (s *Server) dynamic() bool { return s.ListTools != nil }
+
+// capabilities is what the server says it can do. A server whose tool list
+// changes says so, so a client knows to listen for the notification.
+func (s *Server) capabilities() map[string]any {
+	tools := map[string]any{}
+	if s.dynamic() {
+		tools["listChanged"] = true
+	}
+	return map[string]any{"tools": tools}
+}
+
+// resolve returns the tools the server offers right now.
+func (s *Server) resolve(ctx context.Context) ([]Tool, error) {
+	if s.ListTools == nil {
+		return s.Tools, nil
+	}
+	tools, err := s.ListTools(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tools, nil
+}
+
+// run invokes one tool the server listed. A server that dispatches itself
+// through CallTool does so; otherwise the tool carries its own Call.
+func (s *Server) run(ctx context.Context, tool Tool, name string, arguments json.RawMessage) (string, error) {
+	if s.CallTool != nil {
+		return s.CallTool(ctx, name, arguments)
+	}
+	if tool.Call != nil {
+		return tool.Call(ctx, arguments)
+	}
+	return "", fmt.Errorf("the tool %s has no handler", name)
 }
 
 // readLine returns the next line. A line past the limit is read to its end and
@@ -234,11 +332,16 @@ func (c *connection) handle(ctx context.Context, line []byte) {
 		}
 		c.answer(r.ID, map[string]any{
 			"supportedVersions": slices.Concat(modernVersions, legacyVersions),
-			"capabilities":      map[string]any{"tools": map[string]any{}},
+			"capabilities":      c.server.capabilities(),
 			"instructions":      c.server.Instructions, "ttlMs": listTTL, "cacheScope": "private",
 		}, modern)
 	case "tools/list":
-		result := map[string]any{"tools": c.tools()}
+		tools, err := c.server.resolve(ctx)
+		if err != nil {
+			c.fail(r.ID, codeInternalError, "the tools could not be listed: "+err.Error(), nil)
+			return
+		}
+		result := map[string]any{"tools": describeTools(tools)}
 		if modern {
 			result["ttlMs"], result["cacheScope"] = listTTL, "private"
 		}
@@ -269,15 +372,15 @@ func (c *connection) initialize(r request) {
 		version = p.ProtocolVersion
 	}
 	c.answer(r.ID, map[string]any{
-		"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{}},
+		"protocolVersion": version, "capabilities": c.server.capabilities(),
 		"serverInfo": c.info(), "instructions": c.server.Instructions,
 	}, false)
 }
 
-// tools describes the tools, in the order they were given.
-func (c *connection) tools() []map[string]any {
-	list := make([]map[string]any, 0, len(c.server.Tools))
-	for _, tool := range c.server.Tools {
+// describeTools describes the tools, in the order they were given.
+func describeTools(tools []Tool) []map[string]any {
+	list := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
 		list = append(list, map[string]any{
 			"name": tool.Name, "description": tool.Description, "inputSchema": tool.InputSchema,
 			"annotations": map[string]any{"readOnlyHint": tool.ReadOnly, "openWorldHint": false},
@@ -297,7 +400,12 @@ func (c *connection) call(ctx context.Context, r request, modern bool) {
 		c.fail(r.ID, codeInvalidParams, "the params do not name a tool", nil)
 		return
 	}
-	at := slices.IndexFunc(c.server.Tools, func(tool Tool) bool { return tool.Name == p.Name })
+	tools, err := c.server.resolve(ctx)
+	if err != nil {
+		c.fail(r.ID, codeInternalError, "the tools could not be listed: "+err.Error(), nil)
+		return
+	}
+	at := slices.IndexFunc(tools, func(tool Tool) bool { return tool.Name == p.Name })
 	if at < 0 {
 		c.fail(r.ID, codeInvalidParams, "Unknown tool: "+p.Name, nil)
 		return
@@ -332,7 +440,7 @@ func (c *connection) call(ctx context.Context, r request, modern bool) {
 	}
 	c.running.Go(func() {
 		defer cancel()
-		text, err := c.server.Tools[at].Call(callCtx, p.Arguments)
+		text, err := c.server.run(callCtx, tools[at], p.Name, p.Arguments)
 		c.mu.Lock()
 		dropped := callCtx.Err() != nil
 		delete(c.calls, key)
@@ -382,7 +490,7 @@ func (c *connection) fail(id json.RawMessage, code int, message string, data any
 }
 
 // write sends one message as one line.
-func (c *connection) write(message response) {
+func (c *connection) write(message any) {
 	var line bytes.Buffer
 	encoder := json.NewEncoder(&line)
 	encoder.SetEscapeHTML(false)

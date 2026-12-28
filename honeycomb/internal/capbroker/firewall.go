@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,6 +71,14 @@ type SessionContext struct {
 	Actor      string    `json:"actor,omitempty"`
 	Role       string    `json:"role"`
 	ScopePaths []string  `json:"scopePaths,omitempty"`
+	// ToolExposure selects how the broker lists this session's upstream tools.
+	// An empty value means ExposureAuto, which defers them once the session can
+	// see more than DeferredThreshold of them.
+	ToolExposure string `json:"toolExposure,omitempty"`
+	// DeferredThreshold overrides how many upstream tools a session may see
+	// before they are deferred. A non-positive value means
+	// DefaultDeferredThreshold.
+	DeferredThreshold int `json:"deferredThreshold,omitempty"`
 }
 
 // Validate reports whether the session context is structurally usable.
@@ -82,6 +91,12 @@ func (s SessionContext) Validate() error {
 	}
 	if err := protocol.ValidateRunRole(s.Role); err != nil {
 		return fmt.Errorf("%w: %v", ErrSessionInvalid, err)
+	}
+	if err := protocol.ValidateMCPExposure(strings.TrimSpace(s.ToolExposure)); err != nil {
+		return fmt.Errorf("%w: toolExposure %v", ErrSessionInvalid, err)
+	}
+	if s.DeferredThreshold < 0 {
+		return fmt.Errorf("%w: deferredThreshold must not be negative (got %d)", ErrSessionInvalid, s.DeferredThreshold)
 	}
 	return nil
 }
@@ -283,6 +298,21 @@ func (r *SessionRegistry) Prune() {
 	r.pruneLocked(r.now())
 }
 
+// digests returns the token digest of every unexpired session, so a caller that
+// keeps per-session state can drop the state of sessions that are gone.
+func (r *SessionRegistry) digests() map[string]struct{} {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	now := r.now()
+	out := make(map[string]struct{}, len(r.sessions))
+	for digest, rec := range r.sessions {
+		if now.Before(rec.ctx.ExpiresAt) {
+			out[digest] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (r *SessionRegistry) pruneLocked(now time.Time) {
 	for digest, rec := range r.sessions {
 		if !now.Before(rec.ctx.ExpiresAt) {
@@ -448,6 +478,10 @@ type Firewall struct {
 	builtins []BuiltinTool
 	handlers map[string]BuiltinHandler
 
+	// deferred holds the tools each session unlocked with honeycomb_tool_search
+	// and the hook that announces a change to them.
+	deferred *deferredState
+
 	denies atomic.Int64
 	seq    atomic.Int64
 	ids    atomic.Uint64
@@ -507,6 +541,7 @@ func NewFirewall(pool *Pool, opts ...FirewallOption) (*Firewall, error) {
 	f := &Firewall{
 		pool:     pool,
 		handlers: make(map[string]BuiltinHandler),
+		deferred: newDeferredState(),
 		now:      time.Now,
 	}
 	for _, opt := range opts {
@@ -553,9 +588,34 @@ func (f *Firewall) ValidateToken(token string) (SessionContext, error) {
 	return f.registry.Validate(token)
 }
 
-// RevokeSession invalidates a session token immediately.
+// RevokeSession invalidates a session token immediately and drops everything
+// the session unlocked with honeycomb_tool_search.
 func (f *Firewall) RevokeSession(token string) error {
-	return f.registry.Revoke(token)
+	err := f.registry.Revoke(token)
+	f.deferred.forget(digestToken(token))
+	return err
+}
+
+// Prune drops expired session records and the deferred-tool state of every
+// session that is gone.
+func (f *Firewall) Prune() {
+	f.registry.Prune()
+	f.deferred.retain(f.registry.digests())
+}
+
+// UnlockedTools lists the tools a session token unlocked with
+// honeycomb_tool_search, in name order.
+func (f *Firewall) UnlockedTools(token string) []string {
+	if token == "" {
+		return nil
+	}
+	set := f.deferred.tools(digestToken(token))
+	names := make([]string, 0, len(set))
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // PolicyDenies reports how many tools/call requests the firewall refused.
@@ -586,40 +646,30 @@ func (f *Firewall) RegisterBuiltin(tool BuiltinTool, handler BuiltinHandler) err
 
 // ListTools returns the tools a session may see. Write tools are absent for
 // read-only roles, and tools of servers outside the session scope never appear.
+// Under deferred exposure only the broker's own tools, the tools of eagerly
+// exposed servers, and the tools the session unlocked with
+// honeycomb_tool_search appear.
 func (f *Firewall) ListTools(ctx context.Context, sess SessionContext) ([]ExposedTool, error) {
 	if err := sess.Validate(); err != nil {
 		return nil, err
 	}
-	readOnlyRole := IsReadOnlyRole(sess.Role)
-	exposed := make([]ExposedTool, 0, len(f.builtinTools())+8)
-	for _, tool := range f.builtinTools() {
-		if readOnlyRole && !tool.ReadOnly {
-			continue
+	builtins, upstream, deferredServer := f.catalog(ctx, sess)
+	exposed := make([]ExposedTool, 0, len(builtins)+len(upstream))
+	exposed = append(exposed, builtins...)
+	if !f.deferredExposure(sess, len(upstream), deferredServer) {
+		for _, entry := range upstream {
+			exposed = append(exposed, entry.tool)
 		}
-		exposed = append(exposed, exposedTool(tool.Name, tool.Description, tool.InputSchema, tool.ReadOnly))
-	}
-	if f.pool == nil {
 		return exposed, nil
 	}
-	for _, name := range f.pool.Names() {
-		spec, ok := f.pool.Spec(name)
-		if !ok || !specVisible(spec, sess) {
+	unlocked := f.deferred.tools(sessionDigest(sess))
+	for _, entry := range upstream {
+		if entry.eager {
+			exposed = append(exposed, entry.tool)
 			continue
 		}
-		tools, err := f.pool.ListTools(ctx, name)
-		if err != nil {
-			f.emit(ctx, sess, EventKindUpstreamError, map[string]any{
-				"server": name,
-				"error":  err.Error(),
-			})
-			continue
-		}
-		for _, tool := range tools {
-			readOnly := classifyReadOnly(spec, tool)
-			if readOnlyRole && !readOnly {
-				continue
-			}
-			exposed = append(exposed, exposedTool(exposedName(name, tool.Name), tool.Description, tool.InputSchema, readOnly))
+		if _, ok := unlocked[entry.tool.Name]; ok {
+			exposed = append(exposed, entry.tool)
 		}
 	}
 	return exposed, nil
