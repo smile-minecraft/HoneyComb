@@ -8,6 +8,240 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
+func TestAgentStateHoldsTheCatalogsOfTheNewSessionSheet(t *testing.T) {
+	state := NewAgentState()
+	if got := state.Projects(); len(got) != 0 {
+		t.Fatalf("fresh state lists %d projects, want 0", len(got))
+	}
+	if got := state.Agents(); len(got) != 0 {
+		t.Fatalf("fresh state lists %d agents, want 0", len(got))
+	}
+
+	projects := []ProjectOption{{ID: "project-core", Name: "Core"}, {ID: "project-blog", Name: "Blog"}}
+	state.SetProjects(projects)
+	projects[0].Name = "mutated"
+	if got := state.Projects(); len(got) != 2 || got[0].Name != "Core" {
+		t.Fatalf("Projects = %+v, want the two registered projects as they were given", got)
+	}
+	state.Projects()[0].Name = "mutated"
+	if got := state.Projects(); got[0].Name != "Core" {
+		t.Fatalf("Projects = %+v after the caller changed its copy", got)
+	}
+
+	// A phone can not install an agent, so only the agents the computer has are
+	// offered for a new session.
+	state.SetAgents([]AgentOption{
+		{ID: "opencode", Name: "OpenCode", Installed: true},
+		{ID: "claude", Name: "Claude Code"},
+	})
+	if got := state.Agents(); len(got) != 2 {
+		t.Fatalf("Agents = %+v, want the two the broker listed", got)
+	}
+	installed := state.InstalledAgents()
+	if len(installed) != 1 || installed[0].ID != "opencode" {
+		t.Fatalf("InstalledAgents = %+v, want opencode alone", installed)
+	}
+}
+
+func TestAgentStateRefusesANewSessionTheBrokerCannotOpen(t *testing.T) {
+	state := NewAgentState()
+	state.SetProjects([]ProjectOption{{ID: "project-core", Name: "Core"}})
+	state.SetAgents([]AgentOption{{ID: "opencode", Name: "OpenCode", Installed: true}})
+
+	// A project nobody registered is refused before the broker is asked: the
+	// phone never asks for a folder the operator did not give the daemon.
+	if _, err := state.CreateSession("project-elsewhere", "Roses", ""); !errors.Is(err, ErrUnknownProject) {
+		t.Fatalf("CreateSession(unknown project) = %v, want %v", err, ErrUnknownProject)
+	}
+	if _, err := state.CreateSession("", "Roses", ""); !errors.Is(err, ErrUnknownProject) {
+		t.Fatalf("CreateSession(no project) = %v, want %v", err, ErrUnknownProject)
+	}
+	if _, err := state.CreateSession("project-core", "  ", ""); !errors.Is(err, ErrMissingTitle) {
+		t.Fatalf("CreateSession(no title) = %v, want %v", err, ErrMissingTitle)
+	}
+	if _, err := state.CreateSession("project-core", "Roses", "agent-elsewhere"); !errors.Is(err, ErrUnknownAgent) {
+		t.Fatalf("CreateSession(unknown agent) = %v, want %v", err, ErrUnknownAgent)
+	}
+
+	request, err := state.CreateSession(" project-core ", " Roses ", "opencode")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if request.ProjectID != "project-core" || request.Title != "Roses" || request.Agent != "opencode" {
+		t.Fatalf("CreateSession = %+v, want the trimmed request", request)
+	}
+	// An empty agent takes the default agent of the broker.
+	request, err = state.CreateSession("project-core", "Tulips", "")
+	if err != nil {
+		t.Fatalf("CreateSession(default agent): %v", err)
+	}
+	if request.Agent != "" {
+		t.Fatalf("CreateSession(default agent) named agent %q, want none", request.Agent)
+	}
+}
+
+func TestAgentStateRefusesAMessageWithNothingToSend(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+
+	if _, err := state.Send("session-a", "   "); !errors.Is(err, ErrEmptyMessage) {
+		t.Fatalf("Send(no text) = %v, want %v", err, ErrEmptyMessage)
+	}
+	if _, err := state.Send("session-elsewhere", "hello"); !errors.Is(err, ErrUnknownSession) {
+		t.Fatalf("Send(unknown session) = %v, want %v", err, ErrUnknownSession)
+	}
+	request, err := state.Send(" session-a ", " hello ")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if request.SessionID != "session-a" || request.Text != "hello" {
+		t.Fatalf("Send = %+v, want the trimmed request", request)
+	}
+}
+
+func TestAgentStateShowsASentMessageOnceUntilTheBrokerAnswers(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+	request, err := state.Send("session-a", "hello")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	pendingID := state.BeginSend(request)
+	if !state.Sending("session-a") {
+		t.Fatal("Sending = false while the phone is sending a message")
+	}
+	if got := state.Sending("session-b"); got {
+		t.Fatal("a send of one session is reported for another")
+	}
+	lines := state.MessagesOf("session-a")
+	if len(lines) != 1 || lines[0].Text != "hello" || lines[0].Role != client.SessionRoleUser {
+		t.Fatalf("transcript while sending = %+v, want the line the operator wrote", lines)
+	}
+
+	// The broker echoes the message on the event stream: the line the operator
+	// sees is that message, not a second one after it.
+	stored := client.SessionMessage{
+		ID:        "message-1",
+		SessionID: "session-a",
+		Role:      client.SessionRoleUser,
+		Text:      "hello",
+		CreatedAt: testTime,
+	}
+	state.ApplyMessage(stored)
+	lines = state.MessagesOf("session-a")
+	if len(lines) != 1 || lines[0].ID != "message-1" {
+		t.Fatalf("transcript after the echo = %+v, want the stored message alone", lines)
+	}
+	if state.Sending("session-a") {
+		t.Fatal("Sending = true after the broker echoed the message")
+	}
+
+	// The answer of the send carries the same message, and it is already there.
+	state.ConfirmSend("session-a", pendingID, stored)
+	if got := state.MessagesOf("session-a"); len(got) != 1 {
+		t.Fatalf("transcript after the answer = %+v, want the message once", got)
+	}
+
+	// A replay of the same event never doubles a line.
+	state.ApplyMessage(stored)
+	if got := state.MessagesOf("session-a"); len(got) != 1 {
+		t.Fatalf("transcript after a replay = %+v, want the message once", got)
+	}
+}
+
+func TestAgentStateAnswersASendWithTheMessageTheBrokerStored(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+	request, err := state.Send("session-a", "hello")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	pendingID := state.BeginSend(request)
+
+	// The answer reaches the phone before the event does.
+	stored := client.SessionMessage{
+		ID:        "message-1",
+		SessionID: "session-a",
+		Role:      client.SessionRoleUser,
+		Text:      "hello",
+		CreatedAt: testTime,
+	}
+	state.ConfirmSend("session-a", pendingID, stored)
+	if state.Sending("session-a") {
+		t.Fatal("Sending = true after the broker answered the send")
+	}
+	if got := state.MessagesOf("session-a"); len(got) != 1 || got[0].ID != "message-1" {
+		t.Fatalf("transcript after the answer = %+v, want the stored message alone", got)
+	}
+	state.ApplyMessage(stored)
+	if got := state.MessagesOf("session-a"); len(got) != 1 {
+		t.Fatalf("transcript after the event = %+v, want the message once", got)
+	}
+}
+
+func TestAgentStateDropsAMessageTheBrokerRefused(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+	request, err := state.Send("session-a", "hello")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	pendingID := state.BeginSend(request)
+	state.AbortSend("session-a", pendingID)
+
+	if state.Sending("session-a") {
+		t.Fatal("Sending = true after the send was refused")
+	}
+	if got := state.MessagesOf("session-a"); len(got) != 0 {
+		t.Fatalf("transcript after a refused send = %+v, want nothing", got)
+	}
+	// A line the broker refused never becomes the transcript of the session.
+	state.ApplyMessage(client.SessionMessage{ID: "message-1", SessionID: "session-a", Role: client.SessionRoleUser, Text: "hello"})
+	if got := state.MessagesOf("session-a"); len(got) != 1 {
+		t.Fatalf("transcript = %+v, want the message the broker stored", got)
+	}
+}
+
+func TestAgentStateSettlesAPendingLineTheBrokerNowStores(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+	request, err := state.Send("session-a", "hello")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	state.BeginSend(request)
+
+	// A transcript read from the broker that already holds the message leaves
+	// the line the phone was sending as the message it is.
+	state.SetMessages("session-a", []client.SessionMessage{
+		{ID: "message-1", SessionID: "session-a", Role: client.SessionRoleUser, Text: "hello", CreatedAt: testTime},
+	})
+	if state.Sending("session-a") {
+		t.Fatal("Sending = true after the transcript the broker sent holds the message")
+	}
+	if got := state.MessagesOf("session-a"); len(got) != 1 || got[0].ID != "message-1" {
+		t.Fatalf("transcript = %+v, want the stored message alone", got)
+	}
+}
+
+func TestAgentStateForgetsThePendingSendsOfADeletedSession(t *testing.T) {
+	state := NewAgentState()
+	state.SetSessions([]client.Session{testSession("session-a", "Roses")})
+	request, err := state.Send("session-a", "hello")
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	state.BeginSend(request)
+	state.RemoveSession("session-a")
+	if state.Sending("session-a") {
+		t.Fatal("Sending = true for a session the broker deleted")
+	}
+	if got := state.MessagesOf("session-a"); len(got) != 0 {
+		t.Fatalf("transcript of a deleted session = %+v, want nothing", got)
+	}
+}
+
 func TestAgentStateReplacesSessionsAndDropsAGoneSelection(t *testing.T) {
 	state := NewAgentState()
 	if got := state.Sessions(); len(got) != 0 {

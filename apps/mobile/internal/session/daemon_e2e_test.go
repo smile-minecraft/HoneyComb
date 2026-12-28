@@ -117,6 +117,121 @@ func phoneEndpoint(t *testing.T, daemon *daemontest.Daemon) remote.Endpoint {
 	return endpoint
 }
 
+// TestAPairedPhoneOpensASessionAndMessagesTheAgent is the chat of the mobile
+// app against the real broker: the phone reads the projects the operator
+// registered, opens a session of one of them, writes to the agent and receives
+// the answer of the agent on the event stream of the same session.
+func TestAPairedPhoneOpensASessionAndMessagesTheAgent(t *testing.T) {
+	daemon := daemontest.Start(t, daemontest.Config{Addr: "127.0.0.1:0"})
+	local := localSocket(t, daemon.Socket)
+	projectID := seedProject(t, local)
+	code := mintCode(t, local, "Smile's phone")
+
+	controller := app.NewController(testTheme(t), nil)
+	recorder := newRecorder()
+	endpoint := phoneEndpoint(t, daemon)
+	sess, err := New(controller, Config{
+		Endpoint:   endpoint.String(),
+		Policy:     remote.Policy{AllowInsecureLoopback: true},
+		Code:       code,
+		DeviceName: "Smile's phone",
+		Tokens:     remote.NewMemoryTokenStorage(),
+		Reconnect:  client.ReconnectPolicy{MinDelay: 5 * time.Millisecond, MaxDelay: 50 * time.Millisecond},
+	}, recorder.hooks())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- sess.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-runDone:
+			if err != nil && !errors.Is(err, ErrNeedsPairing) {
+				t.Errorf("Run() error = %v", err)
+			}
+		case <-time.After(e2eTimeout):
+			t.Error("Run() did not return after the context was cancelled")
+		}
+	})
+
+	// The phone reads the projects registered on the computer, by name: the
+	// folder of the project on the machine never reaches it.
+	waitFor(t, "the registered project of the daemon", func() bool {
+		projects := controller.Agent().Projects()
+		return len(projects) == 1 && projects[0].ID == projectID && projects[0].Name == "garden"
+	})
+	// The coding agents are read the same way. The daemon of this test runs
+	// without an installed agent, so the sheet offers the default agent alone.
+	if got := controller.Agent().InstalledAgents(); len(got) != 0 {
+		t.Fatalf("InstalledAgents = %+v, want none on a daemon without agents", got)
+	}
+
+	// The operator opens a session from the sheet: a registered project, an
+	// agent and a title.
+	created, err := sess.CreateSession(ctx, app.CreateRequest{ProjectID: projectID, Title: "Dahlias"})
+	if err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if created.ID == "" || created.Title != "Dahlias" || created.ProjectID != projectID {
+		t.Fatalf("CreateSession() = %+v, want the session the daemon stored", created)
+	}
+	var stored []client.Session
+	callJSON(t, local, client.MethodSessionList, nil, &stored)
+	if len(stored) != 1 || stored[0].ID != created.ID || stored[0].Title != "Dahlias" {
+		t.Fatalf("the sessions of the daemon = %+v, want the one the phone opened", stored)
+	}
+	// The daemon announces the session it stored, and the phone holds one row
+	// for it, not two.
+	waitFor(t, "the announced session to be applied", func() bool {
+		return sess.cursor.Load() >= 1
+	})
+	listed := controller.Agent().Sessions()
+	if len(listed) != 1 || listed[0].ID != created.ID {
+		t.Fatalf("Sessions = %+v, want the created session once", listed)
+	}
+
+	// The operator opens the conversation and writes to the agent.
+	if err := sess.Select(ctx, created.ID); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if err := sess.SendMessage(ctx, app.SendRequest{SessionID: created.ID, Text: "how do the dahlias look"}); err != nil {
+		t.Fatalf("SendMessage() error = %v", err)
+	}
+	var messages []client.SessionMessage
+	callJSON(t, local, client.MethodSessionMessages, map[string]string{"sessionId": created.ID}, &messages)
+	if len(messages) != 1 || messages[0].Text != "how do the dahlias look" || messages[0].Role != client.SessionRoleUser {
+		t.Fatalf("the transcript of the daemon = %+v, want the message the phone sent", messages)
+	}
+	// The daemon announces the message the phone posted. The phone shows it
+	// once: the answer of the send and the event are the same message.
+	waitFor(t, "the announced message to be applied", func() bool {
+		return sess.cursor.Load() >= 2
+	})
+	if got := controller.Agent().Messages(); len(got) != 1 || got[0].Text != "how do the dahlias look" {
+		t.Fatalf("transcript of the phone = %+v, want the message once", got)
+	}
+
+	// The agent of the session answers. The daemon runs without a coding agent,
+	// so the machine the daemon runs on writes the reply of the agent into the
+	// session, the way the agent itself does.
+	callJSON(t, local, client.MethodSessionSend, map[string]string{
+		"sessionId": created.ID,
+		"role":      client.SessionRoleAgent,
+		"author":    "opencode",
+		"text":      "They are blooming.",
+	}, nil)
+	waitFor(t, "the reply of the agent", func() bool {
+		lines := controller.Agent().Messages()
+		return len(lines) == 2 && lines[1].Text == "They are blooming."
+	})
+	lines := controller.Agent().Messages()
+	if len(lines) != 2 || lines[0].Text != "how do the dahlias look" || lines[1].Role != client.SessionRoleAgent {
+		t.Fatalf("transcript = %+v, want the message of the operator and the reply of the agent", lines)
+	}
+}
+
 // TestAPairedPhoneFollowsARealDaemon is the mainline of the mobile app against
 // the real broker: pair with a one-time code, list the sessions of the daemon,
 // open one and read its transcript, receive what happens next on the event

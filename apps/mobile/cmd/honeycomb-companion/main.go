@@ -321,6 +321,8 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		SelectSession: c.selectSession,
 		Answer:        c.answer,
 		Stop:          c.stopSession,
+		CreateSession: c.createSession,
+		SendMessage:   c.sendMessage,
 		Hooks: mobileui.Hooks{
 			OnHalt:   func() { c.logf("kill switch engaged") },
 			OnResume: func() { c.logf("kill switch released") },
@@ -552,6 +554,28 @@ func (c *companion) stopSession(ctx context.Context, req app.StopRequest) error 
 		return errNotPaired
 	}
 	return s.Stop(ctx, req)
+}
+
+// createSession opens a new agent session in a registered project of the
+// broker and hands it back as the broker stored it, which is what the sheet
+// then shows.
+func (c *companion) createSession(ctx context.Context, req app.CreateRequest) (client.Session, error) {
+	s := c.currentSession()
+	if s == nil {
+		return client.Session{}, errNotPaired
+	}
+	return s.CreateSession(ctx, req)
+}
+
+// sendMessage posts one plain text message of the operator to a session. The
+// reply of the agent reaches the phone on the event stream of the same
+// session.
+func (c *companion) sendMessage(ctx context.Context, req app.SendRequest) error {
+	s := c.currentSession()
+	if s == nil {
+		return errNotPaired
+	}
+	return s.SendMessage(ctx, req)
 }
 
 // DispatchGenUIAction answers a GenUI action raised from a decision card. A

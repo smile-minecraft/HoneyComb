@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -31,6 +32,8 @@ type gateway struct {
 	events      []client.Event
 	sessions    []client.Session
 	bots        []client.BotInfo
+	projects    []client.Project
+	agents      []client.ACPAgentInfo
 	messages    map[string][]client.SessionMessage
 	states      map[string]client.SessionState
 	badge       protocol.NotificationBadgeState
@@ -43,6 +46,10 @@ type gateway struct {
 	answers []recordedAnswer
 	// cancels is the session id of every stop the gateway accepted.
 	cancels []string
+	// creates is every session.create the gateway served.
+	creates []client.SessionCreate
+	// sends is every session.send the gateway served.
+	sends []client.SessionMessage
 	// resumes is the last_seq of every websocket dial.
 	resumes []int64
 	// refuse makes every RPC answer 401, as a revoked device credential does.
@@ -201,6 +208,48 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 			return nil, rpcError(client.CodeNotFound, "no session "+in.SessionID)
 		}
 		return state, nil
+	case client.MethodProjectList:
+		if g.projects == nil {
+			return []client.Project{}, nil
+		}
+		return g.projects, nil
+	case client.MethodACPList:
+		if g.agents == nil {
+			return []client.ACPAgentInfo{}, nil
+		}
+		return g.agents, nil
+	case client.MethodSessionCreate:
+		var in client.SessionCreate
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		g.creates = append(g.creates, in)
+		created := client.Session{
+			ID:        fmt.Sprintf("session-new-%d", len(g.creates)),
+			ProjectID: in.ProjectID,
+			Title:     in.Title,
+			Agent:     in.Agent,
+		}
+		g.sessions = append(g.sessions, created)
+		return created, nil
+	case client.MethodSessionSend:
+		var in struct {
+			SessionID string `json:"sessionId"`
+			Text      string `json:"text"`
+		}
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		message := client.SessionMessage{
+			ID:        fmt.Sprintf("message-new-%d", len(g.sends)+1),
+			SessionID: in.SessionID,
+			Role:      client.SessionRoleUser,
+			Text:      in.Text,
+		}
+		// The daemon stores the message and announces it; the event of the
+		// publish below is what a refetch sees as well as the stream does.
+		g.sends = append(g.sends, message)
+		return message, nil
 	case client.MethodNotificationBadgeState:
 		return g.badge, nil
 	case client.MethodGenUISnapshot:
@@ -463,6 +512,38 @@ func (g *gateway) setBots(bots ...client.BotInfo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.bots = bots
+}
+
+// setProjects replaces the project list the gateway serves.
+func (g *gateway) setProjects(projects ...client.Project) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.projects = projects
+}
+
+// setAgents replaces the coding agent list the gateway serves.
+func (g *gateway) setAgents(agents ...client.ACPAgentInfo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.agents = agents
+}
+
+// recordedCreates returns every session.create the gateway served.
+func (g *gateway) recordedCreates() []client.SessionCreate {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]client.SessionCreate, len(g.creates))
+	copy(out, g.creates)
+	return out
+}
+
+// recordedSends returns every session.send the gateway served.
+func (g *gateway) recordedSends() []client.SessionMessage {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]client.SessionMessage, len(g.sends))
+	copy(out, g.sends)
+	return out
 }
 
 // setBadge replaces the badge the gateway serves.
