@@ -881,6 +881,10 @@ func (b *fakeBroker) answer(method string, params json.RawMessage) (any, *client
 			return []client.BotInfo{}, nil
 		}
 		return b.bots, nil
+	case client.MethodProjectList:
+		return []client.Project{}, nil
+	case client.MethodACPList:
+		return []client.ACPAgentInfo{}, nil
 	case client.MethodSessionMessages:
 		var in struct {
 			SessionID string `json:"sessionId"`

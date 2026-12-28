@@ -49,6 +49,12 @@ type Options struct {
 	Answer func(ctx context.Context, req app.AnswerRequest) error
 	// Stop asks the daemon to stop the running turn of one session.
 	Stop func(ctx context.Context, req app.StopRequest) error
+	// CreateSession opens a new agent session through the host and returns it
+	// as the broker stored it. Nil hides the new session sheet.
+	CreateSession func(ctx context.Context, req app.CreateRequest) (client.Session, error)
+	// SendMessage posts one plain text message of the operator to a session.
+	// Nil hides the composer of the Agent tab.
+	SendMessage func(ctx context.Context, req app.SendRequest) error
 	// GenUI carries the GenUI actions of the decision cards to the broker. Nil
 	// releases the optimistic lock and says that no broker is paired.
 	GenUI GenUISender
@@ -77,6 +83,12 @@ type Model struct {
 	link   *ui.Signal[LinkState]
 	notice *ui.Signal[string]
 	pair   *pairing
+
+	// newSession holds the fields of the new session sheet and composer the
+	// line the operator is writing to the agent. Both live on the model, so a
+	// repaint of the screen keeps what was typed.
+	newSession *newSessionForm
+	composer   *composer
 
 	// hiveSelectedWork names the room the operator tapped on the hive map,
 	// whether it carries a running bee or sits idle, so the info bar opens for
@@ -132,6 +144,8 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		notice: ui.NewSignal(""),
 		pair:   newPairing(),
 
+		newSession:       newSessionFormState(),
+		composer:         newComposerState(),
 		hiveSelectedWork: ui.NewSignal(""),
 		hiveLens:         ui.NewSignal(hiveLensStatus),
 		deckPref:         ui.NewSignal(0),
@@ -392,6 +406,7 @@ func (m *Model) View() {
 		})
 	})
 	m.pairingSheet()
+	m.newSessionSheet()
 }
 
 // phoneWorkspace renders the single-column de-containerized phone body and the
@@ -419,6 +434,7 @@ func (m *Model) phoneWorkspace() {
 			})
 		})
 	})
+	m.agentComposer()
 	m.tabBar()
 }
 

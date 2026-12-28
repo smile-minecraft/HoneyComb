@@ -58,14 +58,20 @@ type harness struct {
 	selected []string
 	answered []app.AnswerRequest
 	stopped  []app.StopRequest
+	created  []app.CreateRequest
+	sent     []app.SendRequest
 
 	selectErr error
 	answerErr error
 	stopErr   error
+	createErr error
+	sendErr   error
 
 	afterSelect func(sessionID string)
 	afterAnswer func(app.AnswerRequest)
 	afterStop   func(app.StopRequest)
+	afterCreate func(app.CreateRequest)
+	afterSend   func(app.SendRequest)
 }
 
 // newHarness builds a controller on the default theme, a model whose async
@@ -124,6 +130,49 @@ func (h *harness) options() Options {
 			}
 			if h.afterStop != nil {
 				h.afterStop(req)
+			}
+			return nil
+		},
+		CreateSession: func(_ context.Context, req app.CreateRequest) (client.Session, error) {
+			h.created = append(h.created, req)
+			if h.createErr != nil {
+				return client.Session{}, h.createErr
+			}
+			created := client.Session{
+				ID:        "session-new",
+				ProjectID: req.ProjectID,
+				Title:     req.Title,
+				Agent:     req.Agent,
+				CreatedAt: testTime,
+				UpdatedAt: testTime,
+			}
+			// The host puts the session the broker answered into the list, so
+			// the conversation stands before the next event arrives.
+			h.ctl.Agent().UpsertSession(created)
+			if h.afterCreate != nil {
+				h.afterCreate(req)
+			}
+			return created, nil
+		},
+		SendMessage: func(_ context.Context, req app.SendRequest) error {
+			h.sent = append(h.sent, req)
+			if h.sendErr != nil {
+				return h.sendErr
+			}
+			// The host shows the line while the broker takes the message and
+			// replaces it with the message the broker stored.
+			pending := h.ctl.Agent().BeginSend(req)
+			h.ctl.Agent().ConfirmSend(req.SessionID, pending, client.SessionMessage{
+				ID:        "message-sent",
+				SessionID: req.SessionID,
+				Role:      client.SessionRoleUser,
+				Author:    "Operator",
+				Text:      req.Text,
+				CreatedAt: testTime,
+			})
+			h.model.Changed()
+			if h.afterSend != nil {
+				h.afterSend(req)
 			}
 			return nil
 		},

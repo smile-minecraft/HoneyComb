@@ -13,6 +13,188 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// TestRefreshReadsTheProjectsAndAgentsOfTheNewSessionSheet proves the phone
+// holds the catalogs the new session sheet offers. A project is a name to the
+// phone: the folder of the project stays on the computer.
+func TestRefreshReadsTheProjectsAndAgentsOfTheNewSessionSheet(t *testing.T) {
+	gw := newGateway(t)
+	gw.setProjects(
+		client.Project{ID: "project-core", Name: "Core", RootPath: "/Users/smile/core"},
+		client.Project{ID: "project-blog", Name: "  "},
+		client.Project{ID: "  "},
+	)
+	gw.setAgents(
+		client.ACPAgentInfo{ID: "opencode", DisplayName: "OpenCode", Command: "opencode", Installed: true},
+		client.ACPAgentInfo{ID: "claude", Command: "claude-code-acp"},
+	)
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the projects and the agents the broker lists", func() bool {
+		return len(controller.Agent().Projects()) == 2 && len(controller.Agent().Agents()) == 2
+	})
+
+	projects := controller.Agent().Projects()
+	if projects[0] != (app.ProjectOption{ID: "project-core", Name: "Core"}) {
+		t.Fatalf("Projects[0] = %+v, want the registered project", projects[0])
+	}
+	// A project with no name is offered by its id, and a row without an id is
+	// no project at all.
+	if projects[1] != (app.ProjectOption{ID: "project-blog", Name: "project-blog"}) {
+		t.Fatalf("Projects[1] = %+v, want the id as the name", projects[1])
+	}
+	agents := controller.Agent().Agents()
+	if agents[0] != (app.AgentOption{ID: "opencode", Name: "OpenCode", Installed: true}) {
+		t.Fatalf("Agents[0] = %+v, want the installed agent", agents[0])
+	}
+	if agents[1] != (app.AgentOption{ID: "claude", Name: "claude"}) {
+		t.Fatalf("Agents[1] = %+v, want the agent with its id as the name", agents[1])
+	}
+	if got := controller.Agent().InstalledAgents(); len(got) != 1 || got[0].ID != "opencode" {
+		t.Fatalf("InstalledAgents = %+v, want opencode alone", got)
+	}
+}
+
+// TestCreateSessionOpensASessionAndListsItOnce proves the phone asks the broker
+// for a session of a registered project and of no working copy, and that the
+// session stands in the list once whether the event or the answer arrives
+// first.
+func TestCreateSessionOpensASessionAndListsItOnce(t *testing.T) {
+	gw := newGateway(t)
+	gw.setProjects(client.Project{ID: "project-core", Name: "Core"})
+	gw.setAgents(client.ACPAgentInfo{ID: "opencode", DisplayName: "OpenCode", Installed: true})
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the project list of the broker", func() bool {
+		return len(controller.Agent().Projects()) == 1 && len(controller.Agent().Agents()) == 1
+	})
+
+	created, err := sess.CreateSession(context.Background(), app.CreateRequest{
+		ProjectID: "project-core",
+		Title:     "Roses",
+		Agent:     "opencode",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession() error = %v", err)
+	}
+	if created.ID == "" || created.Title != "Roses" || created.ProjectID != "project-core" {
+		t.Fatalf("CreateSession() = %+v, want the session the broker stored", created)
+	}
+	creates := gw.recordedCreates()
+	if len(creates) != 1 {
+		t.Fatalf("session.create was served %d times, want once", len(creates))
+	}
+	if creates[0].ProjectID != "project-core" || creates[0].Title != "Roses" || creates[0].Agent != "opencode" {
+		t.Fatalf("session.create = %+v, want the request the operator made", creates[0])
+	}
+	// A phone opens a session of the project folder itself: no working copy and
+	// no session under another one.
+	if creates[0].Worktree || creates[0].ParentID != "" {
+		t.Fatalf("session.create asked for worktree=%t parentId=%q", creates[0].Worktree, creates[0].ParentID)
+	}
+
+	// The daemon announces the session it stored, as it does to every shell.
+	gw.publish(app.KindSessionCreated, created)
+	waitFor(t, "the announced session to be applied", func() bool { return sess.cursor.Load() >= 1 })
+	sessions := controller.Agent().Sessions()
+	if len(sessions) != 1 || sessions[0].ID != created.ID {
+		t.Fatalf("Sessions = %+v, want the created session once", sessions)
+	}
+}
+
+// TestCreateSessionRefusesAProjectTheBrokerDidNotList proves the phone never
+// asks the broker for a project nobody registered.
+func TestCreateSessionRefusesAProjectTheBrokerDidNotList(t *testing.T) {
+	gw := newGateway(t)
+	gw.setProjects(client.Project{ID: "project-core", Name: "Core"})
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the project list of the broker", func() bool {
+		return len(controller.Agent().Projects()) == 1
+	})
+
+	if _, err := sess.CreateSession(context.Background(), app.CreateRequest{
+		ProjectID: "project-elsewhere",
+		Title:     "Roses",
+	}); !errors.Is(err, app.ErrUnknownProject) {
+		t.Fatalf("CreateSession(unknown project) = %v, want %v", err, app.ErrUnknownProject)
+	}
+	if got := gw.countCalls(client.MethodSessionCreate); got != 0 {
+		t.Fatalf("session.create was served %d times, want none", got)
+	}
+}
+
+// TestSendMessageShowsTheLineOnceAndKeepsTheMessageTheBrokerStored proves the
+// message the operator wrote reaches the broker, that the transcript holds it
+// once whether the answer or the event arrives first, and that the phone is no
+// longer sending it.
+func TestSendMessageShowsTheLineOnceAndKeepsTheMessageTheBrokerStored(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+
+	if err := sess.SendMessage(context.Background(), app.SendRequest{SessionID: "session-a", Text: "hello"}); err != nil {
+		t.Fatalf("SendMessage() error = %v", err)
+	}
+	sends := gw.recordedSends()
+	if len(sends) != 1 || sends[0].SessionID != "session-a" || sends[0].Text != "hello" {
+		t.Fatalf("session.send = %+v, want the message the operator wrote", sends)
+	}
+	if controller.Agent().Sending("session-a") {
+		t.Fatal("Sending = true after the broker took the message")
+	}
+
+	// The daemon announces the message it stored, as it does to every shell.
+	gw.publish(app.KindSessionMessage, sends[0])
+	waitFor(t, "the announced message to be applied", func() bool { return sess.cursor.Load() >= 1 })
+	lines := controller.Agent().Messages()
+	if len(lines) != 1 || lines[0].ID != sends[0].ID || lines[0].Text != "hello" {
+		t.Fatalf("transcript = %+v, want the message once", lines)
+	}
+}
+
+// TestSendMessageDropsTheLineWhenTheBrokerRefuses proves a message that never
+// left the phone is no line of the conversation, and that the phone is no
+// longer sending it.
+func TestSendMessageDropsTheLineWhenTheBrokerRefuses(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	gw.failRPC(client.MethodSessionSend, client.CodeInternalError)
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	selectSession(t, sess, "session-a")
+	runSession(t, sess)
+
+	if err := sess.SendMessage(context.Background(), app.SendRequest{SessionID: "session-a", Text: "hello"}); err == nil {
+		t.Fatal("SendMessage() accepted a message the broker refused")
+	}
+	if controller.Agent().Sending("session-a") {
+		t.Fatal("Sending = true after the broker refused the message")
+	}
+	if got := controller.Agent().Messages(); len(got) != 0 {
+		t.Fatalf("transcript after a refused send = %+v, want nothing", got)
+	}
+}
+
+// TestSendMessageRefusesASessionThePhoneDoesNotHold proves the phone never
+// sends a message of a conversation it does not hold.
+func TestSendMessageRefusesASessionThePhoneDoesNotHold(t *testing.T) {
+	gw := newGateway(t)
+	gw.setSessions(testSession("session-a", "Roses"))
+	sess, controller := openSession(t, gw, gw.config(memoryTokens(), "123456"), Hooks{})
+	runSession(t, sess)
+	waitFor(t, "the session list of the broker", func() bool {
+		return len(controller.Agent().Sessions()) == 1
+	})
+
+	if err := sess.SendMessage(context.Background(), app.SendRequest{SessionID: "session-elsewhere", Text: "hello"}); !errors.Is(err, app.ErrUnknownSession) {
+		t.Fatalf("SendMessage(unknown session) = %v, want %v", err, app.ErrUnknownSession)
+	}
+	if got := gw.countCalls(client.MethodSessionSend); got != 0 {
+		t.Fatalf("session.send was served %d times, want none", got)
+	}
+}
+
 func TestNewPairsWithACodeAndKeepsTheCredential(t *testing.T) {
 	gw := newGateway(t)
 	tokens := memoryTokens()

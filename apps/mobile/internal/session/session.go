@@ -506,6 +506,22 @@ func (s *Session) Refresh(ctx context.Context) error {
 	if err := s.refreshBots(ctx); err != nil {
 		return err
 	}
+	// The projects and the agents are the catalogs of the new session sheet,
+	// not what the screen shows as the broker connection: a broker that refuses
+	// one of them still leaves the operator their conversations, so the refusal
+	// is reported as a refetch that could not be applied.
+	if err := s.refreshProjects(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
+	if err := s.refreshAgents(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
 	selected := s.ctl.Agent().SelectedSessionID()
 	if selected != "" {
 		if err := s.loadSelected(ctx, selected); err != nil {
@@ -575,6 +591,66 @@ func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 	return nil
 }
 
+// CreateSession opens a session of a registered project and returns it as the
+// broker stores it. The phone sends nothing a paired device may not ask for: no
+// working copy of the project and no session under another one.
+//
+// The session the broker answered is put into the list at once and the list is
+// then read again from the broker. A session.created event may have arrived
+// first, and the list holds one row for a session, not two.
+func (s *Session) CreateSession(ctx context.Context, request app.CreateRequest) (client.Session, error) {
+	valid, err := s.ctl.Agent().CreateSession(request.ProjectID, request.Title, request.Agent)
+	if err != nil {
+		return client.Session{}, err
+	}
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	created, err := s.rc.CreateSession(rctx, client.SessionCreate{
+		ProjectID: valid.ProjectID,
+		Title:     valid.Title,
+		Agent:     valid.Agent,
+	})
+	if err != nil {
+		return client.Session{}, s.fail(fmt.Errorf("session: open a session: %w", err))
+	}
+	s.ctl.Agent().UpsertSession(created)
+	if err := s.refreshSessions(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return created, err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
+	s.notifyApplied()
+	return created, nil
+}
+
+// SendMessage posts one plain text message of the operator to a session. The
+// line the operator wrote stays on screen while the broker takes it, and the
+// message the broker answers replaces it, so the transcript shows the message
+// once whether the event or the answer reaches the phone first.
+//
+// A send the broker refused leaves no line behind and reaches the caller, which
+// is what the screen explains to the operator.
+func (s *Session) SendMessage(ctx context.Context, request app.SendRequest) error {
+	valid, err := s.ctl.Agent().Send(request.SessionID, request.Text)
+	if err != nil {
+		return err
+	}
+	pendingID := s.ctl.Agent().BeginSend(valid)
+	s.notifyApplied()
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	message, err := s.rc.SendSessionMessage(rctx, valid.SessionID, valid.Text)
+	if err != nil {
+		s.ctl.Agent().AbortSend(valid.SessionID, pendingID)
+		s.notifyApplied()
+		return s.fail(fmt.Errorf("session: send the message: %w", err))
+	}
+	s.ctl.Agent().ConfirmSend(valid.SessionID, pendingID, message)
+	s.notifyApplied()
+	return nil
+}
+
 // afterAcceptedWrite classifies a refresh that failed after the broker already
 // took the write. The write stands, so the caller is not told it failed: the
 // failure is reported as a refetch through the hooks, and the next event or
@@ -599,6 +675,58 @@ func (s *Session) refreshSessions(ctx context.Context) error {
 		return s.fail(fmt.Errorf("session: read the session list: %w", err))
 	}
 	s.ctl.Agent().SetSessions(sessions)
+	return nil
+}
+
+// refreshProjects reads the projects registered on the computer the broker
+// runs on, which is what the new session sheet offers. The folder of a project
+// is not part of the read model: a phone opens a session in a project and never
+// reads a path of the machine.
+func (s *Session) refreshProjects(ctx context.Context) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	projects, err := s.rc.Projects(rctx)
+	if err != nil {
+		return s.fail(fmt.Errorf("session: read the project list: %w", err))
+	}
+	options := make([]app.ProjectOption, 0, len(projects))
+	for _, project := range projects {
+		id := strings.TrimSpace(project.ID)
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(project.Name)
+		if name == "" {
+			name = id
+		}
+		options = append(options, app.ProjectOption{ID: id, Name: name})
+	}
+	s.ctl.Agent().SetProjects(options)
+	return nil
+}
+
+// refreshAgents reads the coding agents the broker can drive. The sheet offers
+// the agents the computer has installed: a phone can not install one.
+func (s *Session) refreshAgents(ctx context.Context) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	agents, err := s.rc.ACPAgents(rctx)
+	if err != nil {
+		return s.fail(fmt.Errorf("session: read the agent list: %w", err))
+	}
+	options := make([]app.AgentOption, 0, len(agents))
+	for _, info := range agents {
+		id := strings.TrimSpace(info.ID)
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(info.DisplayName)
+		if name == "" {
+			name = id
+		}
+		options = append(options, app.AgentOption{ID: id, Name: name, Installed: info.Installed})
+	}
+	s.ctl.Agent().SetAgents(options)
 	return nil
 }
 

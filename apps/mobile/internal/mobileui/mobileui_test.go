@@ -1,6 +1,7 @@
 package mobileui
 
 import (
+	"context"
 	"errors"
 	"image/color"
 	"math"
@@ -894,6 +895,448 @@ func TestOneTapConnectsWithTheKeyboardUp(t *testing.T) {
 
 // TestHeaderLinesUpWithTheContent keeps the title at the left edge of the
 // content and the connection at the right one, in every connection state.
+// fillComposer focuses the message input of the Agent tab and types text into
+// it.
+func fillComposer(t *testing.T, tt *ui.Tester, text string) {
+	t.Helper()
+	if err := tt.Focus(AgentComposerLabel); err != nil {
+		t.Fatalf("focus the composer: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Type(text)
+}
+
+// chatHarness builds a phone sized view whose broker lists two registered
+// projects and two coding agents, one of which the computer has installed.
+func chatHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.ctl.Agent().SetProjects([]app.ProjectOption{
+		{ID: "project-core", Name: "Core"},
+		{ID: "project-blog", Name: "Blog"},
+	})
+	h.ctl.Agent().SetAgents([]app.AgentOption{
+		{ID: "opencode", Name: "OpenCode", Installed: true},
+		{ID: "claude", Name: "Claude Code"},
+	})
+	h.applyAgent(testSessions()...)
+	return h
+}
+
+// TestNewSessionSheetOpensASessionFromThePickers walks the new session sheet:
+// the projects and the agents the broker listed, the title the operator types,
+// and the conversation that opens once the broker answered.
+func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
+	h := chatHarness(t)
+	h.selectTab(app.TabAgent)
+	h.wantNoText(AgentNewSessionTitle)
+
+	h.click(AgentNewSessionActionLabel)
+	h.wantText(AgentNewSessionTitle)
+	h.wantText("Core")
+	h.wantText("Blog")
+	h.wantText(AgentDefaultAgentLabel)
+	h.wantText("OpenCode")
+	// A phone can not install an agent, so an agent the computer does not have
+	// is not offered.
+	h.wantNoText("Claude Code")
+
+	// The first registered project is the one the sheet starts on.
+	if got := h.model.newSession.project.Peek(); got != "project-core" {
+		t.Fatalf("project picker starts on %q, want project-core", got)
+	}
+	h.click("New session project Blog")
+	h.click("New session agent OpenCode")
+	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+
+	want := app.CreateRequest{ProjectID: "project-blog", Title: "Tidy the docs", Agent: "opencode"}
+	if len(h.created) != 1 || h.created[0] != want {
+		t.Fatalf("host received %+v, want %+v", h.created, want)
+	}
+	if len(h.selected) != 1 || h.selected[0] != "session-new" {
+		t.Fatalf("host received select %q, want the new session", h.selected)
+	}
+	if h.model.newSession.open.Peek() || h.tt.HasText(AgentNewSessionTitle) {
+		t.Fatal("a session that was opened left the sheet open")
+	}
+	if got := h.model.newSession.title.Peek(); got != "" {
+		t.Fatalf("the title field still holds %q", got)
+	}
+	// The conversation the broker answered is in the list at once.
+	h.wantText("Tidy the docs")
+}
+
+// TestNewSessionSheetRefusesASessionWithNoTitle proves the sheet asks for a
+// title instead of asking the broker.
+func TestNewSessionSheetRefusesASessionWithNoTitle(t *testing.T) {
+	h := chatHarness(t)
+	h.selectTab(app.TabAgent)
+	h.click(AgentNewSessionActionLabel)
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+
+	if len(h.created) != 0 {
+		t.Fatalf("host was asked to open %+v, want nothing", h.created)
+	}
+	h.wantText(AgentMissingTitleNotice)
+	h.wantText(AgentNewSessionTitle)
+}
+
+// TestNewSessionSheetRefusesASessionWithNoProject proves a broker that lists no
+// project leaves the operator nothing to open a session in, and says so.
+func TestNewSessionSheetRefusesASessionWithNoProject(t *testing.T) {
+	h := newHarness(t)
+	h.selectTab(app.TabAgent)
+	h.click(AgentNewSessionActionLabel)
+	h.wantText(AgentNoProjectsHint)
+	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+
+	if len(h.created) != 0 {
+		t.Fatalf("host was asked to open %+v, want nothing", h.created)
+	}
+	h.wantText(AgentMissingProjectNotice)
+}
+
+// TestNewSessionSheetKeepsTheTitleWhenTheBrokerRefuses proves a session the
+// broker did not open leaves the sheet open with the operator's title, so it
+// never has to be typed again.
+func TestNewSessionSheetKeepsTheTitleWhenTheBrokerRefuses(t *testing.T) {
+	h := chatHarness(t)
+	h.createErr = errors.New("rpc error -32603: the project folder is gone")
+	h.selectTab(app.TabAgent)
+	h.click(AgentNewSessionActionLabel)
+	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
+	h.click(AgentCreateActionLabel)
+	h.tt.Advance(time.Second)
+
+	if len(h.created) != 1 {
+		t.Fatalf("host was asked to open %+v, want once", h.created)
+	}
+	h.wantText(AgentCreateFailedNotice)
+	h.wantText(AgentNewSessionTitle)
+	if got := h.model.newSession.title.Peek(); got != "Tidy the docs" {
+		t.Fatalf("the title field holds %q after a refusal, want the title", got)
+	}
+	if len(h.selected) != 0 {
+		t.Fatalf("host was asked to select %q, want nothing", h.selected)
+	}
+}
+
+// TestComposerSendsTheMessageAndClearsTheInput proves the message the operator
+// wrote reaches the host and leaves the input empty, and that the line stands
+// in the transcript while the broker takes it.
+func TestComposerSendsTheMessageAndClearsTheInput(t *testing.T) {
+	h := chatHarness(t)
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.selectTab(app.TabAgent)
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt.Frame()
+	h.wantNoText(AgentOfflineHint)
+	h.wantNoText(AgentNoSessionHint)
+
+	fillComposer(t, h.tt, "Ship it")
+	h.click(AgentSendActionLabel)
+	h.tt.Advance(time.Second)
+
+	want := app.SendRequest{SessionID: "session-core", Text: "Ship it"}
+	if len(h.sent) != 1 || h.sent[0] != want {
+		t.Fatalf("host received %+v, want %+v", h.sent, want)
+	}
+	if got := h.model.composer.text.Peek(); got != "" {
+		t.Fatalf("the input still holds %q after the message was sent", got)
+	}
+	// The line the operator wrote stands in the conversation before the reply
+	// comes, so the agent tab never looks as if nothing happened.
+	h.wantText("Ship it")
+}
+
+// TestComposerIsDisabledOfflineAndWithoutASession proves the composer can not
+// send while the phone is away from the broker or no conversation is open, and
+// says why.
+func TestComposerIsDisabledOfflineAndWithoutASession(t *testing.T) {
+	h := chatHarness(t)
+	h.applyAgent(testSessions()...)
+	h.selectTab(app.TabAgent)
+
+	// Nothing is selected yet.
+	h.wantText(AgentNoSessionHint)
+	h.click(AgentSendActionLabel)
+	if len(h.sent) != 0 {
+		t.Fatalf("host received %+v with no conversation open, want nothing", h.sent)
+	}
+
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.wantText(AgentOfflineHint)
+	h.click(AgentSendActionLabel)
+	if len(h.sent) != 0 {
+		t.Fatalf("host received %+v while offline, want nothing", h.sent)
+	}
+
+	// With the link up and the conversation open the composer sends.
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt.Frame()
+	h.wantNoText(AgentOfflineHint)
+	fillComposer(t, h.tt, "Ship it")
+	h.click(AgentSendActionLabel)
+	if len(h.sent) != 1 || h.sent[0].Text != "Ship it" {
+		t.Fatalf("host received %+v, want the message", h.sent)
+	}
+}
+
+// TestComposerKeepsTheMessageWhenTheSendFails proves a message the host could
+// not send comes back into the input, with a notice that says what happened.
+func TestComposerKeepsTheMessageWhenTheSendFails(t *testing.T) {
+	h := chatHarness(t)
+	h.sendErr = errors.New("rpc error -32603: the session is gone")
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.selectTab(app.TabAgent)
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt.Frame()
+
+	fillComposer(t, h.tt, "Ship it")
+	h.click(AgentSendActionLabel)
+	h.tt.Advance(time.Second)
+
+	if len(h.sent) != 1 || h.sent[0].Text != "Ship it" {
+		t.Fatalf("host received %+v, want the message once", h.sent)
+	}
+	h.wantText(AgentSendFailedNotice)
+	if got := h.model.composer.text.Peek(); got != "Ship it" {
+		t.Fatalf("the input holds %q after a failed send, want the message back", got)
+	}
+}
+
+// TestComposerRefusesAnEmptyMessage proves an input with no words asks for them
+// instead of asking the host.
+func TestComposerRefusesAnEmptyMessage(t *testing.T) {
+	h := chatHarness(t)
+	h.selectAgent("session-core", testSessionState("session-core"))
+	h.selectTab(app.TabAgent)
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt.Frame()
+
+	fillComposer(t, h.tt, "   ")
+	h.click(AgentSendActionLabel)
+	h.tt.Advance(time.Second)
+
+	if len(h.sent) != 0 {
+		t.Fatalf("host received %+v, want nothing", h.sent)
+	}
+	h.wantText(AgentEmptyMessageNotice)
+}
+
+// TestComposerSaysItIsSendingAndTakesNoSecondTap holds a message in flight:
+// the button says so, a second tap reaches nothing, and the composer is free
+// again once the broker holds the message.
+func TestComposerSaysItIsSendingAndTakesNoSecondTap(t *testing.T) {
+	theme, err := DefaultTheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := app.NewController(theme, nil)
+	sends := 0
+	var model *Model
+	model, err = NewModel(ctl, Options{
+		SelectSession: func(context.Context, string) error { return nil },
+		SendMessage: func(_ context.Context, req app.SendRequest) error {
+			sends++
+			// The host shows the line while the broker takes it, which is what
+			// the composer reports as sending.
+			ctl.Agent().BeginSend(req)
+			model.Changed()
+			return nil
+		},
+		Async: func(fn func()) { fn() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(model.View, phoneWidth, phoneHeight)
+	t.Cleanup(tt.Close)
+
+	ctl.Agent().SetSessions(testSessions())
+	if err := ctl.Agent().SelectSession("session-core"); err != nil {
+		t.Fatal(err)
+	}
+	model.SetLink(LinkState{Label: "Connected", Online: true})
+	if err := model.SelectTab(app.TabAgent); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	fillComposer(t, tt, "Ship it")
+	if err := tt.Click(AgentSendActionLabel); err != nil {
+		t.Fatalf("send: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if sends != 1 {
+		t.Fatalf("host received %d messages, want 1", sends)
+	}
+	if !tt.HasText(AgentSendingLabel) {
+		t.Fatalf("the send button does not say %q; texts %q", AgentSendingLabel, tt.Texts())
+	}
+	if got := model.composer.text.Peek(); got != "" {
+		t.Fatalf("the input still holds %q while the message is on its way", got)
+	}
+	// A second tap while the broker is still taking the message reaches
+	// nothing.
+	if err := tt.Click(AgentSendingLabel); err == nil {
+		tt.Advance(time.Second)
+	}
+	if sends != 1 {
+		t.Fatalf("host received %d messages while one was in flight, want 1", sends)
+	}
+
+	// The broker stores the message: the line the phone was sending becomes
+	// that message and the composer sends again.
+	ctl.Agent().SetMessages("session-core", []client.SessionMessage{
+		{ID: "message-sent", SessionID: "session-core", Role: client.SessionRoleUser, Text: "Ship it", CreatedAt: testTime},
+	})
+	model.Changed()
+	tt.Frame()
+	if tt.HasText(AgentSendingLabel) {
+		t.Fatalf("the send button still says %q after the broker stored the message; texts %q", AgentSendingLabel, tt.Texts())
+	}
+	if got := ctl.Agent().MessagesOf("session-core"); len(got) != 1 || got[0].ID != "message-sent" {
+		t.Fatalf("transcript = %+v, want the message the broker stored once", got)
+	}
+}
+
+// TestComposerStaysAboveTheKeyboard opens the keyboard over the composer, on a
+// tall phone and on the shortest one the app supports: the line being typed and
+// the send button stay clear of it.
+func TestComposerStaysAboveTheKeyboard(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		width, height, top, keyboard float32
+	}{
+		{"tall phone", 402, 874, 62, 336},
+		{"short phone", 375, 667, 20, 260},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, err := DefaultTheme()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctl := app.NewController(theme, nil)
+			model, err := NewModel(ctl, Options{
+				SelectSession: func(context.Context, string) error { return nil },
+				SendMessage:   func(context.Context, app.SendRequest) error { return nil },
+				Async:         func(fn func()) { fn() },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt := ui.NewTester(model.View, tc.width, tc.height)
+			t.Cleanup(tt.Close)
+			tt.SetInsets(tc.top, 0, 34, 0)
+
+			ctl.Agent().SetSessions(testSessions())
+			if err := ctl.Agent().SelectSession("session-core"); err != nil {
+				t.Fatal(err)
+			}
+			model.SetLink(LinkState{Label: "Connected", Online: true})
+			if err := model.SelectTab(app.TabAgent); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Focus(AgentComposerLabel); err != nil {
+				t.Fatalf("focus composer: %v (texts %q)", err, tt.Texts())
+			}
+			tt.SetInsets(tc.top, 0, tc.keyboard, 0)
+			tt.Advance(time.Second)
+
+			free := tc.height - tc.keyboard
+			caret, ok := tt.TextCaret()
+			if !ok {
+				t.Fatal("no caret in the composer")
+			}
+			button, ok := tt.Find(AgentSendActionLabel)
+			if !ok {
+				t.Fatalf("no send button; texts %q", tt.Texts())
+			}
+			if button.Y+button.H > free {
+				t.Errorf("the send button ends at %.0f, under the keyboard that starts at %.0f", button.Y+button.H, free)
+			}
+			if caret.Y+caret.H > free {
+				t.Errorf("the line being typed ends at %.0f, under the keyboard that starts at %.0f", caret.Y+caret.H, free)
+			}
+		})
+	}
+}
+
+// TestChatFitsATablet proves the new session sheet and the composer of a
+// tablet window are laid out for it: the sheet opens, the send button sits in
+// reach and the composer does not span the whole width.
+func TestChatFitsATablet(t *testing.T) {
+	theme, err := DefaultTheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := app.NewController(theme, nil)
+	model, err := NewModel(ctl, Options{
+		SelectSession: func(context.Context, string) error { return nil },
+		CreateSession: func(_ context.Context, req app.CreateRequest) (client.Session, error) {
+			return client.Session{ID: "session-new", ProjectID: req.ProjectID, Title: req.Title}, nil
+		},
+		SendMessage: func(context.Context, app.SendRequest) error { return nil },
+		Async:       func(fn func()) { fn() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(model.View, 1024, 1366)
+	t.Cleanup(tt.Close)
+
+	ctl.Agent().SetProjects([]app.ProjectOption{{ID: "project-core", Name: "Core"}})
+	ctl.Agent().SetAgents([]app.AgentOption{{ID: "opencode", Name: "OpenCode", Installed: true}})
+	ctl.Agent().SetSessions(testSessions())
+	if err := ctl.Agent().SelectSession("session-core"); err != nil {
+		t.Fatal(err)
+	}
+	model.SetLink(LinkState{Label: "Connected", Online: true})
+	if err := model.SelectTab(app.TabAgent); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	button, ok := tt.Find(AgentSendActionLabel)
+	if !ok {
+		t.Fatalf("no send button on a tablet; texts %q", tt.Texts())
+	}
+	if button.H < 44 {
+		t.Errorf("the send button is %.0f DIPs tall, want at least 44", button.H)
+	}
+	input, ok := tt.Find(AgentComposerLabel)
+	if !ok {
+		t.Fatalf("no composer on a tablet; texts %q", tt.Texts())
+	}
+	if input.W > tabletComposerWidth {
+		t.Errorf("the composer is %.0f DIPs wide, want at most %d", input.W, tabletComposerWidth)
+	}
+	if button.X+button.W > 1024 || button.Y+button.H > 1366 {
+		t.Errorf("the send button %+v does not sit inside the tablet window", button)
+	}
+
+	if err := tt.Click(AgentNewSessionActionLabel); err != nil {
+		t.Fatalf("new session button: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText(AgentNewSessionTitle) {
+		t.Fatalf("the new session sheet did not open on a tablet; texts %q", tt.Texts())
+	}
+	create, ok := tt.Find(AgentCreateActionLabel)
+	if !ok {
+		t.Fatalf("no start button on a tablet; texts %q", tt.Texts())
+	}
+	if create.Y+create.H > 1366 {
+		t.Errorf("the start button ends at %.0f, outside the tablet window", create.Y+create.H)
+	}
+}
+
 func TestHeaderLinesUpWithTheContent(t *testing.T) {
 	model, tt := pairingView(t, func(PairRequest) error { return nil })
 	model.pair.open.Set(false)

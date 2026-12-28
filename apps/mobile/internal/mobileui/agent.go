@@ -9,6 +9,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
@@ -21,7 +22,7 @@ const (
 	// AgentEmptyTitle is the placeholder when the broker lists no sessions.
 	AgentEmptyTitle = "No agent sessions yet"
 	// AgentEmptyDetail explains where sessions come from.
-	AgentEmptyDetail = "Sessions started on the broker appear here."
+	AgentEmptyDetail = "Start a session here or on the broker, and its conversation appears here."
 	// AgentNoSelectionHint is shown while the list has no selected session.
 	AgentNoSelectionHint = "Choose a session to read its transcript."
 	// AgentNoMessages is the placeholder of an empty transcript.
@@ -36,6 +37,56 @@ const (
 	AgentTranscriptHeading = "Transcript"
 	// AgentDraftLabel marks the reply the agent is still writing.
 	AgentDraftLabel = "Draft"
+	// AgentNewSessionLabel is the text of the button that opens the new session
+	// sheet.
+	AgentNewSessionLabel = "New session"
+	// AgentNewSessionActionLabel is the accessible label of that button.
+	AgentNewSessionActionLabel = "Start a new session"
+	// AgentNewSessionTitle titles the new session sheet.
+	AgentNewSessionTitle = "New agent session"
+	// AgentNewSessionHelp explains the three fields of the sheet.
+	AgentNewSessionHelp = "Pick a registered project, the coding agent and a title. The conversation works in the folder of that project on your computer."
+	// AgentNewSessionSheetLabel names the new session sheet for assistive
+	// technology.
+	AgentNewSessionSheetLabel = "New session"
+	// AgentProjectLabel labels the project picker.
+	AgentProjectLabel = "Project"
+	// AgentAgentLabel labels the agent picker.
+	AgentAgentLabel = "Agent"
+	// AgentTitleLabel labels the title field.
+	AgentTitleLabel = "Title"
+	// AgentTitleFieldLabel is the accessible label of the title field.
+	AgentTitleFieldLabel = "Title field"
+	// AgentTitlePlaceholder is the placeholder of the title field.
+	AgentTitlePlaceholder = "What should the agent do?"
+	// AgentDefaultAgentLabel names the choice that takes the default agent of
+	// the broker.
+	AgentDefaultAgentLabel = "Default agent"
+	// AgentNoProjectsHint explains a broker that registered no project yet.
+	AgentNoProjectsHint = "This broker lists no projects yet. Register one on your computer first."
+	// AgentCreateLabel is the text of the button that opens the session.
+	AgentCreateLabel = "Start session"
+	// AgentCreateActionLabel is the accessible label of that button.
+	AgentCreateActionLabel = "Start the session"
+	// AgentCreatingLabel is the text of that button while the broker opens the
+	// session.
+	AgentCreatingLabel = "Starting..."
+	// AgentComposerPlaceholder is the placeholder of the message input.
+	AgentComposerPlaceholder = "Write to the agent"
+	// AgentComposerLabel is the accessible label of the message input.
+	AgentComposerLabel = "Message to the agent"
+	// AgentSendLabel is the text of the send button.
+	AgentSendLabel = "Send"
+	// AgentSendActionLabel is the accessible label of the send button.
+	AgentSendActionLabel = "Send the message"
+	// AgentSendingLabel is the text of the send button while the broker takes
+	// the message.
+	AgentSendingLabel = "Sending..."
+	// AgentOfflineHint explains a composer that can not send while the phone is
+	// away from the broker.
+	AgentOfflineHint = "Reconnect to the broker to write to the agent."
+	// AgentNoSessionHint explains a composer with no conversation open.
+	AgentNoSessionHint = "Choose a session to write to the agent."
 	// AgentOfflineLabel marks a view whose broker link is down, so a resting
 	// agent and an unreachable broker never read the same.
 	AgentOfflineLabel = "Offline"
@@ -59,7 +110,64 @@ const (
 	AgentUnknownChoiceNotice = "The agent does not offer that answer."
 	// AgentNotRunningNotice explains a stop for an agent that is resting.
 	AgentNotRunningNotice = "The agent is not working on a turn."
+	// AgentMissingProjectNotice asks for the project of a new session.
+	AgentMissingProjectNotice = "Choose the project to open the session in."
+	// AgentUnknownProjectNotice explains a project that is gone.
+	AgentUnknownProjectNotice = "That project is no longer available."
+	// AgentUnknownAgentNotice explains an agent that is gone.
+	AgentUnknownAgentNotice = "That agent is no longer available."
+	// AgentMissingTitleNotice asks for the title of a new session.
+	AgentMissingTitleNotice = "Enter a title for the new session."
+	// AgentCreateFailedNotice is shown when a new session could not be opened.
+	AgentCreateFailedNotice = "Could not open the new session."
+	// AgentEmptyMessageNotice asks for the words to send.
+	AgentEmptyMessageNotice = "Write a message first."
+	// AgentSendFailedNotice is shown when a message could not be sent.
+	AgentSendFailedNotice = "Could not send that message."
 )
+
+// Widths of the tablet layout, in DIPs. A sheet that takes 85 percent of a
+// tablet's height covers the conversations behind it for no reason, and a
+// composer that spans a tablet's whole width is a line nobody can read.
+const (
+	// tabletMinWidth is the window width from which the companion lays the new
+	// session sheet and the composer out for a tablet.
+	tabletMinWidth = 700
+	// tabletComposerWidth is the widest the composer grows on a tablet.
+	tabletComposerWidth = 720
+)
+
+// newSessionForm holds the fields of the new session sheet.
+type newSessionForm struct {
+	open    *ui.Signal[bool]
+	project *ui.Signal[string]
+	agent   *ui.Signal[string]
+	title   *ui.Signal[string]
+	err     *ui.Signal[string]
+	busy    *ui.Signal[bool]
+}
+
+// newSessionFormState returns a closed new session sheet with nothing picked.
+func newSessionFormState() *newSessionForm {
+	return &newSessionForm{
+		open:    ui.NewSignal(false),
+		project: ui.NewSignal(""),
+		agent:   ui.NewSignal(""),
+		title:   ui.NewSignal(""),
+		err:     ui.NewSignal(""),
+		busy:    ui.NewSignal(false),
+	}
+}
+
+// composer holds the message the operator is writing.
+type composer struct {
+	text *ui.Signal[string]
+}
+
+// newComposerState returns an empty composer.
+func newComposerState() *composer {
+	return &composer{text: ui.NewSignal("")}
+}
 
 // agentView lists the agent sessions edge-to-edge on phones and renders the
 // selected session transcript without nested rounded boxes.
@@ -68,6 +176,7 @@ func (m *Model) agentView() {
 		m.rev.Get()
 		agent := m.ctl.Agent()
 		m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
+		m.newSessionButton()
 		sessions := agent.Sessions()
 		if len(sessions) == 0 {
 			m.agentEmptyState()
@@ -135,6 +244,7 @@ func (m *Model) agentTabletStage() {
 						m.rev.Get()
 						agent := m.ctl.Agent()
 						m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
+						m.newSessionButton()
 						if len(agent.Sessions()) == 0 {
 							// An empty list is not a missing selection: nothing
 							// waits to be opened, so the stage does not ask for
@@ -152,6 +262,7 @@ func (m *Model) agentTabletStage() {
 				})
 			})
 		})
+		m.agentComposer()
 	})
 }
 
@@ -582,6 +693,390 @@ func roleLabel(role string) string {
 	}
 }
 
+// newSessionButton draws the button that opens the new session sheet.
+func (m *Model) newSessionButton() {
+	if m.opts.CreateSession == nil {
+		return
+	}
+	ui.Button(AgentNewSessionLabel).
+		Label(AgentNewSessionActionLabel).
+		Style(
+			s.Width(s.Fill), s.MinHeight(44), s.FontWeight(s.Semibold),
+			s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail)),
+		).
+		OnClick(m.openNewSession)
+}
+
+// openNewSession presents the new session sheet with the pickers as the broker
+// last described them: a project that is still registered and an agent the
+// computer still has, so the sheet opens ready to take a title.
+func (m *Model) openNewSession() {
+	if m.opts.CreateSession == nil {
+		return
+	}
+	m.newSession.err.Set("")
+	projects := m.ctl.Agent().Projects()
+	if !projectListed(projects, m.newSession.project.Peek()) {
+		first := ""
+		if len(projects) > 0 {
+			first = projects[0].ID
+		}
+		m.newSession.project.Set(first)
+	}
+	if picked := m.newSession.agent.Peek(); picked != "" && !agentInstalled(m.ctl.Agent().InstalledAgents(), picked) {
+		m.newSession.agent.Set("")
+	}
+	m.newSession.open.Set(true)
+}
+
+// newSessionSheet is the bottom sheet that opens a new agent session: the
+// project, the agent and the title, and nothing the operator could not pick
+// from what the broker listed.
+func (m *Model) newSessionSheet() {
+	if m.opts.CreateSession == nil {
+		return
+	}
+	size := ui.Current().Size()
+	mobile.Sheet(m.newSession.open, mobile.SheetOptions{
+		DetentsFunc: func() []float32 {
+			if size.Get().Width >= tabletMinWidth {
+				return []float32{0.6}
+			}
+			return []float32{0.85}
+		},
+		Label: AgentNewSessionSheetLabel,
+	}, func() {
+		// The fields scroll and the buttons do not: the keyboard takes about
+		// half of the sheet, and Start has to stay in reach.
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(m.newSessionFields)
+			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 16, 16, 16), s.Gap(8)).
+				KeepFocus().Children(m.newSessionActions)
+		})
+	})
+}
+
+// newSessionFields are the texts, the pickers and the title of the sheet.
+func (m *Model) newSessionFields() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 16, 8, 16), s.Gap(10)).Children(func() {
+		ui.Text(AgentNewSessionTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
+		ui.Text(AgentNewSessionHelp).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+		m.sectionLabel(AgentProjectLabel)
+		ui.Dynamic(func() {
+			m.rev.Get()
+			m.projectChoices()
+		})
+		m.sectionLabel(AgentAgentLabel)
+		ui.Dynamic(func() {
+			m.rev.Get()
+			m.agentChoices()
+		})
+		m.sectionLabel(AgentTitleLabel)
+		ui.TextInput(m.newSession.title).
+			Placeholder(AgentTitlePlaceholder).
+			Style(s.Width(s.Fill), s.MinHeight(44)).
+			Label(AgentTitleFieldLabel)
+	})
+}
+
+// projectChoices are the projects registered on the computer the broker runs
+// on. A phone opens a session in one of them and in nothing else.
+func (m *Model) projectChoices() {
+	projects := m.ctl.Agent().Projects()
+	if len(projects) == 0 {
+		ui.Text(AgentNoProjectsHint).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+		return
+	}
+	for _, project := range projects {
+		m.newSessionChoice("New session project "+project.Name, project.Name, project.ID, m.newSession.project)
+	}
+}
+
+// agentChoices are the coding agents the computer has installed, with the
+// default agent of the broker first. A phone can not install one, so an agent
+// the computer does not have is not offered.
+func (m *Model) agentChoices() {
+	m.newSessionChoice("New session agent "+AgentDefaultAgentLabel, AgentDefaultAgentLabel, "", m.newSession.agent)
+	for _, agent := range m.ctl.Agent().InstalledAgents() {
+		m.newSessionChoice("New session agent "+agent.Name, agent.Name, agent.ID, m.newSession.agent)
+	}
+}
+
+// newSessionChoice draws one option of a picker in the new session sheet. The
+// chosen one carries a filled ring, so the operator reads the pick without a
+// system control.
+func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[string]) {
+	selected := target.Peek() == value
+	row := ui.Row().Style(
+		s.Width(s.Fill), s.MinHeight(44), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.Radius(10),
+		s.Background(m.tok(app.TokenBgElevated)), s.BorderWidth(1),
+		s.Dynamic(func() s.Attr {
+			if selected {
+				return s.Of(s.BorderColor(m.tok(app.TokenAccentHoney)))
+			}
+			return s.Of(s.BorderColor(m.tok(app.TokenBorderHairline)))
+		}),
+		s.Cursor(s.CursorPointer),
+	).Label(label)
+	row.Checked(selected)
+	row.Children(func() {
+		m.genuiGlyph(16, app.TokenTextSecondary, func(p *ui.Painter, r ui.Rect, color s.Color) {
+			radioGlyph(p, r, color, selected)
+		})
+		ui.Text(text).Style(s.FontSize(14), s.TextColor(m.tok(app.TokenTextPrimary)), s.MaxLines(2), s.Grow(1))
+	})
+	row.OnClick(func() {
+		target.Set(value)
+		m.bump()
+	})
+}
+
+// newSessionActions are the last error and the buttons of the sheet.
+func (m *Model) newSessionActions() {
+	ui.Show(func() bool { return m.newSession.err.Get() != "" }, func() {
+		ui.Text(m.newSession.err).Style(
+			s.FontSize(13), s.MaxLines(3), s.TextColor(m.tok(app.TokenSignalRed)),
+		)
+	})
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Button("Cancel").
+			Label("Cancel new session").
+			Style(s.MinHeight(44)).
+			OnClick(func() { m.newSession.open.Set(false) })
+		ui.Box().Style(s.Grow(1))
+		ui.Button(func() string {
+			if m.newSession.busy.Get() {
+				return AgentCreatingLabel
+			}
+			return AgentCreateLabel
+		}).
+			Label(func() string {
+				if m.newSession.busy.Get() {
+					return AgentCreatingLabel
+				}
+				return AgentCreateActionLabel
+			}).
+			Disabled(func() bool { return m.newSession.busy.Get() }).
+			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
+			OnClick(m.createSession)
+	})
+}
+
+// createSession asks the host to open the session the sheet describes. The
+// sheet keeps the operator's title and says why when the broker refuses, and
+// the conversation that was opened is shown once it stands.
+func (m *Model) createSession() {
+	run := m.opts.CreateSession
+	if run == nil || m.newSession.busy.Peek() {
+		return
+	}
+	req := app.CreateRequest{
+		ProjectID: strings.TrimSpace(m.newSession.project.Peek()),
+		Title:     strings.TrimSpace(m.newSession.title.Peek()),
+		Agent:     strings.TrimSpace(m.newSession.agent.Peek()),
+	}
+	if req.ProjectID == "" {
+		m.newSession.err.Set(AgentMissingProjectNotice)
+		return
+	}
+	if _, err := m.ctl.Agent().CreateSession(req.ProjectID, req.Title, req.Agent); err != nil {
+		m.newSession.err.Set(agentErrorNotice(err, AgentCreateFailedNotice))
+		return
+	}
+	m.newSession.err.Set("")
+	m.newSession.busy.Set(true)
+	m.opts.Async(func() {
+		created, err := run(context.Background(), req)
+		m.onUI(func() {
+			m.newSession.busy.Set(false)
+			if err != nil {
+				m.newSession.err.Set(agentErrorNotice(err, AgentCreateFailedNotice))
+				return
+			}
+			m.newSession.err.Set("")
+			m.newSession.title.Set("")
+			m.newSession.open.Set(false)
+			if created.ID != "" {
+				m.selectSession(created.ID)
+			}
+			m.bump()
+		})
+	})
+}
+
+// agentComposer is the message input of the Agent tab. It sits above the tab
+// bar and outside the transcript, so the keyboard never covers the line the
+// operator is writing.
+func (m *Model) agentComposer() {
+	if m.opts.SendMessage == nil {
+		return
+	}
+	ui.DynamicOn(m.tab.Get, func(i int) {
+		if tabAt(i) != app.TabAgent {
+			return
+		}
+		m.composerBar()
+	})
+}
+
+// composerBar draws the input and the send button, and says why the composer
+// can not send when it can not.
+func (m *Model) composerBar() {
+	size := ui.Current().Size()
+	ui.Column().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12), s.Gap(6),
+		s.Background(m.tok(app.TokenBgRail)),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Show(func() bool {
+			m.rev.Get()
+			m.link.Get()
+			return m.composerHint() != ""
+		}, func() {
+			ui.Text(func() string {
+				m.rev.Get()
+				m.link.Get()
+				return m.composerHint()
+			}).Style(s.FontSize(11), s.MaxLines(2), s.TextColor(m.tok(app.TokenTextMuted)))
+		})
+		ui.Row().Style(
+			s.Width(s.Fill), s.Gap(8), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if size.Get().Width >= tabletMinWidth {
+					return s.Of(s.MaxWidth(tabletComposerWidth), s.AlignSelf(s.Center))
+				}
+				return s.Of()
+			}),
+		).Children(func() {
+			ui.TextInput(m.composer.text).
+				Placeholder(AgentComposerPlaceholder).
+				ReadOnly(func() bool {
+					m.rev.Get()
+					m.link.Get()
+					return !m.composerReady()
+				}).
+				OnSubmit(m.sendMessage).
+				Style(s.Grow(1), s.MinHeight(44)).
+				Label(AgentComposerLabel)
+			m.sendButton()
+		})
+	})
+}
+
+// sendButton draws the button that sends the message the operator wrote. While
+// the broker is taking the last one it says so and takes no second tap.
+func (m *Model) sendButton() {
+	label := func() string {
+		m.rev.Get()
+		if m.ctl.Agent().Sending(m.ctl.Agent().SelectedSessionID()) {
+			return AgentSendingLabel
+		}
+		return AgentSendActionLabel
+	}
+	ui.Button(func() string {
+		m.rev.Get()
+		if m.ctl.Agent().Sending(m.ctl.Agent().SelectedSessionID()) {
+			return AgentSendingLabel
+		}
+		return AgentSendLabel
+	}).
+		Label(label).
+		Disabled(func() bool {
+			m.rev.Get()
+			m.link.Get()
+			return !m.composerReady()
+		}).
+		Style(s.MinHeight(44), s.Dynamic(func() s.Attr {
+			m.rev.Get()
+			m.link.Get()
+			if !m.composerReady() {
+				return s.Of(s.Background(m.tok(app.TokenBgElevated)), s.TextColor(m.tok(app.TokenTextMuted)))
+			}
+			return s.Of(
+				s.Background(m.tok(app.TokenAccentHoney)),
+				s.TextColor(m.tok(app.TokenBgRail)),
+				s.FontWeight(s.Semibold),
+			)
+		})).
+		OnClick(m.sendMessage)
+}
+
+// composerHint explains a composer that can not send right now, empty while it
+// can.
+func (m *Model) composerHint() string {
+	if m.ctl.Agent().SelectedSessionID() == "" {
+		return AgentNoSessionHint
+	}
+	if !m.link.Peek().Online {
+		return AgentOfflineHint
+	}
+	return ""
+}
+
+// composerReady reports whether the composer can send right now: a conversation
+// is open, the broker is connected and the last message has left the phone.
+func (m *Model) composerReady() bool {
+	sessionID := m.ctl.Agent().SelectedSessionID()
+	if sessionID == "" || !m.link.Peek().Online {
+		return false
+	}
+	return !m.ctl.Agent().Sending(sessionID)
+}
+
+// sendMessage hands the message the operator wrote to the host and clears the
+// input. A message the host could not send comes back into the field, so it
+// never has to be typed again, and the notice bar says what happened.
+func (m *Model) sendMessage() {
+	run := m.opts.SendMessage
+	if run == nil || !m.composerReady() {
+		return
+	}
+	req := app.SendRequest{
+		SessionID: m.ctl.Agent().SelectedSessionID(),
+		Text:      strings.TrimSpace(m.composer.text.Peek()),
+	}
+	if _, err := m.ctl.Agent().Send(req.SessionID, req.Text); err != nil {
+		m.notice.Set(agentErrorNotice(err, AgentSendFailedNotice))
+		return
+	}
+	m.composer.text.Set("")
+	m.opts.Async(func() {
+		err := run(context.Background(), req)
+		m.onUI(func() {
+			if err != nil {
+				m.notice.Set(agentErrorNotice(err, AgentSendFailedNotice))
+				if strings.TrimSpace(m.composer.text.Peek()) == "" {
+					m.composer.text.Set(req.Text)
+				}
+			}
+			m.bump()
+		})
+	})
+}
+
+// projectListed reports whether id names one of projects.
+func projectListed(projects []app.ProjectOption, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, project := range projects {
+		if project.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// agentInstalled reports whether id names one of the installed agents.
+func agentInstalled(agents []app.AgentOption, id string) bool {
+	for _, agent := range agents {
+		if agent.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // selectSession asks the host to open one session in the controller.
 func (m *Model) selectSession(sessionID string) {
 	run := m.opts.SelectSession
@@ -648,6 +1143,14 @@ func agentErrorNotice(err error, fallback string) string {
 		return AgentUnknownChoiceNotice
 	case errors.Is(err, app.ErrAgentNotRunning):
 		return AgentNotRunningNotice
+	case errors.Is(err, app.ErrUnknownProject):
+		return AgentUnknownProjectNotice
+	case errors.Is(err, app.ErrUnknownAgent):
+		return AgentUnknownAgentNotice
+	case errors.Is(err, app.ErrMissingTitle):
+		return AgentMissingTitleNotice
+	case errors.Is(err, app.ErrEmptyMessage):
+		return AgentEmptyMessageNotice
 	default:
 		return fallback
 	}
