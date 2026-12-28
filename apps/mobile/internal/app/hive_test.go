@@ -152,8 +152,8 @@ func TestHiveLayoutCarriesTileAndBeeRenderState(t *testing.T) {
 	if ui.Accent != TokenAccentBot {
 		t.Errorf("reviewer blue accent = %q, want %q", ui.Accent, TokenAccentBot)
 	}
-	if ui.StatusToken != TokenStatusSuccess {
-		t.Errorf("reviewing status token = %q, want %q", ui.StatusToken, TokenStatusSuccess)
+	if ui.StatusToken != TokenStatusReview {
+		t.Errorf("reviewing status token = %q, want %q", ui.StatusToken, TokenStatusReview)
 	}
 }
 

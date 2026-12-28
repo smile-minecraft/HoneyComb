@@ -18,7 +18,9 @@ const (
 	// PairSheetTitle titles the pairing sheet.
 	PairSheetTitle = "Pair with honeycombd"
 	// PairSheetHelp explains the three fields and that the code is not kept.
-	PairSheetHelp = "Use the https:// or wss:// broker address, a pairing code honeycombd shows and a name for this phone. The code is sent once and never stored."
+	// It asks for a device name rather than a phone name, so the sheet reads
+	// the same on a tablet.
+	PairSheetHelp = "Use the https:// or wss:// broker address, a pairing code honeycombd shows and a name for this device. The code is sent once and never stored."
 	// PairEndpointLabel labels the broker address field.
 	PairEndpointLabel = "Broker address"
 	// PairCodeLabel labels the pairing code field.
@@ -34,7 +36,7 @@ const (
 	// PairMissingCodeNotice asks for the pairing code.
 	PairMissingCodeNotice = "Enter the pairing code your broker shows."
 	// PairMissingDeviceNotice asks for a device name.
-	PairMissingDeviceNotice = "Enter a name for this phone."
+	PairMissingDeviceNotice = "Enter a name for this device."
 	// PairNeedsPairingNotice explains a broker that refused the pairing
 	// credential: the phone must pair again with a new code.
 	PairNeedsPairingNotice = "The broker refused this phone's pairing. Pair again with a new code."
@@ -45,6 +47,24 @@ const (
 	// PairTooManyAttemptsNotice explains the broker's lockout after too many
 	// wrong pairing codes, and what the operator can do about it.
 	PairTooManyAttemptsNotice = "Too many wrong pairing codes. Wait about five minutes and try again with a new code."
+)
+
+// Sizes of the pairing sheet. A tablet sheet spans the whole window, so the
+// form keeps a readable measure and stays centered instead of stretching the
+// fields across the screen. The fields stop growing at pairFieldsMaxHeight, so
+// the buttons sit next to the fields on a tall sheet while the fields still
+// give way to the keyboard first.
+const (
+	pairFormMaxWidth    = 560
+	pairFieldsMaxHeight = 440
+)
+
+// Examples of the three fields. They are captions under the input, never the
+// value inside it, so an empty field can not be read as a filled one.
+const (
+	pairEndpointHint = "https://hive.example.ts.net"
+	pairCodeHint     = "8 digits shown by honeycombd"
+	pairDeviceHint   = "My device"
 )
 
 // PairRequest is what the operator typed into the pairing sheet: the broker
@@ -115,7 +135,7 @@ func (m *Model) pairButton() {
 		return
 	}
 	ui.Show(func() bool { return !m.link.Get().Online }, func() {
-		ui.Button("Pair").Label("Pair with broker").Style(s.MinHeight(44)).OnClick(m.OpenPairing)
+		ui.Button("Pair").Label("Pair with broker").Style(touchTarget()).OnClick(m.OpenPairing)
 	})
 }
 
@@ -197,57 +217,125 @@ func pairErrorNotice(err error) string {
 	}
 }
 
-// pairingSheet is the bottom sheet that pairs the phone with a broker.
+// pairField names one field of the pairing sheet. pairFieldForm stands for
+// the sheet as a whole: the broker answer and the pairing session.
+type pairField int
+
+const (
+	pairFieldForm pairField = iota
+	pairFieldEndpoint
+	pairFieldCode
+	pairFieldDevice
+)
+
+// pairNoticeField says which field a notice explains, so the line shows under
+// the field the operator has to fix. An empty address and a missing pairing
+// code are told apart by the field they belong to, not by the wording alone.
+func pairNoticeField(notice string) pairField {
+	switch notice {
+	case PairMissingEndpointNotice, PairInsecureAddressNotice, PairInvalidAddressNotice:
+		return pairFieldEndpoint
+	case PairMissingCodeNotice:
+		return pairFieldCode
+	case PairMissingDeviceNotice:
+		return pairFieldDevice
+	default:
+		return pairFieldForm
+	}
+}
+
+// fieldNotice reports whether the current notice belongs to field.
+func (m *Model) fieldNotice(field pairField) bool {
+	notice := m.pair.err.Get()
+	return notice != "" && pairNoticeField(notice) == field
+}
+
+// formNotice reports whether the current notice belongs to the sheet as a
+// whole and not to one field.
+func (m *Model) formNotice() bool {
+	notice := m.pair.err.Get()
+	return notice != "" && pairNoticeField(notice) == pairFieldForm
+}
+
+// connectPaint is the fill and the label ink of the Connect button. The
+// enabled button is the honey accent with the ink that reads best on it. The
+// busy button is disabled, and a faded accent would leave its label below a
+// readable contrast, so it keeps the primary ink on a raised surface and
+// carries the state in its label instead.
+func (m *Model) connectPaint(busy bool) (fill, ink s.Color) {
+	p := m.pal.Get()
+	if busy {
+		return p.Color(app.TokenBgElevated), p.Color(app.TokenTextPrimary)
+	}
+	return p.Color(app.TokenAccentHoney), m.onFill(app.TokenAccentHoney)()
+}
+
+// pairingSheet is the bottom sheet that pairs the phone or tablet with a broker.
 func (m *Model) pairingSheet() {
 	if m.opts.Connect == nil {
 		return
 	}
 	mobile.Sheet(m.pair.open, mobile.SheetOptions{Detents: []float32{0.85}, Label: "Pairing"}, func() {
-		// The fields scroll and the buttons do not: the keyboard takes about
-		// half of the sheet, and Connect has to stay in reach.
-		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(m.pairingFields)
-			// A press on a button would take the focus and with it the
-			// keyboard, and the button would move away under the finger.
-			ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 16, 16, 16), s.Gap(8)).
-				KeepFocus().Children(m.pairingActions)
+		// A tablet sheet spans the window: the form keeps a readable measure
+		// and stays centered. The fields scroll and the buttons do not: the
+		// keyboard takes about half of the sheet, and Connect has to stay in
+		// reach, right under the fields it sends.
+		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Justify(s.Center)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MaxWidth(pairFormMaxWidth), s.MinHeight(0)).Children(func() {
+				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MaxHeight(pairFieldsMaxHeight), s.MinHeight(0)).Children(m.pairingFields)
+				// A press on a button would take the focus and with it the
+				// keyboard, and the button would move away under the finger.
+				ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 16, 16, 16), s.Gap(8)).
+					KeepFocus().Children(m.pairingActions)
+			})
 		})
 	})
 }
 
 // pairingFields are the texts and the inputs of the pairing sheet.
 func (m *Model) pairingFields() {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(4, 16, 8, 16), s.Gap(10)).Children(func() {
-		ui.Text(PairSheetTitle).Style(s.FontSize(17), s.FontWeight(s.Semibold))
-		ui.Text(PairSheetHelp).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
-		field := func(label, placeholder string, value *ui.Signal[string], secret bool, keyboard ui.KeyboardKind) {
-			ui.Text(label).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-			ui.TextInput(value).
-				Placeholder(placeholder).
-				Password(secret).
-				Keyboard(keyboard).
-				Capitalize(ui.CapitalizeNone).
-				Autocorrect(false).
-				Label(label+" field").
-				Style(s.Width(s.Fill), s.MinHeight(44))
+	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 12, 16), s.Gap(12)).Children(func() {
+		ui.Text(PairSheetTitle).Style(s.FontSize(20), s.FontWeight(s.Semibold))
+		ui.Text(PairSheetHelp).Style(s.FontSize(14), s.LineHeight(1.4), s.TextColor(m.tok(app.TokenTextSecondary)))
+		field := func(label, hint string, value *ui.Signal[string], secret bool, keyboard ui.KeyboardKind, which pairField) {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(m.tok(app.TokenTextSecondary)))
+				ui.TextInput(value).
+					Password(secret).
+					Keyboard(keyboard).
+					Capitalize(ui.CapitalizeNone).
+					Autocorrect(false).
+					Label(label+" field").
+					Style(s.Width(s.Fill), touchTarget())
+				// The example is a caption under the input, never its value,
+				// so an empty field is not mistaken for a filled one. A
+				// problem with this field takes the caption's place, right
+				// under the input it belongs to.
+				ui.Show(func() bool { return m.fieldNotice(which) }, func() {
+					ui.Text(m.pair.err).Style(s.FontSize(12), s.LineHeight(1.35), s.TextColor(m.dangerInk))
+				})
+				ui.Show(func() bool { return !m.fieldNotice(which) }, func() {
+					ui.Text(hint).Style(s.FontSize(12), s.LineHeight(1.35), s.TextColor(m.tok(app.TokenTextSecondary)))
+				})
+			})
 		}
 		// iOS keeps a Chinese or Japanese keyboard up for a URL field. An
 		// address is ASCII, so ask for the keyboard that can type it.
-		field(PairEndpointLabel, "https://hive.example.ts.net", m.pair.endpoint, false, ui.KeyboardASCII)
-		field(PairCodeLabel, "8 digits shown by honeycombd", m.pair.code, true, ui.KeyboardNumber)
-		field(PairDeviceLabel, "My Phone", m.pair.deviceName, false, ui.KeyboardDefault)
+		field(PairEndpointLabel, pairEndpointHint, m.pair.endpoint, false, ui.KeyboardASCII, pairFieldEndpoint)
+		field(PairCodeLabel, pairCodeHint, m.pair.code, true, ui.KeyboardNumber, pairFieldCode)
+		field(PairDeviceLabel, pairDeviceHint, m.pair.deviceName, false, ui.KeyboardDefault, pairFieldDevice)
 	})
 }
 
 // pairingActions are the last error and the buttons of the pairing sheet.
 func (m *Model) pairingActions() {
-	ui.Show(func() bool { return m.pair.err.Get() != "" }, func() {
-		ui.Text(m.pair.err).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenSignalRed)))
+	ui.Show(m.formNotice, func() {
+		ui.Text(m.pair.err).Style(s.Padding(8), s.Radius(8), s.Background(m.tint(app.TokenSignalRed, .08)), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
 	})
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Button("Cancel").Label("Cancel pairing").Style(s.MinHeight(44)).OnClick(func() { m.pair.open.Set(false) })
-		ui.Box().Style(s.Grow(1))
-		ui.Button(func() string {
+		ui.Button("Cancel").Label("Cancel pairing").Style(touchTarget()).OnClick(func() { m.pair.open.Set(false) })
+
+		ui.PrimaryButton(func() string {
 			if m.pair.busy.Get() {
 				return "Pairing..."
 			}
@@ -260,7 +348,12 @@ func (m *Model) pairingActions() {
 				return "Connect to broker"
 			}).
 			Disabled(func() bool { return m.pair.busy.Get() }).
-			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
+			// The engine dims a disabled button, which would take the label
+			// below a readable contrast: connectPaint paints both states.
+			DimDisabled(false).
+			Style(touchTarget(), s.Grow(1), s.FontWeight(s.Semibold),
+				s.Background(func() s.Color { fill, _ := m.connectPaint(m.pair.busy.Get()); return fill }),
+				s.TextColor(func() s.Color { _, ink := m.connectPaint(m.pair.busy.Get()); return ink })).
 			OnClick(m.connect)
 	})
 }

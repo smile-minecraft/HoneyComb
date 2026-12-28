@@ -2,6 +2,7 @@ package studio
 
 import (
 	"math"
+	"strconv"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +12,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Geometry of the window frame.
@@ -20,12 +22,12 @@ const (
 	// far reads as a long pill.
 
 	// cornerControl rounds a button, a field and a small block of content.
-	cornerControl = 5
+	cornerControl = 8
 	// cornerPanel rounds what floats above the window, and the corner where
 	// the sheet meets the title bar and the rail.
-	cornerPanel = 8
+	cornerPanel = 12
 	// tabHeight is the hit area of one tab of a row of tabs.
-	tabHeight = 28
+	tabHeight = 32
 	// iconButtonSize is the hit area of a header button.
 	iconButtonSize = 32
 	// stageTitleMinWidth is the stage width below which the header keeps only
@@ -97,8 +99,8 @@ func (m *Model) bellButton() {
 		button.Children(func() {
 			for _, slot := range shell.Rail().Slots(0) {
 				if slot.Kind == rail.KindNotificationBell && slot.Badge.Visible {
-					m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
-						Style(s.Position(s.Absolute), s.Right(-3), s.Top(-1), s.MinWidth(15), s.Height(15), s.Padding(0, 3), s.BorderWidth(0))
+					m.railBadgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
+						Style(s.Position(s.Absolute), s.Right(-3), s.Top(-1), s.MinWidth(15), s.MinHeight(15), s.Height(15), s.Padding(0, 3))
 				}
 			}
 			if m.notificationsHintDot() {
@@ -127,13 +129,13 @@ func (m *Model) searchButton() {
 		shortcut = "Cmd K"
 	}
 	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 8), s.Radius(cornerControl), s.Background(m.tok("bgSurface")), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(m.openPalette)
-	m.hoverFill(button, 0)
+	m.hoverFill(button, cornerControl)
 	button.Children(func() {
 		m.iconView("search", 16, "textMuted")
 		ui.Text(m.tDyn("Search or jump to")).Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
-		ui.Text(shortcut).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Text(shortcut).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 4), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -171,12 +173,19 @@ func (m *Model) stageHeaderView() {
 				m.dispatchedFromView()
 			}
 			hexMap := !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewHexMap
-			if !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth {
+			showTitle := !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth
+			if showTitle {
 				captioned("Stage title", func() {
 					ui.Text(title).Style(m.titleText(), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
 				}).Style(s.MinWidth(0), s.Shrink(1))
 			}
+			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewKanban {
+				m.blockedShortcut(shell.Stage())
+			}
 			if hexMap {
+				if showTitle {
+					ui.Box().Style(s.Width(1), s.Height(16), s.NoShrink(true), s.Background(m.tok("borderHairline")))
+				}
 				m.hexLensTabs()
 			}
 		})
@@ -190,6 +199,37 @@ func (m *Model) stageHeaderView() {
 			})
 		})
 	})
+}
+
+// blockedShortcut keeps filtered blockers reachable when their column is off screen.
+func (m *Model) blockedShortcut(controller *stage.Controller) {
+	board := controller.Kanban()
+	for _, column := range board.Columns() {
+		if column.Status != protocol.WorkStatusBlocked || column.Count == 0 {
+			continue
+		}
+		caption := m.t("Blocked") + "  " + strconv.Itoa(column.Count)
+		el := asButton(ui.Row()).Label("Show blocked tasks").Tooltip(caption).Style(
+			s.MinHeight(28), s.Padding(4, 8), s.Gap(6), s.Align(s.Center), s.Radius(cornerControl), s.NoShrink(true),
+			s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(.12) }), s.Cursor(s.CursorPointer),
+		).OnClick(func() {
+			if board.ColumnCollapsed(protocol.WorkStatusBlocked) {
+				board.ToggleColumn(protocol.WorkStatusBlocked)
+			}
+			for _, col := range board.Columns() {
+				if col.Status == protocol.WorkStatusBlocked {
+					board.ScrollHorizontal(col.Rect.X - controller.Bounds().X - 12)
+					board.ScrollColumn(col.Status, -col.ScrollY)
+					break
+				}
+			}
+			m.refresh()
+		})
+		el.Children(func() {
+			ui.Text(caption).Style(m.uiText(12, s.FontWeight(s.Semibold)), s.TextColor(m.tok("signalRed")))
+		})
+		return
+	}
 }
 
 // stageTitle is the icon and the name of what the stage shows.
@@ -289,7 +329,7 @@ func (m *Model) usageOpen() bool {
 // full the context is.
 func (m *Model) usageBar() {
 	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Style(
-		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(5),
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(4),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.act(func() error {
@@ -306,7 +346,7 @@ func (m *Model) usageBar() {
 					return branch
 				}
 				return m.t("No branch")
-			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+			}).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0), s.Grow(1)), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
 		})
 		// Without a report there is nothing to measure, and an empty bar would
 		// read as an empty context.
@@ -315,8 +355,8 @@ func (m *Model) usageBar() {
 				m.meterTrack(func() usage.Meter {
 					b := m.read().Usage().Bar()
 					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
-				}, 72)
-				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+				}, 84)
+				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
 				ui.Text(m.tDyn("context")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 		})

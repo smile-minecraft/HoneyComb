@@ -277,12 +277,6 @@ func (m *Model) conversationPlanCardsView() {
 // lead takeover & auto-dispatch button.
 func (m *Model) conversationPlanCard(plan conversationPlan) {
 	total := len(plan.Subtasks)
-	doneRatio := float32(0)
-	activeRatio := float32(0)
-	if total > 0 {
-		doneRatio = float32(plan.DoneCount) / float32(total)
-		activeRatio = float32(plan.RunningCount+plan.ReviewCount) / float32(total)
-	}
 	planID := plan.ID
 	expanded := m.planDispatch.expanded[planID]
 	dispatching := m.planDispatch.dispatching[planID]
@@ -291,7 +285,7 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 	canDispatch := !allDone && !dispatching && (plan.OpenCount > 0 || plan.Status == protocol.WorkStatusOpen)
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
-		s.Width(s.Fill), s.Padding(14), s.Gap(10), s.Radius(cornerPanel),
+		s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		// Header row: plan icon + title + concise done ratio.
@@ -303,26 +297,33 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 			).TooltipTruncated()
 			if total > 0 {
 				ui.Text(m.tf("%d / %d done", plan.DoneCount, total)).Style(
-					m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
+					m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
 				)
 			}
 		})
 
-		// Segmented linear progress track (done + active/review).
+		// Completion track plus the counts listed apart from the plan status.
+		// Only completed subtasks fill the track, so dispatching work never
+		// stretches the bar of a plan that is 4 of 12 done.
 		if total > 0 {
-			ui.Box().Style(s.Width(s.Fill), s.Height(4), s.Radius(2), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Label("Plan progress "+planID).Style(
+				s.Width(s.Fill), s.Height(4), s.Radius(2), s.NoShrink(true),
+			).Draw(func(p *ui.Painter, r ui.Rect) {
 				pal := m.pal.Peek()
 				p.Fill(r, pal.TrackBg, 2)
-				doneW := r.W * doneRatio
-				if doneW > 0 {
+				if doneW := planProgressWidth(r.W, plan.DoneCount, total); doneW > 0 {
 					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 2)
 				}
-				activeW := r.W * activeRatio
-				if activeW > 0 {
-					if doneW+activeW > r.W {
-						activeW = r.W - doneW
+			})
+			ui.Row().Label("Plan counts "+planID).Style(
+				s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true),
+			).Children(func() {
+				for i, label := range m.planCountLabels(plan) {
+					token := "textSecondary"
+					if i == 2 && plan.BlockedCount > 0 {
+						token = "signalRed"
 					}
-					p.Fill(ui.Rect{X: r.X + doneW, Y: r.Y, W: activeW, H: r.H}, pal.Honey, 2)
+					ui.Text(label).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok(token)))
 				}
 			})
 		}
@@ -333,7 +334,7 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 			if !expanded && len(visible) > planPreviewLimit {
 				visible = visible[:planPreviewLimit]
 			}
-			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 				for _, st := range visible {
 					m.planSubtaskRow(planID, st)
 				}
@@ -344,7 +345,7 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 					label = m.t("Show fewer tasks")
 				}
 				ui.Row().Children(func() {
-					m.textButton(label, never, func() {
+					m.planExpandToggle(label, expanded, func() {
 						m.planDispatch.expanded[planID] = !expanded
 						m.refresh()
 					}).Label("Toggle subtasks " + planID)
@@ -353,17 +354,14 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 		}
 
 		// Footer action bar: live orchestration status + secondary Hex Map link + primary Run plan button.
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Padding(4, 0, 0, 0)).Children(func() {
 			switch {
 			case allDone:
 				ui.Text(m.t("All tasks completed")).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("statusSuccess")))
 			case dispatching:
 				ui.Text(m.t("Dispatching...")).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("accentHoney")))
-			case orchestrated || plan.RunningCount > 0:
+			case orchestrated:
 				statusText := m.t("Lead orchestrating")
-				if plan.RunningCount > 0 {
-					statusText = statusText + "  " + m.tf("%d running", plan.RunningCount)
-				}
 				ui.Text(statusText).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 			default:
 				ui.Spacer()
@@ -388,7 +386,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.Height(30), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl),
+		s.Width(s.Fill), s.MinHeight(32), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl),
 		s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if isOpen {
@@ -415,31 +413,37 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 			m.uiText(12, s.FontWeight(s.Regular), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 			s.TextColor(m.tok(titleColor)),
 		).TooltipTruncated()
-		if st.Status == protocol.WorkStatusBlocked {
-			m.conversationChip(m.t("Blocked"), "signalRed")
-		}
+		// Where a subtask stands and who holds it are two readings: a subtask
+		// someone holds still says its status.
+		ui.Text(m.t(planStatusLabel(st.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok(planStatusToken(st.Status))))
 		if st.Owner != "" {
 			if logoID := inferAgentLogoID(st.Owner); logoID != "" {
 				m.agentLogoView(logoID, 14, "textSecondary")
 			}
-			ui.Text(st.Owner).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-		} else {
-			ui.Text(m.t(planStatusLabel(st.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.Text(st.Owner).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(s.Percent(26)), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 		}
-		m.iconView("chevron-right", 12, "textMuted")
+		m.iconView(planChevron(isOpen), 12, "textMuted")
 	})
 
 	if isOpen {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(4, 12, 8, 28), s.Gap(4)).Children(func() {
-			for _, criterion := range st.Acceptance {
-				ui.Text(criterion).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		ui.Column().Style(s.Width(s.Fill), s.Padding(4, 12, 8, 28), s.Gap(8)).Children(func() {
+			if len(st.Acceptance) > 0 {
+				ui.Text(m.t("Acceptance criteria")).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+				ui.Column().Label("Acceptance criteria of "+taskID).Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, criterion := range st.Acceptance {
+						ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+							ui.Box().Style(s.Width(4), s.Height(4), s.Radius(2), s.Margin(6, 0, 0, 0), s.NoShrink(true), s.Background(m.tok("textMuted")))
+							ui.Text(criterion).Style(m.metaText(), s.SingleLine(false), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+						})
+					}
+				})
 			}
-			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Padding(4, 0, 0, 0)).Children(func() {
 				if st.BranchName != "" {
-					ui.Text(st.BranchName).Style(m.monoText(), s.TextColor(m.tok("textMuted")))
+					ui.Text(st.BranchName).Style(m.monoText(), s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.SingleLine(true), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
 				}
 				ui.Spacer()
-				m.textButton(m.t("View in Hex Map"), never, func() {
+				m.textButton(m.t("Locate task"), never, func() {
 					m.act(func() error {
 						_, err := m.shell.LocateInHexMap(taskID)
 						return err
@@ -483,6 +487,78 @@ func planStatusLabel(status protocol.WorkStatus) string {
 	default:
 		return "Open"
 	}
+}
+
+// planChevron names the arrow that says whether a list is open or closed.
+func planChevron(open bool) string {
+	if open {
+		return "chevron-down"
+	}
+	return "chevron-right"
+}
+
+// planStatusToken is the palette token of one subtask status, so its mark and
+// its label read the same colour.
+func planStatusToken(status protocol.WorkStatus) string {
+	switch status {
+	case protocol.WorkStatusDone:
+		return "statusSuccess"
+	case protocol.WorkStatusInProgress:
+		return "accentHoney"
+	case protocol.WorkStatusReview:
+		return "statusReview"
+	case protocol.WorkStatusBlocked:
+		return "signalRed"
+	default:
+		return "textMuted"
+	}
+}
+
+// planProgressRatio is the completed share of a plan. It reads the done count
+// alone, so the filled length of the progress track is the same before and
+// after subtasks are dispatched, and a plan without subtasks reports zero
+// instead of dividing by zero.
+func planProgressRatio(done, total int) float32 {
+	if total <= 0 || done <= 0 {
+		return 0
+	}
+	if done >= total {
+		return 1
+	}
+	return float32(done) / float32(total)
+}
+
+// planProgressWidth is the filled width of a track of width w.
+func planProgressWidth(w float32, done, total int) float32 {
+	return max(0, w) * planProgressRatio(done, total)
+}
+
+// planCountLabels is the count row of a plan card: how many subtasks run, wait
+// for review, are blocked and can still be dispatched. Each count is a text of
+// its own so it never reads as the status of the plan.
+func (m *Model) planCountLabels(plan conversationPlan) []string {
+	return []string{
+		m.tf("%d running", plan.RunningCount),
+		fmt.Sprintf("%s %d", m.t("In review"), plan.ReviewCount),
+		fmt.Sprintf("%s %d", m.t("Blocked"), plan.BlockedCount),
+		m.tf("%d ready", plan.OpenCount),
+	}
+}
+
+// planExpandToggle draws the arrow that opens and closes the full subtask list
+// of a plan card: the word says how many are hidden, the arrow turns with the
+// list.
+func (m *Model) planExpandToggle(label string, open bool, onClick func()) ui.Element {
+	el := asButton(ui.Row()).Label(label).Style(
+		s.MinHeight(28), s.Padding(4, 12), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).OnClick(onClick)
+	m.hoverFill(el, cornerControl)
+	el.Children(func() {
+		m.iconView(planChevron(open), 12, "textMuted")
+		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+	})
+	return el
 }
 
 // dispatchPlan hands the plan to the active lead agent so it claims the plan

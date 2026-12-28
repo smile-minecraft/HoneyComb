@@ -18,10 +18,10 @@ const wizardInset = 24
 func (m *Model) onboardingView() {
 	ui.Dialog(m.wizardOpen, func(panel ui.Element) {
 		panel.Label("Setup wizard").Style(
-			s.Width(600), s.MaxWidth(s.Percent(94)), s.Height(520), s.MaxHeight(s.Percent(90)),
+			s.Width(600), s.MaxWidth(s.Percent(92)), s.Height(520), s.MaxHeight(s.Percent(88)),
 			s.Padding(0), s.Gap(0), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-			s.Shadow(s.BoxShadow{Y: 12, Blur: 34, Color: s.RGBA(0, 0, 0, 0.4)}),
+			m.panelShadow(),
 		)
 		// The panel itself has the focus at first: Enter must not skip the setup.
 		panel.Focusable().TabStop(false).FocusRing(false).AutoFocus()
@@ -124,7 +124,7 @@ func (m *Model) wizardProjectStep() {
 		ui.Column().Children(func() {
 			for _, project := range projects {
 				row := asButton(ui.Row()).Label("Go on with "+project.Name).Style(
-					s.Padding(8, 10), s.Margin(0, -10), s.Gap(10), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Padding(8, 10), s.Margin(0, -10), s.Gap(12), s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.act(func() error { return m.finishOnboardingIn(project.ID) }) })
 				m.hoverFill(row, cornerControl)
 				row.Children(func() {
@@ -156,7 +156,7 @@ func (m *Model) finishOnboardingIn(projectID string) error {
 // serviceRow reports what the background service does, with a button that
 // starts it again. The prefix goes before the state.
 func (m *Model) serviceRow(prefix string) {
-	ui.Row().Label("Background service").Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("Background service").Style(s.Gap(12), s.Align(s.Center)).Children(func() {
 		state := m.ServiceState()
 		ui.Box().Style(s.Width(9), s.Height(9), s.Radius(5), s.NoShrink(true), s.Background(m.tok(serviceToken(state))))
 		ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -189,7 +189,7 @@ func serviceToken(state string) string {
 
 // wizardFooter says which page this is and leads to the others.
 func (m *Model) wizardFooter() {
-	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center), s.Padding(14, wizardInset)).Children(func() {
+	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center), s.Padding(16, wizardInset), s.Wrap(true)).Children(func() {
 		ui.Dynamic(func() {
 			snapshot := m.wizardSnapshot()
 			ui.Text(fmt.Sprintf("Step %d of %d", snapshot.Index+1, snapshot.Total)).Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("textMuted")))

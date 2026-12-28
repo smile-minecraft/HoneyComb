@@ -22,9 +22,9 @@ import (
 // The sizes of the previews the window makes of an image.
 const (
 	// composerThumbSide is the side of a thumbnail in the composer.
-	composerThumbSide = 34
+	composerThumbSide = 40
 	// composerRemoveSize is the side of the remove button of one of them.
-	composerRemoveSize = 16
+	composerRemoveSize = 24
 	// transcriptThumbSide bounds a thumbnail in the transcript, which keeps
 	// the ratio of the image inside a box of that side.
 	transcriptThumbSide = 180
@@ -701,7 +701,7 @@ func (m *Model) composerImagesView() {
 func (m *Model) composerImagesRow() {
 	held := m.composerImagesOf(m.composerSession())
 	ui.Row().Label("Attached images").Style(
-		s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Padding(2, 0),
+		s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Padding(4, 0),
 	).Children(func() {
 		for index, image := range held {
 			index := index
@@ -736,7 +736,7 @@ func (m *Model) composerImagesRow() {
 					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.removeComposerImage(index) }).Children(func() {
 					if svg := iconSVG("close"); svg != nil {
-						ui.Icon(svg).Style(s.Width(9), s.Height(9), s.NoShrink(true),
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.NoShrink(true),
 							s.TextColor(m.tok("textSecondary")))
 					}
 				})

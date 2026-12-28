@@ -6,6 +6,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
 // railView draws the rail: the bot inbox, the projects with their unread
@@ -14,7 +15,7 @@ import (
 func (m *Model) railView() {
 	ui.Column().Label("Project rail").Style(
 		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true),
-		s.Padding(4, 0, 10, 0),
+		s.Padding((stage.HeaderHeight-rail.ButtonSize)/2, 0, 8, 0),
 	).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
@@ -35,7 +36,7 @@ func (m *Model) railView() {
 					continue
 				}
 				slot.Active = shell.SettingsOpen()
-				ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(rail.ButtonGap), s.Padding(6, 0, 0, 0)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(rail.ButtonGap), s.Padding(8, 0, 0, 0)).Children(func() {
 					ui.Box().Style(s.Width(rail.DividerWidth), s.Height(rail.DividerHeight), s.NoShrink(true), s.Background(m.tok("borderDefault")))
 					m.railSlot(slot)
 				})
@@ -82,7 +83,11 @@ func (m *Model) railSlot(slot rail.Slot) {
 			s.Radius(rail.ButtonRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Background(func() s.Color {
 				if active {
-					return m.pal.Get().Elevated
+					pal := m.pal.Get()
+					return pal.Honey.Alpha(0.12).Over(pal.Surface)
+				}
+				if kind == rail.KindSettings || kind == rail.KindAddProject {
+					return s.Transparent
 				}
 				return m.pal.Get().Surface
 			}),
@@ -94,13 +99,13 @@ func (m *Model) railSlot(slot rail.Slot) {
 				fg = firstToken(slot.Accent, slot.Foreground)
 			}
 			if kind == rail.KindProject {
-				ui.Text(initials(slot.Label)).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
+				ui.Text(initials(slot.Label)).Style(m.uiText(15, s.SingleLine(true), s.MaxWidth(rail.ButtonSize-4)), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
 			} else {
 				m.iconView(slot.Icon, 20, fg)
 			}
 			if slot.Badge.Visible {
-				m.badgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
-					Style(s.Position(s.Absolute), s.Right(-6), s.Bottom(-4))
+				m.railBadgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).
+					Style(s.Position(s.Absolute), s.Right(-5), s.Bottom(-3))
 			}
 		})
 	})

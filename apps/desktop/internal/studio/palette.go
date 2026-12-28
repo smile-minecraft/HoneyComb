@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -197,16 +198,32 @@ func (p *Palette) UITheme() *ui.Theme {
 	t.SurfaceHover = p.Elevated
 	t.SurfacePressed = p.Active.Over(p.Elevated)
 	t.Border = p.Border
-	t.BorderStrong = p.Border
+	t.BorderStrong = p.TextSecondary.Alpha(0.42)
+	t.Scrollbar = p.TextSecondary.Alpha(0.32)
+	t.ScrollbarWidth = 4
+	t.ScrollbarStyle = ui.ScrollbarStyle{TrackWidth: 8, ThumbWidth: 4, Hover: p.TextSecondary.Alpha(0.48), Active: p.TextSecondary.Alpha(0.65)}
 	t.Text = p.Text
 	t.TextMuted = p.TextSecondary
 	t.Danger = p.Danger
 	t.Success = p.Success
-	t.Selection = p.Honey.Alpha(0.28)
 	t.Focus = p.Honey
 	t.Radius = cornerControl
 	themed := t.WithAccent(p.Honey)
+	themed.Selection = p.Honey.Alpha(0.24)
+	themed.Focus = p.Honey
 	return themed
+}
+
+// panelShadow follows the live palette, including open popovers.
+func (m *Model) panelShadow() s.Attr {
+	return s.Dynamic(func() s.Attr {
+		pal := m.pal.Get()
+		color := pal.Text.Alpha(0.16)
+		if pal.Dark {
+			color = pal.Rail.Alpha(0.64)
+		}
+		return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: color})
+	})
 }
 
 // EditorTheme builds the code editor and diff viewer colours from the window
@@ -220,9 +237,12 @@ func (p *Palette) EditorTheme(base *ui.Theme, rules []protocol.TokenColorRule) *
 	th.ActiveLine = p.Hover
 	th.Cursor = p.Honey
 	th.Selection = p.Honey.Alpha(0.24)
-	th.Added = p.Success
-	th.Deleted = p.Danger
-	th.Modified = p.Review
+	// MyGo derives both line washes and word highlights from these markers.
+	th.Added = p.Success.Mix(p.Deck, 0.14).Alpha(0.85)
+	th.Deleted = p.Danger.Mix(p.Deck, 0.14).Alpha(0.85)
+	th.Brackets = [4]s.Color{p.Honey, p.Review, p.Success, p.TextSecondary}
+	th.Error, th.Warning, th.Info, th.Hint = p.Danger, p.Honey, p.Review, p.Muted
+	th.Modified = p.Review.Alpha(.42)
 	for _, mapping := range editorTokenScopes {
 		rule, ok := bestTokenRule(rules, mapping.scopes)
 		if !ok {
@@ -349,4 +369,24 @@ func readableOn(c s.Color) s.Color {
 		return s.RGB(0x14, 0x10, 0x08)
 	}
 	return s.RGB(0xff, 0xff, 0xff)
+}
+
+// mascotTint ties the model's illustration to the active window palette.
+func (p *Palette) mascotTint(kind assets.MascotKind) s.Color {
+	switch kind {
+	case assets.MascotClaude:
+		return p.Danger.Mix(p.Honey, .48)
+	case assets.MascotOpenAI:
+		return p.Success
+	case assets.MascotDeepSeek, assets.MascotGLM:
+		return p.Review
+	case assets.MascotQwen, assets.MascotKimi:
+		return p.Bot
+	case assets.MascotGemini:
+		return p.Review.Mix(p.Bot, .45)
+	case assets.MascotDefault:
+		return p.Honey
+	default:
+		return p.Muted
+	}
 }

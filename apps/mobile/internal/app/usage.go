@@ -18,7 +18,7 @@ const KillSwitchConfirmWindow = 5 * time.Second
 const (
 	KillSwitchLabelIdle    = "Halt all runs"
 	KillSwitchLabelArmed   = "Tap again to halt all runs"
-	KillSwitchLabelEngaged = "All runs halted"
+	KillSwitchLabelEngaged = "Halt requested"
 )
 
 // KillSwitchState is the two-step confirmation state of the emergency stop.

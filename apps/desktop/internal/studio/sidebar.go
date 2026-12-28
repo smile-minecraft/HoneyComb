@@ -83,8 +83,8 @@ func (m *Model) sidebarTitle() string {
 func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 	ui.Column().Style(s.Padding(0, 0, 12, 0)).Children(func() {
 		if !first || section.Section != sidebar.SectionOverview {
-			ui.Row().Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
-				ui.Text(m.t(section.Title)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
+				ui.Text(m.t(section.Title)).Style(m.sectionLabel(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
 					m.newSessionButton()
 				}
@@ -106,7 +106,8 @@ func (m *Model) sidebarUsageRow() {
 		s.Height(sidebar.RowHeight), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected() {
-				return m.pal.Get().Active
+				pal := m.pal.Get()
+				return pal.Honey.Alpha(0.06).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
@@ -161,7 +162,8 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 func (m *Model) rowFill(row sidebar.Row) func() s.Color {
 	return func() s.Color {
 		if row.Selected && !m.usagePageOpen.Get() {
-			return m.pal.Get().Token(row.Background)
+			pal := m.pal.Get()
+			return pal.Honey.Alpha(0.06).Over(pal.Token(row.Background))
 		}
 		return s.Transparent
 	}
@@ -220,7 +222,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			m.iconView(icon, 16, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground)))
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground))).TooltipTruncated()
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
@@ -243,8 +245,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			}
 		}
 		if row.Badge.Visible {
-			m.badgeView(row.Badge.Label, false, firstToken(row.Badge.Background, "signalRed"), firstToken(row.Badge.Foreground, "textPrimary")).
-				Style(s.BorderWidth(0))
+			m.badgeView(row.Badge.Label, false, firstToken(row.Badge.Background, "signalRed"), firstToken(row.Badge.Foreground, "textPrimary"))
 		}
 	})
 	return el
@@ -253,7 +254,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 // usageSection draws one drawer section.
 func (m *Model) usageSection(section usage.SectionView) {
 	ui.Column().Style(s.Padding(2, 0, 8, 0)).Children(func() {
-		ui.Text(m.tDyn(section.Title)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, sidebarInset), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn(section.Title)).Style(m.sectionLabel(), s.Padding(4, sidebarInset), s.TextColor(m.tok("textMuted")))
 		for _, row := range section.Rows {
 			m.usageRow(row)
 		}
@@ -264,7 +265,7 @@ func (m *Model) usageSection(section usage.SectionView) {
 func (m *Model) usageRow(row usage.Row) {
 	id := row.ID
 	el := asButton(ui.Column()).Disabled(row.Disabled).DimDisabled(false).Label(row.Title).Style(
-		s.Padding(6, sidebarInset), s.Gap(4), s.Cursor(s.CursorPointer),
+		s.Padding(8, sidebarInset), s.Gap(4), s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
 			if row.Disabled {
 				return 0.5
@@ -273,7 +274,8 @@ func (m *Model) usageRow(row usage.Row) {
 		}()),
 		s.Background(func() s.Color {
 			if row.Active {
-				return m.pal.Get().Active
+				pal := m.pal.Get()
+				return pal.Honey.Alpha(0.06).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
@@ -298,9 +300,9 @@ func (m *Model) usageRow(row usage.Row) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
 			m.iconView(row.Icon, 14, firstToken(row.Foreground, "textSecondary"))
 			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(
-				m.bodyText(), s.FontSize(12), s.NoShrink(true), s.SingleLine(true),
+				m.uiText(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 				s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))),
-			)
+			).TooltipTruncated()
 			if row.Detail != "" {
 				ui.Text(m.tDyn(row.Detail)).Style(
 					m.metaText(), s.Shrink(1), s.MinWidth(0), s.MaxWidth(s.Percent(45)), s.SingleLine(true),
@@ -315,10 +317,23 @@ func (m *Model) usageRow(row usage.Row) {
 	})
 }
 
-// meterTrack paints a usage meter: the track, the fill and its markers.
+// meterMetrics returns a usage meter's track height and corner radius: the
+// sidebar handle carries a compact 10px bar and the usage drawer a full-width
+// 14px one, both thick enough to read as one family with the Usage page bars.
+func meterMetrics(width float32) (height, radius float32) {
+	if width > 0 {
+		return 10, 5
+	}
+	return 14, 6
+}
+
+// meterTrack paints a usage meter: the track, the fill and its markers. Both
+// sizes carry the Usage page's diagonal hatching and a 1px hairline frame, so
+// every meter in the window reads as one instrument.
 func (m *Model) meterTrack(read func() usage.Meter, width float32) {
+	height, radius := meterMetrics(width)
 	var track ui.Element
-	el := ui.Box().Ref(&track).Style(s.Height(6), s.NoShrink(true), s.Radius(3))
+	el := ui.Box().Ref(&track).Style(s.Height(height), s.NoShrink(true), s.Radius(radius))
 	if width > 0 {
 		el.Style(s.Width(width))
 	} else {
@@ -327,7 +342,11 @@ func (m *Model) meterTrack(read func() usage.Meter, width float32) {
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		meter := read()
 		pal := m.pal.Peek()
-		p.Fill(r, pal.Token(firstToken(meter.TrackToken, "trackBg")), 3)
+		p.Fill(r, pal.Token(firstToken(meter.TrackToken, "trackBg")), radius)
+		hatchCol := pal.Hairline.Alpha(0.5)
+		if !pal.Dark {
+			hatchCol = pal.Border.Alpha(0.3)
+		}
 		pct := float32(meter.Percent)
 		if pct < 0 {
 			pct = 0
@@ -335,12 +354,24 @@ func (m *Model) meterTrack(read func() usage.Meter, width float32) {
 		if pct > 100 {
 			pct = 100
 		}
-		if pct > 0 {
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pct / 100, H: r.H}, pal.Token(firstToken(meter.FillToken, "accentHoney")), 3)
+		p.Clip(r, radius, func() {
+			const step = float32(7)
+			for x := r.X - r.H; x < r.X+r.W+r.H; x += step {
+				p.Line(x, r.Y+r.H, x+r.H, r.Y, 0.9, hatchCol)
+			}
+			if pct > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * pct / 100, H: r.H}, pal.Token(firstToken(meter.FillToken, "accentHoney")), radius)
+			}
+		})
+		p.Border(r, pal.Hairline, 1, radius)
+		guard := pal.Canvas.Alpha(0.58)
+		if !pal.Dark {
+			guard = pal.Canvas.Alpha(0.72)
 		}
 		for _, marker := range meter.Markers {
 			x := r.X + r.W*float32(marker.Percent)/100
-			p.Fill(ui.Rect{X: x - 0.75, Y: r.Y - 2, W: 1.5, H: r.H + 4}, pal.Token(firstToken(marker.Token, "textMuted")), 0)
+			p.Fill(ui.Rect{X: x - 2, Y: r.Y + 1, W: 4, H: r.H - 2}, guard, 2)
+			p.Fill(ui.Rect{X: x - 1, Y: r.Y + 1.5, W: 2, H: r.H - 3}, pal.Token(firstToken(marker.Token, "textMuted")), 1)
 		}
 	})
 	ui.Effect(func() {

@@ -1,7 +1,8 @@
 package mobileui
 
 import (
-	"math"
+	"embed"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -9,26 +10,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 )
 
-// iconStroke is the line width of the tab icons, matching the 1.5 px line
-// icons of the design system on a 24 px grid.
+// iconStroke is the line width of vector helper glyphs on a 24 px grid.
 const iconStroke = 1.5
-
-// tabIcon returns the line icon of a bottom tab. The icons are drawn as
-// vector lines in the bar's colour: the companion carries no emoji and no
-// bitmap glyphs.
-func tabIcon(tab app.Tab) func(p *ui.Painter, r ui.Rect, color s.Color) {
-	switch tab {
-	case app.TabBots:
-		return botIcon
-	case app.TabHive:
-		return hiveIcon
-	case app.TabAgent:
-		return agentIcon
-	case app.TabUsage:
-		return usageIcon
-	}
-	return nil
-}
 
 // grid maps a point of the 24 unit icon grid into r.
 func grid(r ui.Rect, x, y float32) (float32, float32) {
@@ -54,34 +37,86 @@ func polyline(p *ui.Painter, r ui.Rect, color s.Color, closed bool, points ...[2
 	p.StrokePath(path, iconStroke, color)
 }
 
-// botIcon is a rounded robot head with two eyes and an antenna.
-func botIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	polyline(p, r, color, true, [2]float32{5, 8}, [2]float32{19, 8}, [2]float32{19, 19}, [2]float32{5, 19})
-	polyline(p, r, color, false, [2]float32{12, 8}, [2]float32{12, 4})
-	polyline(p, r, color, false, [2]float32{9, 13}, [2]float32{9, 14})
-	polyline(p, r, color, false, [2]float32{15, 13}, [2]float32{15, 14})
-}
+//go:embed assets/icons/*.svg
+var iconAssets embed.FS
 
-// hiveIcon is an upright hexagon.
-func hiveIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	pts := make([][2]float32, 6)
-	for i := range pts {
-		angle := (-90 + float64(60*i)) * math.Pi / 180
-		pts[i] = [2]float32{12 + 8.5*float32(math.Cos(angle)), 12 + 8.5*float32(math.Sin(angle))}
+var parsedIcons sync.Map
+
+// loadIconSVG parses and caches one embedded monochrome line icon. These SVGs
+// are built from the shared HoneyComb icon set (24x24, 1.5px squircle outline)
+// so phone, tablet and desktop Studio render identical iconography.
+func loadIconSVG(name string) *ui.SVG {
+	if cached, ok := parsedIcons.Load(name); ok {
+		svg, _ := cached.(*ui.SVG)
+		return svg
 	}
-	polyline(p, r, color, true, pts...)
+	var svg *ui.SVG
+	if data, err := iconAssets.ReadFile("assets/icons/" + name + ".svg"); err == nil {
+		if parsed, err := ui.ParseSVG(data); err == nil {
+			svg = parsed
+		}
+	}
+	parsedIcons.Store(name, svg)
+	return svg
 }
 
-// agentIcon is a speech bubble with two lines of transcript.
+func drawEmbeddedIcon(name string, p *ui.Painter, r ui.Rect, color s.Color) {
+	if svg := loadIconSVG(name); svg != nil {
+		p.Icon(svg, r, color)
+	}
+}
+
+// tabIcon returns the line icon of a bottom tab or sidebar channel.
+func tabIcon(tab app.Tab) func(p *ui.Painter, r ui.Rect, color s.Color) {
+	switch tab {
+	case app.TabBots:
+		return botIcon
+	case app.TabHive:
+		return hiveIcon
+	case app.TabAgent:
+		return agentIcon
+	case app.TabUsage:
+		return usageIcon
+	}
+	return nil
+}
+
+// botIcon draws the Bot DM / assistant robot glyph.
+func botIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("bot", p, r, color)
+}
+
+// hiveIcon draws the dual-cell hexagonal hive map glyph.
+func hiveIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("hex-map", p, r, color)
+}
+
+// agentIcon draws the session conversation bubble glyph.
 func agentIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	polyline(p, r, color, true, [2]float32{4, 5}, [2]float32{20, 5}, [2]float32{20, 17}, [2]float32{12, 17}, [2]float32{8, 20}, [2]float32{8, 17}, [2]float32{4, 17})
-	polyline(p, r, color, false, [2]float32{8, 10}, [2]float32{16, 10})
-	polyline(p, r, color, false, [2]float32{8, 13.5}, [2]float32{13, 13.5})
+	drawEmbeddedIcon("session", p, r, color)
 }
 
-// usageIcon is three meter bars of rising height.
+// searchIcon draws the search magnifier glyph.
+func searchIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("search", p, r, color)
+}
+
+// settingsIcon draws the 6-tooth settings gear glyph.
+func settingsIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("settings", p, r, color)
+}
+
+// panelRightIcon draws the collapsible deck panel toggle glyph.
+func panelRightIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("panel-right", p, r, color)
+}
+
+// usageIcon draws the rising telemetry bar usage glyph.
 func usageIcon(p *ui.Painter, r ui.Rect, color s.Color) {
-	polyline(p, r, color, false, [2]float32{6, 19}, [2]float32{6, 13})
-	polyline(p, r, color, false, [2]float32{12, 19}, [2]float32{12, 8})
-	polyline(p, r, color, false, [2]float32{18, 19}, [2]float32{18, 4})
+	drawEmbeddedIcon("usage", p, r, color)
+}
+
+// reloadIcon draws the reset countdown arrow glyph used inside quota bars.
+func reloadIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	drawEmbeddedIcon("reload", p, r, color)
 }

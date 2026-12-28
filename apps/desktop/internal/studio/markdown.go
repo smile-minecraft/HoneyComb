@@ -19,7 +19,7 @@ import (
 // images gives the pictures of the document by the address the document names
 // them with.
 func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
-	m.markdownBlocks(source, 10, images, false)
+	m.markdownBlocks(source, 12, images, false)
 }
 
 // markdownColumn renders a Markdown document natively at the given block gap.
@@ -33,7 +33,7 @@ func (m *Model) markdownColumn(source string, gap float32) {
 
 func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap, focusBack bool) {
 	blocks := parseMarkdownBlocks(source)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(max(8, gap))).Children(func() {
 		for _, block := range blocks {
 			m.renderMarkdownBlock(block, images, focusBack)
 		}
@@ -263,15 +263,15 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 			size = 14
 		}
 		ui.Text(nameImages(b.text)).Style(
-			s.FontSize(size), s.FontWeight(s.Bold), s.SingleLine(false),
-			s.TextColor(m.tok("textPrimary")), s.Padding(4, 0, 2, 0),
+			m.uiText(size, s.LineHeight(1.3)), s.FontWeight(s.Semibold), s.SingleLine(false),
+			s.TextColor(m.tok("textPrimary")), s.Padding(8, 0, 4, 0),
 		)
 	case mdRule:
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(m.tok("borderHairline")))
 	case mdQuote:
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(2, 12),
-			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("borderDefault")),
+			s.Width(s.Fill), s.Padding(8, 12), s.Background(m.tok("bgHover")), s.Radius(4),
+			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("accentHoney")),
 		).Children(func() {
 			m.markdownProse(b.text, "textSecondary", images, focusBack)
 		})
@@ -287,12 +287,12 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 		pal := m.pal.Peek()
 		buf := codeBuffer(b.text, b.lang)
 		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
-		theme.Background = pal.Elevated
+		theme.Background = pal.Canvas
 		ui.Box().Style(
 			s.Width(s.Fill), s.Height(height), s.Radius(cornerControl), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			editor.View(&editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
 		})
 	case mdListItem:
 		indent := float32(b.level*14 + 4)
@@ -301,7 +301,7 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 			if marker == "-" {
 				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Margin(7, 0, 0, 0), s.NoShrink(true), s.Background(m.tok("accentHoney")))
 			} else {
-				ui.Text(marker).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
+				ui.Text(marker).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("accentHoney")))
 			}
 			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 				m.markdownProse(b.text, "textSecondary", images, focusBack)
@@ -335,7 +335,7 @@ func (m *Model) renderMarkdownTableRow(cells []string, header bool) {
 		s.Background(m.tok(bg)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		for _, cell := range cells {
-			ui.Text(nameImages(cell)).Style(s.FontSize(12), s.FontWeight(weight), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok(fg)))
+			ui.Text(nameImages(cell)).Style(m.uiText(12), s.FontWeight(weight), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok(fg)))
 		}
 	})
 }
@@ -511,8 +511,8 @@ func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) {
 				ui.Text(sp.text).Style(s.Italic(true), s.TextColor(m.tok(defaultColor)))
 			case mdSpanCode:
 				ui.Text(sp.text).Style(
-					s.Font("monospace"), s.FontSize(12), s.Padding(1, 4), s.Radius(4),
-					s.Background(m.tok("bgElevated")), s.TextColor(m.tok("accentHoney")),
+					m.codeText(12), s.Padding(1, 4), s.Radius(4),
+					s.Background(m.chipFill("accentHoney")), s.TextColor(m.tok("textPrimary")),
 				)
 			case mdSpanLink:
 				if ui.SafeToOpen(sp.url) {
@@ -522,13 +522,13 @@ func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) {
 				}
 			case mdSpanImage:
 				ui.Text(imageStandIn(sp)).Style(
-					s.FontSize(12), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("textMuted")),
+					m.uiText(12), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgElevated")), s.TextColor(m.tok("textMuted")),
 				)
 			default:
 				ui.Text(sp.text).Style(s.TextColor(m.tok(defaultColor)))
 			}
 		}
-	}).Style(s.FontSize(13), s.TextColor(m.tok(defaultColor)))
+	}).Style(m.uiText(13, s.LineHeight(1.5)), s.TextColor(m.tok(defaultColor)))
 }
 
 // parseMarkdownImage reads the picture that starts at text[i], as
