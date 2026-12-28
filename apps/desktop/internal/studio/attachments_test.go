@@ -520,3 +520,67 @@ func TestComposerThumbnailOpensLightbox(t *testing.T) {
 		t.Errorf("composer lightbox stayed open as %q", model.openedImage.Peek())
 	}
 }
+
+// TestAttachedFilesPutThePathsOfFilesThatAreNotImagesIntoTheDraft proves one
+// drop carries both kinds of file: a picture is attached as a picture, and a
+// file that is not one puts its path into the draft, where the message says
+// what it is about, and neither of them is refused.
+func TestAttachedFilesPutThePathsOfFilesThatAreNotImagesIntoTheDraft(t *testing.T) {
+	model, tt := conversationWindow(t)
+	model.composerDraft.Set("Explain this file")
+	note := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(note, []byte("# Notes\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", note, err)
+	}
+	picture := testImageFile(t, "shot.png", 8, 8)
+
+	tt.DropFiles(composerArea(t, tt), note, picture)
+	waitUntil(t, tt, 5*time.Second, func() bool { return len(composerImages(model)) == 1 },
+		"the dropped picture reaches the composer")
+	if got, want := model.composerDraft.Peek(), "Explain this file "+note; got != want {
+		t.Errorf("the draft after dropping a file that is not an image = %q, want %q", got, want)
+	}
+	if got := model.composerNotice.Peek(); got != "" {
+		t.Errorf("dropping a file that is not an image said %q, want no sentence at all", got)
+	}
+	if got := composerImages(model)[0].Name; got != "shot.png" {
+		t.Errorf("the dropped picture is named %q, want the file's name", got)
+	}
+}
+
+// TestAttachedFilesPointAtAFileOfTheProjectByItsRelativePath proves a file
+// dropped from inside the folder of the project is named by the path the agent
+// reads it under there, and one dropped from anywhere else keeps the path it
+// has, each of them apart from what the draft already said.
+func TestAttachedFilesPointAtAFileOfTheProjectByItsRelativePath(t *testing.T) {
+	model, tt := conversationWindow(t)
+	root := t.TempDir()
+	model.ws.root = root
+	nested := filepath.Join(root, "internal", "main.go")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(nested), err)
+	}
+	if err := os.WriteFile(nested, []byte("package main\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", nested, err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere.go")
+	if err := os.WriteFile(elsewhere, []byte("package elsewhere\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", elsewhere, err)
+	}
+
+	tt.DropFiles(composerArea(t, tt), nested)
+	want := filepath.Join("internal", "main.go")
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.composerDraft.Peek() == want },
+		"the dropped file of the project puts its relative path into the draft")
+
+	tt.DropFiles(composerArea(t, tt), elsewhere)
+	want += " " + elsewhere
+	waitUntil(t, tt, 5*time.Second, func() bool { return model.composerDraft.Peek() == want },
+		"the file from outside the project is added after the first, apart with a space")
+	if got := len(composerImages(model)); got != 0 {
+		t.Errorf("the dropped files attached %d images, want none", got)
+	}
+	if got := model.composerNotice.Peek(); got != "" {
+		t.Errorf("dropping files of the project said %q, want no sentence at all", got)
+	}
+}

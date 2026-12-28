@@ -128,13 +128,14 @@ func FormatDuration(ms int64) string {
 	}
 }
 
-// FormatClock renders the wall-clock portion of a transcript timestamp, in the
-// zone of the timestamp.
+// FormatClock renders the wall-clock portion of a transcript timestamp as the
+// person reading it sees their own clock: a timestamp that arrives in the UTC
+// the daemon writes is shown in the local zone of the window.
 func FormatClock(ts time.Time) string {
 	if ts.IsZero() {
 		return ""
 	}
-	return ts.Format("15:04")
+	return ts.Local().Format("15:04")
 }
 
 // runeLen returns the number of runes in s.

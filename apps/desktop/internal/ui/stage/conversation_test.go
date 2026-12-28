@@ -382,8 +382,9 @@ func TestUpsertWorkGroupRendersCapsuleStepsAndResult(t *testing.T) {
 	if badges := commandsWithTag(commands, "conversation.badge.label"); len(badges) != 1 || badges[0].Text != string(BadgeApp) {
 		t.Fatalf("badge label = %+v, want APP", badges)
 	}
-	if stamps := commandsWithTag(commands, "conversation.timestamp"); len(stamps) != 1 || stamps[0].Text != "09:26" {
-		t.Fatalf("timestamp = %+v, want 09:26", stamps)
+	wantStamp := testNow.Local().Format("15:04")
+	if stamps := commandsWithTag(commands, "conversation.timestamp"); len(stamps) != 1 || stamps[0].Text != wantStamp {
+		t.Fatalf("timestamp = %+v, want %s", stamps, wantStamp)
 	}
 
 	// Collapsing hides the steps and the result card and shrinks the entry.
