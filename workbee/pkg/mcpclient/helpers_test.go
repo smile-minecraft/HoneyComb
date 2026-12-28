@@ -88,6 +88,8 @@ func (f *fakeMCP) answer(method string, params json.RawMessage) (any, *rpcError)
 		}, nil
 	case methodInitialized:
 		return map[string]any{}, nil
+	case methodPing:
+		return map[string]any{}, nil
 	case methodListTools:
 		var cursor struct {
 			Cursor string `json:"cursor"`

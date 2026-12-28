@@ -15,10 +15,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/agent"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/codemode"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
-	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/sandbox"
 	"github.com/smile-minecraft/HoneyComb/workbee/internal/worktree"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/dataroot"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/mcpclient"
 )
 
 // Broker is the WorkBee 2.0 execution engine. It spawns worker and reviewer

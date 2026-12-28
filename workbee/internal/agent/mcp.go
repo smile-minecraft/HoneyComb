@@ -8,7 +8,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
-	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/mcpclient"
 )
 
 // maxMCPToolResultBytes caps one bridged MCP tool result that is shown to the

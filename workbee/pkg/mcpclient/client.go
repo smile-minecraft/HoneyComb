@@ -35,6 +35,7 @@ const (
 	methodInitialized   = "notifications/initialized"
 	methodListTools     = "tools/list"
 	methodCallTool      = "tools/call"
+	methodPing          = "ping"
 	maxToolListPages    = 100
 	jsonRPCContentType  = "application/json"
 	acceptEventStream   = "text/event-stream"
@@ -125,23 +126,48 @@ type Tool struct {
 	Annotations json.RawMessage
 }
 
+// ToolHints carries the MCP tool annotations of a Tool. A nil field means the
+// server did not publish that hint, so a governance layer can tell an absent
+// hint from an explicit false.
+type ToolHints struct {
+	// ReadOnlyHint is the readOnlyHint annotation of the tool.
+	ReadOnlyHint *bool
+	// DestructiveHint is the destructiveHint annotation of the tool.
+	DestructiveHint *bool
+	// IdempotentHint is the idempotentHint annotation of the tool.
+	IdempotentHint *bool
+}
+
+// Hints decodes the annotation document of the tool. Unknown members are
+// ignored and a malformed document yields zero hints, so callers fail closed.
+func (t Tool) Hints() ToolHints {
+	trimmed := strings.TrimSpace(string(t.Annotations))
+	if trimmed == "" {
+		return ToolHints{}
+	}
+	var wire struct {
+		ReadOnlyHint    *bool `json:"readOnlyHint"`
+		DestructiveHint *bool `json:"destructiveHint"`
+		IdempotentHint  *bool `json:"idempotentHint"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &wire); err != nil {
+		return ToolHints{}
+	}
+	return ToolHints{
+		ReadOnlyHint:    wire.ReadOnlyHint,
+		DestructiveHint: wire.DestructiveHint,
+		IdempotentHint:  wire.IdempotentHint,
+	}
+}
+
 // ReadOnlyHint reports the readOnlyHint annotation of the tool. The second
 // return value is false when the server did not publish that annotation.
 func (t Tool) ReadOnlyHint() (bool, bool) {
-	trimmed := strings.TrimSpace(string(t.Annotations))
-	if trimmed == "" {
+	hint := t.Hints().ReadOnlyHint
+	if hint == nil {
 		return false, false
 	}
-	var annotations struct {
-		ReadOnlyHint *bool `json:"readOnlyHint"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &annotations); err != nil {
-		return false, false
-	}
-	if annotations.ReadOnlyHint == nil {
-		return false, false
-	}
-	return *annotations.ReadOnlyHint, true
+	return *hint, true
 }
 
 // wireTool is the tools/list wire shape of one tool.
@@ -472,6 +498,15 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMe
 		result.Content = append(result.Content, content)
 	}
 	return result, nil
+}
+
+// Ping probes the server with an MCP ping request. It reports a transport or
+// protocol failure as an error and returns nil when the server answers.
+func (c *Client) Ping(ctx context.Context) error {
+	if _, err := c.call(ctx, methodPing, nil); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Close releases the client and its transport. It is safe to call repeatedly.

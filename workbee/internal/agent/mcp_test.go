@@ -12,7 +12,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
-	"github.com/smile-minecraft/HoneyComb/workbee/internal/mcpclient"
+	"github.com/smile-minecraft/HoneyComb/workbee/pkg/mcpclient"
 )
 
 // fakeMCPServer answers the MCP JSON-RPC methods over an in-memory pipe.
