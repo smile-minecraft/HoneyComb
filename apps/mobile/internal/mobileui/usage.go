@@ -65,10 +65,29 @@ func (m *Model) usageView() {
 }
 
 // Keep emergency actions beside the usage data, not in a dedicated empty pane.
+// The tablet stage wears the same header as the other workspaces and keeps one
+// readable column, so the kill switch never drifts into a right sidebar.
 func (m *Model) usageTabletView() {
-	ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 24)).Children(m.usageView)
+	ui.Column().Style(
+		s.Width(s.Fill), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+	).Children(func() {
+		ui.Dynamic(func() {
+			m.rev.Get()
+			meter := m.ctl.Usage().Context()
+			m.stageHeader(app.TabUsage, "Usage", func() {
+				if meter.MaxTokens <= 0 {
+					return
+				}
+				ui.Text(percentLabel(meter.Percent)+" context").Style(
+					s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+					s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			}, nil)
+		})
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 24)).Children(m.usageView)
+			})
 		})
 	})
 }

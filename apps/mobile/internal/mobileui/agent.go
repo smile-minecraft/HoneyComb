@@ -94,14 +94,11 @@ func (m *Model) agentView() {
 }
 
 // agentTabletView mirrors the desktop Studio layout: sessions sidebar on the
-// left and live state, permissions and transcript stream on the stage.
+// left and live state, permissions and transcript stream on the stage, under
+// the same stage header every tablet workspace wears.
 func (m *Model) agentTabletView() {
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		ui.ScrollView().Style(
-			s.Width(288), s.NoShrink(true), s.Height(s.Fill),
-			s.Background(m.tok(app.TokenBgSidebar)),
-			s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-		).Children(func() {
+		m.tabletSidebar(func() {
 			ui.Dynamic(func() {
 				m.rev.Get()
 				agent := m.ctl.Agent()
@@ -119,24 +116,46 @@ func (m *Model) agentTabletView() {
 				}
 			})
 		})
-		ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas))).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 24, 0)).Children(func() {
-				ui.Dynamic(func() {
-					m.rev.Get()
-					agent := m.ctl.Agent()
-					m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
-					if len(agent.Sessions()) == 0 {
-						// An empty list is not a missing selection: nothing waits
-						// to be opened, so the stage does not ask for one.
-						m.agentEmptyState()
-						return
+		ui.Column().Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+		).Children(func() {
+			ui.Dynamic(func() {
+				m.rev.Get()
+				agent := m.ctl.Agent()
+				sessions := agent.Sessions()
+				m.stageHeader(app.TabAgent, "Agent", func() {
+					ui.Text(countLabel(len(sessions), "session", "sessions")).Style(
+						s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+						s.TextColor(m.tok(app.TokenTextMuted)),
+					)
+					if session, ok := agent.SelectedSession(); ok {
+						ui.Text(session.Title).Style(
+							s.FontSize(13), s.SingleLine(true), s.MinWidth(0),
+							s.TextColor(m.tok(app.TokenTextSecondary)),
+						)
 					}
-					session, ok := agent.SelectedSession()
-					if !ok {
-						m.emptyState("No session selected", AgentNoSelectionHint)
-						return
-					}
-					m.sessionDetail(session, agent)
+				}, nil)
+			})
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 24, 0)).Children(func() {
+					ui.Dynamic(func() {
+						m.rev.Get()
+						agent := m.ctl.Agent()
+						m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
+						if len(agent.Sessions()) == 0 {
+							// An empty list is not a missing selection: nothing
+							// waits to be opened, so the stage does not ask for
+							// one.
+							m.agentEmptyState()
+							return
+						}
+						session, ok := agent.SelectedSession()
+						if !ok {
+							m.emptyState("No session selected", AgentNoSelectionHint)
+							return
+						}
+						m.sessionDetail(session, agent)
+					})
 				})
 			})
 		})

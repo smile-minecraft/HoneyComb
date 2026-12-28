@@ -99,7 +99,8 @@ func TestRoomGeometryMatchesDesktop(t *testing.T) {
 }
 
 // TestHiveRoomsScaleAndSelectAcrossWidths checks that the 3D rooms fill the
-// width the device offers and that a tap lands on the room it touches.
+// stage the device offers, that the map sits centred on it and that a tap
+// lands on the room it touches on every width.
 func TestHiveRoomsScaleAndSelectAcrossWidths(t *testing.T) {
 	h := newHarness(t)
 	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
@@ -112,22 +113,28 @@ func TestHiveRoomsScaleAndSelectAcrossWidths(t *testing.T) {
 			t.Fatalf("width %g: hive map missing; texts %q", width, h.tt.Texts())
 		}
 		layout := h.ctl.Hive().Layout()
-		if r.W <= float32(layout.Width) {
-			t.Fatalf("width %g: map %.0f did not scale past %.0f", width, r.W, layout.Width)
+		scale, origin := hiveMapFit(r, layout)
+		if scale <= 1 {
+			t.Fatalf("width %g: map scale %.2f did not grow past the projected size", width, scale)
 		}
-		if width == 1024 && r.W <= float32(layout.Width)*1.5 {
-			t.Fatalf("width %g: map %.0f did not use the tablet space", width, r.W)
+		// The projection is centred on the canvas, so the room cluster keeps
+		// the same room on both sides.
+		left := origin.X - r.X
+		right := r.X + r.W - (origin.X + float32(layout.Width)*scale)
+		if math.Abs(float64(left-right)) > 1 {
+			t.Fatalf("width %g: map is not centred: %.1f left, %.1f right", width, left, right)
 		}
 		for _, tile := range layout.Tiles {
-			if tile.Bee == nil {
-				continue
-			}
-			h.tt.ClickAt(ui.Point{
-				X: r.X + r.W*float32(tile.Center.X/layout.Width),
-				Y: r.Y + r.H*float32(tile.Center.Y/layout.Height),
-			})
+			h.tt.ClickAt(hiveRoomPoint(layout, tile.WorkID, scale, origin))
 			h.tt.Frame()
-			if bee, ok := h.ctl.Hive().Selected(); !ok || bee.RunID != tile.Bee.RunID {
+			if tile.Bee == nil {
+				if _, ok := h.ctl.Hive().Selected(); ok {
+					t.Fatalf("width %g: idle room %s selected a bee", width, tile.WorkID)
+				}
+				if got := h.model.hiveSelectedWork.Peek(); got != tile.WorkID {
+					t.Fatalf("width %g: idle room %s opened %q", width, tile.WorkID, got)
+				}
+			} else if bee, ok := h.ctl.Hive().Selected(); !ok || bee.RunID != tile.Bee.RunID {
 				t.Fatalf("width %g missed %s: selected %+v (%t)", width, tile.WorkID, bee, ok)
 			}
 			h.click("Close bee card")
@@ -162,8 +169,11 @@ func TestHiveRoomsRenderInBothThemes(t *testing.T) {
 			if _, ok := h.tt.Find("Hive map"); !ok {
 				t.Fatalf("%s theme at %g: hive map missing", theme.name, size.width)
 			}
-			if _, ok := h.tt.Find("Task Companion API"); !ok {
-				t.Fatalf("%s theme at %g: task list missing", theme.name, size.width)
+			// The phone keeps the whole stage for the map, so the task list
+			// lives in the tablet sidebar only.
+			_, listed := h.tt.Find("Task Companion API")
+			if listed != (size.width >= tabletBreakpoint) {
+				t.Fatalf("%s theme at %g: task list shown = %t", theme.name, size.width, listed)
 			}
 		}
 	}
@@ -175,5 +185,128 @@ func TestHiveRoomsRenderInBothThemes(t *testing.T) {
 	}
 	if mascotTint(dark, "claude") == mascotTint(daylight, "claude") {
 		t.Fatal("the claude room tint ignores the palette")
+	}
+}
+
+// TestPhoneHiveFillsTheStageAndOpensTheInfoBar checks the phone Hive tab: the
+// map takes the whole stage between the header and the tab bar with no task
+// list under it, and a tap on a running room or on an idle one raises the
+// compact info bar from the bottom, which a tap on the blank canvas closes.
+func TestPhoneHiveFillsTheStageAndOpensTheInfoBar(t *testing.T) {
+	h := newHarness(t)
+	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
+	h.selectTab(app.TabHive)
+
+	canvas, ok := h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("hive map missing; texts %q", h.tt.Texts())
+	}
+	if want := float32(phoneHeight - headerHeight - tabBarHeight); canvas.H < want-1 {
+		t.Fatalf("hive map %.0f tall, want the whole %.0f stage", canvas.H, want)
+	}
+	h.wantNoText("Tasks")
+
+	layout := h.ctl.Hive().Layout()
+	scale, origin := hiveMapFit(canvas, layout)
+
+	// A running room opens its card from the bottom of the stage.
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-api", scale, origin))
+	h.tt.Frame()
+	card, ok := h.tt.Find("Bee card")
+	if !ok {
+		t.Fatalf("no info bar after tapping a running room; texts %q", h.tt.Texts())
+	}
+	if card.Y+card.H < phoneHeight-80 || card.H > 160 {
+		t.Fatalf("info bar %v is not a compact bar at the bottom of the phone", card)
+	}
+	h.wantText("Bee run-api")
+
+	// A tap on the bar itself leaves the room open.
+	h.tt.ClickAt(ui.Point{X: card.X + 8, Y: card.Y + card.H/2})
+	h.tt.Frame()
+	if _, ok := h.ctl.Hive().Selected(); !ok {
+		t.Fatal("a tap on the info bar closed it")
+	}
+
+	// An idle room opens the same bar for its task.
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-docs", scale, origin))
+	h.tt.Frame()
+	if _, ok := h.ctl.Hive().Selected(); ok {
+		t.Fatal("an idle room selected a bee")
+	}
+	if got := h.model.hiveSelectedWork.Peek(); got != "task-docs" {
+		t.Fatalf("idle room opened %q, want task-docs", got)
+	}
+	if _, ok := h.tt.Find("Bee card"); !ok {
+		t.Fatalf("no info bar after tapping an idle room; texts %q", h.tt.Texts())
+	}
+	h.wantText("blocked")
+
+	// A tap on the blank canvas closes it again.
+	h.tt.ClickAt(ui.Point{X: canvas.X + 8, Y: canvas.Y + 8})
+	h.tt.Frame()
+	if got := h.model.hiveSelectedWork.Peek(); got != "" {
+		t.Fatalf("blank canvas left %q open", got)
+	}
+	if _, ok := h.tt.Find("Bee card"); ok {
+		t.Fatal("blank canvas left the info bar open")
+	}
+	h.wantText(hiveHintText)
+}
+
+// TestTabletHiveWearsTheDesktopStage checks the tablet Hive tab against the
+// desktop Studio: a stage header over the map, the plan and its task list in
+// the sidebar, and the detail popover floating over the bottom right of the
+// stage.
+func TestTabletHiveWearsTheDesktopStage(t *testing.T) {
+	h := newHarness(t)
+	h.tt.Resize(1024, 768)
+	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
+	h.apply(app.KindUsageUpdated, testUsageSnapshot())
+	h.selectTab(app.TabHive)
+
+	header, ok := h.tt.Find("Stage header")
+	if !ok {
+		t.Fatalf("tablet hive has no stage header; texts %q", h.tt.Texts())
+	}
+	if header.H != stageHeaderHeight {
+		t.Fatalf("stage header %.0f tall, want %d", header.H, stageHeaderHeight)
+	}
+	h.wantText("Hex Map")
+	h.wantText("Companion rollout")
+	h.wantText("5 tasks")
+	h.wantText("1 blocked")
+
+	sidebar, ok := h.tt.Find("Sidebar")
+	if !ok || sidebar.W != sidebarWidth {
+		t.Fatalf("tablet hive sidebar %v, want %d wide", sidebar, sidebarWidth)
+	}
+	h.wantText("60% context")
+
+	canvas, ok := h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("tablet hive map missing; texts %q", h.tt.Texts())
+	}
+	if canvas.Y < header.Y+header.H-1 {
+		t.Fatalf("hive map %v overlaps the stage header %v", canvas, header)
+	}
+
+	h.click("Task Companion API")
+	card, ok := h.tt.Find("Bee card")
+	if !ok {
+		t.Fatalf("no detail popover; texts %q", h.tt.Texts())
+	}
+	if card.W != hivePopoverWidth || card.X+card.W > canvas.X+canvas.W+1 || card.Y+card.H > canvas.Y+canvas.H+1 {
+		t.Fatalf("popover %v does not sit inside the stage %v", card, canvas)
+	}
+	h.wantText("Bee run-api")
+	h.wantText("claude-opus-4-6")
+	h.wantText("62% context")
+	h.wantText("feat/task-api")
+	h.wantText("https://github.com/example/repo/pull/7")
+
+	h.click("Close bee card")
+	if _, ok := h.tt.Find("Bee card"); ok {
+		t.Fatal("closing the popover left it on screen")
 	}
 }

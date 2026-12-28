@@ -52,14 +52,11 @@ func (m *Model) botsView() {
 }
 
 // botsTabletView mirrors the desktop studio split: a BgSidebar bot list on the
-// left and pending decisions + selected bot summary on the BgCanvas stage.
+// left and pending decisions + selected bot summary on the BgCanvas stage,
+// under the same stage header every tablet workspace wears.
 func (m *Model) botsTabletView() {
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		ui.ScrollView().Style(
-			s.Width(288), s.NoShrink(true), s.Height(s.Fill),
-			s.Background(m.tok(app.TokenBgSidebar)),
-			s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-		).Children(func() {
+		m.tabletSidebar(func() {
 			ui.Dynamic(func() {
 				m.rev.Get()
 				bots := m.ctl.Bots()
@@ -75,30 +72,44 @@ func (m *Model) botsTabletView() {
 				}
 			})
 		})
-		ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas))).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 24, 16)).Children(func() {
-				ui.Dynamic(func() {
-					m.rev.Get()
-					bots := m.ctl.Bots()
-					rows := bots.Rows()
-					decisions := m.ctl.DecisionCards(genui.MaxDecisionCards)
-					m.decisionCards(decisions)
-					// The global decision cards and the selection area below
-					// them are separate sections, never one continuous list.
-					m.stageGap(len(decisions) > 0)
-					if len(rows) == 0 {
-						// An empty list has nothing to select, so the stage
-						// explains the empty list instead of asking for a
-						// selection that cannot be made.
-						m.emptyState(botsEmptyStageTitle, m.botsEmptyDetail())
-						return
-					}
-					selected, ok := bots.Selected()
-					if !ok {
-						m.emptyState(botsSelectTitle, botsSelectHint)
-						return
-					}
-					m.selectedBot(selected)
+		ui.Column().Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+		).Children(func() {
+			ui.Dynamic(func() {
+				m.rev.Get()
+				rows := m.ctl.Bots().Rows()
+				m.stageHeader(app.TabBots, "Bots", func() {
+					ui.Text(countLabel(len(rows), "bot", "bots")).Style(
+						s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+						s.TextColor(m.tok(app.TokenTextMuted)),
+					)
+				}, nil)
+			})
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 24, 16)).Children(func() {
+					ui.Dynamic(func() {
+						m.rev.Get()
+						bots := m.ctl.Bots()
+						rows := bots.Rows()
+						decisions := m.ctl.DecisionCards(genui.MaxDecisionCards)
+						m.decisionCards(decisions)
+						// The global decision cards and the selection area below
+						// them are separate sections, never one continuous list.
+						m.stageGap(len(decisions) > 0)
+						if len(rows) == 0 {
+							// An empty list has nothing to select, so the stage
+							// explains the empty list instead of asking for a
+							// selection that cannot be made.
+							m.emptyState(botsEmptyStageTitle, m.botsEmptyDetail())
+							return
+						}
+						selected, ok := bots.Selected()
+						if !ok {
+							m.emptyState(botsSelectTitle, botsSelectHint)
+							return
+						}
+						m.selectedBot(selected)
+					})
 				})
 			})
 		})

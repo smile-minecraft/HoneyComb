@@ -77,6 +77,16 @@ type Model struct {
 	notice *ui.Signal[string]
 	pair   *pairing
 
+	// hiveSelectedWork names the room the operator tapped on the hive map,
+	// whether it carries a running bee or sits idle, so the info bar opens for
+	// a task that has no bee yet.
+	hiveSelectedWork *ui.Signal[string]
+	// hiveFit is the transform the last painted hive canvas used to centre the
+	// map, and hiveCard the floating card it drew, so a tap maps back through
+	// the same scale and a tap on the card never reaches the map under it.
+	hiveFit  hiveFit
+	hiveCard *ui.Element
+
 	// The header signals belong to the UI goroutine. A host hook runs on
 	// whichever goroutine caused the effect and often before a frame exists, so
 	// what it records waits here until the view can show it: the pending values
@@ -114,7 +124,9 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		link:   ui.NewSignal(LinkState{Label: "Offline"}),
 		notice: ui.NewSignal(""),
 		pair:   newPairing(),
-		now:    opts.Now,
+
+		hiveSelectedWork: ui.NewSignal(""),
+		now:              opts.Now,
 	}, nil
 }
 
@@ -241,6 +253,18 @@ const tabletBreakpoint = 720
 // plus the 1 DIP hairline bottom border.
 const headerHeight = 54
 
+// tabletTitleBarHeight is the desktop-aligned title strip of the tablet
+// workspace: the 36 DIP title bar of the desktop Studio plus the room the 44
+// DIP touch targets of the halt and pair controls need to stay reachable.
+const tabletTitleBarHeight = 44
+
+// stageHeaderHeight matches the stage header of the desktop Studio.
+const stageHeaderHeight = 48
+
+// sidebarWidth is the master column of the tablet workspace, aligned with the
+// sidebar rhythm of the desktop Studio.
+const sidebarWidth = 240
+
 // Navigation geometry, in DIPs. Both navigations draw their icons in a square
 // of one size, the 24 unit grid the line icons of icons.go are drawn on, and
 // keep their counters in the corner of that square which no stroke of the
@@ -306,7 +330,15 @@ func (m *Model) View() {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	).Children(func() {
-		m.header()
+		// The phone keeps the taller header that names the open destination;
+		// the tablet wears the compact desktop title bar instead.
+		ui.DynamicOn(isTablet, func(tablet bool) {
+			if tablet {
+				m.tabletTitleBar()
+				return
+			}
+			m.header()
+		})
 		// The second tap is always outside the first target, above scrolling content.
 		ui.DynamicOn(m.killState, func(state app.KillSwitchState) {
 			if state != app.KillSwitchIdle {
@@ -326,16 +358,22 @@ func (m *Model) View() {
 }
 
 // phoneWorkspace renders the single-column de-containerized phone body and the
-// bottom tab bar.
+// bottom tab bar. The Hive tab is the one exception: its 3D map fills the
+// whole stage between the header and the tab bar, so it is never wrapped in a
+// scrolling column that would shrink the canvas to the height of its content.
 func (m *Model) phoneWorkspace() {
-	ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
-			ui.DynamicOn(m.tab.Get, func(i int) {
+	ui.DynamicOn(m.tab.Get, func(i int) {
+		if tabAt(i) == app.TabHive {
+			ui.Box().Label("Hive stage").Style(
+				s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
+			).Children(m.hiveView)
+			return
+		}
+		ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
 				switch tabAt(i) {
 				case app.TabBots:
 					m.botsView()
-				case app.TabHive:
-					m.hiveView()
 				case app.TabAgent:
 					m.agentView()
 				case app.TabUsage:
@@ -412,7 +450,188 @@ func (m *Model) tabletRail() {
 				ui.Text(t.Title()).Label("Rail caption "+t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
+		ui.Spacer()
+		m.railStatusButton()
 	})
+}
+
+// railStatusButton is the quiet control at the foot of the rail, where the
+// desktop Studio keeps its settings entry: the broker link state, and the
+// pairing sheet while the companion is not connected.
+func (m *Model) railStatusButton() {
+	ui.Column().Role(ui.RoleButton).Label("Rail status").Style(
+		s.Width(railWidth-16), s.Height(44), s.NoShrink(true), s.Gap(2),
+		s.Align(s.Center), s.Justify(s.Center), s.Radius(8),
+		s.Cursor(s.CursorPointer),
+	).OnClick(m.OpenPairing).Children(func() {
+		ui.Box().Style(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
+			if m.link.Get().Online {
+				return m.pal.Get().Color(app.TokenStatusSuccess)
+			}
+			return m.pal.Get().Color(app.TokenTextMuted)
+		}))
+		ui.Text(func() string {
+			if m.link.Get().Online {
+				return "Link"
+			}
+			return "Pair"
+		}).Style(s.FontSize(10), s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
+	})
+}
+
+// tabletTitleBar is the desktop Studio title strip: the workspace name centred
+// between two equal gutters, with the broker status and the window-level
+// controls at the right. The phone keeps its own taller header, which names
+// the open destination instead.
+func (m *Model) tabletTitleBar() {
+	ui.Row().Label("Title bar").Style(
+		s.Width(s.Fill), s.Height(tabletTitleBarHeight), s.NoShrink(true), s.Align(s.Center),
+		s.Padding(0, 12), s.Gap(8),
+		s.Background(m.tok(app.TokenBgRail)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+		ui.Text("HoneyComb").Style(
+			s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+			s.TextColor(m.tok(app.TokenTextSecondary)),
+		)
+		ui.Row().Style(
+			s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Justify(s.End),
+		).Children(func() {
+			m.linkView()
+			// Usage already has a dedicated action beside the meters.
+			ui.Show(func() bool {
+				return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
+			}, func() {
+				ui.Button("Halt").Label("Arm emergency halt").Style(
+					touchTarget(), s.FontSize(13), s.FontWeight(s.Medium),
+					s.TextColor(m.dangerInk), s.Background(s.Transparent),
+					s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.20)),
+				).OnClick(m.armKillSwitch)
+			})
+			m.pairButton()
+		})
+	})
+}
+
+// tabletSidebar is the master column of a tablet workspace: the desktop Studio
+// sidebar surface with its hairline right edge, a scrolling list and the usage
+// bar pinned to the bottom.
+func (m *Model) tabletSidebar(list func()) {
+	ui.Column().Label("Sidebar").Style(
+		s.Width(sidebarWidth), s.NoShrink(true), s.Height(s.Fill),
+		s.Background(m.tok(app.TokenBgSidebar)),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.ScrollView().Label("Sidebar list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(list)
+		})
+		m.sidebarUsageBar()
+	})
+}
+
+// sidebarUsageBar is the desktop Studio usage handle at the foot of the
+// sidebar: how full the context window is and whether events are flowing. A
+// tap opens the Usage tab.
+func (m *Model) sidebarUsageBar() {
+	ui.Column().Role(ui.RoleButton).Label("Usage bar").Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 16), s.Gap(8),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Cursor(s.CursorPointer),
+	).OnClick(func() { m.tab.Set(tabIndex(app.TabUsage)) }).Children(func() {
+		ui.Dynamic(func() {
+			m.rev.Get()
+			meter := m.ctl.Usage().Context()
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
+					if m.link.Get().Online {
+						return m.pal.Get().Color(app.TokenStatusSuccess)
+					}
+					return m.pal.Get().Color(app.TokenTextMuted)
+				}))
+				ui.Text(func() string { return m.link.Get().Label }).Style(
+					s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+					s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			})
+			if meter.MaxTokens <= 0 {
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					m.track(meter.Percent, meter.Fill, meter.Track)
+				})
+				ui.Text(percentLabel(meter.Percent)+" context").Style(
+					s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true), s.SingleLine(true),
+					s.TextColor(m.tok(app.TokenTextSecondary)),
+				)
+			})
+		})
+	})
+}
+
+// stageHeader is the desktop Studio stage header: the line icon and the title
+// of the open view, a hairline divider, the quiet summary of what it holds and
+// the contextual actions at the right edge.
+func (m *Model) stageHeader(tab app.Tab, title string, summary func(), actions func()) {
+	ui.Row().Label("Stage header").Style(
+		s.Width(s.Fill), s.Height(stageHeaderHeight), s.NoShrink(true), s.Align(s.Center),
+		s.Padding(0, 16), s.Gap(8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		m.stageIcon(tab, 18)
+		ui.Text(title).Style(
+			s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+		)
+		ui.Box().Style(s.Width(1), s.Height(16), s.NoShrink(true), s.Background(m.tok(app.TokenBorderHairline)))
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(8), s.Align(s.Center)).Children(func() {
+			if summary != nil {
+				summary()
+			}
+		})
+		if actions != nil {
+			actions()
+		}
+	})
+}
+
+// stageIcon draws the line icon of one destination at the head of a stage
+// header, in the muted ink the desktop Studio uses for it.
+func (m *Model) stageIcon(tab app.Tab, size float32) {
+	draw := tabIcon(tab)
+	if draw == nil {
+		return
+	}
+	icon := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	icon.Draw(func(p *ui.Painter, r ui.Rect) {
+		draw(p, r, m.pal.Peek().Color(app.TokenTextMuted))
+	})
+	ui.Effect(func() {
+		m.pal.Get()
+		icon.Repaint()
+	})
+}
+
+// panelShadow is the desktop Studio shadow of a panel that floats above the
+// window: a soft lift on the daylight theme and a deeper one on the dark.
+func (m *Model) panelShadow() s.Attr {
+	return s.Dynamic(func() s.Attr {
+		pal := m.pal.Get()
+		color := pal.Color(app.TokenTextPrimary).Alpha(0.16)
+		if pal.Dark {
+			color = pal.Color(app.TokenBgRail).Alpha(0.64)
+		}
+		return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: color})
+	})
+}
+
+// countLabel names a count with the singular or plural noun that fits it.
+func countLabel(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
 }
 
 // header shows the title of the tab and the broker connection. The title

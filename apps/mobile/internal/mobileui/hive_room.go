@@ -79,6 +79,46 @@ func roundedRoom(v [6]hexPt) ui.Path {
 	return path
 }
 
+// hexPath builds the closed outline of a hexagon without rounding its
+// corners, as the backdrop honeycomb draws it.
+func hexPath(v [6]hexPt) ui.Path {
+	var path ui.Path
+	path.MoveTo(v[0].x, v[0].y)
+	for _, pt := range v[1:] {
+		path.LineTo(pt.x, pt.y)
+	}
+	path.Close()
+	return path
+}
+
+// hiveBackdropRadius is the side of one hexagon of the backdrop honeycomb, in
+// DIPs. The pattern keeps a fixed size so it reads as the surface the rooms
+// stand on rather than as part of the map.
+const hiveBackdropRadius = 34
+
+// paintHiveBackdrop paints the faint isometric honeycomb the rooms stand on.
+// The cells are drawn in the hairline colour of the palette, so the stage
+// reads as a surface without competing with the rooms over it.
+func paintHiveBackdrop(p *ui.Painter, pal *Palette, r ui.Rect) {
+	ink := pal.Color(app.TokenBorderHairline).Alpha(0.6)
+	rowPitch := float32(hiveBackdropRadius) * 1.5
+	colPitch := float32(hiveBackdropRadius) * float32(math.Sqrt(3))
+	rows := int(r.H/rowPitch) + 2
+	cols := int(r.W/colPitch) + 2
+	for row := 0; row < rows; row++ {
+		cy := r.Y + float32(row)*rowPitch
+		offset := float32(0)
+		if row%2 != 0 {
+			offset = colPitch / 2
+		}
+		for col := 0; col < cols; col++ {
+			cx := r.X + float32(col)*colPitch + offset
+			cell := hexPath(hexVertices(cx, cy, hiveBackdropRadius))
+			p.StrokePath(&cell, 1, ink)
+		}
+	}
+}
+
 // paintRoomShell paints the sculpted 3D hexagonal housing of one room and
 // returns the radius of its hollow cavity. The three visible faces are lit
 // differently so the cell reads as a bent cube, and a selected room carries a
