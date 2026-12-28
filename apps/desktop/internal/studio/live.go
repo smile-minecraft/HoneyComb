@@ -746,6 +746,11 @@ func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot
 		case "plugin.changed":
 			m.invalidatePluginSurfaces()
 			m.invalidateWorkspace()
+		case daemonlink.EventMCPChanged, daemonlink.EventSkillChanged, daemonlink.EventCapabilitySyncUpdated:
+			// The MCP servers, the skill catalog or the projection of the
+			// skills onto an account changed, so the capability picture the
+			// Capabilities page shows is read again.
+			m.reloadCapabilities()
 		}
 	}
 	m.noteRunEvents(batch)

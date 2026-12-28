@@ -70,6 +70,7 @@ func TestSettingsPanelShowsEveryPage(t *testing.T) {
 		settingsTabAgents:       "AGENTS",
 		settingsTabModels:       "WORKBEE MODEL",
 		settingsTabIntegrations: "PLUGINS",
+		settingsTabCapabilities: "MCP SERVERS",
 	}
 	for _, page := range settingsPages {
 		tab := page.ID
