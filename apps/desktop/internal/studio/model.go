@@ -203,6 +203,13 @@ type Model struct {
 	// inspectorWorkID names the work item the board's native Inspector overlay
 	// inspects, or the empty string while the Inspector is closed.
 	inspectorWorkID *ui.Signal[string]
+	// taskComposerOpen mirrors the open state of the board's New task form and
+	// taskDraft the title typed into it.
+	taskComposerOpen *ui.Signal[bool]
+	taskDraft        *ui.Signal[string]
+	// taskSaving guards the board writes that are on their way to the daemon, so
+	// one press does not write the same task or the same status twice.
+	taskSaving bool
 	// spotWidgetID names the spot widget artifact the command palette opened,
 	// or the empty string while no spot widget is up.
 	spotWidgetID *ui.Signal[string]
@@ -310,6 +317,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		daemon:                newDaemonState(),
 		wizardOpen:            ui.NewSignal(false),
 		inspectorWorkID:       ui.NewSignal(""),
+		taskComposerOpen:      ui.NewSignal(false),
+		taskDraft:             ui.NewSignal(""),
 		spotWidgetID:          ui.NewSignal(""),
 
 		pluginSurfaces: map[string]*pluginSurface{},

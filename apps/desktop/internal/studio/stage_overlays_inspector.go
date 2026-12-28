@@ -151,6 +151,7 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 			m.textButton(m.t("Close"), func() bool { return false }, m.clearInspector).Label("Close inspector")
 		})
 		m.inspectorStatusRow(item)
+		m.inspectorStatusButtons(item)
 		ui.ScrollView().Label("Inspector body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorGap)).Children(func() {
 				ui.Text(m.t("Checklist")).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
@@ -192,6 +193,31 @@ func (m *Model) inspectorStatusRow(item protocol.WorkItem) {
 			m.conversationChip(entry.label, entry.token)
 		}
 	})
+}
+
+// inspectorStatusButtons lets the inspected card move to another status from
+// the drawer: one control per lifecycle column, with the column the card stands
+// in marked as active. The change is written back through work.update and the
+// board reads the work items again, so the card lands in its new column.
+func (m *Model) inspectorStatusButtons(item protocol.WorkItem) {
+	ui.Text(m.t("Task status")).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+	ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap), s.Wrap(true)).Children(func() {
+		for _, status := range stage.KanbanColumns() {
+			current := status
+			m.textButtonDyn(m.tDyn(inspectorStatusLabel(current)), func() bool { return item.Status == current }, func() {
+				m.setTaskStatus(item.ID, current)
+			}).Label("Set the task status to " + inspectorStatusLabel(current))
+		}
+	})
+}
+
+// inspectorStatusLabel names one lifecycle status in the words the drawer and
+// the board use for it.
+func inspectorStatusLabel(status protocol.WorkStatus) string {
+	if status == protocol.WorkStatusReview {
+		return "In review"
+	}
+	return inspectorWordLabel(string(status))
 }
 
 // inspectorWordLabel turns a wire value such as in_progress into the words the

@@ -319,7 +319,7 @@ func (m *Model) applyProjectData() {
 	snap := m.Snapshot()
 	project := m.shell.Rail().ActiveProjectID()
 	m.shell.ApplyWorkItems(daemonlink.WorkItems(snap.Work, project))
-	if hex, ok := daemonlink.HexMap(snap.Work, project, m.now()); ok {
+	if hex, ok := daemonlink.HexMapWithSessions(snap.Work, snap.Sessions, project, m.now()); ok {
 		m.shell.ApplyHexMapSnapshot(hex)
 	} else {
 		m.shell.ApplyHexMapSnapshot(protocol.PlanHexMapSnapshot{ProjectID: project})
@@ -749,6 +749,10 @@ func (m *Model) applyEventsAt(batch []daemonlink.Event, snap daemonlink.Snapshot
 			m.followDispatchSwitch()
 		case "work.changed":
 			m.invalidateWorkspace()
+		case daemonlink.EventPlanHexMapUpdated:
+			// The plan map moved, so the tiles the window lays out are built
+			// again from the snapshot this batch just applied.
+			m.applyProjectData()
 		case "plugin.changed":
 			m.invalidatePluginSurfaces()
 			m.invalidateWorkspace()

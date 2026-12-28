@@ -112,6 +112,7 @@ func (m *Model) stageOverlaysView() {
 			m.stageCardPopover(controller)
 		case stage.ViewKanban:
 			m.stageInspectorView(controller)
+			m.taskComposerView()
 		}
 		m.stageSpotWidgetView()
 	})
@@ -121,6 +122,12 @@ func (m *Model) stageOverlaysView() {
 // a press inside a panel is swallowed, and a press on the blank canvas closes
 // the top most overlay instead of reaching the controller under it.
 func (m *Model) stageOverlayPress(x, y float32) bool {
+	if rect, open := m.taskComposerRect(); open {
+		if !overlayHolds(rect, x, y) {
+			m.closeTaskComposer()
+		}
+		return true
+	}
 	if rect, open := m.spotWidgetRect(); open {
 		if !overlayHolds(rect, x, y) {
 			m.spotWidgetID.Set("")
@@ -158,6 +165,12 @@ func (m *Model) focusStageCanvas() {
 // closeStageOverlay closes the top most native stage overlay and reports
 // whether one was open.
 func (m *Model) closeStageOverlay() bool {
+	// The New task form belongs to the board, so an Escape on another view is
+	// not spent on a form that is not on screen.
+	if m.taskComposerOpen.Peek() && m.shell.Stage().View() == stage.ViewKanban {
+		m.closeTaskComposer()
+		return true
+	}
 	if m.spotWidgetID.Peek() != "" {
 		m.spotWidgetID.Set("")
 		m.refresh()
