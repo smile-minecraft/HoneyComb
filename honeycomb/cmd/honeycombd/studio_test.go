@@ -635,17 +635,25 @@ func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
 }
 
 // TestStudioWritesStayOffTheAuthenticatedListener proves the remote listener
-// serves the Studio reads but none of its writes.
+// serves the Studio reads and the two writes a paired device has - opening a
+// session of a project of this computer and posting a plain text message of its
+// own user - while every other write stays on the local socket.
 func TestStudioWritesStayOffTheAuthenticatedListener(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	handler := started.daemon.RemoteHandler()
-	for _, method := range []string{client.MethodSessionSend, client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart, client.MethodPluginCommand, client.MethodWorkCreate, client.MethodSystemShutdown} {
+	for _, method := range []string{
+		client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart,
+		client.MethodPluginCommand, client.MethodWorkCreate, client.MethodSystemShutdown,
+		client.MethodRemoteGatewayGet, client.MethodRemoteGatewaySet,
+	} {
 		if !remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is served on the authenticated listener", method)
 		}
 	}
-	if remoteMethodMissing(t, handler, started, client.MethodProjectList) {
-		t.Error("project.list is missing on the authenticated listener")
+	for _, method := range []string{client.MethodProjectList, client.MethodSessionCreate, client.MethodSessionSend} {
+		if remoteMethodMissing(t, handler, started, method) {
+			t.Errorf("%s is missing on the authenticated listener", method)
+		}
 	}
 }
 

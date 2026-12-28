@@ -34,6 +34,18 @@ const (
 // DefaultThemeID is the theme honeycombd reports before anyone sets one.
 const DefaultThemeID = "honeycomb-dark"
 
+// DefaultRemoteGatewayAddress is the loopback address honeycombd serves the
+// authenticated listener of paired devices on when the setting names none.
+const DefaultRemoteGatewayAddress = "127.0.0.1:7727"
+
+// remoteGatewaySettings is the stored form of the remote listener switch. It
+// is off in a data directory nobody configured, and its address is always a
+// loopback one: the gateway refuses anything else.
+type remoteGatewaySettings struct {
+	Enabled bool   `json:"enabled,omitempty"`
+	Address string `json:"address,omitempty"`
+}
+
 // themeCatalog lists every theme id theme.set accepts. The palette of each id
 // belongs to the user interface; the daemon only records which one is active.
 var themeCatalog = []string{"honeycomb-dark", "honeycomb-light", "honeycomb-contrast"}
@@ -78,6 +90,10 @@ type telegramSettings struct {
 type settingsState struct {
 	Theme string      `json:"theme,omitempty"`
 	Bot   botSettings `json:"bot,omitempty"`
+	// RemoteGateway is the loopback listener a paired device reaches this
+	// daemon on. It stays off until someone switches it on over the local
+	// socket, and a daemon started with -addr ignores it.
+	RemoteGateway remoteGatewaySettings `json:"remoteGateway,omitempty"`
 	// CustomAgents are the ACP agents the user registered. Every start replays
 	// them into the provider matrix and the agent catalog.
 	CustomAgents []acp.CustomAgentSpec `json:"customAgents,omitempty"`
@@ -564,6 +580,36 @@ func (s *settingsStore) WorkBeeModel() string {
 func (s *settingsStore) SetWorkBeeModel(model string) error {
 	return s.applySettings(func(state *settingsState) {
 		state.WorkBeeModel = strings.TrimSpace(model)
+	})
+}
+
+// RemoteGateway reports the stored remote listener setting. An address nobody
+// set reads as DefaultRemoteGatewayAddress, so a caller always has one to show.
+func (s *settingsStore) RemoteGateway() remoteGatewaySettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.state.RemoteGateway
+	out.Address = strings.TrimSpace(out.Address)
+	if out.Address == "" {
+		out.Address = DefaultRemoteGatewayAddress
+	}
+	return out
+}
+
+// SetRemoteGateway records the remote listener setting. An empty address means
+// DefaultRemoteGatewayAddress, and an address the gateway would refuse - a
+// wildcard or any other non-loopback one - is refused here, before the file is
+// written, so a stored setting is always one this daemon can serve.
+func (s *settingsStore) SetRemoteGateway(enabled bool, address string) error {
+	addr := strings.TrimSpace(address)
+	if addr == "" {
+		addr = DefaultRemoteGatewayAddress
+	}
+	if err := validateRemoteGatewayAddr(addr); err != nil {
+		return err
+	}
+	return s.applySettings(func(state *settingsState) {
+		state.RemoteGateway = remoteGatewaySettings{Enabled: enabled, Address: addr}
 	})
 }
 

@@ -367,9 +367,10 @@ func TestAPairedPhoneCannotCallALocalOnlyMethod(t *testing.T) {
 		method string
 		params any
 	}{
-		{client.MethodSessionCreate, map[string]string{"projectId": seeded.ProjectID, "title": "Not from a phone"}},
-		{client.MethodSessionSend, map[string]string{"sessionId": seeded.ID, "text": "not from a phone"}},
+		{client.MethodRemoteGatewayGet, nil},
+		{client.MethodRemoteGatewaySet, map[string]any{"enabled": false}},
 		{client.MethodPairingCreate, map[string]string{"name": "another device"}},
+		{client.MethodSessionRename, map[string]string{"sessionId": seeded.ID, "title": "Not from a phone"}},
 		{client.MethodSessionDelete, map[string]string{"sessionId": seeded.ID}},
 	}
 	for _, call := range refused {
