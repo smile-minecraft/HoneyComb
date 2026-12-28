@@ -815,7 +815,7 @@ func (m *Model) terminalPane() {
 // terminalStatusRow draws the status line of a terminal: what it runs, how
 // large it is, and the action beside them.
 func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
-	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+	ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Text(func() string {
 			m.rev.Get()
 			term.statusRev.Get()
@@ -828,13 +828,13 @@ func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 				return status
 			}
 			return detail
-		}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		}).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 		ui.Text(func() string {
 			m.rev.Get()
 			term.statusRev.Get()
 			cols, rows := term.screen.Size()
 			return fmt.Sprintf("%dx%d", cols, rows)
-		}).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(m.tok("textMuted")))
+		}).Style(m.terminalText(11), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		trailing()
 	})
 }
@@ -845,7 +845,7 @@ func (m *Model) terminalStatusRow(term *terminalSession, trailing func()) {
 // comes back once the sign-in ends well.
 func (m *Model) signInPane(signIn *signInSession) {
 	term := signIn.term
-	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+	ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
 		ui.Text(func() string {
 			m.rev.Get()
 			term.statusRev.Get()

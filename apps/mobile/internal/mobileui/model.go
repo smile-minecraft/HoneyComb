@@ -10,7 +10,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/mobile"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 )
@@ -234,8 +233,49 @@ func (m *Model) tok(token app.Token) func() s.Color {
 	return func() s.Color { return m.pal.Get().Color(token) }
 }
 
-// View is the window content: the header, the screen of the selected tab, the
-// bottom tab bar and the pairing sheet above them.
+// tabletBreakpoint is the window width (in DIPs) at which the companion switches
+// from the phone single-column layout to the desktop-aligned rail + split pane.
+const tabletBreakpoint = 720
+
+// headerHeight leaves 4+ DIP breathing room around the 44 DIP touch targets
+// plus the 1 DIP hairline bottom border.
+const headerHeight = 54
+
+// Navigation geometry, in DIPs. Both navigations draw their icons in a square
+// of one size, the 24 unit grid the line icons of icons.go are drawn on, and
+// keep their counters in the corner of that square which no stroke of the
+// glyph reaches.
+const (
+	// tabIconSize is the side of the square a destination icon is drawn in.
+	tabIconSize = 24
+	// tabIconClear is how far the drawn glyph of a destination stops short of
+	// the right edge of that square: the widest of the four glyphs inks 20.75
+	// of the 24 units, so a counter starting this far in covers no stroke.
+	tabIconClear = 3
+	// tabBarHeight fits the icon square, the 4 DIP gap and the title of a
+	// destination into the touch target of the phone bar.
+	tabBarHeight = 56
+	// tabIndicatorWidth and tabIndicatorHeight size the mark above the open
+	// destination on the phone bar.
+	tabIndicatorWidth  = 32
+	tabIndicatorHeight = 3
+	// railWidth holds a centred icon tile with its caption and a counter
+	// beside the split workspace of a tablet.
+	railWidth = 76
+	// railItemHeight fits the icon tile and the caption of a rail item.
+	railItemHeight = 56 + 8
+	// railTileSize is the tile a rail item fills behind its icon: the glyph
+	// keeps the tabIconSize square centred in it.
+	railTileSize = 40
+	// railIndicatorWidth and railIndicatorHeight size the mark at the window
+	// edge of the open destination on the rail.
+	railIndicatorWidth  = 4
+	railIndicatorHeight = 28
+)
+
+// View is the window content. On phone widths it uses a de-containerized
+// edge-to-edge single column with a bottom tab bar; on tablet widths (>= 720)
+// it switches to a desktop-aligned rail and master-detail split workspace.
 func (m *Model) View() {
 	c := ui.Current()
 	post := c.Post
@@ -259,35 +299,121 @@ func (m *Model) View() {
 		}
 	})
 
+	size := c.Size()
+	isTablet := func() bool { return size.Get().Width >= tabletBreakpoint }
+
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	).Children(func() {
 		m.header()
-		m.noticeView()
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 24, 16), s.Gap(12)).Children(func() {
-				ui.DynamicOn(m.tab.Get, func(i int) {
-					switch tabAt(i) {
-					case app.TabBots:
-						m.botsView()
-					case app.TabHive:
-						m.hiveView()
-					case app.TabAgent:
-						m.agentView()
-					case app.TabUsage:
-						m.usageView()
-					}
-				})
-			})
+		// The second tap is always outside the first target, above scrolling content.
+		ui.DynamicOn(m.killState, func(state app.KillSwitchState) {
+			if state != app.KillSwitchIdle {
+				m.killSwitch(state)
+			}
 		})
-		m.tabBar()
+		m.noticeView()
+		ui.DynamicOn(isTablet, func(tablet bool) {
+			if tablet {
+				m.tabletWorkspace()
+				return
+			}
+			m.phoneWorkspace()
+		})
 	})
 	m.pairingSheet()
 }
 
-// headerHeight leaves room around the 44 DIP pair button.
-const headerHeight = 56
+// phoneWorkspace renders the single-column de-containerized phone body and the
+// bottom tab bar.
+func (m *Model) phoneWorkspace() {
+	ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
+			ui.DynamicOn(m.tab.Get, func(i int) {
+				switch tabAt(i) {
+				case app.TabBots:
+					m.botsView()
+				case app.TabHive:
+					m.hiveView()
+				case app.TabAgent:
+					m.agentView()
+				case app.TabUsage:
+					m.usageView()
+				}
+			})
+		})
+	})
+	m.tabBar()
+}
+
+// tabletWorkspace mirrors the desktop Studio layout: a compact left rail on
+// BgRail paired with a BgSidebar master column and BgCanvas detail stage.
+func (m *Model) tabletWorkspace() {
+	ui.Row().Label("Tablet workspace").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+		m.tabletRail()
+		ui.Box().Label("Tab content").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			ui.DynamicOn(m.tab.Get, func(i int) {
+				switch tabAt(i) {
+				case app.TabBots:
+					m.botsTabletView()
+				case app.TabHive:
+					m.hiveTabletView()
+				case app.TabAgent:
+					m.agentTabletView()
+				case app.TabUsage:
+					m.usageTabletView()
+				}
+			})
+		})
+	})
+}
+
+// tabletRail renders the desktop-aligned left navigation rail on tablets. The
+// rail names every destination under its icon, as the desktop studio sidebar
+// does, tints the tile of the open one with honey and marks it at the window
+// edge of the rail, so a destination reads without hovering it.
+func (m *Model) tabletRail() {
+	ui.Column().Role(ui.RoleTabList).Label("Destinations").Style(
+		s.Width(railWidth), s.Height(s.Fill), s.NoShrink(true), s.Padding(8, 0), s.Gap(8), s.Align(s.Center),
+		s.Background(m.tok(app.TokenBgRail)),
+		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		for i, tab := range app.TabValues() {
+			idx := i
+			t := tab
+			selected := func() bool { return m.tab.Get() == idx }
+			ink := func() s.Color {
+				pal := m.pal.Get()
+				if selected() {
+					return pal.Color(app.TokenAccentHoney)
+				}
+				return pal.Color(app.TokenTextSecondary)
+			}
+			tile := func() s.Color {
+				if selected() {
+					pal := m.pal.Get()
+					return pal.Color(app.TokenAccentHoney).Alpha(0.12).Over(pal.Color(app.TokenBgSurface))
+				}
+				return s.Transparent
+			}
+			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
+				s.Width(s.Fill), s.Height(railItemHeight), s.NoShrink(true), s.Gap(4),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
+				ui.Show(selected, func() {
+					ui.Box().Label("Active tab indicator").Style(
+						s.Position(s.Absolute), s.Left(0), s.Top((railItemHeight-railIndicatorHeight)/2),
+						s.Width(railIndicatorWidth), s.Height(railIndicatorHeight), s.Radius(2),
+						s.Background(m.tok(app.TokenAccentHoney)),
+					)
+				})
+				m.tabIcon(t, idx, ink, app.TokenBgRail, railTileSize, tile)
+				ui.Text(t.Title()).Label("Rail caption "+t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
+			})
+		}
+	})
+}
 
 // header shows the title of the tab and the broker connection. The title
 // starts at the left edge of the content, because centred between the ends of
@@ -297,7 +423,7 @@ func (m *Model) header() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(0, 16), s.Gap(12), s.Background(m.tok(app.TokenBgRail)),
+		s.Padding(0, 16), s.Gap(8), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
 		// The bar goes on under the status bar and the camera cutout: the
 		// root of the window keeps the header itself below them.
@@ -306,25 +432,38 @@ func (m *Model) header() {
 				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
 		}))
 		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
-			s.FontSize(20), s.FontWeight(s.Semibold), s.MaxLines(1), s.Grow(1),
+			s.FontSize(16), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
 		)
 		m.linkView()
+		// Usage already has a dedicated action beside the meters.
+		ui.Show(func() bool {
+			return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
+		}, func() {
+			ui.Button("Halt").Label("Arm emergency halt").Style(
+				touchTarget(), s.FontSize(13), s.FontWeight(s.Medium),
+				s.TextColor(m.dangerInk), s.Background(s.Transparent),
+				s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.20)),
+			).OnClick(m.armKillSwitch)
+		})
+		m.pairButton()
 	})
 }
 
-// linkView shows the broker connection status in the header.
+// linkView shows the broker connection status in the header as one quiet
+// line: the dot says whether events flow and the status ends in an ellipsis
+// where the bar runs out of room, so even a long broker name leaves the
+// controls beside it their full targets.
 func (m *Model) linkView() {
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(func() s.Color {
+	ui.Row().Label("Broker status").Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
 			if m.link.Get().Online {
 				return m.pal.Get().Color(app.TokenStatusSuccess)
 			}
 			return m.pal.Get().Color(app.TokenTextMuted)
 		}))
 		ui.Text(func() string { return m.link.Get().Label }).Style(
-			s.FontSize(12), s.NoWrap(true), s.TextColor(m.tok(app.TokenTextSecondary)),
+			s.FontSize(12), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)),
 		)
-		m.pairButton()
 	})
 }
 
@@ -332,38 +471,100 @@ func (m *Model) linkView() {
 func (m *Model) noticeView() {
 	ui.Show(func() bool { return m.notice.Get() != "" }, func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 16), s.Gap(8),
-			s.Background(m.tok(app.TokenBgElevated)),
+			s.Width(s.Fill), s.Padding(4, 16), s.Gap(8), s.Align(s.Center), s.NoShrink(true),
+			s.Background(m.tok(app.TokenBgSurface)),
 			s.BorderColor(m.tok(app.TokenBorderHairline)), s.BorderWidth(0, 0, 1, 0),
 		).Children(func() {
-			ui.Text(m.notice).Style(s.FontSize(12), s.Grow(1), s.TextColor(m.tok(app.TokenSignalRed)))
-			ui.Button("Dismiss").OnClick(func() { m.notice.Set("") })
+			ui.Text(m.notice).Style(s.FontSize(13), s.LineHeight(1.4), s.MaxLines(3), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(app.TokenTextPrimary)))
+			ui.Button("Dismiss").Style(touchTarget(), s.FontSize(12)).OnClick(func() { m.notice.Set("") })
 		})
 	})
 }
 
-// tabBar shows the bottom tab bar. It is made anew when a badge changes,
-// because a bar button takes its badge when it is made.
+// tabBar gives every destination an equal quarter of the bar, so the four
+// targets stay the same width whatever a badge holds. The counter of a
+// destination sits in the corner of its icon square that no stroke of the
+// glyph reaches, so even 99+ covers no icon and moves neither the icon nor the
+// title.
 func (m *Model) tabBar() {
-	ui.DynamicOn(func() string {
-		m.rev.Get()
-		key := ""
-		for _, item := range m.ctl.TabItems() {
-			key += badgeLabel(item.Badge) + "|"
-		}
-		return key
-	}, func(string) {
-		items := m.ctl.TabItems()
-		buttons := make([]mobile.BarButton, 0, len(items))
-		for _, item := range items {
-			buttons = append(buttons, mobile.BarButton{
-				Label: item.Title,
-				Icon:  tabIcon(item.Tab),
-				Badge: badgeLabel(item.Badge),
+	safe := ui.Current().SafeArea()
+	ui.Row().Role(ui.RoleTabList).Label("Destinations").Hidden(func() bool { return safe.Get().Bottom > 120 }).Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(s.Percent(100)), s.Height(safe.Get().Bottom), s.Background(m.tok(app.TokenBgRail)))
+		}))
+		for i, tab := range app.TabValues() {
+			idx := i
+			t := tab
+			selected := func() bool { return m.tab.Get() == idx }
+			ink := func() s.Color {
+				pal := m.pal.Get()
+				if selected() {
+					return pal.Color(app.TokenAccentHoney)
+				}
+				return pal.Color(app.TokenTextSecondary)
+			}
+			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
+				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
+				s.Align(s.Center), s.Justify(s.Center),
+			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
+				ui.Show(selected, func() {
+					ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Justify(s.Center)).Children(func() {
+						ui.Box().Label("Active tab indicator").Style(
+							s.Width(tabIndicatorWidth), s.Height(tabIndicatorHeight), s.Radius(2),
+							s.Background(m.tok(app.TokenAccentHoney)),
+						)
+					})
+				})
+				m.tabIcon(t, idx, ink, app.TokenBgRail, tabIconSize, nil)
+				ui.Text(t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
-		mobile.BottomBar(m.tab, buttons...)
 	})
+}
+
+// tabIcon draws the line icon of one destination in a square tile of side
+// size, with the unread counter of the destination in the corner of the icon
+// square that no stroke of the glyph reaches. The glyph always fills the
+// tabIconSize square centred in the tile, so a padded tile and a bare square
+// draw the same icon. A nil fill leaves the tile bare, as the phone bar does.
+func (m *Model) tabIcon(tab app.Tab, idx int, ink func() s.Color, surface app.Token, size float32, fill func() s.Color) {
+	inset := (size - tabIconSize) / 2
+	icon := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	if fill != nil {
+		icon.Style(s.Radius(size/4), s.Background(fill))
+	}
+	draw := tabIcon(tab)
+	icon.Draw(func(p *ui.Painter, r ui.Rect) {
+		draw(p, ui.Rect{X: r.X + inset, Y: r.Y + inset, W: tabIconSize, H: tabIconSize}, ui.Untrack(ink))
+	})
+	ui.Effect(func() { ink(); icon.Repaint() })
+	icon.Children(func() {
+		ui.DynamicOn(func() string { m.rev.Get(); return badgeLabel(m.ctl.TabItems()[idx].Badge) }, func(badge string) {
+			if badge != "" {
+				m.cooledBadge(badge, surface).Style(
+					s.Position(s.Absolute), s.Top(inset-6), s.Left(inset+tabIconSize-tabIconClear),
+				)
+			}
+		})
+	})
+}
+
+// cooledBadge draws a subdued tint-and-shade counter badge with tabular digits,
+// aligned with the desktop studio sidebar and rail badges. Its 18 DIP floor
+// keeps a single digit a round counter and lines every count up on the same
+// baseline in the corner of an icon, instead of letting a lone digit smear to
+// the left.
+func (m *Model) cooledBadge(label string, surface app.Token) ui.Element {
+	return ui.Text(label).Style(
+		s.FontSize(10), s.FontWeight(s.Semibold), s.FontFeatures("tnum"),
+		s.Padding(1, 3), s.MinWidth(18), s.TextAlign(s.Center),
+		s.Radius(9), s.NoWrap(true), s.NoShrink(true),
+		s.Background(m.cooledBadgeBg(surface)),
+		s.BorderWidth(1), s.BorderColor(m.cooledBadgeBorder),
+		s.TextColor(m.cooledBadgeInk),
+	)
 }
 
 // badgeLabel renders a tab badge counter, empty when hidden.
@@ -400,27 +601,28 @@ func tabAt(i int) app.Tab {
 // tabTitle returns the header title of a bar position.
 func tabTitle(i int) string { return tabAt(i).Title() }
 
-// card draws the shared surface of a card.
-func (m *Model) card() ui.Element {
-	return ui.Column().Style(
-		s.Width(s.Fill), s.Padding(14), s.Gap(8), s.Radius(12),
-		s.Background(m.tok(app.TokenBgSurface)),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
-	)
+// hairline draws a full-width 1px structural divider.
+func (m *Model) hairline() {
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok(app.TokenBorderHairline)))
 }
 
-// sectionLabel draws a small uppercase-free section header.
+// sectionLabel draws a desktop-aligned section heading inside edge-to-edge
+// lists without wrapping items in redundant cards. The heading is one step
+// above the meta text of the desktop studio and uses secondary ink rather than
+// the muted ink of a caption, so a group reads before the rows under it.
 func (m *Model) sectionLabel(text string) {
-	ui.Text(text).Style(
-		s.FontSize(12), s.FontWeight(s.Semibold), s.LetterSpacing(0.4),
-		s.TextColor(m.tok(app.TokenTextMuted)),
-	)
+	ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 4, 16), s.Align(s.Center)).Children(func() {
+		ui.Text(text).Style(
+			s.FontSize(12), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true),
+			s.TextColor(m.tok(app.TokenTextSecondary)),
+		)
+	})
 }
 
 // emptyState draws the quiet placeholder of an empty screen.
 func (m *Model) emptyState(title, detail string) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(32, 8), s.Gap(6), s.Align(s.Center)).Children(func() {
-		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
-		ui.Text(detail).Style(s.FontSize(13), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextMuted)))
+	ui.Column().Style(s.Width(s.Fill), s.Padding(40, 24), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
+		ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextMuted)))
 	})
 }

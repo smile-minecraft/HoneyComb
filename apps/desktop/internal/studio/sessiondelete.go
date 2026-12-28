@@ -536,7 +536,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 				m.chooseWorktreeDelete(daemonlink.SessionWorktreeDiscard)
 			})
 			discard.Children(func() {
-				ui.Text("Delete copy too").Style(s.FontSize(12), s.NoWrap(true), func() s.Attr {
+				ui.Text("Delete copy too").Style(m.uiText(12), s.NoWrap(true), func() s.Attr {
 					if locked {
 						return s.TextColor(m.tok("textMuted"))
 					}

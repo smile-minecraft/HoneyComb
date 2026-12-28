@@ -3,6 +3,7 @@ package stage
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,7 +13,7 @@ import (
 // Hex map geometry and layout metrics.
 const (
 	hexSqrt3             = 1.7320508075688772
-	hexRadiusDefault     = 62.0
+	hexRadiusDefault     = 100.0
 	hexRadiusMin         = 22.0
 	hexMapPadding        = 24.0
 	ambientRingDepth     = 2
@@ -547,6 +548,18 @@ func (v *HexMapView) SetBounds(bounds Rect) {
 // Layout returns the current hex layout.
 func (v *HexMapView) Layout() HexLayout { return v.layout }
 
+// Rooms visits every task in paint order, including unstaffed tasks. Resolve
+// the worker exactly as hit testing does, including the active-run fallback.
+func (v *HexMapView) Rooms(yield func(Point, protocol.HexTile) bool) {
+	for _, geo := range v.tiles {
+		tile := geo.Tile
+		tile.Bee = geo.Bee
+		if !yield(geo.Center, tile) {
+			return
+		}
+	}
+}
+
 // Ambient returns the fading backdrop ring in render order.
 func (v *HexMapView) Ambient() []AmbientTile {
 	return append([]AmbientTile(nil), v.ambient...)
@@ -594,6 +607,12 @@ func (v *HexMapView) resolveBee(tile protocol.HexTile) *protocol.WorkBeeInstance
 func (v *HexMapView) rebuild() {
 	v.layout = HexMapLayout(v.snapshot.Tiles, v.bounds)
 	v.ambient = AmbientRing(v.snapshot.Tiles, v.layout, ambientRingDepth)
+	// A partial ambient cell would draw behind the lens toolbar or adjacent panes.
+	r := v.layout.Radius
+	v.ambient = slices.DeleteFunc(v.ambient, func(tile AmbientTile) bool {
+		x, y := tile.Center.X, tile.Center.Y
+		return x-r*hexSqrt3/2 < v.bounds.X || x+r*hexSqrt3/2 > v.bounds.Right() || y-r < v.bounds.Y || y+r > v.bounds.Bottom()
+	})
 	states := make([]hexTileState, 0, len(v.snapshot.Tiles))
 	for _, tile := range v.snapshot.Tiles {
 		center := v.layout.Center(tile.Coord)
@@ -692,6 +711,14 @@ func (v *HexMapView) tileAt(p Point) (hexTileState, bool) {
 	return hexTileState{}, false
 }
 
+// TaskTitleAt uses the same tile hit area as Click without changing selection.
+func (v *HexMapView) TaskTitleAt(p Point) string {
+	if tile, ok := v.tileAt(p); ok {
+		return firstNonEmpty(tile.Tile.ShortTitle, tile.Tile.WorkID)
+	}
+	return ""
+}
+
 // Click resolves one canvas click: the info card actions first, then WorkBee
 // markers, then hex tiles, then empty canvas. Clicking empty canvas or the
 // escape key collapses the info card.
@@ -753,12 +780,23 @@ func (v *HexMapView) placeCard(geo hexTileState) {
 		Width:  2 * v.layout.Radius,
 		Height: 2 * v.layout.Radius,
 	}
-	if v.selection.Kind == SelectionBee && geo.Bee != nil {
-		half := v.layout.Radius * beeHitFactor
-		target = Rect{X: geo.Center.X - half, Y: geo.Center.Y - half, Width: 2 * half, Height: 2 * half}
-	}
 	width, height := cardSize(card)
 	anchor := PlacePopup(v.bounds, target, width, height)
+	// The native diagnostics grow downward. Prefer a free side even when
+	// the card must slide vertically near the top or bottom of the canvas.
+	safe := v.bounds.Inset(popupMargin)
+	if safe.Height >= height && safe.Width >= width {
+		// When neither side fits, keep the selected center exposed on
+		// whichever side gives the room more space.
+		if target.Right()+popupGap+width <= safe.Right() || (target.X-popupGap-width < safe.X && geo.Center.X <= safe.Center().X) {
+			anchor.Side = PopupRight
+			anchor.Rect.X = target.Right() + popupGap
+		} else {
+			anchor.Side = PopupLeft
+			anchor.Rect.X = target.X - popupGap - width
+		}
+		anchor.Rect = anchor.Rect.clampInto(safe)
+	}
 	card.Rect = anchor.Rect
 	layoutCardActions(&card)
 	v.card = &card
@@ -841,38 +879,24 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 			paint.strokeWidth,
 			LayerSurface,
 		))
-		titleRect := Rect{
-			X:      geo.Center.X - v.layout.Radius*0.8,
-			Y:      geo.Center.Y - 8,
-			Width:  v.layout.Radius * 1.6,
-			Height: 16,
-		}
-		commands = append(commands, textCmd(
-			"hex.title",
-			truncateText(geo.Tile.ShortTitle, 14),
-			titleRect,
-			paint.text,
-			FontSizeMeta,
-			AlignCenter,
-			LayerContent,
-		))
+		// Status rooms show a worker or a vacant desk. The task title
+		// remains available in the card and on each data lens.
 		if v.lens == LensStatus {
 			continue
 		}
-		commands = append(commands, textCmd(
-			"hex.lens.label",
-			truncateText(geo.Cell.Text(), 14),
-			Rect{
-				X:      titleRect.X,
-				Y:      titleRect.Y + 14,
-				Width:  titleRect.Width,
-				Height: 16,
-			},
-			lensLabelToken(geo.Cell),
-			FontSizeMeta,
-			AlignCenter,
-			LayerContent,
-		))
+		r := v.layout.Radius
+		line := min(16.0, r*.55)
+		offset := line / 2
+		if geo.Bee != nil {
+			offset = r * .4
+		}
+		half := min(r*hexSqrt3/2, (r-offset-line/2)*hexSqrt3) - 4
+		label := func(tag, text string, y float64, token Token) DrawCommand {
+			rect := Rect{X: geo.Center.X - half, Y: geo.Center.Y + y - line/2, Width: 2 * half, Height: line}
+			return textCmd(tag, truncateTextWidth(text, rect.Width, FontSizeMeta), rect, token, FontSizeMeta, AlignCenter, LayerContent)
+		}
+		commands = append(commands, label("hex.title", geo.Tile.ShortTitle, offset, paint.text))
+		commands = append(commands, label("hex.lens.label", geo.Cell.Text(), -offset, lensLabelToken(geo.Cell)))
 	}
 	for _, geo := range v.tiles {
 		if geo.Bee == nil {

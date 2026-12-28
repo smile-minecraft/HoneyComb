@@ -16,64 +16,130 @@ const (
 	KillSwitchCancelLabel  = "Cancel"
 	KillSwitchResumeLabel  = "Resume runs"
 	KillSwitchArmedPrompt  = "Confirm within 5 seconds, or the switch disarms itself."
-	KillSwitchEngagedNotes = "Every run stops at its next step. Resume once the fleet is safe."
+	KillSwitchEngagedNotes = "Check each run before resuming. A request does not confirm that every run has stopped."
 )
 
-// usageView shows the context meter, the provider quota meters and the kill
-// switch, all read from UsageState.
+// Copy of the usage meters when the broker reported no capacity yet, and the
+// mark of a bucket that passed its limit.
+const (
+	UsageOfflineNotice     = "Offline. Meters may be stale until the broker reconnects."
+	UsageNoContextCapacity = "Context window not reported yet."
+	UsageNoQuotaCapacity   = "Quota limit not reported yet."
+	UsageOverLimitLabel    = "Limit reached"
+)
+
+// usageView shows the context meter, provider quota meters and kill switch in a
+// clean de-containerized edge-to-edge layout aligned with desktop Studio.
 func (m *Model) usageView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
 		usage := m.ctl.Usage()
+		if !m.link.Get().Online {
+			ui.Text(UsageOfflineNotice).Style(s.Padding(8, 16), s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+		}
 		if id := usage.SessionID(); id != "" {
-			ui.Text("Session "+id).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16, 2, 16)).Children(func() {
+				ui.Text("Session "+id).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			})
 		}
 		m.sectionLabel("Context")
+		m.hairline()
 		m.contextMeter(usage.Context())
 		m.sectionLabel("Quotas")
+		m.hairline()
 		quotas := usage.Quotas()
 		if len(quotas) == 0 {
-			ui.Text("No quota reported yet.").Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
+			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
+				ui.Text("No quota reported yet.").Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
+			})
 		}
 		for _, quota := range quotas {
 			m.quotaMeter(quota)
 		}
-		m.sectionLabel("Kill switch")
-		m.killSwitch(usage.KillSwitch())
+		if usage.KillSwitch().State() == app.KillSwitchIdle {
+			m.sectionLabel("Kill switch")
+			m.hairline()
+			m.killSwitch(app.KillSwitchIdle)
+		}
 	})
 }
 
-// contextMeter draws the context window meter with its prune and compact
-// marks.
+// Keep emergency actions beside the usage data, not in a dedicated empty pane.
+func (m *Model) usageTabletView() {
+	ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 24)).Children(m.usageView)
+		})
+	})
+}
+
 func (m *Model) contextMeter(meter app.ContextMeter) {
-	m.card().Label("Context meter").Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-			ui.Text(fmt.Sprintf("%s of %s tokens", compactTokens(meter.UsedTokens), compactTokens(meter.MaxTokens))).Style(s.FontSize(13), s.Grow(1))
-			ui.Text(percentLabel(meter.Percent)).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(meter.Text)))
+	ui.Column().Label("Context meter").Style(
+		s.Width(s.Fill), s.Padding(12, 16), s.Gap(8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		if meter.MaxTokens <= 0 {
+			ui.Text(UsageNoContextCapacity).Style(s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
+			return
+		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(fmt.Sprintf("%s of %s tokens", compactTokens(meter.UsedTokens), compactTokens(meter.MaxTokens))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+			ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(meter.Text)))
 		})
 		m.track(meter.Percent, meter.Fill, meter.Track, meter.PruneThresholdPercent, meter.CompactThresholdPercent)
-		status := fmt.Sprintf("Prune at %s, compact at %s", percentLabel(meter.PruneThresholdPercent), percentLabel(meter.CompactThresholdPercent))
-		switch {
-		case meter.NeedsCompact:
-			status = "Compaction due"
-		case meter.NeedsPrune:
-			status = "Pruning old tool output"
+		if status := contextStatus(meter); status != "" {
+			ui.Text(status).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 		}
-		ui.Text(status).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 	})
 }
 
-// quotaMeter draws one provider quota bucket with its pace marker.
+// contextStatus describes the prune and compact thresholds, skipping the ones
+// the broker did not report.
+func contextStatus(meter app.ContextMeter) string {
+	switch {
+	case meter.NeedsCompact:
+		return "Compaction due"
+	case meter.NeedsPrune:
+		return "Pruning old tool output"
+	}
+	switch {
+	case meter.PruneThresholdPercent > 0 && meter.CompactThresholdPercent > 0:
+		return fmt.Sprintf("Prune at %s, compact at %s", percentLabel(meter.PruneThresholdPercent), percentLabel(meter.CompactThresholdPercent))
+	case meter.PruneThresholdPercent > 0:
+		return "Prune at " + percentLabel(meter.PruneThresholdPercent)
+	case meter.CompactThresholdPercent > 0:
+		return "Compact at " + percentLabel(meter.CompactThresholdPercent)
+	}
+	return ""
+}
+
+// quotaMeter draws one provider quota bucket as a flat hairline row. A bucket
+// without a limit shows no track, and a bucket past its limit or ahead of its
+// pace marker is marked in the danger and review colors.
 func (m *Model) quotaMeter(meter app.QuotaMeter) {
-	m.card().Label("Quota " + meter.Provider + " " + meter.Label).Children(func() {
+	ui.Column().Label("Quota "+meter.Provider+" "+meter.Label).Style(
+		s.Width(s.Fill), s.Padding(12, 16), s.Gap(8),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		sized := meter.Limit > 0
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-				ui.Text(meter.Label).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-				ui.Text(meter.Provider+" / "+string(meter.Window)).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
+				ui.Text(meter.Label).Style(s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Medium))
+				ui.Text(meter.Provider+" / "+string(meter.Window)).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 			})
-			ui.Text(percentLabel(meter.Percent)).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(meter.Text)))
+			if sized {
+				ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(quotaInk(meter))))
+			}
 		})
-		m.track(meter.Percent, meter.Fill, meter.Track, meter.PaceMarkerPercent)
+		if !sized {
+			ui.Text(UsageNoQuotaCapacity).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			return
+		}
+		fill := meter.Fill
+		if meter.OverPace || meter.Percent >= 100 {
+			fill = quotaInk(meter)
+		}
+		m.track(meter.Percent, fill, meter.Track, meter.PaceMarkerPercent)
 		detail := fmt.Sprintf("%s of %s", trimFloat(meter.Used), trimFloat(meter.Limit))
 		if meter.OverPace {
 			detail += ", ahead of pace"
@@ -81,17 +147,33 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 		if meter.ResetAt != nil {
 			detail += ", resets " + meter.ResetAt.UTC().Format("Jan 2 15:04 UTC")
 		}
-		ui.Text(detail).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		ui.Text(detail).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		if meter.Percent >= 100 {
+			ui.Text(UsageOverLimitLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
+		}
 	})
+}
+
+// quotaInk picks the percent ink of a bucket: the danger color past the limit,
+// the review color ahead of pace, and the meter ink otherwise.
+func quotaInk(meter app.QuotaMeter) app.Token {
+	switch {
+	case meter.Percent >= 100:
+		return app.TokenSignalRed
+	case meter.OverPace:
+		return app.TokenStatusReview
+	default:
+		return meter.Text
+	}
 }
 
 // track draws a progress track filled to percent, with thin marks at the
 // given percentages.
 func (m *Model) track(percent float64, fill, track app.Token, marks ...float64) {
-	bar := ui.Box().Style(s.Width(s.Fill), s.Height(8), s.Radius(4), s.Background(m.tok(track)))
+	bar := ui.Box().Style(s.Width(s.Fill), s.Height(6), s.Radius(3), s.Background(m.tok(track)))
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
-		width := r.W * float32(percent/100)
+		width := r.W * float32(min(100, max(0, percent))/100)
 		if width > 0 {
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: width, H: r.H}, pal.Color(fill), r.H/2)
 		}
@@ -100,7 +182,7 @@ func (m *Model) track(percent float64, fill, track app.Token, marks ...float64) 
 				continue
 			}
 			x := r.X + r.W*float32(mark/100)
-			p.Line(x, r.Y-2, x, r.Y+r.H+2, 1.5, pal.Color(app.TokenTextPrimary))
+			p.Line(x, r.Y, x, r.Y+r.H, 1.5, pal.Color(app.TokenTextPrimary).Alpha(.7))
 		}
 	})
 	ui.Effect(func() {
@@ -109,35 +191,65 @@ func (m *Model) track(percent float64, fill, track app.Token, marks ...float64) 
 	})
 }
 
-// killSwitch draws the two-step emergency stop: the first tap arms it, the
-// second tap within the confirmation window engages it, and Cancel disarms.
-func (m *Model) killSwitch(kill *app.KillSwitch) {
-	state := kill.State()
-	m.card().Label("Kill switch card").Style(s.BorderColor(func() s.Color {
-		if state == app.KillSwitchIdle {
-			return m.pal.Get().Color(app.TokenBorderDefault)
-		}
-		return m.pal.Get().Color(app.TokenSignalRed)
-	})).Children(func() {
+func (m *Model) killState() app.KillSwitchState {
+	m.rev.Get()
+	return m.ctl.Usage().KillSwitch().State()
+}
+
+// killSwitch draws the two-step emergency stop as a full-bleed tinted danger
+// zone without unnecessary nested rounded borders.
+func (m *Model) killSwitch(state app.KillSwitchState) {
+	ui.Column().Label("Kill switch card").Style(
+		s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.NoShrink(true),
+		s.Background(m.tint(app.TokenSignalRed, 0.06)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(func() s.Color {
+			if state == app.KillSwitchIdle {
+				return m.pal.Get().Color(app.TokenBorderHairline)
+			}
+			return m.pal.Get().Color(app.TokenSignalRed).Alpha(0.55)
+		}),
+	).Children(func() {
 		switch state {
 		case app.KillSwitchArmed:
-			ui.Text(KillSwitchArmedPrompt).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenSignalRed)))
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+				ui.Text(KillSwitchArmedPrompt).Style(s.Grow(1), s.MinWidth(0), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
+				ui.Text(func() string {
+					m.rev.Get()
+					end, ok := m.ctl.Usage().KillSwitch().ArmedUntil()
+					if !ok {
+						return ""
+					}
+					left := max(0, end.Sub(m.nowTime()))
+					return fmt.Sprintf("%ds", (left+time.Second-1)/time.Second)
+				}).Style(s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(m.dangerInk))
+			})
 		case app.KillSwitchEngaged:
-			ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
+			ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
 			ui.Text(KillSwitchEngagedNotes).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
 		default:
-			ui.Text("Stops every bee and lead run of this broker.").Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+			ui.Text(func() string {
+				if !m.link.Get().Online {
+					return "Offline. Reconnect to send a halt request."
+				}
+				return "Stops every bee and lead run of this broker."
+			}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		if state != app.KillSwitchIdle {
+			ui.Show(func() bool { return !m.link.Get().Online }, func() {
+				ui.Text("Offline. Reconnect to send a halt request.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
+			})
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			switch state {
 			case app.KillSwitchIdle:
-				m.killButton(app.KillSwitchLabelIdle, m.armKillSwitch)
+				ui.Row().Style(s.Width(s.Fill)).Children(func() {
+					ui.Button(app.KillSwitchLabelIdle).Style(touchTarget(), s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk), s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28))).OnClick(m.armKillSwitch)
+				})
 			case app.KillSwitchArmed:
-				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").OnClick(m.cancelKillSwitch)
-				ui.Box().Style(s.Grow(1))
+				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(touchTarget(), s.Width(s.Fill)).OnClick(m.cancelKillSwitch)
 				m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
 			case app.KillSwitchEngaged:
-				ui.Button(KillSwitchResumeLabel).OnClick(m.releaseKillSwitch)
+				ui.Button(KillSwitchResumeLabel).Style(touchTarget(), s.Width(s.Fill)).OnClick(m.releaseKillSwitch)
 			}
 		})
 	})
@@ -146,7 +258,11 @@ func (m *Model) killSwitch(kill *app.KillSwitch) {
 // killButton draws the red kill switch button.
 func (m *Model) killButton(label string, onClick func()) {
 	ui.Button(label).Style(
-		s.Background(m.tok(app.TokenSignalRed)), s.TextColor(m.tok(app.TokenTextPrimary)),
+		touchTarget(), s.Width(s.Fill), s.Background(m.tok(app.TokenSignalRed)), s.TextColor(m.onFill(app.TokenSignalRed)),
+		s.Dynamic(func() s.Attr {
+			danger := m.pal.Get().Color(app.TokenSignalRed)
+			return s.Of(s.Hover(s.Background(danger)), s.Pressed(s.Background(danger), s.Opacity(.88)))
+		}),
 		s.FontWeight(s.Semibold),
 	).OnClick(onClick)
 }
@@ -203,7 +319,7 @@ func (m *Model) releaseKillSwitch() {
 	}
 }
 
-// scheduleKillExpiry repaints the switch once its confirmation window ended.
+// scheduleKillExpiry updates the countdown without extending the confirmation window.
 func (m *Model) scheduleKillExpiry() {
 	after := m.after
 	if after == nil {
@@ -225,7 +341,12 @@ func (m *Model) scheduleKillExpiry() {
 	if m.killExpiry != nil {
 		m.killExpiry()
 	}
-	m.killExpiry = after(wait+time.Millisecond, m.bump)
+	m.killExpiry = after(min(wait, time.Second)+time.Millisecond, func() {
+		m.bump()
+		if wait > time.Second {
+			m.scheduleKillExpiry()
+		}
+	})
 }
 
 // stopKillExpiry cancels a pending expiry repaint.

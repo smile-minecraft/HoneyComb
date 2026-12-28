@@ -22,24 +22,26 @@ const (
 	kanbanColumnMinWidth     = 212.0
 	kanbanColumnMaxWidth     = 340.0
 	kanbanGutter             = 8.0
-	kanbanHeaderHeight       = 40.0
+	kanbanHeaderHeight       = 44.0
 	kanbanHeaderText         = 20.0
 	kanbanHeaderDotRadius    = 4.0
-	kanbanHeaderToggleSize   = 18.0
-	kanbanLabelGap           = 6.0
+	kanbanHeaderToggleSize   = 20.0
+	kanbanLabelGap           = 8.0
 	kanbanCardGap            = 8.0
-	kanbanCardPadding        = 14.0
+	kanbanCardPadding        = 16.0
 	kanbanCardCorner         = 8.0
-	kanbanCardActionHeight   = 26.0
+	kanbanCardActionHeight   = 28.0
 	kanbanCardTitleLines     = 2
-	kanbanCardTitleHeight    = 18.0
-	kanbanCardChipHeight     = 18.0
+	kanbanCardTitleHeight    = 20.0
+	kanbanCardChipHeight     = 20.0
 	kanbanCardChipPadding    = 6.0
-	kanbanCardAvatar         = 18.0
+	kanbanCardAvatar         = 20.0
 	kanbanCardRowGap         = 8.0
 	kanbanCardTrackWidth     = 32.0
 	kanbanRowHeight          = 20.0
 	kanbanReviewLines        = 2
+	kanbanAcceptanceMaxLines = 3
+	kanbanAcceptanceIndent   = 10.0
 	kanbanChipCorner         = 4.0
 	kanbanScrollbarThickness = 6.0
 	kanbanScrollbarMinThumb  = 24.0
@@ -627,13 +629,50 @@ func kanbanCardHeight(card KanbanCard) float64 {
 	height := kanbanCardDetailTop(card) + kanbanCardPadding
 	if card.Expanded {
 		if len(card.Acceptance) > 0 {
-			height += kanbanCardRowGap + float64(len(card.Acceptance))*kanbanRowHeight
+			height += kanbanCardRowGap + kanbanAcceptanceRowsHeight(card)
 		}
 		if card.Review != nil {
 			height += kanbanReviewLines * kanbanRowHeight
 		}
 	}
 	return height + float64(len(card.Actions))*(kanbanCardRowGap+kanbanCardActionHeight)
+}
+
+// kanbanAcceptanceRowsHeight returns the stacked height of the acceptance rows
+// of a card. An expanded card wraps a criterion instead of clipping it, so a
+// row is as tall as the lines it wraps to and the cards under it never overlap.
+func kanbanAcceptanceRowsHeight(card KanbanCard) float64 {
+	_, contentWidth := kanbanCardContent(card.Rect)
+	height := 0.0
+	for _, row := range card.Acceptance {
+		height += float64(max(1, len(kanbanAcceptanceLines(row, contentWidth)))) * kanbanRowHeight
+	}
+	return height
+}
+
+// kanbanAcceptanceStateWidth returns the room the state label of an acceptance
+// row reserves at its right edge.
+func kanbanAcceptanceStateWidth(label string, contentWidth float64) float64 {
+	return math.Max(0, math.Min(textWidth(label, FontSizeMeta)+2, contentWidth*0.4))
+}
+
+// kanbanAcceptanceCriterionWidth returns the width left for the criterion of an
+// acceptance row once its state label and its marker are placed.
+func kanbanAcceptanceCriterionWidth(stateWidth, contentWidth float64) float64 {
+	return math.Max(0, contentWidth-kanbanAcceptanceIndent-stateWidth-kanbanLabelGap)
+}
+
+// kanbanAcceptanceLines returns the criterion lines of one acceptance row of an
+// expanded card. Wrapping gives a criterion more room to read than the single
+// clipped line it used to get, and stays bounded so one long criterion cannot
+// push the rest of the column out of reach.
+func kanbanAcceptanceLines(row AcceptanceRow, contentWidth float64) []string {
+	stateWidth := kanbanAcceptanceStateWidth(acceptanceLabel(row), contentWidth)
+	width := kanbanAcceptanceCriterionWidth(stateWidth, contentWidth)
+	if width <= 0 {
+		return nil
+	}
+	return wrapTextWidth(row.Criterion, width, FontSizeMeta, kanbanAcceptanceMaxLines)
 }
 
 // kanbanCardTitle returns the lines of the title of a card.
@@ -785,7 +824,7 @@ func kanbanColumnHeaderCommands(column KanbanColumn) []DrawCommand {
 	countWidth := math.Max(kanbanCardChipHeight, textWidth(countLabel, FontSizeMeta)+2*kanbanCardChipPadding)
 	titleX := left + 2*kanbanHeaderDotRadius + kanbanLabelGap
 	title := truncateTextWidth(column.Title, toggle.X-2*kanbanLabelGap-countWidth-titleX, FontSizeBody)
-	titleWidth := textWidth(title, FontSizeBody)
+	titleWidth := min(textWidth(title, FontSizeBody)+4, toggle.X-2*kanbanLabelGap-countWidth-titleX)
 	count := Rect{
 		X:      titleX + titleWidth + kanbanLabelGap,
 		Y:      header.Y + (header.Height-kanbanCardChipHeight)/2,
@@ -1080,17 +1119,32 @@ func clipKanbanCommands(commands []DrawCommand, clip Rect) []DrawCommand {
 	return out
 }
 
-// cardTypeLabel names the kind of work, with its priority when it is not the
-// usual one. The status is the column the card stands in.
+// cardTypeLabel names the kind of work. The status is the column the card
+// stands in and the priority is a chip of its own.
 func cardTypeLabel(item protocol.WorkItem) string {
-	kind := sentenceCase(string(item.WorkType))
-	if item.Priority == "" || item.Priority == protocol.PriorityNormal {
-		return kind
+	return sentenceCase(string(item.WorkType))
+}
+
+// cardPriorityLabel names the priority of a card when it is not the usual one,
+// so a high priority card reads as its own signal instead of a suffix on the
+// kind of work.
+func cardPriorityLabel(priority protocol.Priority) string {
+	if priority == "" || priority == protocol.PriorityNormal {
+		return ""
 	}
-	if kind == "" {
-		return sentenceCase(string(item.Priority) + " priority")
+	return sentenceCase(string(priority)) + " priority"
+}
+
+// priorityToken returns the token of one priority chip.
+func priorityToken(priority protocol.Priority) Token {
+	switch priority {
+	case protocol.PriorityUrgent:
+		return TokenDanger
+	case protocol.PriorityHigh:
+		return TokenBotAccent
+	default:
+		return TokenTextMuted
 	}
-	return kind + ", " + string(item.Priority)
 }
 
 // cardRiskLabel names the risk of a card.
@@ -1188,14 +1242,28 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	footer := Rect{X: contentX, Y: detailTop - kanbanCardAvatar, Width: contentWidth, Height: kanbanCardAvatar}
 
 	chips := Rect{X: contentX, Y: footer.Y - kanbanCardRowGap - kanbanCardChipHeight, Width: contentWidth, Height: kanbanCardChipHeight}
-	risk := kanbanChip("kanban.card.risk", cardRiskLabel(card.Item.Risk), chips, riskToken(card.Item.Risk), TokenTextPrimary)
-	if len(risk) > 0 {
-		taken := risk[0].Rect.Width + kanbanLabelGap
+	// Risk, priority and the kind of work are three chips of their own: a risky
+	// card and a high priority card are different signals and never share a
+	// label, so a reader can tell one from the other at a glance.
+	for _, chip := range []struct {
+		tag   string
+		label string
+		tint  Token
+		ink   Token
+	}{
+		{"kanban.card.risk", cardRiskLabel(card.Item.Risk), riskToken(card.Item.Risk), TokenTextPrimary},
+		{"kanban.card.priority", cardPriorityLabel(card.Item.Priority), priorityToken(card.Item.Priority), TokenTextPrimary},
+		{"kanban.card.type", cardTypeLabel(card.Item), TokenTextMuted, TokenTextSecondary},
+	} {
+		placed := kanbanChip(chip.tag, chip.label, chips, chip.tint, chip.ink)
+		if len(placed) == 0 {
+			continue
+		}
+		taken := placed[0].Rect.Width + kanbanLabelGap
 		chips.X += taken
 		chips.Width -= taken
+		commands = append(commands, placed...)
 	}
-	commands = append(commands, risk...)
-	commands = append(commands, kanbanChip("kanban.card.type", cardTypeLabel(card.Item), chips, TokenTextMuted, TokenTextSecondary)...)
 
 	commands = append(commands, kanbanCardProgress(card, &footer)...)
 	commands = append(commands, kanbanCardOwner(card, footer)...)
@@ -1215,7 +1283,7 @@ func kanbanChip(tag, label string, slot Rect, tint, ink Token) []DrawCommand {
 	}
 	slot.Width = textWidth(text, FontSizeMeta) + 2*kanbanCardChipPadding
 	return []DrawCommand{
-		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.24, TokenNone, 0, LayerContent),
+		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.16, TokenNone, 0, LayerContent),
 		textCmd(tag+".label", text, slot, ink, FontSizeMeta, AlignCenter, LayerContent),
 	}
 }
@@ -1237,7 +1305,7 @@ func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 	}
 	commands := []DrawCommand{
 		textCmd("kanban.card.progress", label, Rect{X: line.Right() - width, Y: line.Y, Width: width, Height: line.Height},
-			TokenTextMuted, FontSizeMeta, AlignRight, LayerContent),
+			TokenTextSecondary, FontSizeMeta, AlignRight, LayerContent),
 		roundRectCmd("kanban.card.progress.track", track, 2, TokenTrackBg, 1, TokenNone, 0, LayerContent),
 	}
 	if met > 0 {
@@ -1287,8 +1355,8 @@ func kanbanCardDetailCommands(card KanbanCard, contentX, contentWidth, y float64
 	}
 	for _, row := range card.Acceptance {
 		stateLabel := acceptanceLabel(row)
-		stateWidth := math.Max(0, math.Min(textWidth(stateLabel, FontSizeMeta)+2, contentWidth*0.4))
-		criterionWidth := math.Max(0, contentWidth-10-stateWidth-kanbanLabelGap)
+		stateWidth := kanbanAcceptanceStateWidth(stateLabel, contentWidth)
+		criterionWidth := kanbanAcceptanceCriterionWidth(stateWidth, contentWidth)
 		if stateWidth > 0 {
 			commands = append(commands, textCmd(
 				"kanban.card.acceptance.state",
@@ -1300,30 +1368,38 @@ func kanbanCardDetailCommands(card KanbanCard, contentX, contentWidth, y float64
 				LayerContent,
 			))
 		}
-		if criterionWidth > 0 {
-			commands = append(commands,
-				roundRectCmd(
-					"kanban.card.acceptance.dot",
-					Rect{X: contentX, Y: y + 7, Width: 6, Height: 6},
-					3,
-					acceptanceToken(row),
-					1,
-					TokenNone,
-					0,
-					LayerContent,
-				),
-				textCmd(
-					"kanban.card.acceptance",
-					truncateTextWidth(row.Criterion, criterionWidth, FontSizeMeta),
-					Rect{X: contentX + 10, Y: y, Width: criterionWidth, Height: kanbanRowHeight},
+		lines := kanbanAcceptanceLines(row, contentWidth)
+		if criterionWidth > 0 && len(lines) > 0 {
+			commands = append(commands, roundRectCmd(
+				"kanban.card.acceptance.dot",
+				Rect{X: contentX, Y: y + 7, Width: 6, Height: 6},
+				3,
+				acceptanceToken(row),
+				1,
+				TokenNone,
+				0,
+				LayerContent,
+			))
+			for i, line := range lines {
+				// The first line carries the criterion and keeps the row tag;
+				// the wrapped lines that follow say the criterion is longer than
+				// the slot it reads in.
+				tag := "kanban.card.acceptance"
+				if i > 0 {
+					tag = "kanban.card.acceptance.line"
+				}
+				commands = append(commands, textCmd(
+					tag,
+					line,
+					Rect{X: contentX + kanbanAcceptanceIndent, Y: y + float64(i)*kanbanRowHeight, Width: criterionWidth, Height: kanbanRowHeight},
 					TokenTextSecondary,
 					FontSizeMeta,
 					AlignLeft,
 					LayerContent,
-				),
-			)
+				))
+			}
 		}
-		y += kanbanRowHeight
+		y += float64(max(1, len(lines))) * kanbanRowHeight
 	}
 	if card.Review != nil {
 		reviewer := strings.TrimSpace(card.Review.Reviewer)

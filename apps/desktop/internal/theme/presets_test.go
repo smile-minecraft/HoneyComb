@@ -15,15 +15,15 @@ func TestMidnightPlumDarkBaselineTokens(t *testing.T) {
 		{"bgSidebar", func(p *Palette) string { return p.BgSidebar }, "#15121E"},
 		{"bgCanvas", func(p *Palette) string { return p.BgCanvas }, "#1A1726"},
 		{"bgDeck", func(p *Palette) string { return p.BgDeck }, "#15121E"},
-		{"bgSurface", func(p *Palette) string { return p.BgSurface }, "#211C30"},
-		{"bgElevated", func(p *Palette) string { return p.BgElevated }, "#2B243E"},
+		{"bgSurface", func(p *Palette) string { return p.BgSurface }, "#241F34"},
+		{"bgElevated", func(p *Palette) string { return p.BgElevated }, "#302941"},
 		{"bgHover", func(p *Palette) string { return p.BgHover }, "rgba(210,200,240,0.06)"},
 		{"bgActive", func(p *Palette) string { return p.BgActive }, "rgba(210,200,240,0.11)"},
-		{"borderHairline", func(p *Palette) string { return p.BorderHairline }, "rgba(218,208,248,0.07)"},
-		{"borderDefault", func(p *Palette) string { return p.BorderDefault }, "rgba(218,208,248,0.14)"},
+		{"borderHairline", func(p *Palette) string { return p.BorderHairline }, "rgba(218,208,248,0.09)"},
+		{"borderDefault", func(p *Palette) string { return p.BorderDefault }, "rgba(218,208,248,0.17)"},
 		{"textPrimary", func(p *Palette) string { return p.TextPrimary }, "#ECE9F5"},
-		{"textSecondary", func(p *Palette) string { return p.TextSecondary }, "#A39CBC"},
-		{"textMuted", func(p *Palette) string { return p.TextMuted }, "#766F90"},
+		{"textSecondary", func(p *Palette) string { return p.TextSecondary }, "#B3ACC9"},
+		{"textMuted", func(p *Palette) string { return p.TextMuted }, "#9992B2"},
 		{"accentHoney", func(p *Palette) string { return p.AccentHoney }, "#E5A93B"},
 		{"accentBot", func(p *Palette) string { return p.AccentBot }, "#5865F2"},
 		{"signalRed", func(p *Palette) string { return p.SignalRed }, "#E5484D"},
@@ -155,7 +155,7 @@ func TestBuiltinPaletteReturnsFreshCopies(t *testing.T) {
 	if second.BgCanvas != "#1A1726" {
 		t.Errorf("palette state leaked between calls: %q", second.BgCanvas)
 	}
-	if second.TokenColors[0].Settings.Foreground != "#766F90" {
+	if second.TokenColors[0].Settings.Foreground != "#9992B2" {
 		t.Errorf("token rule state leaked between calls: %q", second.TokenColors[0].Settings.Foreground)
 	}
 }
@@ -204,5 +204,17 @@ func TestPaletteSetToken(t *testing.T) {
 	}
 	if err := palette.SetToken("bgRail", "purple-ish"); err == nil {
 		t.Error("SetToken should reject invalid colours")
+	}
+}
+
+func TestSharedWorkbenchTextContrast(t *testing.T) {
+	for _, p := range []*Palette{MidnightPlumDark(), DaylightHoneycomb()} {
+		for _, bg := range []string{p.BgRail, p.BgSidebar, p.BgCanvas, p.BgDeck, p.BgSurface, p.BgElevated} {
+			for _, fg := range []string{p.TextPrimary, p.TextSecondary, p.TextMuted} {
+				if ratio := contrastAgainst(t, fg, bg); ratio < 4.5 {
+					t.Errorf("text %s over %s has contrast %.2f, want at least 4.5", fg, bg, ratio)
+				}
+			}
+		}
 	}
 }

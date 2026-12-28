@@ -48,6 +48,16 @@ type BeeCard struct {
 	BranchName string
 	// PRURL is the pull request the bee opened, when reported.
 	PRURL string
+	// ContextPercent is the context window usage of the bee, when reported.
+	ContextPercent float64
+	// Steps is the number of steps the bee has taken, when reported.
+	Steps int
+	// MaxSteps is the step budget of the bee, when reported.
+	MaxSteps int
+	// Action is the activity the bee is performing, when reported.
+	Action string
+	// IsLead reports whether the bee leads the run.
+	IsLead bool
 	// Accent is the marker accent token of the bee variant.
 	Accent Token
 	// StatusToken is the status dot token of the bee status.
@@ -174,13 +184,13 @@ func hexCorners(center Point, size float64) []Point {
 func hexBorderToken(state protocol.HexTileState) Token {
 	switch state {
 	case protocol.HexTileInProgress:
-		return TokenAccentHoney
+		return TokenAccentBot
 	case protocol.HexTileReview:
 		return TokenStatusReview
 	case protocol.HexTileBlocked:
 		return TokenSignalRed
 	case protocol.HexTileDone:
-		return TokenStatusSuccess
+		return TokenAccentHoney
 	default:
 		return TokenBorderDefault
 	}
@@ -193,19 +203,24 @@ func beeCard(bee *protocol.WorkBeeInstance) *BeeCard {
 	}
 	elapsed := time.Duration(bee.ElapsedMs) * time.Millisecond
 	return &BeeCard{
-		RunID:       bee.RunID,
-		Name:        bee.Name,
-		Role:        bee.Role,
-		Variant:     bee.Variant,
-		Model:       bee.Model,
-		CurrentStep: bee.CurrentStep,
-		Status:      bee.Status,
-		Elapsed:     elapsed,
-		ElapsedText: FormatElapsed(elapsed),
-		BranchName:  bee.BranchName,
-		PRURL:       bee.PRURL,
-		Accent:      beeAccent(bee.Variant),
-		StatusToken: beeStatusToken(bee.Status),
+		RunID:          bee.RunID,
+		Name:           bee.Name,
+		Role:           bee.Role,
+		Variant:        bee.Variant,
+		Model:          bee.Model,
+		CurrentStep:    bee.CurrentStep,
+		Status:         bee.Status,
+		Elapsed:        elapsed,
+		ElapsedText:    FormatElapsed(elapsed),
+		BranchName:     bee.BranchName,
+		PRURL:          bee.PRURL,
+		ContextPercent: bee.ContextPercent,
+		Steps:          int(bee.Steps),
+		MaxSteps:       int(bee.MaxSteps),
+		Action:         bee.Action,
+		IsLead:         bee.IsLead,
+		Accent:         beeAccent(bee.Variant),
+		StatusToken:    beeStatusToken(bee.Status),
 	}
 }
 

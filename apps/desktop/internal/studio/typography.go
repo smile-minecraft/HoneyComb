@@ -135,7 +135,7 @@ func (m *Model) codeText(px float32, extra ...s.Attr) s.Attr {
 
 // sectionLabel styles a small uppercase section heading.
 func (m *Model) sectionLabel() s.Attr {
-	return m.uiText(11, s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true))
+	return m.uiText(11, s.FontWeight(s.Semibold), s.LetterSpacing(0.3), s.SingleLine(true))
 }
 
 // bodyText styles primary interface copy.
@@ -201,10 +201,6 @@ func (m *Model) titleText() s.Attr {
 
 // editorFont is the font the code editor and the diff view draw with.
 func (m *Model) editorFont() editor.Font {
-	a := m.appearance()
-	size := float32(a.CodeFontSize)
-	if size <= 0 {
-		size = app.DefaultCodeFontSize
-	}
+	size := m.codeFontSize(app.DefaultCodeFontSize)
 	return editor.Font{Family: m.codeFontFamily(), Size: size}
 }

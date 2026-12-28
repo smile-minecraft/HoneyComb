@@ -105,10 +105,10 @@ func TestHiveLayoutCarriesTileAndBeeRenderState(t *testing.T) {
 	layout := state.Layout()
 	wantBorder := map[string]Token{
 		"task-root":    TokenBorderDefault,
-		"task-api":     TokenAccentHoney,
+		"task-api":     TokenAccentBot,
 		"task-ui":      TokenStatusReview,
 		"task-docs":    TokenSignalRed,
-		"task-release": TokenStatusSuccess,
+		"task-release": TokenAccentHoney,
 	}
 	for _, tile := range layout.Tiles {
 		if tile.Fill != TokenBgElevated {

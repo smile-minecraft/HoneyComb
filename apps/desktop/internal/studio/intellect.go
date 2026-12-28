@@ -327,31 +327,43 @@ func (m *Model) intellectSuggestionStripView() {
 // line, no action, no interruption, and nothing about it moves or covers the
 // view the user picked.
 func (m *Model) intellectStageHintView() {
-	hint := func() (protocol.IntellectDirective, bool) {
-		shell := m.read()
-		switch shell.Stage().View() {
-		case stage.ViewKanban:
-			return shell.Intellect().Hint(protocol.IntellectAreaKanban)
-		case stage.ViewHexMap:
-			return shell.Intellect().Hint(protocol.IntellectAreaHexMap)
-		}
-		return protocol.IntellectDirective{}, false
-	}
 	ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 		ui.Show(func() bool {
-			_, ok := hint()
-			return ok
+			return m.stageHintText() != ""
 		}, func() {
 			ui.Row().Label("Stage hint").Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
-				ui.Text(func() string {
-					d, _ := hint()
-					return d.Reason
-				}).Style(
+				ui.Text(m.stageHintText).Style(
 					m.metaText(), s.MinWidth(0), s.Shrink(1), s.TextColor(m.tok("textMuted")),
 				).TooltipTruncated()
 			})
 		})
 	})
+}
+
+// stageHintText is the one line the stage header has room for: the Intellect
+// hint of the view the stage shows, and, while the hex map projects a data
+// lens, the summary of what that lens really knows. A finding always wins over
+// the summary, so the hint never hides what the rule saw.
+func (m *Model) stageHintText() string {
+	if d, ok := m.stageIntellectHint(); ok {
+		return d.Reason
+	}
+	if m.read().Stage().View() == stage.ViewHexMap {
+		return m.hexLensHint()
+	}
+	return ""
+}
+
+// stageIntellectHint is the ambient tier 0 hint of the view the stage shows.
+func (m *Model) stageIntellectHint() (protocol.IntellectDirective, bool) {
+	shell := m.read()
+	switch shell.Stage().View() {
+	case stage.ViewKanban:
+		return shell.Intellect().Hint(protocol.IntellectAreaKanban)
+	case stage.ViewHexMap:
+		return shell.Intellect().Hint(protocol.IntellectAreaHexMap)
+	}
+	return protocol.IntellectDirective{}, false
 }
 
 // intellectUsageHintView draws the ambient hint of the usage panel above the
@@ -497,16 +509,97 @@ func lensDataEqual(a, b stage.LensData) bool {
 		maps.EqualFunc(a.DependsOn, b.DependsOn, slices.Equal) && maps.Equal(a.Tokens, b.Tokens)
 }
 
+// hexLensHint reports coverage as well as the measured value. Missing usage
+// must never count as zero, and a blocked tile alone proves no dependency.
+func (m *Model) hexLensHint() string {
+	hm := m.read().Stage().HexMap()
+	if hm.Lens() == stage.LensStatus {
+		return ""
+	}
+	return m.lensSummary(hm.Lens(), hm.Snapshot().Tiles, hm.LensData())
+}
+
+func (m *Model) lensSummary(lens stage.Lens, tiles []protocol.HexTile, data stage.LensData) string {
+	if len(tiles) == 0 {
+		return m.t("No tasks")
+	}
+	var known, high, blocked int
+	var tokens int64
+	for _, tile := range tiles {
+		switch lens {
+		case stage.LensRisk:
+			if risk := data.Risk[tile.WorkID]; risk.IsValid() {
+				known++
+				if risk == protocol.RiskHigh {
+					high++
+				}
+			}
+		case stage.LensTokenCost:
+			if value, ok := data.Tokens[tile.WorkID]; ok {
+				known++
+				tokens += value
+			}
+		case stage.LensCriticalPath:
+			if tile.State == protocol.HexTileBlocked {
+				blocked++
+			}
+			if _, ok := data.DependsOn[tile.WorkID]; ok {
+				known++
+			}
+		}
+	}
+	switch lens {
+	case stage.LensRisk:
+		if known == 0 {
+			return m.t("No risk ratings")
+		}
+		return m.tf("%d high risk · %d/%d rated", high, known, len(tiles))
+	case stage.LensTokenCost:
+		if known == 0 {
+			return m.t("No per-task usage")
+		}
+		return m.tf("%d tokens · %d/%d tasks", tokens, known, len(tiles))
+	case stage.LensCriticalPath:
+		if known == 0 {
+			return m.tf("%d blocked · no dependency data", blocked)
+		}
+		return m.tf("%d blocked · %d/%d mapped", blocked, known, len(tiles))
+	}
+	return ""
+}
+
 // hexLensTabs draws the four projection lenses of the hex map beside the title
-// of the stage. The user switches them and only the user: an Intellect finding
-// never changes the lens nor the view the user picked.
+// of the stage as a segmented control. The user switches them and only the
+// user: an Intellect finding never changes the lens nor the view the user picked.
 func (m *Model) hexLensTabs() {
 	hexMap := m.read().Stage().HexMap()
-	tabRow().Label("Hex map lens").Style(s.Gap(14), s.NoShrink(true), s.Margin(0, 0, 0, 8)).Children(func() {
+	tabRow().Label("Hex map lens").Style(
+		s.Height(28), s.Padding(2), s.Gap(2), s.Align(s.Center), s.Radius(6),
+		// Let the segmented control shrink when the stage narrows below its
+		// natural width so the trailing header controls stay inside the bar.
+		s.Shrink(1), s.MinWidth(0),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Text.Alpha(0.045)
+			}
+			return pal.Text.Alpha(0.05)
+		}),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
 		for _, lens := range stage.LensValues() {
-			m.tab(lens.Label(), func() bool { return hexMap.Lens() == lens }, func() {
-				m.act(func() error { return hexMap.SetLens(lens) })
-			}).Label("Hex map lens " + lens.Label()).Style(s.Height(stage.HeaderHeight))
+			l := lens
+			active := func() bool { return hexMap.Lens() == l }
+			m.segmentTab(l.Label(), active, func() {
+				m.act(func() error { return hexMap.SetLens(l) })
+			}).Label("Hex map lens " + l.Label()).Tooltip(func() string {
+				if active() {
+					if hint := m.hexLensHint(); hint != "" {
+						return hint
+					}
+				}
+				return m.t(l.Label())
+			})
 		}
 	})
 }

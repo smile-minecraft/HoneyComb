@@ -180,8 +180,8 @@ func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 			t.Errorf("the inspector is missing the %q checklist line of a %s item", check.Label, card.Item.WorkType)
 		}
 	}
-	if !tt.HasText("No GenUI block for this work item") {
-		t.Error("the inspector does not show its GenUI block section")
+	if tt.HasText("No GenUI block for this work item") || !tt.HasText("Checklist") {
+		t.Error("the inspector should show its checklist without an empty GenUI section")
 	}
 	if _, single := tt.Find("Work inspector"); !single {
 		t.Error("the inspector disappeared on the frame it was opened")

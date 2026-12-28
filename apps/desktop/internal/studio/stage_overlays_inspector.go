@@ -16,6 +16,20 @@ import (
 // drawer still fits the stage when the stage is narrower.
 const inspectorWidth = 340
 
+// The Inspector reads on one type scale and one spacing grid: a panel title,
+// body sized checklist demands, 8px between the blocks of the drawer and 4px
+// between the rows of one block, and a fixed box for the check state so every
+// demand starts on the same column.
+const (
+	inspectorPadding   = 16
+	inspectorGap       = 8
+	inspectorCheckGap  = 4
+	inspectorTitlePx   = 15
+	inspectorBodyPx    = 12
+	inspectorMarkSize  = 16
+	inspectorCheckRowH = 24
+)
+
 // stageInspectPill draws the board's Inspect control beside the stage pills.
 // The board itself keeps its canvas expand and its scroll; the pill appears
 // once a card is expanded and opens the single native Inspector for that card.
@@ -121,36 +135,103 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 	ui.Column().Label("Work inspector").Style(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
-		s.Padding(12), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
+		s.Padding(inspectorPadding), s.Gap(inspectorGap), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-		s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.35)}),
+		m.panelShadow(),
 	).Children(func() {
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.Text(item.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.NoWrap(true), s.TextColor(m.tok("textPrimary"))))
-			m.textButton("Close", func() bool { return false }, m.clearInspector).Label("Close inspector")
+		// The title leads the drawer at the panel title size and wraps onto a
+		// second line, so a long demand stays whole beside the close control
+		// instead of being cut off at the width of the drawer.
+		ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorGap), s.Align(s.Start)).Children(func() {
+			ui.Text(item.Title).Style(
+				m.uiText(inspectorTitlePx, s.FontWeight(s.Semibold)),
+				s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.MaxLines(2),
+				s.TextColor(m.tok("textPrimary")),
+			).TooltipTruncated()
+			m.textButton(m.t("Close"), func() bool { return false }, m.clearInspector).Label("Close inspector")
 		})
-		ui.Text(inspectorMetaLine(item)).Style(m.metaText(), s.NoWrap(true), s.TextColor(m.tok("textMuted")))
+		m.inspectorStatusRow(item)
 		ui.ScrollView().Label("Inspector body").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Text("Checklist").Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("textSecondary")))
-			for _, check := range workTypeChecklist(item) {
-				m.inspectorCheckRow(check)
-			}
-			ui.Text("GenUI").Style(m.metaText(), s.FontWeight(s.Semibold), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textSecondary")))
-			m.workBeeGenuiBlock(item.ID, protocol.UISurfaceKanbanInspector, "No GenUI block for this work item")
+			ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorGap)).Children(func() {
+				ui.Text(m.t("Checklist")).Style(m.sectionLabel(), s.TextColor(m.tok("textMuted")))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(inspectorCheckGap)).Children(func() {
+					for _, check := range workTypeChecklist(item) {
+						m.inspectorCheckRow(check)
+					}
+				})
+				m.workBeeGenuiBlock(item.ID, protocol.UISurfaceKanbanInspector, "")
+			})
 		})
 	})
 }
 
-// inspectorMetaLine names the work type, the lifecycle status and the risk of
-// the inspected item on one line, skipping a field the item leaves empty.
-func inspectorMetaLine(item protocol.WorkItem) string {
-	parts := make([]string, 0, 3)
-	for _, part := range []string{string(item.WorkType), string(item.Status), string(item.Risk)} {
-		if part = strings.ToUpper(strings.TrimSpace(part)); part != "" {
-			parts = append(parts, part)
-		}
+// inspectorStatusRow draws what the inspected card is, where it stands and how
+// risky it is, as one chip per field the item records. A field the item leaves
+// empty paints no chip at all: the drawer never spells out a placeholder for
+// data the record does not hold.
+func (m *Model) inspectorStatusRow(item protocol.WorkItem) {
+	type chip struct{ label, token string }
+	chips := make([]chip, 0, 3)
+	if word := inspectorWordLabel(string(item.WorkType)); word != "" {
+		chips = append(chips, chip{m.t(word), "textMuted"})
 	}
-	return strings.Join(parts, "  ")
+	if word := inspectorWordLabel(string(item.Status)); word != "" {
+		if item.Status == protocol.WorkStatusReview {
+			word = "In review"
+		}
+		chips = append(chips, chip{m.t(word), inspectorStatusToken(item.Status)})
+	}
+	if word := inspectorWordLabel(string(item.Risk)); word != "" {
+		chips = append(chips, chip{m.t(word + " risk"), inspectorRiskToken(item.Risk)})
+	}
+	if len(chips) == 0 {
+		return
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorGap), s.Wrap(true)).Children(func() {
+		for _, entry := range chips {
+			m.conversationChip(entry.label, entry.token)
+		}
+	})
+}
+
+// inspectorWordLabel turns a wire value such as in_progress into the words the
+// drawer shows for it, and is empty for a field the item leaves blank.
+func inspectorWordLabel(value string) string {
+	words := strings.ReplaceAll(strings.TrimSpace(value), "_", " ")
+	if words == "" {
+		return ""
+	}
+	return strings.ToUpper(words[:1]) + words[1:]
+}
+
+// inspectorStatusToken is the palette token the chip of one lifecycle status is
+// tinted with, matching the accent the board gives the same column.
+func inspectorStatusToken(status protocol.WorkStatus) string {
+	switch status {
+	case protocol.WorkStatusDone:
+		return "statusSuccess"
+	case protocol.WorkStatusReview:
+		return "statusReview"
+	case protocol.WorkStatusBlocked:
+		return "signalRed"
+	case protocol.WorkStatusInProgress:
+		return "accentBot"
+	default:
+		return "textMuted"
+	}
+}
+
+// inspectorRiskToken is the palette token the chip of one risk level is tinted
+// with: the higher the risk, the louder the tint.
+func inspectorRiskToken(risk protocol.RiskLevel) string {
+	switch risk {
+	case protocol.RiskHigh:
+		return "signalRed"
+	case protocol.RiskMedium:
+		return "accentBot"
+	default:
+		return "textMuted"
+	}
 }
 
 // inspectorCheck is one line of the Inspector checklist: what a work type asks
@@ -232,16 +313,41 @@ func verifyInBudget(item protocol.WorkItem) bool {
 }
 
 // inspectorCheckRow draws one checklist line: the box that says whether the
-// record proves it, and the demand itself.
+// record proves it, and the demand itself. The demand is body sized and keeps a
+// row of its own, so a long criterion wraps under itself and every line of the
+// list is told apart from the next one.
 func (m *Model) inspectorCheckRow(check inspectorCheck) {
-	mark := "[ ]"
-	token := "textMuted"
+	token := "textSecondary"
 	if check.Met {
-		mark = "[x]"
-		token = "statusSuccess"
+		token = "textPrimary"
 	}
-	ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
-		ui.Text(mark).Style(m.monoText(), s.FontSize(10), s.NoShrink(true), s.TextColor(m.tok(token)))
-		ui.Text(check.Label).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+	ui.Row().Style(s.Width(s.Fill), s.Gap(inspectorGap), s.MinHeight(inspectorCheckRowH), s.Align(s.Start)).Children(func() {
+		m.inspectorCheckMark(check.Met)
+		ui.Text(m.t(check.Label)).Style(
+			m.uiText(inspectorBodyPx, s.FontWeight(s.Regular)),
+			s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.MaxLines(3),
+			s.TextColor(m.tok(token)),
+		).TooltipTruncated()
+	})
+}
+
+// inspectorCheckMark draws the state of one checklist line as a box: ticked
+// when the record proves the demand, empty when it does not. The state is drawn
+// rather than spelled with brackets, and it is read aloud in words, so the state
+// is never carried by the glyph alone.
+func (m *Model) inspectorCheckMark(met bool) {
+	label, token := "Not met", "borderDefault"
+	if met {
+		label, token = "Met", "statusSuccess"
+	}
+	mark := ui.Row().Role(ui.RoleStatus).Label(m.t(label)).Style(
+		s.Width(inspectorMarkSize), s.Height(inspectorMarkSize), s.NoShrink(true), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(m.tok(token)))
+	if met {
+		mark.Style(s.Background(m.chipFill("statusSuccess")))
+	}
+	mark.Children(func() {
+		if met {
+			m.iconView("check", 11, "statusSuccess")
+		}
 	})
 }

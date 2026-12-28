@@ -53,20 +53,20 @@ func genuiMetricsFor(density genuiDensity) genuiMetrics {
 	switch density {
 	case genuiDensityInline:
 		return genuiMetrics{
-			gap: 10, blockGap: 8, padding: 8, radius: cornerControl,
-			titleSize: 12, bodySize: 12, metaSize: 10, buttonHeight: 26,
-			diffMin: 72, diffMax: 180, codeMin: 48, codeMax: 160,
+			gap: 8, blockGap: 8, padding: 8, radius: cornerControl,
+			titleSize: 14, bodySize: 13, metaSize: 11, buttonHeight: 32,
+			diffMin: 96, diffMax: 224, codeMin: 48, codeMax: 160,
 		}
 	case genuiDensityCompact:
 		return genuiMetrics{
-			gap: 10, blockGap: 8, padding: 10, radius: cornerControl,
-			titleSize: 13, bodySize: 12, metaSize: 11, buttonHeight: 28,
+			gap: 12, blockGap: 8, padding: 12, radius: cornerControl,
+			titleSize: 14, bodySize: 13, metaSize: 11, buttonHeight: 32,
 			diffMin: 96, diffMax: 240, codeMin: 60, codeMax: 200,
 		}
 	default:
 		return genuiMetrics{
-			gap: 10, blockGap: 10, padding: 10, radius: cornerControl,
-			titleSize: 13, bodySize: 13, metaSize: 11, buttonHeight: 30,
+			gap: 16, blockGap: 12, padding: 16, radius: cornerControl,
+			titleSize: 15, bodySize: 13, metaSize: 11, buttonHeight: 32,
 			diffMin: 120, diffMax: 320, codeMin: 60, codeMax: 240,
 		}
 	}
@@ -369,7 +369,7 @@ func (g *genuiRender) codeViewNode(node *pluginui.Node) {
 	buf := codeBuffer(strings.Join(node.Props.Lines, "\n"), node.Props.Language)
 	pal := m.pal.Peek()
 	theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
-	theme.Background = pal.Elevated
+	theme.Background = pal.Canvas
 	h := float32(len(node.Props.Lines)*18 + 16)
 	if h < g.metrics.codeMin {
 		h = g.metrics.codeMin
@@ -381,7 +381,7 @@ func (g *genuiRender) codeViewNode(node *pluginui.Node) {
 		s.Width(s.Fill), s.Height(h), s.Radius(g.metrics.radius), s.Overflow(s.Clip),
 		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		editor.View(&editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: node.ID, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
+		editor.View(&editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, Theme: theme, Label: node.ID, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	})
 }
 
@@ -392,7 +392,7 @@ func (g *genuiRender) badgeElement(label string, token string) {
 		token = pluginui.TokenTextMuted
 	}
 	ui.Row().Style(
-		s.NoShrink(true), s.Padding(2, 6), s.Radius(4),
+		s.MaxWidth(s.Percent(100)), s.Padding(4, 8), s.Radius(4),
 		s.Background(g.m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(g.m.metaText(), s.FontWeight(s.Semibold), s.TextColor(g.m.tok("textPrimary")))
@@ -410,7 +410,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 	border := "borderDefault"
 	switch node.Props.Variant {
 	case "primary":
-		fg = "accentHoney"
+		bg = "accentHoney"
 		border = "accentHoney"
 	case "danger":
 		fg = "signalRed"
@@ -420,7 +420,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 		border = "borderHairline"
 	}
 	btn := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(node.Text).Style(
-		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
+		s.MinHeight(g.metrics.buttonHeight), s.MaxWidth(s.Percent(100)), s.Padding(4, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(m.tok(bg)), s.BorderWidth(1), s.BorderColor(m.tok(border)),
 		s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
@@ -436,7 +436,7 @@ func (g *genuiRender) buttonNode(node *pluginui.Node) {
 		m.hoverFill(btn, g.metrics.radius)
 	}
 	btn.Children(func() {
-		ui.Text(node.Text).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(fg))))
+		ui.Text(node.Text).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.buttonInk(bg, fg))))
 	})
 }
 
@@ -672,13 +672,13 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 	after.SetLanguage(language)
 	pal := m.pal.Peek()
 	theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
-	theme.Background = pal.Elevated
+	theme.Background = pal.Canvas
 	font := m.editorFont()
 	state := &editor.DiffState{
 		Old: before, New: after, Theme: theme,
-		Font: font, KeepScrollbars: true,
+		Font: font, Wrap: true,
 	}
-	if props.Layout == protocol.UIDiffLayoutUnified {
+	if props.Layout != protocol.UIDiffLayoutSplit {
 		state.Layout = editor.DiffUnified
 	} else {
 		state.Layout = editor.DiffSplit
@@ -687,7 +687,7 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 	if font.Size > 0 {
 		lineHeight = font.Size * 1.45
 	}
-	lines := len(strings.Split(props.OldText, "\n")) + len(strings.Split(props.NewText, "\n"))
+	lines := strings.Count(props.OldText, "\n") + strings.Count(props.NewText, "\n") + 2
 	height := float32(lines)*lineHeight + 24
 	if height < g.metrics.diffMin {
 		height = g.metrics.diffMin
@@ -705,7 +705,7 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 			}
 		})
 		ui.Box().Style(
-			s.Width(s.Fill), s.Height(height), s.Radius(g.metrics.radius), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.Height(height), s.Padding(4, 8, 4, 0), s.Background(m.tok("bgCanvas")), s.Radius(g.metrics.radius), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			editor.DiffView(state).Label(node.ID+" diff").Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -742,21 +742,18 @@ func (g *genuiRender) approvalNode(node *pluginui.Node) {
 	ui.Column().Label("Approval "+props.ApprovalID).Style(
 		s.Width(s.Fill), s.Gap(g.metrics.gap),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(props.Title).Style(
-				m.uiText(g.metrics.titleSize, s.FontWeight(s.Semibold), s.SingleLine(false), s.Grow(1), s.MinWidth(0),
-					s.TextColor(m.tok("textPrimary"))),
-			)
+		ui.Text(props.Title).Style(m.uiText(g.metrics.titleSize, s.FontWeight(s.Semibold), s.LineHeight(1.35), s.SingleLine(false)), s.Width(s.Fill), s.TextColor(m.tok("textPrimary")))
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8), s.Align(s.Center)).Children(func() {
 			g.badgeElement(riskLabel, riskToken)
 			g.badgeElement(statusLabel, statusToken)
 		})
 		if props.Summary != "" {
 			ui.Text(props.Summary).Style(
-				m.uiText(g.metrics.bodySize, s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
+				m.uiText(g.metrics.bodySize, s.LineHeight(1.45), s.SingleLine(false), s.TextColor(m.tok("textSecondary"))),
 			)
 		}
 		approvalNode := node
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 			g.decisionButton("Approve", "accentHoney", decideEnabled(decided, locked), func() {
 				g.decide(approvalNode, protocol.ApprovalStatusApproved, props.ApproveActionID, scope)
 			})
@@ -816,9 +813,13 @@ func (g *genuiRender) decide(node *pluginui.Node, status protocol.ApprovalStatus
 // the button is enabled, so a decided card shows a dead control.
 func (g *genuiRender) decisionButton(label string, token string, enabled bool, onClick func()) {
 	m := g.m
+	bg := "bgSurface"
+	if token == "accentHoney" {
+		bg = token
+	}
 	btn := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(label).Style(
-		s.Height(g.metrics.buttonHeight), s.Padding(0, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)),
+		s.MinHeight(g.metrics.buttonHeight), s.MaxWidth(s.Percent(100)), s.Padding(4, 12), s.Radius(g.metrics.radius), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(m.tok(bg)), s.BorderWidth(1), s.BorderColor(m.tok(token)),
 		s.Cursor(s.CursorPointer),
 		s.Opacity(func() float32 {
 			if enabled {
@@ -832,7 +833,7 @@ func (g *genuiRender) decisionButton(label string, token string, enabled bool, o
 		m.hoverFill(btn, g.metrics.radius)
 	}
 	btn.Children(func() {
-		ui.Text(label).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(token))))
+		ui.Text(label).Style(m.uiText(g.metrics.bodySize, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.buttonInk(bg, token))))
 	})
 }
 

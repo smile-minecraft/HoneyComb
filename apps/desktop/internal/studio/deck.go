@@ -146,7 +146,7 @@ func (b *deckBuffers) codeState(path string, theme *editor.Theme) *editor.State 
 	text := b.text(path)
 	buf := editor.NewBuffer(text)
 	buf.SetLanguage(languageForText(path, text))
-	return &editor.State{Buffer: buf, ReadOnly: true, Theme: theme, Label: path}
+	return &editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, Theme: theme, Label: path}
 }
 
 // diffState makes the diff viewer state of the demo change.
@@ -155,7 +155,7 @@ func (b *deckBuffers) diffState(layout deck.DiffLayout, theme *editor.Theme) *ed
 	before, after := editor.NewBuffer(b.diffOld), editor.NewBuffer(b.diffNew)
 	before.SetLanguage(language)
 	after.SetLanguage(language)
-	state := &editor.DiffState{Old: before, New: after, Theme: theme}
+	state := &editor.DiffState{Old: before, New: after, Wrap: true, Theme: theme}
 	if layout == deck.DiffLayoutUnified {
 		state.Layout = editor.DiffUnified
 	} else {
@@ -220,7 +220,7 @@ func (m *Model) deckView() {
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Row().Style(
-			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center),
+			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			tabRow().Label("Deck tabs").Style(s.Height(s.Fill), s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
@@ -276,19 +276,19 @@ func (m *Model) deckContentKey() deckKey {
 // long their titles are and however wide the typeface draws them.
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
-	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Style(
-		s.Height(s.Fill), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Tooltip(m.t(tab.Title)).Style(
+		s.Height(s.Fill), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Overflow(s.Clip),
 		// A tab shrinks down to its icon and the padding around it, and no
 		// further, so the icon is never painted outside the tab it belongs to.
-		s.Shrink(1), s.MinWidth(26),
+		s.Shrink(1), s.MinWidth(0),
 	).OnClick(func() {
 		m.act(func() error { return m.shell.Deck().Activate(id) })
 		m.noteIntellectFocus(id)
 	})
 	m.tabMark(el, func() bool { return active })
 	el.Children(func() {
-		color := "textMuted"
+		color := "textSecondary"
 		if active {
 			color = "textPrimary"
 		}
@@ -320,7 +320,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 	ui.Column().Label("Surface menu").Style(
 		s.Position(s.Absolute), s.Top(6), s.Right(10), s.Width(250), s.Padding(6, 0), s.Radius(cornerPanel),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-		s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.35)}),
+		m.panelShadow(),
 	).Children(func() {
 		ui.Text(m.t("Open a surface")).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 14, 6, 14), s.TextColor(m.tok("textMuted")))
 		for _, entry := range m.shell.Deck().Surfaces().Entries() {
@@ -336,10 +336,10 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 			m.hoverFill(row, 0)
 			row.Children(func() {
 				m.iconView(string(entry.Icon), 15, "textSecondary")
-				ui.Text(m.tDyn(entry.Title)).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn(entry.Title)).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				if entry.Shortcut != "" {
 					ui.Text(entry.Shortcut).Style(
-						s.Font("monospace"), s.FontSize(11), s.Padding(1, 6), s.Radius(4),
+						m.codeText(11, s.SingleLine(true)), s.Padding(1, 6), s.Radius(4),
 						s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.TextColor(m.tok("textMuted")),
 					)
 				}
@@ -357,7 +357,7 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 				})
 			m.hoverFill(row, 0)
 			row.Children(func() {
-				ui.Text(m.tDyn("Release gates surface")).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn("Release gates surface")).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			})
 		}
 	})
@@ -401,7 +401,7 @@ func (m *Model) deckContent(key deckKey) {
 
 // filesPane draws the worktree tree and the inline preview below it.
 func (m *Model) filesPane() {
-	ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(6, 0)).Children(func() {
+	ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
 		ui.Dynamic(func() {
 			shell := m.read()
 			if reason := m.worktreeMissingReason(); reason != "" {
@@ -439,14 +439,29 @@ func (m *Model) filesPane() {
 				ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
 				return
 			}
-			ui.Row().Style(s.Height(30), s.Padding(0, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Text(path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+			ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.Background(m.tok("bgSurface")), s.Padding(4, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
+				extraButtons := 1
 				if workspace.IsImagePath(path) {
-					m.textButton("Expand", func() bool { return false }, func() {
+					extraButtons = 2
+				} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
+					extraButtons = 2
+				}
+				ui.Text(func() string {
+					deckW := float32(m.read().Layout().DeckWidth)
+					avail := deckW - 24 - float32(extraButtons)*66 - 8
+					charW := max(6.0, m.codeFontSize(11)*0.62)
+					budget := int(avail / charW)
+					if budget < 14 {
+						budget = 14
+					}
+					return middleTruncatePath(path, budget)
+				}).Tooltip(path).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+				if workspace.IsImagePath(path) {
+					m.deckActionButton("Expand", func() {
 						m.openWorkspaceImageLightbox(path, m.files.image(path))
 					}).Label("Expand image")
 				} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
-					m.textButton("Preview", func() bool { return false }, func() {
+					m.deckActionButton("Preview", func() {
 						m.act(func() error {
 							if err := m.shell.Deck().Activate(deck.TabBrowser); err != nil {
 								return err
@@ -456,7 +471,7 @@ func (m *Model) filesPane() {
 						})
 					}).Label("Preview file in Browser")
 				}
-				m.textButton("Open", func() bool { return false }, func() {
+				m.deckActionButton("Open", func() {
 					m.act(func() error {
 						m.openFileInEditor(path)
 						_, err := m.shell.Deck().FileActivate(path)
@@ -471,16 +486,92 @@ func (m *Model) filesPane() {
 			pal := m.pal.Peek()
 			state := m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))
 			state.Font = key.font
-			editor.View(state).Style(s.Grow(1), s.Width(s.Fill))
+			editor.View(state).Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
 		})
 	})
+}
+
+// deckActionButton draws a compact preview-bar action with a crisp hairline
+// border and subtle surface tint so its hit boundary reads clearly in dark and
+// light themes.
+func (m *Model) deckActionButton(label string, onClick func()) ui.Element {
+	el := asButton(ui.Row()).Label(label).Style(
+		s.MinHeight(26), s.Padding(2, 10), s.Radius(4), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Text.Alpha(0.04)
+			}
+			return pal.Canvas
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Text.Alpha(0.14)
+			}
+			return pal.Border
+		}),
+	).OnClick(onClick)
+	m.hoverFill(el, 4)
+	el.Children(func() {
+		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+	})
+	return el
+}
+
+// middleTruncatePath shortens a workspace path from the middle (for example
+// "apps/.../studio/view.go") so the filename and extension always stay visible
+// even when the deck narrows.
+func middleTruncatePath(path string, maxChars int) string {
+	runes := []rune(path)
+	if maxChars <= 0 || len(runes) <= maxChars {
+		return path
+	}
+	const ellipsis = "…"
+	sep := "/"
+	if !strings.Contains(path, "/") && strings.Contains(path, "\\") {
+		sep = "\\"
+	}
+	parts := strings.Split(path, sep)
+	if len(parts) >= 3 {
+		first := parts[0]
+		last := parts[len(parts)-1]
+		// Prefer keeping first segment + ellipsis + parent/file.
+		if len(parts) >= 4 {
+			tail := parts[len(parts)-2] + sep + last
+			cand := first + sep + ellipsis + sep + tail
+			if len([]rune(cand)) <= maxChars {
+				return cand
+			}
+		}
+		cand := first + sep + ellipsis + sep + last
+		if len([]rune(cand)) <= maxChars {
+			return cand
+		}
+		shortTail := ellipsis + sep + last
+		if len([]rune(shortTail)) <= maxChars {
+			return shortTail
+		}
+	}
+	if maxChars <= 3 {
+		return string(runes[len(runes)-maxChars:])
+	}
+	// Preserve the trailing filename and extension as much as possible.
+	keepTail := max(1, (maxChars*2)/3)
+	keepHead := maxChars - keepTail - 1
+	if keepHead < 1 {
+		return ellipsis + string(runes[len(runes)-(maxChars-1):])
+	}
+	return string(runes[:keepHead]) + ellipsis + string(runes[len(runes)-keepTail:])
 }
 
 // fileRow draws one tree row: a click previews, a double click opens.
 func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	path := row.Path
+	depth := min(row.Depth, 10)
 	el := asButton(ui.Row()).Label(row.Name).Style(
-		s.Height(26), s.Padding(0, 16, 0, float32(16+row.Depth*14)), s.Gap(6), s.Cursor(s.CursorPointer),
+		s.MinHeight(28), s.Align(s.Center), s.Padding(0, 12, 0, float32(12+depth*12)), s.Gap(4), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected {
 				return m.pal.Get().Active
@@ -504,7 +595,25 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 			})
 		}
 	})
-	m.hoverFill(el, 0)
+	insetRing(el)
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		if p.Pressed() {
+			p.Fill(r, pal.Active, 0)
+		} else if p.Hovered() {
+			p.Fill(r, pal.Hover, 0)
+		}
+		if depth > 0 {
+			guide := pal.Text.Alpha(0.06)
+			if !pal.Dark {
+				guide = pal.Text.Alpha(0.09)
+			}
+			for d := 0; d < depth; d++ {
+				x := r.X + float32(12+d*12+6)
+				p.Fill(ui.Rect{X: x, Y: r.Y, W: 1, H: r.H}, guide, 0)
+			}
+		}
+	})
 	if row.IsDir {
 		el.Expanded(row.Expanded)
 	}
@@ -526,9 +635,9 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 		if row.Status != deck.FileStatusUnchanged && row.Token != "" {
 			color = string(row.Token)
 		}
-		ui.Text(row.Name).Style(m.bodyText(), s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
+		ui.Text(row.Name).Tooltip(path).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color)))
 		if row.Badge != "" {
-			ui.Text(row.Badge).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(m.tok(string(row.Token))))
+			ui.Text(row.Badge).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(16), s.NoShrink(true), s.TextAlign(s.Center), s.FontWeight(s.Bold), s.TextColor(m.tok(string(row.Token))))
 		}
 	})
 }
@@ -547,7 +656,19 @@ func (m *Model) editorPane(key deckKey) {
 		} else if title == "" {
 			title = "No file selected"
 		}
-		ui.Text(title).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Text(func() string {
+			if !strings.Contains(title, "/") && !strings.Contains(title, "\\") {
+				return title
+			}
+			deckW := float32(m.read().Layout().DeckWidth)
+			avail := deckW - 180
+			charW := max(6.0, m.codeFontSize(11)*0.62)
+			budget := int(avail / charW)
+			if budget < 14 {
+				budget = 14
+			}
+			return middleTruncatePath(title, budget)
+		}).Tooltip(title).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		m.textButton("Code", func() bool { return key.mode == deck.EditorModeCode }, func() {
 			m.act(func() error { return m.shell.Deck().Editor().SetMode(deck.EditorModeCode) })
 		})
@@ -615,7 +736,7 @@ func (m *Model) editorPane(key deckKey) {
 			added, deleted := diff.Stats()
 			return fmt.Sprintf("+%d  -%d", added, deleted)
 		}).Style(m.metaText(), s.Padding(6, 12), s.TextColor(m.tok("textMuted")))
-		editor.DiffView(diff).Label("Diff viewer").Style(s.Grow(1), s.Width(s.Fill))
+		editor.DiffView(diff).Label("Diff viewer").Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
 		return
 	}
 	if key.path == "" {
@@ -630,7 +751,7 @@ func (m *Model) editorPane(key deckKey) {
 	}
 	state := m.files.codeState(key.path, theme)
 	state.Font = key.font
-	editor.View(state).Label("Code editor").Style(s.Grow(1), s.Width(s.Fill))
+	editor.View(state).Label("Code editor").Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
 }
 
 // workspaceImageView renders a native raster or SVG preview for a workspace
@@ -700,7 +821,7 @@ func (m *Model) linkedItemsPane() {
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Linked Items").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text("Linked Items").Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 	})
 	ui.ScrollView().Label("Linked items").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Dynamic(func() {
@@ -730,8 +851,8 @@ func (m *Model) linkedItemsPane() {
 					})
 					m.hoverFill(row, 0)
 					row.Children(func() {
-						ui.Text(string(item.Status)).Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("accentHoney")))
-						ui.Text(item.Title).Style(s.FontSize(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+						ui.Text(string(item.Status)).Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("accentHoney")))
+						ui.Text(item.Title).Style(m.uiText(12), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 						if item.Owner != "" {
 							ui.Text(item.Owner).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 						}
@@ -764,11 +885,11 @@ func devicePlatformLabel(platform deck.DevicePlatform) string {
 func (m *Model) devicePane() {
 	appDraft := ui.NewSignal("com.example.honeycomb")
 	ui.Column().Style(s.Grow(1), s.Padding(14), s.Gap(10)).Children(func() {
-		ui.Text("Device Mirror").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text("Device Mirror").Style(m.uiText(14), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 		ui.Dynamic(func() {
 			dev := m.read().Deck().Device()
 			ui.Column().Style(s.Gap(6)).Children(func() {
-				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), devicePlatformLabel(dev.Platform()))).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
+				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), devicePlatformLabel(dev.Platform()))).Style(m.uiText(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
 				ui.Text("Phase: "+string(dev.Phase())).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 				if dev.AppID() != "" {
 					ui.Text("Running app: "+dev.AppID()).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
@@ -809,7 +930,7 @@ func (m *Model) sideChatPane() {
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Side Chat").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text("Side Chat").Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 	})
 	ui.ScrollView().Label("Side chat messages").Style(s.Grow(1), s.MinHeight(0), s.Padding(12)).Children(func() {
 		ui.Dynamic(func() {
@@ -823,7 +944,7 @@ func (m *Model) sideChatPane() {
 				for _, msg := range messages {
 					ui.Column().Style(s.Gap(3)).Children(func() {
 						ui.Text(msg.Author).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
-						ui.Text(msg.Text).Style(s.FontSize(12), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+						ui.Text(msg.Text).Style(m.uiText(12), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 					})
 				}
 				for _, card := range cards {
@@ -849,9 +970,9 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 		title = t.Title
 	}
 	ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text(title).Style(m.uiText(16), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 		ui.Text("This surface is open in the deck. Its live content streams in once the background service is connected.").
-			Style(s.FontSize(12), s.TextAlign(s.Center), s.TextColor(m.tok("textMuted")))
+			Style(m.uiText(12), s.TextAlign(s.Center), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -1068,13 +1189,13 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 			s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			ui.Text(current.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			ui.Text("AGENT SURFACE").Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("textMuted")))
+			ui.Text(current.Title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+			ui.Text("AGENT SURFACE").Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 			if m.mode == ModeDemo {
 				ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 			if current.Pinned {
-				ui.Text("PINNED").Style(m.metaText(), s.Font("monospace"), s.TextColor(m.tok("textPrimary")))
+				ui.Text("PINNED").Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 			}
 			pinLabel := "Pin"
 			if current.Pinned {
@@ -1135,7 +1256,7 @@ func (m *Model) sideChatCard(card deck.SideChatCard) {
 	).Children(func() {
 		ui.Row().Style(s.Gap(6)).Children(func() {
 			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			ui.Text("COMPACT").Style(s.Font("monospace"), s.FontSize(9), s.TextColor(m.tok("textMuted")))
+			ui.Text("COMPACT").Style(m.codeText(9, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 		})
 		frame := m.deckArtifactRender(state, artifact)
 		if frame.err != "" {
@@ -1158,7 +1279,7 @@ func (m *Model) deckArtifactError(heading, detail string) {
 		s.Padding(10), s.Radius(cornerControl), s.Gap(4),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 	).Children(func() {
-		ui.Text(heading).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+		ui.Text(heading).Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 		ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 	})
 }

@@ -59,10 +59,10 @@ func PaperHive() *Palette {
 	p.BorderDefault = "rgba(80,60,20,0.20)"
 	p.TextPrimary = "#2A2216"
 	p.TextSecondary = "#5A4E3A"
-	p.TextMuted = "#7A6C55"
+	p.TextMuted = "#6C5F49"
 	p.AccentHoney = "#B9770E"
 	p.TokenColors = []TokenColorRule{
-		{Name: "Comment", Scope: []string{"comment", "punctuation.definition.comment"}, Settings: TokenStyleSettings{Foreground: "#7A6C55", FontStyle: "italic"}},
+		{Name: "Comment", Scope: []string{"comment", "punctuation.definition.comment"}, Settings: TokenStyleSettings{Foreground: "#6C5F49", FontStyle: "italic"}},
 		{Name: "Keyword", Scope: []string{"keyword", "storage.type", "storage.modifier", "keyword.control"}, Settings: TokenStyleSettings{Foreground: "#A0522D"}},
 		{Name: "String", Scope: []string{"string", "string.quoted", "string.template"}, Settings: TokenStyleSettings{Foreground: "#2E7D32"}},
 		{Name: "Constant", Scope: []string{"constant.numeric", "constant.language", "constant.character"}, Settings: TokenStyleSettings{Foreground: "#1F5FA8"}},

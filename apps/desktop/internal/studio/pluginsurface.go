@@ -344,7 +344,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text(tab.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+		ui.Text(tab.Title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 		if m.mode == ModeDemo {
 			ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 		}
@@ -368,7 +368,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 					s.Padding(10), s.Radius(cornerControl), s.Gap(4),
 					s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 				).Children(func() {
-					ui.Text("Plugin UI error").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+					ui.Text("Plugin UI error").Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 					ui.Text(sf.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 				})
 			}

@@ -260,7 +260,7 @@ func (m *Model) usagePageView() {
 				groups := buildUsageProviderGroups(snap, hasSnap, m.registry.plans.Get(), m.now())
 
 				ui.Column().Style(
-					s.Width(s.Fill), s.Padding(24, 32, 36, 32), s.Gap(24),
+					s.Width(s.Fill), s.Padding(24, 20, 32, 20), s.Gap(24),
 				).Children(func() {
 					if len(groups) == 0 && (!hasSnap || snap.Context.MaxTokens <= 0) {
 						m.usageEmptyView()
@@ -284,7 +284,7 @@ func (m *Model) usagePageView() {
 // reported yet.
 func (m *Model) usageEmptyView() {
 	ui.Column().Label("Usage empty state").Style(
-		s.Width(s.Fill), s.Padding(28, 24), s.Gap(8), s.Radius(10),
+		s.Width(s.Fill), s.Padding(28, 24), s.Gap(8), s.Radius(cornerPanel),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Text(m.t("No usage data yet")).Style(
@@ -317,7 +317,7 @@ func (m *Model) usageProviderSection(group usageProviderGroup) {
 				})
 			}
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 			for _, bucket := range group.Buckets {
 				m.usageQuotaCard(group, bucket)
 			}
@@ -340,11 +340,11 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 	paceState := usagePaceState(usedPct, bucket.PaceMarkerPercent)
 
 	ui.Row().Label("Quota "+group.DisplayName+" "+windowTitle).Style(
-		s.Width(s.Fill), s.Padding(16, 20), s.Gap(24), s.Radius(10), s.Align(s.Center),
+		s.Width(s.Fill), s.Padding(16), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
 		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		// Left fixed-width metric block for exact column alignment across cards.
-		ui.Column().Style(s.Width(196), s.NoShrink(true), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Width(196), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
 			ui.Text(windowTitle).Style(
 				m.uiText(13, s.FontWeight(s.Medium), s.SingleLine(false)),
 				s.TextColor(m.tok("textSecondary")),
@@ -490,7 +490,7 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 	const barHeight = float32(36)
 	const barRadius = float32(7)
 
-	ui.Box().Style(s.Grow(1), s.MinWidth(180), s.Height(barHeight), s.Radius(barRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(barHeight), s.Radius(barRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 		// 1. Track base.
 		p.Fill(r, pal.TrackBg, barRadius)
@@ -532,7 +532,7 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 
 		// 5. Right-aligned dark reset pill badge inside the bar.
 		if resetText != "" {
-			layout := p.ShapeText(resetText, s.Of(s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
+			layout := p.ShapeText(resetText, m.uiConstText(11, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
 			iconSpace := float32(0)
 			var reloadSVG *ui.SVG
 			if !resetsNow {
@@ -586,12 +586,12 @@ func (m *Model) usageContextCard(ctx protocol.ContextThreshold) {
 			)
 		})
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(16, 20), s.Gap(24), s.Radius(10), s.Align(s.Center),
+			s.Width(s.Fill), s.Padding(16), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			ui.Column().Style(s.Width(196), s.NoShrink(true), s.Gap(6)).Children(func() {
+			ui.Column().Style(s.Width(196), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
 				ui.Text(fmt.Sprintf("%s / %s tokens", formatTokenCount(norm.UsedTokens), formatTokenCount(norm.MaxTokens))).Style(
-					m.monoText(), s.TextColor(m.tok("textSecondary")),
+					m.codeText(12, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")),
 				)
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Text(fmt.Sprintf("%.0f%%", math.Round(remaining))).Style(
@@ -600,7 +600,7 @@ func (m *Model) usageContextCard(ctx protocol.ContextThreshold) {
 					ui.Text(m.t("left")).Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 				})
 			})
-			ui.Box().Style(s.Grow(1), s.MinWidth(180), s.Height(36), s.Radius(7)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(36), s.Radius(7)).Draw(func(p *ui.Painter, r ui.Rect) {
 				pal := m.pal.Peek()
 				p.Fill(r, pal.TrackBg, 7)
 				p.Clip(r, 7, func() {

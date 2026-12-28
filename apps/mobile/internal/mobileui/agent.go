@@ -3,7 +3,9 @@ package mobileui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,6 +13,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Texts of the Agent tab.
@@ -33,6 +36,11 @@ const (
 	AgentTranscriptHeading = "Transcript"
 	// AgentDraftLabel marks the reply the agent is still writing.
 	AgentDraftLabel = "Draft"
+	// AgentOfflineLabel marks a view whose broker link is down, so a resting
+	// agent and an unreachable broker never read the same.
+	AgentOfflineLabel = "Offline"
+	// AgentOfflineDetail explains an empty list while the broker is unreachable.
+	AgentOfflineDetail = "The broker is unreachable, so the list may be out of date."
 )
 
 // Notices of the Agent tab. Internal error text never reaches the operator.
@@ -53,10 +61,8 @@ const (
 	AgentNotRunningNotice = "The agent is not working on a turn."
 )
 
-// agentView lists the agent sessions of the broker and shows the transcript
-// and live state of the selected one. The questions an agent waits on are
-// rendered as the answer buttons the agent itself offered, and a stop button
-// reaches the daemon only while the agent is inside a turn.
+// agentView lists the agent sessions edge-to-edge on phones and renders the
+// selected session transcript without nested rounded boxes.
 func (m *Model) agentView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
@@ -64,35 +70,105 @@ func (m *Model) agentView() {
 		m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
 		sessions := agent.Sessions()
 		if len(sessions) == 0 {
-			m.emptyState(AgentEmptyTitle, AgentEmptyDetail)
+			m.agentEmptyState()
 			return
 		}
 		m.sectionLabel("Sessions")
+		m.hairline()
 		selectedID := agent.SelectedSessionID()
 		for _, session := range sessions {
-			m.sessionRow(session, session.ID == selectedID)
+			state, hasState := agent.StateOf(session.ID)
+			m.sessionRow(session, state, hasState, session.ID == selectedID)
 		}
 		session, ok := agent.SelectedSession()
 		if !ok {
-			ui.Text(AgentNoSelectionHint).Style(
-				s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)),
-			)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
+				ui.Text(AgentNoSelectionHint).Style(
+					s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			})
 			return
 		}
 		m.sessionDetail(session, agent)
 	})
 }
 
-// sessionRow draws one session of the list. A tap asks the host to open it.
-func (m *Model) sessionRow(session client.Session, selected bool) {
+// agentTabletView mirrors the desktop Studio layout: sessions sidebar on the
+// left and live state, permissions and transcript stream on the stage.
+func (m *Model) agentTabletView() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		ui.ScrollView().Style(
+			s.Width(288), s.NoShrink(true), s.Height(s.Fill),
+			s.Background(m.tok(app.TokenBgSidebar)),
+			s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		).Children(func() {
+			ui.Dynamic(func() {
+				m.rev.Get()
+				agent := m.ctl.Agent()
+				sessions := agent.Sessions()
+				m.sectionLabel("Sessions")
+				m.hairline()
+				if len(sessions) == 0 {
+					m.sectionLabel("0 sessions")
+					return
+				}
+				selectedID := agent.SelectedSessionID()
+				for _, session := range sessions {
+					state, hasState := agent.StateOf(session.ID)
+					m.sessionRow(session, state, hasState, session.ID == selectedID)
+				}
+			})
+		})
+		ui.ScrollView().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas))).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 24, 0)).Children(func() {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					agent := m.ctl.Agent()
+					m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
+					if len(agent.Sessions()) == 0 {
+						// An empty list is not a missing selection: nothing waits
+						// to be opened, so the stage does not ask for one.
+						m.agentEmptyState()
+						return
+					}
+					session, ok := agent.SelectedSession()
+					if !ok {
+						m.emptyState("No session selected", AgentNoSelectionHint)
+						return
+					}
+					m.sessionDetail(session, agent)
+				})
+			})
+		})
+	})
+}
+
+// agentEmptyState draws the placeholder of the Agent tab. While the broker link
+// is down it says so: an unreachable broker and an empty list are different
+// things and the operator should not read one as the other.
+func (m *Model) agentEmptyState() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(40, 24), s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(AgentEmptyTitle).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+		ui.Text(AgentEmptyDetail).Style(s.FontSize(13), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextSecondary)))
+		if !m.link.Get().Online {
+			ui.Text(AgentOfflineDetail).Style(s.FontSize(12), s.LineHeight(1.4), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextMuted)))
+		}
+	})
+}
+
+// sessionRow draws one edge-to-edge session row aligned with the desktop
+// sidebar.
+func (m *Model) sessionRow(session client.Session, state client.SessionState, hasState bool, selected bool) {
 	title := sessionTitle(session)
-	row := ui.Row().Label("Session "+title).Style(
-		s.Width(s.Fill), s.MinHeight(44), s.Padding(12), s.Gap(10), s.Align(s.Center), s.Radius(10),
+	status := sessionStatus(session, state, hasState)
+	row := ui.Row().Role(ui.RoleButton).Label("Session "+title).Style(
+		s.Width(s.Fill), s.MinHeight(48), s.Padding(10, 16), s.Gap(10), s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		s.Background(func() s.Color {
 			if selected {
-				return m.pal.Get().Color(app.TokenBgActive)
+				return m.selectionFill()
 			}
-			return m.pal.Get().Color(app.TokenBgSurface)
+			return s.Transparent
 		}),
 		s.Cursor(s.CursorPointer),
 	).OnClick(func() {
@@ -100,9 +176,16 @@ func (m *Model) sessionRow(session client.Session, selected bool) {
 	})
 	row.Checked(selected)
 	row.Children(func() {
-		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-			ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.MaxLines(1))
-			ui.Text(sessionRowDetail(session)).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		ui.Box().Style(
+			s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
+			s.Background(m.tok(sessionStatusToken(status))),
+		)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
+			ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Medium), s.MaxLines(1))
+			ui.Text(sessionRowDetail(session, state, hasState)).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+			if meta := m.sessionRowMeta(session); meta != "" {
+				ui.Text(meta).Style(s.SingleLine(true), s.FontSize(11), s.TextColor(m.tok(app.TokenTextMuted)))
+			}
 		})
 		if selected {
 			m.toneChip("Selected", app.TokenAccentHoney)
@@ -119,17 +202,51 @@ func sessionTitle(session client.Session) string {
 	return session.ID
 }
 
-// sessionRowDetail is the quiet second line of a session row: the agent and
-// whether the broker reports the session as running.
-func sessionRowDetail(session client.Session) string {
-	state := "Idle"
-	if session.Running {
-		state = "Running"
+// sessionRowDetail is the quiet second line of a session row: the agent and the
+// status the row shares with the detail of the same session.
+func sessionRowDetail(session client.Session, state client.SessionState, hasState bool) string {
+	label := sessionStatusLabel(sessionStatus(session, state, hasState))
+	if agent := strings.TrimSpace(sessionAgentLabel(session, state, hasState)); agent != "" {
+		return agent + " / " + label
 	}
-	if agent := strings.TrimSpace(session.Agent); agent != "" {
-		return agent + " / " + state
+	return label
+}
+
+// sessionRowMeta is the quiet third line of a session row: how much the session
+// holds and when it last moved, so two sessions of one agent stay apart.
+func (m *Model) sessionRowMeta(session client.Session) string {
+	parts := make([]string, 0, 2)
+	if session.MessageCount == 1 {
+		parts = append(parts, "1 message")
+	} else if session.MessageCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d messages", session.MessageCount))
 	}
-	return state
+	if when := sessionUpdatedAt(session); !when.IsZero() {
+		parts = append(parts, agentAgo(m.nowTime().Sub(when)))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// sessionUpdatedAt is when a session last moved, falling back to its creation.
+func sessionUpdatedAt(session client.Session) time.Time {
+	if !session.UpdatedAt.IsZero() {
+		return session.UpdatedAt
+	}
+	return session.CreatedAt
+}
+
+// agentAgo renders how long ago something happened in a short readable form.
+func agentAgo(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
+	}
 }
 
 // sessionDetail draws the selected session: its live state, the questions of
@@ -147,9 +264,12 @@ func (m *Model) sessionDetail(session client.Session, agent *app.AgentState) {
 		}
 	}
 	m.sectionLabel(AgentTranscriptHeading)
+	m.hairline()
 	messages := agent.Messages()
 	if len(messages) == 0 {
-		ui.Text(AgentNoMessages).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
+			ui.Text(AgentNoMessages).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		})
 		return
 	}
 	for _, message := range messages {
@@ -157,27 +277,40 @@ func (m *Model) sessionDetail(session client.Session, agent *app.AgentState) {
 	}
 }
 
-// stateCard shows what the agent of the selected session is doing, and the
-// stop button that is enabled only while the agent is inside a turn.
+// stateCard shows what the agent of the selected session is doing as a clean
+// edge-to-edge status strip instead of a thick rounded box.
 func (m *Model) stateCard(session client.Session, state client.SessionState, hasState bool) {
 	title := sessionTitle(session)
-	m.card().Label("Agent state " + title).Children(func() {
+	ui.Column().Label("Agent state "+title).Style(
+		s.Width(s.Fill), s.Padding(10, 16), s.Gap(6),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		status := sessionStatus(session, state, hasState)
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.Grow(1), s.MaxLines(2))
-			status := client.SessionStatusIdle
-			if session.Running {
-				status = client.SessionStatusRunning
+			ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MinWidth(0), s.Basis(0), s.Grow(1), s.MaxLines(1))
+			if !m.link.Get().Online {
+				m.toneChip(AgentOfflineLabel, app.TokenTextMuted)
 			}
-			if hasState && state.Status != "" {
-				status = state.Status
-			}
-			m.toneChip(sessionStatusLabel(status), sessionStatusToken(status, hasState))
+			m.toneChip(sessionStatusLabel(status), sessionStatusToken(status))
 		})
-		if name := sessionAgentLabel(session, state, hasState); name != "" {
-			ui.Text(name).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			if name := sessionAgentLabel(session, state, hasState); name != "" {
+				ui.Text(name).Style(
+					s.Grow(1), s.MinWidth(0), s.Basis(0), s.SingleLine(true),
+					s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			} else {
+				ui.Box().Style(s.Grow(1))
+			}
+			busy := session.Running
+			if hasState {
+				busy = state.Busy()
+			}
+			m.stopButton(session.ID, busy)
+		})
 		if hasState && state.Error != "" {
-			ui.Text(state.Error).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenSignalRed)))
+			ui.Text(state.Error).Style(s.FontSize(13), s.TextColor(m.dangerInk))
 		}
 		if hasState && state.Turn != nil {
 			if turn := strings.TrimSpace(state.Turn.Title); turn != "" {
@@ -188,9 +321,8 @@ func (m *Model) stateCard(session client.Session, state client.SessionState, has
 			ui.Text(AgentDraftLabel).Style(
 				s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextMuted)),
 			)
-			ui.Text(state.Draft).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+			ui.Text(state.Draft).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		m.stopButton(session.ID, hasState && state.Busy())
 	})
 }
 
@@ -228,11 +360,27 @@ func sessionStatusLabel(status string) string {
 	}
 }
 
-// sessionStatusToken colours a status chip.
-func sessionStatusToken(status string, hasState bool) app.Token {
-	if !hasState {
-		return app.TokenTextMuted
+// sessionStatus resolves what one session shows. The live state of its agent
+// and the questions it waits on win over the flag of the session list, so the
+// row and the detail of one session never disagree, and a session whose agent
+// waits for an answer never reads as running.
+func sessionStatus(session client.Session, state client.SessionState, hasState bool) string {
+	if hasState {
+		if len(state.Permissions) > 0 {
+			return client.SessionStatusAwaitingPermission
+		}
+		if state.Status != "" {
+			return state.Status
+		}
 	}
+	if session.Running {
+		return client.SessionStatusRunning
+	}
+	return client.SessionStatusIdle
+}
+
+// sessionStatusToken colours a status chip and the dot of a session row.
+func sessionStatusToken(status string) app.Token {
 	switch status {
 	case client.SessionStatusStarting, client.SessionStatusRunning:
 		return app.TokenStatusSuccess
@@ -245,11 +393,13 @@ func sessionStatusToken(status string, hasState bool) app.Token {
 	}
 }
 
-// stopButton draws the button that stops the running turn of a session. While
-// the agent is resting the button is disabled: the phone does not offer a stop
-// for a turn the daemon is not running.
+// stopButton draws the button that stops the running turn of a session. It sits
+// beside the agent of the header instead of taking a row of its own, and keeps
+// the touch target of a thumb. While the agent is resting the button is
+// disabled: the phone does not offer a stop for a turn the daemon is not
+// running.
 func (m *Model) stopButton(sessionID string, busy bool) {
-	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(s.MinHeight(44))
+	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(touchTarget())
 	if !busy {
 		btn.Style(
 			s.Background(m.tok(app.TokenBgElevated)),
@@ -258,26 +408,30 @@ func (m *Model) stopButton(sessionID string, busy bool) {
 		return
 	}
 	btn.Style(
-		s.Background(m.tok(app.TokenSignalRed)),
-		s.TextColor(m.tok(app.TokenBgRail)),
+		s.Background(m.tint(app.TokenSignalRed, .09)), s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .5)),
+		s.TextColor(m.dangerInk),
 		s.FontWeight(s.Semibold),
 	).OnClick(func() {
 		m.stopSession(sessionID)
 	})
 }
 
-// questionCard draws one question the agent waits on. Every answer button is
-// one of the choices the agent offered, shown with the name it gave: the
-// phone never invents an approve or reject of its own.
+// questionCard draws one question the agent waits on with a semantic left
+// accent bar instead of a nested rounded box.
 func (m *Model) questionCard(sessionID string, question client.SessionPermission) {
 	title := strings.TrimSpace(question.Title)
 	if title == "" {
 		title = question.ID
 	}
-	m.card().Label("Agent question " + title).Children(func() {
-		ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.MaxLines(3))
+	ui.Column().Label("Agent question "+title).Style(
+		s.Width(s.Fill), s.Padding(12, 16, 12, 19), s.Gap(10),
+		s.Background(m.tint(app.TokenStatusReview, .06)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(app.TokenStatusReview)))
+		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.MaxLines(3))
 		if detail := strings.TrimSpace(question.Detail); detail != "" {
-			ui.Text(detail).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+			ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
 		for _, choice := range question.Choices {
 			name := strings.TrimSpace(choice.Name)
@@ -285,43 +439,66 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 				name = choice.ID
 			}
 			choiceID := choice.ID
-			ui.Button(name).
+			border := app.TokenBorderDefault
+			switch choice.Kind {
+			case "allow_once":
+				border = app.TokenStatusReview
+			case "allow_session", "allow_always":
+				border = app.TokenAccentHoney
+			case "deny", "deny_once", "deny_always", "reject", "reject_once", "reject_always":
+				border = app.TokenSignalRed
+			}
+			ui.Button("").
 				Label("Answer "+title+" with "+name).
 				Style(
-					s.Width(s.Fill), s.MinHeight(44),
+					s.Width(s.Fill), touchTarget(), s.Padding(8, 12),
 					s.Background(m.tok(app.TokenBgElevated)),
+					s.BorderWidth(1), s.BorderColor(m.tok(border)),
 					s.TextColor(m.tok(app.TokenTextPrimary)),
 				).
 				OnClick(func() {
 					m.answerQuestion(sessionID, question.ID, choiceID)
-				})
+				}).Children(func() { ui.Text(name).Style(s.FontSize(13), s.LineHeight(1.35), s.TextAlign(s.Center)) })
 		}
 	})
 }
 
-// messageRow draws one message of the transcript.
+// messageRow draws one edge-to-edge transcript message aligned with the desktop
+// conversation stream.
 func (m *Model) messageRow(message client.SessionMessage) {
 	author := strings.TrimSpace(message.Author)
 	if author == "" {
 		author = roleLabel(message.Role)
 	}
-	background := app.TokenBgSurface
+	background := app.TokenBgCanvas
+	authorColor := app.TokenAccentHoney
 	switch message.Role {
 	case client.SessionRoleUser:
-		background = app.TokenBgElevated
+		background = app.TokenBgSurface
+		authorColor = app.TokenTextPrimary
 	case client.SessionRoleSystem:
-		background = app.TokenBgCanvas
+		authorColor = app.TokenTextMuted
 	}
 	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(12), s.Gap(4), s.Radius(10),
+		s.Width(s.Fill), s.Padding(12, 16), s.Gap(6),
 		s.Background(m.tok(background)),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
 		ui.Text(author).Style(
-			s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenAccentHoney)),
+			s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(authorColor)),
 		)
 		if text := strings.TrimSpace(message.Text); text != "" {
-			ui.Text(text).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextPrimary)))
+			for _, segment := range protocol.SplitMarkdownFences(text) {
+				if segment.Literal {
+					ui.Text(segment.Text).Style(
+						s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45),
+						s.Padding(10), s.Radius(6), s.Background(m.tok(app.TokenBgRail)),
+						s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+					)
+				} else if segment.Text != "" {
+					ui.Text(segment.Text).Style(s.Width(s.Fill), s.FontSize(14), s.LineHeight(1.5), s.TextColor(m.tok(app.TokenTextPrimary)))
+				}
+			}
 		}
 	})
 }

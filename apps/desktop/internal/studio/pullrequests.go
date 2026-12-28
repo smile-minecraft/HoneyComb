@@ -315,14 +315,14 @@ func (m *Model) pullRequestPane() {
 // when the page sits below the list.
 func (m *Model) prBar(title string, onBack func(), backLabel string, action func()) {
 	ui.Row().Style(
-		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.Align(s.Center),
+		s.MinHeight(40), s.NoShrink(true), s.Padding(4, 12), s.Gap(8), s.Align(s.Center),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		if onBack != nil {
 			m.textButton("Back", func() bool { return false }, onBack).Label(backLabel)
 		}
 		ui.Text(m.tDyn(title)).Style(
-			s.FontSize(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+			m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 			s.TextColor(m.tok("textPrimary")),
 		)
 		if action != nil {
@@ -341,12 +341,18 @@ func (m *Model) prHint(text string) {
 	ui.Text(m.tDyn(text)).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 }
 
+// Keep compact review fields on the same radius and type scale across
+// single-line and multi-line editors.
+func (m *Model) prFieldStyle() s.Attr {
+	return s.Of(m.uiText(13), s.Width(s.Fill), s.MinWidth(0), s.Radius(6))
+}
+
 // prTextArea is a field of the panel for several lines of text, from least to
 // most of them. It has the frame, the inset and the focus of the one-line
 // fields beside it.
 func (m *Model) prTextArea(text *ui.Signal[string], least, most int, label, placeholder string) ui.Element {
 	return ui.TextArea(text).Lines(least, most).Label(label).Placeholder(placeholder).Style(
-		s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0),
+		m.prFieldStyle(), s.MinHeight(0),
 	)
 }
 
@@ -382,7 +388,7 @@ func prProblem(err error) string {
 // reported.
 func (m *Model) prErrorBlock(headline string, err error, step workspace.PRStep) {
 	ui.Column().Style(
-		s.Width(s.Fill), s.Gap(3), s.Padding(8, 10), s.Radius(cornerControl),
+		s.Width(s.Fill), s.Gap(4), s.Padding(8, 10), s.Radius(cornerControl),
 		s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 	).Children(func() {
 		ui.Text(m.tDyn(headline)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("signalRed")))
@@ -426,7 +432,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 	ui.ScrollView().Label("Pull requests list").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Dynamic(func() {
 			shell := m.read()
-			ui.Column().Style(s.Padding(10, 12), s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Padding(12), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 					m.primaryButton(m.t("Create pull request"), func() { m.openPRCreate(state) }).Label("Create pull request")
 				})
@@ -465,19 +471,19 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 						})
 						card.Children(func() {
 							ui.Row().Style(s.Gap(8), s.Padding(0, 12)).Children(func() {
-								ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(m.metaText(), s.Font("monospace"), s.FontWeight(s.Bold), s.TextColor(m.tok("textSecondary")))
-								ui.Text(pr.Title).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+								ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(m.codeText(11, s.SingleLine(true)), s.FontWeight(s.Bold), s.TextColor(m.tok("textSecondary")))
+								ui.Text(pr.Title).Style(m.uiText(12), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 								ui.Text(workspace.PRStatusLabel(pr)).Style(
 									m.metaText(), s.Padding(2, 6), s.Radius(4), s.NoShrink(true),
 									s.Background(m.tok("bgSurface")), s.TextColor(m.tok("statusReview")),
 								)
 							})
 							ui.Row().Style(s.Gap(10), s.Padding(0, 12), s.Align(s.Center)).Children(func() {
-								ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+								ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 								if pr.Author.Login != "" {
 									ui.Text("@"+pr.Author.Login).Style(m.metaText(), s.Shrink(1), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
 								}
-								ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+								ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 							})
 						})
 					}
@@ -693,7 +699,7 @@ func (m *Model) pullRequestDetailPane(state *prFlowState) {
 		}).Label("Reload this pull request")
 	})
 	ui.ScrollView().Label("Pull request").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.Column().Style(s.Padding(10, 12), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
 			if state.notice != "" {
 				m.prNoticeBlock(state.notice)
 			}
@@ -731,13 +737,13 @@ func (m *Model) prDetailMeta(detail workspace.PRDetail) {
 				ui.Text("@"+detail.Author).Style(m.metaText(), s.Shrink(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 			}
 			ui.Text(detail.HeadRefName+" -> "+detail.BaseRefName).Style(
-				m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")),
+				m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")),
 			)
 			ui.Text(detail.State).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		})
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(fmt.Sprintf("+%d -%d", detail.Additions, detail.Deletions)).Style(
-				m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")),
+				m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")),
 			)
 			if detail.URL != "" && ui.SafeToOpen(detail.URL) {
 				ui.Link("Open in browser", detail.URL).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
@@ -745,7 +751,7 @@ func (m *Model) prDetailMeta(detail workspace.PRDetail) {
 		})
 		if detail.HeadRefOID != "" {
 			ui.Text("Head commit "+shortSHA(detail.HeadRefOID)).Style(
-				m.metaText(), s.Font("monospace"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")),
+				m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")),
 			)
 		}
 	})
@@ -776,7 +782,7 @@ func (m *Model) prDetailChecks(detail workspace.PRDetail) {
 		m.prHint("No checks reported.")
 		return
 	}
-	ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 		for _, check := range detail.Checks {
 			result := check.Result()
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -861,9 +867,9 @@ func (m *Model) prDetailFiles(state *prFlowState, detail workspace.PRDetail) {
 				m.refresh()
 			})
 			row.Children(func() {
-				ui.Text(file.Path).Style(m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				ui.Text(file.Path).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 				ui.Text(fmt.Sprintf("+%d -%d", file.Added, file.Deleted)).Style(
-					m.metaText(), s.Font("monospace"), s.NoShrink(true), s.TextColor(m.tok("textMuted")),
+					m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")),
 				)
 			})
 		}
@@ -893,7 +899,7 @@ func (m *Model) prDiffView(file workspace.PRFileDiff) {
 	before, after := editor.NewBuffer(file.Old), editor.NewBuffer(file.New)
 	before.SetLanguage(language)
 	after.SetLanguage(language)
-	state := &editor.DiffState{Old: before, New: after, Theme: pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()), Font: m.editorFont()}
+	state := &editor.DiffState{Wrap: true, Old: before, New: after, Theme: pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()), Font: m.editorFont()}
 	if m.shell.Deck().Editor().DiffLayout() == deck.DiffLayoutUnified {
 		state.Layout = editor.DiffUnified
 	} else {
@@ -1235,7 +1241,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 		m.refresh()
 	}, "Back to the pull request list", nil)
 	ui.ScrollView().Label("Create a pull request").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-		ui.Column().Style(s.Padding(10, 12), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Padding(12), s.Gap(12)).Children(func() {
 			m.prOutcomeBlocks(state)
 			if state.repoErr != nil {
 				m.prErrorBlock("This folder can not open a pull request yet", state.repoErr, "")
@@ -1247,14 +1253,14 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 			m.prTextArea(state.message, 2, 5, "Commit message", "Describe the change")
 			m.prCreateBranch(state)
 			m.prSection("Base branch")
-			ui.TextInput(state.base).Label("Base branch").Placeholder(state.repo.DefaultBranch).Style(s.Width(s.Fill), s.MinWidth(0))
+			ui.TextInput(state.base).Label("Base branch").Placeholder(state.repo.DefaultBranch).Style(m.prFieldStyle())
 			if state.repoRead && state.repoErr == nil && !state.repo.DefaultKnown {
 				m.prHint("Name the branch the pull request goes into: the default branch of this repository could not be read.")
 			} else {
 				m.prHint("An empty base branch goes to the branch the repository is checked out on by default.")
 			}
 			m.prSection("Title")
-			ui.TextInput(state.title).Label("Pull request title").Placeholder("A short title").Style(s.Width(s.Fill), s.MinWidth(0))
+			ui.TextInput(state.title).Label("Pull request title").Placeholder("A short title").Style(m.prFieldStyle())
 			m.prSection("Description")
 			m.prTextArea(state.body, 3, 8, "Pull request description", "What changes and why")
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -1324,7 +1330,7 @@ func (m *Model) prCreateFiles(state *prFlowState) {
 						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(2), s.Background(m.tok("bgSurface")))
 					}
 				})
-				ui.Text(item.Path).Style(m.metaText(), s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+				ui.Text(item.Path).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 				ui.Text(item.Status.Badge()).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			})
 		}
@@ -1343,19 +1349,17 @@ func (m *Model) prCreateFiles(state *prFlowState) {
 func (m *Model) prCreateBranch(state *prFlowState) {
 	m.prSection("Branch")
 	if state.repoRead && state.repoErr == nil && !state.repo.OnDefaultBranch() {
-		ui.Text(state.repo.Current).Style(m.metaText(), s.Font("monospace"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
+		ui.Text(state.repo.Current).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textPrimary")))
 		m.prHint("The commit and the push go to this branch. When the remote says it is the default branch, the flow makes a new one instead.")
 		return
 	}
-	ui.TextInput(state.branch).Label("Branch name").Placeholder(workspace.BranchFromTitle(state.title.Peek())).Style(
-		s.Width(s.Fill), s.MinWidth(0),
-	)
+	ui.TextInput(state.branch).Label("Branch name").Placeholder(workspace.BranchFromTitle(state.title.Peek())).Style(m.prFieldStyle())
 	ui.Dynamic(func() {
 		name := strings.TrimSpace(state.branch.Get())
 		if name == "" {
 			name = workspace.BranchFromTitle(state.title.Get())
 		}
-		ui.Text("New branch: "+name).Style(m.metaText(), s.Font("monospace"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+		ui.Text("New branch: "+name).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 	})
 	if state.repoRead && state.repoErr == nil && !state.repo.DefaultKnown {
 		m.prHint("The default branch of this repository could not be read, so the flow never commits to the branch it finds: it makes a new branch.")

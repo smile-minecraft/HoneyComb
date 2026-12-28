@@ -114,13 +114,19 @@ func (m *Model) settingsView() {
 		).Children(func() {
 			asButton(ui.Box()).TabStop(false).FocusRing(false).Label("Close settings backdrop").Style(
 				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
-				s.Background(func() s.Color { return m.pal.Get().Canvas.Alpha(0.55) }),
+				s.Background(func() s.Color {
+					pal := m.pal.Get()
+					if pal.Dark {
+						return pal.Rail.Alpha(0.64)
+					}
+					return pal.Text.Alpha(0.22)
+				}),
 			).OnClick(closeSettings)
 			m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
 				s.Width(920), s.MaxWidth(s.Percent(92)), s.Height(680), s.MaxHeight(s.Percent(88)),
 				s.Overflow(s.Clip), s.Radius(cornerPanel),
 				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-				s.Shadow(s.BoxShadow{Y: 14, Blur: 38, Color: s.RGBA(0, 0, 0, 0.4)}),
+				m.panelShadow(),
 			).Children(func() {
 				ui.Row().Style(fillBox).Children(func() {
 					m.settingsNavColumn()
@@ -135,19 +141,19 @@ func (m *Model) settingsView() {
 func (m *Model) settingsNavColumn() {
 	ui.Column().Label("Settings navigation").Style(
 		s.Width(settingsNavWidth), s.NoShrink(true), s.Height(s.Fill),
-		s.Padding(16, 10), s.Gap(8),
+		s.Padding(16, 12), s.Gap(8),
 		s.Background(m.tok("bgSidebar")),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Text(m.tDyn("Settings")).Style(
-			m.titleText(), s.Padding(2, 10, 6, 10), s.TextColor(m.tok("textPrimary")),
+			m.titleText(), s.Padding(0, 12, 8, 12), s.TextColor(m.tok("textPrimary")),
 		)
-		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(2)).Children(func() {
+		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(4)).Children(func() {
 			for _, page := range settingsPages {
 				id, label := page.ID, page.Label
 				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
 				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
-					s.Width(s.Fill), s.Height(34), s.Padding(0, 10), s.Radius(cornerControl),
+					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 12), s.Radius(cornerControl),
 					s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Background(func() s.Color {
 						if active() {
@@ -182,7 +188,7 @@ func (m *Model) settingsNavColumn() {
 func (m *Model) settingsContentColumn(closeSettings func()) {
 	ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 		ui.Row().Style(
-			s.Height(52), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, settingsInset), s.Gap(8),
+			s.Height(48), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(0, settingsInset), s.Gap(8),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Text(func() string {

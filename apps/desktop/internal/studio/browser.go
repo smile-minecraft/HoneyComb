@@ -111,7 +111,7 @@ func (m *Model) browserPane() {
 	m.watchIntellectTextInput(m.web.draft)
 	m.browserSyncDraft()
 	ui.Row().Style(
-		s.Height(44), s.NoShrink(true), s.Padding(0, 10), s.Gap(6),
+		s.Height(44), s.Align(s.Center), s.NoShrink(true), s.Padding(0, 8), s.Gap(4),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		m.iconButton("arrow-left", "Back", browserNeverActive, m.browserBack)
@@ -127,7 +127,7 @@ func (m *Model) browserPane() {
 		field := ui.TextInput(m.web.draft).
 			Placeholder("example.com or README.md").
 			OnSubmit(func() { m.browserSubmit(m.web.draft.Peek()) })
-		field.Label("Address").Style(s.Grow(1), s.MinWidth(0))
+		field.Label("Address").Style(m.uiText(12), s.MinHeight(32), s.Grow(1), s.MinWidth(0))
 		field.OnFocus(func(in bool) {
 			if in {
 				field.SetTextSelection(0, utf8.RuneCountInString(m.web.draft.Peek()))
@@ -167,7 +167,7 @@ func browserNeverActive() bool { return false }
 // the panel shows a page or a preview in.
 func (m *Model) browserSubRow() {
 	ui.Row().Style(
-		s.Height(38), s.NoShrink(true), s.Padding(0, 10), s.Gap(6), s.Align(s.Center),
+		s.MinHeight(40), s.NoShrink(true), s.Padding(4, 12), s.Wrap(true), s.Gap(4), s.Align(s.Center),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		m.browserDocsMenu()
@@ -201,7 +201,7 @@ func (m *Model) browserDocsMenu() {
 	ui.Popover(button, open, func(panel ui.Element) {
 		panel.Label("Project documents to preview").Style(
 			s.Width(280), s.Padding(6), s.Gap(0), s.Radius(cornerControl), s.Background(m.tok("bgElevated")),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: s.RGBA(0, 0, 0, 0.3)}),
+			s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), m.panelShadow(),
 		)
 		for _, doc := range m.previewDocFiles() {
 			p := doc
@@ -754,7 +754,7 @@ func (m *Model) browserCard(title, detail string, actions func()) {
 			s.Padding(12), s.Radius(cornerControl), s.Gap(8),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
-			ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+			ui.Text(title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 			if detail != "" {
 				ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
@@ -817,7 +817,7 @@ func (m *Model) browserPreviewBody() {
 							s.Padding(12), s.Radius(cornerControl), s.Gap(4),
 							s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 						).Children(func() {
-							ui.Text("Preview unavailable").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+							ui.Text("Preview unavailable").Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 							ui.Text(m.ws.prevErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						})
 						return
@@ -825,7 +825,7 @@ func (m *Model) browserPreviewBody() {
 					if m.ws.preview.Markdown != "" {
 						ui.Row().Style(s.Gap(8), s.Padding(0, 0, 8, 0)).Children(func() {
 							if m.ws.preview.Title != "" {
-								ui.Text(m.ws.preview.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
+								ui.Text(m.ws.preview.Title).Style(m.uiText(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 							}
 							if kind := previewKindLabel(string(m.ws.preview.Kind)); kind != "" {
 								ui.Text(kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
@@ -838,8 +838,8 @@ func (m *Model) browserPreviewBody() {
 						return
 					}
 					ui.Column().Style(s.Gap(10)).Children(func() {
-						ui.Text("HoneyComb").Style(s.FontSize(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
-						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(s.FontSize(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						ui.Text("HoneyComb").Style(m.uiText(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
+						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(m.uiText(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						ui.Text("Enter a web address (such as localhost:3000) or a project file path (such as README.md).").
 							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})

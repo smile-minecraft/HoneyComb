@@ -74,15 +74,20 @@ func (p *Palette) UITheme() *ui.Theme {
 	t.SurfaceHover = p.Color(app.TokenBgElevated)
 	t.SurfacePressed = p.Color(app.TokenBgActive).Over(p.Color(app.TokenBgElevated))
 	t.Border = p.Color(app.TokenBorderDefault)
-	t.BorderStrong = p.Color(app.TokenBorderDefault)
+	t.BorderStrong = p.Color(app.TokenTextSecondary).Alpha(0.42)
+	t.Scrollbar = p.Color(app.TokenTextSecondary).Alpha(0.32)
+	t.ScrollbarWidth = 4
+	t.ScrollbarStyle = ui.ScrollbarStyle{TrackWidth: 8, ThumbWidth: 4, Hover: p.Color(app.TokenTextSecondary).Alpha(0.48), Active: p.Color(app.TokenTextSecondary).Alpha(0.65)}
 	t.Text = p.Color(app.TokenTextPrimary)
 	t.TextMuted = p.Color(app.TokenTextSecondary)
 	t.Danger = p.Color(app.TokenSignalRed)
 	t.Success = p.Color(app.TokenStatusSuccess)
-	t.Selection = honey.Alpha(0.28)
 	t.Focus = honey
-	t.Radius = 10
-	return t.WithAccent(honey)
+	t.Radius = 8
+	themed := t.WithAccent(honey)
+	themed.Selection = honey.Alpha(0.24)
+	themed.Focus = honey
+	return themed
 }
 
 // parseColor reads the colour notations VS Code themes and the HoneyComb
@@ -131,4 +136,70 @@ func parseColor(raw string) (s.Color, bool) {
 		alpha = v
 	}
 	return s.RGBA(channels[0], channels[1], channels[2], float32(alpha)), true
+}
+
+func touchTarget() s.Attr {
+	return s.Of(s.MinWidth(44), s.MinHeight(44), s.Radius(6), s.NoShrink(true))
+}
+
+func (m *Model) tint(token app.Token, opacity float32) func() s.Color {
+	return func() s.Color { return m.pal.Get().Color(token).Alpha(opacity) }
+}
+
+// selectionFill matches the desktop sidebar's quiet honey-tinted active wash.
+func (m *Model) selectionFill() s.Color {
+	p := m.pal.Get()
+	return p.Color(app.TokenAccentHoney).Alpha(0.08).Over(p.Color(app.TokenBgActive))
+}
+
+// cooledBadgeBg returns a desaturated tint-and-shade background for unread
+// counters so solid red stays reserved for urgent halts and errors.
+func (m *Model) cooledBadgeBg(surface app.Token) func() s.Color {
+	return func() s.Color {
+		p := m.pal.Get()
+		alpha := float32(0.10)
+		if p.Dark {
+			alpha = 0.18
+		}
+		return p.Color(app.TokenSignalRed).Alpha(alpha).Over(p.Color(surface))
+	}
+}
+
+// cooledBadgeBorder returns a subtle hairline border for cooled counter pills.
+func (m *Model) cooledBadgeBorder() s.Color {
+	return m.pal.Get().Color(app.TokenSignalRed).Alpha(0.28)
+}
+
+// cooledBadgeInk returns a high-contrast softened red ink for unread counters.
+func (m *Model) cooledBadgeInk() s.Color {
+	p := m.pal.Get()
+	if p.Dark {
+		return p.Color(app.TokenSignalRed).Mix(p.Color(app.TokenTextPrimary), 0.38)
+	}
+	return p.Color(app.TokenSignalRed).Mix(p.Color(app.TokenTextPrimary), 0.26)
+}
+
+// onFill selects the higher-contrast ink independently of the window mode.
+func (m *Model) onFill(token app.Token) func() s.Color {
+	return func() s.Color {
+		c := m.pal.Get().Color(token)
+		linear := func(v uint8) float64 {
+			x := float64(v) / 255
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		if 0.2126*linear(c.R)+0.7152*linear(c.G)+0.0722*linear(c.B) > 0.179 {
+			return s.RGB(0, 0, 0)
+		}
+		return s.RGB(255, 255, 255)
+	}
+}
+
+// dangerInk separates small warning copy from tinted surfaces without
+// changing the danger fill used by the emergency confirmation control.
+func (m *Model) dangerInk() s.Color {
+	p := m.pal.Get()
+	return p.Color(app.TokenSignalRed).Mix(p.Color(app.TokenTextPrimary), .32)
 }
