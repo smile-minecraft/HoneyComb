@@ -54,6 +54,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// through the daemon that started the agent.
 		return runDispatchServer(args[1:], os.Stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == capCommand {
+		// An agent starts this one too: it reaches the MCP servers and skills
+		// of HoneyComb through the daemon that started the agent, over the unix
+		// socket of that daemon and with a token of its own session.
+		return runCapServer(args[1:], os.Stdin, stdout, stderr)
+	}
 	fs := flag.NewFlagSet("honeycombd", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", defaultDataDir(), "data directory holding settings.json, the database and the unix socket")

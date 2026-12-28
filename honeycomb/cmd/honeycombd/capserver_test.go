@@ -1,0 +1,571 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+)
+
+// capFakeTool is one tool of the MCP server the tests serve in this process.
+type capFakeTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Annotations json.RawMessage `json:"annotations,omitempty"`
+}
+
+// capFakeUpstream answers the MCP JSON-RPC methods in process, so no external
+// program is ever started by the tests of the bridge.
+type capFakeUpstream struct {
+	tools []capFakeTool
+}
+
+// answer returns the result of one request.
+func (s *capFakeUpstream) answer(method string, params json.RawMessage) (any, error) {
+	switch method {
+	case "initialize":
+		return map[string]any{
+			"protocolVersion": "2025-06-18",
+			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"serverInfo":      map[string]any{"name": "cap-fake-upstream", "version": "1.0.0"},
+		}, nil
+	case "notifications/initialized", "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return map[string]any{"tools": s.tools}, nil
+	case "tools/call":
+		var request struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(params, &request); err != nil {
+			return nil, fmt.Errorf("decode tools/call params: %w", err)
+		}
+		return map[string]any{
+			"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("ok:%s:%v", request.Name, request.Arguments["repo"])}},
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported method %q", method)
+	}
+}
+
+// serve answers newline delimited JSON-RPC until the stream ends.
+func (s *capFakeUpstream) serve(stream io.ReadWriteCloser) {
+	defer func() { _ = stream.Close() }()
+	scanner := bufio.NewScanner(stream)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(strings.TrimSpace(string(line))) == 0 {
+			continue
+		}
+		var message struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(line, &message); err != nil || len(message.ID) == 0 {
+			continue
+		}
+		result, err := s.answer(message.Method, message.Params)
+		var reply map[string]any
+		if err != nil {
+			reply = map[string]any{"jsonrpc": "2.0", "id": message.ID, "error": map[string]any{"code": -32601, "message": err.Error()}}
+		} else {
+			reply = map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": result}
+		}
+		raw, err := json.Marshal(reply)
+		if err != nil {
+			return
+		}
+		if _, err := stream.Write(append(raw, '\n')); err != nil {
+			return
+		}
+	}
+}
+
+// pipeStream joins the reader of one pipe with the writer of another, so the
+// stdio of an upstream server runs in memory.
+type capPipeStream struct {
+	reader *io.PipeReader
+	writer *io.PipeWriter
+}
+
+func (p *capPipeStream) Read(buffer []byte) (int, error)  { return p.reader.Read(buffer) }
+func (p *capPipeStream) Write(buffer []byte) (int, error) { return p.writer.Write(buffer) }
+
+func (p *capPipeStream) Close() error {
+	err := p.writer.Close()
+	if readErr := p.reader.Close(); err == nil {
+		err = readErr
+	}
+	return err
+}
+
+// streamFactory hands the pool one end of an in-memory stdio pair and serves the
+// other end in the background.
+func (s *capFakeUpstream) streamFactory() capbroker.StreamFactory {
+	return func(context.Context, protocol.MCPServerSpec) (io.ReadWriteCloser, error) {
+		clientToServerReader, clientToServerWriter := io.Pipe()
+		serverToClientReader, serverToClientWriter := io.Pipe()
+		client := &capPipeStream{reader: serverToClientReader, writer: clientToServerWriter}
+		server := &capPipeStream{reader: clientToServerReader, writer: serverToClientWriter}
+		go s.serve(server)
+		return client, nil
+	}
+}
+
+// capBridge is one running capability bridge, driven over its stdio the way an
+// agent drives it.
+type capBridge struct {
+	t       *testing.T
+	in      *io.PipeWriter
+	out     *bufio.Reader
+	notes   []map[string]any
+	next    int
+	stopped chan int
+}
+
+// startCapBridge starts the bridge of one session token.
+func startCapBridge(t *testing.T, token, socket string) *capBridge {
+	t.Helper()
+	t.Setenv(capTokenEnv, token)
+	t.Setenv(capSocketEnv, socket)
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	stopped := make(chan int, 1)
+	go func() {
+		stopped <- runCapServer(nil, inReader, outWriter, io.Discard)
+		_ = outWriter.Close()
+	}()
+	bridge := &capBridge{t: t, in: inWriter, out: bufio.NewReader(outReader), stopped: stopped}
+	t.Cleanup(func() {
+		_ = inWriter.Close()
+		_ = outReader.Close()
+		if code := <-stopped; code != 0 {
+			t.Errorf("runCapServer() = %d, want 0", code)
+		}
+	})
+	return bridge
+}
+
+// notify sends one JSON-RPC message the bridge answers nothing to.
+func (b *capBridge) notify(method string) {
+	b.t.Helper()
+	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if _, err := b.in.Write(append(raw, '\n')); err != nil {
+		b.t.Fatalf("write %s: %v", method, err)
+	}
+}
+
+// call sends one JSON-RPC request and returns its answer. Notifications the
+// bridge sent while the request was in flight are kept in notes.
+func (b *capBridge) call(method string, params any) map[string]any {
+	b.t.Helper()
+	b.next++
+	id := b.next
+	request := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		request["params"] = params
+	}
+	raw, err := json.Marshal(request)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if _, err := b.in.Write(append(raw, '\n')); err != nil {
+		b.t.Fatalf("write %s: %v", method, err)
+	}
+	for {
+		line, err := b.out.ReadString('\n')
+		if err != nil {
+			b.t.Fatalf("read the answer of %s: %v", method, err)
+		}
+		var message map[string]any
+		if err := json.Unmarshal([]byte(line), &message); err != nil {
+			b.t.Fatalf("decode the answer of %s: %v", method, err)
+		}
+		if got, ok := message["id"]; ok && got == float64(id) {
+			return message
+		}
+		b.notes = append(b.notes, message)
+	}
+}
+
+// toolNames reads the names out of a tools/list answer.
+func (b *capBridge) toolNames(answer map[string]any) []string {
+	b.t.Helper()
+	result, ok := answer["result"].(map[string]any)
+	if !ok {
+		b.t.Fatalf("tools/list answered %v", answer)
+	}
+	raw, ok := result["tools"].([]any)
+	if !ok {
+		b.t.Fatalf("tools/list answered %v", answer)
+	}
+	names := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		tool, ok := entry.(map[string]any)
+		if !ok {
+			b.t.Fatalf("tools/list answered %v", answer)
+		}
+		name, _ := tool["name"].(string)
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// toolText reads the text out of a tools/call answer.
+func (b *capBridge) toolText(answer map[string]any) string {
+	b.t.Helper()
+	result, ok := answer["result"].(map[string]any)
+	if !ok {
+		b.t.Fatalf("tools/call answered %v", answer)
+	}
+	content, ok := result["content"].([]any)
+	if !ok {
+		b.t.Fatalf("tools/call answered %v", answer)
+	}
+	parts := make([]string, 0, len(content))
+	for _, entry := range content {
+		block, ok := entry.(map[string]any)
+		if !ok {
+			b.t.Fatalf("tools/call answered %v", answer)
+		}
+		if text, _ := block["text"].(string); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// changed reports whether the bridge announced that the list of tools changed.
+func (b *capBridge) changed() bool {
+	for _, note := range b.notes {
+		if note["method"] == "notifications/tools/list_changed" {
+			return true
+		}
+	}
+	return false
+}
+
+// firewallWithFakeUpstream builds a firewall over a pool whose one upstream
+// speaks in this process.
+func firewallWithFakeUpstream(t *testing.T, fake *capFakeUpstream) *capbroker.Firewall {
+	t.Helper()
+	spec := protocol.MCPServerSpec{
+		Name:     "issues",
+		Command:  "cap-test-upstream-that-is-never-executed",
+		Exposure: capbroker.ExposureDeferred,
+	}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("upstream spec is invalid: %v", err)
+	}
+	pool, err := capbroker.NewPool(capbroker.NewUpstreamLauncher(capbroker.WithUpstreamStreamFactory(fake.streamFactory())), []protocol.MCPServerSpec{spec})
+	if err != nil {
+		t.Fatalf("NewPool() error = %v", err)
+	}
+	firewall, err := capbroker.NewFirewall(pool)
+	if err != nil {
+		t.Fatalf("NewFirewall() error = %v", err)
+	}
+	if err := firewall.RegisterDeferredTools(); err != nil {
+		t.Fatalf("RegisterDeferredTools() error = %v", err)
+	}
+	return firewall
+}
+
+// TestCapBridgeServesTheToolsOfASession drives the bridge the way an agent does:
+// the tools of an upstream server are withheld until a search unlocks them, the
+// bridge announces that the list changed, and the unlocked tool is then called
+// through the firewall.
+func TestCapBridgeServesTheToolsOfASession(t *testing.T) {
+	d := startTestDaemon(t, nil)
+	fake := &capFakeUpstream{tools: []capFakeTool{{
+		Name:        "list_issues",
+		Description: "List the issues of a repository",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"repo":{"type":"string"}}}`),
+		Annotations: json.RawMessage(`{"readOnlyHint":true}`),
+	}}}
+	// The bridge of a session reaches its tools through the firewall of the
+	// daemon, so the test gives the daemon one whose upstream lives in this
+	// process.
+	d.daemon.firewall = firewallWithFakeUpstream(t, fake)
+	issued, err := d.daemon.firewall.IssueSession(capbroker.SessionContext{
+		Actor: "cap-bridge-test", Role: protocol.RunRoleWorker,
+	})
+	if err != nil {
+		t.Fatalf("IssueSession() error = %v", err)
+	}
+	bridge := startCapBridge(t, issued.Token, d.socket)
+
+	initialize := bridge.call("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "cap-test", "version": "1.0.0"},
+	})
+	if _, ok := initialize["result"].(map[string]any); !ok {
+		t.Fatalf("initialize answered %v", initialize)
+	}
+	capabilities, _ := initialize["result"].(map[string]any)["capabilities"].(map[string]any)
+	if tools, _ := capabilities["tools"].(map[string]any); tools["listChanged"] != true {
+		t.Fatalf("initialize advertised %v, want a tool list that can change", capabilities)
+	}
+	bridge.notify("notifications/initialized")
+
+	// The upstream tool is withheld, so the agent sees the tools of the broker
+	// alone, including the two that unlock and call the rest.
+	listed := bridge.toolNames(bridge.call("tools/list", nil))
+	for _, want := range []string{capbroker.ToolSearchToolName, capbroker.ToolCallToolName} {
+		if !slices.Contains(listed, want) {
+			t.Fatalf("tools/list = %v, want %s among them", listed, want)
+		}
+	}
+	if slices.Contains(listed, "issues__list_issues") {
+		t.Fatalf("tools/list = %v, want the deferred upstream tool withheld", listed)
+	}
+
+	// A search unlocks the tool and the bridge announces the change.
+	searched := bridge.call("tools/call", map[string]any{
+		"name":      capbroker.ToolSearchToolName,
+		"arguments": map[string]any{"query": "issues"},
+	})
+	if text := bridge.toolText(searched); !strings.Contains(text, "issues__list_issues") {
+		t.Fatalf("honeycomb_tool_search answered %q, want the unlocked tool named", text)
+	}
+	if !bridge.changed() {
+		t.Fatalf("the bridge did not announce that the list of tools changed: %v", bridge.notes)
+	}
+
+	listed = bridge.toolNames(bridge.call("tools/list", nil))
+	if !slices.Contains(listed, "issues__list_issues") {
+		t.Fatalf("tools/list = %v, want the unlocked tool listed", listed)
+	}
+
+	// The unlocked tool is called through the firewall, and its answer reaches
+	// the agent as the text of the result.
+	called := bridge.call("tools/call", map[string]any{
+		"name": capbroker.ToolCallToolName,
+		"arguments": map[string]any{
+			"name":      "issues__list_issues",
+			"arguments": map[string]any{"repo": "honeycomb"},
+		},
+	})
+	if text := bridge.toolText(called); !strings.Contains(text, "ok:list_issues:honeycomb") {
+		t.Fatalf("honeycomb_tool_call answered %q, want the answer of the upstream tool", text)
+	}
+	if isError, _ := called["result"].(map[string]any)["isError"].(bool); isError {
+		t.Fatalf("honeycomb_tool_call answered an error: %v", called)
+	}
+}
+
+// TestCapBridgeRefusesATokenTheDaemonNeverIssued keeps a bridge from serving
+// tools to a session that is over.
+func TestCapBridgeRefusesATokenTheDaemonNeverIssued(t *testing.T) {
+	d := startTestDaemon(t, nil)
+	d.daemon.firewall = firewallWithFakeUpstream(t, &capFakeUpstream{})
+	bridge := startCapBridge(t, "a-token-this-daemon-never-issued", d.socket)
+	initialize := bridge.call("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "cap-test", "version": "1.0.0"},
+	})
+	if _, ok := initialize["result"].(map[string]any); !ok {
+		t.Fatalf("initialize answered %v", initialize)
+	}
+	bridge.notify("notifications/initialized")
+	answer := bridge.call("tools/list", nil)
+	if _, failed := answer["error"].(map[string]any); !failed {
+		t.Fatalf("tools/list answered %v, want the refusal of the firewall", answer)
+	}
+}
+
+// TestLaunchForEndsTheCapabilityTokenWithTheSession pins the chain of the two
+// ends of a launch: the capability bridge gets a token of its own, the token is
+// a secret of the launch, and both the bridge and the dispatch server are
+// revoked when the session ends.
+func TestLaunchForEndsTheCapabilityTokenWithTheSession(t *testing.T) {
+	d := startAgentDaemon(t)
+	// The store names one server, so the daemon has something to offer its
+	// agents and gives them the bridge.
+	if err := d.daemon.capabilities.SetServers([]ManagedMCPServer{{
+		ID: "issues", Enabled: true, Command: "cap-test-upstream", Args: []string{"--stdio"},
+	}}); err != nil {
+		t.Fatalf("SetServers() error = %v", err)
+	}
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Roses"}, &session)
+	record, ok := d.daemon.sessions.Find(session.ID)
+	if !ok {
+		t.Fatalf("session %q is unknown to the store", session.ID)
+	}
+	// The session runs the test agent, which takes MCP servers over the
+	// protocol, in the Default sign-in of the computer.
+	launch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          record.Session.ID,
+		Agent:       "tester",
+		Account:     record.Session.Account,
+		ProjectRoot: d.daemon.projectRoot(record.Session.ProjectID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+
+	names := make([]string, 0, len(launch.MCPServers))
+	for _, spec := range launch.MCPServers {
+		names = append(names, spec.Name)
+	}
+	if want := []string{dispatchServerName, capServerName}; !slices.Equal(names, want) {
+		t.Fatalf("launch MCPServers = %v, want %v", names, want)
+	}
+	bridge := launch.MCPServers[1]
+	if !slices.Equal(bridge.Args, []string{capCommand}) {
+		t.Fatalf("bridge args = %v, want %v", bridge.Args, []string{capCommand})
+	}
+	token := bridge.Env[capTokenEnv]
+	if token == "" {
+		t.Fatalf("the bridge of the launch carries no token: %v", bridge.Env)
+	}
+	if bridge.Env[capSocketEnv] != d.socket {
+		t.Fatalf("bridge socket = %q, want %q", bridge.Env[capSocketEnv], d.socket)
+	}
+	if !slices.Contains(launch.Secrets, token) {
+		t.Fatalf("the launch does not keep the bridge token among its secrets: %v", launch.Secrets)
+	}
+
+	// The token serves the session it was issued for while the session lives.
+	served, err := d.daemon.firewall.ValidateToken(token)
+	if err != nil {
+		t.Fatalf("ValidateToken() error = %v", err)
+	}
+	if served.ProjectID != d.project.ID || served.Actor != "session:"+session.ID {
+		t.Fatalf("the bridge token serves %+v, want the session of the project", served)
+	}
+
+	dispatchToken := launch.MCPServers[0].Env[dispatchTokenEnv]
+	if _, err := d.client.Call(testContext(t), methodDispatchAgents, map[string]string{"token": dispatchToken}); err != nil {
+		t.Fatalf("the dispatch token of the launch was refused before the session ended: %v", err)
+	}
+
+	launch.Ended()
+
+	if _, err := d.daemon.firewall.ValidateToken(token); err == nil {
+		t.Fatal("the bridge token still serves a session that ended")
+	}
+	if _, err := d.client.Call(testContext(t), methodDispatchAgents, map[string]string{"token": dispatchToken}); err == nil {
+		t.Fatal("the dispatch token of the launch survived the end of the session")
+	}
+}
+
+// TestBuiltDaemonOffersTheCapabilityBridge is the whole way an agent reaches the
+// MCP servers of HoneyComb: the built daemon starts the bridge as the agent's one
+// MCP server, the bridge reaches the daemon over its unix socket with the token
+// of the session, and the agent sees the tools the firewall lists for it.
+func TestBuiltDaemonOffersTheCapabilityBridge(t *testing.T) {
+	for name, value := range agenttest.Env("") {
+		t.Setenv(name, value)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, dataDir, output := buildHoneycombd(t), t.TempDir(), &lockedBuffer{}
+	// The store names one server, and the user turned agent dispatch off, so the
+	// bridge is the one MCP server an agent is given.
+	if err := os.WriteFile(filepath.Join(dataDir, capabilitiesFileName), []byte(`{
+  "version": 1,
+  "servers": [{"id": "issues", "enabled": true, "command": "cap-test-upstream"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, settingsFileName), []byte(`{"agentDispatchOff":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := startBuiltDaemon(t, binary, dataDir, output)
+	d.call(client.MethodACPRegister, client.ACPCustomAgent{
+		ID: "gardener", DisplayName: "Gardener", Command: self,
+		SupportsSessionLoad: true, SupportsDynamicMCP: true,
+	}, nil)
+	d.root = projectFolder(t, "garden")
+	d.call(client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": d.root}, &d.project)
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Roses", "agent": "gardener"}, &session)
+
+	if got := d.says(session.ID, "mcp servers"); got != "servers: "+capServerName {
+		t.Fatalf("mcp servers = %q, want the capability bridge alone", got)
+	}
+	tools := d.says(session.ID, "mcp tools")
+	for _, want := range []string{capbroker.ToolSearchToolName, capbroker.ToolCallToolName} {
+		if !strings.Contains(tools, want) {
+			t.Fatalf("mcp tools = %q, want %s among them", tools, want)
+		}
+	}
+	if strings.Contains(tools, "issues__list_issues") {
+		t.Fatalf("mcp tools = %q, want the tools of an unreachable server left out", tools)
+	}
+}
+
+// TestLaunchForWritesNothingIntoTheHomeOfTheDefaultSignIn keeps the Default
+// sign-in of an agent untouched: the bridge is a server the agent is told about,
+// so no folder of a home directory is written for it.
+func TestLaunchForWritesNothingIntoTheHomeOfTheDefaultSignIn(t *testing.T) {
+	d := startAgentDaemon(t)
+	if err := d.daemon.capabilities.SetServers([]ManagedMCPServer{{
+		ID: "issues", Enabled: true, Command: "cap-test-upstream",
+	}}); err != nil {
+		t.Fatalf("SetServers() error = %v", err)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	var session client.Session
+	d.call(client.MethodSessionCreate, map[string]string{"projectId": d.project.ID, "title": "Roses"}, &session)
+	record, ok := d.daemon.sessions.Find(session.ID)
+	if !ok {
+		t.Fatalf("session %q is unknown to the store", session.ID)
+	}
+	if record.Session.Account != "" {
+		t.Fatalf("the session of the test has the account %q, want the Default sign-in", record.Session.Account)
+	}
+	launch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          record.Session.ID,
+		Agent:       "tester",
+		ProjectRoot: d.daemon.projectRoot(record.Session.ProjectID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+	launch.Ended()
+
+	// Nothing of the launch points the agent at a folder of the home directory.
+	if len(launch.Env) != 0 {
+		t.Fatalf("the Default sign-in of the launch got the environment %v", launch.Env)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatalf("read the home of the test: %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("the launch wrote %v into the home folder of the Default sign-in", names)
+	}
+}
