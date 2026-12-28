@@ -130,6 +130,9 @@ func PairedDeviceMethods() []string {
 		MethodNotificationBadgeState,
 		MethodUsageGet,
 		MethodBotList,
+		// The hex map of a project is a picture of its tasks and of who works
+		// on them: a paired device reads it and never changes it.
+		MethodActivePlanHexMap,
 
 		// Read-only catalogs.
 		MethodCapabilitySnapshot,

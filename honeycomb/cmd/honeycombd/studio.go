@@ -353,6 +353,7 @@ func (d *Daemon) handleWorkCreate(ctx context.Context, params json.RawMessage) (
 		return nil, invalidParams("%v", err)
 	}
 	d.publish(eventWorkChanged, map[string]string{"workId": work.WorkID, "projectId": work.ProjectID, "status": work.Status})
+	d.askHexMap(work.ProjectID)
 	return work, nil
 }
 
@@ -377,6 +378,7 @@ func (d *Daemon) handleWorkUpdate(ctx context.Context, params json.RawMessage) (
 		return nil, invalidParams("%v", err)
 	}
 	d.publish(eventWorkChanged, map[string]string{"workId": work.WorkID, "projectId": work.ProjectID, "status": work.Status})
+	d.askHexMap(work.ProjectID)
 	return work, nil
 }
 
@@ -562,6 +564,9 @@ func (d *Daemon) addSession(ctx context.Context, opening *openingSession, first 
 	if first != nil {
 		d.publish(eventSessionMessage, message)
 	}
+	// A new conversation is a new mark on the hex map of its project, whether
+	// the user opened it or the agent of another session asked for it.
+	d.askHexMap(session.ProjectID)
 	return session, message, nil
 }
 
@@ -600,6 +605,7 @@ func (d *Daemon) handleSessionRename(_ context.Context, params json.RawMessage) 
 		return nil, internalError(err)
 	}
 	d.publish(eventSessionRenamed, session.WithoutWorktreePaths())
+	d.askHexMap(session.ProjectID)
 	return session, nil
 }
 
@@ -702,6 +708,9 @@ func (d *Daemon) deleteSession(ctx context.Context, p client.SessionDeleteReques
 		// What it handed out stays, and is an ordinary conversation now.
 		d.publish(string(agentsession.TopicUpdated), map[string]string{"sessionId": child.ID})
 	}
+	// The map of the project loses the mark of the session that went away, and
+	// the marks of the tasks it had handed out change with it.
+	d.askHexMap(removed.ProjectID)
 	settled.ID = removed.ID
 	return settled, nil
 }
@@ -799,6 +808,7 @@ func (d *Daemon) sendMessage(ctx context.Context, p client.SessionSend) (client.
 		return fail(invalidParams("%v", err))
 	}
 	d.publish(eventSessionMessage, message)
+	d.askHexMap(d.sessionProject(message.SessionID))
 	delivery, err = d.deliverMessage(ctx, message)
 	if err != nil {
 		return fail(err)

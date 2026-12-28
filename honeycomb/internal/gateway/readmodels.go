@@ -32,13 +32,28 @@ type ReadModelStore struct {
 	badge *protocol.NotificationBadgeState
 	usage map[string]protocol.UsageAndContextSnapshot
 	plans map[string]protocol.PlanHexMapSnapshot
+	// projectPlans names the snapshot each project shows, together with the
+	// order it was stored in, so a map can be read by project and the project
+	// that changed last can be read without naming one.
+	projectPlans map[string]projectPlan
+	// seq counts the snapshots stored so far. A newer snapshot always carries a
+	// higher number, so the last one to arrive is known without trusting the
+	// clocks of two rebuilds to be ordered.
+	seq uint64
+}
+
+// projectPlan is the hex map one project showed when it was stored last.
+type projectPlan struct {
+	planID string
+	seq    uint64
 }
 
 // NewReadModelStore returns an empty store.
 func NewReadModelStore() *ReadModelStore {
 	return &ReadModelStore{
-		usage: make(map[string]protocol.UsageAndContextSnapshot),
-		plans: make(map[string]protocol.PlanHexMapSnapshot),
+		usage:        make(map[string]protocol.UsageAndContextSnapshot),
+		plans:        make(map[string]protocol.PlanHexMapSnapshot),
+		projectPlans: make(map[string]projectPlan),
 	}
 }
 
@@ -93,15 +108,24 @@ func (s *ReadModelStore) UsageSnapshot(sessionID string) (protocol.UsageAndConte
 
 // --- PlanHexMapSnapshot ---
 
-// SetPlanHexMap validates and stores the hex map projection for its plan.
+// SetPlanHexMap validates and stores the hex map projection for its plan and
+// makes it the map of its project.
 func (s *ReadModelStore) SetPlanHexMap(snap protocol.PlanHexMapSnapshot) error {
 	if err := snap.Validate(); err != nil {
 		return err
 	}
 	cp := clonePlan(snap)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.plans == nil {
+		s.plans = make(map[string]protocol.PlanHexMapSnapshot)
+	}
+	if s.projectPlans == nil {
+		s.projectPlans = make(map[string]projectPlan)
+	}
 	s.plans[cp.PlanID] = cp
-	s.mu.Unlock()
+	s.seq++
+	s.projectPlans[cp.ProjectID] = projectPlan{planID: cp.PlanID, seq: s.seq}
 	return nil
 }
 
@@ -114,6 +138,43 @@ func (s *ReadModelStore) PlanHexMap(planID string) (protocol.PlanHexMapSnapshot,
 		return protocol.PlanHexMapSnapshot{}, false
 	}
 	return clonePlan(snap), true
+}
+
+// ActivePlanHexMap returns the hex map projection of one project: the map that
+// project shows, or the map of the project that changed last when projectID is
+// empty. It is how a shell reads the map it is about to follow, before the
+// first update of the event stream arrives.
+func (s *ReadModelStore) ActivePlanHexMap(projectID string) (protocol.PlanHexMapSnapshot, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	planID, _ := s.activePlanLocked(projectID)
+	if planID == "" {
+		return protocol.PlanHexMapSnapshot{}, false
+	}
+	snap, ok := s.plans[planID]
+	if !ok {
+		return protocol.PlanHexMapSnapshot{}, false
+	}
+	return clonePlan(snap), true
+}
+
+// activePlanLocked names the plan a project shows and the order it was stored
+// in. The caller holds the lock.
+func (s *ReadModelStore) activePlanLocked(projectID string) (string, uint64) {
+	if projectID != "" {
+		entry := s.projectPlans[projectID]
+		return entry.planID, entry.seq
+	}
+	var (
+		planID string
+		latest uint64
+	)
+	for _, entry := range s.projectPlans {
+		if planID == "" || entry.seq > latest {
+			planID, latest = entry.planID, entry.seq
+		}
+	}
+	return planID, latest
 }
 
 // Apply rebuilds projections from a single event. Unknown kinds and events
