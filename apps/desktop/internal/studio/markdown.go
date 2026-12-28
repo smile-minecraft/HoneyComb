@@ -1,7 +1,10 @@
 package studio
 
 import (
+	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -14,12 +17,13 @@ import (
 
 // markdownView renders a Markdown document natively using MyGo elements and the
 // active Studio theme palette. Used by the Browser preview pane for both
-// Markdown files and HTML pages converted to Markdown.
+// Markdown files and HTML pages converted to Markdown. The document is one
+// selectable column, so its words can be dragged into a selection.
 //
 // images gives the pictures of the document by the address the document names
 // them with.
 func (m *Model) markdownView(source string, images map[string]*ui.Bitmap) {
-	m.markdownBlocks(source, 12, images, false)
+	m.markdownBlocksElement(source, 12, images, false).Selectable()
 }
 
 // markdownColumn renders a Markdown document natively at the given block gap.
@@ -32,8 +36,14 @@ func (m *Model) markdownColumn(source string, gap float32) {
 }
 
 func (m *Model) markdownBlocks(source string, gap float32, images map[string]*ui.Bitmap, focusBack bool) {
+	m.markdownBlocksElement(source, gap, images, focusBack)
+}
+
+// markdownBlocksElement draws the blocks of a document in one column. It is the
+// column the preview makes selectable, and the one the conversation stands on.
+func (m *Model) markdownBlocksElement(source string, gap float32, images map[string]*ui.Bitmap, focusBack bool) ui.Element {
 	blocks := parseMarkdownBlocks(source)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(max(8, gap))).Children(func() {
+	return ui.Column().Style(s.Width(s.Fill), s.Gap(max(8, gap))).Children(func() {
 		for _, block := range blocks {
 			m.renderMarkdownBlock(block, images, focusBack)
 		}
@@ -510,11 +520,19 @@ func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) {
 			case mdSpanItalic:
 				ui.Text(sp.text).Style(s.Italic(true), s.TextColor(m.tok(defaultColor)))
 			case mdSpanCode:
+				if rel := m.markdownCodeFileTarget(sp.text); rel != "" {
+					m.markdownFileChip(sp.text, rel)
+					continue
+				}
 				ui.Text(sp.text).Style(
 					m.codeText(12), s.Padding(1, 4), s.Radius(4),
 					s.Background(m.chipFill("accentHoney")), s.TextColor(m.tok("textPrimary")),
 				)
 			case mdSpanLink:
+				if rel := m.markdownFileRelPath(sp.url); rel != "" {
+					m.markdownFileLink(sp.text, rel)
+					continue
+				}
 				if ui.SafeToOpen(sp.url) {
 					ui.Link(sp.text, sp.url).Style(s.TextColor(m.tok("accentHoney")))
 				} else {
@@ -679,4 +697,213 @@ func parseMarkdownInline(text string) []mdSpan {
 		spans = append(spans, mdSpan{kind: mdSpanPlain, text: ""})
 	}
 	return spans
+}
+
+// markdownFileChip draws the inline code of a file the project holds: the chip
+// plain code wears, made clickable, with the path it opens in its tooltip.
+func (m *Model) markdownFileChip(text, rel string) {
+	el := ui.Text(text).Tooltip("Open "+rel).Style(
+		m.codeText(12), s.Padding(1, 4), s.Radius(4), s.Cursor(s.CursorPointer),
+		s.Background(m.chipFill("accentHoney")), s.TextColor(m.tok("textPrimary")),
+	)
+	el.OnClick(func() { m.openProjectFileInDeck(rel) })
+}
+
+// markdownFileLink draws a link that names a file of the project: it reads like
+// the links of the document and opens the file in the deck editor instead of a
+// browser.
+func (m *Model) markdownFileLink(text, rel string) {
+	el := ui.Text(text).Tooltip("Open "+rel).Style(
+		s.TextColor(m.tok("accentHoney")), s.Cursor(s.CursorPointer),
+	)
+	el.OnClick(func() { m.openProjectFileInDeck(rel) })
+}
+
+// markdownFileRelPath answers the slash path of the project file an address of a
+// document names, and "" when the address names no file of the open project. It
+// reads the addresses a document gives a file: "file://" addresses of the
+// project and paths from the project root, either of them with the line it
+// points at ("#L12", "#L12-L20", ":12"), which is no part of the name. Addresses
+// of the web and paths that leave the project name no file of it.
+func (m *Model) markdownFileRelPath(address string) string {
+	for _, rel := range m.markdownFileCandidates(address) {
+		if m.markdownProjectFileExists(rel) {
+			return rel
+		}
+	}
+	return ""
+}
+
+// markdownCodeFileTarget answers the project file an inline code span names: the
+// file the span is the path of, or the only file of the project that goes by the
+// name the span gives. A span that names no file of the project stays code like
+// any other.
+func (m *Model) markdownCodeFileTarget(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" || strings.ContainsAny(text, " \t\n\r\\\x00") {
+		return ""
+	}
+	if rel := m.markdownFileRelPath(text); rel != "" {
+		return rel
+	}
+	name := markdownFileAddress(text)
+	if name == "" || strings.ContainsAny(name, "/:") {
+		return ""
+	}
+	rel := m.markdownFileNamed(name)
+	if rel == "" || !m.markdownProjectFileExists(rel) {
+		return ""
+	}
+	return rel
+}
+
+// markdownFileNamed answers the only file of the scanned project that goes by a
+// name, and "" when the project holds none of that name or more than one.
+func (m *Model) markdownFileNamed(name string) string {
+	if m.ws == nil || name == "" {
+		return ""
+	}
+	match := ""
+	for _, entry := range m.ws.tree.Entries {
+		if path.Base(entry.Path) != name {
+			continue
+		}
+		if match != "" && match != entry.Path {
+			return ""
+		}
+		match = entry.Path
+	}
+	return match
+}
+
+// markdownFileCandidates lists the project paths an address may name, in the
+// order they are tried.
+func (m *Model) markdownFileCandidates(address string) []string {
+	if m.ws == nil || m.ws.root == "" {
+		return nil
+	}
+	raw := strings.TrimSpace(address)
+	if raw == "" || strings.ContainsAny(raw, "\\\x00") {
+		return nil
+	}
+	address = markdownFileAddress(raw)
+	if address == "" {
+		return nil
+	}
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return nil
+	}
+	switch {
+	case parsed.Scheme == "file":
+		rel, ok := m.markdownFileURLPath(parsed)
+		if !ok {
+			return nil
+		}
+		return []string{rel}
+	case parsed.Scheme != "" || parsed.Host != "":
+		return nil
+	}
+	target := strings.TrimLeft(parsed.Path, "/")
+	if target == "" {
+		return nil
+	}
+	clean := path.Clean(target)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil
+	}
+	return []string{clean}
+}
+
+// markdownFileURLPath is the project path a "file://" address names. An address
+// only names a file of the project when it points inside the open root.
+func (m *Model) markdownFileURLPath(u *url.URL) (string, bool) {
+	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+		return "", false
+	}
+	full := filepath.FromSlash(u.Path)
+	if !filepath.IsAbs(full) {
+		return "", false
+	}
+	root, err := filepath.Abs(m.ws.root)
+	if err != nil {
+		return "", false
+	}
+	if rel, ok := projectPathWithin(root, full); ok {
+		return rel, true
+	}
+	realRoot, rootErr := filepath.EvalSymlinks(root)
+	realFull, fullErr := filepath.EvalSymlinks(full)
+	if rootErr != nil || fullErr != nil {
+		return "", false
+	}
+	return projectPathWithin(realRoot, realFull)
+}
+
+// projectPathWithin answers the slash path of full inside root.
+func projectPathWithin(root, full string) (string, bool) {
+	rel, err := filepath.Rel(root, full)
+	if err != nil || filepath.IsAbs(rel) {
+		return "", false
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return rel, true
+}
+
+// markdownFileAddress is the path an address of a document gives a file, without
+// the line and the fragment the address points at: "docs/guide.md#L12" and
+// "docs/guide.md:12" both name "docs/guide.md".
+func markdownFileAddress(address string) string {
+	address = strings.TrimSpace(address)
+	if i := strings.IndexAny(address, "#?"); i >= 0 {
+		address = address[:i]
+	}
+	if i := markdownLineSuffix(address); i >= 0 {
+		address = address[:i]
+	}
+	return strings.TrimSpace(address)
+}
+
+// markdownLineSuffix is where the line an address points at starts (":12",
+// ":12-20"), or -1 when the address names no line.
+func markdownLineSuffix(address string) int {
+	i := strings.LastIndex(address, ":")
+	if i <= 0 || i == len(address)-1 {
+		return -1
+	}
+	head, tail, ranged := strings.Cut(address[i+1:], "-")
+	if !allDigits(head) || (ranged && !allDigits(tail)) {
+		return -1
+	}
+	return i
+}
+
+// allDigits reports whether s is one or more digits.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// markdownProjectFileExists reports whether the open project holds the file a
+// path names.
+func (m *Model) markdownProjectFileExists(rel string) bool {
+	if m.ws == nil || m.ws.root == "" {
+		return false
+	}
+	full, err := workspace.Resolve(m.ws.root, rel)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(full)
+	return err == nil && info.Mode().IsRegular()
 }
