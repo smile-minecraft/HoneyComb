@@ -436,7 +436,7 @@ func Start(ctx context.Context, caps ProviderCapabilities, profile AgentProfile,
 	if err := client.prepareIsolation(); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, caps.Command, caps.Args...)
+	cmd := exec.CommandContext(ctx, caps.Command, providerArgs(caps, profile)...)
 	cmd.Dir = profile.WorkingDir
 	cmd.Env = client.processEnv()
 	ownGroup(cmd)

@@ -233,6 +233,11 @@ type agentAccounts struct {
 	// terminals are the sign-in terminals of an account, by pseudo terminal id,
 	// so a removal closes them before it deletes the folder.
 	terminals map[string]map[string]struct{}
+	// projectionMu guards projection, the coordinator that projects the managed
+	// skills onto the settings folder of every account. It is built on first
+	// use, so a daemon that never added an account never builds one.
+	projectionMu sync.Mutex
+	projection   *accountCapabilitySync
 }
 
 // accountUse is one thing that runs, or is about to run, in the settings folder
@@ -746,6 +751,12 @@ func (d *Daemon) handleAccountAdd(_ context.Context, params json.RawMessage) (an
 	if err != nil {
 		return nil, internalError(err)
 	}
+	// A new account starts with the skills its policy admits, so a conversation
+	// opened in it a moment later already reads them. An account whose skills
+	// could not be projected is still an account: it says so on its next launch.
+	if _, err := d.syncAccountCapabilities(account.ID, false); err != nil {
+		d.warnAccount("the skills of a new account were not projected", account, err)
+	}
 	d.publish(eventAccountChanged, map[string]string{"action": "added", "id": account.ID, "agent": account.Agent})
 	return account, nil
 }
@@ -1212,6 +1223,11 @@ func (d *Daemon) accountUnsetEnv(agent string, env map[string]string) []string {
 func (d *Daemon) agentProcessEnv(profile acp.AgentProfile) acp.ProcessEnv {
 	adjusted := d.workbeeProcessEnv(profile)
 	if extra := d.accountUnsetEnv(profile.ProviderID, profile.Env); len(extra) > 0 {
+		adjusted.Unset = append(append([]string(nil), adjusted.Unset...), extra...)
+	}
+	// A session of the host that started this one is no part of an account: an
+	// isolated agent is not a child of it and answers on no socket of it.
+	if extra := d.accountHostSessionEnv(profile.ProviderID, profile.Env); len(extra) > 0 {
 		adjusted.Unset = append(append([]string(nil), adjusted.Unset...), extra...)
 	}
 	return adjusted
