@@ -1105,8 +1105,14 @@ func (m *Model) accountAgentBlock(entry daemonlink.AccountAgent) {
 	name := accountAgentName(entry)
 	ui.Column().Label("Accounts of " + name).Style(s.Gap(6)).Children(func() {
 		ui.Text(name).Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		ui.Row().Label("Default account of "+name).Tooltip("The sign-in this computer already has.").Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4)).Children(func() {
-			ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+		ui.Column().Label("Default account of "+name).Style(s.Gap(2), s.Padding(0, 4)).Children(func() {
+			ui.Row().Label("Default account of "+name).Tooltip("The sign-in this computer already has.").Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(accountDefaultName(entry)).Style(m.uiText(13, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+				ui.Text("Default account").Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			})
+			ui.Text("The default account keeps the sign-in folder this computer already has. HoneyComb never writes to that folder: MCP servers reach the account by a dynamic injection at launch.").Style(
+				m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")),
+			)
 		})
 		for _, account := range entry.Accounts {
 			m.accountRow(account)
@@ -1140,8 +1146,16 @@ func (m *Model) accountRow(account daemonlink.Account) {
 				m.textButton("Remove", func() bool { return false }, func() {
 					m.askRemoveAccount(account.ID)
 				}).Label("Remove " + account.Name)
+				m.textButtonDyn(m.tDyn("Capabilities"), func() bool {
+					return m.accountCapabilitiesOpen(account.ID)
+				}, func() {
+					m.toggleAccountCapabilities(account.ID)
+				}).Label("Capabilities of " + account.Name)
 			}
 		})
+		if m.accountCapabilitiesOpen(account.ID) {
+			ui.Dynamic(func() { m.accountCapabilitiesView(account.Agent, account.ID, account.Name) })
+		}
 		if draft := m.accounts.rename[account.ID]; draft != nil && draft.busy {
 			ui.Text("Renaming the account...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		}
