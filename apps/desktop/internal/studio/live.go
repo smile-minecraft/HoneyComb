@@ -368,6 +368,9 @@ func (m *Model) selectedSession() (sidebar.Session, bool) {
 func (m *Model) loadActiveSession() {
 	id := m.shell.Sidebar().SelectedID()
 	m.live.session = id
+	// The conversation that comes on screen gets back the text that was left
+	// unsent in it, and keeps the text of the one that leaves.
+	m.syncDraft()
 	m.resetSessionRun(id)
 	// A session made from a new conversation takes the Auto-approve switch that
 	// conversation was given; one the daemon already had keeps its own.
