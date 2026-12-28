@@ -75,6 +75,9 @@ type Model struct {
 	post func(func())
 	// run is the live agent of the open session and the changes it left.
 	run sessionRunState
+	// autoApprove is the Auto-approve switch of the conversations the window
+	// shows, and the permission requests it answered for them.
+	autoApprove autoApproveState
 	// attention is what the window told the user outside of itself.
 	attention attentionState
 	updates   *UpdateHost
@@ -407,6 +410,10 @@ func (m *Model) refresh() {
 		}
 	}
 	m.syncOptions()
+	// Approving happens as the window updates, so a request that lands while
+	// the switch is on, and a request that already waits when it is turned on,
+	// are answered without waiting for another reason to update.
+	m.syncAutoApprove()
 	m.rev.Set(m.rev.Peek() + 1)
 }
 

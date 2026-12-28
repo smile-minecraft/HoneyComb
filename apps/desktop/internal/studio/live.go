@@ -369,6 +369,9 @@ func (m *Model) loadActiveSession() {
 	id := m.shell.Sidebar().SelectedID()
 	m.live.session = id
 	m.resetSessionRun(id)
+	// A session made from a new conversation takes the Auto-approve switch that
+	// conversation was given; one the daemon already had keeps its own.
+	m.inheritAutoApprove(id)
 	// The picture that was open belongs to the transcript that leaves, and the
 	// images of the composer belong to the conversation they were chosen in:
 	// the row that shows them is built again for the one that is now on screen.

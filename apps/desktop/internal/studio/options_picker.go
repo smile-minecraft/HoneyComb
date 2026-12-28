@@ -744,6 +744,53 @@ func (m *Model) optionPickers() {
 			m.uiText(12, s.SingleLine(true)), s.Padding(4, 0), s.MinHeight(24), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
 		)
 	}
+	// The switch is the last thing of the row and shows whether or not the
+	// agent offers options: answering its questions is no option of its own.
+	m.optionAutoApprove()
+}
+
+// optionAutoApprove draws the Auto-approve switch of the conversation, its
+// state in the switch itself and in its colour, and why it answered nothing
+// when it could not: a switch that never moved, or a request it could not
+// answer, says so here instead of leaving the turn stuck.
+func (m *Model) optionAutoApprove() {
+	session, ok := m.autoApproveConversation()
+	if !ok {
+		return
+	}
+	on := m.autoApproveOn(session)
+	title, tooltip := m.t("Auto-approve"), m.t("Auto-approve permissions")
+	// The switch takes the room the menus leave and never more: with the row
+	// full, its name is cut with an ellipsis and the tooltip says the rest,
+	// rather than pushing a menu to a line of its own.
+	ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center)).Children(func() {
+		row := asSwitch(asButton(ui.Row()), func() bool { return on }).Label(title).Tooltip(tooltip).Style(
+			s.MinHeight(28), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Padding(0, 6),
+			s.Radius(cornerControl), s.Cursor(s.CursorPointer),
+		).OnClick(m.toggleAutoApprove)
+		row.Children(func() {
+			ui.Box().Style(
+				s.Width(24), s.Height(14), s.NoShrink(true), s.Radius(99), s.Justify(s.Center), s.Align(s.Center),
+				s.Background(func() s.Color {
+					if on {
+						return m.pal.Get().Honey
+					}
+					return m.tok("borderDefault")()
+				}),
+			).Children(func() {
+				ui.Box().Style(s.Width(10), s.Height(10), s.Radius(99), s.Background(m.tok("bgSurface")))
+			})
+			color := "textSecondary"
+			if on {
+				color = "textPrimary"
+			}
+			ui.Text(title).Style(m.uiText(12, s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok(color)))
+		})
+		m.hoverFill(row, cornerControl)
+	})
+	if notice := m.autoApproveNotice(session); notice != "" {
+		ui.Text(notice).Style(m.uiText(12, s.SingleLine(true)), s.MinWidth(0), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("signalRed")))
+	}
 }
 
 // optionFailure says why the menus have nothing to show, and how to ask again.
