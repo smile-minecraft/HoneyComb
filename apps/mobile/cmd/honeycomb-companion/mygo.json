@@ -3,11 +3,13 @@
   "slug": "honeycomb-companion",
   "identifier": "tw.smile-lab.honeycomb.companion",
   "version": "0.1.0",
+  "copyright": "Copyright (c) 2026 HoneyComb contributors",
   "out": "build",
   "ios": {
     "minimumSystemVersion": "17.0",
     "orientations": ["portrait"],
-    "launchScreen": { "background": "#1A1726" }
+    "launchScreen": { "background": "#1A1726" },
+    "distribution": "app-store"
   },
   "android": {
     "minSdk": 26,

@@ -22,7 +22,8 @@ repository carries no Xcode or Gradle project of its own.
 | Path | Role |
 | --- | --- |
 | `main.go` | App entry: flags, pairing, desktop development window, headless `-render` |
-| `mygo.json` | MyGo project file: name, identifier, version, iOS and Android settings |
+| `mygo.json` | MyGo project file: name, identifier, version, copyright, iOS and Android settings |
+| `resources/icon.png` | The 1024 x 1024 app icon MyGo compiles into the iOS and Android AppIcon |
 | `../../internal/mobileui` | The MyGo views. Every row, card, meter and action is driven by `internal/app` |
 | `../../internal/session` | Pairing, the event stream into the controller, answering and stopping an agent |
 | `../../internal/app` | The headless controllers (tabs, bots, hive map, agent sessions, usage and kill switch) |
@@ -70,12 +71,78 @@ mygo build -platform android         # .apk and .aab (debug key unless android.k
 
 Requirements, per the MyGo phone documentation:
 
-- iOS: a Mac with Xcode. Signing for devices needs an Apple developer team
-  (`ios.team` in `mygo.json`) and a provisioning profile for
-  `tw.smile-lab.honeycomb.companion`.
+- iOS: a Mac with Xcode. Signing for devices needs an Apple developer team and
+  a provisioning profile for `tw.smile-lab.honeycomb.companion`, both of which
+  `scripts/package-companion-ios.sh` injects into a scratch copy of `mygo.json`
+  rather than into the tracked one.
 - Android: Android Studio with the SDK and the NDK, and JDK 17 or newer.
 
 The build outputs (`build/`, `dist/`) are ignored by git.
+
+## Package and upload for iOS
+
+`scripts/package-companion-ios.sh` wraps `mygo build` for the companion. It
+checks the arguments, stages the package in a scratch copy of this directory,
+injects the version, build number, Apple team, distribution and provisioning
+profile into that copy's `mygo.json` with `plutil`, builds, verifies what MyGo
+produced, and writes the artifact to `dist/companion-ios`. The tracked
+`mygo.json` carries none of those values, so no team ID and no profile name is
+ever committed.
+
+```sh
+# Simulator .app: no team, no signature
+bash scripts/package-companion-ios.sh --version 0.2.0 --simulator
+
+# Device .ipa for the App Store, signed with the team and the installed profile
+APPLE_TEAM_ID=ABCDE12345 bash scripts/package-companion-ios.sh \
+    --version 0.2.0 --build 7
+
+# Build, verify and upload to App Store Connect (TestFlight)
+MYGO_ASC_KEY_ID=... MYGO_ASC_ISSUER_ID=... MYGO_ASC_KEY=~/keys/AuthKey.p8 \
+    bash scripts/package-companion-ios.sh --version 0.2.0 --build 8 --upload
+
+# Everything but the build: check the arguments and print the plan
+bash scripts/package-companion-ios.sh --version 0.2.0 --team ABCDE12345 --dry-run
+```
+
+Options: `--version` (required, with or without a leading `v`), `--build` (the
+`CFBundleVersion` of the build, `1` by default; every upload of a version needs
+a bigger one), `--team` (also `APPLE_TEAM_ID`, required unless `--simulator`),
+`--profile` (a profile name, UUID or the path of a `.mobileprovision`, also
+`IOS_PROVISIONING_PROFILE`; without one MyGo picks the installed profile that
+fits `tw.smile-lab.honeycomb.companion`), `--distribution` (`app-store`,
+`development` or `ad-hoc`; `app-store` by default), `--simulator`, `--out`,
+`--upload` and `--dry-run`.
+
+What the script checks before it reports success:
+
+- The Simulator build: `HoneyComb.app` exists, its `Info.plist` carries this
+  version, this build number and `tw.smile-lab.honeycomb.companion`, and the
+  bundle holds the compiled `AppIcon` (`Assets.car` and `CFBundleIconName`).
+- The device build: the `.ipa` unpacks to `Payload/HoneyComb.app` with the same
+  `Info.plist` checks, an `AppIcon`, an `embedded.mobileprovision` and a
+  signature that `codesign --verify --deep --strict` accepts. `SHA256SUMS` is
+  written next to the `.ipa` under `--out`.
+
+Before the first device build or upload, outside this repository:
+
+- An Apple Developer Program membership, with the bundle ID
+  `tw.smile-lab.honeycomb.companion` registered in the Developer portal.
+- The team ID from the portal's membership page, and a Mac with Xcode whose
+  account is signed in, so the signing certificate is in the login Keychain.
+- A provisioning profile for that bundle ID and the distribution kind, either
+  installed under `~/Library/Developer/Xcode/UserData/Provisioning Profiles` or
+  passed with `--profile`.
+- For `--upload`: an App Store Connect API key with the App Manager role, from
+  App Store Connect > Users and Access > Integrations. Its key ID goes in
+  `MYGO_ASC_KEY_ID`, its issuer ID in `MYGO_ASC_ISSUER_ID` and the path of its
+  `.p8` file in `MYGO_ASC_KEY`. The app record itself has to exist in App Store
+  Connect first; the build then shows in TestFlight once Apple has processed it.
+
+The script prints no key value, no team name and no signing identity, and it
+removes its scratch copy on every exit path. Its own test,
+`scripts/package-companion-ios_test.sh`, covers the argument checks, `--help`
+and `--dry-run` without Xcode, a Keychain or the network.
 
 ## Toolchain boundary
 
