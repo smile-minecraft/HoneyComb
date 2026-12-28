@@ -1,11 +1,14 @@
 // Package assets exposes HoneyComb Studio's embedded zero-emoji vector assets:
-// the WorkBee character SVG variants, the monochrome line-icon set and the
-// provider logos of the official ACP Registry.
+// the WorkBee character SVG variants, the full-colour Jelly vector icon set
+// (with MIT-licensed geometry adapted from Made of Jelly) and the provider
+// logos of the official ACP Registry.
 //
-// Every asset is an SVG with no dependence on system emoji fonts. The line icons
-// follow a 24px grid with a 1.5px round stroke, and the WorkBee variants keep
-// the original character geometry while differing only in their palette. The
-// agent logos under svg/agents are the SVGs the official ACP Registry publishes
+// Every asset is a pure vector SVG with no dependence on system emoji fonts.
+// The UI icons share a plump rounded 24x24 Jelly coordinate system with soft
+// candy fills so desktop Studio and mobile Companion render vibrant, tactile
+// iconography across light and dark themes. The WorkBee variants keep the
+// original character geometry while differing only in their palette. The agent
+// logos under svg/agents are the SVGs the official ACP Registry publishes
 // (https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
 // embedded verbatim instead of being redrawn by hand.
 package assets
@@ -35,7 +38,7 @@ const (
 	WorkBeeHalted WorkBeeVariant = "halted"
 )
 
-// iconDir is the embedded directory holding the monochrome line icons.
+// iconDir is the embedded directory holding the full-color Jelly vector icons.
 const iconDir = "svg/icons"
 
 // agentLogoDir is the embedded directory holding the provider logos of the
