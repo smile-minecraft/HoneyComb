@@ -566,7 +566,7 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	path := row.Path
 	depth := min(row.Depth, 10)
 	el := asButton(ui.Row()).Label(row.Name).Style(
-		s.MinHeight(30), s.Margin(1, 6), s.Align(s.Center), s.Padding(0, 12, 0, float32(10+depth*12)), s.Gap(6), s.Radius(cornerPill), s.Cursor(s.CursorPointer),
+		s.MinHeight(30), s.Margin(1, 6), s.Align(s.Center), s.Padding(0, 10, 0, float32(10+depth*12)), s.Gap(6), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected {
 				pal := m.pal.Get()
@@ -597,9 +597,9 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 		if p.Pressed() {
-			p.Fill(r, pal.Active, r.H/2)
+			p.Fill(r, pal.Active, cornerControl)
 		} else if p.Hovered() {
-			p.Fill(r, pal.Hover, r.H/2)
+			p.Fill(r, pal.Hover, cornerControl)
 		}
 		if depth > 0 {
 			guide := pal.Text.Alpha(0.06)

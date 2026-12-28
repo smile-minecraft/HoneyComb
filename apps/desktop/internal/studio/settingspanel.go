@@ -129,7 +129,7 @@ func (m *Model) settingsView() {
 			).OnClick(closeSettings)
 			m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
 				s.Width(920), s.MaxWidth(s.Percent(92)), s.Height(680), s.MaxHeight(s.Percent(88)),
-				s.Overflow(s.Clip), s.Radius(18),
+				s.Overflow(s.Clip), s.Radius(12),
 				s.Background(m.tok("bgElevated")),
 				m.panelShadow(),
 				jellyPanelEnter(),
@@ -159,7 +159,7 @@ func (m *Model) settingsNavColumn() {
 				id, label, icon := page.ID, page.Label, page.Icon
 				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
 				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
-					s.Width(s.Fill), s.MinHeight(38), s.Padding(4, 14), s.Gap(10), s.Radius(cornerPill),
+					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 10), s.Gap(10), s.Radius(cornerControl),
 					s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Background(func() s.Color {
 						if active() {
@@ -176,7 +176,7 @@ func (m *Model) settingsNavColumn() {
 						m.refreshRegistry()
 					}
 				})
-				m.hoverFill(row, cornerPill)
+				m.hoverFill(row, cornerControl)
 				row.Children(func() {
 					m.iconView(icon, 18, "textMuted")
 					ui.Text(m.tDyn(label)).Style(

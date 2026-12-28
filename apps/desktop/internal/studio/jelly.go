@@ -9,12 +9,11 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
-// Jelly visual tokens shared across Studio views. Radii follow concentric
-// nesting (outer panel -> card -> control -> pill) inspired by soft tactile
-// surfaces, while every colour continues to resolve dynamically from the active
-// theme palette.
+// Jelly visual tokens shared across Studio views. Rectangular containers use
+// crisp, restrained concentric radii (panel -> card -> control), while full
+// pills are reserved for compact chips, segmented switchers and compact pills.
 const (
-	cornerCard = 14
+	cornerCard = 9
 	cornerPill = 999
 )
 
@@ -23,19 +22,30 @@ const (
 // with graceful cross-platform rounded fallbacks.
 const jellyRoundedFontFamily = "SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
 
-// jellySpring is the tactile bounce transition used by buttons, discs and pills.
+// jellySpring is the native mygo spring transition used by buttons, discs and pills.
+// Duration is intentionally zero so mygo runs its velocity-preserving spring solver.
 var jellySpring = &ui.Transition{
-	Animation: ui.Animation{Duration: 220 * time.Millisecond},
-	Colors:    true,
-	Opacity:   true,
-	Radius:    true,
-	Shadow:    true,
-	Pose:      true,
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 260 * time.Millisecond,
+			Bounce:   0.22,
+		},
+	},
+	Colors:  true,
+	Opacity: true,
+	Radius:  true,
+	Shadow:  true,
+	Pose:    true,
 }
 
-// jellySurfaceTransition smoothly animates floating overlays entering and leaving.
+// jellySurfaceTransition smoothly springs floating overlays entering and leaving.
 var jellySurfaceTransition = &ui.Transition{
-	Animation:    ui.Animation{Duration: 240 * time.Millisecond},
+	Animation: ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 280 * time.Millisecond,
+			Bounce:   0.14,
+		},
+	},
 	ExitDuration: 140 * time.Millisecond,
 	Opacity:      true,
 	Pose:         true,
@@ -65,10 +75,15 @@ func jellyRowMotion() s.Attr {
 	return s.Of(
 		s.Pressed(s.Scale(0.985)),
 		ui.Animate(&ui.Transition{
-			Animation: ui.Animation{Duration: 160 * time.Millisecond},
-			Colors:    true,
-			Radius:    true,
-			Pose:      true,
+			Animation: ui.Animation{
+				Spring: ui.SpringOptions{
+					Duration: 200 * time.Millisecond,
+					Bounce:   0.10,
+				},
+			},
+			Colors: true,
+			Radius: true,
+			Pose:   true,
 		}),
 	)
 }

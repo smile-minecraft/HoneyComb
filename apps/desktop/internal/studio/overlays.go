@@ -131,7 +131,7 @@ func (m *Model) paletteView() {
 // paletteRow draws one command row as a rounded Jelly pill row.
 func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	row := asButton(ui.Row()).TabStop(false).KeepFocus().Label(command.Title).Style(
-		s.MinHeight(38), s.Align(s.Center), s.Margin(1, 10), s.Padding(4, 14), s.Gap(8), s.Radius(cornerPill), s.Cursor(s.CursorPointer),
+		s.MinHeight(38), s.Align(s.Center), s.Margin(1, 10), s.Padding(4, 12), s.Gap(8), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
 				pal := m.pal.Get()
@@ -141,7 +141,7 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		}),
 		jellyRowMotion(),
 	).OnClick(func() { m.acceptPaletteAt(index) })
-	m.hoverFill(row, cornerPill)
+	m.hoverFill(row, cornerControl)
 	row.Children(func() {
 		color := "textSecondary"
 		if active {

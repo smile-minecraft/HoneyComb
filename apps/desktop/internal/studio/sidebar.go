@@ -13,8 +13,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
 )
 
-// sidebarInset is the left edge every line of the sidebar shares.
-const sidebarInset = 16
+// sidebarInset is the left edge every line of the sidebar shares (8px row margin + 10px row padding).
+const sidebarInset = 18
 
 // sidebarView draws the channel column from sidebar.Controller: the search
 // entrance, then the project overview channels, the plugin channels and the
@@ -81,9 +81,9 @@ func (m *Model) sidebarTitle() string {
 // sidebarSection draws one section header and its rows. The first section of a
 // project is the overview, which needs no header to be understood.
 func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
-	ui.Column().Style(s.Padding(0, 0, 12, 0)).Children(func() {
+	ui.Column().Style(s.Padding(0, 0, 10, 0)).Children(func() {
 		if !first || section.Section != sidebar.SectionOverview {
-			ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Padding(0, 8, 0, sidebarInset)).Children(func() {
 				ui.Text(m.t(section.Title)).Style(m.sectionLabel(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
 					m.newSessionButton()
@@ -103,7 +103,7 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 func (m *Model) sidebarUsageRow() {
 	selected := func() bool { return m.usagePageOpen.Get() }
 	el := asButton(ui.Row()).Current(current(selected())).Label("Usage").Style(
-		s.Height(sidebar.RowHeight), s.Margin(1, 8), s.Padding(0, 12), s.Gap(9), s.Radius(cornerPill), s.Cursor(s.CursorPointer),
+		s.Height(sidebar.RowHeight), s.Margin(1, 8), s.Padding(0, 10), s.Gap(9), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected() {
 				pal := m.pal.Get()
@@ -115,7 +115,7 @@ func (m *Model) sidebarUsageRow() {
 	).OnClick(func() {
 		m.openUsagePage()
 	})
-	m.hoverFill(el, cornerPill)
+	m.hoverFill(el, cornerControl)
 	el.Children(func() {
 		accent := "textSecondary"
 		if selected() {
@@ -160,8 +160,8 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		return
 	}
 	el := m.sidebarRowButton(row)
-	el.Style(s.Margin(1, 8), s.Radius(cornerPill), s.Background(m.rowFill(row)), jellyRowMotion())
-	m.hoverFill(el, cornerPill)
+	el.Style(s.Margin(1, 8), s.Radius(cornerControl), s.Background(m.rowFill(row)), jellyRowMotion())
+	m.hoverFill(el, cornerControl)
 	m.sessionRowMenu(el, row)
 	m.sidebarStops = append(m.sidebarStops, sidebarStop{row: row, el: el})
 }
