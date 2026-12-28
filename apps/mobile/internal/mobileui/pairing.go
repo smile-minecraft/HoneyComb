@@ -13,40 +13,42 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/session"
 )
 
-// Texts of the pairing sheet and its validation.
+// Texts of the pairing sheet and its validation. They name what the operator
+// holds in their hand (the computer, the address, the code) and never the
+// service names behind the screen. It asks for a device name rather than a
+// phone name, so the sheet reads the same on a tablet.
 const (
 	// PairSheetTitle titles the pairing sheet.
-	PairSheetTitle = "Pair with honeycombd"
-	// PairSheetHelp explains the three fields and that the code is not kept.
-	// It asks for a device name rather than a phone name, so the sheet reads
-	// the same on a tablet.
-	PairSheetHelp = "Use the https:// or wss:// broker address, a pairing code honeycombd shows and a name for this device. The code is sent once and never stored."
-	// PairEndpointLabel labels the broker address field.
-	PairEndpointLabel = "Broker address"
+	PairSheetTitle = "Pair with your computer"
+	// PairSheetHelp says where the three fields come from, keeps the address
+	// format hint and says that the code is not kept.
+	PairSheetHelp = "Use the https:// or wss:// address and code from your computer. The code is never stored."
+	// PairEndpointLabel labels the address field.
+	PairEndpointLabel = "Address"
 	// PairCodeLabel labels the pairing code field.
 	PairCodeLabel = "Pairing code"
 	// PairDeviceLabel labels the device name field.
 	PairDeviceLabel = "Device name"
-	// PairMissingEndpointNotice asks for the broker address.
-	PairMissingEndpointNotice = "Enter the broker address."
-	// PairInsecureAddressNotice asks for an encrypted broker address.
-	PairInsecureAddressNotice = "Use the https:// or wss:// address of your broker."
-	// PairInvalidAddressNotice rejects an address that is not a broker origin.
-	PairInvalidAddressNotice = "That broker address is not valid."
+	// PairMissingEndpointNotice asks for the address.
+	PairMissingEndpointNotice = "Enter the address."
+	// PairInsecureAddressNotice asks for an encrypted address.
+	PairInsecureAddressNotice = "Use an https:// or wss:// address."
+	// PairInvalidAddressNotice rejects an address that is not valid.
+	PairInvalidAddressNotice = "That address is not valid."
 	// PairMissingCodeNotice asks for the pairing code.
-	PairMissingCodeNotice = "Enter the pairing code your broker shows."
+	PairMissingCodeNotice = "Enter the pairing code."
 	// PairMissingDeviceNotice asks for a device name.
 	PairMissingDeviceNotice = "Enter a name for this device."
-	// PairNeedsPairingNotice explains a broker that refused the pairing
-	// credential: the phone must pair again with a new code.
-	PairNeedsPairingNotice = "The broker refused this phone's pairing. Pair again with a new code."
+	// PairNeedsPairingNotice explains a refused pairing credential: the device
+	// must pair again with a new code.
+	PairNeedsPairingNotice = "This device is no longer paired. Pair again with a new code."
 	// PairFailedNotice is the fallback line of a pairing that failed for a
 	// reason the screen can not name. Internal error text never reaches the
 	// operator.
-	PairFailedNotice = "Could not pair with the broker. Check the broker address and pairing code."
-	// PairTooManyAttemptsNotice explains the broker's lockout after too many
-	// wrong pairing codes, and what the operator can do about it.
-	PairTooManyAttemptsNotice = "Too many wrong pairing codes. Wait about five minutes and try again with a new code."
+	PairFailedNotice = "Could not pair. Check the address and the pairing code."
+	// PairTooManyAttemptsNotice explains the lockout after too many wrong
+	// pairing codes, and what the operator can do about it.
+	PairTooManyAttemptsNotice = "Wait about five minutes, then try a new code."
 )
 
 // Sizes of the pairing sheet. A tablet sheet spans the whole window, so the
@@ -56,21 +58,21 @@ const (
 // give way to the keyboard first.
 const (
 	pairFormMaxWidth    = 560
-	pairFieldsMaxHeight = 440
+	pairFieldsMaxHeight = 400
 )
 
 // Examples of the three fields. They are captions under the input, never the
 // value inside it, so an empty field can not be read as a filled one.
 const (
 	pairEndpointHint = "https://hive.example.ts.net"
-	pairCodeHint     = "8 digits shown by honeycombd"
+	pairCodeHint     = "8 digits"
 	pairDeviceHint   = "My device"
 )
 
-// PairRequest is what the operator typed into the pairing sheet: the broker
-// address, the one-time pairing code honeycombd shows and the name this phone
-// shows in the broker's device list. The host validates it through
-// internal/remote and keeps the code off every screen, log and file.
+// PairRequest is what the operator typed into the pairing sheet: the address,
+// the one-time pairing code the computer shows and the name this device shows
+// in the paired device list. The host validates it through internal/remote and
+// keeps the code off every screen, log and file.
 type PairRequest struct {
 	Endpoint   string
 	Code       string
@@ -294,7 +296,7 @@ func (m *Model) pairingSheet() {
 
 // pairingFields are the texts and the inputs of the pairing sheet.
 func (m *Model) pairingFields() {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 12, 16), s.Gap(12)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 10, 16), s.Gap(10)).Children(func() {
 		ui.Text(PairSheetTitle).Style(s.FontSize(20), s.FontWeight(s.Semibold))
 		ui.Text(PairSheetHelp).Style(s.FontSize(14), s.LineHeight(1.4), s.TextColor(m.tok(app.TokenTextSecondary)))
 		field := func(label, hint string, value *ui.Signal[string], secret bool, keyboard ui.KeyboardKind, which pairField) {

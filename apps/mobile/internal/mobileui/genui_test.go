@@ -463,7 +463,7 @@ func TestGenUIResendsTheSameRequestAfterARetryableFailure(t *testing.T) {
 
 	v.click("GenUI approve appr_art_one art_one")
 	v.flush()
-	v.wantText("The action did not reach the broker. Tap again to resend it.")
+	v.wantText("Could not send the action. Tap again to retry.")
 
 	sender.fail(nil)
 	v.click("GenUI approve appr_art_one art_one")
@@ -475,7 +475,7 @@ func TestGenUIResendsTheSameRequestAfterARetryableFailure(t *testing.T) {
 	if sent[0].RequestID != sent[1].RequestID {
 		t.Fatalf("resend used request id %q, want the prepared %q", sent[1].RequestID, sent[0].RequestID)
 	}
-	v.wantNoText("The action did not reach the broker. Tap again to resend it.")
+	v.wantNoText("Could not send the action. Tap again to retry.")
 }
 
 // TestGenUIFormSubmitSendsTheTypedValues checks that a form of the subset keeps

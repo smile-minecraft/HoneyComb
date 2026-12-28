@@ -350,7 +350,7 @@ func TestHiveSelectsBeesByListAndMap(t *testing.T) {
 	h := newHarness(t)
 	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
 	h.selectTab(app.TabHive)
-	h.wantText("Tap a bee to see what it is working on.")
+	h.wantText("Tap a task for details.")
 
 	// The phone stage is the map alone: a tap on a room raises the compact
 	// info bar from the bottom of the screen.
@@ -375,7 +375,7 @@ func TestHiveSelectsBeesByListAndMap(t *testing.T) {
 	if _, ok := h.ctl.Hive().Selected(); ok {
 		t.Fatal("closing the card left a bee selected")
 	}
-	h.wantText("Tap a bee to see what it is working on.")
+	h.wantText("Tap a task for details.")
 
 	// A second tap lands on the other running room.
 	canvas, ok = h.tt.Find("Hive map")
@@ -1062,8 +1062,14 @@ func TestComposerIsDisabledOfflineAndWithoutASession(t *testing.T) {
 	h.selectTab(app.TabAgent)
 
 	// Nothing is selected yet.
-	h.wantText(AgentNoSessionHint)
-	h.click(AgentSendActionLabel)
+	h.wantText(AgentNoSelectionHint)
+	h.wantNoText(AgentNoSessionHint)
+	for _, name := range []string{AgentComposerLabel, AgentSendActionLabel} {
+		if _, ok := h.tt.Find(name); ok {
+			t.Fatalf("unexpected %s before session selection", name)
+		}
+	}
+	h.model.sendMessage()
 	if len(h.sent) != 0 {
 		t.Fatalf("host received %+v with no conversation open, want nothing", h.sent)
 	}
@@ -1367,4 +1373,16 @@ func TestHeaderLinesUpWithTheContent(t *testing.T) {
 	if got := title().X; got != 16 {
 		t.Errorf("title moved to %.0f when connected, want 16", got)
 	}
+}
+
+func TestPhoneNewSessionSharesListHeading(t *testing.T) {
+	h := chatHarness(t)
+	h.selectTab(app.TabAgent)
+	heading := boundsOf(t, h.tt, "Sessions")
+	action := boundsOf(t, h.tt, AgentNewSessionActionLabel)
+	if action.H < 44 || action.X < heading.X+heading.W-0.5 || heading.Y < action.Y || heading.Y+heading.H > action.Y+action.H {
+		t.Fatalf("session heading %v and action %v must share a row with a full touch target", heading, action)
+	}
+	h.click(AgentNewSessionActionLabel)
+	h.wantText(AgentNewSessionTitle)
 }

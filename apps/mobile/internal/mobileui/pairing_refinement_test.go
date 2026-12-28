@@ -223,6 +223,67 @@ func TestPairingCopyReadsForTablets(t *testing.T) {
 	}
 }
 
+// TestPairingCopyKeepsInternalNamesOutOfTheSheet keeps the service names of
+// the host off the sheet: the operator pairs with a computer, not with a daemon
+// or a broker.
+func TestPairingCopyKeepsInternalNamesOutOfTheSheet(t *testing.T) {
+	for name, text := range map[string]string{
+		"title":            PairSheetTitle,
+		"help":             PairSheetHelp,
+		"address label":    PairEndpointLabel,
+		"address example":  pairEndpointHint,
+		"code example":     pairCodeHint,
+		"device example":   pairDeviceHint,
+		"missing address":  PairMissingEndpointNotice,
+		"insecure address": PairInsecureAddressNotice,
+		"invalid address":  PairInvalidAddressNotice,
+		"missing code":     PairMissingCodeNotice,
+		"missing device":   PairMissingDeviceNotice,
+		"needs pairing":    PairNeedsPairingNotice,
+		"failed":           PairFailedNotice,
+		"too many":         PairTooManyAttemptsNotice,
+	} {
+		lowered := strings.ToLower(text)
+		for _, internal := range []string{"honeycombd", "broker", "daemon"} {
+			if strings.Contains(lowered, internal) {
+				t.Errorf("%s still names %q: %q", name, internal, text)
+			}
+		}
+	}
+}
+
+// TestPairingCopyKeepsTheAddressFormatAndSecurityNote keeps the two things the
+// operator needs while typing: which addresses are accepted, and that the code
+// is not kept.
+func TestPairingCopyKeepsTheAddressFormatAndSecurityNote(t *testing.T) {
+	help := strings.ToLower(PairSheetHelp)
+	for _, want := range []string{"https://", "wss://", "never stored"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help %q does not say %q", PairSheetHelp, want)
+		}
+	}
+	if !strings.HasPrefix(pairEndpointHint, "https://") {
+		t.Errorf("the address example %q does not show an https:// address", pairEndpointHint)
+	}
+	notice := strings.ToLower(PairInsecureAddressNotice)
+	for _, want := range []string{"https://", "wss://"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("the insecure address notice %q does not show %q", PairInsecureAddressNotice, want)
+		}
+	}
+}
+
+// TestPairingFormFitsTheFieldArea keeps the whole form inside the field area of
+// the sheet, so the sheet stays short and the last field keeps its caption.
+func TestPairingFormFitsTheFieldArea(t *testing.T) {
+	_, tt := pairingTesterAt(t, 768, 1024, func(PairRequest) error { return nil })
+	title := pairRect(t, tt, PairSheetTitle)
+	hint := pairRect(t, tt, pairDeviceHint)
+	if span := hint.Y + hint.H - title.Y; span > pairFieldsMaxHeight {
+		t.Fatalf("the form spans %.0f, want it inside the %d field area", span, pairFieldsMaxHeight)
+	}
+}
+
 // pairContrastRatio returns the WCAG contrast ratio of two colours.
 func pairContrastRatio(a, b s.Color) float64 {
 	first, second := pairLuminance(a), pairLuminance(b)

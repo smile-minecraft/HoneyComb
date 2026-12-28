@@ -26,8 +26,9 @@ const (
 	hivePopoverWidth = 272
 )
 
-// hiveHintText is the quiet prompt of the stage while no room is open.
-const hiveHintText = "Tap a bee to see what it is working on."
+// hiveHintText is the quiet prompt that rides with the floating plan title
+// while no room is open, so the guidance never takes the bottom of the stage.
+const hiveHintText = "Tap a task for details."
 
 // hiveFit is the transform the last painted hive canvas used to centre the
 // projected map, so a tap maps back through the same scale and origin.
@@ -54,10 +55,10 @@ func hiveMapFit(rect ui.Rect, layout app.HiveLayout) (float32, ui.Point) {
 
 func (m *Model) emptyHive() {
 	if !m.link.Get().Online {
-		m.emptyState("Hive offline", "Reconnect to the broker to load your plan.")
+		m.emptyState("Hive offline", "Reconnect to load your plan.")
 		return
 	}
-	m.emptyState("No plan on the map", "Start a plan in Studio to see tasks here.")
+	m.emptyState("No plan on the map", "Start one in Studio.")
 }
 
 // hiveView is the phone Hive tab: the 3D map fills the whole stage between the
@@ -116,15 +117,15 @@ func (m *Model) hiveTabletStage() {
 // quiet trough with the solid block of the open lens inside it. The phone uses
 // the short lens names so all four fit under the plan title.
 func (m *Model) hexLensTabs(compact bool) {
-	ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(
-		s.Height(28), s.Padding(2), s.Gap(2), s.Align(s.Center), s.Radius(6),
-		s.Shrink(1), s.MinWidth(0),
-		s.Background(func() s.Color {
-			pal := m.pal.Get()
-			return pal.Color(app.TokenTextPrimary).Alpha(0.05)
-		}),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
+	tabs := ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1))
+	if compact {
+		tabs.Style(s.Width(s.Fill), s.Height(44))
+	} else {
+		tabs.Style(s.Height(28), s.Padding(2), s.Gap(2), s.Radius(6),
+			s.Background(func() s.Color { return m.pal.Get().Color(app.TokenTextPrimary).Alpha(0.05) }),
+			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
+	}
+	tabs.Children(func() {
 		for _, lens := range hiveLensValues() {
 			l := lens
 			active := func() bool { return m.hiveLens.Get() == l }
@@ -132,18 +133,25 @@ func (m *Model) hexLensTabs(compact bool) {
 			if compact {
 				label = l.shortLabel()
 			}
-			m.segmentTab("Hex map lens "+l.label(), label, active, func() { m.hiveLens.Set(l) })
+			m.segmentTab("Hex map lens "+l.label(), label, compact, active, func() { m.hiveLens.Set(l) })
 		}
 	})
 }
 
-// segmentTab is one segment of a segmented control: a 22 DIP block that fills
-// with the elevated surface of the open segment and keeps a hairline border.
-func (m *Model) segmentTab(name, label string, active func() bool, onClick func()) {
+// Phone lenses share the full row. Tablets keep the compact Studio control.
+func (m *Model) segmentTab(name, label string, compact bool, active func() bool, onClick func()) {
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(name).Style(
-		s.Height(22), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
-		s.Background(func() s.Color {
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
+	).OnClick(onClick)
+	if compact {
+		el.Style(s.Height(44), s.Grow(1), s.Basis(0), s.BorderWidth(0, 0, 2, 0), s.BorderColor(func() s.Color {
+			if active() {
+				return m.pal.Get().Color(app.TokenAccentHoney)
+			}
+			return m.pal.Get().Color(app.TokenBorderHairline)
+		}))
+	} else {
+		el.Style(s.Height(22), s.Padding(0, 8), s.Radius(4), s.Background(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
@@ -152,15 +160,13 @@ func (m *Model) segmentTab(name, label string, active func() bool, onClick func(
 				return pal.Color(app.TokenBgElevated)
 			}
 			return pal.Color(app.TokenBgCanvas)
-		}),
-		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
+		}), s.BorderWidth(1), s.BorderColor(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
 			return m.pal.Get().Color(app.TokenBorderDefault)
-		}),
-	).OnClick(onClick)
+		}))
+	}
 	el.Children(func() {
 		ui.Text(label).Style(
 			s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.Shrink(1),
@@ -217,7 +223,11 @@ func (m *Model) deckToggle() {
 // list of the plan under it.
 func (m *Model) hiveDeck() {
 	ui.Column().Label("Workspace deck").Style(
-		s.Width(deckWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.Width(func() s.Length {
+			// Leave room for the map before expanding to Studio's default.
+			width := ui.Current().Size().Get().Width
+			return s.Px(min(420, max(deckWidth, width-railWidth-sidebarWidth-440)))
+		}), s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok(app.TokenBgDeck)),
 		s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
@@ -450,6 +460,14 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			m.hexLensTabs(true)
 		})
+		if _, _, _, open := m.hiveSelection(layout); !open {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+				ui.Text(hiveHintText).Style(
+					s.FontSize(11), s.SingleLine(true), s.MaxLines(1),
+					s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			})
+		}
 	})
 }
 
@@ -457,29 +475,24 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 // the phone stage: the room thumbnail, its number and title, one quiet summary
 // line and the close control. It stays a bar, never a form.
 func (m *Model) hiveInfoBar(layout app.HiveLayout) {
-	number, tile, bee, ok := m.hiveSelection(layout)
+	_, tile, bee, ok := m.hiveSelection(layout)
 	if !ok {
+		// Nothing is open, so the stage stays bare canvas down to its bottom
+		// edge: the idle guidance rides with the floating plan title instead.
 		m.hiveCard = nil
-		ui.Row().Style(
-			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(14),
-			s.Justify(s.Center), s.NoShrink(true),
-		).Children(func() {
-			ui.Text(hiveHintText).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-		})
 		return
 	}
 	var card ui.Element
 	ui.Column().Ref(&card).Label("Bee card").Style(
-		s.Position(s.Absolute), s.Left(12), s.Right(12), s.Bottom(12),
-		s.Radius(14), s.Padding(12, 14), s.Gap(8),
+		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+		s.Padding(12, 16), s.Gap(8),
 		s.Background(m.tok(app.TokenBgElevated)),
-		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
-		m.panelShadow(),
+		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 			m.hiveRoomThumb(tile, bee)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
-				ui.Text(fmt.Sprintf("%02d   %s", number, tile.ShortTitle)).Style(
+				ui.Text(tile.ShortTitle).Style(
 					s.MaxLines(1), s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Semibold),
 				)
 				m.hiveSummaryLine(tile, bee, false)

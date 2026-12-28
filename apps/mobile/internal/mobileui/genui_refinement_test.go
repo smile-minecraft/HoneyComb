@@ -359,6 +359,66 @@ func TestGenUIReadsOnANarrowPhone(t *testing.T) {
 	}
 }
 
+// TestGenUIFormFieldNameReadsAsWords checks that a form field the broker sent
+// without a label is named by the words of its identifier, so the operator
+// never reads the identifier itself, while the control keeps the accessible
+// label that identifies it.
+func TestGenUIFormFieldNameReadsAsWords(t *testing.T) {
+	artifact := genuiControlArtifact(t, "art_names", "Release approval", "Rollout note")
+	artifact.Tree.Children[1].Props = genuiProps(t, genui.FormProps{
+		SubmitLabel: "Send",
+		Fields: []genui.Field{
+			{Name: "deploy_target", Kind: genui.FieldText, Placeholder: "Where"},
+		},
+	})
+	if err := artifact.Validate(); err != nil {
+		t.Fatalf("fixture artifact art_names is not valid: %v", err)
+	}
+	v := newGenUIView(t, &fakeGenUISender{})
+	v.snapshot(protocol.GenUISnapshot{
+		BootID:    "boot-a",
+		LastSeq:   1,
+		Artifacts: []protocol.UIArtifact{artifact},
+	})
+
+	v.wantText("Deploy target")
+	if v.tt.HasExactText("deploy_target") {
+		t.Fatalf("the field identifier is shown as its own label; texts %q", v.tt.Texts())
+	}
+	v.wantText("GenUI input deploy_target art_names_form art_names")
+}
+
+// TestUnknownApprovalStatusReadsAsWords checks that a status this build does not
+// know reads as words instead of the token the broker sent, and that an absent
+// status invents no chip.
+func TestUnknownApprovalStatusReadsAsWords(t *testing.T) {
+	if got := approvalStatusLabel(protocol.ApprovalStatus("escalated"), "", false); got != "Status unknown" {
+		t.Fatalf("approvalStatusLabel(escalated) = %q, want a wording the operator reads", got)
+	}
+	if got := approvalStatusLabel("", "", false); got != "" {
+		t.Fatalf("approvalStatusLabel(absent) = %q, want no label", got)
+	}
+	if got := approvalStatusLabel(protocol.ApprovalStatusPending, "", false); got != "Waiting for you" {
+		t.Fatalf("approvalStatusLabel(pending) = %q, want the pending wording", got)
+	}
+}
+
+// TestDecisionCardShowsNoRevisionCounter checks that the card keeps the line
+// that says where it came from and drops the revision counter of the protocol,
+// which restarts with the broker and reads as nothing the operator can act on.
+func TestDecisionCardShowsNoRevisionCounter(t *testing.T) {
+	v := newGenUIView(t, &fakeGenUISender{})
+	artifact := genuiDecisionCardArtifact(t, "art_one", "Release approval", protocol.ApprovalRiskHigh)
+	v.snapshot(protocol.GenUISnapshot{
+		BootID:    "boot-a",
+		LastSeq:   1,
+		Artifacts: []protocol.UIArtifact{artifact},
+	})
+
+	v.wantText(genuiSourceLine)
+	v.wantNoText("revision")
+}
+
 func TestUnknownRiskStaysNeutral(t *testing.T) {
 	var m Model
 	for _, risk := range []protocol.ApprovalRisk{"", "unrated"} {

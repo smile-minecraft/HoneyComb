@@ -62,10 +62,10 @@ const defaultDeviceName = "HoneyComb Phone"
 // the error text of the broker and of the session stays in the log.
 const (
 	genuiSnapshotFailedNotice    = "Could not reload the decision cards."
-	streamUpdateSkippedNotice    = "A broker update could not be applied."
-	needsPairingNotice           = "The broker refused this phone's pairing. Pair again with a new code."
-	connectionFailedNotice       = "The connection to the broker closed."
-	secureStoreUnavailableNotice = "This device has no secure storage: the pairing is kept in memory and must be paired again after a restart."
+	streamUpdateSkippedNotice    = "Some changes may be missing."
+	needsPairingNotice           = mobileui.PairNeedsPairingNotice
+	connectionFailedNotice       = "Connection lost. Check your computer and network."
+	secureStoreUnavailableNotice = "Pairing can't be saved securely. Pair again after restart."
 )
 
 // Window size of the desktop development window, in DIPs: an iPhone screen.

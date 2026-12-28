@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -77,12 +78,13 @@ type Model struct {
 	ctl  *app.Controller
 	opts Options
 
-	rev    *ui.Signal[uint64]
-	tab    *ui.Signal[int]
-	pal    *ui.Signal[*Palette]
-	link   *ui.Signal[LinkState]
-	notice *ui.Signal[string]
-	pair   *pairing
+	rev          *ui.Signal[uint64]
+	tab          *ui.Signal[int]
+	pal          *ui.Signal[*Palette]
+	link         *ui.Signal[LinkState]
+	notice       *ui.Signal[string]
+	sidebarQuery *ui.Signal[string]
+	pair         *pairing
 
 	// newSession holds the fields of the new session sheet and composer the
 	// line the operator is writing to the agent. Both live on the model, so a
@@ -135,14 +137,15 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		opts.Async = func(fn func()) { go fn() }
 	}
 	return &Model{
-		ctl:    ctl,
-		opts:   opts,
-		rev:    ui.NewSignal[uint64](0),
-		tab:    ui.NewSignal(tabIndex(ctl.ActiveTab())),
-		pal:    ui.NewSignal(NewPalette(ctl.Theme())),
-		link:   ui.NewSignal(LinkState{Label: "Offline"}),
-		notice: ui.NewSignal(""),
-		pair:   newPairing(),
+		ctl:          ctl,
+		opts:         opts,
+		rev:          ui.NewSignal[uint64](0),
+		tab:          ui.NewSignal(tabIndex(ctl.ActiveTab())),
+		pal:          ui.NewSignal(NewPalette(ctl.Theme())),
+		link:         ui.NewSignal(LinkState{Label: "Offline"}),
+		notice:       ui.NewSignal(""),
+		sidebarQuery: ui.NewSignal(""),
+		pair:         newPairing(),
 
 		newSession:       newSessionFormState(),
 		composer:         newComposerState(),
@@ -663,8 +666,12 @@ func (m *Model) studioSidebar() {
 				ui.Dynamic(func() {
 					m.rev.Get()
 					m.sidebarChannels()
-					m.sidebarSessions()
-					m.sidebarBots()
+					q := strings.ToLower(strings.TrimSpace(m.sidebarQuery.Get()))
+					sessions := m.sidebarSessions(q)
+					bots := m.sidebarBots(q)
+					if q != "" && !sessions && !bots {
+						m.sidebarSection("No matches")
+					}
 				})
 			})
 		})
@@ -672,33 +679,13 @@ func (m *Model) studioSidebar() {
 	})
 }
 
-// sidebarSearchRow is the compact capsule at the head of the Studio sidebar:
-// the broker connection and the pairing keycap on one 32 DIP line. A tap opens
-// the pairing sheet.
+// Filter the two lists locally without changing the active conversation.
 func (m *Model) sidebarSearchRow() {
-	ui.Row().Style(
-		s.Width(s.Fill), s.Height(stageHeaderHeight), s.NoShrink(true), s.Align(s.Center),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
-		ui.Row().Role(ui.RoleButton).Label("Command palette").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 8), s.Radius(8),
-			s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(m.tok(app.TokenBgSurface)),
-			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
-		).OnClick(m.OpenPairing).Children(func() {
-			m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
-			ui.Text("Search or pair").Style(
-				s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-				s.TextColor(m.tok(app.TokenTextMuted)),
-			)
-			ui.Text("Pair").Style(
-				s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true), s.SingleLine(true),
-				s.Padding(1, 5), s.Radius(4),
-				s.Background(m.tok(app.TokenBgCanvas)),
-				s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
-				s.TextColor(m.tok(app.TokenTextMuted)),
-			)
-		})
+	ui.Row().Style(s.Width(s.Fill), s.Height(stageHeaderHeight), s.NoShrink(true), s.Align(s.Center), s.Padding(0, 8), s.Gap(6),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline))).Children(func() {
+		m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
+		ui.TextInput(m.sidebarQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search sessions and bots").Placeholder("Search sessions and bots").
+			Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.FontSize(12))
 	})
 }
 
@@ -707,6 +694,7 @@ func (m *Model) sidebarSearchRow() {
 func (m *Model) sidebarChannels() {
 	m.sidebarChannel(app.TabHive, "Hex Map", app.TabHive.Title(), 0)
 	m.sidebarChannel(app.TabBots, "Bots", app.TabBots.Title(), m.ctl.TabItems()[tabIndex(app.TabBots)].Badge)
+	m.sidebarChannel(app.TabAgent, "Agent", app.TabAgent.Title(), m.ctl.TabItems()[tabIndex(app.TabAgent)].Badge)
 	m.sidebarChannel(app.TabUsage, "Usage", app.TabUsage.Title(), 0)
 }
 
@@ -754,18 +742,22 @@ func (m *Model) sidebarSection(text string) {
 // sidebarSessions lists the agent sessions on single 32 DIP rows: the status
 // dot, the session name and the questions waiting for an answer. A tap opens
 // the session on the agent stage.
-func (m *Model) sidebarSessions() {
+func (m *Model) sidebarSessions(query string) bool {
 	agent := m.ctl.Agent()
-	sessions := agent.Sessions()
-	m.sidebarSection("Sessions")
-	if len(sessions) == 0 {
-		return
-	}
 	selectedID := agent.SelectedSessionID()
-	for _, session := range sessions {
+	found := false
+	for _, session := range agent.Sessions() {
+		if query != "" && !strings.Contains(strings.ToLower(sessionTitle(session)), query) {
+			continue
+		}
+		if !found {
+			m.sidebarSection("Sessions")
+			found = true
+		}
 		state, hasState := agent.StateOf(session.ID)
 		m.sidebarSessionRow(session, state, hasState, session.ID == selectedID)
 	}
+	return found
 }
 
 // sidebarSessionRow is one single-line session row of the Studio sidebar.
@@ -802,14 +794,23 @@ func (m *Model) sidebarSessionRow(session client.Session, state client.SessionSt
 
 // sidebarBots lists the bots of the broker on single 32 DIP rows under the
 // quiet heading of the group. A tap opens the bot on the bots stage.
-func (m *Model) sidebarBots() {
+func (m *Model) sidebarBots(query string) bool {
 	bots := m.ctl.Bots()
 	rows := bots.Rows()
+	if query != "" {
+		matches := make([]app.BotRow, 0, len(rows))
+		for _, row := range rows {
+			if strings.Contains(strings.ToLower(row.Bot.Name), query) {
+				matches = append(matches, row)
+			}
+		}
+		rows = matches
+	}
 	if len(rows) == 0 {
-		if tabAt(m.tab.Get()) == app.TabBots {
+		if query == "" && tabAt(m.tab.Get()) == app.TabBots {
 			m.emptyState(botsEmptyTitle, m.botsEmptySidebarDetail())
 		}
-		return
+		return false
 	}
 	ui.Row().Label(botsHeaderLabel).Style(
 		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8), s.Align(s.Center),
@@ -818,7 +819,7 @@ func (m *Model) sidebarBots() {
 			s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true),
 			s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(app.TokenTextMuted)),
 		)
-		if label := bots.BadgeLabel(); label != "" {
+		if label := bots.BadgeLabel(); query == "" && label != "" {
 			ui.Text("Unread "+label).Style(
 				s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
 				s.TextColor(m.tok(app.TokenTextMuted)),
@@ -828,6 +829,7 @@ func (m *Model) sidebarBots() {
 	for _, row := range rows {
 		m.sidebarBotRow(row)
 	}
+	return true
 }
 
 // sidebarBotRow is one single-line bot row of the Studio sidebar.
