@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/skillplacement"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -20,6 +21,14 @@ const IndexTokenBudget = 499
 
 // maxSkillFileBytes caps how large a single skill file may be.
 const maxSkillFileBytes = 1 << 20
+
+// maxSkillScanDepth and maxSkillScanEntries bound how deep and how wide a single
+// source directory may be. They mirror the canonical skill placement limits, so
+// a source that an agent cannot have placed can also never stall the compiler.
+const (
+	maxSkillScanDepth   = skillplacement.MaxScanDepth
+	maxSkillScanEntries = skillplacement.MaxScanEntries
+)
 
 // Errors reported by the skill compiler.
 var (
@@ -277,10 +286,29 @@ func (c *SkillCompiler) scanLocked() ScanResult {
 		if !layer.IsValid() {
 			layer = protocol.KnowledgeLayerGlobal
 		}
+		entries := 0
 		walkErr := filepath.WalkDir(rootAbs, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: %v", path, err))
 				return nil
+			}
+			if path != rootAbs {
+				entries++
+				if entries > maxSkillScanEntries {
+					result.Skipped = append(result.Skipped, fmt.Sprintf("%s: scan entry limit (%d) reached", rootAbs, maxSkillScanEntries))
+					return fs.SkipAll
+				}
+				if rel, relErr := filepath.Rel(rootAbs, path); relErr == nil {
+					depth := strings.Count(filepath.ToSlash(rel), "/") + 1
+					if entry.IsDir() && depth >= maxSkillScanDepth {
+						result.Skipped = append(result.Skipped, fmt.Sprintf("%s: scan depth limit (%d) reached", path, maxSkillScanDepth))
+						return filepath.SkipDir
+					}
+					if depth > maxSkillScanDepth {
+						result.Skipped = append(result.Skipped, fmt.Sprintf("%s: scan depth limit (%d) reached", path, maxSkillScanDepth))
+						return nil
+					}
+				}
 			}
 			if entry.Type()&os.ModeSymlink != 0 {
 				result.Skipped = append(result.Skipped, fmt.Sprintf("%s: symlinks are not allowed", path))
