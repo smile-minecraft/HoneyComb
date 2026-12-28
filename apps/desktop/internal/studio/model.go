@@ -151,6 +151,18 @@ type Model struct {
 	// the window and not in the composer's subtree, so a turn streaming in or a
 	// switch to another stage view and back never rebuilds the field empty.
 	composerDraft *ui.Signal[string]
+	// sessionDrafts holds the unsent text of the conversations the window
+	// left, by the conversation it was written in, and activeDraftKey names
+	// the conversation the text in composerDraft belongs to with activeDraftText
+	// being that text as the window last saw it. A draft therefore follows its
+	// own conversation, and never shows up in another one. draftKnownSessions
+	// is the set of sessions that were there while the new conversation with
+	// the composer opened, so the session that conversation becomes is told
+	// apart from the ones a person may pick instead.
+	sessionDrafts      map[string]string
+	activeDraftKey     string
+	activeDraftText    string
+	draftKnownSessions map[string]bool
 	// composerFocus is whether the composer has the keyboard focus, or gets it
 	// as soon as it shows.
 	composerFocus *ui.Signal[bool]
@@ -275,6 +287,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		genuiState:      NewGenUIStateStore(),
 		stream:          newConversationStreamState(),
 		composerDraft:   ui.NewSignal(""),
+		sessionDrafts:   map[string]string{},
 		composerFocus:   ui.NewSignal(false),
 
 		composerImagesRev:     ui.NewSignal(uint64(0)),
@@ -399,6 +412,9 @@ func (m *Model) act(action func() error) {
 // refresh re-resolves the palette after a theme switch and bumps the shell
 // revision.
 func (m *Model) refresh() {
+	// The conversation on screen may have changed since the last update, and
+	// each conversation keeps the text that was left unsent in it.
+	m.syncDraft()
 	if open := m.shell.Onboarding().IsOpen(); m.wizardOpen.Peek() != open {
 		m.wizardOpen.Set(open)
 	}
