@@ -75,8 +75,9 @@ type LinkState struct {
 // that change the controller from another goroutine reach the view through
 // Changed.
 type Model struct {
-	ctl  *app.Controller
-	opts Options
+	accentDraft *accentInput
+	ctl         *app.Controller
+	opts        Options
 
 	rev                                   *ui.Signal[uint64]
 	tab                                   *ui.Signal[int]
@@ -144,6 +145,7 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		rev:          ui.NewSignal[uint64](0),
 		tab:          ui.NewSignal(tabIndex(ctl.ActiveTab())),
 		pal:          ui.NewSignal(NewPalette(ctl.Theme())),
+		accentDraft:  newAccentInput(NewPalette(ctl.Theme()).Color(app.TokenAccentHoney)),
 		link:         ui.NewSignal(LinkState{Label: "Offline"}),
 		notice:       ui.NewSignal(""),
 		sidebarQuery: ui.NewSignal(""),

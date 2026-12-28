@@ -97,6 +97,7 @@ func (m *Model) usageView() {
 			m.killSwitch(app.KillSwitchIdle)
 		}
 		m.accentPicker()
+		m.customAccent()
 	})
 }
 
@@ -590,7 +591,10 @@ func (m *Model) accentPicker() {
 			if selected {
 				row.Style(s.BorderWidth(2), s.BorderColor(m.tok(app.TokenTextPrimary)))
 			}
-			row.OnClick(func() { m.pal.Set(paletteWithAccent(m.ctl.Theme(), opt.token)) }).Children(func() {
+			row.OnClick(func() {
+				m.pal.Set(paletteWithAccent(m.ctl.Theme(), opt.token))
+				m.accentDraft.reset(accentHex(m.Palette().Color(app.TokenAccentHoney)))
+			}).Children(func() {
 				if opt.token == "" {
 					ui.Text(opt.name).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
 					return

@@ -414,7 +414,15 @@ func (m *Model) settingsAppearancePage() {
 				if selected {
 					row.Style(s.BorderWidth(2), s.BorderColor(m.tok("textPrimary")))
 				}
-				row.OnClick(func() { m.act(func() error { _, err := m.shell.SetAccentToken(choice.token); return err }) }).Children(func() {
+				row.OnClick(func() {
+					m.act(func() error {
+						_, err := m.shell.SetAccentToken(choice.token)
+						if err == nil {
+							m.accentDraft.reset(m.shell.ActivePalette().AccentHoney)
+						}
+						return err
+					})
+				}).Children(func() {
 					if choice.token == "" {
 						ui.Text(m.t(choice.name)).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 						return
@@ -424,6 +432,7 @@ func (m *Model) settingsAppearancePage() {
 			}
 		})
 	})
+	m.customAccent()
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 			ui.Text(m.tDyn("Keep the amber accent on every theme")).Style(m.uiText(12, s.Grow(1)), s.TextColor(m.tok("textSecondary")))

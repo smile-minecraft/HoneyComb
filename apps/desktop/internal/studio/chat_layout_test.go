@@ -91,3 +91,28 @@ func TestCatalogFilterKeepsEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomAccentValues(t *testing.T) {
+	m, tt := newTestWindow(t)
+	tt.Frame()
+	press(t, tt, "Settings")
+	press(t, tt, "Open the Appearance settings page")
+	m.accentDraft.text.Set("18, 132, 245")
+	tt.Frame()
+	pressInSettings(t, tt, "Apply accent")
+	if got := m.shell.ActivePalette().AccentHoney; got != "#1284F5" {
+		t.Fatalf("RGB became %q", got)
+	}
+	m.accentDraft.text.Set("256,0,0")
+	if _, ok := m.accentDraft.value(); ok {
+		t.Fatal("accepted invalid RGB")
+	}
+	m.accentDraft.text.Set("#ab23cd")
+	tt.Frame()
+	pressInSettings(t, tt, "Apply accent")
+	if got := m.shell.ActivePalette().AccentHoney; got != "#AB23CD" {
+		t.Fatalf("HEX became %q", got)
+	}
+	pressInSettings(t, tt, "RGB / HEX")
+	tt.Frame()
+}

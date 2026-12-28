@@ -56,7 +56,11 @@ func paletteWithAccent(theme app.Theme, token app.Token) *Palette {
 	p := NewPalette(theme)
 	if token != "" {
 		p.accent = token
-		p.colors[app.TokenAccentHoney] = p.Color(token)
+		if color, ok := parseColor(string(token)); ok {
+			p.colors[app.TokenAccentHoney] = color
+		} else {
+			p.colors[app.TokenAccentHoney] = p.Color(token)
+		}
 	}
 	return p
 }

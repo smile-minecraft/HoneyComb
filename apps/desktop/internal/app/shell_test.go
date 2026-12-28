@@ -899,3 +899,20 @@ func TestAccentChoiceRestoresAndResets(t *testing.T) {
 		t.Fatalf("reset accent: %v", err)
 	}
 }
+
+func TestCustomAccentPersistence(t *testing.T) {
+	shell := newTestShell(t)
+	if _, err := shell.SetAccentToken("#1284F5"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewShell(testShellOptionsFrom(t, shell.ConfigPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.SelectTheme(customHoneyThemeID); err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.ActivePalette().AccentHoney; got != "#1284F5" {
+		t.Fatalf("lost custom colour: %s", got)
+	}
+}

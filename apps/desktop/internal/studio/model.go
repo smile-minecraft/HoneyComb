@@ -32,9 +32,10 @@ const (
 
 // Model binds one app.Shell to the reactive graph of a Studio window.
 type Model struct {
-	shell *app.Shell
-	demo  Demo
-	now   func() time.Time
+	accentDraft *accentInput
+	shell       *app.Shell
+	demo        Demo
+	now         func() time.Time
 
 	// rev counts shell mutations; every binding that reads shell state reads
 	// it first, so a bump re-reads exactly the bindings that show the shell.
@@ -320,6 +321,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		return nil, err
 	}
 	m.pal = ui.NewSignal(pal)
+	m.accentDraft = newAccentInput(pal.Honey)
 	m.files = newDeckBuffers(demo)
 	m.workspaces = map[string]*workspaceState{"": m.ws}
 	m.ws.files = m.files

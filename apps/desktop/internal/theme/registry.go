@@ -160,7 +160,12 @@ func (r *Registry) SetAccentToken(token string) error {
 	switch token {
 	case "", "accentBot", "statusReview", "statusSuccess", "signalRed":
 	default:
-		return fmt.Errorf("theme: unknown accent %q", token)
+		if !strings.HasPrefix(token, "#") || len(token) != 7 {
+			return fmt.Errorf("theme: unknown accent %q", token)
+		}
+		if _, ok := normalizeColor(token); !ok {
+			return fmt.Errorf("theme: invalid accent %q", token)
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -262,7 +267,9 @@ func (r *Registry) buildPaletteLocked(entry ThemeEntry) (*Palette, error) {
 		}
 	}
 	if !r.preserveHoneyAccent && r.accentToken != "" {
-		if color, ok := palette.tokenField(r.accentToken); ok {
+		if strings.HasPrefix(r.accentToken, "#") {
+			palette.AccentHoney = r.accentToken
+		} else if color, ok := palette.tokenField(r.accentToken); ok {
 			palette.AccentHoney = *color
 		}
 	}

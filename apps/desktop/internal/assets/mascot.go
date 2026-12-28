@@ -485,7 +485,7 @@ func MascotSVG(kind MascotKind, action MascotAction, frame int) []byte {
 	fmt.Fprintf(&b, `<linearGradient id="wl" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.wallLeftB, pal.wallLeftA)
 	fmt.Fprintf(&b, `<linearGradient id="wr" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.wallRightA, pal.wallRightB)
 	fmt.Fprintf(&b, `<linearGradient id="fl" x1="0" y1="0" x2="1" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.floorA, pal.floorB)
-	fmt.Fprintf(&b, `<linearGradient id="hr" x1="0" y1="0" x2="0" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="48%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.hairTop, pal.hairTop, pal.hairBottom)
+	hairGradient(&b, pal)
 	b.WriteString(`</defs>`)
 
 	// Hollow 3D isometric cube room interior.
@@ -533,6 +533,10 @@ func renderIsometricRoom(b *strings.Builder, pal mascotPalette) {
 
 	// A broad contact shadow anchors the figure to the floor.
 	writeIsoPolygon(b, pal.hairDark, .14, [3]float64{10, 24, 0}, [3]float64{78, 24, 0}, [3]float64{78, 88, 0}, [3]float64{10, 88, 0})
+}
+
+func hairGradient(b *strings.Builder, pal mascotPalette) {
+	fmt.Fprintf(b, `<linearGradient id="hr" x1="0" y1="0" x2="0" y2="1"><stop offset="0%%" stop-color="%s"/><stop offset="48%%" stop-color="%s"/><stop offset="100%%" stop-color="%s"/></linearGradient>`, pal.hairTop, pal.hairTop, pal.hairBottom)
 }
 
 // The face and fringe share one inclined coordinate system. Only the props

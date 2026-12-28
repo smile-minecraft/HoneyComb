@@ -8,7 +8,11 @@ import "strings"
 func CompanionSVG(kind MascotKind) []byte {
 	var b strings.Builder
 	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 116">`)
-	renderChibiCharacter(&b, paletteForMascot(kind), ActionIdle, 58, 63, 0, false)
+	pal := paletteForMascot(kind)
+	b.WriteString(`<defs>`)
+	hairGradient(&b, pal)
+	b.WriteString(`</defs>`)
+	renderChibiCharacter(&b, pal, ActionIdle, 58, 63, 0, false)
 	b.WriteString(`</svg>`)
 	return []byte(b.String())
 }

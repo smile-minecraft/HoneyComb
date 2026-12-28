@@ -134,3 +134,12 @@ func TestRoomBadgesAndPoseFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestPortraitHairGradient(t *testing.T) {
+	for _, kind := range ListMascotKinds() {
+		data := CompanionSVG(kind)
+		if bytes.Contains(data, []byte("url(#hr)")) && !bytes.Contains(data, []byte(`<linearGradient id="hr"`)) {
+			t.Errorf("%s: missing hair fill", kind)
+		}
+	}
+}
