@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -179,6 +181,50 @@ func TestMCPServerSpecValidate(t *testing.T) {
 			requireFieldViolation(t, spec.Validate(), tc.field)
 		})
 	}
+}
+
+// TestMCPServerSpecExposure pins the optional tool exposure mode: an unset
+// field stays valid and off the wire, every declared mode round trips, and an
+// unknown mode is refused instead of silently behaving like the default.
+func TestMCPServerSpecExposure(t *testing.T) {
+	t.Run("an unset exposure is valid and off the wire", func(t *testing.T) {
+		spec := validMCPServerSpec()
+		spec.Exposure = ""
+		requireValid(t, spec.Validate())
+		body, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(body), "exposure") {
+			t.Fatalf("an unset exposure was serialised: %s", body)
+		}
+	})
+
+	for _, mode := range MCPExposureValues() {
+		t.Run("accepts "+mode, func(t *testing.T) {
+			spec := validMCPServerSpec()
+			spec.Exposure = mode
+			requireValid(t, spec.Validate())
+			out := assertJSONRoundTrip(t, spec)
+			if out.Exposure != mode {
+				t.Fatalf("round trip exposure = %q, want %q", out.Exposure, mode)
+			}
+		})
+	}
+
+	t.Run("rejects an unknown exposure", func(t *testing.T) {
+		spec := validMCPServerSpec()
+		spec.Exposure = "lazy"
+		ve := requireFieldViolation(t, spec.Validate(), "exposure")
+		if len(ve.Fields) != 1 {
+			t.Fatalf("violations = %v, want only the exposure violation", ve.Fields)
+		}
+		for _, mode := range MCPExposureValues() {
+			if !strings.Contains(ve.Fields[0].Message, mode) {
+				t.Fatalf("message = %q, want it to name %q", ve.Fields[0].Message, mode)
+			}
+		}
+	})
 }
 
 func TestSkillManifestValidate(t *testing.T) {

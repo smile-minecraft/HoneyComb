@@ -6,6 +6,37 @@ import (
 	"time"
 )
 
+// Tool exposure modes of an MCP server. They decide when the broker lists a
+// server's tools to a session or defers them behind a tool search.
+const (
+	// MCPExposureAuto defers a server's tools once a session can see more tools
+	// than the broker's deferred threshold.
+	MCPExposureAuto = "auto"
+	// MCPExposureEager always lists a server's tools.
+	MCPExposureEager = "eager"
+	// MCPExposureDeferred always withholds a server's tools until a session
+	// finds them with a tool search.
+	MCPExposureDeferred = "deferred"
+)
+
+// MCPExposureValues lists the accepted tool exposure modes in a stable order.
+func MCPExposureValues() []string {
+	return []string{MCPExposureAuto, MCPExposureEager, MCPExposureDeferred}
+}
+
+// ValidateMCPExposure reports whether value is an accepted tool exposure mode.
+// The empty string is accepted and means MCPExposureAuto, so an unset field
+// keeps the behaviour of a broker without deferred exposure.
+func ValidateMCPExposure(value string) error {
+	switch value {
+	case "", MCPExposureAuto, MCPExposureEager, MCPExposureDeferred:
+		return nil
+	default:
+		return fmt.Errorf("must be one of [%s] (got %q)",
+			strings.Join(MCPExposureValues(), ", "), value)
+	}
+}
+
 // MCPServerSpec describes an MCP server that HoneyComb can expose to agents.
 // Either Command (stdio transport) or URL (streamable HTTP transport) must be set.
 type MCPServerSpec struct {
@@ -17,6 +48,9 @@ type MCPServerSpec struct {
 	Scopes   []string          `json:"scopes,omitempty"`
 	ReadOnly bool              `json:"readOnly"`
 	Headers  map[string]string `json:"headers,omitempty"`
+	// Exposure selects how the broker exposes this server's tools to a session.
+	// An empty value means MCPExposureAuto.
+	Exposure string `json:"exposure,omitempty"`
 }
 
 // Validate returns a *ValidationError describing every invalid MCP server field.
@@ -30,6 +64,9 @@ func (s MCPServerSpec) Validate() error {
 	requireEntries(&v, "scopes", s.Scopes, false)
 	requireStringMap(&v, "env", s.Env)
 	requireStringMap(&v, "headers", s.Headers)
+	if err := ValidateMCPExposure(s.Exposure); err != nil {
+		v.add("exposure", err.Error())
+	}
 	return v.err()
 }
 
