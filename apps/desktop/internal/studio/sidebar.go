@@ -300,7 +300,7 @@ func (m *Model) usageRow(row usage.Row) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
 			m.iconView(row.Icon, 14, firstToken(row.Foreground, "textSecondary"))
 			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(
-				m.uiText(12), s.MinWidth(0), s.SingleLine(true),
+				m.uiText(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 				s.TextColor(m.tok(firstToken(row.Foreground, "textPrimary"))),
 			).TooltipTruncated()
 			if row.Detail != "" {
