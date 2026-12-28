@@ -115,6 +115,10 @@ type Model struct {
 	// panel holds while the person edits them, and the account picked for the
 	// next conversation.
 	accounts accountsState
+	// capabilities is the MCP and skill picture the daemon governs, what the
+	// Capabilities page holds while the person edits it and the per-account
+	// overrides of the isolated accounts.
+	capabilities capabilitiesState
 	// dispatch is whether agents may hand work to other agents.
 	dispatch dispatchSwitch
 	// signIn is the sign-in terminal of one added account while the deck's
@@ -284,6 +288,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		companion:             newCompanionState(),
 		options:               newOptionPicker(),
 		accounts:              newAccountsState(),
+		capabilities:          newCapabilitiesState(),
 		fonts:                 newTypographyState(),
 		daemon:                newDaemonState(),
 		wizardOpen:            ui.NewSignal(false),
