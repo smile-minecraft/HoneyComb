@@ -49,12 +49,15 @@ func (m *Model) terminalFontSize(px float32) float32 {
 	return px * fontSizeOf(a.TerminalFontSize, app.DefaultTerminalFontSize)
 }
 
-// uiFontFamily reports the configured interface font family.
+// uiFontFamily reports the configured interface font family. When the user
+// keeps the default system-ui family, Studio resolves to the rounded Jelly
+// interface font stack while preserving explicit custom font selections.
 func (m *Model) uiFontFamily() string {
-	if family := m.appearance().UIFontFamily; family != "" {
-		return family
+	family := m.appearance().UIFontFamily
+	if family == "" || family == app.DefaultUIFontFamily {
+		return jellyRoundedFontFamily
 	}
-	return app.DefaultUIFontFamily
+	return family
 }
 
 // monospaceFamily is the generic family of the system's own monospaced font.

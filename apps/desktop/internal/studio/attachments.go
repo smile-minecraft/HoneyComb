@@ -809,8 +809,7 @@ func (m *Model) composerImagesRow() {
 					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.removeComposerImage(index) }).Children(func() {
 					if svg := iconSVG("close"); svg != nil {
-						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.NoShrink(true),
-							s.TextColor(m.tok("textSecondary")))
+						ui.Image(svg).Style(s.Width(13), s.Height(13), s.NoShrink(true))
 					}
 				})
 			})

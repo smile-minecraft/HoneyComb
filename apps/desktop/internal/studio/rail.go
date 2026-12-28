@@ -48,17 +48,17 @@ func (m *Model) railView() {
 
 // Heights of the mark at the window edge beside a rail slot.
 const (
-	railMarkActive = 32
-	railMarkHover  = 18
-	railMarkUnread = 8
+	railMarkActive  = 28
+	railMarkHover   = 16
+	railMarkUnread  = 8
+	railJellyRadius = 12
 )
 
-// railSlot draws one rail slot. The mark at the window edge says which one is
-// open, which one the pointer is over and which one has something unread, so
-// the tiles themselves need no outline.
+// railSlot draws one rail slot as a plump Jelly squircle tile with springy
+// hover and press motion.
 func (m *Model) railSlot(slot rail.Slot) {
 	if slot.Kind == rail.KindDivider {
-		ui.Box().Style(s.Width(rail.DividerWidth), s.Height(rail.DividerHeight), s.NoShrink(true), s.Background(m.tok("borderDefault")))
+		ui.Box().Style(s.Width(rail.DividerWidth), s.Height(2), s.Radius(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
 		return
 	}
 	kind, id := slot.Kind, slot.ID
@@ -74,25 +74,30 @@ func (m *Model) railSlot(slot rail.Slot) {
 			height = railMarkUnread
 		}
 		if height > 0 {
+			col := m.pal.Peek().Text
+			if active {
+				col = m.pal.Peek().Honey
+			}
 			// Half of the mark is outside the window, which rounds one side.
-			p.Fill(ui.Rect{X: r.X - 4, Y: r.Y + (r.H-height)/2, W: 8, H: height}, m.pal.Peek().Text, 4)
+			p.Fill(ui.Rect{X: r.X - 4, Y: r.Y + (r.H-height)/2, W: 8, H: height}, col, 4)
 		}
 	}).Children(func() {
 		button := asButton(ui.Box()).Current(current(active)).Label(slot.Label).Tooltip(slot.Label).TooltipPlacement(ui.Placement{Side: ui.SideRight, Offset: 10}).Style(
 			s.Width(rail.ButtonSize), s.Height(rail.ButtonSize), s.NoShrink(true),
-			s.Radius(rail.ButtonRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Radius(railJellyRadius), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 			s.Background(func() s.Color {
+				pal := m.pal.Get()
 				if active {
-					pal := m.pal.Get()
-					return pal.Honey.Alpha(0.12).Over(pal.Surface)
+					return pal.Honey.Alpha(0.22).Over(pal.Elevated)
 				}
 				if kind == rail.KindSettings || kind == rail.KindAddProject {
-					return s.Transparent
+					return pal.Text.Alpha(0.05)
 				}
-				return m.pal.Get().Surface
+				return pal.Surface
 			}),
+			jellyDiscMotion(),
 		).OnClick(func() { m.clickRail(kind, id) })
-		m.hoverFill(button, rail.ButtonRadius)
+		m.hoverFill(button, railJellyRadius)
 		button.Children(func() {
 			fg := slot.Foreground
 			if active {
@@ -101,7 +106,7 @@ func (m *Model) railSlot(slot rail.Slot) {
 			if kind == rail.KindProject {
 				ui.Text(initials(slot.Label)).Style(m.uiText(15, s.SingleLine(true), s.MaxWidth(rail.ButtonSize-4)), s.FontWeight(s.Bold), s.TextColor(m.tok(fg)), s.NoWrap(true))
 			} else {
-				m.iconView(slot.Icon, 20, fg)
+				m.iconView(slot.Icon, 22, fg)
 			}
 			if slot.Badge.Visible {
 				m.railBadgeView(slot.Badge.Label, slot.Badge.IsDot(), slot.Badge.Background, slot.Badge.Foreground).

@@ -765,12 +765,24 @@ func (m *Model) optionAutoApprove() {
 	// rather than pushing a menu to a line of its own.
 	ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center)).Children(func() {
 		row := asSwitch(asButton(ui.Row()), func() bool { return on }).Label(title).Tooltip(tooltip).Style(
-			s.MinHeight(28), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Padding(0, 6),
-			s.Radius(cornerControl), s.Cursor(s.CursorPointer),
+			s.MinHeight(28), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Padding(0, 10),
+			s.Radius(cornerPill), s.Cursor(s.CursorPointer), jellyButtonMotion(),
+			s.Background(func() s.Color {
+				if on {
+					return m.pal.Get().Honey.Alpha(0.14)
+				}
+				return s.Transparent
+			}),
 		).OnClick(m.toggleAutoApprove)
 		row.Children(func() {
-			ui.Box().Style(
-				s.Width(24), s.Height(14), s.NoShrink(true), s.Radius(99), s.Justify(s.Center), s.Align(s.Center),
+			m.iconView("shield-check", 14, "accentHoney")
+			justify := s.Start
+			if on {
+				justify = s.End
+			}
+			ui.Row().Style(
+				s.Width(28), s.Height(16), s.Padding(2), s.NoShrink(true), s.Radius(cornerPill),
+				s.Justify(justify), s.Align(s.Center),
 				s.Background(func() s.Color {
 					if on {
 						return m.pal.Get().Honey
@@ -778,15 +790,15 @@ func (m *Model) optionAutoApprove() {
 					return m.tok("borderDefault")()
 				}),
 			).Children(func() {
-				ui.Box().Style(s.Width(10), s.Height(10), s.Radius(99), s.Background(m.tok("bgSurface")))
+				ui.Box().Style(s.Width(12), s.Height(12), s.Radius(cornerPill), s.Background(m.tok("bgSurface")))
 			})
 			color := "textSecondary"
 			if on {
 				color = "textPrimary"
 			}
-			ui.Text(title).Style(m.uiText(12, s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok(color)))
+			ui.Text(title).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok(color)))
 		})
-		m.hoverFill(row, cornerControl)
+		m.hoverFill(row, cornerPill)
 	})
 	if notice := m.autoApproveNotice(session); notice != "" {
 		ui.Text(notice).Style(m.uiText(12, s.SingleLine(true)), s.MinWidth(0), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("signalRed")))
@@ -845,19 +857,19 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		label = title + ": " + name
 	}
 	button := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.MaxWidth(optionButtonWidth), s.Padding(0, 6), s.Margin(0, 0, 0, 6), s.Gap(4),
-		s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.MinHeight(28), s.MaxWidth(optionButtonWidth), s.Padding(0, 10), s.Margin(0, 0, 0, 4), s.Gap(5),
+		s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer), jellyButtonMotion(),
 	).OnClick(func() {
 		m.openOptionMenu(option)
 	})
 	button.Children(func() {
 		ui.Text(title).Style(m.uiText(11, s.SingleLine(true), s.MinWidth(0)), s.TextColor(m.tok("textMuted")))
 		if value != "" {
-			ui.Text(name).Style(m.uiText(12, s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 		}
 		m.iconView("chevron-down", 12, "textMuted")
 	})
-	m.hoverFill(button, cornerControl)
+	m.hoverFill(button, cornerPill)
 	ui.Popover(button, open, func(panel ui.Element) {
 		m.optionMenuPanel(panel, option)
 	}, ui.Placement{Side: ui.SideTop, Offset: 6})
@@ -885,8 +897,8 @@ func (m *Model) closeOptionMenu() {
 func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption) {
 	title := optionTitle(option)
 	panel.Label(title).Style(
-		s.Width(optionMenuWidth), s.Padding(8), s.Gap(4), m.panelShadow(), s.Radius(cornerPanel), s.Background(m.tok("bgElevated")),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		s.Width(optionMenuWidth), s.Padding(10), s.Gap(4), m.panelShadow(), jellyPanelEnter(), s.Radius(cornerPanel), s.Background(m.tok("bgElevated")),
+		s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
 	).Focusable().TabStop(false).FocusRing(false)
 	panel.OnKey(func(event ui.KeyEvent) bool {
 		if event.Mods != 0 {

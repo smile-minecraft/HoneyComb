@@ -22,10 +22,10 @@ const (
 	// far reads as a long pill.
 
 	// cornerControl rounds a button, a field and a small block of content.
-	cornerControl = 8
+	cornerControl = 10
 	// cornerPanel rounds what floats above the window, and the corner where
 	// the sheet meets the title bar and the rail.
-	cornerPanel = 12
+	cornerPanel = 16
 	// tabHeight is the hit area of one tab of a row of tabs.
 	tabHeight = 32
 	// iconButtonSize is the hit area of a header button.
@@ -74,8 +74,8 @@ func (m *Model) titleBarView() {
 						reason += ": " + detail
 					}
 					ui.Text(m.t("Demo")).Label(reason).Tooltip(reason).Style(
-						m.metaText(), s.FontWeight(s.Semibold), s.Padding(1, 5), s.Radius(4),
-						s.Background(m.tok("bgActive")), s.TextColor(m.tok("accentHoney")),
+						m.metaText(), s.FontWeight(s.Semibold), s.Padding(2, 8), s.Radius(cornerPill),
+						s.Background(func() s.Color { return m.pal.Get().Honey.Alpha(0.18).Over(m.pal.Get().Surface) }), s.TextColor(m.tok("accentHoney")),
 					)
 				})
 			}
@@ -128,14 +128,16 @@ func (m *Model) searchButton() {
 	if m.shell.Platform() == app.PlatformMacOS {
 		shortcut = "Cmd K"
 	}
-	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Style(
-		s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 8), s.Radius(cornerControl), s.Background(m.tok("bgSurface")), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
+		s.Grow(1), s.MinWidth(0), s.Height(34), s.Margin(0, 10), s.Padding(0, 12), s.Radius(cornerPill),
+		s.Background(m.tok("bgSurface")), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		jellyButtonMotion(),
 	).OnClick(m.openPalette)
-	m.hoverFill(button, cornerControl)
+	m.hoverFill(button, 17)
 	button.Children(func() {
 		m.iconView("search", 16, "textMuted")
-		ui.Text(m.tDyn("Search or jump to")).Style(m.uiText(12, s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
-		ui.Text(shortcut).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 4), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn("Search")).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(shortcut).Style(m.codeText(10, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 7), s.Radius(cornerPill), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -211,8 +213,9 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 		}
 		caption := m.t("Blocked") + "  " + strconv.Itoa(column.Count)
 		el := asButton(ui.Row()).Label("Show blocked tasks").Tooltip(caption).Style(
-			s.MinHeight(28), s.Padding(4, 8), s.Gap(6), s.Align(s.Center), s.Radius(cornerControl), s.NoShrink(true),
-			s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(.12) }), s.Cursor(s.CursorPointer),
+			s.MinHeight(28), s.Padding(4, 10), s.Gap(5), s.Align(s.Center), s.Radius(cornerPill), s.NoShrink(true),
+			s.Background(func() s.Color { return m.pal.Get().Danger.Alpha(.14) }), s.Cursor(s.CursorPointer),
+			jellyButtonMotion(),
 		).OnClick(func() {
 			if board.ColumnCollapsed(protocol.WorkStatusBlocked) {
 				board.ToggleColumn(protocol.WorkStatusBlocked)
@@ -227,7 +230,8 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 			m.refresh()
 		})
 		el.Children(func() {
-			ui.Text(caption).Style(m.uiText(12, s.FontWeight(s.Semibold)), s.TextColor(m.tok("signalRed")))
+			m.iconView("warning", 14, "signalRed")
+			ui.Text(strconv.Itoa(column.Count)).Style(m.uiText(12, s.FontWeight(s.Semibold), s.FontFeatures("tnum")), s.TextColor(m.tok("signalRed")))
 		})
 		return
 	}
@@ -277,34 +281,40 @@ func (m *Model) statusCardView() {
 			}
 			return s.Px(app.UsageHandleHeight)
 		}),
-		s.Overflow(s.Clip), s.Background(m.tok("bgSurface")),
-		s.BorderWidth(1, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
+		s.Padding(6, 8),
 	).Children(func() {
-		ui.ScrollView().Hidden(func() bool { return !m.usageOpen() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
-			ui.Dynamic(func() {
-				if !m.usageOpen() {
-					return
-				}
-				for _, section := range m.read().Usage().Sections() {
-					m.usageSection(section)
-				}
-				ui.Row().Style(s.Width(s.Fill), s.Padding(4, sidebarInset, 4, sidebarInset)).Children(func() {
-					m.textButton(m.t("Open Usage"), never, func() {
-						m.openUsagePage()
-					}).Label("Open Usage page from drawer")
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
+			s.Radius(cornerPanel), s.Background(m.tok("bgSurface")),
+			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+			m.jellyCardShadow(),
+		).Children(func() {
+			ui.ScrollView().Hidden(func() bool { return !m.usageOpen() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
+				ui.Dynamic(func() {
+					if !m.usageOpen() {
+						return
+					}
+					for _, section := range m.read().Usage().Sections() {
+						m.usageSection(section)
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Padding(4, 12, 4, 12)).Children(func() {
+						m.textButton(m.t("Open Usage"), never, func() {
+							m.openUsagePage()
+						}).Label("Open Usage page from drawer")
+					})
 				})
 			})
+			ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
+				s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
+			ui.Row().Style(
+				s.Height(app.UsageHandleHeight-13), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
+			).Children(func() {
+				m.usageBar()
+			})
+			// The usage hint is an ambient tier 0 marker over the handle, so the
+			// card keeps its height while a finding is visible.
+			m.intellectUsageHintView()
 		})
-		ui.Box().Hidden(func() bool { return !m.usageOpen() }).Style(
-			s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok("borderHairline")))
-		ui.Row().Style(
-			s.Height(app.UsageHandleHeight-1), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
-		).Children(func() {
-			m.usageBar()
-		})
-		// The usage hint is an ambient tier 0 marker over the handle, so the
-		// card keeps its height while a finding is visible.
-		m.intellectUsageHintView()
 	})
 }
 
@@ -329,19 +339,26 @@ func (m *Model) usageOpen() bool {
 // usageBar is the part of the card that opens the drawer: the branch, and how
 // full the context is.
 func (m *Model) usageBar() {
-	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Style(
-		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, sidebarInset), s.Gap(4),
-		s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	bar := asButton(ui.Column()).Expanded(m.usageOpen).Label("Toggle usage drawer").Tooltip(func() string {
+		b := m.read().Usage().Bar()
+		if b.HasContext {
+			return b.PercentLabel + " " + m.t("context")
+		}
+		return m.t("Usage")
+	}).Style(
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(4),
+		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerCard),
+		jellyRowMotion(),
 	).OnClick(func() {
 		m.act(func() error {
 			_, err := m.shell.ToggleUsage()
 			return err
 		})
 	})
-	m.hoverFill(bar, 0)
+	m.hoverFill(bar, cornerCard)
 	bar.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-			m.iconView("git-branch", 13, "textMuted")
+			m.iconView("git-branch", 14, "textMuted")
 			ui.Text(func() string {
 				if branch := m.currentUsageBranch(); branch != "" {
 					return branch
@@ -352,13 +369,13 @@ func (m *Model) usageBar() {
 		// Without a report there is nothing to measure, and an empty bar would
 		// read as an empty context.
 		ui.Show(func() bool { return m.read().Usage().Bar().HasContext }, func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 				m.meterTrack(func() usage.Meter {
 					b := m.read().Usage().Bar()
 					return usage.Meter{Percent: b.Percent, TrackToken: b.TrackToken, FillToken: b.FillToken}
-				}, 84)
-				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
-				ui.Text(m.tDyn("context")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				}, 64)
+				ui.Text(func() string { return m.read().Usage().Bar().PercentLabel }).Style(m.codeText(11, s.SingleLine(true), s.FontFeatures("tnum")), s.NoShrink(true), s.FontWeight(s.Semibold), s.TextColor(m.tok("textSecondary")))
+				ui.Text(m.tDyn("context")).Style(m.metaText(), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 			})
 		})
 

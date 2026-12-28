@@ -281,7 +281,8 @@ func (m *Model) usagePageView() {
 func (m *Model) usageEmptyView() {
 	ui.Column().Label("Usage empty state").Style(
 		s.Width(s.Fill), s.Padding(28, 24), s.Gap(8), s.Radius(cornerPanel),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+		m.jellyCardShadow(),
 	).Children(func() {
 		ui.Text(m.t("No usage data yet")).Style(
 			m.uiText(15, s.FontWeight(s.Semibold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")),
@@ -336,8 +337,9 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 	paceState := usagePaceState(usedPct, bucket.PaceMarkerPercent)
 
 	ui.Row().Label("Quota "+group.DisplayName+" "+windowTitle).Style(
-		s.Width(s.Fill), s.Padding(16), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Width(s.Fill), s.Padding(18), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+		m.jellyCardShadow(),
 	).Children(func() {
 		// Left fixed-width metric block for exact column alignment across cards.
 		ui.Column().Style(s.Width(196), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
@@ -622,11 +624,11 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 		if !pal.Dark {
 			pillBg = pal.Elevated.Alpha(0.92)
 		}
-		p.Fill(pillRect, pillBg, 6)
+		p.Fill(pillRect, pillBg, pillH/2)
 		textX := pillRect.X + 8
 		if reloadSVG != nil {
-			iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-11)/2, W: 11, H: 11}
-			p.Icon(reloadSVG, iconRect, pal.TextSecondary)
+			iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-12)/2, W: 12, H: 12}
+			p.Image(reloadSVG, iconRect, ui.Contain)
 			textX += iconSpace
 		}
 		p.Text(layout, textX, pillRect.Y+(pillH-layout.Height)/2, pal.Text)

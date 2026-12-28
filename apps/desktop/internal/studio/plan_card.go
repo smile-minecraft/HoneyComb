@@ -286,11 +286,12 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
 		s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+		m.jellyCardShadow(),
 	).Children(func() {
 		// Header row: plan icon + title + concise done ratio.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.iconView("hex-map", 16, "accentHoney")
+			m.iconView("hex-map", 18, "accentHoney")
 			ui.Text(plan.Title).Style(
 				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 				s.TextColor(m.tok("textPrimary")),
@@ -307,12 +308,12 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 		// stretches the bar of a plan that is 4 of 12 done.
 		if total > 0 {
 			ui.Box().Label("Plan progress "+planID).Style(
-				s.Width(s.Fill), s.Height(4), s.Radius(2), s.NoShrink(true),
+				s.Width(s.Fill), s.Height(6), s.Radius(3), s.NoShrink(true),
 			).Draw(func(p *ui.Painter, r ui.Rect) {
 				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 2)
+				p.Fill(r, pal.TrackBg, 3)
 				if doneW := planProgressWidth(r.W, plan.DoneCount, total); doneW > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 2)
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 3)
 				}
 			})
 			ui.Row().Label("Plan counts "+planID).Style(
@@ -386,8 +387,8 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.MinHeight(32), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 12), s.Gap(8), s.Radius(cornerPill),
+		s.Align(s.Center), s.Cursor(s.CursorPointer), jellyRowMotion(),
 		s.Background(func() s.Color {
 			if isOpen {
 				return m.pal.Get().Active
@@ -402,7 +403,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 		}
 		m.refresh()
 	})
-	m.hoverFill(row, cornerControl)
+	m.hoverFill(row, cornerPill)
 	row.Children(func() {
 		m.planStatusMark(st.Status)
 		titleColor := "textPrimary"
@@ -550,10 +551,10 @@ func (m *Model) planCountLabels(plan conversationPlan) []string {
 // list.
 func (m *Model) planExpandToggle(label string, open bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.Padding(4, 12), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.MinHeight(28), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Background(m.tok("bgElevated")), jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerControl)
+	m.hoverFill(el, cornerPill)
 	el.Children(func() {
 		m.iconView(planChevron(open), 12, "textMuted")
 		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))

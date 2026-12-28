@@ -181,7 +181,7 @@ func paintWorkstation(p *ui.Painter, pal *Palette, state protocol.HexTileState, 
 		plane(tint.Mix(pal.Surface, .24), hexPt{-33, -9}, hexPt{0, -28}, hexPt{33, -9}, hexPt{0, 10})
 		plane(pal.Surface, hexPt{9, 12}, hexPt{24, 3}, hexPt{24, 8}, hexPt{9, 17})
 		disc(-19, 6, 15, pal.Canvas)
-		p.Icon(iconSVG("check"), ui.Rect{X: -32, Y: -7, W: 26, H: 26}, tint)
+		p.Image(iconSVG("check"), ui.Rect{X: -32, Y: -7, W: 26, H: 26}, ui.Contain)
 		return
 	}
 	for _, y := range []float32{15, 10, 5} {
@@ -200,5 +200,5 @@ func paintWorkstation(p *ui.Painter, pal *Palette, state protocol.HexTileState, 
 		icon = "terminal"
 	}
 	disc(16, -8, 23, pal.Canvas)
-	p.Icon(iconSVG(icon), ui.Rect{X: -3, Y: -27, W: 38, H: 38}, tint)
+	p.Image(iconSVG(icon), ui.Rect{X: -3, Y: -27, W: 38, H: 38}, ui.Contain)
 }
