@@ -4,6 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 
@@ -79,43 +80,115 @@ func roundedRoom(v [6]hexPt) ui.Path {
 	return path
 }
 
-// hexPath builds the closed outline of a hexagon without rounding its
-// corners, as the backdrop honeycomb draws it.
-func hexPath(v [6]hexPt) ui.Path {
-	var path ui.Path
-	path.MoveTo(v[0].x, v[0].y)
-	for _, pt := range v[1:] {
-		path.LineTo(pt.x, pt.y)
-	}
-	path.Close()
-	return path
+// hiveAmbientDepth is how many rings of empty neighbour rooms the ambient
+// honeycomb paints around the plan, matching the desktop stage.
+const hiveAmbientDepth = 2
+
+// ambientTile is one empty neighbour cell of the ambient honeycomb ring.
+type ambientTile struct {
+	coord protocol.AxialCoord
+	depth int
 }
 
-// hiveBackdropRadius is the side of one hexagon of the backdrop honeycomb, in
-// DIPs. The pattern keeps a fixed size so it reads as the surface the rooms
-// stand on rather than as part of the map.
-const hiveBackdropRadius = 34
+// ambientNeighbors returns the six axial neighbours of coord in the fixed order
+// the desktop stage walks them.
+func ambientNeighbors(coord protocol.AxialCoord) [6]protocol.AxialCoord {
+	directions := [6][2]int{{1, 0}, {1, -1}, {0, -1}, {-1, 0}, {-1, 1}, {0, 1}}
+	var neighbors [6]protocol.AxialCoord
+	for i, d := range directions {
+		neighbors[i] = protocol.AxialCoord{Q: coord.Q + d[0], R: coord.R + d[1]}
+	}
+	return neighbors
+}
 
-// paintHiveBackdrop paints the faint isometric honeycomb the rooms stand on.
-// The cells are drawn in the hairline colour of the palette, so the stage
-// reads as a surface without competing with the rooms over it.
-func paintHiveBackdrop(p *ui.Painter, pal *Palette, r ui.Rect) {
-	ink := pal.Color(app.TokenBorderHairline).Alpha(0.6)
-	rowPitch := float32(hiveBackdropRadius) * 1.5
-	colPitch := float32(hiveBackdropRadius) * float32(math.Sqrt(3))
-	rows := int(r.H/rowPitch) + 2
-	cols := int(r.W/colPitch) + 2
-	for row := 0; row < rows; row++ {
-		cy := r.Y + float32(row)*rowPitch
-		offset := float32(0)
-		if row%2 != 0 {
-			offset = colPitch / 2
+// lessCoord orders axial coordinates row by row.
+func lessCoord(a, b protocol.AxialCoord) bool {
+	if a.R != b.R {
+		return a.R < b.R
+	}
+	return a.Q < b.Q
+}
+
+// sortCoords sorts axial coordinates row by row.
+func sortCoords(coords []protocol.AxialCoord) {
+	sort.Slice(coords, func(i, j int) bool { return lessCoord(coords[i], coords[j]) })
+}
+
+// ambientRingTiles walks the axial neighbours of the occupied tiles breadth
+// first and returns every empty cell up to depth, so the backdrop honeycomb
+// shares the projection of the rooms it surrounds.
+func ambientRingTiles(tiles []app.HexTileView, depth int) []ambientTile {
+	if depth < 1 || len(tiles) == 0 {
+		return nil
+	}
+	distances := make(map[protocol.AxialCoord]int, len(tiles))
+	frontier := make([]protocol.AxialCoord, 0, len(tiles))
+	for _, tile := range tiles {
+		if _, seen := distances[tile.Coord]; seen {
+			continue
 		}
-		for col := 0; col < cols; col++ {
-			cx := r.X + float32(col)*colPitch + offset
-			cell := hexPath(hexVertices(cx, cy, hiveBackdropRadius))
-			p.StrokePath(&cell, 1, ink)
+		distances[tile.Coord] = 0
+		frontier = append(frontier, tile.Coord)
+	}
+	sortCoords(frontier)
+	for level := 1; level <= depth; level++ {
+		next := make([]protocol.AxialCoord, 0, len(frontier)*4)
+		for _, coord := range frontier {
+			for _, neighbor := range ambientNeighbors(coord) {
+				if _, seen := distances[neighbor]; seen {
+					continue
+				}
+				distances[neighbor] = level
+				next = append(next, neighbor)
+			}
 		}
+		sortCoords(next)
+		frontier = next
+	}
+	ambient := make([]ambientTile, 0, len(distances))
+	for coord, level := range distances {
+		if level == 0 {
+			continue
+		}
+		ambient = append(ambient, ambientTile{coord: coord, depth: level})
+	}
+	sort.Slice(ambient, func(i, j int) bool {
+		if ambient[i].depth != ambient[j].depth {
+			return ambient[i].depth < ambient[j].depth
+		}
+		return lessCoord(ambient[i].coord, ambient[j].coord)
+	})
+	return ambient
+}
+
+// ambientCenter projects one axial coordinate through the same transform the
+// rooms use, so the backdrop honeycomb meets the plan edge for edge.
+func ambientCenter(layout app.HiveLayout, coord protocol.AxialCoord, scale float32, origin ui.Point) (float32, float32) {
+	tileWidth := math.Sqrt(3) * layout.Size
+	tileHeight := 2 * layout.Size
+	rawX := tileWidth * (float64(coord.Q) + float64(coord.R)/2)
+	rawY := tileHeight * 0.75 * float64(coord.R)
+	return origin.X + float32(rawX-layout.Offset.X)*scale, origin.Y + float32(rawY-layout.Offset.Y)*scale
+}
+
+// paintAmbientRing paints the fading honeycomb of empty neighbour rooms around
+// the plan. Every cell shares the projection, the scale and the radius of the
+// rooms it surrounds, so the backdrop reads as the surface the plan stands on
+// instead of a pattern of its own.
+func paintAmbientRing(p *ui.Painter, pal *Palette, layout app.HiveLayout, scale float32, origin ui.Point) {
+	radius := float32(layout.Size)*scale - 2
+	surface := pal.Color(app.TokenBgSurface)
+	hairline := pal.Color(app.TokenBorderHairline)
+	for _, ambient := range ambientRingTiles(layout.Tiles, hiveAmbientDepth) {
+		cx, cy := ambientCenter(layout, ambient.coord, scale, origin)
+		cell := roundedRoom(hexVertices(cx, cy, radius))
+		if ambient.depth == 1 {
+			p.FillPath(&cell, surface.Alpha(0.18))
+			p.StrokePath(&cell, 1, hairline.Alpha(0.65))
+			continue
+		}
+		p.FillPath(&cell, surface.Alpha(0.08))
+		p.StrokePath(&cell, 1, hairline.Alpha(0.30))
 	}
 }
 
@@ -279,27 +352,299 @@ func paintRoomIcon(p *ui.Painter, icon roomIcon, rect ui.Rect, color s.Color) {
 	}
 }
 
-// paintStandbyRoom paints a room without a live bee. Its furnishings describe
-// the state of the task, and the bevels carry the task number and the state.
-func paintStandbyRoom(p *ui.Painter, pal *Palette, tile app.HexTileView, cx, cy, r float32, selected bool, index int) {
-	tint := pal.Color(tile.Border)
+// hiveLens is one projection lens of the 3D hex map, matching the four lenses
+// of the desktop Studio.
+type hiveLens int
+
+// The four lenses of the hex map, in the order the switcher shows them.
+const (
+	hiveLensStatus hiveLens = iota
+	hiveLensRisk
+	hiveLensTokenCost
+	hiveLensCriticalPath
+)
+
+// hiveLensValues returns the lenses in the order the switcher shows them.
+func hiveLensValues() []hiveLens {
+	return []hiveLens{hiveLensStatus, hiveLensRisk, hiveLensTokenCost, hiveLensCriticalPath}
+}
+
+// label is the full name of a lens, as the desktop segmented control prints it.
+func (l hiveLens) label() string {
+	switch l {
+	case hiveLensRisk:
+		return "Risk"
+	case hiveLensTokenCost:
+		return "Token Cost"
+	case hiveLensCriticalPath:
+		return "Critical Path"
+	default:
+		return "Status"
+	}
+}
+
+// shortLabel is the phone form of a lens name, so all four lenses fit under
+// the plan title of a narrow stage.
+func (l hiveLens) shortLabel() string {
+	switch l {
+	case hiveLensRisk:
+		return "Risk"
+	case hiveLensTokenCost:
+		return "Cost"
+	case hiveLensCriticalPath:
+		return "Path"
+	default:
+		return "Status"
+	}
+}
+
+// roomDecor is the finished paint state of one room for the active lens: the
+// shell and rim colours, whether it needs attention, the gauge along the upper
+// bevel and the two bevel nameplates.
+type roomDecor struct {
+	tint         s.Color
+	shell        s.Color
+	rim          s.Color
+	urgent       bool
+	gauge        float32
+	signal       s.Color
+	hasGauge     bool
+	left         string
+	right        string
+	leftTabular  bool
+	rightTabular bool
+}
+
+// roomStateTint is the calm state colour of a room.
+func roomStateTint(pal *Palette, tile app.HexTileView) s.Color {
 	if tile.State == protocol.HexTileOpen {
-		tint = pal.Color(app.TokenTextMuted)
+		return pal.Color(app.TokenTextMuted)
 	}
-	room := pal.Color(app.TokenBgSurface).Mix(tint, .46)
-	rim := room
-	urgent := false
-	if tile.State == protocol.HexTileBlocked {
-		rim = roomWarningColor(pal)
-		urgent = true
+	return pal.Color(tile.Border)
+}
+
+// statusRoomDecor finishes a room for the status lens: the calm state-coloured
+// standby room, or the sculpted room of a running bee with its capacity gauge.
+func statusRoomDecor(pal *Palette, tile app.HexTileView, bee app.BeeCard, index int) roomDecor {
+	tint := roomStateTint(pal, tile)
+	if bee.RunID == "" {
+		room := pal.Color(app.TokenBgSurface).Mix(tint, .46)
+		rim := room
+		urgent := false
+		if tile.State == protocol.HexTileBlocked {
+			rim = roomWarningColor(pal)
+			urgent = true
+		}
+		return roomDecor{
+			tint: tint, shell: room, rim: rim, urgent: urgent,
+			left: fmt.Sprintf("%02d", index), leftTabular: true,
+			right: roomStateLabel(tile.State),
+		}
 	}
-	inner := paintRoomShell(p, pal, cx, cy, r, room, rim, urgent, selected, 0.65)
-	paintRoomInterior(p, pal, cx, cy, inner, tint)
-	p.Transform(ui.Matrix{A: r / 100, D: r / 100, X: cx, Y: cy}, func() {
-		paintWorkstation(p, pal, tile.State, tint)
-	})
-	bevelLabel(p, pal, fmt.Sprintf("%02d", index), cx, cy, r, -1, true)
-	bevelLabel(p, pal, roomStateLabel(tile.State), cx, cy, r, 1, false)
+	kind := mascotKind(bee)
+	tint = mascotTint(pal, kind)
+	ratio, budget, hasBudget := beeBudgetRatio(bee)
+	signal := beeBudgetColor(pal, bee, ratio, tint)
+	lead := bee.IsLead || strings.EqualFold(bee.Role, protocol.RunRoleLead)
+	blocked, review := roomUrgent(tile, bee, ratio)
+	urgent := blocked || review
+	surface := pal.Color(app.TokenBgSurface)
+	status := pal.Color(tile.Border)
+	if lead && !blocked {
+		status = pal.Color(app.TokenAccentHoney)
+	}
+	shellTint := tint
+	switch {
+	case blocked:
+		status = roomWarningColor(pal)
+	case review:
+		status = pal.Color(app.TokenStatusReview)
+	default:
+		// Mute healthy running frames by ~28% so blocked or awaiting-review
+		// rooms visually jump out on first scan.
+		shellTint = tint.Mix(surface, 0.28)
+		status = status.Mix(surface, 0.34)
+	}
+	decor := roomDecor{
+		tint: shellTint, shell: shellTint, rim: status, urgent: urgent,
+		gauge: ratio, signal: signal, hasGauge: hasBudget,
+		left: mascotDisplayName(kind), rightTabular: true,
+	}
+	if hasBudget {
+		decor.right = budget
+	} else {
+		decor.right = fmt.Sprintf("%02d", index)
+	}
+	return decor
+}
+
+// riskRoomDecor finishes a room for the risk lens: the shell warms towards the
+// level, the rim carries the level colour and the lower right bevel states the
+// level in one word, so the riskiest rooms read first.
+func riskRoomDecor(pal *Palette, tile app.HexTileView, bee app.BeeCard) roomDecor {
+	tint := roomStateTint(pal, tile)
+	muted := pal.Color(app.TokenTextMuted)
+	left := tile.ShortTitle
+	if bee.RunID != "" {
+		left = mascotDisplayName(mascotKind(bee))
+	}
+	decor := roomDecor{
+		tint: muted, shell: pal.Color(app.TokenBgSurface).Mix(muted, .44), rim: muted,
+		left: left, right: "--", rightTabular: true,
+	}
+	switch {
+	case tile.State == protocol.HexTileBlocked || bee.Status == protocol.WorkBeeStatusBlocked || bee.ContextPercent >= 80:
+		high := roomWarningColor(pal)
+		decor.tint = high
+		decor.shell = tint.Mix(high, .64)
+		decor.rim = high
+		decor.urgent = true
+		decor.hasGauge = true
+		decor.gauge = 1
+		decor.signal = high
+		decor.right = "HIGH"
+	case tile.State == protocol.HexTileInProgress || tile.State == protocol.HexTileReview:
+		medium := pal.Color(app.TokenAccentHoney).Mix(muted, .24)
+		decor.tint = medium
+		decor.shell = tint.Mix(medium, .48)
+		decor.rim = medium
+		decor.hasGauge = true
+		decor.gauge = .60
+		decor.signal = medium
+		decor.right = "MED"
+	default:
+		low := pal.Color(app.TokenStatusSuccess).Mix(muted, .34)
+		decor.tint = low
+		decor.shell = tint.Mix(low, .44)
+		decor.rim = low
+		decor.hasGauge = true
+		decor.gauge = .25
+		decor.signal = low
+		decor.right = "LOW"
+	}
+	return decor
+}
+
+// tokenRoomDecor finishes a room for the token cost lens: a room burning its
+// context window glows with its heat and carries the gauge on its upper bevel,
+// and a room without telemetry recedes into a calm grey room.
+func tokenRoomDecor(pal *Palette, tile app.HexTileView, bee app.BeeCard) roomDecor {
+	tint := roomStateTint(pal, tile)
+	muted := pal.Color(app.TokenTextMuted)
+	surface := pal.Color(app.TokenBgSurface)
+	left := tile.ShortTitle
+	if bee.RunID != "" {
+		left = mascotDisplayName(mascotKind(bee))
+	}
+	decor := roomDecor{
+		tint: muted.Mix(surface, .22), shell: surface.Mix(muted, .42), rim: muted.Mix(surface, .34),
+		left: left, right: "--", rightTabular: true,
+	}
+	if bee.RunID == "" {
+		return decor
+	}
+	ratio, budget, ok := beeBudgetRatio(bee)
+	if !ok {
+		return decor
+	}
+	decor.shell, decor.rim, decor.urgent = tokenHeatPaint(pal, ratio, .80, .55, tint)
+	decor.tint = decor.rim
+	decor.hasGauge = true
+	decor.gauge = ratio
+	decor.signal = decor.rim
+	decor.right = budget
+	return decor
+}
+
+// tokenHeatPaint maps a burn ratio to the shell, rim and alert state of a token
+// cost room: coral red over the hot mark, warm gold over the warm mark, cool
+// blue below.
+func tokenHeatPaint(pal *Palette, heat, hotAt, warmAt float32, tint s.Color) (shell, rim s.Color, urgent bool) {
+	muted := pal.Color(app.TokenTextMuted)
+	switch {
+	case heat >= hotAt:
+		hot := roomWarningColor(pal)
+		return tint.Mix(hot, .56), hot, true
+	case heat >= warmAt:
+		warm := pal.Color(app.TokenAccentHoney).Mix(muted, .18)
+		return tint.Mix(warm, .42), warm, false
+	default:
+		cool := pal.Color(app.TokenStatusReview).Mix(muted, .22)
+		return tint.Mix(cool, .34), cool, false
+	}
+}
+
+// criticalRoomDecor finishes a room for the critical path lens: a blocked room
+// shouts in coral red with a full gauge, and every other room recedes into a
+// calm grey room so the chain stands out.
+func criticalRoomDecor(pal *Palette, tile app.HexTileView, bee app.BeeCard) roomDecor {
+	tint := roomStateTint(pal, tile)
+	muted := pal.Color(app.TokenTextMuted)
+	surface := pal.Color(app.TokenBgSurface)
+	left := tile.ShortTitle
+	if bee.RunID != "" {
+		left = mascotDisplayName(mascotKind(bee))
+	}
+	decor := roomDecor{
+		tint: muted.Mix(surface, .22), shell: surface.Mix(muted, .40), rim: muted.Mix(surface, .30),
+		left: left, right: "--", rightTabular: true,
+	}
+	if tile.State != protocol.HexTileBlocked {
+		return decor
+	}
+	blocked := roomWarningColor(pal)
+	decor.tint = blocked
+	decor.shell = tint.Mix(blocked, .58)
+	decor.rim = blocked
+	decor.urgent = true
+	decor.hasGauge = true
+	decor.gauge = 1
+	decor.signal = blocked
+	decor.right = "BLOCKED"
+	return decor
+}
+
+// roomDecorFor finishes one room for the active lens.
+func roomDecorFor(pal *Palette, tile app.HexTileView, bee app.BeeCard, index int, lens hiveLens) roomDecor {
+	switch lens {
+	case hiveLensRisk:
+		return riskRoomDecor(pal, tile, bee)
+	case hiveLensTokenCost:
+		return tokenRoomDecor(pal, tile, bee)
+	case hiveLensCriticalPath:
+		return criticalRoomDecor(pal, tile, bee)
+	default:
+		return statusRoomDecor(pal, tile, bee, index)
+	}
+}
+
+// paintRoom paints one room of the plan for the active lens: the sculpted
+// shell, the lit interior or the character clipped to the cavity, the capacity
+// gauge along the upper bevel and both bevel nameplates.
+func paintRoom(p *ui.Painter, pal *Palette, tile app.HexTileView, bee app.BeeCard, cx, cy, r float32, selected bool, index int, pulse float32, lens hiveLens) {
+	decor := roomDecorFor(pal, tile, bee, index, lens)
+	inner := paintRoomShell(p, pal, cx, cy, r, decor.shell, decor.rim, decor.urgent, selected, pulse)
+	if bee.RunID != "" {
+		size := 2 * inner / mobileMascotHexRadiusRatio
+		cavity := roundedRoom(hexVertices(cx, cy, inner))
+		if glyph := roomGlyph(bee); glyph != nil {
+			p.ClipPath(&cavity, func() {
+				p.Image(glyph, ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, ui.Contain)
+			})
+		} else {
+			paintRoomInterior(p, pal, cx, cy, inner, decor.tint)
+		}
+	} else {
+		paintRoomInterior(p, pal, cx, cy, inner, decor.tint)
+		p.Transform(ui.Matrix{A: r / 100, D: r / 100, X: cx, Y: cy}, func() {
+			paintWorkstation(p, pal, tile.State, decor.tint)
+		})
+	}
+	if decor.hasGauge {
+		paintRoomGauge(p, pal, cx, cy, r, decor.gauge, decor.tint, decor.signal)
+	}
+	bevelLabel(p, pal, decor.left, cx, cy, r, -1, decor.leftTabular)
+	bevelLabel(p, pal, decor.right, cx, cy, r, 1, decor.rightTabular)
 }
 
 // roomStateLabel is the compact state word printed on the lower-right bevel of
@@ -387,55 +732,6 @@ func paintWorkstation(p *ui.Painter, pal *Palette, state protocol.HexTileState, 
 	}
 	disc(16, -8, 23, canvas)
 	paintRoomIcon(p, icon, ui.Rect{X: -3, Y: -27, W: 38, H: 38}, tint)
-}
-
-// paintBeeRoom paints one occupied room: the sculpted shell, the lit interior,
-// the character clipped to the cavity, the capacity gauge and both bevel
-// nameplates.
-func paintBeeRoom(p *ui.Painter, pal *Palette, bee app.BeeCard, tile app.HexTileView, cx, cy, r float32, selected bool, index int, pulse float32) {
-	kind := mascotKind(bee)
-	tint := mascotTint(pal, kind)
-	ratio, budget, hasBudget := beeBudgetRatio(bee)
-	signal := beeBudgetColor(pal, bee, ratio, tint)
-	lead := bee.IsLead || strings.EqualFold(bee.Role, protocol.RunRoleLead)
-	blocked, review := roomUrgent(tile, bee, ratio)
-	urgent := blocked || review
-	surface := pal.Color(app.TokenBgSurface)
-	status := pal.Color(tile.Border)
-	if lead && !blocked {
-		status = pal.Color(app.TokenAccentHoney)
-	}
-	shellTint := tint
-	switch {
-	case blocked:
-		status = roomWarningColor(pal)
-	case review:
-		status = pal.Color(app.TokenStatusReview)
-	default:
-		// Mute healthy running frames by ~28% so blocked or awaiting-review
-		// rooms visually jump out on first scan.
-		shellTint = tint.Mix(surface, 0.28)
-		status = status.Mix(surface, 0.34)
-	}
-	inner := paintRoomShell(p, pal, cx, cy, r, shellTint, status, urgent, selected, pulse)
-	size := 2 * inner / mobileMascotHexRadiusRatio
-	cavity := roundedRoom(hexVertices(cx, cy, inner))
-	if glyph := roomGlyph(bee); glyph != nil {
-		p.ClipPath(&cavity, func() {
-			p.Image(glyph, ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, ui.Contain)
-		})
-	} else {
-		paintRoomInterior(p, pal, cx, cy, inner, shellTint)
-	}
-	if hasBudget {
-		paintRoomGauge(p, pal, cx, cy, r, ratio, shellTint, signal)
-	}
-	bevelLabel(p, pal, mascotDisplayName(kind), cx, cy, r, -1, false)
-	if hasBudget {
-		bevelLabel(p, pal, budget, cx, cy, r, 1, true)
-	} else {
-		bevelLabel(p, pal, fmt.Sprintf("%02d", index), cx, cy, r, 1, true)
-	}
 }
 
 // beeBudgetRatio returns the capacity gauge progress in [0, 1] and its compact

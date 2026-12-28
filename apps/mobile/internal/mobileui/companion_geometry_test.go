@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -91,6 +92,70 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 	}
 }
 
+// TestTabletControlsKeepDesktopMeasure checks that the tablet workspace never
+// stretches a control into a full width block: the decision buttons, the
+// permission choices and the kill switch keep the compact natural width of the
+// desktop Studio instead of the thumb sized blocks of the phone.
+func TestTabletControlsKeepDesktopMeasure(t *testing.T) {
+	const width, height float32 = 1024, 768
+	v := newGenUIView(t, &fakeGenUISender{})
+	v.tt.Resize(width, height)
+	v.apply(app.KindUsageUpdated, testUsageSnapshot())
+	v.applyAgent(testSessions()...)
+	if err := v.ctl.Agent().SelectSession("session-core"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ctl.Agent().SetState(testSessionState("session-core")); err != nil {
+		t.Fatal(err)
+	}
+	v.model.Changed()
+	v.tt.Frame()
+	v.snapshot(protocol.GenUISnapshot{
+		BootID:    "boot-tablet",
+		LastSeq:   1,
+		Artifacts: []protocol.UIArtifact{genuiDecisionCardArtifact(t, "art_tab", "Approve rollout", protocol.ApprovalRiskHigh)},
+	})
+	compact := func(role ui.AccessRole, name string) ui.Rect {
+		t.Helper()
+		node, ok := v.tt.AccessByRole(role, name)
+		if !ok {
+			t.Fatalf("no accessible control %s", name)
+		}
+		if node.Bounds.W > 260 {
+			t.Errorf("%s is %v wide, want a compact control", name, node.Bounds)
+		}
+		return node.Bounds
+	}
+	if err := v.model.SelectTab(app.TabAgent); err != nil {
+		t.Fatal(err)
+	}
+	v.tt.Frame()
+	compact(ui.RoleButton, "GenUI reject appr_art_tab art_tab")
+	compact(ui.RoleButton, "GenUI approve appr_art_tab art_tab")
+	// The three permission choices of a question share one wrapped row instead
+	// of three full width blocks stacked on top of each other.
+	choices := []string{
+		"Answer Run the test suite? with Allow this time",
+		"Answer Run the test suite? with Allow for this session",
+		"Answer Run the test suite? with No thanks",
+	}
+	first := compact(ui.RoleButton, choices[0])
+	for _, name := range choices[1:] {
+		next := compact(ui.RoleButton, name)
+		if math.Abs(float64(next.Y-first.Y)) > 1 {
+			t.Errorf("%s sits on row %.0f, want the row of %s at %.0f", name, next.Y, choices[0], first.Y)
+		}
+		if next.X <= first.X {
+			t.Errorf("%s sits at %.0f, want it beside %s at %.0f", name, next.X, choices[0], first.X)
+		}
+	}
+	if err := v.model.SelectTab(app.TabUsage); err != nil {
+		t.Fatal(err)
+	}
+	v.tt.Frame()
+	compact(ui.RoleButton, app.KillSwitchLabelIdle)
+}
+
 func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 	for _, size := range []ui.Size{{Width: 768, Height: 1024}, {Width: 1024, Height: 768}} {
 		t.Run(fmt.Sprintf("%gx%g", size.Width, size.Height), func(t *testing.T) {
@@ -121,20 +186,25 @@ func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 					t.Fatalf("tablet workspace missing or undersized: %v", ws)
 				}
 				rail, ok := v.tt.Find("Destinations")
-				if !ok || rail.W < 56 || rail.W > 76 || rail.H < ws.H-1 {
-					t.Fatalf("tablet left rail bounds = %v in %v", rail, ws)
+				if !ok || rail.W != railWidth || rail.H < ws.H-1 {
+					t.Fatalf("tablet project rail bounds = %v in %v, want %d wide", rail, ws, railWidth)
 				}
-				prevY := float32(-1)
-				for _, tab := range app.TabValues() {
-					node, ok := v.tt.AccessByRole(ui.RoleTab, tab.Title())
+				// The rail of the desktop Studio carries no captions: the bot
+				// direct message slot and the project badge are its only
+				// destinations, and both are named for assistive technology.
+				for _, label := range []string{railBotDMLabel, railProjectLabel} {
+					node, ok := v.tt.AccessByRole(ui.RoleTab, label)
 					if !ok {
-						t.Fatalf("missing tablet rail tab %s", tab.Title())
+						t.Fatalf("missing rail destination %s", label)
 					}
 					r := node.Bounds
-					if r.X < rail.X-.5 || r.X+r.W > rail.X+rail.W+.5 || r.Y <= prevY {
-						t.Errorf("rail tab %s bounds %v out of order in %v", tab.Title(), r, rail)
+					if r.X < rail.X-.5 || r.X+r.W > rail.X+rail.W+.5 {
+						t.Errorf("rail destination %s bounds %v escape the rail %v", label, r, rail)
 					}
-					prevY = r.Y
+				}
+				sidebar, ok := v.tt.Find("Sidebar")
+				if !ok || sidebar.W != sidebarWidth || sidebar.X < rail.X+rail.W-.5 {
+					t.Fatalf("tablet studio sidebar bounds = %v, want %d wide beside %v", sidebar, sidebarWidth, rail)
 				}
 				for _, tab := range app.TabValues() {
 					if err := v.model.SelectTab(tab); err != nil {
@@ -145,6 +215,41 @@ func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 					if !ok || content.X < rail.X+rail.W-.5 || content.X+content.W > size.Width+.5 {
 						t.Errorf("tab %s content %v overlaps rail %v", tab, content, rail)
 					}
+					// The sidebar is resident on every destination, so the
+					// sheet never jumps when the operator moves between them.
+					if again, ok := v.tt.Find("Sidebar"); !ok || again != sidebar {
+						t.Errorf("tab %s moved the studio sidebar from %v to %v", tab, sidebar, again)
+					}
+					header, ok := v.tt.Find("Stage header")
+					if !ok || header.H != stageHeaderHeight {
+						t.Errorf("tab %s stage header = %v, want %g tall", tab, header, float32(stageHeaderHeight))
+					}
+				}
+				if err := v.model.SelectTab(app.TabHive); err != nil {
+					t.Fatal(err)
+				}
+				v.tt.Frame()
+				if _, ok := v.tt.Find("Hex map lens"); !ok {
+					t.Fatal("tablet hex map has no lens switcher")
+				}
+				for _, lens := range hiveLensValues() {
+					if _, ok := v.tt.AccessByRole(ui.RoleTab, "Hex map lens "+lens.label()); !ok {
+						t.Fatalf("hex map lens switcher is missing %s", lens.label())
+					}
+				}
+				// The deck follows the window width until the operator toggles
+				// it, and the stage header control flips it either way.
+				wantDeck := size.Width >= deckBreakpoint
+				if _, ok := v.tt.Find("Workspace deck"); ok != wantDeck {
+					t.Fatalf("deck presence = %v, want %v at %g wide", ok, wantDeck, size.Width)
+				}
+				v.click("Toggle deck")
+				if _, ok := v.tt.Find("Workspace deck"); ok == wantDeck {
+					t.Fatalf("toggling the deck left it %v at %g wide", ok, size.Width)
+				}
+				v.click("Toggle deck")
+				if _, ok := v.tt.Find("Workspace deck"); ok != wantDeck {
+					t.Fatalf("toggling the deck back left it %v at %g wide", ok, size.Width)
 				}
 			}
 		})

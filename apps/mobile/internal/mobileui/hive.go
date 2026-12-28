@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -22,7 +23,7 @@ const (
 	// hiveThumbSize is the room thumbnail of the floating info bar.
 	hiveThumbSize = 36
 	// hivePopoverWidth is the measure of the desktop-aligned detail popover.
-	hivePopoverWidth = 300
+	hivePopoverWidth = 272
 )
 
 // hiveHintText is the quiet prompt of the stage while no room is open.
@@ -78,56 +79,19 @@ func (m *Model) hiveView() {
 	})
 }
 
-// hiveTabletView mirrors desktop Studio: the plan and its task list in the
-// BgSidebar master column, and the hex map stage with its floating detail
-// popover on the right.
-func (m *Model) hiveTabletView() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		m.tabletSidebar(func() {
+// hiveTabletStage is the desktop Studio hex map stage: the 48 DIP stage header
+// with the four lens switcher and the deck control, the full-bleed 3D map with
+// its floating detail popover, and the collapsible task deck at the right edge.
+func (m *Model) hiveTabletStage() {
+	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				m.rev.Get()
-				hive := m.ctl.Hive()
-				layout := hive.Layout()
-				if len(layout.Tiles) == 0 {
-					m.sectionLabel("Tasks")
-					return
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Padding(12, 16, 8, 16), s.Gap(2)).Children(func() {
-					ui.Text(hive.PlanTitle()).Style(s.MaxLines(2), s.FontSize(14), s.FontWeight(s.Semibold))
-					ui.Text("Tasks").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.TextColor(m.tok(app.TokenTextMuted)))
-				})
-				m.hairline()
-				for i, tile := range layout.Tiles {
-					m.tileRow(tile, i+1)
-				}
+				m.stageHeader(app.TabHive, "Hex Map", func() { m.hexLensTabs(false) }, m.deckToggle)
 			})
-		})
-		ui.Column().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
-		).Children(func() {
 			ui.Dynamic(func() {
 				m.rev.Get()
-				hive := m.ctl.Hive()
-				layout := hive.Layout()
-				m.stageHeader(app.TabHive, "Hex Map", func() {
-					if len(layout.Tiles) == 0 {
-						return
-					}
-					ui.Text(hive.PlanTitle()).Style(
-						s.FontSize(13), s.SingleLine(true), s.MinWidth(0),
-						s.TextColor(m.tok(app.TokenTextSecondary)),
-					)
-					ui.Text(countLabel(len(layout.Tiles), "task", "tasks")).Style(
-						s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-						s.TextColor(m.tok(app.TokenTextMuted)),
-					)
-					if blocked := hiveBlockedCount(layout); blocked > 0 {
-						ui.Text(fmt.Sprintf("%d blocked", blocked)).Style(
-							s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
-							s.TextColor(m.tok(app.TokenSignalRed)),
-						)
-					}
-				}, nil)
+				layout := m.ctl.Hive().Layout()
 				if len(layout.Tiles) == 0 {
 					m.emptyHive()
 					return
@@ -140,23 +104,227 @@ func (m *Model) hiveTabletView() {
 				})
 			})
 		})
+		ui.DynamicOn(func() bool { return m.deckOpen(ui.Current().Size().Get().Width) }, func(open bool) {
+			if open {
+				m.hiveDeck()
+			}
+		})
 	})
 }
 
-// hiveCanvas paints the full-bleed hex map: the faint honeycomb backdrop with
-// the 3D rooms centred on it. The transform the paint used is kept on the
-// model, so a tap maps back through the same scale and origin.
+// hexLensTabs is the four lens segmented control of the desktop Studio: the
+// quiet trough with the solid block of the open lens inside it. The phone uses
+// the short lens names so all four fit under the plan title.
+func (m *Model) hexLensTabs(compact bool) {
+	ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(
+		s.Height(28), s.Padding(2), s.Gap(2), s.Align(s.Center), s.Radius(6),
+		s.Shrink(1), s.MinWidth(0),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			return pal.Color(app.TokenTextPrimary).Alpha(0.05)
+		}),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		for _, lens := range hiveLensValues() {
+			l := lens
+			active := func() bool { return m.hiveLens.Get() == l }
+			label := l.label()
+			if compact {
+				label = l.shortLabel()
+			}
+			m.segmentTab("Hex map lens "+l.label(), label, active, func() { m.hiveLens.Set(l) })
+		}
+	})
+}
+
+// segmentTab is one segment of a segmented control: a 22 DIP block that fills
+// with the elevated surface of the open segment and keeps a hairline border.
+func (m *Model) segmentTab(name, label string, active func() bool, onClick func()) {
+	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(name).Style(
+		s.Height(22), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
+		s.Background(func() s.Color {
+			if !active() {
+				return s.Transparent
+			}
+			pal := m.pal.Get()
+			if pal.Dark {
+				return pal.Color(app.TokenBgElevated)
+			}
+			return pal.Color(app.TokenBgCanvas)
+		}),
+		s.BorderWidth(1),
+		s.BorderColor(func() s.Color {
+			if !active() {
+				return s.Transparent
+			}
+			return m.pal.Get().Color(app.TokenBorderDefault)
+		}),
+	).OnClick(onClick)
+	el.Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.Shrink(1),
+			s.FontWeight(func() s.Weight {
+				if active() {
+					return s.Medium
+				}
+				return s.Regular
+			}),
+			s.TextColor(func() s.Color {
+				pal := m.pal.Get()
+				if active() {
+					return pal.Color(app.TokenTextPrimary)
+				}
+				return pal.Color(app.TokenTextSecondary)
+			}),
+		)
+	})
+}
+
+// deckToggle is the quiet 32 DIP control at the right of the stage header that
+// opens and closes the deck.
+func (m *Model) deckToggle() {
+	open := func() bool { return m.deckOpen(ui.Current().Size().Get().Width) }
+	btn := ui.Row().Role(ui.RoleButton).Label("Toggle deck").Style(
+		s.Width(32), s.Height(32), s.NoShrink(true), s.Radius(6),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if open() {
+				return m.pal.Get().Color(app.TokenBgActive)
+			}
+			return s.Transparent
+		}),
+	).OnClick(func() {
+		if open() {
+			m.deckPref.Set(-1)
+			return
+		}
+		m.deckPref.Set(1)
+	})
+	btn.Children(func() {
+		m.iconInk(panelRightIcon, 18, func() s.Color {
+			pal := m.pal.Get()
+			if open() {
+				return pal.Color(app.TokenTextPrimary)
+			}
+			return pal.Color(app.TokenTextSecondary)
+		})
+	})
+}
+
+// hiveDeck is the collapsible deck at the right edge of the sheet: the 48 DIP
+// tab row of the desktop Studio with its honey underline, and the compact task
+// list of the plan under it.
+func (m *Model) hiveDeck() {
+	ui.Column().Label("Workspace deck").Style(
+		s.Width(deckWidth), s.Height(s.Fill), s.NoShrink(true),
+		s.Background(m.tok(app.TokenBgDeck)),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill), s.Height(stageHeaderHeight), s.NoShrink(true), s.Padding(0, 8), s.Align(s.Center),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		).Children(func() {
+			ui.Row().Role(ui.RoleTabList).Label("Deck tabs").Style(
+				s.Height(s.Fill), s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX),
+			).Children(func() {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					m.deckTab("Tasks", len(m.ctl.Hive().Layout().Tiles))
+				})
+			})
+		})
+		ui.ScrollView().Label("Deck content").Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				m.rev.Get()
+				hive := m.ctl.Hive()
+				layout := hive.Layout()
+				if len(layout.Tiles) == 0 {
+					return
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
+					).Children(func() {
+						ui.Text(hive.PlanTitle()).Style(
+							s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true),
+							s.Grow(1), s.MinWidth(0),
+						)
+						ui.Text(countLabel(len(layout.Tiles), "task", "tasks")).Style(
+							s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+							s.TextColor(m.tok(app.TokenTextMuted)),
+						)
+						if blocked := hiveBlockedCount(layout); blocked > 0 {
+							ui.Text(fmt.Sprintf("%d blocked", blocked)).Style(
+								s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+								s.TextColor(m.tok(app.TokenSignalRed)),
+							)
+						}
+					})
+					for i, tile := range layout.Tiles {
+						m.tileRow(tile, i+1)
+					}
+				})
+			})
+		})
+	})
+}
+
+// deckTab is one tab of the deck tab row: the desktop Studio marks the open
+// tab with a honey underline along the bottom edge of the row.
+func (m *Model) deckTab(title string, count int) {
+	el := ui.Row().Role(ui.RoleTab).Checked(true).Label(title).Style(
+		s.Height(s.Fill), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Overflow(s.Clip), s.Shrink(1), s.MinWidth(0),
+	)
+	m.tabMark(el, func() bool { return true })
+	el.Children(func() {
+		ui.Text(title).Style(
+			s.FontSize(12), s.SingleLine(true), s.Shrink(1), s.MinWidth(0),
+			s.TextColor(m.tok(app.TokenTextPrimary)),
+		)
+		ui.Text(strconv.Itoa(count)).Style(
+			s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+			s.TextColor(m.tok(app.TokenTextMuted)),
+		)
+	})
+}
+
+// tabMark paints the honey underline of an open tab along the bottom edge of
+// its box, as the desktop Studio deck does.
+func (m *Model) tabMark(el ui.Element, active func() bool) {
+	el.Draw(func(p *ui.Painter, r ui.Rect) {
+		width := r.W - 4
+		if width <= 0 {
+			return
+		}
+		line := ui.Rect{X: r.X + 2, Y: r.Y + r.H - 2, W: width, H: 2}
+		if active() {
+			p.Fill(line, m.pal.Peek().Color(app.TokenAccentHoney), 1)
+			return
+		}
+		if p.Hovered() {
+			p.Fill(line, m.pal.Peek().Color(app.TokenBorderDefault), 0)
+		}
+	})
+}
+
+// hiveCanvas paints the full-bleed hex map: the ambient honeycomb of empty
+// neighbour rooms around the plan with the 3D rooms centred on it. The
+// transform the paint used is kept on the model, so a tap maps back through
+// the same scale and origin.
 func (m *Model) hiveCanvas(layout app.HiveLayout) {
 	selected, hasSelection := m.ctl.Hive().Selected()
 	selectedWork := m.hiveSelectedWork.Get()
+	lens := m.hiveLens.Get()
 	canvas := ui.Box().Label("Hive map").Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
 	)
 	canvas.Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
-		paintHiveBackdrop(p, pal, r)
 		scale, origin := hiveMapFit(r, layout)
 		m.hiveFit = hiveFit{scale: scale, origin: origin, rect: r, valid: true}
+		paintAmbientRing(p, pal, layout, scale, origin)
 		const pulse = float32(0.65)
 		radius := float32(layout.Size)*scale - 2
 		for i, tile := range layout.Tiles {
@@ -167,11 +335,11 @@ func (m *Model) hiveCanvas(layout app.HiveLayout) {
 			// that reads as chosen.
 			isSelected := (hasSelection && tile.Bee != nil && tile.Bee.RunID == selected.RunID) ||
 				(selectedWork != "" && tile.WorkID == selectedWork)
+			bee := app.BeeCard{}
 			if tile.Bee != nil {
-				paintBeeRoom(p, pal, *tile.Bee, tile, cx, cy, radius, isSelected, i+1, pulse)
-			} else {
-				paintStandbyRoom(p, pal, tile, cx, cy, radius, isSelected, i+1)
+				bee = *tile.Bee
 			}
+			paintRoom(p, pal, tile, bee, cx, cy, radius, isSelected, i+1, pulse, lens)
 		}
 	})
 	canvas.OnPointer(func(ev ui.PointerEvent) {
@@ -262,21 +430,26 @@ func (m *Model) hiveSelection(layout app.HiveLayout) (int, app.HexTileView, app.
 	return 0, app.HexTileView{}, app.BeeCard{}, false
 }
 
-// hivePlanTitle floats the plan name and the task tally over the top edge of
-// the phone stage without a heavy frame, so the map keeps the whole canvas.
+// hivePlanTitle floats the plan name, the task tally and the four lens switcher
+// over the top edge of the phone stage without a heavy frame, so the map keeps
+// the whole canvas and the phone still has every lens of the desktop Studio.
 func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
-	ui.Row().Style(
-		s.Position(s.Absolute), s.Left(16), s.Right(16), s.Top(12),
-		s.Gap(8), s.Align(s.Center),
+	ui.Column().Style(
+		s.Position(s.Absolute), s.Left(16), s.Right(16), s.Top(12), s.Gap(8),
 	).Children(func() {
-		ui.Text(hive.PlanTitle()).Style(
-			s.MaxLines(1), s.FontSize(15), s.FontWeight(s.Semibold),
-			s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-		)
-		ui.Text(hiveTaskSummary(layout)).Style(
-			s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-			s.TextColor(m.tok(app.TokenTextMuted)),
-		)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(hive.PlanTitle()).Style(
+				s.MaxLines(1), s.FontSize(15), s.FontWeight(s.Semibold),
+				s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+			)
+			ui.Text(hiveTaskSummary(layout)).Style(
+				s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+				s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+			m.hexLensTabs(true)
+		})
 	})
 }
 
@@ -335,14 +508,13 @@ func (m *Model) hivePopover(layout app.HiveLayout) {
 		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
 		m.panelShadow(),
 	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-			m.hiveRoomThumb(tile, bee)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
-				ui.Text(fmt.Sprintf("%02d   %s", number, tile.ShortTitle)).Style(s.MaxLines(2), s.FontSize(14), s.FontWeight(s.Semibold))
-				m.hiveSummaryLine(tile, bee, true)
-			})
-			ui.Button("Close").Label("Close bee card").Style(touchTarget(), s.FontSize(12)).OnClick(m.clearHiveSelection)
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(fmt.Sprintf("%02d   %s", number, tile.ShortTitle)).Style(
+				s.MaxLines(2), s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0),
+			)
+			m.textButton("Close", m.clearHiveSelection).Label("Close bee card")
 		})
+		m.hiveSummaryLine(tile, bee, true)
 		if bee.RunID == "" {
 			return
 		}
@@ -484,24 +656,41 @@ func hiveTaskSummary(layout app.HiveLayout) string {
 	return summary
 }
 
-// field shows one label and value pair, when the value is known.
+// field shows one label and value pair, when the value is known. The label
+// column is 64 DIP wide, as the detail popover of the desktop Studio is.
 func (m *Model) field(label, value string) {
 	if value == "" {
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Text(label).Style(s.FontSize(12), s.Width(84), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
+		ui.Text(label).Style(s.FontSize(12), s.Width(64), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
 		ui.Text(value).Style(s.FontSize(12), s.LineHeight(1.4), s.MinWidth(0), s.Basis(0), s.MaxLines(2), s.Grow(1))
 	})
 }
 
-// tileRow lists one task edge-to-edge with a 1px hairline separator; a tap
-// selects its room on the map and opens its detail card.
+// textButton is the compact 28 DIP control of the desktop Studio: a quiet
+// hairline button that never grows to fill the row it sits in.
+func (m *Model) textButton(label string, onClick func()) ui.Element {
+	el := ui.Row().Role(ui.RoleButton).Label(label).Style(
+		s.MinHeight(28), s.Padding(4, 10), s.Radius(6), s.NoShrink(true),
+		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).OnClick(onClick)
+	el.Children(func() {
+		ui.Text(label).Style(
+			s.FontSize(12), s.SingleLine(true), s.MinWidth(0),
+			s.TextColor(m.tok(app.TokenTextSecondary)),
+		)
+	})
+	return el
+}
+
+// tileRow lists one task of the deck on a single compact line; a tap selects
+// its room on the map and opens its detail popover.
 func (m *Model) tileRow(tile app.HexTileView, number int) {
 	workID := tile.WorkID
 	el := ui.Row().Role(ui.RoleButton).Label("Task "+tile.ShortTitle).Style(
-		s.Width(s.Fill), s.MinHeight(48), s.Padding(10, 16), s.Gap(10), s.Align(s.Center),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 12), s.Gap(8), s.Align(s.Center),
 		s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.ctl.Hive().SelectWork(workID)
@@ -516,18 +705,11 @@ func (m *Model) tileRow(tile app.HexTileView, number int) {
 		el.Style(s.Background(m.selectionFill))
 	}
 	el.Children(func() {
-		ui.Text(fmt.Sprintf("%02d", number)).Style(s.FontSize(12), s.FontFeatures("tnum"), s.TextColor(m.tok(app.TokenTextSecondary)), s.NoShrink(true))
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(m.tok(tile.Border)))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
-			ui.Text(tile.ShortTitle).Style(s.FontSize(14), s.FontWeight(s.Medium), s.SingleLine(true))
-			if tile.Bee != nil {
-				ui.Text(tile.Bee.Name).Style(s.FontSize(12), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextMuted)))
-			}
-		})
-		state := string(tile.State)
-		if tile.State == protocol.HexTileInProgress {
-			state = "in progress"
-		}
-		m.toneChip(state, tile.Border)
+		ui.Text(fmt.Sprintf("%02d", number)).Style(
+			s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true),
+			s.TextColor(m.tok(app.TokenTextSecondary)),
+		)
+		ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true), s.Background(m.tok(tile.Border)))
+		ui.Text(tile.ShortTitle).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 	})
 }

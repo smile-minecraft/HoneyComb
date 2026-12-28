@@ -93,51 +93,44 @@ func (m *Model) agentView() {
 	})
 }
 
-// agentTabletView mirrors the desktop Studio layout: sessions sidebar on the
-// left and live state, permissions and transcript stream on the stage, under
-// the same stage header every tablet workspace wears.
-func (m *Model) agentTabletView() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		m.tabletSidebar(func() {
-			ui.Dynamic(func() {
-				m.rev.Get()
-				agent := m.ctl.Agent()
-				sessions := agent.Sessions()
-				m.sectionLabel("Sessions")
-				m.hairline()
-				if len(sessions) == 0 {
-					m.sectionLabel("0 sessions")
+// agentTabletStage is the desktop Studio agent stage: the 48 DIP stage header
+// with the session tally and the compact stop control, then the live state,
+// the questions and the transcript of the open session in a centred measure.
+func (m *Model) agentTabletStage() {
+	ui.Column().Style(
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+	).Children(func() {
+		ui.Dynamic(func() {
+			m.rev.Get()
+			agent := m.ctl.Agent()
+			sessions := agent.Sessions()
+			session, hasSession := agent.SelectedSession()
+			m.stageHeader(app.TabAgent, "Agent", func() {
+				ui.Text(countLabel(len(sessions), "session", "sessions")).Style(
+					s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+					s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+				if hasSession {
+					ui.Text(session.Title).Style(
+						s.FontSize(13), s.SingleLine(true), s.MinWidth(0),
+						s.TextColor(m.tok(app.TokenTextSecondary)),
+					)
+				}
+			}, func() {
+				if !hasSession {
 					return
 				}
-				selectedID := agent.SelectedSessionID()
-				for _, session := range sessions {
-					state, hasState := agent.StateOf(session.ID)
-					m.sessionRow(session, state, hasState, session.ID == selectedID)
+				state, hasState := agent.StateOf(session.ID)
+				busy := session.Running
+				if hasState {
+					busy = state.Busy()
 				}
+				m.stopCompactButton(session.ID, busy)
 			})
 		})
-		ui.Column().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
-		).Children(func() {
-			ui.Dynamic(func() {
-				m.rev.Get()
-				agent := m.ctl.Agent()
-				sessions := agent.Sessions()
-				m.stageHeader(app.TabAgent, "Agent", func() {
-					ui.Text(countLabel(len(sessions), "session", "sessions")).Style(
-						s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-						s.TextColor(m.tok(app.TokenTextMuted)),
-					)
-					if session, ok := agent.SelectedSession(); ok {
-						ui.Text(session.Title).Style(
-							s.FontSize(13), s.SingleLine(true), s.MinWidth(0),
-							s.TextColor(m.tok(app.TokenTextSecondary)),
-						)
-					}
-				}, nil)
-			})
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 24, 0)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 24, 0), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure)).Children(func() {
 					ui.Dynamic(func() {
 						m.rev.Get()
 						agent := m.ctl.Agent()
@@ -322,6 +315,11 @@ func (m *Model) stateCard(session client.Session, state client.SessionState, has
 			} else {
 				ui.Box().Style(s.Grow(1))
 			}
+			// The tablet stage keeps the stop control in its 48 DIP header,
+			// so the body never draws a second one.
+			if isTabletWidth() {
+				return
+			}
 			busy := session.Running
 			if hasState {
 				busy = state.Busy()
@@ -435,6 +433,28 @@ func (m *Model) stopButton(sessionID string, busy bool) {
 	})
 }
 
+// stopCompactButton is the 28 DIP stop control of the tablet stage header: the
+// desktop Studio keeps it beside the title instead of in the body.
+func (m *Model) stopCompactButton(sessionID string, busy bool) {
+	btn := ui.Button(AgentStopLabel).Label(AgentStopActionLabel).Disabled(!busy).Style(
+		s.MinHeight(28), s.Padding(4, 10), s.Radius(6), s.NoShrink(true), s.FontSize(12),
+	)
+	if !busy {
+		btn.Style(
+			s.Background(m.tok(app.TokenBgElevated)),
+			s.TextColor(m.tok(app.TokenTextMuted)),
+		)
+		return
+	}
+	btn.Style(
+		s.Background(m.tint(app.TokenSignalRed, .09)), s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .5)),
+		s.TextColor(m.dangerInk),
+		s.FontWeight(s.Semibold),
+	).OnClick(func() {
+		m.stopSession(sessionID)
+	})
+}
+
 // questionCard draws one question the agent waits on with a semantic left
 // accent bar instead of a nested rounded box.
 func (m *Model) questionCard(sessionID string, question client.SessionPermission) {
@@ -452,7 +472,11 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 		if detail := strings.TrimSpace(question.Detail); detail != "" {
 			ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		for _, choice := range question.Choices {
+		// The tablet stage lays the choices out as one compact wrapped row of
+		// natural width buttons, as the desktop Studio does, instead of three
+		// full width blocks stacked on top of each other.
+		compact := isTabletWidth()
+		choiceButton := func(choice client.SessionPermissionChoice) {
 			name := strings.TrimSpace(choice.Name)
 			if name == "" {
 				name = choice.ID
@@ -467,17 +491,33 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 			case "deny", "deny_once", "deny_always", "reject", "reject_once", "reject_always":
 				border = app.TokenSignalRed
 			}
+			style := []s.Attr{
+				s.Background(m.tok(app.TokenBgElevated)),
+				s.BorderWidth(1), s.BorderColor(m.tok(border)),
+				s.TextColor(m.tok(app.TokenTextPrimary)),
+			}
+			if compact {
+				style = append(style, s.MinHeight(32), s.Padding(0, 12), s.Radius(6), s.NoShrink(true))
+			} else {
+				style = append(style, s.Width(s.Fill), touchTarget(), s.Padding(8, 12))
+			}
 			ui.Button("").
-				Label("Answer "+title+" with "+name).
-				Style(
-					s.Width(s.Fill), touchTarget(), s.Padding(8, 12),
-					s.Background(m.tok(app.TokenBgElevated)),
-					s.BorderWidth(1), s.BorderColor(m.tok(border)),
-					s.TextColor(m.tok(app.TokenTextPrimary)),
-				).
+				Label("Answer " + title + " with " + name).
+				Style(style...).
 				OnClick(func() {
 					m.answerQuestion(sessionID, question.ID, choiceID)
 				}).Children(func() { ui.Text(name).Style(s.FontSize(13), s.LineHeight(1.35), s.TextAlign(s.Center)) })
+		}
+		if compact {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+				for _, choice := range question.Choices {
+					choiceButton(choice)
+				}
+			})
+			return
+		}
+		for _, choice := range question.Choices {
+			choiceButton(choice)
 		}
 	})
 }

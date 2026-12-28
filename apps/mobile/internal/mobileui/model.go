@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
 // ErrNoController reports a Model built without a controller.
@@ -81,6 +82,12 @@ type Model struct {
 	// whether it carries a running bee or sits idle, so the info bar opens for
 	// a task that has no bee yet.
 	hiveSelectedWork *ui.Signal[string]
+	// hiveLens is the projection lens of the 3D hex map: one of the four lenses
+	// the desktop Studio offers, so the companion never shows a lesser map.
+	hiveLens *ui.Signal[hiveLens]
+	// deckPref is the operator's choice for the collapsible deck: 0 follows the
+	// window width, 1 opens the deck and -1 closes it.
+	deckPref *ui.Signal[int]
 	// hiveFit is the transform the last painted hive canvas used to centre the
 	// map, and hiveCard the floating card it drew, so a tap maps back through
 	// the same scale and a tap on the card never reaches the map under it.
@@ -126,6 +133,8 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		pair:   newPairing(),
 
 		hiveSelectedWork: ui.NewSignal(""),
+		hiveLens:         ui.NewSignal(hiveLensStatus),
+		deckPref:         ui.NewSignal(0),
 		now:              opts.Now,
 	}, nil
 }
@@ -253,17 +262,42 @@ const tabletBreakpoint = 720
 // plus the 1 DIP hairline bottom border.
 const headerHeight = 54
 
-// tabletTitleBarHeight is the desktop-aligned title strip of the tablet
-// workspace: the 36 DIP title bar of the desktop Studio plus the room the 44
-// DIP touch targets of the halt and pair controls need to stay reachable.
-const tabletTitleBarHeight = 44
+// tabletTitleBarHeight is the 36 DIP title bar of the desktop Studio, which
+// the tablet workspace wears instead of the taller phone header.
+const tabletTitleBarHeight = 36
 
 // stageHeaderHeight matches the stage header of the desktop Studio.
 const stageHeaderHeight = 48
 
-// sidebarWidth is the master column of the tablet workspace, aligned with the
-// sidebar rhythm of the desktop Studio.
-const sidebarWidth = 240
+// sidebarWidth is the 248 DIP master column of the desktop Studio sidebar. The
+// tablet workspace keeps it resident on every destination, so the sheet never
+// jumps when the operator moves between them.
+const sidebarWidth = 248
+
+// deckWidth is the collapsible deck at the right edge of the sheet: the task
+// deck of the desktop Studio in tablet measure.
+const deckWidth = 268
+
+// deckBreakpoint is the window width at which the deck opens by default, so a
+// tablet in landscape shows the whole desktop workspace and a narrow one keeps
+// the stage for the map.
+const deckBreakpoint = 960
+
+// sheetCorner is the radius of the top left corner of the Studio sheet, which
+// tucks under the title bar and the rail as the desktop Studio sheet does.
+const sheetCorner = 12
+
+// sidebarRowHeight is the single line of the Studio sidebar: the desktop Studio
+// keeps every channel, session and bot on one 32 DIP row.
+const sidebarRowHeight = 32
+
+// The project rail of the desktop Studio carries no captions, so its two
+// destinations are named for assistive technology only.
+const (
+	railBotDMLabel      = "Direct messages"
+	railProjectLabel    = "Hive project"
+	railProjectInitials = "HC"
+)
 
 // Navigation geometry, in DIPs. Both navigations draw their icons in a square
 // of one size, the 24 unit grid the line icons of icons.go are drawn on, and
@@ -283,18 +317,21 @@ const (
 	// destination on the phone bar.
 	tabIndicatorWidth  = 32
 	tabIndicatorHeight = 3
-	// railWidth holds a centred icon tile with its caption and a counter
-	// beside the split workspace of a tablet.
-	railWidth = 76
-	// railItemHeight fits the icon tile and the caption of a rail item.
-	railItemHeight = 56 + 8
-	// railTileSize is the tile a rail item fills behind its icon: the glyph
-	// keeps the tabIconSize square centred in it.
-	railTileSize = 40
-	// railIndicatorWidth and railIndicatorHeight size the mark at the window
-	// edge of the open destination on the rail.
-	railIndicatorWidth  = 4
-	railIndicatorHeight = 28
+	// railWidth is the 64 DIP project rail of the desktop Studio.
+	railWidth = 64
+	// railSlotSize is the square of one rail slot: the 40 DIP destination tile
+	// of the desktop Studio.
+	railSlotSize = 40
+	// railSlotRadius is the corner of a rail slot.
+	railSlotRadius = 10
+	// railIndicatorWidth and railIndicatorHeight size the mark that sits half
+	// out of the left edge of the open rail slot.
+	railIndicatorWidth  = 8
+	railIndicatorHeight = 32
+	// railDividerWidth and railDividerHeight size the short rule between the
+	// groups of the rail.
+	railDividerWidth  = 24
+	railDividerHeight = 1
 )
 
 // View is the window content. On phone widths it uses a de-containerized
@@ -385,110 +422,174 @@ func (m *Model) phoneWorkspace() {
 	m.tabBar()
 }
 
-// tabletWorkspace mirrors the desktop Studio layout: a compact left rail on
-// BgRail paired with a BgSidebar master column and BgCanvas detail stage.
+// tabletWorkspace mirrors the desktop Studio: the 64 DIP project rail beside a
+// Studio sheet with a rounded top left corner that holds the resident sidebar,
+// the stage and the collapsible deck.
 func (m *Model) tabletWorkspace() {
 	ui.Row().Label("Tablet workspace").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 		m.tabletRail()
-		ui.Box().Label("Tab content").Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+		ui.Row().Label("Tab content").Style(
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip),
+			s.Radius(sheetCorner, 0, 0, 0),
+			s.Background(m.tok(app.TokenBgCanvas)),
+			s.BorderWidth(1, 0, 0, 1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		).Children(func() {
+			m.studioSidebar()
 			ui.DynamicOn(m.tab.Get, func(i int) {
 				switch tabAt(i) {
 				case app.TabBots:
-					m.botsTabletView()
+					m.botsTabletStage()
 				case app.TabHive:
-					m.hiveTabletView()
+					m.hiveTabletStage()
 				case app.TabAgent:
-					m.agentTabletView()
+					m.agentTabletStage()
 				case app.TabUsage:
-					m.usageTabletView()
+					m.usageTabletStage()
 				}
 			})
 		})
 	})
 }
 
-// tabletRail renders the desktop-aligned left navigation rail on tablets. The
-// rail names every destination under its icon, as the desktop studio sidebar
-// does, tints the tile of the open one with honey and marks it at the window
-// edge of the rail, so a destination reads without hovering it.
+// stageMeasure is the readable measure of a tablet stage: the desktop Studio
+// caps its stage content so a wide window never stretches a form or a card
+// edge to edge.
+const stageMeasure = 720
+
+// isTabletWidth reports whether the window is wide enough for the desktop
+// aligned tablet workspace.
+func isTabletWidth() bool {
+	return ui.Current().Size().Get().Width >= tabletBreakpoint
+}
+
+// deckOpen reports whether the collapsible deck is showing: the operator's
+// choice wins and a fresh window follows its width.
+func (m *Model) deckOpen(width float32) bool {
+	switch m.deckPref.Get() {
+	case 1:
+		return true
+	case -1:
+		return false
+	}
+	return width >= deckBreakpoint
+}
+
+// tabletRail renders the desktop Studio project rail: a 64 DIP column on BgRail
+// with no captions and no right rule, holding the bot direct message slot, the
+// project badge and the settings control at the foot. The open destination is
+// marked by a bar that sits half out of the left edge of its slot.
 func (m *Model) tabletRail() {
 	ui.Column().Role(ui.RoleTabList).Label("Destinations").Style(
 		s.Width(railWidth), s.Height(s.Fill), s.NoShrink(true), s.Padding(8, 0), s.Gap(8), s.Align(s.Center),
 		s.Background(m.tok(app.TokenBgRail)),
-		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
-		for i, tab := range app.TabValues() {
-			idx := i
-			t := tab
-			selected := func() bool { return m.tab.Get() == idx }
-			ink := func() s.Color {
-				pal := m.pal.Get()
-				if selected() {
-					return pal.Color(app.TokenAccentHoney)
-				}
-				return pal.Color(app.TokenTextSecondary)
-			}
-			tile := func() s.Color {
-				if selected() {
-					pal := m.pal.Get()
-					return pal.Color(app.TokenAccentHoney).Alpha(0.12).Over(pal.Color(app.TokenBgSurface))
-				}
-				return s.Transparent
-			}
-			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
-				s.Width(s.Fill), s.Height(railItemHeight), s.NoShrink(true), s.Gap(4),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
-				ui.Show(selected, func() {
-					ui.Box().Label("Active tab indicator").Style(
-						s.Position(s.Absolute), s.Left(0), s.Top((railItemHeight-railIndicatorHeight)/2),
-						s.Width(railIndicatorWidth), s.Height(railIndicatorHeight), s.Radius(2),
-						s.Background(m.tok(app.TokenAccentHoney)),
-					)
-				})
-				m.tabIcon(t, idx, ink, app.TokenBgRail, railTileSize, tile)
-				ui.Text(t.Title()).Label("Rail caption "+t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
-			})
-		}
+		m.railSlot(railBotDMLabel,
+			func() bool { return tabAt(m.tab.Get()) == app.TabBots },
+			func() { m.tab.Set(tabIndex(app.TabBots)) },
+			func() {
+				m.iconInk(botIcon, 20, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
+			},
+			func() int64 { return m.ctl.TabItems()[tabIndex(app.TabBots)].Badge },
+		)
+		m.railDivider()
+		m.railSlot(railProjectLabel,
+			func() bool { return tabAt(m.tab.Get()) == app.TabHive },
+			func() { m.tab.Set(tabIndex(app.TabHive)) },
+			func() {
+				ui.Text(railProjectInitials).Style(
+					s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true),
+					s.TextColor(m.tok(app.TokenTextSecondary)),
+				)
+			},
+			func() int64 { return 0 },
+		)
 		ui.Spacer()
-		m.railStatusButton()
+		m.railDivider()
+		m.railSettingsButton()
 	})
 }
 
-// railStatusButton is the quiet control at the foot of the rail, where the
-// desktop Studio keeps its settings entry: the broker link state, and the
-// pairing sheet while the companion is not connected.
-func (m *Model) railStatusButton() {
-	ui.Column().Role(ui.RoleButton).Label("Rail status").Style(
-		s.Width(railWidth-16), s.Height(44), s.NoShrink(true), s.Gap(2),
-		s.Align(s.Center), s.Justify(s.Center), s.Radius(8),
-		s.Cursor(s.CursorPointer),
-	).OnClick(m.OpenPairing).Children(func() {
-		ui.Box().Style(s.Width(8), s.Height(8), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
-			if m.link.Get().Online {
-				return m.pal.Get().Color(app.TokenStatusSuccess)
+// railSlot is one destination of the project rail: a 40 DIP tile with the
+// desktop Studio indicator bar at the window edge and an unread counter in the
+// corner of the tile. It carries no caption under the tile.
+func (m *Model) railSlot(label string, active func() bool, onClick func(), content func(), badge func() int64) {
+	el := ui.Column().Role(ui.RoleTab).Checked(active).Label(label).Style(
+		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Radius(railSlotRadius),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			if active() {
+				return pal.Color(app.TokenAccentHoney).Alpha(0.12).Over(pal.Color(app.TokenBgSurface))
 			}
-			return m.pal.Get().Color(app.TokenTextMuted)
-		}))
-		ui.Text(func() string {
-			if m.link.Get().Online {
-				return "Link"
+			return pal.Color(app.TokenBgSurface)
+		}),
+	).OnClick(onClick)
+	el.Children(func() {
+		ui.Show(active, func() {
+			ui.Box().Label("Active tab indicator").Style(
+				s.Position(s.Absolute), s.Left(-4), s.Top((railSlotSize-railIndicatorHeight)/2),
+				s.Width(railIndicatorWidth), s.Height(railIndicatorHeight), s.Radius(4),
+				s.Background(m.tok(app.TokenTextPrimary)),
+			)
+		})
+		content()
+		ui.Dynamic(func() {
+			m.rev.Get()
+			if label := badgeLabel(badge()); label != "" {
+				m.cooledBadge(label, app.TokenBgRail).Style(
+					s.Position(s.Absolute), s.Right(-5), s.Bottom(-3),
+				)
 			}
-			return "Pair"
-		}).Style(s.FontSize(10), s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
+		})
 	})
 }
 
-// tabletTitleBar is the desktop Studio title strip: the workspace name centred
-// between two equal gutters, with the broker status and the window-level
-// controls at the right. The phone keeps its own taller header, which names
-// the open destination instead.
+// railDivider is the short rule that separates the groups of the project rail.
+func (m *Model) railDivider() {
+	ui.Box().Style(
+		s.Width(railDividerWidth), s.Height(railDividerHeight), s.NoShrink(true),
+		s.Background(m.tok(app.TokenBorderDefault)),
+	)
+}
+
+// railSettingsButton is the quiet control at the foot of the rail, where the
+// desktop Studio keeps its settings entry: it opens the pairing sheet.
+func (m *Model) railSettingsButton() {
+	btn := ui.Row().Role(ui.RoleButton).Label("Settings").Style(
+		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true), s.Radius(railSlotRadius),
+		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	).OnClick(m.OpenPairing)
+	btn.Children(func() {
+		m.iconInk(settingsIcon, 20, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
+	})
+}
+
+// iconInk draws one line icon at the given size in a colour the caller reads
+// from the palette, and repaints it when the palette changes.
+func (m *Model) iconInk(draw func(*ui.Painter, ui.Rect, s.Color), size float32, ink func() s.Color) {
+	if draw == nil {
+		return
+	}
+	icon := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	icon.Draw(func(p *ui.Painter, r ui.Rect) {
+		draw(p, r, ui.Untrack(ink))
+	})
+	ui.Effect(func() {
+		ink()
+		icon.Repaint()
+	})
+}
+
+// tabletTitleBar is the 36 DIP desktop Studio title strip: the workspace name
+// centred between two equal gutters, with the broker status and the compact
+// window-level controls at the right. The phone keeps its own taller header,
+// which names the open destination instead.
 func (m *Model) tabletTitleBar() {
 	ui.Row().Label("Title bar").Style(
 		s.Width(s.Fill), s.Height(tabletTitleBarHeight), s.NoShrink(true), s.Align(s.Center),
 		s.Padding(0, 12), s.Gap(8),
 		s.Background(m.tok(app.TokenBgRail)),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
 		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
 		ui.Text("HoneyComb").Style(
@@ -504,29 +605,245 @@ func (m *Model) tabletTitleBar() {
 				return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
 			}, func() {
 				ui.Button("Halt").Label("Arm emergency halt").Style(
-					touchTarget(), s.FontSize(13), s.FontWeight(s.Medium),
+					s.Height(24), s.Padding(0, 8), s.Radius(6), s.NoShrink(true),
+					s.FontSize(12), s.FontWeight(s.Medium),
 					s.TextColor(m.dangerInk), s.Background(s.Transparent),
 					s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.20)),
 				).OnClick(m.armKillSwitch)
 			})
-			m.pairButton()
+			m.pairCompactButton()
 		})
 	})
 }
 
-// tabletSidebar is the master column of a tablet workspace: the desktop Studio
-// sidebar surface with its hairline right edge, a scrolling list and the usage
-// bar pinned to the bottom.
-func (m *Model) tabletSidebar(list func()) {
+// pairCompactButton is the title bar pairing control: a 24 DIP button that
+// only shows while the companion is not connected to a broker.
+func (m *Model) pairCompactButton() {
+	if m.opts.Connect == nil {
+		return
+	}
+	ui.Show(func() bool { return !m.link.Get().Online }, func() {
+		ui.Button("Pair").Label("Pair with broker").Style(
+			s.Height(24), s.Padding(0, 8), s.Radius(6), s.NoShrink(true),
+			s.FontSize(12), s.FontWeight(s.Medium),
+			s.TextColor(m.tok(app.TokenTextPrimary)),
+			s.Background(m.tok(app.TokenBgSurface)),
+			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderDefault)),
+		).OnClick(m.OpenPairing)
+	})
+}
+
+// studioSidebar is the resident 248 DIP Studio sidebar of the desktop: one
+// column shared by every destination, so the sheet never jumps when the
+// operator moves between them.
+func (m *Model) studioSidebar() {
 	ui.Column().Label("Sidebar").Style(
 		s.Width(sidebarWidth), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgSidebar)),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
+		m.sidebarSearchRow()
 		ui.ScrollView().Label("Sidebar list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(list)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 8, 0)).Children(func() {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					m.sidebarChannels()
+					m.sidebarSessions()
+					m.sidebarBots()
+				})
+			})
 		})
 		m.sidebarUsageBar()
+	})
+}
+
+// sidebarSearchRow is the compact capsule at the head of the Studio sidebar:
+// the broker connection and the pairing keycap on one 32 DIP line. A tap opens
+// the pairing sheet.
+func (m *Model) sidebarSearchRow() {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(stageHeaderHeight), s.NoShrink(true), s.Align(s.Center),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		ui.Row().Role(ui.RoleButton).Label("Command palette").Style(
+			s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 8), s.Radius(8),
+			s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(m.tok(app.TokenBgSurface)),
+			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		).OnClick(m.OpenPairing).Children(func() {
+			m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
+			ui.Text(func() string { return m.link.Get().Label }).Style(
+				s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+				s.TextColor(m.tok(app.TokenTextSecondary)),
+			)
+			ui.Text("Pair").Style(
+				s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true), s.SingleLine(true),
+				s.Padding(1, 5), s.Radius(4),
+				s.Background(m.tok(app.TokenBgCanvas)),
+				s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+				s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+		})
+	})
+}
+
+// sidebarChannels are the overview channels of the Studio sidebar: the hex map,
+// the bots and the usage meters, each on a full-bleed 32 DIP row.
+func (m *Model) sidebarChannels() {
+	m.sidebarChannel(app.TabHive, "Hex Map", app.TabHive.Title(), 0)
+	m.sidebarChannel(app.TabBots, "Bots", app.TabBots.Title(), m.ctl.TabItems()[tabIndex(app.TabBots)].Badge)
+	m.sidebarChannel(app.TabUsage, "Usage", app.TabUsage.Title(), 0)
+}
+
+// sidebarChannel draws one overview channel: the line icon of the destination,
+// its title and the unread counter, on a full-bleed row with no rounded box.
+func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
+	idx := tabIndex(tab)
+	selected := func() bool { return m.tab.Get() == idx }
+	ink := func() s.Color {
+		pal := m.pal.Get()
+		if selected() {
+			return pal.Color(app.TokenTextPrimary)
+		}
+		return pal.Color(app.TokenTextSecondary)
+	}
+	row := ui.Row().Role(ui.RoleTab).Checked(selected).Label(label).Style(
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
+		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if selected() {
+				return m.selectionFill()
+			}
+			return s.Transparent
+		}),
+	).OnClick(func() { m.tab.Set(idx) })
+	row.Children(func() {
+		m.iconInk(tabIcon(tab), 16, ink)
+		ui.Text(title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(ink))
+		if text := badgeLabel(badge); text != "" {
+			m.cooledBadge(text, app.TokenBgSidebar)
+		}
+	})
+}
+
+// sidebarSection is the quiet heading of one group of the Studio sidebar.
+func (m *Model) sidebarSection(text string) {
+	ui.Row().Style(s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Align(s.Center)).Children(func() {
+		ui.Text(text).Style(
+			s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true),
+			s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(app.TokenTextMuted)),
+		)
+	})
+}
+
+// sidebarSessions lists the agent sessions on single 32 DIP rows: the status
+// dot, the session name and the questions waiting for an answer. A tap opens
+// the session on the agent stage.
+func (m *Model) sidebarSessions() {
+	agent := m.ctl.Agent()
+	sessions := agent.Sessions()
+	m.sidebarSection("Sessions")
+	if len(sessions) == 0 {
+		return
+	}
+	selectedID := agent.SelectedSessionID()
+	for _, session := range sessions {
+		state, hasState := agent.StateOf(session.ID)
+		m.sidebarSessionRow(session, state, hasState, session.ID == selectedID)
+	}
+}
+
+// sidebarSessionRow is one single-line session row of the Studio sidebar.
+func (m *Model) sidebarSessionRow(session client.Session, state client.SessionState, hasState bool, selected bool) {
+	title := sessionTitle(session)
+	status := sessionStatus(session, state, hasState)
+	row := ui.Row().Role(ui.RoleButton).Label("Session "+title).Style(
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
+		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if selected && tabAt(m.tab.Get()) == app.TabAgent {
+				return m.selectionFill()
+			}
+			return s.Transparent
+		}),
+	).OnClick(func() {
+		m.tab.Set(tabIndex(app.TabAgent))
+		m.selectSession(session.ID)
+	})
+	row.Checked(func() bool { return selected && tabAt(m.tab.Get()) == app.TabAgent })
+	row.Children(func() {
+		ui.Box().Style(
+			s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
+			s.Background(m.tok(sessionStatusToken(status))),
+		)
+		ui.Text(title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+		if hasState {
+			if text := badgeLabel(int64(len(state.Permissions))); text != "" {
+				m.cooledBadge(text, app.TokenBgSidebar)
+			}
+		}
+	})
+}
+
+// sidebarBots lists the bots of the broker on single 32 DIP rows under the
+// quiet heading of the group. A tap opens the bot on the bots stage.
+func (m *Model) sidebarBots() {
+	bots := m.ctl.Bots()
+	rows := bots.Rows()
+	if len(rows) == 0 {
+		if tabAt(m.tab.Get()) == app.TabBots {
+			m.emptyState(botsEmptyTitle, m.botsEmptySidebarDetail())
+		}
+		return
+	}
+	ui.Row().Label(botsHeaderLabel).Style(
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8), s.Align(s.Center),
+	).Children(func() {
+		ui.Text("Bots").Style(
+			s.FontSize(11), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true),
+			s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(app.TokenTextMuted)),
+		)
+		if label := bots.BadgeLabel(); label != "" {
+			ui.Text("Unread "+label).Style(
+				s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+				s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+		}
+	})
+	for _, row := range rows {
+		m.sidebarBotRow(row)
+	}
+}
+
+// sidebarBotRow is one single-line bot row of the Studio sidebar.
+func (m *Model) sidebarBotRow(row app.BotRow) {
+	id := row.Bot.ID
+	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
+		s.Width(s.Fill), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 16), s.Gap(8),
+		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if row.Selected && tabAt(m.tab.Get()) == app.TabBots {
+				return m.selectionFill()
+			}
+			return s.Transparent
+		}),
+	).OnClick(func() {
+		if err := m.ctl.Bots().Select(id); err != nil {
+			return
+		}
+		m.tab.Set(tabIndex(app.TabBots))
+		m.bump()
+	})
+	el.Checked(func() bool { return row.Selected && tabAt(m.tab.Get()) == app.TabBots })
+	el.Children(func() {
+		ui.Box().Style(
+			s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
+			s.Background(m.tok(row.StatusToken)),
+		)
+		ui.Text(row.Bot.Name).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+		if text := badgeLabel(row.Unread); text != "" {
+			m.cooledBadge(text, app.TokenBgSidebar)
+		}
 	})
 }
 
@@ -536,7 +853,7 @@ func (m *Model) tabletSidebar(list func()) {
 func (m *Model) sidebarUsageBar() {
 	ui.Column().Role(ui.RoleButton).Label("Usage bar").Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 16), s.Gap(8),
-		s.Background(m.tok(app.TokenBgSurface)),
+		s.Background(m.tok(app.TokenBgSidebar)),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		s.Cursor(s.CursorPointer),
 	).OnClick(func() { m.tab.Set(tabIndex(app.TabUsage)) }).Children(func() {
@@ -580,7 +897,7 @@ func (m *Model) stageHeader(tab app.Tab, title string, summary func(), actions f
 		s.Padding(0, 16), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
-		m.stageIcon(tab, 18)
+		m.iconInk(tabIcon(tab), 18, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
 		ui.Text(title).Style(
 			s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
 		)
@@ -593,23 +910,6 @@ func (m *Model) stageHeader(tab app.Tab, title string, summary func(), actions f
 		if actions != nil {
 			actions()
 		}
-	})
-}
-
-// stageIcon draws the line icon of one destination at the head of a stage
-// header, in the muted ink the desktop Studio uses for it.
-func (m *Model) stageIcon(tab app.Tab, size float32) {
-	draw := tabIcon(tab)
-	if draw == nil {
-		return
-	}
-	icon := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
-	icon.Draw(func(p *ui.Painter, r ui.Rect) {
-		draw(p, r, m.pal.Peek().Color(app.TokenTextMuted))
-	})
-	ui.Effect(func() {
-		m.pal.Get()
-		icon.Repaint()
 	})
 }
 

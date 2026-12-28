@@ -79,6 +79,38 @@ func agentIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	polyline(p, r, color, false, [2]float32{8, 13.5}, [2]float32{13, 13.5})
 }
 
+// searchIcon is a magnifier: a ring and its handle.
+func searchIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	ring := new(ui.Path)
+	x, y := grid(r, 10.5, 10.5)
+	ring.Circle(x, y, 6*r.W/24)
+	p.StrokePath(ring, iconStroke, color)
+	polyline(p, r, color, false, [2]float32{15, 15}, [2]float32{20, 20})
+}
+
+// settingsIcon is a gear: the hub, the rim and the eight teeth around it.
+func settingsIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	cx, cy := grid(r, 12, 12)
+	hub := new(ui.Path)
+	hub.Circle(cx, cy, 3*r.W/24)
+	p.StrokePath(hub, iconStroke, color)
+	rim := new(ui.Path)
+	rim.Circle(cx, cy, 7*r.W/24)
+	p.StrokePath(rim, iconStroke, color)
+	for i := 0; i < 8; i++ {
+		angle := float64(i) * math.Pi / 4
+		inner := [2]float32{12 + 7*float32(math.Cos(angle)), 12 + 7*float32(math.Sin(angle))}
+		outer := [2]float32{12 + 9.5*float32(math.Cos(angle)), 12 + 9.5*float32(math.Sin(angle))}
+		polyline(p, r, color, false, inner, outer)
+	}
+}
+
+// panelRightIcon is a window with its deck column at the right edge.
+func panelRightIcon(p *ui.Painter, r ui.Rect, color s.Color) {
+	polyline(p, r, color, true, [2]float32{4, 5}, [2]float32{20, 5}, [2]float32{20, 19}, [2]float32{4, 19})
+	polyline(p, r, color, false, [2]float32{14.5, 5}, [2]float32{14.5, 19})
+}
+
 // usageIcon is three meter bars of rising height.
 func usageIcon(p *ui.Painter, r ui.Rect, color s.Color) {
 	polyline(p, r, color, false, [2]float32{6, 19}, [2]float32{6, 13})

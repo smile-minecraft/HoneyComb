@@ -67,9 +67,9 @@ func (m *Model) usageView() {
 // Keep emergency actions beside the usage data, not in a dedicated empty pane.
 // The tablet stage wears the same header as the other workspaces and keeps one
 // readable column, so the kill switch never drifts into a right sidebar.
-func (m *Model) usageTabletView() {
+func (m *Model) usageTabletStage() {
 	ui.Column().Style(
-		s.Width(s.Fill), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
 	).Children(func() {
 		ui.Dynamic(func() {
 			m.rev.Get()
@@ -86,7 +86,7 @@ func (m *Model) usageTabletView() {
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(740), s.Padding(16, 24)).Children(m.usageView)
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(16, 24)).Children(m.usageView)
 			})
 		})
 	})
@@ -262,28 +262,41 @@ func (m *Model) killSwitch(state app.KillSwitchState) {
 			switch state {
 			case app.KillSwitchIdle:
 				ui.Row().Style(s.Width(s.Fill)).Children(func() {
-					ui.Button(app.KillSwitchLabelIdle).Style(touchTarget(), s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk), s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28))).OnClick(m.armKillSwitch)
+					ui.Button(app.KillSwitchLabelIdle).Style(append(m.killButtonStyle(),
+						s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk),
+						s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28)),
+					)...).OnClick(m.armKillSwitch)
 				})
 			case app.KillSwitchArmed:
-				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(touchTarget(), s.Width(s.Fill)).OnClick(m.cancelKillSwitch)
+				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
 				m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
 			case app.KillSwitchEngaged:
-				ui.Button(KillSwitchResumeLabel).Style(touchTarget(), s.Width(s.Fill)).OnClick(m.releaseKillSwitch)
+				ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
 			}
 		})
 	})
 }
 
+// killButtonStyle is the shared measure of the kill switch buttons: a thumb
+// sized target on phones and the compact 34 DIP control of the desktop Studio
+// on tablets, so a tablet never draws a red band across the whole stage.
+func (m *Model) killButtonStyle() []s.Attr {
+	if isTabletWidth() {
+		return []s.Attr{s.Height(34), s.MaxWidth(240), s.Padding(0, 16), s.Radius(6), s.NoShrink(true)}
+	}
+	return []s.Attr{touchTarget(), s.Width(s.Fill)}
+}
+
 // killButton draws the red kill switch button.
 func (m *Model) killButton(label string, onClick func()) {
-	ui.Button(label).Style(
-		touchTarget(), s.Width(s.Fill), s.Background(m.tok(app.TokenSignalRed)), s.TextColor(m.onFill(app.TokenSignalRed)),
+	ui.Button(label).Style(append(m.killButtonStyle(),
+		s.Background(m.tok(app.TokenSignalRed)), s.TextColor(m.onFill(app.TokenSignalRed)),
 		s.Dynamic(func() s.Attr {
 			danger := m.pal.Get().Color(app.TokenSignalRed)
 			return s.Of(s.Hover(s.Background(danger)), s.Pressed(s.Background(danger), s.Opacity(.88)))
 		}),
 		s.FontWeight(s.Semibold),
-	).OnClick(onClick)
+	)...).OnClick(onClick)
 }
 
 // armKillSwitch arms the switch and repaints once its window has passed, so

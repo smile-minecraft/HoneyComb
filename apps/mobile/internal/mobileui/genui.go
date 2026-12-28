@@ -271,7 +271,13 @@ func (m *Model) genuiFormNode(artifactID string, node protocol.DeclarativeUINode
 		if label == "" {
 			label = genui.DefaultSubmitLabel
 		}
-		submit := ui.Button(label).Style(touchTarget(), s.Width(s.Fill)).Label("GenUI submit " + node.ID + " " + artifactID)
+		submitStyle := []s.Attr{touchTarget(), s.Width(s.Fill)}
+		if isTabletWidth() {
+			// The tablet stage keeps the submit at its natural width, as the
+			// desktop Studio does, instead of stretching it across the card.
+			submitStyle = []s.Attr{s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true)}
+		}
+		submit := ui.Button(label).Style(submitStyle...).Label("GenUI submit " + node.ID + " " + artifactID)
 		if pending {
 			submit.Disabled(true).Style(s.TextColor(m.tok(app.TokenTextMuted)))
 			m.genuiActionHint(GenUIFormSendingNotice)
@@ -451,14 +457,27 @@ func (m *Model) genuiApproval(artifactID, cardTitle string, node protocol.Declar
 			return
 		}
 		nodeID, approvalID := node.ID, props.ApprovalID
-		ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			reject := ui.Button("Reject").Label("GenUI reject "+approvalID+" "+artifactID).
-				Style(touchTarget(), s.Grow(1), s.Basis(0), s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .38)), s.Background(m.tint(app.TokenSignalRed, .08)), s.TextColor(m.dangerInk))
+		// The tablet stage pairs the two decisions as compact natural width
+		// buttons at the right of the card, as the desktop Studio does, so a
+		// decision never stretches into a full width block.
+		compact := isTabletWidth()
+		rowStyle := []s.Attr{s.Width(s.Fill), s.Gap(10)}
+		rejectStyle := []s.Attr{s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .38)), s.Background(m.tint(app.TokenSignalRed, .08)), s.TextColor(m.dangerInk)}
+		approveStyle := []s.Attr{s.FontWeight(s.Semibold), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.onFill(app.TokenAccentHoney))}
+		if compact {
+			rowStyle = append(rowStyle, s.Align(s.Center), s.Justify(s.End))
+			rejectStyle = append(rejectStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true))
+			approveStyle = append(approveStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true))
+		} else {
+			rejectStyle = append(rejectStyle, touchTarget(), s.Grow(1), s.Basis(0))
+			approveStyle = append(approveStyle, touchTarget(), s.Grow(1), s.Basis(0))
+		}
+		ui.Row().Style(rowStyle...).Children(func() {
+			reject := ui.Button("Reject").Label("GenUI reject " + approvalID + " " + artifactID).Style(rejectStyle...)
 			reject.OnClick(func() {
 				m.decideGenUI(artifactID, nodeID, approvalID, protocol.ApprovalStatusRejected)
 			})
-			approve := ui.PrimaryButton("Approve").Label("GenUI approve "+approvalID+" "+artifactID).
-				Style(touchTarget(), s.Grow(1), s.Basis(0), s.FontWeight(s.Semibold), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.onFill(app.TokenAccentHoney)))
+			approve := ui.PrimaryButton("Approve").Label("GenUI approve " + approvalID + " " + artifactID).Style(approveStyle...)
 			approve.OnClick(func() {
 				m.decideGenUI(artifactID, nodeID, approvalID, protocol.ApprovalStatusApproved)
 			})

@@ -51,42 +51,27 @@ func (m *Model) botsView() {
 	})
 }
 
-// botsTabletView mirrors the desktop studio split: a BgSidebar bot list on the
-// left and pending decisions + selected bot summary on the BgCanvas stage,
-// under the same stage header every tablet workspace wears.
-func (m *Model) botsTabletView() {
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
-		m.tabletSidebar(func() {
-			ui.Dynamic(func() {
-				m.rev.Get()
-				bots := m.ctl.Bots()
-				rows := bots.Rows()
-				m.botsHeader(bots.BadgeLabel())
-				m.hairline()
-				if len(rows) == 0 {
-					m.emptyState(botsEmptyTitle, m.botsEmptySidebarDetail())
-					return
-				}
-				for _, row := range rows {
-					m.botRow(row)
-				}
-			})
+// botsTabletStage is the desktop Studio bots stage: the 48 DIP stage header
+// with the bot tally, then the pending decisions and the summary of the
+// selected bot in a centred measure. The bot list itself lives in the resident
+// Studio sidebar, shared with every other destination.
+func (m *Model) botsTabletStage() {
+	ui.Column().Style(
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
+	).Children(func() {
+		ui.Dynamic(func() {
+			m.rev.Get()
+			rows := m.ctl.Bots().Rows()
+			m.stageHeader(app.TabBots, "Bots", func() {
+				ui.Text(countLabel(len(rows), "bot", "bots")).Style(
+					s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
+					s.TextColor(m.tok(app.TokenTextMuted)),
+				)
+			}, nil)
 		})
-		ui.Column().Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
-		).Children(func() {
-			ui.Dynamic(func() {
-				m.rev.Get()
-				rows := m.ctl.Bots().Rows()
-				m.stageHeader(app.TabBots, "Bots", func() {
-					ui.Text(countLabel(len(rows), "bot", "bots")).Style(
-						s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-						s.TextColor(m.tok(app.TokenTextMuted)),
-					)
-				}, nil)
-			})
-			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(8, 16, 24, 16)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 24, 0), s.Align(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(0, 16)).Children(func() {
 					ui.Dynamic(func() {
 						m.rev.Get()
 						bots := m.ctl.Bots()

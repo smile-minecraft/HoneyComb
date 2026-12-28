@@ -1,6 +1,7 @@
 package mobileui
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -156,9 +157,11 @@ func TestHaltConfirmationStaysBelowTheArmTarget(t *testing.T) {
 	}
 }
 
-// TestTabletRailNamesEveryDestination gives every rail destination a caption
-// under its icon and keeps its counter off the icon, so the rail reads without
-// hovering a destination and a count of 99+ still shows the glyph.
+// TestTabletRailNamesEveryDestination checks the desktop Studio project rail:
+// a 64 DIP column with no captions, the bot direct message slot carrying the
+// unread counter in its corner, the project badge below it and the settings
+// control at the foot. The open slot is marked by a bar that sits half out of
+// the left edge of the rail.
 func TestTabletRailNamesEveryDestination(t *testing.T) {
 	const width, height float32 = 768, 1024
 	v := newGenUIView(t, &fakeGenUISender{})
@@ -168,35 +171,56 @@ func TestTabletRailNamesEveryDestination(t *testing.T) {
 	v.apply(app.KindBadgeUpdated, long)
 
 	rail, ok := v.tt.Find("Destinations")
-	if !ok || rail.W < 56 || rail.W > 76 {
-		t.Fatalf("rail bounds %v", rail)
+	if !ok || rail.W != railWidth {
+		t.Fatalf("rail bounds %v, want %d wide", rail, railWidth)
 	}
-	targets := make(map[string]ui.Rect, len(app.TabValues()))
-	for _, tab := range app.TabValues() {
-		r := wantTarget(t, v.tt, ui.RoleTab, tab.Title(), width, height)
-		if r.X < rail.X-.5 || r.X+r.W > rail.X+rail.W+.5 {
-			t.Errorf("%s rail item %v leaves the rail %v", tab.Title(), r, rail)
+	dm, ok := v.tt.AccessByRole(ui.RoleTab, railBotDMLabel)
+	if !ok {
+		t.Fatalf("no bot direct message slot; texts %q", v.tt.Texts())
+	}
+	slot := dm.Bounds
+	if slot.W != railSlotSize || slot.H != railSlotSize {
+		t.Errorf("bot direct message slot %v, want a %g DIP tile", slot, float32(railSlotSize))
+	}
+	if slot.X < rail.X-.5 || slot.X+slot.W > rail.X+rail.W+.5 {
+		t.Errorf("bot direct message slot %v leaves the rail %v", slot, rail)
+	}
+	// The rail of the desktop Studio carries no captions under its tiles.
+	for _, text := range v.tt.Texts() {
+		if strings.HasPrefix(text, "Rail caption ") {
+			t.Errorf("rail still carries the caption %q", text)
 		}
-		targets[tab.Title()] = r
-		// The caption names the destination inside its own rail item.
-		caption, found := v.tt.Find("Rail caption " + tab.Title())
-		if !found || caption.X < r.X || caption.X+caption.W > r.X+r.W+.5 || caption.Y < r.Y || caption.Y+caption.H > r.Y+r.H+.5 {
-			t.Errorf("rail item %s has caption %v outside %v", tab.Title(), caption, r)
-		}
-
 	}
 	badge, ok := v.tt.Find("99+")
 	if !ok {
-		t.Fatalf("no badge; texts %q", v.tt.Texts())
+		t.Fatalf("no unread counter on the rail; texts %q", v.tt.Texts())
 	}
-	wantBadgeClearOfIcon(t, "99+", badge, targets[app.TabBots.Title()])
+	// The counter hangs off the bottom right corner of its tile, so it never
+	// covers the glyph the tile carries.
+	if math.Abs(float64(badge.X+badge.W-(slot.X+slot.W+5))) > 0.5 ||
+		math.Abs(float64(badge.Y+badge.H-(slot.Y+slot.H+3))) > 0.5 {
+		t.Errorf("unread counter %v does not sit in the corner of %v", badge, slot)
+	}
+	project, ok := v.tt.AccessByRole(ui.RoleTab, railProjectLabel)
+	if !ok {
+		t.Fatal("no project badge on the rail")
+	}
+	if project.Bounds.Y <= slot.Y {
+		t.Errorf("project badge %v does not sit below the bot slot %v", project.Bounds, slot)
+	}
+	settings, ok := v.tt.AccessByRole(ui.RoleButton, "Settings")
+	if !ok {
+		t.Fatal("no settings control at the foot of the rail")
+	}
+	if settings.Bounds.Y <= project.Bounds.Y {
+		t.Errorf("settings control %v does not sit at the foot of the rail", settings.Bounds)
+	}
 	indicator, ok := v.tt.Find("Active tab indicator")
 	if !ok {
 		t.Fatal("no active tab indicator")
 	}
-	active := targets[v.ctl.ActiveTab().Title()]
-	if indicator.X < active.X-.5 || indicator.X+indicator.W > active.X+active.W+.5 ||
-		indicator.Y < active.Y-.5 || indicator.Y+indicator.H > active.Y+active.H+.5 {
-		t.Errorf("indicator %v is not inside the active rail item %v", indicator, active)
+	if math.Abs(float64(indicator.X-(slot.X-4))) > 0.5 ||
+		indicator.W != railIndicatorWidth || indicator.H != railIndicatorHeight {
+		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), slot.X-4)
 	}
 }
