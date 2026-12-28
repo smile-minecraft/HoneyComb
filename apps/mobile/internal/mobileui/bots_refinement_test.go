@@ -224,10 +224,6 @@ func TestBotsEmptyListTellsOfflineFromNoAdapter(t *testing.T) {
 // state speaks only about the computer and the next step.
 var botsImplementationTerms = []string{"honeycombd", "adapter", "daemon"}
 
-// botsHeaderHeight is the tallest the phone counter row may be: the 10 DIP top
-// padding, the 2 DIP bottom padding and one line of the 11 px counter.
-const botsHeaderHeight = 26
-
 // TestBotsEmptyCopyNamesTheNextStep guards the empty state copy: it names the
 // next step in plain words instead of the daemon or the adapter behind the
 // list, so an operator who sees no bot knows what to do.
@@ -282,8 +278,13 @@ func TestBotsPhoneListDropsTheRedundantHeading(t *testing.T) {
 	if gutter := header.X + header.W - unread.X - unread.W; gutter < 15.5 || gutter > 16.5 {
 		t.Fatalf("unread counter gutter = %g DIP, want the 16 DIP edge of the list", gutter)
 	}
-	if header.H > botsHeaderHeight {
-		t.Fatalf("list header height = %g DIP, want at most %d", header.H, botsHeaderHeight)
+	// Font metrics vary across platforms. Measure the space around the
+	// rendered line so extra padding cannot hide behind a shorter font.
+	if top := unread.Y - header.Y; top < 9.5 || top > 10.5 {
+		t.Fatalf("unread counter top padding = %g DIP, want 10", top)
+	}
+	if bottom := header.Y + header.H - unread.Y - unread.H; bottom < 1.5 || bottom > 2.5 {
+		t.Fatalf("unread counter bottom padding = %g DIP, want 2", bottom)
 	}
 
 	h.click("Bot Review Buddy")
