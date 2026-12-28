@@ -1,0 +1,93 @@
+package studio
+
+import (
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// draftConversations returns two demo sessions the window can move between.
+func draftConversations(t *testing.T, model *Model) (first, second string) {
+	t.Helper()
+	return sessionNamed(t, model, "studio-native-app"), sessionNamed(t, model, "workbee-release")
+}
+
+// openDraftConversation shows one conversation, as picking it in the sidebar
+// does.
+func openDraftConversation(t *testing.T, model *Model, tt *ui.Tester, id string) {
+	t.Helper()
+	model.act(func() error {
+		_, err := model.shell.SelectChannel(id)
+		return err
+	})
+	tt.Frame()
+}
+
+// typeDraft writes text into the composer of the conversation on screen and
+// lets the window catch up on it, as typing does.
+func typeDraft(t *testing.T, model *Model, tt *ui.Tester, text string) {
+	t.Helper()
+	if err := tt.Focus("Message composer"); err != nil {
+		t.Fatalf("Focus(Message composer): %v", err)
+	}
+	tt.Type(text)
+	tt.Frame()
+	if got := model.composerDraft.Peek(); got != text {
+		t.Fatalf("typed draft = %q, want %q", got, text)
+	}
+}
+
+// TestDraftPersistenceAcrossConversations proves every conversation keeps the
+// text that was written in it and not sent: writing in one conversation, moving
+// to another, writing there and coming back finds each draft where it was left,
+// and neither conversation ever shows the words of the other.
+func TestDraftPersistenceAcrossConversations(t *testing.T) {
+	model, tt := newTestWindow(t)
+	first, second := draftConversations(t, model)
+	openDraftConversation(t, model, tt, first)
+	typeDraft(t, model, tt, "half written in the first")
+	openDraftConversation(t, model, tt, second)
+	if got := model.composerDraft.Peek(); got != "" {
+		t.Fatalf("draft of the second conversation = %q, want it empty", got)
+	}
+	typeDraft(t, model, tt, "half written in the second")
+	openDraftConversation(t, model, tt, first)
+	if got, want := model.composerDraft.Peek(), "half written in the first"; got != want {
+		t.Fatalf("draft of the first conversation = %q, want %q", got, want)
+	}
+	if got, want := model.shell.Stage().Conversation().Composer().Draft, "half written in the first"; got != want {
+		t.Fatalf("composer field = %q, want %q", got, want)
+	}
+	openDraftConversation(t, model, tt, second)
+	if got, want := model.composerDraft.Peek(), "half written in the second"; got != want {
+		t.Fatalf("draft of the second conversation = %q, want %q", got, want)
+	}
+	openDraftConversation(t, model, tt, first)
+	if got, want := model.composerDraft.Peek(), "half written in the first"; got != want {
+		t.Fatalf("draft of the first conversation = %q, want %q", got, want)
+	}
+}
+
+// TestDraftPersistenceDropsASentConversation proves a message that went out
+// takes its own draft with it while the other conversations keep theirs.
+func TestDraftPersistenceDropsASentConversation(t *testing.T) {
+	model, tt := newTestWindow(t)
+	first, second := draftConversations(t, model)
+	openDraftConversation(t, model, tt, first)
+	typeDraft(t, model, tt, "sent from the first")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := model.composerDraft.Peek(); got != "" {
+		t.Fatalf("draft after sending = %q, want it empty", got)
+	}
+	openDraftConversation(t, model, tt, second)
+	typeDraft(t, model, tt, "still waiting in the second")
+	openDraftConversation(t, model, tt, first)
+	if got := model.composerDraft.Peek(); got != "" {
+		t.Fatalf("draft of the conversation that sent = %q, want it empty", got)
+	}
+	openDraftConversation(t, model, tt, second)
+	if got, want := model.composerDraft.Peek(), "still waiting in the second"; got != want {
+		t.Fatalf("draft of the second conversation = %q, want %q", got, want)
+	}
+}
