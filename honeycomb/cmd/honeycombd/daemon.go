@@ -17,6 +17,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
@@ -213,10 +214,22 @@ type Daemon struct {
 	local  *gateway.Server
 	remote *gateway.Server
 
-	localHTTP  *http.Server
-	remoteHTTP *http.Server
-	localLn    net.Listener
-	remoteLn   net.Listener
+	localHTTP *http.Server
+	localLn   net.Listener
+
+	// remoteHTTP and remoteLn are the listener of paired devices, which
+	// remoteGateway.set replaces while the daemon runs, so remoteMu guards both
+	// of them together with remoteManagedByFlag, which says whether the -addr
+	// flag of this boot owns the address. remoteSwitch makes one switch run at a
+	// time, so a second call never binds what the first one is about to serve.
+	remoteMu            sync.Mutex
+	remoteHTTP          *http.Server
+	remoteLn            net.Listener
+	remoteManagedByFlag bool
+	remoteSwitch        sync.Mutex
+	// closing is set the moment Close begins, so a switch already on its way
+	// binds no listener the close would never stop.
+	closing atomic.Bool
 
 	bridgeCancel context.CancelFunc
 	errs         chan error
@@ -381,6 +394,9 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		},
 		ptySessions: map[string]string{},
 	}
+	// The -addr flag owns the listener of paired devices for this whole boot, so
+	// remoteGateway.set refuses to move it.
+	d.remoteManagedByFlag = strings.TrimSpace(normalized.Address) != ""
 
 	// A data directory that names a bot token gets a bot gateway; one that does
 	// not stays bot-free, which is the offline default. An injected gateway wins,
@@ -512,8 +528,12 @@ func (d *Daemon) ACPIsolationTempDir() string {
 	return filepath.Join(d.cfg.DataDir, tmpDirName)
 }
 
-// Address reports the optional loopback TCP address the daemon serves on.
+// Address reports the optional loopback TCP address the daemon serves on. It
+// is the address that is bound right now, which is empty while the listener of
+// paired devices is switched off.
 func (d *Daemon) Address() string {
+	d.remoteMu.Lock()
+	defer d.remoteMu.Unlock()
 	if d.remoteLn != nil {
 		return d.remoteLn.Addr().String()
 	}
@@ -628,14 +648,21 @@ func (d *Daemon) Start(ctx context.Context) error {
 	d.localHTTP = d.httpServer(d.local.Handler())
 	go d.serve("local", d.localHTTP, localLn)
 
+	// The listener of paired devices is the one the -addr flag named, or the one
+	// the stored setting names. A stored address the gateway refuses, or one
+	// another program holds, is reported and left alone: the person at this
+	// computer still reaches the local socket and can switch the listener from
+	// there.
 	if addr := strings.TrimSpace(d.cfg.Address); addr != "" {
-		remoteLn, err := gateway.ListenLocal(gateway.ListenConfig{Addr: addr, AuthEnabled: true})
-		if err != nil {
-			return fail(fmt.Errorf("honeycombd: listen on %s: %w", addr, err))
+		if err := d.bindRemoteListener(addr); err != nil {
+			return fail(err)
 		}
-		d.remoteLn = remoteLn
-		d.remoteHTTP = d.httpServer(d.remote.Handler())
-		go d.serve("remote", d.remoteHTTP, remoteLn)
+	} else if stored := d.settings.RemoteGateway(); stored.Enabled {
+		if err := validateRemoteGatewayAddr(stored.Address); err != nil {
+			d.logger.Error("remote listener not started", "address", stored.Address, daemonlog.ErrorKey, err)
+		} else if err := d.bindRemoteListener(stored.Address); err != nil {
+			d.logger.Error("remote listener not started", "address", stored.Address, daemonlog.ErrorKey, err)
+		}
 	}
 	d.logger.Info("daemon started", "version", d.cfg.Version, "pid", os.Getpid(),
 		"os", goruntime.GOOS, "arch", goruntime.GOARCH, "socket", d.cfg.SocketPath, "address", d.Address())
@@ -744,6 +771,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 		return nil
 	}
 	d.closed = true
+	// A switch of the remote listener that is on its way gives up here instead
+	// of binding a listener this close would never stop.
+	d.closing.Store(true)
 	d.started = false
 	lock := d.lock
 	d.lock = nil
@@ -813,24 +843,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 // closeGateway shuts both HTTP servers down and closes their listeners.
 func (d *Daemon) closeGateway(ctx context.Context) error {
 	var firstErr error
-	for _, pair := range []struct {
-		srv *http.Server
-		ln  net.Listener
-	}{
-		{d.localHTTP, d.localLn},
-		{d.remoteHTTP, d.remoteLn},
-	} {
-		if pair.srv != nil {
-			if err := pair.srv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				_ = pair.srv.Close()
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-		if pair.ln != nil {
-			_ = pair.ln.Close()
-		}
+	if err := shutdownServer(ctx, d.localHTTP, d.localLn); err != nil {
+		firstErr = err
+	}
+	if err := d.stopRemoteListener(ctx); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }

@@ -223,19 +223,30 @@ func TestAgentCallsThatCannotWork(t *testing.T) {
 	}
 }
 
-func TestSteeringAnAgentStaysOnTheLocalSocket(t *testing.T) {
+func TestSteeringAnAgentStaysInsideTheRemoteAllowList(t *testing.T) {
 	d := startAgentDaemon(t)
-	// A paired device may read the agent, answer its question and stop its
-	// turn, so those three are served on the remote gateway.
-	for _, method := range []string{client.MethodSessionState, client.MethodSessionCancel, client.MethodSessionPermissionRespond} {
+	// A paired device reads the agent, opens a session, posts a plain text
+	// message of its own user, answers the question the agent asked and stops
+	// the turn it runs, so those five are served on the remote gateway. The two
+	// writes are held to the narrower rules of remoteSessionCreate and
+	// remoteSessionSend inside the handlers.
+	for _, method := range []string{
+		client.MethodSessionState, client.MethodSessionCancel, client.MethodSessionPermissionRespond,
+		client.MethodSessionCreate, client.MethodSessionSend,
+	} {
 		if err := d.daemon.remote.RegisterMethod(method, d.daemon.handleHealth); err == nil {
 			t.Errorf("%s is missing on the remote gateway", method)
 		}
+		if err := d.daemon.local.RegisterMethod(method, d.daemon.handleHealth); err == nil {
+			t.Errorf("%s is missing on the local socket", method)
+		}
 	}
-	// Steering an agent is still local only: posting a message and opening a
-	// session are never registered on the remote gateway, and the remote
-	// allow-list refuses them on top of that.
-	for _, method := range []string{client.MethodSessionSend, client.MethodSessionCreate} {
+	// Steering an agent any further stays local only: renaming a session,
+	// picking the options of its agent, reading those options and deleting it
+	// are never registered on the remote gateway.
+	for _, method := range []string{
+		client.MethodSessionRename, client.MethodSessionConfigure, client.MethodAgentOptions, client.MethodSessionDelete,
+	} {
 		if err := d.daemon.local.RegisterMethod(method, d.daemon.handleHealth); err == nil {
 			t.Errorf("%s is missing on the local socket", method)
 		}

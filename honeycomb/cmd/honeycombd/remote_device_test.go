@@ -337,12 +337,14 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 	}
 	_, remote := h.pair("phone")
 
+	// Opening a session and posting a plain text message are the two writes a
+	// paired device has; they are proved in
+	// TestPairedDeviceOpensASessionAndPostsPlainText, with the narrower rules
+	// the daemon holds them to. Everything else stays on the local socket.
 	forbidden := []struct {
 		method string
 		params any
 	}{
-		{client.MethodSessionSend, map[string]string{"sessionId": session.ID, "text": "say hi"}},
-		{client.MethodSessionCreate, map[string]string{"projectId": project.ID, "title": "x"}},
 		{client.MethodSessionRename, map[string]string{"sessionId": session.ID, "title": "x"}},
 		{client.MethodSessionDelete, map[string]string{"sessionId": session.ID}},
 		{client.MethodSessionWorktreeCheck, map[string]string{"projectId": project.ID}},
@@ -383,6 +385,11 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 			"requestId": "req-1", "artifactKey": "a", "nodeId": "n", "actionId": "act",
 		}},
 		{client.MethodGenUICloseSurface, map[string]string{"artifactKey": "a"}},
+		// The listener of paired devices is read and moved from this computer
+		// alone: a phone that arrived through it never gets to switch it off or
+		// point it somewhere else.
+		{client.MethodRemoteGatewayGet, nil},
+		{client.MethodRemoteGatewaySet, map[string]any{"enabled": false, "address": "127.0.0.1:7799"}},
 	}
 	for _, tc := range forbidden {
 		_, err := remote.Call(ctx, tc.method, tc.params)
@@ -658,5 +665,192 @@ func TestAPairedDeviceNeverSeesTheFoldersOfACopy(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out waiting for the event of the session")
 		}
+	}
+}
+
+// TestPairedDeviceOpensASessionAndPostsPlainText is the write half of the
+// remote protocol: a phone opens a session of a project of this computer, posts
+// a plain text message of its own user and reads the reply of the real agent,
+// while the daemon refuses every wider request it makes.
+func TestPairedDeviceOpensASessionAndPostsPlainText(t *testing.T) {
+	h := newRemoteHarness(t, t.TempDir())
+	ctx := testContext(t)
+
+	var project struct {
+		ID string `json:"id"`
+	}
+	raw, err := h.local.Call(ctx, client.MethodProjectRegister, map[string]string{"name": "garden", "rootPath": projectFolder(t, "garden")})
+	if err != nil {
+		t.Fatalf("project.register error = %v", err)
+	}
+	if err := callUnmarshal(raw, &project); err != nil {
+		t.Fatal(err)
+	}
+	_, remote := h.pair("phone")
+
+	// The session a paired device opens belongs to a project of this computer
+	// and names no folder of it.
+	session, err := remote.CreateSession(ctx, client.SessionCreate{ProjectID: project.ID, Title: "Roses", Agent: "tester"})
+	if err != nil {
+		t.Fatalf("remote session.create error = %v", err)
+	}
+	if session.ID == "" || session.ProjectID != project.ID || session.Worktree != nil {
+		t.Fatalf("the session a paired device opened = %+v", session)
+	}
+	encoded, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"path"`) || strings.Contains(string(encoded), `"root"`) {
+		t.Errorf("the session a paired device opened names a folder: %s", encoded)
+	}
+
+	// A parent session is not something a paired device may ask for: the field
+	// never reaches the daemon from the wire, so the session stands on its own.
+	var child client.Session
+	raw, err = remote.Call(ctx, client.MethodSessionCreate, map[string]any{
+		"projectId": project.ID, "title": "Tulips", "agent": "tester", "parentId": session.ID,
+	})
+	if err != nil {
+		t.Fatalf("remote session.create of a second session error = %v", err)
+	}
+	if err := callUnmarshal(raw, &child); err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentID != "" {
+		t.Errorf("the second session of a paired device hangs under %q", child.ParentID)
+	}
+
+	// The message is plain text of the user, and the agent of the session
+	// answers it on the same event stream the device follows.
+	events, err := remote.Subscribe(ctx, 0)
+	if err != nil {
+		t.Fatalf("Subscribe() error = %v", err)
+	}
+	message, err := remote.SendSessionMessage(ctx, session.ID, "say hello")
+	if err != nil {
+		t.Fatalf("remote session.send error = %v", err)
+	}
+	if message.Role != client.SessionRoleUser || message.Text != "say hello" {
+		t.Fatalf("the message a paired device posted = %+v", message)
+	}
+	waitEventPayload(t, ctx, events, "the reply of the agent", func(payload string) bool {
+		return strings.Contains(payload, `"role":"agent"`) && strings.Contains(payload, "hello")
+	})
+	reply := waitAgentReply(t, remote, session.ID, "hello")
+	if reply.Role != client.SessionRoleAgent || reply.Author == "" {
+		t.Fatalf("the reply of the agent = %+v", reply)
+	}
+
+	// A session in a project nobody registered is refused, and so is a request
+	// that names no project at all.
+	if _, err := remote.CreateSession(ctx, client.SessionCreate{ProjectID: "proj-weeds", Title: "Weeds", Agent: "tester"}); err == nil {
+		t.Fatal("a paired device opened a session in an unregistered project")
+	} else if code := rpcCode(err); code != client.CodeNotFound {
+		t.Errorf("session.create in an unregistered project error = %v, want not-found", err)
+	}
+	if _, err := remote.CreateSession(ctx, client.SessionCreate{Title: "Weeds", Agent: "tester"}); err == nil {
+		t.Fatal("a paired device opened a session without a project")
+	} else if code := rpcCode(err); code != client.CodeInvalidParams {
+		t.Errorf("session.create without a project error = %v, want invalid-params", err)
+	}
+
+	// A working copy of the project is a folder and a git of this computer, so a
+	// paired device never asks for one.
+	if _, err := remote.CreateSession(ctx, client.SessionCreate{
+		ProjectID: project.ID, Title: "Weeds", Agent: "tester", Worktree: true,
+	}); err == nil {
+		t.Fatal("a paired device asked for a working copy of the project")
+	} else if code := rpcCode(err); code != client.CodeInvalidParams {
+		t.Errorf("session.create with a copy error = %v, want invalid-params", err)
+	}
+
+	// The roles of the daemon, of an agent and of a bot are words written on
+	// this computer: a phone posts a message of its own user and nothing else.
+	for _, role := range []string{client.SessionRoleAgent, client.SessionRoleSystem, client.SessionRoleBot, "operator"} {
+		if _, err := remote.SendMessage(ctx, client.SessionSend{SessionID: session.ID, Text: "say hello", Role: role}); err == nil {
+			t.Errorf("a paired device posted a message of role %q", role)
+		} else if code := rpcCode(err); code != client.CodeInvalidParams {
+			t.Errorf("session.send of role %q error = %v, want invalid-params", role, err)
+		}
+	}
+	// A role it leaves out is the role of the user, which is the one role a
+	// paired device has.
+	if left, err := remote.SendMessage(ctx, client.SessionSend{SessionID: session.ID, Text: "say hello"}); err != nil || left.Role != client.SessionRoleUser {
+		t.Errorf("session.send without a role = %+v, %v, want a message of the user", left, err)
+	}
+
+	// The images of a message stay on the trusted socket, and a message with no
+	// text at all is no message.
+	if _, err := remote.SendMessage(ctx, client.SessionSend{
+		SessionID: session.ID, Text: "look", Attachments: []client.SessionAttachmentDraft{{Data: "aGk="}},
+	}); err == nil {
+		t.Error("a paired device posted an image")
+	} else if code := rpcCode(err); code != client.CodeInvalidParams {
+		t.Errorf("session.send with an image error = %v, want invalid-params", err)
+	}
+	if _, err := remote.SendSessionMessage(ctx, session.ID, "   "); err == nil {
+		t.Error("a paired device posted a message with no text")
+	} else if code := rpcCode(err); code != client.CodeInvalidParams {
+		t.Errorf("session.send without text error = %v, want invalid-params", err)
+	}
+
+	// None of the refused calls reached the transcript: it holds what the user
+	// wrote and what the agent answered, and no word of the daemon or a bot.
+	messages, err := remote.SessionMessages(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("remote session.messages error = %v", err)
+	}
+	for _, message := range messages {
+		if message.Role != client.SessionRoleUser && message.Role != client.SessionRoleAgent {
+			t.Errorf("the transcript of a session a paired device wrote to = %+v, want only user and agent messages", message)
+		}
+	}
+}
+
+// waitEventPayload waits for one event of a device stream whose payload cond
+// accepts.
+func waitEventPayload(t *testing.T, ctx context.Context, events <-chan client.Event, what string, cond func(string) bool) client.Event {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatalf("the event stream ended before %s arrived", what)
+			}
+			if cond(string(event.Payload)) {
+				return event
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", what, ctx.Err())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitAgentReply polls the transcript of a session over the remote listener
+// until the agent of the session said want.
+func waitAgentReply(t *testing.T, remote *client.RemoteClient, sessionID, want string) client.SessionMessage {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		ctx := testContext(t)
+		messages, err := remote.SessionMessages(ctx, sessionID)
+		if err == nil {
+			for _, message := range messages {
+				if message.Role == client.SessionRoleAgent && strings.Contains(message.Text, want) {
+					return message
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the agent to say %q", want)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

@@ -47,8 +47,10 @@ const studioDomainSlug = "work"
 const studioActor = "studio"
 
 // registerStudioMethods installs the Studio read models and their few write
-// methods. Reads are served on both listeners; writes, PTY control and plugin
-// execution stay on the trusted unix socket.
+// methods. Reads are served on both listeners, together with the two writes a
+// paired device has - opening a session and posting a plain text message of its
+// own user; every other write, the PTY control and the plugin execution stay on
+// the trusted unix socket.
 func (d *Daemon) registerStudioMethods() error {
 	reads := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectList:         d.handleProjectList,
@@ -66,16 +68,22 @@ func (d *Daemon) registerStudioMethods() error {
 	localOnly := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionWorktreeCheck: d.handleSessionWorktreeCheck,
 	}
+	// pairedWrites are the two writes a paired device may make: it opens a
+	// session of a project of this computer and posts a plain text message of
+	// its own user. Both handlers hold a call from the remote gateway to the
+	// narrower rules of remoteSessionCreate and remoteSessionSend.
+	pairedWrites := map[string]gateway.RPCHandlerFunc{
+		client.MethodSessionCreate: d.handleSessionCreate,
+		client.MethodSessionSend:   d.handleSessionSend,
+	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectRegister:  d.handleProjectRegister,
 		client.MethodWorkCreate:       d.handleWorkCreate,
 		client.MethodWorkUpdate:       d.handleWorkUpdate,
-		client.MethodSessionCreate:    d.handleSessionCreate,
 		client.MethodSessionRename:    d.handleSessionRename,
 		client.MethodSessionConfigure: d.handleSessionConfigure,
 		client.MethodAgentOptions:     d.handleAgentOptions,
 		client.MethodSessionDelete:    d.handleSessionDelete,
-		client.MethodSessionSend:      d.handleSessionSend,
 		// The images of a message are read on the local socket alone: a paired
 		// device reads the transcript, never the pictures in it.
 		client.MethodSessionAttachment: d.handleSessionAttachment,
@@ -101,6 +109,14 @@ func (d *Daemon) registerStudioMethods() error {
 	}
 	for name, handler := range writes {
 		if err := d.local.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+	}
+	for name, handler := range pairedWrites {
+		if err := d.local.RegisterMethod(name, handler); err != nil {
+			return fmt.Errorf("honeycombd: %w", err)
+		}
+		if err := d.remote.RegisterMethod(name, handler); err != nil {
 			return fmt.Errorf("honeycombd: %w", err)
 		}
 	}
@@ -398,10 +414,21 @@ func localCaller(ctx context.Context) (gateway.Identity, bool) {
 // handleSessionCreate answers session.create. A session that asks for a working
 // copy of its own gets one before the shell hears of it, so an open conversation
 // always knows where it works.
+//
+// A paired device opens sessions of the projects registered on this computer
+// and nothing else: it names the project, gets no working copy and hangs the
+// session off no other one. The answer it reads names no folder of this
+// computer, exactly like session.list.
 func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionCreate
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
+	}
+	_, local := localCaller(ctx)
+	if !local {
+		if err := d.remoteSessionCreate(ctx, &p); err != nil {
+			return nil, err
+		}
 	}
 	opening, err := d.prepareSession(ctx, p)
 	if err != nil {
@@ -411,7 +438,50 @@ func (d *Daemon) handleSessionCreate(ctx context.Context, params json.RawMessage
 	if err != nil {
 		return nil, err
 	}
+	if !local {
+		session = session.WithoutWorktreePaths()
+	}
 	return session, nil
+}
+
+// remoteSessionCreate holds a session a paired device asked for to the projects
+// registered on this computer. A working copy lives in a folder of this
+// computer and is made with the git of this computer, and a session under
+// another one shares its copy, so neither belongs to a phone.
+func (d *Daemon) remoteSessionCreate(ctx context.Context, p *client.SessionCreate) error {
+	p.ProjectID = strings.TrimSpace(p.ProjectID)
+	if p.ProjectID == "" {
+		return invalidParams("projectId is required")
+	}
+	if err := d.checkProjectRegistered(ctx, p.ProjectID); err != nil {
+		return err
+	}
+	if p.Worktree {
+		return invalidParams("a paired device can not ask for a working copy of the project")
+	}
+	if strings.TrimSpace(p.ParentID) != "" {
+		return invalidParams("a paired device can not open a session under another one")
+	}
+	return nil
+}
+
+// checkProjectRegistered refuses a project id this daemon has not registered,
+// so a paired device can not open a session in a folder nobody gave the daemon.
+func (d *Daemon) checkProjectRegistered(ctx context.Context, projectID string) error {
+	hive, err := d.engine()
+	if err != nil {
+		return err
+	}
+	projects, err := hive.ListProjects(ctx)
+	if err != nil {
+		return internalError(err)
+	}
+	for _, project := range projects {
+		if project.ID == projectID {
+			return nil
+		}
+	}
+	return notFound("project %q is not registered", projectID)
 }
 
 // prepareSession makes everything a session needs, for the user or for the agent
@@ -657,16 +727,44 @@ func (d *Daemon) handleSessionMessages(_ context.Context, params json.RawMessage
 
 // handleSessionSend answers session.send: the message is stored on the
 // session and broadcast on the event stream.
+//
+// A paired device posts a plain text message of its own user and nothing else:
+// the words of the daemon, of an agent and of a bot are written on this
+// computer, and the images of a message stay on the trusted socket. The actor
+// of the delivery is the authenticated device, which deliverMessage takes from
+// the connection identity, never from the author the payload names.
 func (d *Daemon) handleSessionSend(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.SessionSend
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
+	}
+	if _, local := localCaller(ctx); !local {
+		if err := remoteSessionSend(&p); err != nil {
+			return nil, err
+		}
 	}
 	message, _, err := d.sendMessage(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	return message, nil
+}
+
+// remoteSessionSend holds a message a paired device posted to a plain text
+// message of the user: a role it does not have is refused before anything is
+// stored, so no transcript ever shows a phone as the daemon or as an agent.
+func remoteSessionSend(p *client.SessionSend) error {
+	if role := strings.TrimSpace(p.Role); role != "" && role != client.SessionRoleUser {
+		return invalidParams("a paired device may only post a message of the user, not of role %q", role)
+	}
+	p.Role = client.SessionRoleUser
+	if len(p.Attachments) > 0 {
+		return invalidParams("a paired device may only post a plain text message")
+	}
+	if strings.TrimSpace(p.Text) == "" {
+		return invalidParams("text is required")
+	}
+	return nil
 }
 
 // sendMessage stores a message of the user, or of the agent that handed the

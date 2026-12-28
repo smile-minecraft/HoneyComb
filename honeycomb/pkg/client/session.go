@@ -98,9 +98,15 @@ type PairingResult struct {
 }
 
 // PairedDeviceMethods is the complete allow-list of gateway methods a paired
-// device may call. Everything else - posting messages, creating sessions,
-// changing settings, plugins, subscriptions or pairings, opening terminals and
-// rendering plugin surfaces - stays on the trusted local transport.
+// device may call. A paired device reads the daemon, opens a session of a
+// project registered on this computer, posts a plain text message of its own
+// user, answers a question the agent asked and stops the turn it runs.
+//
+// Everything else - renaming or deleting a session, picking the options of an
+// agent, asking for a working copy of a project, terminals, plugins,
+// subscriptions, pairings, the theme, the notifications, the accounts, the
+// GenUI actions and the remote listener switch - stays on the trusted local
+// transport, where the person at this computer is.
 //
 // The list is deliberately closed: a method added to the daemon is refused to
 // a paired device until it is named here.
@@ -139,11 +145,81 @@ func PairedDeviceMethods() []string {
 		// GenUI surfaces are readable; dispatching actions on them is not.
 		MethodGenUISnapshot,
 
-		// The two things a paired device may make an agent do: answer a question
-		// the agent asked, and stop the turn it runs.
+		// What a paired device may make an agent do: open a session of a project
+		// of this computer, post a plain text message of its own user, answer a
+		// question the agent asked, and stop the turn it runs. The daemon holds
+		// the two writes to that narrower rule itself, because the allow-list
+		// names methods and not what a call may carry.
+		MethodSessionCreate,
+		MethodSessionSend,
 		MethodSessionPermissionRespond,
 		MethodSessionCancel,
 	}
+}
+
+// The remote listener of the daemon: the loopback TCP address a paired device
+// reaches honeycombd on. Both methods are served on the trusted local socket
+// alone: a paired device reads and never switches the listener it arrived on.
+const (
+	// MethodRemoteGatewayGet reports the remote listener setting, what is bound
+	// right now and whether the command line owns it.
+	MethodRemoteGatewayGet = "remoteGateway.get"
+	// MethodRemoteGatewaySet switches the remote listener on or off, or moves it
+	// to another loopback address, without restarting the daemon.
+	MethodRemoteGatewaySet = "remoteGateway.set"
+)
+
+// RemoteGatewayStatus is the answer of remoteGateway.get and remoteGateway.set.
+type RemoteGatewayStatus struct {
+	// Enabled is the stored switch: whether the next boot serves the remote
+	// listener. A daemon started with the -addr flag reports that listener
+	// instead, together with ManagedByFlag.
+	Enabled bool `json:"enabled"`
+	// Address is the stored loopback address the listener serves on.
+	Address string `json:"address"`
+	// Listening tells whether the listener is bound right now.
+	Listening bool `json:"listening"`
+	// ListenAddr is the address that is actually bound, which is the address
+	// with its port filled in when the stored one asked for any free port.
+	ListenAddr string `json:"listenAddr,omitempty"`
+	// ManagedByFlag tells that this boot took the address from the -addr flag,
+	// so the switch can not be moved while the daemon runs.
+	ManagedByFlag bool `json:"managedByFlag,omitempty"`
+}
+
+// RemoteGatewayUpdate is the payload of remoteGateway.set.
+type RemoteGatewayUpdate struct {
+	Enabled bool `json:"enabled"`
+	// Address is the loopback address to serve on. Empty selects the address
+	// the daemon defaults to.
+	Address string `json:"address,omitempty"`
+}
+
+// RemoteGatewayGet reports the remote listener of the daemon.
+func (b *rpcBase) RemoteGatewayGet(ctx context.Context) (RemoteGatewayStatus, error) {
+	var out RemoteGatewayStatus
+	return out, b.callInto(ctx, MethodRemoteGatewayGet, nil, &out)
+}
+
+// RemoteGatewaySet switches the remote listener on or off and returns what the
+// daemon serves from then on.
+func (b *rpcBase) RemoteGatewaySet(ctx context.Context, update RemoteGatewayUpdate) (RemoteGatewayStatus, error) {
+	var out RemoteGatewayStatus
+	return out, b.callInto(ctx, MethodRemoteGatewaySet, update, &out)
+}
+
+// CreateSession opens an agent session and returns it as the daemon stores it.
+func (b *rpcBase) CreateSession(ctx context.Context, create SessionCreate) (Session, error) {
+	var out Session
+	return out, b.callInto(ctx, MethodSessionCreate, create, &out)
+}
+
+// SendSessionMessage posts a plain text message of the user to one session.
+func (b *rpcBase) SendSessionMessage(ctx context.Context, sessionID, text string) (SessionMessage, error) {
+	if sessionID == "" {
+		return SessionMessage{}, fmt.Errorf("%w: session id is required", ErrInvalidConfig)
+	}
+	return b.SendMessage(ctx, SessionSend{SessionID: sessionID, Text: text, Role: SessionRoleUser})
 }
 
 // SessionState returns what the agent of one session is doing.

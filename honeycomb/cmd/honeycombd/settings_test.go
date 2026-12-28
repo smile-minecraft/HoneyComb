@@ -108,6 +108,67 @@ func TestUnknownStoredThemeFallsBackToTheDefault(t *testing.T) {
 	}
 }
 
+// TestRemoteGatewaySettingsAreOffByDefaultAndStored pins the persisted switch of
+// the listener of paired devices: off until someone sets it, the default address
+// when none is named, and a round trip through the file.
+func TestRemoteGatewaySettingsAreOffByDefaultAndStored(t *testing.T) {
+	path := settingsPath(t)
+	store, err := loadSettings(path)
+	if err != nil {
+		t.Fatalf("loadSettings() error = %v", err)
+	}
+	if got := store.RemoteGateway(); got.Enabled || got.Address != DefaultRemoteGatewayAddress {
+		t.Fatalf("RemoteGateway() of a fresh data directory = %+v, want it off at %q", got, DefaultRemoteGatewayAddress)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("reading the setting created %s, want it to stay untouched", path)
+	}
+
+	if err := store.SetRemoteGateway(true, ""); err != nil {
+		t.Fatalf("SetRemoteGateway() error = %v", err)
+	}
+	if got := store.RemoteGateway(); !got.Enabled || got.Address != DefaultRemoteGatewayAddress {
+		t.Fatalf("RemoteGateway() after setting the default address = %+v", got)
+	}
+
+	reloaded, err := loadSettings(path)
+	if err != nil {
+		t.Fatalf("loadSettings() after reload error = %v", err)
+	}
+	if got := reloaded.RemoteGateway(); !got.Enabled || got.Address != DefaultRemoteGatewayAddress {
+		t.Fatalf("RemoteGateway() after reload = %+v, want it on at %q", got, DefaultRemoteGatewayAddress)
+	}
+}
+
+// TestSetRemoteGatewayRefusesAnAddressOutsideLoopback proves a stored setting is
+// always one the daemon can serve: the gateway refuses every other address, and
+// the store keeps what it had.
+func TestSetRemoteGatewayRefusesAnAddressOutsideLoopback(t *testing.T) {
+	path := settingsPath(t)
+	store, err := loadSettings(path)
+	if err != nil {
+		t.Fatalf("loadSettings() error = %v", err)
+	}
+	if err := store.SetRemoteGateway(true, "127.0.0.1:7799"); err != nil {
+		t.Fatalf("SetRemoteGateway() error = %v", err)
+	}
+	for _, addr := range []string{"0.0.0.0:7799", "::", "192.168.1.20:7799", "unix:///tmp/honeycombd.sock", "not-an-address"} {
+		if err := store.SetRemoteGateway(true, addr); err == nil {
+			t.Errorf("SetRemoteGateway(%q) succeeded, want a refusal", addr)
+		}
+		if got := store.RemoteGateway(); got.Address != "127.0.0.1:7799" {
+			t.Fatalf("RemoteGateway() after refusing %q = %+v, want the unchanged address", addr, got)
+		}
+	}
+	reloaded, err := loadSettings(path)
+	if err != nil {
+		t.Fatalf("loadSettings() after reload error = %v", err)
+	}
+	if got := reloaded.RemoteGateway(); !got.Enabled || got.Address != "127.0.0.1:7799" {
+		t.Fatalf("RemoteGateway() after reload = %+v, want the address the file holds", got)
+	}
+}
+
 // TestBotSettingsAreCopied proves the bot configuration a caller reads cannot be
 // mutated through the returned maps.
 func TestBotSettingsAreCopied(t *testing.T) {
