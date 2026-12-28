@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,14 @@ type gateway struct {
 	badge       protocol.NotificationBadgeState
 	snapshot    protocol.GenUISnapshot
 	snapshotErr bool
+
+	// hexMaps are the active hex maps the gateway holds by project, and
+	// hexMapLatest names the project that changed last, which is what
+	// gateway.activePlanHexMap("") answers.
+	hexMaps      map[string]protocol.PlanHexMapSnapshot
+	hexMapLatest string
+	// hexMapParams is every projectId the companion asked for.
+	hexMapParams []string
 
 	// calls is every RPC method the gateway served, in arrival order.
 	calls []string
@@ -84,6 +93,7 @@ func newGateway(t *testing.T) *gateway {
 		states:   make(map[string]client.SessionState),
 		badge:    testBadge(0),
 		snapshot: protocol.GenUISnapshot{BootID: "boot-1"},
+		hexMaps:  make(map[string]protocol.PlanHexMapSnapshot),
 		subs:     make(map[chan client.Event]struct{}),
 		conns:    make(map[*websocket.Conn]struct{}),
 	}
@@ -257,6 +267,25 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 			return nil, rpcError(client.CodeInternalError, "the snapshot is not ready")
 		}
 		return g.snapshot, nil
+	case client.MethodActivePlanHexMap:
+		var in struct {
+			ProjectID string `json:"projectId"`
+		}
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &in); err != nil {
+				return nil, rpcError(client.CodeInvalidParams, err.Error())
+			}
+		}
+		project := strings.TrimSpace(in.ProjectID)
+		g.hexMapParams = append(g.hexMapParams, project)
+		if project == "" {
+			project = g.hexMapLatest
+		}
+		snap, ok := g.hexMaps[project]
+		if !ok {
+			return nil, rpcError(client.CodeNotFound, "active plan hex map not found")
+		}
+		return snap, nil
 	case client.MethodSessionPermissionRespond:
 		var in struct {
 			SessionID    string `json:"sessionId"`
@@ -558,6 +587,24 @@ func (g *gateway) setSnapshot(snapshot protocol.GenUISnapshot) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.snapshot = snapshot
+}
+
+// setHexMap stores the active hex map of one project as the map that changed
+// last, the way the daemon does after a work or session write.
+func (g *gateway) setHexMap(projectID string, snapshot protocol.PlanHexMapSnapshot) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hexMaps[projectID] = snapshot
+	g.hexMapLatest = projectID
+}
+
+// recordedHexMapParams returns every projectId the companion asked for.
+func (g *gateway) recordedHexMapParams() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]string, len(g.hexMapParams))
+	copy(out, g.hexMapParams)
+	return out
 }
 
 // refuseRPC makes every later RPC answer 401.

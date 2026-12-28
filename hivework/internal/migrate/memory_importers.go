@@ -79,6 +79,15 @@ func (s *session) importKnowledgeEntries(ctx context.Context, report *TableRepor
 		}
 		domainID := s.mappedID(ctx, s.domainTable, record.text("domain_id", "domain", "domainId"))
 		projectID := s.mappedID(ctx, s.projectTable, record.text("project_id", "project", "projectId"))
+		if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+			return err
+		} else if !selected {
+			// The entry belongs to a project this run left out, so it is skipped
+			// instead of being imported at the global layer.
+			s.rememberSkippedKnowledge(knowledgeID, record.text("id"))
+			report.Skipped++
+			continue
+		}
 
 		layer, layerNote := normalizeLayer(record.text("layer", "scope"), domainID, projectID)
 		if layerNote != "" {
@@ -223,8 +232,13 @@ func (s *session) coherentScope(ctx context.Context, table, knowledgeID, layer, 
 	}
 }
 
-// domainOfProject reads the domain a project belongs to.
+// domainOfProject reads the domain a project belongs to. A project this run
+// created or aligned answers from what the run already resolved, so a dry run
+// finds the project it did not write.
 func (s *session) domainOfProject(ctx context.Context, projectID string) (string, error) {
+	if known, ok := s.projects[projectID]; ok && known.domainID != "" {
+		return known.domainID, nil
+	}
 	var domainID string
 	err := s.queryRow(ctx, `SELECT domain_id FROM projects WHERE project_id = ?`, projectID).Scan(&domainID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -251,6 +265,12 @@ func (s *session) importKnowledgeRevisions(ctx context.Context) error {
 
 	for index, record := range rows {
 		report.Scanned++
+		if s.knowledgeSkipped(record.text("knowledge_id", "knowledgeId"), record.text("entry_id", "entryId")) {
+			// The entry this version belongs to was left out by a project filter,
+			// so the version goes with it.
+			report.Skipped++
+			continue
+		}
 		entryRowID, version, ok := s.resolveRevisionTarget(ctx, table, index+1, record)
 		if !ok {
 			report.Failed++
@@ -364,6 +384,12 @@ func (s *session) importKnowledgeVectors(ctx context.Context) error {
 		if _, err := knowledge.DecodeVector(item.Blob, item.Dims); err != nil {
 			report.Failed++
 			s.builder.warn("%s: row %d holds an unreadable vector: %v", table, index+1, err)
+			continue
+		}
+		if s.knowledgeSkipped("", item.EntryID) {
+			// The entry this embedding belongs to was left out by a project
+			// filter, so the embedding goes with it.
+			report.Skipped++
 			continue
 		}
 		entryRowID, ok := s.sourceEntryIDs[item.EntryID]
@@ -482,6 +508,14 @@ func (s *session) importSignals(ctx context.Context) error {
 
 		domainID := s.mappedID(ctx, s.domainTable, record.text("domain_id", "domain", "domainId"))
 		projectID := s.mappedID(ctx, s.projectTable, record.text("project_id", "project", "projectId"))
+		if selected, err := s.projectRowsSelected(ctx, projectID); err != nil {
+			return err
+		} else if !selected {
+			// The signal belongs to a project this run left out, so it is skipped
+			// instead of being imported at the global layer.
+			report.Skipped++
+			continue
+		}
 		scope, scopeNote := normalizeScope(record.text("scope"), domainID, projectID)
 		if scopeNote != "" {
 			s.builder.warn("%s: signal %q: %s; scope inferred", table, signalID, scopeNote)
@@ -596,6 +630,13 @@ func (s *session) importTelemetry(ctx context.Context) error {
 			report.Skipped++
 			continue
 		}
+		if selected, err := s.projectRowsSelected(ctx,
+			s.mappedID(ctx, s.projectTable, record.text("project_id", "projectId"))); err != nil {
+			return err
+		} else if !selected {
+			report.Skipped++
+			continue
+		}
 
 		columns := make([]string, 0, len(telemetryColumns)+2)
 		placeholders := make([]string, 0, len(telemetryColumns)+2)
@@ -675,6 +716,14 @@ func (s *session) importTranscripts(ctx context.Context) error {
 		if present, err := s.exists(ctx, transcriptsTableName, "transcript_id", transcriptID); err != nil {
 			return err
 		} else if present {
+			report.Skipped++
+			continue
+		}
+
+		if selected, err := s.projectRowsSelected(ctx,
+			s.mappedID(ctx, s.projectTable, record.text("project_id", "projectId"))); err != nil {
+			return err
+		} else if !selected {
 			report.Skipped++
 			continue
 		}

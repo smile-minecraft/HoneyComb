@@ -13,13 +13,15 @@ import (
 
 // expectedIcons is the minimum icon set HoneyComb Studio's shell requires.
 var expectedIcons = []string{
-	"bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right",
-	"close", "device", "diff", "editor", "files", "folder", "hex-map", "kanban",
-	"link", "pause", "plus", "pull-request", "search", "session", "settings",
-	"side-chat", "terminal", "warning",
+	"attach", "bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right",
+	"close", "copy", "device", "diff", "editor", "files", "folder", "hex-map", "kanban",
+	"lens-cost", "lens-critical", "lens-risk", "lens-status",
+	"link", "pause", "plus", "pull-request", "retry", "scorecard", "search", "session",
+	"settings", "shield-check", "side-chat", "sliders", "sparkles", "stop", "terminal",
+	"trash", "warning",
 }
 
-func TestIconSVGIsValidMonochromeLineArt(t *testing.T) {
+func TestIconSVGIsValidVectorArt(t *testing.T) {
 	names := ListIcons()
 	if len(names) == 0 {
 		t.Fatal("ListIcons returned no icons")
@@ -39,10 +41,7 @@ func TestIconSVGIsValidMonochromeLineArt(t *testing.T) {
 			required := []string{
 				"<svg",
 				"xmlns=\"http://www.w3.org/2000/svg\"",
-				"viewBox=\"0 0 24 24\"",
-				"stroke-width=\"1.5\"",
-				"stroke-linecap=\"round\"",
-				"stroke-linejoin=\"round\"",
+				"viewBox=\"-12 -12 24 24\"",
 				"</svg>",
 			}
 			for _, want := range required {
@@ -53,8 +52,12 @@ func TestIconSVGIsValidMonochromeLineArt(t *testing.T) {
 			if got := strings.Count(svg, "<svg"); got != 1 {
 				t.Errorf("icon %q has %d <svg> roots, want 1", name, got)
 			}
-			if strings.Contains(svg, "fill=\"#") {
-				t.Errorf("icon %q hard-codes a fill colour", name)
+			parsed, err := ui.ParseSVG(data)
+			if err != nil {
+				t.Fatalf("ui.ParseSVG(%q) failed: %v", name, err)
+			}
+			if unsupported := parsed.Unsupported(); len(unsupported) > 0 {
+				t.Errorf("icon %q uses unsupported SVG features: %v", name, unsupported)
 			}
 		})
 	}

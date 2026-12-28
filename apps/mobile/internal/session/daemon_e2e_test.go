@@ -14,6 +14,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/daemontest"
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/remote"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // The tests in this file run the mobile session against a real honeycombd
@@ -394,6 +395,89 @@ func TestAPairedPhoneFollowsARealDaemon(t *testing.T) {
 	}
 	if _, err := tokens.Load(); !errors.Is(err, remote.ErrMissingToken) {
 		t.Fatalf("the revoked credential is still stored: %v", err)
+	}
+}
+
+// TestAPairedPhoneLoadsAndFollowsTheLiveHexMap is the end-to-end version of the
+// Hive tab against a real honeycombd: the phone reads the seeded map of a
+// project on connect and follows the tiles and worker bee as work is created
+// and started on the machine.
+func TestAPairedPhoneLoadsAndFollowsTheLiveHexMap(t *testing.T) {
+	daemon := daemontest.Start(t, daemontest.Config{Addr: "127.0.0.1:0"})
+	local := localSocket(t, daemon.Socket)
+	projectID := seedProject(t, local)
+	lead := createSession(t, local, projectID, "Lead conversation")
+	code := mintCode(t, local, "Smile's phone")
+
+	controller := app.NewController(testTheme(t), nil)
+	sess, err := New(controller, Config{
+		Endpoint:   phoneEndpoint(t, daemon).String(),
+		Policy:     remote.Policy{AllowInsecureLoopback: true},
+		Code:       code,
+		DeviceName: "Smile's phone",
+		Tokens:     remote.NewMemoryTokenStorage(),
+		Reconnect:  client.ReconnectPolicy{MinDelay: 5 * time.Millisecond, MaxDelay: 50 * time.Millisecond},
+	}, newRecorder().hooks())
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- sess.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-runDone:
+			if err != nil && !errors.Is(err, ErrNeedsPairing) {
+				t.Errorf("Run() error = %v", err)
+			}
+		case <-time.After(e2eTimeout):
+			t.Error("Run() did not return after the context was cancelled")
+		}
+	})
+
+	// The map seeded by the daemon is on the phone before any live event.
+	waitFor(t, "the initial hex map of the daemon", func() bool {
+		snap := controller.Hive().Snapshot()
+		return snap.ProjectID == projectID && len(snap.Tiles) == 1 && snap.Tiles[0].Bee != nil
+	})
+	initial := controller.Hive().Snapshot()
+	if initial.Tiles[0].Bee.Role != protocol.RunRoleLead || initial.Tiles[0].Bee.IsLead != true {
+		t.Fatalf("the lead marker of %s = %+v, want the lead bee of %s", lead.ID, initial.Tiles[0].Bee, lead.ID)
+	}
+
+	// A work item created on the machine moves the map on the event stream.
+	var task struct {
+		WorkID  string `json:"workId"`
+		Version int    `json:"version"`
+	}
+	callJSON(t, local, client.MethodWorkCreate, map[string]string{
+		"projectId": projectID, "title": "Ship the mobile hex map",
+	}, &task)
+	if task.WorkID == "" {
+		t.Fatal("work.create answered no work id")
+	}
+	waitFor(t, "the new task tile", func() bool {
+		snap := controller.Hive().Snapshot()
+		return len(snap.Tiles) == 2 && snap.Tiles[1].WorkID == task.WorkID &&
+			snap.Tiles[1].State == protocol.HexTileOpen
+	})
+
+	// Assigning the task to a worker puts a running subagent bee on the map.
+	callJSON(t, local, client.MethodWorkUpdate, map[string]any{
+		"workId": task.WorkID, "expectedVersion": task.Version,
+		"status": string(protocol.WorkStatusInProgress), "owner": "codex",
+	}, &task)
+	waitFor(t, "the worker bee on the live map", func() bool {
+		snap := controller.Hive().Snapshot()
+		return len(snap.ActiveBees) == 1 &&
+			snap.ActiveBees[0].Role == protocol.RunRoleWorker &&
+			snap.ActiveBees[0].Status == protocol.WorkBeeStatusRunning &&
+			snap.ActiveBees[0].TaskID == task.WorkID
+	})
+	live := controller.Hive().Snapshot()
+	if err := live.Validate(); err != nil {
+		t.Fatalf("the live hex map of the phone is invalid: %v (%+v)", err, live)
 	}
 }
 

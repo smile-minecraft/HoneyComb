@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -34,6 +35,9 @@ const (
 	MethodUsageSnapshot = "gateway.usageSnapshot"
 	// MethodPlanHexMap returns the hex map projection of a plan.
 	MethodPlanHexMap = "gateway.planHexMap"
+	// MethodActivePlanHexMap returns the hex map projection of a project, or of
+	// the project that changed last when no project is named.
+	MethodActivePlanHexMap = "gateway.activePlanHexMap"
 	// MethodPairingExchange trades a one-time pairing code for a device token.
 	MethodPairingExchange = "pairing.exchange"
 	// MethodPairingCreate mints a one-time pairing code.
@@ -160,6 +164,9 @@ type HoneyCombClient interface {
 	UsageSnapshot(ctx context.Context, sessionID string) (protocol.UsageAndContextSnapshot, error)
 	// PlanHexMap returns the hex map projection of one plan.
 	PlanHexMap(ctx context.Context, planID string) (protocol.PlanHexMapSnapshot, error)
+	// ActivePlanHexMap returns the hex map a project shows now, or the one of
+	// the project that changed last when projectID is empty.
+	ActivePlanHexMap(ctx context.Context, projectID string) (protocol.PlanHexMapSnapshot, error)
 	// Close releases the underlying transport.
 	Close() error
 }
@@ -259,6 +266,25 @@ func (b *rpcBase) PlanHexMap(ctx context.Context, planID string) (protocol.PlanH
 		return protocol.PlanHexMapSnapshot{}, fmt.Errorf("%w: plan id is required", ErrInvalidConfig)
 	}
 	raw, err := b.Call(ctx, MethodPlanHexMap, map[string]string{"planId": planID})
+	if err != nil {
+		return protocol.PlanHexMapSnapshot{}, err
+	}
+	var snap protocol.PlanHexMapSnapshot
+	if err := decodeResult(raw, &snap); err != nil {
+		return protocol.PlanHexMapSnapshot{}, err
+	}
+	return snap, nil
+}
+
+// ActivePlanHexMap returns the hex map a project shows now. An empty projectID
+// asks for the map of the project that changed last, which is what a shell
+// that has just connected reads before the first update arrives.
+func (b *rpcBase) ActivePlanHexMap(ctx context.Context, projectID string) (protocol.PlanHexMapSnapshot, error) {
+	params := map[string]string{}
+	if id := strings.TrimSpace(projectID); id != "" {
+		params["projectId"] = id
+	}
+	raw, err := b.Call(ctx, MethodActivePlanHexMap, params)
 	if err != nil {
 		return protocol.PlanHexMapSnapshot{}, err
 	}

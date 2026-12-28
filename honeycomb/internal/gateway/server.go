@@ -575,6 +575,24 @@ func (s *Server) registerBuiltins() {
 		}
 		return snap, nil
 	}
+	// The map a shell follows is the one of a project, or of the project that
+	// changed last when the caller names none: a phone that has just connected
+	// reads it before the first update of the event stream arrives.
+	s.handlers["gateway.activePlanHexMap"] = func(ctx context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			ProjectID string `json:"projectId"`
+		}
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, &RPCError{Code: codeInvalidParams, Message: err.Error()}
+			}
+		}
+		snap, ok := s.readModels.ActivePlanHexMap(strings.TrimSpace(p.ProjectID))
+		if !ok {
+			return nil, &RPCError{Code: codeNotFound, Message: "active plan hex map not found"}
+		}
+		return snap, nil
+	}
 	s.handlers["pairing.exchange"] = func(ctx context.Context, params json.RawMessage) (any, error) {
 		var p struct {
 			Code       string `json:"code"`

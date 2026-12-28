@@ -21,9 +21,14 @@ const testTimeout = 10 * time.Second
 
 // testSession returns one stored coding session.
 func testSession(id, title string) client.Session {
+	return testSessionIn("project-core", id, title)
+}
+
+// testSessionIn returns one stored coding session of a given project.
+func testSessionIn(projectID, id, title string) client.Session {
 	return client.Session{
 		ID:        id,
-		ProjectID: "project-core",
+		ProjectID: projectID,
 		Title:     title,
 		Tier:      "standard",
 		Agent:     "opencode",
@@ -75,6 +80,44 @@ func testBadge(unread int64) protocol.NotificationBadgeState {
 		TotalUnread: unread,
 		UpdatedAt:   testTime,
 	}
+}
+
+// testPlanSnapshot returns one valid hex map with a leading bee and a worker
+// bee, which is what the Hive tab needs to show cooperation and its paper plane.
+func testPlanSnapshot(projectID, title string) protocol.PlanHexMapSnapshot {
+	lead := protocol.WorkBeeInstance{
+		RunID:     "run-lead",
+		Name:      "Lead bee",
+		Role:      protocol.RunRoleLead,
+		Variant:   protocol.BeeVisualWorkerAmber,
+		Status:    protocol.WorkBeeStatusRunning,
+		ElapsedMs: 12000,
+		IsLead:    true,
+	}
+	worker := protocol.WorkBeeInstance{
+		RunID:     "run-worker",
+		Name:      "Worker bee",
+		Role:      protocol.RunRoleWorker,
+		Variant:   protocol.BeeVisualWorkerAmber,
+		Status:    protocol.WorkBeeStatusRunning,
+		ElapsedMs: 5000,
+		TaskID:    "task-api",
+	}
+	snap := protocol.PlanHexMapSnapshot{
+		ProjectID: projectID,
+		PlanID:    projectID + "-plan",
+		PlanTitle: title,
+		Tiles: []protocol.HexTile{
+			{Coord: protocol.AxialCoord{Q: 0, R: 0}, WorkID: "task-lead", ShortTitle: "Lead", State: protocol.HexTileInProgress, Bee: &lead},
+			{Coord: protocol.AxialCoord{Q: 1, R: 0}, WorkID: "task-api", ShortTitle: "Companion API", State: protocol.HexTileInProgress, Bee: &worker},
+		},
+		ActiveBees: []protocol.WorkBeeInstance{lead, worker},
+		UpdatedAt:  testTime,
+	}
+	if err := snap.Validate(); err != nil {
+		panic("invalid hex map fixture: " + err.Error())
+	}
+	return snap
 }
 
 // testArtifact returns a valid GenUI artifact the phone can hold.

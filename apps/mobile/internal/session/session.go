@@ -32,6 +32,7 @@ const (
 	eventSessionMessage      = "session.message"
 	eventNotificationCreated = "notification.created"
 	eventNotificationsRead   = "notifications.read"
+	eventWorkChanged         = "work.changed"
 	// eventRefresh names the refetch of every read model in a report: a failure
 	// there belongs to no single daemon event.
 	eventRefresh = "session.refresh"
@@ -430,8 +431,25 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 	switch event.Type {
 	case protocol.EventLogTruncatedType:
 		return s.Refresh(ctx)
+	case app.KindPlanHexMapUpdated:
+		if err := s.ctl.ApplyEvent(event); err != nil {
+			return fmt.Errorf("session: apply %s: %w", event.Type, err)
+		}
+		return nil
+	case eventWorkChanged:
+		// The daemon normally follows work.changed with plan.hexmap.updated.
+		// A payload that already carries a valid snapshot is applied directly;
+		// otherwise one quiet pull keeps the map fresh when that follow-up is
+		// missing.
+		if s.applyHexMapSnapshot(event.Payload) {
+			return nil
+		}
+		return s.refreshHexMapSoft(ctx)
 	case eventSessionUpdated:
-		return s.refreshSessions(ctx)
+		if err := s.refreshSessions(ctx); err != nil {
+			return err
+		}
+		return s.syncHexMapForSelection(ctx)
 	case eventSessionState:
 		var notice struct {
 			SessionID string `json:"sessionId"`
@@ -442,7 +460,15 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 		if notice.SessionID == "" {
 			return fmt.Errorf("session: %s event names no session", event.Type)
 		}
-		return s.refreshState(ctx, notice.SessionID)
+		if err := s.refreshState(ctx, notice.SessionID); err != nil {
+			return err
+		}
+		// The state event names only the session; reading the list again keeps
+		// the selected session's project current before checking its hex map.
+		if err := s.refreshSessions(ctx); err != nil {
+			return err
+		}
+		return s.syncHexMapForSelection(ctx)
 	case eventSessionMessage:
 		var message client.SessionMessage
 		if err := json.Unmarshal(event.Payload, &message); err != nil {
@@ -492,6 +518,9 @@ func (s *Session) Select(ctx context.Context, sessionID string) error {
 	if err := s.loadSelected(ctx, sessionID); err != nil {
 		return err
 	}
+	if err := s.syncHexMapForSelection(ctx); err != nil {
+		return err
+	}
 	s.notifyApplied()
 	return nil
 }
@@ -521,6 +550,9 @@ func (s *Session) Refresh(ctx context.Context) error {
 			return err
 		}
 		s.reportApplyError(refreshEvent, err)
+	}
+	if err := s.refreshHexMapSoft(ctx); err != nil {
+		return err
 	}
 	selected := s.ctl.Agent().SelectedSessionID()
 	if selected != "" {
@@ -728,6 +760,84 @@ func (s *Session) refreshAgents(ctx context.Context) error {
 	}
 	s.ctl.Agent().SetAgents(options)
 	return nil
+}
+
+// refreshHexMap reads the active plan hex map of the selected session's project,
+// or of the project that changed last when no session is selected. A daemon with
+// no map yet, or an older daemon that does not serve the method, simply leaves
+// the Hive tab empty; a refused credential still ends the read.
+func (s *Session) refreshHexMap(ctx context.Context) error {
+	projectID := ""
+	if selected, ok := s.ctl.Agent().SelectedSession(); ok {
+		projectID = strings.TrimSpace(selected.ProjectID)
+	}
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	snap, err := s.rc.ActivePlanHexMap(rctx, projectID)
+	if err != nil {
+		err = s.fail(fmt.Errorf("session: read the active hex map: %w", err))
+		if errors.Is(err, ErrNeedsPairing) || !isHexMapUnavailable(err) {
+			return err
+		}
+		return nil
+	}
+	if err := s.ctl.Hive().ApplySnapshot(snap); err != nil {
+		return fmt.Errorf("session: apply the hex map snapshot: %w", err)
+	}
+	s.notifyApplied()
+	return nil
+}
+
+// refreshHexMapSoft treats a hex map read failure as a refetch error rather than
+// a broken connection, except for a refused credential which needs pairing.
+func (s *Session) refreshHexMapSoft(ctx context.Context) error {
+	if err := s.refreshHexMap(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
+	return nil
+}
+
+// syncHexMapForSelection re-pulls the hex map when the selected session belongs
+// to another project than the one on screen. The daemon already pushes
+// plan.hexmap.updated on ordinary changes, so a project that has not changed
+// needs no extra call.
+func (s *Session) syncHexMapForSelection(ctx context.Context) error {
+	selected, ok := s.ctl.Agent().SelectedSession()
+	if !ok {
+		return nil
+	}
+	projectID := strings.TrimSpace(selected.ProjectID)
+	if projectID == "" || projectID == s.ctl.Hive().Snapshot().ProjectID {
+		return nil
+	}
+	return s.refreshHexMapSoft(ctx)
+}
+
+// applyHexMapSnapshot applies a snapshot carried directly on an event payload.
+// It reports whether the payload held a valid snapshot.
+func (s *Session) applyHexMapSnapshot(payload json.RawMessage) bool {
+	if len(payload) == 0 || string(payload) == "null" {
+		return false
+	}
+	var snap protocol.PlanHexMapSnapshot
+	if err := json.Unmarshal(payload, &snap); err != nil || snap.Validate() != nil {
+		return false
+	}
+	return s.ctl.Hive().ApplySnapshot(snap) == nil
+}
+
+// isHexMapUnavailable reports whether a daemon has no map to serve yet or does
+// not know the active hex map method at all.
+func isHexMapUnavailable(err error) bool {
+	if errors.Is(err, client.ErrNotSupported) {
+		return true
+	}
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) &&
+		(rpcErr.Code == client.CodeNotFound || rpcErr.Code == client.CodeMethodNotFound)
 }
 
 // refreshBots reads the bots honeycombd serves and fills the Bots tab. A
