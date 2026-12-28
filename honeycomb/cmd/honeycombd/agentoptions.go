@@ -226,5 +226,9 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 		return agentsession.Launch{}, err
 	}
 	d.offerDispatch(&launch, stored)
+	// The capability bridge is added after the dispatch server, and its
+	// revocation is chained after the one that server ends with, so neither
+	// takes the other away.
+	d.offerCapabilities(&launch, stored)
 	return launch, nil
 }

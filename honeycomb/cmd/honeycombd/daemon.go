@@ -164,8 +164,12 @@ type Daemon struct {
 	cfg Config
 	now func() time.Time
 
-	settings      *settingsStore
-	secrets       *secretstore.Store
+	settings *settingsStore
+	secrets  *secretstore.Store
+	// capabilities owns capabilities.json: the MCP servers the daemon runs for
+	// its agents, the skill folders it indexes and the policy that narrows both.
+	// Its credentials live in secrets, never in the file.
+	capabilities  *capabilitiesStore
 	sessions      *sessionStore
 	notifications *notificationFeed
 	events        *gateway.MemoryEventSource
@@ -349,6 +353,10 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err != nil {
 		return nil, err
 	}
+	capabilities, err := loadCapabilities(filepath.Join(normalized.DataDir, capabilitiesFileName), withCapabilitiesSecretStore(secrets))
+	if err != nil {
+		return nil, err
+	}
 	sessions, err := loadSessions(filepath.Join(normalized.DataDir, sessionsFileName), normalized.Now)
 	if err != nil {
 		return nil, err
@@ -385,6 +393,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		now:           normalized.Now,
 		settings:      settings,
 		secrets:       secrets,
+		capabilities:  capabilities,
 		sessions:      sessions,
 		accounts:      accounts,
 		notifications: notifications,
@@ -469,14 +478,29 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	// silent repair would hide a store that keeps losing artifacts.
 	d.logIndexConflicts()
 
-	// The capability broker carries the GenUI presentation tools. Builtin skills
-	// are installed on the compiler so a presenting agent is told how to author a
-	// surface.
-	firewall, err := capbroker.NewFirewall(nil)
+	// A capabilities.toml of an earlier version is imported once, into the
+	// unified store, so a person who configured servers there keeps them and
+	// their credentials move into the encrypted store.
+	if imported, err := d.capabilities.importLegacyTOMLIfAbsent(filepath.Join(normalized.DataDir, legacyCapabilitiesFileName)); err != nil {
+		logger.Error("the old capabilities file was not imported", daemonlog.ErrorKey, err)
+	} else if imported {
+		logger.Info("imported the capabilities of an earlier version", "file", legacyCapabilitiesFileName)
+	}
+
+	// The capability broker carries the MCP servers of the unified store and the
+	// GenUI presentation tools: the pool keeps one shared connection per server,
+	// the firewall enforces the session policy of every call, and the compiler
+	// indexes the configured skill folders next to the builtin ones, so a
+	// presenting agent is told how to author a surface.
+	pool, err := capbroker.NewPool(capbroker.NewUpstreamLauncher(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("honeycombd: build capability pool: %w", err)
+	}
+	firewall, err := capbroker.NewFirewall(pool)
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build capability firewall: %w", err)
 	}
-	compiler := capbroker.NewSkillCompiler(nil, capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
+	compiler := capbroker.NewSkillCompiler(d.capabilities.skillSources(), capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
 	virtualMCP, err := capbroker.NewVirtualMCP(firewall, compiler, capbroker.WithVirtualMCPGenUI(genuiRuntime))
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build virtual MCP server: %w", err)
@@ -524,6 +548,9 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	d.remote = remote
 	d.intellect = newIntellectBridge(d)
 	if err := d.registerMethods(); err != nil {
+		return nil, err
+	}
+	if err := d.registerCapMethods(); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -621,6 +648,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	if err := acp.PrepareIsolationTempRoot(d.ACPIsolationTempDir(), acp.IsolationTempRetention, d.now()); err != nil {
 		return fail(fmt.Errorf("honeycombd: create the ACP isolation temp root: %w", err))
+	}
+	// The MCP servers of the unified store are loaded before anything can call
+	// them. A store that names a server the broker refuses leaves the pool
+	// empty, so a broken file never widens what an agent may reach.
+	if err := d.reconcileCapabilities(); err != nil {
+		d.logger.Error("capability servers not loaded", daemonlog.ErrorKey, err)
 	}
 	rt, err := runtime.Open(ctx, runtime.Config{
 		DBPath:        d.cfg.DBPath,
@@ -845,6 +878,13 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if rt != nil {
 		record(rt.Close(ctx))
 	}
+	// The MCP servers of the unified store are children of this daemon, so they
+	// stop after everything that could still call them.
+	if d.firewall != nil {
+		if pool := d.firewall.Pool(); pool != nil {
+			record(pool.Close())
+		}
+	}
 	// The session action router owns the goroutines of the bot mailboxes, so it
 	// stops after the runtime its approvals are routed to.
 	if d.genuiRouter != nil {
@@ -905,6 +945,9 @@ func (d *Daemon) Firewall() *capbroker.Firewall { return d.firewall }
 
 // VirtualMCP exposes the virtual MCP server the runtime carries.
 func (d *Daemon) VirtualMCP() *capbroker.VirtualMCP { return d.virtualMCP }
+
+// Capabilities exposes the unified capability store of the daemon.
+func (d *Daemon) Capabilities() *capabilitiesStore { return d.capabilities }
 
 // Runtime reports the opened runtime, or nil before Start or after Close.
 func (d *Daemon) Runtime() *runtime.Runtime {
