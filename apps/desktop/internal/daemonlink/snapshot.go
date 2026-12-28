@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -104,6 +105,26 @@ func (l *Link) markWaiting(ctx context.Context, sessions []Session) {
 		}
 		sessions[i].Waiting = err == nil && run.Status == RunAwaitingPermission
 	}
+}
+
+// CreateWork creates one HiveWork task in a project and returns the item the
+// daemon made, with the id and the version the window needs to read it back.
+func (l *Link) CreateWork(ctx context.Context, projectID, title, priority string) (Work, error) {
+	params := map[string]any{"projectId": projectID, "title": title}
+	if trimmed := strings.TrimSpace(priority); trimmed != "" {
+		params["priority"] = trimmed
+	}
+	var work Work
+	err := l.Call(ctx, MethodWorkCreate, params, &work)
+	return work, err
+}
+
+// UpdateWorkStatus moves one work item to another status. expectedVersion is
+// the version the window last read, so an item another writer changed in the
+// meantime is refused instead of overwritten.
+func (l *Link) UpdateWorkStatus(ctx context.Context, workID string, expectedVersion int, status string) error {
+	params := map[string]any{"workId": workID, "expectedVersion": expectedVersion, "status": status}
+	return l.Call(ctx, MethodWorkUpdate, params, nil)
 }
 
 // Messages reads the transcript of one session.

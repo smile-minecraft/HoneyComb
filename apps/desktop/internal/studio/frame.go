@@ -190,6 +190,7 @@ func (m *Model) stageHeaderView() {
 			}
 		})
 		m.intellectStageHintView()
+		m.newTaskButton()
 		m.stageInspectPill()
 		m.intellectStageButtons()
 		m.iconButton("panel-right", "Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
