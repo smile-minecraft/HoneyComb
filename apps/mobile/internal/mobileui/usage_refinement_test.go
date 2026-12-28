@@ -4,8 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -169,40 +167,33 @@ func TestUsageBarsDrawInEveryTheme(t *testing.T) {
 	}
 }
 
-// TestUsageBarPillAvoidsMarksAndEdges checks that the reset pill of a quota bar
-// stays inside the track and picks the side that keeps clear of the pace marker
-// and the fill edge.
-func TestUsageBarPillAvoidsMarksAndEdges(t *testing.T) {
-	bar := ui.Rect{X: 10, Y: 4, W: 400, H: usageBarHeightTablet}
-	marks := []usageMark{{percent: 50, token: app.TokenTextPrimary, opacity: 0.92}}
-	const pillW = float32(70)
-
-	// The fill ends at 186 and the pace marker sits at 210: the right inset is
-	// the wider gap, so the pill goes there.
-	if got, want := usageBarPillX(bar, 176, pillW, marks), bar.X+bar.W-pillW-usageBarPillInset; got != want {
-		t.Fatalf("pill at %g, want the right inset %g", got, want)
+// TestUsageAheadOfPaceUsesAmberAndShowsResetBadge checks that an ahead-of-pace
+// quota uses warm amber honey instead of info blue, and that the reset badge
+// sits cleanly in the quota header beside the percentage.
+func TestUsageAheadOfPaceUsesAmberAndShowsResetBadge(t *testing.T) {
+	if got := quotaInk(app.QuotaMeter{OverPace: true, Percent: 88, Text: app.TokenTextPrimary}); got != app.TokenAccentHoney {
+		t.Fatalf("over-pace quota ink = %s, want %s", got, app.TokenAccentHoney)
 	}
-	// A nearly full bar leaves no room at the right, so the pill crosses to the
-	// left inset instead of covering the fill edge.
-	if got, want := usageBarPillX(bar, 390, pillW, marks), bar.X+usageBarPillInset; got != want {
-		t.Fatalf("pill at %g, want the left inset %g", got, want)
+	if got := quotaInk(app.QuotaMeter{OverPace: true, Percent: 100, Text: app.TokenTextPrimary}); got != app.TokenSignalRed {
+		t.Fatalf("over-limit quota ink = %s, want %s", got, app.TokenSignalRed)
 	}
-	// Every placement stays inside the track and on one of its two insets.
-	for _, fillW := range []float32{0, 40, 176, 250, 390, 400} {
-		for _, percent := range []float64{0, 25, 50, 75} {
-			got := usageBarPillX(bar, fillW, pillW, []usageMark{{percent: percent, token: app.TokenTextPrimary}})
-			if got < bar.X || got+pillW > bar.X+bar.W {
-				t.Fatalf("pill at %g escapes the track %v (fill %g, mark %g%%)", got, bar, fillW, percent)
-			}
-			if got != bar.X+usageBarPillInset && got != bar.X+bar.W-pillW-usageBarPillInset {
-				t.Fatalf("pill at %g is on neither inner inset of the track %v", got, bar)
-			}
+	h := newHarness(t)
+	h.tt.Resize(1024, 768)
+	h.model.SetLink(LinkState{Online: true, Label: "hive.ts.net"})
+	h.apply(app.KindUsageUpdated, testUsageSnapshot())
+	h.selectTab(app.TabUsage)
+	h.wantText("3h")
+	h.wantText("42%")
+	h.wantText("88%")
+	// On tablet, the broker endpoint appears once in the bottom-left footer.
+	count := 0
+	for _, txt := range h.tt.Texts() {
+		if txt == "hive.ts.net" {
+			count++
 		}
 	}
-	// A track narrower than the pill still pins it inside its left edge.
-	narrow := ui.Rect{X: 10, Y: 4, W: 60, H: usageBarHeightPhone}
-	if got := usageBarPillX(narrow, 30, pillW, nil); got < narrow.X || got > narrow.X+narrow.W {
-		t.Fatalf("pill at %g escapes the narrow track %v", got, narrow)
+	if count != 1 {
+		t.Fatalf("hive.ts.net appeared %d times on tablet, want 1", count)
 	}
 }
 

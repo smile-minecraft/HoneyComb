@@ -599,7 +599,6 @@ func (m *Model) tabletTitleBar() {
 		ui.Row().Style(
 			s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Justify(s.End),
 		).Children(func() {
-			m.linkView()
 			// Usage already has a dedicated action beside the meters.
 			ui.Show(func() bool {
 				return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
@@ -672,9 +671,9 @@ func (m *Model) sidebarSearchRow() {
 			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		).OnClick(m.OpenPairing).Children(func() {
 			m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
-			ui.Text(func() string { return m.link.Get().Label }).Style(
+			ui.Text("Search or pair").Style(
 				s.FontSize(12), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
-				s.TextColor(m.tok(app.TokenTextSecondary)),
+				s.TextColor(m.tok(app.TokenTextMuted)),
 			)
 			ui.Text("Pair").Style(
 				s.FontSize(11), s.FontFeatures("tnum"), s.NoShrink(true), s.SingleLine(true),
@@ -860,7 +859,7 @@ func (m *Model) sidebarUsageBar() {
 		ui.Dynamic(func() {
 			m.rev.Get()
 			meter := m.ctl.Usage().Context()
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Label("Broker status").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
 					if m.link.Get().Online {
 						return m.pal.Get().Color(app.TokenStatusSuccess)
@@ -875,7 +874,7 @@ func (m *Model) sidebarUsageBar() {
 			if meter.MaxTokens <= 0 {
 				return
 			}
-			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Row().Label("Broker status").Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 					m.compactTrack(meter.Percent, meter.Fill, meter.Track)
 				})
