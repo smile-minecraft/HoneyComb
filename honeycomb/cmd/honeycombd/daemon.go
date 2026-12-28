@@ -185,6 +185,9 @@ type Daemon struct {
 	agents *agentsession.Manager
 	// dispatch lets the agent of one session hand work to another agent.
 	dispatch *dispatcher
+	// hexMap rebuilds the hex map projection of a project off the path that
+	// changed it.
+	hexMap *hexMapSyncer
 	// agentOptions remembers what the agents let the user pick.
 	agentOptions agentOptionsMemory
 	// accounts holds the added accounts of the coding agents: one name, one
@@ -553,6 +556,11 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err := d.registerCapMethods(); err != nil {
 		return nil, err
 	}
+	// The hex map of a project is rebuilt off the path that changed it, so a
+	// burst of changes folds into one rebuild and the caller never waits. It
+	// starts last, once nothing that could fail is left between here and an
+	// answer.
+	d.hexMap = newHexMapSyncer(d.rebuildProjectHexMap)
 	return d, nil
 }
 
@@ -671,6 +679,9 @@ func (d *Daemon) Start(ctx context.Context) error {
 	if err := d.startEventBridge(rt); err != nil {
 		return fail(err)
 	}
+	// Every registered project has its hex map stored before the listeners
+	// serve, so a shell that reads the map first already finds one.
+	d.seedProjectHexMaps(ctx)
 	if d.intellect != nil {
 		d.intellect.Start()
 	}
@@ -846,6 +857,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 
 	d.connectors.close()
 	d.dispatch.close()
+	// The rebuilds of the hex map read the agents and the work of the runtime,
+	// so they stop before either of them goes away.
+	d.hexMap.close()
 	// The agents write into the transcript, so they stop before anything they
 	// report to.
 	if d.agents != nil {

@@ -17,6 +17,9 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	db := flags.String("db", "", "path of the HiveWork database to import into")
 	domain := flags.String("domain", migrate.DefaultDomainSlug, "domain slug rows without a domain are attached to")
 	dryRun := flags.Bool("dry-run", false, "report what would be imported without writing anything")
+	existingOnly := flags.Bool("existing-only", false, "import only the projects the target database already has")
+	projectFilters := &repeatedFlag{}
+	flags.Var(projectFilters, "project", "project id, name or path to import; repeat the flag to name more")
 	asJSON := flags.Bool("json", false, "print the report as JSON")
 	if code, ok := parseArgs(flags, args, stderr); !ok {
 		return code
@@ -31,10 +34,12 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 
 	report, err := migrate.Migrate(ctx, migrate.Options{
-		SourcePath: *source,
-		TargetPath: target,
-		DomainSlug: *domain,
-		DryRun:     *dryRun,
+		SourcePath:           *source,
+		TargetPath:           target,
+		DomainSlug:           *domain,
+		DryRun:               *dryRun,
+		ExistingProjectsOnly: *existingOnly,
+		ProjectFilters:       projectFilters.Values(),
 	})
 	if err != nil {
 		return fail(stderr, "migrate: %v", err)
@@ -51,6 +56,33 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitFailure
 	}
 	return exitOK
+}
+
+// repeatedFlag collects a flag that may be given more than once, such as
+// --project, so one invocation can name several projects.
+type repeatedFlag struct {
+	values []string
+}
+
+// String renders the collected values for the flag package.
+func (f *repeatedFlag) String() string {
+	return strings.Join(f.values, ",")
+}
+
+// Set records one occurrence of the flag.
+func (f *repeatedFlag) Set(value string) error {
+	if trimmed := strings.TrimSpace(value); trimmed != "" {
+		f.values = append(f.values, trimmed)
+	}
+	return nil
+}
+
+// Values returns the values in the order they were given.
+func (f *repeatedFlag) Values() []string {
+	if len(f.values) == 0 {
+		return nil
+	}
+	return append([]string(nil), f.values...)
 }
 
 // printReport renders a migration report for a terminal.

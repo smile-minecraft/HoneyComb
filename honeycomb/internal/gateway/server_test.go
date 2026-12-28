@@ -135,6 +135,18 @@ func TestGatewayReadModelRPC(t *testing.T) {
 	if env.Error != nil || !strings.Contains(string(env.Result), "\"planTitle\":\"gateway\"") {
 		t.Fatalf("plan rpc = %+v result=%s", env.Error, env.Result)
 	}
+	_, env = postRPC(t, ts.URL+"/rpc", "gateway.activePlanHexMap", map[string]any{"projectId": "prj_honeycomb"}, nil)
+	if env.Error != nil || !strings.Contains(string(env.Result), "\"planTitle\":\"gateway\"") {
+		t.Fatalf("active plan rpc = %+v result=%s", env.Error, env.Result)
+	}
+	_, env = postRPC(t, ts.URL+"/rpc", "gateway.activePlanHexMap", map[string]any{}, nil)
+	if env.Error != nil || !strings.Contains(string(env.Result), "\"planId\":\"wrk_plan\"") {
+		t.Fatalf("latest plan rpc = %+v result=%s", env.Error, env.Result)
+	}
+	_, env = postRPC(t, ts.URL+"/rpc", "gateway.activePlanHexMap", map[string]any{"projectId": "prj_gone"}, nil)
+	if env.Error == nil || env.Error.Code != -32004 {
+		t.Fatalf("active plan rpc of an unknown project = %+v, want not found", env)
+	}
 }
 
 func TestGatewayWebSocketLastSeqReplay(t *testing.T) {

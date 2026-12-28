@@ -39,6 +39,16 @@ type Options struct {
 	DomainSlug string
 	// DryRun reports what would be imported while writing nothing.
 	DryRun bool
+	// ExistingProjectsOnly imports only the projects the target database
+	// already knows, either by identifier or by registered directory. Rows that
+	// belong to any other project are skipped instead of being imported or
+	// pushed into the global layer.
+	ExistingProjectsOnly bool
+	// ProjectFilters limits the import to the named projects. Each entry names
+	// a project by identifier, name or registered directory, on either side of
+	// the migration, and an empty list imports every project. Combined with
+	// ExistingProjectsOnly both filters must accept the project.
+	ProjectFilters []string
 	// Now overrides the clock, so tests can assert on stored timestamps.
 	Now func() time.Time
 }
@@ -51,6 +61,13 @@ func (o *Options) validate() error {
 	if o.DomainSlug == "" {
 		o.DomainSlug = DefaultDomainSlug
 	}
+	filters := make([]string, 0, len(o.ProjectFilters))
+	for _, filter := range o.ProjectFilters {
+		if trimmed := strings.TrimSpace(filter); trimmed != "" {
+			filters = append(filters, trimmed)
+		}
+	}
+	o.ProjectFilters = filters
 	switch {
 	case o.SourcePath == "":
 		return errors.New("migrate: source database path is required")
@@ -207,6 +224,21 @@ type session struct {
 	// plannedRevisions tracks entries that already have a planned revision in
 	// a dry run (keyed by "row:<sourceRowID>" or "kn:<knowledgeID>").
 	plannedRevisions map[string]bool
+	// projects records the destination projects this run created, aligned or
+	// already mapped, so a dry run resolves them without rows and a later row
+	// aligns with a project this run planned.
+	projects map[string]projectTarget
+	// selectedProjects holds the destination project ids this run imports. It is
+	// only consulted while a project filter is active.
+	selectedProjects map[string]bool
+	// skippedWork records the legacy work items a project filter left out, so
+	// their dependent rows are skipped instead of reported as broken.
+	skippedWork map[string]bool
+	// skippedKnowledge and skippedEntryRows record the legacy memory entries a
+	// project filter left out, by knowledge id and by legacy row id, so their
+	// versions and embeddings are skipped with them.
+	skippedKnowledge map[string]bool
+	skippedEntryRows map[string]bool
 }
 
 // importedEntry is one memory entry written by this run.

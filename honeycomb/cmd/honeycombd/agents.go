@@ -45,7 +45,10 @@ func (d *Daemon) openAgentSessions() error {
 		Publish: func(topic agentsession.Topic, sessionID string) {
 			d.publish(string(topic), map[string]string{"sessionId": sessionID})
 			if topic == agentsession.TopicUpdated {
+				// A turn started, ended or stopped for an answer: the mark of
+				// the conversation on the hex map of its project follows.
 				d.dispatch.changed(sessionID)
+				d.askHexMap(d.sessionProject(sessionID))
 			}
 		},
 		Announce:      d.announceTurn,

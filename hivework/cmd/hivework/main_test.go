@@ -315,3 +315,146 @@ func TestMigrateCommandImportsAndReplays(t *testing.T) {
 		t.Fatalf("migrate without a target = %+v, want a failure", noTarget)
 	}
 }
+
+// migrateSourceDatabase builds a legacy database with two projects, each with
+// one work item, and returns its path.
+func migrateSourceDatabase(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	statements := []string{
+		`CREATE TABLE projects (project_id TEXT PRIMARY KEY, domain_id TEXT, common_dir TEXT, root_path TEXT, name TEXT, lead_profile TEXT, created_at TEXT, updated_at TEXT)`,
+		`INSERT INTO projects (project_id, domain_id, common_dir, root_path, name, lead_profile, created_at, updated_at)
+		 VALUES ('proj-studio', 'dom-work', '/srv/studio/.git', '/srv/studio', 'Studio', 'lead', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO projects (project_id, domain_id, common_dir, root_path, name, lead_profile, created_at, updated_at)
+		 VALUES ('proj-other', 'dom-work', '/srv/other/.git', '/srv/other', 'Other', 'lead', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`CREATE TABLE work_items (work_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, work_type TEXT, objective TEXT, status TEXT, owner TEXT, risk TEXT, scope_paths TEXT, acceptance_criteria TEXT, base_commit TEXT, branch_name TEXT, worktree_path TEXT, lease_expires_at TEXT, version INTEGER, created_at TEXT, updated_at TEXT)`,
+		`INSERT INTO work_items (work_id, project_id, title, work_type, objective, status, owner, risk, scope_paths, acceptance_criteria, base_commit, version, created_at, updated_at)
+		 VALUES ('work-studio', 'proj-studio', 'Studio work', 'feature', 'ship studio', 'open', '', 'medium', '["hivework/**"]', '["tests pass"]', '1111111111111111111111111111111111111111', 1, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+		`INSERT INTO work_items (work_id, project_id, title, work_type, objective, status, owner, risk, scope_paths, acceptance_criteria, base_commit, version, created_at, updated_at)
+		 VALUES ('work-other', 'proj-other', 'Other work', 'feature', 'ship other', 'open', '', 'medium', '["hivework/**"]', '["tests pass"]', '1111111111111111111111111111111111111111', 1, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')`,
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	return path
+}
+
+// targetColumn reads one text column from a CLI target database.
+func targetColumn(t *testing.T, path, query string, args ...any) []string {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open target: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var values []string
+	for rows.Next() {
+		var value sql.NullString
+		if err := rows.Scan(&value); err != nil {
+			t.Fatalf("scan %q: %v", query, err)
+		}
+		values = append(values, value.String)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %q: %v", query, err)
+	}
+	return values
+}
+
+func TestMigrateCommandFiltersProjects(t *testing.T) {
+	source := migrateSourceDatabase(t)
+
+	// --project imports only the project it names.
+	named := filepath.Join(t.TempDir(), "named.db")
+	namedRun := runCLI(t, "migrate", "--from-smilework", source, "--db", named, "--project", "proj-other", "--json")
+	if namedRun.code != exitOK {
+		t.Fatalf("migrate --project = %+v", namedRun)
+	}
+	if got := targetColumn(t, named, `SELECT project_id FROM projects ORDER BY project_id`); len(got) != 1 || got[0] != "proj-other" {
+		t.Fatalf("projects = %v, want only proj-other", got)
+	}
+	if got := targetColumn(t, named, `SELECT work_id FROM work_items ORDER BY work_id`); len(got) != 1 || got[0] != "work-other" {
+		t.Fatalf("work items = %v, want only work-other", got)
+	}
+
+	// --project may be repeated, and a name selects a project as well as an id.
+	both := filepath.Join(t.TempDir(), "both.db")
+	bothRun := runCLI(t, "migrate", "--from-smilework", source, "--db", both,
+		"--project", "proj-other", "--project", "Studio", "--json")
+	if bothRun.code != exitOK {
+		t.Fatalf("migrate --project twice = %+v", bothRun)
+	}
+	if got := targetColumn(t, both, `SELECT project_id FROM projects ORDER BY project_id`); len(got) != 2 {
+		t.Fatalf("projects = %v, want both projects", got)
+	}
+
+	// --existing-only imports nothing when the target has no project yet.
+	empty := filepath.Join(t.TempDir(), "empty.db")
+	emptyRun := runCLI(t, "migrate", "--from-smilework", source, "--db", empty, "--existing-only", "--json")
+	if emptyRun.code != exitOK {
+		t.Fatalf("migrate --existing-only = %+v", emptyRun)
+	}
+	var emptyReport struct {
+		Skipped int `json:"skipped"`
+		Failed  int `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(emptyRun.stdout), &emptyReport); err != nil {
+		t.Fatalf("decode report %q: %v", emptyRun.stdout, err)
+	}
+	if emptyReport.Failed != 0 || emptyReport.Skipped == 0 {
+		t.Fatalf("--existing-only on an empty target = %+v, want the projects skipped", emptyReport)
+	}
+	if got := targetColumn(t, empty, `SELECT project_id FROM projects`); len(got) != 0 {
+		t.Fatalf("projects = %v, want none: the target had no project", got)
+	}
+
+	// --existing-only merges a legacy project registered at the same directory
+	// as a project the target already holds, and skips the others.
+	seeded := filepath.Join(t.TempDir(), "seeded.db")
+	ctx := context.Background()
+	open, err := engine.Open(ctx, seeded)
+	if err != nil {
+		t.Fatalf("engine.Open() = %v", err)
+	}
+	domain, err := open.EnsureDomain(ctx, engine.EnsureDomainInput{Slug: "work", Name: "Work"})
+	if err != nil {
+		t.Fatalf("EnsureDomain() = %v", err)
+	}
+	if _, err := open.RegisterProject(ctx, engine.RegisterProjectInput{
+		ProjectID: "proj-cli",
+		DomainID:  domain.ID,
+		CommonDir: "/srv/studio/.git",
+		RootPath:  "/srv/studio",
+		Name:      "Studio",
+	}); err != nil {
+		t.Fatalf("RegisterProject() = %v", err)
+	}
+	if err := open.Close(); err != nil {
+		t.Fatalf("close engine: %v", err)
+	}
+	mergedRun := runCLI(t, "migrate", "--from-smilework", source, "--db", seeded, "--existing-only", "--json")
+	if mergedRun.code != exitOK {
+		t.Fatalf("migrate --existing-only on a seeded target = %+v", mergedRun)
+	}
+	if got := targetColumn(t, seeded, `SELECT project_id FROM projects ORDER BY project_id`); len(got) != 1 || got[0] != "proj-cli" {
+		t.Fatalf("projects = %v, want only proj-cli", got)
+	}
+	if got := targetColumn(t, seeded, `SELECT project_id FROM work_items WHERE work_id = 'work-studio'`); len(got) != 1 || got[0] != "proj-cli" {
+		t.Fatalf("work-studio project = %v, want proj-cli", got)
+	}
+	if got := targetColumn(t, seeded, `SELECT work_id FROM work_items WHERE work_id = 'work-other'`); len(got) != 0 {
+		t.Fatalf("work items of the skipped project = %v, want none", got)
+	}
+}

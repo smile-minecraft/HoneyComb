@@ -148,6 +148,11 @@ func (f *fakeDaemon) PlanHexMap(context.Context, string) (protocol.PlanHexMapSna
 	return protocol.PlanHexMapSnapshot{}, errors.New("hc: the hex map is not part of the CLI")
 }
 
+// ActivePlanHexMap answers gateway.activePlanHexMap.
+func (f *fakeDaemon) ActivePlanHexMap(context.Context, string) (protocol.PlanHexMapSnapshot, error) {
+	return protocol.PlanHexMapSnapshot{}, errors.New("hc: the hex map is not part of the CLI")
+}
+
 // Close marks the fake closed, which proves a command releases its client.
 func (f *fakeDaemon) Close() error {
 	f.closed = true

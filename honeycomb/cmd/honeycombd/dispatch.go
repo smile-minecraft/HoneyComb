@@ -859,6 +859,9 @@ func (d *Daemon) giveTask(ctx context.Context, message client.SessionMessage) er
 		d.logger.Error("a task that did not start still names its parent", "session", message.SessionID, daemonlog.ErrorKey, err)
 	}
 	d.publish(string(agentsession.TopicUpdated), map[string]string{"sessionId": message.SessionID})
+	// The task became an ordinary conversation of the project, so its mark on
+	// the map of that project changes with it.
+	d.askHexMap(d.sessionProject(message.SessionID))
 	return refused(fmt.Errorf("the task did not start: %s. Its conversation %s is left to the user and is no task of yours", strings.TrimRight(reason, "."), message.SessionID))
 }
 
@@ -1113,6 +1116,9 @@ func (d *Daemon) handleDispatchStop(ctx context.Context, params json.RawMessage)
 	case err != nil:
 		return nil, d.taskError(session.ID, err)
 	}
+	// The task stops here, so the map of its project shows it resting before the
+	// answer goes back.
+	d.askHexMap(session.ProjectID)
 	return d.waitForTask(ctx, session.ID, stopWait)
 }
 

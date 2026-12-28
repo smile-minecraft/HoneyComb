@@ -7,7 +7,8 @@
 //	hivework status   [--db path] [--project id] [--json]
 //	hivework score    [--db path] [--role role] [--tags a,b] [--json]
 //	hivework search   [--db path] [--layer layer] [--project id] [--limit n] <query>
-//	hivework migrate  --from-smilework <src.db> [--db path] [--domain slug] [--dry-run] [--json]
+//	hivework migrate  --from-smilework <src.db> [--db path] [--domain slug] [--dry-run]
+//	                  [--existing-only] [--project id|name|path] [--json]
 //	hivework mcp      [--db path]
 //	hivework verify-contracts [--root dir] [--json]
 package main
@@ -111,9 +112,13 @@ const usageText = "hivework - governance engine, MCP server and migrator\n" +
 	"        ranking.\n" +
 	"\n" +
 	"  hivework migrate --from-smilework <source.db> [--db <path>] [--domain <slug>]\n" +
-	"                   [--dry-run] [--json]\n" +
+	"                   [--dry-run] [--existing-only] [--project <id|name|path>] [--json]\n" +
 	"        Import a legacy database losslessly. Replaying the same source writes\n" +
 	"        nothing: every already migrated row is reported as skipped.\n" +
+	"        A legacy project registered at the same directory as a project the\n" +
+	"        target already has is merged into it instead of being created again.\n" +
+	"        --existing-only imports only the projects the target already knows, and\n" +
+	"        --project (repeatable) imports only the projects it names.\n" +
 	"\n" +
 	"  hivework mcp     [--db <path>]\n" +
 	"        Serve the Model Context Protocol over stdio.\n" +
