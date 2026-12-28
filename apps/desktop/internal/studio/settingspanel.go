@@ -21,6 +21,7 @@ const (
 	settingsTabAgents       = "agents"
 	settingsTabModels       = "models"
 	settingsTabIntegrations = "integrations"
+	settingsTabCapabilities = "capabilities"
 
 	// Legacy tab IDs kept for backward-compatible internal callers.
 	settingsTabFonts         = "fonts"
@@ -32,17 +33,19 @@ const (
 // listPreviewLimit is the number of rows shown before offering "Show more".
 const listPreviewLimit = 8
 
-// settingsPages names the five settings categories shown in the left rail of
-// the centered settings view.
+// settingsPages names the settings categories shown in the left rail of the
+// centered settings view, each with the vector icon of its row.
 var settingsPages = []struct {
 	ID    string
 	Label string
+	Icon  string
 }{
-	{ID: settingsTabGeneral, Label: "General"},
-	{ID: settingsTabAppearance, Label: "Appearance"},
-	{ID: settingsTabAgents, Label: "Agents"},
-	{ID: settingsTabModels, Label: "Models & Keys"},
-	{ID: settingsTabIntegrations, Label: "Integrations"},
+	{ID: settingsTabGeneral, Label: "General", Icon: "settings"},
+	{ID: settingsTabAppearance, Label: "Appearance", Icon: "appearance"},
+	{ID: settingsTabAgents, Label: "Agents", Icon: "bot"},
+	{ID: settingsTabModels, Label: "Models & Keys", Icon: "key"},
+	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
+	{ID: settingsTabCapabilities, Label: "Capabilities", Icon: "capabilities"},
 }
 
 // normalizeSettingsTab maps legacy settings page IDs onto the five current
@@ -59,6 +62,8 @@ func normalizeSettingsTab(id string) string {
 		return settingsTabModels
 	case settingsTabIntegrations:
 		return settingsTabIntegrations
+	case settingsTabCapabilities:
+		return settingsTabCapabilities
 	default:
 		return settingsTabGeneral
 	}
@@ -150,7 +155,7 @@ func (m *Model) settingsNavColumn() {
 		)
 		ui.Column().Role(ui.RoleTabList).FocusGroup(ui.Vertical).Label("Settings tabs").Style(s.Gap(4)).Children(func() {
 			for _, page := range settingsPages {
-				id, label := page.ID, page.Label
+				id, label, icon := page.ID, page.Label, page.Icon
 				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
 				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
 					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 12), s.Radius(cornerControl),
@@ -163,12 +168,14 @@ func (m *Model) settingsNavColumn() {
 					}),
 				).OnClick(func() {
 					m.settingsTab.Set(id)
-					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations || id == settingsTabGeneral {
+					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations ||
+						id == settingsTabGeneral || id == settingsTabCapabilities {
 						m.refreshRegistry()
 					}
 				})
 				m.hoverFill(row, cornerControl)
 				row.Children(func() {
+					m.iconView(icon, 16, "textMuted")
 					ui.Text(m.tDyn(label)).Style(
 						m.uiText(13, s.FontWeight(s.Regular), s.SingleLine(true)),
 						s.TextColor(func() s.Color {
@@ -203,6 +210,7 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 				m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
 				m.settingsPage(settingsTabModels, m.settingsModelsPage)
 				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
+				m.settingsPage(settingsTabCapabilities, m.settingsCapabilitiesPage)
 			})
 		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(

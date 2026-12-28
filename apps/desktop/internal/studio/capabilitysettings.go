@@ -1,0 +1,591 @@
+package studio
+
+import (
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
+)
+
+// settingsCapabilitiesPage holds the MCP servers, the skill catalog, the
+// projection of the skills onto the isolated accounts and the masked import of
+// the configuration another tool wrote.
+func (m *Model) settingsCapabilitiesPage() {
+	ui.Dynamic(func() {
+		m.capabilities.rev.Get()
+		if m.capabilities.unsupported {
+			m.settingsHint(capabilityUnsupportedNotice)
+		}
+	})
+	ui.Text(m.capabilities.notice).Hidden(func() bool { return m.capabilities.notice.Get() == "" }).Style(
+		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
+	)
+	m.settingsHeading("MCP servers")
+	m.settingsCard("MCP servers", func() {
+		ui.Dynamic(func() { m.mcpServersSection() })
+	})
+	m.settingsHeading("Skills")
+	m.settingsCard("Skills", func() {
+		ui.Dynamic(func() { m.skillsSection() })
+	})
+	m.settingsHeading("Skill sync")
+	m.settingsCard("Skill sync", func() {
+		ui.Dynamic(func() { m.skillSyncSection() })
+	})
+	m.settingsHeading("Import")
+	m.settingsCard("Import", func() {
+		ui.Dynamic(func() { m.capabilityImportSection() })
+	})
+}
+
+// mcpServersSection lists the managed MCP servers with their connection pool
+// health, their tool exposure and the controls that test, edit and remove them.
+func (m *Model) mcpServersSection() {
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		return
+	}
+	snapshot := m.capabilities.snapshot.Get()
+	switch {
+	case !m.capabilities.loaded:
+		m.settingsHint("The MCP servers show here once the background service runs.")
+	case len(snapshot.Servers) == 0:
+		m.settingsHint("No MCP server yet. Add one here, or import the configuration of another tool.")
+	}
+	for _, server := range snapshot.Servers {
+		m.mcpServerRow(server)
+	}
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+		m.textButtonDyn(m.tDyn("Add MCP server"), never, func() { m.startMCPServerForm() }).Label("Add an MCP server")
+	})
+	m.mcpServerFormView()
+}
+
+// mcpServerRow draws one MCP server: what it is, how healthy its pooled
+// connection is, how many tools it announced and what the person can do to it.
+func (m *Model) mcpServerRow(server daemonlink.ManagedMCPServerView) {
+	id := server.ID
+	ui.Column().Label("MCP server "+id).Style(s.Gap(4), s.Padding(6, 0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(mcpServerTitle(server)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(id).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.t(mcpHealthLabel(server.Health))).Tooltip(m.tDyn("Connection pool health of this MCP server.")).Style(
+				m.metaText(), s.NoShrink(true), s.TextColor(m.tok(mcpHealthToken(server.Health))),
+			)
+			ui.Text(server.Transport()).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tf("%d tools", server.ToolCount)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			if server.ReadOnly {
+				ui.Text(m.t("Read-only")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+			}
+			asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return server.Enabled }, func() {
+				m.setMCPServerEnabled(server, !server.Enabled)
+			}).Label("Turn the "+id+" MCP server on or off"), func() bool { return server.Enabled })
+		})
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Tool exposure of "+id).Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, mode := range daemonlink.MCPExposureValues() {
+				exposure := mode
+				m.textButtonDyn(func() string { return m.t(exposureLabel(exposure)) }, func() bool {
+					return capabilityExposure(server.Exposure) == exposure
+				}, func() {
+					m.setMCPExposure(server, exposure)
+				}).Label("Expose the " + id + " tools as " + exposureLabel(exposure))
+			}
+		})
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			m.textButtonDyn(m.tDyn("Test"), never, func() { m.testMCPServer(id) }).Label("Test the " + id + " MCP server")
+			m.textButtonDyn(m.tDyn("Edit"), never, func() { m.editMCPServer(server) }).Label("Edit the " + id + " MCP server")
+			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeMCPServer(id) }).Label("Remove the " + id + " MCP server")
+		})
+		if answer := m.capabilities.tests[id]; answer != "" {
+			ui.Text(answer).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		}
+		if server.Error != "" {
+			ui.Text(server.Error).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+	})
+}
+
+// mcpServerFormView draws the add or edit form of one MCP server. A secret is
+// write only: the form shows the key names the daemon holds and a mark to
+// forget one, and never a stored value.
+func (m *Model) mcpServerFormView() {
+	form := m.capabilities.mcp
+	if !form.open {
+		return
+	}
+	ui.Column().Label("MCP server form").Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+		ui.Text(func() string {
+			if form.editing {
+				return m.t("Edit the MCP server")
+			}
+			return m.t("New MCP server")
+		}).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+		ui.TextInput(form.id).Placeholder(m.tDyn("Server id")).Label("MCP server id").Style(s.MinWidth(0))
+		ui.TextInput(form.displayName).Placeholder(m.tDyn("Display name (optional)")).Label("MCP server display name").Style(s.MinWidth(0))
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("MCP server transport").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, transport := range daemonlink.MCPTransports() {
+				option := transport
+				m.textButtonDyn(func() string { return option }, func() bool {
+					return form.transport.Get() == option
+				}, func() {
+					form.transport.Set(option)
+				}).Label("Use the " + option + " transport")
+			}
+		})
+		ui.Dynamic(func() {
+			if form.transport.Get() == daemonlink.MCPTransportHTTP {
+				ui.TextInput(form.url).Placeholder(m.tDyn("Streamable HTTP URL")).Label("MCP server URL").Style(s.MinWidth(0))
+				return
+			}
+			ui.TextInput(form.command).Placeholder(m.tDyn("Command")).Label("MCP server command").Style(s.MinWidth(0))
+			ui.TextInput(form.args).Placeholder(m.tDyn("Arguments, space separated")).Label("MCP server arguments").Style(s.MinWidth(0))
+		})
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("MCP server tool exposure").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, mode := range daemonlink.MCPExposureValues() {
+				exposure := mode
+				m.textButtonDyn(func() string { return m.t(exposureLabel(exposure)) }, func() bool {
+					return capabilityExposure(form.exposure.Get()) == exposure
+				}, func() {
+					form.exposure.Set(exposure)
+				}).Label("Expose the tools as " + exposureLabel(exposure))
+			}
+		})
+		ui.Row().Style(s.Gap(12), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Checkbox(form.enabled, m.t("Enabled"))
+			ui.Checkbox(form.readOnly, m.t("Read-only"))
+		})
+		m.capabilityTextArea(form.env, "MCP server environment", "KEY=VALUE per line, plain values only")
+		m.capabilityTextArea(form.headers, "MCP server headers", "Key: value per line, plain values only")
+		m.capabilityTextArea(form.secretEnv, "MCP server secret environment", "KEY=VALUE per line, stored in the secret store")
+		m.capabilityTextArea(form.secretHeaders, "MCP server secret headers", "Key: value per line, stored in the secret store")
+		ui.TextInput(form.scopes).Placeholder(m.tDyn("Scopes, comma separated")).Label("MCP server scopes").Style(s.MinWidth(0))
+		m.mcpStoredSecretsView("Stored secret environment keys", form.storedSecretEnv, form.clearSecretEnv, true)
+		m.mcpStoredSecretsView("Stored secret header keys", form.storedSecretHeaders, form.clearSecretHeaders, false)
+		ui.Text(form.problem).Hidden(func() bool { return form.problem == "" }).Style(
+			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+		)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.textButtonDyn(m.tDyn("Save"), never, func() { m.saveMCPServerForm() }).Label("Save the MCP server")
+			m.textButtonDyn(m.tDyn("Cancel"), never, func() { m.closeMCPServerForm() }).Label("Cancel editing the MCP server")
+		})
+	})
+}
+
+// capabilityTextArea draws one multi-line field of the Capabilities page.
+func (m *Model) capabilityTextArea(field *ui.Signal[string], label, placeholder string) {
+	ui.Column().Label(label).Style(s.Gap(2)).Children(func() {
+		ui.Text(m.t(label)).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+		ui.TextArea(field).Lines(2, 4).Label(label).Placeholder(m.tDyn(placeholder)).Style(
+			m.uiText(12), s.Width(s.Fill), s.MinWidth(0), s.Radius(6),
+		)
+	})
+}
+
+// mcpStoredSecretsView lists the key names the daemon holds a secret under for
+// the server being edited, each with the mark that forgets it. The value of a
+// stored secret is never shown, nor read back.
+func (m *Model) mcpStoredSecretsView(title string, keys []string, marks map[string]bool, env bool) {
+	if len(keys) == 0 {
+		return
+	}
+	ui.Column().Label(title).Style(s.Gap(2)).Children(func() {
+		ui.Text(m.t(title)).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+		for _, key := range keys {
+			name := key
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(name).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.t("Stored")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				m.textButtonDyn(func() string {
+					if marks[name] {
+						return m.t("Keep")
+					}
+					return m.t("Clear")
+				}, func() bool { return marks[name] }, func() {
+					m.toggleClearSecret(name, env)
+				}).Label("Forget the stored secret " + name)
+			})
+		}
+	})
+}
+
+// skillsSection lists the canonical skills with the external folders the catalog
+// scans, and the controls that write, edit and remove one.
+func (m *Model) skillsSection() {
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		return
+	}
+	snapshot := m.capabilities.snapshot.Get()
+	switch {
+	case !m.capabilities.loaded:
+		m.settingsHint("The skills show here once the background service runs.")
+	case len(snapshot.Skills) == 0:
+		m.settingsHint("No skill in the catalog yet. Write one here, or add a folder that holds SKILL.md files.")
+	}
+	for _, skill := range snapshot.Skills {
+		m.skillRow(skill)
+	}
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
+		m.textButtonDyn(m.tDyn("Add skill"), never, func() { m.startSkillForm() }).Label("Add a canonical skill")
+	})
+	m.skillFormView()
+	ui.Text(m.t("Skill sources")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+	m.settingsHint("The catalog scans these folders in order. A folder outside the canonical one is read only.")
+	for _, source := range snapshot.SkillSources {
+		path := source.Path
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+			ui.Text(path).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+			if source.Label != "" {
+				ui.Text(source.Label).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+			asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return source.Enabled }, func() {
+				m.toggleSkillSource(path)
+			}).Label("Turn the skill source "+path+" on or off"), func() bool { return source.Enabled })
+			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeSkillSource(path) }).Label("Remove the skill source " + path)
+		})
+	}
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.TextInput(m.capabilities.sourcePath).Placeholder(m.tDyn("Folder of a skill source")).Label("Skill source folder").Style(s.Grow(1), s.MinWidth(0))
+		m.textButtonDyn(m.tDyn("Add source"), never, func() { m.addSkillSource() }).Label("Add the skill source folder")
+	})
+}
+
+// skillRow draws one canonical skill: what it is, how large its body is and
+// what the person can do to it.
+func (m *Model) skillRow(skill daemonlink.SkillSummary) {
+	name := skill.Name
+	ui.Column().Label("Skill "+name).Style(s.Gap(2), s.Padding(4, 0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+			if skill.Layer != "" {
+				ui.Text(skill.Layer).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+			ui.Text(m.tf("%d tokens", skill.BodyTokens)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			if skill.LazyLoad {
+				ui.Text(m.t("Lazy load")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+			if skill.Disabled {
+				ui.Text(m.t("Disabled")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("statusReview")))
+			}
+			m.textButtonDyn(m.tDyn("Edit"), never, func() { m.editSkill(name) }).Label("Edit the " + name + " skill")
+			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeSkill(name) }).Label("Remove the " + name + " skill")
+		})
+		if description := strings.TrimSpace(skill.Description); description != "" {
+			ui.Text(description).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		}
+	})
+}
+
+// skillFormView draws the add or edit form of one canonical skill.
+func (m *Model) skillFormView() {
+	form := m.capabilities.skill
+	if !form.open {
+		return
+	}
+	ui.Column().Label("Skill form").Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+		ui.Text(func() string {
+			if form.editing {
+				return m.t("Edit the skill")
+			}
+			return m.t("New skill")
+		}).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
+		ui.TextInput(form.name).Placeholder(m.tDyn("Skill name")).Label("Skill name").Style(s.MinWidth(0))
+		ui.TextInput(form.description).Placeholder(m.tDyn("Description")).Label("Skill description").Style(s.MinWidth(0))
+		m.capabilityTextArea(form.content, "Skill body", "The markdown body of the skill")
+		ui.TextInput(form.triggers).Placeholder(m.tDyn("Triggers, comma separated")).Label("Skill triggers").Style(s.MinWidth(0))
+		ui.TextInput(form.stackTags).Placeholder(m.tDyn("Stack tags, comma separated")).Label("Skill stack tags").Style(s.MinWidth(0))
+		ui.TextInput(form.roles).Placeholder(m.tDyn("Roles, comma separated")).Label("Skill roles").Style(s.MinWidth(0))
+		ui.Checkbox(form.disabled, m.t("Disabled"))
+		ui.Text(form.problem).Hidden(func() bool { return form.problem == "" }).Style(
+			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+		)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			m.textButtonDyn(m.tDyn("Save"), never, func() { m.saveSkillForm() }).Label("Save the skill")
+			m.textButtonDyn(m.tDyn("Cancel"), never, func() { m.closeSkillForm() }).Label("Cancel editing the skill")
+		})
+	})
+}
+
+// skillSyncSection shows how the canonical skills reach the isolated accounts,
+// which mechanism each platform uses and what every account holds now, with the
+// control that projects the catalog again.
+func (m *Model) skillSyncSection() {
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		return
+	}
+	snapshot := m.capabilities.snapshot.Get()
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		m.textButtonDyn(m.tDyn("Sync"), never, func() { m.syncSkills(false) }).Label("Sync the canonical skills onto the accounts")
+		m.textButtonDyn(m.tDyn("Force sync"), never, func() { m.syncSkills(true) }).Label("Project every skill again, even where the digest matches")
+	})
+	if mode := skillSyncMechanismLabel(snapshot.PlacementMode); mode != "" {
+		m.settingsHint(m.tf("This platform projects skills with %s.", mode))
+	}
+	if snapshot.ProtectCanonicalReadOnly {
+		m.settingsHint("The canonical skill folder is never written by an agent.")
+	}
+	if len(snapshot.AccountSync) == 0 {
+		m.settingsHint("No account has been projected yet. Sync to project the catalog onto every isolated account.")
+		return
+	}
+	for _, account := range snapshot.AccountSync {
+		m.skillSyncAccountRow(account)
+	}
+}
+
+// skillSyncAccountRow draws the projection state of one isolated account.
+func (m *Model) skillSyncAccountRow(account daemonlink.SkillSyncAccountStatus) {
+	name := strings.TrimSpace(account.AccountName)
+	if name == "" {
+		name = account.AccountID
+	}
+	ui.Column().Label("Skill sync of "+name).Style(s.Gap(2), s.Padding(4, 0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text(name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+			ui.Text(m.t(skillSyncStatusLabel(account.Status))).Style(
+				m.metaText(), s.NoShrink(true), s.TextColor(m.tok(skillSyncStatusToken(account.Status))),
+			)
+			if mechanism := skillSyncMechanismLabel(account.Mechanism); mechanism != "" {
+				ui.Text(m.t(mechanism)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+			ui.Text(m.tf("%d skills", len(account.Items))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			if account.Agent != "" {
+				ui.Text(account.Agent).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+			}
+		})
+		if account.Error != "" {
+			ui.Text(account.Error).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+		for _, item := range account.Items {
+			if item.Status == daemonlink.SkillSyncStatusSynced && item.Error == "" {
+				continue
+			}
+			line := item.Skill + "  -  " + m.t(skillSyncStatusLabel(item.Status))
+			if item.Error != "" {
+				line += ": " + item.Error
+			}
+			ui.Text(line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok(skillSyncStatusToken(item.Status))))
+		}
+	})
+}
+
+// capabilityImportSection is the masked import wizard: the source paths, the
+// preview with every secret masked, the conflict strategy and the answer of the
+// apply.
+func (m *Model) capabilityImportSection() {
+	state := m.capabilities.imports
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		return
+	}
+	m.settingsHint("Point at the configuration file or skill folder of another tool. Every secret in the preview is masked.")
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.TextInput(state.path).Placeholder(m.tDyn("Path of a config file or skill folder")).Label("Import source path").Style(s.Grow(1), s.MinWidth(0))
+		m.textButtonDyn(m.tDyn("Add source"), never, func() { m.addImportSource() }).Label("Add the import source")
+	})
+	for _, path := range state.sources.Get() {
+		source := path
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+			ui.Text(source).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeImportSource(source) }).Label("Remove the import source " + source)
+		})
+	}
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		m.textButtonDyn(m.tDyn("Preview"), never, func() { m.previewCapabilityImport() }).Label("Preview the import")
+		m.textButtonDyn(m.tDyn("Apply"), never, func() { m.applyCapabilityImport() }).Label("Apply the import")
+	})
+	ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Import conflict strategy").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+		for _, strategy := range daemonlink.CapabilityImportStrategies() {
+			option := strategy
+			m.textButtonDyn(func() string { return m.t(strategyLabel(option)) }, func() bool {
+				return state.strategy.Get() == option
+			}, func() {
+				m.setImportStrategy(option)
+			}).Label("Resolve a conflict by " + option)
+		}
+	})
+	ui.Text(state.problem).Hidden(func() bool { return state.problem == "" }).Style(
+		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+	)
+	if !state.previewed {
+		return
+	}
+	preview := state.preview.Get()
+	m.settingsHint(capabilityPreviewSummary(m, preview))
+	for _, candidate := range preview.MCP.Servers {
+		m.importMCPCandidateRow(candidate)
+	}
+	for _, candidate := range preview.Skills.Skills {
+		m.importSkillCandidateRow(candidate)
+	}
+	for _, conflict := range preview.MCP.Conflicts {
+		m.importConflictRow(conflict)
+	}
+	for _, conflict := range preview.Skills.Conflicts {
+		m.importConflictRow(conflict)
+	}
+	if state.applied {
+		m.importResultView()
+	}
+}
+
+// importMCPCandidateRow draws one scanned MCP server with the tick that selects
+// it. The preview it shows is masked: no credential value is ever in it.
+func (m *Model) importMCPCandidateRow(candidate daemonlink.CapabilityImportMCPServerCandidate) {
+	server := candidate.Preview
+	key := capabilityImportKey(daemonlink.CapabilityImportKindMCP, server.Name, server.Source.Path)
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0), s.Wrap(true)).Children(func() {
+		m.importTickButton(key, server.Name)
+		ui.Text(server.Name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.t(importStatusLabel(server.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		if server.URL != "" {
+			ui.Text(server.URL).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		} else {
+			ui.Text(server.Command).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		}
+		if len(server.SecretEnvKeys) > 0 || len(server.SecretHeaderKeys) > 0 {
+			ui.Text(m.tf("%d masked secret(s)", len(server.SecretEnvKeys)+len(server.SecretHeaderKeys))).Style(
+				m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")),
+			)
+		}
+		ui.Text(server.Source.Path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+		if server.Problem != "" {
+			ui.Text(server.Problem).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+	})
+}
+
+// importSkillCandidateRow draws one scanned SKILL.md with the tick that selects
+// it.
+func (m *Model) importSkillCandidateRow(candidate daemonlink.CapabilityImportSkillCandidate) {
+	key := capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path)
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0), s.Wrap(true)).Children(func() {
+		m.importTickButton(key, candidate.Name)
+		ui.Text(candidate.Name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.t(importStatusLabel(candidate.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		ui.Text(candidate.Path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+		if candidate.Problem != "" {
+			ui.Text(candidate.Problem).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+		}
+	})
+}
+
+// importTickButton is the tick of one import candidate.
+func (m *Model) importTickButton(key, name string) {
+	ticked := func() bool { return m.capabilities.imports.selections[key] }
+	m.textButtonDyn(func() string {
+		if ticked() {
+			return m.t("Selected")
+		}
+		return m.t("Select")
+	}, ticked, func() { m.toggleImportCandidate(key) }).Label("Import " + name)
+}
+
+// importConflictRow words one conflict the preview found, so the person knows
+// what an apply would have to settle.
+func (m *Model) importConflictRow(conflict daemonlink.CapabilityImportConflict) {
+	line := conflict.Subject + "  -  " + conflict.Kind + ": " + conflict.Detail
+	ui.Text(line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("statusReview")))
+}
+
+// importResultView words what the last apply stored, skipped, overwrote and
+// refused.
+func (m *Model) importResultView() {
+	result := m.capabilities.imports.result.Get()
+	ui.Column().Label("Import result").Style(s.Gap(2)).Children(func() {
+		ui.Text(m.tf("Imported %d, overwritten %d, skipped %d, failed %d.", len(result.Imported), len(result.Overwritten), len(result.Skipped), len(result.Failed))).Style(
+			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
+		)
+		for _, failure := range result.Failed {
+			ui.Text(failure.Selection.Kind+" "+failure.Selection.Name+": "+failure.Error).Style(
+				m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
+			)
+		}
+	})
+}
+
+// strategyLabel names one import conflict strategy in plain words.
+func strategyLabel(strategy string) string {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case daemonlink.CapabilityImportRename:
+		return "Rename"
+	case daemonlink.CapabilityImportOverwrite:
+		return "Overwrite"
+	default:
+		return "Skip"
+	}
+}
+
+// importStatusLabel names the state of one scanned import candidate.
+func importStatusLabel(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case daemonlink.CapabilityImportStatusReady:
+		return "Ready"
+	case daemonlink.CapabilityImportStatusInvalid:
+		return "Invalid"
+	case daemonlink.CapabilityImportStatusDisabled:
+		return "Disabled"
+	default:
+		return "Unknown"
+	}
+}
+
+// accountCapabilitiesView draws the per-account capability control of one
+// isolated account: the effective MCP servers and skills the account inherits
+// from the global, agent and account layers, with the switches that turn one of
+// them on or off and tighten an MCP server to read-only for this account alone.
+func (m *Model) accountCapabilitiesView(agent, accountID, accountName string) {
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		m.settingsHint(capabilityUnsupportedNotice)
+		return
+	}
+	if !m.capabilities.loaded {
+		m.settingsHint("The capabilities of the account show here once the background service runs.")
+		return
+	}
+	snapshot := m.capabilities.snapshot.Get()
+	servers, skills := effectiveCapabilitiesFor(snapshot, agent, accountID)
+	ui.Column().Label("Capabilities of "+accountName).Style(s.Gap(4), s.Padding(4, 0, 4, 4)).Children(func() {
+		m.settingsHint("Effective list after the global, agent and account overrides. Project overrides apply inside a project.")
+		if len(servers) == 0 && len(skills) == 0 {
+			m.settingsHint("The background service reports no MCP server and no skill yet.")
+		}
+		for _, entry := range servers {
+			server := entry.Server
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text(server.ID).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.t(mcpHealthLabel(server.Health))).Style(
+					m.metaText(), s.NoShrink(true), s.TextColor(m.tok(mcpHealthToken(server.Health))),
+				)
+				if entry.ReadOnly {
+					ui.Text(m.t("Read-only")).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
+				}
+				if entry.DecidedBy != "" {
+					ui.Text(m.tf("set by %s", m.t(entry.DecidedBy))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+				asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return entry.Enabled }, func() {
+					m.setAccountMCPEnabled(accountID, server.ID, !entry.Enabled)
+				}).Label("Turn the "+server.ID+" MCP server on or off for "+accountName), func() bool { return entry.Enabled })
+				m.textButtonDyn(m.tDyn("Read-only"), func() bool { return entry.ReadOnly }, func() {
+					m.setAccountMCPReadOnly(accountID, server.ID, !entry.ReadOnly)
+				}).Label("Tighten the " + server.ID + " MCP server to read-only for " + accountName)
+			})
+		}
+		for _, entry := range skills {
+			skill := entry.Skill
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				ui.Text(skill.Name).Style(m.monoText(), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
+				if entry.DecidedBy != "" {
+					ui.Text(m.tf("set by %s", m.t(entry.DecidedBy))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+				asSwitch(m.textButtonDyn(m.tDyn("Enabled"), func() bool { return entry.Enabled }, func() {
+					m.setAccountSkillEnabled(accountID, skill.Name, !entry.Enabled)
+				}).Label("Turn the "+skill.Name+" skill on or off for "+accountName), func() bool { return entry.Enabled })
+			})
+		}
+	})
+}

@@ -116,6 +116,35 @@ commands:
         inspect and toggle plugins
   theme get|set <theme-id> [--json]
         read or switch the active theme
+  mcp list [--json]
+        list the managed MCP servers with their health and the keys of their secrets
+  mcp add <id> [--command cmd] [--arg value] [--url url] [--env K=V] [--secret-env K=V]
+          [--header K=V] [--secret-header K=V] [--scope name] [--exposure auto|eager|deferred]
+          [--read-only] [--disabled] [--display-name name] [--json]
+        store one managed MCP server; a secret value goes to the secret store of the daemon
+        and is never shown again
+  mcp remove <id> [--json]
+        remove one managed MCP server and the secrets it holds
+  mcp test <id> [--json]
+        probe one managed MCP server and report its health, latency and tools
+  skill list [--query text] [--layer name] [--role name] [--all] [--json]
+        list the skills of the catalog
+  skill add <name> --file SKILL.md | --content text [--description text] [--trigger text]
+          [--role name] [--tag name] [--disabled] [--json]
+        write one canonical skill
+  skill remove <name> [--json]
+        remove one canonical skill and the projections it made
+  skill sync [--account id] [--force] [--json]
+        project the canonical skills onto the isolated accounts
+  capability bindings [--json]
+        read the four layers of scope overrides
+  capability bind --scope global|project:<id>|agent:<id>|account:<id>
+          [--enable-mcp id] [--disable-mcp id] [--readonly-mcp id]
+          [--enable-skill name] [--disable-skill name] [--exposure mode] [--json]
+        merge one scope override into the capability bindings
+  capability import --source path[:format] [--dry-run] [--on-conflict skip|rename|overwrite] [--json]
+        show the masked preview of a foreign MCP or skill location, and import it
+        unless --dry-run is given
   version
         print the hc and protocol versions
 
@@ -150,6 +179,12 @@ func (c *cli) run(args []string) int {
 		return c.cmdPlugin(args[1:])
 	case "theme":
 		return c.cmdTheme(args[1:])
+	case "mcp":
+		return c.cmdMCP(args[1:])
+	case "skill":
+		return c.cmdSkill(args[1:])
+	case "capability":
+		return c.cmdCapability(args[1:])
 	case "version", "--version", "-v":
 		return c.cmdVersion(args[1:])
 	case "help", "--help", "-h":
