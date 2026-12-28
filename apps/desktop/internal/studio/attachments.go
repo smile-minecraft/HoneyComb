@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -211,19 +212,91 @@ func composerBytesExcept(images []composerImage, skip int) int {
 	return total
 }
 
-// attachFiles attaches the images at paths, the way a drop and the file dialog
-// hand them over. What each file holds is read in the background: a folder, a
-// file that is not an image, or one far over every limit says so in one
-// sentence instead of being taken for half a picture.
+// attachableImageExtensions are the extensions the file dialog offers and the
+// composer attaches as pictures.
+var attachableImageExtensions = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+}
+
+// namesAnImage reports whether a path names a file the composer attaches as a
+// picture. The name is only what the person handed over: the file is still
+// read for what it holds, and one that turns out not to be an image says so
+// instead of being taken for half a picture.
+func namesAnImage(path string) bool {
+	return attachableImageExtensions[strings.ToLower(filepath.Ext(path))]
+}
+
+// isAFile reports whether a path names something that is there and is not a
+// folder.
+func isAFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// composerPathOf names a file the way the composer writes it down: relative to
+// the folder of the project when the file is inside it, and as it is when the
+// file lies somewhere else.
+func composerPathOf(root, path string) string {
+	clean := filepath.Clean(path)
+	if root == "" {
+		return clean
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), clean)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return clean
+	}
+	return rel
+}
+
+// attachFiles takes the files a drop and the file dialog hand over, the way a
+// person points a conversation at what is on their desktop: an image goes in as
+// a picture, and a file that is not one puts its path into the draft. What an
+// image holds is read in the background: a folder, a file that is an image in
+// name only, or one far over every limit says so in one sentence instead of
+// being taken for half a picture.
 func (m *Model) attachFiles(paths []string) {
 	sources := make([]imageSource, 0, len(paths))
+	pointed := make([]string, 0, len(paths))
 	for _, path := range paths {
+		if path != "" && !namesAnImage(path) && isAFile(path) {
+			pointed = append(pointed, composerPathOf(m.ws.root, path))
+			continue
+		}
 		sources = append(sources, imageSource{Name: filepath.Base(path), Path: path})
 	}
-	if problem := m.attachImages(sources); problem != "" {
-		m.composerNotice.Set(problem)
+	if len(pointed) > 0 {
+		m.pointComposerAt(pointed)
+	}
+	if len(sources) > 0 {
+		if problem := m.attachImages(sources); problem != "" {
+			m.composerNotice.Set(problem)
+			m.refresh()
+		}
+		return
+	}
+	// Nothing came in as a picture, so the sentence of an image that stayed out
+	// before no longer speaks for what was just handed over.
+	if m.composerNotice.Peek() != "" {
+		m.composerNotice.Set("")
 		m.refresh()
 	}
+}
+
+// pointComposerAt writes paths into the draft of the composer, keeping what was
+// typed there and keeping the paths apart with a space.
+func (m *Model) pointComposerAt(paths []string) {
+	addition := strings.Join(paths, " ")
+	trimmed := strings.TrimRight(m.composerDraft.Peek(), " \t")
+	switch {
+	case trimmed == "":
+		m.setComposerDraft(addition)
+	case strings.HasSuffix(trimmed, "\n"):
+		m.setComposerDraft(trimmed + addition)
+	default:
+		m.setComposerDraft(trimmed + " " + addition)
+	}
+	m.composerNotice.Set("")
+	m.refresh()
 }
 
 // attachPastedImage takes the image the clipboard holds, when it holds one,
