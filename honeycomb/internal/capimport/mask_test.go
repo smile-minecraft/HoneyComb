@@ -1,0 +1,208 @@
+package capimport
+
+import (
+	"encoding/json"
+	"sort"
+	"strings"
+	"testing"
+)
+
+func TestMaskEnvMasksCredentialKeysAndTokenValues(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{
+		"GITHUB_TOKEN":      "plain-value",
+		"API_KEY":           "another-value",
+		"MY_SECRET":         "third-value",
+		"PASSWORD":          "hunter2",
+		"AWS_SESSION_TOKEN": "session-value",
+		"LEAKY":             "sk-abcdefghijklmnop",
+		"GH":                "ghp_abcdefghijklmnop",
+		"SLACK":             "xoxb-123456789012-abcdef",
+		"NODE_ENV":          "production",
+		"PORT":              "8080",
+		"SHORT_SK":          "sk-short",
+	}
+
+	masked := MaskEnv(env)
+
+	if len(masked.Preview) != len(env) {
+		t.Fatalf("preview has %d keys, want %d", len(masked.Preview), len(env))
+	}
+	wantSecret := []string{"API_KEY", "AWS_SESSION_TOKEN", "GH", "GITHUB_TOKEN", "LEAKY", "MY_SECRET", "PASSWORD", "SLACK"}
+	if got := strings.Join(masked.SecretKeys, ","); got != strings.Join(wantSecret, ",") {
+		t.Errorf("SecretKeys = %v, want %v", masked.SecretKeys, wantSecret)
+	}
+	for _, key := range wantSecret {
+		if masked.Preview[key] != MaskedValue {
+			t.Errorf("preview[%s] = %q, want %q", key, masked.Preview[key], MaskedValue)
+		}
+		if masked.Secrets[key] != env[key] {
+			t.Errorf("secrets[%s] = %q, want the raw value", key, masked.Secrets[key])
+		}
+	}
+	for _, key := range []string{"NODE_ENV", "PORT", "SHORT_SK"} {
+		if masked.Preview[key] != env[key] {
+			t.Errorf("preview[%s] = %q, want the plain value %q", key, masked.Preview[key], env[key])
+		}
+		if _, leaked := masked.Secrets[key]; leaked {
+			t.Errorf("secrets[%s] must not be captured", key)
+		}
+	}
+	if len(masked.Secrets) != len(wantSecret) {
+		t.Errorf("secrets has %d keys, want %d", len(masked.Secrets), len(wantSecret))
+	}
+}
+
+func TestMaskHeadersMasksCredentialHeaders(t *testing.T) {
+	t.Parallel()
+	headers := map[string]string{
+		"Authorization": "Bearer super-secret",
+		"X-Api-Key":     "header-key",
+		"Cookie":        "session=abc",
+		"X-Request-Id":  "req-42",
+	}
+
+	masked := MaskHeaders(headers)
+
+	for _, key := range []string{"Authorization", "X-Api-Key", "Cookie"} {
+		if masked.Preview[key] != MaskedValue {
+			t.Errorf("preview[%s] = %q, want %q", key, masked.Preview[key], MaskedValue)
+		}
+	}
+	if masked.Preview["X-Request-Id"] != "req-42" {
+		t.Errorf("preview[X-Request-Id] = %q, want req-42", masked.Preview["X-Request-Id"])
+	}
+	wantSecret := []string{"Authorization", "Cookie", "X-Api-Key"}
+	if got := strings.Join(masked.SecretKeys, ","); got != strings.Join(wantSecret, ",") {
+		t.Errorf("SecretKeys = %v, want %v", masked.SecretKeys, wantSecret)
+	}
+	if masked.Secrets["Authorization"] != "Bearer super-secret" {
+		t.Errorf("secrets[Authorization] = %q", masked.Secrets["Authorization"])
+	}
+}
+
+func TestMaskKeepsEmptyCredentialSlotVisible(t *testing.T) {
+	t.Parallel()
+	masked := MaskEnv(map[string]string{"API_KEY": "", "GITHUB_TOKEN": "   "})
+	if len(masked.SecretKeys) != 0 {
+		t.Errorf("SecretKeys = %v, want none for empty values", masked.SecretKeys)
+	}
+	if masked.Preview["API_KEY"] != "" {
+		t.Errorf("preview[API_KEY] = %q, want empty", masked.Preview["API_KEY"])
+	}
+	if len(masked.Secrets) != 0 {
+		t.Errorf("secrets = %v, want none", masked.Secrets)
+	}
+}
+
+func TestMaskEmptyInput(t *testing.T) {
+	t.Parallel()
+	for name, masked := range map[string]MaskedMap{
+		"nil env":     MaskEnv(nil),
+		"empty env":   MaskEnv(map[string]string{}),
+		"nil headers": MaskHeaders(nil),
+	} {
+		if masked.Preview != nil || masked.Secrets != nil || masked.SecretKeys != nil {
+			t.Errorf("%s: got %+v, want the zero value", name, masked)
+		}
+	}
+}
+
+func TestMaskSecretKeysAreSorted(t *testing.T) {
+	t.Parallel()
+	masked := MaskEnv(map[string]string{
+		"token_b":  "one",
+		"API_KEY":  "two",
+		"secret_a": "three",
+	})
+	if !sort.StringsAreSorted(masked.SecretKeys) {
+		t.Errorf("SecretKeys = %v, want sorted", masked.SecretKeys)
+	}
+}
+
+func TestSecretKeyPattern(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		"apiKey":        true,
+		"API-KEY":       true,
+		"api_key":       true,
+		"Authorization": true,
+		"AUTH_URL":      true,
+		"bearer":        true,
+		"Cookie":        true,
+		"credentials":   true,
+		"PASSWORD":      true,
+		"private_key":   true,
+		"privateKey":    true,
+		"CLIENT_SECRET": true,
+		"session_id":    true,
+		"accessToken":   true,
+		"NODE_ENV":      false,
+		"PORT":          false,
+		"PATH":          false,
+		"LOG_LEVEL":     false,
+	}
+	for key, want := range cases {
+		if got := IsSecretKey(key); got != want {
+			t.Errorf("IsSecretKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+func TestSecretValuePattern(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		"sk-123456789012":           true,
+		"sk-proj-abcdefghijkl":      true,
+		"ghp_123456789012":          true,
+		"gho_abcdefghijklmnop":      true,
+		"xoxb-123456789012":         true,
+		"xoxp-abcdefghijkl":         true,
+		"sk-12345678901":            false,
+		"ghp_12345678901":           false,
+		"xoxb-12345678901":          false,
+		"plain-value":               false,
+		"http://127.0.0.1:8123/mcp": false,
+		"Bearer local-token":        false,
+	}
+	for value, want := range cases {
+		if got := IsSecretValue(value); got != want {
+			t.Errorf("IsSecretValue(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestCandidateSecretsNeverSerialize(t *testing.T) {
+	t.Parallel()
+	const rawEnv = "ghp_abcdefghijklmnopqrst"
+	const rawHeader = "Bearer header-secret-value"
+	candidate := finishMCP(
+		MCPServerPreview{Name: "github", Command: "npx", Source: SourceRef{Format: FormatClaudeJSON, Path: "/tmp/claude.json"}},
+		map[string]string{"GITHUB_TOKEN": rawEnv},
+		map[string]string{"Authorization": rawHeader},
+		false,
+	)
+	if candidate.Secrets.Empty() {
+		t.Fatal("Secrets is empty, want the captured values")
+	}
+
+	for name, value := range map[string]any{
+		"candidate": candidate,
+		"secrets":   candidate.Secrets,
+		"report": Report{
+			MCP: MCPScanResult{Servers: []ImportedMCPServer{candidate}},
+		},
+	} {
+		blob, err := json.Marshal(value)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", name, err)
+		}
+		text := string(blob)
+		if strings.Contains(text, rawEnv) || strings.Contains(text, rawHeader) {
+			t.Errorf("%s JSON leaked a raw secret: %s", name, text)
+		}
+		if strings.Contains(text, "ghp_") || strings.Contains(text, "header-secret") {
+			t.Errorf("%s JSON leaked secret material: %s", name, text)
+		}
+	}
+}
