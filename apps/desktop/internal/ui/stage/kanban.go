@@ -100,13 +100,13 @@ func KanbanColumnStyle(status protocol.WorkStatus) ColumnStyle {
 	}
 	switch status {
 	case protocol.WorkStatusInProgress:
-		style.Accent = TokenBotAccent
+		style.Accent = TokenHoney
 	case protocol.WorkStatusReview:
 		style.Accent = TokenReview
 	case protocol.WorkStatusBlocked:
 		style.Accent = TokenDanger
 	case protocol.WorkStatusDone:
-		style.Accent = TokenHoney
+		style.Accent = TokenSuccess
 	}
 	return style
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
@@ -444,5 +445,66 @@ func TestTabletHiveWearsTheDesktopStage(t *testing.T) {
 	h.click("Close bee card")
 	if _, ok := h.tt.Find("Bee card"); ok {
 		t.Fatal("closing the popover left it on screen")
+	}
+}
+
+// statusColourDistance is the squared RGB distance between two colours.
+func statusColourDistance(a, b s.Color) int {
+	dr := int(a.R) - int(b.R)
+	dg := int(a.G) - int(b.G)
+	db := int(a.B) - int(b.B)
+	return dr*dr + dg*dg + db*db
+}
+
+// TestTaskStatusColoursAgreeAcrossListRoomAndCard checks that one task wears
+// one semantic colour everywhere it appears: the dot of the tablet task list,
+// the rim of its hive room and the status dot of its card. Honey means work in
+// flight, blue means review, red means blocked, emerald means done and a
+// neutral border means open.
+func TestTaskStatusColoursAgreeAcrossListRoomAndCard(t *testing.T) {
+	h := newHarness(t)
+	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
+	pal := h.model.pal.Get()
+	layout := h.ctl.Hive().Layout()
+	tiles := make(map[string]app.HexTileView, len(layout.Tiles))
+	for _, tile := range layout.Tiles {
+		tiles[tile.WorkID] = tile
+	}
+	want := map[string]app.Token{
+		"task-root":    app.TokenBorderDefault,
+		"task-api":     app.TokenAccentHoney,
+		"task-ui":      app.TokenStatusReview,
+		"task-docs":    app.TokenSignalRed,
+		"task-release": app.TokenStatusSuccess,
+	}
+	surface := pal.Color(app.TokenBgSurface)
+	for workID, token := range want {
+		tile := tiles[workID]
+		if tile.Border != token {
+			t.Errorf("%s list dot = %q, want %q", workID, tile.Border, token)
+		}
+		// The room tint is the state colour itself; an open room reads neutral.
+		wantTint := pal.Color(token)
+		if tile.State == protocol.HexTileOpen {
+			wantTint = pal.Color(app.TokenTextMuted)
+		}
+		if got := roomStateTint(pal, tile); got != wantTint {
+			t.Errorf("%s room tint = %v, want %v", workID, got, wantTint)
+		}
+		// A bee working the task carries the colour of the task it works on.
+		bee := app.BeeCard{}
+		if tile.Bee != nil {
+			bee = *tile.Bee
+			if bee.StatusToken != tile.Border {
+				t.Errorf("%s bee status dot = %q, want the task colour %q", workID, bee.StatusToken, tile.Border)
+			}
+		}
+		// The room rim leans towards its own state colour rather than the bare
+		// surface, so the room reads as the same colour as the list dot.
+		decor := roomDecorFor(pal, tile, bee, 1, hiveLensStatus)
+		own := statusColourDistance(decor.rim, wantTint)
+		if own >= statusColourDistance(surface, wantTint) {
+			t.Errorf("%s room rim %v does not lean towards its state colour %v", workID, decor.rim, wantTint)
+		}
 	}
 }

@@ -105,10 +105,10 @@ func TestHiveLayoutCarriesTileAndBeeRenderState(t *testing.T) {
 	layout := state.Layout()
 	wantBorder := map[string]Token{
 		"task-root":    TokenBorderDefault,
-		"task-api":     TokenAccentBot,
+		"task-api":     TokenAccentHoney,
 		"task-ui":      TokenStatusReview,
 		"task-docs":    TokenSignalRed,
-		"task-release": TokenAccentHoney,
+		"task-release": TokenStatusSuccess,
 	}
 	for _, tile := range layout.Tiles {
 		if tile.Fill != TokenBgElevated {
@@ -152,8 +152,8 @@ func TestHiveLayoutCarriesTileAndBeeRenderState(t *testing.T) {
 	if ui.Accent != TokenAccentBot {
 		t.Errorf("reviewer blue accent = %q, want %q", ui.Accent, TokenAccentBot)
 	}
-	if ui.StatusToken != TokenStatusSuccess {
-		t.Errorf("reviewing status token = %q, want %q", ui.StatusToken, TokenStatusSuccess)
+	if ui.StatusToken != TokenStatusReview {
+		t.Errorf("reviewing status token = %q, want %q", ui.StatusToken, TokenStatusReview)
 	}
 }
 

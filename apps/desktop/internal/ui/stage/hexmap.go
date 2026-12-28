@@ -228,25 +228,26 @@ type TileStyle struct {
 	Text        Token
 }
 
-// TileStyleFor maps a tile state onto the amber honey, bright purple
-// charcoal, blue, red, and faint open tokens of the stage design.
+// TileStyleFor maps a tile state onto the semantic status colours of the
+// stage design: emerald for sealed work, honey for work in flight, blue for
+// review, red for blocked, and a faint neutral tile for open work.
 func TileStyleFor(state protocol.HexTileState) TileStyle {
 	switch state {
 	case protocol.HexTileDone:
 		return TileStyle{
 			State:       state,
-			Fill:        TokenHoney,
+			Fill:        TokenSuccess,
 			FillOpacity: 0.34,
-			Stroke:      TokenHoney,
+			Stroke:      TokenSuccess,
 			StrokeWidth: 1.5,
 			Text:        TokenTextPrimary,
 		}
 	case protocol.HexTileInProgress:
 		return TileStyle{
 			State:       state,
-			Fill:        TokenBotAccent,
+			Fill:        TokenHoney,
 			FillOpacity: 0.28,
-			Stroke:      TokenBotAccent,
+			Stroke:      TokenHoney,
 			StrokeWidth: 1.5,
 			Text:        TokenTextPrimary,
 		}

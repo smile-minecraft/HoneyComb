@@ -263,7 +263,9 @@ func statusRoomDecor(pal *Palette, tile protocol.HexTile, bee protocol.WorkBeeIn
 	ratio, budget, available := beeBudgetRatio(bee)
 	lead := bee.IsLead || strings.EqualFold(bee.Role, protocol.RunRoleLead)
 	blocked, review := roomUrgent(tile, bee, ratio)
-	status := tokenColor(pal, stage.TileStyleFor(tile.State).Stroke, 1)
+	// The rim wears the semantic colour of the tile state, so a room and the
+	// board column of the same task never disagree; an open room reads neutral.
+	status := roomStateTint(pal, tile)
 	if lead && !blocked {
 		status = pal.Honey
 	}

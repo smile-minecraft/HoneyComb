@@ -180,17 +180,19 @@ func hexCorners(center Point, size float64) []Point {
 	return corners
 }
 
-// hexBorderToken returns the border token of a tile work state.
+// hexBorderToken returns the border token of a tile work state: honey for work
+// in flight, blue for review, red for blocked, emerald for sealed work and a
+// neutral border for open work.
 func hexBorderToken(state protocol.HexTileState) Token {
 	switch state {
 	case protocol.HexTileInProgress:
-		return TokenAccentBot
+		return TokenAccentHoney
 	case protocol.HexTileReview:
 		return TokenStatusReview
 	case protocol.HexTileBlocked:
 		return TokenSignalRed
 	case protocol.HexTileDone:
-		return TokenAccentHoney
+		return TokenStatusSuccess
 	default:
 		return TokenBorderDefault
 	}
@@ -236,17 +238,19 @@ func beeAccent(variant protocol.BeeVisualVariant) Token {
 	}
 }
 
-// beeStatusToken returns the status dot token of a WorkBee status.
+// beeStatusToken returns the status dot token of a WorkBee status, on the same
+// semantic scale as the task state it works on: honey while running, blue while
+// reviewing, red when blocked and neutral when paused.
 func beeStatusToken(status protocol.WorkBeeStatus) Token {
 	switch status {
 	case protocol.WorkBeeStatusRunning:
 		return TokenAccentHoney
 	case protocol.WorkBeeStatusReviewing:
-		return TokenStatusSuccess
+		return TokenStatusReview
 	case protocol.WorkBeeStatusBlocked:
 		return TokenSignalRed
 	case protocol.WorkBeeStatusPaused:
-		return TokenStatusReview
+		return TokenTextMuted
 	default:
 		return TokenTextMuted
 	}

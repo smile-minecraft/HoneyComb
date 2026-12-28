@@ -215,7 +215,7 @@ func inspectorStatusToken(status protocol.WorkStatus) string {
 	case protocol.WorkStatusBlocked:
 		return "signalRed"
 	case protocol.WorkStatusInProgress:
-		return "accentBot"
+		return string(stage.TokenHoney)
 	default:
 		return "textMuted"
 	}
