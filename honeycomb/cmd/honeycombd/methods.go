@@ -134,7 +134,10 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerGenUIMethods(); err != nil {
 		return err
 	}
-	return d.registerIntegrationMethods()
+	if err := d.registerIntegrationMethods(); err != nil {
+		return err
+	}
+	return d.registerCapabilityMethods()
 }
 
 // handleHealth answers system.health.
