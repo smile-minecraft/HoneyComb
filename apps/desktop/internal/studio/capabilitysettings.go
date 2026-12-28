@@ -22,7 +22,7 @@ func (m *Model) settingsCapabilitiesPage() {
 	ui.Text(m.capabilities.notice).Hidden(func() bool { return m.capabilities.notice.Get() == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
 	)
-	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(18))
+	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(cornerControl))
 	m.catalogHeading("MCP servers", "Add MCP server", "Add an MCP server", m.startMCPServerForm)
 	m.settingsCard("MCP servers", func() {
 		ui.Dynamic(func() { m.mcpServersSection() })

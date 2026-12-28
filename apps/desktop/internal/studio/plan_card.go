@@ -387,7 +387,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 12), s.Gap(8), s.Radius(cornerPill),
+		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
 		s.Align(s.Center), s.Cursor(s.CursorPointer), jellyRowMotion(),
 		s.Background(func() s.Color {
 			if isOpen {
@@ -403,7 +403,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 		}
 		m.refresh()
 	})
-	m.hoverFill(row, cornerPill)
+	m.hoverFill(row, cornerControl)
 	row.Children(func() {
 		m.planStatusMark(st.Status)
 		titleColor := "textPrimary"

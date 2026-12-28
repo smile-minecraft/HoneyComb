@@ -561,7 +561,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 		ui.Column().Label(label).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
 			ui.Column().Label("Outgoing bubble").Style(
 				s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(11, 16),
-				s.Radius(16, 16, 4, 16), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
+				s.Radius(12, 12, 4, 12), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
 			).Children(func() {
 				if len(message.Attachments) > 0 {
 					m.messageImagesView(message)

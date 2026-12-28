@@ -17,7 +17,7 @@ import (
 const (
 	kanbanPadding            = 16.0
 	kanbanColumnGap          = kanbanPadding
-	kanbanColumnCorner       = 18.0
+	kanbanColumnCorner       = 12.0
 	kanbanCollapsedWidth     = 48.0
 	kanbanColumnMinWidth     = 212.0
 	kanbanColumnMaxWidth     = 340.0
@@ -29,7 +29,7 @@ const (
 	kanbanLabelGap           = 8.0
 	kanbanCardGap            = 8.0
 	kanbanCardPadding        = 16.0
-	kanbanCardCorner         = 10.0
+	kanbanCardCorner         = 7.0
 	kanbanCardActionHeight   = 28.0
 	kanbanCardTitleLines     = 2
 	kanbanCardTitleHeight    = 20.0

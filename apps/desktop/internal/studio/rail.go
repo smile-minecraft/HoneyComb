@@ -51,7 +51,7 @@ const (
 	railMarkActive  = 28
 	railMarkHover   = 16
 	railMarkUnread  = 8
-	railJellyRadius = 12
+	railJellyRadius = 9
 )
 
 // railSlot draws one rail slot as a plump Jelly squircle tile with springy

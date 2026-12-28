@@ -22,10 +22,10 @@ const (
 	// far reads as a long pill.
 
 	// cornerControl rounds a button, a field and a small block of content.
-	cornerControl = 10
+	cornerControl = 7
 	// cornerPanel rounds what floats above the window, and the corner where
 	// the sheet meets the title bar and the rail.
-	cornerPanel = 16
+	cornerPanel = 11
 	// tabHeight is the hit area of one tab of a row of tabs.
 	tabHeight = 32
 	// iconButtonSize is the hit area of a header button.
@@ -129,15 +129,15 @@ func (m *Model) searchButton() {
 		shortcut = "Cmd K"
 	}
 	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
-		s.Grow(1), s.MinWidth(0), s.Height(34), s.Margin(0, 10), s.Padding(0, 12), s.Radius(cornerPill),
-		s.Background(m.tok("bgSurface")), s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		jellyButtonMotion(),
+		s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 10), s.Radius(cornerControl),
+		s.Background(m.tok("bgSurface")), s.Gap(9), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		jellyRowMotion(),
 	).OnClick(m.openPalette)
-	m.hoverFill(button, 17)
+	m.hoverFill(button, cornerControl)
 	button.Children(func() {
 		m.iconView("search", 16, "textMuted")
 		ui.Text(m.tDyn("Search")).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
-		ui.Text(shortcut).Style(m.codeText(10, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 7), s.Radius(cornerPill), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
+		ui.Text(shortcut).Style(m.codeText(10, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 6), s.Radius(5), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -285,7 +285,7 @@ func (m *Model) statusCardView() {
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
-			s.Radius(cornerPanel), s.Background(m.tok("bgSurface")),
+			s.Radius(cornerCard), s.Background(m.tok("bgSurface")),
 			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
 			m.jellyCardShadow(),
 		).Children(func() {
@@ -347,7 +347,7 @@ func (m *Model) usageBar() {
 		return m.t("Usage")
 	}).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(4),
-		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerCard),
+		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerControl),
 		jellyRowMotion(),
 	).OnClick(func() {
 		m.act(func() error {
@@ -355,7 +355,7 @@ func (m *Model) usageBar() {
 			return err
 		})
 	})
-	m.hoverFill(bar, cornerCard)
+	m.hoverFill(bar, cornerControl)
 	bar.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			m.iconView("git-branch", 14, "textMuted")
