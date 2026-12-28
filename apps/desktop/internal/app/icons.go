@@ -55,6 +55,20 @@ var iconAliases = map[string]string{
 	"icon.surface.sideChat":    "side-chat",
 	"icon.surface.plugin":      "link",
 	"icon.tab.editor":          "editor",
+	// Intuitive icon-first stage, lens and action keys.
+	"attach":        "attach",
+	"scorecard":     "scorecard",
+	"lens-status":   "lens-status",
+	"lens-risk":     "lens-risk",
+	"lens-cost":     "lens-cost",
+	"lens-critical": "lens-critical",
+	"copy":          "copy",
+	"retry":         "retry",
+	"stop":          "stop",
+	"trash":         "trash",
+	"sparkles":      "sparkles",
+	"shield-check":  "shield-check",
+	"sliders":       "sliders",
 }
 
 // iconAssetSet is the set of icon names the embedded asset package ships.
