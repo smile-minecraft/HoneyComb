@@ -253,7 +253,7 @@ func (st *conversationStreamState) hasCard(artifactID string) bool {
 // the scrolling transcript above the composer. It is laid out below the stage
 // header, over the canvas rectangle.
 func (m *Model) conversationStreamView() {
-	ui.Column().Label("Conversation").Style(
+	ui.Column().Label(m.t("Conversation")).Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0),
 		s.Top(stage.HeaderHeight), s.Bottom(0),
 	).Children(func() {
@@ -272,7 +272,7 @@ func (m *Model) conversationStreamView() {
 // anything: as entries arrive the column grows upward from the same anchor.
 func (m *Model) conversationScrollView() {
 	var viewport ui.Element
-	ui.Box().Ref(&viewport).Label("Conversation stream").Style(
+	ui.Box().Ref(&viewport).Label(m.t("Conversation stream")).Style(
 		s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Overflow(s.Clip),
 	).OnScroll(func(e ui.ScrollEvent) bool {
 		return m.scrollConversation(e)
@@ -344,11 +344,17 @@ func (m *Model) themeGeneration() uint64 {
 }
 
 // conversationStreamContent renders the transcript entries of the open session.
+//
+// The column is Selectable, so a drag across a message, the steps of a work
+// group or the text of a card selects it and Cmd+C copies it. A control inside
+// the column — the capsule that folds a group, a button on a card — keeps its
+// own press, so selecting never costs a click.
 func (m *Model) conversationStreamContent() {
 	ui.DynamicOn(m.conversationStreamListKey, func(conversationStreamListKey) {
 		entries := m.shell.Stage().Conversation().Entries()
 		var content ui.Element
-		ui.Column().Ref(&content).Label("Conversation stream content").Style(
+		ui.Column().Ref(&content).Label(m.t("Conversation stream content")).
+			Role(ui.RoleLog).Focusable().Selectable().Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(0),
 			// Offset, not Px: Px clamps to zero, and the stream scrolls by a
 			// negative bottom inset that moves the column down past the
@@ -516,7 +522,7 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 // conversationMessageView renders one message: the avatar in the gutter, and
 // beside it the author line above the body as Markdown in the active theme.
 func (m *Model) conversationMessageView(message stage.BotMessage) {
-	ui.Row().Label("Message "+message.ID).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
+	ui.Row().Label(m.t("Message")+" "+message.ID).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
 		var sessionAgent string
 		badge := message.Badge
 		if message.FromUser {
@@ -530,7 +536,14 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 		m.agentAvatarView(sessionAgent, message.Author, badge, message.Avatar)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(message.Author).Style(
+				// The word naming the reader is the window's own, so it is
+				// written in the language the window is in; an agent's name is
+				// its own in every language.
+				author := message.Author
+				if message.FromUser {
+					author = m.t(author)
+				}
+				ui.Text(author).Style(
 					m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))),
 				)
 				ui.Text(stage.FormatClock(message.Timestamp)).Style(
@@ -551,8 +564,12 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	groupID := group.ID
 	statusToken := conversationGroupToken(group.Status)
-	ui.Column().Label("Work group "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
-		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(stage.CapsuleLabel(group)).Style(
+	// named is what the capsule says before translation, so the group's title is
+	// compared with the words the capsule shows in any language.
+	named := stage.CapsuleLabel(group)
+	label := m.t(named)
+	ui.Column().Label(m.t("Work group")+" "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
+		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(label).Style(
 			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(28), s.Gap(conversationStepGap), s.Align(s.Center),
 			s.Cursor(s.CursorPointer),
 		).OnClick(func() {
@@ -567,10 +584,10 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 				chevron = "chevron-down"
 			}
 			m.iconView(chevron, conversationStepIcon, "textMuted")
-			ui.Text(stage.CapsuleLabel(group)).Style(
+			ui.Text(label).Style(
 				m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(statusToken))),
 			)
-			if group.Title != "" && group.Title != stage.CapsuleLabel(group) {
+			if group.Title != "" && group.Title != named {
 				ui.Text(group.Title).Style(m.metaText(), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 			}
 		})
@@ -580,7 +597,9 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 		for _, step := range group.Steps {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(conversationStepGap), s.Align(s.Center)).Children(func() {
 				ui.Row().Style(s.Width(conversationStepIcon), s.NoShrink(true), s.Justify(s.Center)).Children(func() {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(m.tok(conversationStepToken(step.Status))))
+					// The marker names the work the step did, in the tone of how
+					// it went, where a dot said only that something happened.
+					m.iconView(conversationStepIconName(step), conversationStepIcon, conversationStepToken(step.Status))
 				})
 				ui.Text(step.Label).Style(
 					m.uiText(12, s.SingleLine(true), s.TextColor(m.tok("textSecondary"))),
@@ -620,7 +639,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 	role := strings.TrimSpace(string(result.Role))
 	model := strings.TrimSpace(result.Model)
 	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
-	ui.Column().Label("Subagent result "+result.Title).Style(
+	ui.Column().Label(m.t("Subagent result")+" "+result.Title).Style(
 		s.Margin(4, 0, 0, conversationStepIcon+conversationStepGap), s.Padding(12), s.Radius(cornerControl), s.Background(m.tok("bgSurface")), s.Gap(4),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
@@ -673,7 +692,7 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 
 // conversationArtifactCard is the card itself.
 func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title string, artifact protocol.UIArtifact, held bool) {
-	ui.Column().Label("GenUI card "+entry.ArtifactID).Style(
+	ui.Column().Label(m.t("GenUI card")+" "+entry.ArtifactID).Style(
 		s.Grow(1), s.MinWidth(0), s.Padding(16), s.Gap(12), s.Radius(cornerPanel), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		s.Background(m.tok("bgSurface")),
 	).Children(func() {
@@ -684,7 +703,7 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 			)
 		})
 		if !held {
-			ui.Text("Card unavailable.").Style(
+			ui.Text(m.t("Card unavailable.")).Style(
 				m.uiText(12, s.SingleLine(false), s.TextColor(m.tok("textMuted"))),
 			)
 			return
@@ -741,7 +760,7 @@ func (m *Model) conversationComposerView() {
 		// nor sent half done: the message waits for it, and the composer says
 		// why nothing went out.
 		if m.composerPreparing() {
-			m.composerNotice.Set("The images are still being prepared.")
+			m.composerNotice.Set(m.t("The images are still being prepared."))
 			m.refresh()
 			return
 		}
@@ -780,7 +799,7 @@ func (m *Model) conversationComposerView() {
 		})
 		m.composerFocus.Set(true)
 	}
-	ui.Row().Label("Conversation composer").Style(
+	ui.Row().Label(m.t("Conversation composer")).Style(
 		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, conversationComposerInset, conversationComposerInset, conversationComposerInset),
 	).OnFileDrop(m.attachFiles).OnFileDragOver(func(over bool) {
 		m.composerDrop.Set(over)
@@ -821,7 +840,7 @@ func (m *Model) conversationComposerView() {
 			// A paste of an image attaches it; a paste of text is a paste of
 			// text, exactly as it was before images could be attached.
 			area.OnPaste(m.attachPastedImage)
-			area.Label("Message composer").FocusBind(m.composerFocus, true).Style(
+			area.Label(m.t("Message composer")).FocusBind(m.composerFocus, true).Style(
 				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
 			)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.End)).Children(func() {
@@ -836,8 +855,8 @@ func (m *Model) conversationComposerView() {
 						m.newConversationWorktreeToggle()
 					})
 				})
-				m.iconButton("files", "Attach images", never, m.pickAttachments)
-				send := m.iconButton("send", "Send message", func() bool {
+				m.iconButton("files", m.t("Attach images"), never, m.pickAttachments)
+				send := m.iconButton("send", m.t("Send message"), func() bool {
 					m.composerImagesRev.Get()
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
 				}, submit)
@@ -864,7 +883,7 @@ func (m *Model) composerPlaceholder() string {
 		return m.t("Send a message")
 	}
 	_, title := m.stageTitle()
-	return "Message " + sessionTitle(title)
+	return m.t("Message") + " " + sessionTitle(title)
 }
 
 // genuiCard returns the rendered view of one inline artifact, rebuilding it
@@ -1218,6 +1237,84 @@ func conversationStepToken(status protocol.TurnWorkGroupStatus) string {
 	default:
 		return "statusSuccess"
 	}
+}
+
+// conversationStepIconDefault names the icon of a step that says nothing about
+// the work it did: the agent that ran it.
+const conversationStepIconDefault = "bot"
+
+// conversationStepKindIcons names the icon of each kind a step reports doing.
+var conversationStepKindIcons = map[string]string{
+	"read": "files", "list": "files", "view": "files", "open": "files", "load": "files",
+	"edit": "editor", "write": "editor", "apply": "editor",
+	"run": "terminal", "command": "terminal", "shell": "terminal", "exec": "terminal",
+	"build": "terminal", "test": "terminal",
+	"search": "search", "grep": "search", "find": "search", "query": "search",
+	"browse": "browser", "browser": "browser", "fetch": "browser", "web": "browser",
+	"diff": "diff", "compare": "diff", "review": "diff",
+	"git": "branch", "branch": "branch", "commit": "branch", "worktree": "branch", "pr": "branch",
+	"tool": "plug", "mcp": "plug", "plugin": "plug", "integration": "plug", "connect": "plug",
+	"check": "check", "verify": "check", "validate": "check",
+	"inspect": "inspect", "plan": "inspect", "think": "inspect", "reason": "inspect",
+	"agent": "bot", "subagent": "bot", "delegate": "bot", "ask": "bot", "model": "bot",
+}
+
+// conversationStepIconWords reads the icon of the work a step describes from
+// the words of its label and detail, in the order the words win: a step that
+// names a diff is a diff before it is an edit, and one that names a command is
+// a command before it is the file it mentions.
+var conversationStepIconWords = []struct {
+	icon  string
+	words []string
+}{
+	{"diff", []string{"diff", "patch", "compare", "review"}},
+	{"browser", []string{"browser", "page", "web", "url", "screenshot", "navigat", "http"}},
+	{"files", []string{"read", "file", "open", "list", "load", "folder"}},
+	{"search", []string{"search", "grep", "find", "query", "lookup", "locate"}},
+	{"branch", []string{"branch", "git", "commit", "worktree", "merge", "rebase", "checkout", "push", "pull"}},
+	{"plug", []string{"plugin", "mcp", "integration", "install", "connect", "api"}},
+	{"terminal", []string{"run", "command", "shell", "script", "terminal", "build", "test", "compile", "exec"}},
+	{"editor", []string{"edit", "write", "appl", "refactor", "rename", "add", "draft", "creat"}},
+	{"inspect", []string{"inspect", "plan", "think", "reason", "decide", "analyz", "analys", "consider"}},
+	{"bot", []string{"agent", "subagent", "delegate", "model", "ask", "spawn"}},
+	{"check", []string{"check", "verif", "confirm", "validat"}},
+}
+
+// conversationStepIconName picks the icon of one work step: the icon of what it
+// failed to do or stopped doing, else of the kind of work it reports, else of
+// the work its label and detail describe, and the agent's own icon for a step
+// that says nothing about either.
+func conversationStepIconName(step protocol.TurnWorkStep) string {
+	switch step.Status {
+	case protocol.TurnStatusFailed:
+		return "warning"
+	case protocol.TurnStatusCancelled:
+		return "pause"
+	}
+	if icon, ok := conversationStepKindIcons[strings.ToLower(strings.TrimSpace(step.Kind))]; ok {
+		return icon
+	}
+	said := step.Label + " " + step.Detail
+	for _, guess := range conversationStepIconWords {
+		if conversationStepSaid(said, guess.words) {
+			return guess.icon
+		}
+	}
+	return conversationStepIconDefault
+}
+
+// conversationStepSaid reports whether any word of what a step said starts with
+// one of the words of a guess, so that a step that ran is a run and one that
+// edited is an edit.
+func conversationStepSaid(said string, words []string) bool {
+	for _, word := range strings.FieldsFunc(strings.ToLower(said), func(r rune) bool { return r < 'a' || r > 'z' }) {
+		for _, want := range words {
+			if strings.HasPrefix(word, want) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // conversationVerdictToken names the tone of a subagent verdict.
