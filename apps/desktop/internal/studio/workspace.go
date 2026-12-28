@@ -445,6 +445,32 @@ func (m *Model) openFileInEditor(path string) {
 	}
 }
 
+// openProjectFileInDeck opens one file of the project in the deck editor: a
+// collapsed deck unfolds, the editor tab comes forward in the code view, and the
+// file is read into it. It is what a click on a file a document mentions does.
+func (m *Model) openProjectFileInDeck(relPath string) {
+	relPath = strings.TrimSpace(relPath)
+	if relPath == "" || m.ws == nil || m.ws.gone {
+		return
+	}
+	m.act(func() error {
+		d := m.shell.Deck()
+		if d.Collapsed() {
+			d.SetCollapsed(false)
+		}
+		if _, open := d.Tab(deck.TabEditor); open {
+			if err := d.Activate(deck.TabEditor); err != nil {
+				return err
+			}
+		} else if _, err := d.OpenSurface(deck.SurfaceIDDiff); err != nil {
+			return err
+		}
+		m.openFileInEditor(relPath)
+		d.Editor().SetContent(relPath, m.ws.files.text(relPath))
+		return d.Editor().SetMode(deck.EditorModeCode)
+	})
+}
+
 // previewDocFiles lists up to six Markdown or HTML files in the active project
 // (or demo files) for one-click document preview in the Browser surface.
 func (m *Model) previewDocFiles() []string {
