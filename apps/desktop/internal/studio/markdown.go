@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -258,6 +259,96 @@ func splitTableRow(trimmed string) []string {
 	return out
 }
 
+// markdownCopyShown is how long the Copy button of a code block says that it
+// copied before it offers to copy again.
+const markdownCopyShown = 2 * time.Second
+
+// markdownCodeHeaderHeight is the height of the bar a fenced code block wears
+// above its lines: the language it is written in and its Copy button.
+const markdownCodeHeaderHeight = 26
+
+// markdownCopiedBlock names the code block whose Copy button is saying that it
+// copied. The window holds no field for every block it paints, so the
+// confirmation lives here, keyed by the block's own language and text.
+var markdownCopiedBlock = ui.NewSignal("")
+
+// markdownCodeKey names one fenced code block, for the button that copies it.
+func markdownCodeKey(b mdBlock) string { return b.lang + "\n" + b.text }
+
+// markdownCodeHeader draws the title bar of a fenced code block: the language
+// the fence names, when it names one, and the button that copies the code.
+func (m *Model) markdownCodeHeader(b mdBlock) {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(markdownCodeHeaderHeight), s.NoShrink(true),
+		s.Padding(0, 10), s.Gap(8), s.Align(s.Center),
+		s.Background(m.tok("bgSurface")),
+		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		lang := strings.TrimSpace(b.lang)
+		if lang == "" {
+			ui.Box().Style(s.Grow(1))
+		} else {
+			ui.Text(lang).Style(
+				m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0),
+				s.TextColor(m.tok("textSecondary")),
+			)
+		}
+		m.markdownCopyButton(b)
+	})
+}
+
+// markdownCopyButton is the button that puts the code of one block on the
+// clipboard. It takes the focus and carries a name of its own, so the keyboard
+// and a screen reader reach it, and it says that it copied for a moment after
+// the code lands.
+func (m *Model) markdownCopyButton(b mdBlock) {
+	key := markdownCodeKey(b)
+	ui.Dynamic(func() {
+		label := m.t("Copy")
+		if markdownCopiedBlock.Get() == key {
+			label = m.t("Copied")
+		}
+		button := asButton(ui.Row()).Label(label).Style(
+			s.Height(18), s.Padding(0, 8), s.Radius(4), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		).OnClick(func() { m.copyMarkdownCode(b) })
+		m.hoverFill(button, 4)
+		button.Children(func() {
+			ui.Text(label).Style(
+				m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true)),
+				s.TextColor(m.tok("textSecondary")),
+			)
+		})
+	})
+}
+
+// copyMarkdownCode puts the text of a fenced code block on the clipboard. The
+// button that was pressed confirms the copy for a moment; a window without a
+// clipboard, and a clipboard that refuses the text, say in the status line what
+// went wrong.
+func (m *Model) copyMarkdownCode(b mdBlock) {
+	if m.ctx == nil {
+		m.status.Set(m.t("Could not copy the code: this window has no clipboard."))
+		return
+	}
+	key := markdownCodeKey(b)
+	m.status.Set("")
+	m.ctx.WriteClipboardThen(b.text, func(err error) {
+		if err != nil {
+			m.status.Set(m.tf("Could not copy the code: %s", err.Error()))
+			return
+		}
+		copied := markdownCopiedBlock
+		copied.Set(key)
+		m.ctx.After(markdownCopyShown, func() {
+			if copied.Peek() == key {
+				copied.Set("")
+			}
+		})
+	})
+}
+
 func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, focusBack bool) {
 	switch b.kind {
 	case mdHeading:
@@ -298,11 +389,14 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 		buf := codeBuffer(b.text, b.lang)
 		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 		theme.Background = pal.Canvas
-		ui.Box().Style(
-			s.Width(s.Fill), s.Height(height), s.Radius(cornerControl), s.Overflow(s.Clip),
+		ui.Column().Style(
+			s.Width(s.Fill), s.Radius(cornerControl), s.Overflow(s.Clip),
 			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			editor.View(&editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			m.markdownCodeHeader(b)
+			ui.Box().Style(s.Width(s.Fill), s.Height(height), s.Overflow(s.Clip)).Children(func() {
+				editor.View(&editor.State{Buffer: buf, ReadOnly: true, SoftWrap: true, Theme: theme, Font: m.editorFont()}).Style(s.Width(s.Fill), s.Height(s.Fill))
+			})
 		})
 	case mdListItem:
 		indent := float32(b.level*14 + 4)
