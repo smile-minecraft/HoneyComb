@@ -235,6 +235,7 @@ func (m *Model) refreshRegistry() {
 		m.registry.notice.Set("")
 	}
 	m.refreshIntegrations(link, ctx)
+	m.refreshCapabilities(link, ctx)
 }
 
 // importSubscription stores the scheme subscription the form describes, then
