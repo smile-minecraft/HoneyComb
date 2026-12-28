@@ -176,7 +176,8 @@ func roomUrgent(tile protocol.HexTile, bee protocol.WorkBeeInstance, ratio float
 
 // Frames are cached by illustration, pose and frame. The shell, activity
 // and telemetry are painted separately so a theme change needs no SVG parses.
-func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *stage.Controller, dx, dy float32, timeMs int64, reduceMotion bool) {
+func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *stage.Controller, dx, dy float32, timeMs int64, reduceMotion bool) bool {
+	var flights hiveFlights
 	hm := controller.HexMap()
 	lens := hm.Lens()
 	data := hm.LensData()
@@ -195,6 +196,9 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 			continue
 		}
 		bee := *tile.Bee
+		if !reduceMotion {
+			flights.add(cx, cy, bee.IsLead, bee.Role, bee.Status)
+		}
 		kind := assets.DetectMascot(bee.Model, bee.Name, bee.Role)
 		action := assets.DetectMascotAction(bee.Action, string(bee.Status), bee.Role, bee.CurrentStep)
 		if bee.Status == protocol.WorkBeeStatusBlocked || bee.Status == protocol.WorkBeeStatusPaused {
@@ -216,6 +220,7 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 		m.bevelLabel(p, pal, decor.left, cx, cy, r, -1, false)
 		m.bevelLabel(p, pal, decor.right, cx, cy, r, 1, decor.tabular)
 	}
+	return flights.paint(p, timeMs, float32(hm.Layout().Radius), pal.Honey, pal.Review, pal.Text, pal.Canvas)
 }
 
 // maxRoomTokens is the busiest per-task token count the token cost lens scales

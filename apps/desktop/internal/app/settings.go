@@ -127,6 +127,7 @@ type SettingsController struct {
 	index   map[string]int
 
 	preserveHoney bool
+	accentToken   string
 
 	appearance appearanceState
 
@@ -151,6 +152,7 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 		now:           now,
 		index:         make(map[string]int, len(manifests)),
 		preserveHoney: restored.PreserveHoneyAccent,
+		accentToken:   restored.AccentToken,
 		appearance: appearanceState{
 			uiScale:             restored.UIScale,
 			uiFontFamily:        restored.UIFontFamily,
@@ -184,6 +186,9 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 	}
 	if err := registry.SetPreserveHoneyAccent(controller.preserveHoney); err != nil {
 		return nil, fmt.Errorf("app: restore accent lock: %w", err)
+	}
+	if err := registry.SetAccentToken(controller.accentToken); err != nil {
+		return nil, fmt.Errorf("app: restore accent: %w", err)
 	}
 	if id := strings.TrimSpace(restored.ThemeID); id != "" {
 		if err := registry.Apply(id); err != nil {
@@ -284,6 +289,25 @@ func (s *SettingsController) SelectTheme(id string) (ThemeUpdate, error) {
 	if err := s.registry.Apply(trimmed); err != nil {
 		return ThemeUpdate{}, fmt.Errorf("%w: %v", ErrUnknownTheme, err)
 	}
+	update := s.CurrentUpdate()
+	s.publish(update)
+	return update, nil
+}
+
+// AccentToken is empty when the theme supplies the accent.
+func (s *SettingsController) AccentToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.accentToken
+}
+
+func (s *SettingsController) SetAccentToken(token string) (ThemeUpdate, error) {
+	if err := s.registry.SetAccentToken(token); err != nil {
+		return ThemeUpdate{}, err
+	}
+	s.mu.Lock()
+	s.accentToken = token
+	s.mu.Unlock()
 	update := s.CurrentUpdate()
 	s.publish(update)
 	return update, nil
@@ -478,6 +502,7 @@ func (s *SettingsController) Settings() SettingsConfig {
 	cfg := SettingsConfig{
 		ThemeID:             s.registry.Active().ID,
 		PreserveHoneyAccent: s.preserveHoney,
+		AccentToken:         s.accentToken,
 		UIScale:             s.appearance.uiScale,
 		UIFontFamily:        s.appearance.uiFontFamily,
 		CodeFontFamily:      s.appearance.codeFontFamily,

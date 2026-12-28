@@ -998,6 +998,15 @@ func (s *Shell) SelectTheme(id string) (ThemeUpdate, error) {
 	return update, nil
 }
 
+// SetAccentToken applies and saves the user's palette colour.
+func (s *Shell) SetAccentToken(token string) (ThemeUpdate, error) {
+	update, err := s.settings.SetAccentToken(token)
+	if err != nil {
+		return ThemeUpdate{}, err
+	}
+	return update, s.persist()
+}
+
 // SetPreserveHoneyAccent locks or releases the amber accent.
 func (s *Shell) SetPreserveHoneyAccent(enabled bool) (ThemeUpdate, error) {
 	update, err := s.settings.SetPreserveHoneyAccent(enabled)

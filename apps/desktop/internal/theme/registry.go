@@ -45,6 +45,7 @@ type Registry struct {
 	order               []string
 	overrides           map[string]string
 	preserveHoneyAccent bool
+	accentToken         string
 	activeID            string
 
 	subs    map[uint64]chan Update
@@ -154,6 +155,29 @@ func (r *Registry) ApplyOverrides(overrides map[string]string) error {
 	return nil
 }
 
+// SetAccentToken follows a colour from the active palette across theme changes.
+func (r *Registry) SetAccentToken(token string) error {
+	switch token {
+	case "", "accentBot", "statusReview", "statusSuccess", "signalRed":
+	default:
+		if !strings.HasPrefix(token, "#") || len(token) != 7 {
+			return fmt.Errorf("theme: unknown accent %q", token)
+		}
+		if _, ok := normalizeColor(token); !ok {
+			return fmt.Errorf("theme: invalid accent %q", token)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := r.accentToken
+	r.accentToken = token
+	if err := r.applyLocked(r.activeID); err != nil {
+		r.accentToken = previous
+		return err
+	}
+	return nil
+}
+
 // SetPreserveHoneyAccent pins or releases the honey accent and republishes.
 //
 // Built-in presets always ship the baseline honey accent, so the flag changes
@@ -240,6 +264,13 @@ func (r *Registry) buildPaletteLocked(entry ThemeEntry) (*Palette, error) {
 	for name, value := range r.overrides {
 		if err := palette.SetToken(name, value); err != nil {
 			return nil, err
+		}
+	}
+	if !r.preserveHoneyAccent && r.accentToken != "" {
+		if strings.HasPrefix(r.accentToken, "#") {
+			palette.AccentHoney = r.accentToken
+		} else if color, ok := palette.tokenField(r.accentToken); ok {
+			palette.AccentHoney = *color
 		}
 	}
 	return palette, nil

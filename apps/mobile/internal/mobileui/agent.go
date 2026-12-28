@@ -650,7 +650,8 @@ func (m *Model) messageRow(message client.SessionMessage) {
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Justify(align), s.Padding(8, 16), s.Gap(10)).Children(func() {
 		if message.Role == client.SessionRoleAgent || message.Role == client.SessionRoleBot {
-			m.portrait(34, "")
+			session, _ := m.ctl.Agent().SelectedSession()
+			m.portrait(34, "", sessionPortrait(session, author))
 		}
 		col := ui.Column().Style(s.MinWidth(0), s.Gap(4), s.Align(align))
 		if outgoing {
