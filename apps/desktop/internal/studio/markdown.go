@@ -64,13 +64,14 @@ const (
 )
 
 type mdBlock struct {
-	kind    mdBlockKind
-	level   int
-	marker  string
-	lang    string
-	text    string
-	rows    [][]string
-	headers []string
+	kind       mdBlockKind
+	level      int
+	marker     string
+	lang       string
+	text       string
+	rows       [][]string
+	headers    []string
+	separators []string
 }
 
 // parseMarkdownBlocks splits a document into renderable blocks. Fence
@@ -144,15 +145,21 @@ func parseMarkdownProseBlocks(source string) []mdBlock {
 		}
 
 		if isTableRow(trimmed) && i+1 < len(lines) && isTableSeparator(strings.TrimSpace(lines[i+1])) {
-			flushPara()
 			headers := splitTableRow(trimmed)
+			separators := splitTableRow(strings.TrimSpace(lines[i+1]))
+			if len(headers) != len(separators) {
+				para = append(para, trimmed)
+				i++
+				continue
+			}
+			flushPara()
 			i += 2
 			var rows [][]string
 			for i < len(lines) && isTableRow(strings.TrimSpace(lines[i])) {
 				rows = append(rows, splitTableRow(strings.TrimSpace(lines[i])))
 				i++
 			}
-			blocks = append(blocks, mdBlock{kind: mdTable, headers: headers, rows: rows})
+			blocks = append(blocks, mdBlock{kind: mdTable, headers: headers, rows: rows, separators: separators})
 			continue
 		}
 
@@ -249,14 +256,34 @@ func isTableSeparator(trimmed string) bool {
 }
 
 func splitTableRow(trimmed string) []string {
-	inner := strings.TrimPrefix(trimmed, "|")
-	inner = strings.TrimSuffix(inner, "|")
-	parts := strings.Split(inner, "|")
-	out := make([]string, len(parts))
-	for i, part := range parts {
-		out[i] = strings.TrimSpace(part)
+	inner := strings.TrimSuffix(strings.TrimPrefix(trimmed, "|"), "|")
+	var cells []string
+	var cell strings.Builder
+	flush := func() { cells = append(cells, strings.TrimSpace(cell.String())); cell.Reset() }
+	for i := 0; i < len(inner); i++ {
+		switch inner[i] {
+		case '\\':
+			if i+1 < len(inner) && (inner[i+1] == '|' || inner[i+1] == '\\') {
+				i++
+				if inner[i] == '\\' {
+					cell.WriteByte('\\')
+				}
+			}
+		case '`':
+			if n := strings.IndexByte(inner[i+1:], '`'); n >= 0 {
+				end := i + n + 2
+				cell.WriteString(strings.ReplaceAll(inner[i:end], "\\|", "|"))
+				i = end - 1
+				continue
+			}
+		case '|':
+			flush()
+			continue
+		}
+		cell.WriteByte(inner[i])
 	}
-	return out
+	flush()
+	return cells
 }
 
 // markdownCopyShown is how long the Copy button of a code block says that it
@@ -412,34 +439,70 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 			})
 		})
 	case mdTable:
-		ui.Column().Style(
-			s.Width(s.Fill), s.Overflow(s.Clip),
-		).Children(func() {
-			m.renderMarkdownTableRow(b.headers, true)
-			for _, row := range b.rows {
-				m.renderMarkdownTableRow(row, false)
-			}
-		})
+		m.markdownTable(b)
 	default:
 		m.markdownProse(b.text, "textSecondary", images, focusBack)
 	}
 }
 
-func (m *Model) renderMarkdownTableRow(cells []string, header bool) {
-	bg := "bgSurface"
-	fg := "textSecondary"
-	weight := s.Regular
-	if header {
-		bg = "bgElevated"
-		fg = "textPrimary"
-		weight = s.Semibold
+// Count wide CJK glyphs as two Latin characters for column sizing.
+func tableMeasure(text string) int {
+	n := 0
+	for _, r := range text {
+		n++
+		if r >= 0x2e80 {
+			n++
+		}
 	}
-	ui.Row().Style(
-		s.Width(s.Fill), s.Padding(6, 10), s.Gap(8),
-		s.Background(m.tok(bg)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-	).Children(func() {
-		for _, cell := range cells {
-			ui.Text(nameImages(cell)).Style(m.uiText(12), s.FontWeight(weight), s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok(fg)))
+	return n
+}
+
+// Each column shares a measure across rows. Give path-heavy columns more
+// space, and scroll the grid horizontally before short columns become slivers.
+func (m *Model) markdownTable(b mdBlock) {
+	widths := make([]float32, len(b.headers))
+	var total float32
+	for i, h := range b.headers {
+		n := tableMeasure(h)
+		for _, row := range b.rows {
+			if i < len(row) {
+				n = max(n, tableMeasure(row[i]))
+			}
+		}
+		widths[i] = float32(min(250, max(78, 22+n*7)))
+		total += widths[i]
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Overflow(s.ScrollX), s.Align(s.Start)).Children(func() {
+		ui.Column().Role(ui.RoleTable).Style(s.Width(s.Fill), s.MinWidth(total), s.NoShrink(true), s.Radius(cornerControl), s.Overflow(s.Clip)).Children(func() {
+			m.renderMarkdownTableRow(b.headers, b.separators, widths, true)
+			for _, row := range b.rows {
+				m.renderMarkdownTableRow(row, b.separators, widths, false)
+			}
+		})
+	})
+}
+
+func (m *Model) renderMarkdownTableRow(cells, separators []string, widths []float32, header bool) {
+	bg, fg, weight, role := "bgSurface", "textSecondary", s.Regular, ui.RoleCell
+	if header {
+		bg, fg, weight, role = "bgElevated", "textPrimary", s.Semibold, ui.RoleColumnHeader
+	}
+	ui.Row().Role(ui.RoleRow).Style(s.Width(s.Fill), s.Align(s.Start), s.Background(m.tok(bg)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		for i, width := range widths {
+			text := ""
+			if i < len(cells) {
+				text = cells[i]
+			}
+			align := s.Start
+			if i < len(separators) && strings.HasSuffix(separators[i], ":") {
+				align = s.End
+				if strings.HasPrefix(separators[i], ":") {
+					align = s.Center
+				}
+			}
+			ui.Column().Role(role).Style(s.Basis(width), s.Grow(1), s.MinWidth(0), s.Padding(7, 9)).Children(func() {
+				m.richMarkdownText(parseMarkdownInline(text), fg).Style(s.FontSize(12), s.FontWeight(weight), s.TextAlign(align), s.SingleLine(false), s.Width(s.Fill))
+			})
 		}
 	})
 }
@@ -605,8 +668,8 @@ func nameImages(text string) string {
 	return out.String()
 }
 
-func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) {
-	ui.RichText(func() {
+func (m *Model) richMarkdownText(spans []mdSpan, defaultColor string) ui.Element {
+	return ui.RichText(func() {
 		for _, sp := range spans {
 			switch sp.kind {
 			case mdSpanBold:

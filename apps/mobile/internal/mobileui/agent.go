@@ -161,12 +161,13 @@ func newSessionFormState() *newSessionForm {
 
 // composer holds the message the operator is writing.
 type composer struct {
-	text *ui.Signal[string]
+	text   *ui.Signal[string]
+	drafts map[string]string
 }
 
 // newComposerState returns an empty composer.
 func newComposerState() *composer {
-	return &composer{text: ui.NewSignal("")}
+	return &composer{text: ui.NewSignal(""), drafts: map[string]string{}}
 }
 
 // agentView lists the agent sessions edge-to-edge on phones and renders the
@@ -642,36 +643,52 @@ func (m *Model) messageRow(message client.SessionMessage) {
 	if author == "" {
 		author = roleLabel(message.Role)
 	}
-	background := app.TokenBgCanvas
-	authorColor := app.TokenAccentHoney
-	switch message.Role {
-	case client.SessionRoleUser:
-		background = app.TokenBgSurface
-		authorColor = app.TokenTextPrimary
-	case client.SessionRoleSystem:
-		authorColor = app.TokenTextMuted
+	outgoing := message.Role == client.SessionRoleUser
+	align := s.Start
+	if outgoing {
+		align = s.End
 	}
-	ui.Column().Style(
-		s.Width(s.Fill), s.Padding(12, 16), s.Gap(6),
-		s.Background(m.tok(background)),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
-		ui.Text(author).Style(
-			s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(authorColor)),
-		)
-		if text := strings.TrimSpace(message.Text); text != "" {
-			for _, segment := range protocol.SplitMarkdownFences(text) {
-				if segment.Literal {
-					ui.Text(segment.Text).Style(
-						s.Width(s.Fill), s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45),
-						s.Padding(10), s.Radius(6), s.Background(m.tok(app.TokenBgRail)),
-						s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
-					)
-				} else if segment.Text != "" {
-					ui.Text(segment.Text).Style(s.Width(s.Fill), s.FontSize(14), s.LineHeight(1.5), s.TextColor(m.tok(app.TokenTextPrimary)))
-				}
-			}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Justify(align), s.Padding(8, 16), s.Gap(10)).Children(func() {
+		if message.Role == client.SessionRoleAgent || message.Role == client.SessionRoleBot {
+			m.portrait(34, "")
 		}
+		col := ui.Column().Style(s.MinWidth(0), s.Gap(4), s.Align(align))
+		if outgoing {
+			col.Style(s.MaxWidth(s.Percent(86)))
+		} else {
+			col.Style(s.Grow(1), s.Basis(0))
+		}
+		col.Children(func() {
+			meta := func() {
+				ui.Row().Style(s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(author).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
+					if !message.CreatedAt.IsZero() {
+						ui.Text(message.CreatedAt.Local().Format("15:04")).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
+					}
+				})
+			}
+			if !outgoing {
+				meta()
+			}
+			if text := strings.TrimSpace(message.Text); text != "" {
+				bubble := ui.Column().Style(s.MaxWidth(s.Percent(100)), s.MinWidth(0), s.Gap(4))
+				if outgoing {
+					bubble.Label("Sent message "+message.ID).Style(s.Padding(9, 13), s.Radius(16), s.Background(m.tok(app.TokenBgElevated)))
+				}
+				bubble.Children(func() {
+					for _, segment := range protocol.SplitMarkdownFences(text) {
+						if segment.Literal {
+							ui.Text(segment.Text).Style(s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45), s.Padding(10), s.Radius(6), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
+						} else if segment.Text != "" {
+							ui.Text(segment.Text).Style(s.FontSize(15), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextPrimary)))
+						}
+					}
+				})
+			}
+			if outgoing {
+				meta()
+			}
+		})
 	})
 }
 
@@ -982,7 +999,7 @@ func (m *Model) composerField() {
 					return !m.composerReady()
 				}).
 				OnSubmit(m.sendMessage).
-				Style(s.Grow(1), s.MinHeight(44)).
+				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(44), s.Radius(20), s.Padding(0, 14), s.Background(m.tok(app.TokenBgSurface))).
 				Label(AgentComposerLabel)
 			m.sendButton()
 		})
@@ -1012,7 +1029,7 @@ func (m *Model) sendButton() {
 			m.link.Get()
 			return !m.composerReady()
 		}).
-		Style(s.MinHeight(44), s.Dynamic(func() s.Attr {
+		Style(s.MinHeight(44), s.Radius(20), s.Dynamic(func() s.Attr {
 			m.rev.Get()
 			m.link.Get()
 			if !m.composerReady() {
@@ -1069,7 +1086,11 @@ func (m *Model) sendMessage() {
 		m.onUI(func() {
 			if err != nil {
 				m.notice.Set(agentErrorNotice(err, AgentSendFailedNotice))
-				if strings.TrimSpace(m.composer.text.Peek()) == "" {
+				if m.ctl.Agent().SelectedSessionID() != req.SessionID {
+					if m.composer.drafts[req.SessionID] == "" {
+						m.composer.drafts[req.SessionID] = req.Text
+					}
+				} else if strings.TrimSpace(m.composer.text.Peek()) == "" {
 					m.composer.text.Set(req.Text)
 				}
 			}

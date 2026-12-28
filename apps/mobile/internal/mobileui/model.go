@@ -78,13 +78,15 @@ type Model struct {
 	ctl  *app.Controller
 	opts Options
 
-	rev          *ui.Signal[uint64]
-	tab          *ui.Signal[int]
-	pal          *ui.Signal[*Palette]
-	link         *ui.Signal[LinkState]
-	notice       *ui.Signal[string]
-	sidebarQuery *ui.Signal[string]
-	pair         *pairing
+	rev                                   *ui.Signal[uint64]
+	tab                                   *ui.Signal[int]
+	pal                                   *ui.Signal[*Palette]
+	link                                  *ui.Signal[LinkState]
+	notice                                *ui.Signal[string]
+	sidebarQuery                          *ui.Signal[string]
+	inboxQuery, inboxFilter, inboxSession *ui.Signal[string]
+	openingChat                           bool
+	pair                                  *pairing
 
 	// newSession holds the fields of the new session sheet and composer the
 	// line the operator is writing to the agent. Both live on the model, so a
@@ -145,7 +147,8 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		link:         ui.NewSignal(LinkState{Label: "Offline"}),
 		notice:       ui.NewSignal(""),
 		sidebarQuery: ui.NewSignal(""),
-		pair:         newPairing(),
+		inboxQuery:   ui.NewSignal(""), inboxFilter: ui.NewSignal("All"), inboxSession: ui.NewSignal(""),
+		pair: newPairing(),
 
 		newSession:       newSessionFormState(),
 		composer:         newComposerState(),
@@ -370,6 +373,14 @@ func (m *Model) View() {
 			c.SetTheme(p.UITheme())
 		}
 	})
+	ui.Watch(func() string { m.rev.Get(); return m.ctl.Agent().SelectedSessionID() }, func(next, old string) {
+		if old != "" {
+			m.composer.drafts[old] = m.composer.text.Peek()
+		}
+		if old != "" || next != "" && m.composer.drafts[next] != "" {
+			m.composer.text.Set(m.composer.drafts[next])
+		}
+	})
 	ui.Watch(m.tab.Get, func(i, _ int) {
 		tabs := app.TabValues()
 		if i >= 0 && i < len(tabs) {
@@ -418,6 +429,10 @@ func (m *Model) View() {
 // scrolling column that would shrink the canvas to the height of its content.
 func (m *Model) phoneWorkspace() {
 	ui.DynamicOn(m.tab.Get, func(i int) {
+		if tabAt(i) == app.TabBots {
+			m.phoneInbox()
+			return
+		}
 		if tabAt(i) == app.TabHive {
 			ui.Box().Label("Hive stage").Style(
 				s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
@@ -427,8 +442,6 @@ func (m *Model) phoneWorkspace() {
 		ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
 				switch tabAt(i) {
-				case app.TabBots:
-					m.botsView()
 				case app.TabAgent:
 					m.agentView()
 				case app.TabUsage:

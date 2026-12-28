@@ -2,6 +2,7 @@ package studio
 
 import (
 	"fmt"
+	"math"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -29,13 +30,13 @@ func (m *Model) sessionRunView() {
 			return
 		}
 		run := m.run.run
-		ui.Column().Label("Session run").Style(
+		if len(run.Permissions) == 0 && !(run.Status == daemonlink.RunFailed && run.Error != "") && m.run.notice == "" && m.run.readError == "" {
+			return
+		}
+		ui.Column().Label("Session notices").Style(
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(10, conversationComposerInset), s.Gap(8),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			if run.Status.Busy() {
-				m.runStatusRow(run)
-			}
 			for _, prompt := range run.Permissions {
 				m.permissionCard(prompt)
 			}
@@ -74,19 +75,49 @@ func (m *Model) runLine(text, token string) {
 	ui.Text(text).Style(m.uiText(12, s.Width(s.Fill), s.SingleLine(false), s.TextColor(m.tok(token))))
 }
 
-// runStatusRow says what the agent is doing and offers to stop it.
-func (m *Model) runStatusRow(run daemonlink.SessionRun) {
-	text, token := m.agentName()+" is working", "statusSuccess"
-	switch run.Status {
-	case daemonlink.RunStarting:
-		text = "Starting " + m.agentName()
-	case daemonlink.RunAwaitingPermission:
-		text, token = m.agentName()+" is waiting for your answer", "accentHoney"
-	}
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.NoShrink(true), s.Background(m.tok(token)))
-		ui.Text(text).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))))
-		m.runButton(m.t("Stop"), "textSecondary", !m.run.locked(), m.stopSession)
+// typingView owns just the small line below the field. Questions and errors
+// stay above it so a long request never pushes the stop action out of reach.
+func (m *Model) typingView() {
+	ui.DynamicOn(func() runPanelKey {
+		m.read()
+		return runPanelKey{digest: m.runPanelDigest() + "|" + m.agentName(), theme: m.themeGeneration()}
+	}, func(_ runPanelKey) {
+		if m.run.session == "" || !m.run.run.Status.Busy() {
+			ui.Box().Style(s.Height(conversationComposerInset), s.NoShrink(true))
+			return
+		}
+		text, token := m.tf("%s is working", m.agentName()), "textSecondary"
+		switch m.run.run.Status {
+		case daemonlink.RunStarting:
+			text = m.tf("Starting %s", m.agentName())
+		case daemonlink.RunAwaitingPermission:
+			text, token = m.tf("%s is waiting for your answer", m.agentName()), "accentHoney"
+		}
+		ui.Row().Label("Session run").Style(s.Width(s.Fill), s.Height(26), s.NoShrink(true), s.Padding(0, conversationComposerInset+4), s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(18), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+				ink := m.pal.Get().Token(token)
+				for i := range 3 {
+					strength := float32(1)
+					if !p.ReduceMotion() {
+						strength = 0.7 + 0.3*float32(math.Cos(float64(p.Now().UnixMilli()%1200)*math.Pi/600-float64(i)*1.1))
+					}
+					p.Fill(ui.Rect{X: r.X + float32(i*6), Y: r.Y + 4, W: 4, H: 4}, ink.Alpha(strength), 2)
+				}
+				if !p.ReduceMotion() {
+					p.AnimationFrameRate(15)
+				}
+			})
+			ui.Text(text).Style(m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(token)))).TooltipTruncated()
+			stop := asButton(ui.Row()).Label(m.t("Stop")).Disabled(m.run.locked()).Style(s.Height(24), s.Padding(0, 8), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Gap(5))
+			if !m.run.locked() {
+				stop.Style(s.Cursor(s.CursorPointer)).OnClick(m.stopSession)
+				m.hoverFill(stop, cornerControl)
+			}
+			stop.Children(func() {
+				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(2), s.Background(m.tok("textSecondary")))
+				ui.Text(m.t("Stop")).Style(m.uiText(11, s.TextColor(m.tok("textSecondary"))))
+			})
+		})
 	})
 }
 
