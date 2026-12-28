@@ -129,6 +129,7 @@ func (m *Model) refreshIntegrations(link *daemonlink.Link, ctx context.Context) 
 	if quotas, err := link.MagpieQuotas(ctx, ""); err == nil {
 		m.registry.magpieQuotas.Set(quotas)
 	}
+	m.refreshCompanion(link, ctx)
 	dir := strings.TrimSpace(m.registry.ccswitchDir.Peek())
 	if dir == "" {
 		return

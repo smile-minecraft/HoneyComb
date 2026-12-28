@@ -987,4 +987,8 @@ func (m *Model) settingsIntegrationsPage() {
 	m.settingsCard("CC Switch", func() {
 		ui.Dynamic(func() { m.ccswitchSection() })
 	})
+	m.settingsHeading("Mobile Companion")
+	m.settingsCard("Mobile companion", func() {
+		ui.Dynamic(func() { m.mobileCompanionSection() })
+	})
 }
