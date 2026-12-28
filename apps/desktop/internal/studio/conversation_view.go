@@ -558,8 +558,11 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 func (m *Model) conversationMessageView(message stage.BotMessage) {
 	label := m.t("Message") + " " + message.ID
 	if message.FromUser {
-		ui.Column().Label(label).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(3)).Children(func() {
-			ui.Column().Label("Outgoing bubble").Style(s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(9, 14), s.Radius(16), s.Background(m.tok("bgElevated"))).Children(func() {
+		ui.Column().Label(label).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
+			ui.Column().Label("Outgoing bubble").Style(
+				s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(11, 16),
+				s.Radius(16, 16, 4, 16), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
+			).Children(func() {
 				if len(message.Attachments) > 0 {
 					m.messageImagesView(message)
 				}
@@ -600,28 +603,28 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 // the retry of the options row above the composer, which a reader of the
 // window has no way to tell apart from this one.
 func (m *Model) conversationMessageActions(text string) {
-	ui.Row().Style(s.MinWidth(0), s.Gap(2), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.MinWidth(0), s.Gap(4), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 		m.conversationMessageAction("editor", m.t("Edit message"), m.t("Edit"), func() {
 			m.setComposerDraft(text)
 			m.composerFocus.Set(true)
 			m.refresh()
 		})
-		m.conversationMessageAction("reload", m.t("Retry message"), m.t("Retry"), func() {
+		m.conversationMessageAction("retry", m.t("Retry message"), m.t("Retry"), func() {
 			m.sendMessage(text)
 			m.refresh()
 		})
 	})
 }
 
-// conversationMessageAction draws one quiet action of a message: its icon and
-// no ground of its own until the pointer rests on it, so the words of the
-// message keep the reader's eye.
+// conversationMessageAction draws one quiet circular Jelly action disc under a message.
 func (m *Model) conversationMessageAction(icon, name, tooltip string, onClick func()) {
 	button := asButton(ui.Row()).Label(name).Tooltip(tooltip).Style(
-		s.Width(22), s.Height(22), s.NoShrink(true), s.Radius(cornerControl),
+		s.Width(26), s.Height(26), s.NoShrink(true), s.Radius(13),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.045) }),
+		jellyDiscMotion(),
 	).OnClick(onClick)
-	m.hoverFill(button, cornerControl)
+	m.hoverFill(button, 13)
 	button.Children(func() {
 		m.iconView(icon, 14, "textMuted")
 	})
@@ -639,14 +642,16 @@ func (m *Model) conversationGroupView(group protocol.TurnWorkGroup) {
 	label := m.t(named)
 	ui.Column().Label(m.t("Work group")+" "+groupID).Style(s.Width(s.Fill), s.Gap(6), s.Padding(0, 0, 0, conversationGutter)).Children(func() {
 		capsule := asButton(ui.Row()).Expanded(!group.Collapsed).Label(label).Style(
-			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(28), s.Gap(conversationStepGap), s.Align(s.Center),
-			s.Cursor(s.CursorPointer),
+			s.AlignSelf(s.Start), s.MaxWidth(s.Percent(100)), s.MinHeight(30), s.Padding(3, 12), s.Gap(conversationStepGap),
+			s.Align(s.Center), s.Radius(cornerPill), s.Background(m.tok("bgSurface")), s.Cursor(s.CursorPointer),
+			jellyButtonMotion(),
 		).OnClick(func() {
 			m.act(func() error {
 				m.shell.Stage().Conversation().ToggleGroup(groupID)
 				return nil
 			})
 		})
+		m.hoverFill(capsule, 15)
 		capsule.Children(func() {
 			chevron := "chevron-right"
 			if !group.Collapsed {
@@ -691,7 +696,7 @@ func (m *Model) conversationResultCard(result protocol.SubagentResultCard) {
 	model := strings.TrimSpace(result.Model)
 	subAgent := inferAgentLogoID(result.Model, string(result.Role), result.Title)
 	ui.Column().Label(m.t("Subagent result")+" "+result.Title).Style(
-		s.Margin(4, 0, 0, conversationStepIcon+conversationStepGap), s.Padding(12), s.Radius(cornerControl), s.Background(m.tok("bgSurface")), s.Gap(4),
+		s.Margin(4, 0, 0, conversationStepIcon+conversationStepGap), s.Padding(14), s.Radius(cornerCard), s.Background(m.tok("bgSurface")), s.Gap(6), m.jellyCardShadow(),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			if subAgent != "" {
@@ -744,8 +749,8 @@ func (m *Model) conversationArtifactView(entry stage.UIArtifactEntry) {
 // conversationArtifactCard is the card itself.
 func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title string, artifact protocol.UIArtifact, held bool) {
 	ui.Column().Label(m.t("GenUI card")+" "+entry.ArtifactID).Style(
-		s.Grow(1), s.MinWidth(0), s.Padding(16), s.Gap(12), s.Radius(cornerPanel), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		s.Background(m.tok("bgSurface")),
+		s.Grow(1), s.MinWidth(0), s.Padding(18), s.Gap(12), s.Radius(cornerPanel),
+		s.Background(m.tok("bgSurface")), m.jellyCardShadow(),
 	).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(title).Style(
@@ -774,11 +779,10 @@ func (m *Model) conversationArtifactCard(entry stage.UIArtifactEntry, title stri
 	})
 }
 
-// conversationChip paints one small rounded label, such as a badge or a
-// revision.
+// conversationChip paints one small pill label, such as a badge or a revision.
 func (m *Model) conversationChip(label, token string) {
 	ui.Row().Label(label).Style(
-		s.MinHeight(20), s.Padding(2, 8), s.Radius(4), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+		s.MinHeight(22), s.Padding(2, 10), s.Radius(cornerPill), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
 		s.Background(m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(
@@ -856,13 +860,14 @@ func (m *Model) conversationComposerView() {
 		m.composerDrop.Set(over)
 	}).Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(12, 12, 8, 16), s.Gap(4), s.Radius(cornerPanel),
+			s.Width(s.Fill), s.Padding(14, 14, 10, 18), s.Gap(6), s.Radius(cornerPanel),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(func() s.Color {
 				if m.composerDrop.Get() || m.composerFocus.Get() {
-					return m.pal.Get().Honey
+					return m.pal.Get().Honey.Alpha(0.65)
 				}
-				return m.pal.Get().Token("borderDefault")
+				return m.jellySoftBorder()()
 			}),
+			m.jellyCardShadow(),
 		).Children(func() {
 			ui.Show(func() bool {
 				m.composerImagesRev.Get()
@@ -906,17 +911,17 @@ func (m *Model) conversationComposerView() {
 						m.newConversationWorktreeToggle()
 					})
 				})
-				m.iconButton("files", m.t("Attach images"), never, m.pickAttachments)
+				m.iconButton("attach", m.t("Attach images"), never, m.pickAttachments)
 				send := m.iconButton("send", m.t("Send message"), func() bool {
 					m.composerImagesRev.Get()
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()
 				}, submit)
-				send.Style(s.Background(func() s.Color {
+				send.Style(s.Width(34), s.Height(34), s.Radius(17), s.Background(func() s.Color {
 					m.composerImagesRev.Get()
 					if strings.TrimSpace(draft.Get()) != "" || m.composerHasImages() {
-						return m.pal.Get().Honey.Alpha(0.32)
+						return m.pal.Get().Honey.Alpha(0.28).Over(m.pal.Get().Elevated)
 					}
-					return s.Transparent
+					return m.pal.Get().Text.Alpha(0.05)
 				}))
 			})
 			m.newConversationWorktreeHint()

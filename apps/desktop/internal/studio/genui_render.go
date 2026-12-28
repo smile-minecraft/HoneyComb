@@ -392,7 +392,7 @@ func (g *genuiRender) badgeElement(label string, token string) {
 		token = pluginui.TokenTextMuted
 	}
 	ui.Row().Style(
-		s.MaxWidth(s.Percent(100)), s.Padding(4, 8), s.Radius(4),
+		s.MaxWidth(s.Percent(100)), s.Padding(3, 10), s.Radius(cornerPill),
 		s.Background(g.m.chipFill(token)),
 	).Children(func() {
 		ui.Text(label).Style(g.m.metaText(), s.FontWeight(s.Semibold), s.TextColor(g.m.tok("textPrimary")))
@@ -699,14 +699,13 @@ func (g *genuiRender) diffViewNode(node *pluginui.Node) {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Text(props.Path).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
 			if props.Layout == protocol.UIDiffLayoutSplit {
-				ui.Text("SPLIT").Style(m.sectionLabel(), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
+				ui.Text("SPLIT").Style(m.sectionLabel(), s.Padding(2, 8), s.Radius(cornerPill), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 			} else {
-				ui.Text("UNIFIED").Style(m.sectionLabel(), s.Padding(1, 6), s.Radius(4), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
+				ui.Text("UNIFIED").Style(m.sectionLabel(), s.Padding(2, 8), s.Radius(cornerPill), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
 			}
 		})
 		ui.Box().Style(
 			s.Width(s.Fill), s.Height(height), s.Padding(4, 8, 4, 0), s.Background(m.tok("bgCanvas")), s.Radius(g.metrics.radius), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			editor.DiffView(state).Label(node.ID+" diff").Style(s.Width(s.Fill), s.Height(s.Fill))
 		})

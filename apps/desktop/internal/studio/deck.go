@@ -299,7 +299,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		if tab.Ephemeral {
 			m.ephemeralTabMark(color)
 		} else {
-			m.iconView(string(tab.Icon), 14, color)
+			m.iconView(string(tab.Icon), 16, color)
 		}
 		ui.Text(m.tDyn(tab.Title)).Style(
 			m.uiText(12, s.SingleLine(true), s.Shrink(1), s.MinWidth(0)), s.TextColor(m.tok(color)),
@@ -322,14 +322,15 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 // with its key cap.
 func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 	ui.Column().Label("Surface menu").Style(
-		s.Position(s.Absolute), s.Top(6), s.Right(10), s.Width(250), s.Padding(6, 0), s.Radius(cornerPanel),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+		s.Position(s.Absolute), s.Top(6), s.Right(10), s.Width(250), s.Padding(8, 0), s.Radius(cornerPanel),
+		s.Background(m.tok("bgElevated")),
 		m.panelShadow(),
+		jellyPanelEnter(),
 	).Children(func() {
 		ui.Text(m.t("Open a surface")).Style(m.uiText(12, s.FontWeight(s.Semibold), s.SingleLine(true)), s.Padding(4, 14, 6, 14), s.TextColor(m.tok("textMuted")))
 		for _, entry := range m.shell.Deck().Surfaces().Entries() {
 			id := entry.ID
-			row := asButton(ui.Row()).Label(entry.Title).Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
+			row := asButton(ui.Row()).Label(entry.Title).Style(s.Height(34), s.Margin(1, 8), s.Padding(0, 10), s.Gap(10), s.Radius(cornerControl), s.Cursor(s.CursorPointer), jellyRowMotion()).
 				OnClick(func() {
 					open.Set(false)
 					m.act(func() error {
@@ -337,31 +338,28 @@ func (m *Model) surfaceMenu(open *ui.Signal[bool]) {
 						return err
 					})
 				})
-			m.hoverFill(row, 0)
+			m.hoverFill(row, cornerControl)
 			row.Children(func() {
-				m.iconView(string(entry.Icon), 15, "textSecondary")
-				ui.Text(m.tDyn(entry.Title)).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				m.iconView(string(entry.Icon), 16, "textSecondary")
+				ui.Text(m.tDyn(entry.Title)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 				if entry.Shortcut != "" {
 					ui.Text(entry.Shortcut).Style(
-						m.codeText(11, s.SingleLine(true)), s.Padding(1, 6), s.Radius(4),
-						s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.TextColor(m.tok("textMuted")),
+						m.codeText(10, s.SingleLine(true)), s.Padding(2, 7), s.Radius(cornerPill),
+						s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")),
 					)
 				}
 			})
 		}
 		if m.mode == ModeDemo {
-			// The demo workspace has no host to stream surfaces, so its Open a
-			// surface menu offers the release gates surface the demo host
-			// opened, the way a live menu offers the plugin surfaces mounted on
-			// it.
-			row := asButton(ui.Row()).Label("Open release gates surface").Style(s.Height(30), s.Padding(0, 14), s.Gap(10), s.Cursor(s.CursorPointer)).
+			row := asButton(ui.Row()).Label("Open release gates surface").Style(s.Height(34), s.Margin(1, 8), s.Padding(0, 10), s.Gap(10), s.Radius(cornerControl), s.Cursor(s.CursorPointer), jellyRowMotion()).
 				OnClick(func() {
 					open.Set(false)
 					m.openDemoSurface()
 				})
-			m.hoverFill(row, 0)
+			m.hoverFill(row, cornerControl)
 			row.Children(func() {
-				ui.Text(m.tDyn("Release gates surface")).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
+				m.iconView("sparkles", 16, "accentHoney")
+				ui.Text(m.tDyn("Release gates surface")).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.Grow(1), s.TextColor(m.tok("textPrimary")))
 			})
 		}
 	})
@@ -500,24 +498,17 @@ func (m *Model) filesPane() {
 // light themes.
 func (m *Model) deckActionButton(label string, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(26), s.Padding(2, 10), s.Radius(4), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.MinHeight(28), s.Padding(3, 12), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			pal := m.pal.Get()
 			if pal.Dark {
-				return pal.Text.Alpha(0.04)
+				return pal.Text.Alpha(0.08)
 			}
 			return pal.Canvas
 		}),
-		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
-			pal := m.pal.Get()
-			if pal.Dark {
-				return pal.Text.Alpha(0.14)
-			}
-			return pal.Border
-		}),
+		jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, 4)
+	m.hoverFill(el, 14)
 	el.Children(func() {
 		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 	})
@@ -575,13 +566,15 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	path := row.Path
 	depth := min(row.Depth, 10)
 	el := asButton(ui.Row()).Label(row.Name).Style(
-		s.MinHeight(28), s.Align(s.Center), s.Padding(0, 12, 0, float32(12+depth*12)), s.Gap(4), s.Cursor(s.CursorPointer),
+		s.MinHeight(30), s.Margin(1, 6), s.Align(s.Center), s.Padding(0, 12, 0, float32(10+depth*12)), s.Gap(6), s.Radius(cornerPill), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected {
-				return m.pal.Get().Active
+				pal := m.pal.Get()
+				return pal.Honey.Alpha(0.14).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
+		jellyRowMotion(),
 	).OnClick(func() {
 		m.act(func() error {
 			if !row.IsDir {
@@ -604,9 +597,9 @@ func (m *Model) fileRow(row deck.FileRow, selected bool) {
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 		if p.Pressed() {
-			p.Fill(r, pal.Active, 0)
+			p.Fill(r, pal.Active, r.H/2)
 		} else if p.Hovered() {
-			p.Fill(r, pal.Hover, 0)
+			p.Fill(r, pal.Hover, r.H/2)
 		}
 		if depth > 0 {
 			guide := pal.Text.Alpha(0.06)

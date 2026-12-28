@@ -331,17 +331,21 @@ func (m *Model) markdownCodeHeader(b mdBlock) {
 func (m *Model) markdownCopyButton(b mdBlock) {
 	key := markdownCodeKey(b)
 	ui.Dynamic(func() {
+		copied := markdownCopiedBlock.Get() == key
 		label := m.t("Copy")
-		if markdownCopiedBlock.Get() == key {
+		icon := "copy"
+		if copied {
 			label = m.t("Copied")
+			icon = "check"
 		}
-		button := asButton(ui.Row()).Label(label).Style(
-			s.Height(18), s.Padding(0, 8), s.Radius(4), s.NoShrink(true),
+		button := asButton(ui.Row()).Label(label).Tooltip(label).Style(
+			s.Height(22), s.Padding(0, 9), s.Gap(5), s.Radius(cornerPill), s.NoShrink(true),
 			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+			s.Background(m.tok("bgElevated")), jellyButtonMotion(),
 		).OnClick(func() { m.copyMarkdownCode(b) })
-		m.hoverFill(button, 4)
+		m.hoverFill(button, cornerPill)
 		button.Children(func() {
+			m.iconView(icon, 12, "textSecondary")
 			ui.Text(label).Style(
 				m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true)),
 				s.TextColor(m.tok("textSecondary")),
@@ -398,8 +402,8 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(m.tok("borderHairline")))
 	case mdQuote:
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Background(m.tok("bgHover")), s.Radius(4),
-			s.BorderWidth(0, 0, 0, 2), s.BorderColor(m.tok("accentHoney")),
+			s.Width(s.Fill), s.Padding(10, 14), s.Background(m.tok("bgHover")), s.Radius(cornerControl),
+			s.BorderWidth(0, 0, 0, 3), s.BorderColor(m.tok("accentHoney")),
 		).Children(func() {
 			m.markdownProse(b.text, "textSecondary", images, focusBack)
 		})
@@ -417,8 +421,8 @@ func (m *Model) renderMarkdownBlock(b mdBlock, images map[string]*ui.Bitmap, foc
 		theme := pal.EditorTheme(pal.UITheme(), m.shell.TokenRules())
 		theme.Background = pal.Canvas
 		ui.Column().Style(
-			s.Width(s.Fill), s.Radius(cornerControl), s.Overflow(s.Clip),
-			s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.Width(s.Fill), s.Radius(cornerCard), s.Overflow(s.Clip),
+			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
 		).Children(func() {
 			m.markdownCodeHeader(b)
 			ui.Box().Style(s.Width(s.Fill), s.Height(height), s.Overflow(s.Clip)).Children(func() {
@@ -473,7 +477,7 @@ func (m *Model) markdownTable(b mdBlock) {
 		total += widths[i]
 	}
 	ui.Column().Style(s.Width(s.Fill), s.Overflow(s.ScrollX), s.Align(s.Start)).Children(func() {
-		ui.Column().Role(ui.RoleTable).Style(s.Width(s.Fill), s.MinWidth(total), s.NoShrink(true), s.Radius(cornerControl), s.Overflow(s.Clip)).Children(func() {
+		ui.Column().Role(ui.RoleTable).Style(s.Width(s.Fill), s.MinWidth(total), s.NoShrink(true), s.Radius(cornerCard), s.Overflow(s.Clip), m.jellyCardShadow()).Children(func() {
 			m.renderMarkdownTableRow(b.headers, b.separators, widths, true)
 			for _, row := range b.rows {
 				m.renderMarkdownTableRow(row, b.separators, widths, false)

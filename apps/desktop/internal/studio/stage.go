@@ -439,6 +439,17 @@ func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand,
 			p.Fill(rect, fill, radius)
 		}
 		if stroke.IsSet() && cmd.StrokeWidth > 0 {
+			// Soften Kanban column and card hairlines into whisper-quiet depth edges
+			// so nested rectangles blend through tonal layering rather than hard lines.
+			if strings.HasPrefix(cmd.Tag, "kanban.column") || strings.HasPrefix(cmd.Tag, "kanban.card") {
+				if cmd.Stroke == stage.TokenBorder || cmd.Stroke == stage.TokenHairline {
+					alpha := float32(0.045)
+					if pal.Dark {
+						alpha = 0.065
+					}
+					stroke = pal.Text.Alpha(alpha)
+				}
+			}
 			p.Border(rect, stroke, float32(cmd.StrokeWidth), radius)
 		}
 	case stage.DrawPolygon:
