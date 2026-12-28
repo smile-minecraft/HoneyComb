@@ -154,6 +154,91 @@ func (f *fakeDaemon) Close() error {
 	return nil
 }
 
+// callInto sends one capability method through the scripted table and decodes
+// its result into out.
+func (f *fakeDaemon) callInto(ctx context.Context, method string, params any, out any) error {
+	raw, err := f.Call(ctx, method, params)
+	if err != nil {
+		return err
+	}
+	if out == nil || len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// MCPList answers mcp.list.
+func (f *fakeDaemon) MCPList(ctx context.Context) ([]client.ManagedMCPServerView, error) {
+	var out []client.ManagedMCPServerView
+	return out, f.callInto(ctx, client.MethodMCPList, nil, &out)
+}
+
+// MCPUpsert answers mcp.upsert.
+func (f *fakeDaemon) MCPUpsert(ctx context.Context, server client.MCPServerUpsert) (client.ManagedMCPServerView, error) {
+	var out client.ManagedMCPServerView
+	return out, f.callInto(ctx, client.MethodMCPUpsert, server, &out)
+}
+
+// MCPRemove answers mcp.remove.
+func (f *fakeDaemon) MCPRemove(ctx context.Context, id string) error {
+	_, err := f.Call(ctx, client.MethodMCPRemove, map[string]string{"id": id})
+	return err
+}
+
+// MCPTest answers mcp.test.
+func (f *fakeDaemon) MCPTest(ctx context.Context, id string) (client.MCPTestResult, error) {
+	var out client.MCPTestResult
+	return out, f.callInto(ctx, client.MethodMCPTest, map[string]string{"id": id}, &out)
+}
+
+// SkillList answers skill.list.
+func (f *fakeDaemon) SkillList(ctx context.Context, params client.SkillListParams) ([]client.SkillSummary, error) {
+	var out []client.SkillSummary
+	return out, f.callInto(ctx, client.MethodSkillList, params, &out)
+}
+
+// SkillUpsert answers skill.upsert.
+func (f *fakeDaemon) SkillUpsert(ctx context.Context, skill client.SkillUpsert) (client.SkillDetail, error) {
+	var out client.SkillDetail
+	return out, f.callInto(ctx, client.MethodSkillUpsert, skill, &out)
+}
+
+// SkillRemove answers skill.remove.
+func (f *fakeDaemon) SkillRemove(ctx context.Context, name string) error {
+	_, err := f.Call(ctx, client.MethodSkillRemove, map[string]string{"name": name})
+	return err
+}
+
+// SkillSync answers skill.sync.
+func (f *fakeDaemon) SkillSync(ctx context.Context, params client.SkillSyncParams) ([]client.SkillSyncAccountStatus, error) {
+	var out []client.SkillSyncAccountStatus
+	return out, f.callInto(ctx, client.MethodSkillSync, params, &out)
+}
+
+// CapabilityBindingsGet answers capability.bindings.get.
+func (f *fakeDaemon) CapabilityBindingsGet(ctx context.Context) (client.CapabilityBindings, error) {
+	var out client.CapabilityBindings
+	return out, f.callInto(ctx, client.MethodCapabilityBindingsGet, nil, &out)
+}
+
+// CapabilityBindingsSet answers capability.bindings.set.
+func (f *fakeDaemon) CapabilityBindingsSet(ctx context.Context, bindings client.CapabilityBindings) (client.CapabilityBindings, error) {
+	var out client.CapabilityBindings
+	return out, f.callInto(ctx, client.MethodCapabilityBindingsSet, bindings, &out)
+}
+
+// CapabilityImportPreview answers capability.import.preview.
+func (f *fakeDaemon) CapabilityImportPreview(ctx context.Context, params client.CapabilityImportPreviewParams) (client.CapabilityImportPreviewResult, error) {
+	var out client.CapabilityImportPreviewResult
+	return out, f.callInto(ctx, client.MethodCapabilityImportPreview, params, &out)
+}
+
+// CapabilityImportApply answers capability.import.apply.
+func (f *fakeDaemon) CapabilityImportApply(ctx context.Context, params client.CapabilityImportApplyParams) (client.CapabilityImportApplyResult, error) {
+	var out client.CapabilityImportApplyResult
+	return out, f.callInto(ctx, client.MethodCapabilityImportApply, params, &out)
+}
+
 // newTestCLI builds a CLI wired to fake, capturing its output.
 func newTestCLI(fake *fakeDaemon) (*cli, *bytes.Buffer, *bytes.Buffer) {
 	stdout := &bytes.Buffer{}
