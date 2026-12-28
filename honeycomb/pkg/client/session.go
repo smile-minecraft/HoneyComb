@@ -132,6 +132,11 @@ func PairedDeviceMethods() []string {
 		MethodBotList,
 
 		// Read-only catalogs.
+		MethodCapabilitySnapshot,
+		MethodMCPList,
+		MethodSkillList,
+		MethodSkillGet,
+		MethodCapabilityBindingsGet,
 		MethodPluginList,
 		MethodPluginContributions,
 		MethodACPList,
