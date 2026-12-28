@@ -4,14 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -153,6 +149,11 @@ type wsSource struct {
 	httpClient *http.Client
 	url        string
 	header     http.Header
+	// token is the device credential the connection authenticates with. The
+	// native dial sends it in the Authorization header of header; a browser
+	// cannot set a header on a WebSocket, so the browser dial sends it in the
+	// first frame of the connection instead (see stream_js.go).
+	token string
 	// bootID asks the daemon which boot its event sequence numbers belong to. It
 	// is what lets a stream that is about to resume a cursor of the previous boot
 	// notice the restart before the new boot's first events are skipped. Nil
@@ -188,22 +189,6 @@ func eventBootID(ctx context.Context, call func(context.Context, string, any) (j
 		return "", err
 	}
 	return ping.BootID, nil
-}
-
-// dial opens one event stream connection that resumes after lastSeq. A refused
-// handshake is reported as ErrUnauthorized, so a caller can tell a credential
-// the daemon no longer accepts from a connection that merely failed and may
-// work on the next attempt.
-func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, error) {
-	opts := &websocket.DialOptions{HTTPClient: s.httpClient, HTTPHeader: s.header}
-	conn, resp, err := websocket.Dial(ctx, s.url+"?last_seq="+strconv.FormatInt(lastSeq, 10), opts)
-	if err != nil {
-		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return nil, fmt.Errorf("%w: the daemon refused the event stream (status %d)", ErrUnauthorized, resp.StatusCode)
-		}
-		return nil, err
-	}
-	return conn, nil
 }
 
 // pumpEvents streams events from src until ctx is cancelled. resume is the

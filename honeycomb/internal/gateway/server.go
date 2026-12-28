@@ -342,6 +342,12 @@ type ServerConfig struct {
 	// the default; a daemon raises it for the local socket alone, so a message
 	// that carries images fits while a paired device posts no more than before.
 	MaxBodyBytes int
+	// WebDir is the directory of the companion web bundle this server serves on
+	// its own origin: the page a browser opens beside the API and the event
+	// stream. Empty serves no page. A directory without an index.html is
+	// reported and skipped, so a daemon whose bundle was not built still serves
+	// its API.
+	WebDir string
 	// Log records every call that failed inside the daemon: the method and the
 	// error, never the params, which carry conversations and credentials. Nil
 	// records nothing.
@@ -363,6 +369,7 @@ type Server struct {
 	requireAuth  bool
 	allowed      map[string]struct{}
 	maxBodyBytes int
+	web          http.Handler
 	log          *slog.Logger
 
 	mu       sync.RWMutex
@@ -408,6 +415,20 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	if s.readModels == nil {
 		s.readModels = NewReadModelStore()
+	}
+	if cfg.WebDir != "" {
+		bundle, err := newWebBundle(cfg.WebDir)
+		if err != nil {
+			// The API and the event stream are served either way, so a bundle
+			// that is not there is reported instead of keeping the gateway from
+			// starting. A browser that opens the origin gets the same not-found
+			// it would get without a bundle at all.
+			if s.log != nil {
+				s.log.Warn("web bundle not served", "dir", cfg.WebDir, "error", err)
+			}
+		} else {
+			s.web = bundle
+		}
 	}
 	// A revoked device has to lose the streams it holds now, not on its next
 	// reconnect attempt.
@@ -598,7 +619,9 @@ func (s *Server) Serve(l net.Listener) error {
 
 // Handler returns the gateway HTTP routing: POST /rpc, GET /events,
 // GET /ws for the event stream, /pty/{id} for terminal streaming, and
-// GET /healthz.
+// GET /healthz. A configured companion web bundle is served under / for every
+// path those routes do not claim, so a phone opens the page and reaches the API
+// on one origin.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /rpc", s.handleRPC)
@@ -608,6 +631,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, pingResult{OK: true, BootID: s.EventBootID()})
 	})
+	if s.web != nil {
+		// Every route above is more specific than "/", so the bundle never
+		// shadows the API, the event stream or the liveness probe.
+		mux.Handle("/", s.web)
+	}
 	return mux
 }
 
@@ -852,8 +880,14 @@ func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
-	identity, err := s.authorize(r)
-	if err != nil {
+	identity, authErr := s.authorize(r)
+	// A browser cannot set a header on a WebSocket, so it asks for the
+	// first-frame handshake instead: the upgrade is accepted without a
+	// credential, and the connection stays silent until its first frame
+	// carried one (see wsauth.go). A request that presents no header and did
+	// not ask for the handshake is refused here, before any upgrade.
+	frameAuth := wantsFrameAuth(r)
+	if authErr != nil && !frameAuth {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -870,9 +904,29 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if frameAuth {
+		if authErr != nil {
+			identity, err = s.authenticateFrame(ctx, conn)
+			if err != nil {
+				closeFrameAuth(conn, err)
+				return
+			}
+		}
+		// The client waits for the acknowledgement of the handshake before it
+		// reads the stream, so it goes out before any event can be written.
+		if err := ackFrameAuth(ctx, conn); err != nil {
+			return
+		}
+	}
 	release := s.trackDeviceStream(identity, cancel)
 	defer release()
-	if _, err := s.authorize(r); err != nil {
+	if frameAuth {
+		if identity.Kind() == IdentityKindDevice && !s.deviceStillPaired(identity.DeviceID()) {
+			// Revoked between the handshake and the tracking: the revocation
+			// did not see this stream, so it ends here.
+			return
+		}
+	} else if _, err := s.authorize(r); err != nil {
 		// Revoked between the first check and the tracking: the revocation did
 		// not see this stream, so it ends here.
 		return
