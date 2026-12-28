@@ -122,6 +122,9 @@ func (m *Model) shortcuts() {
 	chord(ui.Cmd, ui.KeyMinus, "-", app.ModCmd)
 	chord(ui.Cmd, ui.Key0, "0", app.ModCmd)
 	chord(ui.Cmd|ui.Shift, ui.KeyO, "o", app.ModCmd|app.ModShift)
+	// Cmd+W puts away what the window has open in front of the work instead
+	// of closing the window itself.
+	ui.Shortcut(ui.Cmd, ui.KeyW, m.closeWindowScope)
 }
 
 // handleKey sends one key through app.Shell.HandleKey and opens the palette
@@ -135,6 +138,88 @@ func (m *Model) handleKey(event app.KeyEvent) {
 		return err
 	})
 	m.syncPaletteOpen()
+}
+
+// closeWindowScope answers Cmd+W: the window closes what is open in front of
+// the work instead of the whole application. An overlay that floats over the
+// window goes first, then the ephemeral tab the deck opened for an agent
+// surface, and the deck panel itself last.
+func (m *Model) closeWindowScope() {
+	if m.closeTopmostOverlay() {
+		return
+	}
+	if m.closeEphemeralDeckTab() {
+		return
+	}
+	if !m.shell.Deck().Collapsed() {
+		m.act(func() error {
+			_, err := m.shell.ToggleDeck()
+			return err
+		})
+	}
+}
+
+// closeTopmostOverlay closes the overlay that sits above everything else and
+// reports whether there was one. The command palette leads the order, then the
+// image lightbox, the settings panel and the notification center that float on
+// the window, and the native overlays of the stage last. The palette is a modal
+// dialog that owns the keyboard while it is open, so Escape dismisses it there;
+// the branch keeps the palette first wherever the chord reaches the window.
+func (m *Model) closeTopmostOverlay() bool {
+	switch {
+	case m.shell.Palette().IsOpen():
+		m.act(func() error {
+			m.shell.Palette().Close()
+			return nil
+		})
+		m.syncPaletteOpen()
+	case m.openedImage.Peek() != "":
+		m.closeOpenedImage()
+	case m.shell.SettingsOpen():
+		m.act(func() error {
+			m.shell.CloseSettings()
+			return nil
+		})
+	case m.shell.Notifications().IsOpen():
+		m.act(func() error {
+			m.shell.Notifications().Close()
+			return nil
+		})
+	case m.closeStageOverlay():
+	default:
+		return false
+	}
+	return true
+}
+
+// closeEphemeralDeckTab closes the ephemeral deck tab Cmd+W reaches and reports
+// whether the deck held one: the tab in front of the user, or the newest one
+// of the strip while another tab is active. Cmd+W is the close the user asked
+// for, so it is the confirmed one, which lifts the pin the user set on a
+// surface before dropping its tab.
+func (m *Model) closeEphemeralDeckTab() bool {
+	artifactID := m.ephemeralTabToClose()
+	if artifactID == "" {
+		return false
+	}
+	m.closeEphemeralSurface(artifactID, true)
+	return true
+}
+
+// ephemeralTabToClose answers the artifact of the ephemeral tab Cmd+W closes,
+// or "" while the deck holds none. Tabs that are not ephemeral are never
+// closed this way: they come from the shell and the plugin registry, and the
+// deck keeps their view instead of retiring it.
+func (m *Model) ephemeralTabToClose() string {
+	d := m.shell.Deck()
+	if active, ok := d.Tab(d.Active()); ok && active.Ephemeral && active.ArtifactID != "" {
+		return active.ArtifactID
+	}
+	opened := d.EphemeralSurfaces()
+	if len(opened) == 0 {
+		return ""
+	}
+	return opened[len(opened)-1].Artifact.ID
 }
 
 // tok binds a colour to a palette token: the attribute follows theme switches.
