@@ -312,10 +312,6 @@ func TestUsageShowsMeters(t *testing.T) {
 	h.apply(app.KindUsageUpdated, testUsageSnapshot())
 	h.selectTab(app.TabUsage)
 	for _, text := range []string{
-		"Session session-core",
-		"120K of 200K tokens",
-		"60%",
-		"Prune at 65%, compact at 80%",
 		"Claude Max",
 		"anthropic / 5h",
 		"42%",
@@ -326,13 +322,13 @@ func TestUsageShowsMeters(t *testing.T) {
 	} {
 		h.wantText(text)
 	}
-	// A new snapshot replaces the meters.
+	h.wantNoText("120K of 200K tokens")
+	// A new snapshot replaces the quota meters.
 	next := testUsageSnapshot()
-	next.Context.Percent = 82
-	next.Context.UsedTokens = 164000
+	next.Quotas[0].Used = 65
+	next.Quotas[0].Percent = 65
 	h.apply(app.KindUsageUpdated, next)
-	h.wantText("Compaction due")
-	h.wantText("164K of 200K tokens")
+	h.wantText("65%")
 }
 
 // hiveRoomPoint is the canvas point at the centre of one room of the map, as

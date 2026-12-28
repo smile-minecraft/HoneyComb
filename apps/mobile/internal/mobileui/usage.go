@@ -78,8 +78,8 @@ func (u usageMark) x(r ui.Rect) float32 {
 	return r.X + r.W*float32(u.percent)/100
 }
 
-// usageView shows the context meter, provider quota meters and kill switch in a
-// clean de-containerized edge-to-edge layout aligned with desktop Studio.
+// usageView shows provider quota meters and the kill switch in a clean
+// de-containerized edge-to-edge layout aligned with desktop Studio.
 func (m *Model) usageView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
@@ -87,14 +87,6 @@ func (m *Model) usageView() {
 		if !m.link.Get().Online {
 			ui.Text(UsageOfflineNotice).Style(s.Padding(8, 16), s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		if id := usage.SessionID(); id != "" {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(10, 16, 2, 16)).Children(func() {
-				ui.Text("Session "+id).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-			})
-		}
-		m.sectionLabel("Context")
-		m.hairline()
-		m.contextMeter(usage.Context())
 		m.sectionLabel("Quotas")
 		m.hairline()
 		quotas := usage.Quotas()
@@ -121,94 +113,13 @@ func (m *Model) usageTabletStage() {
 	ui.Column().Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
 	).Children(func() {
-		ui.Dynamic(func() {
-			m.rev.Get()
-			meter := m.ctl.Usage().Context()
-			m.stageHeader(app.TabUsage, "Usage", func() {
-				if meter.MaxTokens <= 0 {
-					return
-				}
-				ui.Text(percentLabel(meter.Percent)+" context").Style(
-					s.FontSize(12), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-					s.TextColor(m.tok(app.TokenTextMuted)),
-				)
-			}, nil)
-		})
+		m.stageHeader(app.TabUsage, "Usage", nil, nil)
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(16, 24)).Children(m.usageView)
 			})
 		})
 	})
-}
-
-func (m *Model) contextMeter(meter app.ContextMeter) {
-	ui.Column().Label("Context meter").Style(
-		s.Width(s.Fill), s.Padding(12, 16), s.Gap(8),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
-		if meter.MaxTokens <= 0 {
-			ui.Text(UsageNoContextCapacity).Style(s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
-			return
-		}
-		tokens := fmt.Sprintf("%s of %s tokens", compactTokens(meter.UsedTokens), compactTokens(meter.MaxTokens))
-		if m.isTablet() {
-			// The tablet wears the desktop Studio meter card: the readout on the
-			// left, the wide bar beside it.
-			ui.Row().Style(m.usageCardStyle()...).Children(func() {
-				ui.Column().Style(s.Width(usageCardLabelWidth), s.NoShrink(true), s.Gap(4)).Children(func() {
-					ui.Text(tokens).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-					ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(22), s.FontWeight(s.Bold), s.TextColor(m.tok(meter.Text)))
-					if status := contextStatus(meter); status != "" {
-						ui.Text(status).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-					}
-				})
-				m.usageBarBeside("Context bar", meter.Percent, meter.Fill, meter.Track, "", false, contextMarks(meter)...)
-			})
-			return
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.Text(tokens).Style(s.FontSize(13), s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
-			ui.Text(percentLabel(meter.Percent)).Style(s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true), s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(m.tok(meter.Text)))
-		})
-		m.usageBar("Context bar", meter.Percent, meter.Fill, meter.Track, "", false, contextMarks(meter)...)
-		if status := contextStatus(meter); status != "" {
-			ui.Text(status).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-		}
-	})
-}
-
-// contextMarks are the prune and compact thresholds of a context meter, marked
-// in the review and danger colours of the desktop Studio.
-func contextMarks(meter app.ContextMeter) []usageMark {
-	var marks []usageMark
-	if meter.PruneThresholdPercent > 0 && meter.PruneThresholdPercent < 100 {
-		marks = append(marks, usageMark{percent: meter.PruneThresholdPercent, token: app.TokenStatusReview})
-	}
-	if meter.CompactThresholdPercent > 0 && meter.CompactThresholdPercent < 100 {
-		marks = append(marks, usageMark{percent: meter.CompactThresholdPercent, token: app.TokenSignalRed})
-	}
-	return marks
-}
-
-// contextStatus describes the prune and compact thresholds, skipping the ones
-// the broker did not report.
-func contextStatus(meter app.ContextMeter) string {
-	switch {
-	case meter.NeedsCompact:
-		return "Compaction due"
-	case meter.NeedsPrune:
-		return "Pruning old tool output"
-	}
-	switch {
-	case meter.PruneThresholdPercent > 0 && meter.CompactThresholdPercent > 0:
-		return fmt.Sprintf("Prune at %s, compact at %s", percentLabel(meter.PruneThresholdPercent), percentLabel(meter.CompactThresholdPercent))
-	case meter.PruneThresholdPercent > 0:
-		return "Prune at " + percentLabel(meter.PruneThresholdPercent)
-	case meter.CompactThresholdPercent > 0:
-		return "Compact at " + percentLabel(meter.CompactThresholdPercent)
-	}
-	return ""
 }
 
 // quotaMeter draws one provider quota bucket as a flat hairline row. A bucket
@@ -765,16 +676,4 @@ func trimFloat(v float64) string {
 		return text[:len(text)-2]
 	}
 	return text
-}
-
-// compactTokens renders a token count as 12.5K or 1.2M.
-func compactTokens(n int64) string {
-	switch {
-	case n >= 1_000_000:
-		return trimFloat(float64(n)/1_000_000) + "M"
-	case n >= 1_000:
-		return trimFloat(float64(n)/1_000) + "K"
-	default:
-		return fmt.Sprintf("%d", n)
-	}
 }

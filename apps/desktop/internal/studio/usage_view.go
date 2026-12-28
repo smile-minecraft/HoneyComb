@@ -262,17 +262,13 @@ func (m *Model) usagePageView() {
 				ui.Column().Style(
 					s.Width(s.Fill), s.Padding(24, 20, 32, 20), s.Gap(24),
 				).Children(func() {
-					if len(groups) == 0 && (!hasSnap || snap.Context.MaxTokens <= 0) {
+					if len(groups) == 0 {
 						m.usageEmptyView()
 						return
 					}
 
 					for _, group := range groups {
 						m.usageProviderSection(group)
-					}
-
-					if hasSnap && snap.Context.MaxTokens > 0 {
-						m.usageContextCard(snap.Context)
 					}
 				})
 			})
@@ -562,31 +558,6 @@ func usagePillX(r ui.Rect, pillW, remainingPct, paceX float32) float32 {
 	}
 }
 
-// usageMarkerPillX returns the left edge of a pill inside a bar crossed by
-// threshold markers, keeping the greatest clearance from all of them.
-func usageMarkerPillX(r ui.Rect, pillW float32, markers ...float32) float32 {
-	left, right := usagePillSlots(r, pillW)
-	if right <= left {
-		return left
-	}
-	leftClear, rightClear := float32(1e9), float32(1e9)
-	for _, x := range markers {
-		if x <= 0 {
-			continue
-		}
-		if d := usagePillClearance(x, left, pillW); d < leftClear {
-			leftClear = d
-		}
-		if d := usagePillClearance(x, right, pillW); d < rightClear {
-			rightClear = d
-		}
-	}
-	if rightClear > leftClear {
-		return right
-	}
-	return left
-}
-
 // usageQuotaBar draws one wide rounded progress bar with a hatched track,
 // remaining quota fill, a vertical pace marker, and a reset pill that slides
 // clear of the fill edge and of the marker.
@@ -662,86 +633,6 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 	})
 }
 
-// usageContextCard renders the active session's context window consumption
-// with prune (65%) and compact (80%) markers.
-func (m *Model) usageContextCard(ctx protocol.ContextThreshold) {
-	norm := ctx.Normalize()
-	pct := norm.Percent
-	if pct == 0 && norm.MaxTokens > 0 && norm.UsedTokens > 0 {
-		pct = float64(norm.UsedTokens) / float64(norm.MaxTokens) * 100
-	}
-	pct = clampFloat(pct, 0, 100)
-	remaining := clampFloat(100-pct, 0, 100)
-
-	ui.Column().Label("Context window usage").Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.iconView("usage", 18, "accentHoney")
-			ui.Text(m.t("Context window")).Style(
-				m.uiText(15, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")),
-			)
-		})
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(16), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			ui.Column().Style(s.Width(196), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
-				ui.Text(fmt.Sprintf("%s / %s tokens", formatTokenCount(norm.UsedTokens), formatTokenCount(norm.MaxTokens))).Style(
-					m.codeText(12, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")),
-				)
-				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.Text(fmt.Sprintf("%.0f%%", math.Round(remaining))).Style(
-						m.uiText(24, s.FontWeight(s.Bold), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")),
-					)
-					ui.Text(m.t("left")).Style(m.uiText(13, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
-				})
-			})
-			ui.Box().Label("Context bar").Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
-				pal := m.pal.Peek()
-				paintHatchedTrack(p, r, usageBarRadius, pal)
-
-				usedW := r.W * float32(pct/100.0)
-				if usedW > 0 {
-					barTok := pal.Honey
-					if pct >= norm.CompactThresholdPercent {
-						barTok = pal.Danger
-					}
-					p.Clip(r, usageBarRadius, func() {
-						p.Fill(ui.Rect{X: r.X, Y: r.Y, W: usedW, H: r.H}, blendTint(pal.Surface, barTok, pal.Dark), usageBarRadius)
-					})
-				}
-				p.Border(r, pal.Hairline, 1, usageBarRadius)
-
-				// Prune (65%) and compact (80%) threshold markers.
-				pruneX := r.X + r.W*float32(norm.PruneThresholdPercent/100.0)
-				compactX := r.X + r.W*float32(norm.CompactThresholdPercent/100.0)
-				paintUsageMarker(p, r, pruneX, pal.Review, pal)
-				paintUsageMarker(p, r, compactX, pal.Danger, pal)
-
-				// Inline pill naming the two thresholds, clear of both markers.
-				pillText := fmt.Sprintf("%.0f%% / %.0f%%", norm.PruneThresholdPercent, norm.CompactThresholdPercent)
-				layout := p.ShapeText(pillText, m.uiConstText(10, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
-				pillW := layout.Width + 16
-				if r.W <= pillW+16 {
-					return
-				}
-				pillH := float32(22)
-				pillRect := ui.Rect{
-					X: usageMarkerPillX(r, pillW, pruneX, compactX),
-					Y: r.Y + (r.H-pillH)/2,
-					W: pillW,
-					H: pillH,
-				}
-				pillBg := pal.Canvas.Alpha(0.7)
-				if !pal.Dark {
-					pillBg = pal.Elevated.Alpha(0.9)
-				}
-				p.Fill(pillRect, pillBg, 6)
-				p.Text(layout, pillRect.X+8, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
-			})
-		})
-	})
-}
-
 func blendTint(surface, accent s.Color, dark bool) s.Color {
 	alpha := float32(0.38)
 	if !dark {
@@ -758,14 +649,4 @@ func clampFloat(v, low, high float64) float64 {
 		return high
 	}
 	return v
-}
-
-func formatTokenCount(n int64) string {
-	if n >= 1_000_000 {
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
-	}
-	if n >= 1_000 {
-		return fmt.Sprintf("%.0fk", float64(n)/1_000)
-	}
-	return fmt.Sprintf("%d", n)
 }

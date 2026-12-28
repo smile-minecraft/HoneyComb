@@ -32,14 +32,15 @@ func TestUsageBarsAreChunkyAndDrawInBothThemes(t *testing.T) {
 		model.act(func() error { _, err := model.Shell().SelectTheme(tc.themeID); return err })
 		tt.SetDark(tc.dark)
 		tt.Frame()
-		for _, name := range []string{"Quota bar", "Context bar"} {
-			bar := box(t, tt, name)
-			if bar.H != usageBarHeight {
-				t.Errorf("%s: %s height = %v, want %v", tc.themeID, name, bar.H, usageBarHeight)
-			}
-			if bar.W <= 0 {
-				t.Errorf("%s: %s width = %v, want a visible bar", tc.themeID, name, bar.W)
-			}
+		bar := box(t, tt, "Quota bar")
+		if bar.H != usageBarHeight {
+			t.Errorf("%s: Quota bar height = %v, want %v", tc.themeID, bar.H, usageBarHeight)
+		}
+		if bar.W <= 0 {
+			t.Errorf("%s: Quota bar width = %v, want a visible bar", tc.themeID, bar.W)
+		}
+		if _, ok := tt.Find("Context bar"); ok {
+			t.Errorf("%s: Context bar should not appear on the Usage page", tc.themeID)
 		}
 		if !tt.HasText("left") {
 			t.Errorf("%s: Usage page lost its remaining labels", tc.themeID)
@@ -138,27 +139,5 @@ func TestUsagePillXClearsThePaceMarkerAndStaysInsideTheBar(t *testing.T) {
 	narrow := ui.Rect{X: 0, Y: 0, W: 80, H: usageBarHeight}
 	if got := usagePillX(narrow, pillW, 50, 40); got != usagePillInset {
 		t.Errorf("narrow bar pill x = %v, want %v", got, usagePillInset)
-	}
-}
-
-// TestUsageMarkerPillXKeepsTheThresholdPillOffBothMarkers proves the context
-// bar's threshold pill stands in the slot farthest from the prune and compact
-// markers, and stays inside the bar.
-func TestUsageMarkerPillXKeepsTheThresholdPillOffBothMarkers(t *testing.T) {
-	bar := ui.Rect{X: 4, Y: 0, W: 620, H: usageBarHeight}
-	const pillW = float32(72)
-	pruneX := bar.X + bar.W*0.65
-	compactX := bar.X + bar.W*0.8
-	x := usageMarkerPillX(bar, pillW, pruneX, compactX)
-	if x < bar.X || x+pillW > bar.X+bar.W {
-		t.Fatalf("threshold pill at %v..%v leaves the bar %v..%v", x, x+pillW, bar.X, bar.X+bar.W)
-	}
-	if usagePillClearance(pruneX, x, pillW) <= 0 || usagePillClearance(compactX, x, pillW) <= 0 {
-		t.Errorf("threshold pill at %v..%v covers a marker (prune %v, compact %v)", x, x+pillW, pruneX, compactX)
-	}
-	// Markers crowded on the right push the pill to the left slot.
-	rightOnly := usageMarkerPillX(bar, pillW, 0, bar.X+bar.W-30)
-	if rightOnly != usagePillInset+bar.X {
-		t.Errorf("pill x = %v, want the left slot %v", rightOnly, usagePillInset+bar.X)
 	}
 }

@@ -11,14 +11,17 @@ import (
 )
 
 // TestUsageHidesMetersWithoutCapacity checks that an empty usage state shows no
-// fake progress and no zero thresholds.
+// fake progress and does not place a context meter on the Usage page.
 func TestUsageHidesMetersWithoutCapacity(t *testing.T) {
 	h := newHarness(t)
 	h.selectTab(app.TabUsage)
-	h.wantText(UsageNoContextCapacity)
+	h.wantText("No quota reported yet.")
 	h.wantNoText("0 of 0 tokens")
 	h.wantNoText("Prune at 0%")
 	h.wantNoText("compact at 0%")
+	if _, ok := h.tt.Find("Context bar"); ok {
+		t.Fatal("Context bar should not appear on the Usage page")
+	}
 }
 
 // TestUsageQuotaWithoutLimitHidesTrack checks that a bucket without a limit
@@ -70,8 +73,11 @@ func TestUsageTabletKeepsOneColumn(t *testing.T) {
 	h.tt.Resize(768, 1024)
 	h.apply(app.KindUsageUpdated, testUsageSnapshot())
 	h.selectTab(app.TabUsage)
-	h.wantText("120K of 200K tokens")
+	h.wantText("Claude Max")
 	h.wantText("Kill switch")
+	if _, ok := h.tt.Find("Context bar"); ok {
+		t.Fatal("Context bar should not appear on the tablet Usage page")
+	}
 	card, ok := h.tt.Find("Kill switch card")
 	if !ok {
 		t.Fatal("tablet usage view has no kill switch card")
@@ -99,7 +105,7 @@ func TestUsageBarsWearTheWideMeasure(t *testing.T) {
 			h.tt.Resize(tc.width, tc.height)
 			h.apply(app.KindUsageUpdated, testUsageSnapshot())
 			h.selectTab(app.TabUsage)
-			for _, label := range []string{"Context bar", "Quota bar anthropic Claude Max", "Quota bar openai Codex Pro"} {
+			for _, label := range []string{"Quota bar anthropic Claude Max", "Quota bar openai Codex Pro"} {
 				bar, ok := h.tt.Find(label)
 				if !ok {
 					t.Fatalf("%s missing; texts %q", label, h.tt.Texts())
@@ -113,6 +119,9 @@ func TestUsageBarsWearTheWideMeasure(t *testing.T) {
 				if bar.X < 0 || bar.X+bar.W > tc.width+.5 {
 					t.Fatalf("%s at %v overflows the %g wide window", label, bar, tc.width)
 				}
+			}
+			if _, ok := h.tt.Find("Context bar"); ok {
+				t.Fatal("Context bar should not appear on the Usage page")
 			}
 		})
 	}
