@@ -96,6 +96,7 @@ func (m *Model) usageView() {
 			m.hairline()
 			m.killSwitch(app.KillSwitchIdle)
 		}
+		m.accentPicker()
 	})
 }
 
@@ -574,4 +575,28 @@ func trimFloat(v float64) string {
 		return text[:len(text)-2]
 	}
 	return text
+}
+
+// Keep global appearance choices below the operational controls.
+func (m *Model) accentPicker() {
+	m.sectionLabel("Accent colour")
+	ui.Row().Role(ui.RoleRadioGroup).Label("Accent colour").Style(s.Padding(4, 16), s.Align(s.Center), s.Gap(4)).Children(func() {
+		for _, opt := range []struct {
+			token app.Token
+			name  string
+		}{{"", "Default"}, {app.TokenAccentBot, "Indigo"}, {app.TokenStatusReview, "Blue"}, {app.TokenStatusSuccess, "Green"}, {app.TokenSignalRed, "Red"}} {
+			selected := m.pal.Get().accent == opt.token
+			row := ui.Row().Role(ui.RoleRadio).Focusable().Checked(selected).Label("Accent "+opt.name).Style(s.MinWidth(44), s.Height(44), s.Radius(22), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center))
+			if selected {
+				row.Style(s.BorderWidth(2), s.BorderColor(m.tok(app.TokenTextPrimary)))
+			}
+			row.OnClick(func() { m.pal.Set(paletteWithAccent(m.ctl.Theme(), opt.token)) }).Children(func() {
+				if opt.token == "" {
+					ui.Text(opt.name).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+					return
+				}
+				ui.Box().Style(s.Width(24), s.Height(24), s.Radius(12), s.Background(m.tok(opt.token)))
+			})
+		}
+	})
 }

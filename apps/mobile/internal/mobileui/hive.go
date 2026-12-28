@@ -335,6 +335,7 @@ func (m *Model) hiveCanvas(layout app.HiveLayout) {
 		scale, origin := hiveMapFit(r, layout)
 		m.hiveFit = hiveFit{scale: scale, origin: origin, rect: r, valid: true}
 		paintAmbientRing(p, pal, layout, scale, origin)
+		var flights hiveFlights
 		const pulse = float32(0.65)
 		radius := float32(layout.Size)*scale - 2
 		for i, tile := range layout.Tiles {
@@ -348,8 +349,12 @@ func (m *Model) hiveCanvas(layout app.HiveLayout) {
 			bee := app.BeeCard{}
 			if tile.Bee != nil {
 				bee = *tile.Bee
+				flights.add(cx, cy, bee.IsLead, bee.Role, bee.Status)
 			}
 			paintRoom(p, pal, tile, bee, cx, cy, radius, isSelected, i+1, pulse, lens)
+		}
+		if flights.paint(p, p.Now().UnixMilli(), radius, pal.Color(app.TokenAccentHoney), pal.Color(app.TokenStatusReview), pal.Color(app.TokenTextPrimary), pal.Color(app.TokenBgCanvas)) {
+			p.AnimationFrameRate(30)
 		}
 	})
 	canvas.OnPointer(func(ev ui.PointerEvent) {

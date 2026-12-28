@@ -107,6 +107,7 @@ type LayoutConfig struct {
 // build still loads without a migration step.
 type SettingsConfig struct {
 	ThemeID             string   `json:"themeId"`
+	AccentToken         string   `json:"accentToken,omitempty"`
 	PreserveHoneyAccent bool     `json:"preserveHoneyAccent"`
 	DisabledPlugins     []string `json:"disabledPlugins,omitempty"`
 	TrustedPlugins      []string `json:"trustedPlugins,omitempty"`

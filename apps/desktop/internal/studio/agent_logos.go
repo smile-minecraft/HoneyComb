@@ -316,10 +316,27 @@ func (m *Model) agentLogoElement(logo agentLogo, width, height float32, colorTok
 }
 
 // The chat portrait is local. Provider marks remain in the picker and sidebar.
-var chatPortrait = sync.OnceValue(func() agentLogo { return parseAgentLogo(assets.CompanionSVG()) })
+var chatPortraits = sync.OnceValue(func() map[assets.MascotKind]agentLogo {
+	out := make(map[assets.MascotKind]agentLogo)
+	for _, kind := range assets.ListMascotKinds() {
+		out[kind] = parseAgentLogo(assets.CompanionSVG(kind))
+	}
+	return out
+})
 
-func (m *Model) agentAvatarView() {
-	if portrait := chatPortrait(); portrait.valid() {
+func (m *Model) chatKind(author, sessionID string) assets.MascotKind {
+	if sessionID != "" && m.mode == ModeLive {
+		for _, session := range m.Snapshot().Sessions {
+			if session.ID == sessionID {
+				return assets.DetectMascot(session.Options["model"], author, session.Agent)
+			}
+		}
+	}
+	return assets.DetectMascot(author, m.sessionAgentByID(sessionID))
+}
+
+func (m *Model) agentAvatarView(kind assets.MascotKind) {
+	if portrait := chatPortraits()[kind]; portrait.valid() {
 		m.agentLogoElement(portrait, conversationAvatar, conversationAvatar, "textPrimary")
 		return
 	}

@@ -158,7 +158,7 @@ func (m *Model) settingsNavColumn() {
 				id, label, icon := page.ID, page.Label, page.Icon
 				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
 				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
-					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 12), s.Radius(cornerControl),
+					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 12), s.Gap(8), s.Radius(cornerControl),
 					s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Background(func() s.Color {
 						if active() {
@@ -403,11 +403,26 @@ func (m *Model) settingsAppearancePage() {
 			})
 		}
 	})
-	m.settingsHeading("Import VS Code theme")
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
-			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
+	m.settingsHeading("Accent colour")
+	ui.Dynamic(func() {
+		settings := m.read().Settings()
+		locked := settings.PreserveHoneyAccent()
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Accent colour").Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			for _, choice := range []struct{ token, name string }{{"", "Theme default"}, {"accentBot", "Indigo"}, {"statusReview", "Blue"}, {"statusSuccess", "Green"}, {"signalRed", "Red"}} {
+				selected := !locked && settings.AccentToken() == choice.token
+				row := asChoice(ui.Row(), selected).Label(m.t(choice.name)).Tooltip(m.t(choice.name)).Disabled(locked).Style(s.MinWidth(34), s.Height(34), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Radius(17), s.Cursor(s.CursorPointer))
+				if selected {
+					row.Style(s.BorderWidth(2), s.BorderColor(m.tok("textPrimary")))
+				}
+				row.OnClick(func() { m.act(func() error { _, err := m.shell.SetAccentToken(choice.token); return err }) }).Children(func() {
+					if choice.token == "" {
+						ui.Text(m.t(choice.name)).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+						return
+					}
+					ui.Box().Style(s.Width(19), s.Height(19), s.Radius(10), s.Background(m.tok(choice.token)))
+				})
+			}
+		})
 	})
 	m.settingsCard("Accent", func() {
 		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
@@ -420,6 +435,12 @@ func (m *Model) settingsAppearancePage() {
 				})
 			}), on).Label("Accent lock")
 		})
+	})
+	m.settingsHeading("Import VS Code theme")
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.TextInput(m.themeImport).Placeholder(m.tDyn("Path to *-color-theme.json or .jsonc")).
+			OnSubmit(importTheme).Label("Import VS Code theme path").Style(s.Grow(1), s.MinWidth(0))
+		m.textButtonDyn(m.tDyn("Import theme"), never, importTheme).Label("Import theme")
 	})
 	m.settingsHeading("Interface zoom")
 	m.settingsCard("Zoom controls", func() {

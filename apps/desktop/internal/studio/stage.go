@@ -340,6 +340,7 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	m.stageOffset = ui.Point{X: dx, Y: dy}
 	pal := m.pal.Peek()
 	timeMs := p.Now().UnixMilli()
+	rate := float32(stageFrameRate)
 	animate := controller.View() == stage.ViewHexMap && !m.usagePageOpen.Peek() && !p.ReduceMotion() && (hasFloatingBees(controller) || m.hasUrgentRooms(pal, controller))
 	if !animate {
 		timeMs = 0
@@ -367,7 +368,9 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 			room := hexMapActive && (strings.HasPrefix(cmd.Tag, "hex.tile.") || cmd.Tag == "hex.title" || cmd.Tag == "hex.lens.label")
 			if room || (hexMapActive && strings.HasPrefix(cmd.Tag, "bee.")) {
 				if !mascotDrawn {
-					m.paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion())
+					if m.paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion()) {
+						rate = 30
+					}
 					mascotDrawn = true
 				}
 				continue
@@ -376,7 +379,7 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 		}
 	})
 	if animate {
-		p.AnimationFrameRate(stageFrameRate)
+		p.AnimationFrameRate(rate)
 	}
 }
 

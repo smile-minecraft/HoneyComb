@@ -493,6 +493,9 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 	switch entry.Kind {
 	case stage.EntryBotMessage:
 		message := entry.Message
+		if !message.FromUser {
+			_, _ = hash.Write([]byte(m.chatKind(message.Author, message.SessionID)))
+		}
 		_, _ = fmt.Fprintf(hash, "message|%t|%s|%s|%t|%s|%d|%d",
 			message.FromUser, message.Author, string(message.Badge), message.Streaming, message.Text,
 			message.Timestamp.UnixNano(), len(message.Text))
@@ -574,7 +577,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 		return
 	}
 	ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
-		m.agentAvatarView()
+		m.agentAvatarView(m.chatKind(message.Author, message.SessionID))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.MinHeight(20), s.Gap(8), s.Align(s.Center)).Children(func() {
 				ui.Text(message.Author).Style(m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("textPrimary"))), s.MinWidth(0)).TooltipTruncated()

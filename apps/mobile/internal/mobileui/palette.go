@@ -21,6 +21,7 @@ type Palette struct {
 	// Dark reports whether the theme is a dark or high contrast dark theme.
 	Dark bool
 
+	accent   app.Token
 	colors   map[app.Token]s.Color
 	fallback s.Color
 }
@@ -47,6 +48,15 @@ func NewPalette(theme app.Theme) *Palette {
 		} else {
 			p.fallback = ui.LightTheme().Text
 		}
+	}
+	return p
+}
+
+func paletteWithAccent(theme app.Theme, token app.Token) *Palette {
+	p := NewPalette(theme)
+	if token != "" {
+		p.accent = token
+		p.colors[app.TokenAccentHoney] = p.Color(token)
 	}
 	return p
 }

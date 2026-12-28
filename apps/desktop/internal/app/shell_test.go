@@ -878,3 +878,24 @@ func TestShellConnectsToLocalDaemonUDS(t *testing.T) {
 		t.Fatal("DaemonConnected = true after Shutdown, want false")
 	}
 }
+
+func TestAccentChoiceRestoresAndResets(t *testing.T) {
+	shell := newTestShell(t)
+	orig := shell.ActivePalette().AccentHoney
+	if _, err := shell.SetAccentToken("statusReview"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewShell(testShellOptionsFrom(t, shell.ConfigPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := reopened.ActivePalette(); p.AccentHoney != p.StatusReview || p.AccentHoney == orig {
+		t.Fatal("accent not restored")
+	}
+	if _, err := reopened.SetAccentToken("textPrimary"); err == nil {
+		t.Fatal("unexpected token accepted")
+	}
+	if _, err := reopened.SetAccentToken(""); err != nil || reopened.ActivePalette().AccentHoney != orig {
+		t.Fatalf("reset accent: %v", err)
+	}
+}

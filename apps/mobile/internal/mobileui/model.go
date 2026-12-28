@@ -247,7 +247,7 @@ func (m *Model) ApplyTheme(theme app.Theme) error {
 	if err := m.ctl.SetTheme(theme); err != nil {
 		return err
 	}
-	m.pal.Set(NewPalette(theme))
+	m.pal.Set(paletteWithAccent(theme, m.Palette().accent))
 	return nil
 }
 

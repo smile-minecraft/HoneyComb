@@ -169,7 +169,7 @@ func (m *Model) botRow(row app.BotRow) {
 	})
 	el.Checked(row.Selected)
 	el.Children(func() {
-		m.portrait(38, row.StatusToken)
+		m.portrait(38, row.StatusToken, mascotKind(app.BeeCard{Name: row.Bot.Name, Role: row.Bot.Role}))
 		ui.Column().Label("Bot detail "+row.Bot.Name).Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(3)).Children(func() {
 			ui.Text(row.Bot.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {

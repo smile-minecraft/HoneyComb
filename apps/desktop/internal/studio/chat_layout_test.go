@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
+
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -62,8 +64,15 @@ func TestActivitySummaryKeepsUsefulOutput(t *testing.T) {
 			t.Errorf("got %q %q, want %q %q", label, detail, tc.want, tc.summary)
 		}
 	}
-	if !chatPortrait().valid() {
-		t.Error("chat portrait is not renderable")
+	seen := map[string]bool{}
+	for kind, portrait := range chatPortraits() {
+		if !portrait.valid() {
+			t.Errorf("invalid portrait %s", kind)
+		}
+		seen[string(assets.CompanionSVG(kind))] = true
+	}
+	if len(seen) != 8 {
+		t.Errorf("got %d distinct portraits", len(seen))
 	}
 }
 

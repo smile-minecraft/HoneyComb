@@ -288,3 +288,22 @@ func TestPhoneCardGutters(t *testing.T) {
 	check(v.tt, "Decision card "+card.Title, 0)
 	check(v.tt, "Review required", 12)
 }
+
+func TestPortraitAndAccentVariants(t *testing.T) {
+	for _, kind := range []string{"default", "openai", "gemini", "claude", "deepseek", "kimi", "qwen", "glm"} {
+		if svg := companionPortraits()[kind]; svg == nil || len(svg.Unsupported()) != 0 {
+			t.Errorf("invalid portrait %s", kind)
+		}
+	}
+	v := newGenUIView(t, &fakeGenUISender{})
+	v.model.tab.Set(tabIndex(app.TabUsage))
+	v.tt.Frame()
+	v.click("Accent Green")
+	if p := v.model.Palette(); p.Color(app.TokenAccentHoney) != p.Color(app.TokenStatusSuccess) {
+		t.Fatal("missing green accent")
+	}
+	v.click("Accent Default")
+	if p := v.model.Palette(); p.Color(app.TokenAccentHoney) != NewPalette(v.model.ctl.Theme()).Color(app.TokenAccentHoney) {
+		t.Fatal("accent reset failed")
+	}
+}

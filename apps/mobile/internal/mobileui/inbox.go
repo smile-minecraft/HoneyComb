@@ -2,7 +2,7 @@ package mobileui
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"strings"
 	"sync"
 
@@ -15,20 +15,28 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-//go:embed assets/companion.svg
-var companionArt []byte
+//go:embed assets/portraits/*.svg
+var companionArt embed.FS
 
-var companionPortrait = sync.OnceValue(func() *ui.SVG {
-	svg, err := ui.ParseSVG(companionArt)
-	if err != nil {
-		return nil
+var companionPortraits = sync.OnceValue(func() map[string]*ui.SVG {
+	out := make(map[string]*ui.SVG)
+	files, _ := companionArt.ReadDir("assets/portraits")
+	for _, file := range files {
+		data, err := companionArt.ReadFile("assets/portraits/" + file.Name())
+		if err == nil {
+			out[strings.TrimSuffix(file.Name(), ".svg")], _ = ui.ParseSVG(data)
+		}
 	}
-	return svg
+	return out
 })
 
-func (m *Model) portrait(size float32, status app.Token) {
+func sessionPortrait(session client.Session, author string) string {
+	return mascotKind(app.BeeCard{Model: session.Options["model"], Name: author, Role: session.Agent})
+}
+
+func (m *Model) portrait(size float32, status app.Token, kind string) {
 	ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-		if svg := companionPortrait(); svg != nil {
+		if svg := companionPortraits()[kind]; svg != nil {
 			ui.Image(svg).Style(s.Width(size), s.Height(size))
 		} else {
 			m.genuiGlyph(size, app.TokenTextSecondary, botIcon)
@@ -191,7 +199,7 @@ func (m *Model) inboxChat(session client.Session, state client.SessionState, kno
 	ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(s.Width(s.Fill), s.MinHeight(64), s.Padding(8), s.Gap(10), s.Align(s.Center), s.Radius(12)).OnClick(func() {
 		m.openInboxSession(session.ID)
 	}).Children(func() {
-		m.portrait(38, sessionStatusToken(status))
+		m.portrait(38, sessionStatusToken(status), sessionPortrait(session, ""))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
