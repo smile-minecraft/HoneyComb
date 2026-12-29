@@ -906,6 +906,16 @@ func (m *Model) settingsAgentsPage() {
 	m.settingsCard("Handing work between agents", func() {
 		ui.Dynamic(func() { m.dispatchSetting() })
 	})
+	m.settingsHeading("Agent instructions")
+	m.showPromptSettings()
+	m.settingsCard("Agent instructions", func() {
+		ui.Dynamic(func() { m.promptInstructionSection() })
+	})
+	m.settingsHeading("Swarm concurrency")
+	m.showSwarmQuota()
+	m.settingsCard("Swarm concurrency", func() {
+		ui.Dynamic(func() { m.swarmQuotaSection() })
+	})
 	m.settingsHeading("Accounts")
 	ui.Dynamic(func() { m.accountsSection() })
 	m.settingsHeading("Agent registry")

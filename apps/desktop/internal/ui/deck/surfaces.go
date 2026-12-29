@@ -677,8 +677,18 @@ func (s *PullRequestState) record(kind PullRequestActionKind) {
 
 // Device surface errors.
 var (
-	ErrInvalidDeviceApp = errors.New("deck: device app id is required")
-	ErrDeviceNotBooted  = errors.New("deck: device is not booted")
+	ErrInvalidDeviceApp      = errors.New("deck: device app id is required")
+	ErrDeviceNotBooted       = errors.New("deck: device is not booted")
+	ErrDeviceHostUnavailable = errors.New("deck: no device host is available")
+	ErrDeviceHostFailed      = errors.New("deck: the device host failed")
+)
+
+// Device surface reasons. The surface reports one of these while it cannot
+// drive a device, so the panel says why instead of showing a phase no host
+// ever reached.
+const (
+	DeviceReasonNoHost   = "No simulator host is connected."
+	DeviceReasonNoDevice = "The simulator host reports no device."
 )
 
 // Device platform and phase defaults.
@@ -714,16 +724,50 @@ const (
 	DevicePhaseRunning DevicePhase = "running"
 )
 
+// DeviceInfo describes one simulator or emulator the host can drive.
+type DeviceInfo struct {
+	// ID is the identifier the host addresses the device by.
+	ID string
+	// Name is the display name of the device.
+	Name string
+	// Platform is the device family the device belongs to.
+	Platform DevicePlatform
+	// Booted reports whether the device is already powered on.
+	Booted bool
+}
+
+// DeviceHost is the simulator or emulator runtime the device surface drives.
+// The state model owns no device of its own: without a host the surface stays
+// offline, keeps its controls disabled and says why it cannot boot, instead of
+// showing a booted or running phase nothing reached.
+type DeviceHost interface {
+	// List returns the devices the host can drive.
+	List() ([]DeviceInfo, error)
+	// Boot powers a device on.
+	Boot(deviceID string) error
+	// Shutdown powers a device off.
+	Shutdown(deviceID string) error
+	// Launch starts an app on a booted device.
+	Launch(deviceID, appID string) error
+}
+
 // DeviceState is the state model of the device surface.
 type DeviceState struct {
 	platform DevicePlatform
 	name     string
 	phase    DevicePhase
 	appID    string
+	// host drives the device. A nil host leaves the surface offline: every
+	// control stays disabled and Reason says why.
+	host DeviceHost
+	// deviceID is the device of the host the surface mirrors.
+	deviceID string
+	// reason says why the surface cannot drive a device, or "" when it can.
+	reason string
 }
 
-// NewDeviceState builds an offline device surface. Unknown platforms and empty
-// names fall back to the iOS default.
+// NewDeviceState builds an offline device surface with no host connected.
+// Unknown platforms and empty names fall back to the iOS default.
 func NewDeviceState(platform DevicePlatform, name string) *DeviceState {
 	if !platform.IsValid() {
 		platform = DefaultDevicePlatform
@@ -732,7 +776,69 @@ func NewDeviceState(platform DevicePlatform, name string) *DeviceState {
 	if trimmed == "" {
 		trimmed = DefaultDeviceName
 	}
-	return &DeviceState{platform: platform, name: trimmed, phase: DevicePhaseOffline}
+	return &DeviceState{
+		platform: platform,
+		name:     trimmed,
+		phase:    DevicePhaseOffline,
+		reason:   DeviceReasonNoHost,
+	}
+}
+
+// SetHost connects the simulator host and reads the devices it can drive. A
+// nil host, a host that fails to list its devices, and a host that sees none
+// leave the surface offline with a reason the panel shows.
+func (d *DeviceState) SetHost(host DeviceHost) error {
+	d.host = host
+	d.phase = DevicePhaseOffline
+	d.appID = ""
+	d.deviceID = ""
+	if host == nil {
+		d.reason = DeviceReasonNoHost
+		return fmt.Errorf("%w: %s", ErrDeviceHostUnavailable, d.name)
+	}
+	devices, err := host.List()
+	if err != nil {
+		d.reason = DeviceReasonNoHost
+		return fmt.Errorf("%w: %s: %w", ErrDeviceHostFailed, d.name, err)
+	}
+	info, ok := pickDevice(devices)
+	if !ok {
+		d.reason = DeviceReasonNoDevice
+		return fmt.Errorf("%w: %s", ErrDeviceHostUnavailable, d.name)
+	}
+	d.deviceID = info.ID
+	d.reason = ""
+	if info.Platform.IsValid() {
+		d.platform = info.Platform
+	}
+	if trimmed := strings.TrimSpace(info.Name); trimmed != "" {
+		d.name = trimmed
+	}
+	if info.Booted {
+		d.phase = DevicePhaseBooted
+	}
+	return nil
+}
+
+// pickDevice chooses the device the surface mirrors: the first device already
+// booted, else the first one the host can address.
+func pickDevice(devices []DeviceInfo) (DeviceInfo, bool) {
+	first := -1
+	for i, info := range devices {
+		if strings.TrimSpace(info.ID) == "" {
+			continue
+		}
+		if info.Booted {
+			return info, true
+		}
+		if first < 0 {
+			first = i
+		}
+	}
+	if first < 0 {
+		return DeviceInfo{}, false
+	}
+	return devices[first], true
 }
 
 // Platform returns the device platform.
@@ -747,21 +853,85 @@ func (d *DeviceState) Phase() DevicePhase { return d.phase }
 // AppID returns the launched app, or the empty string when no app is running.
 func (d *DeviceState) AppID() string { return d.appID }
 
-// Boot boots the device. Booting an already booted or running device is a no-op.
-func (d *DeviceState) Boot() {
-	if d.phase == DevicePhaseOffline {
-		d.phase = DevicePhaseBooted
+// DeviceID returns the host device the surface mirrors, or "" when no host
+// device is connected.
+func (d *DeviceState) DeviceID() string { return d.deviceID }
+
+// Host returns the simulator host the surface drives, or nil when none is
+// connected.
+func (d *DeviceState) Host() DeviceHost { return d.host }
+
+// Connected reports whether a host device is there to drive.
+func (d *DeviceState) Connected() bool { return d.host != nil && d.deviceID != "" }
+
+// Reason says why the surface cannot drive a device, and is empty while it
+// can.
+func (d *DeviceState) Reason() string {
+	if d.Connected() {
+		return ""
 	}
+	if d.reason == "" {
+		return DeviceReasonNoHost
+	}
+	return d.reason
 }
 
-// Shutdown powers the device down and clears the running app.
-func (d *DeviceState) Shutdown() {
+// CanBoot reports whether Boot drives a real device right now.
+func (d *DeviceState) CanBoot() bool {
+	return d.Connected() && d.phase == DevicePhaseOffline
+}
+
+// CanShutdown reports whether Shutdown drives a real device right now.
+func (d *DeviceState) CanShutdown() bool {
+	return d.Connected() && d.phase != DevicePhaseOffline
+}
+
+// CanLaunch reports whether Launch drives a real device right now.
+func (d *DeviceState) CanLaunch() bool {
+	return d.Connected() && d.phase != DevicePhaseOffline
+}
+
+// Boot powers the device on through its host. Without a host the surface stays
+// offline and returns why. Booting an already booted or running device is a
+// no-op.
+func (d *DeviceState) Boot() error {
+	if err := d.requireHost(); err != nil {
+		return err
+	}
+	if d.phase != DevicePhaseOffline {
+		return nil
+	}
+	if err := d.host.Boot(d.deviceID); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrDeviceHostFailed, d.name, err)
+	}
+	d.phase = DevicePhaseBooted
+	return nil
+}
+
+// Shutdown powers the device down through its host and clears the running app.
+// A device that is already down is a no-op; a host that fails leaves the state
+// as it was and returns why.
+func (d *DeviceState) Shutdown() error {
+	if err := d.requireHost(); err != nil {
+		return err
+	}
+	if d.phase == DevicePhaseOffline && d.appID == "" {
+		return nil
+	}
+	if err := d.host.Shutdown(d.deviceID); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrDeviceHostFailed, d.name, err)
+	}
 	d.phase = DevicePhaseOffline
 	d.appID = ""
+	return nil
 }
 
-// Launch starts an app on a booted device.
+// Launch starts an app on a booted device through its host. A host that fails
+// leaves the running app as it was and returns why.
 func (d *DeviceState) Launch(appID string) error {
+	if err := d.requireHost(); err != nil {
+		return err
+	}
 	if d.phase == DevicePhaseOffline {
 		return fmt.Errorf("%w: %s", ErrDeviceNotBooted, d.name)
 	}
@@ -769,7 +939,18 @@ func (d *DeviceState) Launch(appID string) error {
 	if trimmed == "" {
 		return fmt.Errorf("%w: %s", ErrInvalidDeviceApp, d.name)
 	}
+	if err := d.host.Launch(d.deviceID, trimmed); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrDeviceHostFailed, d.name, err)
+	}
 	d.appID = trimmed
 	d.phase = DevicePhaseRunning
 	return nil
+}
+
+// requireHost reports why the surface cannot drive a device.
+func (d *DeviceState) requireHost() error {
+	if d.Connected() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s: %s", ErrDeviceHostUnavailable, d.name, d.Reason())
 }

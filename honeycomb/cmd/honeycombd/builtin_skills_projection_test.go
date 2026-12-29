@@ -300,7 +300,8 @@ func TestMaterializeBuiltinSkillsRefusesAnEmptyBody(t *testing.T) {
 func TestMaterializeBuiltinSkillsServesAReadOnlyPlacementSource(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
-	if _, err := materializeBuiltinSkills(dataDir, capbroker.DefaultBuiltinSkills(), nil); err != nil {
+	builtins := capbroker.DefaultBuiltinSkills()
+	if _, err := materializeBuiltinSkills(dataDir, builtins, nil); err != nil {
 		t.Fatalf("materializeBuiltinSkills() error = %v", err)
 	}
 
@@ -315,8 +316,18 @@ func TestMaterializeBuiltinSkillsServesAReadOnlyPlacementSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(packages) != 1 || packages[0].Name != capbroker.GenUIAuthoringSkillName {
-		t.Fatalf("List() = %+v, want the builtin %q", packages, capbroker.GenUIAuthoringSkillName)
+	if len(packages) != len(builtins) {
+		t.Fatalf("List() = %+v, want %d builtins", packages, len(builtins))
+	}
+	foundGenUI := false
+	for _, pkg := range packages {
+		if pkg.Name == capbroker.GenUIAuthoringSkillName {
+			foundGenUI = true
+			break
+		}
+	}
+	if !foundGenUI {
+		t.Fatalf("List() = %+v, missing builtin %q", packages, capbroker.GenUIAuthoringSkillName)
 	}
 	before, err := os.Stat(builtinSkillDocumentPath(dataDir, capbroker.GenUIAuthoringSkillName))
 	if err != nil {

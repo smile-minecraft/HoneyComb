@@ -5,11 +5,11 @@
 # an isolated temporary dist directory (never polluting the repository), and
 # asserts that every claimed binary, archive, and SHA-256 checksum exists and is
 # valid. On hosts matching a release platform (for example darwin/arm64 locally
-# or linux/amd64 in CI), it also runs a non-interactive smoke check on all 7
+# or linux/amd64 in CI), it also runs a non-interactive smoke check on all 8
 # built binaries.
 #
 # Release tagging policy:
-#   - Root monorepo release tag: v* (triggers GoReleaser for all 7 binaries
+#   - Root monorepo release tag: v* (triggers GoReleaser for all 8 binaries
 #     across darwin/arm64, linux/amd64, and windows/amd64 with CGO_ENABLED=0).
 #   - Independent Go submodule tags:
 #       hivework/v*   (standalone hivework module, GOWORK=off)
@@ -65,7 +65,7 @@ printf '\n== 3/5 goreleaser release --snapshot --clean --skip=publish\n'
 goreleaser release --snapshot --clean --skip=publish -f "$TMP_CFG"
 
 printf '\n== 4/5 verify binaries, archives, and sha256 checksums\n'
-python3 - "$TMP_DIST" <<'PY'
+python3 - "$TMP_DIST" "$REPO_ROOT/.goreleaser.yaml" <<'PY'
 import json
 import os
 import pathlib
@@ -76,6 +76,7 @@ import sys
 import tarfile
 
 dist_dir = pathlib.Path(sys.argv[1])
+config_path = pathlib.Path(sys.argv[2])
 metadata_path = dist_dir / "metadata.json"
 artifacts_path = dist_dir / "artifacts.json"
 
@@ -99,7 +100,29 @@ expected_ids = [
     "honeycomb-desktop",
     "honeycomb-studio",
     "honeycomb-mobile",
+    "honeycomb-companion",
 ]
+
+# The list above is only worth asserting while it matches the builds that
+# .goreleaser.yaml declares: a build added to the configuration without a line
+# here, or a name that drifted, has to fail the snapshot instead of shipping.
+declared_ids = []
+in_builds = False
+for config_line in config_path.read_text(encoding="utf-8").splitlines():
+    stripped_line = config_line.strip()
+    if not stripped_line or stripped_line.startswith("#"):
+        continue
+    if not config_line.startswith(" "):
+        in_builds = stripped_line == "builds:"
+        continue
+    if in_builds and stripped_line.startswith("- id:"):
+        declared_ids.append(stripped_line.split(":", 1)[1].strip())
+
+if sorted(declared_ids) != sorted(expected_ids):
+    sys.exit(
+        "binary list mismatch: .goreleaser.yaml builds "
+        f"{sorted(declared_ids)}, this script expects {sorted(expected_ids)}"
+    )
 expected_platforms = [
     ("darwin", "arm64"),
     ("linux", "amd64"),

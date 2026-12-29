@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Weekly known-vulnerability sweep: the vulnerability database changes
+    # without the repository changing, so one scheduled run re-scans every
+    # module for every shipped platform even when no code moved.
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ concurrency:
 jobs:
   check:
     name: Check (gofmt, vet, module rules, hygiene, UI guard)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -24,13 +31,14 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          # No go.sum is tracked yet, so there is nothing to key a module cache on.
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Run repository guard rails
         run: bash scripts/check.sh
 
   test:
     name: Test (race, all modules)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -39,7 +47,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Run race-enabled tests
         env:
           CGO_ENABLED: "1"
@@ -54,6 +63,7 @@ jobs:
 
   test-windows:
     name: Test (windows-latest, CGO_ENABLED=0)
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -62,7 +72,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       # The race detector needs cgo and a C compiler, which the Windows runner
       # does not have wired in; shipped binaries are always built without cgo.
       - name: Run tests on Windows
@@ -78,8 +89,9 @@ jobs:
             ./apps/desktop/... \
             ./apps/mobile/...
 
-  standalone-isolation:
-    name: Standalone isolation (GOWORK=off)
+  script-tests:
+    name: Script tests (companion packaging, pure-Go suite)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -88,12 +100,36 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      # The packaging script is checked without Xcode: its argument validation,
+      # --help and --dry-run paths run on any host.
+      - name: Test the companion packaging script
+        shell: bash
+        run: bash scripts/package-companion-ios_test.sh
+      - name: Run the pure-Go unit test suite
+        shell: bash
+        run: bash scripts/test.sh
+
+  standalone-isolation:
+    name: Standalone isolation (GOWORK=off)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Verify hivework and workbee build and test with GOWORK=off
         run: bash scripts/verify.sh isolation
 
   cross-build:
     name: Cross-build (${{ matrix.goos }}/${{ matrix.goarch }}, CGO_ENABLED=0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -112,7 +148,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Build every module without cgo
         env:
           CGO_ENABLED: "0"
@@ -127,6 +164,34 @@ jobs:
             ./apps/desktop/... \
             ./apps/mobile/...
 
+  wasm:
+    name: WebAssembly build (js/wasm, CGO_ENABLED=0)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      # The companion is also served to a phone as a web bundle, so the browser
+      # build has to keep compiling: the app entry point and the client SDK it
+      # is built on.
+      - name: Build the companion and the client SDK for js/wasm
+        env:
+          CGO_ENABLED: "0"
+          GOOS: js
+          GOARCH: wasm
+        run: |
+          go build \
+            ./apps/mobile/cmd/honeycomb-companion \
+            ./honeycomb/pkg/client
+
+  # The one job the weekly schedule runs: a known vulnerability can land in the
+  # database while the tree stands still.
   vulnerabilities:
     name: Known vulnerabilities (govulncheck, all modules)
     runs-on: ubuntu-latest
@@ -137,12 +202,14 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Scan every module for each shipped platform
         run: bash scripts/vulncheck.sh
 
   release-snapshot:
     name: GoReleaser snapshot (darwin/linux/windows, CGO_ENABLED=0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -153,7 +220,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Install GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -165,6 +233,7 @@ jobs:
 
   studio-package-smoke:
     name: Studio package smoke (macOS, ad-hoc, no secrets)
+    if: github.event_name != 'schedule'
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -173,7 +242,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
+          cache: true
+          cache-dependency-path: '**/go.sum'
       - name: Package and smoke test HoneyComb Studio
         shell: bash
         run: |
@@ -200,6 +270,7 @@ jobs:
 
   host-smoke:
     name: Host smoke (${{ matrix.os }}, release CLIs)
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -215,7 +286,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.work
-          cache: false
-      - name: Build and smoke test the seven release CLIs
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      - name: Build and smoke test the eight release CLIs
         shell: bash
         run: bash scripts/release-smoke.sh
