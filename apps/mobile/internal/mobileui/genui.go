@@ -2,8 +2,10 @@ package mobileui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -52,6 +54,20 @@ const (
 	GenUIActionSendingNotice = "Sending..."
 	// GenUIFormSendingNotice is the same hint for a form that is being sent.
 	GenUIFormSendingNotice = "Sending your response..."
+	// GenUIDiffFoldLines is the number of lines a folded diffView draws. The
+	// phone caps a change at a readable slice of the screen, so an approval
+	// that rewrites a whole file still keeps its decision controls in reach,
+	// and the operator opens the rest with one tap.
+	GenUIDiffFoldLines = 10
+	// GenUIDiffUnfoldLabel labels the control that opens the whole diff.
+	GenUIDiffUnfoldLabel = "Show full diff"
+	// GenUIDiffFoldLabel labels the control that folds an open diff again.
+	GenUIDiffFoldLabel = "Fold diff"
+	// GenUIDiffEmptyNotice stands in for a diff whose two revisions are equal.
+	GenUIDiffEmptyNotice = "No changes"
+	// GenUICodeViewMaxLines caps the lines one codeView draws, so a long
+	// snippet never pushes the decision controls of the card off the screen.
+	GenUICodeViewMaxLines = 24
 )
 
 // decisionCards renders the agent generated cards that wait for a human
@@ -105,8 +121,9 @@ func (m *Model) decisionCard(card genui.DecisionCard) {
 	})
 }
 
-// genuiNode renders one node of the mobile subset: stack, list, table, badge,
-// button, form, callout, metric, progress and approval. Every other type
+// genuiNode renders one node of the mobile subset: stack, split, list, table,
+// codeView, badge, button, form, markdown, callout, metric, progress, diffView,
+// approval and tabs. The one remaining type of the protocol, the plan hex map,
 // degrades to a placeholder, because the phone has no WebView to fall back on.
 func (m *Model) genuiNode(artifactID, cardTitle string, node protocol.DeclarativeUINode) {
 	switch node.Type {
@@ -153,6 +170,16 @@ func (m *Model) genuiNode(artifactID, cardTitle string, node protocol.Declarativ
 		m.genuiProgress(node)
 	case protocol.UINodeApproval:
 		m.genuiApproval(artifactID, cardTitle, node)
+	case protocol.UINodeSplit:
+		m.genuiSplit(artifactID, cardTitle, node)
+	case protocol.UINodeCodeView:
+		m.genuiCodeView(node)
+	case protocol.UINodeMarkdown:
+		m.genuiMarkdown(node)
+	case protocol.UINodeDiffView:
+		m.genuiDiffView(artifactID, node)
+	case protocol.UINodeTabs:
+		m.genuiTabs(artifactID, cardTitle, node)
 	default:
 		m.genuiDegraded(node)
 	}
@@ -430,6 +457,451 @@ func (m *Model) genuiProgress(node protocol.DeclarativeUINode) {
 	})
 }
 
+// splitProps is the props contract of a split node: the axis its panes divide,
+// the share of the first pane and the air between them.
+type splitProps struct {
+	Orientation string  `json:"orientation,omitempty"`
+	Ratio       float64 `json:"ratio,omitempty"`
+	Gap         int     `json:"gap,omitempty"`
+}
+
+// genuiSplit renders a split node. A phone is narrower than the pane pair a
+// desktop window draws, so a horizontal split stacks its panes instead of
+// squeezing two columns of diff text side by side, while a tablet stage keeps
+// the row. A stacked split gives every pane the full width, because the ratio
+// only sizes a row.
+func (m *Model) genuiSplit(artifactID, cardTitle string, node protocol.DeclarativeUINode) {
+	var props splitProps
+	if err := decodeGenUIProps(node, &props); err != nil {
+		m.genuiDegraded(node)
+		return
+	}
+	gap := props.Gap
+	if gap <= 0 {
+		gap = 8
+	}
+	children := func() {
+		for _, child := range node.Children {
+			m.genuiNode(artifactID, cardTitle, child)
+		}
+	}
+	if props.Orientation == "vertical" || !isTabletWidth() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(gap)).Children(children)
+		return
+	}
+	ratio := props.Ratio
+	if ratio <= 0 || ratio >= 1 {
+		ratio = 0.5
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(gap)).Children(func() {
+		for i, child := range node.Children {
+			weight := float32(1)
+			if len(node.Children) == 2 {
+				weight = float32(1 - ratio)
+				if i == 0 {
+					weight = float32(ratio)
+				}
+			}
+			ui.Box().Style(s.Grow(weight), s.Basis(0), s.MinWidth(0)).Children(func() {
+				m.genuiNode(artifactID, cardTitle, child)
+			})
+		}
+	})
+}
+
+// codeViewProps is the props contract of a codeView node: the literal lines of
+// one snippet and the language they are written in.
+type codeViewProps struct {
+	Language string   `json:"language,omitempty"`
+	Lines    []string `json:"lines"`
+}
+
+// genuiCodeView renders a codeView node as a read only monospace block. The
+// lines stay literal, because the protocol screens the language and never the
+// body of the snippet, and a snippet past GenUICodeViewMaxLines is capped so a
+// long file never pushes the decision controls of the card off the screen.
+func (m *Model) genuiCodeView(node protocol.DeclarativeUINode) {
+	var props codeViewProps
+	if err := decodeGenUIProps(node, &props); err != nil {
+		m.genuiDegraded(node)
+		return
+	}
+	lines := props.Lines
+	if len(lines) == 0 && strings.TrimSpace(node.Text) != "" {
+		// A node that carries its snippet in the node text instead of the
+		// props still reads as the code it names.
+		lines = revisionLines(node.Text)
+	}
+	if len(lines) == 0 {
+		m.genuiDegraded(node)
+		return
+	}
+	hidden := 0
+	if len(lines) > GenUICodeViewMaxLines {
+		hidden = len(lines) - GenUICodeViewMaxLines
+		lines = lines[:GenUICodeViewMaxLines]
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		m.genuiCodeBlock(props.Language, strings.Join(lines, "\n"))
+		if hidden > 0 {
+			ui.Text(genuiMoreLinesNotice(hidden)).Style(
+				s.FontSize(11), s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+		}
+	})
+}
+
+// genuiMarkdown renders a markdown node: every paragraph of prose in the body
+// face and every fenced block in the monospace face. The split is the fence
+// rule the protocol validator screens with, so the phone draws exactly the
+// blocks the broker screened. Inline markup stays literal, as the phone has no
+// WebView to lay it out.
+func (m *Model) genuiMarkdown(node protocol.DeclarativeUINode) {
+	var props protocol.MarkdownProps
+	if err := decodeGenUIProps(node, &props); err != nil {
+		m.genuiDegraded(node)
+		return
+	}
+	segments := protocol.SplitMarkdownFences(props.Content)
+	if len(segments) == 0 {
+		m.genuiDegraded(node)
+		return
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		for _, segment := range segments {
+			m.genuiMarkdownSegment(segment)
+		}
+	})
+}
+
+// genuiMarkdownSegment renders one block of a markdown document: a fenced code
+// block, or the paragraphs of the prose around the fences.
+func (m *Model) genuiMarkdownSegment(segment protocol.MarkdownSegment) {
+	if segment.Literal {
+		m.genuiCodeBlock(segment.Info, segment.Text)
+		return
+	}
+	for _, paragraph := range markdownParagraphs(segment.Text) {
+		ui.Text(paragraph).Style(
+			s.FontSize(14), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextPrimary)),
+		)
+	}
+}
+
+// markdownParagraphs splits one prose segment on its blank lines, so a document
+// of several paragraphs keeps the air between them on the phone.
+func markdownParagraphs(text string) []string {
+	paragraphs := make([]string, 0, 4)
+	current := make([]string, 0, 4)
+	flush := func() {
+		if len(current) == 0 {
+			return
+		}
+		paragraphs = append(paragraphs, strings.Join(current, "\n"))
+		current = current[:0]
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		current = append(current, line)
+	}
+	flush()
+	return paragraphs
+}
+
+// genuiCodeBlock renders one literal block: the optional language label in the
+// muted ink and the body in the monospace face, both on the rail surface the
+// companion uses for code.
+func (m *Model) genuiCodeBlock(language, body string) {
+	ui.Column().Style(
+		s.Width(s.Fill), s.Gap(4), s.Padding(10, 12), s.Radius(mobileCornerControl),
+		s.Background(m.tok(app.TokenBgRail)),
+		s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+	).Children(func() {
+		if label := strings.TrimSpace(language); label != "" {
+			ui.Text(label).Style(
+				s.Font(workspaceMonoFont), s.FontSize(11), s.SingleLine(true),
+				s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+		}
+		if body == "" {
+			return
+		}
+		ui.Text(body).Style(
+			s.Font(workspaceMonoFont), s.FontSize(12), s.LineHeight(1.45),
+			s.TextColor(m.tok(app.TokenTextPrimary)),
+		)
+	})
+}
+
+// diffLineKind names how one line of a diffView changed.
+type diffLineKind int
+
+const (
+	// diffLineContext is a line both revisions share.
+	diffLineContext diffLineKind = iota
+	// diffLineRemoved is a line only the old revision carries.
+	diffLineRemoved
+	// diffLineAdded is a line only the new revision carries.
+	diffLineAdded
+)
+
+// diffLine is one rendered line of a diffView.
+type diffLine struct {
+	Kind diffLineKind
+	Text string
+}
+
+// diffLineTableBudget bounds the line comparison table of one diffView, so a
+// large revision pair never spends more than a few hundred kilobytes on a
+// phone. A pair past the budget lists the whole old revision as removed and
+// the whole new revision as added, which is still a literal diff.
+const diffLineTableBudget = 1 << 16
+
+// diffLines compares the two literal revisions of a diffView line by line. The
+// longest common subsequence keeps the output stable for a revision pair, so
+// the same change always reads the same on every repaint, and each changed
+// block lists its removed lines before the lines that replace them.
+func diffLines(oldText, newText string) []diffLine {
+	oldLines := revisionLines(oldText)
+	newLines := revisionLines(newText)
+	if len(oldLines)*len(newLines) > diffLineTableBudget {
+		return wholeRevisionDiff(oldLines, newLines)
+	}
+	width := len(newLines) + 1
+	// lcs[i*width+j] is the length of the longest common subsequence of
+	// oldLines[i:] and newLines[j:].
+	lcs := make([]int, (len(oldLines)+1)*width)
+	for i := len(oldLines) - 1; i >= 0; i-- {
+		for j := len(newLines) - 1; j >= 0; j-- {
+			if oldLines[i] == newLines[j] {
+				lcs[i*width+j] = lcs[(i+1)*width+j+1] + 1
+				continue
+			}
+			lcs[i*width+j] = max(lcs[(i+1)*width+j], lcs[i*width+j+1])
+		}
+	}
+	lines := make([]diffLine, 0, len(oldLines)+len(newLines))
+	added := make([]diffLine, 0, len(newLines))
+	flushAdded := func() {
+		lines = append(lines, added...)
+		added = added[:0]
+	}
+	i, j := 0, 0
+	for i < len(oldLines) || j < len(newLines) {
+		switch {
+		case i < len(oldLines) && j < len(newLines) && oldLines[i] == newLines[j]:
+			flushAdded()
+			lines = append(lines, diffLine{Kind: diffLineContext, Text: oldLines[i]})
+			i++
+			j++
+		case i < len(oldLines) && (j == len(newLines) || lcs[(i+1)*width+j] >= lcs[i*width+j+1]):
+			flushAdded()
+			lines = append(lines, diffLine{Kind: diffLineRemoved, Text: oldLines[i]})
+			i++
+		default:
+			added = append(added, diffLine{Kind: diffLineAdded, Text: newLines[j]})
+			j++
+		}
+	}
+	flushAdded()
+	return lines
+}
+
+// wholeRevisionDiff lists every line of the old revision as removed and every
+// line of the new revision as added.
+func wholeRevisionDiff(oldLines, newLines []string) []diffLine {
+	lines := make([]diffLine, 0, len(oldLines)+len(newLines))
+	for _, line := range oldLines {
+		lines = append(lines, diffLine{Kind: diffLineRemoved, Text: line})
+	}
+	for _, line := range newLines {
+		lines = append(lines, diffLine{Kind: diffLineAdded, Text: line})
+	}
+	return lines
+}
+
+// revisionLines splits one literal revision into the lines the diff compares. A
+// trailing newline does not add an empty last line, so a file that ends with a
+// newline never reads as a change of its last line.
+func revisionLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	trimmed := strings.TrimSuffix(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	return strings.Split(trimmed, "\n")
+}
+
+// diffLineCounts counts the added and removed lines of one diff.
+func diffLineCounts(lines []diffLine) (added, removed int) {
+	for _, line := range lines {
+		switch line.Kind {
+		case diffLineAdded:
+			added++
+		case diffLineRemoved:
+			removed++
+		}
+	}
+	return added, removed
+}
+
+// diffLineLabel prints one diff line with the marker the diff format uses, so
+// a change stays readable to an operator who reads the ink and not only the
+// colour.
+func diffLineLabel(line diffLine) string {
+	switch line.Kind {
+	case diffLineAdded:
+		return "+" + line.Text
+	case diffLineRemoved:
+		return "-" + line.Text
+	default:
+		return line.Text
+	}
+}
+
+// genuiDiffView renders one literal diff between two revisions of a file. The
+// phone has no editor to scroll, so the change is drawn as read only monospace
+// lines, the added lines in the success ink and the removed lines in the
+// signal red, folded at GenUIDiffFoldLines until the operator opens the rest.
+// The path and the counts stay above the lines, so what changed and by how much
+// reads before the change itself.
+func (m *Model) genuiDiffView(artifactID string, node protocol.DeclarativeUINode) {
+	var props protocol.DiffViewProps
+	if err := decodeGenUIProps(node, &props); err != nil {
+		m.genuiDegraded(node)
+		return
+	}
+	lines := diffLines(props.OldText, props.NewText)
+	added, removed := diffLineCounts(lines)
+	truncated := len(lines) > GenUIDiffFoldLines
+	open := m.genuiNodeOpen(artifactID, node.ID)
+	visible := lines
+	if truncated && !open {
+		visible = lines[:GenUIDiffFoldLines]
+	}
+	ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text(props.Path).Style(
+				s.Font(workspaceMonoFont), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+				s.TextColor(m.tok(app.TokenTextSecondary)),
+			)
+			if added > 0 {
+				m.toneChip("+"+strconv.Itoa(added), app.TokenStatusSuccess)
+			}
+			if removed > 0 {
+				m.toneChip("-"+strconv.Itoa(removed), app.TokenSignalRed)
+			}
+		})
+		if len(lines) == 0 {
+			ui.Text(GenUIDiffEmptyNotice).Style(
+				s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)),
+			)
+			return
+		}
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(8, 10), s.Radius(mobileCornerControl),
+			s.Background(m.tok(app.TokenBgRail)),
+			s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		).Children(func() {
+			for _, line := range visible {
+				m.genuiDiffLine(line)
+			}
+		})
+		if !truncated {
+			return
+		}
+		label := GenUIDiffUnfoldLabel
+		if open {
+			label = GenUIDiffFoldLabel
+		}
+		toggle := ui.Button(label).Style(touchTarget(), s.Width(s.Fill)).
+			Label("GenUI diff toggle " + node.ID + " " + artifactID)
+		toggle.OnClick(func() {
+			m.toggleGenuiNodeOpen(artifactID, node.ID)
+			m.bump()
+		})
+	})
+}
+
+// genuiDiffLine renders one line of a diffView in the monospace face, tinted by
+// the way it changed.
+func (m *Model) genuiDiffLine(line diffLine) {
+	token := app.TokenTextSecondary
+	switch line.Kind {
+	case diffLineAdded:
+		token = app.TokenStatusSuccess
+	case diffLineRemoved:
+		token = app.TokenSignalRed
+	}
+	ui.Text(diffLineLabel(line)).Style(
+		s.Font(workspaceMonoFont), s.FontSize(11), s.LineHeight(1.45),
+		s.TextColor(m.tok(token)),
+	)
+}
+
+// genuiTabs renders a tabs node: one control per label and the panel of the tab
+// the operator is on. The index the broker published seeds the screen, and a
+// tap on another label switches the panel on the phone, because a tab is a
+// reading choice and never a decision.
+func (m *Model) genuiTabs(artifactID, cardTitle string, node protocol.DeclarativeUINode) {
+	var props protocol.TabsProps
+	if err := decodeGenUIProps(node, &props); err != nil {
+		m.genuiDegraded(node)
+		return
+	}
+	if len(props.Labels) == 0 || len(props.Labels) != len(node.Children) {
+		m.genuiDegraded(node)
+		return
+	}
+	active := m.genuiNodeTab(artifactID, node.ID, props.ActiveIndex, len(props.Labels))
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true), s.Align(s.Center)).Children(func() {
+			for i, label := range props.Labels {
+				index := i
+				tab := ui.Button(label).Style(touchTarget()).Label("GenUI tab " + node.ID + " " + label)
+				if index == active {
+					// The open tab wears the accent as tint and edge, so solid
+					// honey stays reserved for the decision of the card.
+					tab.Style(
+						s.Background(m.tint(app.TokenAccentHoney, .10)),
+						s.BorderWidth(1), s.BorderColor(m.tint(app.TokenAccentHoney, .38)),
+						s.TextColor(m.tok(app.TokenTextPrimary)),
+					)
+				} else {
+					tab.Style(s.TextColor(m.tok(app.TokenTextSecondary)))
+				}
+				tab.OnClick(func() {
+					if m.genuiNodeTab(artifactID, node.ID, props.ActiveIndex, len(props.Labels)) == index {
+						return
+					}
+					m.selectGenuiNodeTab(artifactID, node.ID, index)
+					m.bump()
+				})
+			}
+		})
+		m.hairline()
+		m.genuiNode(artifactID, cardTitle, node.Children[active])
+	})
+}
+
+// decodeGenUIProps reads one props object into dst. A node whose props are
+// absent keeps the zero value of dst, and malformed props report an error, so
+// the renderer degrades instead of drawing a guess.
+func decodeGenUIProps(node protocol.DeclarativeUINode, dst any) error {
+	raw := strings.TrimSpace(string(node.Props))
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	return json.Unmarshal([]byte(raw), dst)
+}
+
+// genuiMoreLinesNotice names how many lines a capped block left out.
+func genuiMoreLinesNotice(count int) string {
+	return "and " + strconv.Itoa(count) + " more lines"
+}
+
 // genuiApproval renders an approval node directly inside its parent decision
 // section (no nested rounded box): its risk, status, summary and actions.
 func (m *Model) genuiApproval(artifactID, cardTitle string, node protocol.DeclarativeUINode) {
@@ -545,21 +1017,84 @@ func (m *Model) genuiActionHint(text string) {
 func (m *Model) genuiForm(artifactID, nodeID string) *genuiForm {
 	m.genuiMu.Lock()
 	defer m.genuiMu.Unlock()
+	return m.genuiNodeState(artifactID, nodeID)
+}
+
+// genuiForm holds the screen local state of one rendered node: the input
+// signals of a form, the fold of a diff view and the tab a tab node shows. The
+// state lives on the model, so a revision that repaints the card never wipes a
+// half filled form, closes a diff the operator opened or moves a tab back.
+type genuiForm struct {
+	fields map[string]*ui.Signal[string]
+	// expanded reports whether the operator opened a folded node.
+	expanded bool
+	// activeTab is the tab a tabs node shows, and tabPicked reports whether
+	// the operator chose it, so the index the broker published seeds the
+	// screen exactly once.
+	activeTab int
+	tabPicked bool
+}
+
+// genuiNodeState returns the state of one node, creating it on first render.
+// The caller holds genuiMu.
+func (m *Model) genuiNodeState(artifactID, nodeID string) *genuiForm {
 	if m.genuiForms == nil {
 		m.genuiForms = map[string]*genuiForm{}
 	}
 	key := artifactID + "/" + nodeID
-	form, ok := m.genuiForms[key]
+	state, ok := m.genuiForms[key]
 	if !ok {
-		form = &genuiForm{fields: map[string]*ui.Signal[string]{}}
-		m.genuiForms[key] = form
+		state = &genuiForm{fields: map[string]*ui.Signal[string]{}}
+		m.genuiForms[key] = state
 	}
-	return form
+	return state
 }
 
-// genuiForm holds the input signals of one rendered form.
-type genuiForm struct {
-	fields map[string]*ui.Signal[string]
+// genuiNodeOpen reports whether the operator unfolded the body of one node.
+func (m *Model) genuiNodeOpen(artifactID, nodeID string) bool {
+	m.genuiMu.Lock()
+	defer m.genuiMu.Unlock()
+	state, ok := m.genuiForms[artifactID+"/"+nodeID]
+	return ok && state.expanded
+}
+
+// toggleGenuiNodeOpen folds or unfolds the body of one node.
+func (m *Model) toggleGenuiNodeOpen(artifactID, nodeID string) {
+	m.genuiMu.Lock()
+	defer m.genuiMu.Unlock()
+	state := m.genuiNodeState(artifactID, nodeID)
+	state.expanded = !state.expanded
+}
+
+// genuiNodeTab returns the tab one tabs node shows, seeded with the index the
+// broker published until the operator picks one.
+func (m *Model) genuiNodeTab(artifactID, nodeID string, published, count int) int {
+	m.genuiMu.Lock()
+	defer m.genuiMu.Unlock()
+	if count <= 0 {
+		return 0
+	}
+	state := m.genuiNodeState(artifactID, nodeID)
+	if !state.tabPicked {
+		active := published
+		if active < 0 || active >= count {
+			active = 0
+		}
+		state.activeTab = active
+	}
+	if state.activeTab < 0 || state.activeTab >= count {
+		state.activeTab = 0
+	}
+	return state.activeTab
+}
+
+// selectGenuiNodeTab remembers the tab the operator tapped.
+func (m *Model) selectGenuiNodeTab(artifactID, nodeID string, index int) {
+	m.genuiMu.Lock()
+	defer m.genuiMu.Unlock()
+	state := m.genuiNodeState(artifactID, nodeID)
+	state.activeTab = index
+	state.tabPicked = true
 }
 
 // signal returns the signal of one field, seeded with the value the broker
