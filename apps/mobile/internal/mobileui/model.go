@@ -59,6 +59,13 @@ type Options struct {
 	// GenUI carries the GenUI actions of the decision cards to the broker. Nil
 	// releases the optimistic lock and says that no broker is paired.
 	GenUI GenUISender
+	// Workspace callbacks use the same controller as the paired session.
+	ListFiles      func(context.Context, string) (client.ProjectFilesResult, error)
+	ReadFile       func(context.Context, string, string) (client.ProjectFileContent, error)
+	StartTerminal  func(context.Context, string, uint16, uint16) error
+	WriteTerminal  func(context.Context, []byte) error
+	ResizeTerminal func(context.Context, uint16, uint16) error
+	CloseTerminal  func(context.Context) error
 }
 
 // LinkState is what the header shows about the broker connection.
@@ -110,7 +117,8 @@ type Model struct {
 	swipeActive bool
 	// botDraft is the message the operator is writing to the selected bot on
 	// the tablet chat stage.
-	botDraft *ui.Signal[string]
+	botDraft  *ui.Signal[string]
+	workspace *workspaceView
 	// hiveFit is the transform the last painted hive canvas used to centre the
 	// map, and hiveCard the floating card it drew, so a tap maps back through
 	// the same scale and a tap on the card never reaches the map under it.
@@ -164,6 +172,7 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		settingsOpen:     ui.NewSignal(false),
 		drawerOpen:       ui.NewSignal(false),
 		botDraft:         ui.NewSignal(""),
+		workspace:        newWorkspaceView(),
 		now:              opts.Now,
 	}, nil
 }
@@ -174,15 +183,17 @@ func (m *Model) Controller() *app.Controller { return m.ctl }
 // Changed tells the view that the controller changed. It is safe to call from
 // any goroutine, for example from the event stream handler.
 func (m *Model) Changed() {
-	if post := m.post.Load(); post != nil {
-		(*post)(m.bump)
+	if m.pending.Swap(true) {
 		return
 	}
-	m.pending.Store(true)
-	// The view may have mounted between the load and the store: hand the
-	// pending refresh to it rather than leave it for the next change.
-	if post := m.post.Load(); post != nil && m.pending.Swap(false) {
-		(*post)(m.bump)
+	if post := m.post.Load(); post != nil {
+		(*post)(m.flushChanged)
+	}
+}
+
+func (m *Model) flushChanged() {
+	if m.pending.Swap(false) {
+		m.bump()
 	}
 }
 
@@ -365,8 +376,8 @@ func (m *Model) View() {
 	if !m.mounted.Swap(true) {
 		c.Post(m.applyHeader)
 	}
-	if m.pending.Swap(false) {
-		c.Post(m.bump)
+	if m.pending.Load() {
+		c.Post(m.flushChanged)
 	}
 	ui.Watch(m.pal.Get, func(p, _ *Palette) {
 		if p != nil {
@@ -439,6 +450,7 @@ func (m *Model) View() {
 	m.newSessionSheet()
 	m.settingsSheet()
 	m.phoneSidebarDrawer()
+	m.mountWorkspace(isTablet)
 }
 
 // phoneWorkspace renders the single-column de-containerized phone body and the
@@ -460,7 +472,7 @@ func (m *Model) phoneWorkspace() {
 				ui.ScrollView().FollowEnd().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 16, 0)).Children(m.agentView)
 				})
-				m.phonePermissionDock()
+				m.permissionDock(false)
 			case app.TabUsage:
 				ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(m.usageView)
@@ -472,30 +484,34 @@ func (m *Model) phoneWorkspace() {
 	m.tabBar()
 }
 
-// tabletWorkspace mirrors the desktop Studio: the 64 DIP project rail beside a
-// Studio sheet with a rounded top left corner that holds the resident sidebar,
-// the stage and the collapsible deck.
+// tabletWorkspace keeps the Studio stage mounted beside the resident
+// navigation and the optional right-hand Workspace panel.
 func (m *Model) tabletWorkspace() {
 	ui.Row().Label("Tablet workspace").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 		m.tabletRail()
 		ui.Row().Label("Tab content").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip),
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
 			s.Background(m.tok(app.TokenBgCanvas)),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			m.studioSidebar()
-			ui.DynamicOn(m.tab.Get, func(i int) {
-				switch tabAt(i) {
-				case app.TabBots:
-					m.botsTabletStage()
-				case app.TabHive:
-					m.hiveTabletStage()
-				case app.TabAgent:
-					m.agentTabletStage()
-				case app.TabUsage:
-					m.usageTabletStage()
-				}
+			ui.Column().Label("Studio stage").Style(
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
+			).Children(func() {
+				ui.DynamicOn(m.tab.Get, func(tab int) {
+					switch tabAt(tab) {
+					case app.TabBots:
+						m.botsTabletStage()
+					case app.TabHive:
+						m.hiveTabletStage()
+					case app.TabAgent:
+						m.agentTabletStage()
+					case app.TabUsage:
+						m.usageTabletStage()
+					}
+				})
 			})
+			m.tabletWorkspacePanel()
 		})
 	})
 }
@@ -625,8 +641,16 @@ func (m *Model) iconInk(draw func(*ui.Painter, ui.Rect, s.Color), size float32, 
 // column shared by every destination, so the sheet never jumps when the
 // operator moves between them.
 func (m *Model) studioSidebar() {
+	size := ui.Current().Size()
 	ui.Column().Label("Sidebar").Style(
-		s.Width(sidebarWidth), s.NoShrink(true), s.Height(s.Fill),
+		s.Dynamic(func() s.Attr {
+			width := float32(sidebarWidth)
+			if m.workspace.pane.Get() != workspaceClosed {
+				window := size.Get().Width
+				width = min(width, max(142, window-railWidth-workspacePanelWidth(window)-300))
+			}
+			return s.Width(width)
+		}), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgSidebar)),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
@@ -666,13 +690,34 @@ func (m *Model) sidebarChannels() {
 	m.sidebarChannel(app.TabBots, "Bots", app.TabBots.Title(), m.ctl.TabItems()[tabIndex(app.TabBots)].Badge)
 	m.sidebarChannel(app.TabAgent, "Agent", app.TabAgent.Title(), m.ctl.TabItems()[tabIndex(app.TabAgent)].Badge)
 	m.sidebarChannel(app.TabUsage, "Usage", app.TabUsage.Title(), 0)
+	m.sidebarSection("Workspace")
+	for _, pane := range workspacePanes {
+		m.sidebarDestination(pane.label(), pane.label(), 0,
+			func() bool { return m.workspace.pane.Get() == pane },
+			func() {
+				if m.workspace.pane.Peek() == pane {
+					m.workspace.pane.Set(workspaceClosed)
+				} else {
+					m.openWorkspace(pane)
+				}
+			},
+			func(_ func() s.Color) { m.jellyIconView(pane.icon(), 18) },
+		)
+	}
 }
 
 // sidebarChannel draws one overview channel: the line icon of the destination,
 // its title and the unread counter, on a full-bleed row with no rounded box.
 func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
 	idx := tabIndex(tab)
-	selected := func() bool { return m.tab.Get() == idx }
+	m.sidebarDestination(title, label, badge,
+		func() bool { return m.tab.Get() == idx },
+		func() { m.tab.Set(idx) },
+		func(ink func() s.Color) { m.iconInk(tabIcon(tab), 18, ink) },
+	)
+}
+
+func (m *Model) sidebarDestination(title, label string, badge int64, selected func() bool, activate func(), icon func(func() s.Color)) {
 	ink := func() s.Color {
 		pal := m.pal.Get()
 		if selected() {
@@ -689,9 +734,9 @@ func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
 			}
 			return s.Transparent
 		}),
-	).OnClick(func() { m.tab.Set(idx) })
+	).OnClick(activate)
 	row.Children(func() {
-		m.iconInk(tabIcon(tab), 18, ink)
+		icon(ink)
 		ui.Text(title).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(ink))
 		if text := badgeLabel(badge); text != "" {
 			m.cooledBadge(text, app.TokenBgSidebar)
@@ -741,11 +786,14 @@ func (m *Model) sidebarSessions(query string) bool {
 func (m *Model) sidebarSessionRow(session client.Session, state client.SessionState, hasState bool, selected bool) {
 	title := sessionTitle(session)
 	status := sessionStatus(session, state, hasState)
+	active := func() bool {
+		return selected && tabAt(m.tab.Get()) == app.TabAgent
+	}
 	row := ui.Row().Role(ui.RoleButton).Label("Session "+title).Style(
 		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(8),
 		s.Radius(mobileCornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
-			if selected && tabAt(m.tab.Get()) == app.TabAgent {
+			if active() {
 				return m.selectionFill()
 			}
 			return s.Transparent
@@ -754,7 +802,7 @@ func (m *Model) sidebarSessionRow(session client.Session, state client.SessionSt
 		m.tab.Set(tabIndex(app.TabAgent))
 		m.selectSession(session.ID)
 	})
-	row.Checked(func() bool { return selected && tabAt(m.tab.Get()) == app.TabAgent })
+	row.Checked(active)
 	row.Children(func() {
 		ui.Box().Style(
 			s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
@@ -813,11 +861,14 @@ func (m *Model) sidebarBots(query string) bool {
 // circular portrait, bot name, role/status subtitle and unread badge.
 func (m *Model) sidebarBotRow(row app.BotRow) {
 	id := row.Bot.ID
+	active := func() bool {
+		return row.Selected && tabAt(m.tab.Get()) == app.TabBots
+	}
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
 		s.Margin(2, 8), s.MinHeight(50), s.NoShrink(true), s.Padding(7, 10), s.Gap(10),
 		s.Radius(mobileCornerCard), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
-			if row.Selected && tabAt(m.tab.Get()) == app.TabBots {
+			if active() {
 				return m.selectionFill()
 			}
 			return s.Transparent
@@ -829,7 +880,7 @@ func (m *Model) sidebarBotRow(row app.BotRow) {
 		m.tab.Set(tabIndex(app.TabBots))
 		m.bump()
 	})
-	el.Checked(func() bool { return row.Selected && tabAt(m.tab.Get()) == app.TabBots })
+	el.Checked(active)
 	el.Children(func() {
 		m.portrait(34, row.StatusToken, mascotKind(app.BeeCard{Name: row.Bot.Name, Role: row.Bot.Role}))
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
@@ -954,6 +1005,9 @@ func (m *Model) header() {
 			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
 		)
 		m.linkView()
+		for _, pane := range workspacePanes {
+			m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
+		}
 		m.pairButton()
 	})
 }
@@ -961,8 +1015,8 @@ func (m *Model) header() {
 // headerRoundButton is one 44 DIP circular jelly action in the phone header.
 // The accessible label keeps the full action wording while the face carries
 // only a full-colour Jelly icon, so the bar never turns into a row of pills.
-func (m *Model) headerRoundButton(label, icon string, fill func() s.Color, onClick func()) {
-	ui.Row().Role(ui.RoleButton).Label(label).Style(
+func (m *Model) headerRoundButton(label, icon string, fill func() s.Color, onClick func()) ui.Element {
+	return ui.Row().Role(ui.RoleButton).Label(label).Style(
 		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(22),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer), mobileJellyPress(),

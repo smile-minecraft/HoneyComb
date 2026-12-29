@@ -147,6 +147,8 @@ func (m *Model) phoneSidebarDrawer() {
 						})
 					})
 
+					m.drawerWorkspace()
+
 					// Scrollable Inbox / Working / Settled groups.
 					ui.ScrollView().Label("Drawer list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 16, 0)).Children(func() {
