@@ -472,7 +472,7 @@ func (m *Model) phoneWorkspace() {
 				ui.ScrollView().FollowEnd().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 16, 0)).Children(m.agentView)
 				})
-				m.phonePermissionDock()
+				m.permissionDock(false)
 			case app.TabUsage:
 				ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(m.usageView)

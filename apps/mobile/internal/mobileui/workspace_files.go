@@ -100,11 +100,11 @@ func (m *Model) workspaceFilesView(tablet bool) {
 
 func (m *Model) workspaceTree(files func() app.WorkspaceFiles, tablet bool) {
 	view := m.workspace
-	ui.Row().Style(s.Width(s.Fill), s.Padding(12, 12, 6, 12), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12, 4, 16), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.TextInput(view.query).Capitalize(ui.CapitalizeNone).Autocorrect(false).
 			Label("Search files").Placeholder("Search files").
-			Style(s.Grow(1), s.MinWidth(0), s.Height(42), s.FontSize(13), s.Padding(0, 10))
-		m.headerRoundButton("Refresh files", "reload", m.tok(app.TokenBgSurface), m.loadWorkspaceFiles).
+			Style(s.Grow(1), s.MinWidth(0), s.Height(38), s.FontSize(13), s.Padding(0, 10))
+		m.workspaceIconButton("Refresh files", workspaceRefreshGlyph, m.loadWorkspaceFiles).
 			Disabled(func() bool { return m.opts.ListFiles == nil || files().TreeLoading })
 	})
 
@@ -220,12 +220,15 @@ func (m *Model) workspaceTreeRow(entry client.ProjectFileEntry, row ui.ListRow, 
 	).Children(func() {
 		ui.Box().Style(s.Width(14), s.NoShrink(true)).Children(func() {
 			if entry.Dir {
-				ui.DynamicOn(open, func(expanded bool) {
-					icon := "chevron-right"
-					if expanded {
-						icon = "chevron-down"
+				m.iconInk(func(p *ui.Painter, r ui.Rect, ink s.Color) {
+					if open() {
+						polyline(p, r, ink, false, [2]float32{5, 8}, [2]float32{12, 15}, [2]float32{19, 8})
+					} else {
+						polyline(p, r, ink, false, [2]float32{8, 5}, [2]float32{15, 12}, [2]float32{8, 19})
 					}
-					m.jellyIconView(icon, 12)
+				}, 12, func() s.Color {
+					open()
+					return m.pal.Get().Color(app.TokenTextMuted)
 				})
 			}
 		})
@@ -343,4 +346,24 @@ func firstNonempty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func workspaceRefreshGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
+	curve := new(ui.Path)
+	x, y := grid(r, 20, 11)
+	curve.MoveTo(x, y)
+	cx, cy := grid(r, 19, 4)
+	x, y = grid(r, 12, 4)
+	curve.QuadTo(cx, cy, x, y)
+	cx, cy = grid(r, 4, 4)
+	x, y = grid(r, 4, 12)
+	curve.QuadTo(cx, cy, x, y)
+	cx, cy = grid(r, 4, 20)
+	x, y = grid(r, 12, 20)
+	curve.QuadTo(cx, cy, x, y)
+	cx, cy = grid(r, 17, 20)
+	x, y = grid(r, 20, 16)
+	curve.QuadTo(cx, cy, x, y)
+	p.StrokePath(curve, iconStroke, ink)
+	polyline(p, r, ink, false, [2]float32{14, 11}, [2]float32{20, 11}, [2]float32{20, 5})
 }

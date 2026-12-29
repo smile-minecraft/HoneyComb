@@ -57,7 +57,8 @@ func newWorkspaceFixture(t *testing.T, width, height float32, light bool) *works
 	h.ctl.Agent().SetProjects([]app.ProjectOption{{ID: "garden", Name: "Greenhouse"}, {ID: "tools", Name: "Tools"}})
 	w := h.ctl.Workspace()
 	h.model, err = NewModel(h.ctl, Options{
-		Async: func(fn func()) { fn() },
+		Async:       func(fn func()) { fn() },
+		SendMessage: func(context.Context, app.SendRequest) error { return nil },
 		ListFiles: func(ctx context.Context, id string) (client.ProjectFilesResult, error) {
 			f.lists = append(f.lists, id)
 			request := w.SetTreeLoading(ctx, id)
@@ -268,6 +269,44 @@ func TestWorkspaceTerminalInputAndClose(t *testing.T) {
 	f.model.SetLink(LinkState{Label: "Offline"})
 	f.tt.Frame()
 	f.wantText("Offline")
+}
+
+func TestWorkspaceKeepsPermissionBesideAgentComposer(t *testing.T) {
+	f := newWorkspaceFixture(t, 1024, 768, true)
+	f.applyAgent(testSessions()...)
+	f.selectAgent("session-core", testSessionState("session-core"))
+	f.click("Agent")
+
+	const question = "Agent question Run the test suite?"
+	before := f.wantElement(question)
+	f.click("Terminal")
+	card := f.wantElement(question)
+	composer := f.wantElement(AgentComposerLabel)
+	stage := f.wantElement("Studio stage")
+	right := f.wantElement("Workspace right sidebar")
+	if card.X < stage.X+12 || card.X+card.W > right.X-12 {
+		t.Fatalf("permission card %v leaves the Studio stage %v beside %v", card, stage, right)
+	}
+	if card.Y+card.H > composer.Y || composer.Y-card.Y-card.H > 30 || card.Y < before.Y-32 {
+		t.Fatalf("permission card %v did not stay above the composer %v when the workspace opened, previously %v", card, composer, before)
+	}
+	var actions []ui.Rect
+	for _, name := range []string{"Allow this time", "Allow for this session", "No thanks"} {
+		actions = append(actions, f.wantElement("Answer Run the test suite? with "+name))
+	}
+	if actions[0].Y != actions[1].Y || actions[1].Y != actions[2].Y {
+		t.Fatalf("permission choices did not fit one row beside Workspace: %v", actions)
+	}
+	f.click("Close workspace panel")
+	f.wantElement(question)
+
+	f.tt.Resize(phoneWidth, phoneHeight)
+	f.tt.Frame()
+	phoneCard := f.wantElement(question)
+	phoneComposer := f.wantElement(AgentComposerLabel)
+	if phoneCard.Y+phoneCard.H > phoneComposer.Y {
+		t.Fatalf("phone permission card %v should remain above the composer %v", phoneCard, phoneComposer)
+	}
 }
 
 func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {

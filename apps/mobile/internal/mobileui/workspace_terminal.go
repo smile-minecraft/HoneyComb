@@ -93,7 +93,7 @@ func (m *Model) workspaceTerminalView(tablet bool) {
 		})
 	}
 
-	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(12, 14, 14, 14), s.Gap(10)).Children(func() {
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(10, 16, 14, 16), s.Gap(8)).Children(func() {
 		m.workspaceTerminalStatus(terminal, size)
 		ui.ScrollView().FollowEnd().Label("Terminal output").Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Radius(mobileCornerControl),
@@ -208,23 +208,28 @@ func (m *Model) workspaceTerminalInput(running, ownProject func() bool) {
 	}
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(6)).Children(func() {
 		for _, key := range []struct{ label, input string }{{"Tab", "\t"}, {"Ctrl+C", "\x03"}} {
-			m.workspaceButton(key.label, func() {
+			m.textButton(key.label, func() {
 				m.terminalAction(view.sending, func(ctx context.Context) error {
 					return m.opts.WriteTerminal(ctx, []byte(key.input))
 				}, nil)
-			}).Disabled(func() bool { return !canSend() })
+			}).Style(touchTarget(), s.Background(m.tok(app.TokenBgSurface))).Disabled(func() bool { return !canSend() })
 		}
 		m.workspaceButton("Clear", func() {
 			m.ctl.Workspace().ClearTerminalOutput()
 			m.bump()
 		}).Label("Clear terminal output").Disabled(func() bool { return !ownProject() })
 	})
-	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(
+		s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 4, 0, 8), s.Align(s.Center),
+		s.Radius(mobileCornerControl), s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+	).Children(func() {
 		ui.TextInput(view.command).Capitalize(ui.CapitalizeNone).Autocorrect(false).OnSubmit(send).
 			Label("Terminal command").Placeholder("Enter a command").
-			Style(s.Grow(1), s.MinWidth(0), touchTarget(), s.Font(workspaceMonoFont), s.FontSize(13)).
+			Style(s.Grow(1), s.MinWidth(0), touchTarget(), s.Font(workspaceMonoFont), s.FontSize(13),
+				s.Padding(0, 4), s.BorderWidth(0), s.Background(s.Transparent)).
 			Disabled(func() bool { return !running() || m.opts.WriteTerminal == nil })
-		m.workspaceButton("Send", send).Label("Send terminal command").Disabled(func() bool {
+		m.workspaceIconButton("Send terminal command", workspaceSendGlyph, send).Disabled(func() bool {
 			return !canSend() || strings.TrimSpace(view.command.Get()) == ""
 		})
 	})
@@ -249,4 +254,9 @@ func (m *Model) terminalAction(busy *ui.Signal[bool], operation func(context.Con
 			m.bump()
 		})
 	})
+}
+
+func workspaceSendGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
+	polyline(p, r, ink, true, [2]float32{3, 10}, [2]float32{21, 3}, [2]float32{14, 21}, [2]float32{10, 14})
+	polyline(p, r, ink, false, [2]float32{10, 14}, [2]float32{21, 3})
 }
