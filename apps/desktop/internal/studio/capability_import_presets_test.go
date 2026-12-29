@@ -142,8 +142,8 @@ func TestResolveImportPresetSourceUsesInjectedHome(t *testing.T) {
 		if source.Format != preset.Format {
 			t.Errorf("resolveImportPresetSource(%q).Format = %q, want %q", preset.ID, source.Format, preset.Format)
 		}
-		if !strings.HasPrefix(source.Path, fakeHome) {
-			t.Errorf("resolveImportPresetSource(%q).Path = %q, want it under %q", preset.ID, source.Path, fakeHome)
+		if !strings.HasPrefix(source.Path, filepath.FromSlash(fakeHome)) {
+			t.Errorf("resolveImportPresetSource(%q).Path = %q, want it under %q", preset.ID, source.Path, filepath.FromSlash(fakeHome))
 		}
 	}
 }
