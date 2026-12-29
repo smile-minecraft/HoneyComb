@@ -11,36 +11,46 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
-// TestAgentRowAndDetailShareOneStatus checks that the list row of a session and
-// its detail read the same live state: a session whose agent waits for an
-// answer says so in both places and never reads as running.
+// TestAgentRowAndDetailShareOneStatus checks that the sidebar drawer row of a
+// session reflects its live permission-waiting state instead of reporting it as
+// running, while tablet stage detail and sidebar agree on the same status.
 func TestAgentRowAndDetailShareOneStatus(t *testing.T) {
 	h := newHarness(t)
 	h.applyAgent(testSessions()...)
 	h.selectAgent("session-core", testSessionState("session-core"))
 	h.selectTab(app.TabAgent)
 
-	h.wantText("Waiting for you")
-	h.click("Switch session")
+	h.openDrawer()
 	h.wantText("OpenCode / Waiting for you")
 	h.wantNoText("opencode / Running")
 	h.wantNoText("Running")
-	// The resting session keeps its own line.
-	h.wantText("agy-1 / Idle")
+	h.wantText("Docs pass")
+
+	// On tablet the stage detail card and sidebar both reflect the live status.
+	h.model.CloseDrawer()
+	h.tt.Resize(1024, 768)
+	h.tt.Advance(time.Second)
+	h.wantText("Waiting for you")
 }
 
-// TestAgentRowShowsTimeAndSummary checks that a session row says how much the
-// session holds and when it last moved.
+// TestAgentRowShowsTimeAndSummary checks that settled session rows in the phone
+// sidebar drawer report when the session last moved, while sessionRowMeta still
+// formats message count and relative age together.
 func TestAgentRowShowsTimeAndSummary(t *testing.T) {
 	h := newHarness(t)
 	h.applyAgent(testSessions()...)
 	h.selectTab(app.TabAgent)
-	h.wantText("2 messages · just now")
+	h.openDrawer()
+	h.wantText("Docs pass")
+	h.wantText("just now")
 
 	h.clock.Advance(3 * time.Hour)
 	h.model.Changed()
 	h.tt.Frame()
-	h.wantText("2 messages · 3h ago")
+	h.wantText("3h ago")
+	if got := h.model.sessionRowMeta(testSessions()[0]); got != "2 messages · 3h ago" {
+		t.Fatalf("sessionRowMeta = %q, want %q", got, "2 messages · 3h ago")
+	}
 }
 
 // TestAgentTabletEmptyListDoesNotAskForSelection checks that an empty session

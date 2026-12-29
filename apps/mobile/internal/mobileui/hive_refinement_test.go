@@ -231,11 +231,9 @@ func TestHiveRoomsRenderInBothThemes(t *testing.T) {
 			if _, ok := h.tt.Find("Hive map"); !ok {
 				t.Fatalf("%s theme at %g: hive map missing", theme.name, size.width)
 			}
-			// The phone keeps the whole stage for the map, so the task list
-			// lives in the tablet sidebar only.
-			_, listed := h.tt.Find("Task Companion API")
-			if listed != (size.width >= tabletBreakpoint) {
-				t.Fatalf("%s theme at %g: task list shown = %t", theme.name, size.width, listed)
+			// Neither phone nor tablet renders a right-hand task deck.
+			if _, listed := h.tt.Find("Task Companion API"); listed {
+				t.Fatalf("%s theme at %g: unexpected right-hand task list", theme.name, size.width)
 			}
 		}
 	}
@@ -392,7 +390,10 @@ func TestTabletHiveWearsTheDesktopStage(t *testing.T) {
 		t.Fatalf("hive map %v overlaps the stage header %v", canvas, header)
 	}
 
-	h.click("Task Companion API")
+	layout := h.ctl.Hive().Layout()
+	scale, origin := hiveMapFit(canvas, layout)
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-api", scale, origin))
+	h.tt.Frame()
 	card, ok := h.tt.Find("Bee card")
 	if !ok {
 		t.Fatalf("no detail popover; texts %q", h.tt.Texts())

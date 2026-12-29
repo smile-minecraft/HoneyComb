@@ -170,8 +170,10 @@ func newComposerState() *composer {
 	return &composer{text: ui.NewSignal(""), drafts: map[string]string{}}
 }
 
-// agentView lists the agent sessions edge-to-edge on phones and renders the
-// selected session transcript without nested rounded boxes.
+// agentView renders the phone Agent conversation cleanly without the heavy
+// session switcher bar or status banner: the sidebar drawer switches sessions
+// and starts new ones, pending permission prompts dock directly above the
+// composer, and the scrolling body stays dedicated to the conversation.
 func (m *Model) agentView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
@@ -179,38 +181,184 @@ func (m *Model) agentView() {
 		m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards))
 		sessions := agent.Sessions()
 		if len(sessions) == 0 {
-			m.newSessionButton()
 			m.agentEmptyState()
 			return
 		}
 		session, ok := agent.SelectedSession()
-		ui.Row().Style(s.Width(s.Fill), s.Padding(6, 16), s.Gap(8), s.Align(s.Center)).Children(func() {
-			if ok {
-				ui.Row().Role(ui.RoleButton).Label("Switch session").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(44), s.Align(s.Center), s.Gap(8)).OnClick(func() { m.sessionsExpanded = !m.sessionsExpanded; m.bump() }).Children(func() {
-					m.portrait(32, "", sessionPortrait(session, ""))
-					ui.Text(sessionTitle(session)).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(16), s.FontWeight(s.Semibold))
-					ui.Text("⌄").Style(s.TextColor(m.tok(app.TokenTextSecondary)))
-				})
-			} else {
-				ui.Text("Sessions").Style(s.Grow(1), s.FontWeight(s.Semibold))
-			}
-			m.newSessionAction()
-		})
-		if !ok || m.sessionsExpanded {
-			for _, item := range sessions {
-				state, known := agent.StateOf(item.ID)
-				m.sessionRow(item, state, known, item.ID == agent.SelectedSessionID())
-			}
-		}
 		if !ok {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
-				ui.Text(AgentNoSelectionHint).Style(
-					s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)),
-				)
-			})
+			m.emptyJellyState("session", "No session selected", AgentNoSelectionHint, "Open sidebar", m.OpenDrawer)
 			return
 		}
-		m.sessionDetail(session, agent)
+		m.phoneSessionTranscript(session, agent)
+	})
+}
+
+// phoneSessionTranscript draws the clean phone chat body: only the messages,
+// any live streaming draft bubble and any session error, leaving permissions
+// docked directly above the composer.
+func (m *Model) phoneSessionTranscript(session client.Session, agent *app.AgentState) {
+	state, hasState := agent.State()
+	if hasState && state.SessionID != session.ID {
+		hasState = false
+	}
+	if hasState && strings.TrimSpace(state.Error) != "" {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(4, 16)).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill), s.Padding(10, 12), s.Gap(8), s.Radius(mobileCornerCard),
+				s.Background(m.tint(app.TokenSignalRed, 0.10)),
+				s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.28)),
+			).Children(func() {
+				ui.Text(state.Error).Style(s.FontSize(13), s.TextColor(m.dangerInk), s.Grow(1), s.MinWidth(0))
+			})
+		})
+	}
+	messages := agent.Messages()
+	if len(messages) == 0 && (!hasState || strings.TrimSpace(state.Draft) == "") {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
+			ui.Text(AgentNoMessages).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		})
+		return
+	}
+	for _, message := range messages {
+		m.messageRow(message)
+	}
+	if hasState && strings.TrimSpace(state.Draft) != "" {
+		m.messageRow(client.SessionMessage{
+			ID:        "draft",
+			SessionID: session.ID,
+			Role:      client.SessionRoleAgent,
+			Author:    sessionAgentLabel(session, state, hasState),
+			Text:      state.Draft,
+		})
+	}
+}
+
+// phonePermissionDock anchors pending permission prompts directly above the
+// phone composer so the operator approves or denies right beside the input.
+func (m *Model) phonePermissionDock() {
+	ui.Dynamic(func() {
+		m.rev.Get()
+		agent := m.ctl.Agent()
+		session, ok := agent.SelectedSession()
+		if !ok {
+			return
+		}
+		state, hasState := agent.State()
+		if !hasState || state.SessionID != session.ID || len(state.Permissions) == 0 {
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 12, 6, 12), s.Gap(8)).Children(func() {
+			for _, question := range state.Permissions {
+				m.compactPermissionCard(session.ID, question)
+			}
+		})
+	})
+}
+
+// compactPermissionCard renders one compact permission card directly above the
+// phone composer: title on top, recessed detail preview box in the middle, and
+// a split action bar with deny (×) on the left and always / once on the right.
+func (m *Model) compactPermissionCard(sessionID string, question client.SessionPermission) {
+	title := strings.TrimSpace(question.Title)
+	if title == "" {
+		title = question.ID
+	}
+	ui.Column().Label("Agent question "+title).Style(
+		s.Width(s.Fill), s.Padding(12, 14), s.Gap(10),
+		s.Radius(mobileCornerPanel),
+		s.Background(m.tok(app.TokenBgSurface)),
+		s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+		m.mobileCardShadow(),
+	).Children(func() {
+		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.MaxLines(2))
+		if detail := strings.TrimSpace(question.Detail); detail != "" {
+			ui.Box().Style(
+				s.Width(s.Fill), s.Padding(8, 10), s.Radius(mobileCornerControl),
+				s.Background(m.tok(app.TokenBgCanvas)),
+				s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			).Children(func() {
+				ui.Text(detail).Style(s.FontSize(12), s.LineHeight(1.4), s.MaxLines(3), s.TextColor(m.tok(app.TokenTextSecondary)))
+			})
+		}
+		var denies, allows, others []client.SessionPermissionChoice
+		var allowAlways, allowOnce []client.SessionPermissionChoice
+		for _, choice := range question.Choices {
+			switch choice.Kind {
+			case "deny", "deny_once", "deny_always", "reject", "reject_once", "reject_always":
+				denies = append(denies, choice)
+			case "allow_session", "allow_always":
+				allowAlways = append(allowAlways, choice)
+			case "allow_once":
+				allowOnce = append(allowOnce, choice)
+			default:
+				others = append(others, choice)
+			}
+		}
+		allows = append(allows, allowAlways...)
+		allows = append(allows, allowOnce...)
+		allows = append(allows, others...)
+
+		renderChoice := func(choice client.SessionPermissionChoice, isDeny bool) {
+			name := strings.TrimSpace(choice.Name)
+			if name == "" {
+				name = choice.ID
+			}
+			choiceID := choice.ID
+			if isDeny {
+				ui.Button("").Label("Answer "+title+" with "+name).Style(
+					s.MinWidth(44), s.MinHeight(44), s.Padding(0, 12), s.Radius(mobileCornerControl), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyTap(),
+					s.Background(m.tint(app.TokenSignalRed, 0.10)),
+					s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, 0.35)),
+				).OnClick(func() {
+					m.answerQuestion(sessionID, question.ID, choiceID)
+				}).Children(func() {
+					m.jellyIconView("close", 14)
+				})
+				return
+			}
+			caption := name
+			border := app.TokenBorderDefault
+			bg := m.tok(app.TokenBgElevated)
+			ink := m.tok(app.TokenTextPrimary)
+			switch choice.Kind {
+			case "allow_session", "allow_always":
+				if name == "Allow for this session" {
+					caption = "always"
+				}
+				border = app.TokenAccentHoney
+				bg = m.tint(app.TokenAccentHoney, 0.12)
+			case "allow_once":
+				if name == "Allow this time" {
+					caption = "once"
+				}
+				border = app.TokenStatusReview
+				bg = m.tint(app.TokenStatusReview, 0.14)
+			}
+			ui.Button("").Label("Answer "+title+" with "+name).Style(
+				s.MinWidth(44), s.MinHeight(44), s.Padding(0, 14), s.Radius(mobileCornerControl), s.NoShrink(true),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyTap(),
+				s.Background(bg),
+				s.BorderWidth(1), s.BorderColor(m.tok(border)),
+				s.TextColor(ink),
+			).OnClick(func() {
+				m.answerQuestion(sessionID, question.ID, choiceID)
+			}).Children(func() {
+				ui.Text(caption).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
+			})
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			for _, c := range denies {
+				renderChoice(c, true)
+			}
+			if len(denies) > 0 && len(allows) > 0 {
+				ui.Spacer()
+			}
+			for _, c := range allows {
+				renderChoice(c, false)
+			}
+		})
 	})
 }
 
@@ -652,6 +800,16 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 // messageRow draws one edge-to-edge transcript message aligned with the desktop
 // conversation stream.
 func (m *Model) messageRow(message client.SessionMessage) {
+	m.messageRowWith(message, func(author string) string {
+		session, _ := m.ctl.Agent().SelectedSession()
+		return sessionPortrait(session, author)
+	})
+}
+
+// messageRowWith draws one message of a conversation, taking the portrait of
+// an agent or bot author from the caller so the Agent tab and the bot chat
+// stage share the same bubbles.
+func (m *Model) messageRowWith(message client.SessionMessage, portraitKind func(author string) string) {
 	author := strings.TrimSpace(message.Author)
 	if author == "" {
 		author = roleLabel(message.Role)
@@ -663,8 +821,7 @@ func (m *Model) messageRow(message client.SessionMessage) {
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Justify(align), s.Padding(8, 16), s.Gap(10)).Children(func() {
 		if message.Role == client.SessionRoleAgent || message.Role == client.SessionRoleBot {
-			session, _ := m.ctl.Agent().SelectedSession()
-			m.portrait(34, "", sessionPortrait(session, author))
+			m.portrait(34, "", portraitKind(author))
 		}
 		col := ui.Column().Style(s.MinWidth(0), s.Gap(4), s.Align(align))
 		if outgoing {
@@ -1028,6 +1185,33 @@ func (m *Model) composerField() {
 				OnSubmit(m.sendMessage).
 				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(44), s.BorderWidth(0), s.Padding(0, 8), s.Background(s.Transparent)).
 				Label(AgentComposerLabel)
+			ui.Dynamic(func() {
+				m.rev.Get()
+				if isTabletWidth() || m.opts.Stop == nil {
+					return
+				}
+				session, ok := m.ctl.Agent().SelectedSession()
+				if !ok {
+					return
+				}
+				state, hasState := m.ctl.Agent().State()
+				busy := session.Running
+				if hasState && state.SessionID == session.ID {
+					busy = state.Busy()
+				}
+				if !busy {
+					return
+				}
+				ui.Button("").Label(AgentStopActionLabel).Style(
+					s.Width(44), s.Height(44), s.Radius(22), s.Padding(0), s.BorderWidth(0),
+					s.Background(s.Transparent), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+					mobileJellyPress(),
+				).OnClick(func() {
+					m.stopSession(session.ID)
+				}).Children(func() {
+					m.jellyIconView("stop", 26)
+				})
+			})
 			m.sendButton()
 		})
 	})

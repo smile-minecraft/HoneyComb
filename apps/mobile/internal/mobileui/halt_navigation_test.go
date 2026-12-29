@@ -21,18 +21,18 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 	h := newHarness(t)
 	kill := h.ctl.Usage().KillSwitch()
 
-	// The first tab arms the switch from Usage.
+	// Arm the switch from the Settings sheet.
 	if got := h.ctl.ActiveTab(); got != app.TabBots {
 		t.Fatalf("first tab = %s, want bots", got)
 	}
 	h.wantNoText(headerArmLabel)
-	h.selectTab(app.TabUsage)
+	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	if kill.State() != app.KillSwitchArmed {
-		t.Fatalf("state after the Usage tap = %s, want armed", kill.State())
+		t.Fatalf("state after the Settings tap = %s, want armed", kill.State())
 	}
 	if h.halts != 0 {
-		t.Fatal("arming from Usage halted the fleet")
+		t.Fatal("arming from Settings halted the fleet")
 	}
 
 	// The armed bar follows the operator to Usage and then to Hive.
@@ -62,11 +62,12 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 		t.Fatalf("OnResume calls = %d, want 0", h.resumes)
 	}
 
-	// Idle on Hive keeps the header clear.
+	// Idle on Usage keeps the page clear of the kill switch; Settings owns it.
+	h.selectTab(app.TabUsage)
+	h.wantNoText(app.KillSwitchLabelIdle)
 	h.wantNoText(headerArmLabel)
 
-	// Usage owns the only arm control while idle; the header does not repeat it.
-	h.selectTab(app.TabUsage)
+	h.openSettings()
 	h.wantText(app.KillSwitchLabelIdle)
 	h.wantNoText(headerArmLabel)
 	arms := 0
@@ -76,6 +77,6 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 		}
 	}
 	if arms != 1 {
-		t.Fatalf("arm controls on Usage idle = %d, want 1; texts %q", arms, h.tt.Texts())
+		t.Fatalf("arm controls in Settings idle = %d, want 1; texts %q", arms, h.tt.Texts())
 	}
 }

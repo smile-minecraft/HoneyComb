@@ -195,11 +195,18 @@ func TestBotsTabletSeparatesDecisionsFromSelection(t *testing.T) {
 
 	v.wantText(GenUIDecisionsHeading)
 	v.wantText("Unread 7")
-	v.wantText(botsSelectedHeading)
+	v.wantText("Message Core Lead")
 	card := boundsOf(t, v.tt, "Decision card Approve rollout")
-	summary := boundsOf(t, v.tt, botsSelectedDetailName)
-	if summary.Y < card.Y+card.H+8 {
-		t.Fatalf("selected bot summary %v is not separated from decision card %v", summary, card)
+	empty := boundsOf(t, v.tt, "No messages yet")
+	if empty.Y < card.Y+card.H+8 {
+		t.Fatalf("bot chat body %v is not separated from decision card %v", empty, card)
+	}
+	if _, ok := v.tt.Find("Bot chat Core Lead"); !ok {
+		t.Fatalf("tablet bots stage did not render chat interface; texts %q", v.tt.Texts())
+	}
+	botRow := boundsOf(t, v.tt, "Bot Core Lead")
+	if botRow.H < 48 {
+		t.Fatalf("tablet sidebar bot row height = %g, want >= 48", botRow.H)
 	}
 	if got := shownCount(v.tt, "Unread 7"); got != 1 {
 		t.Fatalf("unread counter shown %d times, want 1; texts %q", got, v.tt.Texts())

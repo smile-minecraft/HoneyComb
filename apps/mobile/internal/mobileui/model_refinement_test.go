@@ -70,7 +70,7 @@ func TestTabBarBadgesClearTheIconsAndKeepTabsEqual(t *testing.T) {
 	quarter := float32(phoneWidth) / float32(len(app.TabValues()))
 	targets := make(map[string]ui.Rect, len(app.TabValues()))
 	edge := float32(0)
-	for _, tab := range app.TabValues() {
+	for _, tab := range phoneTabOrder {
 		r := wantTarget(t, h.tt, ui.RoleTab, tab.Title(), phoneWidth, phoneHeight)
 		if r.W < quarter-0.5 || r.W > quarter+0.5 {
 			t.Errorf("%s tab %v is not an equal quarter of %.1f", tab.Title(), r, quarter)
@@ -129,7 +129,7 @@ func TestHeaderStatusGivesWayToTheActions(t *testing.T) {
 // fleet.
 func TestHaltConfirmationClearsTheArmTarget(t *testing.T) {
 	h := newHarness(t)
-	h.selectTab(app.TabUsage)
+	h.openSettings()
 	arm := wantTarget(t, h.tt, ui.RoleButton, app.KillSwitchLabelIdle, phoneWidth, phoneHeight)
 	h.click(app.KillSwitchLabelIdle)
 	if state := h.ctl.Usage().KillSwitch().State(); state != app.KillSwitchArmed {
@@ -230,9 +230,12 @@ func TestTabletRailNamesEveryDestination(t *testing.T) {
 	if !ok {
 		t.Fatal("no active tab indicator")
 	}
-	if math.Abs(float64(indicator.X-(slot.X-4))) > 0.5 ||
+	if math.Abs(float64(indicator.X-(rail.X-4))) > 0.5 ||
 		indicator.W != railIndicatorWidth || indicator.H != railIndicatorHeight {
-		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), slot.X-4)
+		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), rail.X-4)
+	}
+	if indicator.X+indicator.W > slot.X {
+		t.Errorf("indicator %v overlaps rail slot %v", indicator, slot)
 	}
 }
 

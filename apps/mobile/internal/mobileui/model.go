@@ -101,9 +101,16 @@ type Model struct {
 	// whether it carries a running bee or sits idle, so the info bar opens for
 	// a task that has no bee yet.
 	hiveSelectedWork *ui.Signal[string]
-	// deckPref is the operator's choice for the collapsible deck: 0 follows the
-	// window width, 1 opens the deck and -1 closes it.
-	deckPref *ui.Signal[int]
+	// settingsOpen is the settings sheet: the kill switch, the accent colour
+	// and the pairing entry.
+	settingsOpen *ui.Signal[bool]
+	// drawerOpen controls the phone slide-out sidebar drawer.
+	drawerOpen  *ui.Signal[bool]
+	swipeStart  ui.Point
+	swipeActive bool
+	// botDraft is the message the operator is writing to the selected bot on
+	// the tablet chat stage.
+	botDraft *ui.Signal[string]
 	// hiveFit is the transform the last painted hive canvas used to centre the
 	// map, and hiveCard the floating card it drew, so a tap maps back through
 	// the same scale and a tap on the card never reaches the map under it.
@@ -154,7 +161,9 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		newSession:       newSessionFormState(),
 		composer:         newComposerState(),
 		hiveSelectedWork: ui.NewSignal(""),
-		deckPref:         ui.NewSignal(0),
+		settingsOpen:     ui.NewSignal(false),
+		drawerOpen:       ui.NewSignal(false),
+		botDraft:         ui.NewSignal(""),
 		now:              opts.Now,
 	}, nil
 }
@@ -286,10 +295,6 @@ const tabletBreakpoint = 720
 // plus the 1 DIP hairline bottom border.
 const headerHeight = 54
 
-// tabletTitleBarHeight is the 36 DIP title bar of the desktop Studio, which
-// the tablet workspace wears instead of the taller phone header.
-const tabletTitleBarHeight = 36
-
 // stageHeaderHeight matches the stage header of the desktop Studio.
 const stageHeaderHeight = 48
 
@@ -297,15 +302,6 @@ const stageHeaderHeight = 48
 // tablet workspace keeps it resident on every destination, so the sheet never
 // jumps when the operator moves between them.
 const sidebarWidth = 248
-
-// deckWidth is the collapsible deck at the right edge of the sheet: the task
-// deck of the desktop Studio in tablet measure.
-const deckWidth = 268
-
-// deckBreakpoint is the window width at which the deck opens by default, so a
-// tablet in landscape shows the whole desktop workspace and a narrow one keeps
-// the stage for the map.
-const deckBreakpoint = 960
 
 // sheetCorner is the radius of the top left corner of the Studio sheet, which
 // tucks under the title bar and the rail as the desktop Studio sheet does.
@@ -336,7 +332,7 @@ const (
 	tabIconClear = 3
 	// tabBarHeight fits the icon square, the 4 DIP gap and the title of a
 	// destination into the touch target of the phone bar.
-	tabBarHeight = 56
+	tabBarHeight = 64
 	// tabIndicatorWidth and tabIndicatorHeight size the mark above the open
 	// destination on the phone bar.
 	tabIndicatorWidth  = 36
@@ -348,10 +344,10 @@ const (
 	railSlotSize = 40
 	// railSlotRadius is the corner of a rail slot.
 	railSlotRadius = 9
-	// railIndicatorWidth and railIndicatorHeight size the mark that sits half
-	// out of the left edge of the open rail slot.
+	// railIndicatorWidth and railIndicatorHeight size the mark tucked half out
+	// of the left edge of the rail, matching the desktop Studio rail.
 	railIndicatorWidth  = 8
-	railIndicatorHeight = 32
+	railIndicatorHeight = 28
 	// railDividerWidth and railDividerHeight size the short rule between the
 	// groups of the rail.
 	railDividerWidth  = 24
@@ -391,6 +387,23 @@ func (m *Model) View() {
 			_ = m.ctl.SelectTab(tabs[i])
 		}
 	})
+	ui.Watch(func() string {
+		m.rev.Get()
+		bot, ok := m.ctl.Bots().Selected()
+		if !ok {
+			return ""
+		}
+		return bot.ID
+	}, func(next, old string) {
+		if old != "" {
+			_ = m.ctl.Bots().SetDraft(old, m.botDraft.Peek())
+		}
+		if next == "" {
+			m.botDraft.Set("")
+			return
+		}
+		m.botDraft.Set(m.ctl.Bots().Draft(next))
+	})
 
 	size := c.Size()
 	isTablet := func() bool { return size.Get().Width >= tabletBreakpoint }
@@ -400,10 +413,9 @@ func (m *Model) View() {
 		s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	).Children(func() {
 		// The phone keeps the taller header that names the open destination;
-		// the tablet wears the compact desktop title bar instead.
+		// the tablet workspace starts straight at the rail and stage.
 		ui.DynamicOn(isTablet, func(tablet bool) {
 			if tablet {
-				m.tabletTitleBar()
 				return
 			}
 			m.header()
@@ -425,36 +437,38 @@ func (m *Model) View() {
 	})
 	m.pairingSheet()
 	m.newSessionSheet()
+	m.settingsSheet()
+	m.phoneSidebarDrawer()
 }
 
 // phoneWorkspace renders the single-column de-containerized phone body and the
-// bottom tab bar. The Hive tab is the one exception: its 3D map fills the
-// whole stage between the header and the tab bar, so it is never wrapped in a
-// scrolling column that would shrink the canvas to the height of its content.
+// bottom tab bar. Swiping right opens the slide-out sidebar drawer. The Hive
+// tab keeps the full-bleed 3D map, Agent shows the clean chat stream with the
+// compact permission card docked above the composer, and Bots shows either the
+// selected bot's chat or the phone inbox list.
 func (m *Model) phoneWorkspace() {
-	ui.DynamicOn(m.tab.Get, func(i int) {
-		if tabAt(i) == app.TabBots {
-			m.phoneInbox()
-			return
-		}
-		if tabAt(i) == app.TabHive {
-			ui.Box().Label("Hive stage").Style(
-				s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
-			).Children(m.hiveView)
-			return
-		}
-		ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
-				switch tabAt(i) {
-				case app.TabAgent:
-					m.agentView()
-				case app.TabUsage:
-					m.usageView()
-				}
-			})
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).OnPointer(m.handlePhoneSwipe).Children(func() {
+		ui.DynamicOn(m.tab.Get, func(i int) {
+			switch tabAt(i) {
+			case app.TabBots:
+				m.phoneInbox()
+			case app.TabHive:
+				ui.Box().Label("Hive stage").Style(
+					s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
+				).Children(m.hiveView)
+			case app.TabAgent:
+				ui.ScrollView().FollowEnd().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(8, 0, 16, 0)).Children(m.agentView)
+				})
+				m.phonePermissionDock()
+			case app.TabUsage:
+				ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(m.usageView)
+				})
+			}
 		})
+		m.agentComposer()
 	})
-	m.agentComposer()
 	m.tabBar()
 }
 
@@ -466,9 +480,8 @@ func (m *Model) tabletWorkspace() {
 		m.tabletRail()
 		ui.Row().Label("Tab content").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip),
-			s.Radius(mobileCornerPanel, 0, 0, 0),
 			s.Background(m.tok(app.TokenBgCanvas)),
-			s.BorderWidth(1, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
+			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			m.studioSidebar()
 			ui.DynamicOn(m.tab.Get, func(i int) {
@@ -496,18 +509,6 @@ const stageMeasure = 720
 // aligned tablet workspace.
 func isTabletWidth() bool {
 	return ui.Current().Size().Get().Width >= tabletBreakpoint
-}
-
-// deckOpen reports whether the collapsible deck is showing: the operator's
-// choice wins and a fresh window follows its width.
-func (m *Model) deckOpen(width float32) bool {
-	switch m.deckPref.Get() {
-	case 1:
-		return true
-	case -1:
-		return false
-	}
-	return width >= deckBreakpoint
 }
 
 // tabletRail renders the desktop Studio project rail: a 64 DIP column on BgRail
@@ -545,23 +546,14 @@ func (m *Model) tabletRail() {
 	})
 }
 
-// railSlot is one destination of the project rail: a 40 DIP tile with the
-// desktop Studio indicator bar at the window edge and an unread counter in the
+// railSlot is one destination of the project rail: a 40 DIP tile centred in a
+// full-width rail row, with the desktop Studio indicator pill tucked half out
+// of the window edge (never overlapping the tile) and an unread counter in the
 // corner of the tile. It carries no caption under the tile.
 func (m *Model) railSlot(label string, active func() bool, onClick func(), content func(), badge func() int64) {
-	el := ui.Column().Role(ui.RoleTab).Checked(active).Label(label).Style(
-		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true),
-		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-		s.Radius(railSlotRadius), mobileJellyDiscMotion(),
-		s.Background(func() s.Color {
-			pal := m.pal.Get()
-			if active() {
-				return pal.Color(app.TokenAccentHoney).Alpha(0.16).Over(pal.Color(app.TokenBgSurface))
-			}
-			return pal.Color(app.TokenBgSurface)
-		}),
-	).OnClick(onClick)
-	el.Children(func() {
+	ui.Row().Style(
+		s.Width(s.Fill), s.Height(railSlotSize), s.NoShrink(true), s.Justify(s.Center), s.Align(s.Center),
+	).Children(func() {
 		ui.Show(active, func() {
 			ui.Box().Label("Active tab indicator").Style(
 				s.Position(s.Absolute), s.Left(-4), s.Top((railSlotSize-railIndicatorHeight)/2),
@@ -569,14 +561,28 @@ func (m *Model) railSlot(label string, active func() bool, onClick func(), conte
 				s.Background(m.tok(app.TokenAccentHoney)),
 			)
 		})
-		content()
-		ui.Dynamic(func() {
-			m.rev.Get()
-			if label := badgeLabel(badge()); label != "" {
-				m.cooledBadge(label, app.TokenBgRail).Style(
-					s.Position(s.Absolute), s.Right(-5), s.Bottom(-3),
-				)
-			}
+		el := ui.Column().Role(ui.RoleTab).Checked(active).Label(label).Style(
+			s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true),
+			s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+			s.Radius(railSlotRadius), mobileJellyDiscMotion(),
+			s.Background(func() s.Color {
+				pal := m.pal.Get()
+				if active() {
+					return pal.Color(app.TokenAccentHoney).Alpha(0.16).Over(pal.Color(app.TokenBgSurface))
+				}
+				return pal.Color(app.TokenBgSurface)
+			}),
+		).OnClick(onClick)
+		el.Children(func() {
+			content()
+			ui.Dynamic(func() {
+				m.rev.Get()
+				if label := badgeLabel(badge()); label != "" {
+					m.cooledBadge(label, app.TokenBgRail).Style(
+						s.Position(s.Absolute), s.Right(-5), s.Bottom(-3),
+					)
+				}
+			})
 		})
 	})
 }
@@ -588,12 +594,12 @@ func (m *Model) railDivider() {
 }
 
 // railSettingsButton is the quiet control at the foot of the rail, where the
-// desktop Studio keeps its settings entry: it opens the pairing sheet.
+// desktop Studio keeps its settings entry: it opens the settings sheet.
 func (m *Model) railSettingsButton() {
 	btn := ui.Row().Role(ui.RoleButton).Label("Settings").Style(
 		s.Width(railSlotSize), s.Height(railSlotSize), s.NoShrink(true), s.Radius(railSlotRadius),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyDiscMotion(),
-	).OnClick(m.OpenPairing)
+	).OnClick(m.OpenSettings)
 	btn.Children(func() {
 		m.iconInk(settingsIcon, 22, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
 	})
@@ -612,49 +618,6 @@ func (m *Model) iconInk(draw func(*ui.Painter, ui.Rect, s.Color), size float32, 
 	ui.Effect(func() {
 		ink()
 		icon.Repaint()
-	})
-}
-
-// tabletTitleBar is the 36 DIP desktop Studio title strip: the workspace name
-// centred between two equal gutters, with the broker status and the compact
-// window-level controls at the right. The phone keeps its own taller header,
-// which names the open destination instead.
-func (m *Model) tabletTitleBar() {
-	ui.Row().Label("Title bar").Style(
-		s.Width(s.Fill), s.Height(tabletTitleBarHeight), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(0, 12), s.Gap(8),
-		s.Background(m.tok(app.TokenBgRail)),
-	).Children(func() {
-		ui.Box().Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
-		ui.Text("HoneyComb").Style(
-			s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
-			s.TextColor(m.tok(app.TokenTextSecondary)),
-		)
-		ui.Row().Style(
-			s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Justify(s.End),
-		).Children(func() {
-			ui.Show(func() bool { return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle }, func() {
-				m.headerRoundButton("Arm emergency halt", "stop", m.tint(app.TokenSignalRed, .14), m.armKillSwitch)
-			})
-			m.pairCompactButton()
-		})
-	})
-}
-
-// pairCompactButton is the title bar pairing control: a 24 DIP button that
-// only shows while the companion is not connected to a broker.
-func (m *Model) pairCompactButton() {
-	if m.opts.Connect == nil {
-		return
-	}
-	ui.Show(func() bool { return !m.link.Get().Online }, func() {
-		ui.Button("Pair").Label("Pair with broker").Style(
-			s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true),
-			s.FontSize(12), s.FontWeight(s.Medium), mobileJellyTap(),
-			s.TextColor(m.tok(app.TokenTextPrimary)),
-			s.Background(m.tok(app.TokenBgSurface)),
-			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
-		).OnClick(m.OpenPairing)
 	})
 }
 
@@ -752,8 +715,15 @@ func (m *Model) sidebarSection(text string) {
 func (m *Model) sidebarSessions(query string) bool {
 	agent := m.ctl.Agent()
 	selectedID := agent.SelectedSessionID()
+	botIDs := make(map[string]bool)
+	for _, bot := range m.ctl.Bots().Bots() {
+		botIDs[bot.ID] = true
+	}
 	found := false
 	for _, session := range agent.Sessions() {
+		if botIDs[session.ID] {
+			continue
+		}
 		if query != "" && !strings.Contains(strings.ToLower(sessionTitle(session)), query) {
 			continue
 		}
@@ -839,12 +809,13 @@ func (m *Model) sidebarBots(query string) bool {
 	return true
 }
 
-// sidebarBotRow is one single-line bot row of the Studio sidebar.
+// sidebarBotRow is one prominent bot contact row of the Studio sidebar with a
+// circular portrait, bot name, role/status subtitle and unread badge.
 func (m *Model) sidebarBotRow(row app.BotRow) {
 	id := row.Bot.ID
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
-		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(8),
-		s.Radius(mobileCornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
+		s.Margin(2, 8), s.MinHeight(50), s.NoShrink(true), s.Padding(7, 10), s.Gap(10),
+		s.Radius(mobileCornerCard), s.Align(s.Center), s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		s.Background(func() s.Color {
 			if row.Selected && tabAt(m.tab.Get()) == app.TabBots {
 				return m.selectionFill()
@@ -860,11 +831,11 @@ func (m *Model) sidebarBotRow(row app.BotRow) {
 	})
 	el.Checked(func() bool { return row.Selected && tabAt(m.tab.Get()) == app.TabBots })
 	el.Children(func() {
-		ui.Box().Style(
-			s.Width(7), s.Height(7), s.Radius(4), s.NoShrink(true),
-			s.Background(m.tok(row.StatusToken)),
-		)
-		ui.Text(row.Bot.Name).Style(s.FontSize(13), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+		m.portrait(34, row.StatusToken, mascotKind(app.BeeCard{Name: row.Bot.Name, Role: row.Bot.Role}))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(2)).Children(func() {
+			ui.Text(row.Bot.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true))
+			ui.Text(botDetail(row.Bot)).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextMuted)))
+		})
 		if text := badgeLabel(row.Unread); text != "" {
 			m.cooledBadge(text, app.TokenBgSidebar)
 		}
@@ -1031,11 +1002,14 @@ func (m *Model) noticeView() {
 	})
 }
 
+// phoneTabOrder defines the four equal quarters of the phone bottom bar:
+// Sidebar drawer (carrying the Bots unread badge), Agent, Hive and Usage.
+var phoneTabOrder = []app.Tab{app.TabBots, app.TabAgent, app.TabHive, app.TabUsage}
+
 // tabBar gives every destination an equal quarter of the bar, so the four
-// targets stay the same width whatever a badge holds. A soft floating jelly
-// tray sits behind them as a decorative surface, a concentric honey tile marks
-// the selected destination, and full-colour Jelly glyphs replace the tinted
-// line art of the old bar.
+// targets stay the same width whatever a badge holds. The leftmost slot opens
+// the slide-out sidebar drawer (carrying the Bots unread badge), followed by
+// Agent, Hive and Usage.
 func (m *Model) tabBar() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Role(ui.RoleTabList).Label("Destinations").Hidden(func() bool { return safe.Get().Bottom > 120 }).Style(
@@ -1044,10 +1018,16 @@ func (m *Model) tabBar() {
 		ui.Box().Style(s.Dynamic(func() s.Attr {
 			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(s.Percent(100)), s.Height(safe.Get().Bottom), s.Background(m.tok(app.TokenBgRail)))
 		}))
-		for i, tab := range app.TabValues() {
-			idx := i
+		for _, tab := range phoneTabOrder {
 			t := tab
-			selected := func() bool { return m.tab.Get() == idx }
+			idx := tabIndex(t)
+			isSidebarSlot := t == app.TabBots
+			selected := func() bool {
+				if isSidebarSlot {
+					return m.drawerOpen.Get() || m.tab.Get() == idx
+				}
+				return !m.drawerOpen.Get() && m.tab.Get() == idx
+			}
 			ink := func() s.Color {
 				pal := m.pal.Get()
 				if selected() {
@@ -1055,14 +1035,25 @@ func (m *Model) tabBar() {
 				}
 				return pal.Color(app.TokenTextSecondary)
 			}
+			caption := t.Title()
+			if isSidebarSlot {
+				caption = "Sidebar"
+			}
 			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
-				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(3),
+				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
-			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
+			).OnClick(func() {
+				if isSidebarSlot {
+					m.drawerOpen.Set(!m.drawerOpen.Peek())
+					return
+				}
+				m.drawerOpen.Set(false)
+				m.tab.Set(idx)
+			}).Children(func() {
 				ui.Show(selected, func() {
 					ui.Box().Label("Active tab indicator").Style(
-						s.Position(s.Absolute), s.Left(9), s.Right(9), s.Top(5), s.Bottom(5),
+						s.Position(s.Absolute), s.Left(9), s.Right(9), s.Top(6), s.Bottom(6),
 						s.Radius(mobileCornerControl),
 						s.Background(func() s.Color {
 							return m.pal.Get().Color(app.TokenAccentHoney).Alpha(0.14).Over(m.pal.Get().Color(app.TokenBgElevated))
@@ -1070,7 +1061,7 @@ func (m *Model) tabBar() {
 					)
 				})
 				m.tabIcon(t, idx, ink, app.TokenBgSurface, tabIconSize, nil)
-				ui.Text(t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
+				ui.Text(caption).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
 	})

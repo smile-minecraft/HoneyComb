@@ -43,7 +43,8 @@ func (m *Model) portrait(size float32, status app.Token, kind string) {
 			m.genuiGlyph(size, app.TokenTextSecondary, botIcon)
 		}
 		if status != "" {
-			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Right(0), s.Width(12), s.Height(12), s.Radius(6), s.Background(m.tok(status)), s.BorderWidth(2), s.BorderColor(m.tok(app.TokenBgCanvas)))
+			dot := max(float32(8), min(float32(12), size*0.3))
+			ui.Box().Style(s.Position(s.Absolute), s.Bottom(0), s.Right(0), s.Width(dot), s.Height(dot), s.Radius(dot/2), s.Background(m.tok(status)), s.BorderWidth(2), s.BorderColor(m.tok(app.TokenBgCanvas)))
 		}
 	})
 }
@@ -110,7 +111,9 @@ func (m *Model) inboxRows() {
 	sessions := agent.Sessions()
 	rows := m.ctl.Bots().Rows()
 	var directory []app.BotRow
+	botIDs := make(map[string]bool, len(rows))
 	for _, row := range rows {
+		botIDs[row.Bot.ID] = true
 		if matches(row.Bot.Name + " " + row.Bot.Role) {
 			directory = append(directory, row)
 		}
@@ -122,6 +125,9 @@ func (m *Model) inboxRows() {
 	}
 	var groups [3][]entry
 	for _, session := range sessions {
+		if botIDs[session.ID] {
+			continue
+		}
 		state, known := agent.StateOf(session.ID)
 		status := sessionStatus(session, state, known)
 		if !matches(sessionTitle(session) + " " + sessionAgentLabel(session, state, known)) {
@@ -159,11 +165,18 @@ func (m *Model) inboxRows() {
 				ui.Text(title).Style(s.FontWeight(s.Semibold), s.FontSize(14))
 				ui.Text("· "+strconv.Itoa(count)).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 				ui.Box().Style(s.Grow(1))
-				mark := "⌄"
+				icon := "chevron-down"
 				if closed {
-					mark = "›"
+					icon = "chevron-right"
 				}
-				ui.Text(mark).Style(s.FontSize(17), s.TextColor(m.tok(app.TokenTextSecondary)))
+				ui.Box().Label("Section chevron").Style(
+					s.Width(28), s.Height(28), s.Radius(14), s.NoShrink(true),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(m.tok(app.TokenBgSurface)),
+					s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+				).Children(func() {
+					m.jellyIconView(icon, 14)
+				})
 			})
 			if closed {
 				continue

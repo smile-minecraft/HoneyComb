@@ -8,7 +8,7 @@ import (
 
 func TestHaltRemainingTimeAndCancellation(t *testing.T) {
 	h := newHarness(t)
-	h.selectTab(app.TabUsage)
+	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	h.wantText("5s")
 	h.clock.Advance(2 * time.Second)

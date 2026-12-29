@@ -80,11 +80,12 @@ func TestPhonePairAndHaltFlow(t *testing.T) {
 				t.Fatalf("cancelling the pairing sheet changed the kill switch: state = %s", state)
 			}
 
-			// The emergency halt arms and cancels on Usage.
-			click(app.TabUsage.Title())
+			// The emergency halt arms from Settings (via the sidebar drawer) and cancels from the top banner.
+			click(app.TabBots.Title())
+			click("Settings")
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {
-				t.Fatalf("state after the Usage arm = %s, want armed", state)
+				t.Fatalf("state after the Settings arm = %s, want armed", state)
 			}
 			click(cancelHaltLabel)
 			if state := kill.State(); state != app.KillSwitchIdle {
@@ -97,7 +98,8 @@ func TestPhonePairAndHaltFlow(t *testing.T) {
 				t.Fatalf("active tab after tapping %s = %s", app.TabHive.Title(), got)
 			}
 			pairAndCancel("hive tab")
-			click(app.TabUsage.Title())
+			click(app.TabBots.Title())
+			click("Settings")
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {
 				t.Fatalf("state after the hive tab arm = %s, want armed", state)
