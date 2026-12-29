@@ -1,7 +1,8 @@
 // Command hc is the control plane CLI of HoneyComb. It starts honeycombd,
 // reports its status, lists work items, reads and acknowledges notifications,
 // follows the daemon event stream, mints and revokes device pairing codes,
-// lists, enables and disables plugins, and switches the active theme. Exit
+// lists, enables and disables plugins, switches the active theme, and manages
+// the bots stored on this computer with the escalations they raise. Exit
 // codes are 0 for success, 1 for an execution failure and 2 for a usage error;
 // with --json a list command prints one JSON document on stdout and nothing
 // else, while events --follow streams one JSON event per line.
@@ -116,6 +117,30 @@ commands:
         inspect and toggle plugins
   theme get|set <theme-id> [--json]
         read or switch the active theme
+  bot list [--kind native|adapter] [--domain name] [--enabled|--disabled] [--json]
+        list the bots stored on this computer; the daemon ships none
+  bot get <bot-id> [--json]
+        report one bot with its settings and the session it runs
+  bot create <name> [--description text] [--avatar text] [--system-prompt text]
+          [--agent name] [--account id] [--domain name] [--option K=V] [--disabled] [--json]
+        create one bot; every bot is one you created yourself
+  bot update <bot-id> [--name text] [--description text] [--avatar text]
+          [--system-prompt text] [--agent name] [--account id] [--domain name]
+          [--option K=V] [--enabled|--disabled] [--json]
+        merge the named fields into one bot and leave the rest untouched
+  bot delete <bot-id> --yes [--json]
+        remove one bot and the workspace it kept; --yes confirms
+  bot reset <bot-id> [--json]
+        reopen the conversation session of one bot and keep its workspace files
+  bot send <bot-id> <text>... [--json]
+        send one message to the session a bot runs
+  bot escalate <bot-id> [--title text] [--question text] [--context text]
+          [--option text] [--session id] [--json]
+        raise a request a person has to answer
+  bot escalations [--bot id] [--status pending|approved|rejected] [--limit n] [--json]
+        list the escalations bots raised, newest first
+  bot decide <escalation-id> <decision> [--note text] [--json]
+        answer one escalation, for example with approve or reject
   mcp list [--json]
         list the managed MCP servers with their health and the keys of their secrets
   mcp add <id> [--command cmd] [--arg value] [--url url] [--env K=V] [--secret-env K=V]
@@ -190,6 +215,8 @@ func (c *cli) run(args []string) int {
 		return c.cmdPlugin(args[1:])
 	case "theme":
 		return c.cmdTheme(args[1:])
+	case "bot":
+		return c.cmdBot(args[1:])
 	case "mcp":
 		return c.cmdMCP(args[1:])
 	case "skill":
