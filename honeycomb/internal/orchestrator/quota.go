@@ -59,22 +59,42 @@ type QuotaUsage struct {
 // time of a run that is still in flight is measured from the injected clock
 // between Begin and End, so a test can fast-forward the clock and observe the
 // bucket trip while the run is still executing.
+//
+// A bucket with a positive Period bounds its counters to a repeating window: the
+// first use after a window boundary zeroes the counters and clears the sticky
+// exceeded state, so a daily token budget starts over on the next day. Period
+// must be set before the bucket is shared; NewPeriodicQuotaBucket builds a
+// bucket that is ready to share.
 type QuotaBucket struct {
 	name   string
 	scope  QuotaScope
 	limits QuotaLimits
 	now    func() time.Time
 
-	mu       sync.Mutex
-	tokens   int64
-	costUSD  float64
-	duration time.Duration
-	active   map[string]time.Time
-	exceeded QuotaDimension
+	// Period is the length of the window the counters belong to. Zero leaves the
+	// counters unbounded in time, so they accumulate for the life of the bucket.
+	Period time.Duration
+
+	mu          sync.Mutex
+	windowStart time.Time
+	tokens      int64
+	costUSD     float64
+	duration    time.Duration
+	active      map[string]time.Time
+	exceeded    QuotaDimension
 }
 
-// NewQuotaBucket builds a bucket named name. A nil clock selects time.Now.
+// NewQuotaBucket builds a bucket named name whose counters are unbounded in
+// time. A nil clock selects time.Now.
 func NewQuotaBucket(name string, scope QuotaScope, limits QuotaLimits, now func() time.Time) *QuotaBucket {
+	return NewPeriodicQuotaBucket(name, scope, limits, 0, now)
+}
+
+// NewPeriodicQuotaBucket builds a bucket named name whose counters are bound to
+// a repeating window of period, for example a single day for a daily token
+// budget. A nil clock selects time.Now; a period of zero or less leaves the
+// counters unbounded in time, exactly like NewQuotaBucket.
+func NewPeriodicQuotaBucket(name string, scope QuotaScope, limits QuotaLimits, period time.Duration, now func() time.Time) *QuotaBucket {
 	if now == nil {
 		now = time.Now
 	}
@@ -83,6 +103,7 @@ func NewQuotaBucket(name string, scope QuotaScope, limits QuotaLimits, now func(
 		scope:  scope,
 		limits: limits,
 		now:    now,
+		Period: period,
 		active: make(map[string]time.Time),
 	}
 }
@@ -104,10 +125,12 @@ func (b *QuotaBucket) Begin(id string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	at := b.now()
+	b.rollLocked(at)
 	if _, exists := b.active[id]; exists {
 		return
 	}
-	b.active[id] = b.now()
+	b.active[id] = at
 }
 
 // End retires the in-flight execution started by Begin and charges its measured
@@ -118,16 +141,29 @@ func (b *QuotaBucket) End(id string, measured time.Duration) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	at := b.now()
+	b.rollLocked(at)
+	started, tracked := b.active[id]
 	delete(b.active, id)
-	if measured > 0 {
-		b.duration += measured
+	if measured <= 0 {
+		return
 	}
+	// A tracked execution may have started in a previous window: the roll moved
+	// its marker to the start of the current one, so only the part of the
+	// measurement that falls inside the window is charged.
+	if tracked {
+		if within := at.Sub(started); within >= 0 && within < measured {
+			measured = within
+		}
+	}
+	b.duration += measured
 }
 
 // Charge adds the finished tokens and the estimated cost of a completed run.
 func (b *QuotaBucket) Charge(tokens int64, costUSD float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.rollLocked(b.now())
 	if tokens > 0 {
 		b.tokens += tokens
 	}
@@ -143,7 +179,9 @@ func (b *QuotaBucket) Charge(tokens int64, costUSD float64) {
 func (b *QuotaBucket) Observe(pending QuotaUsage) (QuotaUsage, QuotaDimension, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	usage := b.usageLocked(pending, b.now())
+	at := b.now()
+	b.rollLocked(at)
+	usage := b.usageLocked(pending, at)
 	dimension := b.trippedLocked(usage)
 	if dimension != QuotaDimensionNone && b.exceeded == QuotaDimensionNone {
 		b.exceeded = dimension
@@ -156,14 +194,73 @@ func (b *QuotaBucket) Observe(pending QuotaUsage) (QuotaUsage, QuotaDimension, b
 func (b *QuotaBucket) Usage() QuotaUsage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.usageLocked(QuotaUsage{}, b.now())
+	at := b.now()
+	b.rollLocked(at)
+	return b.usageLocked(QuotaUsage{}, at)
 }
 
 // Exceeded reports the dimension that tripped the bucket, if one did.
 func (b *QuotaBucket) Exceeded() (QuotaDimension, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.rollLocked(b.now())
 	return b.exceeded, b.exceeded != QuotaDimensionNone
+}
+
+// Reset zeroes the counters and the sticky exceeded state and opens a new
+// window at the current time of the injected clock. Executions that are still
+// in flight keep their marker, so their elapsed time counts from the reset on.
+func (b *QuotaBucket) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.startWindowLocked(b.now())
+}
+
+// WindowStart reports the start of the window the counters belong to. It is the
+// zero time for a bucket without a period that was never used.
+func (b *QuotaBucket) WindowStart() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rollLocked(b.now())
+	return b.windowStart
+}
+
+// rollLocked opens a new window when the injected clock crossed the period of
+// the bucket, so the budget of a bucket that carries a period starts over at the
+// first use after the boundary. A bucket without a period keeps its counters for
+// its whole life.
+func (b *QuotaBucket) rollLocked(at time.Time) {
+	if b.Period <= 0 {
+		return
+	}
+	if b.windowStart.IsZero() {
+		b.windowStart = at
+		return
+	}
+	elapsed := at.Sub(b.windowStart)
+	if elapsed < b.Period {
+		return
+	}
+	// The new window keeps the boundaries of the period, so a bucket that is
+	// polled rarely rolls on the same instants as one that is polled often.
+	b.startWindowLocked(b.windowStart.Add(elapsed / b.Period * b.Period))
+}
+
+// startWindowLocked zeroes the counters and the sticky exceeded state and makes
+// at the start of the current window. In-flight executions keep their marker but
+// count from the start of the window, so the elapsed time of a previous window
+// is never charged to the next one.
+func (b *QuotaBucket) startWindowLocked(at time.Time) {
+	b.windowStart = at
+	b.tokens = 0
+	b.costUSD = 0
+	b.duration = 0
+	b.exceeded = QuotaDimensionNone
+	for id, started := range b.active {
+		if started.Before(at) {
+			b.active[id] = at
+		}
+	}
 }
 
 // usageLocked folds the finished counters, the pending measurements and the live
