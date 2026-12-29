@@ -47,27 +47,30 @@ const (
 // Controller is the headless companion client: the active bottom tab plus the
 // state of the four destinations. Every method is safe for concurrent use.
 type Controller struct {
-	theme  Theme
-	mu     sync.RWMutex
-	active Tab
-	bots   *BotsState
-	hive   *HiveState
-	agent  *AgentState
-	usage  *UsageState
-	genui  *genui.Store
+	theme     Theme
+	mu        sync.RWMutex
+	active    Tab
+	bots      *BotsState
+	hive      *HiveState
+	agent     *AgentState
+	usage     *UsageState
+	genui     *genui.Store
+	workspace *WorkspaceState
 }
 
 // NewController returns a companion client on the Bots tab. A nil clock falls
 // back to time.Now for the kill switch confirmation window.
 func NewController(theme Theme, now func() time.Time) *Controller {
+	agent := NewAgentState()
 	return &Controller{
-		theme:  theme,
-		active: TabBots,
-		bots:   NewBotsState(),
-		hive:   NewHiveState(),
-		agent:  NewAgentState(),
-		usage:  NewUsageState(now),
-		genui:  genui.NewStore(),
+		theme:     theme,
+		active:    TabBots,
+		bots:      NewBotsState(),
+		hive:      NewHiveState(),
+		agent:     agent,
+		workspace: &WorkspaceState{agent: agent},
+		usage:     NewUsageState(now),
+		genui:     genui.NewStore(),
 	}
 }
 
@@ -120,6 +123,9 @@ func (c *Controller) Agent() *AgentState { return c.agent }
 
 // Usage returns the state of the Usage tab.
 func (c *Controller) Usage() *UsageState { return c.usage }
+
+// Workspace returns the project file and terminal state.
+func (c *Controller) Workspace() *WorkspaceState { return c.workspace }
 
 // TabItems returns the rendered state of every bottom tab button in bar order.
 func (c *Controller) TabItems() []TabItem {
