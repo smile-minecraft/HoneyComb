@@ -438,3 +438,63 @@ func TestRemoteClientOpenPTYClosesATerminalItCannotReach(t *testing.T) {
 		t.Fatal("OpenPTY() left the terminal it could not stream running")
 	}
 }
+
+// TestPTYStreamTitleBurstNeverStallsRead proves that a burst of title frames
+// when nobody drains Events() drops stale titles instead of blocking output
+// reads or losing the final exit event.
+func TestPTYStreamTitleBurstNeverStallsRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := r.Context()
+		for i := 0; i < 32; i++ {
+			raw, _ := json.Marshal(map[string]any{"type": "title", "title": fmt.Sprintf("step-%d", i)})
+			if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
+				return
+			}
+		}
+		if err := conn.Write(ctx, websocket.MessageBinary, []byte("after-burst")); err != nil {
+			return
+		}
+		raw, _ := json.Marshal(map[string]any{"type": "exit", "exitCode": 0})
+		_ = conn.Write(ctx, websocket.MessageText, raw)
+	}))
+	t.Cleanup(server.Close)
+
+	rc, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = rc.Close() })
+
+	stream, err := rc.DialPTY(context.Background(), "pty-burst")
+	if err != nil {
+		t.Fatalf("DialPTY() error = %v", err)
+	}
+	t.Cleanup(func() { _ = stream.Close() })
+
+	buf := make([]byte, 64)
+	n, err := stream.Read(buf)
+	if err != nil {
+		t.Fatalf("Read() after title burst error = %v", err)
+	}
+	if string(buf[:n]) != "after-burst" {
+		t.Fatalf("Read() = %q, want %q", string(buf[:n]), "after-burst")
+	}
+	sawExit := false
+	for ev := range stream.Events() {
+		if ev.Kind == PTYEventExit && ev.ExitCode == 0 {
+			sawExit = true
+		}
+	}
+	if !sawExit {
+		t.Fatal("Events() dropped PTYEventExit after title burst")
+	}
+}

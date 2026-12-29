@@ -317,19 +317,33 @@ func (s *PTYStream) read(ctx context.Context) {
 			}
 			switch frame.Type {
 			case string(PTYEventTitle):
-				select {
-				case s.events <- PTYEvent{Kind: PTYEventTitle, Title: frame.Title}:
-				case <-ctx.Done():
-					return
-				}
+				// Drop the oldest queued title if the caller is not draining
+				// Events(), so title updates never stall terminal output reads.
+				s.enqueueEvent(PTYEvent{Kind: PTYEventTitle, Title: frame.Title})
 			case string(PTYEventExit):
-				select {
-				case s.events <- PTYEvent{Kind: PTYEventExit, ExitCode: frame.ExitCode}:
-				case <-ctx.Done():
-				}
+				s.enqueueEvent(PTYEvent{Kind: PTYEventExit, ExitCode: frame.ExitCode})
 				return
 			}
 		}
+	}
+}
+
+// enqueueEvent delivers one control event without letting an undrained Events
+// channel block the socket reader. When the buffer is full, the oldest event is
+// dropped to keep the latest state (and always preserve exit).
+func (s *PTYStream) enqueueEvent(ev PTYEvent) {
+	select {
+	case s.events <- ev:
+		return
+	default:
+	}
+	select {
+	case <-s.events:
+	default:
+	}
+	select {
+	case s.events <- ev:
+	default:
 	}
 }
 

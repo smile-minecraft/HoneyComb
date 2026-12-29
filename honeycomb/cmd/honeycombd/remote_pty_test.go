@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -373,5 +374,23 @@ func TestRevokingADeviceForgetsTheTerminalsItStarted(t *testing.T) {
 	}
 	if device := h.daemon.remoteTerminalDevice("pty-tablet"); device != tablet.DeviceID {
 		t.Errorf("the terminal of another device = %q, want it to stay with %q", device, tablet.DeviceID)
+	}
+}
+
+// TestRemotePTYStartMissingProjectFolderLeaksNoPath proves that if a registered
+// project folder disappears on disk, a paired device receives an error without
+// revealing the host filesystem path.
+func TestRemotePTYStartMissingProjectFolderLeaksNoPath(t *testing.T) {
+	f := newRemoteTerminalFixture(t)
+	ctx := testContext(t)
+	if err := os.RemoveAll(f.root); err != nil {
+		t.Fatalf("RemoveAll(%q) error = %v", f.root, err)
+	}
+	_, err := f.remote.StartPTY(ctx, client.PTYStart{ProjectID: f.projectID})
+	if err == nil {
+		t.Fatal("pty.start succeeded after the project folder was removed")
+	}
+	if strings.Contains(err.Error(), f.root) {
+		t.Fatalf("pty.start error leaked host path %q: %v", f.root, err)
 	}
 }

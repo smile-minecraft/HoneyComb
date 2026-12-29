@@ -1223,9 +1223,15 @@ func (d *Daemon) remotePTYStart(ctx context.Context, p *client.PTYStart) (string
 		if dir, err = d.registeredProjectDir(ctx, projectID); err != nil {
 			return "", err
 		}
+		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+			return "", refused(fmt.Errorf("the folder of project %q is gone", projectID))
+		}
 	} else {
 		if dir, err = d.sessionTerminalDir(sessionID); err != nil {
 			return "", err
+		}
+		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+			return "", refused(fmt.Errorf("the folder of session %q is gone", sessionID))
 		}
 		owner = sessionID
 	}
