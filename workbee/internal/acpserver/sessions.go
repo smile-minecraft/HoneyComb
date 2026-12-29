@@ -1,6 +1,7 @@
 package acpserver
 
 import (
+	"container/list"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -96,6 +97,13 @@ func newSessionState(snapshot SessionSnapshot) *sessionState {
 	return &sessionState{snapshot: snapshot}
 }
 
+// sessionID reports the identifier of the session without copying it.
+func (s *sessionState) sessionID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snapshot.SessionID
+}
+
 // Snapshot returns a deep copy of the session state.
 func (s *sessionState) Snapshot() SessionSnapshot {
 	s.mu.Lock()
@@ -172,17 +180,42 @@ func (s *sessionState) appendTurn(turn Turn, now time.Time) SessionSnapshot {
 	return s.snapshot.clone()
 }
 
+// defaultMaxSessions bounds how many sessions a store keeps in memory. A cold
+// session that falls out of the bound is dropped from memory and read back
+// from its snapshot by the next session/load, so the bound costs one file read
+// instead of unbounded growth in a long-lived server.
+const defaultMaxSessions = 50
+
 // sessionStore keeps the live sessions and their snapshots on disk.
+//
+// At most limit sessions stay in memory, ordered by recency: every add and
+// every hit moves a session to the front of the order, and a session that
+// would grow the store past the limit is dropped from the back. A session with
+// a run in flight is never dropped, so the store may hold the limit plus the
+// sessions that are busy right now. Dropping a session releases memory only:
+// the snapshot on disk stays, so session/load resumes the session.
 type sessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionState
-	dir      string
-	now      func() time.Time
+	// recency orders the live sessions from most to least recently used and
+	// index maps a session id to its place in that order.
+	recency *list.List
+	index   map[string]*list.Element
+	// limit is the in-memory session cap. Zero or less keeps every session.
+	limit int
+	dir   string
+	now   func() time.Time
 }
 
 // newSessionStore builds a store. An empty dataDir disables persistence.
 func newSessionStore(dataDir string, now func() time.Time) (*sessionStore, error) {
-	store := &sessionStore{sessions: make(map[string]*sessionState), now: now}
+	store := &sessionStore{
+		sessions: make(map[string]*sessionState),
+		recency:  list.New(),
+		index:    make(map[string]*list.Element),
+		limit:    defaultMaxSessions,
+		now:      now,
+	}
 	trimmed := strings.TrimSpace(dataDir)
 	if trimmed == "" {
 		return store, nil
@@ -202,19 +235,139 @@ func newSessionStore(dataDir string, now func() time.Time) (*sessionStore, error
 // Dir reports the snapshot directory, empty when persistence is disabled.
 func (st *sessionStore) Dir() string { return st.dir }
 
-// add registers one session in memory.
+// add registers one session in memory and releases the coldest idle sessions
+// when the store grew past its limit.
 func (st *sessionStore) add(session *sessionState) {
-	st.mu.Lock()
-	st.sessions[session.Snapshot().SessionID] = session
-	st.mu.Unlock()
-}
-
-// lookup resolves a live session.
-func (st *sessionStore) lookup(sessionID string) (*sessionState, bool) {
+	id := session.sessionID()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	session, ok := st.sessions[strings.TrimSpace(sessionID)]
-	return session, ok
+	st.sessions[id] = session
+	st.touchLocked(id)
+	st.evictLocked(id)
+}
+
+// lookup resolves a live session and counts the hit as a use, so a session the
+// client keeps addressing stays in memory over the colder ones.
+func (st *sessionStore) lookup(sessionID string) (*sessionState, bool) {
+	trimmed := strings.TrimSpace(sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	session, ok := st.sessions[trimmed]
+	if !ok {
+		return nil, false
+	}
+	st.touchLocked(trimmed)
+	return session, true
+}
+
+// evict drops one session from memory, provided no run is in flight in it. The
+// snapshot on disk stays, so a later session/load resumes the session. It
+// reports whether the entry was released.
+func (st *sessionStore) evict(sessionID string) bool {
+	trimmed := strings.TrimSpace(sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	element, ok := st.index[trimmed]
+	if !ok {
+		return false
+	}
+	if session, live := st.sessions[trimmed]; live && session.ActiveRun() != "" {
+		return false
+	}
+	st.dropLocked(element)
+	return true
+}
+
+// remove releases the in-memory state of a session that was closed. Unlike an
+// eviction it does not look at the active run: the caller drives the lifecycle
+// and already knows the session is done. The snapshot on disk stays untouched.
+func (st *sessionStore) remove(sessionID string) bool {
+	trimmed := strings.TrimSpace(sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	element, ok := st.index[trimmed]
+	if !ok {
+		return false
+	}
+	st.dropLocked(element)
+	return true
+}
+
+// setLimit bounds how many sessions stay in memory. Zero or less keeps every
+// session, which is how the store behaved before eviction existed. Lowering the
+// limit releases the coldest idle sessions right away.
+func (st *sessionStore) setLimit(limit int) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.limit = limit
+	st.evictLocked("")
+}
+
+// size reports how many sessions the store keeps in memory.
+func (st *sessionStore) size() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.sessions)
+}
+
+// trim releases the coldest idle sessions so the store fits its limit again.
+func (st *sessionStore) trim(used string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.evictLocked(used)
+}
+
+// touchLocked marks a session as the most recently used one. The caller holds
+// st.mu.
+func (st *sessionStore) touchLocked(id string) {
+	if element, ok := st.index[id]; ok {
+		st.recency.MoveToFront(element)
+		return
+	}
+	st.index[id] = st.recency.PushFront(id)
+}
+
+// evictLocked releases the coldest idle sessions until the store fits its limit
+// again. The session that was just used is kept, so registering or saving a
+// session can never drop that very session, and a store whose live sessions are
+// all busy waits for a run to settle instead of dropping one of them. The
+// caller holds st.mu.
+func (st *sessionStore) evictLocked(used string) {
+	if st.limit <= 0 {
+		return
+	}
+	for st.recency.Len() > st.limit {
+		victim := st.coldestIdleLocked(used)
+		if victim == nil {
+			return
+		}
+		st.dropLocked(victim)
+	}
+}
+
+// coldestIdleLocked walks the recency order from the back and returns the first
+// session that is neither the one just used nor busy with a run. The caller
+// holds st.mu.
+func (st *sessionStore) coldestIdleLocked(used string) *list.Element {
+	for element := st.recency.Back(); element != nil; element = element.Prev() {
+		id, _ := element.Value.(string)
+		if id == used {
+			continue
+		}
+		if session, ok := st.sessions[id]; ok && session.ActiveRun() == "" {
+			return element
+		}
+	}
+	return nil
+}
+
+// dropLocked removes one session from memory without touching its snapshot on
+// disk. The caller holds st.mu.
+func (st *sessionStore) dropLocked(element *list.Element) {
+	id, _ := element.Value.(string)
+	st.recency.Remove(element)
+	delete(st.index, id)
+	delete(st.sessions, id)
 }
 
 // load resolves a session from memory, then from its snapshot on disk. The
@@ -255,8 +408,11 @@ func (st *sessionStore) load(sessionID string) (*sessionState, error) {
 }
 
 // save writes the session snapshot atomically. It is a no-op when persistence
-// is disabled.
+// is disabled. Saving is also where the store catches up with its limit: the
+// caller saves a session when its turn settled, which is the moment sessions
+// stop being pinned by a run.
 func (st *sessionStore) save(session *sessionState) error {
+	defer st.trim(session.sessionID())
 	if st.dir == "" {
 		return nil
 	}
