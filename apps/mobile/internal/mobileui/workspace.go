@@ -136,7 +136,7 @@ func (m *Model) drawerWorkspace() {
 func (m *Model) workspaceChoice(pane workspacePane, segment bool) {
 	selected := func() bool { return segment && m.workspace.pane.Get() == pane }
 	button := ui.Row().Role(ui.RoleButton).Label(pane.label()).Style(
-		s.Grow(1), s.MinWidth(0), s.Basis(0), s.Height(44), s.Padding(0, 6), s.Gap(6),
+		s.Grow(1), s.MinWidth(0), s.Basis(0), s.Height(34), s.Padding(0, 6), s.Gap(6),
 		s.Align(s.Center), s.Justify(s.Center), s.Radius(mobileCornerControl),
 		s.Cursor(s.CursorPointer), mobileJellyPress(),
 	).OnClick(func() { m.openWorkspace(pane) })
@@ -276,7 +276,7 @@ func (m *Model) workspacePanel(tablet bool) {
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Background(m.tok(surface)),
 	).Children(func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 16, 10, 16), s.Gap(6), s.Align(s.Center),
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 16, 8, 16), s.Gap(6), s.Align(s.Center),
 			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		).Children(func() {
 			ui.Row().Role(ui.RoleGroup).Label("Workspace views").Style(
@@ -317,17 +317,21 @@ func (m *Model) workspaceProjectName(id string) string {
 }
 
 func (m *Model) workspaceButton(label string, action func()) ui.Element {
-	return m.textButton(label, action).Style(touchTarget(), s.Background(m.tok(app.TokenBgSurface)), mobileJellyPress())
+	return m.textButton(label, action).Style(
+		s.MinHeight(30), s.Padding(4, 12), s.Justify(s.Center),
+		s.Radius(mobileCornerControl), s.Background(m.tok(app.TokenBgSurface)),
+		mobileJellyTap(), mobileJellyPress(),
+	)
 }
 
-// workspaceIconButton is a quiet, theme-colored toolbar action with a full
-// touch target even when its glyph sits in a dense workspace row.
+// workspaceIconButton is a quiet, theme-colored toolbar action sized to match
+// the compact workspace header and input bars.
 func (m *Model) workspaceIconButton(label string, draw func(*ui.Painter, ui.Rect, s.Color), activate func()) ui.Element {
 	return ui.Row().Role(ui.RoleButton).Label(label).Style(
-		s.Width(44), s.Height(44), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Width(34), s.Height(34), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.Radius(mobileCornerControl), s.Cursor(s.CursorPointer), mobileJellyPress(),
 	).OnClick(activate).Children(func() {
-		m.iconInk(draw, 18, m.tok(app.TokenTextSecondary))
+		m.iconInk(draw, 16, m.tok(app.TokenTextSecondary))
 	})
 }
 

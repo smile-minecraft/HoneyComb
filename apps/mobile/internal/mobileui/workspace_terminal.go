@@ -208,11 +208,11 @@ func (m *Model) workspaceTerminalInput(running, ownProject func() bool) {
 	}
 	ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Gap(6)).Children(func() {
 		for _, key := range []struct{ label, input string }{{"Tab", "\t"}, {"Ctrl+C", "\x03"}} {
-			m.textButton(key.label, func() {
+			m.workspaceButton(key.label, func() {
 				m.terminalAction(view.sending, func(ctx context.Context) error {
 					return m.opts.WriteTerminal(ctx, []byte(key.input))
 				}, nil)
-			}).Style(touchTarget(), s.Background(m.tok(app.TokenBgSurface))).Disabled(func() bool { return !canSend() })
+			}).Disabled(func() bool { return !canSend() })
 		}
 		m.workspaceButton("Clear", func() {
 			m.ctl.Workspace().ClearTerminalOutput()
@@ -226,7 +226,7 @@ func (m *Model) workspaceTerminalInput(running, ownProject func() bool) {
 	).Children(func() {
 		ui.TextInput(view.command).Capitalize(ui.CapitalizeNone).Autocorrect(false).OnSubmit(send).
 			Label("Terminal command").Placeholder("Enter a command").
-			Style(s.Grow(1), s.MinWidth(0), touchTarget(), s.Font(workspaceMonoFont), s.FontSize(13),
+			Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Font(workspaceMonoFont), s.FontSize(13),
 				s.Padding(0, 4), s.BorderWidth(0), s.Background(s.Transparent)).
 			Disabled(func() bool { return !running() || m.opts.WriteTerminal == nil })
 		m.workspaceIconButton("Send terminal command", workspaceSendGlyph, send).Disabled(func() bool {

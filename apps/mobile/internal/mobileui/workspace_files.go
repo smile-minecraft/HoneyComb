@@ -103,7 +103,7 @@ func (m *Model) workspaceTree(files func() app.WorkspaceFiles, tablet bool) {
 	ui.Row().Style(s.Width(s.Fill), s.Padding(10, 12, 4, 16), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		ui.TextInput(view.query).Capitalize(ui.CapitalizeNone).Autocorrect(false).
 			Label("Search files").Placeholder("Search files").
-			Style(s.Grow(1), s.MinWidth(0), s.Height(38), s.FontSize(13), s.Padding(0, 10))
+			Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.FontSize(13), s.Padding(0, 10))
 		m.workspaceIconButton("Refresh files", workspaceRefreshGlyph, m.loadWorkspaceFiles).
 			Disabled(func() bool { return m.opts.ListFiles == nil || files().TreeLoading })
 	})
