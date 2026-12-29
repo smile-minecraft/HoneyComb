@@ -29,20 +29,23 @@ const (
 	kanbanLabelGap           = 8.0
 	kanbanCardGap            = 8.0
 	kanbanCardPadding        = 16.0
-	kanbanCardCorner         = 7.0
+	kanbanCardCorner         = 10.0
 	kanbanCardActionHeight   = 28.0
 	kanbanCardTitleLines     = 2
 	kanbanCardTitleHeight    = 20.0
 	kanbanCardChipHeight     = 20.0
-	kanbanCardChipPadding    = 6.0
+	kanbanCardChipPadding    = 4.0
+	kanbanChipRowGap         = 4.0
+	kanbanChipGap            = 4.0
 	kanbanCardAvatar         = 20.0
 	kanbanCardRowGap         = 8.0
 	kanbanCardTrackWidth     = 32.0
+	kanbanProgressIconSize   = 13.0
 	kanbanRowHeight          = 20.0
 	kanbanReviewLines        = 2
 	kanbanAcceptanceMaxLines = 3
 	kanbanAcceptanceIndent   = 10.0
-	kanbanChipCorner         = 10.0
+	kanbanChipCorner         = 5.0
 	kanbanScrollbarThickness = 6.0
 	kanbanScrollbarMinThumb  = 24.0
 	kanbanScrollStep         = 96.0
@@ -681,11 +684,25 @@ func kanbanCardTitle(card KanbanCard) []string {
 	return wrapTextWidth(card.Item.Title, width, FontSizeBody, kanbanCardTitleLines)
 }
 
+// kanbanHasFooter reports whether a board card carries an assigned owner/worker
+// or acceptance criteria progress. Unassigned cards with no criteria collapse
+// their footer row so columns stack tightly in a variable-height waterfall.
+func kanbanHasFooter(card KanbanCard) bool {
+	return strings.TrimSpace(card.Item.Owner) != "" ||
+		strings.TrimSpace(card.Item.WorkerSessionID) != "" ||
+		len(card.Acceptance) > 0
+}
+
 // kanbanCardDetailTop returns how far below the top of a card the expanded
-// details begin: under the title, the kind of work and the owner.
+// details begin: under the title, the kind of work, and (when present) the
+// owner/progress footer row.
 func kanbanCardDetailTop(card KanbanCard) float64 {
-	return kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
-		kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanCardRowGap + kanbanCardAvatar
+	top := kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
+		kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanChipRowGap
+	if kanbanHasFooter(card) {
+		top += kanbanCardRowGap + kanbanCardAvatar
+	}
+	return top
 }
 
 // layoutKanbanCardActions places the card actions along the card bottom.
@@ -1230,9 +1247,7 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 		y += kanbanCardTitleHeight
 	}
 	detailTop := card.Rect.Y + kanbanCardDetailTop(card)
-	footer := Rect{X: contentX, Y: detailTop - kanbanCardAvatar, Width: contentWidth, Height: kanbanCardAvatar}
-
-	chips := Rect{X: contentX, Y: footer.Y - kanbanCardRowGap - 2*kanbanCardChipHeight, Width: contentWidth, Height: kanbanCardChipHeight}
+	chips := Rect{X: contentX, Y: y + kanbanCardRowGap, Width: contentWidth, Height: kanbanCardChipHeight}
 	// Risk, priority and the kind of work are three chips of their own: a risky
 	// card and a high priority card are different signals and never share a
 	// label, so a reader can tell one from the other at a glance.
@@ -1248,52 +1263,63 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	} {
 		if chip.tag == "kanban.card.type" {
 			chips.X = contentX
-			chips.Y += kanbanCardChipHeight
+			chips.Y += kanbanCardChipHeight + kanbanChipRowGap
 			chips.Width = contentWidth
 		}
 		placed := kanbanChip(chip.tag, chip.label, chips, chip.tint, chip.ink)
 		if len(placed) == 0 {
 			continue
 		}
-		taken := placed[0].Rect.Width + kanbanLabelGap
+		taken := placed[0].Rect.Width + kanbanChipGap
 		chips.X += taken
 		chips.Width -= taken
 		commands = append(commands, placed...)
 	}
 
-	commands = append(commands, kanbanCardProgress(card, &footer)...)
-	owners := kanbanCardOwner(card, footer)
-	for i := range owners {
-		owners[i].WorkID = card.Item.ID
+	if kanbanHasFooter(card) {
+		footer := Rect{X: contentX, Y: detailTop - kanbanCardAvatar, Width: contentWidth, Height: kanbanCardAvatar}
+		commands = append(commands, kanbanCardProgress(card, &footer)...)
+		owners := kanbanCardOwner(card, footer)
+		for i := range owners {
+			owners[i].WorkID = card.Item.ID
+		}
+		commands = append(commands, owners...)
 	}
-	commands = append(commands, owners...)
 	if card.Expanded {
 		commands = append(commands, kanbanCardDetailCommands(card, contentX, contentWidth, detailTop)...)
 	}
 	return append(commands, kanbanCardActionCommands(card)...)
 }
 
-// kanbanChip builds one short label at the left edge of slot, as wide as its
-// text, or nothing when the slot has no room for it. The colour is in the tint
-// alone: a tinted word on its own tint does not read on a light theme.
+// kanbanChip builds one short rounded-rectangle tag at the left edge of slot,
+// as wide as its text, or nothing when the slot has no room for it. The colour
+// is in the tint alone: a tinted word on its own tint does not read on a light theme.
 func kanbanChip(tag, label string, slot Rect, tint, ink Token) []DrawCommand {
-	if label != "" && (tag == "kanban.card.risk" || tag == "kanban.card.priority") {
-		slot.Width = 64
-		return []DrawCommand{roundRectCmd(tag, slot, kanbanChipCorner, tint, .16, TokenNone, 0, LayerContent), textCmd(tag+".label", label, slot, ink, FontSizeMeta, AlignCenter, LayerContent)}
+	// Proportional UI text is narrower than the monospace estimate in textWidth;
+	// scale by 0.90 so pairs like "Medium risk" + "Normal priority" fit cleanly.
+	chipTextW := func(s string) float64 { return textWidth(s, FontSizeMeta) * 0.90 }
+	avail := slot.Width - 2*kanbanCardChipPadding
+	text := label
+	if chipTextW(text) > avail {
+		text = truncateTextWidth(label, avail/0.90, FontSizeMeta)
 	}
-	text := truncateTextWidth(label, slot.Width-2*kanbanCardChipPadding, FontSizeMeta)
 	if text == "" {
 		return nil
 	}
-	slot.Width = min(slot.Width, textWidth(text, FontSizeMeta)+2*kanbanCardChipPadding+8)
+	extra := 4.0
+	if tag == "kanban.card.type" {
+		// Reserve room for the leading "#" rendered in the studio painter.
+		extra = 10.0
+	}
+	slot.Width = min(slot.Width, chipTextW(text)+2*kanbanCardChipPadding+extra)
 	return []DrawCommand{
 		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.16, TokenNone, 0, LayerContent),
 		textCmd(tag+".label", text, slot, ink, FontSizeMeta, AlignCenter, LayerContent),
 	}
 }
 
-// kanbanCardProgress builds the count of the acceptance criteria met at the
-// right edge of line and takes the room it needs from it.
+// kanbanCardProgress builds the acceptance-check badge, progress track and met
+// count at the right edge of line and takes the room it needs from it.
 func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 	met, total := acceptanceProgress(card.Acceptance)
 	if total == 0 {
@@ -1307,7 +1333,20 @@ func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 		Width:  kanbanCardTrackWidth,
 		Height: 4,
 	}
+	iconToken := TokenTextMuted
+	if met == total {
+		iconToken = TokenSuccess
+	} else if met > 0 {
+		iconToken = TokenHoney
+	}
+	iconRect := Rect{
+		X:      track.X - 5 - kanbanProgressIconSize,
+		Y:      line.Center().Y - kanbanProgressIconSize/2,
+		Width:  kanbanProgressIconSize,
+		Height: kanbanProgressIconSize,
+	}
 	commands := []DrawCommand{
+		roundRectCmd("kanban.card.progress.icon", iconRect, 3.5, iconToken, 0.16, iconToken, 1.2, LayerContent),
 		textCmd("kanban.card.progress", label, Rect{X: line.Right() - width, Y: line.Y, Width: width, Height: line.Height},
 			TokenTextSecondary, FontSizeMeta, AlignRight, LayerContent),
 		roundRectCmd("kanban.card.progress.track", track, 2, TokenTrackBg, 1, TokenNone, 0, LayerContent),
@@ -1321,7 +1360,7 @@ func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 		}
 		commands = append(commands, roundRectCmd("kanban.card.progress.fill", fill, 2, token, 1, TokenNone, 0, LayerContent))
 	}
-	line.Width = math.Max(0, track.X-kanbanLabelGap-line.X)
+	line.Width = math.Max(0, iconRect.X-kanbanLabelGap-line.X)
 	return commands
 }
 

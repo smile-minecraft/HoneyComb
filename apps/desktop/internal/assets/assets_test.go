@@ -13,7 +13,7 @@ import (
 
 // expectedIcons is the minimum icon set HoneyComb Studio's shell requires.
 var expectedIcons = []string{
-	"attach", "bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right",
+	"attach", "bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right", "chevron-up",
 	"close", "copy", "device", "diff", "editor", "files", "folder", "hex-map", "kanban",
 	"link", "pause", "plus", "pull-request", "retry", "scorecard", "search", "session",
 	"settings", "shield-check", "side-chat", "sliders", "sparkles", "stop", "terminal",

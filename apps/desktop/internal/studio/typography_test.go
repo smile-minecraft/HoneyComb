@@ -33,7 +33,7 @@ func differingPixels(a, b *image.RGBA) int {
 func TestZoomScalesTheWholeInterface(t *testing.T) {
 	model, tt := newTestWindow(t)
 	tt.Frame()
-	names := []string{"Title bar", "Project rail", "Sidebar", "Settings", "Notifications"}
+	names := []string{"Stage header", "Project rail", "Sidebar", "Settings", "Notifications"}
 	before := map[string]ui.Rect{}
 	for _, name := range names {
 		box, ok := tt.Find(name)
@@ -63,12 +63,12 @@ func TestZoomScalesTheWholeInterface(t *testing.T) {
 		if !near(box.H, was.H*zoom) && name != "Project rail" && name != "Sidebar" {
 			t.Errorf("%q is %.1f high at %v, want %.1f", name, box.H, zoom, was.H*zoom)
 		}
-		if !near(box.W, was.W*zoom) && name != "Title bar" {
+		if !near(box.W, was.W*zoom) && name != "Stage header" {
 			t.Errorf("%q is %.1f wide at %v, want %.1f", name, box.W, zoom, was.W*zoom)
 		}
 	}
-	if bar, _ := tt.Find("Title bar"); !near(bar.W, DefaultWindowWidth) {
-		t.Errorf("the title bar is %.1f wide, want the window's %d", bar.W, DefaultWindowWidth)
+	if deckBox, _ := tt.Find("Workspace deck"); !near(deckBox.X+deckBox.W, DefaultWindowWidth) {
+		t.Errorf("the deck ends at %.1f, want the window's %d", deckBox.X+deckBox.W, DefaultWindowWidth)
 	}
 	if rail, _ := tt.Find("Project rail"); !near(rail.Y+rail.H, before["Project rail"].Y+before["Project rail"].H) {
 		t.Errorf("the rail ends at %.1f, want it to end with the window", rail.Y+rail.H)
@@ -156,8 +156,8 @@ func TestZoomSettlesInAWindowOfHalfSizes(t *testing.T) {
 			if got := model.Shell().Zoom(); math.Abs(got-want) > 0.003 {
 				t.Errorf("zoom %v of a window of %v = %v, want %v", scale, size, got, want)
 			}
-			if bar, _ := tt.Find("Title bar"); math.Abs(float64(bar.W-size.Width)) > 1 {
-				t.Errorf("the title bar is %v wide in a window of %v", bar.W, size)
+			if deckBox, _ := tt.Find("Workspace deck"); math.Abs(float64(deckBox.X+deckBox.W-size.Width)) > 1 {
+				t.Errorf("the deck ends at %v in a window of %v", deckBox.X+deckBox.W, size)
 			}
 		}
 	}

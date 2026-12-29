@@ -6,6 +6,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/intellect"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/rail"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
@@ -25,8 +26,15 @@ func (m *Model) sidebarView() {
 		s.Height(s.Fill), s.NoShrink(true), s.Background(m.tok("bgSidebar")), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
-		ui.Row().Style(
+		tb := ui.Current().TitleBar()
+		ui.Row().DragWindow().Style(
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				if inset := tb.Get(); inset.Left > app.RailWidth {
+					return s.Padding(0, 0, 0, inset.Left-app.RailWidth)
+				}
+				return s.Of()
+			}),
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
 			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
@@ -50,8 +58,10 @@ func (m *Model) sidebarView() {
 			ui.Column().Role(ui.RoleNavigation).Label("Channels and sessions").FocusGroup(ui.Vertical).OnKey(m.sidebarKey).Children(func() {
 				ui.Dynamic(func() {
 					m.sidebarStops = nil
-					for i, section := range m.read().Sidebar().Sections() {
-						m.sidebarSection(section, i == 0)
+					sections := m.read().Sidebar().Sections()
+					for i, section := range sections {
+						nextIsPlugin := i+1 < len(sections) && len(sections[i+1].Rows) > 0 && sections[i+1].Rows[0].Kind == sidebar.RowKindPlugin
+						m.sidebarSection(section, i == 0, nextIsPlugin)
 					}
 				})
 			})
@@ -78,9 +88,15 @@ func (m *Model) sidebarTitle() string {
 }
 
 // sidebarSection draws one section header and its rows. The first section of a
-// project is the overview, which needs no header to be understood.
-func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
-	ui.Column().Style(s.Padding(0, 0, 10, 0)).Children(func() {
+// project is the overview, which needs no header to be understood. When plugin
+// channels sit directly beneath Overview, the trailing gap is omitted so Usage
+// flows straight into them without a dead break.
+func (m *Model) sidebarSection(section sidebar.SectionView, first, nextIsPlugin bool) {
+	padBottom := float32(10)
+	if section.Section == sidebar.SectionOverview && nextIsPlugin {
+		padBottom = 0
+	}
+	ui.Column().Style(s.Padding(0, 0, padBottom, 0)).Children(func() {
 		if (!first || section.Section != sidebar.SectionOverview) && (len(section.Rows) == 0 || section.Rows[0].Kind != sidebar.RowKindPlugin) {
 			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Padding(0, 8, 0, sidebarInset)).Children(func() {
 				ui.Text(m.t(section.Title)).Style(m.sectionLabel(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))

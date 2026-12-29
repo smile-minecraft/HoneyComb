@@ -91,7 +91,7 @@ func TestBrowserPreviewSaysHowMuchOfTheWidthFits(t *testing.T) {
 	if frame.W >= browserTabletWidth {
 		t.Fatalf("the frame is %.0f px wide, so this test shows nothing", frame.W)
 	}
-	if !hasTextWith(tt, "393 of 768 px") {
+	if !hasTextWith(tt, "453 of 768 px") {
 		t.Errorf("the panel does not say how much of the width fits (texts %q)", tt.Texts())
 	}
 }

@@ -13,9 +13,16 @@ import (
 // badges, the add project slot, and settings anchored at the bottom. The bell
 // sits directly above settings.
 func (m *Model) railView() {
+	tb := ui.Current().TitleBar()
 	ui.Column().Label("Project rail").Style(
 		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true),
-		s.Padding((stage.HeaderHeight-rail.ButtonSize)/2, 0, 8, 0),
+		s.Dynamic(func() s.Attr {
+			top := float32((stage.HeaderHeight - rail.ButtonSize) / 2)
+			if inset := tb.Get(); inset.Left > 0 && inset.Bottom+8 > top {
+				top = inset.Bottom + 8
+			}
+			return s.Padding(top, 0, 8, 0)
+		}),
 	).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 			ui.Dynamic(func() {

@@ -22,10 +22,9 @@ const (
 	// far reads as a long pill.
 
 	// cornerControl rounds a button, a field and a small block of content.
-	cornerControl = 7
-	// cornerPanel rounds what floats above the window, and the corner where
-	// the sheet meets the title bar and the rail.
-	cornerPanel = 11
+	cornerControl = 8
+	// cornerPanel rounds what floats above the window.
+	cornerPanel = 12
 	// tabHeight is the hit area of one tab of a row of tabs.
 	tabHeight = 32
 	// iconButtonSize is the hit area of a header button.
@@ -40,11 +39,6 @@ const (
 
 func never() bool { return false }
 
-// Keep the native drag region clear of app controls.
-func (m *Model) titleBarView() {
-	ui.Row().Label("Title bar").DragWindow().Style(s.Width(s.Fill), s.Height(app.TitleBarHeight), s.NoShrink(true))
-}
-
 // bellButton opens the notification center. It carries the unread count, or
 // the quiet dot of a finding the daemon addressed at the notifications.
 func (m *Model) bellButton() {
@@ -53,7 +47,7 @@ func (m *Model) bellButton() {
 		button := m.iconButton("bell", "Notifications", func() bool { return m.read().Notifications().IsOpen() }, func() {
 			m.clickRail(rail.KindNotificationBell, "")
 		})
-		button.Style(s.Height(app.TitleBarHeight - 8))
+		button.Style(s.Height(iconButtonSize))
 		button.Children(func() {
 			for _, slot := range shell.Rail().Slots(0) {
 				if slot.Kind == rail.KindNotificationBell && slot.Badge.Visible {
@@ -102,9 +96,23 @@ func (m *Model) searchButton() {
 // stageHeaderView names what the stage shows and holds the buttons that belong
 // to it.
 func (m *Model) stageHeaderView() {
-	ui.Row().Label("Stage header").Style(
+	tb := ui.Current().TitleBar()
+	ui.Row().Label("Stage header").DragWindow().Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(stage.HeaderHeight),
-		s.Padding(0, 10, 0, 16), s.Gap(8), s.Align(s.Center),
+		s.Gap(8), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			shell := m.read()
+			inset := tb.Get()
+			left := float32(16)
+			if !shell.SidebarVisible() && inset.Left > app.RailWidth {
+				left += inset.Left - app.RailWidth
+			}
+			right := float32(10)
+			if shell.Deck().Collapsed() && inset.Right > 0 {
+				right += inset.Right
+			}
+			return s.Padding(0, right, 0, left)
+		}),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Show(func() bool { return !m.read().SidebarVisible() }, func() {
@@ -250,9 +258,17 @@ func (m *Model) statusCardView() {
 	).Children(func() {
 		ui.Column().Style(
 			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
-			s.Radius(cornerCard), s.Background(m.tok("bgSurface")),
-			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
-			m.jellyCardShadow(),
+			s.Radius(cornerCard), s.Background(func() s.Color {
+				pal := m.pal.Get()
+				if pal.Dark {
+					return pal.Elevated
+				}
+				return pal.Canvas
+			}),
+			s.BorderWidth(1), s.BorderColor(func() s.Color {
+				return m.pal.Get().Text.Alpha(0.16)
+			}),
+			m.statusCardShadow(),
 		).Children(func() {
 			ui.ScrollView().Hidden(func() bool { return !m.usageOpen() }).Style(s.Grow(1), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
 				ui.Dynamic(func() {
@@ -316,7 +332,7 @@ func (m *Model) usageBar() {
 		return m.t("Usage")
 	}).Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(8),
-		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerControl),
+		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerCard),
 		jellyRowMotion(),
 	).OnClick(func() {
 		m.act(func() error {
@@ -324,7 +340,7 @@ func (m *Model) usageBar() {
 			return err
 		})
 	})
-	m.hoverFill(bar, cornerControl)
+	m.hoverFill(bar, cornerCard)
 	bar.Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 			m.iconView("git-branch", 14, "textMuted")
