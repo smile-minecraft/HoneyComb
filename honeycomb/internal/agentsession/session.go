@@ -74,6 +74,13 @@ type session struct {
 	nextAsk   int
 	dirty     bool
 
+	// prelude and systemPrompt are what the launch of the live process asks to
+	// be said before the first message of its conversation, and preludePending
+	// tells that the message has yet to say it. None of it is ever stored.
+	prelude        string
+	systemPrompt   string
+	preludePending bool
+
 	// link is the live agent. Only the worker touches it.
 	link *link
 }
@@ -486,11 +493,7 @@ func (s *session) bringUp(ctx context.Context, stored Session, text, promptID st
 	if err := s.configure(ctx, caps, stored); err != nil {
 		return "", err
 	}
-
-	if handoff != "" {
-		handoff += "\n"
-	}
-	return handoff + text, nil
+	return s.turnPrompt(handoff, text), nil
 }
 
 // checkFolder reports a project whose folder an agent can not work in.
@@ -566,15 +569,20 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		}
 		// An agent that lost the conversation starts a new one below.
 	}
+	opened := false
 	if live.sessionID == "" {
 		if live.sessionID, err = client.NewSession(ctx); err != nil {
 			return "", fmt.Errorf("open a conversation with %s: %w", displayName(caps), err)
 		}
 		handoff = s.handoff(stored, promptID)
+		opened = true
 	}
 	if err := s.m.cfg.Store.Bind(s.id, caps.ID, live.sessionID); err != nil {
 		return "", err
 	}
+	// A conversation opened here hears the prelude of its launch with the
+	// message that opens it; a resumed one heard it when it was opened.
+	s.rememberPrelude(launch, opened)
 	s.link = live
 	return handoff, nil
 }
