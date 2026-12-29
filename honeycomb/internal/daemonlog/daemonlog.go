@@ -35,6 +35,10 @@ type Options struct {
 	MaxBytes int64
 	// Files is how many files are kept, the current one included.
 	Files int
+	// Fallback takes the records the log file can not, which happens once a
+	// rotation could not start a new file. Zero selects os.Stderr, so the
+	// daemon goes on saying what it did even when its log is broken.
+	Fallback io.Writer
 }
 
 // Open appends to the log at path and creates it, with its directory, when it
@@ -54,7 +58,7 @@ func Open(path string, opts Options) (*slog.Logger, io.Closer, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, nil, fmt.Errorf("protect the log directory: %w", err)
 	}
-	file := &rotatingFile{path: path, opts: opts}
+	file := &rotatingFile{path: path, opts: opts, openFile: os.OpenFile}
 	if err := file.open(0); err != nil {
 		return nil, nil, err
 	}
@@ -96,21 +100,38 @@ func Clean(text string) string {
 	return text
 }
 
+// Health reports whether a log still reaches its file. Open returns a Closer
+// that also implements Health.
+type Health interface {
+	// Healthy reports whether records are written to the log file. It turns
+	// false once a rotation could not start a new file: from then on the
+	// records go to the fallback writer and the file is left behind.
+	Healthy() bool
+}
+
 // rotatingFile is a file that starts over when it is full. The full one is kept
 // under a numbered name, and the oldest one makes room for it.
+//
+// A rotation that can not start a new file does not end the log. The records
+// that follow go to the fallback writer, and Healthy says the file was lost.
 type rotatingFile struct {
 	path string
 	opts Options
+	// openFile opens the log. It is os.OpenFile and is replaced in tests to
+	// make a rotation fail.
+	openFile func(path string, flag int, perm os.FileMode) (*os.File, error)
 
-	mu   sync.Mutex
-	file *os.File
-	size int64
+	mu      sync.Mutex
+	file    *os.File
+	size    int64
+	problem error
+	closed  bool
 }
 
 // open opens the current file. The caller holds the mutex, or is the only one
 // who knows the file.
 func (f *rotatingFile) open(extra int) error {
-	file, err := os.OpenFile(f.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|extra, 0o600)
+	file, err := f.openFile(f.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|extra, 0o600)
 	if err != nil {
 		return fmt.Errorf("open the log: %w", err)
 	}
@@ -130,12 +151,20 @@ func (f *rotatingFile) open(extra int) error {
 func (f *rotatingFile) Write(record []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.file == nil {
+	if f.closed {
 		return 0, os.ErrClosed
+	}
+	if f.file == nil {
+		// The log file was lost to a failed rotation. The record still has to
+		// say what the daemon did, so it goes to the fallback writer.
+		return f.writeFallback(record)
 	}
 	if f.size > 0 && f.size+int64(len(record)) > f.opts.MaxBytes {
 		if err := f.rotate(); err != nil {
-			return 0, err
+			// A logger that failed every record after this one would stop
+			// recording without a word. Fall back and report it through
+			// Healthy instead.
+			return f.writeFallback(record)
 		}
 	}
 	n, err := f.file.Write(record)
@@ -143,9 +172,24 @@ func (f *rotatingFile) Write(record []byte) (int, error) {
 	return n, err
 }
 
+// writeFallback writes a record the log file can not take. The caller holds the
+// mutex.
+func (f *rotatingFile) writeFallback(record []byte) (int, error) {
+	return f.fallbackWriter().Write(record)
+}
+
+// fallbackWriter is where the records of a lost log file go.
+func (f *rotatingFile) fallbackWriter() io.Writer {
+	if f.opts.Fallback != nil {
+		return f.opts.Fallback
+	}
+	return os.Stderr
+}
+
 // rotate moves every file one number up and starts an empty one. A file that
 // can not be moved is emptied instead: a log that is short beats one that fills
-// the disk.
+// the disk. A new file that can not be started leaves the log on the fallback
+// writer and is remembered as the problem.
 func (f *rotatingFile) rotate() error {
 	_ = f.file.Close()
 	f.file = nil
@@ -157,13 +201,33 @@ func (f *rotatingFile) rotate() error {
 	if f.opts.Files > 1 {
 		_ = os.Rename(f.path, numbered(1))
 	}
-	return f.open(os.O_TRUNC)
+	if err := f.open(os.O_TRUNC); err != nil {
+		f.problem = err
+		return err
+	}
+	f.problem = nil
+	return nil
+}
+
+// Healthy implements Health.
+func (f *rotatingFile) Healthy() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.file != nil && f.problem == nil
+}
+
+// Problem reports why the log file is no longer written, or nil while it is.
+func (f *rotatingFile) Problem() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.problem
 }
 
 // Close implements io.Closer.
 func (f *rotatingFile) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closed = true
 	if f.file == nil {
 		return nil
 	}
