@@ -193,7 +193,7 @@ func verifyContractIDs(args map[string]any) ([]string, error) {
 				return []string{trimmed}, nil
 			}
 		case []string:
-			return trimmedStrings(value), nil
+			return trimmedVerifyContractIDs(value), nil
 		case []any:
 			ids := make([]string, 0, len(value))
 			for _, item := range value {
@@ -213,8 +213,8 @@ func verifyContractIDs(args map[string]any) ([]string, error) {
 	return nil, nil
 }
 
-// trimmedStrings trims and drops the empty entries of a string slice.
-func trimmedStrings(values []string) []string {
+// trimmedVerifyContractIDs trims and drops the empty entries of a string slice.
+func trimmedVerifyContractIDs(values []string) []string {
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
