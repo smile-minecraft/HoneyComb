@@ -41,9 +41,11 @@ type session struct {
 
 	// wake tells the worker that a message waits.
 	wake chan struct{}
-	// reset carries the callers that want a conversation to start over; the
-	// worker answers each of them once the old one is gone.
-	reset chan chan error
+	// resets holds the callers that want the conversation to start over; the
+	// worker answers each of them once the old one is gone. A waiter is
+	// registered under the mutex and before the turn that is going away is
+	// stopped, so the worker finds it waiting rather than the next message.
+	resets []chan error
 	// working is guarded by the mutex of the manager.
 	working bool
 	// ctx lives as long as the session and is canceled when the session is
@@ -183,7 +185,6 @@ func newSession(m *Manager, id string) *session {
 		id: id, m: m, status: StatusIdle,
 		ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		wake:      make(chan struct{}, 1),
-		reset:     make(chan chan error, 1),
 		questions: map[string]*question{},
 	}
 }
@@ -328,9 +329,6 @@ func (s *session) work() {
 			return
 		case <-idle.C:
 			s.hangUp()
-		case done := <-s.reset:
-			done <- s.rebuild()
-			idle.Reset(s.m.cfg.IdleTimeout)
 		case <-s.wake:
 			for s.ctx.Err() == nil && s.serve() {
 			}
@@ -344,8 +342,13 @@ func (s *session) close() {
 	s.mu.Lock()
 	s.closed = true
 	dropped := s.takeQueue()
+	waiters := s.resets
+	s.resets = nil
 	s.mu.Unlock()
 	settle(dropped, ErrClosed)
+	for _, done := range waiters {
+		done <- ErrClosed
+	}
 }
 
 // takeQueue empties the queue. The caller holds the mutex, and settles what it
