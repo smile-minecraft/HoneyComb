@@ -645,6 +645,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return err
 	}
 
+	// The two-pool concurrency quota of the stored settings is the one this
+	// boot enforces, so a wave is held to what the person set and never to the
+	// defaults of the protocol alone.
+	if err := d.applySwarmQuota(); err != nil {
+		return fail(err)
+	}
 	// The badge is what the desktop shell reads first, so it is seeded before
 	// anything can serve it.
 	if _, err := d.syncBadge(); err != nil {
@@ -688,6 +694,13 @@ func (d *Daemon) Start(ctx context.Context) error {
 		return fail(fmt.Errorf("honeycombd: open the runtime: %w", err))
 	}
 	d.rt = rt
+	// The HiveWork engine belongs to the runtime that just opened, so the
+	// adapter that serves the broker-owned hivework_* tools is installed here:
+	// a conversation then reaches real work items through the capability bridge
+	// instead of the stub descriptions the broker ships without an engine.
+	if err := d.wireHiveWorkEngine(rt); err != nil {
+		return fail(err)
+	}
 	if err := d.startEventBridge(rt); err != nil {
 		return fail(err)
 	}
@@ -744,6 +757,41 @@ func (d *Daemon) Start(ctx context.Context) error {
 	}
 	d.logger.Info("daemon started", "version", d.cfg.Version, "pid", os.Getpid(),
 		"os", goruntime.GOOS, "arch", goruntime.GOARCH, "socket", d.cfg.SocketPath, "address", d.Address())
+	return nil
+}
+
+// wireHiveWorkEngine connects the HiveWork engine of the runtime that just
+// opened to the capability broker, so the broker-owned hivework_* tools of a
+// session answer from real work items.
+//
+// The firewall is built while the daemon is built and the engine belongs to the
+// runtime that opens later, so the adapter is installed here instead of being
+// passed to NewFirewall: RegisterHiveWorkAdapter is the same installation
+// WithHiveWorkEngine and WithVirtualMCPHiveWork perform at construction time.
+func (d *Daemon) wireHiveWorkEngine(rt *runtime.Runtime) error {
+	if d.firewall == nil || rt == nil {
+		return nil
+	}
+	hive := rt.Engine()
+	if hive == nil {
+		return nil
+	}
+	if err := d.firewall.RegisterHiveWorkAdapter(capbroker.NewHiveWorkHandlers(hive)); err != nil {
+		return fmt.Errorf("honeycombd: connect the HiveWork engine to the capability broker: %w", err)
+	}
+	return nil
+}
+
+// applySwarmQuota makes the stored two-pool concurrency quota the one this boot
+// enforces. The protocol defaults apply to a daemon that stored none, so a
+// fresh data directory starts with the WorkBee pool wide open.
+func (d *Daemon) applySwarmQuota() error {
+	if d.dispatch == nil {
+		return nil
+	}
+	if err := d.dispatch.swarm().setPolicy(d.settings.swarmQuota()); err != nil {
+		return fmt.Errorf("honeycombd: apply the swarm concurrency quota: %w", err)
+	}
 	return nil
 }
 
