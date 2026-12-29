@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -21,9 +22,10 @@ type Palette struct {
 	// Dark reports whether the theme is a dark or high contrast dark theme.
 	Dark bool
 
-	accent   app.Token
-	colors   map[app.Token]s.Color
-	fallback s.Color
+	accent         app.Token
+	colors         map[app.Token]s.Color
+	fallback       s.Color
+	workspaceIcons sync.Map
 }
 
 // NewPalette resolves every semantic token of theme. A token whose value is
