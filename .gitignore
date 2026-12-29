@@ -28,6 +28,9 @@ go.work.sum
 /bin/
 /dist/
 /build/
+# Per-app packaging scratch: MyGo writes a build/ directory beside the package
+# it is building, so every apps/*/cmd/* package can leave one behind.
+/apps/*/cmd/*/build/
 /apps/desktop/cmd/_package-*/
 *.exe
 *.dll

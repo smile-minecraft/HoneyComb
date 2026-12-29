@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -482,6 +483,12 @@ type Firewall struct {
 	// and the hook that announces a change to them.
 	deferred *deferredState
 
+	// hiveWork is the adapter that serves the broker-owned hivework_* tools from
+	// a real HiveWork engine. It is nil unless the host opted in with
+	// WithHiveWorkEngine, which keeps the stub tool surface the broker ships by
+	// default untouched.
+	hiveWork *HiveWorkAdapter
+
 	denies atomic.Int64
 	seq    atomic.Int64
 	ids    atomic.Uint64
@@ -569,6 +576,11 @@ func NewFirewall(pool *Pool, opts ...FirewallOption) (*Firewall, error) {
 		merged = append(merged, tool)
 	}
 	f.builtins = merged
+	if f.hiveWork != nil {
+		if err := f.RegisterHiveWorkAdapter(f.hiveWork); err != nil {
+			return nil, err
+		}
+	}
 	return f, nil
 }
 
@@ -642,6 +654,51 @@ func (f *Firewall) RegisterBuiltin(tool BuiltinTool, handler BuiltinHandler) err
 		f.handlers[tool.Name] = handler
 	}
 	return nil
+}
+
+// RegisterHiveWorkAdapter installs the whole broker-owned hivework_* surface
+// on the firewall and connects it to a real HiveWork engine.
+//
+// The adapter carries the read and write core plus the two Lead planning tools
+// LeadHiveWorkTools names explicitly, hivework_work_create and
+// hivework_work_ready, so a Lead surface never depends on the adapter's own
+// ordering. Every tool keeps its ReadOnly flag, which is what keeps the write
+// tools out of a read-only role's catalog and behind the firewall's policy
+// denial when it tries to call one anyway.
+func (f *Firewall) RegisterHiveWorkAdapter(adapter *HiveWorkAdapter) error {
+	if adapter == nil {
+		return errors.New("capbroker: hivework adapter is required")
+	}
+	handlers := adapter.Handlers()
+	installed := make(map[string]bool, len(handlers))
+	install := func(tool BuiltinTool) error {
+		if installed[tool.Name] {
+			return nil
+		}
+		installed[tool.Name] = true
+		return f.RegisterBuiltin(tool, handlers[tool.Name])
+	}
+	for _, tool := range adapter.Tools() {
+		if err := install(tool); err != nil {
+			return err
+		}
+	}
+	for _, tool := range LeadHiveWorkTools() {
+		if err := install(tool); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WithHiveWorkEngine attaches the HiveWork adapter that serves the broker-owned
+// hivework_* tools from eng. A firewall built without it keeps the stub tool
+// descriptions the broker ships and answers every hivework_* call with
+// ErrUnknownTool, so a host that owns a HiveWork engine opts in explicitly.
+func WithHiveWorkEngine(eng engine.Engine) FirewallOption {
+	return func(f *Firewall) {
+		f.hiveWork = NewHiveWorkHandlers(eng)
+	}
 }
 
 // ListTools returns the tools a session may see. Write tools are absent for
