@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HoneyComb release host smoke test.
 #
-# Builds the seven binaries that ship in a HoneyComb release on the host that
+# Builds the eight binaries that ship in a HoneyComb release on the host that
 # runs this script, into a temporary directory that never touches the repository,
 # and asserts that every binary starts and answers its version or status command
 # with exit code 0 and its own name in the output.
@@ -96,7 +96,7 @@ run_smoke() {
   pass "$name $* -> $summary"
 }
 
-printf '== 1/2 build the seven release CLIs (CGO_ENABLED=0, temporary directory)\n'
+printf '== 1/2 build the eight release CLIs (CGO_ENABLED=0, temporary directory)\n'
 build_binary hivework hivework ./cmd/hivework
 build_binary workbee workbee ./cmd/workbee
 build_binary honeycombd honeycomb ./cmd/honeycombd
@@ -104,6 +104,7 @@ build_binary hc honeycomb ./cmd/hc
 build_binary honeycomb-desktop apps/desktop ./cmd/honeycomb-desktop
 build_binary honeycomb-studio apps/desktop ./cmd/honeycomb-studio
 build_binary honeycomb-mobile apps/mobile ./cmd/honeycomb-mobile
+build_binary honeycomb-companion apps/mobile ./cmd/honeycomb-companion
 
 printf '\n== 2/2 version and status smoke for each binary (version %s)\n' "$SMOKE_VERSION"
 run_smoke hivework "hivework $SMOKE_VERSION" --version
@@ -113,6 +114,9 @@ run_smoke hc "hc $SMOKE_VERSION " version
 run_smoke honeycomb-desktop "\"version\": \"$SMOKE_VERSION\"" --version
 run_smoke honeycomb-studio "HoneyComb Studio $SMOKE_VERSION" -version
 run_smoke honeycomb-mobile "honeycomb-mobile $SMOKE_VERSION " -status
+# The companion reports the version of its own source (a constant), so the
+# marker is its name rather than the synthetic release version.
+run_smoke honeycomb-companion "honeycomb-companion " -version
 
 printf '\n'
 if [ "$FAILURES" -gt 0 ]; then

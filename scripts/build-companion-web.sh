@@ -26,17 +26,14 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The MyGo CLI is the one apps/mobile pins, so the bundle is built by the same
-# MyGo that compiled the app's other platforms.
-MYGO_TOOL="github.com/egoist/mygo/cmd/mygo"
 MODULE_DIR="$REPO_ROOT/apps/mobile"
 PACKAGE="./cmd/honeycomb-companion"
 
-MYGO_VERSION="$(sed -n 's/.*github\.com\/egoist\/mygo \(v[^ ]*\).*/\1/p' "$MODULE_DIR/go.mod" | head -1)"
-[ -n "$MYGO_VERSION" ] || MYGO_VERSION="the pinned version"
-
+# usage prints the comment block at the top of this script, up to the first
+# line that is not a comment: the help text has one home and no line numbers
+# that have to be kept in step with it.
 usage() {
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 die() {
@@ -47,6 +44,12 @@ die() {
 note() {
   printf '%s\n' "$1"
 }
+
+# MyGo is the CLI apps/mobile pins in its own go.mod, so the bundle is built by
+# the same MyGo that compiled the app's other platforms.
+MYGO_VERSION="$(sed -n 's/.*github\.com\/egoist\/mygo \(v[^ ]*\).*/\1/p' "$MODULE_DIR/go.mod" | head -1)"
+[ -n "$MYGO_VERSION" ] || die "apps/mobile/go.mod does not pin github.com/egoist/mygo"
+MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
 
 OUT_DIR="$REPO_ROOT/dist/companion-web"
 
