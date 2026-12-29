@@ -260,6 +260,11 @@ func (s *Service) runVerifyContracts(ctx context.Context, worktreePath string, c
 			workDir = filepath.Join(worktreePath, filepath.FromSlash(contract.Dir))
 		}
 		result, err := s.runner.Run(contractCtx, contract.Command[0], contract.Command[1:], workDir)
+		// The context error is read before cancel, so a contract that ran out of
+		// time stays recognisable: the runner kills the process tree, and the
+		// killed process also reports an exit status that must not hide the
+		// timeout from the evidence.
+		contractErr := contractCtx.Err()
 		cancel()
 
 		outcome := ContractOutcome{
@@ -269,6 +274,11 @@ func (s *Service) runVerifyContracts(ctx context.Context, worktreePath string, c
 			Duration: result.Duration,
 		}
 		switch {
+		case contractErr != nil:
+			// The contract was cancelled or exceeded its timeout, so the status
+			// the runner observed is not a verdict of the contract itself.
+			outcome.ExitCode = 124
+			outcome.TimedOut = true
 		case err == nil && result.ExitCode == 0:
 		case err != nil && errors.Is(err, context.DeadlineExceeded):
 			outcome.ExitCode = 124
