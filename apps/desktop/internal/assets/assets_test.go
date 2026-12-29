@@ -15,7 +15,6 @@ import (
 var expectedIcons = []string{
 	"attach", "bell", "bot", "branch", "browser", "check", "chevron-down", "chevron-right",
 	"close", "copy", "device", "diff", "editor", "files", "folder", "hex-map", "kanban",
-	"lens-cost", "lens-critical", "lens-risk", "lens-status",
 	"link", "pause", "plus", "pull-request", "retry", "scorecard", "search", "session",
 	"settings", "shield-check", "side-chat", "sliders", "sparkles", "stop", "terminal",
 	"trash", "warning",

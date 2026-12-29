@@ -179,9 +179,6 @@ func roomUrgent(tile protocol.HexTile, bee protocol.WorkBeeInstance, ratio float
 func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *stage.Controller, dx, dy float32, timeMs int64, reduceMotion bool) bool {
 	var flights hiveFlights
 	hm := controller.HexMap()
-	lens := hm.Lens()
-	data := hm.LensData()
-	maxTokens := maxRoomTokens(lens, data)
 	pulse := float32(0.65)
 	if !reduceMotion && timeMs > 0 {
 		pulse = 0.5 + 0.5*float32(math.Sin(2*math.Pi*float64(timeMs)/2400.0))
@@ -189,8 +186,7 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 	for center, tile := range hm.Rooms {
 		cx, cy := float32(center.X)+dx, float32(center.Y)+dy
 		r := float32(hm.Layout().Radius) - 2
-		cell, _ := hm.Cell(tile.Coord)
-		decor := roomDecorFor(pal, lens, tile, cell, data, maxTokens)
+		decor := roomDecorFor(pal, tile)
 		if tile.Bee == nil {
 			m.paintStandbyRoom(p, pal, tile, cx, cy, r, decor, pulse)
 			continue
@@ -238,42 +234,17 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 	return flights.paint(p, timeMs, float32(hm.Layout().Radius), pal.Honey, pal.Review, pal.Text, pal.Canvas)
 }
 
-// maxRoomTokens is the busiest per-task token count the token cost lens scales
-// its heat against. It stays zero while the desktop holds no per-task usage.
-func maxRoomTokens(lens stage.Lens, data stage.LensData) int64 {
-	if lens != stage.LensTokenCost {
-		return 0
-	}
-	var maxTokens int64
-	for _, tokens := range data.Tokens {
-		if tokens > maxTokens {
-			maxTokens = tokens
-		}
-	}
-	return maxTokens
-}
-
-// roomDecorFor resolves the lens finish of one room. Every lens paints the same
-// 3D room; the decor carries what the projection changes, so switching lens
-// recolours the honeycomb instead of flattening it.
-func roomDecorFor(pal *Palette, lens stage.Lens, tile protocol.HexTile, cell stage.LensCell, data stage.LensData, maxTokens int64) roomDecor {
+// roomDecorFor resolves the finish of one room: the calm standby room for a
+// task with no worker, or the state-coloured room of a running bee.
+func roomDecorFor(pal *Palette, tile protocol.HexTile) roomDecor {
 	if tile.Bee == nil {
-		return vacantRoomDecor(pal, lens, tile, cell, data, maxTokens)
+		return vacantRoomDecor(pal, tile)
 	}
 	bee := *tile.Bee
 	kind := assets.DetectMascot(bee.Model, bee.Name, bee.Role)
 	model := assets.MascotDisplayName(kind)
 	tint := pal.mascotTint(kind)
-	switch lens {
-	case stage.LensRisk:
-		return riskRoomDecor(pal, cell, data.Risk[tile.WorkID], tint, model)
-	case stage.LensTokenCost:
-		return tokenRoomDecor(pal, cell, data.Tokens[tile.WorkID], maxTokens, &bee, tint, model)
-	case stage.LensCriticalPath:
-		return criticalRoomDecor(pal, tile, cell, tint, model)
-	default:
-		return statusRoomDecor(pal, tile, bee, tint, model)
-	}
+	return statusRoomDecor(pal, tile, bee, tint, model)
 }
 
 // statusRoomDecor keeps the resting projection: the room wears the colours of
@@ -314,147 +285,10 @@ func statusRoomDecor(pal *Palette, tile protocol.HexTile, bee protocol.WorkBeeIn
 	}
 }
 
-// riskRoomDecor finishes a room for the risk lens: the shell warms towards the
-// level, the rim carries the level colour, and the lower right bevel states the
-// level in one word so the riskiest rooms read first.
-func riskRoomDecor(pal *Palette, cell stage.LensCell, risk protocol.RiskLevel, tint s.Color, left string) roomDecor {
-	decor := roomDecor{tint: pal.Muted, shell: pal.Surface.Mix(pal.Muted, .44), rim: pal.Muted, left: left, right: "--", tabular: true}
-	if !cell.Known {
-		return decor
-	}
-	switch risk {
-	case protocol.RiskHigh:
-		high := roomWarningColor(pal)
-		decor.tint = high
-		decor.shell = tint.Mix(high, .64)
-		decor.rim = high
-		decor.urgent = true
-		decor.hasGauge = true
-		decor.gauge = 1
-		decor.signal = high
-		decor.right = "HIGH"
-	case protocol.RiskMedium:
-		medium := pal.Honey.Mix(pal.Muted, .24)
-		decor.tint = medium
-		decor.shell = tint.Mix(medium, .48)
-		decor.rim = medium
-		decor.hasGauge = true
-		decor.gauge = .60
-		decor.signal = medium
-		decor.right = "MED"
-	default:
-		low := pal.Success.Mix(pal.Muted, .34)
-		decor.tint = low
-		decor.shell = tint.Mix(low, .44)
-		decor.rim = low
-		decor.hasGauge = true
-		decor.gauge = .25
-		decor.signal = low
-		decor.right = "LOW"
-	}
-	return decor
-}
-
-// tokenRoomDecor finishes a room for the token cost lens. A task with a real
-// per-task count shows its heat against the busiest task; a room without one
-// falls back to the context its worker is burning, so the lens still answers
-// which agent spends the most. A room with neither stays a calm grey room.
-func tokenRoomDecor(pal *Palette, cell stage.LensCell, tokens, maxTokens int64, bee *protocol.WorkBeeInstance, tint s.Color, left string) roomDecor {
-	quiet := pal.Muted.Mix(pal.Surface, .22)
-	decor := roomDecor{
-		tint: quiet, shell: pal.Surface.Mix(pal.Muted, .42), rim: pal.Muted.Mix(pal.Surface, .34),
-		left: left, right: "--", tabular: true,
-	}
-	if cell.Known {
-		heat := float32(.12)
-		if maxTokens > 0 {
-			heat = float32(tokens) / float32(maxTokens)
-		}
-		heat = min(1, max(.12, heat))
-		decor.shell, decor.rim, decor.urgent = tokenHeatPaint(pal, heat, .75, .40, tint)
-		decor.tint = decor.rim
-		decor.hasGauge = true
-		decor.gauge = heat
-		decor.signal = decor.rim
-		decor.right = cell.Text()
-		return decor
-	}
-	if bee != nil {
-		if ratio, budget, ok := beeBudgetRatio(*bee); ok {
-			decor.shell, decor.rim, decor.urgent = tokenHeatPaint(pal, ratio, .80, .55, tint)
-			decor.tint = decor.rim
-			decor.hasGauge = true
-			decor.gauge = ratio
-			decor.signal = decor.rim
-			decor.right = budget
-		}
-	}
-	return decor
-}
-
-// tokenHeatPaint maps a burn ratio to the shell, rim and alert state of a token
-// cost room: coral red over the hot mark, warm gold over the warm mark, cool
-// blue below.
-func tokenHeatPaint(pal *Palette, heat, hotAt, warmAt float32, tint s.Color) (shell, rim s.Color, urgent bool) {
-	switch {
-	case heat >= hotAt:
-		hot := roomWarningColor(pal)
-		return tint.Mix(hot, .56), hot, true
-	case heat >= warmAt:
-		warm := pal.Honey.Mix(pal.Muted, .18)
-		return tint.Mix(warm, .42), warm, false
-	default:
-		cool := pal.Review.Mix(pal.Muted, .22)
-		return tint.Mix(cool, .34), cool, false
-	}
-}
-
-// criticalRoomDecor finishes a room for the critical path lens: a blocked room
-// shouts, a room waiting on outstanding work answers in the review blue, and
-// every other room recedes so the chain stands out.
-func criticalRoomDecor(pal *Palette, tile protocol.HexTile, cell stage.LensCell, tint s.Color, left string) roomDecor {
-	quiet := pal.Muted.Mix(pal.Surface, .22)
-	decor := roomDecor{
-		tint: quiet, shell: pal.Surface.Mix(pal.Muted, .40), rim: pal.Muted.Mix(pal.Surface, .30),
-		left: left, right: "--", tabular: true,
-	}
-	if tile.State == protocol.HexTileBlocked {
-		blocked := roomWarningColor(pal)
-		decor.tint = blocked
-		decor.shell = tint.Mix(blocked, .58)
-		decor.rim = blocked
-		decor.urgent = true
-		decor.hasGauge = true
-		decor.gauge = 1
-		decor.signal = blocked
-		decor.right = "BLOCKED"
-		return decor
-	}
-	if cell.Alert {
-		decor.tint = pal.Review
-		decor.shell = tint.Mix(pal.Review, .46)
-		decor.rim = pal.Review
-		decor.urgent = true
-		decor.right = cell.Text()
-	}
-	return decor
-}
-
-// vacantRoomDecor finishes a room with no worker. The status lens keeps the
-// calm state-coloured standby room; the data lenses carry their projection on
-// the shell, the rim and the lower bevels, so an empty room still reads as a
-// room and still answers the lens.
-func vacantRoomDecor(pal *Palette, lens stage.Lens, tile protocol.HexTile, cell stage.LensCell, data stage.LensData, maxTokens int64) roomDecor {
+// vacantRoomDecor finishes a room with no worker: the calm state-coloured
+// standby room.
+func vacantRoomDecor(pal *Palette, tile protocol.HexTile) roomDecor {
 	tint := roomStateTint(pal, tile)
 	room := pal.Surface.Mix(tint, .46)
-	switch lens {
-	case stage.LensRisk:
-		return riskRoomDecor(pal, cell, data.Risk[tile.WorkID], tint, tile.ShortTitle)
-	case stage.LensTokenCost:
-		return tokenRoomDecor(pal, cell, data.Tokens[tile.WorkID], maxTokens, nil, tint, tile.ShortTitle)
-	case stage.LensCriticalPath:
-		return criticalRoomDecor(pal, tile, cell, tint, tile.ShortTitle)
-	default:
-		return roomDecor{tint: tint, shell: room, rim: room}
-	}
+	return roomDecor{tint: tint, shell: room, rim: room}
 }

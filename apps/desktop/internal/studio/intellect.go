@@ -1,8 +1,6 @@
 package studio
 
 import (
-	"maps"
-	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -117,8 +115,6 @@ func (m *Model) applyIntellectFollow(follow intellect.Follow) bool {
 	case protocol.IntellectAreaKanban:
 		return m.showStageView(stage.ViewKanban)
 	case protocol.IntellectAreaHexMap:
-		// The hex map keeps the lens the user chose: a follow switches to the
-		// map and never to another projection of it.
 		return m.showStageView(stage.ViewHexMap)
 	case protocol.IntellectAreaUsage:
 		if m.shell.Usage().Expanded() {
@@ -354,15 +350,10 @@ func (m *Model) intellectStageHintView() {
 }
 
 // stageHintText is the one line the stage header has room for: the Intellect
-// hint of the view the stage shows, and, while the hex map projects a data
-// lens, the summary of what that lens really knows. A finding always wins over
-// the summary, so the hint never hides what the rule saw.
+// hint of the view the stage shows.
 func (m *Model) stageHintText() string {
 	if d, ok := m.stageIntellectHint(); ok {
 		return d.Reason
-	}
-	if m.read().Stage().View() == stage.ViewHexMap {
-		return m.hexLensHint()
 	}
 	return ""
 }
@@ -466,172 +457,6 @@ func (m *Model) noteIntellectFocus(tab deck.TabID) {
 		// follow back, so the window evaluates again at once.
 		m.evaluateIntellect()
 	}
-}
-
-// hexLensData projects the per-work data the window already holds into the data
-// the hex map lens reads. The risk level of a tile is the risk level of its
-// work item, as the board holds it in both the demo and the live workspace.
-//
-// Two projections stay deliberately empty, because the desktop holds nothing
-// that maps onto a tile:
-//
-//   - The protocol work item carries no dependency field, so the critical path
-//     lens has no edge to walk and falls back to what the tile itself proves:
-//     a blocked tile reports blocked, and any other tile reports no data.
-//   - Usage is attributed to a session and a model, not to a work item, so no
-//     tile has a token count. The token cost lens shows the explicit no data
-//     state instead of a number nothing measured.
-func (m *Model) hexLensData() stage.LensData {
-	items := m.shell.Stage().Kanban().Items()
-	data := stage.LensData{
-		Risk: make(map[string]protocol.RiskLevel, len(items)),
-		Done: make(map[string]bool, len(items)),
-	}
-	for _, item := range items {
-		if risk := protocol.RiskLevel(item.Risk); risk.IsValid() {
-			data.Risk[item.ID] = risk
-		}
-		if item.Status == protocol.WorkStatusDone {
-			data.Done[item.ID] = true
-		}
-	}
-	return data
-}
-
-// syncHexLensData hands the hex map the per-work data the window holds. It runs
-// once per shell revision, so painting a frame never rebuilds the map, and it
-// hands the map nothing when the projection did not change: a revision the work
-// items stay the same on leaves the tiles as they are.
-func (m *Model) syncHexLensData() {
-	rev := m.rev.Peek()
-	if m.hexLensSet && m.hexLensRev == rev {
-		return
-	}
-	m.hexLensRev, m.hexLensSet = rev, true
-	hexMap := m.shell.Stage().HexMap()
-	data := m.hexLensData()
-	if lensDataEqual(hexMap.LensData(), data) {
-		return
-	}
-	hexMap.SetLensData(data)
-}
-
-// lensDataEqual reports whether two projections hold the same per-work data.
-func lensDataEqual(a, b stage.LensData) bool {
-	return maps.Equal(a.Risk, b.Risk) && maps.Equal(a.Done, b.Done) &&
-		maps.EqualFunc(a.DependsOn, b.DependsOn, slices.Equal) && maps.Equal(a.Tokens, b.Tokens)
-}
-
-// hexLensHint reports coverage as well as the measured value. Missing usage
-// must never count as zero, and a blocked tile alone proves no dependency.
-func (m *Model) hexLensHint() string {
-	hm := m.read().Stage().HexMap()
-	if hm.Lens() == stage.LensStatus {
-		return ""
-	}
-	return m.lensSummary(hm.Lens(), hm.Snapshot().Tiles, hm.LensData())
-}
-
-func (m *Model) lensSummary(lens stage.Lens, tiles []protocol.HexTile, data stage.LensData) string {
-	if len(tiles) == 0 {
-		return m.t("No tasks")
-	}
-	var known, high, blocked int
-	var tokens int64
-	for _, tile := range tiles {
-		switch lens {
-		case stage.LensRisk:
-			if risk := data.Risk[tile.WorkID]; risk.IsValid() {
-				known++
-				if risk == protocol.RiskHigh {
-					high++
-				}
-			}
-		case stage.LensTokenCost:
-			if value, ok := data.Tokens[tile.WorkID]; ok {
-				known++
-				tokens += value
-			}
-		case stage.LensCriticalPath:
-			if tile.State == protocol.HexTileBlocked {
-				blocked++
-			}
-			if _, ok := data.DependsOn[tile.WorkID]; ok {
-				known++
-			}
-		}
-	}
-	switch lens {
-	case stage.LensRisk:
-		if known == 0 {
-			return m.t("No risk ratings")
-		}
-		return m.tf("%d high risk · %d/%d rated", high, known, len(tiles))
-	case stage.LensTokenCost:
-		if known == 0 {
-			return m.t("No per-task usage")
-		}
-		return m.tf("%d tokens · %d/%d tasks", tokens, known, len(tiles))
-	case stage.LensCriticalPath:
-		if known == 0 {
-			return m.tf("%d blocked · no dependency data", blocked)
-		}
-		return m.tf("%d blocked · %d/%d mapped", blocked, known, len(tiles))
-	}
-	return ""
-}
-
-// hexLensTabs draws the four projection lenses of the hex map as an icon-first
-// Jelly pill switcher so every lens remains legible and never clips text even
-// when the stage narrows.
-func (m *Model) hexLensTabs() {
-	hexMap := m.read().Stage().HexMap()
-	tabRow().Label("Hex map lens").Style(
-		s.Height(32), s.Padding(3), s.Gap(3), s.Align(s.Center), s.Radius(cornerPill),
-		s.Shrink(1), s.MinWidth(0),
-		m.jellyPillTrack(),
-	).Children(func() {
-		for _, lens := range stage.LensValues() {
-			l := lens
-			active := func() bool { return hexMap.Lens() == l }
-			tip := func() string {
-				if active() {
-					if hint := m.hexLensHint(); hint != "" {
-						return hint
-					}
-				}
-				return m.t(l.Label())
-			}
-			el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Hex map lens "+l.Label()).Tooltip(tip).Style(
-				s.Height(26), s.Padding(0, 10), s.Gap(6), s.Radius(cornerPill),
-				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
-				s.NoShrink(true),
-				s.Background(func() s.Color {
-					if !active() {
-						return s.Transparent
-					}
-					pal := m.pal.Get()
-					if pal.Dark {
-						return pal.Elevated
-					}
-					return pal.Canvas
-				}),
-				jellyButtonMotion(),
-			).OnClick(func() {
-				m.act(func() error { return hexMap.SetLens(l) })
-			})
-			m.hoverFill(el, 13)
-			el.Children(func() {
-				m.iconView(hexLensIcon(l), 16, "textPrimary")
-				if active() {
-					ui.Text(m.t(l.Label())).Style(
-						m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true)),
-						s.TextColor(m.tok("textPrimary")),
-					)
-				}
-			})
-		}
-	})
 }
 
 // hintDot draws one tier 0 hint dot in the honey accent, the quietest mark the

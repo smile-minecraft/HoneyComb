@@ -77,37 +77,13 @@ func TestWorkbenchGeometryAcrossThemes(t *testing.T) {
 	}
 }
 
-func TestResolvedRoomAnimationAndLensGeometry(t *testing.T) {
+func TestResolvedRoomAnimation(t *testing.T) {
 	c := stage.NewController(stage.Rect{Width: 450, Height: 384})
 	bee := protocol.WorkBeeInstance{RunID: "test", TaskID: "worker", Status: protocol.WorkBeeStatusRunning}
 	snap := protocol.PlanHexMapSnapshot{Tiles: []protocol.HexTile{{WorkID: "worker", ShortTitle: "核對長分支與變更內容 Review session", State: protocol.HexTileInProgress}}, ActiveBees: []protocol.WorkBeeInstance{bee}}
 	c.ApplyHexMapSnapshot(snap)
 	if !hasFloatingBees(c) {
 		t.Fatal("worker resolved from active list did not animate")
-	}
-	hm := c.HexMap()
-	for _, lens := range stage.LensValues() {
-		if err := hm.SetLens(lens); err != nil {
-			t.Fatal(err)
-		}
-		n := 0
-		for _, cmd := range hm.Render(0) {
-			if cmd.Tag != "hex.title" && cmd.Tag != "hex.lens.label" {
-				continue
-			}
-			n++
-			r := cmd.Rect
-			for _, x := range []float64{r.X, r.Right()} {
-				for _, y := range []float64{r.Y, r.Bottom()} {
-					if !hm.Layout().Contains(hm.Layout().Origin, stage.Point{X: x, Y: y}) {
-						t.Fatalf("label %v crosses the %s hex", r, lens)
-					}
-				}
-			}
-		}
-		if lens == stage.LensStatus && n != 0 || lens != stage.LensStatus && n != 2 {
-			t.Fatalf("lens %s has %d labels", lens, n)
-		}
 	}
 	bee.Status = protocol.WorkBeeStatusPaused
 	snap.Tiles[0].Bee = &bee
