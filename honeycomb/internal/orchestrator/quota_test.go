@@ -1,9 +1,11 @@
 package orchestrator
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -273,5 +275,192 @@ func TestWorkspaceQuotaTripsOnElapsedTime(t *testing.T) {
 	}
 	if got, ok := alerts[0].Detail["dimension"].(string); !ok || got != string(QuotaDimensionDuration) {
 		t.Errorf("Detail[dimension] = %v, want %q", alerts[0].Detail["dimension"], QuotaDimensionDuration)
+	}
+}
+
+// TestQuotaBucketDailyWindowRollsOver pins the optional window of a bucket: a
+// bucket that carries a one-day period bounds its counters to that day, so the
+// daily token budget starts over on the next day and the sticky exceeded state of
+// the previous day is cleared with it.
+func TestQuotaBucketDailyWindowRollsOver(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewPeriodicQuotaBucket("workspace", QuotaScopeWorkspace, QuotaLimits{MaxTokens: 1000}, 24*time.Hour, clock.Now)
+
+	openedAt := clock.Now()
+	if got := bucket.WindowStart(); !got.Equal(openedAt) {
+		t.Fatalf("WindowStart() = %s, want the first use %s to open the window", got, openedAt)
+	}
+
+	bucket.Charge(900, 0)
+	usage, dimension, over := bucket.Observe(QuotaUsage{})
+	if over {
+		t.Fatalf("Observe() tripped on %q while the day was inside its budget", dimension)
+	}
+	if usage.Tokens != 900 {
+		t.Fatalf("usage.Tokens = %d, want the charged 900", usage.Tokens)
+	}
+
+	// The next charge passes the daily budget of the first day.
+	bucket.Charge(200, 0)
+	if _, dimension, over := bucket.Observe(QuotaUsage{}); !over || dimension != QuotaDimensionTokens {
+		t.Fatalf("Observe() = %q/%v, want the day to trip on its tokens", dimension, over)
+	}
+	if _, ok := bucket.Exceeded(); !ok {
+		t.Fatal("Exceeded() reported a bucket that passed its daily budget as inside its limits")
+	}
+
+	// The next day starts with an empty budget and without the sticky trip.
+	clock.Advance(24 * time.Hour)
+	if usage := bucket.Usage(); usage.Tokens != 0 || usage.CostUSD != 0 || usage.Duration != 0 {
+		t.Errorf("Usage() = %+v on the next day, want the counters of the previous day gone", usage)
+	}
+	if dimension, ok := bucket.Exceeded(); ok {
+		t.Errorf("Exceeded() = %q/%v on the next day, want the sticky trip cleared", dimension, ok)
+	}
+	if got := bucket.WindowStart(); !got.Equal(openedAt.Add(24 * time.Hour)) {
+		t.Errorf("WindowStart() = %s, want the window aligned to the day boundary %s", got, openedAt.Add(24*time.Hour))
+	}
+
+	// A run of the new day that stays inside the budget is not canceled.
+	if _, dimension, over := bucket.Observe(QuotaUsage{Tokens: 400}); over {
+		t.Errorf("Observe() tripped on %q, want the new day to start over", dimension)
+	}
+}
+
+// TestQuotaBucketWindowRecoversAfterTrip pins that a bucket which tripped stays
+// tripped for the rest of its window and recovers on its own once the window
+// rolls, without an explicit reset from the caller.
+func TestQuotaBucketWindowRecoversAfterTrip(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewPeriodicQuotaBucket("project:proj-1", QuotaScopeProject, QuotaLimits{MaxCostUSD: 5}, 24*time.Hour, clock.Now)
+
+	if _, dimension, over := bucket.Observe(QuotaUsage{CostUSD: 6}); !over || dimension != QuotaDimensionCost {
+		t.Fatalf("Observe() = %q/%v, want the day to trip on its cost", dimension, over)
+	}
+	clock.Advance(12 * time.Hour)
+	if dimension, ok := bucket.Exceeded(); !ok || dimension != QuotaDimensionCost {
+		t.Errorf("Exceeded() = %q/%v inside the tripped day, want the trip kept for the rest of the window", dimension, ok)
+	}
+
+	clock.Advance(12 * time.Hour)
+	if _, dimension, over := bucket.Observe(QuotaUsage{CostUSD: 1}); over {
+		t.Errorf("Observe() tripped on %q, want the rolled window to be inside its limit", dimension)
+	}
+	if dimension, ok := bucket.Exceeded(); ok {
+		t.Errorf("Exceeded() = %q/%v after the roll, want the sticky trip cleared", dimension, ok)
+	}
+}
+
+// TestQuotaBucketResetStartsTheWindowOver pins the explicit reset: it zeroes the
+// counters and the sticky trip and opens the next window at the current instant,
+// so a caller can clear a bucket without waiting for the window to roll.
+func TestQuotaBucketResetStartsTheWindowOver(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewPeriodicQuotaBucket("task:run-1", QuotaScopeTask, QuotaLimits{MaxTokens: 100}, time.Hour, clock.Now)
+	bucket.Begin("run-1")
+	bucket.Charge(150, 0.5)
+	if _, dimension, over := bucket.Observe(QuotaUsage{}); !over || dimension != QuotaDimensionTokens {
+		t.Fatalf("Observe() = %q/%v, want the bucket to trip before the reset", dimension, over)
+	}
+
+	clock.Advance(10 * time.Minute)
+	bucket.Reset()
+
+	if usage := bucket.Usage(); usage.Tokens != 0 || usage.CostUSD != 0 {
+		t.Errorf("Usage() = %+v after Reset(), want the counters zeroed", usage)
+	}
+	if dimension, ok := bucket.Exceeded(); ok {
+		t.Errorf("Exceeded() = %q/%v after Reset(), want the sticky trip cleared", dimension, ok)
+	}
+	if got := bucket.WindowStart(); !got.Equal(clock.Now()) {
+		t.Errorf("WindowStart() = %s after Reset(), want the reset instant %s", got, clock.Now())
+	}
+	if _, dimension, over := bucket.Observe(QuotaUsage{Tokens: 50}); over {
+		t.Errorf("Observe() tripped on %q after Reset(), want the fresh window inside its limit", dimension)
+	}
+}
+
+// TestQuotaBucketWithoutPeriodKeepsItsCounters pins that a bucket without a
+// period ignores the clock: its counters accumulate for its whole life.
+func TestQuotaBucketWithoutPeriodKeepsItsCounters(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewQuotaBucket("workspace", QuotaScopeWorkspace, QuotaLimits{MaxTokens: 1000}, clock.Now)
+	bucket.Charge(900, 0)
+
+	clock.Advance(72 * time.Hour)
+	if usage := bucket.Usage(); usage.Tokens != 900 {
+		t.Errorf("Usage().Tokens = %d after three days, want the charged 900 kept", usage.Tokens)
+	}
+	bucket.Charge(200, 0)
+	if _, dimension, over := bucket.Observe(QuotaUsage{}); !over || dimension != QuotaDimensionTokens {
+		t.Errorf("Observe() = %q/%v, want a bucket without a period to trip on its accumulated tokens", dimension, over)
+	}
+}
+
+// TestQuotaBucketWindowClampsInFlightDuration pins that the elapsed time of a run
+// that spans a window boundary is charged to the window it falls in, so the
+// duration of a previous day is never counted twice.
+func TestQuotaBucketWindowClampsInFlightDuration(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewPeriodicQuotaBucket("workspace", QuotaScopeWorkspace, QuotaLimits{MaxDuration: 12 * time.Hour}, 24*time.Hour, clock.Now)
+
+	bucket.Begin("run-1")
+	clock.Advance(30 * time.Hour)
+
+	if usage := bucket.Usage(); usage.Duration != 6*time.Hour {
+		t.Errorf("Usage().Duration = %s, want the 6h of the run that fall in the new day", usage.Duration)
+	}
+
+	bucket.End("run-1", 30*time.Hour)
+	if usage := bucket.Usage(); usage.Duration != 6*time.Hour {
+		t.Errorf("Usage().Duration = %s after End(), want the 6h of the new day charged once", usage.Duration)
+	}
+	if _, dimension, over := bucket.Observe(QuotaUsage{}); over {
+		t.Errorf("Observe() tripped on %q, want 6h inside the 12h daily budget", dimension)
+	}
+}
+
+// TestPeriodicQuotaBucketIsSafeForConcurrentUse pins that the window roll and the
+// counters stay consistent while several runs charge and measure one bucket at
+// the same time.
+func TestPeriodicQuotaBucketIsSafeForConcurrentUse(t *testing.T) {
+	clock := newTestClock()
+	bucket := NewPeriodicQuotaBucket("workspace", QuotaScopeWorkspace, QuotaLimits{MaxTokens: 1_000_000}, time.Hour, clock.Now)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			id := fmt.Sprintf("run-%d", i)
+			bucket.Begin(id)
+			for j := 0; j < 20; j++ {
+				clock.Advance(time.Minute)
+				bucket.Charge(10, 0.01)
+				bucket.Observe(QuotaUsage{Tokens: 5})
+				bucket.Usage()
+				bucket.Exceeded()
+			}
+			bucket.End(id, 5*time.Minute)
+		}(i)
+	}
+	wg.Wait()
+
+	if _, dimension, over := bucket.Observe(QuotaUsage{}); over {
+		t.Errorf("Observe() tripped on %q, want the charged usage inside the limit", dimension)
+	}
+}
+
+// TestDefaultQuotaPollIntervalIsCoarse pins that the default poll interval stays
+// coarse enough for many parallel runs to share the broker: every measurement of
+// an in-flight run is a broker round trip, so a tight default starves the other
+// callers of the broker lock, while a default of more than a second would leave
+// a run that passed its budget running too long.
+func TestDefaultQuotaPollIntervalIsCoarse(t *testing.T) {
+	if DefaultQuotaPollInterval < 100*time.Millisecond {
+		t.Errorf("DefaultQuotaPollInterval = %s, want a coarse default of at least 100ms", DefaultQuotaPollInterval)
+	}
+	if DefaultQuotaPollInterval > time.Second {
+		t.Errorf("DefaultQuotaPollInterval = %s, want a tripped run stopped within a second", DefaultQuotaPollInterval)
 	}
 }
