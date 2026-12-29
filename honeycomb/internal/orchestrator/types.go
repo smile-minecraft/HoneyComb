@@ -58,8 +58,14 @@ const (
 	// DefaultMaxParallelRuns bounds how many L3 runs one lead dispatches at once.
 	DefaultMaxParallelRuns = 4
 	// DefaultQuotaPollInterval is how often a running L3 run is re-measured
-	// against its quota buckets.
-	DefaultQuotaPollInterval = 20 * time.Millisecond
+	// against its quota buckets. Every measurement reads the in-flight counters
+	// of the run through the broker, so the interval is coarse on purpose: with
+	// DefaultMaxParallelRuns runs in flight per lead, a 20ms poll spent fifty
+	// broker round trips a second per run on the shared broker lock and starved
+	// the other callers. 250ms keeps a run that passes its budget canceled
+	// promptly while cutting that traffic by an order of magnitude, and a caller
+	// that needs a tighter reaction still overrides QuotaPollInterval.
+	DefaultQuotaPollInterval = 250 * time.Millisecond
 	// DefaultMailboxCapacity is the number of pending actor messages a mailbox
 	// buffers before a sender starts waiting.
 	DefaultMailboxCapacity = 32

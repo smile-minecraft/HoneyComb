@@ -12,6 +12,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/secretstore"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Files honeycombd keeps inside its data directory.
@@ -109,6 +110,15 @@ type settingsState struct {
 	// while the encrypted store could not be written. It still holds them, and
 	// they must not come back once it can be read.
 	RemovedCredentials []string `json:"removedCredentials,omitempty"`
+	// PromptInjection is the policy honeycombd injects into an agent session:
+	// whether it injects at all, the language the agent answers in and the
+	// custom instructions that ride along. A settings.json of an earlier
+	// version has no such field, which reads as the default policy.
+	PromptInjection *protocol.PromptInjectionPolicy `json:"promptInjection,omitempty"`
+	// SwarmQuota is the two-pool concurrency quota of a swarm run: WorkBee
+	// workers and peer agents, each per session and overall. A settings.json of
+	// an earlier version has none, which reads as the default quota.
+	SwarmQuota *protocol.SwarmConcurrencyPolicy `json:"swarmQuota,omitempty"`
 }
 
 // settingsStore owns settings.json. Every write goes through a temporary file
@@ -627,6 +637,71 @@ func (s *settingsStore) SetAgentDispatch(enabled bool) error {
 	})
 }
 
+// promptInjection reports the prompt injection policy of the data directory in
+// its normalized form. A data directory nobody configured, and a settings.json
+// of an earlier version that has no such field, read as the default policy.
+func (s *settingsStore) promptInjection() protocol.PromptInjectionPolicy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return resolvePromptInjection(s.state.PromptInjection)
+}
+
+// setPromptInjection validates policy and persists it in one atomic write. A
+// policy the protocol refuses is refused here too, so settings.json never holds
+// one this daemon would not apply.
+func (s *settingsStore) setPromptInjection(policy protocol.PromptInjectionPolicy) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	normalized := policy.Normalize()
+	return s.applySettings(func(state *settingsState) {
+		state.PromptInjection = clonePromptInjection(&normalized)
+	})
+}
+
+// swarmQuota reports the two-pool concurrency quota of the data directory in
+// its normalized form, so a zero quota already carries the default the daemon
+// applies. A settings.json of an earlier version that has none reads as the
+// default quota of both pools.
+func (s *settingsStore) swarmQuota() protocol.SwarmConcurrencyPolicy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return resolveSwarmQuota(s.state.SwarmQuota)
+}
+
+// setSwarmQuota validates quota and persists it in one atomic write. A quota
+// outside the hard ceilings of either pool is refused before the file is
+// written.
+func (s *settingsStore) setSwarmQuota(quota protocol.SwarmConcurrencyPolicy) error {
+	if err := quota.Validate(); err != nil {
+		return err
+	}
+	normalized := quota.Normalize()
+	return s.applySettings(func(state *settingsState) {
+		state.SwarmQuota = cloneSwarmQuota(&normalized)
+	})
+}
+
+// resolvePromptInjection fills the defaults of a stored policy: an absent one
+// reads as the default policy, and a present one is normalized so an unset flag
+// or an empty language already carries its default.
+func resolvePromptInjection(stored *protocol.PromptInjectionPolicy) protocol.PromptInjectionPolicy {
+	if stored == nil {
+		return protocol.DefaultPromptInjectionPolicy()
+	}
+	return stored.Normalize()
+}
+
+// resolveSwarmQuota fills the defaults of a stored quota: an absent one reads
+// as the default quota, and a zero field of a present one resolves to its
+// default.
+func resolveSwarmQuota(stored *protocol.SwarmConcurrencyPolicy) protocol.SwarmConcurrencyPolicy {
+	if stored == nil {
+		return protocol.DefaultSwarmConcurrencyPolicy()
+	}
+	return stored.Normalize()
+}
+
 // applySettings mutates the state under the lock and persists it atomically. A
 // failed write restores the previous state, so a caller never observes a change
 // the file does not hold.
@@ -814,7 +889,28 @@ func cloneSettingsState(in settingsState) settingsState {
 	out.CustomAgents = cloneCustomAgents(in.CustomAgents)
 	out.Subscriptions = cloneStoredPlans(in.Subscriptions)
 	out.RemovedCredentials = append([]string(nil), in.RemovedCredentials...)
+	out.PromptInjection = clonePromptInjection(in.PromptInjection)
+	out.SwarmQuota = cloneSwarmQuota(in.SwarmQuota)
 	return out
+}
+
+// clonePromptInjection copies a stored prompt injection policy. Normalize
+// returns a copy that holds flags of its own, so two clones never share one.
+func clonePromptInjection(in *protocol.PromptInjectionPolicy) *protocol.PromptInjectionPolicy {
+	if in == nil {
+		return nil
+	}
+	out := in.Normalize()
+	return &out
+}
+
+// cloneSwarmQuota copies a stored swarm concurrency quota.
+func cloneSwarmQuota(in *protocol.SwarmConcurrencyPolicy) *protocol.SwarmConcurrencyPolicy {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	return &out
 }
 
 // cloneDiscordSettings copies the Discord settings, including their maps.

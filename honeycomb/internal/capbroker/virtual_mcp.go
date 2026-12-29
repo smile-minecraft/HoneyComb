@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/hivework/pkg/engine"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/genui"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -58,6 +59,7 @@ type VirtualMCP struct {
 	fw       *Firewall
 	compiler *SkillCompiler
 	genui    *genui.Runtime
+	hiveWork *HiveWorkAdapter
 	maxBody  int64
 }
 
@@ -72,6 +74,18 @@ func WithVirtualMCPGenUI(rt *genui.Runtime) VirtualMCPOption {
 		if rt != nil {
 			v.genui = rt
 		}
+	}
+}
+
+// WithVirtualMCPHiveWork attaches the HiveWork engine that backs the
+// broker-owned hivework_* tools. The endpoint registers the whole adapter
+// surface on its firewall, including the two Lead planning tools
+// hivework_work_create and hivework_work_ready, so a session reaches real work
+// items instead of the broker's stub descriptions. A nil engine is accepted:
+// every hivework_* call then fails closed with ErrHiveWorkEngineMissing.
+func WithVirtualMCPHiveWork(eng engine.Engine) VirtualMCPOption {
+	return func(v *VirtualMCP) {
+		v.hiveWork = NewHiveWorkHandlers(eng)
 	}
 }
 
@@ -93,6 +107,14 @@ func NewVirtualMCP(fw *Firewall, compiler *SkillCompiler, opts ...VirtualMCPOpti
 	uiTools := &uiToolset{fw: fw, rt: v.genui}
 	for _, tool := range uiToolSpecs() {
 		if err := fw.RegisterBuiltin(tool, uiTools.handler(tool.Name)); err != nil {
+			return nil, err
+		}
+	}
+	// The HiveWork adapter is only installed when a host hands the endpoint an
+	// engine, so an endpoint without one keeps the broker's stub hivework_*
+	// descriptions and answers every one of them with ErrUnknownTool.
+	if v.hiveWork != nil {
+		if err := fw.RegisterHiveWorkAdapter(v.hiveWork); err != nil {
 			return nil, err
 		}
 	}

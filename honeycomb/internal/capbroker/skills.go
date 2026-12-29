@@ -919,12 +919,21 @@ func GenUIAuthoringSkill() BuiltinSkill {
 	}
 }
 
-// DefaultBuiltinSkills returns the builtin skills a broker indexes by default.
+// DefaultBuiltinSkills returns the builtin skills a broker indexes by default:
+// the GenUI authoring guide every role sees, the Lead protocol and the swarm
+// decomposition guide for planning a high fan-out wave, the wave merge review
+// guide for landing it, and the repro-first bugfix guide.
 //
-// The daemon wiring (cmd/honeycombd) is the next task: it passes these to
-// WithBuiltinSkills when it builds the SkillCompiler for the run roles. A skill
-// of the same name on disk still wins, and the compiled index stays inside
-// IndexTokenBudget (499 tokens).
+// A host passes these to WithBuiltinSkills when it builds the SkillCompiler for
+// the run roles. A skill of the same name on disk still wins, and the compiled
+// index of every role stays inside IndexTokenBudget (499 tokens) even when the
+// Lead index carries all five entries.
 func DefaultBuiltinSkills() []BuiltinSkill {
-	return []BuiltinSkill{GenUIAuthoringSkill()}
+	return []BuiltinSkill{
+		GenUIAuthoringSkill(),
+		LeadProtocolSkill(),
+		SwarmDecomposeSkill(),
+		WaveMergeReviewSkill(),
+		BugfixReproSkill(),
+	}
 }

@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -742,5 +743,143 @@ func TestLeadRealEngineReopensOnRejectAndFailure(t *testing.T) {
 	})
 	if final.Rejected != 3 || final.Escalated != 1 {
 		t.Fatalf("final status = %+v, want Rejected=3 Escalated=1", final)
+	}
+}
+
+// TestMessageLogRollsOverAtCapacity pins the rolling buffer of the lead message
+// log: past its capacity the oldest messages leave and the newest stay in
+// arrival order, so the log cannot grow with the age of the project.
+func TestMessageLogRollsOverAtCapacity(t *testing.T) {
+	log := newMessageLog(DefaultLeadMessageCap)
+	overflow := 25
+	for i := 0; i < DefaultLeadMessageCap+overflow; i++ {
+		log.push(BotMessage{Text: fmt.Sprintf("message %d", i)})
+	}
+
+	got := log.snapshot()
+	if len(got) != DefaultLeadMessageCap {
+		t.Fatalf("retained messages = %d, want the cap %d", len(got), DefaultLeadMessageCap)
+	}
+	for i, msg := range got {
+		want := fmt.Sprintf("message %d", overflow+i)
+		if msg.Text != want {
+			t.Fatalf("messages[%d] = %q, want %q: the log must drop the oldest entries first", i, msg.Text, want)
+		}
+	}
+}
+
+// TestMessageLogResizeKeepsNewestMessages pins that changing the capacity keeps
+// the newest retained messages in arrival order.
+func TestMessageLogResizeKeepsNewestMessages(t *testing.T) {
+	log := newMessageLog(5)
+	for i := 0; i < 5; i++ {
+		log.push(BotMessage{Text: fmt.Sprintf("message %d", i)})
+	}
+
+	log.resize(3)
+	shrunk := log.snapshot()
+	if len(shrunk) != 3 {
+		t.Fatalf("retained messages = %d, want 3 after the resize", len(shrunk))
+	}
+	for i, want := range []string{"message 2", "message 3", "message 4"} {
+		if shrunk[i].Text != want {
+			t.Errorf("messages[%d] = %q, want %q", i, shrunk[i].Text, want)
+		}
+	}
+
+	log.resize(8)
+	grown := log.snapshot()
+	if len(grown) != 3 {
+		t.Fatalf("retained messages = %d, want the three kept messages", len(grown))
+	}
+	if grown[0].Text != "message 2" || grown[2].Text != "message 4" {
+		t.Errorf("messages = %+v, want the kept messages in arrival order", grown)
+	}
+
+	log.resize(0)
+	if got := len(log.snapshot()); got != 3 {
+		t.Errorf("retained messages = %d, want the three kept messages after restoring the default cap", got)
+	}
+}
+
+// TestLeadCapsChannelMessagesAtTheConfiguredCap pins that the message log a lead
+// reports keeps the newest channel messages once the log passes its cap.
+func TestLeadCapsChannelMessagesAtTheConfiguredCap(t *testing.T) {
+	env := newTestEnv(t, nil)
+	ctx := testContext(t)
+	lead := env.lead()
+
+	configured, err := lead.SetMessageCap(ctx, 2)
+	if err != nil {
+		t.Fatalf("SetMessageCap() = %v", err)
+	}
+	if len(configured.Messages) != 0 {
+		t.Fatalf("Messages = %+v, want an empty log before any message", configured.Messages)
+	}
+
+	for i := 0; i < 4; i++ {
+		if _, err := lead.Wake(ctx, BotMessage{
+			BotName: "Work Bot",
+			Badge:   BadgeBot,
+			Text:    fmt.Sprintf("message %d", i),
+		}); err != nil {
+			t.Fatalf("Wake(%d) = %v", i, err)
+		}
+	}
+
+	status, err := lead.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status() = %v", err)
+	}
+	if len(status.Messages) != 2 {
+		t.Fatalf("Messages = %d, want the configured cap 2", len(status.Messages))
+	}
+	if status.Messages[0].Text != "message 2" || status.Messages[1].Text != "message 3" {
+		t.Errorf("Messages = %+v, want the two newest messages in arrival order", status.Messages)
+	}
+}
+
+// TestLeadApproveDropsTheStreakOfTheSettledWorkItem pins that an approval removes
+// the streak entry of the settled work item instead of leaving a zero behind in
+// the snapshot the app renders.
+func TestLeadApproveDropsTheStreakOfTheSettledWorkItem(t *testing.T) {
+	env := newTestEnv(t, nil)
+	ctx := testContext(t)
+	env.readyWork("work-1")
+	lead := env.lead()
+
+	// The first review rejects the patch, which puts work-1 in the streak map.
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() = %v", err)
+	}
+	env.launcher.awaitRun(t, 0).complete(SubagentResult{State: RunCompleted, FinalMessage: "patch attempt"})
+	env.launcher.awaitRun(t, 1).complete(SubagentResult{
+		State:        RunCompleted,
+		Verdict:      VerdictReject,
+		FinalMessage: "the patch still fails its test",
+	})
+	rejected := env.awaitLead(ctx, lead, func(s LeadStatus) bool { return s.RejectStreaks["work-1"] == 1 })
+	if rejected.RejectStreaks["work-1"] != 1 {
+		t.Fatalf("RejectStreaks = %v, want the first rejection of work-1", rejected.RejectStreaks)
+	}
+
+	// The reworked patch is approved, which settles work-1.
+	if _, err := lead.Dispatch(ctx); err != nil {
+		t.Fatalf("Dispatch() after the reject = %v", err)
+	}
+	env.launcher.awaitRun(t, 2).complete(SubagentResult{State: RunCompleted, FinalMessage: "patch attempt 2"})
+	env.launcher.awaitRun(t, 3).complete(SubagentResult{
+		State:        RunCompleted,
+		Verdict:      VerdictApprove,
+		FinalMessage: "looks correct now",
+	})
+	approved := env.awaitLead(ctx, lead, func(s LeadStatus) bool {
+		return s.Completed == 1 && len(s.Tasks) == 0
+	})
+	if streak, ok := approved.RejectStreaks["work-1"]; ok {
+		t.Errorf("RejectStreaks[work-1] = %d, want the entry of the settled work item to be removed", streak)
+	}
+	if len(approved.RejectStreaks) != 0 {
+		t.Errorf("RejectStreaks = %v, want an empty streak map once every work item settled", approved.RejectStreaks)
 	}
 }
