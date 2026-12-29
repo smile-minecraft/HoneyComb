@@ -435,7 +435,7 @@ func (m *Model) hasUrgentRooms(pal *Palette, controller *stage.Controller) bool 
 // paintCommand paints one declarative stage command offset by dx, dy.
 func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy float32) {
 	switch cmd.Tag {
-	case "kanban.card.avatar", "kanban.card.risk", "kanban.card.priority":
+	case "kanban.card.avatar":
 		return
 	case "kanban.card.avatar.label", "kanban.card.owner":
 		if card, ok := m.shell.Stage().Kanban().Card(cmd.WorkID); ok {
@@ -449,9 +449,6 @@ func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand,
 				cmd.Text = name
 			}
 		}
-	case "kanban.card.risk.label", "kanban.card.priority.label":
-		paintTaskRating(p, pal, offsetRect(cmd.Rect, dx, dy), cmd.Text, cmd.Tag == "kanban.card.risk.label")
-		return
 	case "kanban.card.progress.icon":
 		paintAcceptanceCheckIcon(p, pal, offsetRect(cmd.Rect, dx, dy), cmd.Stroke)
 		return
@@ -640,51 +637,6 @@ func (m *Model) taskAgent(id, owner, sessionID string) (string, assets.MascotKin
 		}
 	}
 	return owner, assets.DetectMascot(owner)
-}
-
-func paintTaskRating(p *ui.Painter, pal *Palette, r ui.Rect, label string, risk bool) {
-	count := 2
-	level, _, _ := strings.Cut(label, " ")
-	switch level {
-	case "Low":
-		count = 1
-	case "High":
-		count = 3
-	case "Urgent":
-		count = 4
-	}
-	for i := 0; i < max(3, count); i++ {
-		color := pal.Honey
-		if risk {
-			color = pal.Danger
-		}
-		if i >= count {
-			color = pal.TextSecondary.Alpha(.35)
-		}
-		x, y := r.X+8+float32(i)*16, r.Y+r.H/2
-		if risk {
-			p.Fill(ui.Rect{X: x - 5, Y: y - 5, W: 10, H: 10}, color, 4)
-			p.Fill(ui.Rect{X: x - 7, Y: y + 4, W: 14, H: 2}, color, 1)
-			p.Fill(ui.Rect{X: x - 3, Y: y - 3, W: 2, H: 4}, pal.Surface, 1)
-		} else {
-			var star ui.Path
-			for n := 0; n < 10; n++ {
-				a := math.Pi*float64(n)/5 - math.Pi/2
-				d := float32(7)
-				if n%2 == 1 {
-					d = 3.4
-				}
-				xx, yy := x+d*float32(math.Cos(a)), y+d*float32(math.Sin(a))
-				if n == 0 {
-					star.MoveTo(xx, yy)
-				} else {
-					star.LineTo(xx, yy)
-				}
-			}
-			star.Close()
-			p.FillPath(&star, color)
-		}
-	}
 }
 
 // paintAcceptanceCheckIcon paints a crisp mini rounded checklist badge beside

@@ -213,95 +213,10 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 		if decor.hasGauge {
 			paintRoomGauge(p, pal, cx, cy, r, decor.gauge, decor.shell, decor.signal)
 		}
-		if bee.IsLead || strings.EqualFold(bee.Role, protocol.RunRoleLead) {
-			mirrored := kind == assets.MascotOpenAI || kind == assets.MascotDeepSeek
-			paintLeadCrown(p, pal, cx, cy, r, mirrored)
-		}
 		m.bevelLabel(p, pal, decor.left, cx, cy, r, -1, false)
 		m.bevelLabel(p, pal, decor.right, cx, cy, r, 1, decor.tabular)
 	}
 	return flights.paint(p, timeMs, float32(hm.Layout().Radius), pal.Honey, pal.Review, pal.Text, pal.Canvas)
-}
-
-// paintLeadCrown draws a plump, rounded Jelly crown sitting directly atop the
-// lead character's head and matching her gentle head tilt. It stays static and
-// legible even when reduced motion is enabled.
-func paintLeadCrown(p *ui.Painter, pal *Palette, cx, cy, r float32, mirrored bool) {
-	dir := float32(1)
-	if mirrored {
-		dir = -1
-	}
-	// Seat the crown directly on the character's head (SVG head origin (79,82),
-	// hair crown at local (0,-48), rotated 10 deg; mirrored for OpenAI/DeepSeek).
-	x := cx - dir*r*0.095
-	y := cy - r*0.50
-	angle := float64(dir) * 10.0 * math.Pi / 180.0
-	cosA, sinA := float32(math.Cos(angle)), float32(math.Sin(angle))
-	w := r * 0.25
-	h := r * 0.165
-
-	p.Transform(ui.Matrix{A: cosA, B: sinA, C: -sinA, D: cosA, X: x, Y: y}, func() {
-		// Soft cushion body built from rounded curves so every peak and valley
-		// reads plump and smooth rather than spiky.
-		body := func(ox, oy, scale float32) ui.Path {
-			sw, sh := w*scale, h*scale
-			var path ui.Path
-			path.MoveTo(ox-sw*0.76, oy+sh*0.42)
-			// Left outer lobe curving up to the left tip.
-			path.QuadTo(ox-sw*0.96, oy-sh*0.18, ox-sw*0.66, oy-sh*0.42)
-			path.QuadTo(ox-sw*0.46, oy-sh*0.52, ox-sw*0.34, oy-sh*0.14)
-			// Soft valley rising into the tall rounded center dome.
-			path.QuadTo(ox-sw*0.24, oy+sh*0.04, ox-sw*0.14, oy-sh*0.42)
-			path.QuadTo(ox, oy-sh*0.92, ox+sw*0.14, oy-sh*0.42)
-			// Right valley rising into the right outer lobe.
-			path.QuadTo(ox+sw*0.24, oy+sh*0.04, ox+sw*0.34, oy-sh*0.14)
-			path.QuadTo(ox+sw*0.46, oy-sh*0.52, ox+sw*0.66, oy-sh*0.42)
-			path.QuadTo(ox+sw*0.96, oy-sh*0.18, ox+sw*0.76, oy+sh*0.42)
-			// Gently arched base band hugging the curve of the head.
-			path.QuadTo(ox, oy+sh*0.64, ox-sw*0.76, oy+sh*0.42)
-			path.Close()
-			return path
-		}
-
-		// Warm outline shadow so the golden crown stays crisp on bright hair.
-		shadowColor := pal.Honey.Mix(pal.Rail, 0.42)
-		shadowPath := body(0, h*0.10, 1.07)
-		p.FillPath(&shadowPath, shadowColor)
-
-		// Main golden Jelly crown fill.
-		crownPath := body(0, 0, 1.0)
-		p.FillPath(&crownPath, pal.Honey)
-
-		// Soft specular puff near the center dome for tactile Jelly depth.
-		highlight := pal.Honey.Mix(pal.Text, 0.35)
-		if !pal.Dark {
-			highlight = pal.Honey.Mix(pal.Canvas, 0.42)
-		}
-		var sheen ui.Path
-		sheen.Circle(-w*0.06, -h*0.34, h*0.14)
-		p.FillPath(&sheen, highlight.Alpha(0.70))
-
-		// Plump golden pearls resting smoothly on the three crown peaks.
-		for _, pearl := range [][3]float32{
-			{-0.64, -0.48, 0.16},
-			{0, -0.78, 0.20},
-			{0.64, -0.48, 0.16},
-		} {
-			var ring, dot ui.Path
-			ring.Circle(w*pearl[0], h*pearl[1], h*pearl[2]*1.25)
-			p.FillPath(&ring, shadowColor.Alpha(0.55))
-			dot.Circle(w*pearl[0], h*pearl[1], h*pearl[2])
-			p.FillPath(&dot, pal.Honey.Mix(highlight, 0.25))
-		}
-
-		// Rounded cushion band across the base with a tiny center gem.
-		bandRect := ui.Rect{X: -w * 0.78, Y: h * 0.24, W: w * 1.56, H: h * 0.34}
-		p.Fill(bandRect, shadowColor.Alpha(0.32), h*0.17)
-		p.Fill(ui.Rect{X: -w * 0.76, Y: h * 0.20, W: w * 1.52, H: h * 0.30}, pal.Honey, h*0.15)
-		var gem ui.Path
-		gem.Circle(0, h*0.35, h*0.10)
-		p.FillPath(&gem, highlight)
-	})
 }
 
 // roomDecorFor resolves the finish of one room: the calm standby room for a

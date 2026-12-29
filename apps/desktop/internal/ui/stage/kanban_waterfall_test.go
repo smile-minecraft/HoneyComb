@@ -65,20 +65,30 @@ func TestKanbanUnassignedCardsCollapseInWaterfall(t *testing.T) {
 	}
 
 	cmds := board.Render(0)
-	var sawTypeChip, sawProgressIcon bool
+	var sawRiskChip, sawPriorityChip, sawTypeChip, sawProgressIcon bool
 	for _, cmd := range cmds {
-		if cmd.Tag == "kanban.card.type" {
-			sawTypeChip = true
-			if cmd.CornerRadius != kanbanTypeChipCorner {
-				t.Fatalf("kanban.card.type corner radius = %.1f, want %.1f", cmd.CornerRadius, kanbanTypeChipCorner)
+		switch cmd.Tag {
+		case "kanban.card.risk":
+			sawRiskChip = true
+			if cmd.CornerRadius != kanbanChipCorner {
+				t.Fatalf("kanban.card.risk corner radius = %.1f, want %.1f", cmd.CornerRadius, kanbanChipCorner)
 			}
-		}
-		if cmd.Tag == "kanban.card.progress.icon" {
+		case "kanban.card.priority":
+			sawPriorityChip = true
+			if cmd.CornerRadius != kanbanChipCorner {
+				t.Fatalf("kanban.card.priority corner radius = %.1f, want %.1f", cmd.CornerRadius, kanbanChipCorner)
+			}
+		case "kanban.card.type":
+			sawTypeChip = true
+			if cmd.CornerRadius != kanbanChipCorner {
+				t.Fatalf("kanban.card.type corner radius = %.1f, want %.1f", cmd.CornerRadius, kanbanChipCorner)
+			}
+		case "kanban.card.progress.icon":
 			sawProgressIcon = true
 		}
 	}
-	if !sawTypeChip {
-		t.Fatal("missing kanban.card.type command")
+	if !sawRiskChip || !sawPriorityChip || !sawTypeChip {
+		t.Fatalf("missing chip commands: risk=%v priority=%v type=%v", sawRiskChip, sawPriorityChip, sawTypeChip)
 	}
 	if !sawProgressIcon {
 		t.Fatal("missing kanban.card.progress.icon command for acceptance counter")

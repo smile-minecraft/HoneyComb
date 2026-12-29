@@ -34,7 +34,9 @@ const (
 	kanbanCardTitleLines     = 2
 	kanbanCardTitleHeight    = 20.0
 	kanbanCardChipHeight     = 20.0
-	kanbanCardChipPadding    = 6.0
+	kanbanCardChipPadding    = 4.0
+	kanbanChipRowGap         = 4.0
+	kanbanChipGap            = 4.0
 	kanbanCardAvatar         = 20.0
 	kanbanCardRowGap         = 8.0
 	kanbanCardTrackWidth     = 32.0
@@ -43,8 +45,7 @@ const (
 	kanbanReviewLines        = 2
 	kanbanAcceptanceMaxLines = 3
 	kanbanAcceptanceIndent   = 10.0
-	kanbanChipCorner         = 10.0
-	kanbanTypeChipCorner     = 5.0
+	kanbanChipCorner         = 5.0
 	kanbanScrollbarThickness = 6.0
 	kanbanScrollbarMinThumb  = 24.0
 	kanbanScrollStep         = 96.0
@@ -697,7 +698,7 @@ func kanbanHasFooter(card KanbanCard) bool {
 // owner/progress footer row.
 func kanbanCardDetailTop(card KanbanCard) float64 {
 	top := kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
-		kanbanCardRowGap + kanbanCardChipHeight*2
+		kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanChipRowGap
 	if kanbanHasFooter(card) {
 		top += kanbanCardRowGap + kanbanCardAvatar
 	}
@@ -1262,14 +1263,14 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	} {
 		if chip.tag == "kanban.card.type" {
 			chips.X = contentX
-			chips.Y += kanbanCardChipHeight
+			chips.Y += kanbanCardChipHeight + kanbanChipRowGap
 			chips.Width = contentWidth
 		}
 		placed := kanbanChip(chip.tag, chip.label, chips, chip.tint, chip.ink)
 		if len(placed) == 0 {
 			continue
 		}
-		taken := placed[0].Rect.Width + kanbanLabelGap
+		taken := placed[0].Rect.Width + kanbanChipGap
 		chips.X += taken
 		chips.Width -= taken
 		commands = append(commands, placed...)
@@ -1290,25 +1291,29 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	return append(commands, kanbanCardActionCommands(card)...)
 }
 
-// kanbanChip builds one short label at the left edge of slot, as wide as its
-// text, or nothing when the slot has no room for it. The colour is in the tint
-// alone: a tinted word on its own tint does not read on a light theme.
+// kanbanChip builds one short rounded-rectangle tag at the left edge of slot,
+// as wide as its text, or nothing when the slot has no room for it. The colour
+// is in the tint alone: a tinted word on its own tint does not read on a light theme.
 func kanbanChip(tag, label string, slot Rect, tint, ink Token) []DrawCommand {
-	if label != "" && (tag == "kanban.card.risk" || tag == "kanban.card.priority") {
-		slot.Width = 64
-		return []DrawCommand{roundRectCmd(tag, slot, kanbanChipCorner, tint, .16, TokenNone, 0, LayerContent), textCmd(tag+".label", label, slot, ink, FontSizeMeta, AlignCenter, LayerContent)}
+	// Proportional UI text is narrower than the monospace estimate in textWidth;
+	// scale by 0.90 so pairs like "Medium risk" + "Normal priority" fit cleanly.
+	chipTextW := func(s string) float64 { return textWidth(s, FontSizeMeta) * 0.90 }
+	avail := slot.Width - 2*kanbanCardChipPadding
+	text := label
+	if chipTextW(text) > avail {
+		text = truncateTextWidth(label, avail/0.90, FontSizeMeta)
 	}
-	text := truncateTextWidth(label, slot.Width-2*kanbanCardChipPadding, FontSizeMeta)
 	if text == "" {
 		return nil
 	}
-	corner := kanbanChipCorner
+	extra := 4.0
 	if tag == "kanban.card.type" {
-		corner = kanbanTypeChipCorner
+		// Reserve room for the leading "#" rendered in the studio painter.
+		extra = 10.0
 	}
-	slot.Width = min(slot.Width, textWidth(text, FontSizeMeta)+2*kanbanCardChipPadding+8)
+	slot.Width = min(slot.Width, chipTextW(text)+2*kanbanCardChipPadding+extra)
 	return []DrawCommand{
-		roundRectCmd(tag, slot, corner, tint, 0.16, TokenNone, 0, LayerContent),
+		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.16, TokenNone, 0, LayerContent),
 		textCmd(tag+".label", text, slot, ink, FontSizeMeta, AlignCenter, LayerContent),
 	}
 }
