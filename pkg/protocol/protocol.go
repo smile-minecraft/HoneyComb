@@ -12,12 +12,123 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // Version identifies the shared HoneyComb workspace wire/domain protocol version.
 const Version = "0.1.0"
+
+// SemanticVersion is a parsed major.minor.patch protocol version. The wire
+// protocol negotiates compatibility from these three numbers, so a mobile
+// client and a daemon agree on what they may exchange before any traffic flows.
+type SemanticVersion struct {
+	Major int
+	Minor int
+	Patch int
+}
+
+// String renders the version as "major.minor.patch".
+func (v SemanticVersion) String() string {
+	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
+}
+
+// Compare returns -1, 0, or 1 as v sorts before, equal to, or after other.
+func (v SemanticVersion) Compare(other SemanticVersion) int {
+	for _, pair := range [...][2]int{
+		{v.Major, other.Major},
+		{v.Minor, other.Minor},
+		{v.Patch, other.Patch},
+	} {
+		switch {
+		case pair[0] < pair[1]:
+			return -1
+		case pair[0] > pair[1]:
+			return 1
+		}
+	}
+	return 0
+}
+
+// ParseSemanticVersion parses a "major.minor.patch" version. A leading "v" and a
+// trailing "-prerelease" or "+build" suffix are tolerated and ignored, while a
+// missing number, a non-numeric number, or a leading zero is rejected so a
+// malformed handshake fails instead of guessing.
+func ParseSemanticVersion(value string) (SemanticVersion, error) {
+	trimmed := strings.TrimSpace(value)
+	trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "v"), "V")
+	if idx := strings.IndexAny(trimmed, "-+"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	parts := strings.Split(trimmed, ".")
+	if len(parts) != 3 {
+		return SemanticVersion{}, fmt.Errorf("protocol: version %q is not major.minor.patch", value)
+	}
+	numbers := make([]int, len(parts))
+	for i, part := range parts {
+		number, err := parseVersionNumber(part)
+		if err != nil {
+			return SemanticVersion{}, fmt.Errorf("protocol: version %q: %w", value, err)
+		}
+		numbers[i] = number
+	}
+	return SemanticVersion{Major: numbers[0], Minor: numbers[1], Patch: numbers[2]}, nil
+}
+
+// parseVersionNumber converts one dotted version component to an integer.
+func parseVersionNumber(part string) (int, error) {
+	if part == "" {
+		return 0, errors.New("version component is empty")
+	}
+	if len(part) > 1 && part[0] == '0' {
+		return 0, fmt.Errorf("version component %q has a leading zero", part)
+	}
+	for _, r := range part {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("version component %q is not numeric", part)
+		}
+	}
+	number, err := strconv.Atoi(part)
+	if err != nil {
+		return 0, fmt.Errorf("version component %q is out of range", part)
+	}
+	return number, nil
+}
+
+// CompatibleProtocolVersion reports whether a client speaking clientVersion may
+// talk to a server speaking serverVersion. A version that does not parse is
+// incompatible, so an unreadable handshake fails closed.
+//
+// Compatibility follows the wire protocol's semantic versioning contract:
+//   - the major versions must match; a different major is a breaking change;
+//   - the client minor must not exceed the server minor, so a server keeps
+//     serving earlier minors within its major while a client newer than its
+//     server is refused rather than reading fields the server never sends;
+//   - the patch version carries fixes only and never affects compatibility.
+func CompatibleProtocolVersion(clientVersion, serverVersion string) bool {
+	return CheckProtocolCompatibility(clientVersion, serverVersion) == nil
+}
+
+// CheckProtocolCompatibility returns nil when the client and server protocol
+// versions are compatible, and otherwise an error naming the mismatch.
+func CheckProtocolCompatibility(clientVersion, serverVersion string) error {
+	client, err := ParseSemanticVersion(clientVersion)
+	if err != nil {
+		return fmt.Errorf("protocol: client version is invalid: %w", err)
+	}
+	server, err := ParseSemanticVersion(serverVersion)
+	if err != nil {
+		return fmt.Errorf("protocol: server version is invalid: %w", err)
+	}
+	if client.Major != server.Major {
+		return fmt.Errorf("protocol: incompatible major versions: client %s, server %s", client, server)
+	}
+	if client.Minor > server.Minor {
+		return fmt.Errorf("protocol: client %s is newer than server %s", client, server)
+	}
+	return nil
+}
 
 // FieldError describes a single missing or invalid field on a contract value.
 type FieldError struct {

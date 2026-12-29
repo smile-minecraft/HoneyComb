@@ -125,6 +125,11 @@ type Model struct {
 	capabilities capabilitiesState
 	// dispatch is whether agents may hand work to other agents.
 	dispatch dispatchSwitch
+	// prompt is the agent instructions, the response language and the live
+	// preview of the prompt a session would receive.
+	prompt promptSettingsState
+	// swarm is the two-pool swarm concurrency quota of dispatched tasks.
+	swarm swarmQuotaState
 	// signIn is the sign-in terminal of one added account while the deck's
 	// terminal panel shows it. The terminal the person uses stays as it is.
 	signIn *signInSession
@@ -320,6 +325,8 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 		pluginSurfaces: map[string]*pluginSurface{},
 		planDispatch:   newPlanDispatchState(),
 		usagePageOpen:  ui.NewSignal(false),
+		prompt:         newPromptSettingsState(),
+		swarm:          newSwarmQuotaState(),
 	}
 	pal, err := m.resolvePalette()
 	if err != nil {
@@ -437,7 +444,21 @@ func (m *Model) refresh() {
 	// the switch is on, and a request that already waits when it is turned on,
 	// are answered without waiting for another reason to update.
 	m.syncAutoApprove()
+	m.followPromptEvents()
 	m.rev.Set(m.rev.Peek() + 1)
+}
+
+// followPromptEvents reads the prompt settings and the swarm concurrency quota
+// again after daemon events landed, while the settings window shows the Agents
+// page. honeycombd publishes a change to either, and a window that missed it
+// would show the policy it read first; a page that is away reads when it comes
+// back.
+func (m *Model) followPromptEvents() {
+	if !m.shell.SettingsOpen() || m.settingsTab.Peek() != settingsTabAgents {
+		return
+	}
+	m.showPromptSettings()
+	m.showSwarmQuota()
 }
 
 // read tracks the shell revision and returns the shell, for bindings.

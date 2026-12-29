@@ -146,6 +146,14 @@ func openBrowserPanelWith(t *testing.T, host *fakeBrowserHost) (*Model, *ui.Test
 	return model, tt
 }
 
+// syncBrowserHistory reports a change of the page history the way the panel
+// learns of one: it records what the page can reach, then updates the window so
+// the toolbar offers the new history on the next frame.
+func syncBrowserHistory(model *Model) {
+	model.browserSyncHistory()
+	model.refresh()
+}
+
 // webPagePoint is a point inside the web view the panel shows.
 func webPagePoint(t *testing.T, tt *ui.Tester) ui.Point {
 	t.Helper()
@@ -532,12 +540,62 @@ func TestBrowserPanelGoesBackAndForward(t *testing.T) {
 	host.finish()
 	tt.Frame()
 	view := host.view()
-	view.canBack = true
-	model.browserSyncHistory()
+	view.canBack, view.canForward = true, true
+	syncBrowserHistory(model)
 	tt.Frame()
 	click(t, tt, "Back")
 	if view.backs != 1 {
 		t.Errorf("backs = %d, want 1", view.backs)
+	}
+	click(t, tt, "Forward")
+	if view.forwards != 1 {
+		t.Errorf("forwards = %d, want 1", view.forwards)
+	}
+}
+
+// TestBrowserPanelHistoryButtonsFollowThePageHistory checks the toolbar offers
+// only the history the page can reach: with nothing before or after the page
+// both buttons are disabled and a press does nothing, and each one comes on as
+// the page gains a step in its direction.
+func TestBrowserPanelHistoryButtonsFollowThePageHistory(t *testing.T) {
+	model, tt, host := openBrowserPanel(t)
+	model.browserSubmit("example.com")
+	host.finish()
+	tt.Frame()
+	view := host.view()
+	disabled := func(name string) bool {
+		t.Helper()
+		info, ok := tt.AccessNamed(name)
+		if !ok {
+			t.Fatalf("%s is not on the screen (texts %q)", name, tt.Texts())
+		}
+		return info.Disabled
+	}
+	if !disabled("Back") || !disabled("Forward") {
+		t.Fatal("the history buttons can be pressed on the first page the panel opens")
+	}
+	_ = tt.Click("Back")
+	_ = tt.Click("Forward")
+	tt.Frame()
+	if view.backs != 0 || view.forwards != 0 {
+		t.Fatalf("backs = %d, forwards = %d, want no press to reach a page with no history", view.backs, view.forwards)
+	}
+
+	view.canBack = true
+	syncBrowserHistory(model)
+	tt.Frame()
+	if disabled("Back") {
+		t.Error("Back stays disabled with a page before this one")
+	}
+	if !disabled("Forward") {
+		t.Error("Forward came on with nothing after this page")
+	}
+
+	view.canForward = true
+	syncBrowserHistory(model)
+	tt.Frame()
+	if disabled("Forward") {
+		t.Error("Forward stays disabled with a page after this one")
 	}
 	click(t, tt, "Forward")
 	if view.forwards != 1 {
