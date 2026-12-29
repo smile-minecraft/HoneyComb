@@ -76,13 +76,16 @@ type toolCache struct {
 	closeOnce sync.Once
 }
 
-// toolCacheProjectKey derives the cache directory name of a worktree. The
-// base name is sanitized to ASCII and the hash keeps paths unique even when
-// two checkouts share a name or the data root contains spaces or shell
+// toolCacheProjectKey derives the cache directory name of a worktree. Linked
+// git worktrees are normalized to the repository they belong to, so the main
+// worktree and all of its linked worktrees share one project cache. The base
+// name is sanitized to ASCII and the hash keeps paths unique even when two
+// checkouts share a name or the data root contains spaces or shell
 // metacharacters.
 func toolCacheProjectKey(worktreeRoot string) string {
-	sum := sha256.Sum256([]byte(worktreeRoot))
-	base := filepath.Base(worktreeRoot)
+	identity := toolCacheRepoRoot(worktreeRoot)
+	sum := sha256.Sum256([]byte(identity))
+	base := filepath.Base(identity)
 	var b strings.Builder
 	for i := 0; i < len(base) && b.Len() < 24; i++ {
 		c := base[i]
