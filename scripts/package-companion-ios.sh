@@ -57,15 +57,16 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MYGO_VERSION="v1.0.0-beta.14"
-MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
 MODULE_DIR="$REPO_ROOT/apps/mobile"
 SOURCE_DIR="$MODULE_DIR/cmd/honeycomb-companion"
 BUNDLE_ID="tw.smile-lab.honeycomb.companion"
 APP_NAME="HoneyComb.app"
 
+# usage prints the comment block at the top of this script, up to the first
+# line that is not a comment: the help text has one home and no line numbers
+# that have to be kept in step with it.
 usage() {
-  sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 die() {
@@ -76,6 +77,12 @@ die() {
 note() {
   printf '%s\n' "$1"
 }
+
+# MyGo is the CLI apps/mobile pins in its own go.mod, so the companion is
+# packaged by the same MyGo as every other platform of the app.
+MYGO_VERSION="$(sed -n 's/.*github\.com\/egoist\/mygo \(v[^ ]*\).*/\1/p' "$MODULE_DIR/go.mod" | head -1)"
+[ -n "$MYGO_VERSION" ] || die "apps/mobile/go.mod does not pin github.com/egoist/mygo"
+MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
 
 OUT_DIR="$REPO_ROOT/dist/companion-ios"
 VERSION_ARG=""
