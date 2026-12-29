@@ -609,13 +609,40 @@ func pairedDeviceOf(t *testing.T, h *gatewayHarness) *client.RemoteClient {
 // TestAPairedDeviceNeverSetsTheQuotaOrThePolicy pins the far side of the switch:
 // the gateway of paired devices answers a write with the same method-not-found
 // it answers for a method it never heard of, so a device that arrived over the
-// network never changes how this computer prompts or how wide it fans out.
+// network never changes how this computer prompts or how wide it fans out. The
+// read side of the switch stays open: the same device reads the policy, the
+// preview of the Prelude and the quota.
 func TestAPairedDeviceNeverSetsTheQuotaOrThePolicy(t *testing.T) {
 	h := newGatewayHarness(t, t.TempDir())
 	defer h.close()
 	remote := pairedDeviceOf(t, h)
 	ctx := testContext(t)
 	before := h.daemon.settings.swarmQuota()
+	policy, err := remote.PromptSettings(ctx)
+	if err != nil {
+		t.Fatalf("a paired device reading the prompt settings = %v", err)
+	}
+	want := h.daemon.promptSettingsView().Policy
+	if got := policy.Policy; got.IsEnabled() != want.IsEnabled() ||
+		got.InjectsSubagents() != want.InjectsSubagents() ||
+		got.ResponseLanguage != want.ResponseLanguage ||
+		got.CustomInstructions != want.CustomInstructions {
+		t.Errorf("a paired device read the policy %+v, want %+v", got, want)
+	}
+	preview, err := remote.PreviewPrompt(ctx, client.PromptPreviewRequest{Role: "worker"})
+	if err != nil {
+		t.Fatalf("a paired device previewing the Prelude = %v", err)
+	}
+	if strings.TrimSpace(preview.Rendered) == "" {
+		t.Error("a paired device previewed an empty Prelude")
+	}
+	quota, err := remote.DispatchQuota(ctx)
+	if err != nil {
+		t.Fatalf("a paired device reading the swarm quota = %v", err)
+	}
+	if quota.Policy != before {
+		t.Errorf("a paired device read the quota %+v, want %+v", quota.Policy, before)
+	}
 	for _, call := range []struct {
 		method string
 		params any
