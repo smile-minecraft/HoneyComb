@@ -294,6 +294,11 @@ type Daemon struct {
 	// their working copy is removed.
 	ptyMu       sync.Mutex
 	ptySessions map[string]string
+
+	// remotePTYs is guarded by the same lock and remembers which paired device
+	// started which terminal, so only that device reaches the stream of the
+	// terminal and only it may close it.
+	remotePTYs map[string]string
 }
 
 // New validates cfg, claims its data directory and builds a daemon that is not
@@ -534,11 +539,15 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		// it is the origin a phone opens, so the page, the RPC route and the
 		// event stream share one origin and need no CORS.
 		WebDir: d.cfg.WebDir,
-		// No PTY: a terminal is a shell of the person at the computer, and its
-		// stream takes input, so it stays on the local socket.
+		// The terminals of this listener are the ones a paired device started
+		// itself, in a folder the daemon resolved for it. The terminals of the
+		// person at this computer stay on the local socket and do not exist
+		// here.
+		PTY: remotePTYProvider{d: d},
 		//
 		// A paired device is held to the explicit allow-list of what it may
-		// do: read, answer a question the agent asked, and stop its turn.
+		// do: read, answer a question the agent asked, stop its turn, and drive
+		// a terminal it started itself.
 		AllowedMethods: client.PairedDeviceMethods(),
 		// MaxBodyBytes stays unset: a paired device posts at most the default
 		// megabyte, and sends no images at all.
@@ -549,6 +558,9 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	}
 	d.local = local
 	d.remote = remote
+	// The moment a device is revoked, the terminals it started close with it: a
+	// shell of this computer nobody may reach is worth nothing.
+	d.pairing.AddRevokeListener(d.closeRemoteTerminals)
 	d.intellect = newIntellectBridge(d)
 	if err := d.registerMethods(); err != nil {
 		return nil, err

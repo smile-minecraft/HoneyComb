@@ -47,10 +47,10 @@ const studioDomainSlug = "work"
 const studioActor = "studio"
 
 // registerStudioMethods installs the Studio read models and their few write
-// methods. Reads are served on both listeners, together with the two writes a
-// paired device has - opening a session and posting a plain text message of its
-// own user; every other write, the PTY control and the plugin execution stay on
-// the trusted unix socket.
+// methods. Reads are served on both listeners, together with the writes a
+// paired device has - opening a session, posting a plain text message of its
+// own user, and driving a terminal of a registered project; every other write
+// and the plugin execution stay on the trusted unix socket.
 func (d *Daemon) registerStudioMethods() error {
 	reads := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectList:         d.handleProjectList,
@@ -62,19 +62,27 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodPluginContributions: d.handlePluginContributions,
 		client.MethodSystemCapabilities:  d.handleCapabilities,
 		client.MethodWorkGet:             d.handleWorkGet,
+		// The files of a registered project are a read model too: the daemon
+		// resolves the folder itself and answers only paths below it.
+		client.MethodProjectFiles:    d.handleProjectFiles,
+		client.MethodProjectFileRead: d.handleProjectFileRead,
 	}
 	// localOnly reads name folders of this computer, so a paired device never
 	// sees them.
 	localOnly := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionWorktreeCheck: d.handleSessionWorktreeCheck,
 	}
-	// pairedWrites are the two writes a paired device may make: it opens a
-	// session of a project of this computer and posts a plain text message of
-	// its own user. Both handlers hold a call from the remote gateway to the
-	// narrower rules of remoteSessionCreate and remoteSessionSend.
+	// pairedWrites are the writes a paired device may make: it opens a session
+	// of a project of this computer, posts a plain text message of its own
+	// user, and drives a terminal it opened in such a project itself. Every
+	// handler holds a call from the remote gateway to its own narrower rules:
+	// remoteSessionCreate, remoteSessionSend, remotePTYStart and the close of a
+	// terminal the device owns.
 	pairedWrites := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionCreate: d.handleSessionCreate,
 		client.MethodSessionSend:   d.handleSessionSend,
+		client.MethodPTYStart:      d.handlePTYStart,
+		client.MethodPTYClose:      d.handlePTYClose,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectRegister:  d.handleProjectRegister,
@@ -91,8 +99,6 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodUsageReport:       d.handleUsageReport,
 		client.MethodPluginRender:      d.handlePluginRender,
 		client.MethodPluginCommand:     d.handlePluginCommand,
-		client.MethodPTYStart:          d.handlePTYStart,
-		client.MethodPTYClose:          d.handlePTYClose,
 	}
 	for name, handler := range reads {
 		if err := d.local.RegisterMethod(name, handler); err != nil {
@@ -1087,11 +1093,25 @@ type ptyStartResult struct {
 
 // handlePTYStart answers pty.start: a login shell, or the named command, on a
 // new pseudo-terminal whose bytes stream over the gateway /pty/{id} socket. A
-// terminal of a session opens in the working copy the session owns.
-func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any, error) {
+// terminal of a session opens in the working copy the session owns, a terminal
+// of a project in the folder of that project.
+//
+// A paired device has none of that freedom: remotePTYStart narrows the call to
+// the shell of this computer in the folder of a registered project or of a
+// session of one, and the terminal it opened is remembered as its own.
+func (d *Daemon) handlePTYStart(ctx context.Context, params json.RawMessage) (any, error) {
 	var p client.PTYStart
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
+	}
+	identity, local := localCaller(ctx)
+	pairedOwner := ""
+	if !local {
+		owner, err := d.remotePTYStart(ctx, &p)
+		if err != nil {
+			return nil, err
+		}
+		pairedOwner = owner
 	}
 	unset, endAccountUse, err := d.accountPTYStart(&p)
 	if err != nil {
@@ -1104,6 +1124,19 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	}
 	dir := strings.TrimSpace(p.Dir)
 	owner := strings.TrimSpace(p.SessionID)
+	if project := strings.TrimSpace(p.ProjectID); project != "" {
+		if dir != "" {
+			return nil, invalidParams("projectId and dir cannot both say where the terminal opens")
+		}
+		if owner != "" {
+			return nil, invalidParams("projectId and sessionId cannot both say where the terminal opens")
+		}
+		projectDir, err := d.registeredProjectDir(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		dir = projectDir
+	}
 	if owner != "" {
 		if dir != "" {
 			return nil, invalidParams("sessionId and dir cannot both say where the terminal opens")
@@ -1135,9 +1168,19 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 		return nil, internalError(err)
 	}
 	d.noteAccountTerminal(p.AccountID, session.ID())
+	if !local {
+		// The call of a paired device carries no session of its own: the one the
+		// daemon resolved is what the terminal belongs to.
+		owner = pairedOwner
+	}
 	// A terminal of a session is remembered as its own, so deleting the session
 	// closes it before the working copy it stands in is removed.
 	d.rememberTerminal(session.ID(), owner)
+	if !local {
+		// Only the device that started a terminal reaches its stream and closes
+		// it: remotePTYProvider and handlePTYClose answer for this record alone.
+		d.rememberRemoteTerminal(session.ID(), identity.DeviceID())
+	}
 	cols, rows := p.Cols, p.Rows
 	if cols == 0 {
 		cols = 80
@@ -1148,8 +1191,59 @@ func (d *Daemon) handlePTYStart(_ context.Context, params json.RawMessage) (any,
 	return ptyStartResult{ID: session.ID(), Path: "/pty/" + session.ID(), Cols: cols, Rows: rows}, nil
 }
 
-// handlePTYClose answers pty.close.
-func (d *Daemon) handlePTYClose(_ context.Context, params json.RawMessage) (any, error) {
+// remotePTYStart narrows a terminal a paired device asked for to the one it may
+// have: the shell of this computer, started by this daemon, in the folder of a
+// project registered here or of a session of one. A device names no command, no
+// argument, no environment, no account and no folder of its own. The answer is
+// the session the terminal belongs to, empty for a terminal of a project.
+func (d *Daemon) remotePTYStart(ctx context.Context, p *client.PTYStart) (string, error) {
+	if strings.TrimSpace(p.Dir) != "" {
+		return "", invalidParams("a paired device can not name the folder of a terminal")
+	}
+	if strings.TrimSpace(p.Command) != "" || len(p.Args) > 0 || len(p.Env) > 0 {
+		return "", invalidParams("a paired device can not name the command of a terminal")
+	}
+	if strings.TrimSpace(p.AccountID) != "" {
+		return "", invalidParams("a paired device can not open the terminal of an added account")
+	}
+	projectID := strings.TrimSpace(p.ProjectID)
+	sessionID := strings.TrimSpace(p.SessionID)
+	switch {
+	case projectID == "" && sessionID == "":
+		return "", invalidParams("a paired device names the project or the session of the terminal")
+	case projectID != "" && sessionID != "":
+		return "", invalidParams("projectId and sessionId cannot both say where the terminal opens")
+	}
+	var (
+		dir   string
+		owner string
+		err   error
+	)
+	if projectID != "" {
+		if dir, err = d.registeredProjectDir(ctx, projectID); err != nil {
+			return "", err
+		}
+	} else {
+		if dir, err = d.sessionTerminalDir(sessionID); err != nil {
+			return "", err
+		}
+		owner = sessionID
+	}
+	// The call leaves this function carrying the shell of this computer in the
+	// folder the daemon resolved, and nothing of what the device sent.
+	*p = client.PTYStart{
+		Command: defaultShell(),
+		Dir:     dir,
+		Cols:    p.Cols,
+		Rows:    p.Rows,
+	}
+	return owner, nil
+}
+
+// handlePTYClose answers pty.close. A paired device closes the terminals it
+// started and no others: a terminal of the person at this computer, and the
+// terminal of another paired device, do not exist for it.
+func (d *Daemon) handlePTYClose(ctx context.Context, params json.RawMessage) (any, error) {
 	var p struct {
 		ID string `json:"id"`
 	}
@@ -1159,11 +1253,86 @@ func (d *Daemon) handlePTYClose(_ context.Context, params json.RawMessage) (any,
 	if strings.TrimSpace(p.ID) == "" {
 		return nil, invalidParams("id is required")
 	}
-	if err := d.pty.Close(p.ID); err != nil {
+	_, local := localCaller(ctx)
+	if !local {
+		identity, _ := gateway.IdentityFromContext(ctx)
+		if device := identity.DeviceID(); device == "" || d.remoteTerminalDevice(p.ID) != device {
+			return nil, notFound("terminal %q does not exist", p.ID)
+		}
+	}
+	err := d.pty.Close(p.ID)
+	d.forgetRemoteTerminal(p.ID)
+	d.forgetTerminal(p.ID)
+	if err != nil {
 		return nil, &gateway.RPCError{Code: codeNotFound, Message: err.Error()}
 	}
-	d.forgetTerminal(p.ID)
 	return map[string]any{"ok": true, "id": p.ID}, nil
+}
+
+// rememberRemoteTerminal records which paired device a terminal of pty.start
+// belongs to, so the stream of that terminal and its close stay with the device
+// that started it.
+func (d *Daemon) rememberRemoteTerminal(ptyID, deviceID string) {
+	if ptyID == "" || deviceID == "" {
+		return
+	}
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	if d.remotePTYs == nil {
+		d.remotePTYs = map[string]string{}
+	}
+	d.remotePTYs[ptyID] = deviceID
+}
+
+// remoteTerminalDevice names the paired device a terminal belongs to, empty
+// when no device started it.
+func (d *Daemon) remoteTerminalDevice(ptyID string) string {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	return d.remotePTYs[ptyID]
+}
+
+// forgetRemoteTerminal drops the record of a terminal that ended.
+func (d *Daemon) forgetRemoteTerminal(ptyID string) {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	delete(d.remotePTYs, ptyID)
+}
+
+// closeRemoteTerminals closes every terminal a revoked device started. Its
+// stream is already closed by the gateway; the shell behind it would otherwise
+// keep running with nobody left who may reach it.
+func (d *Daemon) closeRemoteTerminals(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	d.ptyMu.Lock()
+	ids := make([]string, 0, len(d.remotePTYs))
+	for id, owner := range d.remotePTYs {
+		if owner == deviceID {
+			ids = append(ids, id)
+		}
+	}
+	d.ptyMu.Unlock()
+	for _, id := range ids {
+		_ = d.pty.Close(id)
+		d.forgetRemoteTerminal(id)
+		d.forgetTerminal(id)
+	}
+}
+
+// remotePTYProvider serves the terminal streams of the authenticated listener.
+// Only a terminal a paired device started itself is reachable there: a terminal
+// of the person at this computer does not exist for a device, and a device
+// reaches it through no id it can guess.
+type remotePTYProvider struct{ d *Daemon }
+
+// Session reports one terminal for the gateway /pty/{id} socket.
+func (p remotePTYProvider) Session(id string) (*hpty.Session, bool) {
+	if id == "" || p.d.remoteTerminalDevice(id) == "" {
+		return nil, false
+	}
+	return p.d.pty.Session(id)
 }
 
 // defaultShell picks the interactive shell of pty.start.

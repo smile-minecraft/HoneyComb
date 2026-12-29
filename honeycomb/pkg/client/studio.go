@@ -78,6 +78,12 @@ const (
 	MethodPTYStart = "pty.start"
 	// MethodPTYClose closes a pseudo-terminal.
 	MethodPTYClose = "pty.close"
+	// MethodProjectFiles lists the files and folders of a registered project,
+	// or of one session of it.
+	MethodProjectFiles = "project.files"
+	// MethodProjectFileRead returns the text of one file of a registered
+	// project, or of one session of it.
+	MethodProjectFileRead = "project.file.read"
 	// MethodAccountList returns the coding agents with the accounts added to
 	// them.
 	MethodAccountList = "account.list"
@@ -536,7 +542,10 @@ type PTYStart struct {
 	Dir     string   `json:"dir,omitempty"`
 	// SessionID opens the terminal in the working copy the session owns, or in
 	// the project folder of a session without one. It and Dir are exclusive.
-	SessionID string            `json:"sessionId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	// ProjectID opens the terminal in the folder of a project registered on
+	// this computer. It and Dir, SessionID are exclusive.
+	ProjectID string            `json:"projectId,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
 	Cols      uint16            `json:"cols,omitempty"`
 	Rows      uint16            `json:"rows,omitempty"`
@@ -552,6 +561,58 @@ type PTYSession struct {
 	Path string `json:"path"`
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+}
+
+// ProjectFilesParams is the payload of project.files. Exactly one of ProjectID
+// and SessionID names the folder the listing starts in: the daemon resolves it
+// itself and never takes a path from the caller.
+type ProjectFilesParams struct {
+	ProjectID  string `json:"projectId,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
+	MaxEntries int    `json:"maxEntries,omitempty"`
+	MaxDepth   int    `json:"maxDepth,omitempty"`
+}
+
+// ProjectFileEntry is one folder or file of a project listing. Path is relative
+// to the folder the daemon resolved, with forward slashes: an answer never
+// carries a folder of the computer the daemon runs on.
+type ProjectFileEntry struct {
+	Path string `json:"path"`
+	Dir  bool   `json:"dir,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// ProjectFilesResult is the answer of project.files.
+type ProjectFilesResult struct {
+	ProjectID string             `json:"projectId,omitempty"`
+	SessionID string             `json:"sessionId,omitempty"`
+	Entries   []ProjectFileEntry `json:"entries"`
+	// Truncated reports that the entry cap stopped the listing early.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// ProjectFileReadParams is the payload of project.file.read. Path is relative
+// to the folder the daemon resolved for ProjectID or SessionID.
+type ProjectFileReadParams struct {
+	ProjectID string `json:"projectId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Path      string `json:"path"`
+	MaxBytes  int    `json:"maxBytes,omitempty"`
+}
+
+// ProjectFileContent is the answer of project.file.read. A file that is not
+// text comes back with Binary set and no Content at all: a garbled transcript
+// is worth less than none.
+type ProjectFileContent struct {
+	ProjectID string `json:"projectId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
+	// Size is the size of the file on disk, which is larger than the content
+	// when the read was cut at the byte limit.
+	Size      int64 `json:"size"`
+	Truncated bool  `json:"truncated,omitempty"`
+	Binary    bool  `json:"binary,omitempty"`
 }
 
 // Account is one added account of a coding agent: a name for a settings folder
@@ -1176,6 +1237,31 @@ func (b *rpcBase) PluginContributionList(ctx context.Context) ([]PluginContribut
 func (b *rpcBase) StartPTY(ctx context.Context, start PTYStart) (PTYSession, error) {
 	var out PTYSession
 	return out, b.callInto(ctx, MethodPTYStart, start, &out)
+}
+
+// ClosePTY closes a pseudo-terminal.
+func (b *rpcBase) ClosePTY(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("%w: a terminal id is required", ErrInvalidConfig)
+	}
+	_, err := b.Call(ctx, MethodPTYClose, map[string]string{"id": id})
+	return err
+}
+
+// ProjectFiles lists the files and folders of one registered project, or of one
+// session of it. Every path in the answer is relative: a caller of this package
+// never learns where the project sits on the daemon machine.
+func (b *rpcBase) ProjectFiles(ctx context.Context, params ProjectFilesParams) (ProjectFilesResult, error) {
+	var out ProjectFilesResult
+	return out, b.callInto(ctx, MethodProjectFiles, params, &out)
+}
+
+// ProjectFileRead returns the text of one file of a registered project, or of
+// one session of it.
+func (b *rpcBase) ProjectFileRead(ctx context.Context, params ProjectFileReadParams) (ProjectFileContent, error) {
+	var out ProjectFileContent
+	return out, b.callInto(ctx, MethodProjectFileRead, params, &out)
 }
 
 // Accounts returns the coding agents with the accounts added to them, and

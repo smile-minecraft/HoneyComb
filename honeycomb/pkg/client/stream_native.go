@@ -30,3 +30,28 @@ func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, err
 	}
 	return conn, nil
 }
+
+// dialPTY opens the stream of one terminal. It authenticates the same way the
+// event stream does, with the Authorization header of the dial, and it refuses
+// nothing on its own: the daemon answers 404 for a terminal it does not serve
+// this device, which is reported as an ordinary refusal.
+func (s wsSource) dialPTY(ctx context.Context, id string) (*websocket.Conn, error) {
+	target, err := ptyStreamURL(s.url, id)
+	if err != nil {
+		return nil, err
+	}
+	opts := &websocket.DialOptions{HTTPClient: s.httpClient, HTTPHeader: s.header}
+	conn, resp, err := websocket.Dial(ctx, target, opts)
+	if err != nil {
+		if resp != nil {
+			switch resp.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return nil, fmt.Errorf("%w: the daemon refused the terminal stream (status %d)", ErrUnauthorized, resp.StatusCode)
+			case http.StatusNotFound:
+				return nil, fmt.Errorf("client: the daemon serves no terminal %q to this device (status 404)", id)
+			}
+		}
+		return nil, err
+	}
+	return conn, nil
+}

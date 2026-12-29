@@ -2,11 +2,22 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/coder/websocket"
 )
+
+// ptyWriteTimeout bounds one frame a client sends to a terminal of the daemon,
+// so a stream whose socket died cannot hang the caller that types into it.
+const ptyWriteTimeout = 10 * time.Second
 
 // RemoteConfig configures a RemoteClient. A remote daemon is reached over TLS
 // with a device bearer token, which is how a phone reaches a honeycombd across
@@ -154,6 +165,236 @@ func (c *RemoteClient) Subscribe(ctx context.Context, afterSeq int64) (<-chan Ev
 	return c.stream.start(ctx, 64, func(streamCtx context.Context, out chan<- Event) {
 		pumpEvents(streamCtx, out, c.ws, resume, &c.lastSeq, &c.guard, &c.link, c.wake, c.policy)
 	}), nil
+}
+
+// DialPTY opens the stream of one pseudo-terminal of the daemon: the socket a
+// paired device reads the output of its terminal from and types into it. The
+// terminal must be one the daemon started for this device, otherwise the daemon
+// refuses the connection and DialPTY reports an error instead of a stream.
+func (c *RemoteClient) DialPTY(ctx context.Context, id string) (*PTYStream, error) {
+	if c.closed.Load() {
+		return nil, ErrClosed
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("%w: a terminal id is required", ErrInvalidConfig)
+	}
+	conn, err := c.ws.dialPTY(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return newPTYStream(id, conn), nil
+}
+
+// OpenPTY starts a pseudo-terminal with start and returns its stream together
+// with the session the daemon answered. A stream that cannot be opened closes
+// the terminal again, so a caller never leaves a shell behind that nothing can
+// reach.
+func (c *RemoteClient) OpenPTY(ctx context.Context, start PTYStart) (*PTYStream, PTYSession, error) {
+	session, err := c.StartPTY(ctx, start)
+	if err != nil {
+		return nil, PTYSession{}, err
+	}
+	stream, err := c.DialPTY(ctx, session.ID)
+	if err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), ptyWriteTimeout)
+		defer cancel()
+		_ = c.ClosePTY(closeCtx, session.ID)
+		return nil, session, err
+	}
+	return stream, session, nil
+}
+
+// ptyStreamURL builds the address of the terminal stream of one terminal from
+// the websocket address of the event stream of the same daemon.
+func ptyStreamURL(wsBase, id string) (string, error) {
+	parsed, err := url.Parse(wsBase)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("%w: %q names no websocket origin", ErrInvalidConfig, wsBase)
+	}
+	return parsed.Scheme + "://" + parsed.Host + "/pty/" + url.PathEscape(id), nil
+}
+
+// PTYEventKind names what a control frame of a terminal stream carries.
+type PTYEventKind string
+
+// The control frames of the /pty/{id} protocol. Output bytes are not among them:
+// they travel through Read of PTYStream.
+const (
+	// PTYEventTitle is the title the program in the terminal asked its
+	// terminal emulator to show.
+	PTYEventTitle PTYEventKind = "title"
+	// PTYEventExit is the end of the program. No output follows it.
+	PTYEventExit PTYEventKind = "exit"
+)
+
+// PTYEvent is one control frame of a terminal stream.
+type PTYEvent struct {
+	Kind PTYEventKind
+	// Title is the title of a PTYEventTitle.
+	Title string
+	// ExitCode is the exit code of a PTYEventExit.
+	ExitCode int
+}
+
+// ptyTextFrame is the shape of every text frame of the /pty/{id} protocol. It
+// is also the shape of a resize frame, which is the one control frame a client
+// sends.
+type ptyTextFrame struct {
+	Type     string `json:"type"`
+	Title    string `json:"title,omitempty"`
+	ExitCode int    `json:"exitCode,omitempty"`
+	Cols     uint16 `json:"cols,omitempty"`
+	Rows     uint16 `json:"rows,omitempty"`
+}
+
+// PTYStream is the stream of one pseudo-terminal of the daemon. Read takes the
+// output the shell wrote, Write sends it what the user typed, Resize moves its
+// window and Events reports the title it set and the end of the program.
+//
+// One goroutine is the only reader of the socket and hands the frames on, so
+// Read may be called from one goroutine at a time while Write, Resize and Close
+// are safe to call from any goroutine.
+type PTYStream struct {
+	id     string
+	conn   *websocket.Conn
+	cancel context.CancelFunc
+	// writeMu serialises the frames sent to the socket: a resize and an input
+	// frame never interleave.
+	writeMu sync.Mutex
+	output  chan []byte
+	events  chan PTYEvent
+	done    chan struct{}
+	// pending is the part of the last output frame Read has not handed out yet.
+	pending []byte
+	closed  atomic.Bool
+}
+
+// newPTYStream wraps an open connection and starts reading it.
+func newPTYStream(id string, conn *websocket.Conn) *PTYStream {
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := &PTYStream{
+		id:     id,
+		conn:   conn,
+		cancel: cancel,
+		output: make(chan []byte, 32),
+		events: make(chan PTYEvent, 16),
+		done:   make(chan struct{}),
+	}
+	go stream.read(ctx)
+	return stream
+}
+
+// ID reports the terminal the stream belongs to.
+func (s *PTYStream) ID() string { return s.id }
+
+// read turns the frames of the socket into output and control events until the
+// daemon closes the connection or the stream is closed.
+func (s *PTYStream) read(ctx context.Context) {
+	defer close(s.done)
+	defer close(s.output)
+	defer close(s.events)
+	for {
+		typ, data, err := s.conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		switch typ {
+		case websocket.MessageBinary:
+			frame := append([]byte(nil), data...)
+			select {
+			case s.output <- frame:
+			case <-ctx.Done():
+				return
+			}
+		case websocket.MessageText:
+			var frame ptyTextFrame
+			if err := json.Unmarshal(data, &frame); err != nil {
+				continue
+			}
+			switch frame.Type {
+			case string(PTYEventTitle):
+				select {
+				case s.events <- PTYEvent{Kind: PTYEventTitle, Title: frame.Title}:
+				case <-ctx.Done():
+					return
+				}
+			case string(PTYEventExit):
+				select {
+				case s.events <- PTYEvent{Kind: PTYEventExit, ExitCode: frame.ExitCode}:
+				case <-ctx.Done():
+				}
+				return
+			}
+		}
+	}
+}
+
+// Read takes the next bytes the shell wrote. It returns io.EOF once the daemon
+// closed the terminal or the stream was closed.
+func (s *PTYStream) Read(p []byte) (int, error) {
+	for {
+		if len(s.pending) > 0 {
+			n := copy(p, s.pending)
+			s.pending = s.pending[n:]
+			return n, nil
+		}
+		frame, ok := <-s.output
+		if !ok {
+			return 0, io.EOF
+		}
+		s.pending = frame
+	}
+}
+
+// Write sends the bytes a user typed to the shell of the terminal.
+func (s *PTYStream) Write(p []byte) error {
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	return s.send(websocket.MessageBinary, p)
+}
+
+// Resize asks the daemon to move the window of the terminal.
+func (s *PTYStream) Resize(cols, rows uint16) error {
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	frame, err := json.Marshal(ptyTextFrame{Type: "resize", Cols: cols, Rows: rows})
+	if err != nil {
+		return fmt.Errorf("%w: encode the resize frame: %v", ErrInvalidConfig, err)
+	}
+	return s.send(websocket.MessageText, frame)
+}
+
+// send writes one frame to the socket under the write lock, bounded by
+// ptyWriteTimeout so a dead connection cannot block the caller for ever.
+func (s *PTYStream) send(typ websocket.MessageType, payload []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), ptyWriteTimeout)
+	defer cancel()
+	return s.conn.Write(ctx, typ, payload)
+}
+
+// Events reports the control frames of the terminal: the title it set and the
+// end of the program. The channel closes when the stream ends.
+func (s *PTYStream) Events() <-chan PTYEvent { return s.events }
+
+// Close ends the stream and the socket under it. The terminal of the daemon
+// keeps running: pty.close is what ends the shell, so a caller that wants it
+// gone calls ClosePTY as well.
+func (s *PTYStream) Close() error {
+	if s.closed.Swap(true) {
+		return nil
+	}
+	s.cancel()
+	<-s.done
+	_ = s.conn.Close(websocket.StatusNormalClosure, "")
+	return nil
 }
 
 // Close stops the event stream and releases the HTTP transport.

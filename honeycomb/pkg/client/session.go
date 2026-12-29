@@ -98,15 +98,18 @@ type PairingResult struct {
 }
 
 // PairedDeviceMethods is the complete allow-list of gateway methods a paired
-// device may call. A paired device reads the daemon, opens a session of a
-// project registered on this computer, posts a plain text message of its own
-// user, answers a question the agent asked and stops the turn it runs.
+// device may call. A paired device reads the daemon, lists and reads the files
+// of a project registered on this computer, opens a terminal of such a project
+// and drives it, opens a session of a project registered on this computer,
+// posts a plain text message of its own user, answers a question the agent
+// asked and stops the turn it runs.
 //
 // Everything else - renaming or deleting a session, picking the options of an
-// agent, asking for a working copy of a project, terminals, plugins,
-// subscriptions, pairings, the theme, the notifications, the accounts, the
-// GenUI actions and the remote listener switch - stays on the trusted local
-// transport, where the person at this computer is.
+// agent, asking for a working copy of a project, writing or deleting a file,
+// running a command, plugins, subscriptions, pairings, the theme, the
+// notifications, the accounts, the GenUI actions and the remote listener
+// switch - stays on the trusted local transport, where the person at this
+// computer is.
 //
 // The list is deliberately closed: a method added to the daemon is refused to
 // a paired device until it is named here.
@@ -126,6 +129,11 @@ func PairedDeviceMethods() []string {
 		MethodSessionList,
 		MethodSessionMessages,
 		MethodSessionState,
+		// The files of a registered project and of a session of one are a read
+		// model too: the daemon resolves the folder itself and answers only
+		// paths relative to it.
+		MethodProjectFiles,
+		MethodProjectFileRead,
 		MethodNotificationsList,
 		MethodNotificationBadgeState,
 		MethodUsageGet,
@@ -162,6 +170,13 @@ func PairedDeviceMethods() []string {
 		MethodSessionSend,
 		MethodSessionPermissionRespond,
 		MethodSessionCancel,
+
+		// A terminal of a project of this computer: the daemon starts the shell
+		// itself in a folder it resolved, and the device reads and closes the
+		// stream of the terminal it started and of no other one. Both methods
+		// hold a remote call to those narrower rules themselves.
+		MethodPTYStart,
+		MethodPTYClose,
 	}
 }
 
