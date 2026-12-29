@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -204,7 +205,7 @@ func TestPrepareCreatesPrivateDirectories(t *testing.T) {
 		if info.Mode()&os.ModeSymlink != 0 {
 			t.Fatalf("%q is a symlink", path)
 		}
-		if info.IsDir() && info.Mode().Perm() != dirMode {
+		if runtime.GOOS != "windows" && info.IsDir() && info.Mode().Perm() != dirMode {
 			t.Fatalf("permission of %q = %v, want %v", path, info.Mode().Perm(), dirMode)
 		}
 	}
