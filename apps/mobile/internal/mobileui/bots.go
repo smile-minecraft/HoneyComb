@@ -184,8 +184,9 @@ func (m *Model) botMessageRow(bot app.BotSummary, message client.SessionMessage)
 func (m *Model) botComposer(bot app.BotSummary) {
 	ui.Dynamic(func() {
 		m.rev.Get()
+		online := m.link.Get().Online
 		_, hasSession := m.botSession(bot)
-		ready := hasSession && m.link.Peek().Online && m.opts.SendMessage != nil && !m.ctl.Agent().Sending(bot.ID)
+		ready := hasSession && online && m.opts.SendMessage != nil && !m.ctl.Agent().Sending(bot.ID)
 		ui.Column().Style(
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(8, 12), s.Gap(6),
 			s.Background(m.tok(app.TokenBgRail)),
@@ -226,7 +227,7 @@ func (m *Model) sendBotMessage(bot app.BotSummary) {
 	if run == nil {
 		return
 	}
-	if _, ok := m.botSession(bot); !ok || !m.link.Peek().Online {
+	if _, ok := m.botSession(bot); !ok || !m.link.Peek().Online || m.ctl.Agent().Sending(bot.ID) {
 		return
 	}
 	text := strings.TrimSpace(m.botDraft.Peek())
@@ -240,7 +241,6 @@ func (m *Model) sendBotMessage(bot app.BotSummary) {
 	}
 	m.botDraft.Set("")
 	_ = m.ctl.Bots().SetDraft(bot.ID, "")
-	m.ctl.Agent().BeginSend(req)
 	m.bump()
 	m.opts.Async(func() {
 		err := run(context.Background(), req)
@@ -313,6 +313,9 @@ func (m *Model) botRow(row app.BotRow) {
 			s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		).OnClick(func() {
 			if err := m.ctl.Bots().Select(id); err == nil {
+				if _, hasSession := m.botSession(row.Bot); hasSession {
+					m.openInboxSession(id)
+				}
 				m.bump()
 			}
 		})

@@ -345,6 +345,9 @@ func (m *Model) drawerBotRow(row app.BotRow) {
 			if err := m.ctl.Bots().Select(id); err == nil {
 				m.tab.Set(tabIndex(app.TabBots))
 				m.drawerOpen.Set(false)
+				if _, hasSession := m.botSession(row.Bot); hasSession {
+					m.openInboxSession(id)
+				}
 				m.bump()
 			}
 		})

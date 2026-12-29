@@ -78,12 +78,12 @@ func TestUsageGroupsFiveHourAndWeeklyQuotasPerProvider(t *testing.T) {
 }
 
 // TestTabletBotChatStageSendsMessages verifies that the tablet Bots stage
-// behaves as a persistent agent chat interface with transcript bubbles and an
-// active composer when the selected bot has a broker session.
+// behaves as a persistent agent chat interface: reconnecting unlocks the
+// composer reactively, and sending consecutive messages works without locking
+// the composer or duplicating entries in the transcript.
 func TestTabletBotChatStageSendsMessages(t *testing.T) {
 	h := chatHarness(t)
 	h.tt.Resize(1024, 768)
-	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
 	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
 		t.Fatal(err)
 	}
@@ -100,19 +100,67 @@ func TestTabletBotChatStageSendsMessages(t *testing.T) {
 	h.model.Changed()
 	h.tt.Frame()
 
+	// Select while offline, then reconnect via SetLink alone (no bump) to verify
+	// reactive link subscription unlocks the bot composer.
 	h.click("Bot Core Lead")
 	h.wantText("Status update?")
 	h.wantText("All checks are green.")
-	if err := h.tt.Focus("Message Core Lead"); err != nil {
-		t.Fatalf("focus bot composer: %v", err)
-	}
-	h.tt.Type("Ship the release")
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
 	h.tt.Frame()
-	h.click("Send message")
-	want := app.SendRequest{SessionID: "bot-domain-core", Text: "Ship the release"}
-	if len(h.sent) != 1 || h.sent[0] != want {
-		t.Fatalf("sent = %+v, want %+v", h.sent, want)
+
+	send := func(text string) {
+		t.Helper()
+		if err := h.tt.Focus("Message Core Lead"); err != nil {
+			t.Fatalf("focus bot composer: %v", err)
+		}
+		h.tt.Type(text)
+		h.tt.Frame()
+		h.click("Send message")
 	}
+	send("Ship the release")
+	if h.ctl.Agent().Sending("bot-domain-core") {
+		t.Fatal("bot session remained stuck in Sending state after first message")
+	}
+	send("Also tag v1.0")
+	if len(h.sent) != 2 || h.sent[0].Text != "Ship the release" || h.sent[1].Text != "Also tag v1.0" {
+		t.Fatalf("sent = %+v, want two consecutive messages", h.sent)
+	}
+	if h.ctl.Agent().Sending("bot-domain-core") {
+		t.Fatal("bot session remained stuck in Sending state after second message")
+	}
+	if got := countShownTexts(h.tt.Texts(), "Ship the release"); got != 1 {
+		t.Fatalf("first message rendered %d times, want 1", got)
+	}
+}
+
+// TestPhoneDrawerOpensBotChatWhenSessionExists verifies that tapping a bot with
+// an active broker session from the phone slide-out drawer opens its chat view.
+func TestPhoneDrawerOpensBotChatWhenSessionExists(t *testing.T) {
+	h := chatHarness(t)
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
+	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
+		t.Fatal(err)
+	}
+	sessions := append(testSessions(), client.Session{
+		ID: "bot-domain-core", ProjectID: "project-core", Title: "Core Lead",
+		Tier: string(protocol.TierBot), Running: true, Agent: "claude",
+		CreatedAt: testTime, UpdatedAt: testTime,
+	})
+	h.applyAgent(sessions...)
+	h.afterSelect = func(id string) {
+		if err := h.ctl.Agent().SelectSession(id); err != nil {
+			t.Errorf("SelectSession %s: %v", id, err)
+			return
+		}
+		h.ctl.Agent().SetMessages(id, []client.SessionMessage{
+			{ID: "b-msg", SessionID: id, Role: client.SessionRoleBot, Author: "Core Lead", Text: "Bot chat ready.", CreatedAt: testTime},
+		})
+	}
+	h.selectTab(app.TabAgent)
+	h.openDrawer()
+	h.click("Bot Core Lead")
+	h.wantText("Bot chat ready.")
+	h.wantText("Back to inbox")
 }
 
 // TestPhoneTabBarIsTallerAndClearsBadges guards the raised bottom tab bar
