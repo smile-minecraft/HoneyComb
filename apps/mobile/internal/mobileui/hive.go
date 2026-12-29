@@ -85,14 +85,14 @@ func (m *Model) hiveView() {
 }
 
 // hiveTabletStage is the desktop Studio hex map stage: the 48 DIP stage header
-// with the four lens switcher and the deck control, the full-bleed 3D map with
-// its floating detail popover, and the collapsible task deck at the right edge.
+// with the deck control, the full-bleed 3D map with its floating detail
+// popover, and the collapsible task deck at the right edge.
 func (m *Model) hiveTabletStage() {
 	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				m.rev.Get()
-				m.stageHeader(app.TabHive, "Hex Map", func() { m.hexLensTabs(false) }, m.deckToggle)
+				m.stageHeader(app.TabHive, "Hex Map", nil, m.deckToggle)
 			})
 			ui.Dynamic(func() {
 				m.rev.Get()
@@ -114,74 +114,6 @@ func (m *Model) hiveTabletStage() {
 				m.hiveDeck()
 			}
 		})
-	})
-}
-
-// hexLensTabs is the four lens segmented control of the desktop Studio: the
-// quiet trough with the solid block of the open lens inside it. The phone uses
-// the short lens names so all four fit under the plan title.
-func (m *Model) hexLensTabs(compact bool) {
-	tabs := ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1))
-	if compact {
-		tabs.Style(s.Width(s.Fill), s.Height(44), s.Padding(4), s.Gap(4), s.Radius(mobileCornerCard), s.Background(m.mobilePillTrack()))
-	} else {
-		tabs.Style(s.Height(30), s.Padding(3), s.Gap(3), s.Radius(mobileCornerCard),
-			s.Background(m.mobilePillTrack()))
-	}
-	tabs.Children(func() {
-		for _, lens := range hiveLensValues() {
-			l := lens
-			active := func() bool { return m.hiveLens.Get() == l }
-			m.segmentTab("Hex map lens "+l.label(), l.label(), compact, active, func() { m.hiveLens.Set(l) })
-		}
-	})
-}
-
-// Phone lenses share the full row. Tablets keep the compact Studio control.
-func (m *Model) segmentTab(name, label string, compact bool, active func() bool, onClick func()) {
-	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(name).Style(
-		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
-	).OnClick(onClick)
-	if compact {
-		el.Style(s.Height(36), s.Grow(1), s.Basis(0), s.Radius(mobileCornerControl), mobileJellyTap(), s.Background(func() s.Color {
-			if !active() {
-				return s.Transparent
-			}
-			pal := m.pal.Get()
-			if pal.Dark {
-				return pal.Color(app.TokenBgElevated)
-			}
-			return pal.Color(app.TokenBgCanvas)
-		}))
-	} else {
-		el.Style(s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap(), s.Background(func() s.Color {
-			if !active() {
-				return s.Transparent
-			}
-			pal := m.pal.Get()
-			if pal.Dark {
-				return pal.Color(app.TokenBgElevated)
-			}
-			return pal.Color(app.TokenBgCanvas)
-		}))
-	}
-	el.Children(func() {
-		ui.Text(label).Style(
-			s.FontSize(11), s.SingleLine(true), s.MinWidth(0), s.Shrink(1),
-			s.FontWeight(func() s.Weight {
-				if active() {
-					return s.Medium
-				}
-				return s.Regular
-			}),
-			s.TextColor(func() s.Color {
-				pal := m.pal.Get()
-				if active() {
-					return pal.Color(app.TokenTextPrimary)
-				}
-				return pal.Color(app.TokenTextSecondary)
-			}),
-		)
 	})
 }
 
@@ -324,7 +256,6 @@ func (m *Model) tabMark(el ui.Element, active func() bool) {
 func (m *Model) hiveCanvas(layout app.HiveLayout) {
 	selected, hasSelection := m.ctl.Hive().Selected()
 	selectedWork := m.hiveSelectedWork.Get()
-	lens := m.hiveLens.Get()
 	canvas := ui.Box().Label("Hive map").Style(
 		s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.Clip),
 	)
@@ -349,7 +280,7 @@ func (m *Model) hiveCanvas(layout app.HiveLayout) {
 				bee = *tile.Bee
 				flights.add(cx, cy, bee.IsLead, bee.Role, bee.Status)
 			}
-			paintRoom(p, pal, tile, bee, cx, cy, radius, isSelected, i+1, pulse, lens)
+			paintRoom(p, pal, tile, bee, cx, cy, radius, isSelected, i+1, pulse)
 		}
 		if flights.paint(p, p.Now().UnixMilli(), radius, pal.Color(app.TokenAccentHoney), pal.Color(app.TokenStatusReview), pal.Color(app.TokenTextPrimary), pal.Color(app.TokenBgCanvas)) {
 			p.AnimationFrameRate(30)
@@ -443,9 +374,8 @@ func (m *Model) hiveSelection(layout app.HiveLayout) (int, app.HexTileView, app.
 	return 0, app.HexTileView{}, app.BeeCard{}, false
 }
 
-// hivePlanTitle floats the plan name, the task tally and the four lens switcher
-// over the top edge of the phone stage without a heavy frame, so the map keeps
-// the whole canvas and the phone still has every lens of the desktop Studio.
+// hivePlanTitle floats the plan name and the task tally over the top edge of
+// the phone stage without a heavy frame, so the map keeps the whole canvas.
 func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 	ui.Column().Style(
 		s.Position(s.Absolute), s.Left(16), s.Right(16), s.Top(12), s.Gap(8),
@@ -460,21 +390,9 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 				s.TextColor(m.tok(app.TokenTextMuted)),
 			)
 		})
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
-			m.hexLensTabs(true)
-		})
-		ui.Text(func() string {
-			switch m.hiveLens.Get() {
-			case hiveLensRisk:
-				return "Red means blocked or at least 80% context used."
-			case hiveLensTokenCost:
-				return "Context used, or steps when context is unavailable."
-			case hiveLensCriticalPath:
-				return "Red rooms show blocked tasks."
-			default:
-				return "Green is done. Red is blocked. Grey is open."
-			}
-		}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)), s.AlignSelf(s.Center))
+		ui.Text("Green is done. Red is blocked. Grey is open.").Style(
+			s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)), s.AlignSelf(s.Center),
+		)
 		if _, _, _, open := m.hiveSelection(layout); !open {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 				ui.Text(hiveHintText).Style(

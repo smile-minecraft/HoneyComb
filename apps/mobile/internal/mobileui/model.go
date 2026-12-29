@@ -101,9 +101,6 @@ type Model struct {
 	// whether it carries a running bee or sits idle, so the info bar opens for
 	// a task that has no bee yet.
 	hiveSelectedWork *ui.Signal[string]
-	// hiveLens is the projection lens of the 3D hex map: one of the four lenses
-	// the desktop Studio offers, so the companion never shows a lesser map.
-	hiveLens *ui.Signal[hiveLens]
 	// deckPref is the operator's choice for the collapsible deck: 0 follows the
 	// window width, 1 opens the deck and -1 closes it.
 	deckPref *ui.Signal[int]
@@ -157,7 +154,6 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		newSession:       newSessionFormState(),
 		composer:         newComposerState(),
 		hiveSelectedWork: ui.NewSignal(""),
-		hiveLens:         ui.NewSignal(hiveLensStatus),
 		deckPref:         ui.NewSignal(0),
 		now:              opts.Now,
 	}, nil

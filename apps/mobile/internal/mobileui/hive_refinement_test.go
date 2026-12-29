@@ -1,7 +1,6 @@
 package mobileui
 
 import (
-	"fmt"
 	"math"
 	"testing"
 
@@ -70,80 +69,6 @@ func TestAmbientRingMeetsTheRoomsEdgeForEdge(t *testing.T) {
 				t.Errorf("ambient cell %+v sits %.4f from %+v, want the tile pitch %.4f", neighbor, gap, tile.Coord, pitch)
 			}
 		}
-	}
-}
-
-// TestRoomDecorFollowsTheActiveLens checks the four lenses of the desktop
-// Studio: the risk lens grades every room, the token cost lens reads the burn
-// of a running room and the critical path lens shouts only for a blocked one.
-func TestRoomDecorFollowsTheActiveLens(t *testing.T) {
-	h := newHarness(t)
-	h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
-	pal := h.model.pal.Get()
-	layout := h.ctl.Hive().Layout()
-	tiles := make(map[string]app.HexTileView, len(layout.Tiles))
-	for _, tile := range layout.Tiles {
-		tiles[tile.WorkID] = tile
-	}
-	running := tiles["task-api"]
-	if running.Bee == nil {
-		t.Fatal("the running task has no bee")
-	}
-	bee := *running.Bee
-
-	status := roomDecorFor(pal, running, bee, 2, hiveLensStatus)
-	if status.right != "62%" || !status.hasGauge {
-		t.Errorf("status lens of a running room = %+v, want its 62%% gauge", status)
-	}
-	risk := roomDecorFor(pal, running, bee, 2, hiveLensRisk)
-	if risk.right != "MED" || !risk.hasGauge || risk.gauge != .60 {
-		t.Errorf("risk lens of an in progress room = %+v, want MED at 60%%", risk)
-	}
-	blocked := tiles["task-docs"]
-	if got := roomDecorFor(pal, blocked, app.BeeCard{}, 4, hiveLensRisk); got.right != "HIGH" || !got.urgent {
-		t.Errorf("risk lens of a blocked room = %+v, want HIGH", got)
-	}
-	if got := roomDecorFor(pal, blocked, app.BeeCard{}, 4, hiveLensCriticalPath); got.right != "BLOCKED" || got.gauge != 1 {
-		t.Errorf("critical path lens of a blocked room = %+v, want a full BLOCKED gauge", got)
-	}
-	if got := roomDecorFor(pal, running, bee, 2, hiveLensCriticalPath); got.right != "--" || got.hasGauge {
-		t.Errorf("critical path lens of a healthy room = %+v, want a quiet room", got)
-	}
-	token := roomDecorFor(pal, running, bee, 2, hiveLensTokenCost)
-	if token.right != "62%" || !token.hasGauge {
-		t.Errorf("token cost lens of a running room = %+v, want its burn gauge", token)
-	}
-	if got := roomDecorFor(pal, tiles["task-root"], app.BeeCard{}, 1, hiveLensTokenCost); got.right != "--" || got.hasGauge {
-		t.Errorf("token cost lens of an idle room = %+v, want a quiet room", got)
-	}
-}
-
-// TestHexMapOffersEveryLensOnPhoneAndTablet keeps all four lenses of the
-// desktop Studio on both form factors: the phone floats the short names under
-// the plan title and the tablet puts the full segmented control in its stage
-// header.
-func TestHexMapOffersEveryLensOnPhoneAndTablet(t *testing.T) {
-	for _, size := range []ui.Size{{Width: phoneWidth, Height: phoneHeight}, {Width: 768, Height: 1024}} {
-		t.Run(fmt.Sprintf("%gx%g", size.Width, size.Height), func(t *testing.T) {
-			h := newHarness(t)
-			h.tt.Resize(size.Width, size.Height)
-			h.apply(app.KindPlanHexMapUpdated, testPlanSnapshot())
-			h.selectTab(app.TabHive)
-			if _, ok := h.tt.Find("Hex map lens"); !ok {
-				t.Fatal("the hex map has no lens switcher")
-			}
-			for _, lens := range hiveLensValues() {
-				node, ok := h.tt.AccessByRole(ui.RoleTab, "Hex map lens "+lens.label())
-				if !ok {
-					t.Fatalf("lens switcher is missing %s", lens.label())
-				}
-				h.tt.ClickAt(ui.Point{X: node.Bounds.X + node.Bounds.W/2, Y: node.Bounds.Y + node.Bounds.H/2})
-				h.tt.Frame()
-				if got := h.model.hiveLens.Get(); got != lens {
-					t.Fatalf("tapping %s selected lens %v", lens.label(), got)
-				}
-			}
-		})
 	}
 }
 
@@ -540,7 +465,7 @@ func TestTaskStatusColoursAgreeAcrossListRoomAndCard(t *testing.T) {
 		}
 		// The room rim leans towards its own state colour rather than the bare
 		// surface, so the room reads as the same colour as the list dot.
-		decor := roomDecorFor(pal, tile, bee, 1, hiveLensStatus)
+		decor := statusRoomDecor(pal, tile, bee, 1)
 		own := statusColourDistance(decor.rim, wantTint)
 		if own >= statusColourDistance(surface, wantTint) {
 			t.Errorf("%s room rim %v does not lean towards its state colour %v", workID, decor.rim, wantTint)

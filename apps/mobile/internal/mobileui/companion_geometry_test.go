@@ -231,14 +231,6 @@ func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 					t.Fatal(err)
 				}
 				v.tt.Frame()
-				if _, ok := v.tt.Find("Hex map lens"); !ok {
-					t.Fatal("tablet hex map has no lens switcher")
-				}
-				for _, lens := range hiveLensValues() {
-					if _, ok := v.tt.AccessByRole(ui.RoleTab, "Hex map lens "+lens.label()); !ok {
-						t.Fatalf("hex map lens switcher is missing %s", lens.label())
-					}
-				}
 				// The deck follows the window width until the operator toggles
 				// it, and the stage header control flips it either way.
 				wantDeck := size.Width >= deckBreakpoint
