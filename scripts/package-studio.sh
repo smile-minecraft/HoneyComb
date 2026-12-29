@@ -65,11 +65,13 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MYGO_VERSION="v1.0.0-beta.14"
-MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
+MODULE_DIR="$REPO_ROOT/apps/desktop"
 
+# usage prints the comment block at the top of this script, up to the first
+# line that is not a comment: the help text has one home and no line numbers
+# that have to be kept in step with it.
 usage() {
-  sed -n '2,63p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 }
 
 die() {
@@ -80,6 +82,12 @@ die() {
 note() {
   printf '%s\n' "$1"
 }
+
+# MyGo is the CLI apps/desktop pins in its own go.mod, so HoneyComb Studio is
+# packaged by the same MyGo as every other platform of the app.
+MYGO_VERSION="$(sed -n 's/.*github\.com\/egoist\/mygo \(v[^ ]*\).*/\1/p' "$MODULE_DIR/go.mod" | head -1)"
+[ -n "$MYGO_VERSION" ] || die "apps/desktop/go.mod does not pin github.com/egoist/mygo"
+MYGO_TOOL="github.com/egoist/mygo/cmd/mygo@$MYGO_VERSION"
 
 OUT_DIR="$REPO_ROOT/dist/studio"
 ARCH=""
@@ -304,10 +312,10 @@ MYGO_OUT="$TMP_DIR/mygo-out"
 # MyGo reads the app from its package folder, helpers and configuration
 # included. A copy beside the original keeps both out of the source tree, and
 # the underscore keeps it out of every ./... pattern.
-PACKAGE_DIR="$REPO_ROOT/apps/desktop/cmd/_package-$$"
+PACKAGE_DIR="$MODULE_DIR/cmd/_package-$$"
 BIN_DIR="$PACKAGE_DIR/resources/darwin-$ARCH/bin"
 [ ! -e "$PACKAGE_DIR" ] || die "$PACKAGE_DIR is in the way"
-cp -R "$REPO_ROOT/apps/desktop/cmd/honeycomb-studio" "$PACKAGE_DIR"
+cp -R "$MODULE_DIR/cmd/honeycomb-studio" "$PACKAGE_DIR"
 rm -f "$PACKAGE_DIR"/*_test.go
 mkdir -p "$BIN_DIR" "$MYGO_OUT"
 
@@ -415,7 +423,7 @@ else
   mygo_sign="$SIGN_HASH"
 fi
 note "Building HoneyComb Studio (MyGo $MYGO_VERSION, darwin/$ARCH, version $VERSION)"
-if ! ( cd "$REPO_ROOT/apps/desktop" && \
+if ! ( cd "$MODULE_DIR" && \
     CGO_ENABLED=0 go run "$MYGO_TOOL" build \
       -platform "darwin/$ARCH" \
       -version "$VERSION" \

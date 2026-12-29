@@ -160,21 +160,22 @@ func parseBuild(t *testing.T, lines []string) buildTarget {
 	return build
 }
 
-// TestGoReleaserShipsSevenIndependentBinaries asserts that every workspace
+// TestGoReleaserShipsEightIndependentBinaries asserts that every workspace
 // module still builds its own static artifact from its own module directory.
-func TestGoReleaserShipsSevenIndependentBinaries(t *testing.T) {
+func TestGoReleaserShipsEightIndependentBinaries(t *testing.T) {
 	want := map[string]struct {
 		dir    string
 		main   string
 		binary string
 	}{
-		"hivework":          {dir: "hivework", main: "./cmd/hivework", binary: "hivework"},
-		"workbee":           {dir: "workbee", main: "./cmd/workbee", binary: "workbee"},
-		"honeycombd":        {dir: "honeycomb", main: "./cmd/honeycombd", binary: "honeycombd"},
-		"hc":                {dir: "honeycomb", main: "./cmd/hc", binary: "hc"},
-		"honeycomb-desktop": {dir: "apps/desktop", main: "./cmd/honeycomb-desktop", binary: "honeycomb-desktop"},
-		"honeycomb-studio":  {dir: "apps/desktop", main: "./cmd/honeycomb-studio", binary: "honeycomb-studio"},
-		"honeycomb-mobile":  {dir: "apps/mobile", main: "./cmd/honeycomb-mobile", binary: "honeycomb-mobile"},
+		"hivework":            {dir: "hivework", main: "./cmd/hivework", binary: "hivework"},
+		"workbee":             {dir: "workbee", main: "./cmd/workbee", binary: "workbee"},
+		"honeycombd":          {dir: "honeycomb", main: "./cmd/honeycombd", binary: "honeycombd"},
+		"hc":                  {dir: "honeycomb", main: "./cmd/hc", binary: "hc"},
+		"honeycomb-desktop":   {dir: "apps/desktop", main: "./cmd/honeycomb-desktop", binary: "honeycomb-desktop"},
+		"honeycomb-studio":    {dir: "apps/desktop", main: "./cmd/honeycomb-studio", binary: "honeycomb-studio"},
+		"honeycomb-mobile":    {dir: "apps/mobile", main: "./cmd/honeycomb-mobile", binary: "honeycomb-mobile"},
+		"honeycomb-companion": {dir: "apps/mobile", main: "./cmd/honeycomb-companion", binary: "honeycomb-companion"},
 	}
 
 	entries := sectionEntries(t, readConfig(t), "builds")
