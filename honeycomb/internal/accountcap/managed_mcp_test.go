@@ -416,6 +416,144 @@ func TestPruneDuplicateAccountMCPsClaudeDropsAServerThatEndsTheObject(t *testing
 	}
 }
 
+// A kept server that is followed by more than one duplicate all the way to the
+// end of the object: the comma of the kept server has to go, even though the
+// duplicate right after it is dropped as well.
+func TestPruneDuplicateAccountMCPsClaudeDropsTrailingDuplicatesAfterAKeptServer(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		pooled  []string
+		removed []string
+		want    string
+	}{
+		{
+			name: "a protected server keeps its place",
+			text: strings.Join([]string{
+				"{",
+				"  \"model\": \"claude-sonnet-4-5\",",
+				"  \"mcpServers\": {",
+				"    \"honeycomb\": {\"command\": \"honeycombd\"},",
+				"    \"context7\": {\"command\": \"npx\"},",
+				"    \"mc_asset\": {\"command\": \"mcasset\"}",
+				"  },",
+				"  \"theme\": \"dark\"",
+				"}",
+			}, "\r\n") + "\r\n",
+			pooled:  []string{"context7", "mc_asset"},
+			removed: []string{"context7", "mc_asset"},
+			want: strings.Join([]string{
+				"{",
+				"  \"model\": \"claude-sonnet-4-5\",",
+				"  \"mcpServers\": {",
+				"    \"honeycomb\": {\"command\": \"honeycombd\"}",
+				"  },",
+				"  \"theme\": \"dark\"",
+				"}",
+			}, "\r\n") + "\r\n",
+		},
+		{
+			name: "a private server keeps its place",
+			text: strings.Join([]string{
+				"{",
+				"  \"mcpServers\": {",
+				"    \"private\": {\"command\": \"private-mcp\"},",
+				"    \"context7\": {\"command\": \"npx\"},",
+				"    \"mc_asset\": {\"command\": \"mcasset\"},",
+				"    \"linear\": {\"command\": \"linear-mcp\"}",
+				"  }",
+				"}",
+			}, "\r\n") + "\r\n",
+			pooled:  []string{"context7", "mc_asset", "linear"},
+			removed: []string{"context7", "mc_asset", "linear"},
+			want: strings.Join([]string{
+				"{",
+				"  \"mcpServers\": {",
+				"    \"private\": {\"command\": \"private-mcp\"}",
+				"  }",
+				"}",
+			}, "\r\n") + "\r\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			settings := writeAccountFile(t, dir, claudeSettingsFileName, tc.text)
+			report, err := PruneDuplicateAccountMCPs("claude", dir, tc.pooled)
+			if err != nil {
+				t.Fatalf("PruneDuplicateAccountMCPs() error = %v, want nil", err)
+			}
+			if !slices.Equal(report.Removed, tc.removed) {
+				t.Fatalf("Removed = %v, want %v", report.Removed, tc.removed)
+			}
+			got := readTestFile(t, settings)
+			if got != tc.want {
+				t.Fatalf("settings.json =\n%q\nwant\n%q", got, tc.want)
+			}
+			if strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
+				t.Fatalf("settings.json lost its CRLF line endings: %q", got)
+			}
+			var probe map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(got), &probe); err != nil {
+				t.Fatalf("settings.json is no longer JSON: %v", err)
+			}
+			assertNoTemporaryFiles(t, dir, claudeSettingsFileName)
+		})
+	}
+}
+
+// Every server of the object is a duplicate and more than one is named: what
+// is left is an empty mcpServers object that still reads as JSON.
+func TestPruneDuplicateAccountMCPsClaudeDropsEveryServerOfAnObject(t *testing.T) {
+	t.Run("one line", func(t *testing.T) {
+		dir := t.TempDir()
+		mcp := writeAccountFile(t, dir, claudeMCPFileName,
+			"{\"mcpServers\":{\"context7\":{\"command\":\"npx\"},\"mc_asset\":{\"command\":\"mcasset\"}}}\n")
+		report, err := PruneDuplicateAccountMCPs("claude", dir, []string{"context7", "mc_asset"})
+		if err != nil {
+			t.Fatalf("PruneDuplicateAccountMCPs() error = %v, want nil", err)
+		}
+		if want := []string{"context7", "mc_asset"}; !slices.Equal(report.Removed, want) {
+			t.Fatalf("Removed = %v, want %v", report.Removed, want)
+		}
+		if got, want := readTestFile(t, mcp), "{\"mcpServers\":{}}\n"; got != want {
+			t.Fatalf(".mcp.json = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("spread over lines", func(t *testing.T) {
+		dir := t.TempDir()
+		settings := writeAccountFile(t, dir, claudeSettingsFileName, strings.Join([]string{
+			"{",
+			"  \"mcpServers\": {",
+			"    \"context7\": {\"command\": \"npx\"},",
+			"    \"mc_asset\": {\"command\": \"mcasset\"},",
+			"    \"linear\": {\"command\": \"linear-mcp\"}",
+			"  }",
+			"}",
+		}, "\r\n")+"\r\n")
+		report, err := PruneDuplicateAccountMCPs("claude", dir, []string{"context7", "mc_asset", "linear"})
+		if err != nil {
+			t.Fatalf("PruneDuplicateAccountMCPs() error = %v, want nil", err)
+		}
+		if want := []string{"context7", "mc_asset", "linear"}; !slices.Equal(report.Removed, want) {
+			t.Fatalf("Removed = %v, want %v", report.Removed, want)
+		}
+		got := readTestFile(t, settings)
+		if strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
+			t.Fatalf("settings.json lost its CRLF line endings: %q", got)
+		}
+		var probe map[string]map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(got), &probe); err != nil {
+			t.Fatalf("settings.json is no longer JSON: %v", err)
+		}
+		if len(probe["mcpServers"]) != 0 {
+			t.Fatalf("settings.json still names %v, want no server at all", probe["mcpServers"])
+		}
+		assertNoTemporaryFiles(t, dir, claudeSettingsFileName)
+	})
+}
+
 func TestPruneDuplicateAccountMCPsClaudeDropsEveryServerOfAnEmptyPool(t *testing.T) {
 	dir := t.TempDir()
 	mcp := writeAccountFile(t, dir, claudeMCPFileName, "{\"mcpServers\":{\"context7\":{\"command\":\"npx\"}}}\n")

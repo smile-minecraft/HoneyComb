@@ -705,11 +705,17 @@ func pruneMCPJSONText(text string, drop map[string]struct{}) (string, []string, 
 			cuts = append(cuts, [2]int{member.wsStart, member.commaPos + 1})
 			continue
 		}
-		// The last member has no comma of its own: the comma of the member
-		// before it would be left standing alone at the end of the object.
+		// The last member has no comma of its own: the comma of the kept member
+		// before it would be left standing alone at the end of the object. That
+		// member may sit further back, since the members right before this one
+		// can be dropped as well, so walk back over all of them.
 		cuts = append(cuts, [2]int{member.wsStart, member.valueEnd})
-		if i > 0 && !dropped[i-1] && members[i-1].commaPos >= 0 {
-			cuts = append(cuts, [2]int{members[i-1].commaPos, members[i-1].commaPos + 1})
+		prev := i - 1
+		for prev >= 0 && dropped[prev] {
+			prev--
+		}
+		if prev >= 0 && members[prev].commaPos >= 0 {
+			cuts = append(cuts, [2]int{members[prev].commaPos, members[prev].commaPos + 1})
 		}
 	}
 	sort.Slice(cuts, func(a, b int) bool { return cuts[a][0] < cuts[b][0] })
