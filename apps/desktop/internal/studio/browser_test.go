@@ -146,6 +146,14 @@ func openBrowserPanelWith(t *testing.T, host *fakeBrowserHost) (*Model, *ui.Test
 	return model, tt
 }
 
+// syncBrowserHistory reports a change of the page history the way the panel
+// learns of one: it records what the page can reach, then updates the window so
+// the toolbar offers the new history on the next frame.
+func syncBrowserHistory(model *Model) {
+	model.browserSyncHistory()
+	model.refresh()
+}
+
 // webPagePoint is a point inside the web view the panel shows.
 func webPagePoint(t *testing.T, tt *ui.Tester) ui.Point {
 	t.Helper()
@@ -533,7 +541,7 @@ func TestBrowserPanelGoesBackAndForward(t *testing.T) {
 	tt.Frame()
 	view := host.view()
 	view.canBack, view.canForward = true, true
-	model.browserSyncHistory()
+	syncBrowserHistory(model)
 	tt.Frame()
 	click(t, tt, "Back")
 	if view.backs != 1 {
@@ -574,7 +582,7 @@ func TestBrowserPanelHistoryButtonsFollowThePageHistory(t *testing.T) {
 	}
 
 	view.canBack = true
-	model.browserSyncHistory()
+	syncBrowserHistory(model)
 	tt.Frame()
 	if disabled("Back") {
 		t.Error("Back stays disabled with a page before this one")
@@ -584,7 +592,7 @@ func TestBrowserPanelHistoryButtonsFollowThePageHistory(t *testing.T) {
 	}
 
 	view.canForward = true
-	model.browserSyncHistory()
+	syncBrowserHistory(model)
 	tt.Frame()
 	if disabled("Forward") {
 		t.Error("Forward stays disabled with a page after this one")
