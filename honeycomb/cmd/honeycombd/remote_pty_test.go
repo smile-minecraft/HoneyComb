@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
@@ -204,7 +205,8 @@ func TestPairedDeviceNamesNoTerminalOfItsOwn(t *testing.T) {
 }
 
 // TestRemotePTYProviderServesNoTerminalWithoutADevice proves the provider of
-// the authenticated listener answers nothing for an id no paired device holds.
+// the authenticated listener answers nothing for an unscoped lookup or a device
+// that does not own the terminal.
 func TestRemotePTYProviderServesNoTerminalWithoutADevice(t *testing.T) {
 	h := newRemoteHarness(t, t.TempDir())
 	provider := remotePTYProvider{d: h.daemon}
@@ -212,7 +214,17 @@ func TestRemotePTYProviderServesNoTerminalWithoutADevice(t *testing.T) {
 		t.Error("the provider served the empty id")
 	}
 	if _, ok := provider.Session("pty-local"); ok {
-		t.Error("the provider served a terminal no paired device started")
+		t.Error("the provider served a terminal via unscoped Session()")
+	}
+	h.daemon.rememberRemoteTerminal("pty-owned", "dev_owner")
+	if _, ok := provider.Session("pty-owned"); ok {
+		t.Error("the provider served a recorded terminal via unscoped Session()")
+	}
+	if _, ok := provider.SessionFor(gateway.LocalIdentity(), "pty-owned"); ok {
+		t.Error("the provider served a device terminal to local identity")
+	}
+	if _, ok := provider.SessionFor(gateway.DeviceIdentity("dev_other", "tablet"), "pty-owned"); ok {
+		t.Error("the provider served a terminal to another paired device")
 	}
 }
 
@@ -287,13 +299,14 @@ func TestPairedDeviceDrivesATerminalOfARegisteredProject(t *testing.T) {
 }
 
 // TestAnotherPairedDeviceCannotCloseATerminal proves a terminal belongs to the
-// device that started it: a second paired device neither closes it nor learns
-// that it exists, and the terminal keeps working for its owner.
+// device that started it: a second paired device can neither attach to its
+// live /pty/{id} WebSocket nor close it, and the terminal keeps working for its
+// owner alone.
 func TestAnotherPairedDeviceCannotCloseATerminal(t *testing.T) {
 	f := newRemoteTerminalFixture(t)
 	requireDaemonTerminal(t, f.harness.daemon)
 	ctx := testContext(t)
-	_, tablet := f.harness.pair("tablet")
+	tabletPaired, tablet := f.harness.pair("tablet")
 
 	stream, started, err := f.remote.OpenPTY(ctx, client.PTYStart{ProjectID: f.projectID})
 	if err != nil {
@@ -302,11 +315,16 @@ func TestAnotherPairedDeviceCannotCloseATerminal(t *testing.T) {
 	defer stream.Close()
 	collector := collectPTY(stream)
 
+	// Dialing the live /pty/{id} with another paired device's token must return
+	// 404 Not Found and never attach to the owner's shell.
+	if code := dialTerminalStream(t, f.harness.address, tabletPaired.Token, started.ID); code != http.StatusNotFound {
+		t.Fatalf("another paired device dialing live /pty/%s answered %d, want 404", started.ID, code)
+	}
 	if _, err := tablet.Call(ctx, client.MethodPTYClose, map[string]string{"id": started.ID}); rpcCode(err) != codeNotFound {
 		t.Fatalf("pty.close of a terminal of another device error = %v, want not found", err)
 	}
 	if err := stream.Write([]byte("echo still-mine\n")); err != nil {
-		t.Fatalf("writing to the terminal after a refused close error = %v", err)
+		t.Fatalf("writing to the terminal after a refused attach/close error = %v", err)
 	}
 	collector.waitFor(t, "still-mine")
 	if err := f.remote.ClosePTY(ctx, started.ID); err != nil {

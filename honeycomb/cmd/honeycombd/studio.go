@@ -1328,14 +1328,24 @@ func (d *Daemon) closeRemoteTerminals(deviceID string) {
 }
 
 // remotePTYProvider serves the terminal streams of the authenticated listener.
-// Only a terminal a paired device started itself is reachable there: a terminal
-// of the person at this computer does not exist for a device, and a device
-// reaches it through no id it can guess.
+// Only the paired device that started a terminal may attach to its stream: a
+// terminal of the person at this computer or of another paired device does not
+// exist for this caller.
 type remotePTYProvider struct{ d *Daemon }
 
-// Session reports one terminal for the gateway /pty/{id} socket.
-func (p remotePTYProvider) Session(id string) (*hpty.Session, bool) {
-	if id == "" || p.d.remoteTerminalDevice(id) == "" {
+// Session refuses unscoped lookups on the remote listener; callers always go
+// through SessionFor with the authenticated device identity.
+func (p remotePTYProvider) Session(string) (*hpty.Session, bool) {
+	return nil, false
+}
+
+// SessionFor reports one terminal for the gateway /pty/{id} socket only when
+// the authenticated paired device owns that terminal.
+func (p remotePTYProvider) SessionFor(identity gateway.Identity, id string) (*hpty.Session, bool) {
+	if id == "" || identity.Kind() != gateway.IdentityKindDevice || identity.DeviceID() == "" {
+		return nil, false
+	}
+	if p.d.remoteTerminalDevice(id) != identity.DeviceID() {
 		return nil, false
 	}
 	return p.d.pty.Session(id)
