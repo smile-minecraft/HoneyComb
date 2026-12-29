@@ -316,13 +316,19 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		secrets: store,
 	}
 	c.model, err = mobileui.NewModel(c.ctl, mobileui.Options{
-		GenUI:         c,
-		Connect:       c.connect,
-		SelectSession: c.selectSession,
-		Answer:        c.answer,
-		Stop:          c.stopSession,
-		CreateSession: c.createSession,
-		SendMessage:   c.sendMessage,
+		GenUI:          c,
+		Connect:        c.connect,
+		SelectSession:  c.selectSession,
+		Answer:         c.answer,
+		Stop:           c.stopSession,
+		CreateSession:  c.createSession,
+		SendMessage:    c.sendMessage,
+		ListFiles:      c.listFiles,
+		ReadFile:       c.readFile,
+		StartTerminal:  c.startTerminal,
+		WriteTerminal:  c.writeTerminal,
+		ResizeTerminal: c.resizeTerminal,
+		CloseTerminal:  c.closeTerminal,
 		Hooks: mobileui.Hooks{
 			OnHalt:   func() { c.logf("kill switch engaged") },
 			OnResume: func() { c.logf("kill switch released") },
@@ -578,6 +584,48 @@ func (c *companion) sendMessage(ctx context.Context, req app.SendRequest) error 
 		return errNotPaired
 	}
 	return s.SendMessage(ctx, req)
+}
+
+func (c *companion) listFiles(ctx context.Context, projectID string) (client.ProjectFilesResult, error) {
+	if s := c.currentSession(); s != nil {
+		return s.ListProjectFiles(ctx, projectID)
+	}
+	return client.ProjectFilesResult{}, errNotPaired
+}
+
+func (c *companion) readFile(ctx context.Context, projectID, path string) (client.ProjectFileContent, error) {
+	if s := c.currentSession(); s != nil {
+		return s.ReadProjectFile(ctx, projectID, path)
+	}
+	return client.ProjectFileContent{}, errNotPaired
+}
+
+func (c *companion) startTerminal(ctx context.Context, projectID string, cols, rows uint16) error {
+	if s := c.currentSession(); s != nil {
+		return s.StartTerminal(ctx, projectID, cols, rows)
+	}
+	return errNotPaired
+}
+
+func (c *companion) writeTerminal(ctx context.Context, data []byte) error {
+	if s := c.currentSession(); s != nil {
+		return s.WriteTerminal(ctx, data)
+	}
+	return errNotPaired
+}
+
+func (c *companion) resizeTerminal(ctx context.Context, cols, rows uint16) error {
+	if s := c.currentSession(); s != nil {
+		return s.ResizeTerminal(ctx, cols, rows)
+	}
+	return errNotPaired
+}
+
+func (c *companion) closeTerminal(ctx context.Context) error {
+	if s := c.currentSession(); s != nil {
+		return s.CloseTerminal(ctx)
+	}
+	return errNotPaired
 }
 
 // DispatchGenUIAction answers a GenUI action raised from a decision card. A
