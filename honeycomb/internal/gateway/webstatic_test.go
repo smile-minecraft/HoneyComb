@@ -121,6 +121,55 @@ func TestWebBundleServesTheCompanionPage(t *testing.T) {
 	}
 }
 
+// TestWebBundleCarriesTheSecurityHeaders pins the answer of the bundle: the
+// page is never cached, every answer of the bundle names the policy it is
+// served under, and nothing of it may frame this origin or leak its address.
+func TestWebBundleCarriesTheSecurityHeaders(t *testing.T) {
+	fixture := newWebFixture(t)
+	ts := newWebGateway(t, fixture.dir)
+
+	for _, path := range []string{"/", "/index.html"} {
+		resp, _ := getWeb(t, ts.URL+path)
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control of %s = %q, want no-store", path, got)
+		}
+		if got := resp.Header.Get("Referrer-Policy"); got != webReferrerPolicy {
+			t.Fatalf("Referrer-Policy of %s = %q, want %q", path, got, webReferrerPolicy)
+		}
+		if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("X-Content-Type-Options of %s = %q, want nosniff", path, got)
+		}
+		policy := resp.Header.Get("Content-Security-Policy")
+		if policy == "" {
+			t.Fatalf("%s answers with no Content-Security-Policy", path)
+		}
+		for _, want := range []string{
+			"default-src 'self'",
+			"script-src 'self' 'wasm-unsafe-eval'",
+			"object-src 'none'",
+			"base-uri 'none'",
+			"frame-ancestors 'none'",
+		} {
+			if !strings.Contains(policy, want) {
+				t.Fatalf("Content-Security-Policy of %s = %q, want it to hold %q", path, policy, want)
+			}
+		}
+		if strings.Contains(policy, " 'unsafe-eval'") {
+			t.Fatalf("Content-Security-Policy of %s grants unsafe-eval: %q", path, policy)
+		}
+	}
+
+	// The module is named by the hash of its content, so it stays cacheable,
+	// and it is served under the same policy as the page that loads it.
+	resp, _ := getWeb(t, ts.URL+"/honeycomb-companion.ab12cd34.wasm")
+	if got := resp.Header.Get("Content-Security-Policy"); got != webContentSecurityPolicy {
+		t.Fatalf("the module's Content-Security-Policy = %q, want %q", got, webContentSecurityPolicy)
+	}
+	if got := resp.Header.Get("Cache-Control"); got == "no-store" {
+		t.Fatal("the content hashed module is served no-store, though its name already tells the builds apart")
+	}
+}
+
 func TestWebBundleNeverListsADirectory(t *testing.T) {
 	fixture := newWebFixture(t)
 	ts := newWebGateway(t, fixture.dir)

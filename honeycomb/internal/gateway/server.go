@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -608,7 +610,7 @@ func (s *Server) registerBuiltins() {
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, &RPCError{Code: codeInvalidParams, Message: err.Error()}
 		}
-		token, dev, err := s.pairing.Exchange(p.Code, p.DeviceName)
+		token, dev, err := s.pairing.ExchangeFrom(remoteSource(ctx), p.Code, p.DeviceName)
 		if err != nil {
 			return nil, &RPCError{Code: codeUnauthorized, Message: err.Error()}
 		}
@@ -637,9 +639,28 @@ func (s *Server) RegisterMethod(name string, fn RPCHandlerFunc) error {
 	return nil
 }
 
+// defaultReadHeaderTimeout bounds how long a client may take to send the
+// headers of a request. A connection that opens and then says nothing would
+// otherwise hold a goroutine for as long as it likes, so the listener that
+// answers the network gives up on it. A request body is not bounded here: an
+// RPC call carries a whole message, and BodyLimit is what bounds that.
+const defaultReadHeaderTimeout = 10 * time.Second
+
 // Serve accepts connections on l until it is closed.
 func (s *Server) Serve(l net.Listener) error {
-	return http.Serve(l, s.Handler())
+	return s.httpServer().Serve(l)
+}
+
+// httpServer is the HTTP server Serve runs. It is never the bare handler: a
+// client that opens a connection and never finishes its headers would hold that
+// connection for as long as it liked, so the headers have to arrive inside
+// ReadHeaderTimeout. A request body is not timed here, because an RPC call
+// carries a whole message; BodyLimit is what bounds it.
+func (s *Server) httpServer() *http.Server {
+	return &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+	}
 }
 
 // Handler returns the gateway HTTP routing: POST /rpc, GET /events,
@@ -736,7 +757,124 @@ func (s *Server) authenticate(r *http.Request) (Identity, error) {
 	return DeviceIdentity(device.ID, device.Name), nil
 }
 
+// allowedOrigin reports whether a request may reach the routes that answer with
+// the state of the daemon. A request without an Origin header does not come from
+// a page in a browser — a script, the desktop app and a caller on the local
+// socket send none — and is let through. A request that carries one has to name
+// the host this gateway serves: a page on another origin, a page on the same
+// host over another port and the opaque "null" origin of a sandboxed frame are
+// all refused. A cross-site page could not read our answer anyway; what it can
+// do is make the browser send a request that changes something, and that is what
+// this check, and the body the RPC route accepts, stop.
+func allowedOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	if strings.EqualFold(origin, "null") {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(canonicalOriginHost(parsed.Host, scheme), canonicalOriginHost(r.Host, requestScheme(r)))
+}
+
+// requestScheme reports the scheme a request arrived on. Only TLS turns it into
+// https, which is the scheme the page of the bundle was loaded with.
+func requestScheme(r *http.Request) string {
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
+}
+
+// canonicalOriginHost normalises host[:port] for comparison: the default port of
+// a scheme is implied by it, so "daemon.test" and "daemon.test:80" name one host
+// over http.
+func canonicalOriginHost(host, scheme string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return ""
+	}
+	name, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return host
+	}
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		return name
+	}
+	return host
+}
+
+// jsonBody reports whether a request announces the JSON body the RPC route
+// reads. A browser that posts a form sends application/x-www-form-urlencoded
+// and a cross-site fetch that stays simple sends text/plain, so anything but
+// application/json is refused before the body is read. A browser always sends a
+// content type with a body and Sec-Fetch-* with every request, so a request that
+// sends neither — a local tool, a test, the desktop app — keeps working, and
+// every cross-site request was refused by allowedOrigin before it got here.
+func jsonBody(r *http.Request) bool {
+	raw := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if raw == "" {
+		return r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Sec-Fetch-Mode") == ""
+	}
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(mediaType, "application/json")
+}
+
+// remoteSourceKey carries the network source of a request down to the method
+// handlers, which never see the *http.Request itself.
+type remoteSourceKey struct{}
+
+// withRemoteSource stamps ctx with the address a request came from, so a handler
+// that answers an unauthenticated method can be held to that source.
+func withRemoteSource(ctx context.Context, r *http.Request) context.Context {
+	return context.WithValue(ctx, remoteSourceKey{}, clientSource(r))
+}
+
+// remoteSource reports the source ctx carries, or an empty string for a call
+// that did not come over HTTP.
+func remoteSource(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	source, _ := ctx.Value(remoteSourceKey{}).(string)
+	return source
+}
+
+// clientSource is the network source of a request: the address of the peer,
+// without the port it happened to use. A header that names a source
+// (X-Forwarded-For) is never read here, because the caller writes it: trusting
+// one would hand out a fresh attempt count for every single guess.
+func clientSource(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	addr := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
+	if !allowedOrigin(r) {
+		writeJSON(w, http.StatusForbidden, errorResponse(nil, codeInvalidRequest, "cross-origin request refused"))
+		return
+	}
+	if !jsonBody(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, errorResponse(nil, codeInvalidRequest, "Content-Type must be application/json"))
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.maxBodyBytes)))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse(nil, codeParseError, "request body too large or unreadable"))
@@ -778,6 +916,9 @@ func errorResponse(id json.RawMessage, code int, message string) rpcResponse {
 }
 
 func (s *Server) dispatch(ctx context.Context, r *http.Request, req *rpcRequest) (resp rpcResponse) {
+	// The handlers below see params and nothing else of the request, so the
+	// source it came from travels in the context.
+	ctx = withRemoteSource(ctx, r)
 	resp.JSONRPC = "2.0"
 	resp.ID = req.ID
 	defer func() {
@@ -883,6 +1024,10 @@ func (s *Server) rewindStaleCursor(ctx context.Context, after int64) int64 {
 }
 
 func (s *Server) handleEventsHTTP(w http.ResponseWriter, r *http.Request) {
+	if !allowedOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request refused"})
+		return
+	}
 	if _, err := s.authorize(r); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
