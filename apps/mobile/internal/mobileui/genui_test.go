@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -182,7 +183,7 @@ func genuiDecisionCardArtifact(t *testing.T, id, title string, risk protocol.App
 
 // genuiSubsetArtifact returns a valid artifact that uses every primitive of the
 // mobile subset: stack, list, table, badge, button, form, callout, metric,
-// progress and approval, plus one node type the phone does not render.
+// progress, approval and codeView.
 func genuiSubsetArtifact(t *testing.T, id, title string) protocol.UIArtifact {
 	t.Helper()
 	approvalID := "appr_" + id
@@ -340,8 +341,9 @@ func TestDecisionCardsAggregateOnBotsAndAgent(t *testing.T) {
 }
 
 // TestGenUIRendersTheMobilePrimitiveSubset checks that the phone renders every
-// primitive of the subset the protocol validates, and that a node type it does
-// not render degrades to a named placeholder instead of a WebView.
+// primitive of the subset the protocol validates, the code view included, and
+// that nothing of the subset degrades to the placeholder of a node the phone
+// does not render.
 func TestGenUIRendersTheMobilePrimitiveSubset(t *testing.T) {
 	v := newGenUIView(t, &fakeGenUISender{})
 	artifact := genuiSubsetArtifact(t, "art_all", "Rollout approval")
@@ -382,9 +384,10 @@ func TestGenUIRendersTheMobilePrimitiveSubset(t *testing.T) {
 	v.wantText("High risk")
 	v.wantText("Waiting for you")
 	v.wantText("The lead wants to start the rollout.")
-	// a node type the phone does not render degrades, it does not crash
-	v.wantText(GenUIDegradedNotice + " (" + string(protocol.UINodeCodeView) + ")")
-	v.wantNoText("func main() {}")
+	// codeView draws the snippet the node carries in the monospace face
+	v.wantText("func main() {}")
+	// nothing of the subset degrades to a placeholder
+	genuiWantNoDegradedNotice(t, v)
 }
 
 // TestGenUIApprovalHoldsTheOptimisticLock checks that a tap takes the lock
@@ -642,5 +645,447 @@ func TestGenUIActionNoticesFollowTheAckStatus(t *testing.T) {
 			// The acknowledgement settled the action, so the card is unlocked.
 			v.wantNoText("Sending your decision...")
 		})
+	}
+}
+
+// genuiWantNoDegradedNotice fails when any line of the screen carries the
+// placeholder of a node the phone does not render.
+func genuiWantNoDegradedNotice(t *testing.T, v *genuiView) {
+	t.Helper()
+	for _, text := range v.tt.Texts() {
+		if strings.Contains(text, GenUIDegradedNotice) {
+			t.Fatalf("the screen carries the placeholder of a node it does not render: %q", text)
+		}
+	}
+}
+
+// genuiCoverageBadge returns a badge node, the cheapest leaf that carries a line
+// of text the screen has to show.
+func genuiCoverageBadge(t *testing.T, id, text string) protocol.DeclarativeUINode {
+	t.Helper()
+	return protocol.DeclarativeUINode{
+		ID:    id,
+		Type:  protocol.UINodeBadge,
+		Text:  text,
+		Props: genuiProps(t, genui.BadgeProps{Tone: protocol.UIToneInfo}),
+	}
+}
+
+// genuiCoverageArtifact returns a valid artifact whose root stack carries the
+// node under test beside the pending approval that puts the artifact on the
+// screen as a decision card.
+func genuiCoverageArtifact(t *testing.T, id, title string, node protocol.DeclarativeUINode) protocol.UIArtifact {
+	t.Helper()
+	approvalID := "appr_" + id
+	artifact := protocol.UIArtifact{
+		ID:          id,
+		SurfaceKind: protocol.UISurfaceNotificationAction,
+		ProjectID:   "prj_mobile",
+		SessionID:   "sess_mobile",
+		OwnerActor:  "honeycombd",
+		OwnerTier:   protocol.TierLead,
+		Title:       title,
+		Revision:    1,
+		Tree: protocol.DeclarativeUINode{
+			ID:   id + "_root",
+			Type: protocol.UINodeStack,
+			Props: genuiProps(t, genui.StackProps{
+				Direction: genui.StackColumn,
+				Gap:       8,
+			}),
+			Children: []protocol.DeclarativeUINode{
+				node,
+				genuiApprovalNode(t, id+"_approval", approvalID, title, protocol.ApprovalRiskHigh),
+			},
+		},
+		ResolvedActions: genuiApprovalActions(approvalID),
+		CreatedAt:       testTime,
+		UpdatedAt:       testTime,
+	}
+	if err := artifact.Validate(); err != nil {
+		t.Fatalf("fixture artifact %s is not valid: %v", id, err)
+	}
+	return artifact
+}
+
+// genuiSplitNode returns a horizontal split whose two panes carry a name each,
+// so the layout of the pair can be read off the screen.
+func genuiSplitNode(t *testing.T, id string) protocol.DeclarativeUINode {
+	t.Helper()
+	return protocol.DeclarativeUINode{
+		ID:    id,
+		Type:  protocol.UINodeSplit,
+		Props: genuiProps(t, splitProps{Orientation: "horizontal", Ratio: 0.5, Gap: 8}),
+		Children: []protocol.DeclarativeUINode{
+			genuiCoverageBadge(t, id+"_left", "Left pane"),
+			genuiCoverageBadge(t, id+"_right", "Right pane"),
+		},
+	}
+}
+
+// genuiTabsNode returns a two tab node whose panels carry a distinct line each,
+// so the panel the phone shows can be read off the screen.
+func genuiTabsNode(t *testing.T, id string) protocol.DeclarativeUINode {
+	t.Helper()
+	return protocol.DeclarativeUINode{
+		ID:   id,
+		Type: protocol.UINodeTabs,
+		Props: genuiProps(t, protocol.TabsProps{
+			ActiveIndex: 0,
+			Labels:      []string{"Summary", "Diff"},
+		}),
+		Children: []protocol.DeclarativeUINode{
+			genuiCoverageBadge(t, id+"_summary", "3 running"),
+			genuiCoverageBadge(t, id+"_diff", "Two changes"),
+		},
+	}
+}
+
+// genuiDiffRevisions returns the two revisions of a twelve line file whose
+// first line changed, so the diff is longer than the slice the phone draws
+// while it is folded.
+func genuiDiffRevisions() (oldText, newText string) {
+	old := make([]string, 0, 12)
+	updated := make([]string, 0, 12)
+	for i := 1; i <= 12; i++ {
+		line := fmt.Sprintf("line %02d", i)
+		old = append(old, line)
+		if i == 1 {
+			line += " changed"
+		}
+		updated = append(updated, line)
+	}
+	return strings.Join(old, "\n"), strings.Join(updated, "\n")
+}
+
+// genuiDiffNode returns a diffView node of the twelve line file.
+func genuiDiffNode(t *testing.T, id, path string) protocol.DeclarativeUINode {
+	t.Helper()
+	oldText, newText := genuiDiffRevisions()
+	return protocol.DeclarativeUINode{
+		ID:   id,
+		Type: protocol.UINodeDiffView,
+		Props: genuiProps(t, protocol.DiffViewProps{
+			Path:    path,
+			OldText: oldText,
+			NewText: newText,
+		}),
+	}
+}
+
+// genuiCoverageNode returns one valid node of the given type together with the
+// text the phone has to draw for it. Every type the protocol defines has an
+// entry, so a node type the phone stops rendering fails the coverage test
+// instead of quietly turning into a placeholder.
+func genuiCoverageNode(t *testing.T, nodeType protocol.UINodeType, id string) (protocol.DeclarativeUINode, string) {
+	t.Helper()
+	switch nodeType {
+	case protocol.UINodeStack:
+		return protocol.DeclarativeUINode{
+			ID:   id,
+			Type: protocol.UINodeStack,
+			Props: genuiProps(t, genui.StackProps{
+				Direction: genui.StackColumn,
+				Gap:       4,
+			}),
+			Children: []protocol.DeclarativeUINode{genuiCoverageBadge(t, id+"_badge", "3 running")},
+		}, "3 running"
+	case protocol.UINodeSplit:
+		return genuiSplitNode(t, id), "Left pane"
+	case protocol.UINodeList:
+		return protocol.DeclarativeUINode{
+			ID:       id,
+			Type:     protocol.UINodeList,
+			Props:    genuiProps(t, genui.ListProps{Gap: 4}),
+			Children: []protocol.DeclarativeUINode{genuiCoverageBadge(t, id+"_badge", "3 running")},
+		}, "3 running"
+	case protocol.UINodeTable:
+		return protocol.DeclarativeUINode{
+			ID:   id,
+			Type: protocol.UINodeTable,
+			Props: genuiProps(t, genui.TableProps{
+				Columns: []genui.TableColumn{
+					{Key: "work", Title: "Work"},
+					{Key: "state", Title: "State"},
+				},
+				Rows: []genui.TableRow{
+					{Cells: map[string]string{"work": "Companion API", "state": "review"}},
+				},
+			}),
+		}, "Companion API"
+	case protocol.UINodeCodeView:
+		return protocol.DeclarativeUINode{
+			ID:    id,
+			Type:  protocol.UINodeCodeView,
+			Props: genuiProps(t, codeViewProps{Language: "go", Lines: []string{"func main() {}"}}),
+		}, "func main() {}"
+	case protocol.UINodeBadge:
+		return genuiCoverageBadge(t, id, "3 running"), "3 running"
+	case protocol.UINodeButton:
+		return protocol.DeclarativeUINode{
+			ID:       id,
+			Type:     protocol.UINodeButton,
+			Text:     "Open plan",
+			ActionID: "act_" + id + "_open",
+			Props:    genuiProps(t, genui.ButtonProps{Variant: genui.ButtonPrimary, Enabled: true}),
+		}, "Open plan"
+	case protocol.UINodeForm:
+		return protocol.DeclarativeUINode{
+			ID:       id,
+			Type:     protocol.UINodeForm,
+			Text:     "Rollout note",
+			ActionID: "act_" + id + "_submit",
+			Props: genuiProps(t, genui.FormProps{
+				SubmitLabel: "Send",
+				Fields: []genui.Field{
+					{Name: "note", Label: "Note", Kind: genui.FieldText, Placeholder: "Why"},
+				},
+			}),
+		}, "Rollout note"
+	case protocol.UINodeHexCanvas:
+		return protocol.DeclarativeUINode{
+			ID:    id,
+			Type:  protocol.UINodeHexCanvas,
+			Props: genuiProps(t, map[string]int{"rows": 3}),
+		}, ""
+	case protocol.UINodeMarkdown:
+		return protocol.DeclarativeUINode{
+			ID:    id,
+			Type:  protocol.UINodeMarkdown,
+			Props: genuiProps(t, protocol.MarkdownProps{Content: "Rollout waits for review."}),
+		}, "Rollout waits for review."
+	case protocol.UINodeCallout:
+		return protocol.DeclarativeUINode{
+			ID:   id,
+			Type: protocol.UINodeCallout,
+			Text: "Rollout waits for review.",
+			Props: genuiProps(t, protocol.CalloutProps{
+				Tone:  protocol.UIToneWarning,
+				Title: "Heads up",
+			}),
+		}, "Heads up"
+	case protocol.UINodeMetric:
+		return protocol.DeclarativeUINode{
+			ID:   id,
+			Type: protocol.UINodeMetric,
+			Props: genuiProps(t, protocol.MetricProps{
+				Label: "Open works",
+				Value: "4",
+				Unit:  "works",
+				Delta: "+2",
+				Trend: protocol.UIMetricTrendUp,
+				Tone:  protocol.UIToneSuccess,
+			}),
+		}, "Open works"
+	case protocol.UINodeProgress:
+		return protocol.DeclarativeUINode{
+			ID:   id,
+			Type: protocol.UINodeProgress,
+			Props: genuiProps(t, protocol.ProgressProps{
+				Label:   "Rollout",
+				Percent: 60,
+			}),
+		}, "Rollout"
+	case protocol.UINodeDiffView:
+		return genuiDiffNode(t, id, "apps/mobile/main.go"), "apps/mobile/main.go"
+	case protocol.UINodeApproval:
+		return genuiApprovalNode(t, id, "appr_"+id, "Release approval", protocol.ApprovalRiskHigh), "Waiting for you"
+	case protocol.UINodeTabs:
+		return genuiTabsNode(t, id), "Summary"
+	}
+	t.Fatalf("no fixture for node type %q", nodeType)
+	return protocol.DeclarativeUINode{}, ""
+}
+
+// TestGenUICoversEveryNodeType walks every node type the protocol defines and
+// checks that the phone draws it instead of the placeholder of a node it does
+// not render. The plan hex map is the one degradation the phone registers on
+// purpose: the map needs a WebView the phone does not carry.
+func TestGenUICoversEveryNodeType(t *testing.T) {
+	degraded := map[protocol.UINodeType]bool{protocol.UINodeHexCanvas: true}
+	for nodeType := range degraded {
+		if !nodeType.IsValid() {
+			t.Fatalf("registered degradation %q is not a node type of the protocol", nodeType)
+		}
+	}
+	types := protocol.UINodeTypeValues()
+	if len(types) == 0 {
+		t.Fatal("the protocol defines no node type")
+	}
+	for _, nodeType := range types {
+		t.Run(string(nodeType), func(t *testing.T) {
+			v := newGenUIView(t, &fakeGenUISender{})
+			node, want := genuiCoverageNode(t, nodeType, "n_"+string(nodeType))
+			artifact := genuiCoverageArtifact(t, "art_"+string(nodeType), "Rollout approval", node)
+			v.snapshot(protocol.GenUISnapshot{
+				BootID:    "boot-a",
+				LastSeq:   1,
+				Artifacts: []protocol.UIArtifact{artifact},
+			})
+
+			if degraded[nodeType] {
+				v.wantText(GenUIDegradedNotice + " (" + string(nodeType) + ")")
+				return
+			}
+			genuiWantNoDegradedNotice(t, v)
+			v.wantText(want)
+		})
+	}
+}
+
+// TestGenUIDiffViewFoldsAndUnfolds checks that a change longer than the folded
+// slice reads its path and its counts before the lines, that the phone draws
+// only the head of the change until the operator asks for the rest, and that
+// one tap opens and folds it again.
+func TestGenUIDiffViewFoldsAndUnfolds(t *testing.T) {
+	v := newGenUIView(t, &fakeGenUISender{})
+	artifact := genuiCoverageArtifact(t, "art_diff", "Rollout approval", genuiDiffNode(t, "n_diff", "apps/mobile/main.go"))
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	// What changed and by how much reads before the change itself.
+	v.wantText("apps/mobile/main.go")
+	v.wantText("+1")
+	v.wantText("-1")
+	// The folded diff keeps the head of the file in reach of the decision.
+	v.wantText("-line 01")
+	v.wantText("+line 01 changed")
+	v.wantText("line 09")
+	v.wantNoText("line 10")
+	v.wantText(GenUIDiffUnfoldLabel)
+	v.wantNoText(GenUIDiffFoldLabel)
+
+	// One tap opens the whole diff.
+	v.click("GenUI diff toggle n_diff art_diff")
+	v.wantText("line 12")
+	v.wantText(GenUIDiffFoldLabel)
+	v.wantNoText(GenUIDiffUnfoldLabel)
+
+	// A second tap folds it again.
+	v.click("GenUI diff toggle n_diff art_diff")
+	v.wantNoText("line 10")
+	v.wantText(GenUIDiffUnfoldLabel)
+}
+
+// TestGenUICodeViewDrawsLiteralLinesAndCapsTheRest checks that a code view keeps
+// its lines literal under the language it is written in, and that a snippet
+// past the cap names the lines it left out instead of pushing the decision
+// controls off the screen.
+func TestGenUICodeViewDrawsLiteralLinesAndCapsTheRest(t *testing.T) {
+	v := newGenUIView(t, &fakeGenUISender{})
+	snippet := []string{"func main() {", "  return nil", "}"}
+	node := protocol.DeclarativeUINode{
+		ID:    "n_code",
+		Type:  protocol.UINodeCodeView,
+		Props: genuiProps(t, codeViewProps{Language: "go", Lines: snippet}),
+	}
+	artifact := genuiCoverageArtifact(t, "art_code", "Rollout approval", node)
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+	v.wantText("go")
+	v.wantText(strings.Join(snippet, "\n"))
+	genuiWantNoDegradedNotice(t, v)
+
+	// A snippet past the cap keeps the head of the file and names the rest.
+	long := newGenUIView(t, &fakeGenUISender{})
+	lines := make([]string, 0, GenUICodeViewMaxLines+6)
+	for i := 1; i <= GenUICodeViewMaxLines+6; i++ {
+		lines = append(lines, fmt.Sprintf("line %02d", i))
+	}
+	longNode := protocol.DeclarativeUINode{
+		ID:    "n_long",
+		Type:  protocol.UINodeCodeView,
+		Props: genuiProps(t, codeViewProps{Language: "go", Lines: lines}),
+	}
+	longArtifact := genuiCoverageArtifact(t, "art_long", "Rollout approval", longNode)
+	long.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{longArtifact}})
+	long.wantText(strings.Join(lines[:GenUICodeViewMaxLines], "\n"))
+	long.wantNoText(strings.Join(lines, "\n"))
+	long.wantText(genuiMoreLinesNotice(6))
+}
+
+// TestGenUIMarkdownDrawsParagraphsAndFencedCode checks that a markdown document
+// keeps the air between its paragraphs, draws every fenced block in the
+// monospace face under its language, and leaves inline markup literal because
+// the phone has no WebView to lay it out.
+func TestGenUIMarkdownDrawsParagraphsAndFencedCode(t *testing.T) {
+	v := newGenUIView(t, &fakeGenUISender{})
+	content := strings.Join([]string{
+		"Rollout waits for review.",
+		"",
+		"The lead signed off **twice**.",
+		"",
+		"```go",
+		"func main() {}",
+		"```",
+	}, "\n")
+	node := protocol.DeclarativeUINode{
+		ID:    "n_md",
+		Type:  protocol.UINodeMarkdown,
+		Props: genuiProps(t, protocol.MarkdownProps{Content: content}),
+	}
+	artifact := genuiCoverageArtifact(t, "art_md", "Rollout approval", node)
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	// The paragraphs of the prose are separate lines, not one block.
+	v.wantText("Rollout waits for review.")
+	v.wantText("The lead signed off **twice**.")
+	// The fenced block keeps its language and its literal body.
+	v.wantText("go")
+	v.wantText("func main() {}")
+	genuiWantNoDegradedNotice(t, v)
+}
+
+// TestGenUITabsSwitchPanelsOnTap checks that the index the broker published
+// seeds the tab the phone shows, that a tap on another label switches the panel
+// on the phone, and that a tab tap decides nothing and dispatches no action.
+func TestGenUITabsSwitchPanelsOnTap(t *testing.T) {
+	sender := &fakeGenUISender{}
+	v := newGenUIView(t, sender)
+	artifact := genuiCoverageArtifact(t, "art_tabs", "Rollout approval", genuiTabsNode(t, "n_tabs"))
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	// Every label is on screen, and only the panel of the published index is.
+	v.wantText("Summary")
+	v.wantText("Diff")
+	v.wantText("3 running")
+	v.wantNoText("Two changes")
+
+	// A tap on another label switches the panel on the phone.
+	v.click("GenUI tab n_tabs Diff")
+	v.wantText("Two changes")
+	v.wantNoText("3 running")
+	if sent := sender.sent(); len(sent) != 0 {
+		t.Fatalf("a tab tap dispatched %d actions, want none", len(sent))
+	}
+}
+
+// TestGenUISplitStacksOnPhoneAndKeepsItsRowOnTablet checks that a horizontal
+// split stacks its panes on a phone, which is narrower than the pair, and keeps
+// the row on a tablet stage, where the two panes stand side by side.
+func TestGenUISplitStacksOnPhoneAndKeepsItsRowOnTablet(t *testing.T) {
+	v := newGenUIView(t, &fakeGenUISender{})
+	artifact := genuiCoverageArtifact(t, "art_split", "Rollout approval", genuiSplitNode(t, "n_split"))
+	v.snapshot(protocol.GenUISnapshot{BootID: "boot-a", LastSeq: 1, Artifacts: []protocol.UIArtifact{artifact}})
+
+	find := func(name string) ui.Rect {
+		t.Helper()
+		rect, ok := v.tt.Find(name)
+		if !ok {
+			t.Fatalf("%q is missing; texts %q", name, v.tt.Texts())
+		}
+		return rect
+	}
+	left, right := find("Left pane"), find("Right pane")
+	if right.Y < left.Y+left.H {
+		t.Fatalf("phone split panes %v and %v are not stacked", left, right)
+	}
+
+	v.tt.Resize(1024, 768)
+	v.tt.Frame()
+	left, right = find("Left pane"), find("Right pane")
+	if right.X < left.X+left.W {
+		t.Fatalf("tablet split panes %v and %v are not side by side", left, right)
+	}
+	if diff := right.Y - left.Y; diff > 1 || diff < -1 {
+		t.Fatalf("tablet split panes %v and %v do not share a row", left, right)
 	}
 }
