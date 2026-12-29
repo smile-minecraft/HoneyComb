@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -597,4 +599,133 @@ func TestAPairedPhoneCannotCallALocalOnlyMethod(t *testing.T) {
 	if len(stillThere) != 1 || stillThere[0].ID != seeded.ID {
 		t.Fatalf("the daemon holds %+v after the refused calls, want the seeded session alone", stillThere)
 	}
+}
+
+// TestPairedWorkspaceAgainstDaemon follows the Companion's own file and
+// terminal calls through a real paired Gateway and project directory.
+func TestPairedWorkspaceAgainstDaemon(t *testing.T) {
+	// Build before isolating the child's home directory so the normal Go
+	// module and build caches are still available to the test harness.
+	daemontest.Binary(t)
+	if runtime.GOOS != "windows" {
+		isolatedHome := t.TempDir()
+		t.Setenv("HOME", isolatedHome)
+		t.Setenv("XDG_CONFIG_HOME", isolatedHome)
+		t.Setenv("SHELL", "/bin/sh")
+		t.Setenv("ENV", "")
+	}
+	daemon := daemontest.Start(t, daemontest.Config{Addr: "127.0.0.1:0"})
+	local := localSocket(t, daemon.Socket)
+	projectID := seedProject(t, local)
+	controller := app.NewController(testTheme(t), nil)
+	sess, err := New(controller, Config{
+		Endpoint:   phoneEndpoint(t, daemon).String(),
+		Policy:     remote.Policy{AllowInsecureLoopback: true},
+		Code:       mintCode(t, local, "Workspace phone"),
+		DeviceName: "Workspace phone",
+	}, Hooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		if err := sess.Run(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-runDone:
+		case <-time.After(e2eTimeout):
+			t.Error("Run did not stop")
+		}
+	})
+	workspace := controller.Workspace()
+	waitFor(t, "registered project is selected", func() bool { return workspace.SelectedProjectID() == projectID })
+
+	listed, err := sess.ListProjectFiles(ctx, projectID)
+	if err != nil || len(listed.Entries) != 1 || listed.Entries[0].Path != "roses.txt" {
+		t.Fatalf("ListProjectFiles = %+v, %v", listed, err)
+	}
+	read, err := sess.ReadProjectFile(ctx, projectID, "roses.txt")
+	if err != nil || read.Content != "red\n" {
+		t.Fatalf("ReadProjectFile = %+v, %v", read, err)
+	}
+	if state := workspace.Files(); state.FileContent != read || len(state.Entries) != 1 || state.FileLoading {
+		t.Fatalf("workspace did not apply the file reads: %+v", state)
+	}
+	_, err = sess.ReadProjectFile(ctx, projectID, "../roses.txt")
+	var rpcErr *client.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != -32602 || workspace.Files().FileError == "" {
+		t.Fatalf("file outside the project was not refused: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// This part uses a POSIX shell and stty. Windows still exercises the
+		// same pairing, listing, preview, and path validation above.
+		return
+	}
+	start := func() string {
+		t.Helper()
+		if err := sess.StartTerminal(ctx, projectID, 80, 24); err != nil {
+			t.Fatal(err)
+		}
+		state := workspace.Terminal()
+		if state.Status != app.TerminalRunning || state.PTYID == "" || state.ProjectID != projectID {
+			t.Fatalf("started terminal = %+v", state)
+		}
+		return state.PTYID
+	}
+	terminalID := start()
+	if err := sess.ResizeTerminal(ctx, 91, 30); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.WriteTerminal(ctx, []byte("echo companion-pty-ok\nstty size\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the shell output and resized viewport", func() bool {
+		output := workspace.TerminalOutput()
+		return strings.Contains(output, "\ncompanion-pty-ok\n") && strings.Contains(output, "\n30 91\n")
+	})
+	assertClosed := func(id string) {
+		t.Helper()
+		rctx, stop := context.WithTimeout(context.Background(), e2eTimeout)
+		defer stop()
+		err := local.ClosePTY(rctx, id)
+		var replied *client.RPCError
+		if !errors.As(err, &replied) || replied.Code != terminalNotFound {
+			t.Fatalf("terminal %s was not removed by Companion: %v", id, err)
+		}
+	}
+	if err := sess.CloseTerminal(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspace.Terminal(); got.Status != app.TerminalIdle || got.PTYID != "" {
+		t.Fatalf("closed terminal = %+v", got)
+	}
+	assertClosed(terminalID)
+
+	exitingID := start()
+	if err := sess.WriteTerminal(ctx, []byte("echo before-exit; exit 7\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the shell exit event", func() bool { return workspace.Terminal().Status == app.TerminalExited })
+	if got := workspace.Terminal(); got.ExitCode != 7 || !strings.Contains(workspace.TerminalOutput(), "\nbefore-exit\n") {
+		t.Fatalf("terminal exit = %+v, output = %q", got, workspace.TerminalOutput())
+	}
+	assertClosed(exitingID)
+
+	replacedID := start()
+	cleanupID := start()
+	assertClosed(replacedID)
+	cancel()
+	select {
+	case <-runDone:
+	case <-time.After(e2eTimeout):
+		t.Fatal("Run did not close the terminal on cancellation")
+	}
+	assertClosed(cleanupID)
 }

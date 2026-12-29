@@ -99,6 +99,15 @@ func (m *Model) mobilePillTrack() func() s.Color {
 
 // jellyIconView renders one full-color embedded Jelly SVG at size x size.
 func (m *Model) jellyIconView(name string, size float32) {
+	switch name {
+	case "files", "folder", "terminal":
+		ui.DynamicOn(m.pal.Get, func(p *Palette) {
+			if svg := p.workspaceIcon(name); svg != nil {
+				ui.Image(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true))
+			}
+		})
+		return
+	}
 	if svg := loadIconSVG(name); svg != nil {
 		ui.Image(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	}

@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"embed"
+	"strings"
 	"sync"
 
 	s "github.com/egoist/mygo/style"
@@ -57,6 +58,31 @@ func loadIconSVG(name string) *ui.SVG {
 		}
 	}
 	parsedIcons.Store(name, svg)
+	return svg
+}
+
+// workspaceIcon recolors the shared Jelly glyph geometry against the current
+// theme. The cache lives with the palette so changing accents discards it.
+func (p *Palette) workspaceIcon(name string) *ui.SVG {
+	if cached, ok := p.workspaceIcons.Load(name); ok {
+		return cached.(*ui.SVG)
+	}
+	data, err := iconAssets.ReadFile("assets/icons/" + name + ".svg")
+	if err != nil {
+		return nil
+	}
+	accent := app.TokenAccentBot
+	if name == "folder" {
+		accent = app.TokenAccentHoney
+	}
+	replacer := strings.NewReplacer(
+		"workspace-accent", accentHex(p.Color(accent)),
+		"workspace-highlight", accentHex(p.Color(app.TokenBgCanvas)),
+	)
+	svg, err := ui.ParseSVG([]byte(replacer.Replace(string(data))))
+	if err == nil {
+		p.workspaceIcons.Store(name, svg)
+	}
 	return svg
 }
 

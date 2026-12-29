@@ -1,0 +1,339 @@
+package mobileui
+
+import (
+	"context"
+	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+)
+
+const workspaceExampleSource = `package garden
+
+import "fmt"
+
+// Inventory prints our herbs.
+func Inventory() {
+    herbs := []string{"mint", "basil"}
+    for _, herb := range herbs {
+        fmt.Println(herb)
+    }
+}
+`
+
+type workspaceFixture struct {
+	*harness
+	inputs []string
+	starts []string
+	lists  []string
+	sizes  []terminalSize
+	closes int
+}
+
+func newWorkspaceFixture(t *testing.T, width, height float32, light bool) *workspaceFixture {
+	t.Helper()
+	palette := DefaultPalette()
+	if light {
+		palette = DaylightPalette()
+	}
+	theme, err := app.NewTheme(palette)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &harness{t: t, ctl: app.NewController(theme, nil)}
+	f := &workspaceFixture{harness: h}
+	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
+		t.Fatal(err)
+	}
+	h.ctl.Agent().SetProjects([]app.ProjectOption{{ID: "garden", Name: "Greenhouse"}, {ID: "tools", Name: "Tools"}})
+	w := h.ctl.Workspace()
+	h.model, err = NewModel(h.ctl, Options{
+		Async: func(fn func()) { fn() },
+		ListFiles: func(ctx context.Context, id string) (client.ProjectFilesResult, error) {
+			f.lists = append(f.lists, id)
+			request := w.SetTreeLoading(ctx, id)
+			result := client.ProjectFilesResult{
+				ProjectID: id,
+				Entries: []client.ProjectFileEntry{
+					{Path: "cmd", Dir: true},
+					{Path: "cmd/inventory", Dir: true},
+					{Path: "cmd/inventory/main.go", Size: int64(len(workspaceExampleSource))},
+					{Path: "internal", Dir: true},
+					{Path: "internal/seed.go", Size: 1834},
+					{Path: "notes", Dir: true},
+					{Path: "notes/watering.md", Size: 732},
+					{Path: "go.mod", Size: 76},
+					{Path: "readme.md", Size: 3620},
+					{Path: "seed-catalog.bin", Size: 18480},
+					{Path: "truncated.log", Size: 262144},
+				},
+				Truncated: id == "tools",
+			}
+			w.SetProjectFiles(request, result, nil)
+			return result, nil
+		},
+		ReadFile: func(ctx context.Context, id, path string) (client.ProjectFileContent, error) {
+			request := w.SetFileLoading(ctx, id, path)
+			content := client.ProjectFileContent{ProjectID: id, Path: path, Content: workspaceExampleSource, Size: int64(len(workspaceExampleSource))}
+			switch path {
+			case "seed-catalog.bin":
+				content.Content, content.Binary, content.Size = "", true, 18480
+			case "truncated.log":
+				content.Content, content.Truncated, content.Size = "preview of a long log", true, 262144
+			case "go.mod":
+				err := errors.New("Preview unavailable")
+				w.SetFileContent(request, client.ProjectFileContent{}, err)
+				return client.ProjectFileContent{}, err
+			}
+			w.SetFileContent(request, content, nil)
+			return content, nil
+		},
+		StartTerminal: func(_ context.Context, project string, cols, rows uint16) error {
+			f.starts = append(f.starts, project)
+			f.sizes = append(f.sizes, terminalSize{cols, rows})
+			w.SetTerminal(app.TerminalState{Status: app.TerminalConnecting, ProjectID: project})
+			w.SetTerminal(app.TerminalState{Status: app.TerminalRunning, PTYID: "terminal-fixture", ProjectID: project, Title: "Shell"})
+			w.AppendTerminalOutput("terminal-fixture", []byte("$ pwd\r\n/workspace/greenhouse\r\n\r\n$ go test ./...\r\nok   greenhouse/cmd/inventory\r\nok   greenhouse/internal\r\n\r\n$ "))
+			return nil
+		},
+		WriteTerminal: func(_ context.Context, data []byte) error {
+			f.inputs = append(f.inputs, string(data))
+			w.AppendTerminalOutput("terminal-fixture", data)
+			return nil
+		},
+		ResizeTerminal: func(_ context.Context, cols, rows uint16) error {
+			f.sizes = append(f.sizes, terminalSize{cols, rows})
+			return nil
+		},
+		CloseTerminal: func(context.Context) error {
+			f.closes++
+			w.SetTerminal(app.TerminalState{Status: app.TerminalIdle, ProjectID: w.Terminal().ProjectID})
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.model.SetLink(LinkState{Label: "Connected", Online: true})
+	h.tt = ui.NewTester(h.model.View, width, height)
+	t.Cleanup(h.tt.Close)
+	return f
+}
+
+func (f *workspaceFixture) wantElement(label string) ui.Rect {
+	f.t.Helper()
+	rect, ok := f.tt.Find(label)
+	if !ok || rect.W <= 0 || rect.H <= 0 {
+		f.t.Fatalf("no visible %q: %v (texts %q)", label, rect, f.tt.Texts())
+	}
+	return rect
+}
+
+func (f *workspaceFixture) wantNoElement(label string) {
+	f.t.Helper()
+	if rect, found := f.tt.Find(label); found {
+		f.t.Fatalf("%q is still mounted at %v", label, rect)
+	}
+}
+
+func (f *workspaceFixture) expandInventory() {
+	f.t.Helper()
+	f.click("cmd")
+	f.click("cmd/inventory")
+	f.wantElement("cmd/inventory/main.go")
+}
+
+func TestWorkspacePhoneFilesAndBothEntrances(t *testing.T) {
+	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, false)
+	wantTarget(t, f.tt, ui.RoleButton, "Files", phoneWidth, phoneHeight)
+	wantTarget(t, f.tt, ui.RoleButton, "Terminal", phoneWidth, phoneHeight)
+	f.click("Files")
+	f.wantElement("File tree")
+	f.wantNoElement("cmd/inventory")
+	f.expandInventory()
+	f.click("cmd")
+	f.wantNoElement("cmd/inventory")
+	f.click("Search files")
+	f.tt.Type("main.go")
+	f.wantElement("cmd/inventory/main.go")
+	f.wantNoElement("seed-catalog.bin")
+	f.click("cmd/inventory/main.go")
+	f.wantElement("Read-only code")
+	f.wantText("package garden")
+	f.wantText("1")
+	f.click("Back to files")
+	f.wantElement("File tree")
+	f.tt.Key(0, ui.KeyEscape)
+	f.tt.Frame()
+	f.wantNoElement("Workspace")
+
+	f.openDrawer()
+	f.wantElement("Workspace shortcuts")
+	f.click("Terminal")
+	f.wantElement("Terminal output")
+	f.click("Files")
+	f.wantElement("File tree")
+	f.click("Close workspace")
+	f.wantNoElement("Terminal output")
+
+	f.click("Terminal")
+	f.wantElement("Terminal command")
+	f.click("Close workspace")
+	f.openDrawer()
+	f.click("Files")
+	f.wantElement("File tree")
+	if got := f.ctl.ActiveTab(); got != app.TabBots {
+		t.Fatalf("workspace changed the active tab to %s", got)
+	}
+}
+
+func TestWorkspacePhoneBinaryTruncationAndRetry(t *testing.T) {
+	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, true)
+	f.click("Files")
+	f.click("seed-catalog.bin")
+	f.wantText("Binary file")
+	f.wantNoElement("Read-only code")
+	f.click("Back to files")
+	f.click("truncated.log")
+	f.wantText("256.0 KiB  ·  Truncated")
+	f.wantText("preview of a long log")
+	f.click("Back to files")
+	f.click("go.mod")
+	f.wantText("Preview unavailable")
+	f.wantElement("Retry file")
+}
+
+func TestWorkspaceTerminalInputAndClose(t *testing.T) {
+	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, false)
+	f.click("Terminal")
+	f.wantText("Ready")
+	f.click("Start")
+	f.wantText("Running")
+	f.click("Terminal command")
+	f.tt.Type("echo companion-pty-ok")
+	f.click("Send terminal command")
+	f.click("Tab")
+	f.click("Ctrl+C")
+	want := []string{"echo companion-pty-ok\n", "\t", "\x03"}
+	if !slices.Equal(f.inputs, want) {
+		t.Fatalf("terminal inputs = %q, want %q", f.inputs, want)
+	}
+	if output := f.ctl.Workspace().TerminalOutput(); !strings.Contains(output, "echo companion-pty-ok") {
+		t.Fatalf("echo is missing from terminal output: %q", output)
+	}
+	f.click("Clear terminal output")
+	if output := f.ctl.Workspace().TerminalOutput(); output != "" {
+		t.Fatalf("terminal still has output: %q", output)
+	}
+	f.click("Restart")
+	if !slices.Equal(f.starts, []string{"garden", "garden"}) {
+		t.Fatalf("terminal starts = %v", f.starts)
+	}
+	f.click("Close terminal")
+	if f.closes != 1 {
+		t.Fatalf("close calls = %d", f.closes)
+	}
+	f.wantText("Ready")
+	f.model.SetLink(LinkState{Label: "Offline"})
+	f.tt.Frame()
+	f.wantText("Offline")
+}
+
+func TestWorkspaceTabletMasterDetailAndProjectSwitch(t *testing.T) {
+	f := newWorkspaceFixture(t, 1024, 768, true)
+	filesRow := f.wantElement("Files")
+	if filesRow.H != sidebarRowHeight {
+		t.Fatalf("Studio workspace row height = %g", filesRow.H)
+	}
+	f.click("Files")
+	f.expandInventory()
+	f.click("cmd/inventory/main.go")
+	tree := f.wantElement("File tree")
+	viewer := f.wantElement("File viewer")
+	if tree.W < 250 || tree.W > 261 || tree.X+tree.W > viewer.X || viewer.W < 400 || viewer.Y > 60 || viewer.Y+viewer.H < 765 {
+		t.Fatalf("tablet tree %v and viewer %v should sit side by side", tree, viewer)
+	}
+	f.wantText("package garden")
+	f.click("Workspace project")
+	f.click("Tools")
+	f.wantText("File list truncated")
+	f.wantText("Select a file")
+	if got := f.lists[len(f.lists)-1]; got != "tools" {
+		t.Fatalf("tree request used project %q, want tools", got)
+	}
+	f.click("Terminal")
+	f.wantNoElement("File tree")
+	f.click("Start")
+	f.wantText("Running")
+	if !slices.Equal(f.starts, []string{"tools"}) {
+		t.Fatalf("terminal starts = %v, want tools", f.starts)
+	}
+	f.tt.Resize(1110, 820)
+	f.tt.Frame()
+	if len(f.sizes) < 2 || f.sizes[0].cols >= f.sizes[len(f.sizes)-1].cols {
+		t.Fatalf("terminal size did not grow with the viewport: %v", f.sizes)
+	}
+	f.click("Usage")
+	f.wantNoElement("Terminal output")
+	if f.ctl.ActiveTab() != app.TabUsage {
+		t.Fatalf("Usage did not restore the regular tab")
+	}
+}
+
+// The tester captures the same live views driven by the controls above. An
+// explicitly provided directory keeps ordinary test runs free of PNG artifacts.
+func TestWorkspaceScreens(t *testing.T) {
+	dir := os.Getenv("HC_COMPANION_WORKSPACE_SCREENSHOTS")
+	for _, screen := range []struct {
+		name          string
+		width, height float32
+		light         bool
+		view          string
+	}{
+		{"companion-files-phone-dark", 390, 844, false, "tree"},
+		{"companion-files-phone-light", 390, 844, true, "file"},
+		{"companion-terminal-phone-dark", 390, 844, false, "terminal"},
+		{"companion-files-tablet-light", 1024, 768, true, "file"},
+		{"companion-terminal-tablet-dark", 1024, 768, false, "terminal"},
+	} {
+		t.Run(screen.name, func(t *testing.T) {
+			f := newWorkspaceFixture(t, screen.width, screen.height, screen.light)
+			if screen.view == "terminal" {
+				f.click("Terminal")
+				f.click("Start")
+				output := f.wantElement("Terminal output")
+				command := f.wantElement("Terminal command")
+				if output.Y+output.H > command.Y || command.Y+command.H > screen.height || command.Y+command.H < screen.height-20 {
+					t.Fatalf("terminal output %v and command %v overlap or overflow", output, command)
+				}
+			} else {
+				f.click("Files")
+				f.expandInventory()
+				if screen.view == "file" {
+					f.click("cmd/inventory/main.go")
+					f.wantElement("Read-only code")
+				}
+			}
+			if dir != "" {
+				path := filepath.Join(dir, screen.name+".png")
+				file, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encodeErr := png.Encode(file, f.tt.Image())
+				closeErr := file.Close()
+				if err := errors.Join(encodeErr, closeErr); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

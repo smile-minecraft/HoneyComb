@@ -130,6 +130,15 @@ type Session struct {
 	everConnected bool
 	reconnecting  bool
 	runCtx        atomic.Pointer[context.Context]
+
+	workspaceCtx    context.Context
+	cancelWorkspace context.CancelFunc
+	filesMu         sync.Mutex
+	terminalMu      sync.Mutex
+	terminal        *client.PTYStream
+	terminalID      string
+	closeOnce       sync.Once
+	closeErr        error
 }
 
 // New validates the endpoint, pairs with Code when one was given (otherwise
@@ -180,14 +189,17 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session: build the gateway client: %w", err)
 	}
+	workspaceCtx, cancelWorkspace := context.WithCancel(context.Background())
 	return &Session{
-		ctl:     ctl,
-		rc:      rc,
-		tokens:  tokens,
-		hooks:   hooks,
-		reconn:  cfg.Reconnect,
-		resets:  make(chan struct{}, 1),
-		retries: make(chan struct{}, 1),
+		ctl:             ctl,
+		rc:              rc,
+		tokens:          tokens,
+		hooks:           hooks,
+		reconn:          cfg.Reconnect,
+		resets:          make(chan struct{}, 1),
+		retries:         make(chan struct{}, 1),
+		workspaceCtx:    workspaceCtx,
+		cancelWorkspace: cancelWorkspace,
 	}, nil
 }
 
@@ -199,7 +211,7 @@ func New(ctl *app.Controller, cfg Config, hooks Hooks) (*Session, error) {
 // a daemon restart (cursor reset) and an events.truncated notice all refetch
 // every read model, because events alone cannot prove what changed while the
 // phone was away.
-func (s *Session) Run(ctx context.Context) error {
+func (s *Session) Run(ctx context.Context) (result error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -210,7 +222,9 @@ func (s *Session) Run(ctx context.Context) error {
 	s.rc.SetConnectionHandler(s.observeConnection)
 	defer func() {
 		s.rc.SetConnectionHandler(nil)
-		_ = s.rc.Close()
+		if err := s.Close(); err != nil {
+			result = errors.Join(result, err)
+		}
 	}()
 
 	minDelay, maxDelay := reconnectBounds(s.reconn)

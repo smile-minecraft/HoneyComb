@@ -147,6 +147,8 @@ func (m *Model) phoneSidebarDrawer() {
 						})
 					})
 
+					m.drawerWorkspace()
+
 					// Scrollable Inbox / Working / Settled groups.
 					ui.ScrollView().Label("Drawer list").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 16, 0)).Children(func() {
@@ -343,7 +345,7 @@ func (m *Model) drawerBotRow(row app.BotRow) {
 			}),
 		).OnClick(func() {
 			if err := m.ctl.Bots().Select(id); err == nil {
-				m.tab.Set(tabIndex(app.TabBots))
+				m.selectDestination(tabIndex(app.TabBots))
 				m.drawerOpen.Set(false)
 				if _, hasSession := m.botSession(row.Bot); hasSession {
 					m.openInboxSession(id)
@@ -382,7 +384,7 @@ func (m *Model) drawerActiveSessionRow(session client.Session, state client.Sess
 				return s.Transparent
 			}),
 		).OnClick(func() {
-			m.tab.Set(tabIndex(app.TabAgent))
+			m.selectDestination(tabIndex(app.TabAgent))
 			m.drawerOpen.Set(false)
 			m.selectSession(session.ID)
 		})
@@ -418,7 +420,7 @@ func (m *Model) drawerSettledSessionRow(session client.Session) {
 				return s.Transparent
 			}),
 		).OnClick(func() {
-			m.tab.Set(tabIndex(app.TabAgent))
+			m.selectDestination(tabIndex(app.TabAgent))
 			m.drawerOpen.Set(false)
 			m.selectSession(session.ID)
 		})
