@@ -512,3 +512,114 @@ func TestPoolConcurrentAcquireRelease(t *testing.T) {
 		t.Errorf("standby count = %d, want at most 2", got)
 	}
 }
+
+// failingGit fails the git invocations selected by fail and delegates every
+// other invocation to base, so a test can break one step of a pool operation.
+type failingGit struct {
+	base GitRunner
+	fail func(args []string) bool
+}
+
+// Run implements GitRunner.
+func (g failingGit) Run(ctx context.Context, dir string, args ...string) (GitResult, error) {
+	if g.fail(args) {
+		return GitResult{ExitCode: 1, Stderr: "simulated git failure"}, fmt.Errorf("simulated git failure: git %s", strings.Join(args, " "))
+	}
+	return g.base.Run(ctx, dir, args...)
+}
+
+// failingReset returns a runner whose git reset always fails, so a release can
+// never clean its worktree.
+func failingReset(base GitRunner) GitRunner {
+	return failingGit{base: base, fail: func(args []string) bool {
+		return len(args) > 0 && args[0] == "reset"
+	}}
+}
+
+// TestPoolReleaseKeepsFailedCleanupTracked covers a release whose git cleanup
+// fails: the pool must keep owning the worktree so Close can still remove it.
+func TestPoolReleaseKeepsFailedCleanupTracked(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) {
+		cfg.StandbySize = 2
+		cfg.Git = failingReset(repo.git)
+	})
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/failed-release"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	leasePath := lease.Path
+
+	releaseErr := pool.Release(ctx, lease, ReleaseOptions{})
+	if releaseErr == nil {
+		t.Fatal("release with a failing git reset = nil, want an error")
+	}
+	if !strings.Contains(releaseErr.Error(), "reset") {
+		t.Fatalf("release error = %v, want it to name the failed reset", releaseErr)
+	}
+	if !dirExists(leasePath) {
+		t.Fatalf("worktree %s disappeared during a failed release", leasePath)
+	}
+	if got := pool.LeaseCount(); got != 0 {
+		t.Errorf("lease count = %d, want 0 once the lease is no longer outstanding", got)
+	}
+	if got := pool.OrphanPaths(); len(got) != 1 || got[0] != leasePath {
+		t.Errorf("orphan paths = %v, want [%s]", got, leasePath)
+	}
+
+	if err := pool.Close(ctx); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if dirExists(leasePath) {
+		t.Errorf("orphaned worktree %s survived Close", leasePath)
+	}
+	if got := mustGit(t, repo.git, repo.work, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+		t.Errorf("git worktree list = %q, want only the main worktree", got)
+	}
+}
+
+// TestPoolPruneReclaimsFailedReleaseWorktree checks that a later prune, run by
+// Warm, reclaims a worktree that a failed release left behind.
+func TestPoolPruneReclaimsFailedReleaseWorktree(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	pool := newTestPool(t, repo, func(cfg *PoolConfig) {
+		cfg.StandbySize = 2
+		cfg.Git = failingReset(repo.git)
+	})
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	lease, err := pool.Acquire(ctx, AcquireRequest{Branch: "feat/failed-prune"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	leasePath := lease.Path
+
+	if err := pool.Release(ctx, lease, ReleaseOptions{}); err == nil {
+		t.Fatal("release with a failing git reset = nil, want an error")
+	}
+	if !dirExists(leasePath) {
+		t.Fatalf("worktree %s disappeared during a failed release", leasePath)
+	}
+	if got := pool.OrphanPaths(); len(got) != 1 || got[0] != leasePath {
+		t.Fatalf("orphan paths = %v, want [%s]", got, leasePath)
+	}
+
+	if err := pool.Warm(ctx); err != nil {
+		t.Fatalf("rewarm: %v", err)
+	}
+	if dirExists(leasePath) {
+		t.Errorf("orphaned worktree %s survived prune", leasePath)
+	}
+	if got := pool.OrphanPaths(); len(got) != 0 {
+		t.Errorf("orphan paths after prune = %v, want none", got)
+	}
+	if got := pool.StandbyCount(); got != 2 {
+		t.Errorf("standby count = %d, want 2", got)
+	}
+}
