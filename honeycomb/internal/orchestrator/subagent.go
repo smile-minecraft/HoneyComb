@@ -51,6 +51,14 @@ func (a *subagent) execute(ctx context.Context) SubagentResult {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 
+	// The poll interval is coarse on purpose, because every measurement reads the
+	// counters of the run through the shared broker. The first measurement
+	// therefore runs before the ticker instead of after a full interval, so a run
+	// that is already over its budget is stopped at once.
+	if result, over := a.stopOverQuota(ctx, run); over {
+		return result
+	}
+
 	for {
 		select {
 		case <-run.Done():
@@ -70,19 +78,28 @@ func (a *subagent) execute(ctx context.Context) SubagentResult {
 			}
 			return result
 		case <-ticker.C:
-			bucket, dimension, over := a.measure(ctx, run)
-			if !over {
-				continue
+			if result, over := a.stopOverQuota(ctx, run); over {
+				return result
 			}
-			a.quotaStopped = true
-			a.sup.alertQuota(ctx, bucket, dimension, a.spec)
-			finished := a.cancelRun(run)
-			result := a.collect(run, finished)
-			result.QuotaExceeded = true
-			a.settle(result)
-			return result
 		}
 	}
+}
+
+// stopOverQuota measures the run against its quota buckets and, when a bucket is
+// over a limit, alerts, cancels the run and reports the terminal result it
+// settles. It reports false while every bucket is still inside its limits.
+func (a *subagent) stopOverQuota(ctx context.Context, run SubagentRun) (SubagentResult, bool) {
+	bucket, dimension, over := a.measure(ctx, run)
+	if !over {
+		return SubagentResult{}, false
+	}
+	a.quotaStopped = true
+	a.sup.alertQuota(ctx, bucket, dimension, a.spec)
+	finished := a.cancelRun(run)
+	result := a.collect(run, finished)
+	result.QuotaExceeded = true
+	a.settle(result)
+	return result, true
 }
 
 // measure folds the in-flight counters of the run into every quota bucket it
