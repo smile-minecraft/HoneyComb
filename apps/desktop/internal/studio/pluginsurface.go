@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -331,6 +332,22 @@ func (m *Model) openPluginChannelSurface(channelID string) {
 	}
 }
 
+// envStudioDebug names the environment variable that turns on the window's
+// diagnostics.
+const envStudioDebug = "HONEYCOMB_STUDIO_DEBUG"
+
+// pluginSurfaceDebug reports whether a plugin surface shows the last event it
+// handled. That line names the node and action ids the plugin is wired with,
+// which say nothing to the person using the window, so it shows only when the
+// window is started with the diagnostics on.
+func pluginSurfaceDebug() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envStudioDebug))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // pluginSurfacePane renders a plugin-contributed declarative UI surface inside
 // the right-hand deck.
 func (m *Model) pluginSurfacePane(tab deck.Tab) {
@@ -376,7 +393,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 				render := m.newGenUIRender(tab.SurfaceID, genuiDensitySurface, sf.genui.Artifact(tab.SurfaceID), m.pluginSurfaceDispatch(tab.SurfaceID, sf))
 				render.node(sf.view.Root())
 			}
-			if sf.lastEvent != "" {
+			if sf.lastEvent != "" && pluginSurfaceDebug() {
 				ui.Text("Last event: "+sf.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
 			}
 		})

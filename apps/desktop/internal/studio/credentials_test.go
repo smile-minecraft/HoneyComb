@@ -44,6 +44,29 @@ func TestCredentialNoticeTellsWhatIsWrong(t *testing.T) {
 	}
 }
 
+// TestCredentialProblemNamesEveryWayKeysAreKept checks the line the window
+// shows above the key forms for every way the daemon may keep credentials: a
+// damaged file asks for the keys again, a locked keychain says how to unlock
+// it, and a system without one says where the key that opens the file is.
+func TestCredentialProblemNamesEveryWayKeysAreKept(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status daemonlink.CredentialsStatus
+		want   string
+	}{
+		{"healthy", daemonlink.CredentialsStatus{State: "ready"}, ""},
+		{"unknown to an older daemon", daemonlink.CredentialsStatus{}, ""},
+		{"damaged file", daemonlink.CredentialsStatus{State: daemonlink.CredentialsCorrupt, NeedsReentry: true}, "Enter the key of each plan again"},
+		{"locked keychain", daemonlink.CredentialsStatus{State: "key_missing", NeedsReentry: true}, "Unlock the keychain"},
+		{"no keychain", daemonlink.CredentialsStatus{State: "ready", Fallback: true}, "no keychain HoneyComb can use"},
+	} {
+		got := credentialProblem(tc.status)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: credentialProblem = %q, want it to hold %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestADamagedKeyIsEnteredAgain damages the credential file under a real daemon
 // and enters the key again from the row of its plan.
 func TestADamagedKeyIsEnteredAgain(t *testing.T) {

@@ -114,8 +114,8 @@ func (m *Model) browserPane() {
 		s.Height(44), s.Align(s.Center), s.NoShrink(true), s.Padding(0, 8), s.Gap(4),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		m.iconButton("arrow-left", "Back", browserNeverActive, m.browserBack)
-		m.iconButton("arrow-right", "Forward", browserNeverActive, m.browserForward)
+		m.browserHistoryButton("arrow-left", "Back", m.browserCanGoBack, m.browserBack)
+		m.browserHistoryButton("arrow-right", "Forward", m.browserCanGoForward, m.browserForward)
 		ui.Dynamic(func() {
 			m.read()
 			if m.browserWebMode() && m.web.state.Loading() {
@@ -162,6 +162,36 @@ func (m *Model) browserPane() {
 
 // browserNeverActive is the active state of a button that is never pressed in.
 func browserNeverActive() bool { return false }
+
+// browserHistoryButton draws the Back or Forward button of the toolbar. The
+// button is pressable only while the page has a step to go to in its
+// direction, so the toolbar never offers a press that does nothing.
+func (m *Model) browserHistoryButton(icon, label string, can func() bool, onClick func()) {
+	button := m.iconButton(icon, label, browserNeverActive, onClick)
+	button.Disabled(func() bool {
+		m.read()
+		return !can()
+	})
+}
+
+// browserCanGoBack reports whether the Back button has somewhere to go: the
+// page before this one, or the project document that covers the page.
+func (m *Model) browserCanGoBack() bool {
+	if m.web.view == nil {
+		return false
+	}
+	return m.web.document || m.web.state.CanGoBack()
+}
+
+// browserCanGoForward reports whether the Forward button has somewhere to go.
+// A project document covers the page, so there is nothing to go forward to
+// until the document is put away.
+func (m *Model) browserCanGoForward() bool {
+	if m.web.view == nil || m.web.document {
+		return false
+	}
+	return m.web.state.CanGoForward()
+}
 
 // browserSubRow draws the project documents the panel previews, and the width
 // the panel shows a page or a preview in.
