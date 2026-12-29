@@ -5,8 +5,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
 // Jelly visual tokens shared across Studio views. Rectangular containers use
@@ -147,18 +145,4 @@ func (m *Model) jellyChipShadow() s.Attr {
 		}
 		return s.Shadow(s.BoxShadow{Y: 1, Blur: 5, Color: pal.Text.Alpha(0.10)})
 	})
-}
-
-// hexLensIcon maps each Hex Map projection lens onto its full-colour Jelly icon.
-func hexLensIcon(lens stage.Lens) string {
-	switch lens {
-	case stage.LensRisk:
-		return "lens-risk"
-	case stage.LensTokenCost:
-		return "lens-cost"
-	case stage.LensCriticalPath:
-		return "lens-critical"
-	default:
-		return "lens-status"
-	}
 }

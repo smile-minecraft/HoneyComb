@@ -287,8 +287,8 @@ func demoWorkItems() []protocol.WorkItem {
 			Risk: protocol.RiskMedium, Acceptance: acceptance,
 		}
 	}
-	// The demo carries a real spread of risk levels so the risk lens shows a
-	// high, a medium and a low room instead of one flat colour.
+	// The demo carries a real spread of risk levels so the board and the map
+	// show a high, a medium and a low room instead of one flat colour.
 	risk := func(level protocol.RiskLevel, work protocol.WorkItem) protocol.WorkItem {
 		work.Risk = level
 		return work

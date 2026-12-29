@@ -67,11 +67,7 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 					}
 				}
 				buttons := []string{"Auto-follow toggle", "Mute Intellect", "Deck"}
-				var lenses []string
-				for _, lens := range stage.LensValues() {
-					lenses = append(lenses, "Hex map lens "+lens.Label())
-				}
-				inOrder(header.X, append(lenses, buttons...)...)
+				inOrder(header.X, buttons...)
 				model.act(func() error {
 					_, err := model.Shell().SelectChannel(sessionNamed(t, model, "theme-engine-review"))
 					if err != nil {

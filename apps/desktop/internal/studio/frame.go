@@ -142,12 +142,7 @@ func (m *Model) stageHeaderView() {
 			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewKanban {
 				m.blockedShortcut(shell.Stage())
 			}
-			if hexMap {
-				if showTitle {
-					ui.Box().Style(s.Width(1), s.Height(16), s.NoShrink(true), s.Background(m.tok("borderHairline")))
-				}
-				m.hexLensTabs()
-			}
+
 		})
 		ui.Dynamic(func() {
 			m.read()

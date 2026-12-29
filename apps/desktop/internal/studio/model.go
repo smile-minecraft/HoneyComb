@@ -255,10 +255,6 @@ type Model struct {
 	// deadline the controller names instead of polling every frame.
 	intellectWakeAt time.Time
 	intellectCancel func()
-	// hexLensRev is the shell revision the hex map lens data was last built
-	// from, so painting a frame does not rebuild it.
-	hexLensRev uint64
-	hexLensSet bool
 	// planDispatch holds the interactive state of inline plan cards in the
 	// conversation stream.
 	planDispatch planDispatchState

@@ -79,10 +79,9 @@ func paintRoomGauge(p *ui.Painter, pal *Palette, cx, cy, r, ratio float32, tint,
 	}
 }
 
-// roomDecor is the lens finish of one room. Every lens paints the same 3D
-// room; the decor carries what a projection changes: the colour the cavity and
-// the furnishings mix from, the shell and rim colour, the alert halo, the
-// optional top gauge and the two lower bevel labels.
+// roomDecor is the finish of one room: the colour the cavity and the
+// furnishings mix from, the shell and rim colour, the alert halo, the optional
+// top gauge and the two lower bevel labels.
 type roomDecor struct {
 	tint     s.Color
 	shell    s.Color
@@ -106,8 +105,8 @@ func roomStateTint(pal *Palette, tile protocol.HexTile) s.Color {
 }
 
 // paintStandbyRoom paints a vacant room: the same three-face shell, cavity and
-// workstation a staffed room has, finished with the lens decor. The task title
-// stays in the card, so the room carries only the lens labels.
+// workstation a staffed room has, finished with the room decor. The task title
+// stays in the card, so the room carries only its bevel labels.
 func (m *Model) paintStandbyRoom(p *ui.Painter, pal *Palette, tile protocol.HexTile, cx, cy, r float32, decor roomDecor, pulse float32) {
 	inner := paintRoomShell(p, pal, cx, cy, r, decor.shell, decor.rim, decor.urgent, pulse)
 	v := hexVertices(cx, cy, inner)
@@ -173,7 +172,7 @@ func paintWorkstation(p *ui.Painter, pal *Palette, state protocol.HexTileState, 
 		p.FillPath(&leaves, pal.Success.Mix(pal.Text, .24))
 		return
 	}
-	// The inbox holds completed work. Loose review sheets keep their lens,
+	// The inbox holds completed work. Loose review sheets keep their tint,
 	// and a task without a live worker still has a terminal or warning.
 	if state == protocol.HexTileDone {
 		plane(shade, hexPt{-33, -9}, hexPt{0, 10}, hexPt{0, 35}, hexPt{-33, 16})

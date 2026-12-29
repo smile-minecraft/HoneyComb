@@ -499,15 +499,13 @@ func layoutCardActions(card *InfoCard) {
 	}
 }
 
-// hexTileState caches the resolved geometry, bee, styling, and lens
-// projection of one tile.
+// hexTileState caches the resolved geometry, bee, and styling of one tile.
 type hexTileState struct {
 	Tile     protocol.HexTile
 	Center   Point
 	Vertices []Point
 	Bee      *protocol.WorkBeeInstance
 	Style    TileStyle
-	Cell     LensCell
 }
 
 // HexMapView renders the WorkBee hexagonal work map of one plan.
@@ -520,13 +518,11 @@ type HexMapView struct {
 	selection HexSelection
 	card      *InfoCard
 	popup     *PopupAnchor
-	lens      Lens
-	lensData  LensData
 }
 
-// NewHexMapView returns an empty hex map view that draws the status lens.
+// NewHexMapView returns an empty hex map view.
 func NewHexMapView() *HexMapView {
-	v := &HexMapView{lens: LensStatus}
+	v := &HexMapView{}
 	v.rebuild()
 	return v
 }
@@ -608,7 +604,7 @@ func (v *HexMapView) resolveBee(tile protocol.HexTile) *protocol.WorkBeeInstance
 func (v *HexMapView) rebuild() {
 	v.layout = HexMapLayout(v.snapshot.Tiles, v.bounds)
 	v.ambient = AmbientRing(v.snapshot.Tiles, v.layout, ambientRingDepth)
-	// A partial ambient cell would draw behind the lens toolbar or adjacent panes.
+	// A partial ambient cell would draw behind the stage header or adjacent panes.
 	r := v.layout.Radius
 	v.ambient = slices.DeleteFunc(v.ambient, func(tile AmbientTile) bool {
 		x, y := tile.Center.X, tile.Center.Y
@@ -623,7 +619,6 @@ func (v *HexMapView) rebuild() {
 			Vertices: v.layout.Vertices(center),
 			Bee:      v.resolveBee(tile),
 			Style:    TileStyleFor(tile.State),
-			Cell:     projectLensCell(v.lens, tile, v.lensData),
 		})
 	}
 	sort.SliceStable(states, func(i, j int) bool {
@@ -870,34 +865,15 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 		))
 	}
 	for _, geo := range v.tiles {
-		paint := tilePaintFor(geo, v.lens)
 		commands = append(commands, polygonCmd(
-			paint.tag,
+			"hex.tile."+string(geo.Tile.State),
 			geo.Vertices,
-			paint.fill,
-			paint.fillOpacity,
-			paint.stroke,
-			paint.strokeWidth,
+			geo.Style.Fill,
+			geo.Style.FillOpacity,
+			geo.Style.Stroke,
+			geo.Style.StrokeWidth,
 			LayerSurface,
 		))
-		// Status rooms show a worker or a vacant desk. The task title
-		// remains available in the card and on each data lens.
-		if v.lens == LensStatus {
-			continue
-		}
-		r := v.layout.Radius
-		line := min(16.0, r*.55)
-		offset := line / 2
-		if geo.Bee != nil {
-			offset = r * .4
-		}
-		half := min(r*hexSqrt3/2, (r-offset-line/2)*hexSqrt3) - 4
-		label := func(tag, text string, y float64, token Token) DrawCommand {
-			rect := Rect{X: geo.Center.X - half, Y: geo.Center.Y + y - line/2, Width: 2 * half, Height: line}
-			return textCmd(tag, truncateTextWidth(text, rect.Width, FontSizeMeta), rect, token, FontSizeMeta, AlignCenter, LayerContent)
-		}
-		commands = append(commands, label("hex.title", geo.Tile.ShortTitle, offset, paint.text))
-		commands = append(commands, label("hex.lens.label", geo.Cell.Text(), -offset, lensLabelToken(geo.Cell)))
 	}
 	for _, geo := range v.tiles {
 		if geo.Bee == nil {

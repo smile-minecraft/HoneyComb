@@ -332,9 +332,6 @@ func (m *Model) stageColumn() (protocol.WorkStatus, bool) {
 
 // paintStage paints the stage draw commands into the canvas box r.
 func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
-	// The hex map lens reads the work data the window holds; the sync runs once
-	// per shell revision, before the map resolves its cells.
-	m.syncHexLensData()
 	controller := m.shell.Stage()
 	bounds := controller.Bounds()
 	if math.Abs(bounds.Width-float64(r.W)) > 0.5 || math.Abs(bounds.Height-float64(r.H)) > 0.5 {
@@ -384,9 +381,8 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 			if isHexCardCommand(cmd.Tag) {
 				continue
 			}
-			// Every lens paints the same 3D room, so the flat tile polygon and
-			// the flat lens labels give way to the room's own bevels.
-			room := hexMapActive && (strings.HasPrefix(cmd.Tag, "hex.tile.") || cmd.Tag == "hex.title" || cmd.Tag == "hex.lens.label")
+			// The 3D room paints over the flat tile polygon.
+			room := hexMapActive && strings.HasPrefix(cmd.Tag, "hex.tile.")
 			if room || (hexMapActive && strings.HasPrefix(cmd.Tag, "bee.")) {
 				if !mascotDrawn {
 					if m.paintHexMascotOverlay(p, pal, controller, dx, dy, timeMs, p.ReduceMotion()) {
@@ -425,17 +421,11 @@ func hasFloatingBees(controller *stage.Controller) bool {
 	return false
 }
 
-// hasUrgentRooms reports whether any room carries a breathing alert halo
-// under the active lens, so the frame rate keeps the pulse smooth on every
-// projection and not only on the resting one.
+// hasUrgentRooms reports whether any room carries a breathing alert halo, so
+// the frame rate keeps the pulse smooth.
 func (m *Model) hasUrgentRooms(pal *Palette, controller *stage.Controller) bool {
-	hm := controller.HexMap()
-	lens := hm.Lens()
-	data := hm.LensData()
-	maxTokens := maxRoomTokens(lens, data)
-	for _, tile := range hm.Rooms {
-		cell, _ := hm.Cell(tile.Coord)
-		if roomDecorFor(pal, lens, tile, cell, data, maxTokens).urgent {
+	for _, tile := range controller.HexMap().Rooms {
+		if roomDecorFor(pal, tile).urgent {
 			return true
 		}
 	}
