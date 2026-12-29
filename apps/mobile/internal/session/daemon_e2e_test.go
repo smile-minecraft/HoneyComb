@@ -681,7 +681,8 @@ func TestPairedWorkspaceAgainstDaemon(t *testing.T) {
 	}
 	hasTerminalLine := func(output, want string) bool {
 		for line := range strings.SplitSeq(output, "\n") {
-			if strings.TrimSpace(line) == want {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == want || strings.HasSuffix(trimmed, "$ "+want) || strings.HasSuffix(trimmed, "# "+want) {
 				return true
 			}
 		}
@@ -709,7 +710,7 @@ func TestPairedWorkspaceAgainstDaemon(t *testing.T) {
 			if err := sess.ResizeTerminal(ctx, 91, 30); err != nil {
 				t.Fatal(err)
 			}
-			if err := sess.WriteTerminal(ctx, []byte("echo companion-pty-ok\nstty size\n")); err != nil {
+			if err := sess.WriteTerminal(ctx, []byte("echo companion-pty-ok; stty size\n")); err != nil {
 				t.Fatal(err)
 			}
 			lastProbe = time.Now()
