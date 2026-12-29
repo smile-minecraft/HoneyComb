@@ -45,7 +45,7 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 					t.Fatal("theme did not update")
 				}
 				edge := float32(0)
-				for _, tab := range app.TabValues() {
+				for _, tab := range phoneTabOrder {
 					r := target(ui.RoleTab, tab.Title())
 					if r.X < edge-.5 || r.W < size.Width/4-1 || r.W > size.Width/4+1 {
 						t.Errorf("%s %v before edge %v or unequal width", tab, r, edge)
@@ -71,15 +71,17 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 				if reject.X < card.X || approve.X+approve.W > card.X+card.W || reject.X+reject.W+8 > approve.X || reject.Y != approve.Y || approve.Y+approve.H > card.Y+card.H {
 					t.Fatalf("actions %v %v in %v", reject, approve, card)
 				}
-				arm := target(ui.RoleButton, "Arm emergency halt")
 				status, ok := v.tt.Find("Broker status")
-				if !ok || status.X+status.W > arm.X {
-					t.Fatal("long broker name crowds halt")
+				if !ok || status.X+status.W > size.Width-15 {
+					t.Fatal("broker status outside header")
 				}
-				v.click("Arm emergency halt")
+				v.click(app.TabBots.Title())
+				v.click("Settings")
+				arm := target(ui.RoleButton, app.KillSwitchLabelIdle)
+				v.click(app.KillSwitchLabelIdle)
 				confirm := target(ui.RoleButton, app.KillSwitchLabelArmed)
 				cancel := target(ui.RoleButton, "Cancel halt")
-				if confirm.Y < cancel.Y+cancel.H+8 || cancel.Y < arm.Y+arm.H {
+				if confirm.Y < cancel.Y+cancel.H+8 || (cancel.Y < arm.Y+arm.H && arm.Y < confirm.Y+confirm.H) {
 					t.Errorf("unsafe halt geometry %v %v %v", arm, cancel, confirm)
 				}
 				v.tt.ClickAt(ui.Point{X: arm.X + arm.W/2, Y: arm.Y + arm.H/2})
@@ -149,11 +151,9 @@ func TestTabletControlsKeepDesktopMeasure(t *testing.T) {
 			t.Errorf("%s sits at %.0f, want it beside %s at %.0f", name, next.X, choices[0], first.X)
 		}
 	}
-	if err := v.model.SelectTab(app.TabUsage); err != nil {
-		t.Fatal(err)
-	}
-	v.tt.Frame()
+	v.click("Settings")
 	compact(ui.RoleButton, app.KillSwitchLabelIdle)
+	v.click(SettingsCloseLabel)
 }
 
 func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
@@ -229,35 +229,20 @@ func TestTabletLayoutMatchesDesktopSplit(t *testing.T) {
 					t.Fatal(err)
 				}
 				v.tt.Frame()
-				if _, ok := v.tt.Find("Hex map lens"); !ok {
-					t.Fatal("tablet hex map has no lens switcher")
+				if _, ok := v.tt.Find("Workspace deck"); ok {
+					t.Fatalf("unexpected workspace deck at %g wide", size.Width)
 				}
-				for _, lens := range hiveLensValues() {
-					if _, ok := v.tt.AccessByRole(ui.RoleTab, "Hex map lens "+lens.label()); !ok {
-						t.Fatalf("hex map lens switcher is missing %s", lens.label())
-					}
-				}
-				// The deck follows the window width until the operator toggles
-				// it, and the stage header control flips it either way.
-				wantDeck := size.Width >= deckBreakpoint
-				if _, ok := v.tt.Find("Workspace deck"); ok != wantDeck {
-					t.Fatalf("deck presence = %v, want %v at %g wide", ok, wantDeck, size.Width)
-				}
-				v.click("Toggle deck")
-				if _, ok := v.tt.Find("Workspace deck"); ok == wantDeck {
-					t.Fatalf("toggling the deck left it %v at %g wide", ok, size.Width)
-				}
-				v.click("Toggle deck")
-				if _, ok := v.tt.Find("Workspace deck"); ok != wantDeck {
-					t.Fatalf("toggling the deck back left it %v at %g wide", ok, size.Width)
+				if _, ok := v.tt.Find("Toggle deck"); ok {
+					t.Fatalf("unexpected deck toggle at %g wide", size.Width)
 				}
 			}
 		})
 	}
 }
 
-// The left gutter should have the same fill all the way to the edge, even
-// on high-risk cards. Risk and permission choices must remain readable.
+// The left gutter should have the same fill inside the card edge, with no
+// coloured left accent stripe, even on high-risk cards. Risk and permission
+// choices must remain readable.
 func TestPhoneCardGutters(t *testing.T) {
 	check := func(tt *ui.Tester, label string, inset float32) {
 		t.Helper()
@@ -272,10 +257,24 @@ func TestPhoneCardGutters(t *testing.T) {
 			t.Errorf("%s has a left stripe at %d,%d", label, x, y)
 		}
 	}
+	checkRounded := func(tt *ui.Tester, label string) {
+		t.Helper()
+		r := boundsOf(t, tt, label)
+		img := tt.Image()
+		scale := float32(img.Bounds().Dx()) / phoneWidth
+		// Sample below the top corner radius and inside the 1 DIP border.
+		x, y := int((r.X+2)*scale), int((r.Y+r.H/2)*scale)
+		if x < 0 || y >= img.Bounds().Dy() {
+			t.Fatalf("%s outside viewport: %v", label, r)
+		}
+		if img.RGBAAt(x, y) != img.RGBAAt(x+int(6*scale), y) {
+			t.Errorf("%s has a left stripe at %d,%d", label, x, y)
+		}
+	}
 	h := chatHarness(t)
 	h.selectAgent("session-core", testSessionState("session-core"))
 	h.selectTab(app.TabAgent)
-	check(h.tt, "Agent question "+testPermission().Title, 0)
+	checkRounded(h.tt, "Agent question "+testPermission().Title)
 	for _, choice := range testPermission().Choices {
 		h.wantText(choice.Name)
 	}
@@ -296,8 +295,8 @@ func TestPortraitAndAccentVariants(t *testing.T) {
 		}
 	}
 	v := newGenUIView(t, &fakeGenUISender{})
-	v.model.tab.Set(tabIndex(app.TabUsage))
-	v.tt.Frame()
+	v.click(app.TabBots.Title())
+	v.click("Settings")
 	v.click("Accent Green")
 	if p := v.model.Palette(); p.Color(app.TokenAccentHoney) != p.Color(app.TokenStatusSuccess) {
 		t.Fatal("missing green accent")

@@ -43,15 +43,24 @@ func TestTabBarSwitchesThroughController(t *testing.T) {
 	h.selectTab(app.TabUsage)
 	h.wantText("Claude Max")
 
-	h.selectTab(app.TabBots)
+	// Tapping the leftmost Sidebar slot opens the slide-out sidebar drawer.
+	h.openDrawer()
 	h.wantText("No bots yet")
+	h.model.CloseDrawer()
+	h.tt.Advance(time.Second)
 
 	// A programmatic switch goes through the controller too.
+	if err := h.model.SelectTab(app.TabBots); err != nil {
+		t.Fatalf("SelectTab bots: %v", err)
+	}
+	h.tt.Frame()
+	h.wantText("No bots yet")
 	if err := h.model.SelectTab(app.TabUsage); err != nil {
 		t.Fatalf("SelectTab: %v", err)
 	}
 	h.tt.Frame()
-	h.wantText("Kill switch")
+	h.wantText("Quotas")
+	h.wantNoText("Kill switch")
 	if err := h.model.SelectTab(app.Tab("settings")); err == nil {
 		t.Fatal("SelectTab accepted an unknown tab")
 	}
@@ -96,7 +105,8 @@ func TestBotsListSelectsThroughController(t *testing.T) {
 	h.apply(app.KindBadgeUpdated, testBadge())
 	h.wantText("Core Lead")
 	h.wantText("Review Buddy")
-	h.wantText("Unread 7")
+	h.wantNoText("Unread 7")
+	h.wantText("7")
 	h.click("Bot Review Buddy")
 	selected, ok := h.ctl.Bots().Selected()
 	if !ok || selected.ID != "bot-custom-review" {
@@ -108,11 +118,11 @@ func TestAgentTabListsSessionsAndSelects(t *testing.T) {
 	h := newHarness(t)
 	h.applyAgent(testSessions()...)
 	h.selectTab(app.TabAgent)
+	h.wantText(AgentNoSelectionHint)
+	h.click("Open sidebar")
 	h.wantText("Core refactor")
 	h.wantText("Docs pass")
 	h.wantText("opencode / Running")
-	h.wantText("agy-1 / Idle")
-	h.wantText(AgentNoSelectionHint)
 
 	h.afterSelect = func(id string) {
 		if err := h.ctl.Agent().SelectSession(id); err != nil {
@@ -130,9 +140,6 @@ func TestAgentTabListsSessionsAndSelects(t *testing.T) {
 	}
 	h.wantNoText(AgentNoSelectionHint)
 	h.wantText("OpenCode")
-	h.wantText("Waiting for you")
-	h.wantText("Update the mobile UI")
-	h.wantText("Draft")
 	h.wantText("I will start with the tab bar.")
 	h.wantText("Run the mobile tests please.")
 	h.wantText("The mobile suite is green.")
@@ -144,9 +151,10 @@ func TestAgentQuestionAnswerSendsChoiceIDs(t *testing.T) {
 	h.applyAgent(testSessions()...)
 	h.selectAgent("session-core", testSessionState("session-core"))
 	h.selectTab(app.TabAgent)
-	h.wantText(AgentQuestionsHeading)
 	h.wantText("Run the test suite?")
 	h.wantText("The agent wants to run go test in the workspace.")
+	h.wantText("once")
+	h.wantText("always")
 	h.wantText("Allow this time")
 	h.wantText("Allow for this session")
 	h.wantText("No thanks")
@@ -194,14 +202,10 @@ func TestAgentStopButtonOnlyWorksWhileRunning(t *testing.T) {
 	if len(h.stopped) != 1 || h.stopped[0] != want {
 		t.Fatalf("host received stops %+v, want [%+v]", h.stopped, want)
 	}
-	h.wantText("Idle")
-
-	// Once the agent rests the button is still shown, but disabled, and a tap
-	// sends nothing.
-	h.stopped = nil
-	h.click(AgentStopActionLabel)
-	if len(h.stopped) != 0 {
-		t.Fatalf("a disabled stop button sent %+v", h.stopped)
+	// Once the agent rests the inline composer stop control hides itself so the
+	// phone composer stays clean and cannot send another stop.
+	if _, ok := h.tt.Find(AgentStopActionLabel); ok {
+		t.Fatalf("idle phone session still renders stop button; texts %q", h.tt.Texts())
 	}
 }
 
@@ -214,7 +218,6 @@ func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
 	failed.Error = "the agent process exited"
 	h.selectAgent("session-core", failed)
 	h.selectTab(app.TabAgent)
-	h.wantText("Failed")
 	h.wantText("the agent process exited")
 
 	// An answer the agent is no longer waiting on shows its own line.
@@ -244,6 +247,7 @@ func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
 
 	// A session that could not be opened says so without the host error.
 	h.selectErr = errors.New("rpc error 503: broker unavailable")
+	h.openDrawer()
 	h.click("Session Docs pass")
 	h.wantText(AgentSelectFailedNotice)
 	h.wantNoText("rpc error 503: broker unavailable")
@@ -251,9 +255,9 @@ func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
 
 func TestKillSwitchConfirmAndCancel(t *testing.T) {
 	h := newHarness(t)
-	h.selectTab(app.TabUsage)
 	kill := h.ctl.Usage().KillSwitch()
 
+	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	if kill.State() != app.KillSwitchArmed {
 		t.Fatalf("state after first tap = %s, want armed", kill.State())
@@ -268,8 +272,9 @@ func TestKillSwitchConfirmAndCancel(t *testing.T) {
 		t.Fatalf("state after cancel = %s, want idle", kill.State())
 	}
 	h.wantNoText(KillSwitchArmedPrompt)
-	h.wantText(app.KillSwitchLabelIdle)
 
+	h.openSettings()
+	h.wantText(app.KillSwitchLabelIdle)
 	h.click(app.KillSwitchLabelIdle)
 	h.click(app.KillSwitchLabelArmed)
 	if kill.State() != app.KillSwitchEngaged {
@@ -287,12 +292,13 @@ func TestKillSwitchConfirmAndCancel(t *testing.T) {
 	if h.resumes != 1 {
 		t.Fatalf("OnResume calls = %d, want 1", h.resumes)
 	}
+	h.openSettings()
 	h.wantText(app.KillSwitchLabelIdle)
 }
 
 func TestKillSwitchDisarmsAfterConfirmWindow(t *testing.T) {
 	h := newHarness(t)
-	h.selectTab(app.TabUsage)
+	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	h.wantText(KillSwitchArmedPrompt)
 
@@ -302,6 +308,7 @@ func TestKillSwitchDisarmsAfterConfirmWindow(t *testing.T) {
 		t.Fatalf("state after the window = %s, want idle", state)
 	}
 	h.wantNoText(KillSwitchArmedPrompt)
+	h.openSettings()
 	h.wantText(app.KillSwitchLabelIdle)
 	if h.halts != 0 {
 		t.Fatal("an expired arm halted the fleet")
@@ -314,15 +321,19 @@ func TestUsageShowsMeters(t *testing.T) {
 	h.selectTab(app.TabUsage)
 	for _, text := range []string{
 		"Claude Max",
-		"anthropic / 5h",
+		"anthropic",
+		"5-hour",
 		"42%",
 		"Codex Pro",
+		"Daily",
 		"88%",
 		"88 of 100, ahead of pace",
 		"resets Apr 5 09:07 UTC",
 	} {
 		h.wantText(text)
 	}
+	h.wantNoText("Kill switch")
+	h.wantNoText("Accent colour")
 	h.wantNoText("120K of 200K tokens")
 	// A new snapshot replaces the quota meters.
 	next := testUsageSnapshot()
@@ -392,13 +403,19 @@ func TestHiveSelectsBeesByListAndMap(t *testing.T) {
 	h.wantText("Bee run-ui")
 	h.click("Close bee card")
 
-	// The tablet opens the same card from the sidebar list and from the map.
+	// The tablet opens the same card directly from the full-bleed map.
 	h.tt.Resize(1024, 768)
 	h.tt.Frame()
-	h.click("Task Companion API")
+	canvas, ok = h.tt.Find("Hive map")
+	if !ok {
+		t.Fatalf("tablet hive map not found; texts %q", h.tt.Texts())
+	}
+	scale, origin = hiveMapFit(canvas, layout)
+	h.tt.ClickAt(hiveRoomPoint(layout, "task-api", scale, origin))
+	h.tt.Frame()
 	bee, ok = h.ctl.Hive().Selected()
 	if !ok || bee.RunID != "run-api" {
-		t.Fatalf("sidebar tap selected %+v, %v", bee, ok)
+		t.Fatalf("tablet map tap selected %+v, %v", bee, ok)
 	}
 	h.wantText("Bee run-api")
 	h.wantText("running the test suite")
@@ -473,12 +490,13 @@ func TestChangedFromAnotherGoroutineRefreshesView(t *testing.T) {
 	}()
 	<-done
 	h.tt.Frame()
-	h.wantText("Core refactor")
 	h.wantText("The mobile suite is green.")
 	h.wantText("Connected")
 	h.wantText("stream resumed")
 	h.click("Dismiss")
 	h.wantNoText("stream resumed")
+	h.openDrawer()
+	h.wantText("Core refactor")
 }
 
 func TestPaletteParsesThemeNotations(t *testing.T) {
@@ -930,6 +948,7 @@ func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
 	h.selectTab(app.TabAgent)
 	h.wantNoText(AgentNewSessionTitle)
 
+	h.openDrawer()
 	h.click(AgentNewSessionActionLabel)
 	h.wantText(AgentNewSessionTitle)
 	h.wantText("Core")
@@ -963,7 +982,8 @@ func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
 	if got := h.model.newSession.title.Peek(); got != "" {
 		t.Fatalf("the title field still holds %q", got)
 	}
-	// The conversation the broker answered is in the list at once.
+	// The conversation the broker answered is in the sidebar drawer list at once.
+	h.openDrawer()
 	h.wantText("Tidy the docs")
 }
 
@@ -972,6 +992,7 @@ func TestNewSessionSheetOpensASessionFromThePickers(t *testing.T) {
 func TestNewSessionSheetRefusesASessionWithNoTitle(t *testing.T) {
 	h := chatHarness(t)
 	h.selectTab(app.TabAgent)
+	h.openDrawer()
 	h.click(AgentNewSessionActionLabel)
 	h.click(AgentCreateActionLabel)
 	h.tt.Advance(time.Second)
@@ -988,6 +1009,7 @@ func TestNewSessionSheetRefusesASessionWithNoTitle(t *testing.T) {
 func TestNewSessionSheetRefusesASessionWithNoProject(t *testing.T) {
 	h := newHarness(t)
 	h.selectTab(app.TabAgent)
+	h.openDrawer()
 	h.click(AgentNewSessionActionLabel)
 	h.wantText(AgentNoProjectsHint)
 	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
@@ -1007,6 +1029,7 @@ func TestNewSessionSheetKeepsTheTitleWhenTheBrokerRefuses(t *testing.T) {
 	h := chatHarness(t)
 	h.createErr = errors.New("rpc error -32603: the project folder is gone")
 	h.selectTab(app.TabAgent)
+	h.openDrawer()
 	h.click(AgentNewSessionActionLabel)
 	fillPairingField(t, h.tt, AgentTitleLabel, "Tidy the docs")
 	h.click(AgentCreateActionLabel)
@@ -1375,13 +1398,15 @@ func TestHeaderLinesUpWithTheContent(t *testing.T) {
 	}
 }
 
-func TestPhoneNewSessionSharesListHeading(t *testing.T) {
+func TestPhoneNewSessionLivesInDrawerFooter(t *testing.T) {
 	h := chatHarness(t)
 	h.selectTab(app.TabAgent)
-	heading := boundsOf(t, h.tt, "Sessions")
+	h.openDrawer()
+	footer := boundsOf(t, h.tt, "Drawer footer")
 	action := boundsOf(t, h.tt, AgentNewSessionActionLabel)
-	if action.H < 44 || action.X < heading.X+heading.W-0.5 || heading.Y < action.Y || heading.Y+heading.H > action.Y+action.H {
-		t.Fatalf("session heading %v and action %v must share a row with a full touch target", heading, action)
+	settings := boundsOf(t, h.tt, "Settings")
+	if action.H < 44 || action.Y < footer.Y || action.Y+action.H > footer.Y+footer.H+0.5 || settings.X < action.X+action.W {
+		t.Fatalf("drawer footer %v must hold New session %v on the left and Settings %v on the right", footer, action, settings)
 	}
 	h.click(AgentNewSessionActionLabel)
 	h.wantText(AgentNewSessionTitle)

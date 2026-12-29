@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // Labels of the kill switch controls that internal/app does not name.
@@ -34,9 +37,9 @@ const (
 // of the tablet sidebar.
 const (
 	usageBarHeightPhone  = 14
-	usageBarRadiusPhone  = 4
+	usageBarRadiusPhone  = 5
 	usageBarHeightTablet = 14
-	usageBarRadiusTablet = 4
+	usageBarRadiusTablet = 5
 	compactBarHeight     = 10
 	compactBarRadius     = 4
 )
@@ -71,33 +74,34 @@ func (u usageMark) x(r ui.Rect) float32 {
 	return r.X + r.W*float32(u.percent)/100
 }
 
-// usageView shows provider quota meters and the kill switch in a clean
-// de-containerized edge-to-edge layout aligned with desktop Studio.
+// usageView shows provider quota meters in a clean de-containerized
+// edge-to-edge layout aligned with desktop Studio. Every provider gets one
+// card holding its 5-hour and weekly windows together, so the operator reads
+// both limits of a plan at a glance. The kill switch and the accent colour
+// live in the settings sheet, not here.
 func (m *Model) usageView() {
 	ui.Dynamic(func() {
 		m.rev.Get()
 		usage := m.ctl.Usage()
 		if !m.link.Get().Online {
-			ui.Text(UsageOfflineNotice).Style(s.Padding(8, 16), s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
-		}
-		m.sectionLabel("Quotas")
-		m.hairline()
-		quotas := usage.Quotas()
-		if len(quotas) == 0 {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16)).Children(func() {
-				ui.Text("No quota reported yet.").Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextMuted)))
+			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 0, 16)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill), s.Padding(10, 14), s.Gap(8), s.Radius(mobileCornerCard), s.Align(s.Center),
+					s.Background(m.tok(app.TokenBgSurface)), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+				).Children(func() {
+					m.jellyIconView("warning", 16)
+					ui.Text(UsageOfflineNotice).Style(s.FontSize(13), s.TextColor(m.tok(app.TokenTextSecondary)))
+				})
 			})
 		}
-		for _, quota := range quotas {
-			m.quotaMeter(quota)
+		m.sectionLabel("Quotas")
+		quotas := usage.Quotas()
+		if len(quotas) == 0 {
+			m.emptyJellyState("usage", "No quota reported yet.", "When your computer connects, usage appears here.", "", nil)
 		}
-		if usage.KillSwitch().State() == app.KillSwitchIdle {
-			m.sectionLabel("Kill switch")
-			m.hairline()
-			m.killSwitch(app.KillSwitchIdle)
+		for _, group := range groupQuotasByProvider(quotas) {
+			m.quotaProviderCard(group)
 		}
-		m.accentPicker()
-		m.customAccent()
 	})
 }
 
@@ -117,26 +121,105 @@ func (m *Model) usageTabletStage() {
 	})
 }
 
-// quotaMeter draws one provider quota bucket as a clean, de-cardified hairline
-// row shared across phone and tablet: label and window on the left, reset badge
-// and tabular percentage on the right, a sleek 14px bar below, and detail copy.
-func (m *Model) quotaMeter(meter app.QuotaMeter) {
-	padV := float32(12)
-	if m.isTablet() {
-		padV = 14
+// quotaGroup is the quota buckets of one provider, in the order the broker
+// reported them.
+type quotaGroup struct {
+	provider string
+	label    string
+	meters   []app.QuotaMeter
+}
+
+// groupQuotasByProvider collects the quota buckets of each provider into one
+// card, keeping provider order and sorting each provider's windows in canonical
+// order (5-hour, daily, weekly, monthly, task).
+func groupQuotasByProvider(quotas []app.QuotaMeter) []quotaGroup {
+	groups := make([]quotaGroup, 0, len(quotas))
+	index := make(map[string]int, len(quotas))
+	for _, meter := range quotas {
+		key := strings.ToLower(strings.TrimSpace(meter.Provider))
+		if i, ok := index[key]; ok {
+			groups[i].meters = append(groups[i].meters, meter)
+			if groups[i].label == "" && meter.Label != "" {
+				groups[i].label = meter.Label
+			}
+			continue
+		}
+		index[key] = len(groups)
+		groups = append(groups, quotaGroup{provider: meter.Provider, label: meter.Label, meters: []app.QuotaMeter{meter}})
 	}
-	ui.Column().Label("Quota "+meter.Provider+" "+meter.Label).Style(
-		s.Width(s.Fill), s.Padding(padV, 16), s.Gap(8),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
-		sized := meter.Limit > 0
-		badge, resetsNow := m.compactResetBadge(meter.ResetAt)
-		label := quotaBarLabel(meter)
-		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(meter.Label).Style(s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Medium))
-				ui.Text(meter.Provider+" / "+string(meter.Window)).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+	for i := range groups {
+		sort.SliceStable(groups[i].meters, func(a, b int) bool {
+			return quotaWindowRank(groups[i].meters[a].Window) < quotaWindowRank(groups[i].meters[b].Window)
+		})
+	}
+	return groups
+}
+
+// quotaWindowRank orders quota windows inside one provider card so 5-hour
+// appears above daily and weekly.
+func quotaWindowRank(window protocol.QuotaWindow) int {
+	switch window {
+	case protocol.QuotaWindowFiveHour:
+		return 0
+	case protocol.QuotaWindowDaily:
+		return 1
+	case protocol.QuotaWindowWeekly:
+		return 2
+	case protocol.QuotaWindowMonthly:
+		return 3
+	case protocol.QuotaWindowTask:
+		return 4
+	default:
+		return 5
+	}
+}
+
+// quotaProviderCard draws one provider as a soft jelly card shared across phone
+// and tablet: the plan name and provider at the top, then one row per quota
+// window (5-hour, weekly and any other window the broker reported).
+func (m *Model) quotaProviderCard(group quotaGroup) {
+	title := group.label
+	if title == "" {
+		title = group.provider
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+		ui.Column().Label("Quota "+group.provider).Style(
+			s.Width(s.Fill), s.Padding(14, 16), s.Gap(12),
+			m.mobileJellySurface(),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Box().Style(
+					s.Width(10), s.Height(10), s.Radius(5), s.NoShrink(true),
+					s.Background(m.tok(providerBrandToken(group.provider))),
+				)
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(title).Style(s.SingleLine(true), s.FontSize(15), s.FontWeight(s.Semibold))
+					if !strings.EqualFold(group.provider, title) {
+						ui.Text(group.provider).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+					}
+				})
 			})
+			for i, meter := range group.meters {
+				if i > 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(m.tok(app.TokenBorderHairline)))
+				}
+				m.quotaWindowRow(meter)
+			}
+		})
+	})
+}
+
+// quotaWindowRow draws one quota window of a provider: the window name, the
+// reset badge and tabular percentage, the rounded 14px bar and the detail copy.
+func (m *Model) quotaWindowRow(meter app.QuotaMeter) {
+	sized := meter.Limit > 0
+	badge, resetsNow := m.compactResetBadge(meter.ResetAt)
+	label := quotaBarLabel(meter)
+	ui.Column().Label("Quota window "+string(meter.Window)).Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Text(quotaWindowLabel(meter.Window)).Style(
+				s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(13), s.FontWeight(s.Medium),
+			)
 			if sized {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 					if badge != "" {
@@ -165,14 +248,52 @@ func (m *Model) quotaMeter(meter app.QuotaMeter) {
 	})
 }
 
+// quotaWindowLabel names one quota window of a provider.
+func quotaWindowLabel(window protocol.QuotaWindow) string {
+	switch window {
+	case protocol.QuotaWindowFiveHour:
+		return "5-hour"
+	case protocol.QuotaWindowDaily:
+		return "Daily"
+	case protocol.QuotaWindowWeekly:
+		return "Weekly"
+	case protocol.QuotaWindowMonthly:
+		return "Monthly"
+	case protocol.QuotaWindowTask:
+		return "Task"
+	default:
+		if window == "" {
+			return "Quota"
+		}
+		return string(window)
+	}
+}
+
+// providerBrandToken maps a provider onto the palette token that carries its
+// brand colour, so quota bars and percentages read in the provider's colour
+// without hard-coded hex values.
+func providerBrandToken(provider string) app.Token {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "anthropic", "claude", "claude-code", "claude-agent":
+		return app.TokenAccentHoney
+	case "openai", "codex", "chatgpt":
+		return app.TokenStatusSuccess
+	case "google", "gemini", "antigravity", "opencode", "deepseek", "copilot":
+		return app.TokenStatusReview
+	default:
+		return app.TokenAccentBot
+	}
+}
+
 // quotaResetChip renders the compact reset countdown beside the percentage in
 // the quota header row, keeping the progress bar itself light and uncluttered.
 func (m *Model) quotaResetChip(badge string, showReload bool) {
 	ui.Row().Style(
-		s.Height(22), s.Gap(5), s.Align(s.Center), s.NoShrink(true),
+		s.Height(22), s.Padding(0, 8), s.Gap(5), s.Radius(mobileCornerPill), s.Align(s.Center), s.NoShrink(true),
+		s.Background(m.tok(app.TokenBgElevated)),
 	).Children(func() {
 		if showReload {
-			m.iconInk(reloadIcon, usageBarPillIcon, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
+			m.iconInk(reloadIcon, 12, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
 		}
 		ui.Text(badge).Style(
 			s.FontSize(11), s.FontFeatures("tnum"), s.FontWeight(s.Medium), s.SingleLine(true), s.NoShrink(true),
@@ -183,16 +304,24 @@ func (m *Model) quotaResetChip(badge string, showReload bool) {
 
 // quotaBarLabel names the bar of one quota bucket for assistive technology.
 func quotaBarLabel(meter app.QuotaMeter) string {
-	return "Quota bar " + meter.Provider + " " + meter.Label
+	parts := []string{"Quota bar", meter.Provider}
+	if meter.Label != "" {
+		parts = append(parts, meter.Label)
+	}
+	if meter.Window != "" {
+		parts = append(parts, string(meter.Window))
+	}
+	return strings.Join(parts, " ")
 }
 
-// quotaFill is the fill token of a quota bar: the danger and review inks take
-// over past the limit and ahead of the pace marker.
+// quotaFill is the fill token of a quota bar: danger red past the limit, and
+// each provider's brand colour for every active usage level so Claude, Codex,
+// Gemini and other providers remain visually distinct.
 func quotaFill(meter app.QuotaMeter) app.Token {
-	if meter.OverPace || meter.Percent >= 100 {
-		return quotaInk(meter)
+	if meter.Percent >= 100 {
+		return app.TokenSignalRed
 	}
-	return meter.Fill
+	return providerBrandToken(meter.Provider)
 }
 
 // quotaMarks is the pace marker of a quota bar, drawn in the primary ink so it
@@ -217,18 +346,13 @@ func quotaDetail(meter app.QuotaMeter) string {
 	return detail
 }
 
-// quotaInk picks the percent ink of a bucket: danger red past the limit, warm
-// amber honey ahead of pace so fast burn reads as a warning, and neutral ink
-// when within budget.
+// quotaInk picks the percent ink of a bucket: danger red past the limit, and
+// the provider's brand colour otherwise.
 func quotaInk(meter app.QuotaMeter) app.Token {
-	switch {
-	case meter.Percent >= 100:
+	if meter.Percent >= 100 {
 		return app.TokenSignalRed
-	case meter.OverPace:
-		return app.TokenAccentHoney
-	default:
-		return meter.Text
 	}
+	return providerBrandToken(meter.Provider)
 }
 
 // track draws a progress track filled to percent, with thin marks at the
@@ -338,13 +462,13 @@ func usageHatch(pal *Palette) s.Color {
 	return pal.Color(app.TokenBorderDefault).Alpha(0.38)
 }
 
-// blendBarFill softens the fill of a usage bar over the surface token, so the
-// bar reads as solid as the desktop one while every state colour keeps its
-// identity.
+// blendBarFill softens the fill of a usage bar over the surface token while
+// keeping each provider's brand hue unmistakably vivid on both dark and light
+// themes.
 func blendBarFill(pal *Palette, fill app.Token) s.Color {
-	alpha := float32(0.42)
+	alpha := float32(0.78)
 	if !pal.Dark {
-		alpha = 0.30
+		alpha = 0.84
 	}
 	return pal.Color(fill).Alpha(alpha).Over(pal.Color(app.TokenBgSurface))
 }
@@ -395,71 +519,75 @@ func (m *Model) killState() app.KillSwitchState {
 	return m.ctl.Usage().KillSwitch().State()
 }
 
-// Keep the idle action aligned with the quota rows. Only an active
-// emergency needs a persistent warning surface above the workspace.
+// Keep the idle action as a soft jelly card aligned with the quota meters.
+// Only an active emergency needs a persistent warning surface above the
+// workspace.
 func (m *Model) killSwitch(state app.KillSwitchState) {
-	area := ui.Column().Label("Kill switch card").Style(s.Width(s.Fill), s.Padding(12, 16), s.Gap(10), s.NoShrink(true))
-	if state != app.KillSwitchIdle {
-		area.Style(s.Background(m.tint(app.TokenSignalRed, 0.06)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tint(app.TokenSignalRed, 0.4)))
-	}
-	area.Children(func() {
-		switch state {
-		case app.KillSwitchArmed:
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
-				ui.Text(KillSwitchArmedPrompt).Style(s.Grow(1), s.MinWidth(0), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
-				ui.Text(func() string {
-					m.rev.Get()
-					end, ok := m.ctl.Usage().KillSwitch().ArmedUntil()
-					if !ok {
-						return ""
-					}
-					left := max(0, end.Sub(m.nowTime()))
-					return fmt.Sprintf("%ds", (left+time.Second-1)/time.Second)
-				}).Style(s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(m.dangerInk))
-			})
-		case app.KillSwitchEngaged:
-			ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
-			ui.Text(KillSwitchEngagedNotes).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-		default:
-			ui.Text(func() string {
-				if !m.link.Get().Online {
-					return "Reconnect to stop all runs."
-				}
-				return "Stops all active runs on your computer."
-			}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-		}
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+		area := ui.Column().Label("Kill switch card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.NoShrink(true), m.mobileJellySurface())
 		if state != app.KillSwitchIdle {
-			ui.Show(func() bool { return !m.link.Get().Online }, func() {
-				ui.Text("Reconnect to stop all runs.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
-			})
+			area.Style(s.Background(m.tint(app.TokenSignalRed, 0.08)), s.BorderColor(m.tint(app.TokenSignalRed, 0.28)))
 		}
-		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		area.Children(func() {
 			switch state {
-			case app.KillSwitchIdle:
-				ui.Row().Style(s.Width(s.Fill)).Children(func() {
-					ui.Button(app.KillSwitchLabelIdle).Style(append(m.killButtonStyle(),
-						s.Background(m.tint(app.TokenSignalRed, .06)), s.TextColor(m.dangerInk),
-						s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .28)),
-					)...).OnClick(m.armKillSwitch)
-				})
 			case app.KillSwitchArmed:
-				ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
-				m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Text(KillSwitchArmedPrompt).Style(s.Grow(1), s.MinWidth(0), s.LineHeight(1.4), s.FontSize(13), s.TextColor(m.dangerInk))
+					ui.Text(func() string {
+						m.rev.Get()
+						end, ok := m.ctl.Usage().KillSwitch().ArmedUntil()
+						if !ok {
+							return ""
+						}
+						left := max(0, end.Sub(m.nowTime()))
+						return fmt.Sprintf("%ds", (left+time.Second-1)/time.Second)
+					}).Style(s.FontFeatures("tnum"), s.FontWeight(s.Semibold), s.NoShrink(true), s.TextColor(m.dangerInk))
+				})
 			case app.KillSwitchEngaged:
-				ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
+				ui.Text(app.KillSwitchLabelEngaged).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
+				ui.Text(KillSwitchEngagedNotes).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+			default:
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
+					m.jellyIconView("stop", 19)
+					ui.Text(func() string {
+						if !m.link.Get().Online {
+							return "Reconnect to stop all runs."
+						}
+						return "Stops all active runs on your computer."
+					}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
+				})
 			}
+			if state != app.KillSwitchIdle {
+				ui.Show(func() bool { return !m.link.Get().Online }, func() {
+					ui.Text("Reconnect to stop all runs.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
+				})
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
+				switch state {
+				case app.KillSwitchIdle:
+					ui.Button(app.KillSwitchLabelIdle).Style(append(m.killButtonStyle(),
+						s.Background(m.tint(app.TokenSignalRed, .10)), s.TextColor(m.dangerInk),
+						s.BorderWidth(1), s.BorderColor(m.tint(app.TokenSignalRed, .22)),
+					)...).OnClick(m.armKillSwitch)
+				case app.KillSwitchArmed:
+					ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
+					m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
+				case app.KillSwitchEngaged:
+					ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
+				}
+			})
 		})
 	})
 }
 
-// killButtonStyle is the shared measure of the kill switch buttons: a thumb
-// sized target on phones and the compact 34 DIP control of the desktop Studio
-// on tablets, so a tablet never draws a red band across the whole stage.
+// killButtonStyle is the shared measure of the kill switch buttons: a compact
+// jelly control of natural width on both phone and tablet, so neither draws a
+// full-width red band across the stage.
 func (m *Model) killButtonStyle() []s.Attr {
 	if isTabletWidth() {
-		return []s.Attr{s.Height(34), s.MaxWidth(240), s.Padding(0, 16), s.Radius(6), s.NoShrink(true)}
+		return []s.Attr{s.Height(34), s.MaxWidth(240), s.Padding(0, 18), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap()}
 	}
-	return []s.Attr{touchTarget(), s.Width(s.Fill)}
+	return []s.Attr{s.MinHeight(44), s.Padding(0, 18), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap()}
 }
 
 // killButton draws the red kill switch button.
@@ -474,14 +602,16 @@ func (m *Model) killButton(label string, onClick func()) {
 	)...).OnClick(onClick)
 }
 
-// armKillSwitch arms the switch and repaints once its window has passed, so
-// a switch that disarmed itself shows idle again.
+// armKillSwitch arms the switch, dismisses the settings sheet so the
+// top-level confirmation banner is immediately visible at a separate tap
+// target, and repaints once its window has passed.
 func (m *Model) armKillSwitch() {
 	if _, err := m.ctl.Usage().KillSwitch().Request(); err != nil {
 		m.notice.Set(err.Error())
 		m.bump()
 		return
 	}
+	m.settingsOpen.Set(false)
 	m.scheduleKillExpiry()
 	m.bump()
 }
@@ -581,26 +711,35 @@ func trimFloat(v float64) string {
 // Keep global appearance choices below the operational controls.
 func (m *Model) accentPicker() {
 	m.sectionLabel("Accent colour")
-	ui.Row().Role(ui.RoleRadioGroup).Label("Accent colour").Style(s.Padding(4, 16), s.Align(s.Center), s.Gap(4)).Children(func() {
-		for _, opt := range []struct {
-			token app.Token
-			name  string
-		}{{"", "Default"}, {app.TokenAccentBot, "Indigo"}, {app.TokenStatusReview, "Blue"}, {app.TokenStatusSuccess, "Green"}, {app.TokenSignalRed, "Red"}} {
-			selected := m.pal.Get().accent == opt.token
-			row := ui.Row().Role(ui.RoleRadio).Focusable().Checked(selected).Label("Accent "+opt.name).Style(s.MinWidth(44), s.Height(44), s.Radius(22), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center))
-			if selected {
-				row.Style(s.BorderWidth(2), s.BorderColor(m.tok(app.TokenTextPrimary)))
-			}
-			row.OnClick(func() {
-				m.pal.Set(paletteWithAccent(m.ctl.Theme(), opt.token))
-				m.accentDraft.reset(accentHex(m.Palette().Color(app.TokenAccentHoney)))
-			}).Children(func() {
-				if opt.token == "" {
-					ui.Text(opt.name).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-					return
+	ui.Column().Style(s.Width(s.Fill), s.Padding(0, 16, 14, 16)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(14), s.Padding(14), m.mobileJellySurface()).Children(func() {
+			ui.Row().Role(ui.RoleRadioGroup).Label("Accent colour").Style(s.Width(s.Fill), s.Justify(s.SpaceBetween)).Children(func() {
+				for _, opt := range []struct {
+					token app.Token
+					name  string
+				}{{"", "Default"}, {app.TokenAccentBot, "Indigo"}, {app.TokenStatusReview, "Blue"}, {app.TokenStatusSuccess, "Green"}, {app.TokenSignalRed, "Red"}} {
+					selected := m.pal.Get().accent == opt.token
+					row := ui.Row().Role(ui.RoleRadio).Focusable().Checked(selected).Label("Accent "+opt.name).Style(
+						s.Width(40), s.Height(40), s.Radius(20), s.Padding(0, 4), s.Align(s.Center), s.Justify(s.Center),
+						s.Cursor(s.CursorPointer), mobileJellyPress(),
+						s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+					)
+					if selected {
+						row.Style(s.BorderWidth(2), s.BorderColor(m.tok(app.TokenTextPrimary)))
+					}
+					row.OnClick(func() {
+						m.pal.Set(paletteWithAccent(m.ctl.Theme(), opt.token))
+						m.accentDraft.reset(accentHex(m.Palette().Color(app.TokenAccentHoney)))
+					}).Children(func() {
+						color := m.pal.Get().Color(opt.token)
+						if opt.token == "" {
+							color = NewPalette(m.ctl.Theme()).Color(app.TokenAccentHoney)
+						}
+						ui.Box().Style(s.Width(28), s.Height(28), s.Radius(14), s.Background(color))
+					})
 				}
-				ui.Box().Style(s.Width(24), s.Height(24), s.Radius(12), s.Background(m.tok(opt.token)))
 			})
-		}
+			m.customAccent()
+		})
 	})
 }

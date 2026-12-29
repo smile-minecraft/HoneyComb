@@ -278,7 +278,7 @@ func (m *Model) genuiFormNode(artifactID string, node protocol.DeclarativeUINode
 		if isTabletWidth() {
 			// The tablet stage keeps the submit at its natural width, as the
 			// desktop Studio does, instead of stretching it across the card.
-			submitStyle = []s.Attr{s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true)}
+			submitStyle = []s.Attr{s.MinHeight(32), s.Padding(0, 16), s.Radius(mobileCornerPill), s.NoShrink(true), mobileJellyTap()}
 		}
 		submit := ui.Button(label).Style(submitStyle...).Label("GenUI submit " + node.ID + " " + artifactID)
 		if pending {
@@ -373,7 +373,7 @@ func (m *Model) genuiCallout(node protocol.DeclarativeUINode) {
 		edge = 2
 	}
 	ui.Column().Style(
-		s.Width(s.Fill), s.Gap(4), s.Padding(8, 12),
+		s.Width(s.Fill), s.Gap(4), s.Padding(10, 14), s.Radius(mobileCornerControl),
 		s.Background(m.tint(toneTok, 0.08)),
 		s.BorderWidth(0, 0, 0, edge), s.BorderColor(m.tok(toneTok)),
 	).Children(func() {
@@ -475,8 +475,8 @@ func (m *Model) genuiApproval(artifactID, cardTitle string, node protocol.Declar
 		approveStyle := []s.Attr{s.FontWeight(s.Semibold), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.onFill(app.TokenAccentHoney))}
 		if compact {
 			rowStyle = append(rowStyle, s.Align(s.Center), s.Justify(s.End))
-			rejectStyle = append(rejectStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true))
-			approveStyle = append(approveStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(6), s.NoShrink(true))
+			rejectStyle = append(rejectStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap())
+			approveStyle = append(approveStyle, s.MinHeight(32), s.Padding(0, 16), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap())
 		} else {
 			rejectStyle = append(rejectStyle, touchTarget(), s.Grow(1), s.Basis(0))
 			approveStyle = append(approveStyle, touchTarget(), s.Grow(1), s.Basis(0))
@@ -524,7 +524,7 @@ func (m *Model) toneChip(label string, token app.Token) {
 		return
 	}
 	ui.Text(label).Style(
-		s.FontSize(11), s.FontWeight(s.Medium), s.Padding(2, 7), s.Radius(4), s.SingleLine(true),
+		s.FontSize(11), s.FontWeight(s.Medium), s.Padding(3, 9), s.Radius(mobileCornerPill), s.SingleLine(true),
 		s.Background(m.tint(token, .14)), s.TextColor(m.tok(app.TokenTextPrimary)),
 	)
 }

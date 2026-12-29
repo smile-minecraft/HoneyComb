@@ -10,11 +10,10 @@ import (
 )
 
 // TestTabletResizeKeepsStudioGeometryAndMap turns one tablet view through the
-// widths it is used at and checks the desktop Studio geometry of each: the 36
-// DIP title bar over the workspace, the 64 DIP project rail, the 248 DIP studio
-// sidebar and the 48 DIP stage header. The deck at the right edge follows the
-// window and the operator, so only its reach is pinned: it opens and closes on
-// the stage header control and never covers the hex map.
+// widths it is used at and checks the desktop Studio geometry of each: no
+// redundant title bar at the top, the 64 DIP project rail starting from y=0,
+// the 248 DIP studio sidebar, the 48 DIP stage header, and a full-width hex
+// map with no right-hand task deck.
 func TestTabletResizeKeepsStudioGeometryAndMap(t *testing.T) {
 	v := newGenUIView(t, &fakeGenUISender{})
 	if err := v.ctl.Bots().ApplyBots(testBots()); err != nil {
@@ -47,15 +46,14 @@ func TestTabletResizeKeepsStudioGeometryAndMap(t *testing.T) {
 				return rect
 			}
 			workspace := find("Tablet workspace")
-			if workspace.W < size.Width-1 || workspace.H <= 0 {
-				t.Fatalf("tablet workspace = %v, want the %g wide window", workspace, size.Width)
+			if workspace.W < size.Width-1 || workspace.H < size.Height-1 || workspace.Y > 0.5 {
+				t.Fatalf("tablet workspace = %v, want full %gx%g window from top", workspace, size.Width, size.Height)
 			}
-			titleBar := find("Title bar")
-			if titleBar.H != tabletTitleBarHeight || titleBar.W != workspace.W {
-				t.Fatalf("title bar = %v, want %d tall over %g wide", titleBar, tabletTitleBarHeight, workspace.W)
+			if _, ok := v.tt.Find("Title bar"); ok {
+				t.Fatalf("unexpected tablet title bar at %g wide", size.Width)
 			}
 			rail := find("Destinations")
-			if rail.W != railWidth || rail.H < workspace.H-titleBar.H-1 {
+			if rail.W != railWidth || rail.H < workspace.H-1 {
 				t.Fatalf("project rail = %v, want %d wide through %v", rail, railWidth, workspace)
 			}
 			sidebar := find("Sidebar")
@@ -66,36 +64,18 @@ func TestTabletResizeKeepsStudioGeometryAndMap(t *testing.T) {
 			if header.H != stageHeaderHeight || header.X < sidebar.X+sidebar.W-.5 {
 				t.Fatalf("stage header = %v, want %d tall beside %v", header, stageHeaderHeight, sidebar)
 			}
-			// The map keeps the whole stage and the deck only ever opens to
-			// its right, so a toggle never leaves the hex map under a panel.
-			checkMap := func() {
-				t.Helper()
-				hive := find("Hive map")
-				if hive.W <= 0 || hive.H <= 0 || hive.X < sidebar.X+sidebar.W-.5 || hive.X+hive.W > workspace.X+workspace.W+.5 {
-					t.Fatalf("hex map = %v escapes the stage beside %v", hive, sidebar)
-				}
-				if hive.Y < header.Y+header.H-.5 || hive.Y+hive.H > workspace.Y+workspace.H+.5 {
-					t.Fatalf("hex map = %v does not sit under the stage header %v", hive, header)
-				}
-				deck, open := v.tt.Find("Workspace deck")
-				if !open {
-					return
-				}
-				if deck.W <= 0 || deck.X+deck.W > workspace.X+workspace.W+.5 {
-					t.Fatalf("workspace deck = %v overflows %v", deck, workspace)
-				}
-				if hive.X+hive.W > deck.X+.5 {
-					t.Fatalf("workspace deck = %v covers the hex map %v at %g wide", deck, hive, size.Width)
-				}
+			hive := find("Hive map")
+			if hive.W < size.Width-railWidth-sidebarWidth-2 || hive.H <= 0 || hive.X < sidebar.X+sidebar.W-.5 || hive.X+hive.W > workspace.X+workspace.W+.5 {
+				t.Fatalf("hex map = %v does not fill the stage beside %v", hive, sidebar)
 			}
-			checkMap()
-			_, open := v.tt.Find("Workspace deck")
-			for _, want := range []bool{!open, open} {
-				v.click("Toggle deck")
-				if _, got := v.tt.Find("Workspace deck"); got != want {
-					t.Fatalf("deck open after toggling = %v at %g wide, want %v", got, size.Width, want)
-				}
-				checkMap()
+			if hive.Y < header.Y+header.H-.5 || hive.Y+hive.H > workspace.Y+workspace.H+.5 {
+				t.Fatalf("hex map = %v does not sit under the stage header %v", hive, header)
+			}
+			if _, ok := v.tt.Find("Workspace deck"); ok {
+				t.Fatalf("unexpected workspace deck at %g wide", size.Width)
+			}
+			if _, ok := v.tt.Find("Toggle deck"); ok {
+				t.Fatalf("unexpected deck toggle at %g wide", size.Width)
 			}
 		})
 	}
