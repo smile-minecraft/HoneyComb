@@ -218,16 +218,24 @@ func (m *Model) deckView() {
 		m.syncDeckArtifacts()
 	})
 	surfaceMenu := m.surfaceMenuOpen
+	tb := ui.Current().TitleBar()
 	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().Deck().Collapsed() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Layout().DeckWidth)) }),
 		s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Row().Style(
-			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Padding(0, 8), s.Gap(4), s.Align(s.Center),
+		ui.Row().DragWindow().Style(
+			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Gap(4), s.Align(s.Center),
+			s.Dynamic(func() s.Attr {
+				right := float32(8)
+				if inset := tb.Get(); inset.Right > 0 {
+					right += inset.Right
+				}
+				return s.Padding(0, right, 0, 8)
+			}),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
-			tabRow().Label("Deck tabs").Style(s.Height(s.Fill), s.Gap(4), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
+			tabRow().Label("Deck tabs").Style(s.Height(s.Fill), s.Gap(4), s.Align(s.Center), s.Grow(1), s.MinWidth(0), s.Overflow(s.ClipX)).Children(func() {
 				ui.Dynamic(func() {
 					shell := m.read()
 					active := shell.Deck().Active()
@@ -281,19 +289,25 @@ func (m *Model) deckContentKey() deckKey {
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Tooltip(m.t(tab.Title)).Style(
-		s.Height(s.Fill), s.Padding(0, 3), s.Gap(2), s.Align(s.Center), s.Cursor(s.CursorPointer),
-		s.Overflow(s.Clip),
+		s.Height(32), s.Padding(0, 8), s.Gap(5), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Radius(cornerControl), s.Overflow(s.Clip),
 		// A tab shrinks down to its icon and the padding around it, and no
 		// further, so the icon is never painted outside the tab it belongs to.
 		s.Shrink(1), s.MinWidth(0),
+		jellyRowMotion(),
 	).OnClick(func() {
 		m.act(func() error { return m.shell.Deck().Activate(id) })
 		m.noteIntellectFocus(id)
 	})
 	insetRing(el)
-	el.Style(s.Margin(6, 0, 0, 0), s.Height(stage.HeaderHeight-6), s.Radius(10, 10, 0, 0))
 	if active {
-		el.Style(s.Background(m.tok("bgSurface")))
+		el.Style(
+			s.Background(m.tok("bgSurface")),
+			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+			m.jellyChipShadow(),
+		)
+	} else {
+		m.hoverFill(el, cornerControl)
 	}
 	el.Children(func() {
 		color := "textSecondary"
@@ -490,11 +504,32 @@ func (m *Model) filesPane() {
 							})
 						}).Label("Preview file in Browser")
 					}
+					toggleIcon := "chevron-down"
+					toggleTo := 0
+					if level == 0 {
+						toggleIcon = "chevron-up"
+						toggleTo = 2
+					}
+					toggleBtn := asButton(ui.Row()).Label("Toggle preview").Tooltip("Toggle preview").Style(
+						s.Width(26), s.Height(26), s.Radius(cornerControl), s.Align(s.Center), s.Justify(s.Center),
+						s.NoShrink(true), s.Cursor(s.CursorPointer),
+						s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.05) }),
+						jellyButtonMotion(),
+					).OnClick(func() { size.Set(toggleTo) })
+					m.hoverFill(toggleBtn, cornerControl)
+					toggleBtn.Children(func() { m.iconView(toggleIcon, 13, "textSecondary") })
 					for _, control := range []struct {
 						label, face string
 						to          int
-					}{{"Toggle preview", map[bool]string{true: "⌃", false: "⌄"}[level == 0], map[bool]int{true: 2, false: 0}[level == 0]}, {"Shrink preview", "−", max(0, level-1)}, {"Grow preview", "+", min(3, level+1)}} {
-						asButton(ui.Row()).Label(control.label).Tooltip(control.label).Style(s.Width(22), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).OnClick(func() { size.Set(control.to) }).Children(func() { ui.Text(control.face).Style(m.uiText(16), s.TextColor(m.tok("textSecondary"))) })
+					}{{"Shrink preview", "−", max(0, level-1)}, {"Grow preview", "+", min(3, level+1)}} {
+						ctrl := control
+						btn := asButton(ui.Row()).Label(ctrl.label).Tooltip(ctrl.label).Style(
+							s.Width(26), s.Height(26), s.Radius(cornerControl), s.Align(s.Center), s.Justify(s.Center),
+							s.NoShrink(true), s.Cursor(s.CursorPointer),
+							jellyButtonMotion(),
+						).OnClick(func() { size.Set(ctrl.to) })
+						m.hoverFill(btn, cornerControl)
+						btn.Children(func() { ui.Text(ctrl.face).Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
 					}
 					m.deckActionButton("Open", func() {
 						m.act(func() error {

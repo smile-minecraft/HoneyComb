@@ -85,14 +85,15 @@ func TestDeckDividerDragClampAndReset(t *testing.T) {
 		t.Fatalf("hover cursor = %v, want %v", got, s.CursorResizeColumn)
 	}
 
-	// Drag left by 120 px widens the right-hand deck: 420 -> 540.
+	// Drag left by 120 px widens the right-hand deck: 480 -> 600.
 	start := handle.Center()
 	tt.Drag(start, ui.Point{X: start.X - 120, Y: start.Y})
 	tt.Frame()
-	assertApprox(t, "widened deck width", box(t, tt, "Workspace deck").W, 540)
-	assertApprox(t, "stage width after widening deck", box(t, tt, "Stage").W, 1512-app.RailWidth-app.SidebarDefaultWidth-540)
+	wantDeck := float32(app.DeckDefaultWidth + 120)
+	assertApprox(t, "widened deck width", box(t, tt, "Workspace deck").W, wantDeck)
+	assertApprox(t, "stage width after widening deck", box(t, tt, "Stage").W, 1512-app.RailWidth-app.SidebarDefaultWidth-wantDeck)
 
-	// Drag right past minimum -> clamps to DeckMinWidth (320).
+	// Drag right past minimum -> clamps to DeckMinWidth (380).
 	handle = box(t, tt, "Resize workspace deck")
 	start = handle.Center()
 	tt.Drag(start, ui.Point{X: start.X + 400, Y: start.Y})
@@ -145,23 +146,24 @@ func TestDividerDragPersistsOnReleaseAndProtectsStageMinWidth(t *testing.T) {
 	t.Cleanup(tt.Close)
 	tt.Frame()
 
-	// Dragging sidebar +50 px (248 -> 298) in a 1200 px window must still
-	// preserve StageMinWidth (420 px): max available for sidebar beside 420 px
-	// deck is 1200 - 64 - 420 - 420 = 296.
+	// Dragging sidebar +200 px in a 1200 px window must still preserve
+	// StageMinWidth (420 px): the default 480 px deck already fits at 468 px
+	// so sidebar caps at 1200 - 64 - 468 - 420 = 248.
 	sbHandle := box(t, tt, "Resize sidebar")
 	tt.Drag(sbHandle.Center(), ui.Point{X: sbHandle.Center().X + 200, Y: sbHandle.Center().Y})
 	tt.Frame()
 	if got := box(t, tt, "Stage").W; got < app.StageMinWidth {
 		t.Fatalf("stage width = %.1f after wide sidebar drag, want at least %d", got, app.StageMinWidth)
 	}
-	assertApprox(t, "sidebar capped by stage min width", box(t, tt, "Sidebar").W, 296)
+	assertApprox(t, "sidebar capped by stage min width", box(t, tt, "Sidebar").W, 248)
 
-	// Narrow sidebar to 210 and widen deck to 500, then verify persistence on reload.
+	// Narrow sidebar from 248 to 210 (-38 px) and widen deck from 480 to 500 (-20 px),
+	// then verify persistence on reload.
 	sbHandle = box(t, tt, "Resize sidebar")
-	tt.Drag(sbHandle.Center(), ui.Point{X: sbHandle.Center().X - 86, Y: sbHandle.Center().Y})
+	tt.Drag(sbHandle.Center(), ui.Point{X: sbHandle.Center().X - 38, Y: sbHandle.Center().Y})
 	tt.Frame()
 	deckHandle := box(t, tt, "Resize workspace deck")
-	tt.Drag(deckHandle.Center(), ui.Point{X: deckHandle.Center().X - 80, Y: deckHandle.Center().Y})
+	tt.Drag(deckHandle.Center(), ui.Point{X: deckHandle.Center().X - 20, Y: deckHandle.Center().Y})
 	tt.Frame()
 
 	loaded, err := app.LoadConfig(cfgPath)

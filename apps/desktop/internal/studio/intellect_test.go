@@ -140,6 +140,7 @@ func TestIntellectAutoFollowIsOffUntilTheUserSwitchesItOn(t *testing.T) {
 // the surface the finding names.
 func TestIntellectAutoFollowOpensTheSurfaceTheFindingNames(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Task Board")
 	click(t, tt, "Auto-follow toggle")
 	if !model.Shell().Intellect().AutoFollow() {
 		t.Fatal("the automatic follow switch did not turn on")
@@ -169,7 +170,8 @@ func TestIntellectAutoFollowOpensTheSurfaceTheFindingNames(t *testing.T) {
 // has run out.
 func TestIntellectFollowPacesItselfAtMinFollowInterval(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 
 	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
 		protocol.IntellectTierInterrupt, protocol.IntellectAreaDeck,
@@ -213,7 +215,8 @@ func TestIntellectFollowPacesItselfAtMinFollowInterval(t *testing.T) {
 // user's: an automatic follow refuses to leave it instead of queueing.
 func TestIntellectFollowNeverLeavesAPinnedDeckTab(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 
 	d := model.Shell().Deck()
 	if err := d.PinEphemeralSurface(deck.DemoEphemeralArtifactID, true); err != nil {
@@ -313,6 +316,7 @@ func TestDeckTabCarriesTheTierZeroHintDot(t *testing.T) {
 // strip, the tab dot and the ambient hints at once, and releases them again.
 func TestIntellectMuteSilencesEverySurface(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
+	click(t, tt, "Task Board")
 	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
 		protocol.IntellectTierSuggestion, protocol.IntellectAreaUsage,
 		"usage.open_breakdown", "usage-spike-1", protocol.PriorityHigh, clock.Now()))
@@ -403,7 +407,8 @@ func TestGenuiFormCardFieldTypingCoolsTheIntellect(t *testing.T) {
 	if !tt.HasText("Record Review Note") {
 		t.Fatalf("the demo form card did not open: %q", tt.Texts())
 	}
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	if err := tt.Focus("Field item"); err != nil {
 		t.Fatalf("Focus(Field item): %v", err)
 	}
@@ -437,7 +442,8 @@ func TestGenuiFormCardFieldTypingCoolsTheIntellect(t *testing.T) {
 // interrupted, and the follow lands once the user stops typing.
 func TestTerminalTypingKeepsTheFollowAway(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
 		protocol.IntellectTierInterrupt, protocol.IntellectAreaKanban,
 		"kanban.focus_blocked", "blocked-work-1", protocol.PriorityUrgent, clock.Now()))
@@ -475,7 +481,8 @@ func TestTerminalTypingKeepsTheFollowAway(t *testing.T) {
 // and the finding keeps its strip and its place in the queue.
 func TestDeckEditorTabHoldsTheAutomaticFollow(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	click(t, tt, "Editor")
 	// The cool down outlives the tab click, so what refuses the follow below
 	// is the editor holding the deck, not the cool down.
@@ -516,7 +523,8 @@ func TestDeckEditorTabHoldsTheAutomaticFollow(t *testing.T) {
 // follows at once instead of waiting out a follow interval nobody spent.
 func TestIntellectFollowWithoutASurfaceSpendsNoInterval(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	before := model.Shell().Deck().Active()
 
 	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
@@ -571,7 +579,8 @@ func TestNotificationsFindingOpensTheDrawerAndMarksTheBell(t *testing.T) {
 		t.Fatal("a tier 0 hint opened the notification drawer")
 	}
 
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	publishIntellectDirective(t, model, tt, 2, intellectTestDirective(
 		protocol.IntellectTierInterrupt, protocol.IntellectAreaNotifications,
 		"notifications.open_gate", "gate-2", protocol.PriorityUrgent, clock.Now()))
@@ -588,7 +597,8 @@ func TestNotificationsFindingOpensTheDrawerAndMarksTheBell(t *testing.T) {
 // refused again and lands it at once.
 func TestUnpinningLetsTheDeferredFollowLand(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Auto-follow toggle")
+	model.toggleIntellectAutoFollow()
+	tt.Frame()
 	d := model.Shell().Deck()
 	if err := d.PinEphemeralSurface(deck.DemoEphemeralArtifactID, true); err != nil {
 		t.Fatalf("PinEphemeralSurface: %v", err)

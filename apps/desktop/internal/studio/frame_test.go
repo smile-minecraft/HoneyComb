@@ -66,8 +66,8 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 						}
 					}
 				}
+				inOrder(header.X, "Deck")
 				buttons := []string{"Auto-follow toggle", "Mute Intellect", "Deck"}
-				inOrder(header.X, buttons...)
 				model.act(func() error {
 					_, err := model.Shell().SelectChannel(sessionNamed(t, model, "theme-engine-review"))
 					if err != nil {

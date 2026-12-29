@@ -67,20 +67,17 @@ func (m *Model) View() {
 	})
 	m.shortcuts()
 	ui.Box().Style(fillBox, s.Background(m.tok("bgRail")), s.TextColor(m.tok("textPrimary"))).Children(func() {
-		ui.Column().Style(fillBox).Children(func() {
-			m.titleBarView()
-			ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill), s.Align(s.Stretch)).Children(func() {
-				m.railView()
-				ui.Row().Style(
-					s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
-					s.Radius(cornerPanel, 0, 0, 0), s.Background(m.tok("bgSidebar")),
-				).Children(func() {
-					m.sidebarView()
-					m.stageView()
-					m.deckView()
-					m.sidebarDividerView()
-					m.deckDividerView()
-				})
+		ui.Row().Style(fillBox, s.Align(s.Stretch)).Children(func() {
+			m.railView()
+			ui.Row().Style(
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip),
+				s.Radius(0), s.Background(m.tok("bgSidebar")),
+			).Children(func() {
+				m.sidebarView()
+				m.stageView()
+				m.deckView()
+				m.sidebarDividerView()
+				m.deckDividerView()
 			})
 		})
 		m.statusCardView()

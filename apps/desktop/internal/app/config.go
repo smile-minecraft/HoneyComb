@@ -17,18 +17,18 @@ import (
 // Fixed and resizable pane geometry of the Studio window, in device independent
 // pixels. The rail is a fixed 64 px strip, the sidebar resizes between 180 px
 // and 420 px (default 248 px) or collapses to nothing, and the deck may be
-// dragged between 320 px and 720 px (default 420 px).
+// dragged between 380 px and 720 px (default 480 px).
 const (
-	// TitleBarHeight is the strip across the top of the window that holds the
-	// window controls, the name of the workspace and the notification bell.
-	TitleBarHeight      = 36
+	// TitleBarHeight is 0 because Studio embeds its header controls directly
+	// into the top pane band with no separate dead strip above the workspace.
+	TitleBarHeight      = 0
 	RailWidth           = 64
 	SidebarMinWidth     = 180
 	SidebarDefaultWidth = 248
 	SidebarMaxWidth     = 420
 	SidebarWidth        = SidebarDefaultWidth
-	DeckMinWidth        = 320
-	DeckDefaultWidth    = 420
+	DeckMinWidth        = 380
+	DeckDefaultWidth    = 480
 	DeckMaxWidth        = 720
 	// StageMinWidth is what the stage needs to stay readable. In a window too
 	// narrow for every pane, the sidebar gives way to an open deck.
@@ -319,8 +319,8 @@ func clampSidebarWidth(width int) int {
 	}
 }
 
-// clampDeckWidth keeps the deck inside its 320 px to 720 px range, falling back
-// to the 420 px default when unset.
+// clampDeckWidth keeps the deck inside its 380 px to 720 px range, falling back
+// to the 480 px default when unset.
 func clampDeckWidth(width int) int {
 	switch {
 	case width <= 0:

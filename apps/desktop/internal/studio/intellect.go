@@ -260,7 +260,11 @@ func (m *Model) disarmIntellectWakeup() {
 // window follows what the agents do, and whether it shows hints at all.
 func (m *Model) intellectStageButtons() {
 	ui.Dynamic(func() {
-		c := m.read().Intellect()
+		shell := m.read()
+		if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewHexMap {
+			return
+		}
+		c := shell.Intellect()
 		wide := m.shell.Layout().StageWidth >= 600
 		action := func(icon, label, text string, on bool, click func()) {
 			b := asButton(ui.Row()).Label(label).Tooltip(text).Checked(on).Style(s.Height(32), s.MinWidth(30), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true)).OnClick(click)

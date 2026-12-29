@@ -452,6 +452,9 @@ func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand,
 	case "kanban.card.risk.label", "kanban.card.priority.label":
 		paintTaskRating(p, pal, offsetRect(cmd.Rect, dx, dy), cmd.Text, cmd.Tag == "kanban.card.risk.label")
 		return
+	case "kanban.card.progress.icon":
+		paintAcceptanceCheckIcon(p, pal, offsetRect(cmd.Rect, dx, dy), cmd.Stroke)
+		return
 	case "kanban.card.type.label":
 		cmd.Text = "#" + cmd.Text
 	}
@@ -682,4 +685,21 @@ func paintTaskRating(p *ui.Painter, pal *Palette, r ui.Rect, label string, risk 
 			p.FillPath(&star, color)
 		}
 	}
+}
+
+// paintAcceptanceCheckIcon paints a crisp mini rounded checklist badge beside
+// the Kanban acceptance progress bar so counters like 0/2 immediately read as
+// acceptance checks completed.
+func paintAcceptanceCheckIcon(p *ui.Painter, pal *Palette, r ui.Rect, token stage.Token) {
+	col := tokenColor(pal, token, 1)
+	if !col.IsSet() {
+		col = pal.Token("textMuted")
+	}
+	p.Fill(r, col.Alpha(0.14), 3.5)
+	p.Border(r, col.Alpha(0.75), 1.1, 3.5)
+	var tick ui.Path
+	tick.MoveTo(r.X+r.W*0.26, r.Y+r.H*0.54)
+	tick.LineTo(r.X+r.W*0.44, r.Y+r.H*0.72)
+	tick.LineTo(r.X+r.W*0.76, r.Y+r.H*0.32)
+	p.StrokePath(&tick, 1.5, col)
 }

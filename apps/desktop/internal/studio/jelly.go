@@ -11,7 +11,7 @@ import (
 // crisp, restrained concentric radii (panel -> card -> control), while full
 // pills are reserved for compact chips, segmented switchers and compact pills.
 const (
-	cornerCard = 9
+	cornerCard = 10
 	cornerPill = 999
 )
 
@@ -121,6 +121,24 @@ func (m *Model) jellyCardShadow() s.Attr {
 		return s.Shadow(
 			s.BoxShadow{Y: 2, Blur: 6, Color: pal.Text.Alpha(0.035)},
 			s.BoxShadow{Y: 10, Blur: 28, Color: pal.Text.Alpha(0.065)},
+		)
+	})
+}
+
+// statusCardShadow gives the bottom-left branch and context status card crisp
+// separation against the sidebar surface in both light and dark themes.
+func (m *Model) statusCardShadow() s.Attr {
+	return s.Dynamic(func() s.Attr {
+		pal := m.pal.Get()
+		if pal.Dark {
+			return s.Shadow(
+				s.BoxShadow{Y: 2, Blur: 8, Color: pal.Rail.Alpha(0.45)},
+				s.BoxShadow{Y: 8, Blur: 22, Color: pal.Rail.Alpha(0.55)},
+			)
+		}
+		return s.Shadow(
+			s.BoxShadow{Y: 1, Blur: 4, Color: pal.Text.Alpha(0.08)},
+			s.BoxShadow{Y: 6, Blur: 16, Color: pal.Text.Alpha(0.10)},
 		)
 	})
 }
