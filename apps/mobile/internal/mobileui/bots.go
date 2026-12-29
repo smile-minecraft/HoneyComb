@@ -127,7 +127,7 @@ func (m *Model) botChatStage(bot app.BotSummary, row app.BotRow) {
 						_, hasSession := m.botSession(bot)
 						if state, hasState := m.ctl.Agent().StateOf(bot.ID); hasState && len(state.Permissions) > 0 {
 							for _, q := range state.Permissions {
-								m.questionCard(bot.ID, q)
+								m.questionCard(bot.ID, q, false)
 							}
 						}
 						messages := m.ctl.Agent().MessagesOf(bot.ID)
