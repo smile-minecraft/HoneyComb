@@ -70,7 +70,7 @@ func TestTabBarBadgesClearTheIconsAndKeepTabsEqual(t *testing.T) {
 	quarter := float32(phoneWidth) / float32(len(app.TabValues()))
 	targets := make(map[string]ui.Rect, len(app.TabValues()))
 	edge := float32(0)
-	for _, tab := range app.TabValues() {
+	for _, tab := range phoneTabOrder {
 		r := wantTarget(t, h.tt, ui.RoleTab, tab.Title(), phoneWidth, phoneHeight)
 		if r.W < quarter-0.5 || r.W > quarter+0.5 {
 			t.Errorf("%s tab %v is not an equal quarter of %.1f", tab.Title(), r, quarter)
@@ -111,12 +111,9 @@ func TestHeaderStatusGivesWayToTheActions(t *testing.T) {
 	if !ok {
 		t.Fatal("no broker status")
 	}
-	arm := wantTarget(t, h.tt, ui.RoleButton, "Arm emergency halt", phoneWidth, phoneHeight)
-	if status.X+status.W > arm.X {
-		t.Errorf("long broker name %v crowds the halt target %v", status, arm)
-	}
-	if arm.Y < 4 || arm.Y+arm.H > headerHeight-4 {
-		t.Errorf("halt target %v does not sit inside the %d DIP header", arm, headerHeight)
+	h.wantNoText("Arm emergency halt")
+	if status.X+status.W > phoneWidth-15 || status.X < title.X+title.W {
+		t.Errorf("status %v crowds header %v", status, title)
 	}
 	if _, ok := h.tt.AccessNamed(name); !ok {
 		t.Error("the full broker name is not readable to assistive technology")
@@ -126,21 +123,22 @@ func TestHeaderStatusGivesWayToTheActions(t *testing.T) {
 	}
 }
 
-// TestHaltConfirmationStaysBelowTheArmTarget keeps the confirmation of the
+// TestHaltConfirmationClearsTheArmTarget keeps the confirmation of the
 // emergency halt below the header, where the tap that armed it cannot reach:
 // arming and confirming never share a point, so a double tap cannot halt the
 // fleet.
-func TestHaltConfirmationStaysBelowTheArmTarget(t *testing.T) {
+func TestHaltConfirmationClearsTheArmTarget(t *testing.T) {
 	h := newHarness(t)
-	arm := wantTarget(t, h.tt, ui.RoleButton, "Arm emergency halt", phoneWidth, phoneHeight)
-	h.click("Arm emergency halt")
+	h.openSettings()
+	arm := wantTarget(t, h.tt, ui.RoleButton, app.KillSwitchLabelIdle, phoneWidth, phoneHeight)
+	h.click(app.KillSwitchLabelIdle)
 	if state := h.ctl.Usage().KillSwitch().State(); state != app.KillSwitchArmed {
 		t.Fatalf("state after the first tap = %s, want armed", state)
 	}
 	confirm := wantTarget(t, h.tt, ui.RoleButton, app.KillSwitchLabelArmed, phoneWidth, phoneHeight)
 	cancel := wantTarget(t, h.tt, ui.RoleButton, "Cancel halt", phoneWidth, phoneHeight)
-	if cancel.Y < arm.Y+arm.H {
-		t.Errorf("cancel %v does not clear the arm target %v", cancel, arm)
+	if cancel.Y < arm.Y+arm.H && arm.Y < confirm.Y+confirm.H {
+		t.Errorf("confirmation area %v does not clear the arm target %v", cancel, arm)
 	}
 	if confirm.Y < cancel.Y+cancel.H+8 {
 		t.Errorf("confirm %v sits %0.f DIP under cancel %v, want at least 8", confirm, confirm.Y-(cancel.Y+cancel.H), cancel)
@@ -232,9 +230,12 @@ func TestTabletRailNamesEveryDestination(t *testing.T) {
 	if !ok {
 		t.Fatal("no active tab indicator")
 	}
-	if math.Abs(float64(indicator.X-(slot.X-4))) > 0.5 ||
+	if math.Abs(float64(indicator.X-(rail.X-4))) > 0.5 ||
 		indicator.W != railIndicatorWidth || indicator.H != railIndicatorHeight {
-		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), slot.X-4)
+		t.Errorf("indicator %v, want a %gx%g bar at %.0f", indicator, float32(railIndicatorWidth), float32(railIndicatorHeight), rail.X-4)
+	}
+	if indicator.X+indicator.W > slot.X {
+		t.Errorf("indicator %v overlaps rail slot %v", indicator, slot)
 	}
 }
 

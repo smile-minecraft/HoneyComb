@@ -30,6 +30,12 @@ func pairingTesterAt(t *testing.T, width, height float32, connect func(PairReque
 	}
 	tt := ui.NewTester(model.View, width, height)
 	t.Cleanup(tt.Close)
+	if width >= tabletBreakpoint {
+		if err := tt.Click("Settings"); err != nil {
+			t.Fatalf("settings button: %v (texts %q)", err, tt.Texts())
+		}
+		tt.Advance(time.Second)
+	}
 	if err := tt.Click("Pair with broker"); err != nil {
 		t.Fatalf("pair button: %v (texts %q)", err, tt.Texts())
 	}

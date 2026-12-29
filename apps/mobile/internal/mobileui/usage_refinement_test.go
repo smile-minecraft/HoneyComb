@@ -64,24 +64,29 @@ func TestUsageOfflineNotice(t *testing.T) {
 	h.wantNoText(UsageOfflineNotice)
 }
 
-// TestUsageTabletKeepsOneColumn checks that the tablet layout drops the sidebar
-// that only held the halt entry.
+// TestUsageTabletKeepsOneColumn checks that the tablet Usage page shows only
+// quota meters in a single centred column, while the kill switch lives in the
+// Settings sheet.
 func TestUsageTabletKeepsOneColumn(t *testing.T) {
 	h := newHarness(t)
 	h.tt.Resize(768, 1024)
 	h.apply(app.KindUsageUpdated, testUsageSnapshot())
 	h.selectTab(app.TabUsage)
 	h.wantText("Claude Max")
-	h.wantText("Kill switch")
+	h.wantNoText("Kill switch")
+	h.wantNoText("Accent colour")
 	if _, ok := h.tt.Find("Context bar"); ok {
 		t.Fatal("Context bar should not appear on the tablet Usage page")
 	}
+	h.click("Settings")
+	h.wantText("Kill switch")
+	h.wantText("Accent colour")
 	card, ok := h.tt.Find("Kill switch card")
 	if !ok {
-		t.Fatal("tablet usage view has no kill switch card")
+		t.Fatal("settings sheet has no kill switch card")
 	}
-	if card.X > 400 {
-		t.Fatalf("kill switch card %v sits in a right sidebar", card)
+	if card.W <= 0 {
+		t.Fatalf("kill switch card %v has empty width", card)
 	}
 }
 
@@ -103,7 +108,7 @@ func TestUsageBarsWearTheWideMeasure(t *testing.T) {
 			h.tt.Resize(tc.width, tc.height)
 			h.apply(app.KindUsageUpdated, testUsageSnapshot())
 			h.selectTab(app.TabUsage)
-			for _, label := range []string{"Quota bar anthropic Claude Max", "Quota bar openai Codex Pro"} {
+			for _, label := range []string{"Quota bar anthropic Claude Max 5h", "Quota bar openai Codex Pro daily"} {
 				bar, ok := h.tt.Find(label)
 				if !ok {
 					t.Fatalf("%s missing; texts %q", label, h.tt.Texts())
@@ -151,7 +156,7 @@ func TestUsageBarsDrawInEveryTheme(t *testing.T) {
 				h.apply(app.KindUsageUpdated, testUsageSnapshot())
 				h.selectTab(app.TabUsage)
 				h.tt.Frame()
-				bar, ok := h.tt.Find("Quota bar anthropic Claude Max")
+				bar, ok := h.tt.Find("Quota bar anthropic Claude Max 5h")
 				if !ok {
 					t.Fatalf("quota bar missing; texts %q", h.tt.Texts())
 				}
@@ -167,14 +172,20 @@ func TestUsageBarsDrawInEveryTheme(t *testing.T) {
 	}
 }
 
-// TestUsageAheadOfPaceUsesAmberAndShowsResetBadge checks that an ahead-of-pace
-// quota uses warm amber honey instead of info blue, and that the reset badge
-// sits cleanly in the quota header beside the percentage.
-func TestUsageAheadOfPaceUsesAmberAndShowsResetBadge(t *testing.T) {
-	if got := quotaInk(app.QuotaMeter{OverPace: true, Percent: 88, Text: app.TokenTextPrimary}); got != app.TokenAccentHoney {
-		t.Fatalf("over-pace quota ink = %s, want %s", got, app.TokenAccentHoney)
+// TestUsageUsesProviderBrandColorsAndShowsResetBadge checks that each provider
+// renders in its brand token (Claude honey, OpenAI/Codex green, Gemini blue),
+// red past 100%, and that the reset badge sits cleanly beside the percentage.
+func TestUsageUsesProviderBrandColorsAndShowsResetBadge(t *testing.T) {
+	if got := quotaFill(app.QuotaMeter{Provider: "anthropic", Percent: 42}); got != app.TokenAccentHoney {
+		t.Fatalf("anthropic quota fill = %s, want %s", got, app.TokenAccentHoney)
 	}
-	if got := quotaInk(app.QuotaMeter{OverPace: true, Percent: 100, Text: app.TokenTextPrimary}); got != app.TokenSignalRed {
+	if got := quotaFill(app.QuotaMeter{Provider: "openai", OverPace: true, Percent: 88}); got != app.TokenStatusSuccess {
+		t.Fatalf("openai quota fill = %s, want %s", got, app.TokenStatusSuccess)
+	}
+	if got := quotaFill(app.QuotaMeter{Provider: "google", Percent: 35}); got != app.TokenStatusReview {
+		t.Fatalf("google quota fill = %s, want %s", got, app.TokenStatusReview)
+	}
+	if got := quotaInk(app.QuotaMeter{Provider: "openai", OverPace: true, Percent: 100, Text: app.TokenTextPrimary}); got != app.TokenSignalRed {
 		t.Fatalf("over-limit quota ink = %s, want %s", got, app.TokenSignalRed)
 	}
 	h := newHarness(t)
