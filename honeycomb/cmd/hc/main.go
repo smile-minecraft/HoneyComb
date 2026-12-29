@@ -145,6 +145,17 @@ commands:
   capability import --source path[:format] [--dry-run] [--on-conflict skip|rename|overwrite] [--json]
         show the masked preview of a foreign MCP or skill location, and import it
         unless --dry-run is given
+  prompt show [--socket path] [--json]
+        report the prompt injection policy the daemon applies
+  prompt set [--enabled bool] [--inject-subagents bool] [--lang code] [--custom text] [--json]
+        merge the named fields into the stored prompt injection policy
+  prompt preview [--role lead|worker] [--project id] [--system-prompt text] [--json]
+        render the Prelude prompt a session would receive
+  dispatch quota show [--socket path] [--json]
+        report the two-pool swarm concurrency quota
+  dispatch quota set [--workbee-per-session n] [--workbee-overall n] [--peer-per-session n]
+          [--peer-overall n] [--json]
+        merge the named pools into the stored swarm concurrency quota
   version
         print the hc and protocol versions
 
@@ -185,6 +196,10 @@ func (c *cli) run(args []string) int {
 		return c.cmdSkill(args[1:])
 	case "capability":
 		return c.cmdCapability(args[1:])
+	case "prompt":
+		return c.runPromptCommand(args[1:])
+	case "dispatch":
+		return c.cmdDispatch(args[1:])
 	case "version", "--version", "-v":
 		return c.cmdVersion(args[1:])
 	case "help", "--help", "-h":

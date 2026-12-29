@@ -68,6 +68,43 @@ func TestDraftPersistenceAcrossConversations(t *testing.T) {
 	}
 }
 
+// TestDraftTravelsOnlyFromANewConversationIntoItsSession covers the rule that
+// keeps half written words with the conversation they were written in: the
+// words of a new conversation follow the session that conversation turns into,
+// and no session that was already there ever takes the words of another
+// conversation.
+func TestDraftTravelsOnlyFromANewConversationIntoItsSession(t *testing.T) {
+	model, _ := newTestWindow(t)
+	first, second := draftConversations(t, model)
+	model.rememberDraftSessions()
+	if model.draftTravels("", first) {
+		t.Error("a draft with no conversation key travelled into a session")
+	}
+	if model.draftTravels(first, second) {
+		t.Error("the words of one session travelled into another")
+	}
+	if model.draftTravels("new-conversation", first) {
+		t.Error("the words of a new conversation travelled into a session that was already there")
+	}
+	model.draftKnownSessions = map[string]bool{}
+	if !model.draftTravels("new-conversation", first) {
+		t.Error("the words of a new conversation did not follow the session it made")
+	}
+
+	model.keepDraft("", "kept nowhere")
+	if _, ok := model.sessionDrafts[""]; ok {
+		t.Error("a draft with no conversation key was kept")
+	}
+	model.keepDraft(first, "half written")
+	if got := model.sessionDrafts[first]; got != "half written" {
+		t.Errorf("draft = %q, want half written", got)
+	}
+	model.keepDraft(first, "")
+	if _, ok := model.sessionDrafts[first]; ok {
+		t.Error("a conversation with nothing written in it kept its entry")
+	}
+}
+
 // TestDraftPersistenceDropsASentConversation proves a message that went out
 // takes its own draft with it while the other conversations keep theirs.
 func TestDraftPersistenceDropsASentConversation(t *testing.T) {
