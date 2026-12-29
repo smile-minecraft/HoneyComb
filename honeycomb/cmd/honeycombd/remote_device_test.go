@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -366,8 +365,11 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodNotificationsMarkRead, map[string]any{}},
 		{client.MethodNotificationsPush, map[string]string{"title": "x"}},
 		{client.MethodUsageReport, map[string]any{}},
-		{client.MethodPTYStart, map[string]string{"command": "sh"}},
-		{client.MethodPTYClose, map[string]string{"id": "pty-1"}},
+		// A paired device reads the files of a project and never writes,
+		// renames or deletes one.
+		{"project.file.write", map[string]string{"projectId": project.ID, "path": "roses.txt", "content": "x"}},
+		{"project.file.delete", map[string]string{"projectId": project.ID, "path": "roses.txt"}},
+		{"project.file.rename", map[string]string{"projectId": project.ID, "path": "roses.txt", "to": "tulips.txt"}},
 		{client.MethodAccountList, nil},
 		{client.MethodAccountAdd, map[string]string{"agent": "claude", "name": "Work"}},
 		{client.MethodAccountRename, map[string]string{"id": "acc-1", "name": "x"}},
@@ -539,18 +541,18 @@ func dialDeviceStream(t *testing.T, address, token string) *websocket.Conn {
 
 // TestPairedDeviceCannotReachATerminal keeps a paired device away from the
 // terminals of the person at the computer: the stream of a terminal takes
-// input, so attaching to one would be a shell for whoever holds the phone.
+// input, so attaching to one would be a shell for whoever holds the phone. The
+// daemon answers as if the id were unknown, and the terminal of the computer is
+// untouched by the attempt.
 func TestPairedDeviceCannotReachATerminal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the terminal of this test is a POSIX shell")
-	}
 	h := newRemoteHarness(t, t.TempDir())
+	requireDaemonTerminal(t, h.daemon)
 	ctx := testContext(t)
 	terminal, err := h.local.StartPTY(ctx, client.PTYStart{Command: "/bin/sh", Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("pty.start on the local socket error = %v", err)
 	}
-	paired, _ := h.pair("phone")
+	paired, remote := h.pair("phone")
 
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+paired.Token)
@@ -559,8 +561,14 @@ func TestPairedDeviceCannotReachATerminal(t *testing.T) {
 		_ = conn.CloseNow()
 		t.Fatal("a paired device attached to a terminal of the computer")
 	}
-	if resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("attaching to a terminal answered %+v, want 503", resp)
+	if resp == nil || resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("attaching to a terminal answered %+v, want 404", resp)
+	}
+	if _, err := remote.Call(ctx, client.MethodPTYClose, map[string]string{"id": terminal.ID}); rpcCode(err) != codeNotFound {
+		t.Fatalf("pty.close of a terminal of the computer error = %v, want not found", err)
+	}
+	if _, err := h.local.Call(ctx, client.MethodPTYClose, map[string]string{"id": terminal.ID}); err != nil {
+		t.Fatalf("the terminal of the computer after a refused paired device: %v", err)
 	}
 }
 

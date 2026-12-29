@@ -635,22 +635,30 @@ func TestStudioPTYStreamsInputOutputAndResize(t *testing.T) {
 }
 
 // TestStudioWritesStayOffTheAuthenticatedListener proves the remote listener
-// serves the Studio reads and the two writes a paired device has - opening a
-// session of a project of this computer and posting a plain text message of its
-// own user - while every other write stays on the local socket.
+// serves the Studio reads and the writes a paired device has - opening a
+// session of a project of this computer, posting a plain text message of its
+// own user and driving a terminal of such a project - while every other write
+// stays on the local socket. A method no daemon registers at all, like a write
+// of a project file, is named here too: the allow-list alone never serves a
+// method nothing answers.
 func TestStudioWritesStayOffTheAuthenticatedListener(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	handler := started.daemon.RemoteHandler()
 	for _, method := range []string{
-		client.MethodSessionRename, client.MethodSessionDelete, client.MethodPTYStart,
+		client.MethodSessionRename, client.MethodSessionDelete,
 		client.MethodPluginCommand, client.MethodWorkCreate, client.MethodSystemShutdown,
 		client.MethodRemoteGatewayGet, client.MethodRemoteGatewaySet,
+		"project.file.write", "project.file.delete",
 	} {
 		if !remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is served on the authenticated listener", method)
 		}
 	}
-	for _, method := range []string{client.MethodProjectList, client.MethodSessionCreate, client.MethodSessionSend} {
+	for _, method := range []string{
+		client.MethodProjectList, client.MethodSessionCreate, client.MethodSessionSend,
+		client.MethodProjectFiles, client.MethodProjectFileRead,
+		client.MethodPTYStart, client.MethodPTYClose,
+	} {
 		if remoteMethodMissing(t, handler, started, method) {
 			t.Errorf("%s is missing on the authenticated listener", method)
 		}

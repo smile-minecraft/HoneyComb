@@ -320,6 +320,13 @@ type PTYProvider interface {
 	Session(id string) (*hpty.Session, bool)
 }
 
+// ScopedPTYProvider is an optional extension of PTYProvider that checks
+// whether the authenticated caller owns or may attach to the live PTY session.
+type ScopedPTYProvider interface {
+	PTYProvider
+	SessionFor(identity Identity, id string) (*hpty.Session, bool)
+}
+
 // ServerConfig wires a gateway Server. Zero values get safe defaults:
 // an in-memory event log, a fresh read model store, and no authentication
 // (trusted local transport, for example a UDS owned by the same user).
@@ -993,7 +1000,15 @@ func (s *Server) handlePTYWS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "pty sessions not configured"})
 		return
 	}
-	session, ok := s.pty.Session(id)
+	var (
+		session *hpty.Session
+		ok      bool
+	)
+	if scoped, isScoped := s.pty.(ScopedPTYProvider); isScoped {
+		session, ok = scoped.SessionFor(identity, id)
+	} else {
+		session, ok = s.pty.Session(id)
+	}
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return

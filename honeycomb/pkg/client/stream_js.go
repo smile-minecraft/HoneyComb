@@ -72,6 +72,14 @@ func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, err
 	return conn, nil
 }
 
+// dialPTY refuses to open a terminal stream. A browser WebSocket can set no
+// request header, and the terminal stream authenticates with the Authorization
+// header alone, so a browser has no way to reach it. The refusal is explicit
+// instead of a connection the daemon would reject anyway.
+func (s wsSource) dialPTY(ctx context.Context, id string) (*websocket.Conn, error) {
+	return nil, fmt.Errorf("%w: a browser can not open the terminal stream of %q", ErrNotSupported, id)
+}
+
 // authenticate sends the first frame carrying the device token and waits for
 // the gateway to confirm it. Nothing is read from the connection before that
 // confirmation, so an event of the stream is never mistaken for the handshake.
