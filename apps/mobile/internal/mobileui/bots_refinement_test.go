@@ -587,3 +587,47 @@ func TestBotsPhoneRowOpensTheSessionOfTheBot(t *testing.T) {
 		t.Fatalf("selected bot = %+v (ok=%t), want the tapped bot", selected, ok)
 	}
 }
+
+// botPhoneChatHarness builds a phone sized view with the connected link and the
+// one custom bot the chat tests talk to.
+func botPhoneChatHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
+	if err := h.ctl.Bots().ApplyBots(testCustomBot()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	return h
+}
+
+// TestBotsPhoneOpensTheBotChatAndSendsMessages guards the phone route into a
+// bot the person created on this computer: the tap opens the conversation the
+// tablet shows instead of the project chat, the phone writes a line the host
+// takes for the session of the bot, the reply streams into the transcript, and
+// the back control returns to the inbox list.
+func TestBotsPhoneOpensTheBotChatAndSendsMessages(t *testing.T) {
+	h := botPhoneChatHarness(t)
+	h.click("Bot " + botsChatBotName)
+	h.wantText("Message " + botsChatBotName)
+	h.wantText("No messages yet")
+
+	typeIntoBotComposer(t, h.tt, botsChatBotName, "Check the migration")
+	h.click("Send message")
+	if len(h.sent) != 1 || h.sent[0].SessionID != botsChatSessionID || h.sent[0].Text != "Check the migration" {
+		t.Fatalf("host received %+v, want one message of the bot session", h.sent)
+	}
+
+	h.ctl.Bots().ApplyMessage(client.SessionMessage{
+		ID: "bot-reply-1", SessionID: botsChatSessionID, Role: client.SessionRoleBot,
+		Author: botsChatBotName, Text: "The migration is green.", CreatedAt: testTime,
+	})
+	h.model.Changed()
+	h.tt.Frame()
+	h.wantText("The migration is green.")
+
+	h.click("Back to inbox")
+	h.wantText("Bot " + botsChatBotName)
+	h.wantNoText("The migration is green.")
+}
