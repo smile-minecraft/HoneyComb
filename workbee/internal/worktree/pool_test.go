@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -599,6 +600,9 @@ func TestPoolPruneReclaimsFailedReleaseWorktree(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	leasePath := lease.Path
+	// A leftover file marks the exact state the failed release could not clean.
+	leftover := filepath.Join(leasePath, "leftover.txt")
+	writeFile(t, leftover, "leftover\n")
 
 	if err := pool.Release(ctx, lease, ReleaseOptions{}); err == nil {
 		t.Fatal("release with a failing git reset = nil, want an error")
@@ -613,8 +617,15 @@ func TestPoolPruneReclaimsFailedReleaseWorktree(t *testing.T) {
 	if err := pool.Warm(ctx); err != nil {
 		t.Fatalf("rewarm: %v", err)
 	}
-	if dirExists(leasePath) {
-		t.Errorf("orphaned worktree %s survived prune", leasePath)
+	// Warm refills the freed standby slot, so the reclaimed directory may come
+	// back as a brand new standby worktree. What must not survive is the state
+	// of the failed lease, so check its leftover file and that any directory at
+	// the path is a standby the pool manages.
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("orphaned worktree %s survived prune: %s still exists", leasePath, leftover)
+	}
+	if dirExists(leasePath) && !slices.Contains(pool.StandbyPaths(), leasePath) {
+		t.Errorf("orphaned worktree %s survived prune as an unmanaged directory", leasePath)
 	}
 	if got := pool.OrphanPaths(); len(got) != 0 {
 		t.Errorf("orphan paths after prune = %v, want none", got)
