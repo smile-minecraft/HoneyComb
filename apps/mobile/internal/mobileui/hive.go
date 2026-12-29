@@ -132,7 +132,7 @@ func (m *Model) hexLensTabs(compact bool) {
 		for _, lens := range hiveLensValues() {
 			l := lens
 			active := func() bool { return m.hiveLens.Get() == l }
-			m.segmentTab("Hex map lens "+l.label(), l.shortLabel(), compact, active, func() { m.hiveLens.Set(l) })
+			m.segmentTab("Hex map lens "+l.label(), l.label(), compact, active, func() { m.hiveLens.Set(l) })
 		}
 	})
 }
@@ -466,9 +466,9 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 		ui.Text(func() string {
 			switch m.hiveLens.Get() {
 			case hiveLensRisk:
-				return "Warmer rooms indicate higher task risk."
+				return "Red means blocked or at least 80% context used."
 			case hiveLensTokenCost:
-				return "Gauges show context used, in percent."
+				return "Context used, or steps when context is unavailable."
 			case hiveLensCriticalPath:
 				return "Red rooms show blocked tasks."
 			default:

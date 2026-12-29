@@ -381,32 +381,18 @@ func hiveLensValues() []hiveLens {
 	return []hiveLens{hiveLensStatus, hiveLensRisk, hiveLensTokenCost, hiveLensCriticalPath}
 }
 
-// label is the full name of a lens, as the desktop segmented control prints it.
+// The phone snapshot only includes status and worker budgets. It does not
+// contain task costs or a dependency graph.
 func (l hiveLens) label() string {
 	switch l {
 	case hiveLensRisk:
-		return "Risk"
+		return "Attention"
 	case hiveLensTokenCost:
-		return "Token Cost"
+		return "Usage"
 	case hiveLensCriticalPath:
-		return "Critical Path"
+		return "Blocked"
 	default:
-		return "Status"
-	}
-}
-
-// shortLabel is the phone form of a lens name, so all four lenses fit under
-// the plan title of a narrow stage.
-func (l hiveLens) shortLabel() string {
-	switch l {
-	case hiveLensRisk:
-		return "Risk"
-	case hiveLensTokenCost:
-		return "Cost"
-	case hiveLensCriticalPath:
-		return "Path"
-	default:
-		return "Status"
+		return "Progress"
 	}
 }
 
