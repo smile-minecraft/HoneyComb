@@ -96,9 +96,23 @@ func (m *Model) searchButton() {
 // stageHeaderView names what the stage shows and holds the buttons that belong
 // to it.
 func (m *Model) stageHeaderView() {
+	tb := ui.Current().TitleBar()
 	ui.Row().Label("Stage header").DragWindow().Style(
 		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Height(stage.HeaderHeight),
-		s.Padding(0, 10, 0, 16), s.Gap(8), s.Align(s.Center),
+		s.Gap(8), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			shell := m.read()
+			inset := tb.Get()
+			left := float32(16)
+			if !shell.SidebarVisible() && inset.Left > app.RailWidth {
+				left += inset.Left - app.RailWidth
+			}
+			right := float32(10)
+			if shell.Deck().Collapsed() && inset.Right > 0 {
+				right += inset.Right
+			}
+			return s.Padding(0, right, 0, left)
+		}),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		ui.Show(func() bool { return !m.read().SidebarVisible() }, func() {
@@ -252,11 +266,7 @@ func (m *Model) statusCardView() {
 				return pal.Canvas
 			}),
 			s.BorderWidth(1), s.BorderColor(func() s.Color {
-				pal := m.pal.Get()
-				if pal.Dark {
-					return pal.Text.Alpha(0.16)
-				}
-				return pal.Text.Alpha(0.16)
+				return m.pal.Get().Text.Alpha(0.16)
 			}),
 			m.statusCardShadow(),
 		).Children(func() {

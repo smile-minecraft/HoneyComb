@@ -85,10 +85,27 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 
 func TestTitleBarKeepsClearOfTheWindowControls(t *testing.T) {
 	model, tt := sizedWindow(t, 1200, 800)
-	tt.SetTitleBar(ui.TitleBar{Height: 36, Right: 138})
+	tt.SetTitleBar(ui.TitleBar{Height: 48, Left: 84, Bottom: 28, Right: 138})
 	tt.Frame()
 	if bell := box(t, tt, "Notifications"); bell.X+bell.W > 1200-138 {
 		t.Errorf("the bell ends at %v, under the window buttons", bell.X+bell.W)
+	}
+	if add := box(t, tt, "Open a surface"); add.X+add.W > 1200-138 {
+		t.Errorf("Open a surface ends at %v, under the right window controls", add.X+add.W)
+	}
+	// Collapsing the deck puts the Deck button at the right edge of the stage header;
+	// it must still stay clear of right-side OS controls.
+	click(t, tt, "Deck")
+	tt.Frame()
+	if deckBtn := box(t, tt, "Deck"); deckBtn.X+deckBtn.W > 1200-138 {
+		t.Errorf("collapsed Deck button ends at %v, under the right window controls", deckBtn.X+deckBtn.W)
+	}
+	// Collapsing the sidebar puts Show sidebar at the left edge of the stage header;
+	// it must stay clear of left-side macOS traffic lights.
+	tt.Key(ui.Cmd, ui.KeyB)
+	tt.Frame()
+	if showSB := box(t, tt, "Show sidebar"); showSB.X < 84 {
+		t.Errorf("Show sidebar starts at %v, under the left traffic lights (84)", showSB.X)
 	}
 	tt.ClickAt(ui.Point{X: 400, Y: 12})
 	if tt.WindowDrags() != 1 {
