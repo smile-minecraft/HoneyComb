@@ -345,7 +345,7 @@ func (m *Model) drawerBotRow(row app.BotRow) {
 			}),
 		).OnClick(func() {
 			if err := m.ctl.Bots().Select(id); err == nil {
-				m.selectDestination(tabIndex(app.TabBots))
+				m.tab.Set(tabIndex(app.TabBots))
 				m.drawerOpen.Set(false)
 				if _, hasSession := m.botSession(row.Bot); hasSession {
 					m.openInboxSession(id)
@@ -384,7 +384,7 @@ func (m *Model) drawerActiveSessionRow(session client.Session, state client.Sess
 				return s.Transparent
 			}),
 		).OnClick(func() {
-			m.selectDestination(tabIndex(app.TabAgent))
+			m.tab.Set(tabIndex(app.TabAgent))
 			m.drawerOpen.Set(false)
 			m.selectSession(session.ID)
 		})
@@ -420,7 +420,7 @@ func (m *Model) drawerSettledSessionRow(session client.Session) {
 				return s.Transparent
 			}),
 		).OnClick(func() {
-			m.selectDestination(tabIndex(app.TabAgent))
+			m.tab.Set(tabIndex(app.TabAgent))
 			m.drawerOpen.Set(false)
 			m.selectSession(session.ID)
 		})

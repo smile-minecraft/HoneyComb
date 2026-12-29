@@ -45,9 +45,9 @@ func (m *Model) workspaceTerminalView(tablet bool) {
 		window, safe := ctx.Size().Get(), ctx.SafeArea().Get()
 		width, height := window.Width-safe.Left-safe.Right, window.Height-safe.Top-safe.Bottom
 		if tablet {
-			width -= railWidth + sidebarWidth
+			width = workspacePanelWidth(window.Width)
 		} else {
-			height -= 64 // phone overlay navigation
+			height -= window.Height * (1 - workspaceSheetFraction)
 		}
 		return terminalSize{
 			cols: uint16(max(12, min(240, int((width-56)/8)))),

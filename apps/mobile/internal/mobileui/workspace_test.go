@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -22,7 +23,7 @@ import "fmt"
 
 // Inventory prints our herbs.
 func Inventory() {
-    herbs := []string{"mint", "basil"}
+    herbs := []string{"mint"}
     for _, herb := range herbs {
         fmt.Println(herb)
     }
@@ -155,7 +156,18 @@ func TestWorkspacePhoneFilesAndBothEntrances(t *testing.T) {
 	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, false)
 	wantTarget(t, f.tt, ui.RoleButton, "Files", phoneWidth, phoneHeight)
 	wantTarget(t, f.tt, ui.RoleButton, "Terminal", phoneWidth, phoneHeight)
-	f.click("Files")
+	if err := f.tt.Click("Files"); err != nil {
+		t.Fatal(err)
+	}
+	entering := f.wantElement("Workspace")
+	f.tt.Advance(time.Second)
+	sheet := f.wantElement("Workspace")
+	if entering.Y <= sheet.Y {
+		t.Fatalf("bottom sheet did not enter from the bottom: %v to %v", entering, sheet)
+	}
+	if sheet.Y < phoneHeight*.18 || sheet.Y > phoneHeight*.22 || sheet.Y+sheet.H < phoneHeight-.5 || sheet.Y+sheet.H > phoneHeight+.5 {
+		t.Fatalf("bottom sheet has bounds %v, want approximately 80%% height anchored to the bottom", sheet)
+	}
 	f.wantElement("File tree")
 	f.wantNoElement("cmd/inventory")
 	f.expandInventory()
@@ -172,7 +184,18 @@ func TestWorkspacePhoneFilesAndBothEntrances(t *testing.T) {
 	f.click("Back to files")
 	f.wantElement("File tree")
 	f.tt.Key(0, ui.KeyEscape)
-	f.tt.Frame()
+	f.tt.Advance(time.Second)
+	f.wantNoElement("Workspace")
+	f.click("Files")
+	f.tt.ClickAt(ui.Point{X: phoneWidth / 2, Y: sheet.Y / 2})
+	f.tt.Advance(time.Second)
+	f.wantNoElement("Workspace")
+	f.click("Files")
+	grabber := f.wantElement("Workspace drag handle")
+	f.tt.UsePointer(ui.PointerTouch, 1)
+	from := grabber.Center()
+	f.tt.Drag(from, ui.Point{X: from.X, Y: from.Y + 210})
+	f.tt.Advance(time.Second)
 	f.wantNoElement("Workspace")
 
 	f.openDrawer()
@@ -247,45 +270,76 @@ func TestWorkspaceTerminalInputAndClose(t *testing.T) {
 	f.wantText("Offline")
 }
 
-func TestWorkspaceTabletMasterDetailAndProjectSwitch(t *testing.T) {
+func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 	f := newWorkspaceFixture(t, 1024, 768, true)
+	f.applyAgent(testSessions()...)
+	f.selectAgent("session-core", testSessionState("session-core"))
+	f.click("Agent")
 	filesRow := f.wantElement("Files")
 	if filesRow.H != sidebarRowHeight {
 		t.Fatalf("Studio workspace row height = %g", filesRow.H)
 	}
-	f.click("Files")
+	f.tt.ClickAt(filesRow.Center())
+	f.tt.Frame()
+	panel := f.wantElement("Workspace right sidebar")
+	stage := f.wantElement("Studio stage")
+	if panel.W != 360 || stage.X+stage.W > panel.X || panel.X+panel.W != 1024 || stage.W < 340 {
+		t.Fatalf("stage %v and right sidebar %v should sit side by side", stage, panel)
+	}
+	f.wantElement("Stage header")
+	f.wantElement("File tree")
 	f.expandInventory()
 	f.click("cmd/inventory/main.go")
-	tree := f.wantElement("File tree")
-	viewer := f.wantElement("File viewer")
-	if tree.W < 250 || tree.W > 261 || tree.X+tree.W > viewer.X || viewer.W < 400 || viewer.Y > 60 || viewer.Y+viewer.H < 765 {
-		t.Fatalf("tablet tree %v and viewer %v should sit side by side", tree, viewer)
-	}
+	f.wantElement("File viewer")
+	f.wantNoElement("File tree")
 	f.wantText("package garden")
+	f.click("Back to files")
+	f.wantElement("File tree")
 	f.click("Workspace project")
 	f.click("Tools")
 	f.wantText("File list truncated")
-	f.wantText("Select a file")
 	if got := f.lists[len(f.lists)-1]; got != "tools" {
 		t.Fatalf("tree request used project %q, want tools", got)
 	}
-	f.click("Terminal")
+	// The selected navigation row closes the right panel without leaving Agent.
+	f.tt.ClickAt(filesRow.Center())
+	f.tt.Frame()
+	f.wantNoElement("Workspace right sidebar")
+	if f.ctl.ActiveTab() != app.TabAgent {
+		t.Fatalf("opening and closing Workspace changed the Studio tab")
+	}
+
+	f.tt.ClickAt(filesRow.Center())
+	f.tt.Frame()
+	panel = f.wantElement("Workspace right sidebar")
+	f.tt.ClickAt(ui.Point{X: panel.X + panel.W*.62, Y: panel.Y + 26})
+	f.tt.Frame()
+	f.wantElement("Terminal output")
 	f.wantNoElement("File tree")
 	f.click("Start")
 	f.wantText("Running")
 	if !slices.Equal(f.starts, []string{"tools"}) {
 		t.Fatalf("terminal starts = %v, want tools", f.starts)
 	}
-	f.tt.Resize(1110, 820)
-	f.tt.Frame()
-	if len(f.sizes) < 2 || f.sizes[0].cols >= f.sizes[len(f.sizes)-1].cols {
-		t.Fatalf("terminal size did not grow with the viewport: %v", f.sizes)
-	}
+	// Switching the Studio stage keeps the selected Workspace pane in place.
 	f.click("Usage")
-	f.wantNoElement("Terminal output")
+	f.wantElement("Terminal output")
 	if f.ctl.ActiveTab() != app.TabUsage {
-		t.Fatalf("Usage did not restore the regular tab")
+		t.Fatalf("Usage did not switch the Studio stage")
 	}
+	f.tt.Resize(720, 820)
+	f.tt.Frame()
+	smallPanel := f.wantElement("Workspace right sidebar")
+	smallStage := f.wantElement("Studio stage")
+	if smallStage.W < 220 || smallStage.X+smallStage.W > smallPanel.X || smallPanel.X+smallPanel.W != 720 {
+		t.Fatalf("narrow tablet stage %v and right panel %v", smallStage, smallPanel)
+	}
+	if len(f.sizes) < 2 || f.sizes[0].cols <= f.sizes[len(f.sizes)-1].cols {
+		t.Fatalf("terminal size did not shrink with the Workspace panel: %v", f.sizes)
+	}
+	f.click("Close workspace panel")
+	f.wantNoElement("Workspace right sidebar")
+	f.wantElement("Stage header")
 }
 
 // The tester captures the same live views driven by the controls above. An
@@ -298,15 +352,25 @@ func TestWorkspaceScreens(t *testing.T) {
 		light         bool
 		view          string
 	}{
+		{"companion-phone-trigger-dark", 390, 844, false, "trigger"},
 		{"companion-files-phone-dark", 390, 844, false, "tree"},
 		{"companion-files-phone-light", 390, 844, true, "file"},
 		{"companion-terminal-phone-dark", 390, 844, false, "terminal"},
-		{"companion-files-tablet-light", 1024, 768, true, "file"},
+		{"companion-files-tablet-light", 1024, 768, true, "tree"},
 		{"companion-terminal-tablet-dark", 1024, 768, false, "terminal"},
 	} {
 		t.Run(screen.name, func(t *testing.T) {
 			f := newWorkspaceFixture(t, screen.width, screen.height, screen.light)
-			if screen.view == "terminal" {
+			if screen.width >= tabletBreakpoint {
+				f.applyAgent(testSessions()...)
+				f.selectAgent("session-core", testSessionState("session-core"))
+				f.click("Agent")
+			}
+			switch screen.view {
+			case "trigger":
+				wantTarget(t, f.tt, ui.RoleButton, "Files", screen.width, screen.height)
+				wantTarget(t, f.tt, ui.RoleButton, "Terminal", screen.width, screen.height)
+			case "terminal":
 				f.click("Terminal")
 				f.click("Start")
 				output := f.wantElement("Terminal output")
@@ -314,7 +378,7 @@ func TestWorkspaceScreens(t *testing.T) {
 				if output.Y+output.H > command.Y || command.Y+command.H > screen.height || command.Y+command.H < screen.height-20 {
 					t.Fatalf("terminal output %v and command %v overlap or overflow", output, command)
 				}
-			} else {
+			default:
 				f.click("Files")
 				f.expandInventory()
 				if screen.view == "file" {

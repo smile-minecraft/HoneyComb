@@ -258,7 +258,7 @@ func (m *Model) SelectTab(tab app.Tab) error {
 	if err := m.ctl.SelectTab(tab); err != nil {
 		return err
 	}
-	m.selectDestination(tabIndex(tab))
+	m.tab.Set(tabIndex(tab))
 	return nil
 }
 
@@ -484,44 +484,34 @@ func (m *Model) phoneWorkspace() {
 	m.tabBar()
 }
 
-// tabletWorkspace mirrors the desktop Studio: the 64 DIP project rail beside a
-// Studio sheet with a rounded top left corner that holds the resident sidebar,
-// the stage and the collapsible deck.
+// tabletWorkspace keeps the Studio stage mounted beside the resident
+// navigation and the optional right-hand Workspace panel.
 func (m *Model) tabletWorkspace() {
 	ui.Row().Label("Tablet workspace").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 		m.tabletRail()
 		ui.Row().Label("Tab content").Style(
-			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip),
+			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
 			s.Background(m.tok(app.TokenBgCanvas)),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			m.studioSidebar()
-			type destination struct {
-				tab  int
-				pane workspacePane
-			}
-			ui.DynamicOn(func() destination {
-				pane := m.workspace.pane.Get()
-				if pane != workspaceClosed {
-					return destination{pane: pane}
-				}
-				return destination{tab: m.tab.Get()}
-			}, func(active destination) {
-				if active.pane != workspaceClosed {
-					m.workspaceStage(active.pane, true)
-					return
-				}
-				switch tabAt(active.tab) {
-				case app.TabBots:
-					m.botsTabletStage()
-				case app.TabHive:
-					m.hiveTabletStage()
-				case app.TabAgent:
-					m.agentTabletStage()
-				case app.TabUsage:
-					m.usageTabletStage()
-				}
+			ui.Column().Label("Studio stage").Style(
+				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
+			).Children(func() {
+				ui.DynamicOn(m.tab.Get, func(tab int) {
+					switch tabAt(tab) {
+					case app.TabBots:
+						m.botsTabletStage()
+					case app.TabHive:
+						m.hiveTabletStage()
+					case app.TabAgent:
+						m.agentTabletStage()
+					case app.TabUsage:
+						m.usageTabletStage()
+					}
+				})
 			})
+			m.tabletWorkspacePanel()
 		})
 	})
 }
@@ -547,8 +537,8 @@ func (m *Model) tabletRail() {
 		s.Background(m.tok(app.TokenBgRail)),
 	).Children(func() {
 		m.railSlot(railBotDMLabel,
-			func() bool { return m.workspace.pane.Get() == workspaceClosed && tabAt(m.tab.Get()) == app.TabBots },
-			func() { m.selectDestination(tabIndex(app.TabBots)) },
+			func() bool { return tabAt(m.tab.Get()) == app.TabBots },
+			func() { m.tab.Set(tabIndex(app.TabBots)) },
 			func() {
 				m.iconInk(botIcon, 20, func() s.Color { return m.pal.Get().Color(app.TokenTextSecondary) })
 			},
@@ -556,8 +546,8 @@ func (m *Model) tabletRail() {
 		)
 		m.railDivider()
 		m.railSlot(railProjectLabel,
-			func() bool { return m.workspace.pane.Get() == workspaceClosed && tabAt(m.tab.Get()) == app.TabHive },
-			func() { m.selectDestination(tabIndex(app.TabHive)) },
+			func() bool { return tabAt(m.tab.Get()) == app.TabHive },
+			func() { m.tab.Set(tabIndex(app.TabHive)) },
 			func() {
 				ui.Text(railProjectInitials).Style(
 					s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true),
@@ -651,8 +641,16 @@ func (m *Model) iconInk(draw func(*ui.Painter, ui.Rect, s.Color), size float32, 
 // column shared by every destination, so the sheet never jumps when the
 // operator moves between them.
 func (m *Model) studioSidebar() {
+	size := ui.Current().Size()
 	ui.Column().Label("Sidebar").Style(
-		s.Width(sidebarWidth), s.NoShrink(true), s.Height(s.Fill),
+		s.Dynamic(func() s.Attr {
+			width := float32(sidebarWidth)
+			if m.workspace.pane.Get() != workspaceClosed {
+				window := size.Get().Width
+				width = min(width, max(142, window-railWidth-workspacePanelWidth(window)-300))
+			}
+			return s.Width(width)
+		}), s.NoShrink(true), s.Height(s.Fill),
 		s.Background(m.tok(app.TokenBgSidebar)),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 	).Children(func() {
@@ -696,7 +694,13 @@ func (m *Model) sidebarChannels() {
 	for _, pane := range workspacePanes {
 		m.sidebarDestination(pane.label(), pane.label(), 0,
 			func() bool { return m.workspace.pane.Get() == pane },
-			func() { m.openWorkspace(pane) },
+			func() {
+				if m.workspace.pane.Peek() == pane {
+					m.workspace.pane.Set(workspaceClosed)
+				} else {
+					m.openWorkspace(pane)
+				}
+			},
 			func(_ func() s.Color) { m.jellyIconView(pane.icon(), 18) },
 		)
 	}
@@ -707,8 +711,8 @@ func (m *Model) sidebarChannels() {
 func (m *Model) sidebarChannel(tab app.Tab, title, label string, badge int64) {
 	idx := tabIndex(tab)
 	m.sidebarDestination(title, label, badge,
-		func() bool { return m.workspace.pane.Get() == workspaceClosed && m.tab.Get() == idx },
-		func() { m.selectDestination(idx) },
+		func() bool { return m.tab.Get() == idx },
+		func() { m.tab.Set(idx) },
 		func(ink func() s.Color) { m.iconInk(tabIcon(tab), 18, ink) },
 	)
 }
@@ -783,7 +787,7 @@ func (m *Model) sidebarSessionRow(session client.Session, state client.SessionSt
 	title := sessionTitle(session)
 	status := sessionStatus(session, state, hasState)
 	active := func() bool {
-		return selected && m.workspace.pane.Get() == workspaceClosed && tabAt(m.tab.Get()) == app.TabAgent
+		return selected && tabAt(m.tab.Get()) == app.TabAgent
 	}
 	row := ui.Row().Role(ui.RoleButton).Label("Session "+title).Style(
 		s.Margin(1, 8), s.Height(sidebarRowHeight), s.NoShrink(true), s.Padding(0, 10), s.Gap(8),
@@ -795,7 +799,7 @@ func (m *Model) sidebarSessionRow(session client.Session, state client.SessionSt
 			return s.Transparent
 		}),
 	).OnClick(func() {
-		m.selectDestination(tabIndex(app.TabAgent))
+		m.tab.Set(tabIndex(app.TabAgent))
 		m.selectSession(session.ID)
 	})
 	row.Checked(active)
@@ -858,7 +862,7 @@ func (m *Model) sidebarBots(query string) bool {
 func (m *Model) sidebarBotRow(row app.BotRow) {
 	id := row.Bot.ID
 	active := func() bool {
-		return row.Selected && m.workspace.pane.Get() == workspaceClosed && tabAt(m.tab.Get()) == app.TabBots
+		return row.Selected && tabAt(m.tab.Get()) == app.TabBots
 	}
 	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
 		s.Margin(2, 8), s.MinHeight(50), s.NoShrink(true), s.Padding(7, 10), s.Gap(10),
@@ -873,7 +877,7 @@ func (m *Model) sidebarBotRow(row app.BotRow) {
 		if err := m.ctl.Bots().Select(id); err != nil {
 			return
 		}
-		m.selectDestination(tabIndex(app.TabBots))
+		m.tab.Set(tabIndex(app.TabBots))
 		m.bump()
 	})
 	el.Checked(active)
@@ -898,7 +902,7 @@ func (m *Model) sidebarUsageBar() {
 		s.Background(m.tok(app.TokenBgSidebar)),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		s.Cursor(s.CursorPointer),
-	).OnClick(func() { m.selectDestination(tabIndex(app.TabUsage)) }).Children(func() {
+	).OnClick(func() { m.tab.Set(tabIndex(app.TabUsage)) }).Children(func() {
 		ui.Dynamic(func() {
 			m.rev.Get()
 			meter := m.ctl.Usage().Context()
@@ -1099,7 +1103,7 @@ func (m *Model) tabBar() {
 					return
 				}
 				m.drawerOpen.Set(false)
-				m.selectDestination(idx)
+				m.tab.Set(idx)
 			}).Children(func() {
 				ui.Show(selected, func() {
 					ui.Box().Label("Active tab indicator").Style(

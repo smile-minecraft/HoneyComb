@@ -91,20 +91,9 @@ func (m *Model) workspaceFilesView(tablet bool) {
 		ui.Show(func() bool { return m.workspace.project.Get() == "" }, func() {
 			m.emptyJellyState("folder", "No projects", "Register a project in Studio to browse its files.", "", nil)
 		}, func() {
-			if tablet {
-				ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
-					ui.Column().Style(
-						s.Width(s.Percent(37)), s.MinWidth(172), s.MaxWidth(260), s.NoShrink(true), s.Height(s.Fill), s.Gap(6),
-						s.Background(m.tok(app.TokenBgSidebar)),
-						s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.mobileSoftBorder()),
-					).Children(func() { m.workspaceTree(files, true) })
-					m.workspaceFileViewer(files, true)
-				})
-				return
-			}
 			ui.Show(func() bool { return files().SelectedPath != "" }, func() {
-				m.workspaceFileViewer(files, false)
-			}, func() { m.workspaceTree(files, false) })
+				m.workspaceFileViewer(files)
+			}, func() { m.workspaceTree(files, tablet) })
 		})
 	})
 }
@@ -252,18 +241,16 @@ func (m *Model) workspaceTreeRow(entry client.ProjectFileEntry, row ui.ListRow, 
 	})
 }
 
-func (m *Model) workspaceFileViewer(files func() app.WorkspaceFiles, tablet bool) {
+func (m *Model) workspaceFileViewer(files func() app.WorkspaceFiles) {
 	type preview struct {
 		path, errorText string
 		loading         bool
 		content         client.ProjectFileContent
 	}
 	ui.Column().Label("File viewer").Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
-		if !tablet {
-			ui.Row().Style(s.Width(s.Fill), s.Padding(7, 14, 0, 14), s.NoShrink(true)).Children(func() {
-				m.workspaceButton("Back to files", m.closeWorkspaceFile)
-			})
-		}
+		ui.Row().Style(s.Width(s.Fill), s.Padding(7, 14, 0, 14), s.NoShrink(true)).Children(func() {
+			m.workspaceButton("Back to files", m.closeWorkspaceFile)
+		})
 		ui.DynamicOn(func() preview {
 			f := files()
 			return preview{f.SelectedPath, firstNonempty(f.FileError, m.workspace.fileError.Get()), f.FileLoading, f.FileContent}

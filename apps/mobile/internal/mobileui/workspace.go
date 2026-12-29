@@ -60,11 +60,6 @@ func newWorkspaceView() *workspaceView {
 	}
 }
 
-func (m *Model) selectDestination(index int) {
-	m.workspace.pane.Set(workspaceClosed)
-	m.tab.Set(index)
-}
-
 func (m *Model) openWorkspace(pane workspacePane) {
 	m.drawerOpen.Set(false)
 	m.workspace.pane.Set(pane)
@@ -114,7 +109,7 @@ func (m *Model) mountWorkspace(isTablet func() bool) {
 			view.cancelFile()
 		}
 	})
-	m.phoneWorkspaceOverlay(isTablet)
+	m.phoneWorkspaceSheet(isTablet)
 }
 
 func (m *Model) drawerWorkspace() {
@@ -151,72 +146,152 @@ func (m *Model) workspaceChoice(pane workspacePane, segment bool) {
 	})
 }
 
-func (m *Model) phoneWorkspaceOverlay(isTablet func() bool) {
-	safe := ui.Current().SafeArea()
+const workspaceSheetFraction = 0.80
+
+func (m *Model) phoneWorkspaceSheet(isTablet func() bool) {
+	ctx := ui.Current()
+	safe := ctx.SafeArea()
+	closeSheet := func() { m.workspace.pane.Set(workspaceClosed) }
 	ui.Show(func() bool { return !isTablet() && m.workspace.pane.Get() != workspaceClosed }, func() {
-		closePane := func() { m.workspace.pane.Set(workspaceClosed) }
+		offset := ui.NewSignal(float32(0))
+		raised := ui.NewSignal(false)
 		ui.Overlay(func() {
-			ui.Column().Role(ui.RoleDialog).Label("Workspace").Style(
+			ui.Box().Label("Dismiss workspace").Style(
 				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
-				s.Background(m.tok(app.TokenBgCanvas)), s.TextColor(m.tok(app.TokenTextPrimary)),
-				s.Font(mobileRoundedFontFamily),
-				s.Dynamic(func() s.Attr {
-					area := safe.Get()
-					return s.Padding(area.Top, area.Right, area.Bottom, area.Left)
+				s.Background(func() s.Color {
+					pal := m.pal.Get()
+					if pal.Dark {
+						return pal.Color(app.TokenBgRail).Alpha(0.64)
+					}
+					return pal.Color(app.TokenTextPrimary).Alpha(0.34)
 				}),
-			).Modal().OverlayShortcut(0, ui.KeyEscape, closePane).Children(func() {
-				ui.Row().Style(
-					s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 14), s.Gap(8), s.Align(s.Center),
-					s.Background(m.tok(app.TokenBgRail)),
-				).Children(func() {
-					for _, pane := range workspacePanes {
-						m.workspaceChoice(pane, true)
-					}
-					m.headerRoundButton("Close workspace", "close", m.tok(app.TokenBgSurface), closePane)
-				})
-				ui.DynamicOn(m.workspace.pane.Get, func(pane workspacePane) {
-					if pane != workspaceClosed {
-						m.workspaceStage(pane, false)
-					}
+			).Draw(func(_ *ui.Painter, _ ui.Rect) {
+				// Commit the offscreen pose in the same frame as the scrim,
+				// then move the panel on the next frame.
+				if !raised.Peek() {
+					ctx.Post(func() { raised.Set(true) })
+				}
+			}).Modal().OverlayShortcut(0, ui.KeyEscape, closeSheet).OnClick(closeSheet).Children(func() {
+				ui.Column().Role(ui.RoleDialog).Label("Workspace").Style(
+					s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+					s.Height(s.Percent(100*workspaceSheetFraction)), s.Radius(18, 18, 0, 0),
+					s.Background(m.tok(app.TokenBgRail)), s.TextColor(m.tok(app.TokenTextPrimary)),
+					s.Font(mobileRoundedFontFamily),
+					s.Dynamic(func() s.Attr {
+						area := safe.Get()
+						pal := m.pal.Get()
+						return s.Of(
+							s.Padding(0, area.Right, area.Bottom, area.Left),
+							s.Shadow(s.BoxShadow{Y: -4, Blur: 18, Color: pal.Color(app.TokenBgRail).Alpha(0.42)}),
+						)
+					}),
+					s.Y(offset.Get),
+					s.Dynamic(func() s.Attr {
+						if raised.Get() {
+							return s.TranslatePercent(0, 0)
+						}
+						return s.TranslatePercent(0, 100)
+					}),
+					ui.Animate(&ui.Transition{Animation: ui.Snappy, Pose: true}),
+				).OnClick(func() {}).Children(func() {
+					m.workspaceGrabber(offset, closeSheet)
+					m.workspacePanel(false)
 				})
 			})
 		})
 	})
 }
 
-func (m *Model) workspaceStage(pane workspacePane, tablet bool) {
-	stageHeight := s.Height(s.Auto)
-	if tablet {
-		stageHeight = s.Height(s.Fill)
-	}
-	ui.Column().Label(pane.label()+" workspace").Style(
-		s.Grow(1), s.MinWidth(0), s.MinHeight(0), stageHeight, s.Align(s.Stretch),
-		s.Background(m.tok(app.TokenBgCanvas)),
-	).Children(func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.MinHeight(54), s.NoShrink(true), s.Align(s.Center), s.Gap(10), s.Padding(6, 16),
-			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.mobileSoftBorder()),
-		).Children(func() {
-			if tablet {
-				m.jellyIconView(pane.icon(), 20)
-				ui.Text(pane.label()).Style(s.FontSize(17), s.FontWeight(s.Semibold), s.NoShrink(true))
+func (m *Model) workspaceGrabber(offset *ui.Signal[float32], dismiss func()) {
+	var startY float32
+	var dragging bool
+	ui.Row().Label("Workspace drag handle").Style(
+		s.Width(s.Fill), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorGrab),
+	).OnPointer(func(event ui.PointerEvent) {
+		switch event.Kind {
+		case ui.PointerPress:
+			if event.Button == 0 {
+				startY, dragging = event.Window.Y, true
 			}
-			m.workspaceProjectPicker(tablet)
-		})
-		if pane == workspaceFiles {
-			m.workspaceFilesView(tablet)
-		} else {
-			m.workspaceTerminalView(tablet)
+		case ui.PointerMove:
+			if dragging {
+				offset.Set(max(0, event.Window.Y-startY))
+			}
+		case ui.PointerRelease:
+			if dragging && event.Window.Y-startY >= 64 {
+				dismiss()
+			}
+			dragging = false
+			offset.Set(0)
+		case ui.PointerCancel:
+			dragging = false
+			offset.Set(0)
 		}
+	}).Children(func() {
+		ui.Box().Style(s.Width(36), s.Height(4), s.Radius(2), s.NoShrink(true),
+			s.Background(func() s.Color { return m.pal.Get().Color(app.TokenTextMuted).Alpha(0.5) }))
 	})
 }
 
-func (m *Model) workspaceProjectPicker(tablet bool) {
+// Narrow tablets share space with the stage and navigation. At the standard
+// 1024 DIP layout the Workspace keeps its full 360 DIP width.
+func workspacePanelWidth(windowWidth float32) float32 {
+	return min(360, max(268, windowWidth-railWidth-sidebarWidth-320))
+}
+
+func (m *Model) tabletWorkspacePanel() {
+	window := ui.Current().Size()
+	ui.Show(func() bool { return m.workspace.pane.Get() != workspaceClosed }, func() {
+		ui.Column().Label("Workspace right sidebar").Style(
+			s.Dynamic(func() s.Attr { return s.Width(workspacePanelWidth(window.Get().Width)) }),
+			s.Height(s.Fill), s.NoShrink(true), s.MinHeight(0), s.Overflow(s.Clip),
+			s.Background(m.tok(app.TokenBgCanvas)), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
+		).Children(func() { m.workspacePanel(true) })
+	})
+}
+
+func (m *Model) workspacePanel(tablet bool) {
+	closeLabel := "Close workspace"
+	if tablet {
+		closeLabel = "Close workspace panel"
+	}
+	ui.Column().Style(
+		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch),
+		s.Background(m.tok(app.TokenBgCanvas)),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 12, 8, 12), s.Gap(7),
+			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.mobileSoftBorder()),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
+				for _, pane := range workspacePanes {
+					m.workspaceChoice(pane, true)
+				}
+				m.headerRoundButton(closeLabel, "close", m.tok(app.TokenBgSurface), func() { m.workspace.pane.Set(workspaceClosed) })
+			})
+			m.workspaceProjectPicker()
+		})
+		ui.DynamicOn(m.workspace.pane.Get, func(pane workspacePane) {
+			if pane == workspaceClosed {
+				return
+			}
+			ui.Column().Label(pane.label()+" workspace").Style(
+				s.Width(s.Fill), s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Align(s.Stretch),
+			).Children(func() {
+				if pane == workspaceFiles {
+					m.workspaceFilesView(tablet)
+				} else {
+					m.workspaceTerminalView(tablet)
+				}
+			})
+		})
+	})
+}
+
+func (m *Model) workspaceProjectPicker() {
 	projects := func() []app.ProjectOption { m.rev.Get(); return m.ctl.Agent().Projects() }
-	ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
-		if tablet {
-			ui.Spacer()
-		}
+	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
 		ui.Text("Project").Style(s.FontSize(12), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
 		ui.Show(func() bool { return len(projects()) > 1 }, func() {
 			ui.SelectNamed(m.workspace.project, func() []string {
@@ -226,7 +301,7 @@ func (m *Model) workspaceProjectPicker(tablet bool) {
 				}
 				return ids
 			}, func(id string) string { return m.workspaceProjectName(id) }).Label("Workspace project").
-				Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxWidth(260), s.Height(40))
+				Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(38))
 		}, func() {
 			ui.Text(func() string {
 				if id := m.workspace.project.Get(); id != "" {
