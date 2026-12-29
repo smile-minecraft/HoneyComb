@@ -7,7 +7,7 @@ import (
 )
 
 // TestHaltArmSurvivesTabNavigation walks the emergency halt across the tab bar:
-// the first tab arms it from the header, the armed bar follows the operator to
+// Usage arms it, the armed bar follows the operator to
 // Usage and to Hive, and the cancel tap works from a tab that never showed the
 // arm control. Nothing in the walk halts or resumes the fleet.
 func TestHaltArmSurvivesTabNavigation(t *testing.T) {
@@ -21,17 +21,18 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 	h := newHarness(t)
 	kill := h.ctl.Usage().KillSwitch()
 
-	// The first tab arms the switch from the header.
+	// The first tab arms the switch from Usage.
 	if got := h.ctl.ActiveTab(); got != app.TabBots {
 		t.Fatalf("first tab = %s, want bots", got)
 	}
-	h.wantText(headerArmLabel)
-	h.click(headerArmLabel)
+	h.wantNoText(headerArmLabel)
+	h.selectTab(app.TabUsage)
+	h.click(app.KillSwitchLabelIdle)
 	if kill.State() != app.KillSwitchArmed {
-		t.Fatalf("state after the header tap = %s, want armed", kill.State())
+		t.Fatalf("state after the Usage tap = %s, want armed", kill.State())
 	}
 	if h.halts != 0 {
-		t.Fatal("arming from the header halted the fleet")
+		t.Fatal("arming from Usage halted the fleet")
 	}
 
 	// The armed bar follows the operator to Usage and then to Hive.
@@ -61,8 +62,8 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 		t.Fatalf("OnResume calls = %d, want 0", h.resumes)
 	}
 
-	// Idle on Hive brings the header arm back.
-	h.wantText(headerArmLabel)
+	// Idle on Hive keeps the header clear.
+	h.wantNoText(headerArmLabel)
 
 	// Usage owns the only arm control while idle; the header does not repeat it.
 	h.selectTab(app.TabUsage)

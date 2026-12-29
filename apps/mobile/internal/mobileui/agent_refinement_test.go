@@ -20,6 +20,8 @@ func TestAgentRowAndDetailShareOneStatus(t *testing.T) {
 	h.selectAgent("session-core", testSessionState("session-core"))
 	h.selectTab(app.TabAgent)
 
+	h.wantText("Waiting for you")
+	h.click("Switch session")
 	h.wantText("OpenCode / Waiting for you")
 	h.wantNoText("opencode / Running")
 	h.wantNoText("Running")

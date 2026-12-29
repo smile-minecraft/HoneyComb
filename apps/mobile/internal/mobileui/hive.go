@@ -55,10 +55,14 @@ func hiveMapFit(rect ui.Rect, layout app.HiveLayout) (float32, ui.Point) {
 
 func (m *Model) emptyHive() {
 	if !m.link.Get().Online {
-		m.emptyState("Hive offline", "Reconnect to load your plan.")
+		label, action := "", func() {}
+		if m.opts.Connect != nil {
+			label, action = "Pair", m.OpenPairing
+		}
+		m.emptyJellyState("hex-map", "Hive offline", "Reconnect to load your plan.", label, action)
 		return
 	}
-	m.emptyState("No plan on the map", "Start one in Studio.")
+	m.emptyJellyState("hex-map", "No plan on the map", "Start one in Studio.", "", nil)
 }
 
 // hiveView is the phone Hive tab: the 3D map fills the whole stage between the
@@ -119,9 +123,9 @@ func (m *Model) hiveTabletStage() {
 func (m *Model) hexLensTabs(compact bool) {
 	tabs := ui.Row().Role(ui.RoleTabList).Label("Hex map lens").Style(s.Align(s.Center), s.MinWidth(0), s.Shrink(1))
 	if compact {
-		tabs.Style(s.Width(s.Fill), s.Height(44), s.Padding(4), s.Gap(4), s.Radius(mobileCornerPill), s.Background(m.mobilePillTrack()))
+		tabs.Style(s.Width(s.Fill), s.Height(44), s.Padding(4), s.Gap(4), s.Radius(mobileCornerCard), s.Background(m.mobilePillTrack()))
 	} else {
-		tabs.Style(s.Height(30), s.Padding(3), s.Gap(3), s.Radius(mobileCornerPill),
+		tabs.Style(s.Height(30), s.Padding(3), s.Gap(3), s.Radius(mobileCornerCard),
 			s.Background(m.mobilePillTrack()))
 	}
 	tabs.Children(func() {
@@ -139,7 +143,7 @@ func (m *Model) segmentTab(name, label string, compact bool, active func() bool,
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
 	).OnClick(onClick)
 	if compact {
-		el.Style(s.Height(36), s.Grow(1), s.Basis(0), s.Radius(mobileCornerPill), mobileJellyTap(), s.Background(func() s.Color {
+		el.Style(s.Height(36), s.Grow(1), s.Basis(0), s.Radius(mobileCornerControl), mobileJellyTap(), s.Background(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
@@ -150,7 +154,7 @@ func (m *Model) segmentTab(name, label string, compact bool, active func() bool,
 			return pal.Color(app.TokenBgCanvas)
 		}))
 	} else {
-		el.Style(s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true), mobileJellyTap(), s.Background(func() s.Color {
+		el.Style(s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap(), s.Background(func() s.Color {
 			if !active() {
 				return s.Transparent
 			}
@@ -459,6 +463,18 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 			m.hexLensTabs(true)
 		})
+		ui.Text(func() string {
+			switch m.hiveLens.Get() {
+			case hiveLensRisk:
+				return "Warmer rooms indicate higher task risk."
+			case hiveLensTokenCost:
+				return "Gauges show context used, in percent."
+			case hiveLensCriticalPath:
+				return "Red rooms show blocked tasks."
+			default:
+				return "Green is done. Red is blocked. Grey is open."
+			}
+		}).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)), s.AlignSelf(s.Center))
 		if _, _, _, open := m.hiveSelection(layout); !open {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 				ui.Text(hiveHintText).Style(
@@ -483,9 +499,9 @@ func (m *Model) hiveInfoBar(layout app.HiveLayout) {
 	}
 	var card ui.Element
 	ui.Column().Ref(&card).Label("Bee card").Style(
-		s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
-		s.Padding(14, 16), s.Gap(8),
-		s.Radius(mobileCornerPanel, mobileCornerPanel, 0, 0),
+		s.Position(s.Absolute), s.Left(10), s.Right(10), s.Bottom(8),
+		s.Padding(8, 12), s.Gap(4),
+		s.Radius(mobileCornerPanel),
 		s.Background(m.tok(app.TokenBgElevated)),
 		s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		m.panelShadow(),
@@ -498,7 +514,7 @@ func (m *Model) hiveInfoBar(layout app.HiveLayout) {
 				)
 				m.hiveSummaryLine(tile, bee, false)
 			})
-			ui.Button("Close").Label("Close bee card").Style(touchTarget(), s.FontSize(12)).OnClick(m.clearHiveSelection)
+			ui.Row().Role(ui.RoleButton).Label("Close bee card").Style(touchTarget(), s.Align(s.Center), s.Justify(s.Center)).OnClick(m.clearHiveSelection).Children(func() { m.jellyIconView("close", 16) })
 		})
 		m.hiveDetailLine(bee)
 	})

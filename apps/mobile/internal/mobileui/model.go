@@ -79,15 +79,17 @@ type Model struct {
 	ctl         *app.Controller
 	opts        Options
 
-	rev                                   *ui.Signal[uint64]
-	tab                                   *ui.Signal[int]
-	pal                                   *ui.Signal[*Palette]
-	link                                  *ui.Signal[LinkState]
-	notice                                *ui.Signal[string]
-	sidebarQuery                          *ui.Signal[string]
-	inboxQuery, inboxFilter, inboxSession *ui.Signal[string]
-	openingChat                           bool
-	pair                                  *pairing
+	rev                      *ui.Signal[uint64]
+	tab                      *ui.Signal[int]
+	pal                      *ui.Signal[*Palette]
+	link                     *ui.Signal[LinkState]
+	notice                   *ui.Signal[string]
+	sidebarQuery             *ui.Signal[string]
+	inboxClosed              [3]bool
+	sessionsExpanded         bool
+	inboxQuery, inboxSession *ui.Signal[string]
+	openingChat              bool
+	pair                     *pairing
 
 	// newSession holds the fields of the new session sheet and composer the
 	// line the operator is writing to the agent. Both live on the model, so a
@@ -149,7 +151,7 @@ func NewModel(ctl *app.Controller, opts Options) (*Model, error) {
 		link:         ui.NewSignal(LinkState{Label: "Offline"}),
 		notice:       ui.NewSignal(""),
 		sidebarQuery: ui.NewSignal(""),
-		inboxQuery:   ui.NewSignal(""), inboxFilter: ui.NewSignal("All"), inboxSession: ui.NewSignal(""),
+		inboxQuery:   ui.NewSignal(""), inboxSession: ui.NewSignal(""),
 		pair: newPairing(),
 
 		newSession:       newSessionFormState(),
@@ -249,7 +251,11 @@ func (m *Model) ApplyTheme(theme app.Theme) error {
 	if err := m.ctl.SetTheme(theme); err != nil {
 		return err
 	}
+	old := accentHex(m.Palette().Color(app.TokenAccentHoney))
 	m.pal.Set(paletteWithAccent(theme, m.Palette().accent))
+	if m.accentDraft.text.Peek() == old {
+		m.accentDraft.reset(accentHex(m.Palette().Color(app.TokenAccentHoney)))
+	}
 	return nil
 }
 
@@ -464,9 +470,9 @@ func (m *Model) tabletWorkspace() {
 		m.tabletRail()
 		ui.Row().Label("Tab content").Style(
 			s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip),
-			s.Radius(sheetCorner, 0, 0, 0),
+			s.Radius(mobileCornerPanel, 0, 0, 0),
 			s.Background(m.tok(app.TokenBgCanvas)),
-			s.BorderWidth(1, 0, 0, 1), s.BorderColor(m.tok(app.TokenBorderHairline)),
+			s.BorderWidth(1, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			m.studioSidebar()
 			ui.DynamicOn(m.tab.Get, func(i int) {
@@ -579,12 +585,10 @@ func (m *Model) railSlot(label string, active func() bool, onClick func(), conte
 	})
 }
 
-// railDivider is the short rule that separates the groups of the project rail.
+// railDivider separates the groups of the project rail with space rather than
+// a short rule.
 func (m *Model) railDivider() {
-	ui.Box().Style(
-		s.Width(railDividerWidth), s.Height(railDividerHeight), s.NoShrink(true),
-		s.Background(m.tok(app.TokenBorderDefault)),
-	)
+	ui.Box().Style(s.Width(railDividerWidth), s.Height(railDividerHeight), s.NoShrink(true))
 }
 
 // railSettingsButton is the quiet control at the foot of the rail, where the
@@ -633,15 +637,8 @@ func (m *Model) tabletTitleBar() {
 		ui.Row().Style(
 			s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8), s.Align(s.Center), s.Justify(s.End),
 		).Children(func() {
-			// Usage already has a dedicated action beside the meters.
-			ui.Show(func() bool {
-				return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
-			}, func() {
-				ui.Button("Halt").Label("Arm emergency halt").Style(
-					s.Height(24), s.Padding(0, 10), s.Radius(mobileCornerPill), s.NoShrink(true),
-					s.FontSize(12), s.FontWeight(s.Medium), mobileJellyTap(),
-					s.TextColor(m.dangerInk), s.Background(m.tint(app.TokenSignalRed, 0.12)),
-				).OnClick(m.armKillSwitch)
+			ui.Show(func() bool { return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle }, func() {
+				m.headerRoundButton("Arm emergency halt", "stop", m.tint(app.TokenSignalRed, .14), m.armKillSwitch)
 			})
 			m.pairCompactButton()
 		})
@@ -978,7 +975,7 @@ func (m *Model) header() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(0, 16), s.Gap(8), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Padding(0, 16), s.Gap(6), s.Background(m.tok(app.TokenBgRail)),
 	).Children(func() {
 		// The bar goes on under the status bar and the camera cutout: the
 		// root of the window keeps the header itself below them.
@@ -987,28 +984,31 @@ func (m *Model) header() {
 				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
 		}))
 		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
-			s.FontSize(16), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
 		)
 		m.linkView()
-		// Usage already has a dedicated action beside the meters.
-		ui.Show(func() bool {
-			return tabAt(m.tab.Get()) != app.TabUsage && m.killState() == app.KillSwitchIdle
-		}, func() {
-			ui.Button("Halt").Label("Arm emergency halt").Style(
-				touchTarget(), s.Radius(mobileCornerPill), s.FontSize(13), s.FontWeight(s.Medium),
-				s.TextColor(m.dangerInk), s.Background(m.tint(app.TokenSignalRed, 0.12)),
-			).OnClick(m.armKillSwitch)
-		})
 		m.pairButton()
 	})
 }
 
+// headerRoundButton is one 44 DIP circular jelly action in the phone header.
+// The accessible label keeps the full action wording while the face carries
+// only a full-colour Jelly icon, so the bar never turns into a row of pills.
+func (m *Model) headerRoundButton(label, icon string, fill func() s.Color, onClick func()) {
+	ui.Row().Role(ui.RoleButton).Label(label).Style(
+		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(22),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.Cursor(s.CursorPointer), mobileJellyPress(),
+		s.Background(fill), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+	).OnClick(onClick).Children(func() {
+		m.jellyIconView(icon, 18)
+	})
+}
+
 // linkView shows the broker connection status in the header as one quiet
-// line: the dot says whether events flow and the status ends in an ellipsis
-// where the bar runs out of room, so even a long broker name leaves the
-// controls beside it their full targets.
+// dot and a short state, leaving the round safety controls their full room.
 func (m *Model) linkView() {
-	ui.Row().Label("Broker status").Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("Broker status").Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(6), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
 			if m.link.Get().Online {
 				return m.pal.Get().Color(app.TokenStatusSuccess)
@@ -1016,7 +1016,7 @@ func (m *Model) linkView() {
 			return m.pal.Get().Color(app.TokenTextMuted)
 		}))
 		ui.Text(func() string { return m.link.Get().Label }).Style(
-			s.FontSize(12), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)),
+			s.FontSize(11), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextMuted)),
 		)
 	})
 }
@@ -1036,14 +1036,14 @@ func (m *Model) noticeView() {
 }
 
 // tabBar gives every destination an equal quarter of the bar, so the four
-// targets stay the same width whatever a badge holds. The counter of a
-// destination sits in the corner of its icon square that no stroke of the
-// glyph reaches, so even 99+ covers no icon and moves neither the icon nor the
-// title.
+// targets stay the same width whatever a badge holds. A soft floating jelly
+// tray sits behind them as a decorative surface, a concentric honey tile marks
+// the selected destination, and full-colour Jelly glyphs replace the tinted
+// line art of the old bar.
 func (m *Model) tabBar() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Role(ui.RoleTabList).Label("Destinations").Hidden(func() bool { return safe.Get().Bottom > 120 }).Style(
-		s.Width(s.Fill), s.NoShrink(true), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
+		s.Width(s.Fill), s.NoShrink(true), s.Background(m.tok(app.TokenBgRail)),
 	).Children(func() {
 		ui.Box().Style(s.Dynamic(func() s.Attr {
 			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(s.Percent(100)), s.Height(safe.Get().Bottom), s.Background(m.tok(app.TokenBgRail)))
@@ -1060,38 +1060,36 @@ func (m *Model) tabBar() {
 				return pal.Color(app.TokenTextSecondary)
 			}
 			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
-				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
-				s.Align(s.Center), s.Justify(s.Center), mobileJellyRowMotion(),
+				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(3),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 			).OnClick(func() { m.tab.Set(idx) }).Children(func() {
 				ui.Show(selected, func() {
-					ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Justify(s.Center)).Children(func() {
-						ui.Box().Label("Active tab indicator").Style(
-							s.Width(tabIndicatorWidth), s.Height(tabIndicatorHeight), s.Radius(2),
-							s.Background(m.tok(app.TokenAccentHoney)),
-						)
-					})
+					ui.Box().Label("Active tab indicator").Style(
+						s.Position(s.Absolute), s.Left(9), s.Right(9), s.Top(5), s.Bottom(5),
+						s.Radius(mobileCornerControl),
+						s.Background(func() s.Color {
+							return m.pal.Get().Color(app.TokenAccentHoney).Alpha(0.14).Over(m.pal.Get().Color(app.TokenBgElevated))
+						}),
+					)
 				})
-				m.tabIcon(t, idx, ink, app.TokenBgRail, tabIconSize, nil)
+				m.tabIcon(t, idx, ink, app.TokenBgSurface, tabIconSize, nil)
 				ui.Text(t.Title()).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
 	})
 }
 
-// tabIcon draws the line icon of one destination in a square tile of side
-// size, with the unread counter of the destination in the corner of the icon
-// square that no stroke of the glyph reaches. The glyph always fills the
-// tabIconSize square centred in the tile, so a padded tile and a bare square
-// draw the same icon. A nil fill leaves the tile bare, as the phone bar does.
+// tabIcon draws the full-colour Jelly glyph of one destination in a square
+// centred in the tile, with the unread counter in the corner no glyph reaches.
 func (m *Model) tabIcon(tab app.Tab, idx int, ink func() s.Color, surface app.Token, size float32, fill func() s.Color) {
 	inset := (size - tabIconSize) / 2
 	icon := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	if fill != nil {
 		icon.Style(s.Radius(size/4), s.Background(fill))
 	}
-	draw := tabIcon(tab)
-	icon.Draw(func(p *ui.Painter, r ui.Rect) {
-		draw(p, ui.Rect{X: r.X + inset, Y: r.Y + inset, W: tabIconSize, H: tabIconSize}, ui.Untrack(ink))
+	icon.Children(func() {
+		m.jellyIconView(tabJellyIcon(tab), tabIconSize)
 	})
 	ui.Effect(func() { ink(); icon.Repaint() })
 	icon.Children(func() {
@@ -1165,28 +1163,24 @@ func tabAt(i int) app.Tab {
 // tabTitle returns the header title of a bar position.
 func tabTitle(i int) string { return tabAt(i).Title() }
 
-// hairline draws a full-width 1px structural divider.
+// hairline keeps vertical rhythm between sections without drawing a hard
+// structural rule: distance and soft surface changes now do the grouping.
 func (m *Model) hairline() {
-	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.NoShrink(true), s.Background(m.tok(app.TokenBorderHairline)))
+	ui.Box().Style(s.Width(s.Fill), s.Height(8), s.NoShrink(true))
 }
 
-// sectionLabel draws a desktop-aligned section heading inside edge-to-edge
-// lists without wrapping items in redundant cards. The heading is one step
-// above the meta text of the desktop studio and uses secondary ink rather than
-// the muted ink of a caption, so a group reads before the rows under it.
+// sectionLabel names one group of content using space and quiet ink, with no
+// bounding box or dividing rule.
 func (m *Model) sectionLabel(text string) {
-	ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 4, 16), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(14, 16, 6, 16), s.Align(s.Center)).Children(func() {
 		ui.Text(text).Style(
-			s.FontSize(12), s.FontWeight(s.Semibold), s.LetterSpacing(0.4), s.SingleLine(true),
-			s.TextColor(m.tok(app.TokenTextSecondary)),
+			s.FontSize(12), s.FontWeight(s.Semibold), s.LetterSpacing(0.3), s.SingleLine(true),
+			s.TextColor(m.tok(app.TokenTextMuted)),
 		)
 	})
 }
 
 // emptyState draws the quiet placeholder of an empty screen.
 func (m *Model) emptyState(title, detail string) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(40, 24), s.Gap(6), s.Align(s.Center)).Children(func() {
-		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
-		ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextAlign(s.Center), s.TextColor(m.tok(app.TokenTextMuted)))
-	})
+	m.emptyJellyState("sparkles", title, detail, "", nil)
 }

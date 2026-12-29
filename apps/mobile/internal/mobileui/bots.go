@@ -82,22 +82,6 @@ func (m *Model) botsTabletStage() {
 	})
 }
 
-// botsHeader draws the unread counter of the phone bot list. The destination
-// bar already names the tab, so the list carries no second title of its own:
-// the row holds the counter alone on the trailing edge and trims its vertical
-// padding, so the first bot row follows right under it.
-func (m *Model) botsHeader(label string) {
-	ui.Row().Label(botsHeaderLabel).Style(
-		s.Width(s.Fill), s.Padding(botsHeaderPadTop, 16, botsHeaderPadBottom, 16),
-		s.Gap(8), s.Align(s.Center), s.Justify(s.End),
-	).Children(func() {
-		ui.Text("Unread "+label).Style(
-			s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-			s.TextColor(m.tok(app.TokenTextMuted)),
-		)
-	})
-}
-
 // botsEmptyDetail explains an empty bot list, telling a broker that is not
 // connected apart from one that serves no bot.
 func (m *Model) botsEmptyDetail() string {
@@ -153,40 +137,42 @@ func botDetail(bot app.BotSummary) string {
 // state or the unread badge.
 func (m *Model) botRow(row app.BotRow) {
 	id := row.Bot.ID
-	el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
-		s.Width(s.Fill), s.MinHeight(64), s.Radius(mobileCornerCard), s.Padding(8, 10), s.Gap(10), s.Align(s.Center),
-		s.Background(func() s.Color {
-			if row.Selected {
-				return m.selectionFill()
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
+		el := ui.Row().Role(ui.RoleButton).Label("Bot "+row.Bot.Name).Style(
+			s.Width(s.Fill), s.MinHeight(64), s.Radius(mobileCornerCard), s.Padding(10, 12), s.Gap(10), s.Align(s.Center),
+			s.Background(func() s.Color {
+				if row.Selected {
+					return m.selectionFill()
+				}
+				return m.pal.Get().Color(app.TokenBgSurface)
+			}),
+			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
+		).OnClick(func() {
+			if err := m.ctl.Bots().Select(id); err == nil {
+				m.bump()
 			}
-			return s.Transparent
-		}),
-		s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
-	).OnClick(func() {
-		if err := m.ctl.Bots().Select(id); err == nil {
-			m.bump()
-		}
-	})
-	el.Checked(row.Selected)
-	el.Children(func() {
-		m.portrait(38, row.StatusToken, mascotKind(app.BeeCard{Name: row.Bot.Name, Role: row.Bot.Role}))
-		ui.Column().Label("Bot detail "+row.Bot.Name).Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(3)).Children(func() {
-			ui.Text(row.Bot.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true))
-			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Text(botDetail(row.Bot)).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
-			})
 		})
-		if row.Selected {
-			ui.Row().Style(
-				s.Padding(3, 8), s.Gap(4), s.Radius(mobileCornerPill), s.Align(s.Center), s.NoShrink(true),
-				s.Background(m.tint(app.TokenAccentHoney, 0.14)),
-			).Children(func() {
-				m.jellyIconView("check", 12)
-				ui.Text("Selected").Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(m.tok(app.TokenTextPrimary)))
+		el.Checked(row.Selected)
+		el.Children(func() {
+			m.portrait(38, row.StatusToken, mascotKind(app.BeeCard{Name: row.Bot.Name, Role: row.Bot.Role}))
+			ui.Column().Label("Bot detail "+row.Bot.Name).Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(3)).Children(func() {
+				ui.Text(row.Bot.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true))
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Text(botDetail(row.Bot)).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+				})
 			})
-		}
-		if label := badgeLabel(row.Unread); label != "" {
-			m.cooledBadge(label, app.TokenBgCanvas)
-		}
+			if row.Selected {
+				ui.Box().Label("Selected").Style(
+					s.Width(24), s.Height(24), s.Radius(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(m.tint(app.TokenAccentHoney, 0.18)),
+				).Children(func() {
+					m.jellyIconView("check", 12)
+				})
+			}
+			if label := badgeLabel(row.Unread); label != "" {
+				m.cooledBadge(label, app.TokenBgCanvas)
+			}
+		})
 	})
 }

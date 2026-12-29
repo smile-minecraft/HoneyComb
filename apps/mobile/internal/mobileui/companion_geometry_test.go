@@ -71,15 +71,16 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 				if reject.X < card.X || approve.X+approve.W > card.X+card.W || reject.X+reject.W+8 > approve.X || reject.Y != approve.Y || approve.Y+approve.H > card.Y+card.H {
 					t.Fatalf("actions %v %v in %v", reject, approve, card)
 				}
-				arm := target(ui.RoleButton, "Arm emergency halt")
 				status, ok := v.tt.Find("Broker status")
-				if !ok || status.X+status.W > arm.X {
-					t.Fatal("long broker name crowds halt")
+				if !ok || status.X+status.W > size.Width-15 {
+					t.Fatal("broker status outside header")
 				}
-				v.click("Arm emergency halt")
+				v.click(app.TabUsage.Title())
+				arm := target(ui.RoleButton, app.KillSwitchLabelIdle)
+				v.click(app.KillSwitchLabelIdle)
 				confirm := target(ui.RoleButton, app.KillSwitchLabelArmed)
 				cancel := target(ui.RoleButton, "Cancel halt")
-				if confirm.Y < cancel.Y+cancel.H+8 || cancel.Y < arm.Y+arm.H {
+				if confirm.Y < cancel.Y+cancel.H+8 || (cancel.Y < arm.Y+arm.H && arm.Y < confirm.Y+confirm.H) {
 					t.Errorf("unsafe halt geometry %v %v %v", arm, cancel, confirm)
 				}
 				v.tt.ClickAt(ui.Point{X: arm.X + arm.W/2, Y: arm.Y + arm.H/2})
@@ -87,6 +88,7 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 					t.Fatal("a repeated tap at the same position changed halt state")
 				}
 				v.click("Cancel halt")
+				v.click(app.TabBots.Title())
 			}
 		})
 	}

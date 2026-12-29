@@ -10,19 +10,15 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
 )
 
-// TestPhonePairAndHaltFlowFromTheTopBar walks the two header controls on the
-// narrow phone widths: the pairing sheet opens from the header and closes
-// again, and the emergency halt arms and cancels, on the first tab and after a
-// tab switch. Neither control fires the other, so the walk never pairs and
-// never halts the fleet.
-func TestPhonePairAndHaltFlowFromTheTopBar(t *testing.T) {
+// Pairing stays in the header. Only Usage can start a phone halt.
+func TestPhonePairAndHaltFlow(t *testing.T) {
 	// Accessible names of the header and the pairing sheet controls. The
 	// sheet names its buttons inline, so the test keeps the names here
 	// rather than quoting the sentences the sheet shows.
 	const (
 		pairOpenLabel   = "Pair with broker"
 		pairCancelLabel = "Cancel pairing"
-		armHaltLabel    = "Arm emergency halt"
+		armHaltLabel    = app.KillSwitchLabelIdle
 		cancelHaltLabel = "Cancel halt"
 	)
 	for _, size := range []ui.Size{{Width: 375, Height: 812}, {Width: 430, Height: 932}} {
@@ -84,10 +80,11 @@ func TestPhonePairAndHaltFlowFromTheTopBar(t *testing.T) {
 				t.Fatalf("cancelling the pairing sheet changed the kill switch: state = %s", state)
 			}
 
-			// The emergency halt arms and cancels from the same header.
+			// The emergency halt arms and cancels on Usage.
+			click(app.TabUsage.Title())
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {
-				t.Fatalf("state after the header arm = %s, want armed", state)
+				t.Fatalf("state after the Usage arm = %s, want armed", state)
 			}
 			click(cancelHaltLabel)
 			if state := kill.State(); state != app.KillSwitchIdle {
@@ -100,6 +97,7 @@ func TestPhonePairAndHaltFlowFromTheTopBar(t *testing.T) {
 				t.Fatalf("active tab after tapping %s = %s", app.TabHive.Title(), got)
 			}
 			pairAndCancel("hive tab")
+			click(app.TabUsage.Title())
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {
 				t.Fatalf("state after the hive tab arm = %s, want armed", state)

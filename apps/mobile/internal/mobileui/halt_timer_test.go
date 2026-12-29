@@ -8,7 +8,8 @@ import (
 
 func TestHaltRemainingTimeAndCancellation(t *testing.T) {
 	h := newHarness(t)
-	h.click("Arm emergency halt")
+	h.selectTab(app.TabUsage)
+	h.click(app.KillSwitchLabelIdle)
 	h.wantText("5s")
 	h.clock.Advance(2 * time.Second)
 	h.tt.Advance(2 * time.Second)

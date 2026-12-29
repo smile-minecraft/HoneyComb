@@ -3,6 +3,7 @@ package mobileui
 import (
 	"context"
 	"embed"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -81,74 +82,39 @@ func (m *Model) phoneInbox() {
 		}
 		ui.ScrollView().Label("Tab content").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() { m.rev.Get(); m.decisionCards(m.ctl.DecisionCards(genui.MaxDecisionCards)) })
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(10, 16, 2, 16), s.Gap(8)).Children(func() {
-				m.jellyIconView("search", 18)
-				ui.TextInput(m.inboxQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search chats").Placeholder("Search bots and chats").Style(
-					s.Grow(1), s.MinWidth(0), s.Height(44), s.FontSize(14), s.Radius(mobileCornerControl), s.Padding(0, 12),
-				)
-			})
-			ui.Dynamic(func() {
-				m.rev.Get()
-				bots := m.ctl.Bots()
-				if label := bots.BadgeLabel(); label != "" && len(bots.Bots()) > 0 {
-					m.botsHeader(label)
-				}
-			})
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Padding(8, 0, 20, 0)).Children(func() {
-				m.inboxRail()
-				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Padding(0, 8)).Children(func() {
-					ui.Dynamic(m.inboxRows)
+			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 4, 16)).Children(func() {
+				ui.Row().Style(
+					s.Grow(1), s.MinWidth(0), s.Height(44), s.Padding(0, 12), s.Gap(8),
+					s.Radius(mobileCornerCard), s.Align(s.Center),
+					s.Background(m.tok(app.TokenBgSurface)), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+				).Children(func() {
+					m.jellyIconView("search", 16)
+					ui.TextInput(m.inboxQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search chats").Placeholder("Search bots and chats").Style(
+						s.Grow(1), s.MinWidth(0), s.Height(40), s.FontSize(14),
+						s.BorderWidth(0), s.Background(s.Transparent),
+					)
 				})
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 0, 20, 0)).Children(func() {
+				ui.Dynamic(m.inboxRows)
 			})
 		})
-	})
-}
-
-func (m *Model) inboxRail() {
-	ui.Column().Label("Conversation filters").Style(s.Width(60), s.NoShrink(true), s.Align(s.Center), s.Gap(8), s.Padding(4, 0), s.BorderWidth(0, 1, 0, 0), s.BorderColor(m.tok(app.TokenBorderHairline))).Children(func() {
-		for _, item := range []struct {
-			label string
-			icon  func(*ui.Painter, ui.Rect, s.Color)
-		}{{"All", agentIcon}, {"Bots", botIcon}, {"Live", usageIcon}} {
-			selected := func() bool { return m.inboxFilter.Get() == item.label }
-			ui.Column().Role(ui.RoleButton).Checked(selected).Label("Show "+item.label).Style(s.Width(48), s.Height(54), s.Gap(3), s.Radius(mobileCornerCard), s.Align(s.Center), s.Justify(s.Center), mobileJellyDiscMotion(), s.Background(func() s.Color {
-				if selected() {
-					return m.selectionFill()
-				}
-				return s.Transparent
-			})).OnClick(func() { m.inboxFilter.Set(item.label) }).Children(func() {
-				m.iconInk(item.icon, 21, func() s.Color {
-					if selected() {
-						return m.pal.Get().Color(app.TokenAccentHoney)
-					}
-					return m.pal.Get().Color(app.TokenTextSecondary)
-				})
-				ui.Text(item.label).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(m.tok(app.TokenTextPrimary)))
-			})
-		}
 	})
 }
 
 func (m *Model) inboxRows() {
 	m.rev.Get()
 	query := strings.ToLower(strings.TrimSpace(m.inboxQuery.Get()))
-	filter := m.inboxFilter.Get()
 	matches := func(text string) bool { return strings.Contains(strings.ToLower(text), query) }
 	agent := m.ctl.Agent()
 	sessions := agent.Sessions()
 	rows := m.ctl.Bots().Rows()
-	shown := false
-	if filter != "Live" {
-		for _, row := range rows {
-			if !matches(row.Bot.Name + " " + row.Bot.Role) {
-				continue
-			}
-			m.botRow(row)
-			shown = true
+	var directory []app.BotRow
+	for _, row := range rows {
+		if matches(row.Bot.Name + " " + row.Bot.Role) {
+			directory = append(directory, row)
 		}
 	}
-	// Keep direct conversations together, then sessions that require a reply
-	// or are still running. Retain broker order within each group.
 	type entry struct {
 		session client.Session
 		state   client.SessionState
@@ -161,59 +127,99 @@ func (m *Model) inboxRows() {
 		if !matches(sessionTitle(session) + " " + sessionAgentLabel(session, state, known)) {
 			continue
 		}
-		live := status == client.SessionStatusRunning || status == client.SessionStatusAwaitingPermission || status == client.SessionStatusStarting
-		bot := session.Tier == string(protocol.TierBot)
-		if filter == "Bots" && !bot || filter == "Live" && !live {
-			continue
-		}
 		group := 2
-		if bot {
+		switch status {
+		case client.SessionStatusAwaitingPermission:
 			group = 0
-		} else if live {
+		case client.SessionStatusRunning, client.SessionStatusStarting:
 			group = 1
+		default:
+			if session.Tier == string(protocol.TierBot) {
+				group = 0
+			}
 		}
 		groups[group] = append(groups[group], entry{session, state, known})
 	}
-	for i, group := range groups {
-		if len(group) == 0 {
-			continue
-		}
-		m.sidebarSection([]string{"Bot chats", "Live sessions", "Recent chats"}[i])
-		for _, e := range group {
-			m.inboxChat(e.session, e.state, e.known)
-		}
-		shown = true
+	total := len(directory)
+	for _, g := range groups {
+		total += len(g)
 	}
-	if !shown {
-		if query == "" && filter != "Live" && len(rows) == 0 {
-			m.emptyState(botsEmptyTitle, m.botsEmptyDetail())
-		} else {
-			m.sectionLabel("No matching chats")
+	if total > 0 {
+		for i, group := range groups {
+			count := len(group)
+			if i == 0 {
+				count += len(directory)
+			}
+			if query != "" && count == 0 {
+				continue
+			}
+			title := []string{"Inbox", "Working", "Settled"}[i]
+			closed := m.inboxClosed[i]
+			ui.Row().Role(ui.RoleButton).Label("Toggle "+title).Expanded(!closed).Style(s.Width(s.Fill), s.Height(44), s.Padding(0, 16), s.Gap(7), s.Align(s.Center)).OnClick(func() { m.inboxClosed[i] = !m.inboxClosed[i]; m.bump() }).Children(func() {
+				ui.Text(title).Style(s.FontWeight(s.Semibold), s.FontSize(14))
+				ui.Text("· "+strconv.Itoa(count)).Style(s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+				ui.Box().Style(s.Grow(1))
+				mark := "⌄"
+				if closed {
+					mark = "›"
+				}
+				ui.Text(mark).Style(s.FontSize(17), s.TextColor(m.tok(app.TokenTextSecondary)))
+			})
+			if closed {
+				continue
+			}
+			if i == 0 {
+				for _, row := range directory {
+					m.botRow(row)
+				}
+			}
+			for _, e := range group {
+				m.inboxChat(e.session, e.state, e.known)
+			}
 		}
+		return
+	}
+	if query == "" {
+		label := ""
+		var action func()
+		if !m.link.Get().Online && m.opts.Connect != nil {
+			label, action = "Pair", m.OpenPairing
+		}
+		m.emptyJellyState("bot", botsEmptyTitle, m.botsEmptyDetail(), label, action)
+	} else {
+		m.sectionLabel("No matching chats")
 	}
 }
 
 func (m *Model) inboxChat(session client.Session, state client.SessionState, known bool) {
 	title := sessionTitle(session)
 	status := sessionStatus(session, state, known)
-	ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(s.Width(s.Fill), s.MinHeight(64), s.Padding(8, 10), s.Gap(10), s.Align(s.Center), s.Radius(mobileCornerCard), mobileJellyRowMotion()).OnClick(func() {
-		m.openInboxSession(session.ID)
-	}).Children(func() {
-		m.portrait(38, sessionStatusToken(status), sessionPortrait(session, ""))
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-				if when := sessionUpdatedAt(session); !when.IsZero() {
-					ui.Text(agentAgo(m.nowTime().Sub(when))).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
+		ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(
+			s.Width(s.Fill), s.MinHeight(64), s.Padding(10, 12), s.Gap(10), s.Align(s.Center),
+			s.Radius(mobileCornerCard),
+			s.Background(m.tok(app.TokenBgSurface)),
+			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			mobileJellyRowMotion(),
+		).OnClick(func() {
+			m.openInboxSession(session.ID)
+		}).Children(func() {
+			m.portrait(38, sessionStatusToken(status), sessionPortrait(session, ""))
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					if when := sessionUpdatedAt(session); !when.IsZero() {
+						ui.Text(agentAgo(m.nowTime().Sub(when))).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
+					}
+				})
+				summary := sessionRowDetail(session, state, known)
+				if len(state.Permissions) > 0 {
+					summary += " · " + state.Permissions[0].Title
+				} else if state.Turn != nil && state.Turn.Title != "" {
+					summary += " · " + state.Turn.Title
 				}
+				ui.Text(summary).Style(s.Width(s.Fill), s.FontSize(13), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
 			})
-			summary := sessionRowDetail(session, state, known)
-			if len(state.Permissions) > 0 {
-				summary += " · " + state.Permissions[0].Title
-			} else if state.Turn != nil && state.Turn.Title != "" {
-				summary += " · " + state.Turn.Title
-			}
-			ui.Text(summary).Style(s.Width(s.Fill), s.FontSize(13), s.SingleLine(true), s.TextColor(m.tok(app.TokenTextSecondary)))
 		})
 	})
 }

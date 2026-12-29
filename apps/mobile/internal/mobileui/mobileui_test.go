@@ -96,7 +96,8 @@ func TestBotsListSelectsThroughController(t *testing.T) {
 	h.apply(app.KindBadgeUpdated, testBadge())
 	h.wantText("Core Lead")
 	h.wantText("Review Buddy")
-	h.wantText("Unread 7")
+	h.wantNoText("Unread 7")
+	h.wantText("7")
 	h.click("Bot Review Buddy")
 	selected, ok := h.ctl.Bots().Selected()
 	if !ok || selected.ID != "bot-custom-review" {
@@ -244,6 +245,7 @@ func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
 
 	// A session that could not be opened says so without the host error.
 	h.selectErr = errors.New("rpc error 503: broker unavailable")
+	h.click("Switch session")
 	h.click("Session Docs pass")
 	h.wantText(AgentSelectFailedNotice)
 	h.wantNoText("rpc error 503: broker unavailable")
