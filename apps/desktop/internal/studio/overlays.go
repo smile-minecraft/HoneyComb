@@ -64,8 +64,8 @@ func (m *Model) paletteView() {
 	})
 	ui.Dialog(m.paletteOpen, func(panel ui.Element) {
 		panel.Label("Command palette").Style(
-			s.Width(600), s.MaxWidth(s.Percent(92)), s.MaxHeight(s.Percent(88)), m.panelShadow(), s.Padding(12, 0), s.Gap(8), s.Radius(cornerPanel),
-			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+			s.Width(600), s.MaxWidth(s.Percent(92)), s.MaxHeight(s.Percent(88)), m.panelShadow(), s.Padding(14, 0), s.Gap(8), s.Radius(cornerPanel),
+			s.Background(m.tok("bgElevated")), jellyPanelEnter(),
 		)
 		ui.Watch(m.paletteQuery.Get, func(query, _ string) {
 			if m.shell.Palette().Query() == query {
@@ -128,18 +128,20 @@ func (m *Model) paletteView() {
 	})
 }
 
-// paletteRow draws one command row.
+// paletteRow draws one command row as a rounded Jelly pill row.
 func (m *Model) paletteRow(index int, command app.Command, active bool) {
 	row := asButton(ui.Row()).TabStop(false).KeepFocus().Label(command.Title).Style(
-		s.MinHeight(36), s.Align(s.Center), s.Padding(4, 16), s.Gap(8), s.Cursor(s.CursorPointer),
+		s.MinHeight(38), s.Align(s.Center), s.Margin(1, 10), s.Padding(4, 12), s.Gap(8), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if active {
-				return m.pal.Get().Active
+				pal := m.pal.Get()
+				return pal.Honey.Alpha(0.16).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
+		jellyRowMotion(),
 	).OnClick(func() { m.acceptPaletteAt(index) })
-	m.hoverFill(row, 0)
+	m.hoverFill(row, cornerControl)
 	row.Children(func() {
 		color := "textSecondary"
 		if active {
@@ -151,8 +153,8 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		}
 		if command.Keybinding != "" {
 			ui.Text(command.Keybinding).Style(
-				m.codeText(11, s.SingleLine(true)), s.Padding(1, 6), s.Radius(4),
-				s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")), s.TextColor(m.tok("textMuted")),
+				m.codeText(11, s.SingleLine(true)), s.Padding(2, 8), s.Radius(cornerPill),
+				s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")),
 			)
 		}
 	})

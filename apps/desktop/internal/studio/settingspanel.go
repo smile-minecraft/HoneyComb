@@ -129,9 +129,10 @@ func (m *Model) settingsView() {
 			).OnClick(closeSettings)
 			m.floatingPanel(m.shell.CloseSettings).Label("Settings").Style(
 				s.Width(920), s.MaxWidth(s.Percent(92)), s.Height(680), s.MaxHeight(s.Percent(88)),
-				s.Overflow(s.Clip), s.Radius(cornerPanel),
-				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+				s.Overflow(s.Clip), s.Radius(12),
+				s.Background(m.tok("bgElevated")),
 				m.panelShadow(),
+				jellyPanelEnter(),
 			).Children(func() {
 				ui.Row().Style(fillBox).Children(func() {
 					m.settingsNavColumn()
@@ -158,14 +159,16 @@ func (m *Model) settingsNavColumn() {
 				id, label, icon := page.ID, page.Label, page.Icon
 				active := func() bool { return normalizeSettingsTab(m.settingsTab.Get()) == id }
 				row := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Open the "+label+" settings page").Style(
-					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 12), s.Gap(8), s.Radius(cornerControl),
+					s.Width(s.Fill), s.MinHeight(36), s.Padding(4, 10), s.Gap(10), s.Radius(cornerControl),
 					s.Align(s.Center), s.Cursor(s.CursorPointer),
 					s.Background(func() s.Color {
 						if active() {
-							return m.pal.Get().Active
+							pal := m.pal.Get()
+							return pal.Honey.Alpha(0.15).Over(pal.Active)
 						}
 						return s.Transparent
 					}),
+					jellyRowMotion(),
 				).OnClick(func() {
 					m.settingsTab.Set(id)
 					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations ||
@@ -175,9 +178,14 @@ func (m *Model) settingsNavColumn() {
 				})
 				m.hoverFill(row, cornerControl)
 				row.Children(func() {
-					m.iconView(icon, 16, "textMuted")
+					m.iconView(icon, 18, "textMuted")
 					ui.Text(m.tDyn(label)).Style(
-						m.uiText(13, s.FontWeight(s.Regular), s.SingleLine(true)),
+						m.uiText(13, s.FontWeight(func() s.Weight {
+							if active() {
+								return s.Semibold
+							}
+							return s.Medium
+						}), s.SingleLine(true)),
 						s.TextColor(func() s.Color {
 							if active() {
 								return m.pal.Get().Text
@@ -201,7 +209,7 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 			ui.Text(func() string {
 				return m.t(settingsPageTitle(m.settingsTab.Get()))
 			}).Style(m.titleText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.textButtonDyn(m.tDyn("Close"), never, closeSettings).Label("Close settings")
+			m.iconButton("close", "Close settings", never, closeSettings).Tooltip(m.tDyn("Close"))
 		})
 		ui.ScrollView().Label("Settings body").Style(s.Grow(1), s.Basis(0), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Gap(16), s.Padding(16, settingsInset, 24, settingsInset)).Children(func() {
@@ -410,7 +418,7 @@ func (m *Model) settingsAppearancePage() {
 		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Accent colour").Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 			for _, choice := range []struct{ token, name string }{{"", "Theme default"}, {"accentBot", "Indigo"}, {"statusReview", "Blue"}, {"statusSuccess", "Green"}, {"signalRed", "Red"}} {
 				selected := !locked && settings.AccentToken() == choice.token
-				row := asChoice(ui.Row(), selected).Label(m.t(choice.name)).Tooltip(m.t(choice.name)).Disabled(locked).Style(s.MinWidth(34), s.Height(34), s.Padding(0, 6), s.Align(s.Center), s.Justify(s.Center), s.Radius(17), s.Cursor(s.CursorPointer))
+				row := asChoice(ui.Row(), selected).Label(m.t(choice.name)).Tooltip(m.t(choice.name)).Disabled(locked).Style(s.MinWidth(36), s.Height(36), s.Padding(0, 8), s.Align(s.Center), s.Justify(s.Center), s.Radius(18), s.Cursor(s.CursorPointer), jellyDiscMotion())
 				if selected {
 					row.Style(s.BorderWidth(2), s.BorderColor(m.tok("textPrimary")))
 				}

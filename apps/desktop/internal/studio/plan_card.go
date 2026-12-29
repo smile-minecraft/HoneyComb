@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -43,13 +44,14 @@ func newPlanDispatchState() planDispatchState {
 
 // conversationSubtask is one child task displayed inside an inline plan card.
 type conversationSubtask struct {
-	ID         string
-	Title      string
-	Status     protocol.WorkStatus
-	Owner      string
-	BranchName string
-	Acceptance []string
-	Version    int
+	ID              string
+	Title           string
+	Status          protocol.WorkStatus
+	Owner           string
+	WorkerSessionID string
+	BranchName      string
+	Acceptance      []string
+	Version         int
 }
 
 // conversationPlan is a plan and its ordered child tasks shown inline inside
@@ -129,10 +131,10 @@ func (m *Model) liveConversationPlans() []conversationPlan {
 		}
 		for _, child := range children {
 			cp.addSubtask(conversationSubtask{
-				ID:         child.WorkID,
-				Title:      strings.TrimSpace(child.Title),
-				Status:     protocol.WorkStatus(child.Status),
-				Owner:      strings.TrimSpace(child.Owner),
+				ID:     child.WorkID,
+				Title:  strings.TrimSpace(child.Title),
+				Status: protocol.WorkStatus(child.Status),
+				Owner:  strings.TrimSpace(child.Owner), WorkerSessionID: child.WorkerSessionID,
 				BranchName: strings.TrimSpace(child.BranchName),
 				Acceptance: append([]string(nil), child.Acceptance...),
 				Version:    child.Version,
@@ -151,10 +153,10 @@ func (m *Model) liveConversationPlans() []conversationPlan {
 		}
 		for _, child := range ungrouped {
 			cp.addSubtask(conversationSubtask{
-				ID:         child.WorkID,
-				Title:      strings.TrimSpace(child.Title),
-				Status:     protocol.WorkStatus(child.Status),
-				Owner:      strings.TrimSpace(child.Owner),
+				ID:     child.WorkID,
+				Title:  strings.TrimSpace(child.Title),
+				Status: protocol.WorkStatus(child.Status),
+				Owner:  strings.TrimSpace(child.Owner), WorkerSessionID: child.WorkerSessionID,
 				BranchName: strings.TrimSpace(child.BranchName),
 				Acceptance: append([]string(nil), child.Acceptance...),
 				Version:    child.Version,
@@ -196,10 +198,10 @@ func (m *Model) demoConversationPlans() []conversationPlan {
 			order = append(order, pid)
 		}
 		cp.addSubtask(conversationSubtask{
-			ID:         item.ID,
-			Title:      strings.TrimSpace(item.Title),
-			Status:     item.Status,
-			Owner:      strings.TrimSpace(item.Owner),
+			ID:     item.ID,
+			Title:  strings.TrimSpace(item.Title),
+			Status: item.Status,
+			Owner:  strings.TrimSpace(item.Owner), WorkerSessionID: item.WorkerSessionID,
 			BranchName: strings.TrimSpace(item.BranchName),
 			Acceptance: append([]string(nil), item.Acceptance...),
 		})
@@ -247,7 +249,7 @@ func (m *Model) conversationPlansDigest() uint64 {
 			m.planDispatch.openTask[p.ID],
 		)
 		for _, st := range p.Subtasks {
-			_, _ = fmt.Fprintf(hash, "|t:%s:%s:%s:%s", st.ID, st.Title, st.Status, st.Owner)
+			_, _ = fmt.Fprintf(hash, "|t:%s:%s:%s:%s", st.ID, st.Title, st.Status, st.Owner+"|"+st.WorkerSessionID)
 		}
 	}
 	return hash.Sum64()
@@ -286,16 +288,39 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
 		s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+		m.jellyCardShadow(),
 	).Children(func() {
 		// Header row: plan icon + title + concise done ratio.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.iconView("hex-map", 16, "accentHoney")
-			ui.Text(plan.Title).Style(
+			m.iconView("hex-map", 18, "accentHoney")
+			ui.Text(func() string {
+				return middleTruncatePath(plan.Title, max(8, (int(m.read().Layout().StageWidth)-270)/12))
+			}).Tooltip(plan.Title).Style(
 				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 				s.TextColor(m.tok("textPrimary")),
-			).TooltipTruncated()
+			)
 			if total > 0 {
+				ui.Box().Label("Completion ring "+planID).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(s.Width(24), s.Height(24), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+					pal := m.pal.Peek()
+					var ring ui.Path
+					ring.Circle(r.X+12, r.Y+12, 9)
+					p.StrokePath(&ring, 3, pal.TrackBg)
+					if plan.DoneCount > 0 {
+						var arc ui.Path
+						for i := 0; i <= 48; i++ {
+							angle := 2*math.Pi*float64(planProgressRatio(plan.DoneCount, total))*float64(i)/48 - math.Pi/2
+							x, y := r.X+12+9*float32(math.Cos(angle)), r.Y+12+9*float32(math.Sin(angle))
+							if i == 0 {
+								arc.MoveTo(x, y)
+							} else {
+								arc.LineTo(x, y)
+							}
+						}
+						p.StrokePath(&arc, 3, pal.Success)
+					}
+				})
+
 				ui.Text(m.tf("%d / %d done", plan.DoneCount, total)).Style(
 					m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
 				)
@@ -307,25 +332,27 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 		// stretches the bar of a plan that is 4 of 12 done.
 		if total > 0 {
 			ui.Box().Label("Plan progress "+planID).Style(
-				s.Width(s.Fill), s.Height(4), s.Radius(2), s.NoShrink(true),
+				s.Width(s.Fill), s.Height(6), s.Radius(3), s.NoShrink(true),
 			).Draw(func(p *ui.Painter, r ui.Rect) {
 				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 2)
+				p.Fill(r, pal.TrackBg, 3)
 				if doneW := planProgressWidth(r.W, plan.DoneCount, total); doneW > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 2)
+					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 3)
 				}
 			})
-			ui.Row().Label("Plan counts "+planID).Style(
-				s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true),
-			).Children(func() {
-				for i, label := range m.planCountLabels(plan) {
-					token := "textSecondary"
-					if i == 2 && plan.BlockedCount > 0 {
-						token = "signalRed"
+			if expanded {
+				ui.Row().Label("Plan counts "+planID).Style(
+					s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true),
+				).Children(func() {
+					for i, label := range m.planCountLabels(plan) {
+						token := "textSecondary"
+						if i == 2 && plan.BlockedCount > 0 {
+							token = "signalRed"
+						}
+						ui.Text(label).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok(token)))
 					}
-					ui.Text(label).Style(m.metaText(), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok(token)))
-				}
-			})
+				})
+			}
 		}
 
 		// Subtask list (summary-first, capped at planPreviewLimit with Show more).
@@ -335,8 +362,8 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 				visible = visible[:planPreviewLimit]
 			}
 			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				for _, st := range visible {
-					m.planSubtaskRow(planID, st)
+				for i, st := range visible {
+					m.planSubtaskRow(planID, st, i == len(visible)-1)
 				}
 			})
 			if len(plan.Subtasks) > planPreviewLimit {
@@ -372,7 +399,11 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 					return err
 				})
 			}).Label("View plan in Hex Map " + planID)
-			if canDispatch {
+			if plan.RunningCount > 0 && !allDone && !orchestrated && !dispatching {
+				m.statusDot("accentHoney")
+				ui.Text(m.t("In progress")).Style(m.bodyText(), s.TextColor(m.tok("textSecondary")))
+			}
+			if canDispatch && (plan.RunningCount == 0 || expanded || total <= planPreviewLimit) {
 				m.primaryButton(m.t("Run plan"), func() {
 					m.dispatchPlan(plan)
 				}).Label("Run plan " + planID)
@@ -382,12 +413,12 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 }
 
 // planSubtaskRow renders one full-width clickable subtask row inside a plan card.
-func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
+func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.MinHeight(32), s.Padding(0, 8), s.Gap(8), s.Radius(cornerControl),
-		s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
+		s.Align(s.Center), s.Cursor(s.CursorPointer), jellyRowMotion(),
 		s.Background(func() s.Color {
 			if isOpen {
 				return m.pal.Get().Active
@@ -404,23 +435,29 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask) {
 	})
 	m.hoverFill(row, cornerControl)
 	row.Children(func() {
-		m.planStatusMark(st.Status)
+		ui.Box().Style(s.Width(14), s.Height(34), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+			var path ui.Path
+			path.MoveTo(r.X+1, r.Y-4)
+			path.LineTo(r.X+1, r.Y+17)
+			path.LineTo(r.X+13, r.Y+17)
+			if !last {
+				path.MoveTo(r.X+1, r.Y+17)
+				path.LineTo(r.X+1, r.Y+34)
+			}
+			p.StrokePath(&path, 1.5, m.pal.Peek().TrackBg)
+		})
+		ui.Row().Label(m.t(planStatusLabel(st.Status))).Tooltip(m.t(planStatusLabel(st.Status))).Children(func() { m.planStatusMark(st.Status) })
 		titleColor := "textPrimary"
 		if st.Status == protocol.WorkStatusDone {
 			titleColor = "textSecondary"
 		}
 		ui.Text(st.Title).Style(
-			m.uiText(12, s.FontWeight(s.Regular), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+			m.uiText(14, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 			s.TextColor(m.tok(titleColor)),
 		).TooltipTruncated()
-		// Where a subtask stands and who holds it are two readings: a subtask
-		// someone holds still says its status.
-		ui.Text(m.t(planStatusLabel(st.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok(planStatusToken(st.Status))))
-		if st.Owner != "" {
-			if logoID := inferAgentLogoID(st.Owner); logoID != "" {
-				m.agentLogoView(logoID, 14, "textSecondary")
-			}
-			ui.Text(st.Owner).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(s.Percent(26)), s.TextColor(m.tok("textSecondary"))).TooltipTruncated()
+		if st.Owner != "" || st.WorkerSessionID != "" {
+			_, kind := m.taskAgent(taskID, st.Owner, st.WorkerSessionID)
+			ui.Box().Label(firstToken(st.Owner, st.WorkerSessionID)).Tooltip(firstToken(st.Owner, st.WorkerSessionID)).Style(s.Width(26), s.Height(26), s.NoShrink(true)).Children(func() { m.agentLogoElement(chatPortraits()[kind], 26, 26, "textPrimary") })
 		}
 		m.iconView(planChevron(isOpen), 12, "textMuted")
 	})
@@ -550,10 +587,10 @@ func (m *Model) planCountLabels(plan conversationPlan) []string {
 // list.
 func (m *Model) planExpandToggle(label string, open bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.Padding(4, 12), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.MinHeight(28), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.Background(m.tok("bgElevated")), jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerControl)
+	m.hoverFill(el, cornerPill)
 	el.Children(func() {
 		m.iconView(planChevron(open), 12, "textMuted")
 		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))

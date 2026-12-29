@@ -13,8 +13,8 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
 )
 
-// sidebarInset is the left edge every line of the sidebar shares.
-const sidebarInset = 16
+// sidebarInset is the left edge every line of the sidebar shares (8px row margin + 10px row padding).
+const sidebarInset = 18
 
 // sidebarView draws the channel column from sidebar.Controller: the search
 // entrance, then the project overview channels, the plugin channels and the
@@ -27,7 +27,6 @@ func (m *Model) sidebarView() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
 		ui.Row().Style(
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
 			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
@@ -81,9 +80,9 @@ func (m *Model) sidebarTitle() string {
 // sidebarSection draws one section header and its rows. The first section of a
 // project is the overview, which needs no header to be understood.
 func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
-	ui.Column().Style(s.Padding(0, 0, 12, 0)).Children(func() {
-		if !first || section.Section != sidebar.SectionOverview {
-			ui.Row().Style(s.Width(s.Fill), s.Height(32), s.Align(s.Center), s.Padding(0, 10, 0, sidebarInset)).Children(func() {
+	ui.Column().Style(s.Padding(0, 0, 10, 0)).Children(func() {
+		if (!first || section.Section != sidebar.SectionOverview) && (len(section.Rows) == 0 || section.Rows[0].Kind != sidebar.RowKindPlugin) {
+			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Padding(0, 8, 0, sidebarInset)).Children(func() {
 				ui.Text(m.t(section.Title)).Style(m.sectionLabel(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
 					m.newSessionButton()
@@ -103,26 +102,32 @@ func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 func (m *Model) sidebarUsageRow() {
 	selected := func() bool { return m.usagePageOpen.Get() }
 	el := asButton(ui.Row()).Current(current(selected())).Label("Usage").Style(
-		s.Height(sidebar.RowHeight), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
+		s.Height(sidebar.RowHeight), s.Margin(1, 8), s.Padding(0, 10), s.Gap(9), s.Radius(cornerControl), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			if selected() {
 				pal := m.pal.Get()
-				return pal.Honey.Alpha(0.06).Over(pal.Active)
+				return pal.Honey.Alpha(0.14).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
+		jellyRowMotion(),
 	).OnClick(func() {
 		m.openUsagePage()
 	})
-	m.hoverFill(el, 0)
+	m.hoverFill(el, cornerControl)
 	el.Children(func() {
 		accent := "textSecondary"
 		if selected() {
 			accent = "accentHoney"
 		}
-		m.iconView("usage", 16, accent)
+		m.iconView("usage", 18, accent)
 		ui.Text(m.tDyn("Usage")).Label("Title of Usage").Style(
-			m.bodyText(), s.FontWeight(s.Regular), s.Grow(1), s.MinWidth(0),
+			m.bodyText(), s.FontWeight(func() s.Weight {
+				if selected() {
+					return s.Semibold
+				}
+				return s.Medium
+			}), s.Grow(1), s.MinWidth(0),
 			s.TextColor(func() s.Color {
 				if selected() {
 					return m.pal.Get().Text
@@ -136,10 +141,12 @@ func (m *Model) sidebarUsageRow() {
 
 // newSessionButton opens an empty conversation in the active project.
 func (m *Model) newSessionButton() {
-	button := asButton(ui.Row()).Label("New session").Style(
-		s.Width(24), s.Height(24), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+	button := asButton(ui.Row()).Label("New session").Tooltip(m.tDyn("New session")).Style(
+		s.Width(26), s.Height(26), s.Radius(13), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.06) }),
+		jellyDiscMotion(),
 	).OnClick(func() { m.act(m.startNewSession) })
-	m.hoverFill(button, cornerControl)
+	m.hoverFill(button, 13)
 	m.sidebarStops = append(m.sidebarStops, sidebarStop{el: button})
 	button.Children(func() { m.iconView("plus", 14, "textSecondary") })
 }
@@ -152,8 +159,8 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		return
 	}
 	el := m.sidebarRowButton(row)
-	el.Style(s.Background(m.rowFill(row)))
-	m.hoverFill(el, 0)
+	el.Style(s.Margin(1, 8), s.Radius(cornerControl), s.Background(m.rowFill(row)), jellyRowMotion())
+	m.hoverFill(el, cornerControl)
 	m.sessionRowMenu(el, row)
 	m.sidebarStops = append(m.sidebarStops, sidebarStop{row: row, el: el})
 }
@@ -163,7 +170,7 @@ func (m *Model) rowFill(row sidebar.Row) func() s.Color {
 	return func() s.Color {
 		if row.Selected && !m.usagePageOpen.Get() {
 			pal := m.pal.Get()
-			return pal.Honey.Alpha(0.06).Over(pal.Token(row.Background))
+			return pal.Honey.Alpha(0.14).Over(pal.Token(row.Background))
 		}
 		return s.Transparent
 	}
@@ -183,10 +190,10 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 	height := float32(sidebar.RowHeight)
 	if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 		// A bot has a second line that says what it does.
-		height = 44
+		height = 46
 	}
 	el := asButton(ui.Row()).Current(current(row.Selected && !m.usagePageOpen.Get())).Label(row.Title).Style(
-		s.Height(height), s.Padding(0, sidebarInset), s.Gap(8), s.Cursor(s.CursorPointer),
+		s.Height(height), s.Padding(0, 10), s.Gap(9), s.Cursor(s.CursorPointer),
 	).OnClick(func() {
 		m.closeUsagePage()
 		m.act(func() error {
@@ -202,7 +209,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		})
 	})
 	if row.Nested {
-		el.Style(s.Padding(0, sidebarInset, 0, 0))
+		el.Style(s.Padding(0, 10, 0, 0))
 	}
 	el.Children(func() {
 		if row.Nested {
@@ -212,17 +219,33 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		if icon == "" {
 			icon = row.Marker
 		}
+		if strings.Contains(strings.ToLower(row.ID+" "+row.Title), "scorecard") {
+			icon = "scorecard"
+		}
 		accent := row.Foreground
 		if row.Accent != "" && row.Selected {
 			accent = row.Accent
 		}
-		if row.Kind == sidebar.RowKindSession && strings.TrimSpace(row.Agent) != "" {
-			m.agentLogoView(row.Agent, 16, accent)
+		if row.Kind == sidebar.RowKindSession {
+			ui.Box().Style(s.Width(18), s.Height(18), s.NoShrink(true)).Children(func() {
+				if strings.TrimSpace(row.Agent) != "" {
+					m.agentLogoView(row.Agent, 18, accent)
+				} else {
+					m.iconView(icon, 18, accent)
+				}
+				if row.Running || row.Online {
+					m.statusDot(firstToken(row.DotToken, "statusSuccess")).Label(sessionStateLabel(row)).Style(s.Position(s.Absolute), s.Right(-2), s.Bottom(-1))
+				}
+			})
 		} else {
-			m.iconView(icon, 16, accent)
+			m.iconView(icon, 18, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(s.Regular), s.TextColor(m.tok(row.Foreground))).TooltipTruncated()
+			weight := s.Medium
+			if row.Selected && !m.usagePageOpen.Get() {
+				weight = s.Semibold
+			}
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(weight), s.TextColor(m.tok(row.Foreground))).TooltipTruncated()
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
@@ -238,11 +261,8 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 				m.iconView("branch", 13, "textMuted")
 			})
 		}
-		if row.Running || row.Online {
-			dot := m.statusDot(firstToken(row.DotToken, "statusSuccess"))
-			if row.Kind == sidebar.RowKindSession {
-				dot.Label(sessionStateLabel(row))
-			}
+		if row.Kind != sidebar.RowKindSession && (row.Running || row.Online) {
+			m.statusDot(firstToken(row.DotToken, "statusSuccess"))
 		}
 		if row.Badge.Visible {
 			m.badgeView(row.Badge.Label, false, firstToken(row.Badge.Background, "signalRed"), firstToken(row.Badge.Foreground, "textPrimary"))

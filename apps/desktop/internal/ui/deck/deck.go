@@ -215,9 +215,14 @@ func (d *Deck) Tab(id TabID) (Tab, bool) {
 // Active returns the active tab id, or the empty id when no tab is open.
 func (d *Deck) Active() TabID { return d.active }
 
-// Activate switches to an open tab.
+// Activate selects an open tab or restores a built-in workspace tab.
 func (d *Deck) Activate(id TabID) error {
 	if _, ok := d.Tab(id); !ok {
+		for _, tab := range coreTabs() {
+			if tab.ID == id {
+				return d.OpenTab(tab)
+			}
+		}
 		return fmt.Errorf("%w: %s", ErrUnknownTab, id)
 	}
 	d.active = id

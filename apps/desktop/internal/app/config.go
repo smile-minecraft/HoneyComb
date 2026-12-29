@@ -37,10 +37,12 @@ const (
 	LayoutDefaultHeight = 900
 	LayoutMinWidth      = 960
 	LayoutMinHeight     = 640
-	UsageDrawerHeight   = 320
+	// Reserve room for the branch action above the fixed handle, including
+	// platforms with taller font metrics.
+	UsageDrawerHeight = UsageHandleHeight + 300
 	// UsageHandleHeight is the status card at the bottom left of the window
 	// while the usage drawer above it is closed.
-	UsageHandleHeight = 52
+	UsageHandleHeight = 72
 )
 
 // configVersion is the schema version written into persisted settings.

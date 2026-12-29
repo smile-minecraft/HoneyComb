@@ -214,15 +214,21 @@ func (p *Palette) UITheme() *ui.Theme {
 	return themed
 }
 
-// panelShadow follows the live palette, including open popovers.
+// panelShadow follows the live palette, including open popovers, using soft
+// layered Jelly shadows.
 func (m *Model) panelShadow() s.Attr {
 	return s.Dynamic(func() s.Attr {
 		pal := m.pal.Get()
-		color := pal.Text.Alpha(0.16)
 		if pal.Dark {
-			color = pal.Rail.Alpha(0.64)
+			return s.Shadow(
+				s.BoxShadow{Y: 4, Blur: 14, Color: pal.Rail.Alpha(0.45)},
+				s.BoxShadow{Y: 16, Blur: 44, Color: pal.Rail.Alpha(0.68)},
+			)
 		}
-		return s.Shadow(s.BoxShadow{Y: 8, Blur: 24, Color: color})
+		return s.Shadow(
+			s.BoxShadow{Y: 3, Blur: 10, Color: pal.Text.Alpha(0.08)},
+			s.BoxShadow{Y: 14, Blur: 36, Color: pal.Text.Alpha(0.14)},
+		)
 	})
 }
 

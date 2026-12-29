@@ -74,6 +74,10 @@ func TestInlinePlanCardAndOneClickLeadDispatch(t *testing.T) {
 	if _, ok := tt.Find("Plan card " + plan.ID); !ok {
 		t.Fatalf("inline Plan card %q not found in conversation stream", plan.ID)
 	}
+	if !tt.HasText("In progress") {
+		t.Fatal("running plan must show progress")
+	}
+	press(t, tt, "Toggle subtasks "+plan.ID)
 	if _, ok := tt.Find("Run plan " + plan.ID); !ok {
 		t.Fatalf("Run plan button for %q not found in conversation stream", plan.ID)
 	}

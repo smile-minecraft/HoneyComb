@@ -263,14 +263,27 @@ func (m *Model) disarmIntellectWakeup() {
 // intellectStageButtons draws the two switches of the Intellect: whether the
 // window follows what the agents do, and whether it shows hints at all.
 func (m *Model) intellectStageButtons() {
-	m.iconButton("follow", "Auto-follow toggle", func() bool { return m.read().Intellect().AutoFollow() }, m.toggleIntellectAutoFollow).
-		Tooltip("Follow what the agents do")
 	ui.Dynamic(func() {
-		if m.read().Intellect().Muted() {
-			m.iconButton("hints-off", "Unmute Intellect", never, m.toggleIntellectMute).Tooltip("Hints are off")
-			return
+		c := m.read().Intellect()
+		wide := m.shell.Layout().StageWidth >= 600
+		action := func(icon, label, text string, on bool, click func()) {
+			b := asButton(ui.Row()).Label(label).Tooltip(text).Checked(on).Style(s.Height(32), s.MinWidth(30), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true)).OnClick(click)
+			m.hoverFill(b, cornerControl)
+			b.Children(func() {
+				if wide {
+					m.statusDot(map[bool]string{true: "statusSuccess", false: "textMuted"}[on])
+					ui.Text(text).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+				} else {
+					m.iconView(icon, 17, "textSecondary")
+				}
+			})
 		}
-		m.iconButton("hints", "Mute Intellect", never, m.toggleIntellectMute).Tooltip("Hints are on")
+		action("follow", "Auto-follow toggle", "Auto-follow", c.AutoFollow(), m.toggleIntellectAutoFollow)
+		if c.Muted() {
+			action("hints-off", "Unmute Intellect", "Hints off", false, m.toggleIntellectMute)
+		} else {
+			action("hints", "Mute Intellect", "Hints", true, m.toggleIntellectMute)
+		}
 	})
 }
 
@@ -568,37 +581,54 @@ func (m *Model) lensSummary(lens stage.Lens, tiles []protocol.HexTile, data stag
 	return ""
 }
 
-// hexLensTabs draws the four projection lenses of the hex map beside the title
-// of the stage as a segmented control. The user switches them and only the
-// user: an Intellect finding never changes the lens nor the view the user picked.
+// hexLensTabs draws the four projection lenses of the hex map as an icon-first
+// Jelly pill switcher so every lens remains legible and never clips text even
+// when the stage narrows.
 func (m *Model) hexLensTabs() {
 	hexMap := m.read().Stage().HexMap()
 	tabRow().Label("Hex map lens").Style(
-		s.Height(28), s.Padding(2), s.Gap(2), s.Align(s.Center), s.Radius(6),
-		// Let the segmented control shrink when the stage narrows below its
-		// natural width so the trailing header controls stay inside the bar.
+		s.Height(32), s.Padding(3), s.Gap(3), s.Align(s.Center), s.Radius(cornerPill),
 		s.Shrink(1), s.MinWidth(0),
-		s.Background(func() s.Color {
-			pal := m.pal.Get()
-			if pal.Dark {
-				return pal.Text.Alpha(0.045)
-			}
-			return pal.Text.Alpha(0.05)
-		}),
-		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		m.jellyPillTrack(),
 	).Children(func() {
 		for _, lens := range stage.LensValues() {
 			l := lens
 			active := func() bool { return hexMap.Lens() == l }
-			m.segmentTab(l.Label(), active, func() {
-				m.act(func() error { return hexMap.SetLens(l) })
-			}).Label("Hex map lens " + l.Label()).Tooltip(func() string {
+			tip := func() string {
 				if active() {
 					if hint := m.hexLensHint(); hint != "" {
 						return hint
 					}
 				}
 				return m.t(l.Label())
+			}
+			el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label("Hex map lens "+l.Label()).Tooltip(tip).Style(
+				s.Height(26), s.Padding(0, 10), s.Gap(6), s.Radius(cornerPill),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				s.Background(func() s.Color {
+					if !active() {
+						return s.Transparent
+					}
+					pal := m.pal.Get()
+					if pal.Dark {
+						return pal.Elevated
+					}
+					return pal.Canvas
+				}),
+				jellyButtonMotion(),
+			).OnClick(func() {
+				m.act(func() error { return hexMap.SetLens(l) })
+			})
+			m.hoverFill(el, 13)
+			el.Children(func() {
+				m.iconView(hexLensIcon(l), 16, "textPrimary")
+				if active() {
+					ui.Text(m.t(l.Label())).Style(
+						m.uiText(11, s.FontWeight(s.Semibold), s.SingleLine(true)),
+						s.TextColor(m.tok("textPrimary")),
+					)
+				}
 			})
 		}
 	})

@@ -83,7 +83,7 @@ func (f *hiveFlights) paint(p *ui.Painter, ms int64, radius float32, outbound, i
 	plane.LineTo(point(-.51, 0))
 	plane.LineTo(point(-.9, .72))
 	plane.Close()
-	p.StrokePath(&plane, 3, shadow.Alpha(.85*alpha))
+
 	p.FillPath(&plane, paper.Alpha(alpha))
 	var wing ui.Path
 	wing.MoveTo(point(1, 0))

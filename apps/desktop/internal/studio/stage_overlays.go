@@ -235,8 +235,8 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.MaxHeight(float32(rect.Height)),
 		s.Padding(16), s.Gap(8), s.Radius(cornerPanel), s.Overflow(s.Clip),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
-		m.panelShadow(),
+		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
+		m.panelShadow(), jellyPanelEnter(),
 	).Children(func() {
 		title := card.Title
 		for _, row := range card.Rows {
@@ -247,7 +247,7 @@ func (m *Model) stageCardPopover(controller *stage.Controller) {
 		}
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 			ui.Text(title).Tooltip(title).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			m.textButton(m.t("Close"), never, m.closeHexDetails).Label("Close task details")
+			m.iconButton("close", "Close task details", never, m.closeHexDetails)
 		})
 		ui.ScrollView().Label("Hex card GenUI").Style(s.Width(s.Fill), s.MinHeight(0), s.Shrink(1)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {

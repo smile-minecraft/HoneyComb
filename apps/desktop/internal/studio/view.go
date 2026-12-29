@@ -291,13 +291,13 @@ func iconSVG(key string) *ui.SVG {
 	return svg
 }
 
-// iconView shows a line icon in a palette colour, when the key has an asset.
+// iconView shows a full-colour Jelly vector icon at size when the key has an asset.
 func (m *Model) iconView(key string, size float32, color string) {
 	svg := iconSVG(key)
 	if svg == nil {
 		return
 	}
-	ui.Icon(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(m.tok(color)))
+	ui.Image(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true))
 }
 
 // badgeView draws a cooled tint-and-shade counter badge, or a dot for a badge
@@ -387,30 +387,33 @@ func (m *Model) railBadgeView(label string, dot bool, bg, fg string) ui.Element 
 	})
 }
 
-// iconButton draws a square button with an icon and nothing else. Its label
-// names it in a tooltip and to assistive technology.
+// iconButton draws a circular Jelly disc button with a full-colour icon. Its
+// label names it in a tooltip and to assistive technology.
 func (m *Model) iconButton(icon, label string, active func() bool, onClick func()) ui.Element {
+	discRadius := float32(iconButtonSize) / 2
 	el := asButton(ui.Row()).Label(label).Tooltip(label).Style(
-		s.Width(iconButtonSize), s.Height(iconButtonSize), s.NoShrink(true), s.Radius(cornerControl),
+		s.Width(iconButtonSize), s.Height(iconButtonSize), s.NoShrink(true), s.Radius(discRadius),
 		s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
+			pal := m.pal.Get()
 			if active() {
-				return m.pal.Get().Active
+				return pal.Honey.Alpha(0.22).Over(pal.Elevated)
 			}
-			return s.Transparent
+			return pal.Text.Alpha(0.045)
 		}),
+		jellyDiscMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerControl)
+	m.hoverFill(el, discRadius)
 	el.Children(func() {
 		svg := iconSVG(icon)
 		if svg == nil {
 			return
 		}
-		ui.Icon(svg).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.TextColor(func() s.Color {
+		ui.Image(svg).Style(s.Width(18), s.Height(18), s.NoShrink(true), s.Opacity(func() float32 {
 			if active() {
-				return m.pal.Get().Text
+				return 1
 			}
-			return m.pal.Get().TextSecondary
+			return 0.92
 		}))
 	})
 	return el
@@ -422,11 +425,10 @@ func (m *Model) chipFill(token string) func() s.Color {
 	return func() s.Color { return m.pal.Get().Token(token).Alpha(0.16) }
 }
 
-// segmentTab draws one raised choice inside a segmented control track, clearly
-// distinct from underlined tool tabs.
+// segmentTab draws one raised pill choice inside a segmented control track.
 func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.Element {
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
-		s.Height(22), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(26), s.Padding(0, 11), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip),
 		s.Background(func() s.Color {
 			if !active() {
@@ -438,22 +440,16 @@ func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.
 			}
 			return pal.Canvas
 		}),
-		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
-			if !active() {
-				return s.Transparent
-			}
-			return m.pal.Get().Border
-		}),
+		jellyButtonMotion(),
 	).OnClick(onClick)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
 		if active() {
 			return
 		}
 		if p.Pressed() {
-			p.Fill(r, m.pal.Peek().Active, 4)
+			p.Fill(r, m.pal.Peek().Active, 13)
 		} else if p.Hovered() {
-			p.Fill(r, m.pal.Peek().Hover, 4)
+			p.Fill(r, m.pal.Peek().Hover, 13)
 		}
 	})
 	el.Children(func() {
@@ -461,9 +457,9 @@ func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.
 			m.uiText(11, s.SingleLine(true), s.MinWidth(0), s.Shrink(1)),
 			s.FontWeight(func() s.Weight {
 				if active() {
-					return s.Medium
+					return s.Semibold
 				}
-				return s.Regular
+				return s.Medium
 			}),
 			s.TextColor(func() s.Color {
 				if active() {
@@ -480,15 +476,27 @@ func (m *Model) segmentTab(label string, active func() bool, onClick func()) ui.
 // among them.
 func tabRow() ui.Element { return ui.Row().Role(ui.RoleTabList).FocusGroup(ui.Horizontal) }
 
-// tab draws one choice of a row of choices: plain text, with a line under the
-// one that is open.
+// tab draws one choice of a row of choices as a soft Jelly pill tab.
 func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element {
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(label).Style(
-		s.Height(tabHeight), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(tabHeight), s.Padding(0, 12), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(func() s.Color {
+			if active() {
+				pal := m.pal.Get()
+				return pal.Honey.Alpha(0.16).Over(pal.Surface)
+			}
+			return s.Transparent
+		}),
+		jellyButtonMotion(),
 	).OnClick(onClick)
-	m.tabMark(el, active)
+	m.hoverFill(el, 16)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12, s.SingleLine(true)), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(12, s.SingleLine(true)), s.FontWeight(func() s.Weight {
+			if active() {
+				return s.Semibold
+			}
+			return s.Medium
+		}), s.TextColor(func() s.Color {
 			if active() {
 				return m.pal.Get().Text
 			}
@@ -498,17 +506,18 @@ func (m *Model) tab(label string, active func() bool, onClick func()) ui.Element
 	return el
 }
 
-// tabMark draws the line under an open tab, and a fainter one under the pointer.
+// tabMark draws a soft rounded pill wash behind an open or hovered tab.
 func (m *Model) tabMark(el ui.Element, active func() bool) {
 	insetRing(el)
 	el.Draw(func(p *ui.Painter, r ui.Rect) {
-		line := ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: max(0, r.W-4), H: 2}
-		line.X += 2
+		pill := ui.Rect{X: r.X + 1, Y: r.Y + 5, W: max(0, r.W-2), H: max(0, r.H-10)}
+		radius := pill.H / 2
+		pal := m.pal.Peek()
 		switch {
 		case active():
-			p.Fill(line, m.pal.Peek().Honey, 1)
+			p.Fill(pill, pal.Honey.Alpha(0.16).Over(pal.Surface), radius)
 		case p.Hovered():
-			p.Fill(line, m.pal.Peek().Border, 0)
+			p.Fill(pill, pal.Hover, radius)
 		}
 	})
 }
@@ -523,10 +532,12 @@ func (m *Model) buttonInk(background, foreground string) func() s.Color {
 // primaryButton is the one thing to do in a dialog or on an empty page.
 func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(32), s.Padding(4, 16), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.MinHeight(34), s.Padding(5, 18), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(m.tok("accentHoney")),
+		m.jellyChipShadow(),
+		jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerControl)
+	m.hoverFill(el, 17)
 	el.Children(func() {
 		ui.Text(label).Style(m.uiText(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			return readableOn(m.pal.Get().Honey)
@@ -540,28 +551,27 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 	return m.textButtonDyn(func() string { return label }, active, onClick).Label(label)
 }
 
-// textButtonDyn draws a small button whose label updates reactively (for example
-// when switching interface languages).
+// textButtonDyn draws a soft Jelly pill button whose label updates reactively.
 func (m *Model) textButtonDyn(label func() string, active func() bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label()).Style(
-		s.MinHeight(28), s.Padding(4, 12), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Cursor(s.CursorPointer),
+		s.MinHeight(30), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
+			pal := m.pal.Get()
 			if active() {
-				return m.pal.Get().Active
+				return pal.Honey.Alpha(0.18).Over(pal.Active)
 			}
-			return s.Transparent
+			return pal.Text.Alpha(0.055)
 		}),
-		s.BorderWidth(1),
-		s.BorderColor(func() s.Color {
-			if active() {
-				return m.pal.Get().Border
-			}
-			return m.pal.Get().Hairline
-		}),
+		jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerControl)
+	m.hoverFill(el, 15)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
+			if active() {
+				return s.Semibold
+			}
+			return s.Medium
+		}), s.TextColor(func() s.Color {
 			if active() {
 				return m.pal.Get().Text
 			}

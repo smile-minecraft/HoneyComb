@@ -108,14 +108,17 @@ func (m *Model) typingView() {
 				}
 			})
 			ui.Text(text).Style(m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(token)))).TooltipTruncated()
-			stop := asButton(ui.Row()).Label(m.t("Stop")).Disabled(m.run.locked()).Style(s.Height(24), s.Padding(0, 8), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Gap(5))
+			stop := asButton(ui.Row()).Label(m.t("Stop")).Disabled(m.run.locked()).Style(
+				s.Height(26), s.Padding(0, 10), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Gap(6),
+				s.Background(func() s.Color { return m.tok("signalRed")().Alpha(0.12) }),
+			)
 			if !m.run.locked() {
-				stop.Style(s.Cursor(s.CursorPointer)).OnClick(m.stopSession)
-				m.hoverFill(stop, cornerControl)
+				stop.Style(s.Cursor(s.CursorPointer), jellyButtonMotion()).OnClick(m.stopSession)
+				m.hoverFill(stop, cornerPill)
 			}
 			stop.Children(func() {
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(2), s.Background(m.tok("textSecondary")))
-				ui.Text(m.t("Stop")).Style(m.uiText(11, s.TextColor(m.tok("textSecondary"))))
+				m.iconView("stop", 14, "signalRed")
+				ui.Text(m.t("Stop")).Style(m.uiText(11, s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed"))))
 			})
 		})
 	})
@@ -124,8 +127,9 @@ func (m *Model) typingView() {
 // permissionCard shows one question of the agent with the answers it offers.
 func (m *Model) permissionCard(prompt daemonlink.PermissionPrompt) {
 	ui.Column().Label("Permission "+prompt.ID).Style(
-		s.Width(s.Fill), s.Padding(10), s.Gap(8), s.Radius(cornerControl),
-		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("accentHoney")),
+		s.Width(s.Fill), s.Padding(14), s.Gap(10), s.Radius(cornerCard),
+		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(func() s.Color { return m.pal.Get().Honey.Alpha(0.45) }),
+		m.jellyCardShadow(), jellyPanelEnter(),
 	).Children(func() {
 		ui.Text(prompt.Title).Style(m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary"))))
 		if prompt.Detail != "" {
@@ -155,12 +159,13 @@ func (m *Model) runButton(label, token string, enabled bool, onClick func()) {
 		opacity = 0.45
 	}
 	button := asButton(ui.Row()).Disabled(!enabled).DimDisabled(false).Label(label).Style(
-		s.Height(runPanelButton), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok(token)), s.Opacity(opacity),
+		s.Height(runPanelButton), s.Padding(0, 14), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(func() s.Color { return m.tok(token)().Alpha(0.14) }),
+		s.Opacity(opacity),
 	)
 	if enabled {
-		button.Style(s.Cursor(s.CursorPointer)).OnClick(onClick)
-		m.hoverFill(button, cornerControl)
+		button.Style(s.Cursor(s.CursorPointer), jellyButtonMotion()).OnClick(onClick)
+		m.hoverFill(button, cornerPill)
 	}
 	button.Children(func() {
 		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok(token))))

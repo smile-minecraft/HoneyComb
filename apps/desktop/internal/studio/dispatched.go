@@ -40,12 +40,13 @@ func (r sidebarStop) focused() bool {
 // itself, and beside it the button that folds them.
 func (m *Model) dispatcherRow(row sidebar.Row) {
 	line := ui.Row().Style(
-		s.Width(s.Fill), s.Align(s.Center), s.Padding(0, 10, 0, 0), s.Background(m.rowFill(row)),
+		s.Margin(1, 8), s.Align(s.Center), s.Padding(0, 8, 0, 0), s.Radius(cornerControl),
+		s.Background(m.rowFill(row)), jellyRowMotion(),
 	)
-	m.hoverFill(line, 0)
+	m.hoverFill(line, cornerControl)
 	m.sessionRowMenu(line, row)
 	line.Children(func() {
-		el := m.sidebarRowButton(row).Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 4, 0, sidebarInset))
+		el := m.sidebarRowButton(row).Style(s.Grow(1), s.MinWidth(0), s.Padding(0, 4, 0, 10))
 		insetRing(el)
 		fold := m.foldButton(row)
 		m.sidebarStops = append(m.sidebarStops, sidebarStop{row: row, el: el, fold: &fold})

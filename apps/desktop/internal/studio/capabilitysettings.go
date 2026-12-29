@@ -22,7 +22,7 @@ func (m *Model) settingsCapabilitiesPage() {
 	ui.Text(m.capabilities.notice).Hidden(func() bool { return m.capabilities.notice.Get() == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
 	)
-	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(32), s.Radius(cornerControl))
+	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(cornerControl))
 	m.catalogHeading("MCP servers", "Add MCP server", "Add an MCP server", m.startMCPServerForm)
 	m.settingsCard("MCP servers", func() {
 		ui.Dynamic(func() { m.mcpServersSection() })
@@ -74,7 +74,16 @@ func (m *Model) mcpServersSection() {
 func (m *Model) catalogHeading(title, add, label string, onClick func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 		ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		m.textButtonDyn(m.tDyn(add), never, onClick).Label(label)
+		btn := asButton(ui.Row()).Label(label).Tooltip(m.tDyn(add)).Style(
+			s.MinHeight(30), s.Padding(4, 12), s.Gap(6), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
+			s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.06) }),
+			jellyButtonMotion(),
+		).OnClick(onClick)
+		m.hoverFill(btn, 15)
+		btn.Children(func() {
+			m.iconView("plus", 14, "accentHoney")
+			ui.Text(m.tDyn(add)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+		})
 	})
 }
 
@@ -82,17 +91,17 @@ func (m *Model) catalogHeading(title, add, label string, onClick func()) {
 func (m *Model) catalogList(build func(string) int) {
 	ui.Dynamic(func() {
 		query := strings.ToLower(strings.TrimSpace(m.capabilities.filter.Get()))
-		ui.Column().Style(s.Width(s.Fill), s.Radius(cornerPanel), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Radius(cornerCard), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")), m.jellyCardShadow()).Children(func() {
 			if build(query) == 0 {
-				ui.Text(m.t("No matches")).Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.t("No matches")).Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})
 }
 
 func (m *Model) catalogIcon(icon string) {
-	ui.Box().Style(s.Width(32), s.Height(32), s.Radius(9), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok("bgElevated"))).Children(func() {
-		m.iconView(icon, 17, "textSecondary")
+	ui.Box().Style(s.Width(36), s.Height(36), s.Radius(12), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok("bgElevated"))).Children(func() {
+		m.iconView(icon, 20, "textSecondary")
 	})
 }
 
@@ -105,15 +114,17 @@ func (m *Model) catalogSwitch(label string, on bool, action func()) {
 	if on {
 		side, fill, ink = s.End, "accentHoney", "bgCanvas"
 	}
-	asSwitch(asButton(ui.Row()), func() bool { return on }).Label(label).Style(s.Width(36), s.Height(28), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).OnClick(action).Children(func() {
-		ui.Row().Style(s.Width(36), s.Height(20), s.Radius(10), s.Background(m.tok(fill)), s.Padding(3), s.Justify(side)).Children(func() {
-			ui.Box().Style(s.Width(14), s.Height(14), s.Radius(7), s.Background(m.tok(ink)))
+	asSwitch(asButton(ui.Row()), func() bool { return on }).Label(label).Style(
+		s.Width(42), s.Height(28), s.Align(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer), jellyButtonMotion(),
+	).OnClick(action).Children(func() {
+		ui.Row().Style(s.Width(42), s.Height(24), s.Radius(12), s.Background(m.tok(fill)), s.Padding(3), s.Justify(side), ui.Animate(jellySpring)).Children(func() {
+			ui.Box().Style(s.Width(18), s.Height(18), s.Radius(9), s.Background(m.tok(ink)))
 		})
 	})
 }
 
 func (m *Model) catalogRow(label string, content func()) {
-	ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(10, 12), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(content)
+	ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(12, 14), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline"))).Children(content)
 }
 
 func (m *Model) catalogMeta(text string) {
@@ -152,26 +163,26 @@ func (m *Model) mcpServerRow(server daemonlink.ManagedMCPServerView) {
 				ui.Text(server.Error).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 			}
 		})
-		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Tool exposure of "+id).Style(s.Align(s.Center), s.Padding(2), s.Radius(cornerControl), s.Background(m.tok("bgCanvas"))).Children(func() {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Tool exposure of "+id).Style(s.Align(s.Center), s.Padding(3), s.Gap(2), s.Radius(cornerPill), m.jellyPillTrack()).Children(func() {
 			for _, mode := range daemonlink.MCPExposureValues() {
 				active := capabilityExposure(server.Exposure) == mode
-				btn := asChoice(ui.Row(), active).Label("Expose the "+id+" tools as "+exposureLabel(mode)).Style(s.Height(24), s.Padding(0, 6), s.Align(s.Center), s.Radius(5), s.Cursor(s.CursorPointer)).OnClick(func() { m.setMCPExposure(server, mode) })
+				btn := asChoice(ui.Row(), active).Label("Expose the "+id+" tools as "+exposureLabel(mode)).Style(s.Height(24), s.Padding(0, 9), s.Align(s.Center), s.Radius(cornerPill), s.Cursor(s.CursorPointer), jellyButtonMotion()).OnClick(func() { m.setMCPExposure(server, mode) })
 				ink := "textMuted"
 				if active {
-					btn.Style(s.Background(m.tok("bgElevated")))
+					btn.Style(s.Background(m.tok("bgElevated")), m.jellyChipShadow())
 					ink = "textPrimary"
 				} else {
-					m.hoverFill(btn, 5)
+					m.hoverFill(btn, 12)
 				}
 				btn.Children(func() {
-					ui.Text(m.t(exposureLabel(mode))).Style(m.uiText(11, s.SingleLine(true)), s.TextColor(m.tok(ink)))
+					ui.Text(m.t(exposureLabel(mode))).Style(m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok(ink)))
 				})
 			}
 		})
-		ui.Row().Style(s.Align(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
 			m.catalogAction("reload", "Test the "+id+" MCP server", "Test", func() { m.testMCPServer(id) })
 			m.catalogAction("editor", "Edit the "+id+" MCP server", "Edit", func() { m.editMCPServer(server) })
-			m.catalogAction("close", "Remove the "+id+" MCP server", "Remove", func() { m.removeMCPServer(id) })
+			m.catalogAction("trash", "Remove the "+id+" MCP server", "Remove", func() { m.removeMCPServer(id) })
 		})
 		m.catalogSwitch("Turn the "+id+" MCP server on or off", server.Enabled, func() { m.setMCPServerEnabled(server, !server.Enabled) })
 	})
