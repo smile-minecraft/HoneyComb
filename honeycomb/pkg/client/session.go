@@ -7,6 +7,16 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
+// Session kinds of Session.Kind. A session of a project is what the sidebar
+// has always listed; a bot session is the one a native bot runs, and it is
+// listed only when a caller asks for it.
+const (
+	// SessionKindProject is a conversation of a project.
+	SessionKindProject = "project"
+	// SessionKindBot is the session a native bot runs.
+	SessionKindBot = "bot"
+)
+
 // Session statuses of SessionState.Status, as honeycombd reports them.
 const (
 	// SessionStatusIdle is a session with nothing running.
@@ -27,6 +37,32 @@ const (
 // an agent that is not running.
 func (s SessionState) Busy() bool {
 	return s.Status == SessionStatusStarting || s.Status == SessionStatusRunning || s.Status == SessionStatusAwaitingPermission
+}
+
+// EffectiveKind is the kind of the session with the empty kind of an earlier
+// daemon resolved to a session of a project.
+func (s Session) EffectiveKind() string {
+	if s.Kind == "" {
+		return SessionKindProject
+	}
+	return s.Kind
+}
+
+// IsBot reports whether the session is one a native bot runs.
+func (s Session) IsBot() bool {
+	return s.EffectiveKind() == SessionKindBot
+}
+
+// SessionListParams narrows session.list. Every field is optional: a zero
+// params lists every session of every project, as session.list always did.
+type SessionListParams struct {
+	// ProjectID keeps the sessions of one project alone. Empty lists the
+	// sessions of every project.
+	ProjectID string `json:"projectId,omitempty"`
+	// IncludeBots lists the sessions native bots run as well. It is false by
+	// default, so a caller written before bots existed reads the sessions of
+	// projects alone and never a bot session it cannot open.
+	IncludeBots bool `json:"includeBots,omitempty"`
 }
 
 // SessionPermissionChoice is one answer an agent offers for a question. ID and
@@ -102,14 +138,16 @@ type PairingResult struct {
 // of a project registered on this computer, opens a terminal of such a project
 // and drives it, opens a session of a project registered on this computer,
 // posts a plain text message of its own user, answers a question the agent
-// asked and stops the turn it runs.
+// asked and stops the turn it runs. It reads the bots of this computer and
+// answers the escalation one of them raised, which is the only say it has over
+// them.
 //
 // Everything else - renaming or deleting a session, picking the options of an
 // agent, asking for a working copy of a project, writing or deleting a file,
-// running a command, plugins, subscriptions, pairings, the theme, the
-// notifications, the accounts, the GenUI actions and the remote listener
-// switch - stays on the trusted local transport, where the person at this
-// computer is.
+// running a command, creating, changing, deleting, resetting or escalating a
+// bot, plugins, subscriptions, pairings, the theme, the notifications, the
+// accounts, the GenUI actions and the remote listener switch - stays on the
+// trusted local transport, where the person at this computer is.
 //
 // The list is deliberately closed: a method added to the daemon is refused to
 // a paired device until it is named here.
@@ -137,7 +175,14 @@ func PairedDeviceMethods() []string {
 		MethodNotificationsList,
 		MethodNotificationBadgeState,
 		MethodUsageGet,
+		// Bots are a read model of this computer, and an escalation is the one
+		// write a paired device has over them: a phone reads the bots, reads
+		// the escalations they raised and answers one. Creating, changing,
+		// deleting, resetting and escalating a bot stay local.
 		MethodBotList,
+		MethodBotGet,
+		MethodBotEscalationList,
+		MethodBotEscalationDecide,
 		// The hex map of a project is a picture of its tasks and of who works
 		// on them: a paired device reads it and never changes it.
 		MethodActivePlanHexMap,
@@ -297,7 +342,17 @@ func (b *rpcBase) PairingExchange(ctx context.Context, code, deviceName string) 
 	}, &out)
 }
 
-// SessionList returns every agent session.
+// SessionList returns every agent session of every project. It lists the
+// sessions of projects alone: SessionListWith lists the sessions a native bot
+// runs as well.
 func (b *rpcBase) SessionList(ctx context.Context) ([]Session, error) {
-	return b.Sessions(ctx, "")
+	return b.SessionListWith(ctx, SessionListParams{})
+}
+
+// SessionListWith returns the agent sessions matching params. A zero params
+// answers what SessionList answers; IncludeBots adds the sessions native bots
+// run.
+func (b *rpcBase) SessionListWith(ctx context.Context, params SessionListParams) ([]Session, error) {
+	var out []Session
+	return out, b.callInto(ctx, MethodSessionList, params, &out)
 }
