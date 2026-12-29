@@ -7,6 +7,7 @@
 #   race         go test -race across all six modules
 #   isolation    pkg/protocol, hivework and workbee build and test with GOWORK=off
 #   cross-build  CGO_ENABLED=0 builds for darwin/arm64, linux/amd64, windows/amd64
+#   wasm         GOOS=js GOARCH=wasm build of the companion and the client SDK
 #
 # With no stage arguments every stage runs in order.
 #
@@ -45,7 +46,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-  printf 'usage: scripts/verify.sh [check|race|isolation|cross-build ...]\n'
+  printf 'usage: scripts/verify.sh [check|race|isolation|cross-build|wasm ...]\n'
 }
 
 run_check() {
@@ -108,9 +109,21 @@ run_cross_build() {
   printf '  cross-build verified\n'
 }
 
+run_wasm() {
+  printf '\n=== wasm: GOOS=js GOARCH=wasm CGO_ENABLED=0 build ===\n'
+
+  # The companion is served to a phone as a web bundle, so its browser build
+  # has to keep compiling: the app entry point and the client SDK under it.
+  GOOS=js GOARCH=wasm CGO_ENABLED=0 go build \
+    ./apps/mobile/cmd/honeycomb-companion \
+    ./honeycomb/pkg/client
+
+  printf '  wasm build verified\n'
+}
+
 stages=("$@")
 if [ "${#stages[@]}" -eq 0 ]; then
-  stages=(check race isolation cross-build)
+  stages=(check race isolation cross-build wasm)
 fi
 
 for stage in "${stages[@]}"; do
@@ -119,6 +132,7 @@ for stage in "${stages[@]}"; do
     race) run_race ;;
     isolation) run_isolation ;;
     cross-build) run_cross_build ;;
+    wasm) run_wasm ;;
     -h|--help|help) usage; exit 0 ;;
     *) printf 'scripts/verify.sh: unknown stage %s\n' "$stage" >&2; usage >&2; exit 2 ;;
   esac
