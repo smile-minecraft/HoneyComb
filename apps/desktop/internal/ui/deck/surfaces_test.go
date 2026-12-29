@@ -770,46 +770,16 @@ func TestDeviceState(t *testing.T) {
 		if !DevicePlatformAndroid.IsValid() || DevicePlatform("web").IsValid() {
 			t.Fatal("device platform validation is wrong")
 		}
-	})
-
-	t.Run("lifecycle", func(t *testing.T) {
-		state := NewDeviceState(DevicePlatformAndroid, "Pixel 9")
-		if err := state.Launch("com.example.app"); !errors.Is(err, ErrDeviceNotBooted) {
-			t.Fatalf("Launch before boot error = %v, want %v", err, ErrDeviceNotBooted)
+		if state.Connected() {
+			t.Fatal("a device surface without a host reported itself connected")
 		}
-		if state.Phase() != DevicePhaseOffline {
-			t.Fatalf("phase = %q, want %q", state.Phase(), DevicePhaseOffline)
+		if state.Reason() != DeviceReasonNoHost {
+			t.Fatalf("reason = %q, want %q", state.Reason(), DeviceReasonNoHost)
 		}
-
-		state.Boot()
-		if state.Phase() != DevicePhaseBooted {
-			t.Fatalf("phase after Boot = %q, want %q", state.Phase(), DevicePhaseBooted)
-		}
-		state.Boot()
-		if state.Phase() != DevicePhaseBooted {
-			t.Fatalf("phase after a second Boot = %q, want %q", state.Phase(), DevicePhaseBooted)
-		}
-
-		if err := state.Launch("   "); !errors.Is(err, ErrInvalidDeviceApp) {
-			t.Fatalf("Launch with blank app error = %v, want %v", err, ErrInvalidDeviceApp)
-		}
-		if state.Phase() != DevicePhaseBooted || state.AppID() != "" {
-			t.Fatalf("state after rejected launch = (%q, %q)", state.Phase(), state.AppID())
-		}
-
-		if err := state.Launch("com.example.app"); err != nil {
-			t.Fatalf("Launch error = %v", err)
-		}
-		if state.Phase() != DevicePhaseRunning || state.AppID() != "com.example.app" {
-			t.Fatalf("state after launch = (%q, %q)", state.Phase(), state.AppID())
-		}
-
-		state.Shutdown()
-		if state.Phase() != DevicePhaseOffline || state.AppID() != "" {
-			t.Fatalf("state after shutdown = (%q, %q)", state.Phase(), state.AppID())
-		}
-		if err := state.Launch("com.example.app"); !errors.Is(err, ErrDeviceNotBooted) {
-			t.Fatalf("Launch after shutdown error = %v, want %v", err, ErrDeviceNotBooted)
+		if state.CanBoot() || state.CanShutdown() || state.CanLaunch() {
+			t.Fatal("a control of a surface without a host is enabled")
 		}
 	})
+
+	// The lifecycle of the surface runs through its host: see device_test.go.
 }

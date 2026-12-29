@@ -2,6 +2,7 @@ package studio
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,80 @@ func openSpotPalette(t *testing.T, model *Model, tt *ui.Tester, query string) {
 	}
 	tt.Type(query)
 	tt.Frame()
+}
+
+// TestSpotWidgetQueryFoldsCaseAndMatchesTitleOrID covers the rule the palette
+// filters spot widgets by: a case folded substring of the title or the id, and
+// every spot widget for an empty query.
+func TestSpotWidgetQueryFoldsCaseAndMatchesTitleOrID(t *testing.T) {
+	artifact := spotWidgetArtifact(t)
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{
+		{"", true},
+		{"depth", true},
+		{"queue depth", true},
+		{"queue", true},
+		{"genui-spot", true},
+		{"spot-queue", true},
+		{"scorecard", false},
+		{"capacity", false},
+	} {
+		query := strings.ToLower(strings.TrimSpace(tc.query))
+		if got := spotWidgetQuery(artifact, query); got != tc.want {
+			t.Errorf("spotWidgetQuery(%q) = %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}
+
+// TestSpotWidgetMatchesListsOnlySpotWidgetsInOrder checks the palette reads the
+// spot widgets out of the GenUI feed: an empty query lists them all, a query
+// narrows them by title or id regardless of case, and the inline cards of the
+// same feed are never offered as spot widgets.
+func TestSpotWidgetMatchesListsOnlySpotWidgetsInOrder(t *testing.T) {
+	model, _ := newTestWindow(t)
+	first := spotWidgetArtifact(t)
+	second := spotWidgetArtifact(t)
+	second.ID = "genui-spot-queue-capacity"
+	second.Title = "Queue capacity"
+	for _, artifact := range []protocol.UIArtifact{first, second} {
+		if !model.genui.Upsert("", artifact) {
+			t.Fatalf("the spot widget %q was refused by the feed", artifact.ID)
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, artifact := range model.spotWidgetMatches("") {
+		if artifact.SurfaceKind != protocol.UISurfaceSpotWidget {
+			t.Errorf("the palette offered %q of kind %q, want only spot widgets", artifact.ID, artifact.SurfaceKind)
+		}
+		seen[artifact.ID] = true
+	}
+	if !seen[first.ID] || !seen[second.ID] {
+		t.Fatalf("an empty query listed %v, want both spot widgets", seen)
+	}
+
+	queue := model.spotWidgetMatches("QUEUE")
+	if len(queue) != 2 || queue[0].ID != first.ID || queue[1].ID != second.ID {
+		t.Errorf("matches for QUEUE = %v, want both spot widgets in publication order", spotWidgetIDs(queue))
+	}
+	capacity := model.spotWidgetMatches("capacity")
+	if len(capacity) != 1 || capacity[0].ID != second.ID {
+		t.Errorf("matches for capacity = %v, want only the capacity widget", spotWidgetIDs(capacity))
+	}
+	if got := model.spotWidgetMatches("scorecard"); len(got) != 0 {
+		t.Errorf("matches for a query no spot widget answers = %v, want none", spotWidgetIDs(got))
+	}
+}
+
+// spotWidgetIDs names the artifacts a match holds, for failure messages.
+func spotWidgetIDs(artifacts []protocol.UIArtifact) []string {
+	out := make([]string, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		out = append(out, artifact.ID)
+	}
+	return out
 }
 
 // TestCommandPaletteOpensASpotWidgetParamCard proves the command palette offers

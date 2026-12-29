@@ -414,3 +414,30 @@ func TestOpenCodeGoIsSavedAsASubscriptionPlan(t *testing.T) {
 		t.Errorf("model row label = %q, want %q for a scheme subscription model", got, "Subscription")
 	}
 }
+
+// TestSettingsAgentsPageShowsPromptSettingsAndSwarmQuota checks the Agents page
+// carries the Agent instructions and the Swarm concurrency sections, and that
+// each says why a window without a background service cannot show a setting.
+func TestSettingsAgentsPageShowsPromptSettingsAndSwarmQuota(t *testing.T) {
+	_, tt := newTestWindow(t)
+	click(t, tt, "Settings")
+	press(t, tt, "Open the "+settingsPageLabel(t, settingsTabAgents)+" settings page")
+
+	for _, section := range []string{"Agent instructions", "Swarm concurrency"} {
+		reveal(t, tt, "Settings body", section)
+		if !tt.HasText(section) {
+			t.Errorf("the Agents page is missing the %q section: %q", section, tt.Texts())
+		}
+	}
+	reveal(t, tt, "Settings body", "Swarm concurrency")
+	texts := strings.Join(tt.Texts(), " ")
+	if got := strings.Count(texts, "This setting shows here once the background service runs."); got < 3 {
+		t.Errorf("the sections without a daemon say so %d times, want one for the handoff setting, the agent instructions and the swarm limits: %q", got, texts)
+	}
+	if strings.Contains(texts, "Inject agent instructions") {
+		t.Error("the agent instructions show without a background service to store them")
+	}
+	if strings.Contains(texts, "Save the swarm limits") {
+		t.Error("the swarm limits show without a background service to store them")
+	}
+}
