@@ -58,8 +58,6 @@ const (
 	MethodAgentDispatchSet = "agent.dispatch.set"
 	// MethodSessionPermissionRespond answers a question of the agent.
 	MethodSessionPermissionRespond = "session.permission.respond"
-	// MethodBotList returns the domain bots and whether an adapter serves them.
-	MethodBotList = "bot.list"
 	// MethodNotificationsList returns the notification feed, newest first.
 	MethodNotificationsList = "notifications.list"
 	// MethodNotificationsPush adds a notification to the feed.
@@ -147,6 +145,14 @@ type Session struct {
 	Title     string `json:"title"`
 	Tier      string `json:"tier"`
 	Running   bool   `json:"running"`
+	// Kind is one of the SessionKind values: "project" for a conversation of a
+	// project and "bot" for the session a native bot runs. An empty kind is
+	// read by EffectiveKind as a project session, so a daemon that predates
+	// bots answers what it always did.
+	Kind string `json:"kind,omitempty"`
+	// BotID names the native bot the session belongs to. It is empty for a
+	// session of a project.
+	BotID string `json:"botId,omitempty"`
 	// Agent is the coding agent of the session, empty until its first turn.
 	Agent string `json:"agent,omitempty"`
 	// Account is the added account the session runs in. Empty is the default
@@ -474,15 +480,6 @@ type SessionWorktreeCheckSession struct {
 	NeedsConfirmation bool `json:"needsConfirmation"`
 	// Reason is one sentence about the copy, for the user.
 	Reason string `json:"reason,omitempty"`
-}
-
-// BotInfo is one domain bot of bot.list.
-type BotInfo struct {
-	ID       string   `json:"id"`
-	Domain   string   `json:"domain"`
-	Title    string   `json:"title"`
-	Adapters []string `json:"adapters"`
-	Online   bool     `json:"online"`
 }
 
 // Notification levels of a NotificationItem.
@@ -1112,10 +1109,10 @@ func (b *rpcBase) Projects(ctx context.Context) ([]Project, error) {
 }
 
 // Sessions returns the agent sessions of a project, or of every project when
-// projectID is empty.
+// projectID is empty. It lists the sessions of projects alone, as it always
+// did: SessionListWith lists the sessions a native bot runs as well.
 func (b *rpcBase) Sessions(ctx context.Context, projectID string) ([]Session, error) {
-	var out []Session
-	return out, b.callInto(ctx, MethodSessionList, map[string]string{"projectId": projectID}, &out)
+	return b.SessionListWith(ctx, SessionListParams{ProjectID: projectID})
 }
 
 // SessionMessages returns the transcript of one session.
@@ -1215,10 +1212,10 @@ func (b *rpcBase) SetAgentDispatch(ctx context.Context, enabled bool) (AgentDisp
 	return out, b.callInto(ctx, MethodAgentDispatchSet, AgentDispatch{Enabled: enabled}, &out)
 }
 
-// Bots returns the domain bots.
+// Bots returns every bot this computer knows. It is the unfiltered form of
+// BotList, kept for the callers that predate the native bots.
 func (b *rpcBase) Bots(ctx context.Context) ([]BotInfo, error) {
-	var out []BotInfo
-	return out, b.callInto(ctx, MethodBotList, nil, &out)
+	return b.BotList(ctx, BotListParams{})
 }
 
 // Notifications returns the notification feed, newest first.
