@@ -122,6 +122,15 @@ type Launch struct {
 	MCPServers []protocol.MCPServerSpec
 	// Secrets are values in this launch the agent must not be heard repeating.
 	Secrets []string
+	// Prelude is said to the agent before the first message of a conversation
+	// this launch opens, and by no message after it: how it is meant to work,
+	// in which language it answers. It reaches the agent alone, never the
+	// transcript. Empty says nothing.
+	Prelude string
+	// SystemPrompt is what this one session is told about itself before the
+	// first message, after the prelude. It reaches the agent alone, never the
+	// transcript. Empty says nothing.
+	SystemPrompt string
 	// Ended is called once when the process of this launch is gone, or never
 	// came up. Nil is allowed.
 	Ended func()
