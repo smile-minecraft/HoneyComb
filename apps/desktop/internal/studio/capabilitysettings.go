@@ -674,7 +674,7 @@ func (m *Model) capabilityImportControls(state *capabilityImportState) {
 		return
 	}
 	preview := state.preview.Get()
-	m.settingsHint(capabilityPreviewSummary(m, state.kind, preview))
+	m.settingsHint(importPreviewSummaryForKind(m, preview, state.kind))
 	if state.kind == daemonlink.CapabilityImportKindSkill {
 		for _, candidate := range preview.Skills.Skills {
 			m.importSkillCandidateRow(state, candidate)

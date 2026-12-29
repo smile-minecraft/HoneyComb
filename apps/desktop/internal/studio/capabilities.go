@@ -1052,32 +1052,16 @@ func (m *Model) previewCapabilityImport(state *capabilityImportState) {
 	state.applied = false
 	state.problem = ""
 	state.selections = map[string]bool{}
-	for _, key := range capabilityImportReadyKeys(state.kind, preview) {
+	for _, key := range readyImportKeysForKind(preview, state.kind) {
 		state.selections[key] = true
 	}
 	m.bumpCapabilities()
 }
 
-// capabilityImportReadyKeys lists the candidates of one kind an apply may store
-// without a person ticking anything: every ready candidate of the preview.
-func capabilityImportReadyKeys(kind string, preview daemonlink.CapabilityImportPreviewResult) []string {
-	var keys []string
-	if kind == daemonlink.CapabilityImportKindSkill {
-		for _, candidate := range preview.Skills.Skills {
-			if candidate.Status != daemonlink.CapabilityImportStatusReady {
-				continue
-			}
-			keys = append(keys, capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path))
-		}
-		return keys
-	}
-	for _, candidate := range preview.MCP.Servers {
-		if candidate.Preview.Status != daemonlink.CapabilityImportStatusReady {
-			continue
-		}
-		keys = append(keys, capabilityImportKey(daemonlink.CapabilityImportKindMCP, candidate.Preview.Name, candidate.Preview.Source.Path))
-	}
-	return keys
+// capabilityImportReadyKeys lists every ready candidate of the preview across
+// all kinds.
+func capabilityImportReadyKeys(preview daemonlink.CapabilityImportPreviewResult) []string {
+	return readyImportKeysForKind(preview, "")
 }
 
 // capabilityImportKey names one candidate in the ticked set, so two candidates
@@ -1386,11 +1370,9 @@ func formatHeaderLines(values map[string]string) string {
 	return strings.Join(lines, "\n")
 }
 
-// capabilityPreviewSummary counts the candidates and the conflicts one wizard
-// found in one sentence, so the panel says what an apply would do.
-func capabilityPreviewSummary(m *Model, kind string, preview daemonlink.CapabilityImportPreviewResult) string {
-	if kind == daemonlink.CapabilityImportKindSkill {
-		return m.tf("Found %d skill(s), with %d conflict(s).", len(preview.Skills.Skills), len(preview.Skills.Conflicts))
-	}
-	return m.tf("Found %d MCP server(s), with %d conflict(s).", len(preview.MCP.Servers), len(preview.MCP.Conflicts))
+// capabilityPreviewSummary counts every candidate and conflict across both
+// sections in one sentence.
+func capabilityPreviewSummary(m *Model, preview daemonlink.CapabilityImportPreviewResult) string {
+	conflicts := len(preview.MCP.Conflicts) + len(preview.Skills.Conflicts)
+	return m.tf("Found %d MCP server(s) and %d skill(s), with %d conflict(s).", len(preview.MCP.Servers), len(preview.Skills.Skills), conflicts)
 }
