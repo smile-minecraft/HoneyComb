@@ -14,7 +14,7 @@
 #      `goreleaser check`, build a snapshot into a temporary dist directory, and
 #      verify every binary, archive, and SHA-256 checksum without tagging or publishing.
 #   2. Release trigger: create and push an annotated tag only after explicit release
-#      approval; CI/GoReleaser drafts the GitHub Release with all 7 archives sets.
+#      approval; CI/GoReleaser drafts the GitHub Release with all 8 archive sets.
 #
 # Releases resolve the local pkg/protocol module through the workspace go.work
 # file at the repository root, which the go command discovers from each module dir.
@@ -208,6 +208,35 @@ builds:
       - goos: windows
         goarch: arm64
 
+  # The companion reports the version of its own source, which is a constant
+  # rather than a variable, so there is no -X version to inject here. It is
+  # built and archived like every other binary, and the release notes say so.
+  - id: honeycomb-companion
+    dir: apps/mobile
+    main: ./cmd/honeycomb-companion
+    binary: honeycomb-companion
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+      - -buildvcs=false
+    ldflags:
+      - -s -w
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: darwin
+        goarch: amd64
+      - goos: linux
+        goarch: arm64
+      - goos: windows
+        goarch: arm64
+
 archives:
   - id: hivework
     ids:
@@ -251,6 +280,12 @@ archives:
     name_template: "honeycomb-mobile_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     wrap_in_directory: true
 
+  - id: honeycomb-companion
+    ids:
+      - honeycomb-companion
+    name_template: "honeycomb-companion_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    wrap_in_directory: true
+
 checksum:
   name_template: "honeycomb_{{ .Version }}_checksums.txt"
   algorithm: sha256
@@ -292,12 +327,13 @@ release:
       release signing and notarization secrets are configured, the workflow also
       attaches `HoneyComb_Studio_<version>_darwin_arm64.dmg` to this draft, with
       the helpers bundled inside the app.
-    - HoneyComb Companion: the mobile companion client for the same daemon.
+    - HoneyComb Companion: the mobile companion client for the same daemon,
+      shipped as the static `honeycomb-companion` binary.
   footer: |
     ### Installation
 
     Download the archives for your platform from this release page and unpack
-    them. Each of the seven binaries ships in its own archive named
+    them. Each of the eight binaries ships in its own archive named
     `<binary>_<version>_<os>_<arch>.tar.gz`, wrapping a single static binary:
 
     - macOS (Apple silicon): `*_darwin_arm64.tar.gz`
@@ -320,9 +356,6 @@ release:
       smoke test in CI; their graphical shells have not been run on real hardware
       yet. The release workflow publishes the Studio app as a macOS arm64 DMG;
       Linux and Windows Studio installers are not attached.
-    - The raw `honeycomb-studio` archive binary still reports its source-defined
-      version string; the packaged macOS Studio app gets the release version
-      from its packaging metadata and so do its bundled helpers.
     - Mobile app packaging for iOS and Android is out of scope for this release;
       HoneyComb Companion ships here as a headless Go binary.
     - The Discord and Telegram connectors run against local protocol stand-ins
