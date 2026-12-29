@@ -359,6 +359,21 @@ func (c *cli) cmdTheme(args []string) int {
 	return exitOK
 }
 
+// cmdDispatch implements the hc dispatch command group. The group serves the
+// quota subcommand, which reports and merges the two-pool swarm concurrency
+// quota; a command line that opens with a flag names no subcommand.
+func (c *cli) cmdDispatch(args []string) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return c.usagef("dispatch needs a subcommand: quota")
+	}
+	switch args[0] {
+	case "quota":
+		return c.runDispatchQuotaCommand(args[1:])
+	default:
+		return c.usagef("unknown dispatch subcommand %q", args[0])
+	}
+}
+
 // stringListFlag collects a repeatable flag whose values may also be comma
 // separated.
 type stringListFlag []string

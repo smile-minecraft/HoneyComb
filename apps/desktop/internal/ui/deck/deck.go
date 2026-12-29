@@ -338,6 +338,11 @@ func (d *Deck) PullRequests() *PullRequestState { return d.pullRequest }
 // Device returns the device surface state.
 func (d *Deck) Device() *DeviceState { return d.device }
 
+// SetDeviceHost connects the simulator host the device surface drives and
+// reads the devices it can see. A nil host leaves the surface offline with the
+// reason it reports.
+func (d *Deck) SetDeviceHost(host DeviceHost) error { return d.device.SetHost(host) }
+
 // SetFileContent supplies the text the deck renders for a workspace path, used
 // by both the inline preview and the editor tab.
 func (d *Deck) SetFileContent(path, content string) {

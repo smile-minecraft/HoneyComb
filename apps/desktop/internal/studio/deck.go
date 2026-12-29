@@ -447,6 +447,12 @@ func (m *Model) filesPane() {
 				selected := shell.Deck().Files().Selected()
 				rows := shell.Deck().Files().Rows()
 				if len(rows) == 0 && m.ws.treeErr == "" {
+					// A scan that has not landed yet is not an empty
+					// workspace: say it is reading the folder instead.
+					if m.ws.scanning && !m.ws.treeLoaded {
+						ui.Text("Scanning project files...").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
+						return
+					}
 					ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
 					return
 				}
@@ -864,13 +870,16 @@ func (m *Model) editorPane(key deckKey) {
 			m.act(func() error { return m.shell.Deck().Editor().SetMode(deck.EditorModeDiff) })
 		})
 		if key.mode == deck.EditorModeDiff {
+			// The pill names the layout on screen and switches to the other
+			// one. It is an action, not a state of its own, so it never shows
+			// as the active pill: the diff below says which layout is on.
 			next := deck.DiffLayoutUnified
 			label := "Split"
 			if key.layout == deck.DiffLayoutUnified {
 				next = deck.DiffLayoutSplit
 				label = "Unified"
 			}
-			m.textButton(label, func() bool { return true }, func() {
+			m.textButton(label, never, func() {
 				m.act(func() error { return m.shell.Deck().Editor().SetDiffLayout(next) })
 			}).Label("Toggle diff layout")
 		}
@@ -1069,7 +1078,9 @@ func devicePlatformLabel(platform deck.DevicePlatform) string {
 	}
 }
 
-// devicePane draws the local simulator/emulator mirror controls.
+// devicePane draws the local simulator/emulator mirror controls. A surface
+// with no host behind it says why and keeps its controls disabled, so a click
+// never claims a boot or a launch that no device took.
 func (m *Model) devicePane() {
 	appDraft := ui.NewSignal("com.example.honeycomb")
 	ui.Column().Style(s.Grow(1), s.Padding(14), s.Gap(10)).Children(func() {
@@ -1082,30 +1093,28 @@ func (m *Model) devicePane() {
 				if dev.AppID() != "" {
 					ui.Text("Running app: "+dev.AppID()).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 				}
+				// Without a host behind the surface there is nothing to boot,
+				// so the panel says why instead of offering controls that
+				// would report a boot no device took.
+				if reason := dev.Reason(); reason != "" {
+					ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+				}
 			})
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.textButton("Boot", func() bool { return m.read().Deck().Device().Phase() != deck.DevicePhaseOffline }, func() {
-				m.act(func() error {
-					m.shell.Deck().Device().Boot()
-					return nil
-				})
-			})
-			m.textButton("Shutdown", func() bool { return m.read().Deck().Device().Phase() == deck.DevicePhaseOffline }, func() {
-				m.act(func() error {
-					m.shell.Deck().Device().Shutdown()
-					return nil
-				})
-			})
+			m.textButton("Boot", never, func() {
+				m.act(func() error { return m.shell.Deck().Device().Boot() })
+			}).Disabled(func() bool { return !m.read().Deck().Device().CanBoot() })
+			m.textButton("Shutdown", never, func() {
+				m.act(func() error { return m.shell.Deck().Device().Shutdown() })
+			}).Disabled(func() bool { return !m.read().Deck().Device().CanShutdown() })
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			m.watchIntellectTextInput(appDraft)
 			ui.TextInput(appDraft).Placeholder("Bundle or package ID").Label("App ID").Style(s.Grow(1))
-			m.textButton("Launch", func() bool { return false }, func() {
-				m.act(func() error {
-					return m.shell.Deck().Device().Launch(appDraft.Peek())
-				})
-			})
+			m.textButton("Launch", never, func() {
+				m.act(func() error { return m.shell.Deck().Device().Launch(appDraft.Peek()) })
+			}).Disabled(func() bool { return !m.read().Deck().Device().CanLaunch() })
 		})
 	})
 }
