@@ -283,21 +283,21 @@ func (m *Model) workspaceFileViewer(files func() app.WorkspaceFiles) {
 			case view.content.Binary:
 				m.emptyJellyState("files", "Binary file", "A text preview is unavailable.", "", nil)
 			default:
-				m.workspaceCode(view.content.Content)
+				m.workspaceCode(view.path, view.content.Content)
 			}
 		})
 	})
 }
 
-func (m *Model) workspaceCode(content string) {
+func (m *Model) workspaceCode(filePath, content string) {
 	// Feed the virtual list fixed-height lines so a large preview stays
 	// scrollable. Wide source lines can scroll sideways without wrapping.
 	type codeLine struct {
 		number int
-		text   string
+		spans  []codeSpan
 	}
 	content = strings.TrimSuffix(content, "\n")
-	var lines []codeLine
+	var rawLines []string
 	var widest int
 	for text := range strings.SplitSeq(content, "\n") {
 		text = strings.ReplaceAll(strings.TrimSuffix(text, "\r"), "\t", "    ")
@@ -309,7 +309,12 @@ func (m *Model) workspaceCode(content string) {
 			}
 		}
 		widest = max(widest, cols)
-		lines = append(lines, codeLine{len(lines) + 1, text})
+		rawLines = append(rawLines, text)
+	}
+	highlighted := highlightCodeLines(filePath, rawLines)
+	lines := make([]codeLine, len(rawLines))
+	for i := range rawLines {
+		lines[i] = codeLine{number: i + 1, spans: highlighted[i]}
 	}
 	ui.List(lines, func(line codeLine) int { return line.number }, func(line codeLine, _ ui.ListRow) {
 		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Font(workspaceMonoFont), s.FontSize(13)).Children(func() {
@@ -317,7 +322,9 @@ func (m *Model) workspaceCode(content string) {
 				s.Width(50), s.Height(s.Fill), s.Padding(0, 10), s.NoShrink(true), s.TextAlign(s.End),
 				s.TextColor(m.tok(app.TokenTextMuted)), s.Background(m.tok(app.TokenBgElevated)),
 			)
-			ui.Text(line.text).Style(s.Padding(0, 12), s.NoShrink(true), s.NoWrap(true))
+			ui.Spans(func() []ui.Span { return m.styleCodeSpans(line.spans) }).Style(
+				s.Padding(0, 12), s.NoShrink(true), s.NoWrap(true),
+			)
 		})
 	}).RowHeight(21).RowWidth(74+float32(widest)*8.6).Label("Read-only code").Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.BorderWidth(0),
