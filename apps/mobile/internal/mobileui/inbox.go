@@ -76,6 +76,7 @@ func (m *Model) phoneInbox() {
 					}
 				})
 			})
+			m.permissionDock(false)
 			if m.opts.SendMessage != nil {
 				m.composerBar()
 			}

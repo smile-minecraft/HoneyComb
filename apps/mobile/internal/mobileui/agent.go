@@ -233,9 +233,9 @@ func (m *Model) phoneSessionTranscript(session client.Session, agent *app.AgentS
 	}
 }
 
-// phonePermissionDock anchors pending permission prompts directly above the
-// phone composer so the operator approves or denies right beside the input.
-func (m *Model) phonePermissionDock() {
+// permissionDock keeps requests beside the composer of the active
+// conversation while its transcript scrolls independently.
+func (m *Model) permissionDock(tablet bool) {
 	ui.Dynamic(func() {
 		m.rev.Get()
 		agent := m.ctl.Agent()
@@ -247,10 +247,25 @@ func (m *Model) phonePermissionDock() {
 		if !hasState || state.SessionID != session.ID || len(state.Permissions) == 0 {
 			return
 		}
-		ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 12, 6, 12), s.Gap(8)).Children(func() {
-			for _, question := range state.Permissions {
-				m.compactPermissionCard(session.ID, question)
-			}
+		if !tablet {
+			ui.Column().Label("Agent permission dock").Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 12, 6, 12), s.Gap(8)).Children(func() {
+				for _, question := range state.Permissions {
+					m.compactPermissionCard(session.ID, question)
+				}
+			})
+			return
+		}
+		ui.ScrollView().Label("Agent permission dock").Style(
+			s.Width(s.Fill), s.MaxHeight(s.Percent(34)), s.NoShrink(true),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.MaxWidth(stageMeasure), s.Padding(4, 16, 10, 16), s.Gap(6)).Children(func() {
+					ui.Text(AgentQuestionsHeading).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextMuted)))
+					for _, question := range state.Permissions {
+						m.questionCard(session.ID, question, true)
+					}
+				})
+			})
 		})
 	})
 }
@@ -364,7 +379,7 @@ func (m *Model) compactPermissionCard(sessionID string, question client.SessionP
 
 // agentTabletStage is the desktop Studio agent stage: the 48 DIP stage header
 // with the session tally and the compact stop control, then the live state,
-// the questions and the transcript of the open session in a centred measure.
+// transcript of the open session and its permission dock in a centred measure.
 func (m *Model) agentTabletStage() {
 	ui.Column().Style(
 		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Background(m.tok(app.TokenBgCanvas)),
@@ -417,6 +432,7 @@ func (m *Model) agentTabletStage() {
 				})
 			})
 		})
+		m.permissionDock(true)
 		m.agentComposer()
 	})
 }
@@ -537,20 +553,14 @@ func agentAgo(d time.Duration) string {
 	}
 }
 
-// sessionDetail draws the selected session: its live state, the questions of
-// its agent and its transcript.
+// sessionDetail draws the live state and transcript of the selected
+// session. Permission requests are anchored by the conversation's composer.
 func (m *Model) sessionDetail(session client.Session, agent *app.AgentState) {
 	state, hasState := agent.State()
 	if hasState && state.SessionID != session.ID {
 		hasState = false
 	}
 	m.stateCard(session, state, hasState)
-	if hasState && len(state.Permissions) > 0 {
-		m.sectionLabel(AgentQuestionsHeading)
-		for _, question := range state.Permissions {
-			m.questionCard(session.ID, question)
-		}
-	}
 
 	messages := agent.Messages()
 	if len(messages) == 0 {
@@ -718,28 +728,30 @@ func (m *Model) stopCompactButton(sessionID string, busy bool) {
 }
 
 // questionCard keeps permission choices aligned with the phone transcript.
-func (m *Model) questionCard(sessionID string, question client.SessionPermission) {
+func (m *Model) questionCard(sessionID string, question client.SessionPermission, docked bool) {
 	title := strings.TrimSpace(question.Title)
 	if title == "" {
 		title = question.ID
 	}
-	left := float32(16)
-	if isTabletWidth() {
-		left += 3
-	}
-	ui.Column().Label("Agent question "+title).Style(
-		s.Width(s.Fill), s.Padding(10, 16, 10, left), s.Gap(6),
-		s.Background(m.tok(app.TokenBgSurface)),
+	compact := isTabletWidth()
+	attrs := s.Of(
+		s.Padding(10, 16), s.Background(m.tok(app.TokenBgSurface)),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
-	).Children(func() {
-		if isTabletWidth() {
+	)
+	if docked {
+		attrs = s.Of(s.Padding(10, 12), s.Radius(mobileCornerControl),
+			s.Background(m.tok(app.TokenBgSurface)), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()))
+	} else if compact {
+		attrs = s.Of(attrs, s.Padding(10, 16, 10, 19))
+	}
+	ui.Column().Label("Agent question "+title).Style(s.Width(s.Fill), s.Gap(6), attrs).Children(func() {
+		if compact && !docked {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Bottom(0), s.Width(3), s.Background(m.tok(app.TokenStatusReview)))
 		}
 		ui.Text(title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.MaxLines(3))
 		if detail := strings.TrimSpace(question.Detail); detail != "" {
 			ui.Text(detail).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextSecondary)))
 		}
-		compact := isTabletWidth()
 		choiceButton := func(choice client.SessionPermissionChoice) {
 			name := strings.TrimSpace(choice.Name)
 			if name == "" {
@@ -766,7 +778,7 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 				style = append(style, touchTarget(), s.Padding(4, 6), s.Radius(9), s.MinWidth(0), s.Basis(0), s.Grow(1))
 			}
 			caption := name
-			if !compact {
+			if !compact || docked {
 				switch {
 				case choice.Kind == "allow_once" && name == "Allow this time":
 					caption = "Allow once"
