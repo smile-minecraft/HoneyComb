@@ -54,13 +54,13 @@ func TestKanbanCardsKeepPriorityAndRiskApart(t *testing.T) {
 	}
 	assertRectsDisjoint(t, "card chips", []Rect{risk[0].Rect, priority[0].Rect, kind[0].Rect})
 
-	// A normal priority card spends no room on a priority chip.
+	// The middle priority is visible as two stars.
 	plain := testWorkItem("task-plain", protocol.WorkStatusInProgress)
 	plain.Risk = protocol.RiskLow
 	view.Apply([]protocol.WorkItem{plain})
 	plainCommands := kanbanCardCommands(cardOf(t, view, "task-plain"))
-	if chips := commandsWithTag(plainCommands, "kanban.card.priority"); len(chips) != 0 {
-		t.Fatalf("a normal priority card rendered %d priority chips, want none", len(chips))
+	if chips := commandsWithTag(plainCommands, "kanban.card.priority.label"); len(chips) != 1 || chips[0].Text != "Normal priority" {
+		t.Fatalf("expected normal priority, got %v", chips)
 	}
 	if labels := commandsWithTag(plainCommands, "kanban.card.type.label"); len(labels) != 1 || labels[0].Text != "Feature" {
 		t.Fatalf("kind label = %+v, want %q", labels, "Feature")

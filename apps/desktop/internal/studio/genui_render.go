@@ -604,7 +604,11 @@ func (g *genuiRender) metricNode(node *pluginui.Node) {
 			if props.Unit != "" {
 				ui.Text(props.Unit).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 			}
-			if props.Delta != "" {
+			if added, removed, ok := strings.Cut(props.Delta, "/-"); ok && strings.HasPrefix(added, "+") && removed != "" {
+				ui.Spacer()
+				ui.Text(added).Style(m.bodyText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("statusSuccess")))
+				ui.Text("-"+removed).Style(m.bodyText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+			} else if props.Delta != "" {
 				ui.Text(props.Delta).Style(
 					m.uiText(g.metrics.metaSize, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok(deltaToken))),
 				)

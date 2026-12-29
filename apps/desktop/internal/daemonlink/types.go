@@ -80,25 +80,26 @@ type Project struct {
 
 // Work is one HiveWork item of work.list.
 type Work struct {
-	WorkID       string    `json:"workId"`
-	ProjectID    string    `json:"projectId"`
-	Kind         string    `json:"kind"`
-	WorkType     string    `json:"workType"`
-	Title        string    `json:"title"`
-	Status       string    `json:"status"`
-	Owner        string    `json:"owner,omitempty"`
-	Priority     string    `json:"priority"`
-	ParentID     string    `json:"parentId,omitempty"`
-	Objective    string    `json:"objective,omitempty"`
-	Acceptance   []string  `json:"acceptance"`
-	ScopePaths   []string  `json:"scopePaths"`
-	Risk         string    `json:"risk,omitempty"`
-	WorktreePath string    `json:"worktreePath,omitempty"`
-	BranchName   string    `json:"branchName,omitempty"`
-	DependsOn    []string  `json:"dependsOn"`
-	Version      int       `json:"version"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	WorkID          string    `json:"workId"`
+	ProjectID       string    `json:"projectId"`
+	Kind            string    `json:"kind"`
+	WorkType        string    `json:"workType"`
+	Title           string    `json:"title"`
+	Status          string    `json:"status"`
+	Owner           string    `json:"owner,omitempty"`
+	WorkerSessionID string    `json:"workerSessionId,omitempty"`
+	Priority        string    `json:"priority"`
+	ParentID        string    `json:"parentId,omitempty"`
+	Objective       string    `json:"objective,omitempty"`
+	Acceptance      []string  `json:"acceptance"`
+	ScopePaths      []string  `json:"scopePaths"`
+	Risk            string    `json:"risk,omitempty"`
+	WorktreePath    string    `json:"worktreePath,omitempty"`
+	BranchName      string    `json:"branchName,omitempty"`
+	DependsOn       []string  `json:"dependsOn"`
+	Version         int       `json:"version"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // Session is one agent session of session.list.

@@ -49,6 +49,7 @@ const (
 // emit colour literals: every paint field names a semantic Token that the host
 // resolves against the active theme palette before handing it to a renderer.
 type DrawCommand struct {
+	WorkID       string // Task associated with a board portrait or owner caption.
 	Kind         DrawKind
 	Tag          string
 	Layer        int

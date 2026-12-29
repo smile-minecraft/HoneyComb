@@ -40,7 +40,7 @@ const (
 	UsageDrawerHeight   = 320
 	// UsageHandleHeight is the status card at the bottom left of the window
 	// while the usage drawer above it is closed.
-	UsageHandleHeight = 52
+	UsageHandleHeight = 72
 )
 
 // configVersion is the schema version written into persisted settings.

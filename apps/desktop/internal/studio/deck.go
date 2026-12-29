@@ -281,7 +281,7 @@ func (m *Model) deckContentKey() deckKey {
 func (m *Model) deckTab(tab deck.Tab, active bool) {
 	id := tab.ID
 	el := ui.Row().Focusable().Role(ui.RoleTab).Checked(active).Label(tab.Title).Tooltip(m.t(tab.Title)).Style(
-		s.Height(s.Fill), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Height(s.Fill), s.Padding(0, 3), s.Gap(2), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Overflow(s.Clip),
 		// A tab shrinks down to its icon and the padding around it, and no
 		// further, so the icon is never painted outside the tab it belongs to.
@@ -290,7 +290,11 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		m.act(func() error { return m.shell.Deck().Activate(id) })
 		m.noteIntellectFocus(id)
 	})
-	m.tabMark(el, func() bool { return active })
+	insetRing(el)
+	el.Style(s.Margin(6, 0, 0, 0), s.Height(stage.HeaderHeight-6), s.Radius(10, 10, 0, 0))
+	if active {
+		el.Style(s.Background(m.tok("bgSurface")))
+	}
 	el.Children(func() {
 		color := "textSecondary"
 		if active {
@@ -299,7 +303,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		if tab.Ephemeral {
 			m.ephemeralTabMark(color)
 		} else {
-			m.iconView(string(tab.Icon), 16, color)
+			m.iconView(string(tab.Icon), 14, color)
 		}
 		ui.Text(m.tDyn(tab.Title)).Style(
 			m.uiText(12, s.SingleLine(true), s.Shrink(1), s.MinWidth(0)), s.TextColor(m.tok(color)),
@@ -309,6 +313,15 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		// user: the daemon asked for nothing louder.
 		if m.deckTabHintDot(tab, active) {
 			m.deckHintDot()
+		}
+		if !tab.Pinned {
+			asButton(ui.Row()).Label("Close "+tab.Title).Tooltip("Close "+tab.Title).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() {
+				if tab.Ephemeral {
+					m.closeEphemeralSurface(tab.ArtifactID, false)
+					return
+				}
+				m.act(func() error { return m.shell.Deck().CloseTab(id) })
+			}).Children(func() { ui.Text("×").Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
 		}
 		if tab.Pinned {
 			ui.Text(m.tDyn("Pinned")).Tooltip("Pinned tab").Style(
@@ -403,92 +416,106 @@ func (m *Model) deckContent(key deckKey) {
 
 // filesPane draws the worktree tree and the inline preview below it.
 func (m *Model) filesPane() {
-	ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
-		ui.Dynamic(func() {
-			shell := m.read()
-			if reason := m.worktreeMissingReason(); reason != "" {
-				ui.Text(fullSentence(reason)+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
-				return
-			}
-			if m.ws.treeErr != "" {
-				ui.Text("Could not scan project files: "+m.ws.treeErr).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
-			}
-			selected := shell.Deck().Files().Selected()
-			rows := shell.Deck().Files().Rows()
-			if len(rows) == 0 && m.ws.treeErr == "" {
-				ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
-				return
-			}
-			ui.Column().FocusGroup(ui.Vertical).Children(func() {
-				for _, row := range rows {
-					m.fileRow(row, row.Path == selected)
+	size := ui.NewSignal(2)
+	ui.Dynamic(func() {
+		level := size.Get()
+
+		ui.ScrollView().Label("Files tree").Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.Padding(8, 0)).Children(func() {
+			ui.Dynamic(func() {
+				shell := m.read()
+				if reason := m.worktreeMissingReason(); reason != "" {
+					ui.Text(fullSentence(reason)+" Nothing is shown from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
+					return
 				}
-			})
-		})
-	})
-	ui.Column().Style(s.Grow(1), s.Basis(0), s.MinHeight(0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
-		ui.DynamicOn(func() inlinePreviewKey {
-			shell := m.read()
-			theme := m.pal.Get().ThemeID
-			preview, ok := shell.Deck().InlinePreview()
-			if !ok {
-				return inlinePreviewKey{theme: theme, font: m.editorFont()}
-			}
-			return inlinePreviewKey{path: preview.Path, theme: theme, font: m.editorFont()}
-		}, func(key inlinePreviewKey) {
-			path := key.path
-			if path == "" {
-				ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
-				return
-			}
-			ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.Background(m.tok("bgSurface")), s.Padding(4, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
-				extraButtons := 1
-				if workspace.IsImagePath(path) {
-					extraButtons = 2
-				} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
-					extraButtons = 2
+				if m.ws.treeErr != "" {
+					ui.Text("Could not scan project files: "+m.ws.treeErr).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
 				}
-				ui.Text(func() string {
-					deckW := float32(m.read().Layout().DeckWidth)
-					avail := deckW - 24 - float32(extraButtons)*66 - 8
-					charW := max(6.0, m.codeFontSize(11)*0.62)
-					budget := int(avail / charW)
-					if budget < 14 {
-						budget = 14
+				selected := shell.Deck().Files().Selected()
+				rows := shell.Deck().Files().Rows()
+				if len(rows) == 0 && m.ws.treeErr == "" {
+					ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
+					return
+				}
+				ui.Column().FocusGroup(ui.Vertical).Children(func() {
+					for _, row := range rows {
+						m.fileRow(row, row.Path == selected)
 					}
-					return middleTruncatePath(path, budget)
-				}).Tooltip(path).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
-				if workspace.IsImagePath(path) {
-					m.deckActionButton("Expand", func() {
-						m.openWorkspaceImageLightbox(path, m.files.image(path))
-					}).Label("Expand image")
-				} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
-					m.deckActionButton("Preview", func() {
-						m.act(func() error {
-							if err := m.shell.Deck().Activate(deck.TabBrowser); err != nil {
-								return err
-							}
-							m.navigatePreview(path)
-							return nil
-						})
-					}).Label("Preview file in Browser")
-				}
-				m.deckActionButton("Open", func() {
-					m.act(func() error {
-						m.openFileInEditor(path)
-						_, err := m.shell.Deck().FileActivate(path)
-						return err
-					})
 				})
 			})
-			if workspace.IsImagePath(path) {
-				m.workspaceImageView(path, true)
-				return
-			}
-			pal := m.pal.Peek()
-			state := m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))
-			state.Font = key.font
-			editor.View(state).Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
+		})
+		ui.Column().Style(s.Grow(float32(level)/float32(4-level)), s.Basis(40), s.MinHeight(40), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
+			ui.DynamicOn(func() inlinePreviewKey {
+				shell := m.read()
+				theme := m.pal.Get().ThemeID
+				preview, ok := shell.Deck().InlinePreview()
+				if !ok {
+					return inlinePreviewKey{theme: theme, font: m.editorFont()}
+				}
+				return inlinePreviewKey{path: preview.Path, theme: theme, font: m.editorFont()}
+			}, func(key inlinePreviewKey) {
+				path := key.path
+				if path == "" {
+					ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
+					return
+				}
+				ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.Background(m.tok("bgSurface")), s.Padding(4, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
+					extraButtons := 1
+					if workspace.IsImagePath(path) {
+						extraButtons = 2
+					} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
+						extraButtons = 2
+					}
+					ui.Text(func() string {
+						deckW := float32(m.read().Layout().DeckWidth)
+						avail := deckW - 24 - float32(extraButtons)*66 - 104
+						charW := max(6.0, m.codeFontSize(11)*0.62)
+						budget := int(avail / charW)
+						if budget < 14 {
+							budget = 14
+						}
+						return middleTruncatePath(path, budget)
+					}).Tooltip(path).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+					if workspace.IsImagePath(path) {
+						m.deckActionButton("Expand", func() {
+							m.openWorkspaceImageLightbox(path, m.files.image(path))
+						}).Label("Expand image")
+					} else if kind := workspace.PreviewKindFor(path, ""); kind != workspace.PreviewText && kind != workspace.PreviewImage {
+						m.deckActionButton("Preview", func() {
+							m.act(func() error {
+								if err := m.shell.Deck().Activate(deck.TabBrowser); err != nil {
+									return err
+								}
+								m.navigatePreview(path)
+								return nil
+							})
+						}).Label("Preview file in Browser")
+					}
+					for _, control := range []struct {
+						label, face string
+						to          int
+					}{{"Toggle preview", map[bool]string{true: "⌃", false: "⌄"}[level == 0], map[bool]int{true: 2, false: 0}[level == 0]}, {"Shrink preview", "−", max(0, level-1)}, {"Grow preview", "+", min(3, level+1)}} {
+						asButton(ui.Row()).Label(control.label).Tooltip(control.label).Style(s.Width(22), s.Height(28), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).OnClick(func() { size.Set(control.to) }).Children(func() { ui.Text(control.face).Style(m.uiText(16), s.TextColor(m.tok("textSecondary"))) })
+					}
+					m.deckActionButton("Open", func() {
+						m.act(func() error {
+							m.openFileInEditor(path)
+							_, err := m.shell.Deck().FileActivate(path)
+							return err
+						})
+					})
+				})
+				if level == 0 {
+					return
+				}
+				if workspace.IsImagePath(path) {
+					m.workspaceImageView(path, true)
+					return
+				}
+				pal := m.pal.Peek()
+				state := m.files.codeState(path, pal.EditorTheme(pal.UITheme(), m.shell.TokenRules()))
+				state.Font = key.font
+				editor.View(state).Style(s.Grow(1), s.MinHeight(0), s.Margin(4, 8, 8, 0))
+			})
 		})
 	})
 }

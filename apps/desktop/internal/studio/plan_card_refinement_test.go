@@ -53,6 +53,7 @@ func TestPlanCardProgressTrackKeepsItsLengthWhenSubtasksAreDispatched(t *testing
 		t.Fatalf("filled width = %v, want %v of a %v track", before, want, track.W)
 	}
 
+	press(t, tt, "Toggle subtasks "+plan.ID)
 	press(t, tt, "Run plan "+plan.ID)
 
 	dispatched := activePlan(t, model)
@@ -135,6 +136,10 @@ func TestPlanCardListsItsCountsApartFromTheStatus(t *testing.T) {
 	if got := model.planCountLabels(plan); !slices.Equal(got, want) {
 		t.Fatalf("counts = %q, want %q", got, want)
 	}
+	if tt.HasText("2 running") {
+		t.Fatal("collapsed plan repeats counts")
+	}
+	press(t, tt, "Toggle subtasks "+plan.ID)
 	texts := tt.Texts()
 	for _, label := range want {
 		if !slices.Contains(texts, label) {
@@ -161,6 +166,7 @@ func TestPlanCardListsItsCountsApartFromTheStatus(t *testing.T) {
 // TestPlanCardCountsReadInBothLanguages proves the count row is translated.
 func TestPlanCardCountsReadInBothLanguages(t *testing.T) {
 	model, tt := planRefinementWindow(t)
+	press(t, tt, "Toggle subtasks "+activePlan(t, model).ID)
 	english := model.planCountLabels(activePlan(t, model))
 
 	model.setLocale(i18n.LocaleZhTW)

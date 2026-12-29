@@ -148,7 +148,7 @@ func WorkItems(works []Work, projectID string) []protocol.WorkItem {
 		item := protocol.WorkItem{
 			ID: work.WorkID, ProjectID: work.ProjectID, Kind: protocol.WorkKind(work.Kind),
 			WorkType: protocol.WorkType(work.WorkType), Title: work.Title, Status: protocol.WorkStatus(work.Status),
-			Owner: work.Owner, Priority: protocol.Priority(work.Priority), Objective: work.Objective,
+			Owner: work.Owner, WorkerSessionID: work.WorkerSessionID, Priority: protocol.Priority(work.Priority), Objective: work.Objective,
 			Acceptance: append([]string(nil), work.Acceptance...), ScopePaths: append([]string(nil), work.ScopePaths...),
 			Risk: protocol.RiskLevel(work.Risk), WorktreePath: work.WorktreePath, BranchName: work.BranchName,
 		}

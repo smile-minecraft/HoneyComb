@@ -40,51 +40,9 @@ const (
 
 func never() bool { return false }
 
-// titleBarView is the strip across the top of the window: it moves the window,
-// names the workspace and holds the notification bell. The window controls of
-// the system sit in it as well, so everything keeps clear of them.
+// Keep the native drag region clear of app controls.
 func (m *Model) titleBarView() {
-	controls := m.ctx.TitleBar()
-	ui.Row().Label("Title bar").DragWindow().Style(
-		s.Width(s.Fill), s.Height(app.TitleBarHeight), s.NoShrink(true), s.Align(s.Center),
-	).Children(func() {
-		ui.Row().Style(fillBox, s.Position(s.Absolute), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Text(func() string { return m.sidebarTitle() }).Style(
-				m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
-			ui.Dynamic(func() {
-				shell := m.read()
-				session, ok := m.selectedSession()
-				if !ok || session.WorktreePath == "" || session.WorktreeBranch == "" {
-					return
-				}
-				if shell.SidebarVisible() && session.WorktreeBranch == m.currentUsageBranch() {
-					return
-				}
-				tooltip := "Working copy: " + session.WorktreePath
-				if session.WorktreeShared {
-					tooltip = "Working copy shared with another session: " + session.WorktreePath
-				}
-				ui.Text(session.WorktreeBranch).Tooltip(tooltip).Style(
-					m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
-			})
-			if m.mode == ModeDemo {
-				ui.Dynamic(func() {
-					reason := m.t("Demo mode")
-					if detail := m.ModeDetail(); detail != "" {
-						reason += ": " + detail
-					}
-					ui.Text(m.t("Demo")).Label(reason).Tooltip(reason).Style(
-						m.metaText(), s.FontWeight(s.Semibold), s.Padding(2, 8), s.Radius(cornerPill),
-						s.Background(func() s.Color { return m.pal.Get().Honey.Alpha(0.18).Over(m.pal.Get().Surface) }), s.TextColor(m.tok("accentHoney")),
-					)
-				})
-			}
-		})
-		ui.Spacer()
-		ui.Row().Style(s.Dynamic(func() s.Attr { return s.Padding(0, controls.Get().Right+12, 0, 0) })).Children(func() {
-			m.bellButton()
-		})
-	})
+	ui.Row().Label("Title bar").DragWindow().Style(s.Width(s.Fill), s.Height(app.TitleBarHeight), s.NoShrink(true))
 }
 
 // bellButton opens the notification center. It carries the unread count, or
@@ -191,6 +149,18 @@ func (m *Model) stageHeaderView() {
 				m.hexLensTabs()
 			}
 		})
+		ui.Dynamic(func() {
+			m.read()
+			if m.mode == ModeDemo && m.ModeDetail() != "" {
+				reason := m.t("Demo mode") + ": " + m.ModeDetail()
+				ui.Text(m.t("Demo")).Label(reason).Tooltip(reason).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
+			}
+			if !m.shell.SidebarVisible() {
+				if session, ok := m.selectedSession(); ok && session.WorktreeBranch != "" {
+					ui.Text(session.WorktreeBranch).Tooltip(session.WorktreePath).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+				}
+			}
+		})
 		m.intellectStageHintView()
 		m.newTaskButton()
 		m.stageInspectPill()
@@ -200,7 +170,7 @@ func (m *Model) stageHeaderView() {
 				_, err := m.shell.ToggleDeck()
 				return err
 			})
-		})
+		}).Style(s.Background(s.Transparent))
 	})
 }
 
@@ -320,6 +290,10 @@ func (m *Model) statusCardView() {
 
 // currentUsageBranch returns the branch name shown in the usage bar.
 func (m *Model) currentUsageBranch() string {
+	m.read()
+	if session, ok := m.selectedSession(); ok && session.WorktreePath != "" && session.WorktreeBranch != "" {
+		return session.WorktreeBranch
+	}
 	if branch := m.read().Usage().Bar().Branch; branch != "" {
 		return branch
 	}
@@ -346,7 +320,7 @@ func (m *Model) usageBar() {
 		}
 		return m.t("Usage")
 	}).Style(
-		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(4),
+		s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(0, 10), s.Gap(8),
 		s.Justify(s.Center), s.Cursor(s.CursorPointer), s.Radius(cornerControl),
 		jellyRowMotion(),
 	).OnClick(func() {

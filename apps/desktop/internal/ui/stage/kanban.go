@@ -685,7 +685,7 @@ func kanbanCardTitle(card KanbanCard) []string {
 // details begin: under the title, the kind of work and the owner.
 func kanbanCardDetailTop(card KanbanCard) float64 {
 	return kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
-		kanbanCardRowGap + kanbanCardChipHeight + kanbanCardRowGap + kanbanCardAvatar
+		kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanCardRowGap + kanbanCardAvatar
 }
 
 // layoutKanbanCardActions places the card actions along the card bottom.
@@ -1129,7 +1129,7 @@ func cardTypeLabel(item protocol.WorkItem) string {
 // so a high priority card reads as its own signal instead of a suffix on the
 // kind of work.
 func cardPriorityLabel(priority protocol.Priority) string {
-	if priority == "" || priority == protocol.PriorityNormal {
+	if priority == "" {
 		return ""
 	}
 	return sentenceCase(string(priority)) + " priority"
@@ -1211,15 +1211,6 @@ func riskToken(risk protocol.RiskLevel) Token {
 	}
 }
 
-// ownerLabel returns the owner caption of a card.
-func ownerLabel(owner string) string {
-	trimmed := strings.TrimSpace(owner)
-	if trimmed == "" {
-		return "Unassigned"
-	}
-	return trimmed
-}
-
 // kanbanCardCommands builds the draw commands of one board card: the title, the
 // risk and kind labels, and a line for the owner and the acceptance criteria met
 // so far.
@@ -1241,7 +1232,7 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	detailTop := card.Rect.Y + kanbanCardDetailTop(card)
 	footer := Rect{X: contentX, Y: detailTop - kanbanCardAvatar, Width: contentWidth, Height: kanbanCardAvatar}
 
-	chips := Rect{X: contentX, Y: footer.Y - kanbanCardRowGap - kanbanCardChipHeight, Width: contentWidth, Height: kanbanCardChipHeight}
+	chips := Rect{X: contentX, Y: footer.Y - kanbanCardRowGap - 2*kanbanCardChipHeight, Width: contentWidth, Height: kanbanCardChipHeight}
 	// Risk, priority and the kind of work are three chips of their own: a risky
 	// card and a high priority card are different signals and never share a
 	// label, so a reader can tell one from the other at a glance.
@@ -1255,6 +1246,11 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 		{"kanban.card.priority", cardPriorityLabel(card.Item.Priority), priorityToken(card.Item.Priority), TokenTextPrimary},
 		{"kanban.card.type", cardTypeLabel(card.Item), TokenTextMuted, TokenTextSecondary},
 	} {
+		if chip.tag == "kanban.card.type" {
+			chips.X = contentX
+			chips.Y += kanbanCardChipHeight
+			chips.Width = contentWidth
+		}
 		placed := kanbanChip(chip.tag, chip.label, chips, chip.tint, chip.ink)
 		if len(placed) == 0 {
 			continue
@@ -1266,7 +1262,11 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 	}
 
 	commands = append(commands, kanbanCardProgress(card, &footer)...)
-	commands = append(commands, kanbanCardOwner(card, footer)...)
+	owners := kanbanCardOwner(card, footer)
+	for i := range owners {
+		owners[i].WorkID = card.Item.ID
+	}
+	commands = append(commands, owners...)
 	if card.Expanded {
 		commands = append(commands, kanbanCardDetailCommands(card, contentX, contentWidth, detailTop)...)
 	}
@@ -1277,11 +1277,15 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 // text, or nothing when the slot has no room for it. The colour is in the tint
 // alone: a tinted word on its own tint does not read on a light theme.
 func kanbanChip(tag, label string, slot Rect, tint, ink Token) []DrawCommand {
+	if label != "" && (tag == "kanban.card.risk" || tag == "kanban.card.priority") {
+		slot.Width = 64
+		return []DrawCommand{roundRectCmd(tag, slot, kanbanChipCorner, tint, .16, TokenNone, 0, LayerContent), textCmd(tag+".label", label, slot, ink, FontSizeMeta, AlignCenter, LayerContent)}
+	}
 	text := truncateTextWidth(label, slot.Width-2*kanbanCardChipPadding, FontSizeMeta)
 	if text == "" {
 		return nil
 	}
-	slot.Width = textWidth(text, FontSizeMeta) + 2*kanbanCardChipPadding
+	slot.Width = min(slot.Width, textWidth(text, FontSizeMeta)+2*kanbanCardChipPadding+8)
 	return []DrawCommand{
 		roundRectCmd(tag, slot, kanbanChipCorner, tint, 0.16, TokenNone, 0, LayerContent),
 		textCmd(tag+".label", text, slot, ink, FontSizeMeta, AlignCenter, LayerContent),
@@ -1321,26 +1325,49 @@ func kanbanCardProgress(card KanbanCard, line *Rect) []DrawCommand {
 	return commands
 }
 
-// kanbanCardOwner builds the initial and the name of the owner. A card nobody
-// took has an empty ring in the same place.
+// OwnerAt uses the same footer geometry and clipping as the rendered card.
+func (v *KanbanView) OwnerAt(p Point) (protocol.WorkItem, bool) {
+	for _, col := range v.columns {
+		if col.Collapsed || !col.ViewportRect.Contains(p) {
+			continue
+		}
+		for _, card := range col.Cards {
+			if !card.Rect.Contains(p) || (card.Item.Owner == "" && card.Item.WorkerSessionID == "") {
+				continue
+			}
+			x, w := kanbanCardContent(card.Rect)
+			line := Rect{X: x, Y: card.Rect.Y + kanbanCardDetailTop(card) - kanbanCardAvatar, Width: w, Height: kanbanCardAvatar}
+			kanbanCardProgress(card, &line)
+			if line.Contains(p) {
+				return card.Item, true
+			}
+		}
+	}
+	return protocol.WorkItem{}, false
+}
+
+// kanbanCardOwner leaves unassigned footers empty.
 func kanbanCardOwner(card KanbanCard, line Rect) []DrawCommand {
 	owner := strings.TrimSpace(card.Item.Owner)
+	if owner == "" {
+		owner = strings.TrimSpace(card.Item.WorkerSessionID)
+	}
 	radius := kanbanCardAvatar / 2
 	center := Point{X: line.X + radius, Y: line.Center().Y}
 	name := Rect{X: line.X + kanbanCardAvatar + kanbanLabelGap, Y: line.Y, Width: line.Width - kanbanCardAvatar - kanbanLabelGap, Height: line.Height}
 	ink := TokenTextSecondary
 	var commands []DrawCommand
 	if owner == "" {
-		ink = TokenTextMuted
-		commands = append(commands, circleCmd("kanban.card.avatar", center, radius-0.5, TokenNone, 0, TokenBorder, 1, LayerContent))
-	} else {
+		return nil
+	}
+	{
 		initial := strings.ToUpper(string([]rune(owner)[:1]))
 		commands = append(commands,
 			circleCmd("kanban.card.avatar", center, radius, TokenBotAccent, 0.28, TokenNone, 0, LayerContent),
 			textCmd("kanban.card.avatar.label", initial, Rect{X: line.X, Y: line.Y, Width: kanbanCardAvatar, Height: kanbanCardAvatar},
 				TokenTextPrimary, FontSizeAvatar, AlignCenter, LayerContent))
 	}
-	if text := truncateTextWidth(ownerLabel(owner), name.Width, FontSizeMeta); text != "" {
+	if text := truncateTextWidth(owner, name.Width, FontSizeMeta); text != "" {
 		commands = append(commands, textCmd("kanban.card.owner", text, name, ink, FontSizeMeta, AlignLeft, LayerContent))
 	}
 	return commands

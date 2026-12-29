@@ -11,7 +11,7 @@ import (
 
 // railView draws the rail: the bot inbox, the projects with their unread
 // badges, the add project slot, and settings anchored at the bottom. The bell
-// of the rail controller lives in the title bar.
+// sits directly above settings.
 func (m *Model) railView() {
 	ui.Column().Label("Project rail").Style(
 		s.Width(app.RailWidth), s.Height(s.Fill), s.NoShrink(true),
@@ -38,6 +38,7 @@ func (m *Model) railView() {
 				slot.Active = shell.SettingsOpen()
 				ui.Column().Style(s.Width(s.Fill), s.NoShrink(true), s.Align(s.Center), s.Gap(rail.ButtonGap), s.Padding(8, 0, 0, 0)).Children(func() {
 					ui.Box().Style(s.Width(rail.DividerWidth), s.Height(rail.DividerHeight), s.NoShrink(true), s.Background(m.tok("borderDefault")))
+					m.bellButton()
 					m.railSlot(slot)
 				})
 				return

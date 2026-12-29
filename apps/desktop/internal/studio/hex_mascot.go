@@ -217,6 +217,21 @@ func (m *Model) paintHexMascotOverlay(p *ui.Painter, pal *Palette, controller *s
 		if decor.hasGauge {
 			paintRoomGauge(p, pal, cx, cy, r, decor.gauge, decor.shell, decor.signal)
 		}
+		if bee.IsLead || strings.EqualFold(bee.Role, protocol.RunRoleLead) {
+			// A solid crown stays visible when the user disables motion.
+			x, y := cx, cy-r*.86
+			var crown ui.Path
+			for i, q := range [][2]float32{{-.18, -.08}, {-.08, -.015}, {0, -.14}, {.08, -.015}, {.18, -.08}, {.14, .075}, {-.14, .075}} {
+				if i == 0 {
+					crown.MoveTo(x+q[0]*r, y+q[1]*r)
+				} else {
+					crown.LineTo(x+q[0]*r, y+q[1]*r)
+				}
+			}
+			crown.Close()
+			p.FillPath(&crown, pal.Honey)
+			p.Fill(ui.Rect{X: x - r*.14, Y: y + r*.095, W: r * .28, H: r * .035}, pal.Honey, 1)
+		}
 		m.bevelLabel(p, pal, decor.left, cx, cy, r, -1, false)
 		m.bevelLabel(p, pal, decor.right, cx, cy, r, 1, decor.tabular)
 	}

@@ -27,7 +27,6 @@ func (m *Model) sidebarView() {
 		botMode := func() bool { return m.read().Rail().Mode() == rail.ModeBotDM }
 		ui.Row().Style(
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Width(s.Fill), s.Align(s.Center),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
 			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
@@ -82,7 +81,7 @@ func (m *Model) sidebarTitle() string {
 // project is the overview, which needs no header to be understood.
 func (m *Model) sidebarSection(section sidebar.SectionView, first bool) {
 	ui.Column().Style(s.Padding(0, 0, 10, 0)).Children(func() {
-		if !first || section.Section != sidebar.SectionOverview {
+		if (!first || section.Section != sidebar.SectionOverview) && (len(section.Rows) == 0 || section.Rows[0].Kind != sidebar.RowKindPlugin) {
 			ui.Row().Style(s.Width(s.Fill), s.Height(26), s.Align(s.Center), s.Padding(0, 8, 0, sidebarInset)).Children(func() {
 				ui.Text(m.t(section.Title)).Style(m.sectionLabel(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 				if section.Section == sidebar.SectionSessions && m.mode == ModeLive {
@@ -227,8 +226,17 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		if row.Accent != "" && row.Selected {
 			accent = row.Accent
 		}
-		if row.Kind == sidebar.RowKindSession && strings.TrimSpace(row.Agent) != "" {
-			m.agentLogoView(row.Agent, 18, accent)
+		if row.Kind == sidebar.RowKindSession {
+			ui.Box().Style(s.Width(18), s.Height(18), s.NoShrink(true)).Children(func() {
+				if strings.TrimSpace(row.Agent) != "" {
+					m.agentLogoView(row.Agent, 18, accent)
+				} else {
+					m.iconView(icon, 18, accent)
+				}
+				if row.Running || row.Online {
+					m.statusDot(firstToken(row.DotToken, "statusSuccess")).Label(sessionStateLabel(row)).Style(s.Position(s.Absolute), s.Right(-2), s.Bottom(-1))
+				}
+			})
 		} else {
 			m.iconView(icon, 18, accent)
 		}
@@ -253,11 +261,8 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 				m.iconView("branch", 13, "textMuted")
 			})
 		}
-		if row.Running || row.Online {
-			dot := m.statusDot(firstToken(row.DotToken, "statusSuccess"))
-			if row.Kind == sidebar.RowKindSession {
-				dot.Label(sessionStateLabel(row))
-			}
+		if row.Kind != sidebar.RowKindSession && (row.Running || row.Online) {
+			m.statusDot(firstToken(row.DotToken, "statusSuccess"))
 		}
 		if row.Badge.Visible {
 			m.badgeView(row.Badge.Label, false, firstToken(row.Badge.Background, "signalRed"), firstToken(row.Badge.Foreground, "textPrimary"))
