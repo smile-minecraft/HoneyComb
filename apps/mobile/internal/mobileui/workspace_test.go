@@ -311,7 +311,11 @@ func TestWorkspaceKeepsPermissionBesideAgentComposer(t *testing.T) {
 
 func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 	f := newWorkspaceFixture(t, 1024, 768, true)
-	f.applyAgent(testSessions()...)
+	sessions := append(testSessions(), client.Session{
+		ID: "session-tools", ProjectID: "tools", Title: "Tools pass", Tier: "standard",
+		Agent: "opencode", CreatedAt: testTime, UpdatedAt: testTime,
+	})
+	f.applyAgent(sessions...)
 	f.selectAgent("session-core", testSessionState("session-core"))
 	f.click("Agent")
 	filesRow := f.wantElement("Files")
@@ -325,6 +329,7 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 	if panel.W != 360 || stage.X+stage.W > panel.X || panel.X+panel.W != 1024 || stage.W < 340 {
 		t.Fatalf("stage %v and right sidebar %v should sit side by side", stage, panel)
 	}
+	f.wantNoElement("Workspace project")
 	f.wantElement("Stage header")
 	f.wantElement("File tree")
 	f.expandInventory()
@@ -334,8 +339,10 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 	f.wantText("package garden")
 	f.click("Back to files")
 	f.wantElement("File tree")
-	f.click("Workspace project")
-	f.click("Tools")
+	// Switching to a session in another project automatically switches Workspace
+	// to that project without any manual project selector.
+	f.selectAgent("session-tools", testSessionState("session-tools"))
+	f.tt.Frame()
 	f.wantText("File list truncated")
 	if got := f.lists[len(f.lists)-1]; got != "tools" {
 		t.Fatalf("tree request used project %q, want tools", got)

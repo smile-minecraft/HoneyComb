@@ -69,7 +69,17 @@ func (m *Model) mountWorkspace(isTablet func() bool) {
 	view := m.workspace
 	state := m.ctl.Workspace()
 
-	ui.Watch(view.project.Get, func(id, _ string) {
+	ui.Watch(func() string {
+		m.rev.Get()
+		if session, ok := m.ctl.Agent().SelectedSession(); ok && session.ProjectID != "" {
+			for _, project := range m.ctl.Agent().Projects() {
+				if project.ID == session.ProjectID {
+					return session.ProjectID
+				}
+			}
+		}
+		return ""
+	}, func(id, _ string) {
 		if id != "" && id != state.SelectedProjectID() {
 			state.SetSelectedProjectID(id)
 			m.bump()
@@ -265,22 +275,19 @@ func (m *Model) workspacePanel(tablet bool) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Align(s.Stretch), s.Background(m.tok(surface)),
 	).Children(func() {
-		ui.Column().Style(
-			s.Width(s.Fill), s.NoShrink(true), s.Padding(4, 16, 10, 16), s.Gap(7),
+		ui.Row().Style(
+			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 16, 10, 16), s.Gap(6), s.Align(s.Center),
 			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-				ui.Row().Role(ui.RoleGroup).Label("Workspace views").Style(
-					s.Grow(1), s.MinWidth(0), s.Padding(2), s.Gap(2), s.Radius(mobileCornerCard),
-					s.Background(m.mobilePillTrack()),
-				).Children(func() {
-					for _, pane := range workspacePanes {
-						m.workspaceChoice(pane, true)
-					}
-				})
-				m.workspaceIconButton(closeLabel, workspaceCloseGlyph, func() { m.workspace.pane.Set(workspaceClosed) })
+			ui.Row().Role(ui.RoleGroup).Label("Workspace views").Style(
+				s.Grow(1), s.MinWidth(0), s.Padding(2), s.Gap(2), s.Radius(mobileCornerCard),
+				s.Background(m.mobilePillTrack()),
+			).Children(func() {
+				for _, pane := range workspacePanes {
+					m.workspaceChoice(pane, true)
+				}
 			})
-			m.workspaceProjectPicker()
+			m.workspaceIconButton(closeLabel, workspaceCloseGlyph, func() { m.workspace.pane.Set(workspaceClosed) })
 		})
 		ui.DynamicOn(m.workspace.pane.Get, func(pane workspacePane) {
 			if pane == workspaceClosed {
@@ -295,30 +302,6 @@ func (m *Model) workspacePanel(tablet bool) {
 					m.workspaceTerminalView(tablet)
 				}
 			})
-		})
-	})
-}
-
-func (m *Model) workspaceProjectPicker() {
-	projects := func() []app.ProjectOption { m.rev.Get(); return m.ctl.Agent().Projects() }
-	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Text("Project").Style(s.FontSize(12), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
-		ui.Show(func() bool { return len(projects()) > 1 }, func() {
-			ui.SelectNamed(m.workspace.project, func() []string {
-				var ids []string
-				for _, project := range projects() {
-					ids = append(ids, project.ID)
-				}
-				return ids
-			}, func(id string) string { return m.workspaceProjectName(id) }).Label("Workspace project").
-				Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(36))
-		}, func() {
-			ui.Text(func() string {
-				if id := m.workspace.project.Get(); id != "" {
-					return m.workspaceProjectName(id)
-				}
-				return "No project"
-			}).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(13), s.FontWeight(s.Semibold))
 		})
 	})
 }

@@ -61,6 +61,16 @@ func (w *WorkspaceState) selectedProject(projects []ProjectOption) string {
 			return w.selected
 		}
 	}
+	if session, ok := w.agent.SelectedSession(); ok && session.ProjectID != "" {
+		if len(projects) == 0 {
+			return session.ProjectID
+		}
+		for _, project := range projects {
+			if project.ID == session.ProjectID {
+				return session.ProjectID
+			}
+		}
+	}
 	if len(projects) == 0 {
 		return w.selected
 	}
