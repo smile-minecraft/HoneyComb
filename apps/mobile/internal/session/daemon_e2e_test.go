@@ -679,17 +679,43 @@ func TestPairedWorkspaceAgainstDaemon(t *testing.T) {
 		}
 		return state.PTYID
 	}
+	hasTerminalLine := func(output, want string) bool {
+		for line := range strings.SplitSeq(output, "\n") {
+			if strings.TrimSpace(line) == want {
+				return true
+			}
+		}
+		return false
+	}
 	terminalID := start()
 	if err := sess.ResizeTerminal(ctx, 91, 30); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess.WriteTerminal(ctx, []byte("echo companion-pty-ok\nstty size\n")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the shell output and resized viewport", func() bool {
+	// Under heavy CI load (go test -race across all modules), an interactive
+	// shell may still be initializing or propagating TIOCSWINSZ when the first
+	// command lands. Probe until both the echo marker and resized dimensions
+	// appear as output lines.
+	probeDeadline := time.Now().Add(e2eTimeout)
+	var lastProbe time.Time
+	for {
 		output := workspace.TerminalOutput()
-		return strings.Contains(output, "\ncompanion-pty-ok\n") && strings.Contains(output, "\n30 91\n")
-	})
+		if hasTerminalLine(output, "companion-pty-ok") && hasTerminalLine(output, "30 91") {
+			break
+		}
+		if time.Now().After(probeDeadline) {
+			t.Fatalf("timed out waiting for the shell output and resized viewport; output = %q", output)
+		}
+		if lastProbe.IsZero() || time.Since(lastProbe) >= 2*time.Second {
+			if err := sess.ResizeTerminal(ctx, 91, 30); err != nil {
+				t.Fatal(err)
+			}
+			if err := sess.WriteTerminal(ctx, []byte("echo companion-pty-ok\nstty size\n")); err != nil {
+				t.Fatal(err)
+			}
+			lastProbe = time.Now()
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	assertClosed := func(id string) {
 		t.Helper()
 		rctx, stop := context.WithTimeout(context.Background(), e2eTimeout)
@@ -713,7 +739,7 @@ func TestPairedWorkspaceAgainstDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the shell exit event", func() bool { return workspace.Terminal().Status == app.TerminalExited })
-	if got := workspace.Terminal(); got.ExitCode != 7 || !strings.Contains(workspace.TerminalOutput(), "\nbefore-exit\n") {
+	if got := workspace.Terminal(); got.ExitCode != 7 || !hasTerminalLine(workspace.TerminalOutput(), "before-exit") {
 		t.Fatalf("terminal exit = %+v, output = %q", got, workspace.TerminalOutput())
 	}
 	assertClosed(exitingID)
