@@ -281,6 +281,11 @@ func capFailure(err error) error {
 // offerCapabilities adds the capability bridge to the launch of an agent, with a
 // session token that ends with the process it was given to.
 //
+// The bridge is offered to every conversation this daemon runs, whether or not
+// capabilities.json names a server: the builtin skills, the HiveWork tools and
+// the GenUI tools are what a conversation has out of the box, and a person who
+// configured nothing still gets them.
+//
 // Nothing here writes into the folders of an agent's own sign-in: the bridge is
 // a server the agent is told about in session/new, so the Default sign-in of an
 // agent is served as well as an added account, and neither gets a file written
@@ -289,7 +294,7 @@ func capFailure(err error) error {
 // The revocation is chained after whatever the launch already ended with, so a
 // bridge of this daemon never takes the end of another server away.
 func (d *Daemon) offerCapabilities(launch *agentsession.Launch, stored agentsession.Session) {
-	if d.firewall == nil || d.capabilities == nil || !d.capabilities.configured() {
+	if d.firewall == nil || d.capabilities == nil {
 		return
 	}
 	// A question about the options of an agent runs without a session, and a
@@ -316,9 +321,16 @@ func (d *Daemon) offerCapabilities(launch *agentsession.Launch, stored agentsess
 		d.logger.Warn("agent started without the capability bridge", "session", stored.ID, daemonlog.ErrorKey, err)
 		return
 	}
+	// The role follows the place of the conversation in the dispatch tree: the
+	// conversation the user opened leads the work, and the one a lead handed
+	// out works inside the scope it was given.
+	role := protocol.RunRoleWorker
+	if record.Session.ParentID == "" {
+		role = protocol.RunRoleLead
+	}
 	issued, err := d.firewall.IssueSession(capbroker.SessionContext{
 		Actor:        "session:" + stored.ID,
-		Role:         protocol.RunRoleWorker,
+		Role:         role,
 		ProjectID:    record.Session.ProjectID,
 		ToolExposure: bindings.ToolExposure,
 	})

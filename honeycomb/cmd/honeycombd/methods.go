@@ -92,6 +92,15 @@ func (d *Daemon) registerMethods() error {
 		client.MethodPluginDisable:          d.handlePluginDisable,
 		client.MethodThemeGet:               d.handleThemeGet,
 		client.MethodThemeSet:               d.handleThemeSet,
+		// The prompt injection policy and the two-pool swarm concurrency quota of
+		// this computer are read and written here. A write takes effect at once:
+		// the stored quota becomes the one this boot enforces, so a wave started
+		// after it is held to the new quota without a restart.
+		client.MethodPromptSettingsGet: d.handlePromptSettingsGet,
+		client.MethodPromptSettingsSet: d.handlePromptSettingsSet,
+		client.MethodPromptPreview:     d.handlePromptPreview,
+		client.MethodDispatchQuotaGet:  d.handleDispatchQuotaGet,
+		client.MethodDispatchQuotaSet:  d.handleDispatchQuotaSetNow,
 		// The listener of paired devices is switched from this computer alone:
 		// a device that arrived through it never reads or moves it, and the
 		// remote gateway refuses both methods as if they did not exist.
@@ -104,12 +113,18 @@ func (d *Daemon) registerMethods() error {
 		}
 	}
 
+	// A paired device reads the policy and the quota this computer applies, and
+	// renders a preview of the prompt a session would receive. It never changes
+	// either of them: the write group stays on the trusted local socket alone.
 	remote := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
 		client.MethodNotificationBadgeState: d.handleBadgeState,
 		client.MethodWorkList:               d.handleWorkList,
 		client.MethodPluginList:             d.handlePluginList,
 		client.MethodThemeGet:               d.handleThemeGet,
+		client.MethodPromptSettingsGet:      d.handlePromptSettingsGet,
+		client.MethodPromptPreview:          d.handlePromptPreview,
+		client.MethodDispatchQuotaGet:       d.handleDispatchQuotaGet,
 	}
 	for name, handler := range remote {
 		if err := d.remote.RegisterMethod(name, handler); err != nil {
@@ -138,6 +153,26 @@ func (d *Daemon) registerMethods() error {
 		return err
 	}
 	return d.registerCapabilityMethods()
+}
+
+// handleDispatchQuotaSetNow answers dispatch.quota.set and makes the stored
+// quota the one this boot enforces. The handler that writes settings.json is
+// the same one the control plane of the client package speaks to; this one adds
+// the effect: a wave that starts after the call is held to the new quota of both
+// pools, so a person raises the fan-out of a running daemon without a restart.
+func (d *Daemon) handleDispatchQuotaSetNow(ctx context.Context, params json.RawMessage) (any, error) {
+	answer, err := d.handleDispatchQuotaSet(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	view, ok := answer.(client.DispatchQuotaView)
+	if !ok {
+		return nil, internalError(errors.New("the quota the daemon stored is not the one it answers with"))
+	}
+	if err := d.dispatch.swarm().setPolicy(view.Policy); err != nil {
+		return nil, internalError(err)
+	}
+	return view, nil
 }
 
 // handleHealth answers system.health.

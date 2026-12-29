@@ -15,6 +15,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/promptprelude"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -567,5 +568,267 @@ func TestLaunchForWritesNothingIntoTheHomeOfTheDefaultSignIn(t *testing.T) {
 			names = append(names, entry.Name())
 		}
 		t.Fatalf("the launch wrote %v into the home folder of the Default sign-in", names)
+	}
+}
+
+// TestTheBridgeIsOfferedWithNothingConfigured pins that a daemon whose
+// capabilities.json names no server still hands the bridge to a conversation:
+// the builtin skills, the HiveWork tools and the GenUI tools are what a
+// conversation has out of the box, and the top-level conversation of a project
+// leads the work.
+func TestTheBridgeIsOfferedWithNothingConfigured(t *testing.T) {
+	d := startAgentDaemon(t)
+	session := d.open("Plan the garden")
+	record, ok := d.daemon.sessions.Find(session.ID)
+	if !ok {
+		t.Fatalf("session %q is unknown to the store", session.ID)
+	}
+	if record.Session.ParentID != "" {
+		t.Fatalf("the session of the test is a task of %q, want a top-level conversation", record.Session.ParentID)
+	}
+	launch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          record.Session.ID,
+		Agent:       "tester",
+		ProjectRoot: d.daemon.projectRoot(record.Session.ProjectID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+	defer launch.Ended()
+	names := make([]string, 0, len(launch.MCPServers))
+	for _, spec := range launch.MCPServers {
+		names = append(names, spec.Name)
+	}
+	if want := []string{dispatchServerName, capServerName}; !slices.Equal(names, want) {
+		t.Fatalf("launch MCPServers = %v, want %v", names, want)
+	}
+	token := launch.MCPServers[1].Env[capTokenEnv]
+	served, err := d.daemon.firewall.ValidateToken(token)
+	if err != nil {
+		t.Fatalf("ValidateToken() error = %v", err)
+	}
+	if served.Role != protocol.RunRoleLead {
+		t.Fatalf("the bridge of a top-level conversation serves the role %q, want %q", served.Role, protocol.RunRoleLead)
+	}
+	bridge := startCapBridge(t, token, d.socket)
+	bridge.call("initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "cap-test", "version": "1.0.0"},
+	})
+	bridge.notify("notifications/initialized")
+	tools := bridge.toolNames(bridge.call("tools/list", nil))
+	for _, want := range []string{
+		capbroker.SkillToolName,
+		capbroker.HiveWorkToolWorkCreate,
+		capbroker.HiveWorkToolWorkReady,
+		capbroker.ToolSearchToolName,
+		capbroker.ToolCallToolName,
+	} {
+		if !slices.Contains(tools, want) {
+			t.Errorf("the tools of the bridge = %v, want %q", tools, want)
+		}
+	}
+	// The five builtin skills are served by the bridge itself, with no skill
+	// store on disk behind them.
+	loaded := bridge.toolText(bridge.call("tools/call", map[string]any{
+		"name":      capbroker.SkillToolName,
+		"arguments": map[string]any{"name": "honeycomb-lead-protocol"},
+	}))
+	if !strings.Contains(loaded, "# Lead protocol") {
+		t.Errorf("honeycomb_skill_load = %q, want the body of the builtin skill", loaded)
+	}
+	// The HiveWork tools answer from the engine of the daemon that serves this
+	// conversation, so a lead plans real work items instead of reading a stub.
+	created := bridge.toolText(bridge.call("tools/call", map[string]any{
+		"name":      capbroker.HiveWorkToolWorkCreate,
+		"arguments": map[string]any{"title": "Water the roses", "scopePaths": []string{"garden/roses.md"}},
+	}))
+	if !strings.Contains(created, "Water the roses") {
+		t.Errorf("hivework_work_create = %q, want the work item it created", created)
+	}
+	ready := bridge.toolText(bridge.call("tools/call", map[string]any{
+		"name":      capbroker.HiveWorkToolWorkReady,
+		"arguments": map[string]any{"disjointBatch": true},
+	}))
+	if !strings.Contains(ready, "Water the roses") {
+		t.Errorf("hivework_work_ready = %q, want the ready work item of the project", ready)
+	}
+}
+
+// TestASubagentIsServedTheWorkerRole pins the other half of the split: the
+// conversation a lead hands out is a worker, and the bridge it reaches is issued
+// for the worker role instead of the role of a lead.
+func TestASubagentIsServedTheWorkerRole(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("say the bed is watered")
+	if got := parent.get(task.TaskID, 20); got.Status != taskDone {
+		t.Fatalf("the task ended %+v, want it done", got)
+	}
+	child, ok := d.listed(task.TaskID)
+	if !ok {
+		t.Fatalf("the task %q is not a conversation of the project", task.TaskID)
+	}
+	record, ok := d.daemon.sessions.Find(child.ID)
+	if !ok || record.Session.ParentID != parent.session.ID {
+		t.Fatalf("the task %q has the parent %q, want %q", child.ID, record.Session.ParentID, parent.session.ID)
+	}
+	launch, err := d.daemon.launchFor(testContext(t), agentsession.Session{
+		ID:          record.Session.ID,
+		Agent:       "tester",
+		ProjectRoot: d.daemon.projectRoot(record.Session.ProjectID),
+	})
+	if err != nil {
+		t.Fatalf("launchFor() error = %v", err)
+	}
+	defer launch.Ended()
+	bridge, ok := capServerOf(launch)
+	if !ok {
+		t.Fatalf("the launch of a task has no bridge: %v", launch.MCPServers)
+	}
+	served, err := d.daemon.firewall.ValidateToken(bridge.Env[capTokenEnv])
+	if err != nil {
+		t.Fatalf("ValidateToken() error = %v", err)
+	}
+	if served.Role != protocol.RunRoleWorker {
+		t.Fatalf("the bridge of a task serves the role %q, want %q", served.Role, protocol.RunRoleWorker)
+	}
+}
+
+// capServerOf finds the bridge of a launch, so a test can speak to it.
+func capServerOf(launch agentsession.Launch) (protocol.MCPServerSpec, bool) {
+	for _, spec := range launch.MCPServers {
+		if spec.Name == capServerName {
+			return spec, true
+		}
+	}
+	return protocol.MCPServerSpec{}, false
+}
+
+// preludeOf renders the launch of one conversation and reports the context block
+// it carries, the way the session manager reads it when the agent starts.
+func (d *agentDaemon) preludeOf(sessionID string) string {
+	d.t.Helper()
+	record, ok := d.daemon.sessions.Find(sessionID)
+	if !ok {
+		d.t.Fatalf("session %q is unknown to the store", sessionID)
+	}
+	launch, err := d.daemon.launchFor(testContext(d.t), agentsession.Session{
+		ID:          record.Session.ID,
+		Agent:       "tester",
+		ProjectRoot: d.daemon.projectRoot(record.Session.ProjectID),
+	})
+	if err != nil {
+		d.t.Fatalf("launchFor() error = %v", err)
+	}
+	launch.Ended()
+	return launch.Prelude
+}
+
+// TestLaunchForInjectsThePreludeOfAConversation pins the context block a
+// conversation reads in front of its first message: a lead reads the swarm
+// capacity of the daemon, the index of the skills it may load and the language
+// rule, a task reads the boundary of a worker with the same language rule, and a
+// conversation whose injection is turned off gets no block at all.
+func TestLaunchForInjectsThePreludeOfAConversation(t *testing.T) {
+	d := startAgentDaemon(t)
+	parent := d.callerOf(d.open("Plan the garden"))
+	task := parent.start("say the bed is watered")
+	if got := parent.get(task.TaskID, 20); got.Status != taskDone {
+		t.Fatalf("the task ended %+v, want it done", got)
+	}
+	child, ok := d.listed(task.TaskID)
+	if !ok {
+		t.Fatalf("the task %q is not a conversation of the project", task.TaskID)
+	}
+	lead := d.preludeOf(parent.session.ID)
+	for _, want := range []string{
+		promptprelude.ContextOpenTag,
+		"## Swarm capacity",
+		"WorkBee slots: up to 16/session, 24 overall",
+		"peer agents: 4/session, 8 overall",
+		"## Skill index",
+		"## Response language",
+	} {
+		if !strings.Contains(lead, want) {
+			t.Errorf("the prelude of a lead is missing %q:\n%s", want, lead)
+		}
+	}
+	if !strings.Contains(lead, "honeycomb-lead-protocol") {
+		t.Errorf("the skill index of a lead names no builtin skill:\n%s", lead)
+	}
+	worker := d.preludeOf(child.ID)
+	for _, want := range []string{promptprelude.ContextOpenTag, "## Role: worker", "## Response language"} {
+		if !strings.Contains(worker, want) {
+			t.Errorf("the prelude of a task is missing %q:\n%s", want, worker)
+		}
+	}
+	if strings.Contains(worker, "## Swarm capacity") {
+		t.Errorf("the prelude of a task names the swarm capacity:\n%s", worker)
+	}
+	// The block is said to the agent and never stored in the conversation.
+	var messages []client.SessionMessage
+	d.call(client.MethodSessionMessages, map[string]string{"sessionId": parent.session.ID}, &messages)
+	for _, message := range messages {
+		if strings.Contains(message.Text, promptprelude.ContextOpenTag) {
+			t.Errorf("the transcript of the conversation holds the prelude: %+v", message)
+		}
+	}
+	// A conversation whose injection is turned off reads no block at all.
+	off := false
+	policy := protocol.DefaultPromptInjectionPolicy()
+	policy.Enabled = &off
+	if _, err := d.client.SetPromptSettings(testContext(t), policy); err != nil {
+		t.Fatalf("SetPromptSettings() error = %v", err)
+	}
+	if got := d.preludeOf(parent.session.ID); got != "" {
+		t.Errorf("the prelude of a conversation with the injection off = %q, want it empty", got)
+	}
+}
+
+// TestAnIsolatedAccountGetsTheBuiltinSkills pins that the builtin skills of the
+// broker reach the skills folder of an isolated account: they are materialised
+// below the data directory of the daemon and nowhere in the home folder of a
+// person, and the status of the account keeps naming the skills the policy of
+// the person admits.
+func TestAnIsolatedAccountGetsTheBuiltinSkills(t *testing.T) {
+	d, dir := accountSyncDaemon(t, accountSkillsConfig("release-notes"))
+	writeCanonicalSkill(t, dir, "release-notes")
+	account, err := d.accounts.add("claude", "Work")
+	if err != nil {
+		t.Fatalf("add() error = %v", err)
+	}
+	status, err := d.syncAccountCapabilities(account.ID, false)
+	if err != nil {
+		t.Fatalf("syncAccountCapabilities() error = %v", err)
+	}
+	if status.Status != client.SkillSyncStatusSynced {
+		t.Fatalf("status = %q, want %q", status.Status, client.SkillSyncStatusSynced)
+	}
+	if len(status.Items) != 1 || status.Items[0].Skill != "release-notes" {
+		t.Fatalf("items = %+v, want only release-notes", status.Items)
+	}
+	skills := filepath.Join(d.accounts.folder(account.ID), accountSkillsDirName)
+	builtins := capbroker.DefaultBuiltinSkills()
+	if len(builtins) != 5 {
+		t.Fatalf("the broker ships %d builtin skills, want 5", len(builtins))
+	}
+	for _, builtin := range builtins {
+		if _, err := os.Lstat(filepath.Join(skills, builtin.Name, "SKILL.md")); err != nil {
+			t.Errorf("the account holds no builtin skill %q: %v", builtin.Name, err)
+		}
+	}
+	// The copy the projection is placed from lives in the state folder of the
+	// daemon, and a second projection of the same folder changes nothing.
+	if _, err := os.Lstat(builtinSkillsDir(dir)); err != nil {
+		t.Errorf("the daemon materialised no builtin skill: %v", err)
+	}
+	again, err := d.syncAccountCapabilities(account.ID, false)
+	if err != nil {
+		t.Fatalf("syncAccountCapabilities() error = %v", err)
+	}
+	if again.Status != client.SkillSyncStatusSynced || len(again.Items) != 1 {
+		t.Fatalf("the second projection = %+v, want the same answer", again)
 	}
 }
