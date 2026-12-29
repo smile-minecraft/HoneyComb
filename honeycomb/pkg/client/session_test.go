@@ -191,3 +191,31 @@ func TestPairedDeviceMethodsBotMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestPairedDeviceMethodsPromptAndQuotaMatrix pins what a paired device may do
+// with the prompt injection policy and the swarm concurrency quota of this
+// computer: read the policy, preview the Prelude a session would receive and
+// read the quota, and never write any of them.
+func TestPairedDeviceMethodsPromptAndQuotaMatrix(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, method := range PairedDeviceMethods() {
+		if allowed[method] {
+			t.Errorf("PairedDeviceMethods() names %q twice", method)
+		}
+		allowed[method] = true
+	}
+	for _, method := range []string{
+		MethodPromptSettingsGet, MethodPromptPreview, MethodDispatchQuotaGet,
+	} {
+		if !allowed[method] {
+			t.Errorf("PairedDeviceMethods() = missing %q", method)
+		}
+	}
+	for _, method := range []string{
+		MethodPromptSettingsSet, MethodDispatchQuotaSet,
+	} {
+		if allowed[method] {
+			t.Errorf("PairedDeviceMethods() = %q, want no prompt or quota method that writes", method)
+		}
+	}
+}

@@ -57,6 +57,12 @@ type CommandRunner interface {
 	Run(ctx context.Context, name string, args []string, dir string) (CommandResult, error)
 }
 
+// processWaitDelay bounds how long a command may keep its captured pipes open
+// after it was cancelled. A descendant that inherited the pipes would otherwise
+// keep Wait blocked forever, so the pipes are closed once the delay elapses and
+// Run returns instead of hanging.
+const processWaitDelay = 5 * time.Second
+
 // execRunner is the production CommandRunner built on exec.CommandContext.
 type execRunner struct{}
 
@@ -69,6 +75,11 @@ func (execRunner) Run(ctx context.Context, name string, args []string, dir strin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// The command runs at the head of its own process group, so a cancelled
+	// context ends the whole tree it started, and WaitDelay keeps a descendant
+	// holding the captured pipes from blocking the wait.
+	isolateProcessGroup(cmd)
+	cmd.WaitDelay = processWaitDelay
 
 	started := time.Now()
 	err := cmd.Run()
@@ -78,10 +89,29 @@ func (execRunner) Run(ctx context.Context, name string, args []string, dir strin
 		Duration: time.Since(started),
 	}
 	if err != nil {
+		// A cancelled context is reported as an error of its own: the kill also
+		// surfaces as an *exec.ExitError, which would otherwise hide the timeout
+		// from callers that inspect the error chain.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			result.ExitCode = -1
+			return result, fmt.Errorf("work: run %s: %w", name, ctxErr)
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			result.ExitCode = exitErr.ExitCode()
 			return result, nil
+		}
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// The command itself finished and only a descendant kept the pipes
+			// open past the delay. End what is left of its process group and
+			// keep the command's own exit status as the verdict.
+			if cmd.Process != nil {
+				_ = killProcessGroup(cmd.Process.Pid)
+			}
+			if state := cmd.ProcessState; state != nil {
+				result.ExitCode = state.ExitCode()
+				return result, nil
+			}
 		}
 		result.ExitCode = -1
 		return result, fmt.Errorf("work: run %s: %w", name, err)

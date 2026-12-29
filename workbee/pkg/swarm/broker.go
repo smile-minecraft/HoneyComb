@@ -21,6 +21,14 @@ import (
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/mcpclient"
 )
 
+// DefaultFinishedRunRetention is how many finished runs one broker keeps in
+// memory for late Status queries when Config.FinishedRunRetention is zero.
+const DefaultFinishedRunRetention = 128
+
+// DefaultFinishedRunTTL is how long a finished run stays in memory when
+// Config.FinishedRunTTL is zero.
+const DefaultFinishedRunTTL = 30 * time.Minute
+
 // Broker is the WorkBee 2.0 execution engine. It spawns worker and reviewer
 // bees, reports their status, cancels them, lists the active bees and publishes
 // its resource metrics. HoneyComb embeds it in process; the standalone CLI, ACP
@@ -82,6 +90,17 @@ type Config struct {
 	// RAMPollInterval is how often the probe is re-read while a bee is held
 	// back. Zero selects DefaultRAMPollInterval.
 	RAMPollInterval time.Duration
+	// FinishedRunRetention bounds how many finished runs the broker keeps in
+	// memory for late Status queries. Every finished run pins its spec, its
+	// final status and its transcript message, so a map without a bound grows
+	// with every spawn of a long lived daemon. Zero selects
+	// DefaultFinishedRunRetention and a negative value keeps every finished
+	// run. Runs that are still queued or running are never pruned.
+	FinishedRunRetention int
+	// FinishedRunTTL bounds how long a finished run stays in memory. Zero
+	// selects DefaultFinishedRunTTL and a negative value disables the age
+	// based pruning.
+	FinishedRunTTL time.Duration
 	// LLMFactory builds the model client of a bee. Nil selects the environment
 	// driven provider factory.
 	LLMFactory LLMFactory
@@ -116,6 +135,12 @@ func (c Config) normalized() Config {
 	}
 	if out.RAMPollInterval <= 0 {
 		out.RAMPollInterval = DefaultRAMPollInterval
+	}
+	if out.FinishedRunRetention == 0 {
+		out.FinishedRunRetention = DefaultFinishedRunRetention
+	}
+	if out.FinishedRunTTL == 0 {
+		out.FinishedRunTTL = DefaultFinishedRunTTL
 	}
 	if out.LLMFactory == nil {
 		out.LLMFactory = defaultLLMFactory
@@ -416,12 +441,79 @@ func (b *LocalBroker) Close(ctx context.Context) error {
 		waitErr = ctx.Err()
 	}
 
+	// Forget every run, finished or still unwinding: the broker is closed and
+	// no caller can observe them anymore. The map is replaced instead of
+	// emptied key by key so the old buckets are collected in one step.
+	b.mu.Lock()
+	b.runs = make(map[string]*runState)
+	b.mu.Unlock()
+
 	if b.ownedSinks != nil {
 		if err := b.ownedSinks.Close(); err != nil && waitErr == nil {
 			waitErr = err
 		}
 	}
 	return waitErr
+}
+
+// Prune drops the finished runs that exceed the retention policy and reports
+// how many runs it released. Queued and running bees are never pruned, so an
+// active run stays observable through Status, Cancel and ListActive. Every bee
+// that reaches its terminal state runs the same policy, so a long lived broker
+// keeps a bounded run map even when nobody calls Prune.
+func (b *LocalBroker) Prune() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pruneLocked()
+}
+
+// finishedRun is one pruning candidate: a finished run and the moment it ended.
+type finishedRun struct {
+	runID   string
+	endedAt time.Time
+}
+
+// pruneLocked applies the retention policy to the run map. The caller holds
+// b.mu.
+func (b *LocalBroker) pruneLocked() int {
+	if len(b.runs) == 0 {
+		return 0
+	}
+	now := b.now()
+	retention := b.cfg.FinishedRunRetention
+	ttl := b.cfg.FinishedRunTTL
+
+	pruned := 0
+	finished := make([]finishedRun, 0, len(b.runs))
+	for runID, run := range b.runs {
+		endedAt, done := run.finished()
+		if !done {
+			// A queued or running bee is never pruned.
+			continue
+		}
+		if ttl > 0 && !endedAt.IsZero() && now.Sub(endedAt) > ttl {
+			delete(b.runs, runID)
+			pruned++
+			continue
+		}
+		finished = append(finished, finishedRun{runID: runID, endedAt: endedAt})
+	}
+	if retention < 0 || len(finished) <= retention {
+		return pruned
+	}
+	// The oldest verdicts go first, ties broken by run id so the outcome is
+	// stable across map iterations.
+	sort.Slice(finished, func(i, j int) bool {
+		if finished[i].endedAt.Equal(finished[j].endedAt) {
+			return finished[i].runID < finished[j].runID
+		}
+		return finished[i].endedAt.Before(finished[j].endedAt)
+	})
+	for _, candidate := range finished[:len(finished)-retention] {
+		delete(b.runs, candidate.runID)
+		pruned++
+	}
+	return pruned
 }
 
 // ExecuteHeavy runs one heavy command under the shared exec semaphore. The
@@ -481,6 +573,9 @@ func (b *LocalBroker) execute(ctx context.Context, run *runState) {
 
 	outcome, runErr := b.runBee(ctx, run)
 	status := b.applyOutcome(run, outcome, runErr)
+	// A bee that just reached its terminal state is the one event that grows
+	// the run map, so the retention policy runs here.
+	b.Prune()
 	switch status.State {
 	case StateCanceled:
 		b.canceledTotal.Add(1)
@@ -779,9 +874,10 @@ func goalOf(prompt string) string {
 type runState struct {
 	spec RunSpec
 
-	mu     sync.Mutex
-	status RunStatus
-	cancel context.CancelFunc
+	mu         sync.Mutex
+	status     RunStatus
+	finishedAt time.Time
+	cancel     context.CancelFunc
 
 	done chan struct{}
 
@@ -818,7 +914,24 @@ func (r *runState) finish(status RunStatus) {
 	status.ExecQueueWaitMs = r.execWaitNs.Load() / int64(time.Millisecond)
 	status.RAMThrottleMs = r.ramThrottleNs.Load() / int64(time.Millisecond)
 	r.status = status
+	if status.EndedAt != nil {
+		r.finishedAt = *status.EndedAt
+	}
 	r.mu.Unlock()
+}
+
+// finished reports the moment the run reached its terminal state. It reports
+// false while the bee is still queued or running.
+func (r *runState) finished() (time.Time, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.status.State.Terminal() {
+		return time.Time{}, false
+	}
+	if r.finishedAt.IsZero() && r.status.EndedAt != nil {
+		return *r.status.EndedAt, true
+	}
+	return r.finishedAt, true
 }
 
 // setTelemetry stores the final run record once.

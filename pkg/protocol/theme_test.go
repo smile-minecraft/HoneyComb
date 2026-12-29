@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -349,5 +350,264 @@ func clearDesignToken(palette *ThemePalette, name string) {
 		palette.TrackBg = ""
 	case "trackFill":
 		palette.TrackFill = ""
+	}
+}
+
+func TestThemeCatalog(t *testing.T) {
+	t.Run("lists every built-in theme in a stable order", func(t *testing.T) {
+		want := []string{"midnight-plum-dark", "daylight-honeycomb", "honeycomb-contrast", "paper-hive-light"}
+		ids := ThemeCatalogIDs()
+		if !reflect.DeepEqual(ids, want) {
+			t.Fatalf("ThemeCatalogIDs() = %v, want %v", ids, want)
+		}
+		catalog := ThemeCatalog()
+		if len(catalog) != len(want) {
+			t.Fatalf("ThemeCatalog() returned %d palettes, want %d", len(catalog), len(want))
+		}
+		seenIDs := map[string]bool{}
+		seenNames := map[string]bool{}
+		for i, palette := range catalog {
+			if palette.ID != want[i] {
+				t.Fatalf("catalog[%d].ID = %q, want %q", i, palette.ID, want[i])
+			}
+			if seenIDs[palette.ID] {
+				t.Fatalf("duplicate theme id %q in the catalog", palette.ID)
+			}
+			seenIDs[palette.ID] = true
+			if seenNames[palette.Name] {
+				t.Fatalf("duplicate theme name %q in the catalog", palette.Name)
+			}
+			seenNames[palette.Name] = true
+			if palette.Source != "builtin" {
+				t.Errorf("catalog[%d].Source = %q, want %q", i, palette.Source, "builtin")
+			}
+			if err := palette.Validate(); err != nil {
+				t.Errorf("catalog[%d] (%s) is invalid: %v", i, palette.ID, err)
+			}
+		}
+	})
+
+	t.Run("declares the documented kinds", func(t *testing.T) {
+		want := map[string]ThemeKind{
+			MidnightPlumID:      ThemeKindDark,
+			DaylightHoneycombID: ThemeKindLight,
+			HoneycombContrastID: ThemeKindHCDark,
+			PaperHiveID:         ThemeKindLight,
+		}
+		catalog := ThemeCatalog()
+		if len(catalog) != len(want) {
+			t.Fatalf("ThemeCatalog() returned %d palettes, want %d", len(catalog), len(want))
+		}
+		for _, palette := range catalog {
+			kind, ok := want[palette.ID]
+			if !ok {
+				t.Fatalf("unexpected catalog id %q", palette.ID)
+			}
+			if palette.Kind != kind {
+				t.Errorf("theme %q kind = %q, want %q", palette.ID, palette.Kind, kind)
+			}
+		}
+	})
+
+	t.Run("returns fresh palettes", func(t *testing.T) {
+		first := ThemeCatalog()
+		first[0].BgCanvas = "#000000"
+		first[0].ANSI.Black = "#000000"
+		first[2].TokenColors[0].Foreground = "#000000"
+		first[2].TokenColors[0].Scope[0] = "mutated.scope"
+
+		second := ThemeCatalog()
+		if second[0].BgCanvas == "#000000" {
+			t.Error("mutating a returned palette changed the next catalog read")
+		}
+		if second[0].ANSI.Black == "#000000" {
+			t.Error("mutating a returned ANSI palette changed the next catalog read")
+		}
+		if second[2].TokenColors[0].Foreground == "#000000" {
+			t.Error("mutating a returned token colour rule changed the next catalog read")
+		}
+		if second[2].TokenColors[0].Scope[0] == "mutated.scope" {
+			t.Error("mutating a returned token colour scope changed the next catalog read")
+		}
+		if MidnightPlumPalette().BgCanvas == "#000000" {
+			t.Error("mutating a catalog palette changed MidnightPlumPalette")
+		}
+		ids := ThemeCatalogIDs()
+		ids[0] = "mutated-id"
+		if ThemeCatalogIDs()[0] == "mutated-id" {
+			t.Error("mutating the returned id slice changed the next catalog read")
+		}
+	})
+}
+
+func TestBuiltinPaletteFunctions(t *testing.T) {
+	cases := []struct {
+		id    string
+		build func() ThemePalette
+	}{
+		{MidnightPlumID, MidnightPlumPalette},
+		{DaylightHoneycombID, DaylightHoneycombPalette},
+		{HoneycombContrastID, HoneycombContrastPalette},
+		{PaperHiveID, PaperHivePalette},
+	}
+	if len(cases) != len(ThemeCatalogIDs()) {
+		t.Fatalf("declared %d palette functions for %d catalog ids", len(cases), len(ThemeCatalogIDs()))
+	}
+	for _, tc := range cases {
+		t.Run(tc.id, func(t *testing.T) {
+			palette := tc.build()
+			if palette.ID != tc.id {
+				t.Fatalf("palette id = %q, want %q", palette.ID, tc.id)
+			}
+			if palette.Source != "builtin" {
+				t.Errorf("palette source = %q, want %q", palette.Source, "builtin")
+			}
+			requireValid(t, palette.Validate())
+			looked, ok := LookupTheme(tc.id)
+			if !ok {
+				t.Fatalf("LookupTheme(%q) reported an unknown theme", tc.id)
+			}
+			if !reflect.DeepEqual(looked, palette) {
+				t.Errorf("LookupTheme(%q) = %+v, want %+v", tc.id, looked, palette)
+			}
+		})
+	}
+}
+
+func TestLookupTheme(t *testing.T) {
+	t.Run("canonical ids", func(t *testing.T) {
+		for _, id := range ThemeCatalogIDs() {
+			palette, ok := LookupTheme(id)
+			if !ok {
+				t.Fatalf("LookupTheme(%q) reported an unknown theme", id)
+			}
+			if palette.ID != id {
+				t.Errorf("LookupTheme(%q).ID = %q, want %q", id, palette.ID, id)
+			}
+			requireValid(t, palette.Validate())
+		}
+	})
+
+	t.Run("retired aliases resolve to a canonical theme", func(t *testing.T) {
+		aliases := ThemeAliases()
+		if len(aliases) == 0 {
+			t.Fatal("ThemeAliases() is empty; the daemon spellings must keep resolving")
+		}
+		for alias, canonical := range aliases {
+			if alias == canonical {
+				t.Errorf("alias %q resolves to itself", alias)
+			}
+			palette, ok := LookupTheme(alias)
+			if !ok {
+				t.Fatalf("LookupTheme(%q) reported an unknown theme", alias)
+			}
+			if palette.ID != canonical {
+				t.Errorf("LookupTheme(%q).ID = %q, want %q", alias, palette.ID, canonical)
+			}
+			if _, ok := LookupTheme(canonical); !ok {
+				t.Errorf("alias %q points at unknown theme %q", alias, canonical)
+			}
+		}
+		if got := NormalizeThemeID("honeycomb-dark"); got != MidnightPlumID {
+			t.Errorf("NormalizeThemeID(%q) = %q, want %q", "honeycomb-dark", got, MidnightPlumID)
+		}
+		if got := NormalizeThemeID("honeycomb-light"); got != DaylightHoneycombID {
+			t.Errorf("NormalizeThemeID(%q) = %q, want %q", "honeycomb-light", got, DaylightHoneycombID)
+		}
+	})
+
+	t.Run("unknown ids", func(t *testing.T) {
+		for _, id := range []string{"", "   ", "does-not-exist", "midnight-plum", "paper-hive", "honeycomb"} {
+			if palette, ok := LookupTheme(id); ok {
+				t.Errorf("LookupTheme(%q) = %+v, want no match", id, palette)
+			}
+			if got := NormalizeThemeID(id); got != "" {
+				t.Errorf("NormalizeThemeID(%q) = %q, want an empty id", id, got)
+			}
+		}
+	})
+
+	t.Run("aliases map is a fresh copy", func(t *testing.T) {
+		aliases := ThemeAliases()
+		aliases[MidnightPlumID] = "mutated"
+		if ThemeAliases()[MidnightPlumID] == "mutated" {
+			t.Error("mutating ThemeAliases() changed the shared alias table")
+		}
+	})
+}
+
+func TestNormalizeThemeID(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "dark canonical", in: MidnightPlumID, want: MidnightPlumID},
+		{name: "light canonical", in: DaylightHoneycombID, want: DaylightHoneycombID},
+		{name: "contrast canonical", in: HoneycombContrastID, want: HoneycombContrastID},
+		{name: "paper canonical", in: PaperHiveID, want: PaperHiveID},
+		{name: "surrounding space", in: "  daylight-honeycomb	", want: DaylightHoneycombID},
+		{name: "letter case", in: "Honeycomb-Contrast", want: HoneycombContrastID},
+		{name: "dark alias", in: "honeycomb-dark", want: MidnightPlumID},
+		{name: "light alias", in: "  HONEYCOMB-LIGHT ", want: DaylightHoneycombID},
+		{name: "empty", in: "", want: ""},
+		{name: "blank", in: "   ", want: ""},
+		{name: "unknown", in: "solarized-dark", want: ""},
+		{name: "prefix only", in: "honeycomb", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NormalizeThemeID(tc.in); got != tc.want {
+				t.Fatalf("NormalizeThemeID(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDefaultTheme(t *testing.T) {
+	if DefaultThemeID != MidnightPlumID {
+		t.Fatalf("DefaultThemeID = %q, want %q", DefaultThemeID, MidnightPlumID)
+	}
+	if DefaultThemeID != "midnight-plum-dark" {
+		t.Fatalf("DefaultThemeID = %q, want %q", DefaultThemeID, "midnight-plum-dark")
+	}
+	palette := DefaultTheme()
+	if palette.ID != DefaultThemeID {
+		t.Fatalf("DefaultTheme().ID = %q, want %q", palette.ID, DefaultThemeID)
+	}
+	if palette.Kind != ThemeKindDark {
+		t.Errorf("DefaultTheme().Kind = %q, want %q", palette.Kind, ThemeKindDark)
+	}
+	requireValid(t, palette.Validate())
+	if _, ok := LookupTheme(DefaultThemeID); !ok {
+		t.Errorf("LookupTheme(%q) reported an unknown theme", DefaultThemeID)
+	}
+}
+
+func TestThemePaletteClone(t *testing.T) {
+	original := validThemePalette()
+	cloned := original.Clone()
+	if !reflect.DeepEqual(cloned, original) {
+		t.Fatalf("Clone() = %+v, want %+v", cloned, original)
+	}
+	cloned.BgCanvas = "#000000"
+	cloned.ANSI.Black = "#000000"
+	cloned.TokenColors[0].Foreground = "#000000"
+	cloned.TokenColors[0].Scope[0] = "mutated.scope"
+	if original.BgCanvas == "#000000" {
+		t.Error("mutating the clone changed the palette surface colour")
+	}
+	if original.ANSI.Black == "#000000" {
+		t.Error("mutating the clone changed the palette ANSI colour")
+	}
+	if original.TokenColors[0].Foreground == "#000000" || original.TokenColors[0].Scope[0] == "mutated.scope" {
+		t.Error("mutating the clone changed the palette token colour rule")
+	}
+
+	rule := validTokenColorRule()
+	ruleClone := rule.Clone()
+	ruleClone.Scope[0] = "mutated.scope"
+	if rule.Scope[0] == "mutated.scope" {
+		t.Error("mutating the rule clone changed the original scope")
 	}
 }

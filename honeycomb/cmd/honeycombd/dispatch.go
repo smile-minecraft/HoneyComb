@@ -51,10 +51,12 @@ const eventAgentDispatchChanged = "agent.dispatch.changed"
 // Bounds of the work agents hand out.
 const (
 	// maxTasksPerSession is how many handed-out sessions of one parent work at
-	// the same time.
-	maxTasksPerSession = 4
-	// maxTasksOverall is the same for all parents together.
-	maxTasksOverall = 8
+	// the same time in the peer pool, and maxTasksOverall how many work there in
+	// all parents together. Both are the defaults of the protocol, which a
+	// person may raise: the quota the daemon enforces is the stored one, and the
+	// WorkBee pool is counted apart with its own, wider default.
+	maxTasksPerSession = protocol.DefaultPeerPerSession
+	maxTasksOverall    = protocol.DefaultPeerOverall
 	// maxTaskWait bounds one wait for a task. The agents give a tool between
 	// half a minute and a minute, and a wait that is cut off tells them nothing.
 	maxTaskWait = 25 * time.Second
@@ -287,10 +289,16 @@ func (d *Daemon) offerDispatch(launch *agentsession.Launch, stored agentsession.
 
 // registerDispatchMethods installs the methods of the dispatch server and the
 // switch of the user, all of them on the trusted local socket alone.
+//
+// The two swarm methods are the batch face of the same server: startBatch opens
+// a whole wave of tasks with one call and waitMany waits for a whole wave with
+// one call, so a lead neither walks a list one task at a time nor polls it.
 func (d *Daemon) registerDispatchMethods() error {
 	for name, handler := range map[string]gateway.RPCHandlerFunc{
 		methodDispatchAgents:          d.handleDispatchAgents,
 		methodDispatchStart:           d.handleDispatchStart,
+		methodDispatchStartBatch:      d.handleDispatchStartBatch,
+		methodDispatchWaitMany:        d.handleDispatchWaitMany,
 		methodDispatchTask:            d.handleDispatchTask,
 		methodDispatchSend:            d.handleDispatchSend,
 		methodDispatchStop:            d.handleDispatchStop,
@@ -668,29 +676,19 @@ func taskTitle(title, text string) string {
 	return title
 }
 
-// room refuses one more task when enough of them work already. A task that
-// works counts, whoever it works for right now. The caller holds the mutex of
-// the dispatcher.
-func (d *Daemon) room(parentID string) error {
-	busy := d.agents.Busy()
-	own, all := d.dispatch.starting[parentID], 0
-	for _, starting := range d.dispatch.starting {
-		all += starting
+// swarmRoom refuses one more task of an agent when the pool of that agent is
+// full. It is the look a call takes that wakes a task that rests: the task
+// already has its place, so the slot is asked for and given back at once, and
+// the refusal names the same two-pool count a start is held to. The caller
+// holds the mutex of the dispatcher, so the look and the message that follows
+// it take turns with every other start.
+func (d *Daemon) swarmRoom(parentID, agent string) error {
+	slots, err := d.reserveSwarm(parentID, []swarmPool{swarmPoolOf(agent)})
+	if err != nil {
+		return err
 	}
-	for _, task := range d.sessions.HandedOut() {
-		if !busy[task.ID] {
-			continue
-		}
-		all++
-		if task.ParentID == parentID {
-			own++
-		}
-	}
-	switch {
-	case own >= maxTasksPerSession:
-		return refused(fmt.Errorf("%d tasks of this conversation work already, which is as many as may at a time; wait for one of them or stop one", own))
-	case all >= maxTasksOverall:
-		return refused(fmt.Errorf("%d tasks work already in all conversations together, which is as many as may at a time; try again when one has ended", all))
+	for _, slot := range slots {
+		slot.release()
 	}
 	return nil
 }
@@ -727,7 +725,10 @@ func (d *Daemon) handleDispatchStart(ctx context.Context, params json.RawMessage
 	if err := checkTaskText(p.Text); err != nil {
 		return nil, err
 	}
-	taken, err := d.takePlace(parentID)
+	// A task started on its own is counted in the same two-pool quota a wave of
+	// a batch is held to: a WorkBee worker takes a slot of the WorkBee pool and
+	// any other agent one of the peer pool.
+	taken, slot, err := d.takeSwarmPlace(parentID, agent)
 	if err != nil {
 		return nil, err
 	}
@@ -735,6 +736,7 @@ func (d *Daemon) handleDispatchStart(ctx context.Context, params json.RawMessage
 		d.dispatch.mu.Lock()
 		defer d.dispatch.mu.Unlock()
 		d.dispatch.leave(taken)
+		slot.release()
 	}()
 
 	options, err := d.pickModel(ctx, agent, d.projectRoot(parent.Session.ProjectID), strings.TrimSpace(p.Model))
@@ -769,20 +771,31 @@ type place struct {
 	// stops is how often the parent had been stopped when the place was taken.
 	stops int
 	held  bool
+	// slot is the slot of the pool of the agent, for a task started on its own.
+	// It is given back with the place, so the task counts once: as a task that
+	// works, and never also as a task that is still starting.
+	slot *swarmSlot
 }
 
-// takePlace takes a place for a new task.
-func (d *Daemon) takePlace(parentID string) (*place, error) {
+// takeSwarmPlace takes a place for a new task and a slot of the pool of its
+// agent, all of them or none. It is the single-task counterpart of
+// takeSwarmPlaces, so a task started on its own is held to the same two-pool
+// quota as a task of a batch.
+func (d *Daemon) takeSwarmPlace(parentID, agent string) (*place, *swarmSlot, error) {
 	d.dispatch.mu.Lock()
 	defer d.dispatch.mu.Unlock()
 	if d.stopping(parentID) {
-		return nil, refused(errParentStopped)
+		return nil, nil, refused(errParentStopped)
 	}
-	if err := d.room(parentID); err != nil {
-		return nil, err
+	if _, deleting := d.deleting.Load(parentID); deleting {
+		return nil, nil, refused(errParentBeingDeleted)
+	}
+	slots, err := d.reserveSwarm(parentID, []swarmPool{swarmPoolOf(agent)})
+	if err != nil {
+		return nil, nil, err
 	}
 	d.dispatch.starting[parentID]++
-	return &place{parentID: parentID, stops: d.dispatch.stops[parentID], held: true}, nil
+	return &place{parentID: parentID, stops: d.dispatch.stops[parentID], held: true, slot: slots[0]}, slots[0], nil
 }
 
 // leave gives a place back, once. The caller holds the mutex.
@@ -804,6 +817,12 @@ func (d *Daemon) addTask(ctx context.Context, parent sessionRecord, opening *ope
 	d.dispatch.mu.Lock()
 	defer d.dispatch.mu.Unlock()
 	d.dispatch.leave(taken)
+	// The place of a task started on its own carries the slot of its pool: it
+	// is given back here, where the task stops being a task that is starting, so
+	// no count of the pool names one task twice.
+	if taken.slot != nil {
+		taken.slot.release()
+	}
 	if err := d.mayStart(ctx, taken); err != nil {
 		if left := d.dropOpening(ctx, opening); left != nil {
 			d.logger.Error("the working copy of a task that never started is still there", "session", opening.session.ID, daemonlog.ErrorKey, left)
@@ -1087,7 +1106,7 @@ func (d *Daemon) handleDispatchSend(ctx context.Context, params json.RawMessage)
 		return nil, refused(errors.New("the user works with this agent now; wait until it rests"))
 	case !state.Status.Busy():
 		// A task that works already has its place; its message waits its turn.
-		if err := d.room(parent.Session.ID); err != nil {
+		if err := d.swarmRoom(parent.Session.ID, session.Agent); err != nil {
 			return nil, err
 		}
 	}

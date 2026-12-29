@@ -2,9 +2,11 @@ package daemonlog
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -45,6 +47,88 @@ func TestTheLogStartsOverWhenItIsFull(t *testing.T) {
 	older, _ := os.ReadFile(path + ".1")
 	if !strings.Contains(string(newest), "number=199") || strings.Contains(string(older), "number=199") {
 		t.Errorf("the newest record is not in the current file")
+	}
+}
+
+func TestARotationThatCanNotStartANewFileKeepsRecording(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	path := filepath.Join(dir, "daemon.log")
+	var fallback strings.Builder
+	log, closer, err := Open(path, Options{MaxBytes: 200, Files: 2, Fallback: &fallback})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, ok := closer.(*rotatingFile)
+	if !ok {
+		t.Fatalf("the closer is %T, want *rotatingFile", closer)
+	}
+	if !file.Healthy() {
+		t.Fatal("a log that was just opened is not healthy")
+	}
+
+	// From here on the log can not start a new file.
+	file.openFile = func(string, int, os.FileMode) (*os.File, error) {
+		return nil, errors.New("no space left on device")
+	}
+	for i := 0; i < 50; i++ {
+		log.Info("tick", "number", i)
+	}
+	if file.Healthy() {
+		t.Error("a log on its fallback writer still says it is healthy")
+	}
+	if err := file.Problem(); err == nil {
+		t.Error("a lost log file has no problem to report")
+	}
+	// No record went missing: the log files hold the records of the turns
+	// that worked and the fallback writer holds the rest.
+	kept := fallback.String()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept += string(raw)
+	}
+	for i := 0; i < 50; i++ {
+		if !strings.Contains(kept, "number="+strconv.Itoa(i)+"\n") {
+			t.Errorf("record %d is neither in the log files nor in the fallback: %q", i, fallback.String())
+		}
+	}
+	if !strings.Contains(fallback.String(), "number=49") {
+		t.Errorf("the fallback writer holds %q, want the last record", fallback.String())
+	}
+
+	// A record written after the failed rotation is not answered with
+	// os.ErrClosed, which the caller never sees.
+	before := fallback.Len()
+	if _, err := file.Write([]byte("after the failure\n")); err != nil {
+		t.Errorf("Write() after a failed rotation = %v, want the fallback to take it", err)
+	}
+	if !strings.HasSuffix(fallback.String(), "after the failure\n") || fallback.Len() == before {
+		t.Errorf("the record after the failure went missing: %q", fallback.String())
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("after the close\n")); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("Write() after Close() = %v, want os.ErrClosed", err)
+	}
+}
+
+func TestALostLogWithoutAFallbackWriterGoesToStderr(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.log")
+	_, closer, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = closer.Close() }()
+	file := closer.(*rotatingFile)
+	if got := file.fallbackWriter(); got != io.Writer(os.Stderr) {
+		t.Errorf("fallbackWriter() = %v, want os.Stderr", got)
 	}
 }
 

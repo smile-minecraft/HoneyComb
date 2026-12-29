@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,12 @@ func TestNewBrokerAppliesDefaults(t *testing.T) {
 	}
 	if got := broker.cfg.RAMLowWatermarkBytes; got != DefaultRAMLowWatermarkBytes {
 		t.Fatalf("RAMLowWatermarkBytes = %d, want %d", got, DefaultRAMLowWatermarkBytes)
+	}
+	if got := broker.cfg.FinishedRunRetention; got != DefaultFinishedRunRetention {
+		t.Fatalf("FinishedRunRetention = %d, want %d", got, DefaultFinishedRunRetention)
+	}
+	if got := broker.cfg.FinishedRunTTL; got != DefaultFinishedRunTTL {
+		t.Fatalf("FinishedRunTTL = %s, want %s", got, DefaultFinishedRunTTL)
 	}
 	metrics := broker.Metrics()
 	if metrics.MaxConcurrentBees != MaxConcurrentBees {
@@ -603,6 +610,217 @@ func (c *lockedUint64) get() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.value
+}
+
+// TestBrokerPrunesFinishedRunsPastRetention proves the run map stays bounded
+// when a long lived broker spawns far more bees than its retention limit.
+func TestBrokerPrunesFinishedRunsPastRetention(t *testing.T) {
+	const (
+		retention = 4
+		total     = 40
+	)
+	broker := newTestBroker(t, &stubClient{answer: "ok"}, func(cfg *Config) {
+		cfg.MaxConcurrentBees = 1
+		cfg.FinishedRunRetention = retention
+	})
+
+	for index := 0; index < total; index++ {
+		runID := fmt.Sprintf("run-retained-%02d", index)
+		handle, err := broker.Spawn(context.Background(), newTestSpec(t, runID))
+		if err != nil {
+			t.Fatalf("Spawn %s: %v", runID, err)
+		}
+		status, err := handle.Wait(context.Background())
+		if err != nil {
+			t.Fatalf("Wait %s: %v", runID, err)
+		}
+		if status.State != StateCompleted {
+			t.Fatalf("run %s state = %q, want completed", runID, status.State)
+		}
+		if held := retainedRuns(broker); held > retention {
+			t.Fatalf("after %d finished runs the broker holds %d, want at most %d", index+1, held, retention)
+		}
+	}
+
+	if held := retainedRuns(broker); held != retention {
+		t.Fatalf("retained runs = %d, want %d", held, retention)
+	}
+	newest := fmt.Sprintf("run-retained-%02d", total-1)
+	if _, err := broker.Status(context.Background(), newest); err != nil {
+		t.Fatalf("Status of the newest run: %v", err)
+	}
+	if _, err := broker.Status(context.Background(), "run-retained-00"); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("Status of the oldest run error = %v, want ErrRunNotFound", err)
+	}
+	if metrics := broker.Metrics(); metrics.CompletedTotal != total {
+		t.Fatalf("completed total = %d, want %d", metrics.CompletedTotal, total)
+	}
+}
+
+// TestBrokerRetentionKeepsActiveRunsAndExpiresByTTL covers the two eviction
+// triggers of the retention policy against a bee that is still running.
+func TestBrokerRetentionKeepsActiveRunsAndExpiresByTTL(t *testing.T) {
+	t.Run("the count limit never prunes an active bee", func(t *testing.T) {
+		broker, gate := activeRunBroker(t, func(cfg *Config) { cfg.FinishedRunRetention = 2 })
+		defer close(gate)
+
+		spawnActiveRun(t, broker)
+		for index := 0; index < 6; index++ {
+			spawnQuickRun(t, broker, fmt.Sprintf("run-quick-%d", index))
+		}
+
+		if held := retainedRuns(broker); held != 3 {
+			t.Fatalf("retained runs = %d, want 2 finished plus the active bee", held)
+		}
+		status, err := broker.Status(context.Background(), activeRunID)
+		if err != nil {
+			t.Fatalf("the running bee was pruned: %v", err)
+		}
+		if status.State != StateRunning {
+			t.Fatalf("active run state = %q, want running", status.State)
+		}
+	})
+
+	t.Run("finished runs expire after the retention TTL", func(t *testing.T) {
+		clock := &fakeClock{at: time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)}
+		broker, gate := activeRunBroker(t, func(cfg *Config) {
+			cfg.Now = clock.now
+			cfg.FinishedRunTTL = time.Minute
+		})
+		defer close(gate)
+
+		spawnActiveRun(t, broker)
+		for index := 0; index < 3; index++ {
+			spawnQuickRun(t, broker, fmt.Sprintf("run-quick-%d", index))
+		}
+		if held := retainedRuns(broker); held != 4 {
+			t.Fatalf("retained runs = %d, want 3 finished plus the active bee", held)
+		}
+		if pruned := broker.Prune(); pruned != 0 {
+			t.Fatalf("Prune before the TTL elapsed released %d runs, want 0", pruned)
+		}
+
+		clock.advance(10 * time.Minute)
+		if pruned := broker.Prune(); pruned != 3 {
+			t.Fatalf("Prune after the TTL released %d runs, want 3", pruned)
+		}
+		if held := retainedRuns(broker); held != 1 {
+			t.Fatalf("retained runs = %d, want only the active bee", held)
+		}
+		if _, err := broker.Status(context.Background(), activeRunID); err != nil {
+			t.Fatalf("the running bee was pruned: %v", err)
+		}
+		if _, err := broker.Status(context.Background(), "run-quick-0"); !errors.Is(err, ErrRunNotFound) {
+			t.Fatalf("Status of an expired run error = %v, want ErrRunNotFound", err)
+		}
+	})
+}
+
+// TestBrokerCloseReleasesEveryRun proves the run map is empty after Close.
+func TestBrokerCloseReleasesEveryRun(t *testing.T) {
+	broker := newTestBroker(t, &stubClient{answer: "ok"}, func(cfg *Config) { cfg.MaxConcurrentBees = 1 })
+
+	for index := 0; index < 3; index++ {
+		spawnQuickRun(t, broker, fmt.Sprintf("run-closed-%d", index))
+	}
+	if held := retainedRuns(broker); held != 3 {
+		t.Fatalf("retained runs = %d, want 3", held)
+	}
+	if err := broker.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if held := retainedRuns(broker); held != 0 {
+		t.Fatalf("retained runs after Close = %d, want 0", held)
+	}
+	if _, err := broker.Status(context.Background(), "run-closed-0"); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("Status after Close error = %v, want ErrRunNotFound", err)
+	}
+}
+
+// activeRunID is the run id whose bee stays running while the other bees of the
+// retention tests finish.
+const activeRunID = "run-active"
+
+// activeRunBroker builds a broker whose active bee is held open by a gate while
+// every other bee finishes immediately.
+func activeRunBroker(t *testing.T, mutate func(*Config)) (*LocalBroker, chan struct{}) {
+	t.Helper()
+	gate := make(chan struct{})
+	cfg := Config{
+		LLMFactory: func(ctx context.Context, spec RunSpec) (llm.Client, error) {
+			if spec.RunID == activeRunID {
+				return &stubClient{answer: "ok", gate: gate}, nil
+			}
+			return &stubClient{answer: "ok"}, nil
+		},
+		RunnerFactory: testRunnerFactory(t.TempDir()),
+		MemoryProbe:   func() (uint64, error) { return 1 << 40, nil },
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	broker, err := NewBroker(cfg)
+	if err != nil {
+		t.Fatalf("NewBroker: %v", err)
+	}
+	t.Cleanup(func() { _ = broker.Close(context.Background()) })
+	return broker, gate
+}
+
+// spawnActiveRun starts the gated bee and waits until it is running.
+func spawnActiveRun(t *testing.T, broker *LocalBroker) {
+	t.Helper()
+	if _, err := broker.Spawn(context.Background(), newTestSpec(t, activeRunID)); err != nil {
+		t.Fatalf("Spawn %s: %v", activeRunID, err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		status, err := broker.Status(context.Background(), activeRunID)
+		return err == nil && status.State == StateRunning
+	})
+}
+
+// spawnQuickRun runs one ungated bee to completion.
+func spawnQuickRun(t *testing.T, broker *LocalBroker, runID string) RunStatus {
+	t.Helper()
+	handle, err := broker.Spawn(context.Background(), newTestSpec(t, runID))
+	if err != nil {
+		t.Fatalf("Spawn %s: %v", runID, err)
+	}
+	status, err := handle.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait %s: %v", runID, err)
+	}
+	if status.State != StateCompleted {
+		t.Fatalf("run %s state = %q, want completed", runID, status.State)
+	}
+	return status
+}
+
+// retainedRuns reports how many runs the broker still holds in memory.
+func retainedRuns(broker *LocalBroker) int {
+	broker.mu.Lock()
+	defer broker.mu.Unlock()
+	return len(broker.runs)
+}
+
+// fakeClock is a manually advanced clock for the retention tests.
+type fakeClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+// now reports the current fake time.
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+// advance moves the fake clock forward.
+func (c *fakeClock) advance(delta time.Duration) {
+	c.mu.Lock()
+	c.at = c.at.Add(delta)
+	c.mu.Unlock()
 }
 
 // nonEmptyLines splits text into its non blank lines.

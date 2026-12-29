@@ -405,3 +405,176 @@ func TestValidationHelpers(t *testing.T) {
 		requireFieldViolation(t, bad.err(), "createdAt")
 	})
 }
+
+func TestParseSemanticVersion(t *testing.T) {
+	t.Run("accepts major.minor.patch", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   string
+			want SemanticVersion
+		}{
+			{name: "plain", in: "0.1.0", want: SemanticVersion{Major: 0, Minor: 1, Patch: 0}},
+			{name: "multi digit", in: "12.345.6789", want: SemanticVersion{Major: 12, Minor: 345, Patch: 6789}},
+			{name: "v prefix", in: "v1.2.3", want: SemanticVersion{Major: 1, Minor: 2, Patch: 3}},
+			{name: "upper V prefix", in: "V1.2.3", want: SemanticVersion{Major: 1, Minor: 2, Patch: 3}},
+			{name: "surrounding space", in: "  0.1.0	", want: SemanticVersion{Major: 0, Minor: 1, Patch: 0}},
+			{name: "prerelease suffix", in: "1.4.0-rc.1", want: SemanticVersion{Major: 1, Minor: 4, Patch: 0}},
+			{name: "build suffix", in: "1.4.9+build.5", want: SemanticVersion{Major: 1, Minor: 4, Patch: 9}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := ParseSemanticVersion(tc.in)
+				requireValid(t, err)
+				if got != tc.want {
+					t.Fatalf("ParseSemanticVersion(%q) = %+v, want %+v", tc.in, got, tc.want)
+				}
+				if got.String() != tc.want.String() {
+					t.Fatalf("String() = %q, want %q", got.String(), tc.want.String())
+				}
+			})
+		}
+	})
+
+	t.Run("rejects malformed versions", func(t *testing.T) {
+		for _, in := range []string{
+			"",
+			"   ",
+			"v",
+			"1",
+			"1.2",
+			"1.2.3.4",
+			"1.2.x",
+			"a.b.c",
+			"1.-2.3",
+			"1.+2.3",
+			"-1.2.3",
+			"+1.2.3",
+			"01.2.3",
+			"1.02.3",
+			"1.2.03",
+			"1..3",
+			"1.2.",
+			"1 .2.3",
+			"1.2.3 rc1",
+		} {
+			t.Run(in, func(t *testing.T) {
+				got, err := ParseSemanticVersion(in)
+				if err == nil {
+					t.Fatalf("ParseSemanticVersion(%q) = %+v, want an error", in, got)
+				}
+				if got != (SemanticVersion{}) {
+					t.Fatalf("ParseSemanticVersion(%q) = %+v on error, want the zero version", in, got)
+				}
+				if !strings.Contains(err.Error(), "protocol:") {
+					t.Fatalf("error %q should be a protocol error", err)
+				}
+			})
+		}
+	})
+}
+
+func TestSemanticVersionCompare(t *testing.T) {
+	cases := []struct {
+		name  string
+		left  SemanticVersion
+		right SemanticVersion
+		want  int
+	}{
+		{name: "equal", left: SemanticVersion{0, 1, 0}, right: SemanticVersion{0, 1, 0}, want: 0},
+		{name: "major wins", left: SemanticVersion{1, 0, 0}, right: SemanticVersion{0, 9, 9}, want: 1},
+		{name: "minor wins", left: SemanticVersion{0, 2, 0}, right: SemanticVersion{0, 1, 9}, want: 1},
+		{name: "patch wins", left: SemanticVersion{0, 1, 1}, right: SemanticVersion{0, 1, 0}, want: 1},
+		{name: "lesser major", left: SemanticVersion{0, 9, 9}, right: SemanticVersion{1, 0, 0}, want: -1},
+		{name: "lesser minor", left: SemanticVersion{0, 1, 9}, right: SemanticVersion{0, 2, 0}, want: -1},
+		{name: "lesser patch", left: SemanticVersion{0, 1, 0}, right: SemanticVersion{0, 1, 1}, want: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.left.Compare(tc.right); got != tc.want {
+				t.Fatalf("%s.Compare(%s) = %d, want %d", tc.left, tc.right, got, tc.want)
+			}
+			if got := tc.right.Compare(tc.left); got != -tc.want {
+				t.Fatalf("%s.Compare(%s) = %d, want %d", tc.right, tc.left, got, -tc.want)
+			}
+		})
+	}
+}
+
+func TestCompatibleProtocolVersion(t *testing.T) {
+	cases := []struct {
+		name   string
+		client string
+		server string
+		want   bool
+	}{
+		{name: "identical", client: "0.1.0", server: "0.1.0", want: true},
+		{name: "old client on new server", client: "0.1.0", server: "0.4.0", want: true},
+		{name: "new client on old server", client: "0.4.0", server: "0.1.0", want: false},
+		{name: "patch differs", client: "1.2.0", server: "1.2.7", want: true},
+		{name: "downgraded patch", client: "1.2.9", server: "1.2.0", want: true},
+		{name: "newer major server", client: "0.9.0", server: "1.0.0", want: false},
+		{name: "newer major client", client: "1.0.0", server: "0.9.0", want: false},
+		{name: "same major same minor suffix", client: "v0.1.0-rc.1", server: "0.1.0+build.7", want: true},
+		{name: "invalid client", client: "next", server: "0.1.0", want: false},
+		{name: "invalid server", client: "0.1.0", server: "", want: false},
+		{name: "both invalid", client: "x", server: "y", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompatibleProtocolVersion(tc.client, tc.server); got != tc.want {
+				t.Fatalf("CompatibleProtocolVersion(%q, %q) = %v, want %v", tc.client, tc.server, got, tc.want)
+			}
+			err := CheckProtocolCompatibility(tc.client, tc.server)
+			if tc.want && err != nil {
+				t.Fatalf("CheckProtocolCompatibility(%q, %q) = %v, want nil", tc.client, tc.server, err)
+			}
+			if !tc.want && err == nil {
+				t.Fatalf("CheckProtocolCompatibility(%q, %q) = nil, want an error", tc.client, tc.server)
+			}
+		})
+	}
+}
+
+func TestCheckProtocolCompatibilityMessages(t *testing.T) {
+	t.Run("major mismatch", func(t *testing.T) {
+		err := CheckProtocolCompatibility("1.2.0", "0.2.0")
+		if err == nil || !strings.Contains(err.Error(), "major") {
+			t.Fatalf("error = %v, want a major version mismatch", err)
+		}
+	})
+
+	t.Run("client newer minor", func(t *testing.T) {
+		err := CheckProtocolCompatibility("0.3.0", "0.2.0")
+		if err == nil || !strings.Contains(err.Error(), "newer") {
+			t.Fatalf("error = %v, want a newer client mismatch", err)
+		}
+	})
+
+	t.Run("invalid client version", func(t *testing.T) {
+		err := CheckProtocolCompatibility("not-a-version", "0.1.0")
+		if err == nil || !strings.Contains(err.Error(), "client version") {
+			t.Fatalf("error = %v, want an invalid client version", err)
+		}
+	})
+
+	t.Run("invalid server version", func(t *testing.T) {
+		err := CheckProtocolCompatibility("0.1.0", "not-a-version")
+		if err == nil || !strings.Contains(err.Error(), "server version") {
+			t.Fatalf("error = %v, want an invalid server version", err)
+		}
+	})
+}
+
+func TestCurrentProtocolVersionIsCompatibleWithItself(t *testing.T) {
+	parsed, err := ParseSemanticVersion(Version)
+	requireValid(t, err)
+	if parsed.String() != Version {
+		t.Fatalf("ParseSemanticVersion(Version).String() = %q, want %q", parsed.String(), Version)
+	}
+	if !CompatibleProtocolVersion(Version, Version) {
+		t.Fatalf("CompatibleProtocolVersion(%q, %q) = false, want true", Version, Version)
+	}
+	if err := CheckProtocolCompatibility(Version, Version); err != nil {
+		t.Fatalf("CheckProtocolCompatibility(%q, %q) = %v, want nil", Version, Version, err)
+	}
+}
