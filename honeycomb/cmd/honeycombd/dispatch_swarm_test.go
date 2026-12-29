@@ -514,7 +514,7 @@ func TestASwarmCallNeedsTheTokenOfItsConversation(t *testing.T) {
 // it answers before anything is set, what it refuses, and what it keeps.
 func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	d := swarmDaemon(t)
-	view, err := d.daemon.handleDispatchQuotaGet(context.Background(), nil)
+	view, err := d.daemon.handleSwarmQuotaGet(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.daemon.handleDispatchQuotaSet(context.Background(), bad); swarmCode(err) != codeInvalidParams {
+	if _, err := d.daemon.handleSwarmQuotaSet(context.Background(), bad); swarmCode(err) != codeInvalidParams {
 		t.Errorf("a quota above the ceiling = %v, want invalid params", err)
 	}
 
@@ -542,14 +542,14 @@ func TestTheSwarmQuotaIsReadAndWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := d.daemon.handleDispatchQuotaSet(context.Background(), raw)
+	set, err := d.daemon.handleSwarmQuotaSet(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := set.(client.DispatchQuotaView); !ok || got.Policy != want {
 		t.Errorf("the quota after the set = %+v, want %+v", set, want)
 	}
-	again, err := d.daemon.handleDispatchQuotaGet(context.Background(), nil)
+	again, err := d.daemon.handleSwarmQuotaGet(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

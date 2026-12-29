@@ -909,16 +909,16 @@ func (r *dispatcher) swarmWakeup(ids []string) (<-chan struct{}, func()) {
 	}
 }
 
-// handleDispatchQuotaGet answers dispatch.quota.get with the two-pool quota the
-// daemon enforces and the hard ceilings of both pools.
-func (d *Daemon) handleDispatchQuotaGet(_ context.Context, _ json.RawMessage) (any, error) {
-	return d.dispatchQuotaView(), nil
+// handleSwarmQuotaGet answers with the live two-pool quota enforced by the
+// swarm tracker and the hard ceilings of both pools.
+func (d *Daemon) handleSwarmQuotaGet(_ context.Context, _ json.RawMessage) (any, error) {
+	return d.swarmQuotaView(), nil
 }
 
-// handleDispatchQuotaSet answers dispatch.quota.set: it replaces the quota and
-// tells every shell, so a settings screen shows what the daemon really uses. A
-// quota the protocol does not allow is refused whole.
-func (d *Daemon) handleDispatchQuotaSet(_ context.Context, params json.RawMessage) (any, error) {
+// handleSwarmQuotaSet replaces the live two-pool quota enforced by the swarm
+// tracker and publishes the update event. Persistent settings wiring connects
+// settings.json to this tracker in Wave 2.
+func (d *Daemon) handleSwarmQuotaSet(_ context.Context, params json.RawMessage) (any, error) {
 	var p protocol.SwarmConcurrencyPolicy
 	if err := decodeParams(params, &p); err != nil {
 		return nil, err
@@ -926,14 +926,14 @@ func (d *Daemon) handleDispatchQuotaSet(_ context.Context, params json.RawMessag
 	if err := d.dispatch.swarm().setPolicy(p); err != nil {
 		return nil, invalidParams("%v", err)
 	}
-	view := d.dispatchQuotaView()
+	view := d.swarmQuotaView()
 	d.publish(client.EventDispatchQuotaChanged, view)
 	return view, nil
 }
 
-// dispatchQuotaView is the quota as the daemon holds it, with the ceilings of
-// both pools.
-func (d *Daemon) dispatchQuotaView() client.DispatchQuotaView {
+// swarmQuotaView is the quota as the swarm tracker holds it, with the ceilings
+// of both pools.
+func (d *Daemon) swarmQuotaView() client.DispatchQuotaView {
 	view := client.DefaultDispatchQuotaView()
 	view.Policy = d.dispatch.swarm().policy()
 	return view.Normalized()
