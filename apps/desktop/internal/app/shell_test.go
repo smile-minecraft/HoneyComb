@@ -916,3 +916,212 @@ func TestCustomAccentPersistence(t *testing.T) {
 		t.Fatalf("lost custom colour: %s", got)
 	}
 }
+
+// botTestShell builds a shell whose sidebar holds the bots of this computer
+// beside one session a native bot runs, which must never reach the project
+// session list.
+func botTestShell(t *testing.T) *Shell {
+	t.Helper()
+	opts := testShellOptions(t)
+	opts.Sessions = append(opts.Sessions, sidebar.Session{
+		ID: "sess-bot-1", Title: "Reviewer", Kind: sidebar.SessionKindBot, Tier: protocol.TierBot, Icon: sidebar.IconBot,
+	})
+	shell, err := NewShell(opts)
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	return shell
+}
+
+// botRowByID finds one bot row of the shell's bot list.
+func botRowByID(t *testing.T, rows []sidebar.BotDM, id string) sidebar.BotDM {
+	t.Helper()
+	for _, row := range rows {
+		if row.ID == id {
+			return row
+		}
+	}
+	t.Fatalf("the bot list holds no row %q (%d rows)", id, len(rows))
+	return sidebar.BotDM{}
+}
+
+// sidebarRowByID finds one rendered row of the sidebar across every section.
+func sidebarRowByID(t *testing.T, shell *Shell, id string) sidebar.Row {
+	t.Helper()
+	for _, section := range shell.Sidebar().Sections() {
+		for _, row := range section.Rows {
+			if row.ID == id {
+				return row
+			}
+		}
+	}
+	t.Fatalf("the sidebar renders no row %q", id)
+	return sidebar.Row{}
+}
+
+// TestSidebarSessionsDropBotSessions proves a session a bot runs never reaches
+// the project session list of the sidebar, while it stays in the session list
+// the shell knows.
+func TestSidebarSessionsDropBotSessions(t *testing.T) {
+	shell := botTestShell(t)
+	rows := shell.SidebarSessions()
+	if len(rows) != len(testSessions()) {
+		t.Fatalf("sidebar sessions = %+v, want the %d project sessions", rows, len(testSessions()))
+	}
+	for _, row := range rows {
+		if row.ID == "sess-bot-1" || row.Kind == sidebar.SessionKindBot {
+			t.Errorf("session row = %+v, want the bot session left out", row)
+		}
+	}
+	if len(shell.Sessions()) != len(testSessions())+1 {
+		t.Errorf("known sessions = %d, want the bot session kept in the session list", len(shell.Sessions()))
+	}
+	if _, err := shell.SelectProject("proj-alpha"); err != nil {
+		t.Fatalf("SelectProject failed: %v", err)
+	}
+	for _, section := range shell.Sidebar().Sections() {
+		for _, row := range section.Rows {
+			if row.ID == "sess-bot-1" {
+				t.Fatalf("the project session section renders the bot session %+v", row)
+			}
+		}
+	}
+}
+
+// TestReplaceWorkspaceCachesTheBotsOfThisComputer proves the workspace fills the
+// bot cache the shell updates from events, and that the sidebar shows exactly
+// those bots with the unread count the badge projection set.
+func TestReplaceWorkspaceCachesTheBotsOfThisComputer(t *testing.T) {
+	shell := newTestShell(t)
+	ws := Workspace{
+		Projects: testProjects(),
+		Sessions: testSessions(),
+		Bots: []sidebar.BotDM{
+			{ID: "bot-1", Title: "Reviewer", Detail: "reviews changes", Unread: 3},
+		},
+		LocalBots: []LocalBot{
+			{ID: "bot-1", Name: "Reviewer", Description: "reviews changes", Domain: "work", Status: sidebar.BotStatusRunning, Enabled: true},
+			{ID: "bot-2", Name: "Planner"},
+		},
+		Plugins: testPlugins(),
+	}
+	if err := shell.ReplaceWorkspace(ws); err != nil {
+		t.Fatalf("ReplaceWorkspace failed: %v", err)
+	}
+	cached := shell.LocalBots()
+	if len(cached) != 2 {
+		t.Fatalf("cached bots = %+v, want the two bots the daemon reported", cached)
+	}
+	if cached[0].Kind != sidebar.BotKindNative || cached[1].Kind != sidebar.BotKindNative {
+		t.Errorf("cached kinds = %q/%q, want every bot read as one the user created", cached[0].Kind, cached[1].Kind)
+	}
+	rows := shell.Bots()
+	reviewer := botRowByID(t, rows, "bot-1")
+	if reviewer.Title != "Reviewer" || reviewer.Detail != "reviews changes" || reviewer.Domain != "work" {
+		t.Errorf("reviewer row = %+v, want the bot the daemon reported", reviewer)
+	}
+	if reviewer.Status != sidebar.BotStatusRunning || reviewer.Kind != sidebar.BotKindNative {
+		t.Errorf("reviewer row = %+v, want its live status and its kind", reviewer)
+	}
+	if reviewer.Unread != 3 {
+		t.Errorf("reviewer unread = %d, want the badge count of the workspace row", reviewer.Unread)
+	}
+	planner := botRowByID(t, rows, "bot-2")
+	if planner.Title != "Planner" || planner.Domain != "" || planner.Status != "" {
+		t.Errorf("planner row = %+v, want an ordinary bot with no domain and no session", planner)
+	}
+	if _, err := shell.ToggleBotDM(); err != nil {
+		t.Fatalf("ToggleBotDM failed: %v", err)
+	}
+	rendered := sidebarRowByID(t, shell, "bot-1")
+	if rendered.Status != sidebar.BotStatusRunning || rendered.DotToken != sidebar.TokenStatusSuccess {
+		t.Errorf("rendered bot row = %+v, want the running status light", rendered)
+	}
+}
+
+// TestApplyBotEventUpdatesTheCachedBots proves the bot events of the gateway
+// stream drive the bot cache and the sidebar list, and that an event that names
+// nothing is refused instead of cached.
+func TestApplyBotEventUpdatesTheCachedBots(t *testing.T) {
+	shell := newTestShell(t)
+	if err := shell.SetLocalBots([]LocalBot{{ID: "bot-1", Name: "Reviewer", Status: sidebar.BotStatusIdle}}); err != nil {
+		t.Fatalf("SetLocalBots failed: %v", err)
+	}
+	seeded := botRowByID(t, shell.Bots(), "bot-reviewer")
+	if seeded.Unread != 1 {
+		t.Errorf("seeded bot unread = %d, want the row the shell was assembled with kept", seeded.Unread)
+	}
+
+	if err := shell.ApplyBotEvent(BotEvent{
+		Kind: BotEventUpdated,
+		Bot:  LocalBot{ID: "bot-1", Name: "Reviewer", Description: "reviews changes", Status: sidebar.BotStatusRunning},
+	}); err != nil {
+		t.Fatalf("bot.updated failed: %v", err)
+	}
+	cached := shell.LocalBots()
+	if len(cached) != 1 || cached[0].Status != sidebar.BotStatusRunning || cached[0].Kind != sidebar.BotKindNative {
+		t.Fatalf("cached bots = %+v, want the bot updated in place", cached)
+	}
+	row := botRowByID(t, shell.Bots(), "bot-1")
+	if row.Status != sidebar.BotStatusRunning || row.Title != "Reviewer" || row.Detail != "reviews changes" {
+		t.Errorf("bot row = %+v, want the updated bot", row)
+	}
+
+	if err := shell.ApplyBotEvent(BotEvent{Kind: BotEventUpdated, Bot: LocalBot{ID: "bot-2", Name: "Planner"}}); err != nil {
+		t.Fatalf("bot.updated of a new bot failed: %v", err)
+	}
+	if len(shell.LocalBots()) != 2 {
+		t.Errorf("cached bots = %+v, want the new bot appended", shell.LocalBots())
+	}
+	if _, err := shell.ToggleBotDM(); err != nil {
+		t.Fatalf("ToggleBotDM failed: %v", err)
+	}
+	if got := sidebarRowByID(t, shell, "bot-1"); got.Status != sidebar.BotStatusRunning || got.DotToken != sidebar.TokenStatusSuccess {
+		t.Errorf("rendered bot row = %+v, want the running status light", got)
+	}
+
+	if err := shell.ApplyBotEvent(BotEvent{
+		Kind:       BotEventEscalationCreated,
+		Escalation: BotEscalation{ID: "esc-1", BotID: "bot-1", Title: "Ship it?"},
+	}); err != nil {
+		t.Fatalf("bot.escalation.created failed: %v", err)
+	}
+	escalations := shell.BotEscalations()
+	if len(escalations) != 1 || !escalations[0].Pending() || escalations[0].BotID != "bot-1" {
+		t.Fatalf("escalations = %+v, want the pending escalation of bot-1", escalations)
+	}
+	if err := shell.ApplyBotEvent(BotEvent{
+		Kind: BotEventEscalationDecided,
+		Escalation: BotEscalation{
+			ID: "esc-1", BotID: "bot-1", Status: BotEscalationApproved, Decision: "approve", Note: "go ahead",
+		},
+	}); err != nil {
+		t.Fatalf("bot.escalation.decided failed: %v", err)
+	}
+	escalations = shell.BotEscalations()
+	if len(escalations) != 1 || escalations[0].Pending() || escalations[0].Status != BotEscalationApproved {
+		t.Errorf("escalations = %+v, want the answered escalation replaced in place", escalations)
+	}
+
+	if err := shell.ApplyBotEvent(BotEvent{Kind: BotEventDeleted, BotID: "bot-1"}); err != nil {
+		t.Fatalf("bot.deleted failed: %v", err)
+	}
+	cached = shell.LocalBots()
+	if len(cached) != 1 || cached[0].ID != "bot-2" {
+		t.Errorf("cached bots = %+v, want only the bot that was not deleted", cached)
+	}
+	if len(shell.BotEscalations()) != 0 {
+		t.Errorf("escalations = %+v, want the escalations of the deleted bot dropped", shell.BotEscalations())
+	}
+	for _, row := range shell.Bots() {
+		if row.ID == "bot-1" {
+			t.Errorf("bot list still holds the deleted row %+v", row)
+		}
+	}
+
+	for _, ev := range []BotEvent{{Kind: "bot.mystery"}, {Kind: BotEventUpdated}, {Kind: BotEventDeleted}} {
+		if err := shell.ApplyBotEvent(ev); err == nil {
+			t.Errorf("ApplyBotEvent(%+v) must fail: the event names no bot", ev)
+		}
+	}
+}
