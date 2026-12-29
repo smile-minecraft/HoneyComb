@@ -64,9 +64,15 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
   - 選擇模型與思考強度：在訊息輸入框下方直接挑選代理的模型（`Model`）與思考強度（`Thought level`），選項超過 8 個時提供搜尋框。系統會依代理與帳號記住上次選擇供下次新對話使用；執行中的對話變更後將於下一則訊息生效。
   - 多個代理帳號與新對話選帳號：對於支援以官方環境變數隔離設定目錄的代理（`Claude Code` 使用 `CLAUDE_CONFIG_DIR`、`Codex` 使用 `CODEX_HOME`、`Pi` 使用 `PI_CODING_AGENT_DIR`），可在「設定 → Agents & ACP」新增、重新命名、於隔離的 Studio 終端機登入，或移除帳號（可選是否刪除設定資料夾）；開新對話時可直接在輸入框下方選擇要使用的帳號。
   - 貼上與拖入圖片：支援在輸入框貼上剪貼簿圖片、拖入圖片檔或按附加按鈕選檔（支援 PNG、JPEG、GIF、WebP；每則訊息最多 4 張、單張上限 3840 KiB、總計上限 10 MB；過大的 PNG／JPEG 截圖會自動等比例縮圖至最長邊 2576 像素內重新編碼）。送出後於對話紀錄顯示縮圖，點擊可全螢幕檢視（按 `Esc` 關閉）。
-  - 代理互相派工：
-    - 代理可透過 `honeycombd` 內建的 MCP 伺服器（`list_agents`、`start_task`、`get_task`、`send_message`、`stop_task`）把工作派給另一個代理，派出的對話會掛在側欄原對話底下。
-    - 同時執行的派出工作上限為單一對話 4 個、全體對話合計 8 個；被派出的子代理不能再往下派工，且代理只能查看或停止自己派出的工作。
+  - Lead 提示詞注入與系統內建技能：
+    - 每個新開啟的代理對話會在第一則訊息送出前，於前端附上精簡的英文系統提示詞（`<honeycomb_context>`），但不寫入對話紀錄或對話氣泡；由 `ResumeID` 接續的既有對話不會重複注入。
+    - 頂層對話以 `lead` 角色啟動（接收雙池配額、協作規則與受 token 上限約束的技能索引），派出的子對話則只接收精簡的 `worker` 範圍邊界指示。程式碼、指令、檔案路徑、識別字、commit 與 PR 一律維持英文，解釋與回覆語言則依設定的「Response language」（`auto`、`en`、`zh-TW`、`zh-CN`、`ja` 或最長 64 字元的自訂語言）加上最多 8 KiB 的額外規則控制。
+    - 支援動態 MCP 的代理會開箱即取得 `honeycomb-cap`（`honeycombd mcp-cap`），即使尚未設定外部 MCP 伺服器也能運作：`lead` 會話可使用 `hivework_work_create` 與 `hivework_work_ready`（支援 `disjointBatch`），並透過 `honeycomb_skill_load` 依需載入 5 支純英文 ASCII 內建技能（`genui-authoring`、`honeycomb-lead-protocol`、`honeycomb-swarm-decompose`、`honeycomb-wave-merge-review`、`honeycomb-bugfix-repro`；磁碟同名技能優先權仍高於內建）。內建技能同時會以唯讀模式物化於 `<data-dir>/state/builtin-skills` 並投影至隔離帳號的 `skills/` 資料夾，不碰宿主家目錄。
+    - 可在「設定 → Agents & ACP」或透過 `hc prompt`（`show`、`set`、`preview`）調整開關、回覆語言、額外規則與即時預覽；已配對的遠端裝置只能唯讀檢視與預覽，無法修改本機規則。
+  - 代理互相派工與蜂群編排：
+    - 代理可透過 `honeycombd` 內建的 `honeycomb-dispatch` MCP 伺服器（`list_agents`、`start_task`、`start_swarm_batch`、`get_task`、`wait_tasks`、`send_message`、`stop_task`）把工作派給其他代理，派出的對話會掛在側欄原對話底下。
+    - 派工並發分為兩個獨立資源池：`workbee` 工蜂預設為單一對話 16 個、全體合計 24 個（硬上限 32），其餘同儕代理則預設為單一對話 4 個、全體合計 8 個（硬上限 16），可在「設定 → Agents & ACP」或以 `hc dispatch quota`（`show`、`set`）即時調整。
+    - `start_swarm_batch` 可一次扇出最多 20 個任務（預設採用 `workbee` 與獨立工作副本），在啟動任何任務前先靜態檢查批次內及同專案執行中任務的 `scope_paths` 是否重疊，有衝突就整批退回；`wait_tasks`（`any` 或 `all` 模式）以事件喚醒取代輪詢等待。被派出的子代理不能再往下派工，且代理只能查看或停止自己派出的工作。
     - 可於「設定 → Agents & ACP」切換「Let agents hand work to other agents」開關；不支援動態 MCP 的代理會照常執行而不掛載派工工具。
 - 蜂巢圖（Hex Map）：以六角網格呈現 HiveWork 任務計畫狀態，並顯示執行中的 WorkBee 工蜂。
 - 任務看板（Task Board）：依狀態欄位瀏覽與管理工作項目。
@@ -168,7 +174,7 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 - `honeycomb-studio`：原生桌面工作台。
 - `honeycomb-desktop`：無頭狀態與設定檢查工具（`--check`、`--headless`）。
 - `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
-- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`version`）。
+- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`version`）。
 - `hivework`：可獨立建置的任務治理、驗證閘門、三層知識庫與評分卡 CLI 及 stdio MCP 伺服器。
 - `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`）。
 - `honeycomb-mobile`：行動端連線政策與無頭狀態檢查 CLI。
