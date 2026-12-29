@@ -84,7 +84,8 @@ type LeadStatus struct {
 	Paused map[string]string `json:"paused,omitempty"`
 	// RejectStreaks maps a work item to its consecutive rejections.
 	RejectStreaks map[string]int `json:"rejectStreaks,omitempty"`
-	// Messages is the bot-to-lead channel log in arrival order.
+	// Messages is the bot-to-lead channel log in arrival order, capped at the
+	// lead message cap so a long-lived project cannot grow the snapshot.
 	Messages []BotMessage `json:"messages,omitempty"`
 	// LastDispatchError is the failure of the last dispatch poll, empty when the
 	// last poll succeeded.
@@ -193,6 +194,24 @@ func (l *Lead) Status(ctx context.Context) (LeadStatus, error) {
 	return out.status, out.err
 }
 
+// SetMessageCap changes how many channel messages the lead retains, so a host
+// can bound the message log to what it is willing to render. A capacity of zero
+// or less restores DefaultLeadMessageCap.
+func (l *Lead) SetMessageCap(ctx context.Context, capacity int) (LeadStatus, error) {
+	if err := l.err(); err != nil {
+		return LeadStatus{}, err
+	}
+	reply := newReply[leadResponse]()
+	if err := l.mb.send(ctx, leadRequest{kind: leadRequestMessageCap, messageCap: capacity, reply: reply}); err != nil {
+		return LeadStatus{}, err
+	}
+	out, err := await(ctx, reply)
+	if err != nil {
+		return LeadStatus{}, err
+	}
+	return out.status, out.err
+}
+
 // leadRequestKind enumerates the messages an L2 lead actor accepts.
 type leadRequestKind int
 
@@ -200,13 +219,15 @@ const (
 	leadRequestStatus leadRequestKind = iota
 	leadRequestMessage
 	leadRequestDispatch
+	leadRequestMessageCap
 )
 
 // leadRequest is one message handed to an L2 lead actor.
 type leadRequest struct {
-	kind    leadRequestKind
-	message BotMessage
-	reply   chan leadResponse
+	kind       leadRequestKind
+	message    BotMessage
+	messageCap int
+	reply      chan leadResponse
 }
 
 // leadResponse is the single answer every lead request produces.
@@ -244,6 +265,76 @@ type subagentOutcome struct {
 	err    error
 }
 
+// DefaultLeadMessageCap is how many bot-to-lead channel messages a lead keeps.
+// The log is a rolling buffer, so a long-lived project cannot grow its memory or
+// the cost of a status snapshot without bound.
+const DefaultLeadMessageCap = 200
+
+// messageLog is a bounded FIFO of the bot messages a lead received. It keeps the
+// newest messages in arrival order and never retains more than its capacity, so
+// the memory it holds and the copy a status snapshot costs stay constant however
+// long the project lives.
+type messageLog struct {
+	buf  []BotMessage
+	head int
+	size int
+}
+
+// newMessageLog builds an empty log that retains at most capacity messages. A
+// capacity of zero or less selects DefaultLeadMessageCap.
+func newMessageLog(capacity int) messageLog {
+	if capacity <= 0 {
+		capacity = DefaultLeadMessageCap
+	}
+	return messageLog{buf: make([]BotMessage, capacity)}
+}
+
+// push appends one message, dropping the oldest entry once the log is full.
+func (m *messageLog) push(msg BotMessage) {
+	if len(m.buf) == 0 {
+		return
+	}
+	if m.size == len(m.buf) {
+		m.buf[m.head] = msg
+		m.head = (m.head + 1) % len(m.buf)
+		return
+	}
+	m.buf[(m.head+m.size)%len(m.buf)] = msg
+	m.size++
+}
+
+// snapshot copies the retained messages in arrival order.
+func (m *messageLog) snapshot() []BotMessage {
+	if m.size == 0 {
+		return nil
+	}
+	out := make([]BotMessage, m.size)
+	for i := range out {
+		out[i] = m.buf[(m.head+i)%len(m.buf)]
+	}
+	return out
+}
+
+// resize changes the capacity, keeping the newest retained messages in arrival
+// order. A capacity of zero or less selects DefaultLeadMessageCap.
+func (m *messageLog) resize(capacity int) {
+	if capacity <= 0 {
+		capacity = DefaultLeadMessageCap
+	}
+	if capacity == len(m.buf) {
+		return
+	}
+	kept := m.snapshot()
+	if len(kept) > capacity {
+		kept = kept[len(kept)-capacity:]
+	}
+	next := newMessageLog(capacity)
+	for _, msg := range kept {
+		next.push(msg)
+	}
+	*m = next
+}
+
 // lead is one L2 project-scoped lead actor. It owns its state and is reached
 // only through its mailbox and its results channel.
 type lead struct {
@@ -267,7 +358,7 @@ type lead struct {
 	tasks    map[string]*taskState
 	streaks  map[string]int
 	paused   map[string]string
-	messages []BotMessage
+	messages messageLog
 
 	lastDispatchError string
 	dispatched        int
@@ -295,6 +386,7 @@ func newLead(sup *Supervisor, projectID, domainID string) *lead {
 		tasks:       make(map[string]*taskState),
 		streaks:     make(map[string]int),
 		paused:      make(map[string]string),
+		messages:    newMessageLog(DefaultLeadMessageCap),
 	}
 }
 
@@ -350,6 +442,9 @@ func (l *lead) handle(ctx context.Context, req leadRequest) leadResponse {
 	case leadRequestDispatch:
 		l.dispatch(ctx)
 		return leadResponse{status: l.status()}
+	case leadRequestMessageCap:
+		l.messages.resize(req.messageCap)
+		return leadResponse{status: l.status()}
 	default:
 		return leadResponse{err: fmt.Errorf("%w: unknown lead request", ErrInvalidConfig)}
 	}
@@ -366,7 +461,7 @@ func (l *lead) recordMessage(msg BotMessage) {
 	if msg.ReplyContext.DomainID == "" {
 		msg.ReplyContext.DomainID = l.domainID
 	}
-	l.messages = append(l.messages, msg)
+	l.messages.push(msg)
 	if msg.ReplyContext.DomainID != "" {
 		l.domainID = msg.ReplyContext.DomainID
 	}
@@ -717,7 +812,9 @@ func (l *lead) recordApprove(ctx context.Context, task *taskState, result Subage
 	task.reviewed = true
 	task.version = review.Version
 	task.phase = phaseWorking
-	l.streaks[task.workID] = 0
+	// The work item is settled, so its streak leaves the map with it: a closed
+	// work id must not linger in the snapshot the app renders.
+	delete(l.streaks, task.workID)
 	l.completed++
 	l.release(task)
 	delete(l.paused, task.workID)
@@ -924,7 +1021,7 @@ func (l *lead) status() LeadStatus {
 		ActiveRuns:        len(l.tasks),
 		Paused:            l.paused,
 		RejectStreaks:     l.streaks,
-		Messages:          l.messages,
+		Messages:          l.messages.snapshot(),
 		LastDispatchError: l.lastDispatchError,
 		Dispatched:        l.dispatched,
 		Completed:         l.completed,
