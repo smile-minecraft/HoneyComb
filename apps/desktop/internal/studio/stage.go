@@ -77,6 +77,7 @@ func (m *Model) stageView() {
 		return m.stageKey(k)
 	}).Children(func() {
 		m.stageHeaderView()
+		m.hexLensControlView()
 		ui.Show(func() bool { return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
@@ -104,6 +105,84 @@ func (m *Model) stageView() {
 		m.stageCanvasFocus = func() { canvas.Focus() }
 		canvas.Repaint()
 	})
+}
+
+// hexLensControlView draws the four-lens switch of the work map under the
+// stage header. Status is the default map, where a room wears the colour of
+// its task state; the three analytic lenses recolour every room by one measure
+// of the plan.
+func (m *Model) hexLensControlView() {
+	ui.Show(func() bool {
+		return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewHexMap
+	}, func() {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Hex map lens").Style(
+			s.Position(s.Absolute), s.Left(16), s.Top(stage.HeaderHeight+8), s.Height(32), s.Padding(2), s.Gap(2),
+			s.Align(s.Center), s.Radius(cornerPill), s.NoShrink(true),
+			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			for _, lens := range stage.LensValues() {
+				m.hexLensButton(lens)
+			}
+		})
+	})
+}
+
+// hexLensButton draws one lens choice. The active lens reads as taken, so
+// assistive technology says which lens the map shows.
+func (m *Model) hexLensButton(lens stage.Lens) {
+	label := lens.Label()
+	// The window revision is read with the lens, so the button redraws when
+	// another lens is picked.
+	active := func() bool {
+		m.read()
+		return m.shell.Stage().HexMap().Lens() == lens
+	}
+	button := m.textButton(label, active, func() {
+		m.showLens(lens)
+	})
+	// The switch reads as a group of choices, so assistive technology says
+	// which of the four lenses the map shows.
+	button.Focusable().Role(ui.RoleRadio).Checked(active).Label("Show the " + label + " lens")
+}
+
+// showLens switches the work map to another lens and repaints it.
+func (m *Model) showLens(lens stage.Lens) {
+	m.act(func() error {
+		m.shell.Stage().HexMap().SetLens(lens)
+		return nil
+	})
+}
+
+// syncLensData hands the lenses the one measure only the work list knows: the
+// risk level each task carries. The map keeps its own copy, so the data is
+// pushed only when the work list changed.
+func (m *Model) syncLensData() {
+	items := m.shell.Stage().Kanban().Items()
+	data := stage.LensData{Risk: make(map[string]protocol.RiskLevel, len(items))}
+	for _, item := range items {
+		if item.Risk == "" {
+			continue
+		}
+		data.Risk[item.ID] = item.Risk
+	}
+	hexMap := m.shell.Stage().HexMap()
+	if sameLensData(hexMap.LensData(), data) {
+		return
+	}
+	hexMap.SetLensData(data)
+}
+
+// sameLensData reports whether two sets of lens data carry the same risks.
+func sameLensData(a, b stage.LensData) bool {
+	if len(a.Risk) != len(b.Risk) {
+		return false
+	}
+	for workID, risk := range a.Risk {
+		if b.Risk[workID] != risk {
+			return false
+		}
+	}
+	return true
 }
 
 // hoveredRoomTitle identifies a task even when several rooms use the same model.
@@ -202,21 +281,59 @@ func (m *Model) stageKey(k ui.KeyEvent) bool {
 		}
 		m.handleKey(app.KeyEvent{Key: "escape"})
 	case ui.KeyLeft:
+		if m.stageHexKeyMode() {
+			return m.stageHexKey(stage.HexKeyLeft)
+		}
 		m.stageKeyScroll("left")
 	case ui.KeyRight:
+		if m.stageHexKeyMode() {
+			return m.stageHexKey(stage.HexKeyRight)
+		}
 		m.stageKeyScroll("right")
 	case ui.KeyUp:
+		if m.stageHexKeyMode() {
+			return m.stageHexKey(stage.HexKeyUp)
+		}
 		if !m.stageColumnScroll(-stageScrollStep) {
 			return false
 		}
 	case ui.KeyDown:
+		if m.stageHexKeyMode() {
+			return m.stageHexKey(stage.HexKeyDown)
+		}
 		if !m.stageColumnScroll(stageScrollStep) {
 			return false
 		}
+	case ui.KeyEnter:
+		// Enter opens the info card of the room the arrow keys focused. On
+		// every other view the key belongs to whatever holds the focus.
+		if !m.stageHexKeyMode() {
+			return false
+		}
+		return m.stageHexKey(stage.KeyEnter)
 	default:
 		return false
 	}
 	return true
+}
+
+// stageHexKeyMode reports whether the focused stage shows the work map, where
+// the arrow keys and Enter walk the plan instead of scrolling the board.
+func (m *Model) stageHexKeyMode() bool {
+	return m.read().Stage().View() == stage.ViewHexMap
+}
+
+// stageHexKey forwards one key to the work map and reports whether the map
+// took it, so a key it does not own stays with the rest of the window.
+func (m *Model) stageHexKey(key string) bool {
+	handled := false
+	m.act(func() error {
+		outcome, err := m.shell.KeyStage(key)
+		m.echoSent(outcome)
+		handled = outcome.Handled
+		return err
+	})
+	return handled
 }
 
 // stageScrollStep is how far one arrow key scrolls a board column.
@@ -356,6 +473,7 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	// resize repaints the tree, so the frame after that is exact. Nothing else
 	// moves the canvas, so every other frame is exact too.
 	m.stageOffset = ui.Point{X: dx, Y: dy}
+	m.syncLensData()
 	pal := m.pal.Peek()
 	timeMs := p.Now().UnixMilli()
 	rate := float32(stageFrameRate)
