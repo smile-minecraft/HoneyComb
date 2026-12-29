@@ -137,7 +137,9 @@ func (m *Model) pairButton() {
 		return
 	}
 	ui.Show(func() bool { return !m.link.Get().Online }, func() {
-		ui.Button("Pair").Label("Pair with broker").Style(touchTarget()).OnClick(m.OpenPairing)
+		m.headerRoundButton("Pair with broker", "shield-check", func() s.Color {
+			return m.pal.Get().Color(app.TokenBgSurface)
+		}, m.OpenPairing)
 	})
 }
 

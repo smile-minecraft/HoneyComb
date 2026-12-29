@@ -48,8 +48,8 @@ func (m *Model) customAccent() {
 		m.pal.Set(paletteWithAccent(m.ctl.Theme(), app.Token(hex)))
 		a.reset(hex)
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(4, 16)).Children(func() {
-		ui.ColorWell(a.color).Label("RGB / HEX").OnChange(func() { a.reset(accentHex(a.color.Peek())) })
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.ColorWell(a.color).Label("RGB / HEX").Style(s.Width(44), s.Height(44), s.Padding(0), s.Radius(9), s.Overflow(s.Clip), s.BorderWidth(0), s.Background(func() s.Color { return a.color.Get() }), s.Align(s.Center), s.Justify(s.Center)).OnChange(func() { a.reset(accentHex(a.color.Peek())) })
 		ui.TextInput(a.text).Placeholder("#6C8AFF / 108, 138, 255").OnChange(func() {
 			if c, ok := a.value(); ok {
 				a.color.Set(c)

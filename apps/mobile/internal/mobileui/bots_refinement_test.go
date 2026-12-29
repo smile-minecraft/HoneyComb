@@ -55,27 +55,33 @@ func boundsOf(t *testing.T, tt *ui.Tester, name string) ui.Rect {
 	return r
 }
 
-// TestBotsPhoneShowsUnreadInTheListHeader guards the phone list header: the
-// section title and the total unread counter share one row instead of the
-// counter floating in a row of its own.
-func TestBotsPhoneShowsUnreadInTheListHeader(t *testing.T) {
+func TestPhoneInboxFoldsIndependently(t *testing.T) {
 	h := newHarness(t)
 	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
-		t.Fatalf("ApplyBots: %v", err)
+		t.Fatal(err)
 	}
+	h.applyAgent(testSessions()...)
 	h.apply(app.KindBadgeUpdated, testBadge())
-
-	h.wantText("Unread 7")
-	if got := shownCount(h.tt, "Unread 7"); got != 1 {
-		t.Fatalf("unread counter shown %d times, want 1; texts %q", got, h.tt.Texts())
+	h.wantNoText("Unread 7")
+	badge := boundsOf(t, h.tt, "7")
+	tab := boundsOf(t, h.tt, "Destinations")
+	if badge.Y < tab.Y || badge.Y+badge.H > tab.Y+tab.H {
+		t.Fatalf("badge %v outside %v", badge, tab)
 	}
-	header := boundsOf(t, h.tt, "Bots header")
-	unread := boundsOf(t, h.tt, "Unread 7")
-	if unread.X < header.X-.5 || unread.X+unread.W > header.X+header.W+.5 || unread.Y < header.Y-.5 || unread.Y+unread.H > header.Y+header.H+.5 {
-		t.Fatalf("unread counter %v outside the list header %v", unread, header)
-	}
-	if header.W < phoneWidth-1 {
-		t.Fatalf("list header %v does not span the screen", header)
+	for i, label := range []string{"Inbox", "Working", "Settled"} {
+		target := boundsOf(t, h.tt, "Toggle "+label)
+		if target.H < 44 || target.W < phoneWidth-1 {
+			t.Fatalf("toggle %v", target)
+		}
+		h.click("Toggle " + label)
+		for j, item := range []string{"Core Lead", "Core refactor", "Docs pass"} {
+			if i == j {
+				h.wantNoText(item)
+			} else {
+				h.wantText(item)
+			}
+		}
+		h.click("Toggle " + label)
 	}
 }
 
@@ -125,7 +131,8 @@ func TestBotsPhoneKeepsDecisionsApartFromSelection(t *testing.T) {
 	v.click("Bot Core Lead")
 
 	v.wantText(GenUIDecisionsHeading)
-	v.wantText("Unread 7")
+	v.wantNoText("Unread 7")
+	v.wantText("7")
 	v.wantText("Selected")
 	v.wantNoText("Selected bot")
 	for _, action := range []string{"GenUI reject appr_art_bots art_bots", "GenUI approve appr_art_bots art_bots"} {
@@ -134,7 +141,7 @@ func TestBotsPhoneKeepsDecisionsApartFromSelection(t *testing.T) {
 		}
 	}
 	card := boundsOf(t, v.tt, "Decision card Approve rollout")
-	unread := boundsOf(t, v.tt, "Unread 7")
+	unread := boundsOf(t, v.tt, "Toggle Inbox")
 	if unread.Y < card.Y+card.H+8 {
 		t.Fatalf("bot list header text %v is crowded against decision card %v", unread, card)
 	}
@@ -188,11 +195,18 @@ func TestBotsTabletSeparatesDecisionsFromSelection(t *testing.T) {
 
 	v.wantText(GenUIDecisionsHeading)
 	v.wantText("Unread 7")
-	v.wantText(botsSelectedHeading)
+	v.wantText("Message Core Lead")
 	card := boundsOf(t, v.tt, "Decision card Approve rollout")
-	summary := boundsOf(t, v.tt, botsSelectedDetailName)
-	if summary.Y < card.Y+card.H+8 {
-		t.Fatalf("selected bot summary %v is not separated from decision card %v", summary, card)
+	empty := boundsOf(t, v.tt, "No messages yet")
+	if empty.Y < card.Y+card.H+8 {
+		t.Fatalf("bot chat body %v is not separated from decision card %v", empty, card)
+	}
+	if _, ok := v.tt.Find("Bot chat Core Lead"); !ok {
+		t.Fatalf("tablet bots stage did not render chat interface; texts %q", v.tt.Texts())
+	}
+	botRow := boundsOf(t, v.tt, "Bot Core Lead")
+	if botRow.H < 48 {
+		t.Fatalf("tablet sidebar bot row height = %g, want >= 48", botRow.H)
 	}
 	if got := shownCount(v.tt, "Unread 7"); got != 1 {
 		t.Fatalf("unread counter shown %d times, want 1; texts %q", got, v.tt.Texts())
@@ -260,8 +274,8 @@ func assertNoImplementationTerms(t *testing.T, texts []string) {
 
 // TestBotsPhoneListDropsTheRedundantHeading guards the phone list header: the
 // tab bar already names the destination, so the list shows the unread counter
-// alone, on the trailing edge and in a row as short as one line, while the
-// selection stays in the list.
+// alone as a compact jelly chip on the trailing edge, while the selection stays
+// in the list.
 func TestBotsPhoneListDropsTheRedundantHeading(t *testing.T) {
 	h := newHarness(t)
 	if err := h.ctl.Bots().ApplyBots(testBots()); err != nil {
@@ -270,23 +284,12 @@ func TestBotsPhoneListDropsTheRedundantHeading(t *testing.T) {
 	h.apply(app.KindBadgeUpdated, testBadge())
 
 	h.wantNoText("Directory")
-	header := boundsOf(t, h.tt, botsHeaderLabel)
-	unread := boundsOf(t, h.tt, "Unread 7")
-	if unread.Y < header.Y-.5 || unread.Y+unread.H > header.Y+header.H+.5 {
-		t.Fatalf("unread counter %v is outside the list header %v", unread, header)
+	h.wantNoText("Unread 7")
+	header := boundsOf(t, h.tt, "Toggle Inbox")
+	title := boundsOf(t, h.tt, "Inbox")
+	if title.X != 16 || header.H != 44 || title.Y < header.Y || title.Y+title.H > header.Y+header.H {
+		t.Fatalf("inbox title %v in %v", title, header)
 	}
-	if gutter := header.X + header.W - unread.X - unread.W; gutter < 15.5 || gutter > 16.5 {
-		t.Fatalf("unread counter gutter = %g DIP, want the 16 DIP edge of the list", gutter)
-	}
-	// Font metrics vary across platforms. Measure the space around the
-	// rendered line so extra padding cannot hide behind a shorter font.
-	if top := unread.Y - header.Y; top < 9.5 || top > 10.5 {
-		t.Fatalf("unread counter top padding = %g DIP, want 10", top)
-	}
-	if bottom := header.Y + header.H - unread.Y - unread.H; bottom < 1.5 || bottom > 2.5 {
-		t.Fatalf("unread counter bottom padding = %g DIP, want 2", bottom)
-	}
-
 	h.click("Bot Review Buddy")
 	h.wantText("Selected")
 }
@@ -310,13 +313,13 @@ func TestBotsPhoneListWithoutUnreadSkipsTheCounterRow(t *testing.T) {
 	}
 
 	h.apply(app.KindBadgeUpdated, testBadge())
-	boundsOf(t, h.tt, botsHeaderLabel)
+	h.wantNoText(botsHeaderLabel)
 	counted, ok := h.tt.AccessByRole(ui.RoleButton, "Bot Core Lead")
 	if !ok {
 		t.Fatalf("no bot row after the unread update; texts %q", h.tt.Texts())
 	}
-	if counted.Bounds.Y <= bare.Bounds.Y {
-		t.Fatalf("first bot row %g did not follow the counter row %g", counted.Bounds.Y, bare.Bounds.Y)
+	if counted.Bounds.Y != bare.Bounds.Y {
+		t.Fatalf("first bot row %g moved after unread update %g", counted.Bounds.Y, bare.Bounds.Y)
 	}
 }
 
@@ -329,7 +332,8 @@ func TestBotsRowKeepsLongNameBadgeAndSelectionApart(t *testing.T) {
 		t.Fatalf("ApplyBots: %v", err)
 	}
 	h.apply(app.KindBadgeUpdated, testBadgeCounters())
-	h.wantText("Unread 55")
+	h.wantNoText("Unread 55")
+	h.wantText("55")
 	h.wantText("42")
 
 	h.click("Bot " + botsLongName)
