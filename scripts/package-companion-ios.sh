@@ -9,7 +9,8 @@
 #
 # The tracked mygo.json carries no Apple team, build number or provisioning
 # profile: the package is copied to a scratch directory, those settings are
-# injected into the copy with plutil, and the source tree is left alone.
+# injected into the copy with plutil (or python3 where plutil is not installed),
+# and the source tree is left alone.
 #
 # Usage:
 #   bash scripts/package-companion-ios.sh --version <version> [options]
@@ -202,7 +203,7 @@ esac
 [ "$OUT_DIR" != "/" ] || die "--out must not be /"
 
 missing_tools=""
-for tool in go plutil python3; do
+for tool in go python3; do
   command -v "$tool" >/dev/null 2>&1 || missing_tools="$missing_tools $tool"
 done
 if [ "$SIMULATOR" -eq 1 ]; then
@@ -261,18 +262,64 @@ rm -f "$PACKAGE_DIR"/*_test.go
 CONFIG="$PACKAGE_DIR/mygo.json"
 [ -f "$CONFIG" ] || die "the staged package has no mygo.json"
 
-# set_config_string <key path> <value>: plutil writes the JSON, so the
-# configuration of the build is never spliced together by hand.
+# HAVE_PLUTIL: plutil is the macOS way to write the staged configuration.
+# A dry run on a host without it (Linux CI, for one) uses python3 instead, which
+# the verification below needs anyway.
+if command -v plutil >/dev/null 2>&1; then
+  HAVE_PLUTIL=1
+else
+  HAVE_PLUTIL=0
+fi
+
+# set_config_string <key path> <value>: plutil or python3 writes the JSON, so
+# the configuration of the build is never spliced together by hand. Both paths
+# set the same nested string, and the python3 path reads it back before the
+# build goes on.
 set_config_string() {
   local key="$1"
   local value="$2"
-  if plutil -extract "$key" raw "$CONFIG" >/dev/null 2>&1; then
-    plutil -replace "$key" -string "$value" "$CONFIG" >/dev/null ||
-      die "failed to set $key in the staged mygo.json"
-  else
-    plutil -insert "$key" -string "$value" "$CONFIG" >/dev/null ||
-      die "failed to set $key in the staged mygo.json"
+  if [ "$HAVE_PLUTIL" -eq 1 ]; then
+    if plutil -extract "$key" raw "$CONFIG" >/dev/null 2>&1; then
+      plutil -replace "$key" -string "$value" "$CONFIG" >/dev/null ||
+        die "failed to set $key in the staged mygo.json"
+    else
+      plutil -insert "$key" -string "$value" "$CONFIG" >/dev/null ||
+        die "failed to set $key in the staged mygo.json"
+    fi
+    return 0
   fi
+  python3 - "$CONFIG" "$key" "$value" <<'PY' || die "failed to set $key in the staged mygo.json"
+import json, sys
+
+path, key, value = sys.argv[1:4]
+with open(path, "r", encoding="utf-8") as handle:
+    config = json.load(handle)
+
+parts = key.split(".")
+node = config
+for part in parts[:-1]:
+    child = node.get(part)
+    if not isinstance(child, dict):
+        child = {}
+        node[part] = child
+    node = child
+node[parts[-1]] = value
+
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2, ensure_ascii=False)
+    handle.write("\n")
+
+# Read the file back: the build goes on only with the value it asked for.
+with open(path, "r", encoding="utf-8") as handle:
+    written = json.load(handle)
+node = written
+for part in parts[:-1]:
+    node = node.get(part) if isinstance(node, dict) else None
+    if not isinstance(node, dict):
+        raise SystemExit("%s was not set in %s" % (key, path))
+if not isinstance(node, dict) or node.get(parts[-1]) != value:
+    raise SystemExit("%s was not set in %s" % (key, path))
+PY
 }
 
 set_config_string "version" "$VERSION"
