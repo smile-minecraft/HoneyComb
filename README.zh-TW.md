@@ -65,7 +65,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
   - 多個代理帳號與新對話選帳號：對於支援以官方環境變數隔離設定目錄的代理（`Claude Code` 使用 `CLAUDE_CONFIG_DIR`、`Codex` 使用 `CODEX_HOME`、`Pi` 使用 `PI_CODING_AGENT_DIR`），可在「設定 → Agents & ACP」新增、重新命名、於隔離的 Studio 終端機登入，或移除帳號（可選是否刪除設定資料夾）；開新對話時可直接在輸入框下方選擇要使用的帳號。
   - 貼上與拖入圖片：支援在輸入框貼上剪貼簿圖片、拖入圖片檔或按附加按鈕選檔（支援 PNG、JPEG、GIF、WebP；每則訊息最多 4 張、單張上限 3840 KiB、總計上限 10 MB；過大的 PNG／JPEG 截圖會自動等比例縮圖至最長邊 2576 像素內重新編碼）。送出後於對話紀錄顯示縮圖，點擊可全螢幕檢視（按 `Esc` 關閉）。
   - Lead 提示詞注入與系統內建技能：
-    - 每個新開啟的代理對話會在第一則訊息送出前，於前端附上精簡的英文系統提示詞（`<honeycomb_context>`），但不寫入對話紀錄或對話氣泡；由 `ResumeID` 接續的既有對話不會重複注入。
+    - 每個新開啟的代理對話會在開始首輪對話時，於送往代理的首則訊息前附加精簡的英文系統提示詞（`<honeycomb_context>`），但不寫入對話紀錄或對話氣泡；由 `ResumeID` 接續的既有對話不會重複注入。
     - 頂層對話以 `lead` 角色啟動（接收雙池配額、協作規則與受 token 上限約束的技能索引），派出的子對話則只接收精簡的 `worker` 範圍邊界指示。程式碼、指令、檔案路徑、識別字、commit 與 PR 一律維持英文，解釋與回覆語言則依設定的「Response language」（`auto`、`en`、`zh-TW`、`zh-CN`、`ja` 或最長 64 字元的自訂語言）加上最多 8 KiB 的額外規則控制。
     - 支援動態 MCP 的代理會開箱即取得 `honeycomb-cap`（`honeycombd mcp-cap`），即使尚未設定外部 MCP 伺服器也能運作：`lead` 會話可使用 `hivework_work_create` 與 `hivework_work_ready`（支援 `disjointBatch`），並透過 `honeycomb_skill_load` 依需載入 5 支純英文 ASCII 內建技能（`genui-authoring`、`honeycomb-lead-protocol`、`honeycomb-swarm-decompose`、`honeycomb-wave-merge-review`、`honeycomb-bugfix-repro`；磁碟同名技能優先權仍高於內建）。內建技能同時會以唯讀模式物化於 `<data-dir>/state/builtin-skills` 並投影至隔離帳號的 `skills/` 資料夾，不碰宿主家目錄。
     - 可在「設定 → Agents & ACP」或透過 `hc prompt`（`show`、`set`、`preview`）調整開關、回覆語言、額外規則與即時預覽；已配對的遠端裝置只能唯讀檢視與預覽，無法修改本機規則。

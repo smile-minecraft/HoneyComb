@@ -131,7 +131,7 @@ hc version [--json]
 
 - `hc prompt show [--socket <path>] [--json]`: prints the normalized injection policy (`enabled`, `language`, `inject subagents`, `custom`), built-in language presets (`auto`, `en`, `zh-TW`, `zh-CN`, `ja`), and limits (`64` characters for language, `8192` bytes for custom instructions).
 - `hc prompt set [--socket <path>] [--enabled <bool>] [--inject-subagents <bool>] [--lang <code>] [--custom <text>] [--json]`: reads the stored policy first and updates only the flags you pass (requiring at least one flag). Passing `--lang ""` resets the response language to `auto`; passing `--custom ""` clears custom instructions.
-- `hc prompt preview [--socket <path>] [--role <lead|worker>] [--project <id>] [--system-prompt <text>] [--json]`: asks `honeycombd` to render the Prelude for `lead` or `worker` (default `worker`) together with its resolved response language and estimated token count. `--project` includes project-scoped skills in the `lead` skill index.
+- `hc prompt preview [--socket <path>] [--role <lead|worker>] [--project <id>] [--system-prompt <text>] [--json]`: asks `honeycombd` to render the Prelude for `lead` or `worker` (default `worker`) together with its resolved response language and estimated token count. `--project` sets the session `projectId` used to score relevance in the `lead` skill index (currently `honeycombd` compiles the global skill `paths` configured in `capabilities.json` together with built-in skills).
 
 `hc dispatch quota` inspects and updates the two-pool swarm concurrency limits enforced by `honeycombd` (WorkBee workers default to `16` per session / `24` overall with a ceiling of `32`; peer agents default to `4` per session / `8` overall with a ceiling of `16`):
 
