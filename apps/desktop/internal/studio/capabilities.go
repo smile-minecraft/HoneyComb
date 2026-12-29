@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -23,6 +24,13 @@ const capabilityNoDaemonNotice = "Background service is not connected yet. Check
 // capabilityUnsupportedNotice is what the page says when an older background
 // service does not serve the capability control plane.
 const capabilityUnsupportedNotice = "This background service version does not manage MCP servers or skills yet. Update the background service to use this page."
+
+// The two views of the Skills page: the catalog of canonical skills, and the
+// folders it scans with the sync that projects them onto the accounts.
+const (
+	skillsSubTabCatalog     = "catalog"
+	skillsSubTabSourcesSync = "sources-sync"
+)
 
 // mcpServerForm is the add or edit form of one MCP server. Secrets are write
 // only: the form never shows a stored value, only the key names the daemon
@@ -142,12 +150,20 @@ func (f *skillForm) reset() {
 	f.problem = ""
 }
 
-// capabilityImportState is the masked import wizard: the source paths the
-// person added, the preview the daemon answered, the candidates they ticked,
-// the conflict strategy and the answer of the apply.
+// capabilityImportState is the masked import wizard of one page: the source
+// locations the person added, the preview the daemon answered, the candidates
+// they ticked, the conflict strategy and the answer of the apply. Each page owns
+// one, so the MCP wizard and the skill wizard never share a source list.
 type capabilityImportState struct {
-	path      *ui.Signal[string]
-	sources   *ui.Signal[[]string]
+	// open reports whether the wizard is expanded. It starts collapsed, so the
+	// page keeps its room for the catalog it holds.
+	open bool
+	// kind names what this wizard imports: mcp servers or skills.
+	kind string
+	path *ui.Signal[string]
+	// sources keeps the whole source of each location, so a preset may name a
+	// parser and a label, not a path alone.
+	sources   *ui.Signal[[]daemonlink.CapabilityImportSource]
 	preview   *ui.Signal[daemonlink.CapabilityImportPreviewResult]
 	previewed bool
 	// selections marks the ticked candidates by their import key.
@@ -159,11 +175,12 @@ type capabilityImportState struct {
 	problem    string
 }
 
-// newCapabilityImportState seeds an empty import wizard.
-func newCapabilityImportState() *capabilityImportState {
+// newCapabilityImportState seeds a collapsed import wizard of one kind.
+func newCapabilityImportState(kind string) *capabilityImportState {
 	return &capabilityImportState{
+		kind:       kind,
 		path:       ui.NewSignal(""),
-		sources:    ui.NewSignalFunc([]string{}, slices.Equal),
+		sources:    ui.NewSignalFunc([]daemonlink.CapabilityImportSource{}, slices.Equal),
 		preview:    ui.NewSignalFunc(daemonlink.CapabilityImportPreviewResult{}, nil),
 		selections: map[string]bool{},
 		strategy:   ui.NewSignal(daemonlink.CapabilityImportSkip),
@@ -189,34 +206,70 @@ type capabilitiesState struct {
 	// sourcePath is the folder field the person adds an external skill source
 	// from.
 	sourcePath *ui.Signal[string]
-	filter     *ui.Signal[string]
+	// mcpFilter narrows the MCP server list, skillFilter the skill catalog.
+	// They stay apart, so a search on one page never hides rows of the other.
+	mcpFilter   *ui.Signal[string]
+	skillFilter *ui.Signal[string]
+	// skillsSubTab names the view of the Skills page that is showing.
+	skillsSubTab *ui.Signal[string]
+	// homeDir resolves the home folder of the person, so the import shortcuts
+	// read the folders of the other tools. A test swaps it for a fake folder.
+	homeDir func() (string, error)
 	// tests holds the answer of the last mcp.test of one server, by server id,
 	// worded for the row that asked.
 	tests map[string]string
 	// expanded marks the accounts whose per-account capability control is open.
 	expanded map[string]bool
-	imports  *capabilityImportState
+	// mcpImport and skillImport are the two masked import wizards, one per page.
+	mcpImport   *capabilityImportState
+	skillImport *capabilityImportState
 }
 
 // newCapabilitiesState seeds an empty capability page.
 func newCapabilitiesState() capabilitiesState {
 	return capabilitiesState{
-		rev:        ui.NewSignal(uint64(0)),
-		notice:     ui.NewSignal(""),
-		snapshot:   ui.NewSignalFunc(daemonlink.CapabilitySnapshot{}, nil),
-		mcp:        newMCPServerForm(),
-		skill:      newSkillForm(),
-		sourcePath: ui.NewSignal(""),
-		filter:     ui.NewSignal(""),
-		tests:      map[string]string{},
-		expanded:   map[string]bool{},
-		imports:    newCapabilityImportState(),
+		rev:          ui.NewSignal(uint64(0)),
+		notice:       ui.NewSignal(""),
+		snapshot:     ui.NewSignalFunc(daemonlink.CapabilitySnapshot{}, nil),
+		mcp:          newMCPServerForm(),
+		skill:        newSkillForm(),
+		sourcePath:   ui.NewSignal(""),
+		mcpFilter:    ui.NewSignal(""),
+		skillFilter:  ui.NewSignal(""),
+		skillsSubTab: ui.NewSignal(skillsSubTabCatalog),
+		homeDir:      os.UserHomeDir,
+		tests:        map[string]string{},
+		expanded:     map[string]bool{},
+		mcpImport:    newCapabilityImportState(daemonlink.CapabilityImportKindMCP),
+		skillImport:  newCapabilityImportState(daemonlink.CapabilityImportKindSkill),
 	}
 }
 
-// bumpCapabilities asks every binding of the Capabilities page to read again.
+// bumpCapabilities asks every binding of the capability pages to read again.
 func (m *Model) bumpCapabilities() {
 	m.capabilities.rev.Set(m.capabilities.rev.Peek() + 1)
+}
+
+// setSkillsSubTab switches the Skills page between its catalog and its sources
+// and sync view.
+func (m *Model) setSkillsSubTab(id string) {
+	m.capabilities.skillsSubTab.Set(id)
+}
+
+// toggleMCPImport expands or collapses the import wizard of the MCP page.
+func (m *Model) toggleMCPImport() {
+	m.toggleCapabilityImport(m.capabilities.mcpImport)
+}
+
+// toggleSkillImport expands or collapses the import wizard of the Skills page.
+func (m *Model) toggleSkillImport() {
+	m.toggleCapabilityImport(m.capabilities.skillImport)
+}
+
+// toggleCapabilityImport expands or collapses one import wizard.
+func (m *Model) toggleCapabilityImport(state *capabilityImportState) {
+	state.open = !state.open
+	m.bumpCapabilities()
 }
 
 // capabilitiesAvailable reports the daemon link, recording why the page is
@@ -930,9 +983,8 @@ func effectiveCapabilitiesFor(snapshot daemonlink.CapabilitySnapshot, agent, acc
 // Masked import
 // ---------------------------------------------------------------------------
 
-// addImportSource adds the typed path to the sources the import reads.
-func (m *Model) addImportSource() {
-	state := m.capabilities.imports
+// addImportSource adds the typed path to the sources the import wizard reads.
+func (m *Model) addImportSource(state *capabilityImportState) {
 	path := strings.TrimSpace(state.path.Peek())
 	if path == "" {
 		state.problem = m.t("Enter a file or folder to import first.")
@@ -940,24 +992,25 @@ func (m *Model) addImportSource() {
 		return
 	}
 	sources := slices.Clone(state.sources.Peek())
-	if slices.Contains(sources, path) {
-		state.problem = m.tf("The import source %s is already listed.", path)
-		m.bumpCapabilities()
-		return
+	for _, listed := range sources {
+		if listed.Path == path {
+			state.problem = m.tf("The import source %s is already listed.", path)
+			m.bumpCapabilities()
+			return
+		}
 	}
-	sources = append(sources, path)
+	sources = append(sources, daemonlink.CapabilityImportSource{Path: path})
 	state.sources.Set(sources)
 	state.path.Set("")
 	state.problem = ""
 	m.bumpCapabilities()
 }
 
-// removeImportSource drops one source from the import.
-func (m *Model) removeImportSource(path string) {
-	state := m.capabilities.imports
-	kept := make([]string, 0, len(state.sources.Peek()))
+// removeImportSource drops one source from the import wizard.
+func (m *Model) removeImportSource(state *capabilityImportState, path string) {
+	kept := make([]daemonlink.CapabilityImportSource, 0, len(state.sources.Peek()))
 	for _, source := range state.sources.Peek() {
-		if source != path {
+		if source.Path != path {
 			kept = append(kept, source)
 		}
 	}
@@ -968,20 +1021,14 @@ func (m *Model) removeImportSource(path string) {
 	m.bumpCapabilities()
 }
 
-// importSources turns the listed paths into the source list the daemon reads.
-func (m *Model) importSources() []daemonlink.CapabilityImportSource {
-	paths := m.capabilities.imports.sources.Peek()
-	out := make([]daemonlink.CapabilityImportSource, 0, len(paths))
-	for _, path := range paths {
-		out = append(out, daemonlink.CapabilityImportSource{Path: path})
-	}
-	return out
+// importSources copies the listed sources into the list the daemon reads.
+func (m *Model) importSources(state *capabilityImportState) []daemonlink.CapabilityImportSource {
+	return slices.Clone(state.sources.Peek())
 }
 
 // previewCapabilityImport reads the listed sources and keeps the masked preview.
-func (m *Model) previewCapabilityImport() {
-	state := m.capabilities.imports
-	sources := m.importSources()
+func (m *Model) previewCapabilityImport(state *capabilityImportState) {
+	sources := m.importSources(state)
 	if len(sources) == 0 {
 		state.problem = m.t("Add a file or folder to import first.")
 		m.bumpCapabilities()
@@ -1005,27 +1052,30 @@ func (m *Model) previewCapabilityImport() {
 	state.applied = false
 	state.problem = ""
 	state.selections = map[string]bool{}
-	for _, key := range capabilityImportReadyKeys(preview) {
+	for _, key := range capabilityImportReadyKeys(state.kind, preview) {
 		state.selections[key] = true
 	}
 	m.bumpCapabilities()
 }
 
-// capabilityImportReadyKeys lists the candidates an apply may store without a
-// person ticking anything: every ready candidate of the preview.
-func capabilityImportReadyKeys(preview daemonlink.CapabilityImportPreviewResult) []string {
+// capabilityImportReadyKeys lists the candidates of one kind an apply may store
+// without a person ticking anything: every ready candidate of the preview.
+func capabilityImportReadyKeys(kind string, preview daemonlink.CapabilityImportPreviewResult) []string {
 	var keys []string
+	if kind == daemonlink.CapabilityImportKindSkill {
+		for _, candidate := range preview.Skills.Skills {
+			if candidate.Status != daemonlink.CapabilityImportStatusReady {
+				continue
+			}
+			keys = append(keys, capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path))
+		}
+		return keys
+	}
 	for _, candidate := range preview.MCP.Servers {
 		if candidate.Preview.Status != daemonlink.CapabilityImportStatusReady {
 			continue
 		}
 		keys = append(keys, capabilityImportKey(daemonlink.CapabilityImportKindMCP, candidate.Preview.Name, candidate.Preview.Source.Path))
-	}
-	for _, candidate := range preview.Skills.Skills {
-		if candidate.Status != daemonlink.CapabilityImportStatusReady {
-			continue
-		}
-		keys = append(keys, capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path))
 	}
 	return keys
 }
@@ -1037,24 +1087,22 @@ func capabilityImportKey(kind, name, source string) string {
 }
 
 // toggleImportCandidate ticks or unticks one candidate of the preview.
-func (m *Model) toggleImportCandidate(key string) {
-	state := m.capabilities.imports
+func (m *Model) toggleImportCandidate(state *capabilityImportState, key string) {
 	state.selections[key] = !state.selections[key]
 	m.bumpCapabilities()
 }
 
 // setImportStrategy picks how an apply settles a collision with a stored
 // capability.
-func (m *Model) setImportStrategy(strategy string) {
-	m.capabilities.imports.strategy.Set(strategy)
+func (m *Model) setImportStrategy(state *capabilityImportState, strategy string) {
+	state.strategy.Set(strategy)
 	m.bumpCapabilities()
 }
 
 // applyCapabilityImport stores the ticked candidates with the strategy the
 // person picked and keeps the answer of the daemon.
-func (m *Model) applyCapabilityImport() {
-	state := m.capabilities.imports
-	sources := m.importSources()
+func (m *Model) applyCapabilityImport(state *capabilityImportState) {
+	sources := m.importSources(state)
 	if len(sources) == 0 {
 		state.problem = m.t("Add a file or folder to import first.")
 		m.bumpCapabilities()
@@ -1066,7 +1114,7 @@ func (m *Model) applyCapabilityImport() {
 	}
 	params := daemonlink.CapabilityImportApplyParams{
 		Sources:    sources,
-		Selections: m.importSelections(),
+		Selections: m.importSelections(state),
 		OnConflict: state.strategy.Peek(),
 	}
 	ctx, cancel := linkContext()
@@ -1089,24 +1137,26 @@ func (m *Model) applyCapabilityImport() {
 }
 
 // importSelections turns the ticked candidates of the preview into the
-// selection list an apply takes.
-func (m *Model) importSelections() []daemonlink.CapabilityImportSelection {
-	state := m.capabilities.imports
+// selection list an apply takes, keeping the kind the wizard imports alone.
+func (m *Model) importSelections(state *capabilityImportState) []daemonlink.CapabilityImportSelection {
 	preview := state.preview.Peek()
 	var out []daemonlink.CapabilityImportSelection
+	if state.kind == daemonlink.CapabilityImportKindSkill {
+		for _, candidate := range preview.Skills.Skills {
+			key := capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path)
+			if state.selections[key] {
+				out = append(out, daemonlink.CapabilityImportSelection{
+					Kind: daemonlink.CapabilityImportKindSkill, Name: candidate.Name, Source: candidate.Path,
+				})
+			}
+		}
+		return out
+	}
 	for _, candidate := range preview.MCP.Servers {
 		key := capabilityImportKey(daemonlink.CapabilityImportKindMCP, candidate.Preview.Name, candidate.Preview.Source.Path)
 		if state.selections[key] {
 			out = append(out, daemonlink.CapabilityImportSelection{
 				Kind: daemonlink.CapabilityImportKindMCP, Name: candidate.Preview.Name, Source: candidate.Preview.Source.Path,
-			})
-		}
-	}
-	for _, candidate := range preview.Skills.Skills {
-		key := capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path)
-		if state.selections[key] {
-			out = append(out, daemonlink.CapabilityImportSelection{
-				Kind: daemonlink.CapabilityImportKindSkill, Name: candidate.Name, Source: candidate.Path,
 			})
 		}
 	}
@@ -1336,11 +1386,11 @@ func formatHeaderLines(values map[string]string) string {
 	return strings.Join(lines, "\n")
 }
 
-// capabilityCountWords counts the candidates and the conflicts of a preview in
-// one sentence, so the panel says what an apply would do.
-func capabilityPreviewSummary(m *Model, preview daemonlink.CapabilityImportPreviewResult) string {
-	servers := len(preview.MCP.Servers)
-	skills := len(preview.Skills.Skills)
-	conflicts := len(preview.MCP.Conflicts) + len(preview.Skills.Conflicts)
-	return m.tf("Found %d MCP server(s) and %d skill(s), with %d conflict(s).", servers, skills, conflicts)
+// capabilityPreviewSummary counts the candidates and the conflicts one wizard
+// found in one sentence, so the panel says what an apply would do.
+func capabilityPreviewSummary(m *Model, kind string, preview daemonlink.CapabilityImportPreviewResult) string {
+	if kind == daemonlink.CapabilityImportKindSkill {
+		return m.tf("Found %d skill(s), with %d conflict(s).", len(preview.Skills.Skills), len(preview.Skills.Conflicts))
+	}
+	return m.tf("Found %d MCP server(s), with %d conflict(s).", len(preview.MCP.Servers), len(preview.MCP.Conflicts))
 }

@@ -78,17 +78,36 @@ func TestActivitySummaryKeepsUsefulOutput(t *testing.T) {
 
 func TestCatalogFilterKeepsEditor(t *testing.T) {
 	m, tt, _ := capabilityModel(t, map[string]string{daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer})
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	pressInSettings(t, tt, "Edit the github MCP server")
-	m.capabilities.filter.Set("RELEASE")
+	m.capabilities.mcpFilter.Set("NOTION")
 	tt.Frame()
 	if _, ok := tt.Find("MCP server github"); ok {
 		t.Error("unmatched server still shown")
 	}
-	for _, label := range []string{"Skill release-notes", "MCP server form"} {
+	for _, label := range []string{"MCP server notion", "MCP server form"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Errorf("missing %s", label)
 		}
+	}
+}
+
+// TestSkillFilterKeepsEditor proves the search of the Skills page narrows the
+// catalog alone: the form the person is filling stays open while the rows go.
+func TestSkillFilterKeepsEditor(t *testing.T) {
+	m, tt, _ := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
+		daemonlink.MethodSkillGet:           `{"name":"release-notes","description":"Writes the release notes of a version.","layer":"canonical","content":"# Release notes"}`,
+	})
+	openSkillsPage(t, tt)
+	pressInSettings(t, tt, "Edit the release-notes skill")
+	m.capabilities.skillFilter.Set("NOTHING MATCHES THIS")
+	tt.Frame()
+	if _, ok := tt.Find("Skill release-notes"); ok {
+		t.Error("unmatched skill still shown")
+	}
+	if _, ok := tt.Find("Skill form"); !ok {
+		t.Error("missing Skill form")
 	}
 }
 
