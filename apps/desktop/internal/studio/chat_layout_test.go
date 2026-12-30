@@ -54,9 +54,9 @@ func TestActivityAndTableContent(t *testing.T) {
 
 func TestActivitySummaryKeepsUsefulOutput(t *testing.T) {
 	for _, tc := range []struct{ label, detail, want, summary string }{
-		{"File ../../../../Users/me/.honeycomb/worktrees/sessions/session-8/apps/main.go", "Showing lines 1-20", "File apps/main.go", "Showing lines 1-20"},
-		{"MCP Tool work_create", `{"summary":"Created","data":{"verbose":true}}`, "work create", "Created"},
-		{"MCP Tool work_create", `{"data":{"long":`, "work create", ""},
+		{"File ../../../../Users/me/.honeycomb/worktrees/sessions/session-8/apps/main.go", "Showing lines 1-20", "Read apps/main.go", "Showing lines 1-20"},
+		{"MCP Tool work_create", `{"summary":"Created","data":{"verbose":true}}`, "Work create", "Created"},
+		{"MCP Tool work_create", `{"data":{"long":`, "Work create", ""},
 		{"go test ./...", "exit 1", "go test ./...", "exit 1"},
 	} {
 		label, detail := activitySummary(protocol.TurnWorkStep{Label: tc.label, Detail: tc.detail})

@@ -89,36 +89,38 @@ func (m *Model) typingView() {
 		text, token := m.tf("%s is working", m.agentName()), "textSecondary"
 		switch m.run.run.Status {
 		case daemonlink.RunStarting:
-			text = m.tf("Starting %s", m.agentName())
+			text, token = m.tf("Starting %s", m.agentName()), "textMuted"
 		case daemonlink.RunAwaitingPermission:
-			text, token = m.tf("%s is waiting for your answer", m.agentName()), "accentHoney"
+			text = m.tf("%s is waiting for your answer", m.agentName())
 		}
-		ui.Row().Label("Session run").Style(s.Width(s.Fill), s.Height(26), s.NoShrink(true), s.Padding(0, conversationComposerInset+4), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Label("Session run").Style(s.Width(s.Fill), s.Height(22), s.NoShrink(true), s.Padding(0, conversationComposerInset+4), s.Gap(6), s.Align(s.Center)).Children(func() {
 			ui.Box().Style(s.Width(18), s.Height(12), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 				ink := m.pal.Get().Token(token)
+				alphas := [3]float32{1, 0.65, 0.35}
 				for i := range 3 {
-					strength := float32(1)
+					strength := alphas[i]
 					if !p.ReduceMotion() {
-						strength = 0.7 + 0.3*float32(math.Cos(float64(p.Now().UnixMilli()%1200)*math.Pi/600-float64(i)*1.1))
+						pulse := 0.85 + 0.15*float32(math.Cos(float64(p.Now().UnixMilli()%1200)*math.Pi/600-float64(i)*1.1))
+						strength = min(1, strength*pulse)
 					}
-					p.Fill(ui.Rect{X: r.X + float32(i*6), Y: r.Y + 4, W: 4, H: 4}, ink.Alpha(strength), 2)
+					p.Fill(ui.Rect{X: r.X + float32(i*7), Y: r.Y + 4, W: 4, H: 4}, ink.Alpha(strength), 2)
 				}
 				if !p.ReduceMotion() {
 					p.AnimationFrameRate(15)
 				}
 			})
 			ui.Text(text).Style(m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(token)))).TooltipTruncated()
-			stop := asButton(ui.Row()).Label(m.t("Stop")).Disabled(m.run.locked()).Style(
-				s.Height(26), s.Padding(0, 10), s.Radius(cornerPill), s.NoShrink(true), s.Align(s.Center), s.Gap(6),
-				s.Background(func() s.Color { return m.tok("signalRed")().Alpha(0.12) }),
+			stop := asButton(ui.Row()).Label(m.t("Stop")).Disabled(m.run.locked()).DimDisabled(false).Style(
+				s.Height(20), s.Padding(0, 6), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 			)
-			if !m.run.locked() {
+			if m.run.locked() {
+				stop.Style(s.Opacity(0.45))
+			} else {
 				stop.Style(s.Cursor(s.CursorPointer), jellyButtonMotion()).OnClick(m.stopSession)
-				m.hoverFill(stop, cornerPill)
+				m.hoverFill(stop, cornerControl)
 			}
 			stop.Children(func() {
-				m.iconView("stop", 14, "signalRed")
-				ui.Text(m.t("Stop")).Style(m.uiText(11, s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed"))))
+				ui.Text(m.t("Stop")).Style(m.uiText(11, s.FontWeight(s.Medium), s.SingleLine(true), s.TextColor(m.tok("textMuted"))))
 			})
 		})
 	})
