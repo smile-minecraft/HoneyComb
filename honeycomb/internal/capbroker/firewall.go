@@ -769,8 +769,16 @@ func (f *Firewall) CallTool(ctx context.Context, sess SessionContext, name strin
 		if target.handler == nil {
 			return ToolResult{}, fmt.Errorf("%w: %s has no handler in this broker", ErrUnknownTool, name)
 		}
-		result, err := target.handler(ctx, sess, callArgs)
+		handlerCtx := withDenyRecorder(ctx)
+		result, err := target.handler(handlerCtx, sess, callArgs)
 		if err != nil {
+			// A handler that refuses the call is a policy decision, so the deny
+			// is counted and audited here unless the handler already recorded
+			// it on its own way out.
+			var policyErr *PolicyError
+			if errors.As(err, &policyErr) && !denyRecorded(handlerCtx) {
+				f.recordDeny(ctx, sess, name, target, policyErr.Reason)
+			}
 			return ToolResult{}, err
 		}
 		return f.limitToolResult(name, target.tool, result), nil
@@ -891,8 +899,40 @@ func (f *Firewall) builtin(name string) (BuiltinTool, BuiltinHandler, bool) {
 	return BuiltinTool{}, nil, false
 }
 
+// denyRecorder marks that the refusal of one tools/call is already counted, so
+// a handler that records its own deny is not counted a second time when its
+// *PolicyError reaches CallTool.
+type denyRecorder struct{ recorded atomic.Bool }
+
+// denyRecorderKey carries the marker of one call in its context.
+type denyRecorderKey struct{}
+
+// withDenyRecorder returns ctx with the deny marker of the call it belongs to. A
+// call nested inside another one shares the marker of its caller, so one
+// top-level request is denied at most once.
+func withDenyRecorder(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(denyRecorderKey{}).(*denyRecorder); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, denyRecorderKey{}, &denyRecorder{})
+}
+
+// markDenyRecorded notes that the refusal of the current call is already counted.
+func markDenyRecorded(ctx context.Context) {
+	if recorder, ok := ctx.Value(denyRecorderKey{}).(*denyRecorder); ok {
+		recorder.recorded.Store(true)
+	}
+}
+
+// denyRecorded reports whether the refusal of the current call is already counted.
+func denyRecorded(ctx context.Context) bool {
+	recorder, ok := ctx.Value(denyRecorderKey{}).(*denyRecorder)
+	return ok && recorder.recorded.Load()
+}
+
 // recordDeny increments the deny counter and emits the audit event.
 func (f *Firewall) recordDeny(ctx context.Context, sess SessionContext, name string, target callTarget, reason string) {
+	markDenyRecorded(ctx)
 	denies := f.denies.Add(1)
 	payload := map[string]any{
 		"tool":     name,

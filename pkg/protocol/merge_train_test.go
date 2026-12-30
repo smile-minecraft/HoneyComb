@@ -51,6 +51,28 @@ func mergeTrainSnapshotWith(count int) MergeTrainSnapshot {
 	}
 }
 
+// inFlightMergeTrainItem returns the base item working in state for one pull
+// request, so a test can fill a batch with the items the train is handling now.
+func inFlightMergeTrainItem(state MergeTrainItemState, prNumber int) MergeTrainItem {
+	item := mergeTrainItem()
+	item.PullRequestNumber = prNumber
+	item.State = state
+	return item
+}
+
+// workingSnapshotWith returns a valid snapshot holding count items the train is
+// working on right now, spread over the three working states.
+func workingSnapshotWith(count int) MergeTrainSnapshot {
+	snapshot := mergeTrainSnapshotWith(0)
+	working := []MergeTrainItemState{
+		MergeTrainStateRebasing, MergeTrainStateTesting, MergeTrainStateMerging,
+	}
+	for i := 0; i < count; i++ {
+		snapshot.Items = append(snapshot.Items, inFlightMergeTrainItem(working[i%len(working)], 100+i))
+	}
+	return snapshot
+}
+
 func TestMergeTrainItemState(t *testing.T) {
 	t.Run("accessors", func(t *testing.T) {
 		assertEnumAccessors(t, mergeTrainItemStates, MergeTrainItemStateValues,
@@ -102,6 +124,31 @@ func TestMergeTrainItemState(t *testing.T) {
 		for _, tc := range cases {
 			if got := tc.state.IsTerminal(); got != tc.want {
 				t.Errorf("%q.IsTerminal() = %v, want %v", tc.state, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("in flight states", func(t *testing.T) {
+		cases := []struct {
+			state MergeTrainItemState
+			want  bool
+		}{
+			{state: MergeTrainStateQueued, want: false},
+			{state: MergeTrainStateRebasing, want: true},
+			{state: MergeTrainStateTesting, want: true},
+			{state: MergeTrainStateMerging, want: true},
+			{state: MergeTrainStateMerged, want: false},
+			{state: MergeTrainStateConflict, want: false},
+			{state: MergeTrainStateChecksFailed, want: false},
+			{state: MergeTrainStateScopeViolation, want: false},
+			{state: MergeTrainStateCanceled, want: false},
+		}
+		for _, tc := range cases {
+			if got := tc.state.IsInFlight(); got != tc.want {
+				t.Errorf("%q.IsInFlight() = %v, want %v", tc.state, got, tc.want)
+			}
+			if tc.state.IsInFlight() && tc.state.IsTerminal() {
+				t.Errorf("%q is both in flight and terminal", tc.state)
 			}
 		}
 	})
@@ -543,19 +590,77 @@ func TestMergeTrainSnapshotValidate(t *testing.T) {
 		requireValid(t, snapshot.Validate())
 	})
 
+	t.Run("a full batch is valid", func(t *testing.T) {
+		requireValid(t, workingSnapshotWith(DefaultMergeTrainMaxBatchSize).Validate())
+	})
+
 	t.Run("one item above the batch size is rejected", func(t *testing.T) {
-		snapshot := mergeTrainSnapshotWith(DefaultMergeTrainMaxBatchSize + 1)
+		snapshot := workingSnapshotWith(DefaultMergeTrainMaxBatchSize + 1)
 		requireFieldViolation(t, snapshot.Validate(), "items")
 	})
 
 	t.Run("the policy batch size caps the train", func(t *testing.T) {
-		snapshot := mergeTrainSnapshotWith(3)
+		snapshot := workingSnapshotWith(3)
 		snapshot.Policy.MaxBatchSize = 2
 		requireFieldViolation(t, snapshot.Validate(), "items")
 	})
 
+	t.Run("a queue longer than the batch size is valid", func(t *testing.T) {
+		snapshot := mergeTrainSnapshotWith(DefaultMergeTrainMaxBatchSize * 3)
+		requireValid(t, snapshot.Validate())
+	})
+
+	t.Run("queued items do not count against the batch size", func(t *testing.T) {
+		snapshot := workingSnapshotWith(DefaultMergeTrainMaxBatchSize)
+		for i := 0; i < 5; i++ {
+			item := mergeTrainItem()
+			item.PullRequestNumber = 700 + i
+			snapshot.Items = append(snapshot.Items, item)
+		}
+		requireValid(t, snapshot.Validate())
+	})
+
+	t.Run("a full batch with a queue and history is valid", func(t *testing.T) {
+		snapshot := workingSnapshotWith(2)
+		snapshot.Policy.MaxBatchSize = 2
+		merged := finishedMergeTrainItem(MergeTrainStateMerged, 2*time.Minute)
+		merged.PullRequestNumber = 900
+		merged.MergeCommitSHA = strings.Repeat("c", 40)
+		snapshot.Items = append([]MergeTrainItem{merged}, snapshot.Items...)
+		for i := 0; i < 4; i++ {
+			item := mergeTrainItem()
+			item.PullRequestNumber = 800 + i
+			snapshot.Items = append(snapshot.Items, item)
+		}
+		requireValid(t, snapshot.Validate())
+	})
+
 	t.Run("a duplicate pull request is rejected", func(t *testing.T) {
 		snapshot := mergeTrainSnapshotWith(2)
+		snapshot.Items[1].PullRequestNumber = snapshot.Items[0].PullRequestNumber
+		requireFieldViolation(t, snapshot.Validate(), "items[1].pullRequestNumber")
+	})
+
+	t.Run("a queued retry duplicates an item in flight", func(t *testing.T) {
+		snapshot := workingSnapshotWith(1)
+		retry := mergeTrainItem()
+		retry.PullRequestNumber = snapshot.Items[0].PullRequestNumber
+		snapshot.Items = append(snapshot.Items, retry)
+		requireFieldViolation(t, snapshot.Validate(), "items[1].pullRequestNumber")
+	})
+
+	t.Run("a pull request keeps its terminal history", func(t *testing.T) {
+		snapshot := mergeTrainSnapshotWith(1)
+		merged := finishedMergeTrainItem(MergeTrainStateMerged, 2*time.Minute)
+		merged.MergeCommitSHA = strings.Repeat("c", 40)
+		failed := finishedMergeTrainItem(MergeTrainStateChecksFailed, 3*time.Minute)
+		failed.Reason = "unit tests failed"
+		snapshot.Items = append([]MergeTrainItem{merged, failed}, snapshot.Items...)
+		requireValid(t, snapshot.Validate())
+	})
+
+	t.Run("a pull request may not hold two items in flight", func(t *testing.T) {
+		snapshot := workingSnapshotWith(2)
 		snapshot.Items[1].PullRequestNumber = snapshot.Items[0].PullRequestNumber
 		requireFieldViolation(t, snapshot.Validate(), "items[1].pullRequestNumber")
 	})
