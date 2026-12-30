@@ -170,7 +170,7 @@ jobs:
           assets="$RUNNER_TEMP/release-assets"
           mkdir -p "$assets"
           checksum_name="honeycomb_${version}_checksums.txt"
-          gh release download "$GITHUB_REF_NAME" --pattern "$checksum_name" --dir "$assets"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$checksum_name" --dir "$assets"
           cd "$RUNNER_TEMP/studio-release"
           files=()
           for file in *.dmg *.tar.gz *.delta update-*.json; do
@@ -180,7 +180,7 @@ jobs:
             shasum -a 256 "$file" >> "$assets/$checksum_name.new"
             mv "$assets/$checksum_name.new" "$assets/$checksum_name"
           done
-          gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$assets/$checksum_name" --clobber
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$assets/$checksum_name" --repo "$GITHUB_REPOSITORY" --clobber
 
   # HoneyComb Companion ships to TestFlight on every v* tag, and a maintainer
   # can re-upload a build on its own with a workflow_dispatch run. A tag push
