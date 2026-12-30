@@ -12,6 +12,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/assets"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -324,5 +325,106 @@ func TestAgentLogosRenderAcrossStudioViews(t *testing.T) {
 	tt.Frame()
 	if got := model.activeSessionAgent(); got != "opencode" {
 		t.Errorf("activeSessionAgent() = %q, want opencode", got)
+	}
+}
+
+// TestAgentAvatarCoversEveryMessageAuthor proves the window holds one parsed
+// AI-girl avatar per model family, that no two families share the same art, and
+// that an author no family claims - which is every HoneyComb system message and
+// every domain bot - still paints the default one.
+func TestAgentAvatarCoversEveryMessageAuthor(t *testing.T) {
+	portraits := chatPortraits()
+	kinds := assets.ListMascotKinds()
+	if len(portraits) != len(kinds) {
+		t.Fatalf("cached %d avatars, want %d", len(portraits), len(kinds))
+	}
+	seen := make(map[string]assets.MascotKind, len(kinds))
+	for _, kind := range kinds {
+		portrait, ok := portraits[kind]
+		if !ok || !portrait.valid() {
+			t.Fatalf("no AI-girl avatar cached for %s", kind)
+		}
+		if portrait.monochrome {
+			t.Errorf("avatar %s is painted as a monochrome icon, want a colour drawing", kind)
+		}
+		art := string(assets.AvatarSVG(kind))
+		if previous, duplicate := seen[art]; duplicate {
+			t.Errorf("avatar %s paints the same art as %s", kind, previous)
+		}
+		seen[art] = kind
+		if got := agentAvatarPortrait(kind); got.svg != portrait.svg {
+			t.Errorf("agentAvatarPortrait(%s) did not hand back the cached avatar", kind)
+		}
+	}
+	for _, author := range []string{"HoneyComb", "Domain Bot", "openkodo", ""} {
+		if got := agentAvatarPortrait(assets.DetectMascot(author)); !got.valid() {
+			t.Errorf("author %q paints no avatar", author)
+		}
+	}
+	if got := agentAvatarPortrait(assets.MascotKind("no-such-family")); !got.valid() {
+		t.Error("an unknown family paints no avatar")
+	}
+}
+
+// TestAgentAvatarPaintsTheAIGirlInTheMessageGutter proves the transcript paints
+// the circular AI-girl plate beside a message that did not come from the user:
+// the corners of the avatar box stay the surface behind it, so the plate is a
+// circle, while the face inside it paints the skin, the white headdress and the
+// dark eyes of the drawing.
+func TestAgentAvatarPaintsTheAIGirlInTheMessageGutter(t *testing.T) {
+	model, tt := conversationWindow(t)
+	tt.Frame()
+	label := ""
+	for _, entry := range model.Shell().Stage().Conversation().Entries() {
+		if entry.Kind == stage.EntryBotMessage && !entry.Message.FromUser {
+			label = conversationEntryLabel(entry)
+			break
+		}
+	}
+	if label == "" {
+		t.Fatal("the demo transcript holds no message from an agent")
+	}
+	box := scrollIntoView(t, model, tt, label)
+	picture := tt.Image()
+	left, top := int(box.X), int(box.Y)
+	size := int(conversationAvatar)
+	surface := picture.RGBAAt(left+1, top+1)
+	for _, corner := range [][2]int{
+		{left + 1, top + 1},
+		{left + size - 2, top + 1},
+		{left + 1, top + size - 2},
+		{left + size - 2, top + size - 2},
+	} {
+		if got := picture.RGBAAt(corner[0], corner[1]); !nearColor(got, surface) {
+			t.Errorf("avatar corner %v paints %v, want the surface %v: the plate is not a circle", corner, got, surface)
+		}
+	}
+	colours := map[[3]uint8]bool{}
+	skin, eyes, white := 0, 0, 0
+	for y := top + 2; y < top+size-2; y++ {
+		for x := left + 2; x < left+size-2; x++ {
+			c := picture.RGBAAt(x, y)
+			colours[[3]uint8{c.R >> 4, c.G >> 4, c.B >> 4}] = true
+			switch {
+			case c.R > 235 && c.G > 195 && c.G < 245 && c.B > 175 && c.B < 230:
+				skin++
+			case c.R < 80 && c.G < 80 && c.B < 100:
+				eyes++
+			case c.R > 235 && c.G > 235 && c.B > 240:
+				white++
+			}
+		}
+	}
+	if len(colours) < 8 {
+		t.Errorf("the avatar paints %d colours, want a flat colour drawing", len(colours))
+	}
+	if skin == 0 {
+		t.Error("the avatar paints no skin: the AI girl is not drawn")
+	}
+	if eyes == 0 {
+		t.Error("the avatar paints no eyes")
+	}
+	if white == 0 {
+		t.Error("the avatar paints no white headdress")
 	}
 }
