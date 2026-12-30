@@ -278,6 +278,20 @@ func capFailure(err error) error {
 	return fmt.Errorf("HoneyComb could not be reached: %w", err)
 }
 
+// capStdioFallback is the bridge an agent falls back to when its handshake says
+// it takes no MCP server over HTTP: the same mcp-cap bridge every session has
+// always had, started the same way. It carries no token, because a fallback is
+// registered once per daemon while a token belongs to one session: the bridge
+// reads the token from the environment of the agent that starts it, which is the
+// one the launch was given.
+func (d *Daemon) capStdioFallback() protocol.MCPServerSpec {
+	self, err := executablePath()
+	if err != nil {
+		return protocol.MCPServerSpec{}
+	}
+	return protocol.MCPServerSpec{Name: capServerName, Command: self, Args: []string{capCommand}}
+}
+
 // offerCapabilities adds the capability bridge to the launch of an agent, with a
 // session token that ends with the process it was given to.
 //
@@ -353,10 +367,31 @@ func (d *Daemon) offerCapabilities(launch *agentsession.Launch, stored agentsess
 		d.logger.Warn("agent started without the capability bridge", "session", stored.ID, daemonlog.ErrorKey, err)
 		return
 	}
-	launch.MCPServers = append(launch.MCPServers, protocol.MCPServerSpec{
+	// The bridge is offered in one of two forms: the loopback HTTP virtual MCP of
+	// this daemon, which one shared endpoint serves for every agent of this
+	// machine, or the stdio bridge mcp-cap every session has always had.
+	//
+	// The HTTP form is the one the resource budget prefers, and it is offered only
+	// where the fallback can still start the bridge: the ACP client hands an agent
+	// whose handshake says it takes no MCP server over HTTP the stdio bridge
+	// registered through acp.WithMCPStdioFallback, and a fallback registered once
+	// per daemon carries no token of its own. A bridge started that way reads the
+	// token from the environment of the agent, so the HTTP endpoint is offered
+	// exactly to the launches that hand it to them - an added account, which is
+	// already pointed at the broker that way - and every other launch keeps the
+	// bridge spec, with its token, that it always had.
+	spec := protocol.MCPServerSpec{
 		Name: capServerName, Command: self, Args: []string{capCommand},
 		Env: map[string]string{capTokenEnv: issued.Token, capSocketEnv: d.SocketPath()},
-	})
+	}
+	if d.resourceBudget().PreferHTTPVirtualMCPEnabled() && launch.Env[capTokenEnv] != "" {
+		if endpoint := d.virtualMCPEndpoint(issued.Token); endpoint != "" {
+			// An empty command is what makes this an HTTP server: the agent then
+			// opens the URL and starts no bridge process at all.
+			spec.Command, spec.URL = "", endpoint
+		}
+	}
+	launch.MCPServers = append(launch.MCPServers, spec)
 	// The token is a secret of this launch, so the agent is never heard
 	// repeating it.
 	launch.Secrets = append(launch.Secrets, issued.Token)

@@ -712,6 +712,11 @@ func (d *Daemon) applyAccountCapabilities(launch *agentsession.Launch, stored ag
 	if !ok {
 		return fmt.Errorf("the account %s of this conversation is gone; open a new conversation with another account", accountID)
 	}
+	// A server the capability pool already runs for this account is not kept a
+	// second time in the settings folder of the account: the agent would start an
+	// upstream of its own beside the pooled one, and the machine would pay for
+	// both. The edit writes nothing when the folder holds no duplicate.
+	d.pruneAccountDuplicateMCPs(account)
 	// The skills the policy admits are projected before the agent starts, so a
 	// skill that was enabled a moment ago is already in the folder of the
 	// account. A projection that failed leaves the launch as it is: the account
@@ -728,6 +733,36 @@ func (d *Daemon) applyAccountCapabilities(launch *agentsession.Launch, stored ag
 		return d.offerPiAccountCapabilities(launch, stored, account)
 	}
 	return nil
+}
+
+// pruneAccountDuplicateMCPs removes from the settings folder of an isolated
+// account every MCP server the capability pool of this computer already runs for
+// it, so the agent starts no upstream of its own beside the pooled one.
+//
+// The names come from the policy the account resolves to, which is what the
+// broker serves it. Nothing is written when the folder holds no duplicate, and a
+// folder that can not be pruned leaves the launch as it is: the account still
+// runs.
+func (d *Daemon) pruneAccountDuplicateMCPs(account client.Account) {
+	if d.accounts == nil || d.capabilities == nil {
+		return
+	}
+	bindings, err := d.capabilities.Resolve(PolicyScope{AgentID: account.Agent, AccountID: account.ID})
+	if err != nil {
+		return
+	}
+	if len(bindings.Servers) == 0 {
+		return
+	}
+	report, err := accountcap.PruneDuplicateAccountMCPs(account.Agent, d.accounts.folder(account.ID), bindings.Servers)
+	if err != nil {
+		d.warnAccount("the MCP servers an account keeps twice were not removed", account, err)
+		return
+	}
+	if len(report.Removed) > 0 {
+		d.logger.Info("duplicate MCP servers of an isolated account were removed",
+			"account", account.ID, "servers", report.Removed)
+	}
 }
 
 // offerCodexAccountCapabilities prepares the settings folder of an isolated Codex

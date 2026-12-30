@@ -141,6 +141,12 @@ type settingsState struct {
 	// workers and peer agents, each per session and overall. A settings.json of
 	// an earlier version has none, which reads as the default quota.
 	SwarmQuota *protocol.SwarmConcurrencyPolicy `json:"swarmQuota,omitempty"`
+	// ResourceBudget is the machine-wide resource budget: how long idle agents
+	// and upstream MCP connections may live, how much of a tool result the broker
+	// forwards, how many heavy commands run at once and which shared caches are
+	// on. A settings.json of an earlier version has none, which reads as the
+	// default budget.
+	ResourceBudget *protocol.ResourceBudgetPolicy `json:"resourceBudget,omitempty"`
 }
 
 // settingsStore owns settings.json. Every write goes through a temporary file
@@ -704,6 +710,49 @@ func (s *settingsStore) setSwarmQuota(quota protocol.SwarmConcurrencyPolicy) err
 	})
 }
 
+// resourceBudget reports the resource budget of the data directory in its
+// normalized form, so a zero budget already carries the default the daemon
+// applies. A settings.json of an earlier version that has none reads as the
+// default budget.
+func (s *settingsStore) resourceBudget() protocol.ResourceBudgetPolicy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return resolveResourceBudget(s.state.ResourceBudget)
+}
+
+// setResourceBudget validates budget and persists it in one atomic write. A
+// budget the protocol refuses is refused here too, so settings.json never holds
+// one this daemon would not apply.
+func (s *settingsStore) setResourceBudget(budget protocol.ResourceBudgetPolicy) error {
+	if err := budget.Validate(); err != nil {
+		return err
+	}
+	normalized := budget.Normalize()
+	return s.applySettings(func(state *settingsState) {
+		state.ResourceBudget = cloneResourceBudget(&normalized)
+	})
+}
+
+// resolveResourceBudget fills the defaults of a stored budget: an absent one
+// reads as the default budget, and a zero field of a present one resolves to its
+// default.
+func resolveResourceBudget(stored *protocol.ResourceBudgetPolicy) protocol.ResourceBudgetPolicy {
+	if stored == nil {
+		return protocol.DefaultResourceBudgetPolicy()
+	}
+	return stored.Normalize()
+}
+
+// cloneResourceBudget copies a stored resource budget. Normalize returns a copy
+// that holds flags of its own, so two clones never share one.
+func cloneResourceBudget(in *protocol.ResourceBudgetPolicy) *protocol.ResourceBudgetPolicy {
+	if in == nil {
+		return nil
+	}
+	out := in.Normalize()
+	return &out
+}
+
 // resolvePromptInjection fills the defaults of a stored policy: an absent one
 // reads as the default policy, and a present one is normalized so an unset flag
 // or an empty language already carries its default.
@@ -913,6 +962,7 @@ func cloneSettingsState(in settingsState) settingsState {
 	out.RemovedCredentials = append([]string(nil), in.RemovedCredentials...)
 	out.PromptInjection = clonePromptInjection(in.PromptInjection)
 	out.SwarmQuota = cloneSwarmQuota(in.SwarmQuota)
+	out.ResourceBudget = cloneResourceBudget(in.ResourceBudget)
 	return out
 }
 

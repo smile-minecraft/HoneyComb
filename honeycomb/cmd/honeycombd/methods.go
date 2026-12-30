@@ -105,6 +105,14 @@ func (d *Daemon) registerMethods() error {
 		client.MethodPromptPreview:     d.handlePromptPreview,
 		client.MethodDispatchQuotaGet:  d.handleDispatchQuotaGet,
 		client.MethodDispatchQuotaSet:  d.handleDispatchQuotaSetNow,
+		// The resource budget of this computer: how long idle agents and upstream
+		// MCP connections may live, how much of a tool result the broker forwards,
+		// how many heavy commands run at once and which shared caches are on. A
+		// write is stored in settings.json and enforced at once, so the machine
+		// follows the budget without a restart.
+		client.MethodResourceBudgetGet: d.handleResourceBudgetGet,
+		client.MethodResourceBudgetSet: d.handleResourceBudgetSet,
+		client.MethodResourceStatus:    d.handleResourceStatus,
 		// The listener of paired devices is switched from this computer alone:
 		// a device that arrived through it never reads or moves it, and the
 		// remote gateway refuses both methods as if they did not exist.
@@ -132,6 +140,11 @@ func (d *Daemon) registerMethods() error {
 		client.MethodPromptSettingsGet:      d.handlePromptSettingsGet,
 		client.MethodPromptPreview:          d.handlePromptPreview,
 		client.MethodDispatchQuotaGet:       d.handleDispatchQuotaGet,
+		// A paired device reads the resource budget this computer applies and what
+		// it holds right now. It never replaces the budget: that stays on the
+		// trusted local socket alone.
+		client.MethodResourceBudgetGet: d.handleResourceBudgetGet,
+		client.MethodResourceStatus:    d.handleResourceStatus,
 	}
 	for name, handler := range remote {
 		if err := d.remote.RegisterMethod(name, handler); err != nil {
