@@ -162,6 +162,9 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 			stopReason, stopDetail, runErr = s.classifyStepError(ctx, err)
 			break
 		}
+		// One checkpoint per completed step: the host can resume from the
+		// newest transcript no matter how the next step ends.
+		s.checkpoint(runCtx, "")
 		if result.finalMessage != "" {
 			finalMessage = result.finalMessage
 		}
@@ -190,6 +193,11 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 			break
 		}
 	}
+
+	// The run is over, whatever ended it. No later steering is accepted and
+	// the host receives the last checkpoint it can resume from.
+	s.closeSteer()
+	s.checkpoint(reportCtx, stopReason)
 
 	// What the harness knows closes the run next to the last words of the
 	// worker, which may claim more than was checked.
@@ -320,6 +328,7 @@ func (s *Session) applyGovernance(ctx context.Context) error {
 			"reclaimTokens": stats.ReclaimTokens,
 			"tailTokens":    stats.TailTokens,
 		})
+		s.checkpoint(ctx, "")
 	case actionCompact:
 		compacted, stats, applied := s.governance.compact(s.cfg.Goal, messages)
 		if !applied {
@@ -334,6 +343,7 @@ func (s *Session) applyGovernance(ctx context.Context) error {
 			"modifiedFiles":   len(stats.Summary.ModifiedFiles),
 			"findings":        len(stats.Summary.Findings),
 		})
+		s.checkpoint(ctx, "")
 	}
 	return nil
 }
@@ -438,6 +448,12 @@ func (s *Session) runStep(ctx context.Context) (stepResult, error) {
 		fmt.Fprintf(digest, "%s|%s|%t|%s|", call.Name, call.Arguments, result.IsError, head)
 	}
 	s.appendMessage(llm.ToolResultMessage(results...))
+
+	// Steering that arrived while the tools were running is injected here: the
+	// tool results are already in the transcript and the next model request has
+	// not been sent yet, so a change of direction costs no context. The drain
+	// runs before the stall check, because a new instruction is progress.
+	s.applySteer(ctx, stepNumber)
 
 	reviewSubmitted := s.cfg.Role == protocol.RoleReviewer && s.Review() != nil
 	step := stepResult{finalMessage: outcome.text, reviewSubmitted: reviewSubmitted}
