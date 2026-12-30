@@ -268,6 +268,8 @@ func (m *Model) conversationStreamView() {
 				s.Background(m.tok("bgSurface")), s.TextColor(m.tok("signalRed"))))
 		ui.Show(func() bool { return !m.noBotOpen() }, m.conversationComposerView)
 		m.typingView()
+		// The manual escalate form lies over the conversation while it is open.
+		m.botEscalationFormView()
 	})
 }
 
@@ -341,7 +343,10 @@ type conversationStreamListKey struct {
 	noBot   bool
 	entries string
 	plans   uint64
-	theme   uint64
+	// escalations names the bot escalation cards the stream shows, and is
+	// empty while no bot asks for an answer.
+	escalations string
+	theme       uint64
 }
 
 // conversationStreamListKey reads the shell state the transcript list depends
@@ -354,13 +359,14 @@ func (m *Model) conversationStreamListKey() conversationStreamListKey {
 		ids = append(ids, string(entry.Kind)+":"+conversationEntryID(entry))
 	}
 	return conversationStreamListKey{
-		session: shell.Sidebar().SelectedID(),
-		agent:   m.activeSessionAgent(),
-		loading: m.transcriptLoading(),
-		noBot:   m.noBotOpen(),
-		entries: strings.Join(ids, "|"),
-		plans:   m.conversationPlansDigest(),
-		theme:   m.themeGeneration(),
+		session:     shell.Sidebar().SelectedID(),
+		agent:       m.activeSessionAgent(),
+		loading:     m.transcriptLoading(),
+		noBot:       m.noBotOpen(),
+		entries:     strings.Join(ids, "|"),
+		plans:       m.conversationPlansDigest(),
+		escalations: m.botEscalationDigest(shell.BotEscalations()),
+		theme:       m.themeGeneration(),
 	}
 }
 
@@ -373,6 +379,22 @@ func (m *Model) themeGeneration() uint64 {
 		return pal.Generation
 	}
 	return m.shell.ThemeGeneration()
+}
+
+// botEscalationCards draws the escalation confirm cards of the bot
+// conversation: the plan a bot asks a person to sign off, and the answer the
+// person gives it. The cards are made anew with the transcript list, whose key
+// carries their digest, so the stream never nests a binding of its own.
+func (m *Model) botEscalationCards() {
+	escalations := m.shell.BotEscalations()
+	if len(escalations) == 0 {
+		return
+	}
+	ui.Column().Label("Bot escalations").Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		for _, escalation := range escalations {
+			m.botEscalationCard(escalation)
+		}
+	})
 }
 
 // conversationStreamContent renders the transcript entries of the open session.
@@ -400,12 +422,16 @@ func (m *Model) conversationStreamContent() {
 					m.emptyConversationView()
 				}
 				m.conversationPlanCardsView()
+				m.botEscalationCards()
 				return
 			}
 			for _, entry := range entries {
 				m.conversationEntryView(conversationEntryID(entry), entry.Kind)
 			}
 			m.conversationPlanCardsView()
+			// A bot that asks a person to answer the project plan it raised
+			// shows the confirm card of that request in its own conversation.
+			m.botEscalationCards()
 		})
 		m.stream.bindContent(content)
 	})
@@ -917,6 +943,7 @@ func (m *Model) conversationComposerView() {
 						m.accountPicker()
 						m.optionPickers()
 						m.newConversationWorktreeToggle()
+						m.botEscalatePress()
 					})
 				})
 				m.iconButton("attach", m.t("Attach images"), never, m.pickAttachments)
@@ -935,6 +962,25 @@ func (m *Model) conversationComposerView() {
 			m.newConversationWorktreeHint()
 		})
 	})
+}
+
+// botEscalatePress is the press that opens the manual "Escalate to project
+// plan" form of the bot conversation on screen. A window that shows no bot
+// conversation has nothing to escalate, and neither has a bot the daemon opened
+// no session for, so neither draws the press.
+func (m *Model) botEscalatePress() {
+	bot, ok := m.selectedBot()
+	if !ok {
+		return
+	}
+	session := strings.TrimSpace(bot.SessionID)
+	if session == "" {
+		return
+	}
+	id := bot.ID
+	m.textButtonDyn(m.tDyn("Escalate to project plan"), never, func() {
+		m.openBotEscalationForm(id, session)
+	}).Label("Open the escalate to project plan form")
 }
 
 // composerPlaceholder says where a message goes.
