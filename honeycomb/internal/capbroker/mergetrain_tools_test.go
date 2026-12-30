@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -608,6 +609,185 @@ func TestMergeTrainCatalogHidesWriteToolsFromReadOnlyRoles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMergeTrainSessionWorkBinding pins that a session bound to a work item
+// enqueues for that work item only: a call that names a different work id is
+// refused instead of quietly filing the pull request under another work.
+func TestMergeTrainSessionWorkBinding(t *testing.T) {
+	backend := newFakeMergeTrainBackend()
+	fw := newMergeTrainFirewall(t, backend)
+	bound := mergeTrainSession(protocol.RunRoleLead, "alpha", "lead-1")
+	bound.WorkID = "item-9"
+
+	forged := enqueueArgs(42)
+	forged["workId"] = "item-7"
+	_, err := callMergeTrain(fw, bound, MergeTrainToolEnqueue, forged)
+	requirePolicyError(t, err, MergeTrainToolEnqueue, protocol.RunRoleLead)
+	var denied *PolicyError
+	if !errors.As(err, &denied) {
+		t.Fatalf("error = %v, want *PolicyError", err)
+	}
+	if !strings.Contains(denied.Reason, "item-7") || !strings.Contains(denied.Reason, "item-9") {
+		t.Errorf("reason = %q, want it to name both work ids", denied.Reason)
+	}
+	if calls := backend.recordedCalls(); len(calls) != 0 {
+		t.Fatalf("a refused enqueue reached the backend: %v", calls)
+	}
+
+	// The session work id itself is accepted, with or without the argument.
+	for _, workID := range []string{"item-9", ""} {
+		args := enqueueArgs(42)
+		if workID == "" {
+			delete(args, "workId")
+		} else {
+			args["workId"] = workID
+		}
+		result, err := callMergeTrain(fw, bound, MergeTrainToolEnqueue, args)
+		if err != nil {
+			t.Fatalf("enqueue for the session work id %q: %v", workID, err)
+		}
+		decodeMergeTrainResult(t, result)
+	}
+	enqueues := backend.recordedEnqueues()
+	if len(enqueues) != 2 {
+		t.Fatalf("backend saw %d enqueue calls, want 2", len(enqueues))
+	}
+	for _, request := range enqueues {
+		if request.WorkID != "item-9" {
+			t.Fatalf("enqueue work id = %q, want item-9", request.WorkID)
+		}
+	}
+}
+
+// TestMergeTrainRejectsFractionalPRNumber pins that a fractional pull request
+// number is refused instead of being truncated into a different pull request.
+func TestMergeTrainRejectsFractionalPRNumber(t *testing.T) {
+	backend := newFakeMergeTrainBackend()
+	fw := newMergeTrainFirewall(t, backend)
+	lead := mergeTrainSession(protocol.RunRoleLead, "alpha", "lead-1")
+
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{
+			name: "enqueue",
+			tool: MergeTrainToolEnqueue,
+			args: func() map[string]any {
+				args := enqueueArgs(42)
+				args["prNumber"] = 42.9
+				return args
+			}(),
+		},
+		{
+			name: "cancel",
+			tool: MergeTrainToolCancel,
+			args: map[string]any{"prNumber": 42.9},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := callMergeTrain(fw, lead, tc.tool, tc.args)
+			if err != nil {
+				t.Fatalf("%s returned an error instead of a tool error: %v", tc.tool, err)
+			}
+			if !result.IsError {
+				t.Fatalf("%s accepted a fractional prNumber: %q", tc.tool, resultText(result))
+			}
+			if text := resultText(result); !strings.Contains(text, "whole number") {
+				t.Errorf("%s result = %q, want it to name the whole number requirement", tc.tool, text)
+			}
+		})
+	}
+	if calls := backend.recordedCalls(); len(calls) != 0 {
+		t.Fatalf("a fractional prNumber reached the backend: %v", calls)
+	}
+}
+
+func TestMergeTrainPRNumberArgument(t *testing.T) {
+	cases := []struct {
+		name  string
+		args  map[string]any
+		want  int
+		whole bool
+	}{
+		{name: "decoded json number", args: map[string]any{"prNumber": float64(42)}, want: 42, whole: true},
+		{name: "whole float", args: map[string]any{"prNumber": float64(42.0)}, want: 42, whole: true},
+		{name: "fractional float", args: map[string]any{"prNumber": float64(42.9)}, want: 0, whole: false},
+		{name: "fractional float on the snake case key", args: map[string]any{"pr_number": float64(42.9)}, want: 0, whole: false},
+		{name: "snake case key", args: map[string]any{"pr_number": float64(7)}, want: 7, whole: true},
+		{name: "int", args: map[string]any{"prNumber": 42}, want: 42, whole: true},
+		{name: "int64", args: map[string]any{"prNumber": int64(42)}, want: 42, whole: true},
+		{name: "json number", args: map[string]any{"prNumber": json.Number("42")}, want: 42, whole: true},
+		{name: "fractional json number", args: map[string]any{"prNumber": json.Number("42.9")}, want: 0, whole: false},
+		{name: "missing", args: map[string]any{}, want: 0, whole: true},
+		{name: "nil", args: map[string]any{"prNumber": nil}, want: 0, whole: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, whole := mergeTrainPRNumber(tc.args)
+			if got != tc.want || whole != tc.whole {
+				t.Fatalf("mergeTrainPRNumber(%v) = (%d, %v), want (%d, %v)", tc.args, got, whole, tc.want, tc.whole)
+			}
+		})
+	}
+}
+
+// TestFirewallRecordsBuiltinPolicyDenial pins that a builtin handler refusing a
+// call with a *PolicyError is counted and audited by the firewall, and counted
+// exactly once even when the handler recorded its own deny on the way out.
+func TestFirewallRecordsBuiltinPolicyDenial(t *testing.T) {
+	t.Run("a refused merge train call is counted and audited", func(t *testing.T) {
+		backend := newFakeMergeTrainBackend()
+		sink := &recordingSink{}
+		fw, err := NewFirewall(nil, WithEventSinks(sink))
+		if err != nil {
+			t.Fatalf("NewFirewall: %v", err)
+		}
+		if err := RegisterMergeTrainTools(fw, backend); err != nil {
+			t.Fatalf("RegisterMergeTrainTools: %v", err)
+		}
+		worker := mergeTrainSession(protocol.RunRoleWorker, "alpha", "workbee-1")
+
+		_, err = callMergeTrain(fw, worker, MergeTrainToolEnqueue, enqueueArgs(42))
+		requirePolicyError(t, err, MergeTrainToolEnqueue, protocol.RunRoleWorker)
+		if got := fw.PolicyDenies(); got != 1 {
+			t.Fatalf("PolicyDenies = %d, want 1", got)
+		}
+		events := sink.byKind(EventKindPolicyDenied)
+		if len(events) != 1 {
+			t.Fatalf("policy denied events = %d, want 1", len(events))
+		}
+		if payload := string(events[0].Payload); !strings.Contains(payload, MergeTrainToolEnqueue) {
+			t.Errorf("payload = %s, want the refused tool name", payload)
+		}
+		if calls := backend.recordedCalls(); len(calls) != 0 {
+			t.Fatalf("a refused enqueue reached the backend: %v", calls)
+		}
+	})
+
+	t.Run("a handler that recorded its own deny is counted once", func(t *testing.T) {
+		sink := &recordingSink{}
+		fw, err := NewFirewall(nil, WithEventSinks(sink))
+		if err != nil {
+			t.Fatalf("NewFirewall: %v", err)
+		}
+		if err := fw.RegisterDeferredTools(); err != nil {
+			t.Fatalf("RegisterDeferredTools: %v", err)
+		}
+		worker := mergeTrainSession(protocol.RunRoleWorker, "alpha", "workbee-1")
+
+		_, err = callMergeTrain(fw, worker, ToolCallToolName, map[string]any{"name": ToolSearchToolName})
+		requirePolicyError(t, err, ToolSearchToolName, protocol.RunRoleWorker)
+		if got := fw.PolicyDenies(); got != 1 {
+			t.Fatalf("PolicyDenies = %d, want 1", got)
+		}
+		if events := sink.byKind(EventKindPolicyDenied); len(events) != 1 {
+			t.Fatalf("policy denied events = %d, want 1", len(events))
+		}
+	})
 }
 
 func TestRegisterMergeTrainToolsRequiresFirewallAndBackend(t *testing.T) {

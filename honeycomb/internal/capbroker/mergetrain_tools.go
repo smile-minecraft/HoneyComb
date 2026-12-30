@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -254,7 +255,10 @@ func (t *mergeTrainToolset) enqueue(ctx context.Context, sess SessionContext, ar
 	if err != nil {
 		return ToolResult{}, err
 	}
-	prNumber := intArgument(args, "prNumber", intArgument(args, "pr_number", 0))
+	prNumber, whole := mergeTrainPRNumber(args)
+	if !whole {
+		return ErrorResult(fmt.Sprintf("%s: prNumber must be a whole number", MergeTrainToolEnqueue)), nil
+	}
 	if prNumber <= 0 {
 		return ErrorResult(fmt.Sprintf("%s: a positive prNumber is required", MergeTrainToolEnqueue)), nil
 	}
@@ -263,8 +267,14 @@ func (t *mergeTrainToolset) enqueue(ctx context.Context, sess SessionContext, ar
 		return ErrorResult(fmt.Sprintf("%s: expectedHeadSha must be the reviewed commit sha (got %q)", MergeTrainToolEnqueue, headSHA)), nil
 	}
 	workID := argString(args, "workId", "work_id")
-	if workID == "" {
-		workID = strings.TrimSpace(sess.WorkID)
+	if sessionWorkID := strings.TrimSpace(sess.WorkID); sessionWorkID != "" {
+		// A session bound to a work item enqueues for that work item only, so a
+		// caller cannot file its pull request under somebody else's work.
+		if workID != "" && workID != sessionWorkID {
+			return ToolResult{}, t.deny(MergeTrainToolEnqueue, sess,
+				"a session bound to work %q may not enqueue a pull request for work %q", sessionWorkID, workID)
+		}
+		workID = sessionWorkID
 	}
 	if workID == "" {
 		return ErrorResult(fmt.Sprintf("%s: a workId is required to enqueue a pull request", MergeTrainToolEnqueue)), nil
@@ -337,7 +347,10 @@ func (t *mergeTrainToolset) cancel(ctx context.Context, sess SessionContext, arg
 		return ToolResult{}, err
 	}
 	entryID := argString(args, "entryId", "entry_id")
-	prNumber := intArgument(args, "prNumber", intArgument(args, "pr_number", 0))
+	prNumber, whole := mergeTrainPRNumber(args)
+	if !whole {
+		return ErrorResult(fmt.Sprintf("%s: prNumber must be a whole number", MergeTrainToolCancel)), nil
+	}
 	if entryID == "" && prNumber <= 0 {
 		return ErrorResult(fmt.Sprintf("%s: an entryId or a positive prNumber is required", MergeTrainToolCancel)), nil
 	}
@@ -379,6 +392,40 @@ func mergeTrainCommitSHA(value string) bool {
 		}
 	}
 	return true
+}
+
+// mergeTrainPRNumber reads the pull request number of a merge train call from
+// prNumber or pr_number. It reports whole=false for a number that is not a whole
+// number, so 42.9 is refused instead of quietly addressing pull request 42. An
+// absent or non-numeric argument reads as zero, which the callers treat as a
+// missing pull request number.
+func mergeTrainPRNumber(args map[string]any) (prNumber int, whole bool) {
+	for _, key := range []string{"prNumber", "pr_number"} {
+		raw, ok := args[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch value := raw.(type) {
+		case int:
+			return value, true
+		case int64:
+			return int(value), true
+		case float64:
+			if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
+				return 0, false
+			}
+			return int(value), true
+		case json.Number:
+			n, err := value.Int64()
+			if err != nil {
+				return 0, false
+			}
+			return int(n), true
+		default:
+			return 0, true
+		}
+	}
+	return 0, true
 }
 
 // mergeTrainScopePaths reads the scopePaths argument. A JSON array arrives as
