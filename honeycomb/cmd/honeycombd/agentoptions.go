@@ -248,6 +248,14 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	// revocation is chained after the one that server ends with, so neither
 	// takes the other away.
 	d.offerCapabilities(&launch, stored)
+	// The shared toolchain cache and the parallel job bound of this computer ride
+	// on every launch, whatever agent it is: a swarm then downloads and compiles a
+	// dependency once instead of once per agent.
+	d.toolCacheOverlay(&launch, stored)
+	// How long the process of a session may rest follows from its place: the
+	// conversation the user opened keeps it longest, and a task a swarm handed
+	// out for one answer the shortest.
+	launch.IdleTimeout = d.idleTimeoutFor(stored)
 	return launch, nil
 }
 
@@ -285,7 +293,11 @@ func (d *Daemon) launchDirFor(stored agentsession.Session) (agentsession.Launch,
 			dir = folder
 		}
 	}
-	return agentsession.Launch{WorkingDir: dir}, false, nil
+	// A task a swarm handed out for reading alone changes nothing: its agent
+	// works where the conversation it belongs to works, and the session asks the
+	// person before any permission it would need to write, so a read-only task
+	// costs no working copy of its own.
+	return agentsession.Launch{WorkingDir: dir, ReadOnly: d.sessionIsReadOnly(stored.ID)}, false, nil
 }
 
 // applyPrelude renders the HoneyComb context block of one conversation into the

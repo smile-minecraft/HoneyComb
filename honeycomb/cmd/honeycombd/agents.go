@@ -29,6 +29,20 @@ const codeRefused = -32010
 // is missing here comes after these, in catalog order.
 var agentPreference = []string{"opencode", "claude", "codex"}
 
+// agentClientOptions are the options of every ACP client this daemon starts: what
+// the daemon has always given them, the stdio bridge a session falls back to
+// when its agent takes no MCP server over HTTP, and - on a machine that has no
+// WorkBee executable - the starter that runs WorkBee inside this process, so such
+// a session costs no child process at all.
+func (d *Daemon) agentClientOptions() []acp.Option {
+	options := append([]acp.Option(nil), d.acpClientOptions()...)
+	options = append(options, acp.WithMCPStdioFallback(capServerName, d.capStdioFallback()))
+	if d.workBeeRunsInProcess() {
+		options = append(options, acp.WithInProcessStarter(workBeeAgentID, d.embeddedWorkBeeStarter))
+	}
+	return options
+}
+
 // openAgentSessions builds the manager of the live agents, or leaves it out
 // when sessions stay plain transcripts.
 func (d *Daemon) openAgentSessions() error {
@@ -52,7 +66,7 @@ func (d *Daemon) openAgentSessions() error {
 			}
 		},
 		Announce:      d.announceTurn,
-		ClientOptions: d.acpClientOptions(),
+		ClientOptions: d.agentClientOptions(),
 	})
 	if err != nil {
 		return fmt.Errorf("honeycombd: %w", err)
@@ -77,7 +91,13 @@ func (d *Daemon) agentFor(id string) (acp.ProviderCapabilities, error) {
 	if err != nil {
 		return acp.ProviderCapabilities{}, fmt.Errorf("the coding agent %q is not known; pick another one in Settings", id)
 	}
-	return d.installedAgent(id, caps)
+	installed, err := d.installedAgent(id, caps)
+	if err != nil && id == workBeeAgentID && d.workBeeRunsInProcess() {
+		// WorkBee of this boot runs inside this process, so a session of it
+		// needs no executable on this machine.
+		return caps, nil
+	}
+	return installed, err
 }
 
 // installedAgent resolves the executable and arguments of a declared agent.
@@ -345,6 +365,9 @@ func (d *Daemon) checkSessionAgent(id string) error {
 	caps, err := d.acp.matrix.Lookup(id)
 	if err != nil {
 		return invalidParams("the coding agent %q is not known", id)
+	}
+	if id == workBeeAgentID && d.workBeeRunsInProcess() {
+		return nil
 	}
 	if _, err := d.installedAgent(id, caps); err != nil {
 		return invalidParams("%v", err)

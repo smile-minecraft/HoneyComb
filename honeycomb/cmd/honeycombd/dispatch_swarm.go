@@ -440,9 +440,16 @@ type swarmTaskParams struct {
 	// out.
 	Model string `json:"model,omitempty"`
 	// OwnCopy gives this task a working copy of its own. The choice of the batch
-	// when left out.
+	// when left out, and never for a task that only reads: such a task changes
+	// nothing, so a copy of its own would be cost without a use.
 	OwnCopy *bool `json:"ownCopy,omitempty"`
+	// ReadOnly hands the task out for reading alone. Its agent works in the folder
+	// of the project instead of a working copy of its own, it is read-only while
+	// it runs, and it collides with no other task: two tasks that read the same
+	// file do not write it.
+	ReadOnly bool `json:"readOnly,omitempty"`
 	// ScopePaths are the paths the task may touch, as the caller declared them.
+	// A task that only reads names none and is still accepted.
 	ScopePaths []string `json:"scopePaths,omitempty"`
 }
 
@@ -461,6 +468,9 @@ type swarmPlan struct {
 	model string
 	// ownCopy gives the task a working copy of its own.
 	ownCopy bool
+	// readOnly hands the task out for reading alone, so it never gets a working
+	// copy of its own and takes part in no scope conflict.
+	readOnly bool
 	// scopePaths are the paths the task may touch.
 	scopePaths []string
 }
@@ -611,14 +621,19 @@ func (d *Daemon) swarmPlan(p swarmBatchParams, i int, task swarmTaskParams) (swa
 		return swarmPlan{}, invalidParams("the task %s: %s", label, spoken(err))
 	}
 	scopes := swarmScopePaths(task.ScopePaths)
-	if len(scopes) == 0 {
+	if len(scopes) == 0 && !task.ReadOnly {
 		return swarmPlan{}, invalidParams("the task %s names no scope paths; a task of a batch says which paths it may touch, so the batch can be checked for two tasks writing the same file", label)
 	}
+	// A task that only reads is never given a working copy of its own, whatever
+	// the caller asked for: it changes nothing, so a copy costs disk and a branch
+	// for nothing.
+	ownCopy := !task.ReadOnly && swarmOwnCopy(task.OwnCopy, p.OwnCopy)
 	return swarmPlan{
 		agent: agent, pool: swarmPoolOf(agent),
 		title: taskTitle(task.Title, task.Text), text: task.Text,
 		model:      strings.TrimSpace(task.Model),
-		ownCopy:    swarmOwnCopy(task.OwnCopy, p.OwnCopy),
+		ownCopy:    ownCopy,
+		readOnly:   task.ReadOnly,
 		scopePaths: scopes,
 	}, nil
 }
@@ -677,6 +692,11 @@ func (d *Daemon) checkSwarmScopes(parent sessionRecord, plans []swarmPlan) error
 	labels := make(map[string]bool, len(plans))
 	tasks := make([]protocol.ScopeTask, 0, len(plans))
 	for i, plan := range plans {
+		if plan.readOnly {
+			// A task that only reads writes nothing, so two of them reading the
+			// same file are no collision at all.
+			continue
+		}
 		label := swarmBatchLabel(i)
 		labels[label] = true
 		tasks = append(tasks, protocol.ScopeTask{ID: label, Title: plan.title, ScopePaths: plan.scopePaths})
@@ -727,11 +747,19 @@ func (d *Daemon) startSwarmTask(ctx context.Context, parent sessionRecord, plan 
 	if err != nil {
 		return swarmTask{}, err
 	}
+	if plan.readOnly {
+		// The mark has to be there before the first message, because that message
+		// is what starts the agent of the task: a task that only reads starts
+		// read-only, and nothing of it can be changed afterwards.
+		d.markReadOnlySession(opening.session.ID)
+	}
 	message, err := d.addTask(ctx, parent, opening, places.places[i], plan.text)
 	if err != nil {
 		return swarmTask{}, err
 	}
-	d.dispatch.swarm().recordScope(message.SessionID, parent.Session.ProjectID, plan.scopePaths)
+	if !plan.readOnly {
+		d.dispatch.swarm().recordScope(message.SessionID, parent.Session.ProjectID, plan.scopePaths)
+	}
 	task, err := d.taskNow(message.SessionID)
 	if err != nil {
 		return swarmTask{}, err
