@@ -179,7 +179,7 @@ func (m *Model) installConnector(id string) {
 		err := link.InstallConnector(ctx, id)
 		return func() {
 			if err != nil {
-				m.registry.notice.Set("Could not set up " + m.agentTitle(id) + ": " + reason(err))
+				m.registry.notice.Set(m.tf("Could not set up %s: %s", m.agentTitle(id), reason(err)))
 			}
 			m.refreshAgents()
 		}
@@ -192,7 +192,7 @@ func (m *Model) copyInstallCommand(agent daemonlink.ACPAgent) {
 		return
 	}
 	m.ctx.WriteClipboard(installCommand(agent))
-	m.registry.notice.Set("Copied. Run it in a terminal, sign in to " + agent.Title() + " there once, and come back.")
+	m.registry.notice.Set(m.tf("Copied. Run it in a terminal, sign in to %s there once, and come back.", agent.Title()))
 }
 
 // installCommand is the command that installs the agent itself, or an empty
@@ -262,31 +262,31 @@ func (m *Model) agentRow(agent daemonlink.ACPAgent, allowPrimary bool) {
 			ui.Text(name).Style(m.uiText(13, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
 			ui.Text(m.agentStageText(agent, stage)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			if agent.InstallError != "" && stage == agentNeedsConnector {
-				ui.Text("The last try failed: "+agent.InstallError).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
+				ui.Text(func() string { return m.tf("The last try failed: %s", agent.InstallError) }).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 			}
 		})
 		switch {
 		case stage == agentReady:
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok("statusSuccess")))
-				ui.Text("Ready").Style(m.uiText(12), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn("Ready")).Style(m.uiText(12), s.TextColor(m.tok("textPrimary")))
 			})
 		case stage == agentInstalling:
-			ui.Text("Setting up...").Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok("textSecondary")))
+			ui.Text(m.tDyn("Setting up...")).Style(m.uiText(12, s.NoWrap(true)), s.TextColor(m.tok("textSecondary")))
 		case stage == agentNeedsConnector:
 			setUp := func() { m.installConnector(agent.ID) }
 			if allowPrimary && len(m.readyAgents()) == 0 {
 				m.primaryButton("Set up", setUp).Label("Set up " + name)
 			} else {
-				m.textButton("Set up", never, setUp).Label("Set up " + name)
+				m.textButtonDyn(m.tDyn("Set up"), never, setUp).Label("Set up " + name)
 			}
 		case stage == agentNeedsModel:
-			m.textButton("Choose a model", never, func() { m.openSettingsPage(settingsTabModels) }).Label("Choose a model for " + name)
+			m.textButtonDyn(m.tDyn("Choose a model"), never, func() { m.openSettingsPage(settingsTabModels) }).Label("Choose a model for " + name)
 		case installCommand(agent) != "":
-			m.textButton("Copy install command", never, func() { m.copyInstallCommand(agent) }).Label("Copy the install command of " + name)
+			m.textButtonDyn(m.tDyn("Copy install command"), never, func() { m.copyInstallCommand(agent) }).Label("Copy the install command of " + name)
 		}
 		if agent.Source == "custom" {
-			m.textButton("Remove", never, func() { m.removeCustomAgent(agent.ID) }).Label("Remove the " + agent.ID + " agent")
+			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeCustomAgent(agent.ID) }).Label("Remove the " + agent.ID + " agent")
 		}
 	})
 }

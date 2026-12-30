@@ -674,7 +674,7 @@ func (m *Model) pickOption(option daemonlink.AgentOption, value string) {
 				} else {
 					delete(m.options.sessionPicks[session], option.ID)
 				}
-				m.status.Set("Could not change the " + strings.ToLower(optionTitle(option)) + ": " + reason(err))
+				m.status.Set(m.tf("Could not change the %s: %s", strings.ToLower(optionTitle(option)), reason(err)))
 				// The menus show what the conversation holds, not what the pick
 				// that failed would have made of it.
 				m.askCurrentOptions(false)
@@ -740,7 +740,7 @@ func (m *Model) optionPickers() {
 		m.optionNotice(menu.Notice)
 		m.optionNote()
 	case menu.Loading:
-		ui.Text("Loading the options...").Label("Loading the options of the agent...").Style(
+		ui.Text(m.tDyn("Loading the options...")).Label("Loading the options of the agent...").Style(
 			m.uiText(12, s.SingleLine(true)), s.Padding(4, 0), s.MinHeight(24), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
 		)
 	}
@@ -808,10 +808,10 @@ func (m *Model) optionAutoApprove() {
 // optionFailure says why the menus have nothing to show, and how to ask again.
 // A failure is a line of its own: it never holds a message back.
 func (m *Model) optionFailure(reason string) {
-	ui.Text("Could not read the options: "+reason).Style(
+	ui.Text(func() string { return m.tf("Could not read the options: %s", reason) }).Style(
 		m.uiText(12, s.SingleLine(true)), s.MinWidth(0), s.Margin(0, 0, 0, 6), s.TextColor(m.tok("textMuted")),
 	)
-	m.textButton("Retry", func() bool { return false }, m.retryOptions).Label("Ask the agent for its options again")
+	m.textButtonDyn(m.tDyn("Retry"), func() bool { return false }, m.retryOptions).Label("Ask the agent for its options again")
 }
 
 // optionNotice says why the agent refused a pick of this conversation and what
@@ -922,7 +922,7 @@ func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption)
 		if searching {
 			field := ui.Box().Style(s.Width(s.Fill))
 			field.Children(func() {
-				in := ui.TextInput(m.options.query).Placeholder("Search " + strings.ToLower(title)).OnSubmit(func() {
+				in := ui.TextInput(m.options.query).Placeholder(func() string { return m.tf("Search %s", strings.ToLower(title)) }).OnSubmit(func() {
 					m.pickOptionCursor(option)
 				}).OnChange(func() {
 					// The search leaves other choices: the highlighted one stays in it,
@@ -980,13 +980,13 @@ func (m *Model) optionMenuPanel(panel ui.Element, option daemonlink.AgentOption)
 func (m *Model) optionPanelFooter(option daemonlink.AgentOption, searching bool) {
 	ui.Row().Style(s.Gap(12), s.Padding(4, 6)).Children(func() {
 		if searching {
-			ui.Text("Up/Down to move").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("Up/Down to move")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
-		ui.Text("Enter to pick").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn("Enter to pick")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		if _, _, _, session, ok := m.optionTarget(); ok && session != "" {
 			// A running conversation takes the pick with its next message; a new one
 			// carries it from its first.
-			ui.Text("Takes effect with the next message.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("Takes effect with the next message.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }
