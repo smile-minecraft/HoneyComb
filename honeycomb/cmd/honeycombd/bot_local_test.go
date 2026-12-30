@@ -369,7 +369,7 @@ func TestLocalBotDeleteCleansUpItsIsolatedFolder(t *testing.T) {
 func TestLocalBotCreateRefusesANamelessBotAndAnUnknownAgent(t *testing.T) {
 	daemon, dir := botTestDaemon(t)
 	for name, params := range map[string]client.BotCreateParams{
-		"nameless":     {SystemPrompt: "You tend the garden."},
+		"nameless":      {SystemPrompt: "You tend the garden."},
 		"unknown agent": {Name: "Gardener", Agent: "not-an-agent"},
 	} {
 		err := botInvokeErr(t, daemon.handleBotCreate, params)
