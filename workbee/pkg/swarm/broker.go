@@ -40,6 +40,13 @@ type Broker interface {
 	Status(ctx context.Context, runID string) (RunStatus, error)
 	// Cancel stops one active run. Unknown run ids report ErrRunNotFound.
 	Cancel(ctx context.Context, runID string) error
+	// Steer queues a steering instruction for an active run without
+	// interrupting the step that is executing: the instruction reaches the
+	// model after the tool results of the current step, so the run keeps every
+	// result it already has and only changes direction. Unknown run ids report
+	// ErrRunNotFound and a run that is not executing a session right now
+	// reports ErrRunNotSteerable.
+	Steer(ctx context.Context, runID string, text string) error
 	// ListActive lists the runs that are queued or running.
 	ListActive(ctx context.Context) ([]RunStatus, error)
 	// Metrics reports the broker wide resource counters.
@@ -356,6 +363,27 @@ func (b *LocalBroker) Cancel(ctx context.Context, runID string) error {
 	return nil
 }
 
+// Steer implements Broker.
+func (b *LocalBroker) Steer(ctx context.Context, runID string, text string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	run, err := b.lookup(runID)
+	if err != nil {
+		return err
+	}
+	session := run.activeSession()
+	if session == nil {
+		return fmt.Errorf("%w: %s", ErrRunNotSteerable, runID)
+	}
+	if err := session.Steer(text); err != nil {
+		return fmt.Errorf("swarm: steer run %s: %w", runID, err)
+	}
+	return nil
+}
+
 // ListActive implements Broker. The runs are ordered by start time and run id.
 func (b *LocalBroker) ListActive(ctx context.Context) ([]RunStatus, error) {
 	if ctx != nil {
@@ -629,7 +657,13 @@ func (b *LocalBroker) runBee(ctx context.Context, run *runState) (*agent.Outcome
 	if err != nil {
 		return nil, fmt.Errorf("swarm: start bee session: %w", err)
 	}
-	defer func() { _ = session.Close() }()
+	// The live session is the handle Steer reaches through. It is dropped
+	// before the session closes, so no steering reaches a closed session.
+	run.setSession(session)
+	defer func() {
+		run.setSession(nil)
+		_ = session.Close()
+	}()
 	outcome, err := session.Run(ctx)
 	if err != nil {
 		return outcome, fmt.Errorf("swarm: bee run failed: %w", err)
@@ -667,28 +701,30 @@ func (b *LocalBroker) sessionConfig(run *runState, deps beeDeps) agent.Config {
 		}
 	}
 	return agent.Config{
-		Role:           spec.Role,
-		Model:          spec.Model,
-		LLM:            deps.client,
-		Sandbox:        deps.runner,
-		CodemodeConfig: b.cfg.CodemodeConfig,
-		RunID:          spec.RunID,
-		SessionID:      spec.RunID,
-		ProjectID:      spec.ProjectID,
-		WorkID:         spec.WorkID,
-		Harness:        Name,
-		HarnessVersion: Version,
-		RepoRoot:       dir,
-		WorktreePath:   spec.WorktreePath,
-		Remote:         remote,
-		BaseBranch:     base,
-		HeadBranch:     branch,
-		Git:            git,
-		PRClient:       worktree.GhCLIClient{Dir: dir, Remote: remote, Git: git},
-		ScopePaths:     append([]string(nil), spec.ScopePaths...),
-		Goal:           goalOf(spec.Prompt),
-		Instructions:   spec.Prompt,
-		Careful:        agent.CarefulConfig{Enabled: spec.Careful},
+		Role:            spec.Role,
+		Model:           spec.Model,
+		LLM:             deps.client,
+		Sandbox:         deps.runner,
+		CodemodeConfig:  b.cfg.CodemodeConfig,
+		RunID:           spec.RunID,
+		SessionID:       spec.RunID,
+		ProjectID:       spec.ProjectID,
+		WorkID:          spec.WorkID,
+		Harness:         Name,
+		HarnessVersion:  Version,
+		RepoRoot:        dir,
+		WorktreePath:    spec.WorktreePath,
+		Remote:          remote,
+		BaseBranch:      base,
+		HeadBranch:      branch,
+		Git:             git,
+		PRClient:        worktree.GhCLIClient{Dir: dir, Remote: remote, Git: git},
+		ScopePaths:      append([]string(nil), spec.ScopePaths...),
+		Goal:            goalOf(spec.Prompt),
+		Instructions:    spec.Prompt,
+		InitialMessages: append([]llm.Message(nil), spec.InitialMessages...),
+		OnCheckpoint:    spec.OnCheckpoint,
+		Careful:         agent.CarefulConfig{Enabled: spec.Careful},
 		Limits: agent.Limits{
 			MaxSteps:       spec.Budget.MaxSteps,
 			TimeLimit:      spec.Budget.TimeLimit,
@@ -878,6 +914,9 @@ type runState struct {
 	status     RunStatus
 	finishedAt time.Time
 	cancel     context.CancelFunc
+	// session is the live agent session of the run, the handle Steer reaches
+	// through. It is nil while the run is queued and once the bee finished.
+	session *agent.Session
 
 	done chan struct{}
 
@@ -897,6 +936,25 @@ func (r *runState) snapshot() RunStatus {
 	status.ExecQueueWaitMs = r.execWaitMs()
 	status.RAMThrottleMs = r.ramThrottleMs()
 	return status
+}
+
+// setSession stores the live session of the run. It is called with nil once
+// the session ended, so a later Steer reports the run as not steerable.
+func (r *runState) setSession(session *agent.Session) {
+	r.mu.Lock()
+	r.session = session
+	r.mu.Unlock()
+}
+
+// activeSession reports the live session of the run, or nil when the run is not
+// executing one right now.
+func (r *runState) activeSession() *agent.Session {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.status.State.Terminal() {
+		return nil
+	}
+	return r.session
 }
 
 // setState moves the run to a new lifecycle state.

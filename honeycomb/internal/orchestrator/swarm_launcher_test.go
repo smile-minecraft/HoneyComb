@@ -32,7 +32,8 @@ func (b *heldSpawnBroker) ListActive(context.Context) ([]bee.RunStatus, error) {
 
 func (b *heldSpawnBroker) Metrics() bee.BrokerMetrics { return bee.BrokerMetrics{} }
 
-func (b *heldSpawnBroker) Close(context.Context) error { return nil }
+func (b *heldSpawnBroker) Steer(context.Context, string, string) error { return nil }
+func (b *heldSpawnBroker) Close(context.Context) error                 { return nil }
 
 // TestSwarmLauncherWaitJoinsASpawnInFlight pins the contract a closing host
 // relies on: while a run of the launcher is still starting, Wait does not report

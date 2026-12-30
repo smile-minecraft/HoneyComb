@@ -15,6 +15,7 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
 
@@ -63,11 +64,20 @@ type SessionSnapshot struct {
 	Model          string                   `json:"model,omitempty"`
 	MCPServers     []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
 	// Careful runs the next prompt in careful mode.
-	Careful   bool            `json:"careful,omitempty"`
-	Tracking  *swarm.Tracking `json:"tracking,omitempty"`
-	Turns     []Turn          `json:"turns,omitempty"`
-	CreatedAt time.Time       `json:"createdAt"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	Careful  bool            `json:"careful,omitempty"`
+	Tracking *swarm.Tracking `json:"tracking,omitempty"`
+	Turns    []Turn          `json:"turns,omitempty"`
+	// CheckpointMessages is the newest governed transcript of the session: the
+	// messages of the last finished step of the last run, already compressed
+	// by the context governance of the agent loop. The next prompt resumes it,
+	// so a follow-up turn, a session/load restart and a retry after a failed
+	// run all keep the conversation and the tool results it carries.
+	CheckpointMessages []llm.Message `json:"checkpointMessages,omitempty"`
+	// LastCheckpointStep counts the model requests the run that produced
+	// CheckpointMessages issued.
+	LastCheckpointStep int64     `json:"lastCheckpointStep,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 // clone returns a deep copy of the snapshot.
@@ -77,6 +87,7 @@ func (s SessionSnapshot) clone() SessionSnapshot {
 	out.AllowedPresets = append([]string(nil), s.AllowedPresets...)
 	out.MCPServers = append([]protocol.MCPServerSpec(nil), s.MCPServers...)
 	out.Turns = append([]Turn(nil), s.Turns...)
+	out.CheckpointMessages = copyMessages(s.CheckpointMessages)
 	if s.Tracking != nil {
 		tracking := *s.Tracking
 		tracking.ScopePaths = append([]string(nil), s.Tracking.ScopePaths...)
@@ -171,6 +182,17 @@ func (s *sessionState) setCareful(careful bool, now time.Time) SessionSnapshot {
 	return s.snapshot.clone()
 }
 
+// applyCheckpoint stores the newest checkpoint transcript of the session and
+// stamps the update time, so the next prompt of the session resumes it.
+func (s *sessionState) applyCheckpoint(messages []llm.Message, step int64, now time.Time) SessionSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.snapshot.CheckpointMessages = copyMessages(messages)
+	s.snapshot.LastCheckpointStep = step
+	s.snapshot.UpdatedAt = now
+	return s.snapshot.clone()
+}
+
 // appendTurn stores one finished turn and stamps the update time.
 func (s *sessionState) appendTurn(turn Turn, now time.Time) SessionSnapshot {
 	s.mu.Lock()
@@ -178,6 +200,32 @@ func (s *sessionState) appendTurn(turn Turn, now time.Time) SessionSnapshot {
 	s.snapshot.Turns = append(s.snapshot.Turns, turn)
 	s.snapshot.UpdatedAt = now
 	return s.snapshot.clone()
+}
+
+// copyMessages deep copies a transcript, so a snapshot never shares blocks
+// with the session that handed them over.
+func copyMessages(messages []llm.Message) []llm.Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	copied := make([]llm.Message, len(messages))
+	for i, message := range messages {
+		blocks := make([]llm.ContentBlock, len(message.Blocks))
+		for j, block := range message.Blocks {
+			duplicated := block
+			if block.ToolCall != nil {
+				call := *block.ToolCall
+				duplicated.ToolCall = &call
+			}
+			if block.ToolResult != nil {
+				result := *block.ToolResult
+				duplicated.ToolResult = &result
+			}
+			blocks[j] = duplicated
+		}
+		copied[i] = llm.Message{Role: message.Role, Blocks: blocks}
+	}
+	return copied
 }
 
 // defaultMaxSessions bounds how many sessions a store keeps in memory. A cold
