@@ -336,6 +336,18 @@ func TestAMergedPullRequestGivesBackTheCleanCopyOfItsTask(t *testing.T) {
 	if record.Session.Worktree != nil {
 		t.Errorf("session %s still advertises worktree %+v after release, want nil", own.TaskID, record.Session.Worktree)
 	}
+	// Follow-up messages after worktree release must still start an agent in the
+	// project root (CloseSession must be paired with ForgetSession).
+	var followUp client.SessionMessage
+	d.call(client.MethodSessionSend, client.SessionSend{SessionID: own.TaskID, Text: "say Two."}, &followUp)
+	d.rest(own.TaskID)
+	history, err := d.daemon.sessions.Messages(own.TaskID, 20)
+	if err != nil {
+		t.Fatalf("sessions.Messages() error = %v", err)
+	}
+	if len(history) == 0 || !strings.Contains(history[len(history)-1].Text, "Two.") {
+		t.Fatalf("follow-up answer after worktree release = %+v, want reply containing \"Two.\"", history)
+	}
 }
 
 // TestAMergedPullRequestLeavesAWorkingCopyWithWorkOfItsOwn proves the cleanup

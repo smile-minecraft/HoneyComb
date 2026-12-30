@@ -101,8 +101,9 @@ type mergeTrainService struct {
 	policyMu sync.Mutex
 	// started says the loop of the train runs, and base is the context it is a
 	// child of, so a policy that changed opens the train again under the same
-	// daemon.
+	// daemon. closed prevents restart from spawning loops after close().
 	started bool
+	closed  bool
 	base    context.Context
 
 	// repo resolves the repository the train lands on. Nil reads the registered
@@ -195,17 +196,28 @@ func (s *mergeTrainService) loop(ctx context.Context, train *mergetrain.Train) {
 
 // restart opens the train again with the policy that is stored now. The queue
 // file is shared, so nothing that waits is lost, and a train that was running
-// runs again on the new policy.
+// runs again on the new policy. Callers hold policyMu.
 func (s *mergeTrainService) restart() error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	started, base := s.started, s.base
 	previous := s.stopLoop
-	s.stopLoop, s.train = nil, nil
+	s.stopLoop = nil
 	s.mu.Unlock()
 	if previous != nil {
 		previous()
 	}
 	s.wg.Wait()
+	s.mu.Lock()
+	s.train = nil
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
 	if !started || base == nil {
 		return nil
 	}
@@ -224,7 +236,11 @@ func (s *mergeTrainService) restart() error {
 
 // close stops the loop of the train and waits for in-flight steps to finish.
 func (s *mergeTrainService) close() {
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	s.mu.Lock()
+	s.closed = true
+	s.started = false
 	cancel := s.stopLoop
 	s.stopLoop = nil
 	s.mu.Unlock()
@@ -979,6 +995,7 @@ func (d *Daemon) releaseMergedWorktrees(ctx context.Context, entries []mergetrai
 				closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				_ = d.agents.CloseSession(closeCtx, record.Session.ID)
 				cancel()
+				d.agents.ForgetSession(record.Session.ID)
 			}
 			removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), sessionworktree.BranchRemoval{
 				Name: stored.Branch,
