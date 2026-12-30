@@ -132,6 +132,7 @@ type Pool struct {
 	maxBackoff   time.Duration
 	maxAttempts  int
 	toolCacheTTL time.Duration
+	idleTTL      time.Duration
 	now          func() time.Time
 
 	mu          sync.Mutex
@@ -157,6 +158,16 @@ type poolEntry struct {
 	lastErr    error
 	tools      []ToolDescriptor
 	toolsAt    time.Time
+	// knownTools remembers the last tool list the upstream reported. It
+	// survives an idle sleep so ListTools can answer without relaunching the
+	// upstream, and is cleared whenever the connection is dropped, reset or
+	// retired.
+	knownTools []ToolDescriptor
+	// inFlight counts the requests currently running on conn and lastUsed is
+	// the last moment the entry was launched or used. Both are driven by
+	// p.now() so tests can inject a clock.
+	inFlight int
+	lastUsed time.Time
 }
 
 // HealthStatus reports the state of one pooled server.
@@ -337,6 +348,7 @@ func (e *poolEntry) retire() error {
 	e.conn = nil
 	e.tools = nil
 	e.toolsAt = time.Time{}
+	e.knownTools = nil
 	e.healthy = false
 	e.mu.Unlock()
 	if conn == nil {
@@ -353,6 +365,7 @@ func (e *poolEntry) reset(spec protocol.MCPServerSpec) error {
 	e.spec = spec
 	e.tools = nil
 	e.toolsAt = time.Time{}
+	e.knownTools = nil
 	e.healthy = true
 	e.lastErr = nil
 	e.mu.Unlock()
@@ -405,26 +418,30 @@ func (p *Pool) Acquire(ctx context.Context, name string) (Upstream, error) {
 }
 
 // ListTools returns the tools of one server, served from cache while the entry
-// is fresh.
+// is fresh. A sleeping entry answers from the tool list it remembered before
+// going to sleep, so listing tools never relaunches an idle upstream.
 func (p *Pool) ListTools(ctx context.Context, name string) ([]ToolDescriptor, error) {
 	entry, err := p.entry(name)
 	if err != nil {
 		return nil, err
 	}
 	entry.mu.Lock()
-	cached, ok := entry.cachedToolsLocked(p.toolCacheTTL, p.now())
-	conn := entry.conn
-	entry.mu.Unlock()
-	if ok {
+	if cached, ok := entry.cachedToolsLocked(p.toolCacheTTL, p.now()); ok {
+		entry.mu.Unlock()
 		return cached, nil
 	}
-	if conn == nil {
-		conn, err = p.Acquire(ctx, name)
-		if err != nil {
-			return nil, err
-		}
+	if entry.sleepingLocked() && len(entry.knownTools) > 0 {
+		known := cloneTools(entry.knownTools)
+		entry.mu.Unlock()
+		return known, nil
+	}
+	entry.mu.Unlock()
+	conn, err := p.acquireInFlight(ctx, entry)
+	if err != nil {
+		return nil, err
 	}
 	tools, err := conn.ListTools(ctx)
+	entry.endUse(p.now())
 	if err != nil {
 		p.drop(entry, conn, err)
 		return nil, fmt.Errorf("%w: %s: %v", ErrUpstreamDown, name, err)
@@ -433,6 +450,7 @@ func (p *Pool) ListTools(ctx context.Context, name string) ([]ToolDescriptor, er
 	if entry.conn == conn {
 		entry.tools = tools
 		entry.toolsAt = p.now()
+		entry.knownTools = cloneTools(tools)
 		entry.healthy = true
 		entry.lastErr = nil
 	}
@@ -452,11 +470,12 @@ func (p *Pool) CallTool(ctx context.Context, server, tool string, args map[strin
 		if err := ctx.Err(); err != nil {
 			return ToolResult{}, err
 		}
-		conn, err := p.Acquire(ctx, server)
+		conn, err := p.acquireInFlight(ctx, entry)
 		if err != nil {
 			return ToolResult{}, err
 		}
 		result, err := conn.CallTool(ctx, tool, args)
+		entry.endUse(p.now())
 		if err == nil {
 			return result, nil
 		}
@@ -484,18 +503,13 @@ func (p *Pool) HealthCheck(ctx context.Context) []HealthStatus {
 
 func (p *Pool) checkOne(ctx context.Context, entry *poolEntry) HealthStatus {
 	reconnected := false
-	conn, err := p.Acquire(ctx, entry.name)
-	if err == nil {
-		if err = conn.Ping(ctx); err != nil {
+	conn, err := p.pingEntry(ctx, entry)
+	if err != nil && conn != nil {
+		p.drop(entry, conn, err)
+		reconnected = true
+		conn, err = p.pingEntry(ctx, entry)
+		if err != nil && conn != nil {
 			p.drop(entry, conn, err)
-			reconnected = true
-			conn, err = p.Acquire(ctx, entry.name)
-			if err == nil {
-				err = conn.Ping(ctx)
-				if err != nil {
-					p.drop(entry, conn, err)
-				}
-			}
 		}
 	}
 	entry.mu.Lock()
@@ -563,6 +577,7 @@ func (p *Pool) Close() error {
 		entry.conn = nil
 		entry.tools = nil
 		entry.toolsAt = time.Time{}
+		entry.knownTools = nil
 		entry.mu.Unlock()
 		if conn == nil {
 			continue
@@ -604,6 +619,7 @@ func (p *Pool) launchLocked(ctx context.Context, entry *poolEntry) (Upstream, er
 			entry.lastErr = nil
 			entry.tools = nil
 			entry.toolsAt = time.Time{}
+			entry.lastUsed = p.now()
 			return conn, nil
 		}
 		lastErr = err
@@ -633,6 +649,7 @@ func (p *Pool) drop(entry *poolEntry, conn Upstream, cause error) {
 	entry.lastErr = cause
 	entry.tools = nil
 	entry.toolsAt = time.Time{}
+	entry.knownTools = nil
 	entry.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
