@@ -178,6 +178,95 @@ func TestCheckpointSnapshotsEveryStepAndResumesAfterModelFailure(t *testing.T) {
 	}
 }
 
+// TestCheckpointKeepsSteeringAcceptedBeforeAFailedStep proves an instruction
+// Steer already accepted survives the failure of the step it was waiting for:
+// the transcript of the last checkpoint carries it, so the retry continues in
+// the direction the caller asked for instead of losing it with the queue.
+func TestCheckpointKeepsSteeringAcceptedBeforeAFailedStep(t *testing.T) {
+	t.Parallel()
+	const instruction = "stop reading and report what you have"
+
+	cases := []struct {
+		name     string
+		startErr error
+		cancel   bool
+		wantStop string
+		wantErr  bool
+	}{
+		{
+			name:     "the provider fails",
+			startErr: errors.New("provider is unreachable"),
+			wantStop: StopError,
+			wantErr:  true,
+		},
+		{
+			name:     "the caller cancels",
+			startErr: context.Canceled,
+			cancel:   true,
+			wantStop: StopCanceled,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			env.writeFile(t, "docs/plan.md", "plan content\n")
+			base := newScriptedClient(
+				scriptedTurn{
+					calls:      []llm.ToolCall{toolCall(t, "c1", ToolRead, map[string]any{"path": "docs/plan.md"})},
+					usage:      llm.Usage{InputTokens: 90, OutputTokens: 15},
+					stopReason: llm.StopToolUse,
+				},
+				scriptedTurn{startErr: tc.startErr},
+			)
+			client := &steerInjectingClient{scriptedClient: base, steer: instruction, at: 2}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				client.cancel = cancel
+			}
+
+			recorder := &checkpointRecorder{}
+			cfg := env.config(t, protocol.RoleWorker, client)
+			cfg.OnCheckpoint = recorder.hook
+			session := newSession(t, cfg)
+			client.session = session
+
+			outcome, err := session.Run(ctx)
+			if err := client.err(); err != nil {
+				t.Fatalf("Steer during the failing step: %v", err)
+			}
+			if tc.wantErr && err == nil {
+				t.Fatal("Run error = nil, want the step failure")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if outcome == nil || outcome.StopReason != tc.wantStop {
+				t.Fatalf("Outcome = %+v, want stop reason %q", outcome, tc.wantStop)
+			}
+
+			last := recorder.last(t)
+			if last.StopReason != tc.wantStop {
+				t.Fatalf("last checkpoint StopReason = %q, want %q", last.StopReason, tc.wantStop)
+			}
+			if last.Steps != 1 {
+				t.Fatalf("last checkpoint Steps = %d, want 1", last.Steps)
+			}
+			instructions := messageTexts(last.Messages, llm.RoleUser)
+			if !containsFragment(instructions, instruction) {
+				t.Fatalf("last checkpoint lost the steering instruction accepted before the failure: %v", instructions)
+			}
+			if tail := last.Messages[len(last.Messages)-1]; tail.Role != llm.RoleUser {
+				t.Fatalf("last checkpoint message role = %q, want the steering instruction last", tail.Role)
+			}
+			if got := session.PendingSteer(); got != 0 {
+				t.Fatalf("PendingSteer = %d after the run, want 0", got)
+			}
+		})
+	}
+}
+
 // TestCheckpointFiresAfterGovernedPrune proves the checkpoint of a governed
 // transcript reports what the prune left behind, not the pre-prune transcript.
 func TestCheckpointFiresAfterGovernedPrune(t *testing.T) {
