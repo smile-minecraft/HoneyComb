@@ -77,6 +77,16 @@ const (
 	AgentComposerLabel = "Message to the agent"
 	// AgentSendLabel is the text of the send button.
 	AgentSendLabel = "Send"
+	// AgentSteerLabel is the text of the steer button while the agent works.
+	AgentSteerLabel = "Steer"
+	// AgentSteerActionLabel is the accessible label of the steer button.
+	AgentSteerActionLabel = "Steer the running turn"
+	// AgentSteerSentNotice confirms a steering message the running turn took.
+	AgentSteerSentNotice = "The running turn took the steer message."
+	// AgentSteerFallbackNotice explains a broker that steered as a normal message.
+	AgentSteerFallbackNotice = "Steering is not available on this broker. The message was sent normally."
+	// AgentSteerFailedNotice is shown when a steering message could not be sent.
+	AgentSteerFailedNotice = "Could not steer the running turn."
 	// AgentSendActionLabel is the accessible label of the send button.
 	AgentSendActionLabel = "Send the message"
 	// AgentSendingLabel is the text of the send button while the broker takes
@@ -1205,6 +1215,17 @@ func (m *Model) composerField() {
 				OnSubmit(m.sendMessage).
 				Style(s.Grow(1), s.MinWidth(0), s.MinHeight(44), s.BorderWidth(0), s.Padding(0, 8), s.Background(s.Transparent)).
 				Label(AgentComposerLabel)
+			ui.Show(func() bool {
+				m.rev.Get()
+				m.link.Get()
+				return m.steerAvailable()
+			}, func() {
+				ui.Button(AgentSteerLabel).Label(AgentSteerActionLabel).Style(
+					s.Height(36), s.Padding(0, 10), s.Radius(18), s.NoShrink(true), s.FontSize(12), s.FontWeight(s.Semibold),
+					s.Background(m.tint(app.TokenAccentHoney, 0.16)), s.TextColor(m.tok(app.TokenTextPrimary)),
+					s.BorderWidth(0), mobileJellyTap(),
+				).OnClick(m.steerMessage)
+			})
 			ui.Dynamic(func() {
 				m.rev.Get()
 				if isTabletWidth() || m.opts.Stop == nil {
@@ -1318,6 +1339,98 @@ func (m *Model) sendMessage() {
 			m.bump()
 		})
 	})
+}
+
+// steerAvailable reports whether the composer offers the steer action right
+// now: the agent is working and the draft carries words it can take.
+func (m *Model) steerAvailable() bool {
+	if m.opts.Steer == nil || !m.composerReady() {
+		return false
+	}
+	_, err := m.ctl.Agent().Steer(m.ctl.Agent().SelectedSessionID(), m.composer.text.Peek())
+	return err == nil
+}
+
+// steerMessage hands the draft to the running turn without stopping it. A
+// broker that predates session.steer answers method-not-found, which degrades
+// to sending the text as a normal message so nothing typed is lost.
+func (m *Model) steerMessage() {
+	run := m.opts.Steer
+	if run == nil || !m.composerReady() {
+		return
+	}
+	sessionID := m.ctl.Agent().SelectedSessionID()
+	text := strings.TrimSpace(m.composer.text.Peek())
+	req, err := m.ctl.Agent().Steer(sessionID, text)
+	if err != nil {
+		m.notice.Set(agentErrorNotice(err, AgentSteerFailedNotice))
+		return
+	}
+	m.composer.text.Set("")
+	pendingID := m.ctl.Agent().BeginSend(app.SendRequest{SessionID: req.SessionID, Text: req.Text})
+	m.bump()
+	m.opts.Async(func() {
+		err := run(context.Background(), req)
+		m.onUI(func() {
+			switch {
+			case err == nil:
+				m.notice.Set(AgentSteerSentNotice)
+			case isMethodNotFound(err):
+				m.ctl.Agent().AbortSend(req.SessionID, pendingID)
+				m.notice.Set(AgentSteerFallbackNotice)
+				m.fallbackSendMessage(req)
+			default:
+				m.ctl.Agent().AbortSend(req.SessionID, pendingID)
+				m.notice.Set(agentErrorNotice(err, AgentSteerFailedNotice))
+				m.restoreComposerText(req.SessionID, req.Text)
+			}
+			m.bump()
+		})
+	})
+}
+
+// fallbackSendMessage sends the steer text as a normal message when the broker
+// does not know session.steer yet.
+func (m *Model) fallbackSendMessage(req app.SteerRequest) {
+	run := m.opts.SendMessage
+	if run == nil {
+		m.restoreComposerText(req.SessionID, req.Text)
+		return
+	}
+	pendingID := m.ctl.Agent().BeginSend(app.SendRequest{SessionID: req.SessionID, Text: req.Text})
+	m.bump()
+	m.opts.Async(func() {
+		err := run(context.Background(), app.SendRequest{SessionID: req.SessionID, Text: req.Text})
+		m.onUI(func() {
+			if err != nil {
+				m.ctl.Agent().AbortSend(req.SessionID, pendingID)
+				m.notice.Set(agentErrorNotice(err, AgentSendFailedNotice))
+				m.restoreComposerText(req.SessionID, req.Text)
+			}
+			m.bump()
+		})
+	})
+}
+
+// restoreComposerText puts the text of a steer message that failed back into
+// the field, so it never has to be typed again.
+func (m *Model) restoreComposerText(sessionID, text string) {
+	if m.ctl.Agent().SelectedSessionID() != sessionID {
+		if m.composer.drafts[sessionID] == "" {
+			m.composer.drafts[sessionID] = text
+		}
+		return
+	}
+	if strings.TrimSpace(m.composer.text.Peek()) == "" {
+		m.composer.text.Set(text)
+	}
+}
+
+// isMethodNotFound reports whether the broker answered method-not-found, the
+// way a daemon that predates a method does.
+func isMethodNotFound(err error) bool {
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == client.CodeMethodNotFound
 }
 
 // projectListed reports whether id names one of projects.

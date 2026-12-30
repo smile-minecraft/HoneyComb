@@ -703,6 +703,7 @@ var studioScopedFiles = []string{
 	"resource_settings_panel.go",
 	"sessiondelete.go",
 	"sidebar.go",
+	"steer_mergetrain.go",
 }
 
 // studioBrandLiterals are product names that stay identical in every language.

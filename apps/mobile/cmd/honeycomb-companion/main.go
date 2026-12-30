@@ -325,6 +325,7 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		Stop:           c.stopSession,
 		CreateSession:  c.createSession,
 		SendMessage:    c.sendMessage,
+		Steer:          c.steer,
 		ListFiles:      c.listFiles,
 		ReadFile:       c.readFile,
 		StartTerminal:  c.startTerminal,
@@ -587,6 +588,16 @@ func (c *companion) createSession(ctx context.Context, req app.CreateRequest) (c
 		return client.Session{}, errNotPaired
 	}
 	return s.CreateSession(ctx, req)
+}
+
+// steer hands one steering message to the running turn of a session, without
+// ending the turn.
+func (c *companion) steer(ctx context.Context, req app.SteerRequest) error {
+	s := c.currentSession()
+	if s == nil {
+		return errNotPaired
+	}
+	return s.Steer(ctx, req)
 }
 
 // sendMessage posts one plain text message of the operator to a session. The
