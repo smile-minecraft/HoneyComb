@@ -17,6 +17,10 @@ type HandoffMessage struct {
 	// Images is how many images were attached to the message. The images are
 	// not repeated in a rebuilt session, so the brief only says they were there.
 	Images int `json:"images,omitempty"`
+	// Files names the attachments when the transcript recorded names, or when a
+	// message carried a file that is not an image. Empty leaves the brief to
+	// Images, which is how an older image-only transcript stays worded.
+	Files []string `json:"files,omitempty"`
 }
 
 // SessionSnapshot is the portable state of an agent session. It is the input of
@@ -137,12 +141,12 @@ func trimmedList(values []string) []string {
 	return out
 }
 
-// handoffText renders one message of the brief: its text, and how many images
-// it carried. A message that was images alone keeps a line of its own instead
-// of vanishing from the brief.
+// handoffText renders one message of the brief: its text, and the attachments
+// it carried. A message that was attachments alone keeps a line of its own
+// instead of vanishing from the brief.
 func handoffText(message HandoffMessage) string {
 	text := collapseWhitespace(message.Text)
-	note := imageNote(message.Images)
+	note := attachmentNote(message)
 	switch {
 	case note == "":
 		return text
@@ -151,6 +155,19 @@ func handoffText(message HandoffMessage) string {
 	default:
 		return text + " (" + note + ")"
 	}
+}
+
+// attachmentNote says which files a message carried. Named files are listed.
+// A message that only counted unnamed images keeps the older image note.
+func attachmentNote(message HandoffMessage) string {
+	if len(message.Files) == 0 {
+		return imageNote(message.Images)
+	}
+	noun := "attachment"
+	if len(message.Files) != 1 {
+		noun = "attachments"
+	}
+	return fmt.Sprintf("%d %s: %s", len(message.Files), noun, strings.Join(message.Files, ", "))
 }
 
 // imageNote says how many images a message carried, for a brief that repeats
@@ -166,11 +183,11 @@ func imageNote(count int) string {
 	}
 }
 
-// trimmedMessages returns the messages that carry text or images.
+// trimmedMessages returns the messages that carry text or attachments.
 func trimmedMessages(messages []HandoffMessage) []HandoffMessage {
 	out := make([]HandoffMessage, 0, len(messages))
 	for _, message := range messages {
-		if strings.TrimSpace(message.Text) != "" || message.Images > 0 {
+		if strings.TrimSpace(message.Text) != "" || message.Images > 0 || len(message.Files) > 0 {
 			out = append(out, message)
 		}
 	}

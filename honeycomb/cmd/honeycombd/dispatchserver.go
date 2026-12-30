@@ -388,6 +388,12 @@ func dispatchTools(ask func(ctx context.Context, method string, p any) (string, 
 			false, func(ctx context.Context, a sendArguments) (string, error) {
 				return ask(ctx, methodDispatchSend, dispatchParams{TaskID: a.TaskID, Text: a.Message})
 			}),
+		dispatchTool("steer_task",
+			"Add to a task you handed out while its agent works, without waiting for the turn that runs and without throwing it away. An agent that takes a runtime steering message gets it inside the running turn; otherwise the turn is cut short in a controlled way and the agent goes on with your message in the same conversation. Nothing that was already waiting behind the turn is lost. The answer says how the message arrived in steer_mode: in_flight, interrupt_and_resume or queued.",
+			`{"type":"object","properties":{"task_id":{"type":"string"},"message":{"type":"string"}},"required":["task_id","message"],"additionalProperties":false}`,
+			false, func(ctx context.Context, a sendArguments) (string, error) {
+				return ask(ctx, methodDispatchSteer, dispatchParams{TaskID: a.TaskID, Text: a.Message})
+			}),
 		dispatchTool("stop_task",
 			"Stop the agent of a task you handed out. Its conversation and the files it changed stay.",
 			`{"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}`,

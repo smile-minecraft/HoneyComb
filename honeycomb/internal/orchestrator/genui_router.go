@@ -55,14 +55,16 @@ const (
 	DeliverySessionInactive DeliveryState = "session_inactive"
 )
 
-// SessionAttachment is one image of a session message. It names the stored
-// image and the type it was detected as; the bytes stay in the store and are
+// SessionAttachment is one file of a session message. It names the stored
+// file and the type it was detected as; the bytes stay in the store and are
 // read by whoever needs them, so a message that waits in a queue or starts over
-// in a new agent process keeps its images without copying them around.
+// in a new agent process keeps its files without copying them around.
 type SessionAttachment struct {
-	// ID names the stored image.
+	// ID names the stored file.
 	ID string
-	// MIMEType is the image type the daemon detected in its bytes.
+	// Name is the file name stored with the attachment, when it has one.
+	Name string
+	// MIMEType is the type the daemon detected in its bytes.
 	MIMEType string
 }
 

@@ -14,9 +14,9 @@ import (
 )
 
 // MaxResponseBytes bounds one JSON-RPC response body so a hostile or broken
-// daemon cannot exhaust client memory. An answer that carries one stored image
-// is base64 of the image at the daemon's limit, which stays well inside it.
-const MaxResponseBytes = 8 << 20
+// daemon cannot exhaust client memory. An answer that carries one stored
+// attachment is base64 of the file at the daemon's limit, which stays inside it.
+const MaxResponseBytes = 16 << 20
 
 // rpcRequest is one JSON-RPC 2.0 request envelope.
 type rpcRequest struct {

@@ -22,20 +22,21 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
-// Limits of the images a message carries.
+// Limits of the files a message carries.
 //
-// The images travel inside session.send as base64: base64 of a message at
-// every limit is 13.3 MiB, which is what the local socket server is raised to
-// (localRPCBodyBytes). A paired device keeps the gateway default and can not
-// post anything near it.
+// The files travel inside session.send as base64. Base64 of a message at the
+// total limit, plus the text, fits in localRPCBodyBytes with room for a send
+// that goes a little over the total so the application, not the socket, is
+// what refuses it. A paired device keeps the gateway default and can not post
+// anything near it.
 const (
-	// maxAttachmentBytes bounds one image. Base64 of it is 5 MiB, the size a
-	// prompt block of one image takes, which is what the model APIs answer.
-	maxAttachmentBytes = 3840 << 10
-	// maxAttachmentsPerMessage bounds how many images one message carries.
-	maxAttachmentsPerMessage = 4
-	// maxAttachmentTotalBytes bounds the images of one message together.
-	maxAttachmentTotalBytes = 10 << 20
+	// maxAttachmentBytes bounds one file. Base64 of it stays inside
+	// client.MaxResponseBytes, which is what session.attachment reads back.
+	maxAttachmentBytes = 10 << 20
+	// maxAttachmentsPerMessage bounds how many files one message carries.
+	maxAttachmentsPerMessage = 8
+	// maxAttachmentTotalBytes bounds the files of one message together.
+	maxAttachmentTotalBytes = 20 << 20
 	// maxAttachmentSide bounds the width and the height of an image.
 	maxAttachmentSide = 8192
 	// maxAttachmentPixels bounds width times height, so a small file can not
@@ -44,10 +45,10 @@ const (
 )
 
 // localRPCBodyBytes is the JSON-RPC request body the server on the local
-// socket reads. One message with images at every limit travels inside a single
+// socket reads. One message at the attachment ceiling travels inside a single
 // session.send, so the local server holds one with room to spare, while the
 // server a paired device reaches keeps gateway.DefaultMaxBodyBytes.
-const localRPCBodyBytes = 16 << 20
+const localRPCBodyBytes = 48 << 20
 
 // Where the images of the transcripts live and how they are stored.
 const (
@@ -77,8 +78,13 @@ const (
 	mimeWebP = "image/webp"
 )
 
-// errNoSuchAttachment reports an image id a session does not hold.
+// errNoSuchAttachment reports an attachment id a session does not hold.
 var errNoSuchAttachment = errors.New("the session holds no image of that name")
+
+// errNotRaster is the sniff of bytes that are not a PNG, JPEG, GIF or WebP.
+// Another accepted format may still take them. A damaged header of those four
+// is not this error: that file is refused outright.
+var errNotRaster = errors.New("not a raster image")
 
 // errNotAFolderName reports a session id that can not name a folder of its own
 // inside the attachment folder.
@@ -122,7 +128,7 @@ func (d *Daemon) stageAttachmentsLocked(sessionID string, drafts []client.Sessio
 		return nil, nil, nil
 	}
 	if len(drafts) > maxAttachmentsPerMessage {
-		return nil, nil, fmt.Errorf("a message carries at most %d images, and this one has %d", maxAttachmentsPerMessage, len(drafts))
+		return nil, nil, fmt.Errorf("a message carries at most %d attachments, and this one has %d", maxAttachmentsPerMessage, len(drafts))
 	}
 	dir, err := d.attachmentSessionDir(sessionID)
 	if err != nil {
@@ -138,7 +144,7 @@ func (d *Daemon) stageAttachmentsLocked(sessionID string, drafts []client.Sessio
 		}
 		total += len(data)
 		if total > maxAttachmentTotalBytes {
-			return nil, nil, fmt.Errorf("the images of a message take at most %s, and these take more", humanBytes(maxAttachmentTotalBytes))
+			return nil, nil, fmt.Errorf("the attachments of a message take at most %s, and these take more", humanBytes(maxAttachmentTotalBytes))
 		}
 		refs = append(refs, ref)
 		stored = append(stored, data)
@@ -158,29 +164,84 @@ func (d *Daemon) stageAttachmentsLocked(sessionID string, drafts []client.Sessio
 	return refs, created, nil
 }
 
-// decodeAttachment reads one image of a send. It answers the bytes and the
-// reference the transcript keeps.
+// decodeAttachment reads one attachment of a send. It answers the bytes and
+// the reference the transcript keeps. The name is a label, never a path the
+// daemon opens, and the MIME hint never overrides a format the bytes decided.
 func decodeAttachment(draft client.SessionAttachmentDraft) ([]byte, client.SessionAttachment, error) {
 	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(draft.Data))
 	if err != nil {
-		return nil, client.SessionAttachment{}, errors.New("an image of this message is not valid base64")
+		return nil, client.SessionAttachment{}, errors.New("an attachment of this message is not valid base64")
 	}
 	if len(data) == 0 {
-		return nil, client.SessionAttachment{}, errors.New("an image of this message is empty")
+		return nil, client.SessionAttachment{}, errors.New("an attachment of this message is empty")
 	}
 	if len(data) > maxAttachmentBytes {
-		return nil, client.SessionAttachment{}, fmt.Errorf("an image of this message is %s; one image may be at most %s", humanBytes(len(data)), humanBytes(maxAttachmentBytes))
+		return nil, client.SessionAttachment{}, fmt.Errorf("an attachment of this message is %s; one attachment may be at most %s", humanBytes(len(data)), humanBytes(maxAttachmentBytes))
 	}
-	mimeType, width, height, err := sniffImage(data)
+	name, err := cleanAttachmentName(draft.Name)
 	if err != nil {
 		return nil, client.SessionAttachment{}, err
 	}
-	if width > maxAttachmentSide || height > maxAttachmentSide || width*height > maxAttachmentPixels {
-		return nil, client.SessionAttachment{}, fmt.Errorf("an image of this message is %dx%d pixels; the limit is %d pixels a side and %d megapixels", width, height, maxAttachmentSide, maxAttachmentPixels>>20)
+	sniffed, err := sniffAttachment(data, name, draft.MIMEType)
+	if err != nil {
+		return nil, client.SessionAttachment{}, err
+	}
+	if sniffed.kind == kindImage && sniffed.width > 0 {
+		if sniffed.width > maxAttachmentSide || sniffed.height > maxAttachmentSide || sniffed.width*sniffed.height > maxAttachmentPixels {
+			return nil, client.SessionAttachment{}, fmt.Errorf("an image of this message is %dx%d pixels; the limit is %d pixels a side and %d megapixels", sniffed.width, sniffed.height, maxAttachmentSide, maxAttachmentPixels>>20)
+		}
 	}
 	return data, client.SessionAttachment{
-		ID: attachmentID(data), MIMEType: mimeType, Bytes: len(data), Width: width, Height: height,
+		ID: attachmentID(data), Name: name, MIMEType: sniffed.mime, Bytes: len(data), Width: sniffed.width, Height: sniffed.height,
 	}, nil
+}
+
+// draftsIncludeImage reports whether any draft is an image the daemon would
+// store. A draft that fails validation is left for storeMessage to refuse, so
+// this check does not invent a second error for the same bytes.
+func draftsIncludeImage(drafts []client.SessionAttachmentDraft) bool {
+	for _, draft := range drafts {
+		_, attachment, err := decodeAttachment(draft)
+		if err != nil {
+			continue
+		}
+		if strings.HasPrefix(attachment.MIMEType, "image/") {
+			return true
+		}
+	}
+	return false
+}
+
+// transcriptFiles lists attachment names for a handoff brief. Unnamed images
+// stay on the image count alone, so an older transcript keeps its "N images
+// attached" note. A name, or a file that is not an image, is listed.
+func transcriptFiles(attachments []client.SessionAttachment) []string {
+	if len(attachments) == 0 {
+		return nil
+	}
+	list := false
+	for _, attachment := range attachments {
+		if attachment.Name != "" || !strings.HasPrefix(attachment.MIMEType, "image/") {
+			list = true
+			break
+		}
+	}
+	if !list {
+		return nil
+	}
+	files := make([]string, 0, len(attachments))
+	for _, attachment := range attachments {
+		if attachment.Name != "" {
+			files = append(files, attachment.Name)
+			continue
+		}
+		if strings.HasPrefix(attachment.MIMEType, "image/") {
+			files = append(files, "image")
+			continue
+		}
+		files = append(files, "file")
+	}
+	return files
 }
 
 // attachmentID names an image by its content, so the same image of one session
@@ -220,7 +281,7 @@ func sniffImage(data []byte) (mimeType string, width, height int, err error) {
 		// The format is one the daemon takes, but its header is broken.
 		return "", 0, 0, errors.New("an image of this message is damaged")
 	}
-	return "", 0, 0, errors.New("only PNG, JPEG, GIF and WebP images are accepted")
+	return "", 0, 0, errNotRaster
 }
 
 // webpSize reads the canvas size of a WebP file from its header. The standard
@@ -269,7 +330,7 @@ func messageAttachments(message client.SessionMessage) []orchestrator.SessionAtt
 	}
 	out := make([]orchestrator.SessionAttachment, 0, len(message.Attachments))
 	for _, attachment := range message.Attachments {
-		out = append(out, orchestrator.SessionAttachment{ID: attachment.ID, MIMEType: attachment.MIMEType})
+		out = append(out, orchestrator.SessionAttachment{ID: attachment.ID, Name: attachment.Name, MIMEType: attachment.MIMEType})
 	}
 	return out
 }
@@ -449,7 +510,14 @@ func (s agentStore) Attachment(id, attachmentID string) (agentsession.Attachment
 	if err != nil {
 		return agentsession.Attachment{}, err
 	}
-	return agentsession.Attachment{ID: attachment.ID, MIMEType: attachment.MIMEType, Data: data}, nil
+	path, err := s.d.attachmentPath(id, attachment.ID)
+	if err != nil {
+		return agentsession.Attachment{}, err
+	}
+	return agentsession.Attachment{
+		ID: attachment.ID, Name: attachment.Name, MIMEType: attachment.MIMEType,
+		Kind: kindOfStoredMIME(attachment.MIMEType), Data: data, Path: path,
+	}, nil
 }
 
 // handleSessionAttachment answers session.attachment: the bytes of one image of

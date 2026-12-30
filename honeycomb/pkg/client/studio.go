@@ -308,27 +308,37 @@ type SessionMessage struct {
 	CreatedAt   time.Time           `json:"createdAt"`
 }
 
-// SessionAttachment is one image stored for a session message. The transcript
+// SessionAttachment is one file stored for a session message. The transcript
 // holds only this reference: the bytes live in the attachment folder of the
 // data directory and are read through session.attachment.
 type SessionAttachment struct {
-	// ID names the stored image and is derived from its content.
+	// ID names the stored file and is derived from its content.
 	ID string `json:"id"`
+	// Name is the file name the caller sent, kept only as a label. Empty when
+	// an older client sent an image as bytes alone.
+	Name string `json:"name,omitempty"`
 	// MIMEType is the type the daemon detected in the bytes.
 	MIMEType string `json:"mimeType"`
-	// Bytes is the size of the stored image.
+	// Bytes is the size of the stored file.
 	Bytes int `json:"bytes"`
-	// Width and Height are the pixel size of the image.
+	// Width and Height are the pixel size of an image. They are zero for a
+	// file that is not a raster image.
 	Width  int `json:"width"`
 	Height int `json:"height"`
 }
 
-// SessionAttachmentDraft is one image a caller sends with session.send. It
-// carries the bytes and nothing else: the daemon detects the format itself and
-// never reads a file the caller names.
+// SessionAttachmentDraft is one file a caller sends with session.send. The
+// daemon detects the format from the bytes and never opens a path the caller
+// names. Name and MIMEType are optional: an older client that sends only Data
+// still delivers an image.
 type SessionAttachmentDraft struct {
-	// Data is the base64 of the image.
+	// Data is the base64 of the file.
 	Data string `json:"data"`
+	// Name is an optional file name. A path is refused; it is never opened.
+	Name string `json:"name,omitempty"`
+	// MIMEType is an optional hint. It chooses among text types only when the
+	// bytes and the file name do not already settle the type.
+	MIMEType string `json:"mimeType,omitempty"`
 }
 
 // SessionAttachmentData is the answer of session.attachment: one stored image

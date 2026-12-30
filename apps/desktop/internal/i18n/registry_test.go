@@ -170,6 +170,118 @@ func TestEnglishBaseCoversNewUIKeys(t *testing.T) {
 	}
 }
 
+// botStudioKeys are the phrases the native local bot UI of Studio shows: the bot
+// list and the bot editor dialog of the sidebar, the escalation confirm card
+// and the manual escalate form, and the Bots page of the settings. Those views
+// are not part of the guarded Studio view set, so the keys they translate are
+// pinned here: every one of them has to reach a person in all four languages.
+var botStudioKeys = []string{
+	"No bots yet",
+	"A bot is one you design, and this computer starts with none: create the first one to give an agent a place of its own.",
+	"No matching bots",
+	"New bot",
+	"Edit the bot",
+	"Enabled",
+	"Name",
+	"Description",
+	"System prompt",
+	"Domain",
+	"Optional domain label",
+	"One sentence about what the bot is for",
+	"Agent",
+	"Agent id, for example opencode",
+	"Account",
+	"Default account",
+	"Model",
+	"Default",
+	"A bot needs a name.",
+	"%s is saved.",
+	"The bot is deleted.",
+	"Delete %s?",
+	"Delete this bot",
+	"Keep the bot",
+	"Delete the bot permanently",
+	"Save the bot",
+	"Cancel editing the bot",
+	"Saving a change to the system prompt, the agent or the model rebuilds the bot conversation session, so the change takes effect at once.",
+	"Saving rebuilds this bot conversation session, so the change takes effect at once.",
+	"Deleting the bot is permanent: the bot is gone, its conversation session stops and every file inside its isolated workspace directory is cleared. This cannot be undone.",
+	"Reset",
+	"Read-only",
+	"The bot works read-only: it asks you before it changes anything outside its own workspace.",
+	"Restarts the conversation session only; the files in the bot workspace are kept.",
+	"+ Create your first bot",
+	"Create your first bot",
+	"Background service is not connected yet. Check Settings > General, then reload.",
+	"This background service version does not manage bots yet. Update the background service to use this page.",
+	"No bot yet. A bot is one you design: it runs a conversation with an agent of this computer, and this computer starts with none.",
+	"The bots show here once the background service runs.",
+	"Deleting the bot is permanent. Its conversation is removed, and every file it wrote inside its isolated workspace is deleted with it. This cannot be undone.",
+	"Agent %s",
+	"default agent",
+	"Model %s",
+	"default model",
+	"Account %s",
+	"Adapter",
+	"Save",
+	"Cancel",
+	"Delete permanently",
+	"Disabled",
+	"Running",
+	"Awaiting your decision",
+	"Failed",
+	"Idle",
+	"%s is now %s.",
+	"Escalate to project plan",
+	"Write the plan the project conversation starts from.",
+	"Target project",
+	"Acceptance",
+	"The project conversation opens once the daemon wakes it.",
+	"This computer has no project a plan could work in.",
+	"Choose the project the plan would work in.",
+	"Write the title of the plan.",
+	"Write the goal of the plan.",
+	"Write at least one acceptance item.",
+	"The plan needs the background service.",
+	"The answer needs the background service.",
+	"Plan title",
+	"What the plan is called",
+	"Goal",
+	"What the project conversation has to reach",
+	"Acceptance items",
+	"One acceptance item per line",
+	"Approve",
+	"Reject",
+	"Create a bot",
+	"Open Bots Settings",
+	"Open project session",
+	"Send to the project",
+	"No project",
+	"Project plan",
+	"Approved",
+	"Rejected",
+	"Awaiting approval",
+}
+
+// TestBotStudioKeysAreTranslated keeps the native local bot UI readable in
+// every language: each phrase those views show is in the English base and has
+// a translation of its own in zh-TW, zh-CN and ja.
+func TestBotStudioKeysAreTranslated(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	for _, key := range botStudioKeys {
+		if _, ok := state.base[key]; !ok {
+			t.Errorf("English base is missing %q", key)
+			continue
+		}
+		for _, code := range []Locale{LocaleZhTW, LocaleZhCN, LocaleJA} {
+			if got := reg.T(code, key); got == "" || got == key {
+				t.Errorf("T(%q, %q) = %q, want a translation", code, key, got)
+			}
+		}
+	}
+}
+
 func TestLoadExternalLocaleDirAddsNewLanguage(t *testing.T) {
 	root := t.TempDir()
 	localesDir := filepath.Join(root, "locales")
@@ -591,6 +703,7 @@ var studioScopedFiles = []string{
 	"resource_settings_panel.go",
 	"sessiondelete.go",
 	"sidebar.go",
+	"steer_mergetrain.go",
 }
 
 // studioBrandLiterals are product names that stay identical in every language.

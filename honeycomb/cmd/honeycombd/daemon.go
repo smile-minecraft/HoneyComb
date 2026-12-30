@@ -234,6 +234,10 @@ type Daemon struct {
 	// virtual MCP server as every other capability.
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
+	// mergeTrain is the one merge train of this computer: the queue every Lead
+	// agent enqueues its reviewed pull requests into, the policy it runs with and
+	// the cleanup of the working copies of the tasks whose pull requests landed.
+	mergeTrain *mergeTrainService
 	// mcpHTTP is the loopback HTTP server the virtual MCP is served on while the
 	// resource budget prefers HTTP: one shared endpoint for every agent of this
 	// machine instead of one bridge process per session. Nil while it does not
@@ -567,12 +571,22 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err := capbroker.RegisterBotTools(firewall, botToolBackend{d: d}); err != nil {
 		return nil, fmt.Errorf("honeycombd: register the bot tools: %w", err)
 	}
+	// The merge train of this computer is shared by every Lead agent of a
+	// project: the broker owns the identity and the authorization of a call and
+	// the train lands what the broker resolved, so two leads never race on the
+	// same base branch. The tools are installed with the firewall, so a Lead
+	// session reaches them through the same bridge as every other capability.
+	if err := capbroker.RegisterMergeTrainTools(firewall, mergeTrainBackend{d: d}); err != nil {
+		return nil, fmt.Errorf("honeycombd: register the merge train tools: %w", err)
+	}
 	compiler := capbroker.NewSkillCompiler(d.capabilities.skillSources(), capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
 	virtualMCP, err := capbroker.NewVirtualMCP(firewall, compiler, capbroker.WithVirtualMCPGenUI(genuiRuntime))
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build virtual MCP server: %w", err)
 	}
 	d.firewall = firewall
+	// One merge train per daemon, over the queue file of this data directory.
+	d.mergeTrain = newMergeTrainService(d)
 	d.virtualMCP = virtualMCP
 	// One gate for every heavy build or test command of this machine, and the
 	// governor that owns the budget from here on: the pool and the firewall were
@@ -613,9 +627,9 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		// A paired device is held to the explicit allow-list of what it may
 		// do: read, answer a question the agent asked, stop its turn, and drive
 		// a terminal it started itself.
-		AllowedMethods: client.PairedDeviceMethods(),
+		AllowedMethods: client.RemotePairedDeviceMethods(),
 		// MaxBodyBytes stays unset: a paired device posts at most the default
-		// megabyte, and sends no images at all.
+		// megabyte, and sends no attachments at all.
 		Log: logger,
 	})
 	if err != nil {
@@ -778,6 +792,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 	// Every registered project has its hex map stored before the listeners
 	// serve, so a shell that reads the map first already finds one.
 	d.seedProjectHexMaps(ctx)
+	// The merge train runs over the repository of this computer and is opened
+	// here, once the engine that knows the projects is open and before any
+	// listener serves.
+	if d.mergeTrain != nil {
+		d.mergeTrain.start(ctx)
+	}
 	if d.intellect != nil {
 		d.intellect.Start()
 	}
@@ -968,6 +988,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 		return nil
 	}
 	d.closed = true
+	// The merge train stops before the listeners close, so no step of it lands a
+	// pull request while the daemon gives up the repository.
+	if d.mergeTrain != nil {
+		d.mergeTrain.close()
+	}
 	// A switch of the remote listener that is on its way gives up here instead
 	// of binding a listener this close would never stop.
 	d.closing.Store(true)
