@@ -411,3 +411,21 @@ func TestSetThemeSwitchesTheActiveTheme(t *testing.T) {
 		t.Fatalf("a rejected theme replaced the active one: %q", got)
 	}
 }
+
+func TestKindUsageUpdatedAndThemeForID(t *testing.T) {
+	if KindUsageUpdated != "usage.reported" {
+		t.Fatalf("KindUsageUpdated = %q, want %q", KindUsageUpdated, "usage.reported")
+	}
+	for _, pal := range protocol.ThemeCatalog() {
+		got, err := ThemeForID(pal.ID)
+		if err != nil {
+			t.Fatalf("ThemeForID(%q) error = %v", pal.ID, err)
+		}
+		if got.Palette().ID != pal.ID {
+			t.Errorf("ThemeForID(%q) = %q, want %q", pal.ID, got.Palette().ID, pal.ID)
+		}
+	}
+	if _, err := ThemeForID("no-such-theme"); !errors.Is(err, ErrUnknownTheme) {
+		t.Fatalf("ThemeForID(unknown) error = %v, want ErrUnknownTheme", err)
+	}
+}

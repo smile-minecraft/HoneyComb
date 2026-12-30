@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // settingsPath builds the settings file path of a fresh data directory.
@@ -193,5 +195,21 @@ func TestBotSettingsAreCopied(t *testing.T) {
 	}
 	if second.Telegram.Topics["life"] != 7 {
 		t.Fatalf("Telegram topics = %+v, want them unchanged", second.Telegram.Topics)
+	}
+}
+
+func TestThemeCatalogIncludesProtocolThemes(t *testing.T) {
+	catalog := themeCatalog()
+	if len(catalog) == 0 || catalog[0] != "honeycomb-dark" {
+		t.Fatalf("themeCatalog() = %v, want honeycomb-dark first", catalog)
+	}
+	have := map[string]bool{}
+	for _, id := range catalog {
+		have[id] = true
+	}
+	for _, id := range protocol.ThemeCatalogIDs() {
+		if !have[id] {
+			t.Errorf("themeCatalog() missing protocol theme %q", id)
+		}
 	}
 }

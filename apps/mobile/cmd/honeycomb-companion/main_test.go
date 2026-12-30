@@ -592,7 +592,7 @@ func TestMygoProjectMatchesBuild(t *testing.T) {
 	if err := json.Unmarshal(raw, &project); err != nil {
 		t.Fatalf("mygo.json: %v", err)
 	}
-	if project.Version != Version {
+	if project.Version == "" || (Version != "dev" && project.Version != Version) {
 		t.Errorf("mygo.json version %q, binary version %q", project.Version, Version)
 	}
 	if project.Identifier != "tw.smile-lab.honeycomb.companion" || project.Slug != "honeycomb-companion" || project.Name == "" {

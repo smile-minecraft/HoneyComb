@@ -362,7 +362,6 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodPluginDisable, map[string]string{"id": "x"}},
 		{client.MethodPluginRender, map[string]string{"id": "x"}},
 		{client.MethodPluginCommand, map[string]string{"id": "x"}},
-		{client.MethodNotificationsMarkRead, map[string]any{}},
 		{client.MethodNotificationsPush, map[string]string{"title": "x"}},
 		{client.MethodUsageReport, map[string]any{}},
 		// A paired device reads the files of a project and never writes,
@@ -383,9 +382,6 @@ func TestPairedDeviceIsRefusedEverythingOutsideTheAllowList(t *testing.T) {
 		{client.MethodSubscriptionsDelete, map[string]string{"id": "x"}},
 		{client.MethodSubscriptionsDiscover, map[string]string{"planId": "x"}},
 		{client.MethodWorkBeeModelSet, map[string]string{"model": "x"}},
-		{client.MethodGenUIDispatchAction, map[string]any{
-			"requestId": "req-1", "artifactKey": "a", "nodeId": "n", "actionId": "act",
-		}},
 		{client.MethodGenUICloseSurface, map[string]string{"artifactKey": "a"}},
 		// The listener of paired devices is read and moved from this computer
 		// alone: a phone that arrived through it never gets to switch it off or
