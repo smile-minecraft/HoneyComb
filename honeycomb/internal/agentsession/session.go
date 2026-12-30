@@ -785,11 +785,19 @@ func (s *session) handoffWith(stored Session, promptID, carried string) string {
 		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text, Images: message.Images})
 	}
 	if carried != "" {
-		alreadyLast := len(earlier) > 0 &&
-			earlier[len(earlier)-1].Role == "assistant" &&
-			strings.TrimSpace(earlier[len(earlier)-1].Text) == strings.TrimSpace(carried)
-		if !alreadyLast {
-			earlier = append(earlier, acp.HandoffMessage{Role: "assistant", Text: carried})
+		want := strings.TrimSpace(carried)
+		alreadyIncluded := false
+		for i := len(earlier) - 1; i >= 0; i-- {
+			if earlier[i].Role == "system" {
+				continue
+			}
+			if (earlier[i].Role == "agent" || earlier[i].Role == "assistant") && strings.TrimSpace(earlier[i].Text) == want {
+				alreadyIncluded = true
+			}
+			break
+		}
+		if !alreadyIncluded {
+			earlier = append(earlier, acp.HandoffMessage{Role: "agent", Text: carried})
 		}
 	}
 	return acp.BuildHandoffPrompt(acp.SessionSnapshot{Goal: stored.Title, LastMessages: earlier}) + "\n"

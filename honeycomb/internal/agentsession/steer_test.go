@@ -808,3 +808,33 @@ func TestSteerWithAttachmentsFallsBackToInterruptAndResume(t *testing.T) {
 		t.Errorf("replies = %q, want steered message with attachments delivered", got)
 	}
 }
+
+// TestASteeredConversationWithoutPromptIDDoesNotDuplicatePartialReply verifies
+// that when Steer is called without WithPromptID on an agent that cannot resume
+// its session, handoffWith recognizes the partial reply already persisted before
+// the trailing system steer notice and does not append it a second time.
+func TestASteeredConversationWithoutPromptIDDoesNotDuplicatePartialReply(t *testing.T) {
+	agent := &steerAgent{declaredSteer: false, loadSession: false, dieOnCancel: true}
+	b := newSteerBench(t, agent)
+	b.send("s1", "work")
+	b.wait("s1", "the agent streams", talking)
+
+	result, err := b.m.Steer(b.t.Context(), "s1",
+		orchestrator.SessionMessage{SessionID: "s1", Text: "pivot without prompt id"})
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if result.Mode != protocol.SteerDeliveryInterruptAndResume || !result.Interrupted {
+		t.Fatalf("result = %+v, want interrupt_and_resume", result)
+	}
+	if state := b.rest("s1"); state.Outcome != MomentDone {
+		t.Fatalf("state = %+v, want follow-up turn to finish", state)
+	}
+	texts := agent.promptTexts()
+	if len(texts) != 2 {
+		t.Fatalf("prompts = %q, want cut turn and resumed turn", texts)
+	}
+	if got := strings.Count(texts[1], "working"); got != 1 {
+		t.Errorf("handoff prompt contains %d copies of partial reply %q, want 1:\n%s", got, "working", texts[1])
+	}
+}
