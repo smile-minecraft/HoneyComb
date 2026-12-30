@@ -273,7 +273,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			if row.WorktreeShared {
 				label = "Shared working copy"
 			}
-			ui.Row().Label(label).Tooltip(label).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Row().Label(label).Tooltip(m.tDyn(label)).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				m.iconView("branch", 13, "textMuted")
 			})
 		}

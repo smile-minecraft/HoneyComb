@@ -329,7 +329,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			m.deckHintDot()
 		}
 		if !tab.Pinned {
-			asButton(ui.Row()).Label("Close "+tab.Title).Tooltip("Close "+tab.Title).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() {
+			asButton(ui.Row()).Label("Close "+tab.Title).Tooltip(func() string { return m.tf("Close %s", tab.Title) }).Style(s.Width(14), s.Height(24), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() {
 				if tab.Ephemeral {
 					m.closeEphemeralSurface(tab.ArtifactID, false)
 					return
@@ -338,7 +338,7 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 			}).Children(func() { ui.Text("×").Style(m.uiText(15), s.TextColor(m.tok("textSecondary"))) })
 		}
 		if tab.Pinned {
-			ui.Text(m.tDyn("Pinned")).Tooltip("Pinned tab").Style(
+			ui.Text(m.tDyn("Pinned")).Tooltip(m.tDyn("Pinned tab")).Style(
 				m.uiText(10, s.SingleLine(true), s.NoShrink(true)), s.TextColor(m.tok(color)),
 			)
 		}
@@ -442,7 +442,7 @@ func (m *Model) filesPane() {
 					return
 				}
 				if m.ws.treeErr != "" {
-					ui.Text("Could not scan project files: "+m.ws.treeErr).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
+					ui.Text(func() string { return m.tf("Could not scan project files: %s", m.ws.treeErr) }).Style(m.metaText(), s.SingleLine(false), s.Padding(8, 16), s.TextColor(m.tok("signalRed")))
 				}
 				selected := shell.Deck().Files().Selected()
 				rows := shell.Deck().Files().Rows()
@@ -450,10 +450,10 @@ func (m *Model) filesPane() {
 					// A scan that has not landed yet is not an empty
 					// workspace: say it is reading the folder instead.
 					if m.ws.scanning && !m.ws.treeLoaded {
-						ui.Text("Scanning project files...").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tDyn("Scanning project files...")).Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
 						return
 					}
-					ui.Text("No files in this workspace.").Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.tDyn("No files in this workspace.")).Style(m.metaText(), s.Padding(10, 16), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				ui.Column().FocusGroup(ui.Vertical).Children(func() {
@@ -475,7 +475,7 @@ func (m *Model) filesPane() {
 			}, func(key inlinePreviewKey) {
 				path := key.path
 				if path == "" {
-					ui.Text("Select a file to preview it here. Double-click opens the editor.").Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.tDyn("Select a file to preview it here. Double-click opens the editor.")).Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				ui.Row().Style(s.MinHeight(40), s.Align(s.Center), s.Background(m.tok("bgSurface")), s.Padding(4, 12), s.Gap(8), s.NoShrink(true)).Children(func() {
@@ -516,7 +516,7 @@ func (m *Model) filesPane() {
 						toggleIcon = "chevron-up"
 						toggleTo = 2
 					}
-					toggleBtn := asButton(ui.Row()).Label("Toggle preview").Tooltip("Toggle preview").Style(
+					toggleBtn := asButton(ui.Row()).Label("Toggle preview").Tooltip(m.tDyn("Toggle preview")).Style(
 						s.Width(26), s.Height(26), s.Radius(cornerControl), s.Align(s.Center), s.Justify(s.Center),
 						s.NoShrink(true), s.Cursor(s.CursorPointer),
 						s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.05) }),
@@ -578,7 +578,7 @@ func (m *Model) deckActionButton(label string, onClick func()) ui.Element {
 	).OnClick(onClick)
 	m.hoverFill(el, 14)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn(label)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 	})
 	return el
 }
@@ -863,10 +863,10 @@ func (m *Model) editorPane(key deckKey) {
 			}
 			return middleTruncatePath(title, budget)
 		}).Tooltip(title).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
-		m.textButton("Code", func() bool { return key.mode == deck.EditorModeCode }, func() {
+		m.textButtonDyn(m.tDyn("Code"), func() bool { return key.mode == deck.EditorModeCode }, func() {
 			m.act(func() error { return m.shell.Deck().Editor().SetMode(deck.EditorModeCode) })
 		})
-		m.textButton("Diff", func() bool { return key.mode == deck.EditorModeDiff }, func() {
+		m.textButtonDyn(m.tDyn("Diff"), func() bool { return key.mode == deck.EditorModeDiff }, func() {
 			m.act(func() error { return m.shell.Deck().Editor().SetMode(deck.EditorModeDiff) })
 		})
 		if key.mode == deck.EditorModeDiff {
@@ -887,7 +887,7 @@ func (m *Model) editorPane(key deckKey) {
 	if reason := m.worktreeMissingReason(); reason != "" {
 		ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 			ui.Text(reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
-			ui.Text("Nothing is read from the project folder in its place.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("Nothing is read from the project folder in its place.")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		return
 	}
@@ -911,18 +911,18 @@ func (m *Model) editorPane(key deckKey) {
 			})
 		}
 		if m.ws.diffErr != "" {
-			ui.Text("Could not load diff: "+m.ws.diffErr).Style(m.metaText(), s.SingleLine(false), s.Padding(12), s.TextColor(m.tok("signalRed")))
+			ui.Text(func() string { return m.tf("Could not load diff: %s", m.ws.diffErr) }).Style(m.metaText(), s.SingleLine(false), s.Padding(12), s.TextColor(m.tok("signalRed")))
 			return
 		}
 		if m.files.diffPath == "" {
 			ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("No uncommitted changes in this workspace.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("No uncommitted changes in this workspace.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 			return
 		}
 		if workspace.IsImagePath(m.files.diffPath) {
 			ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Text("Image file").Style(m.uiText(13, s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary"))))
+				ui.Text(m.tDyn("Image file")).Style(m.uiText(13, s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary"))))
 				ui.Text(filepath.Base(m.files.diffPath)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			})
 			return
@@ -938,7 +938,7 @@ func (m *Model) editorPane(key deckKey) {
 	}
 	if key.path == "" {
 		ui.Column().Style(s.Grow(1), s.Padding(24), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Text("Select a file from the Files tab to open it here.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("Select a file from the Files tab to open it here.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		return
 	}
@@ -971,7 +971,7 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 			case asset.problem != "":
 				ui.Text(asset.problem).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			case asset.svg != nil:
-				asButton(ui.Box()).Label("Preview "+name).Tooltip("Open "+name).Style(
+				asButton(ui.Box()).Label("Preview "+name).Tooltip(func() string { return m.tf("Open %s", name) }).Style(
 					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() {
 					m.openWorkspaceImageLightbox(rel, asset)
@@ -979,7 +979,7 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 					ui.Image(asset.svg).Label(name).Style(s.Width(s.Fill), s.Height(s.Fill))
 				})
 			case asset.preview != nil:
-				asButton(ui.Box()).Label("Preview "+name).Tooltip("Open "+name).Style(
+				asButton(ui.Box()).Label("Preview "+name).Tooltip(func() string { return m.tf("Open %s", name) }).Style(
 					s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() {
 					m.openWorkspaceImageLightbox(rel, asset)
@@ -987,7 +987,7 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 					ui.Image(asset.preview).Label(name).Style(s.Width(s.Fill), s.Height(s.Fill))
 				})
 			default:
-				ui.Text("Could not decode image.").Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+				ui.Text(m.tDyn("Could not decode image.")).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 			}
 		})
 		ui.Row().Label("Image metadata").Style(
@@ -1003,7 +1003,7 @@ func (m *Model) workspaceImageView(rel string, compact bool) {
 				}
 			})
 			if !compact && asset.problem == "" && (asset.preview != nil || asset.svg != nil) {
-				m.textButton("Expand", func() bool { return false }, func() {
+				m.textButtonDyn(m.tDyn("Expand"), func() bool { return false }, func() {
 					m.openWorkspaceImageLightbox(rel, asset)
 				}).Label("Expand image")
 			}
@@ -1018,7 +1018,7 @@ func (m *Model) linkedItemsPane() {
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Linked Items").Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Linked Items")).Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 	})
 	ui.ScrollView().Label("Linked items").Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Dynamic(func() {
@@ -1031,7 +1031,7 @@ func (m *Model) linkedItemsPane() {
 				}
 			}
 			if len(items) == 0 {
-				ui.Text("No work items in the active project.").Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("No work items in the active project.")).Style(m.metaText(), s.Padding(12), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			ui.Column().Children(func() {
@@ -1084,14 +1084,14 @@ func devicePlatformLabel(platform deck.DevicePlatform) string {
 func (m *Model) devicePane() {
 	appDraft := ui.NewSignal("com.example.honeycomb")
 	ui.Column().Style(s.Grow(1), s.Padding(14), s.Gap(10)).Children(func() {
-		ui.Text("Device Mirror").Style(m.uiText(14), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Device Mirror")).Style(m.uiText(14), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 		ui.Dynamic(func() {
 			dev := m.read().Deck().Device()
 			ui.Column().Style(s.Gap(6)).Children(func() {
 				ui.Text(fmt.Sprintf("%s (%s)", dev.Name(), devicePlatformLabel(dev.Platform()))).Style(m.uiText(13), s.FontWeight(s.Medium), s.TextColor(m.tok("textPrimary")))
-				ui.Text("Phase: "+string(dev.Phase())).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
+				ui.Text(func() string { return m.tf("Phase: %s", string(dev.Phase())) }).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 				if dev.AppID() != "" {
-					ui.Text("Running app: "+dev.AppID()).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
+					ui.Text(func() string { return m.tf("Running app: %s", dev.AppID()) }).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
 				}
 				// Without a host behind the surface there is nothing to boot,
 				// so the panel says why instead of offering controls that
@@ -1102,17 +1102,17 @@ func (m *Model) devicePane() {
 			})
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
-			m.textButton("Boot", never, func() {
+			m.textButtonDyn(m.tDyn("Boot"), never, func() {
 				m.act(func() error { return m.shell.Deck().Device().Boot() })
 			}).Disabled(func() bool { return !m.read().Deck().Device().CanBoot() })
-			m.textButton("Shutdown", never, func() {
+			m.textButtonDyn(m.tDyn("Shutdown"), never, func() {
 				m.act(func() error { return m.shell.Deck().Device().Shutdown() })
 			}).Disabled(func() bool { return !m.read().Deck().Device().CanShutdown() })
 		})
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			m.watchIntellectTextInput(appDraft)
-			ui.TextInput(appDraft).Placeholder("Bundle or package ID").Label("App ID").Style(s.Grow(1))
-			m.textButton("Launch", never, func() {
+			ui.TextInput(appDraft).Placeholder(m.tDyn("Bundle or package ID")).Label("App ID").Style(s.Grow(1))
+			m.textButtonDyn(m.tDyn("Launch"), never, func() {
 				m.act(func() error { return m.shell.Deck().Device().Launch(appDraft.Peek()) })
 			}).Disabled(func() bool { return !m.read().Deck().Device().CanLaunch() })
 		})
@@ -1127,14 +1127,14 @@ func (m *Model) sideChatPane() {
 		s.Height(40), s.NoShrink(true), s.Padding(0, 12), s.Gap(8),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Text("Side Chat").Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Side Chat")).Style(m.uiText(13), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
 	})
 	ui.ScrollView().Label("Side chat messages").Style(s.Grow(1), s.MinHeight(0), s.Padding(12)).Children(func() {
 		ui.Dynamic(func() {
 			messages := m.read().Stage().Conversation().Messages()
 			cards := m.read().Deck().SideChatCards()
 			if len(messages) == 0 && len(cards) == 0 {
-				ui.Text("Select a session in the sidebar to view and send messages.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("Select a session in the sidebar to view and send messages.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			ui.Column().Style(s.Gap(14)).Children(func() {
@@ -1151,7 +1151,7 @@ func (m *Model) sideChatPane() {
 		})
 	})
 	ui.Row().Style(s.Padding(8, 10), s.Gap(8), s.NoShrink(true), s.BorderWidth(1, 0, 0, 0), s.BorderColor(m.tok("borderHairline"))).Children(func() {
-		ui.TextInput(draft).Placeholder("Quick message...").OnSubmit(func() {
+		ui.TextInput(draft).Placeholder(m.tDyn("Quick message...")).OnSubmit(func() {
 			text := draft.Peek()
 			draft.Set("")
 			m.sendMessage(text)
@@ -1168,7 +1168,7 @@ func (m *Model) surfacePlaceholder(tab deck.TabID) {
 	}
 	ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(8), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 		ui.Text(title).Style(m.uiText(16), s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary")))
-		ui.Text("This surface is open in the deck. Its live content streams in once the background service is connected.").
+		ui.Text(m.tDyn("This surface is open in the deck. Its live content streams in once the background service is connected.")).
 			Style(m.uiText(12), s.TextAlign(s.Center), s.TextColor(m.tok("textMuted")))
 	})
 }
@@ -1387,12 +1387,12 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Text(current.Title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			ui.Text("AGENT SURFACE").Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("AGENT SURFACE")).Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 			if m.mode == ModeDemo {
-				ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("DEMO")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			}
 			if current.Pinned {
-				ui.Text("PINNED").Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+				ui.Text(m.tDyn("PINNED")).Style(m.codeText(11, s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 			}
 			pinLabel := "Pin"
 			if current.Pinned {
@@ -1421,7 +1421,7 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 			m.pal.Get()
 			artifact, ok := m.shell.Deck().Artifact(artifactID)
 			if !ok {
-				ui.Text("This surface is closed.").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("This surface is closed.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			frame := m.deckArtifactRender(state, artifact)
@@ -1433,7 +1433,7 @@ func (m *Model) ephemeralSurfacePane(tab deck.Tab) {
 				render.node(frame.view.Root())
 			}
 			if frame.lastEvent != "" {
-				ui.Text("Last event: "+frame.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
+				ui.Text(func() string { return m.tf("Last event: %s", frame.lastEvent) }).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})
@@ -1453,7 +1453,7 @@ func (m *Model) sideChatCard(card deck.SideChatCard) {
 	).Children(func() {
 		ui.Row().Style(s.Gap(6)).Children(func() {
 			ui.Text(artifact.Title).Style(m.metaText(), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
-			ui.Text("COMPACT").Style(m.codeText(9, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("COMPACT")).Style(m.codeText(9, s.SingleLine(true)), s.TextColor(m.tok("textMuted")))
 		})
 		frame := m.deckArtifactRender(state, artifact)
 		if frame.err != "" {
@@ -1464,7 +1464,7 @@ func (m *Model) sideChatCard(card deck.SideChatCard) {
 			render.node(frame.view.Root())
 		}
 		if frame.lastEvent != "" {
-			ui.Text("Last event: "+frame.lastEvent).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("Last event: %s", frame.lastEvent) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }
@@ -1704,7 +1704,7 @@ func (m *Model) releaseDeckArtifactOnHost(artifactID string) {
 		_, err := link.CloseGenUISurface(ctx, artifactID)
 		return func() {
 			if err != nil {
-				m.status.Set("Close surface failed: " + err.Error())
+				m.status.Set(m.tf("Close surface failed: %s", err.Error()))
 			}
 			m.refresh()
 		}

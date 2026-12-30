@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -213,7 +212,7 @@ func (m *Model) browserSubRow() {
 		}
 		if m.web.host != nil {
 			// Only a window with a web view keeps site data of its own.
-			m.textButton("Clear data", browserNeverActive, m.browserClearData).Label("Clear browsing data")
+			m.textButtonDyn(m.tDyn("Clear data"), browserNeverActive, m.browserClearData).Label("Clear browsing data")
 		}
 	})
 }
@@ -222,7 +221,7 @@ func (m *Model) browserSubRow() {
 // can preview. A list keeps every name whole however narrow the panel is.
 func (m *Model) browserDocsMenu() {
 	open := m.web.docsOpen
-	button := m.textButton("Docs", open.Get, func() { open.Set(!open.Peek()) }).Label("Project documents").Expanded(open)
+	button := m.textButtonDyn(m.tDyn("Docs"), open.Get, func() { open.Set(!open.Peek()) }).Label("Project documents").Expanded(open)
 	button.Hidden(func() bool {
 		m.read()
 		return len(m.previewDocFiles()) == 0
@@ -637,7 +636,7 @@ func (m *Model) browserNoticeRow() {
 			s.Background(m.tok("bgElevated")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
 		).Children(func() {
 			ui.Text(notice).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-			m.textButton("Dismiss", browserNeverActive, m.browserDismissNotice).Label("Dismiss notice")
+			m.textButtonDyn(m.tDyn("Dismiss"), browserNeverActive, m.browserDismissNotice).Label("Dismiss notice")
 		})
 	})
 }
@@ -708,12 +707,12 @@ func (m *Model) browserWidthNote(frame ui.Element, zooms bool) {
 		device := m.browserDeviceWidth()
 		switch {
 		case device <= 0 || room >= device:
-			return fmt.Sprintf("%.0f px", room), ""
+			return m.tf("%.0f px", room), ""
 		case zooms:
-			return fmt.Sprintf("%.0f px at %.0f%%", device, 100*browserZoom(room, device)),
-				"The page is drawn smaller to fit. Widen the panel to see it larger."
+			return m.tf("%.0f px at %.0f%%", device, 100*browserZoom(room, device)),
+				m.t("The page is drawn smaller to fit. Widen the panel to see it larger.")
 		}
-		return fmt.Sprintf("%.0f of %.0f px", room, device), "Widen the panel to see the full width."
+		return m.tf("%.0f of %.0f px", room, device), m.t("Widen the panel to see the full width.")
 	}
 	ui.Text(func() string { text, _ := note(); return text }).
 		Tooltip(func() string { _, more := note(); return more }).
@@ -744,7 +743,7 @@ func (m *Model) browserWebBody() {
 				m.read()
 				if m.web.state.Loading() && m.web.view != nil {
 					ui.Row().Style(s.Height(24), s.NoShrink(true), s.Padding(0, 10), s.Background(m.tok("bgElevated"))).Children(func() {
-						ui.Text("Loading "+browserPageHost(m.web.state.Address())+"...").Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+						ui.Text(func() string { return m.tf("Loading %s...", browserPageHost(m.web.state.Address())) }).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 					})
 				}
 			})
@@ -752,17 +751,17 @@ func (m *Model) browserWebBody() {
 				m.read()
 				switch {
 				case m.web.unavailable != "":
-					m.browserCard("No system web view", "Web pages open in the system's own web view: WebView2 on Windows and WebKitGTK on Linux. This machine has none, so the panel keeps its preview. "+m.web.unavailable, func() {
-						m.textButton("Open in system browser", browserNeverActive, m.browserOpenExternal)
+					m.browserCard("No system web view", m.tf("Web pages open in the system's own web view: WebView2 on Windows and WebKitGTK on Linux. This machine has none, so the panel keeps its preview. %s", m.web.unavailable), func() {
+						m.textButtonDyn(m.tDyn("Open in system browser"), browserNeverActive, m.browserOpenExternal)
 					})
 				case m.web.state.Refusal() != "":
 					m.browserCard("Address blocked", m.web.state.Refusal(), func() {
-						ui.Text("Enter an http or https address to open a page here.").Style(m.metaText(), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tDyn("Enter an http or https address to open a page here.")).Style(m.metaText(), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				case m.web.state.Failure() != "":
 					m.browserCard("Page did not load", m.web.state.Failure(), func() {
-						m.textButton("Try again", browserNeverActive, m.browserRetry)
-						m.textButton("Open in system browser", browserNeverActive, m.browserOpenExternal)
+						m.textButtonDyn(m.tDyn("Try again"), browserNeverActive, m.browserRetry)
+						m.textButtonDyn(m.tDyn("Open in system browser"), browserNeverActive, m.browserOpenExternal)
 					})
 				case m.web.view == nil:
 					m.browserCard("Browse the web", "Enter a web address to open it here. Pages load in the system web view, as nobody's own: they get no permission, open no window and save no download.", nil)
@@ -784,9 +783,9 @@ func (m *Model) browserCard(title, detail string, actions func()) {
 			s.Padding(12), s.Radius(cornerControl), s.Gap(8),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		).Children(func() {
-			ui.Text(title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+			ui.Text(m.tDyn(title)).Style(m.uiText(13), s.FontWeight(s.Semibold), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
 			if detail != "" {
-				ui.Text(detail).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+				ui.Text(m.tDyn(detail)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			}
 			if actions != nil {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(actions)
@@ -839,7 +838,7 @@ func (m *Model) browserPreviewBody() {
 					m.read()
 					m.pal.Get()
 					if m.ws.loading {
-						ui.Text("Loading preview...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tDyn("Loading preview...")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 						return
 					}
 					if m.ws.prevErr != "" {
@@ -847,7 +846,7 @@ func (m *Model) browserPreviewBody() {
 							s.Padding(12), s.Radius(cornerControl), s.Gap(4),
 							s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 						).Children(func() {
-							ui.Text("Preview unavailable").Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+							ui.Text(m.tDyn("Preview unavailable")).Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 							ui.Text(m.ws.prevErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						})
 						return
@@ -861,7 +860,7 @@ func (m *Model) browserPreviewBody() {
 								ui.Text(kind).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 							}
 							if m.ws.preview.Status > 0 {
-								ui.Text(fmt.Sprintf("HTTP %d", m.ws.preview.Status)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+								ui.Text(func() string { return m.tf("HTTP %d", m.ws.preview.Status) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 							}
 						})
 						m.markdownView(m.ws.preview.Markdown, m.ws.prevImages)
@@ -869,8 +868,8 @@ func (m *Model) browserPreviewBody() {
 					}
 					ui.Column().Style(s.Gap(10)).Children(func() {
 						ui.Text("HoneyComb").Style(m.uiText(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
-						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(m.uiText(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-						ui.Text("Enter a web address (such as localhost:3000) or a project file path (such as README.md).").
+						ui.Text(m.tDyn("Web pages and the Markdown and HTML files of the project.")).Style(m.uiText(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						ui.Text(m.tDyn("Enter a web address (such as localhost:3000) or a project file path (such as README.md).")).
 							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				})
