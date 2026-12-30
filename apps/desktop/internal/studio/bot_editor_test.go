@@ -327,3 +327,64 @@ func TestBotEditorCancelLeavesTheBotAsItWas(t *testing.T) {
 		t.Fatalf("the bots of the daemon changed after a cancelled edit: %v", stored)
 	}
 }
+
+// TestBotEditorEditPreservesNonModelOptionsAndClearsModel proves editing a bot
+// leaves unrelated options untouched when model is unchanged, preserves other
+// keys when clearing the model, and sends an explicit empty map when clearing
+// the last option.
+func TestBotEditorEditPreservesNonModelOptionsAndClearsModel(t *testing.T) {
+	model, tt, stub := botEditorWindow(t, daemonlink.NativeBot{
+		ID:      "bot-opts",
+		Kind:    daemonlink.BotKindNative,
+		Name:    "Keeper",
+		Agent:   "claude",
+		Options: map[string]string{"model": "sonnet", "thought_level": "high"},
+		Enabled: true,
+	})
+
+	// 1. Renaming without touching model leaves Options nil so daemon keeps everything.
+	press(t, tt, "Edit the Keeper bot")
+	typeInBotEditor(t, tt, "Bot name", " Two")
+	press(t, tt, botEditorSaveLabel)
+	var untouched daemonlink.BotUpdate
+	stub.sent(t, daemonlink.MethodBotUpdate, &untouched)
+	if untouched.Options != nil {
+		t.Fatalf("bot.update options = %#v when model did not change, want nil", untouched.Options)
+	}
+
+	// 2. Clearing model when another option exists keeps thought_level and drops model.
+	press(t, tt, "Edit the Keeper Two bot")
+	model.botEditorState().model.Set("")
+	tt.Frame()
+	if !tt.HasText(botEditorRebuildNow) {
+		t.Fatalf("clearing model did not trigger rebuild notice: %q", tt.Texts())
+	}
+	press(t, tt, botEditorSaveLabel)
+	var preserved daemonlink.BotUpdate
+	stub.sent(t, daemonlink.MethodBotUpdate, &preserved)
+	if preserved.Options == nil || preserved.Options["thought_level"] != "high" {
+		t.Fatalf("bot.update options = %#v, want thought_level preserved", preserved.Options)
+	}
+	if _, hasModel := preserved.Options["model"]; hasModel {
+		t.Fatalf("bot.update options = %#v, want model removed", preserved.Options)
+	}
+
+	// 3. Clearing the sole model option sends a non-nil empty map (wire: "options":{}).
+	model2, tt2, stub2 := botEditorWindow(t, daemonlink.NativeBot{
+		ID:      "bot-solo-model",
+		Kind:    daemonlink.BotKindNative,
+		Name:    "Solo",
+		Agent:   "claude",
+		Options: map[string]string{"model": "sonnet"},
+		Enabled: true,
+	})
+	press(t, tt2, "Edit the Solo bot")
+	model2.botEditorState().model.Set("")
+	tt2.Frame()
+	press(t, tt2, botEditorSaveLabel)
+	var cleared daemonlink.BotUpdate
+	stub2.sent(t, daemonlink.MethodBotUpdate, &cleared)
+	if cleared.Options == nil || len(cleared.Options) != 0 {
+		t.Fatalf("bot.update options = %#v, want non-nil empty map to clear stored model", cleared.Options)
+	}
+}

@@ -18,6 +18,7 @@ import (
 const (
 	botEditorNoBotsNote         = "No bots yet"
 	botEditorNoBotsHint         = "A bot is one you design, and this computer starts with none: create the first one to give an agent a place of its own."
+	botEditorNoMatchingBotsNote = "No matching bots"
 	botEditorAddText            = "New bot"
 	botEditorAddLabel           = "Create a bot"
 	botEditorDialogLabel        = "Bot editor"
@@ -39,12 +40,16 @@ const (
 	botEditorDefaultChoice      = "Default"
 )
 
-// botEditorBound are the three values whose change makes the daemon rebuild the
-// conversation session the bot runs, so the dialog can say so before the save.
+// botEditorBound are the values the daemon holds for the bot being edited:
+// changes to prompt, agent, account or model rebuild the conversation session,
+// name is shown in the delete confirmation and options preserves non-model keys.
 type botEditorBound struct {
-	prompt string
-	agent  string
-	model  string
+	name    string
+	prompt  string
+	agent   string
+	account string
+	model   string
+	options map[string]string
 }
 
 // botEditorForm is the create and edit dialog of one window: the values typed
@@ -123,6 +128,7 @@ func (form *botEditorForm) botEditorRebuilds() bool {
 	}
 	return strings.TrimSpace(form.prompt.Get()) != form.stored.prompt ||
 		strings.TrimSpace(form.agent.Get()) != form.stored.agent ||
+		strings.TrimSpace(form.account.Get()) != form.stored.account ||
 		strings.TrimSpace(form.model.Get()) != form.stored.model
 }
 
@@ -236,10 +242,20 @@ func (m *Model) openBotEditorDialog(bot *daemonlink.NativeBot) {
 		form.account.Set(bot.Account)
 		form.model.Set(bot.Options["model"])
 		form.enabled.Set(bot.Enabled)
+		var copiedOpts map[string]string
+		if len(bot.Options) > 0 {
+			copiedOpts = make(map[string]string, len(bot.Options))
+			for k, v := range bot.Options {
+				copiedOpts[k] = v
+			}
+		}
 		form.stored = botEditorBound{
-			prompt: strings.TrimSpace(bot.SystemPrompt),
-			agent:  strings.TrimSpace(bot.Agent),
-			model:  strings.TrimSpace(bot.Options["model"]),
+			name:    bot.DisplayName(),
+			prompt:  strings.TrimSpace(bot.SystemPrompt),
+			agent:   strings.TrimSpace(bot.Agent),
+			account: strings.TrimSpace(bot.Account),
+			model:   strings.TrimSpace(bot.Options["model"]),
+			options: copiedOpts,
 		}
 	}
 	form.open.Set(true)
@@ -282,10 +298,6 @@ func (m *Model) saveBotEditorDialog() {
 	agent := strings.TrimSpace(form.agent.Peek())
 	account := strings.TrimSpace(form.account.Peek())
 	model := strings.TrimSpace(form.model.Peek())
-	picked := map[string]string{}
-	if model != "" {
-		picked["model"] = model
-	}
 	ctx, cancel := linkContext()
 	defer cancel()
 	form.busy = true
@@ -294,6 +306,10 @@ func (m *Model) saveBotEditorDialog() {
 	var stored daemonlink.NativeBot
 	var err error
 	if form.editing == "" {
+		var picked map[string]string
+		if model != "" {
+			picked = map[string]string{"model": model}
+		}
 		stored, err = link.CreateBot(ctx, daemonlink.BotCreate{
 			Name:         name,
 			Description:  description,
@@ -305,6 +321,18 @@ func (m *Model) saveBotEditorDialog() {
 			Enabled:      &enabled,
 		})
 	} else {
+		var updatedOpts map[string]string
+		if model != form.stored.model {
+			updatedOpts = make(map[string]string, len(form.stored.options)+1)
+			for k, v := range form.stored.options {
+				updatedOpts[k] = v
+			}
+			if model != "" {
+				updatedOpts["model"] = model
+			} else {
+				delete(updatedOpts, "model")
+			}
+		}
 		stored, err = link.UpdateBot(ctx, daemonlink.BotUpdate{
 			ID:           form.editing,
 			Name:         &name,
@@ -313,7 +341,7 @@ func (m *Model) saveBotEditorDialog() {
 			Domain:       &domain,
 			Agent:        &agent,
 			Account:      &account,
-			Options:      picked,
+			Options:      updatedOpts,
 			Enabled:      &enabled,
 		})
 	}
@@ -339,7 +367,7 @@ func (m *Model) applyStoredBot(stored daemonlink.NativeBot, form *botEditorForm)
 		Kind: app.BotEventUpdated,
 		Bot:  localBotFromNative(stored),
 	}); err != nil {
-		form.problem = err.Error()
+		m.botFailure(err)
 	}
 	m.bumpBotEditor()
 	m.refresh()
@@ -474,6 +502,15 @@ func (m *Model) botSidebarRows(sections []sidebar.SectionView) []sidebar.Row {
 // botSidebarEmptyState says the list holds no bot yet, so the empty list reads
 // as a beginning and not as a mistake.
 func (m *Model) botSidebarEmptyState() {
+	if strings.TrimSpace(m.shell.Sidebar().Query()) != "" {
+		ui.Column().Label("No matching bots").Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 10)).Children(func() {
+			ui.Text(m.tDyn(botEditorNoMatchingBotsNote)).Style(
+				m.metaText(), s.SingleLine(false),
+				s.TextColor(m.tok("textSecondary")),
+			)
+		})
+		return
+	}
 	ui.Column().Label("No bot yet").Style(s.Width(s.Fill), s.Gap(4), s.Padding(6, 10)).Children(func() {
 		ui.Text(m.tDyn(botEditorNoBotsNote)).Style(
 			m.metaText(), s.SingleLine(false),
@@ -566,20 +603,22 @@ func (m *Model) botEditorDialogBody() {
 			m.botEditorField("Model", "Bot model", "Model", form.model)
 			m.botEditorModelChoices(form)
 			ui.Checkbox(form.enabled, m.t("Enabled")).Label("Bot enabled")
-			ui.Text(func() string {
-				if form.botEditorRebuilds() {
-					return m.t(botEditorRebuildNow)
-				}
-				return m.t(botEditorRebuildNote)
-			}).Style(
-				m.metaText(), s.SingleLine(false), s.Width(s.Fill),
-				s.TextColor(func() s.Color {
+			if form.editing != "" {
+				ui.Text(func() string {
 					if form.botEditorRebuilds() {
-						return m.pal.Get().Honey
+						return m.t(botEditorRebuildNow)
 					}
-					return m.tok("textMuted")()
-				}),
-			)
+					return m.t(botEditorRebuildNote)
+				}).Style(
+					m.metaText(), s.SingleLine(false), s.Width(s.Fill),
+					s.TextColor(func() s.Color {
+						if form.botEditorRebuilds() {
+							return m.pal.Get().Honey
+						}
+						return m.tok("textMuted")()
+					}),
+				)
+			}
 			if form.problem != "" {
 				ui.Text(form.problem).Style(
 					m.metaText(), s.SingleLine(false), s.Width(s.Fill),
@@ -602,7 +641,10 @@ func (m *Model) botEditorDialogBody() {
 // deletion takes with it and the two answers it accepts.
 func (m *Model) botEditorConfirmBody() {
 	form := m.botEditorState()
-	name := strings.TrimSpace(form.name.Peek())
+	name := strings.TrimSpace(form.stored.name)
+	if name == "" {
+		name = strings.TrimSpace(form.name.Peek())
+	}
 	ui.Text(m.tf("Delete %s?", name)).Style(
 		m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(false), s.Width(s.Fill)),
 		s.TextColor(m.tok("textPrimary")),

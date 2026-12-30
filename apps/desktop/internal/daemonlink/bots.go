@@ -164,8 +164,8 @@ type BotCreate struct {
 }
 
 // BotUpdate is the payload of bot.update: ID is required and a nil field leaves
-// what the daemon stored untouched, while a pointer to the empty value clears
-// it.
+// what the daemon stored untouched, while a pointer to the empty value (or a
+// non-nil empty Options map) clears it.
 type BotUpdate struct {
 	ID           string            `json:"id"`
 	Name         *string           `json:"name,omitempty"`
@@ -177,6 +177,40 @@ type BotUpdate struct {
 	Account      *string           `json:"account,omitempty"`
 	Options      map[string]string `json:"options,omitempty"`
 	Enabled      *bool             `json:"enabled,omitempty"`
+}
+
+// MarshalJSON encodes a non-nil empty Options map as "options":{} so callers
+// can clear stored options while a nil Options map omits the field and leaves
+// the daemon's stored options untouched.
+func (u BotUpdate) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		ID           string             `json:"id"`
+		Name         *string            `json:"name,omitempty"`
+		Description  *string            `json:"description,omitempty"`
+		Avatar       *string            `json:"avatar,omitempty"`
+		Domain       *string            `json:"domain,omitempty"`
+		SystemPrompt *string            `json:"systemPrompt,omitempty"`
+		Agent        *string            `json:"agent,omitempty"`
+		Account      *string            `json:"account,omitempty"`
+		Options      *map[string]string `json:"options,omitempty"`
+		Enabled      *bool              `json:"enabled,omitempty"`
+	}
+	w := wire{
+		ID:           u.ID,
+		Name:         u.Name,
+		Description:  u.Description,
+		Avatar:       u.Avatar,
+		Domain:       u.Domain,
+		SystemPrompt: u.SystemPrompt,
+		Agent:        u.Agent,
+		Account:      u.Account,
+		Enabled:      u.Enabled,
+	}
+	if u.Options != nil {
+		opts := u.Options
+		w.Options = &opts
+	}
+	return json.Marshal(w)
 }
 
 // BotEscalate is the payload of bot.escalate: the request a bot raises when it

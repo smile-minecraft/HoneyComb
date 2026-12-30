@@ -182,11 +182,6 @@ func (m *Model) sidebarRow(row sidebar.Row) {
 		m.dispatcherRow(row)
 		return
 	}
-	if row.Kind == sidebar.RowKindBot && m.botMode() {
-		// A bot of the list carries the press that edits it.
-		m.botSidebarRow(row)
-		return
-	}
 	el := m.sidebarRowButton(row)
 	el.Style(s.Margin(1, 8), s.Radius(cornerControl), s.Background(m.rowFill(row)), jellyRowMotion())
 	m.hoverFill(el, cornerControl)
