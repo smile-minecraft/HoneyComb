@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"sync"
@@ -72,6 +73,10 @@ type Options struct {
 	// which has no such dialog, says so in the composer instead of taking the
 	// process down. Dropping and pasting images work either way.
 	PickImages func() ([]string, error)
+	// PickAttachments opens the native file dialog for the files a message
+	// carries and returns the chosen paths, or none when the user cancels. Nil
+	// uses the dialog of the system the window is drawn in.
+	PickAttachments func() ([]string, error)
 	// StartDaemon starts honeycombd and returns a link to it; nil hides the
 	// retry button of the Services page.
 	StartDaemon func(ctx context.Context) (*daemonlink.Link, error)
@@ -163,6 +168,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 		model.prInputRunner = opts.PRInputRunner
 		model.pickFolder = opts.PickFolder
 		model.pickImages = opts.PickImages
+		model.pickAttachmentFiles = opts.PickAttachments
 		model.daemon.DataDir = opts.DataDir
 		model.daemon.Binary = opts.DaemonBinary
 		model.daemon.Start = opts.StartDaemon
@@ -210,6 +216,7 @@ func Open(ctx context.Context, opts Options) (*Model, error) {
 	model.prInputRunner = opts.PRInputRunner
 	model.pickFolder = opts.PickFolder
 	model.pickImages = opts.PickImages
+	model.pickAttachmentFiles = opts.PickAttachments
 	model.daemon.DataDir = opts.DataDir
 	model.daemon.Binary = opts.DaemonBinary
 	model.daemon.Start = opts.StartDaemon
@@ -491,23 +498,36 @@ func (m *Model) isSession(id string) bool {
 // selected session on the daemon, which stores and broadcasts it; the demo
 // window shows it locally.
 func (m *Model) sendMessage(text string) {
-	m.sendMessageImages(text, nil)
+	m.sendMessageAttachments(text, nil)
 }
 
 // sendMessageImages delivers what the composer sent together with the images
-// it held. A message may be images alone.
+// it held. A message may be images alone. It is the entry point for callers
+// that only hold image bytes; the composer sends named attachments through
+// sendMessageAttachments.
 func (m *Model) sendMessageImages(text string, images [][]byte) {
+	attachments := make([]attachmentPayload, 0, len(images))
+	for _, data := range images {
+		attachments = append(attachments, attachmentPayload{Data: data})
+	}
+	m.sendMessageAttachments(text, attachments)
+}
+
+// sendMessageAttachments delivers what the composer sent together with the
+// images and files it held. A message may be attachments alone: its session is
+// then named after the first file, or "Images" when it carries pictures only.
+func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayload) {
 	text = strings.TrimSpace(text)
-	if text == "" && len(images) == 0 {
+	if text == "" && len(attachments) == 0 {
 		return
 	}
 	if m.mode != ModeLive {
-		m.echoLocalMessage(text, images)
+		m.echoLocalMessageAttachments(text, attachments)
 		return
 	}
 	// A bot direct message writes into the session the bot runs; the project
 	// pipeline below would open a session of the project instead.
-	if m.sendBotMessage(text, images) {
+	if m.sendBotMessageAttachments(text, attachments) {
 		return
 	}
 	session, ok := m.selectedSession()
@@ -515,7 +535,7 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 		next := m.nextAgent()
 		if next.ID == "" {
 			m.restoreDraft(text)
-			m.restoreImages(images)
+			m.restoreAttachments(attachments)
 			m.status.Set("No coding agent is ready yet. Set one up, then send the message again.")
 			m.openAgentSetup()
 			return
@@ -524,7 +544,7 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 			// The picked account is gone: the message waits for another pick
 			// instead of going out in the default account.
 			m.restoreDraft(text)
-			m.restoreImages(images)
+			m.restoreAttachments(attachments)
 			m.status.Set("Account removed. Pick another account.")
 			m.refresh()
 			return
@@ -533,24 +553,70 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 			// The conversation the person is writing in is on its way: a second
 			// message would open another one with a copy of its own.
 			m.restoreDraft(text)
-			m.restoreImages(images)
+			m.restoreAttachments(attachments)
 			m.status.Set("The working copy is still being made. Send this once the conversation opens.")
 			m.refresh()
 			return
 		}
-		m.createSessionWith(text, images)
+		m.createSessionWithAttachments(text, attachments)
 		return
 	}
-	m.postMessage(session.ID, text, images)
+	m.postAttachments(session.ID, text, attachments)
 }
 
-// echoLocalMessage shows a message the demo workspace sent, images and all.
+// sendBotMessageAttachments delivers what the composer sent to the session the
+// selected bot runs, with the files it carries. It reports whether the message
+// belonged to a bot conversation.
+func (m *Model) sendBotMessageAttachments(text string, attachments []attachmentPayload) bool {
+	if !m.botMode() {
+		return false
+	}
+	bot, ok := m.selectedBot()
+	if !ok {
+		m.restoreDraft(text)
+		m.restoreAttachments(attachments)
+		m.reportBotSend("Pick a bot on the left to write to it.")
+		return true
+	}
+	session := strings.TrimSpace(bot.SessionID)
+	if session == "" {
+		m.restoreDraft(text)
+		m.restoreAttachments(attachments)
+		m.reportBotSend("The bot \"" + botName(bot) + "\" holds no conversation session yet. The background service opens one when the bot first answers.")
+		return true
+	}
+	m.postAttachments(session, text, attachments)
+	return true
+}
+
+// echoLocalMessage shows a message the demo workspace sent, images and files
+// and all.
 func (m *Model) echoLocalMessage(text string, images [][]byte) {
+	attachments := make([]attachmentPayload, 0, len(images))
+	for _, data := range images {
+		attachments = append(attachments, attachmentPayload{Data: data})
+	}
+	m.echoLocalMessageAttachments(text, attachments)
+}
+
+// echoLocalMessageAttachments shows a message the demo workspace sent: a
+// picture keeps its bytes for the thumbnail and the lightbox, a file keeps its
+// name, type and size for its card.
+func (m *Model) echoLocalMessageAttachments(text string, attachments []attachmentPayload) {
 	conversation := m.shell.Stage().Conversation()
 	id := fmt.Sprintf("local-%d", len(conversation.Entries())+1)
-	attachments := make([]stage.MessageImage, 0, len(images))
-	for index, data := range images {
-		attachments = append(attachments, m.keepLocalImage(fmt.Sprintf("%s-image-%d", id, index+1), data))
+	messages := make([]stage.MessageImage, 0, len(attachments))
+	for index, attachment := range attachments {
+		ref := fmt.Sprintf("%s-attachment-%d", id, index+1)
+		if payloadIsImage(attachment) {
+			image := m.keepLocalImage(ref, attachment.Data)
+			image.Name = attachment.Name
+			messages = append(messages, image)
+			continue
+		}
+		messages = append(messages, stage.MessageImage{
+			ID: ref, Name: attachment.Name, MIMEType: attachment.MIMEType, Bytes: len(attachment.Data),
+		})
 	}
 	conversation.AppendMessage(stage.BotMessage{
 		ID:          id,
@@ -559,12 +625,25 @@ func (m *Model) echoLocalMessage(text string, images [][]byte) {
 		FromUser:    true,
 		Timestamp:   m.now(),
 		Text:        text,
-		Attachments: attachments,
+		Attachments: messages,
 	})
 }
 
-// postMessage sends one message to a session on the daemon.
+// postMessage sends one message of images to a session on the daemon. It is
+// the entry point for callers that only hold image bytes; the composer sends
+// named attachments through postAttachments.
 func (m *Model) postMessage(sessionID, text string, images [][]byte) {
+	attachments := make([]attachmentPayload, 0, len(images))
+	for _, data := range images {
+		attachments = append(attachments, attachmentPayload{Data: data})
+	}
+	m.postAttachments(sessionID, text, attachments)
+}
+
+// postAttachments sends one message to a session on the daemon, with the
+// files it carries. A refusal hands the words and every attachment back to the
+// conversation the message was written for, names and all.
+func (m *Model) postAttachments(sessionID, text string, attachments []attachmentPayload) {
 	// The picks of the menus are in the session now: the line that said they
 	// would show in the next message has nothing left to say.
 	m.clearOptionNote(sessionID)
@@ -572,13 +651,21 @@ func (m *Model) postMessage(sessionID, text string, images [][]byte) {
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
-		message, err := link.SendWithImages(ctx, sessionID, text, images)
+		drafts := make([]daemonlink.SessionAttachmentDraft, 0, len(attachments))
+		for _, attachment := range attachments {
+			drafts = append(drafts, daemonlink.SessionAttachmentDraft{
+				Data:     base64.StdEncoding.EncodeToString(attachment.Data),
+				Name:     attachment.Name,
+				MIMEType: attachment.MIMEType,
+			})
+		}
+		message, err := link.SendWithAttachments(ctx, sessionID, text, drafts)
 		return func() {
 			if err != nil {
 				m.restoreDraft(text)
-				// The images go back to the conversation the message was
+				// The attachments go back to the conversation the message was
 				// written for, even when another one is on screen by now.
-				m.restoreImagesTo(sessionID, images)
+				m.restoreAttachmentsTo(sessionID, attachments)
 				m.status.Set("Message not sent: " + reason(err))
 				m.refresh()
 				return
@@ -590,6 +677,99 @@ func (m *Model) postMessage(sessionID, text string, images [][]byte) {
 			m.refresh()
 		}
 	})
+}
+
+// createSessionWithAttachments creates a session for the first message of a new
+// conversation, with the images and files it carries, selects it and sends the
+// message. A message that carries files alone still starts a session, named
+// after its first file.
+func (m *Model) createSessionWithAttachments(text string, attachments []attachmentPayload) {
+	project := m.shell.Rail().ActiveProjectID()
+	if project == "" {
+		m.restoreDraft(text)
+		m.restoreAttachments(attachments)
+		m.status.Set("Add a project first, then start a session in it.")
+		return
+	}
+	link, agent := m.live.link, m.nextAgent().ID
+	// The account and the picks of the menus go with the session: they are
+	// what its agent runs with from the first message on, and the account is
+	// fixed once the session exists.
+	account := m.newAccount()
+	options := m.optionPicks(agent, account, "")
+	worktree := m.worktreeOwnForCreate()
+	// The attachments go back to where the message was written, whatever is on
+	// screen by then.
+	here := m.newConversationHere()
+	from := here.composer()
+	if worktree {
+		if m.worktree.creating == nil {
+			m.worktree.creating = map[newConversation]bool{}
+		}
+		m.worktree.creating[here] = true
+		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
+		m.refresh()
+	}
+	m.async(func() func() {
+		ctx, cancel := context.WithTimeout(context.Background(), sessionAskBudget(worktree))
+		defer cancel()
+		session, err := m.createSessionRequest(ctx, link, project, sessionTitleOfAttachments(text, attachments), agent, account, options, worktree)
+		var snap daemonlink.Snapshot
+		var gen uint64
+		if err == nil {
+			gen = m.beginAccountsRead()
+			// The budget above is for the copy: the link bounds each read.
+			snap, err = link.Load(context.Background())
+		}
+		return func() {
+			delete(m.worktree.creating, here)
+			// A copy can take minutes. A person who went on to something else
+			// meanwhile stays there, and is told what became of it.
+			waiting := m.composerSession() == from
+			if err != nil {
+				why := "Could not start the session: " + reason(err)
+				if waiting {
+					m.restoreFirstDraft(text)
+					m.restoreAttachmentsTo(from, attachments)
+				} else {
+					m.parkAttachments(here, text, attachments)
+					why += " Its message waits under New session."
+				}
+				m.status.Set(why)
+				m.refresh()
+				return
+			}
+			if waiting {
+				m.worktree.own = false
+			}
+			// What waits in the composer of this conversation belongs to it.
+			m.moveComposerImages(from, session.ID)
+			m.act(func() error {
+				if err := m.applySnapshotAt(snap, gen); err != nil {
+					return err
+				}
+				if !waiting {
+					return nil
+				}
+				_, err := m.shell.SelectChannel(session.ID)
+				return err
+			})
+			if !waiting {
+				m.status.Set("The conversation \"" + session.Title + "\" is ready and got your message.")
+			}
+			m.postAttachments(session.ID, text, attachments)
+		}
+	})
+}
+
+// parkAttachments keeps the message of a conversation that could not start,
+// files and all, under New session, so the person finds it where the message
+// was written and never in another conversation's composer.
+func (m *Model) parkAttachments(from newConversation, text string, attachments []attachmentPayload) {
+	parked := parkedMessage{conversation: m.numberNewConversation(from.project), text: text}
+	m.moveComposerImages(from.composer(), parked.conversation.composer())
+	m.restoreAttachmentsTo(parked.conversation.composer(), attachments)
+	m.worktree.parked = append(m.worktree.parked, parked)
 }
 
 // async runs work off the main thread and applies the function it returns on

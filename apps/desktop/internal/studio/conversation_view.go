@@ -599,7 +599,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 					s.Radius(12, 12, 4, 12), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
 				).Children(func() {
 					if len(message.Attachments) > 0 {
-						m.messageImagesView(message)
+						m.messageAttachmentsView(message)
 					}
 					if strings.TrimSpace(message.Text) != "" {
 						m.markdownColumn(message.Text, 6)
@@ -624,7 +624,7 @@ func (m *Model) conversationMessageView(message stage.BotMessage) {
 				ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 			})
 			if len(message.Attachments) > 0 {
-				m.messageImagesView(message)
+				m.messageAttachmentsView(message)
 			}
 			m.markdownColumn(message.Text, 6)
 		})
@@ -848,22 +848,23 @@ func (m *Model) conversationComposerView() {
 		m.refresh()
 	})
 	submit := func() {
-		// An image that is still being read, shrunk or encoded is neither lost
-		// nor sent half done: the message waits for it, and the composer says
-		// why nothing went out.
+		// An attachment that is still being read, shrunk or encoded is neither
+		// lost nor sent half done: the message waits for it, and the composer
+		// says why nothing went out.
 		if m.composerPreparing() {
-			m.composerNotice.Set(m.t("The images are still being prepared."))
+			m.composerNotice.Set(m.t("The attachments are still being prepared."))
 			m.refresh()
 			return
 		}
-		images := m.composerImageBytes()
-		if strings.TrimSpace(draft.Peek()) == "" && len(images) == 0 {
+		attachments := m.composerAttachmentPayloads()
+		if strings.TrimSpace(draft.Peek()) == "" && len(attachments) == 0 {
 			return
 		}
-		if len(images) > 0 {
-			// A message with images does not travel through the stage outcome,
-			// which carries text alone: the window sends it itself, images and
-			// all, and a message of images alone is a message.
+		if len(attachments) > 0 {
+			// A message with attachments does not travel through the stage
+			// outcome, which carries text alone: the window sends it itself,
+			// images and files and all, and a message of attachments alone is
+			// a message.
 			text := draft.Get()
 			m.setComposerImages(nil)
 			m.composerNotice.Set("")
@@ -871,7 +872,7 @@ func (m *Model) conversationComposerView() {
 			conversation := m.shell.Stage().Conversation()
 			conversation.SetDraft("")
 			m.act(func() error {
-				m.sendMessageImages(text, images)
+				m.sendMessageAttachments(text, attachments)
 				return nil
 			})
 			m.composerFocus.Set(true)
