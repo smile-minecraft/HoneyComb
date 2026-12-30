@@ -495,6 +495,11 @@ func (m *Model) conversationEntryDigest(entry stage.ConversationEntry) uint64 {
 		message := entry.Message
 		if !message.FromUser {
 			_, _ = hash.Write([]byte(m.chatKind(message.Author, message.SessionID)))
+		} else {
+			// The avatar beside a user's own message is part of what it shows:
+			// a new picture and a reset one both move the digest, so the
+			// messages already on screen paint again without a restart.
+			_, _ = fmt.Fprintf(hash, "avatar|%d|%s", m.appearance().UserAvatarRevision, m.shell.Settings().UserAvatar())
 		}
 		_, _ = fmt.Fprintf(hash, "message|%t|%s|%s|%t|%s|%d|%d",
 			message.FromUser, message.Author, string(message.Badge), message.Streaming, message.Text,
@@ -558,24 +563,27 @@ func (m *Model) conversationEntryView(id string, kind stage.EntryKind) {
 func (m *Model) conversationMessageView(message stage.BotMessage) {
 	label := m.t("Message") + " " + message.ID
 	if message.FromUser {
-		ui.Column().Label(label).Style(s.Width(s.Fill), s.Align(s.End), s.Gap(4)).Children(func() {
-			ui.Column().Label("Outgoing bubble").Style(
-				s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(11, 16),
-				s.Radius(12, 12, 4, 12), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
-			).Children(func() {
-				if len(message.Attachments) > 0 {
-					m.messageImagesView(message)
-				}
-				if strings.TrimSpace(message.Text) != "" {
-					m.markdownColumn(message.Text, 6)
-				}
+		ui.Row().Label(label).Style(s.Width(s.Fill), s.Gap(conversationAvatarGap), s.Align(s.Start)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Align(s.End), s.Gap(4)).Children(func() {
+				ui.Column().Label("Outgoing bubble").Style(
+					s.MaxWidth(s.Percent(85)), s.MinWidth(0), s.Gap(6), s.Padding(11, 16),
+					s.Radius(12, 12, 4, 12), s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()), m.jellyCardShadow(),
+				).Children(func() {
+					if len(message.Attachments) > 0 {
+						m.messageImagesView(message)
+					}
+					if strings.TrimSpace(message.Text) != "" {
+						m.markdownColumn(message.Text, 6)
+					}
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+					if strings.TrimSpace(message.Text) != "" {
+						m.conversationMessageActions(message.Text)
+					}
+				})
 			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text(stage.FormatClock(message.Timestamp)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-				if strings.TrimSpace(message.Text) != "" {
-					m.conversationMessageActions(message.Text)
-				}
-			})
+			m.userAvatarView(conversationAvatar, message.Author, "Message avatar", "Message letter avatar")
 		})
 		return
 	}

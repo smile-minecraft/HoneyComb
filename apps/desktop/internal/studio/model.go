@@ -90,6 +90,13 @@ type Model struct {
 	pickImages func() ([]string, error)
 	// pickingFolder reports whether that dialog is open.
 	pickingFolder bool
+	// avatar is the round picture of the person using the window: the stored
+	// avatar decoded once per avatar revision, so the transcript paints it
+	// without reading the file again.
+	avatar userAvatarCache
+	// avatarNotice is what the settings panel says about the last avatar the
+	// window could not keep.
+	avatarNotice *ui.Signal[string]
 	// prRunner runs gh for the pull request panel.
 	prRunner workspaceRunner
 	// prInputRunner runs the same gh and git commands as prRunner with text on
@@ -301,6 +308,7 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 
 		composerImagesRev:     ui.NewSignal(uint64(0)),
 		composerNotice:        ui.NewSignal(""),
+		avatarNotice:          ui.NewSignal(""),
 		composerDrop:          ui.NewSignal(false),
 		openedImage:           ui.NewSignal(""),
 		themeImport:           ui.NewSignal(""),

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -137,6 +138,12 @@ type SettingsConfig struct {
 	// Locale is the preferred Studio UI display language: a built-in locale
 	// such as en, zh-TW, zh-CN or ja, or the code of any loaded language plugin.
 	Locale string `json:"locale,omitempty"`
+	// UserAvatar is the picture the person using the window chose for
+	// themselves, stored inside the settings folder as a slash separated path
+	// relative to the settings file. It is the 256 px PNG Studio cut out of the
+	// picture that was picked, so moving or deleting that picture changes
+	// nothing. An empty value means the default letter avatar.
+	UserAvatar string `json:"userAvatar,omitempty"`
 }
 
 // BackgroundRunEnabled reports the persisted background running flag, treating
@@ -163,7 +170,43 @@ func (s SettingsConfig) normalize() SettingsConfig {
 	s.TerminalFontSize = clampFontSize(s.TerminalFontSize, MinTerminalFontSize, MaxTerminalFontSize, DefaultTerminalFontSize)
 	s.BackgroundRun = normalizeBackgroundRun(s.BackgroundRun)
 	s.Locale = normalizeLocale(s.Locale)
+	s.UserAvatar = normalizeUserAvatar(s.UserAvatar)
 	return s
+}
+
+// normalizeUserAvatar folds a stored avatar reference into a slash separated
+// path inside the settings folder. A value that would reach outside that folder
+// means no avatar at all, so a hand-edited settings file can never make the
+// window read a picture from somewhere else on the disk.
+func normalizeUserAvatar(reference string) string {
+	trimmed := strings.TrimSpace(reference)
+	if trimmed == "" {
+		return ""
+	}
+	slashed := filepath.ToSlash(trimmed)
+	if strings.HasPrefix(slashed, "/") || strings.Contains(slashed, ":") {
+		return ""
+	}
+	clean := path.Clean(slashed)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return ""
+	}
+	return clean
+}
+
+// UserAvatarPath resolves a stored avatar reference to the file it names inside
+// the folder of the settings file. An empty reference, or a shell that keeps
+// its settings in memory only, answers an empty path.
+func UserAvatarPath(configPath, reference string) string {
+	ref := normalizeUserAvatar(reference)
+	if ref == "" {
+		return ""
+	}
+	clean := strings.TrimSpace(configPath)
+	if clean == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(clean), filepath.FromSlash(ref))
 }
 
 // normalizeLocale folds a display language code or alias onto a locale of the

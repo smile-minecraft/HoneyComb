@@ -164,6 +164,7 @@ func NewSettingsController(registry *theme.Registry, manifests []protocol.Plugin
 			backgroundRun:       restored.BackgroundRunEnabled(),
 			onboardingCompleted: restored.OnboardingCompleted,
 			locale:              restored.Locale,
+			userAvatar:          restored.UserAvatar,
 		},
 	}
 	disabled := stringSet(restored.DisabledPlugins)
@@ -513,6 +514,7 @@ func (s *SettingsController) Settings() SettingsConfig {
 		BackgroundRun:       boolPointer(s.appearance.backgroundRun),
 		OnboardingCompleted: s.appearance.onboardingCompleted,
 		Locale:              s.appearance.locale,
+		UserAvatar:          s.appearance.userAvatar,
 	}
 	for _, record := range s.plugins {
 		if !record.Enabled {
@@ -541,7 +543,12 @@ type AppearanceUpdate struct {
 	BackgroundRun       bool    `json:"backgroundRun"`
 	OnboardingCompleted bool    `json:"onboardingCompleted"`
 	Locale              string  `json:"locale"`
-	Generation          uint64  `json:"generation"`
+	// UserAvatar is the stored avatar reference inside the settings folder and
+	// UserAvatarRevision counts the avatar changes, so a transcript repaints the
+	// moment the picture is replaced or reset.
+	UserAvatar         string `json:"userAvatar,omitempty"`
+	UserAvatarRevision uint64 `json:"userAvatarRevision"`
+	Generation         uint64 `json:"generation"`
 }
 
 // FontSettings is the typography half of the appearance settings: the family
@@ -597,7 +604,11 @@ type appearanceState struct {
 	backgroundRun       bool
 	onboardingCompleted bool
 	locale              string
-	generation          uint64
+	userAvatar          string
+	// userAvatarRevision counts the avatar changes of this run, so a window
+	// repaints the messages it already drew when the picture changes.
+	userAvatarRevision uint64
+	generation         uint64
 }
 
 // update projects the live state onto the published snapshot.
@@ -613,6 +624,8 @@ func (a appearanceState) update() AppearanceUpdate {
 		BackgroundRun:       a.backgroundRun,
 		OnboardingCompleted: a.onboardingCompleted,
 		Locale:              a.locale,
+		UserAvatar:          a.userAvatar,
+		UserAvatarRevision:  a.userAvatarRevision,
 		Generation:          a.generation,
 	}
 }
@@ -659,6 +672,14 @@ func (s *SettingsController) BackgroundRun() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.appearance.backgroundRun
+}
+
+// UserAvatar returns the stored avatar reference, empty while the window shows
+// the default letter avatar.
+func (s *SettingsController) UserAvatar() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.appearance.userAvatar
 }
 
 // OnboardingCompleted reports whether the first run wizard has been finished or
@@ -776,6 +797,19 @@ func (s *SettingsController) SetFonts(fonts FontSettings) (AppearanceUpdate, err
 func (s *SettingsController) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
 	return s.updateAppearance(func(state *appearanceState) {
 		state.backgroundRun = enabled
+	}), nil
+}
+
+// SetUserAvatar records the picture the person using the window chose for
+// themselves and bumps the avatar revision, so every surface that already drew
+// their messages repaints. The reference names a file inside the settings
+// folder; anything that would reach outside it, and the empty reference that
+// resets the avatar, means the default letter avatar.
+func (s *SettingsController) SetUserAvatar(reference string) (AppearanceUpdate, error) {
+	avatar := normalizeUserAvatar(reference)
+	return s.updateAppearance(func(state *appearanceState) {
+		state.userAvatar = avatar
+		state.userAvatarRevision++
 	}), nil
 }
 

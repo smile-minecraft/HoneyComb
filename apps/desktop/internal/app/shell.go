@@ -1120,6 +1120,10 @@ func (s *Shell) UIScale() float64 { return s.settings.UIScale() }
 // window closes.
 func (s *Shell) BackgroundRun() bool { return s.settings.BackgroundRun() }
 
+// UserAvatar returns the stored avatar reference inside the settings folder,
+// empty while the window shows the default letter avatar.
+func (s *Shell) UserAvatar() string { return s.settings.UserAvatar() }
+
 // SetUIScale sets the interface zoom factor and persists it.
 func (s *Shell) SetUIScale(scale float64) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetUIScale(scale) })
@@ -1158,6 +1162,13 @@ func (s *Shell) SetFonts(fonts FontSettings) (AppearanceUpdate, error) {
 // SetBackgroundRun turns menu bar residency on or off and persists it.
 func (s *Shell) SetBackgroundRun(enabled bool) (AppearanceUpdate, error) {
 	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetBackgroundRun(enabled) })
+}
+
+// SetUserAvatar records the avatar the window keeps inside its settings folder
+// and persists it, bumping the avatar revision so the transcript repaints. The
+// empty reference resets the avatar to the default letter plate.
+func (s *Shell) SetUserAvatar(reference string) (AppearanceUpdate, error) {
+	return s.applyAppearance(func() (AppearanceUpdate, error) { return s.settings.SetUserAvatar(reference) })
 }
 
 // Locale returns the active display language code.

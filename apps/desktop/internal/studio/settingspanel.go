@@ -397,9 +397,14 @@ func (m *Model) settingsGeneralPage() {
 	m.updatesSection()
 }
 
-// settingsAppearancePage holds colour theme, VS Code theme import, accent lock,
-// interface zoom and typography.
+// userAvatarPreviewSide is the side of the round preview the settings panel
+// shows of the avatar the person using the window chose.
+const userAvatarPreviewSide = 56
+
+// settingsAppearancePage holds the profile avatar, colour theme, VS Code theme
+// import, accent lock, interface zoom and typography.
 func (m *Model) settingsAppearancePage() {
+	m.avatarSection()
 	importTheme := func() {
 		m.act(func() error {
 			_, err := m.shell.ImportTheme(m.themeImport.Peek())
