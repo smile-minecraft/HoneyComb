@@ -78,7 +78,7 @@ A session that works in its own Git worktree has no build cache of its own, so e
 - `toolcacheenv.Prepare` derives one cache layout per repository from the main checkout the worktree belongs to (found through `WorkingDir/.git` and its `commondir`), so the main checkout and every linked worktree of one repository share one cache. The cache root is `<data-dir>/toolcache`, and the per-repository folder name carries a hash of the repository path, so two repositories with the same folder name never share one cache.
 - Each repository cache holds one leaf per toolchain family, and the returned overlay points the matching variable at it: `GOCACHE`, `CARGO_TARGET_DIR`, `XDG_CACHE_HOME`, `npm_config_cache`, `pnpm_config_store_dir`, `pnpm_config_cache_dir`, `YARN_CACHE_FOLDER`, `BUN_INSTALL_CACHE_DIR`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `RUFF_CACHE_DIR`, `MYPY_CACHE_DIR`, and `GRADLE_USER_HOME`.
 - `GOMODCACHE` and `CARGO_HOME` are deliberately absent: those hold downloaded dependencies and stay where the host configured them.
-- Every directory is created with `0700` and carries a marker file; a cache directory that is a symlink, a file, or anything other than the directory this package created is refused.
+- Each per-repository cache directory is created with `0700` and carries a marker file; the cache root and every leaf directory must be real directories (not symlinks or files), or the cache path is refused.
 - Nothing is written into the working directory, the project root, or the repository, and a cache root that overlaps any of them is skipped so the overlay carries the job throttle alone.
 - `toolcacheenv.Apply` merges the overlay into a launch environment without overwriting a variable the caller, the user, or the agent already set to a non-empty value.
 - `toolcacheenv.Prune` reclaims a shared cache by age and total size. It is available to a host that wants to schedule it; `honeycombd` does not schedule it.
@@ -151,7 +151,7 @@ The gate bounds the heavy commands that go through it. A command an agent runs i
 
 ### 6.1 A read-only task costs no working copy
 
-A swarm task that was planned for reading alone is marked before its first message (`Daemon.markReadOnlySession`, called from the swarm dispatcher). Its agent then works where the conversation it belongs to works, with `agentsession.Launch.ReadOnly` set, and no Git worktree, branch, or disk copy is created for it. The session asks the person before any permission it would need to write, so a read-only task changes nothing while costing nothing. The mark has to be there before the first message, because that message is what starts the agent of the task: a task that only reads starts read-only, and nothing of it can be changed afterwards.
+A swarm task that was planned for reading alone is marked before its first message (`Daemon.markReadOnlySession`, called from the swarm dispatcher). Its agent then works where the conversation it belongs to works, with `agentsession.Launch.ReadOnly` set, and no Git worktree, branch, or disk copy is created for it. The session turns down every permission it would need to write without asking the person, so a read-only task changes nothing while costing nothing. The mark has to be there before the first message, because that message is what starts the agent of the task: a task that only reads starts read-only, and nothing of it can be changed afterwards.
 
 ### 6.2 Clean subagent copies are given back
 

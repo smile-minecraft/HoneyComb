@@ -181,7 +181,7 @@ hc dispatch quota set --workbee-per-session 0 --json
 ```sh
 hc resource status [--socket <path>] [--json]
 hc resource budget get [--socket <path>] [--json]
-hc resource budget set [--upstream-mcp-idle-seconds <n>] [--max-tool-result-bytes <n>]
+hc resource budget set [--socket <path>] [--upstream-mcp-idle-seconds <n>] [--max-tool-result-bytes <n>]
       [--lead-idle-seconds <n>] [--subagent-idle-seconds <n>] [--ephemeral-idle-seconds <n>]
       [--global-heavy-exec-slots <n>] [--toolchain-jobs-per-agent <n>] [--min-free-memory-ratio <r>]
       [--clean-worktree-ttl-seconds <n>] [--share-toolchain-cache=<bool>]
