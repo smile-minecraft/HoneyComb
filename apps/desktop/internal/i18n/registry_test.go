@@ -588,6 +588,7 @@ var studioScopedFiles = []string{
 	"options_picker.go",
 	"overlays.go",
 	"pullrequests.go",
+	"resource_settings_panel.go",
 	"sessiondelete.go",
 	"sidebar.go",
 }

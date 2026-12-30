@@ -3,6 +3,7 @@ package mergetrain
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -69,7 +70,7 @@ func (d *GitCLIDriver) run(ctx context.Context, dir string, args ...string) (str
 		if detail == "" {
 			detail = strings.TrimSpace(stdout.String())
 		}
-		return stdout.String(), fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, detail)
+		return stdout.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, detail)
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -271,7 +272,8 @@ func (d *GitCLIDriver) DeleteLocalBranch(ctx context.Context, repoDir string, br
 		return err
 	}
 	_, err := d.run(ctx, repoDir, "branch", "-D", "--", trimmed)
-	if err != nil && strings.Contains(err.Error(), "not found") {
+	var exitErr *exec.ExitError
+	if err != nil && errors.As(err, &exitErr) && strings.Contains(err.Error(), "not found") {
 		return nil
 	}
 	return err

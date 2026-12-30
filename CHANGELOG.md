@@ -2,6 +2,48 @@
 
 All notable changes to HoneyComb are documented in this file.
 
+## [Unreleased]
+
+User-visible changes on `main` after `0.2.0`.
+
+### Added
+
+- Language packs: English, Traditional Chinese (`zh-TW`), Simplified Chinese (`zh-CN`), and Japanese (`ja`) display languages ship as declarative JSON language plugins under `apps/desktop/internal/i18n/plugins/<locale>/`, Settings lists every active pack, and a key missing from a pack falls back to English. An external pack needs only a `manifest.json` and a `messages.json` in `<data-dir>/locales` (or a plugin that declares `contributes.locales`), and Settings has a `Reload language packs` action.
+- Usage page and meters: a centered Usage dialog lists each provider's quota windows (session, weekly, monthly) under the provider's logo, and the bottom-left dock keeps the context meter with its prune and compact markers, one meter per provider quota bucket, tool shortcuts, and Git controls (`Cmd/Ctrl+J` expands the drawer).
+- Native local bots: create a bot from Studio Settings (`Bots`) or with `hc bot create`, give it its own isolated workspace and agent session, chat with it in Studio and on the phone, and answer with `hc bot decide` the escalations it raises. A bot reaches the ledger only through the read-only L1 observation tools; anything beyond that waits on an escalation a person answers.
+- Merge train: `hc pr train status|enqueue|cancel` and `hc pr train policy get|set` queue pull requests from several agents onto one base branch, land them in order with a stored batch and merge policy, and expose the queue to a lead session through built-in merge train tools.
+- Session steering: `session/steer` (and `hc session steer <session-id> <text>`) sends a message into a running session without ending its turn, in `queued`, `in_flight`, or `interrupt_and_resume` mode, and checkpoints each step so a failed run can resume from its last good transcript.
+- Resource governance: `hc resource status` reports live agent processes, embedded WorkBee sessions, pooled MCP servers, the heavy exec gate, and memory telemetry; `hc resource budget get|set|reset` reads and changes the resource budget (upstream MCP idle sleep, tool result byte cap, idle timeouts per session kind, heavy exec slots, toolchain jobs per agent, free memory floor, clean worktree TTL, shared toolchain cache, HTTP virtual MCP, in-process WorkBee).
+- Remote gateway controls in Studio Settings (`Mobile Companion`) for the daemon's authenticated loopback listener and device pairing, alongside `hc pair` and `hc revoke`.
+- Mobile companion: a project workspace with read-only project files and a terminal in a registered project, a slide-out drawer on phones and a tablet layout, theme sync from the daemon, GenUI diff, code, markdown, tab, and split nodes, decision cards answered in the device's own name, and notification acknowledgement that clears the phone's unread badge.
+- Companion web bundle: `bash scripts/build-companion-web.sh` compiles the companion to WebAssembly and `honeycombd` serves that static site on its authenticated gateway origin (`-web-dir <dir>`, or `<data-dir>/web` when the folder holds an `index.html`).
+- Companion iOS packaging: `bash scripts/package-companion-ios.sh --version <version>` builds a Simulator `.app` or a signed device `.ipa`, verifies the bundle, icon, embedded profile, and signature, and with `--upload` sends the verified `.ipa` to App Store Connect (TestFlight), together with the companion app icon and App Store metadata.
+- Prompt policy: a deterministic English Prelude, a response language (`auto`, `en`, `zh-TW`, `zh-CN`, `ja`, or a custom language), custom rules, and a live preview through `hc prompt show|set|preview`.
+- Swarm concurrency quota: two independent dispatch pools (`workbee` workers and heavy peer agents) with per-session and overall limits, adjustable live through `hc dispatch quota show|set`.
+- Capability governance: a unified MCP and skill store, `hc mcp`, `hc skill`, and `hc capability` commands, and separate MCP and Skills pages in Settings with import wizards for foreign MCP and skill locations.
+- Virtual MCP over a loopback-only HTTP listener, and an optional shared agent toolchain cache with a build job throttle.
+
+### Changed
+
+- Studio Settings moved to a centered two-column layout with a dedicated `Bots` page and separate `MCP` and `Skills` pages.
+- Studio and the companion share one visual language: Jelly surfaces, pill controls, rounded typography, a full-color Jelly vector icon set, official ACP registry provider logos in place of hand-drawn SVGs, and bot mascot avatars.
+- Sidebar and deck panes are draggable and remember their width; per-conversation `Auto-approve` answers permission prompts automatically; unsent drafts are kept per conversation; messages can be edited and retried; transcripts can be selected and code blocks copied; a jump-to-bottom button, a deck file tree context menu, and a unified image lightbox were added.
+- The Hex Map projects live sessions and work items onto the graph, and the non-default lenses were removed.
+- WorkBee shares its sandbox toolchain cache across linked Git worktrees.
+- Release assets and CI: `.goreleaser.yaml` builds eight binaries (adding `honeycomb-companion`) into 24 `.tar.gz` archives across `darwin/arm64`, `linux/amd64`, and `windows/amd64`; CI adds `script-tests` (companion packaging script and the pure-Go suite) and `wasm` (js/wasm build of the companion and the client SDK) jobs, and `host-smoke` exercises all eight release binaries.
+
+### Fixed
+
+- Gateway: requests carrying a foreign `Origin` are refused, JSON-RPC routes require a JSON content type, wrong pairing codes are throttled per network source and across all sources, the served web bundle answers with a Content-Security-Policy, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`, and `/pty/{id}` WebSocket streams are bound to the device that owns the terminal.
+- Steering instructions that were accepted are no longer dropped when a run ends, and in-flight steering and attachments are guarded while a turn stops.
+- Merged pull requests: in-flight merge train items are counted, overflowing `float64` pull request numbers are rejected, stored merge train policy fields survive a zero or empty flag, and built-in policy denials are audited.
+- Bots: deleting a bot closes its pending escalations, escalation notes and lists are validated, and bot metadata localises without re-subscribing the Bots page on every change.
+- Missing project paths are no longer leaked to a client, and PTY reads no longer stall on window title bursts.
+- A worktree is no longer leaked when a pool release fails, and a timed-out HiveWork verification reaps its child process group and reports the timeout.
+- `honeycombd`: the MCP HTTP listener closes when `Close` races `Serve`, in-memory ACP sessions are bounded with LRU eviction, the daemon log rotate fallback is hardened, and slow secret store calls are tracked.
+- Studio: zoom shortcuts work again and stage keys no longer fire inside text inputs, browser history buttons are gated, the device mirror no longer reports a false success, and collapsing the stage header clears the native window controls.
+- Companion: an unsupported `theme.get` on an older broker is ignored, PTY `OnExit` handlers install eagerly with a liveness recheck, and duplicate bot sends are prevented.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
