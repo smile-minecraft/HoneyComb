@@ -81,15 +81,21 @@ func (m *Model) searchButton() {
 		shortcut = "Cmd K"
 	}
 	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
-		s.Grow(1), s.MinWidth(0), s.Height(36), s.Margin(0, 8), s.Padding(0, 13), s.Radius(cornerPill),
-		s.Background(m.tok("bgSurface")), s.Gap(9), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Grow(1), s.MinWidth(0), s.Height(34), s.Margin(0, 8), s.Padding(0, 11), s.Radius(cornerPill),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		s.Gap(8), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		jellyRowMotion(),
 	).OnClick(m.openPalette)
 	m.hoverFill(button, cornerPill)
 	button.Children(func() {
-		m.iconView("search", 20, "textMuted")
-		ui.Text(m.tDyn("Search")).Style(m.uiText(15, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
-		ui.Text(shortcut).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+		m.iconView("search", 16, "textMuted")
+		ui.Text(m.tDyn("Search")).Style(m.uiText(13, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(shortcut).Style(
+			m.codeText(10.5, s.SingleLine(true)), s.NoShrink(true),
+			s.Padding(2, 6), s.Radius(5),
+			s.Background(m.tok("bgActive")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+			s.TextColor(m.tok("textMuted")),
+		)
 	})
 }
 
@@ -126,7 +132,7 @@ func (m *Model) stageHeaderView() {
 		ui.Dynamic(func() {
 			icon, title := m.stageTitle()
 			shell := m.read()
-			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewConversation {
+			if shell.Stage().View() == stage.ViewConversation {
 				if agentID := m.activeSessionAgent(); agentID != "" && m.agentLogo(agentID).valid() {
 					ui.Row().Label("Stage agent logo "+agentID).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 						m.agentLogoView(agentID, 20, protocol.ProviderColorToken(agentID))
@@ -137,17 +143,15 @@ func (m *Model) stageHeaderView() {
 			} else {
 				m.iconView(icon, 18, "textMuted")
 			}
-			if !m.usagePageOpen.Get() {
-				m.dispatchedFromView()
-			}
-			hexMap := !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewHexMap
+			m.dispatchedFromView()
+			hexMap := shell.Stage().View() == stage.ViewHexMap
 			showTitle := !hexMap || shell.Layout().StageWidth >= stageTitleMinWidth
 			if showTitle {
 				captioned("Stage title", func() {
 					ui.Text(title).Style(m.titleText(), s.MinWidth(0), s.TextColor(m.tok("textPrimary"))).TooltipTruncated()
 				}).Style(s.MinWidth(0), s.Shrink(1))
 			}
-			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewKanban {
+			if shell.Stage().View() == stage.ViewKanban {
 				m.blockedShortcut(shell.Stage())
 			}
 
@@ -168,19 +172,22 @@ func (m *Model) stageHeaderView() {
 		m.newTaskButton()
 		m.stageInspectPill()
 		m.intellectStageButtons()
-		m.iconButton("panel-right", "Deck", func() bool { return !m.read().DeckHidden() }, func() {
+		m.iconButton("panel-right", "Deck", func() bool {
+			shell := m.read()
+			return !shell.DeckBanned() && !shell.DeckHidden()
+		}, func() {
 			m.act(func() error {
 				_, err := m.shell.ToggleDeck()
 				return err
 			})
-		}).Style(s.Background(s.Transparent))
+		}).Disabled(func() bool { return m.read().DeckBanned() }).Style(s.Background(s.Transparent))
 	})
 }
 
 // boardNavigation keeps off-screen statuses reachable without a horizontal swipe.
 func (m *Model) boardNavigation() {
 	shell := m.read()
-	if m.usagePageOpen.Get() || shell.Stage().View() != stage.ViewKanban {
+	if shell.Stage().View() != stage.ViewKanban {
 		return
 	}
 	board := shell.Stage().Kanban()
@@ -188,12 +195,39 @@ func (m *Model) boardNavigation() {
 	if height == 0 {
 		return
 	}
-	ui.Row().Label("Board columns").Style(s.Position(s.Absolute), s.Top(stage.HeaderHeight), s.Left(6), s.Right(6), s.Height(height), s.Align(s.Center)).Children(func() {
-		for _, column := range board.Columns() {
+	bounds := shell.Stage().Bounds()
+	cols := board.Columns()
+	activeStatus := protocol.WorkStatusOpen
+	for _, col := range cols {
+		if col.Rect.X+col.Rect.Width > bounds.X+24 {
+			activeStatus = col.Status
+			break
+		}
+	}
+	ui.Row().Label("Board columns").Style(
+		s.Position(s.Absolute), s.Top(stage.HeaderHeight), s.Left(0), s.Right(0), s.Height(height),
+		s.Padding(0, 10), s.Gap(4), s.Align(s.Center),
+		s.Background(m.tok("bgRail")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+	).Children(func() {
+		for _, column := range cols {
 			status := column.Status
-			name := m.t(column.Title)
+			active := status == activeStatus
+			displayTitle := column.Title
+			if displayTitle == "In Progress" {
+				displayTitle = "In progress"
+			}
+			name := m.t(displayTitle)
 			caption := name + " " + strconv.Itoa(column.Count)
-			asButton(ui.Row()).Label("Jump to "+column.Title).Tooltip(caption).Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Center), s.Height(height), s.Cursor(s.CursorPointer)).OnClick(func() {
+			btn := asButton(ui.Row()).Label("Jump to "+column.Title).Tooltip(caption).Style(
+				s.Grow(1), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Center), s.Height(height-10),
+				s.Padding(0, 8), s.Radius(cornerPill), s.Cursor(s.CursorPointer),
+				s.Background(func() s.Color {
+					if active {
+						return m.pal.Get().Surface
+					}
+					return s.Transparent
+				}),
+			).OnClick(func() {
 				if board.ColumnCollapsed(status) {
 					board.ToggleColumn(status)
 				}
@@ -204,8 +238,16 @@ func (m *Model) boardNavigation() {
 					}
 				}
 				m.refresh()
-			}).Children(func() {
-				ui.Text(caption).Style(m.uiText(13), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+			})
+			m.hoverFill(btn, cornerPill)
+			btn.Children(func() {
+				weight := s.Regular
+				ink := "textSecondary"
+				if active {
+					weight = s.Semibold
+					ink = "textPrimary"
+				}
+				ui.Text(caption).Style(m.uiText(12.5, s.FontWeight(weight)), s.FontFeatures("tnum"), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok(ink)))
 			})
 		}
 	})
@@ -246,9 +288,6 @@ func (m *Model) blockedShortcut(controller *stage.Controller) {
 
 // stageTitle is the icon and the name of what the stage shows.
 func (m *Model) stageTitle() (icon, title string) {
-	if m.usagePageOpen.Get() {
-		return "usage", m.t("Usage")
-	}
 	shell := m.read()
 	switch shell.Stage().View() {
 	case stage.ViewHexMap:

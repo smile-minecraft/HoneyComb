@@ -679,9 +679,44 @@ func (m *Model) settingsModelsPage() {
 		})
 	})
 	api := m.registry.useAPIKey
-	ui.Row().Style(s.Gap(8)).Children(func() {
-		m.textButton("Subscriptions", func() bool { return !api.Get() }, func() { api.Set(false) }).Label("Use subscription credentials")
-		m.textButton("API Keys", api.Get, func() { api.Set(true) }).Label("Use API key credentials")
+	ui.Row().Style(s.Padding(4, 0, 6, 0)).Children(func() {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Credential mode").Style(
+			s.Padding(3), s.Gap(4), s.Radius(cornerPill),
+			s.Background(m.tok("bgActive")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
+		).Children(func() {
+			segment := func(title, label string, active func() bool, pick func()) {
+				btn := asChoice(ui.Row(), active()).Label(label).Style(
+					s.MinHeight(28), s.Padding(4, 14), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Background(func() s.Color {
+						if active() {
+							return m.pal.Get().Surface
+						}
+						return s.Transparent
+					}),
+					jellyButtonMotion(),
+				).OnClick(pick)
+				m.hoverFill(btn, cornerPill)
+				btn.Children(func() {
+					ui.Text(m.tDyn(title)).Style(
+						m.uiText(13, s.SingleLine(true)),
+						s.FontWeight(func() s.Weight {
+							if active() {
+								return s.Semibold
+							}
+							return s.Medium
+						}),
+						s.TextColor(func() s.Color {
+							if active() {
+								return m.pal.Get().Text
+							}
+							return m.pal.Get().TextSecondary
+						}),
+					)
+				})
+			}
+			segment("Subscriptions", "Use subscription credentials", func() bool { return !api.Get() }, func() { api.Set(false) })
+			segment("API Keys", "Use API key credentials", api.Get, func() { api.Set(true) })
+		})
 	})
 	ui.Show(func() bool { return !api.Get() }, func() {
 		m.settingsCard("Subscription form", func() {
@@ -706,12 +741,12 @@ func (m *Model) settingsModelsPage() {
 					}
 				})
 			})
-			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
-			ui.TextInput(m.registry.subBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
-				Label("Subscription base URL").Style(s.MinWidth(0), s.Radius(cornerPill))
-			ui.Text(m.tDyn("Token")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
-			ui.TextInput(m.registry.subToken).Placeholder(m.tDyn("Token")).
-				Password(true).Label("Subscription token").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(12.5, s.FontWeight(s.Medium)), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.subBaseURL).Placeholder("https://api.example.com/v1").
+				Label("Subscription base URL").Style(s.MinWidth(0), s.Radius(cornerControl))
+			ui.Text(m.tDyn("Token")).Style(m.uiText(12.5, s.FontWeight(s.Medium)), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.subToken).Placeholder("sk-...").
+				Password(true).Label("Subscription token").Style(s.MinWidth(0), s.Radius(cornerControl))
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				m.textButtonDyn(m.tDyn("Save subscription"), never, func() {
 					m.act(func() error {
@@ -733,7 +768,7 @@ func (m *Model) settingsModelsPage() {
 							m.importSubscription()
 							return nil
 						})
-					}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0))
+					}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0), s.Radius(cornerControl))
 				m.textButtonDyn(m.tDyn("Import document"), never, func() {
 					m.act(func() error {
 						m.importSubscription()
@@ -753,12 +788,12 @@ func (m *Model) settingsModelsPage() {
 					}).Label("Use the " + title + " vendor")
 				}
 			})
-			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
-			ui.TextInput(m.registry.keyBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
-				Label("API key base URL").Style(s.MinWidth(0), s.Radius(cornerPill))
-			ui.Text(m.tDyn("API key")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
-			ui.TextInput(m.registry.apiKey).Placeholder(m.tDyn("API key")).
-				Password(true).Label("API key").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(12.5, s.FontWeight(s.Medium)), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.keyBaseURL).Placeholder("https://api.example.com/v1").
+				Label("API key base URL").Style(s.MinWidth(0), s.Radius(cornerControl))
+			ui.Text(m.tDyn("API key")).Style(m.uiText(12.5, s.FontWeight(s.Medium)), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.apiKey).Placeholder("sk-...").
+				Password(true).Label("API key").Style(s.MinWidth(0), s.Radius(cornerControl))
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 				m.textButtonDyn(m.tDyn("Save API key"), never, func() {
 					m.act(func() error {
@@ -953,7 +988,7 @@ func (m *Model) settingsAgentsPage() {
 					m.searchAgents()
 					return nil
 				})
-			}).Label("Agent registry search").Style(s.Grow(1), s.MinWidth(0), s.Radius(cornerPill))
+			}).Label("Agent registry search").Style(s.Grow(1), s.MinWidth(0), s.Radius(cornerControl))
 		m.textButton("Search", never, func() {
 			m.act(func() error {
 				m.searchAgents()

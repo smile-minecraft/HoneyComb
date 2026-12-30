@@ -501,7 +501,9 @@ func (m *Model) tabletWorkspace() {
 			s.Background(m.tok(app.TokenBgCanvas)),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
-			ui.Show(func() bool { return m.workspace.pane.Get() == workspaceClosed || !m.workspace.hideSidebar.Get() }, m.studioSidebar)
+			ui.Show(func() bool {
+				return tabAt(m.tab.Get()) != app.TabAgent || m.workspace.pane.Get() == workspaceClosed || !m.workspace.hideSidebar.Get()
+			}, m.studioSidebar)
 			ui.Column().Label("Studio stage").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
 			).Children(func() {
@@ -700,11 +702,12 @@ func (m *Model) sidebarChannels() {
 	m.sidebarSection("Workspace")
 	for _, pane := range workspacePanes {
 		m.sidebarDestination(pane.label(), pane.label(), 0,
-			func() bool { return m.workspace.pane.Get() == pane },
+			func() bool { return tabAt(m.tab.Get()) == app.TabAgent && m.workspace.pane.Get() == pane },
 			func() {
-				if m.workspace.pane.Peek() == pane {
+				if tabAt(m.tab.Peek()) == app.TabAgent && m.workspace.pane.Peek() == pane {
 					m.workspace.pane.Set(workspaceClosed)
 				} else {
+					m.tab.Set(tabIndex(app.TabAgent))
 					m.openWorkspace(pane)
 				}
 			},
@@ -1000,7 +1003,7 @@ func (m *Model) header() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(0, 16), s.Gap(6), s.Background(m.tok(app.TokenBgRail)),
+		s.Padding(0, 4), s.Gap(0), s.Background(m.tok(app.TokenBgRail)),
 	).Children(func() {
 		// The bar goes on under the status bar and the camera cutout: the
 		// root of the window keeps the header itself below them.
@@ -1008,36 +1011,46 @@ func (m *Model) header() {
 			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(s.Percent(100)),
 				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
 		}))
+		m.headerRoundButton("Open sidebar", "panel-left", m.tok(app.TokenBgSurface), func() { m.drawerOpen.Set(true) })
 		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
-			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0),
+			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Margin(0, 0, 0, 2),
 		)
 		m.linkView()
-		m.headerRoundButton("Open sidebar", "panel-right", m.tok(app.TokenBgRail), func() { m.drawerOpen.Set(true) })
-		for _, pane := range workspacePanes {
-			m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
-		}
+		ui.Show(func() bool { return tabAt(m.tab.Get()) == app.TabAgent }, func() {
+			for _, pane := range workspacePanes {
+				m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
+			}
+		})
 		m.pairButton()
 	})
 }
 
-// headerRoundButton is one 44 DIP circular jelly action in the phone header.
+// headerRoundButton is one 44 DIP borderless icon action in the phone header.
 // The accessible label keeps the full action wording while the face carries
-// only a full-colour Jelly icon, so the bar never turns into a row of pills.
-func (m *Model) headerRoundButton(label, icon string, fill func() s.Color, onClick func()) ui.Element {
+// only a full-colour Jelly icon without a heavy circular container.
+func (m *Model) headerRoundButton(label, icon string, _ func() s.Color, onClick func()) ui.Element {
 	return ui.Row().Role(ui.RoleButton).Label(label).Style(
-		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(22),
+		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(mobileCornerControl),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer), mobileJellyPress(),
-		s.Background(fill), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 	).OnClick(onClick).Children(func() {
-		m.jellyIconView(icon, 18)
+		m.jellyIconView(icon, 20)
 	})
 }
 
 // linkView shows the broker connection status in the header as one quiet
 // dot and a short state, leaving the round safety controls their full room.
 func (m *Model) linkView() {
-	ui.Row().Label("Broker status").Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("Broker status").Style(
+		s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(6), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			hasRight := tabAt(m.tab.Get()) == app.TabAgent || (m.opts.Connect != nil && !m.link.Get().Online)
+			if hasRight {
+				return s.Margin(0, 2, 0, 0)
+			}
+			return s.Margin(0, 12, 0, 0)
+		}),
+	).Children(func() {
 		ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
 			if m.link.Get().Online {
 				return m.pal.Get().Color(app.TokenStatusSuccess)

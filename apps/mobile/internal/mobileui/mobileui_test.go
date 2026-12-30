@@ -1388,23 +1388,30 @@ func TestHeaderLinesUpWithTheContent(t *testing.T) {
 		}
 		return r
 	}
-	if got := title().X; got != 16 {
-		t.Errorf("title starts at %.0f, want 16", got)
+	sidebarBtn, ok := tt.Find("Open sidebar")
+	if !ok {
+		t.Fatal("no sidebar button")
+	}
+	if sidebarBtn.X != 4 {
+		t.Errorf("sidebar button starts at %.0f, want 4 (icon aligns at 16)", sidebarBtn.X)
+	}
+	if got := title().X; got != sidebarBtn.X+sidebarBtn.W+2 {
+		t.Errorf("title starts at %.0f, want %.0f (beside sidebar button)", got, sidebarBtn.X+sidebarBtn.W+2)
 	}
 	pair, ok := tt.Find("Pair with broker")
 	if !ok {
 		t.Fatal("no pair button")
 	}
-	if got := float32(phoneWidth) - (pair.X + pair.W); got != 16 {
-		t.Errorf("pair button ends %.0f before the edge, want 16", got)
+	if got := float32(phoneWidth) - (pair.X + pair.W); got != 4 {
+		t.Errorf("pair button ends %.0f before the edge, want 4 (icon aligns at 16)", got)
 	}
 	if pair.H < 44 || pair.Y < 4 || pair.Y+pair.H > headerHeight-4 {
 		t.Errorf("pair button %+v does not sit inside the %d DIP header", pair, headerHeight)
 	}
 	model.SetLink(LinkState{Label: "Connected", Online: true})
 	tt.Frame()
-	if got := title().X; got != 16 {
-		t.Errorf("title moved to %.0f when connected, want 16", got)
+	if got := title().X; got != sidebarBtn.X+sidebarBtn.W+2 {
+		t.Errorf("title moved to %.0f when connected, want %.0f", got, sidebarBtn.X+sidebarBtn.W+2)
 	}
 }
 

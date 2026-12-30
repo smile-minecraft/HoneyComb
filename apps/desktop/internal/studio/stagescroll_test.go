@@ -88,9 +88,11 @@ func TestBoardWheelScrollsTheColumnUnderThePointer(t *testing.T) {
 // is what keeps every column reachable on a narrow window.
 func TestBoardWheelScrollsSideways(t *testing.T) {
 	model, tt := boardWindow(t)
+	tt.Resize(1080, 800)
+	tt.Frame()
 	kanban := model.Shell().Stage().Kanban()
 	if kanban.MaxScrollX() <= 0 {
-		t.Fatalf("expected kanban MaxScrollX > 0 at %dx%d, got %v", DefaultWindowWidth, DefaultWindowHeight, kanban.MaxScrollX())
+		t.Fatalf("expected kanban MaxScrollX > 0 at 1080x800, got %v", kanban.MaxScrollX())
 	}
 	box, _ := tt.Find("Stage")
 	point := ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}
@@ -105,6 +107,8 @@ func TestBoardWheelScrollsSideways(t *testing.T) {
 // right pan it, up and down scroll the column under the pointer.
 func TestBoardArrowKeysScroll(t *testing.T) {
 	model, tt := boardWindow(t)
+	tt.Resize(1080, 800)
+	tt.Frame()
 	kanban := model.Shell().Stage().Kanban()
 	columns := kanban.Columns()
 	if len(columns) == 0 {
@@ -123,7 +127,7 @@ func TestBoardArrowKeysScroll(t *testing.T) {
 		t.Fatal("the up arrow did not reach the board")
 	}
 	if kanban.MaxScrollX() <= 0 {
-		t.Fatalf("expected kanban MaxScrollX > 0 at %dx%d, got %v", DefaultWindowWidth, DefaultWindowHeight, kanban.MaxScrollX())
+		t.Fatalf("expected kanban MaxScrollX > 0 at 1080x800, got %v", kanban.MaxScrollX())
 	}
 	if !model.stageKey(ui.KeyEvent{Key: ui.KeyRight}) {
 		t.Fatal("the right arrow did not reach the board")

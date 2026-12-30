@@ -123,7 +123,7 @@ func (m *Model) sidebarUsageRow() {
 		s.Background(func() s.Color {
 			if selected() {
 				pal := m.pal.Get()
-				return pal.Honey.Alpha(0.06).Over(pal.Active)
+				return pal.Honey.Alpha(0.11).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
@@ -187,7 +187,7 @@ func (m *Model) rowFill(row sidebar.Row) func() s.Color {
 	return func() s.Color {
 		if row.Selected && !m.usagePageOpen.Get() {
 			pal := m.pal.Get()
-			return pal.Honey.Alpha(0.06).Over(pal.Token(row.Background))
+			return pal.Honey.Alpha(0.11).Over(pal.Token(row.Background))
 		}
 		return s.Transparent
 	}
@@ -249,23 +249,23 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 				if strings.TrimSpace(row.Agent) != "" {
 					m.agentLogoView(row.Agent, 18, protocol.ProviderColorToken(row.Agent))
 				} else {
-					m.iconView(icon, 20, accent)
+					m.iconView(icon, 18, accent)
 				}
 				if row.Running || row.Online {
 					m.statusDot(firstToken(row.DotToken, "statusSuccess")).Label(sessionStateLabel(row)).Style(s.Position(s.Absolute), s.Right(-2), s.Bottom(-1))
 				}
 			})
 		} else {
-			m.iconView(icon, 20, accent)
+			m.iconView(icon, 18, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ink := row.Foreground
 			weight := s.Medium
 			if row.Selected && !m.usagePageOpen.Get() {
 				weight = s.Semibold
-				ink = "accentHoney"
+				ink = "textPrimary"
 			}
-			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.uiText(15, s.SingleLine(true)), s.FontWeight(weight), s.TextColor(m.tok(ink))).TooltipTruncated()
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.uiText(14, s.SingleLine(true)), s.FontWeight(weight), s.TextColor(m.tok(ink))).TooltipTruncated()
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
@@ -280,9 +280,6 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			ui.Row().Label(label).Tooltip(label).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				m.iconView("branch", 13, "textMuted")
 			})
-		}
-		if icon == "scorecard" {
-			m.iconView("panel-right", 15, "textMuted")
 		}
 		if row.Kind != sidebar.RowKindSession && (row.Running || row.Online) {
 			m.statusDot(firstToken(row.DotToken, "statusSuccess"))

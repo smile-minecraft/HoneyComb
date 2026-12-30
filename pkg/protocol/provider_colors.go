@@ -40,7 +40,7 @@ var providerColors = map[string][2]string{
 	"provider.claude":      {"#E88C6A", "#A94521"},
 	"provider.codex":       {"#79E0C8", "#086B59"},
 	"provider.gemini":      {"#9DC2FF", "#295FA9"},
-	"provider.opencode":    {"#E2DDEB", "#4B4656"},
+	"provider.opencode":    {"#6FA3C7", "#2B5B7C"},
 	"provider.deepseek":    {"#8CC0FF", "#2359B0"},
 	"provider.qwen":        {"#C6B5FF", "#6945A5"},
 	"provider.kimi":        {"#98CBFF", "#315993"},
@@ -48,5 +48,5 @@ var providerColors = map[string][2]string{
 	"provider.workbee":     {"#FFD572", "#835700"},
 	"provider.antigravity": {"#B8A7FF", "#6444A9"},
 	"provider.pi":          {"#F4A8CC", "#963F6B"},
-	"provider.copilot":     {"#BDD1EA", "#304D71"},
+	"provider.copilot":     {"#7EB6FF", "#24569C"},
 }

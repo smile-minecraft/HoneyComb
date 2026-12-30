@@ -79,10 +79,9 @@ func (m *Model) stageView() {
 		m.stageHeaderView()
 		ui.Dynamic(m.boardNavigation)
 
-		ui.Show(func() bool { return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewConversation }, func() {
+		ui.Show(func() bool { return m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
-		m.usagePageView()
 		m.intellectSuggestionStripView()
 		m.stageOverlaysView()
 		ui.Show(m.workspaceEmpty, m.emptyWorkspaceView)
@@ -436,10 +435,10 @@ func (m *Model) paintStage(p *ui.Painter, r ui.Rect) {
 	if !animate {
 		timeMs = 0
 	}
-	// The conversation stream and usage page are native widget trees, so their
-	// canvas only carries the background.
+	// The conversation stream is a native widget tree, so its canvas only carries
+	// the background.
 	commands := controller.Render(timeMs)
-	if m.usagePageOpen.Peek() || controller.View() == stage.ViewConversation {
+	if controller.View() == stage.ViewConversation {
 		commands = controller.RenderCanvas()
 	}
 	sort.SliceStable(commands, func(i, j int) bool { return commands[i].Layer < commands[j].Layer })

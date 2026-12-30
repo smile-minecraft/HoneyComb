@@ -83,9 +83,12 @@ type Bounds struct {
 type Shell struct {
 	// A manual expansion wins over automatic compact layout for this window.
 	keepConversationDeck bool
-	cfg                  Config
-	cfgPath              string
-	now                  func() time.Time
+	// inspectedWorkID keeps the task board inspector drawer open on ViewKanban
+	// while the code deck itself remains banned on non-coding board/plugin views.
+	inspectedWorkID string
+	cfg             Config
+	cfgPath         string
+	now             func() time.Time
 
 	rail    *rail.Controller
 	sidebar *sidebar.Controller
@@ -428,8 +431,41 @@ func (s *Shell) Layout() Layout {
 	}
 }
 
-// DeckHidden includes the temporary collapse of Files on compact conversations.
+// DeckBanned reports whether the current stage view bans the right-hand code
+// workspace deck (Files / Editor / Browser), following T3 Code's full-stage
+// layout on overview boards.
+func (s *Shell) DeckBanned() bool {
+	return s.stage != nil && s.stage.View() == stage.ViewKanban
+}
+
+// BoardInspectorActive reports whether ViewKanban currently has an inspected
+// work card docked in the right-hand drawer slot.
+func (s *Shell) BoardInspectorActive() bool {
+	if s.stage == nil || s.stage.View() != stage.ViewKanban || s.inspectedWorkID == "" {
+		return false
+	}
+	_, ok := s.stage.Kanban().Card(s.inspectedWorkID)
+	return ok
+}
+
+// SetInspectedWorkID updates the work item docked in the Kanban inspector
+// drawer and refreshes stage bounds so the board expands full-width when closed.
+func (s *Shell) SetInspectedWorkID(workID string) {
+	if s.inspectedWorkID == workID {
+		return
+	}
+	s.inspectedWorkID = workID
+	if s.stage != nil {
+		s.stage.SetBounds(s.Bounds().Stage)
+	}
+}
+
+// DeckHidden includes view-scoped deck bans, the Kanban inspector drawer, and
+// the temporary collapse of Files on compact conversations.
 func (s *Shell) DeckHidden() bool {
+	if s.stage != nil && s.stage.View() == stage.ViewKanban {
+		return !s.BoardInspectorActive()
+	}
 	if s.deck.Collapsed() {
 		return true
 	}
@@ -508,8 +544,12 @@ func (s *Shell) ToggleUsage() (bool, error) {
 	return expanded, nil
 }
 
-// ToggleDeck collapses or expands the right-hand deck.
+// ToggleDeck collapses or expands the right-hand deck when the active view
+// permits the code workspace deck.
 func (s *Shell) ToggleDeck() (bool, error) {
+	if s.DeckBanned() {
+		return true, nil
+	}
 	collapsed := !s.DeckHidden()
 	if !collapsed && s.stage.View() == stage.ViewConversation {
 		s.keepConversationDeck = true
@@ -819,6 +859,7 @@ func (s *Shell) SetStageView(view stage.View) error {
 	if err := s.stage.SetView(view); err != nil {
 		return err
 	}
+	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.followStage(); err != nil {
 		return err
 	}

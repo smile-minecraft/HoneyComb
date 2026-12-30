@@ -224,7 +224,7 @@ func (m *Model) deckView() {
 		s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		ui.Row().DragWindow().Style(
+		ui.Row().DragWindow().Hidden(func() bool { return m.read().BoardInspectorActive() }).Style(
 			s.Height(stage.HeaderHeight), s.NoShrink(true), s.Gap(4), s.Align(s.Center),
 			s.Dynamic(func() s.Attr {
 				right := float32(8)
@@ -250,11 +250,8 @@ func (m *Model) deckView() {
 		ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.DynamicOn(func() string {
 				shell := m.read()
-				if !shell.DeckHidden() && !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewKanban {
-					id := m.inspectorWorkID.Get()
-					if _, ok := shell.Stage().Kanban().Card(id); ok {
-						return id
-					}
+				if shell.BoardInspectorActive() {
+					return m.inspectorWorkID.Get()
 				}
 				return ""
 			}, func(id string) {
@@ -266,7 +263,7 @@ func (m *Model) deckView() {
 					m.deckContent(key)
 				})
 			})
-			ui.Show(surfaceMenu, func() {
+			ui.Show(func() bool { return surfaceMenu.Get() && !m.read().BoardInspectorActive() }, func() {
 				m.surfaceMenu(surfaceMenu)
 			})
 		})

@@ -106,15 +106,29 @@ func TestSidebarUsageBarKeepsItsMeterRowInsideTheHandle(t *testing.T) {
 	}
 }
 
-// The countdown must not cover the remaining fill or the pace marker.
-func TestResetOutsideQuotaBar(t *testing.T) {
+// TestUsageModalGivesWideQuotaBarsAndClearResetPills verifies the centered
+// T3 Code-style Usage modal escapes right-hand deck squeeze and slides its
+// internal countdown pill clear of the vertical pace marker.
+func TestUsageModalGivesWideQuotaBarsAndClearResetPills(t *testing.T) {
 	for _, width := range []float32{1100, 1440} {
 		_, tt := sizedWindow(t, width, 800)
 		press(t, tt, "Usage")
 		tt.Frame()
-		bar, reset := box(t, tt, "Quota bar"), box(t, tt, "Quota reset")
-		if reset.Y < bar.Y+bar.H && reset.X < bar.X+bar.W {
-			t.Fatalf("overlap: %+v %+v", bar, reset)
+		modal := box(t, tt, "Usage modal")
+		bar := box(t, tt, "Quota bar")
+		if modal.W < 800 {
+			t.Fatalf("width %v: Usage modal width = %v, want centered wide modal >= 800", width, modal.W)
+		}
+		if bar.W < 480 {
+			t.Fatalf("width %v: Quota bar width = %v, want wide bar >= 480 free of deck squeeze", width, bar.W)
+		}
+	}
+	r := ui.Rect{X: 0, Y: 0, W: 560, H: usageBarHeight}
+	pillW := float32(84)
+	for _, paceX := range []float32{32, 520} {
+		pillX := usagePillX(r, pillW, 50, paceX)
+		if usagePillClearance(paceX, pillX, pillW) < 20 {
+			t.Fatalf("pill at %v overlapped pace marker at %v", pillX, paceX)
 		}
 	}
 }

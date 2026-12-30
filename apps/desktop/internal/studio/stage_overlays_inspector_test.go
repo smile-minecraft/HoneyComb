@@ -157,11 +157,11 @@ func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 	model, tt, card := overlayBoardWindow(t)
 	overlayExpandCard(t, model, tt, card)
 
+	click(t, tt, "Inspect")
 	stageBox, ok := tt.Find("Stage")
 	if !ok {
 		t.Fatal("stage canvas not found")
 	}
-	click(t, tt, "Inspect")
 	inspector, ok := tt.Find("Work inspector")
 	if !ok {
 		t.Fatalf("the Inspect control opened no inspector (texts %q)", tt.Texts())

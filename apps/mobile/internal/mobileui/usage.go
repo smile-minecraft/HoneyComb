@@ -182,9 +182,12 @@ func (m *Model) quotaProviderCard(group quotaGroup) {
 	if title == "" {
 		title = group.provider
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 10, 16)).Children(func() {
 		ui.Column().Label("Quota "+group.provider).Style(
-			s.Width(s.Fill), s.Padding(12, 4), s.Gap(12),
+			s.Width(s.Fill), s.Padding(14, 16), s.Gap(12),
+			s.Radius(mobileCornerCard),
+			s.Background(m.tok(app.TokenBgSurface)),
+			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(
@@ -192,7 +195,7 @@ func (m *Model) quotaProviderCard(group quotaGroup) {
 					s.Background(m.tok(providerBrandToken(group.provider))),
 				)
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.SingleLine(true), s.TextColor(m.tok(providerBrandToken(group.provider))), s.FontSize(18), s.FontWeight(s.Semibold))
+					ui.Text(title).Style(s.SingleLine(true), s.TextColor(m.tok(app.TokenTextPrimary)), s.FontSize(16), s.FontWeight(s.Semibold))
 					if !strings.EqualFold(group.provider, title) {
 						ui.Text(group.provider).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 					}
@@ -229,7 +232,7 @@ func (m *Model) quotaWindowRow(meter app.QuotaMeter) {
 						pctSize = 17
 					}
 					ui.Text(percentLabel(max(0, 100-meter.Percent))+" left").Style(
-						s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true),
+						s.FontFeatures("tnum"), s.NoShrink(true),
 						s.FontSize(pctSize), s.FontWeight(s.Semibold), s.TextColor(m.tok(quotaInk(meter))),
 					)
 				})
@@ -240,11 +243,11 @@ func (m *Model) quotaWindowRow(meter app.QuotaMeter) {
 			return
 		}
 		m.usageBar(label, max(0, 100-meter.Percent), quotaFill(meter), meter.Track, quotaMarks(meter)...)
-		detailInk := m.tok(app.TokenTextSecondary)
+		detailInk := m.tok(app.TokenTextMuted)
 		if meter.OverPace {
 			detailInk = m.dangerInk
 		}
-		ui.Text(quotaDetail(meter)).Style(s.FontFeatures("tnum"), s.LineHeight(1.4), s.FontSize(14), s.TextColor(detailInk))
+		ui.Text(quotaDetail(meter)).Style(s.FontFeatures("tnum"), s.LineHeight(1.4), s.FontSize(12.5), s.TextColor(detailInk))
 		if meter.Percent >= 100 {
 			ui.Text(UsageOverLimitLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
 		}
@@ -515,19 +518,29 @@ func (m *Model) killState() app.KillSwitchState {
 // workspace.
 func (m *Model) killSwitch(state app.KillSwitchState) {
 	if !m.link.Get().Online {
-		ui.Column().Label("Kill switch card").Style(s.Padding(8, 16), s.Gap(8)).Children(func() {
-			ui.Text("Offline. Run status unknown.").Style(s.FontSize(15), s.TextColor(m.dangerInk))
-			if state == app.KillSwitchArmed {
-				ui.Button("Cancel").Label("Cancel halt").OnClick(m.cancelKillSwitch)
-			}
-			if m.opts.Connect != nil {
-				ui.Button("Reconnect").Style(s.MinHeight(44)).OnClick(func() { m.settingsOpen.Set(false); m.OpenPairing() })
-			}
+		ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+			ui.Column().Label("Kill switch card").Style(
+				s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.NoShrink(true), m.mobileJellySurface(),
+			).Children(func() {
+				ui.Text("Offline. Run status unknown.").Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(m.dangerInk))
+				if state == app.KillSwitchArmed {
+					ui.Button("Cancel").Label("Cancel halt").Style(touchTarget()).OnClick(m.cancelKillSwitch)
+				}
+				if m.opts.Connect != nil && !m.settingsOpen.Get() {
+					ui.Button("Reconnect").Style(touchTarget()).OnClick(func() { m.settingsOpen.Set(false); m.OpenPairing() })
+				}
+			})
 		})
 		return
 	}
 	if m.opts.Hooks.OnHalt == nil {
-		ui.Text("Remote halt unavailable. Stop runs on your computer.").Style(s.Padding(8, 16), s.FontSize(15), s.TextColor(m.tok(app.TokenTextSecondary)))
+		ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+			ui.Column().Label("Kill switch card").Style(
+				s.Width(s.Fill), s.Padding(14, 16), s.Gap(6), s.NoShrink(true), m.mobileJellySurface(),
+			).Children(func() {
+				ui.Text("Remote halt unavailable. Stop runs on your computer.").Style(s.FontSize(13.5), s.LineHeight(1.4), s.TextColor(m.tok(app.TokenTextSecondary)))
+			})
+		})
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {

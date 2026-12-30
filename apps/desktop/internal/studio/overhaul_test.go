@@ -124,11 +124,16 @@ func TestUsagePageRendersProvidersAndMonthlySubscriptionWindow(t *testing.T) {
 		}
 	}
 
-	// Switching to Hex Map via sidebar closes Usage page cleanly.
+	// Closing the centered Usage modal via its close control restores the stage cleanly.
+	press(t, tt, "Close usage")
+	tt.Frame()
+	if model.usagePageOpen.Peek() {
+		t.Error("Usage modal stayed open after clicking Close usage")
+	}
 	press(t, tt, "Hex Map")
 	tt.Frame()
 	if model.usagePageOpen.Peek() {
-		t.Error("Usage page stayed open after selecting Hex Map")
+		t.Error("Usage modal stayed open after selecting Hex Map")
 	}
 }
 

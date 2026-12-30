@@ -104,8 +104,12 @@ func TestHeaderStatusGivesWayToTheActions(t *testing.T) {
 	if !ok {
 		t.Fatalf("no header title; texts %q", h.tt.Texts())
 	}
-	if title.X != 16 {
-		t.Errorf("title starts at %.0f, want 16", title.X)
+	sidebarBtn, ok := h.tt.Find("Open sidebar")
+	if !ok {
+		t.Fatal("no sidebar button")
+	}
+	if title.X != sidebarBtn.X+sidebarBtn.W+2 {
+		t.Errorf("title starts at %.0f, want %.0f (beside sidebar button)", title.X, sidebarBtn.X+sidebarBtn.W+2)
 	}
 	status, ok := h.tt.Find("Broker status")
 	if !ok {

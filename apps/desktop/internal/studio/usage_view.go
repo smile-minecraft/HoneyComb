@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -231,7 +230,7 @@ func buildUsageProviderGroups(snap protocol.UsageAndContextSnapshot, hasSnap boo
 	return groups
 }
 
-// openUsagePage opens the dedicated T3 Code-style Usage page in the main stage.
+// openUsagePage opens the centered T3 Code-style Usage modal dialog.
 func (m *Model) openUsagePage() {
 	if !m.usagePageOpen.Peek() {
 		m.usagePageOpen.Set(true)
@@ -239,40 +238,78 @@ func (m *Model) openUsagePage() {
 	}
 }
 
-// closeUsagePage closes the Usage page so the selected stage view shows again.
+// closeUsagePage closes the Usage modal dialog.
 func (m *Model) closeUsagePage() {
 	if m.usagePageOpen.Peek() {
 		m.usagePageOpen.Set(false)
+		m.refresh()
 	}
 }
 
-// usagePageView renders the dedicated Usage page laid over the stage body
-// below the stage header, following T3 Code's clean horizontal quota bars,
-// provider logos, diagonal hatch tracks, pace markers, and reset badges.
-func (m *Model) usagePageView() {
+// usageModalView renders the centered T3 Code-style Usage modal above a dimmed
+// backdrop, giving quota bars wide horizontal runway free of sidebar/deck squeeze.
+func (m *Model) usageModalView() {
 	ui.Show(m.usagePageOpen.Get, func() {
-		ui.ScrollView().Label("Usage page").Style(
-			s.Position(s.Absolute), s.Left(0), s.Right(0),
-			s.Top(stage.HeaderHeight), s.Bottom(0),
-			s.Background(m.tok("bgCanvas")),
+		ui.Box().Style(
+			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Align(s.Center), s.Justify(s.Center),
 		).Children(func() {
-			ui.Dynamic(func() {
-				shell := m.read()
-				m.pal.Get()
-				snap, hasSnap := shell.Usage().Snapshot()
-				groups := buildUsageProviderGroups(snap, hasSnap, m.registry.plans.Get(), m.now())
-
-				ui.Column().Style(
-					s.Width(s.Fill), s.Padding(24, 20, 32, 20), s.Gap(24),
-				).Children(func() {
-					if len(groups) == 0 {
-						m.usageEmptyView()
-						return
+			asButton(ui.Box()).TabStop(false).FocusRing(false).Label("Close usage backdrop").Style(
+				s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+				s.Background(func() s.Color {
+					pal := m.pal.Get()
+					if pal.Dark {
+						return pal.Rail.Alpha(0.66)
 					}
+					return pal.Text.Alpha(0.22)
+				}),
+			).OnClick(m.closeUsagePage)
 
-					for _, group := range groups {
-						m.usageProviderSection(group)
-					}
+			m.floatingPanel(m.closeUsagePage).Label("Usage modal").Style(
+				s.Width(940), s.MaxWidth(s.Percent(92)), s.Height(740), s.MaxHeight(s.Percent(90)),
+				s.Overflow(s.Clip), s.Radius(14),
+				s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
+				m.panelShadow(),
+				jellyPanelEnter(),
+			).Children(func() {
+				ui.Column().Style(fillBox).Children(func() {
+					// Modal header bar matching T3 Code's Usage modal top bar.
+					ui.Row().Style(
+						s.Width(s.Fill), s.Height(52), s.NoShrink(true), s.Padding(0, 16, 0, 22), s.Gap(10),
+						s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
+					).Children(func() {
+						m.iconView("usage", 18, "accentHoney")
+						ui.Text(m.tDyn("Usage")).Style(
+							m.uiText(15, s.FontWeight(s.Semibold), s.SingleLine(true)),
+							s.TextColor(m.tok("textPrimary")),
+						)
+						ui.Spacer()
+						m.iconButton("close", "Close usage", never, m.closeUsagePage)
+					})
+
+					ui.ScrollView().Label("Usage page").Style(
+						s.Grow(1), s.Basis(0), s.MinHeight(0), s.Width(s.Fill),
+					).Children(func() {
+						ui.Dynamic(func() {
+							shell := m.read()
+							m.pal.Get()
+							snap, hasSnap := shell.Usage().Snapshot()
+							groups := buildUsageProviderGroups(snap, hasSnap, m.registry.plans.Get(), m.now())
+
+							ui.Column().Style(
+								s.Width(s.Fill), s.Padding(22, 26, 28, 26), s.Gap(24),
+							).Children(func() {
+								if len(groups) == 0 {
+									m.usageEmptyView()
+									return
+								}
+
+								for _, group := range groups {
+									m.usageProviderSection(group)
+								}
+							})
+						})
+					})
 				})
 			})
 		})
@@ -307,7 +344,7 @@ func (m *Model) usageProviderSection(group usageProviderGroup) {
 				m.iconView("usage", 18, group.AccentToken)
 			}
 			ui.Text(group.DisplayName).Style(
-				m.uiText(18, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok(group.AccentToken)),
+				m.uiText(15, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")),
 			)
 			if group.InfoTooltip != "" {
 				ui.Row().Label(group.DisplayName+" quota details").Tooltip(group.InfoTooltip).Style(
@@ -317,7 +354,7 @@ func (m *Model) usageProviderSection(group usageProviderGroup) {
 				})
 			}
 		})
-		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			for _, bucket := range group.Buckets {
 				m.usageQuotaCard(group, bucket)
 			}
@@ -325,9 +362,9 @@ func (m *Model) usageProviderSection(group usageProviderGroup) {
 	})
 }
 
-// usageQuotaCard renders one T3 Code-style horizontal quota card: left window
-// label + bold remaining percentage + pace indicator, right hatched bar with
-// remaining fill, pace marker, and reset countdown pill.
+// usageQuotaCard renders one T3 Code-style horizontal quota card inside the
+// wide Usage modal: left 188px metric block + wide hatched quota bar with
+// internal translucent countdown pill.
 func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBucket) {
 	usedPct := bucket.Percent
 	if usedPct == 0 && bucket.Limit > 0 && bucket.Used > 0 {
@@ -336,21 +373,22 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 	usedPct = clampFloat(usedPct, 0, 100)
 	remainingPct := clampFloat(100-usedPct, 0, 100)
 	windowTitle := m.usageWindowTitle(bucket)
-	resetText, _ := m.usageResetBadge(bucket.ResetAt)
+	resetText, isNow := m.usageResetBadge(bucket.ResetAt)
 	paceState := usagePaceState(usedPct, bucket.PaceMarkerPercent)
 
 	ui.Row().Label("Quota "+group.DisplayName+" "+windowTitle).Style(
-		s.Width(s.Fill), s.Padding(8, 0), s.Gap(12), s.Wrap(true), s.Align(s.Center),
+		s.Width(s.Fill), s.Padding(16, 18), s.Gap(18), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
+		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
-		// Left fixed-width metric block for exact column alignment across cards.
-		ui.Column().Style(s.Width(124), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
+		// Left fixed-width metric block (188px keeps long labels to 2 balanced lines).
+		ui.Column().Style(s.Width(188), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
 			ui.Text(windowTitle).Style(
 				m.uiText(13, s.FontWeight(s.Medium), s.SingleLine(false)),
 				s.TextColor(m.tok("textSecondary")),
 			)
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text(fmt.Sprintf("%.0f%%", math.Round(remainingPct))).Style(
-					m.uiText(24, s.FontWeight(s.Bold), s.SingleLine(true)),
+					m.uiText(24, s.FontWeight(s.Bold), s.SingleLine(true)), s.FontFeatures("tnum"),
 					s.TextColor(m.tok("textPrimary")),
 				)
 				ui.Text(m.t("left")).Style(
@@ -363,9 +401,8 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 			})
 		})
 
-		// Right horizontal progress bar with diagonal hatching, pace line, and reset badge.
-		m.usageQuotaBar(group.AccentToken, remainingPct, bucket.PaceMarkerPercent)
-		ui.Text(resetText).Label("Quota reset").Style(m.uiText(14), s.Width(102), s.TextColor(m.tok("textSecondary")), s.FontFeatures("tnum"))
+		// Wide horizontal progress bar with diagonal hatching, pace line, and internal reset pill.
+		m.usageQuotaBar(group.AccentToken, remainingPct, bucket.PaceMarkerPercent, resetText, isNow)
 	})
 }
 
@@ -518,9 +555,49 @@ func paintUsageMarker(p *ui.Painter, r ui.Rect, x float32, color s.Color, pal *P
 	p.Fill(ui.Rect{X: x - 1, Y: r.Y + 3, W: 2, H: r.H - 6}, color, 1)
 }
 
-// usageQuotaBar compares the actual balance with the expected balance.
-func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct float64) {
-	ui.Box().Label("Quota bar").Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
+// usagePillInset keeps breathing room between a bar edge and its internal reset pill.
+const usagePillInset = float32(8)
+
+func usagePillSlots(r ui.Rect, pillW float32) (left, right float32) {
+	return r.X + usagePillInset, r.X + r.W - pillW - usagePillInset
+}
+
+func usagePillClearance(x, pillX, pillW float32) float32 {
+	if x <= pillX {
+		return pillX - x
+	}
+	if x >= pillX+pillW {
+		return x - (pillX + pillW)
+	}
+	return 0
+}
+
+func usagePillX(r ui.Rect, pillW, remainingPct, paceX float32) float32 {
+	left, right := usagePillSlots(r, pillW)
+	if right <= left {
+		return left
+	}
+	remW := r.W * float32(clampFloat(float64(remainingPct), 0, 100)/100)
+	cutLeft := remW > usagePillInset && remW < pillW+24
+	paceNearLeft := paceX > 0 && paceX < left+pillW+20
+	paceNearRight := paceX > 0 && paceX > right-20
+	switch {
+	case !cutLeft && !paceNearLeft:
+		return left
+	case !paceNearRight:
+		return right
+	case usagePillClearance(paceX, left, pillW) >= usagePillClearance(paceX, right, pillW):
+		return left
+	default:
+		return right
+	}
+}
+
+// usageQuotaBar draws one wide rounded progress bar with a hatched track,
+// remaining quota fill, a corner-safe vertical pace marker, and a T3 Code-style
+// translucent reset pill that slides clear of the fill seam and pace marker.
+func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct float64, resetText string, resetsNow bool) {
+	ui.Box().Label("Quota bar").Style(s.Grow(1), s.Basis(240), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 
 		// 1. Hatched track base.
@@ -538,27 +615,66 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 		// Subtle 1px outer frame for crisp bar boundaries.
 		p.Border(r, pal.Hairline, 1, usageBarRadius)
 
-		// 3. Vertical pace marker (the remaining quota expected at this point of the window).
+		// 3. Vertical pace marker kept safely inside the 8px rounded corner curve.
 		paceX := float32(0)
 		if paceMarkerPct > 0 {
 			expectedRem := clampFloat(100-paceMarkerPct, 0, 100)
 			paceX = r.X + r.W*float32(expectedRem/100)
-			if paceX < r.X+2 {
-				paceX = r.X + 2
-			}
-			if paceX > r.X+r.W-2 {
-				paceX = r.X + r.W - 2
+			const cornerGuard = float32(6)
+			if r.W > cornerGuard*2 {
+				if paceX < r.X+cornerGuard {
+					paceX = r.X + cornerGuard
+				}
+				if paceX > r.X+r.W-cornerGuard {
+					paceX = r.X + r.W - cornerGuard
+				}
 			}
 			paintUsageMarker(p, r, paceX, pal.Text.Alpha(0.92), pal)
 		}
 
+		// 4. Internal T3 Code countdown pill on whichever side clears the fill seam & marker.
+		if resetText == "" {
+			return
+		}
+		layout := p.ShapeText(resetText, m.uiConstText(11, s.FontWeight(s.Medium), s.SingleLine(true), s.FontFeatures("tnum")), r.W)
+		iconSpace := float32(0)
+		var reloadSVG *ui.SVG
+		if !resetsNow {
+			reloadSVG = iconSVG("reload")
+			if reloadSVG != nil {
+				iconSpace = 15
+			}
+		}
+		pillW := layout.Width + iconSpace + 16
+		if r.W <= pillW+16 {
+			return
+		}
+		pillH := float32(24)
+		pillRect := ui.Rect{
+			X: usagePillX(r, pillW, float32(clampFloat(remainingPct, 0, 100)), paceX),
+			Y: r.Y + (r.H-pillH)/2,
+			W: pillW,
+			H: pillH,
+		}
+		pillBg := pal.Canvas.Alpha(0.78)
+		if !pal.Dark {
+			pillBg = pal.Elevated.Alpha(0.92)
+		}
+		p.Fill(pillRect, pillBg, 6)
+		textX := pillRect.X + 8
+		if reloadSVG != nil {
+			iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-12)/2, W: 12, H: 12}
+			p.Image(reloadSVG, iconRect, ui.Contain)
+			textX += iconSpace
+		}
+		p.Text(layout, textX, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
 	})
 }
 
 func blendTint(surface, accent s.Color, dark bool) s.Color {
-	alpha := float32(0.38)
+	alpha := float32(0.45)
 	if !dark {
-		alpha = 0.28
+		alpha = 0.32
 	}
 	return accent.Alpha(alpha).Over(surface)
 }

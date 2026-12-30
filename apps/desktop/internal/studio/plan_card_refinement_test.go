@@ -48,8 +48,8 @@ func TestDispatchKeepsNumericCompletionWithoutTrack(t *testing.T) {
 		if _, ok := tt.Find("Plan progress " + plan.ID); ok {
 			t.Fatal("duplicate track")
 		}
-		if _, ok := tt.Find("Completion ring " + plan.ID); ok {
-			t.Fatal("duplicate ring")
+		if _, ok := tt.Find("Completion ring " + plan.ID); !ok {
+			t.Fatal("missing completion ring")
 		}
 		if _, ok := tt.Find("4/12"); !ok {
 			t.Fatal("missing numeric completion")

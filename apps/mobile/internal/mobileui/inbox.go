@@ -171,10 +171,8 @@ func (m *Model) inboxRows() {
 					icon = "chevron-right"
 				}
 				ui.Box().Label("Section chevron").Style(
-					s.Width(28), s.Height(28), s.Radius(14), s.NoShrink(true),
+					s.Width(28), s.Height(28), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(m.tok(app.TokenBgSurface)),
-					s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 				).Children(func() {
 					m.jellyIconView(icon, 14)
 				})

@@ -145,16 +145,16 @@ func (p *Palette) ANSI(index int) s.Color {
 // Token resolves a semantic token name emitted by the headless controllers
 // (rail, sidebar, usage, deck and stage) into a colour of this palette.
 func (p *Palette) Token(name string) s.Color {
-	if hex, ok := protocol.ProviderColor(name, p.Dark); ok {
-		if c, valid := parseColor(hex); valid {
-			return c
-		}
-	}
 	if name == "" {
 		return s.Color{}
 	}
 	if c, ok := p.tokens[name]; ok {
 		return c
+	}
+	if hex, ok := protocol.ProviderColor(name, p.Dark); ok {
+		if c, valid := parseColor(hex); valid {
+			return c
+		}
 	}
 	if alias, ok := tokenAliases[name]; ok {
 		if c, ok := p.tokens[alias]; ok {

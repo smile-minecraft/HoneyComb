@@ -103,9 +103,6 @@ func (m *Model) stageOverlaysView() {
 	ui.Dynamic(func() {
 		shell := m.read()
 		m.pal.Get()
-		if m.usagePageOpen.Get() {
-			return
-		}
 		controller := shell.Stage()
 		switch controller.View() {
 		case stage.ViewHexMap:

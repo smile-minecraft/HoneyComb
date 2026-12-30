@@ -301,10 +301,8 @@ func (m *Model) drawerRows() {
 				icon = "chevron-right"
 			}
 			ui.Box().Label("Section chevron").Style(
-				s.Width(26), s.Height(26), s.Radius(13), s.NoShrink(true),
+				s.Width(26), s.Height(26), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(m.tok(app.TokenBgSurface)),
-				s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 			).Children(func() {
 				m.jellyIconView(icon, 13)
 			})

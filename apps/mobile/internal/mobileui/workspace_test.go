@@ -155,6 +155,7 @@ func (f *workspaceFixture) expandInventory() {
 
 func TestWorkspacePhoneFilesAndBothEntrances(t *testing.T) {
 	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, false)
+	f.selectTab(app.TabAgent)
 	wantTarget(t, f.tt, ui.RoleButton, "Files", phoneWidth, phoneHeight)
 	wantTarget(t, f.tt, ui.RoleButton, "Terminal", phoneWidth, phoneHeight)
 	if err := f.tt.Click("Files"); err != nil {
@@ -214,13 +215,18 @@ func TestWorkspacePhoneFilesAndBothEntrances(t *testing.T) {
 	f.openDrawer()
 	f.click("Files")
 	f.wantElement("File tree")
-	if got := f.ctl.ActiveTab(); got != app.TabBots {
+	if got := f.ctl.ActiveTab(); got != app.TabAgent {
 		t.Fatalf("workspace changed the active tab to %s", got)
 	}
+	f.click("Close workspace")
+	f.selectTab(app.TabBots)
+	f.wantNoElement("Files")
+	f.wantNoElement("Terminal")
 }
 
 func TestWorkspacePhoneBinaryTruncationAndRetry(t *testing.T) {
 	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, true)
+	f.selectTab(app.TabAgent)
 	f.click("Files")
 	f.click("seed-catalog.bin")
 	f.wantText("Binary file")
@@ -237,6 +243,7 @@ func TestWorkspacePhoneBinaryTruncationAndRetry(t *testing.T) {
 
 func TestWorkspaceTerminalInputAndClose(t *testing.T) {
 	f := newWorkspaceFixture(t, phoneWidth, phoneHeight, false)
+	f.selectTab(app.TabAgent)
 	f.click("Terminal")
 	f.wantText("Ready")
 	f.click("Start")
@@ -330,11 +337,18 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 		t.Fatalf("stage %v and right sidebar %v should sit side by side", stage, panel)
 	}
 	f.wantNoElement("Workspace project")
-	f.click("Toggle project list")
-	if wider := f.wantElement("Studio stage"); wider.W <= stage.W {
-		t.Fatalf("stage did not expand: %v", wider)
+	// Opening the right workspace auto-collapses the left project list on tablet.
+	if stage.W < 580 {
+		t.Fatalf("stage %v should auto-collapse the project list when workspace opens", stage)
 	}
 	f.click("Toggle project list")
+	if narrower := f.wantElement("Studio stage"); narrower.W >= stage.W {
+		t.Fatalf("stage did not shrink when project list reopened: %v vs %v", narrower, stage)
+	}
+	f.click("Toggle project list")
+	if restored := f.wantElement("Studio stage"); restored.W != stage.W {
+		t.Fatalf("stage did not collapse back: %v vs %v", restored, stage)
+	}
 	f.wantElement("Stage header")
 	f.wantElement("File tree")
 	f.expandInventory()
@@ -353,6 +367,7 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 		t.Fatalf("tree request used project %q, want tools", got)
 	}
 	// The selected navigation row closes the right panel without leaving Agent.
+	f.click("Toggle project list")
 	f.tt.ClickAt(filesRow.Center())
 	f.tt.Frame()
 	f.wantNoElement("Workspace right sidebar")
@@ -372,12 +387,15 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 	if !slices.Equal(f.starts, []string{"tools"}) {
 		t.Fatalf("terminal starts = %v, want tools", f.starts)
 	}
-	// Switching the Studio stage keeps the selected Workspace pane in place.
+	// Non-Agent overview views ban the right Workspace panel so they get the full stage.
 	f.click("Usage")
-	f.wantElement("Terminal output")
+	f.wantNoElement("Workspace right sidebar")
 	if f.ctl.ActiveTab() != app.TabUsage {
 		t.Fatalf("Usage did not switch the Studio stage")
 	}
+	// Returning to Agent restores the previously opened Terminal pane.
+	f.click("Agent")
+	f.wantElement("Terminal output")
 	f.tt.Resize(720, 820)
 	f.tt.Frame()
 	smallPanel := f.wantElement("Workspace right sidebar")
@@ -416,6 +434,8 @@ func TestWorkspaceScreens(t *testing.T) {
 				f.applyAgent(testSessions()...)
 				f.selectAgent("session-core", testSessionState("session-core"))
 				f.click("Agent")
+			} else {
+				f.selectTab(app.TabAgent)
 			}
 			switch screen.view {
 			case "trigger":
