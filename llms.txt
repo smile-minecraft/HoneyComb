@@ -1,13 +1,14 @@
 # HoneyComb
 
-> Native Go desktop workspace and daemon (`HoneyComb Studio` and `honeycombd`) for running local ACP coding agents alongside a task board, hexagonal progress map, file diffs, terminal, and GitHub pull requests.
+> Native Go desktop workspace and daemon (`HoneyComb Studio` and `honeycombd`) for running local ACP coding agents alongside a task board, hexagonal progress map, file diffs, terminal, GitHub pull requests, and a paired mobile companion.
 
 ## Documentation
 
 - [README.md](./README.md): Overview, installation, first-run guide, capabilities, privacy, and known limitations (English).
 - [README.zh-TW.md](./README.zh-TW.md): Traditional Chinese (Taiwan) version of the README.
-- [docs/cli.md](./docs/cli.md): Build-from-source instructions, CLI flags for all seven binaries, verification scripts, and release packaging.
-- [CHANGELOG.md](./CHANGELOG.md): Release history (`v0.1.0` and upcoming `v0.2.0` changes).
-- [CONTRIBUTING.md](./CONTRIBUTING.md): Pure-Go multi-module architecture, dependency rules, coding/UI standards, and verification gates.
-- [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md): Mobile companion source preview build and testing guide.
+- [docs/cli.md](./docs/cli.md): Build-from-source instructions, CLI flags for all eight binaries, companion web and iOS packaging, verification scripts, and release packaging.
+- [CHANGELOG.md](./CHANGELOG.md): Release history (`v0.1.0`, `v0.2.0`, and the unreleased changes on `main`).
+- [CONTRIBUTING.md](./CONTRIBUTING.md): Pure-Go multi-module architecture, dependency rules, coding/UI standards, CI jobs, and verification gates.
+- [SECURITY.md](./SECURITY.md): How to report a vulnerability and which versions receive fixes.
+- [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md): Mobile companion build, pairing, and packaging guide.
 - [LICENSE](./LICENSE): MIT License.

@@ -335,6 +335,7 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 	if err != nil {
 		return nil, err
 	}
+	c.model.SetPairingPolicy(remote.Policy{AllowInsecureLoopback: opts.allowLoopback})
 	if opts.tab != "" {
 		if err := c.model.SelectTab(app.Tab(opts.tab)); err != nil {
 			return nil, err

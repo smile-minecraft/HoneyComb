@@ -24,6 +24,7 @@ const (
 	settingsTabIntegrations = "integrations"
 	settingsTabMCP          = "mcp"
 	settingsTabSkills       = "skills"
+	settingsTabResources    = "resources"
 
 	// Legacy tab IDs kept for backward-compatible internal callers.
 	settingsTabCapabilities  = "capabilities"
@@ -51,6 +52,7 @@ var settingsPages = []struct {
 	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
 	{ID: settingsTabMCP, Label: "MCP", Icon: "capabilities"},
 	{ID: settingsTabSkills, Label: "Skills", Icon: "sparkles"},
+	{ID: settingsTabResources, Label: "Resources", Icon: "sliders"},
 }
 
 // normalizeSettingsTab maps legacy settings page IDs onto the current pages so
@@ -73,6 +75,8 @@ func normalizeSettingsTab(id string) string {
 		return settingsTabMCP
 	case settingsTabSkills:
 		return settingsTabSkills
+	case settingsTabResources:
+		return settingsTabResources
 	default:
 		return settingsTabGeneral
 	}
@@ -235,6 +239,7 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
 				m.settingsPage(settingsTabMCP, m.settingsMCPPage)
 				m.settingsPage(settingsTabSkills, m.settingsSkillsPage)
+				m.settingsPage(settingsTabResources, m.settingsResourcesPage)
 			})
 		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(
@@ -1125,5 +1130,14 @@ func (m *Model) settingsIntegrationsPage() {
 	m.settingsCard("CC Switch", func() {
 		ui.Dynamic(func() { m.ccswitchSection() })
 	})
+}
 
+// settingsResourcesPage holds the Resource efficiency panel: what honeycombd
+// observes of this computer right now and the limits it throttles agents,
+// embedded WorkBee sessions and shared MCP servers under.
+func (m *Model) settingsResourcesPage() {
+	m.settingsHeading("Resource efficiency")
+	m.settingsCard("Resource efficiency", func() {
+		ui.Dynamic(func() { m.resourceEfficiencySection() })
+	})
 }

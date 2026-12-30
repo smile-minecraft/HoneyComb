@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -59,8 +60,10 @@ func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, err
 	if s.token == "" {
 		return nil, fmt.Errorf("%w: the daemon refused the event stream (no device token)", ErrUnauthorized)
 	}
-	target := s.url + "?" + authFrameParam + "=" + authFrameValue +
-		"&last_seq=" + strconv.FormatInt(lastSeq, 10)
+	target, err := authFrameURL(s.url, lastSeq)
+	if err != nil {
+		return nil, err
+	}
 	conn, _, err := websocket.Dial(ctx, target, nil)
 	if err != nil {
 		return nil, err
@@ -72,12 +75,36 @@ func (s wsSource) dial(ctx context.Context, lastSeq int64) (*websocket.Conn, err
 	return conn, nil
 }
 
-// dialPTY refuses to open a terminal stream. A browser WebSocket can set no
-// request header, and the terminal stream authenticates with the Authorization
-// header alone, so a browser has no way to reach it. The refusal is explicit
-// instead of a connection the daemon would reject anyway.
+// authFrameURL builds the address of one browser stream from the websocket
+// address of the event stream: it asks for the first-frame handshake and resumes
+// after lastSeq. The address is parsed rather than joined with a question mark,
+// so a query it already carries is kept and every parameter travels escaped.
+func authFrameURL(wsURL string, lastSeq int64) (string, error) {
+	parsed, err := url.Parse(wsURL)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("%w: %q names no websocket origin", ErrInvalidConfig, wsURL)
+	}
+	query := parsed.Query()
+	query.Set(authFrameParam, authFrameValue)
+	query.Set("last_seq", strconv.FormatInt(lastSeq, 10))
+	parsed.RawQuery = query.Encode()
+	return parsed.String(), nil
+}
+
+// dialPTY refuses to open a terminal stream and says why. The gateway
+// authenticates /pty/{id} with the Authorization header of the dial and nothing
+// else: the route has no first-frame handshake, and a browser WebSocket can set
+// no request header, so the terminal is not offered to a browser companion. The
+// refusal is explicit instead of a connection the daemon would reject anyway.
+//
+// The text is what the terminal screen shows to the operator, so it names what
+// the browser can not do and no id of the daemon. Everything the terminal needs
+// stays on the native companion, which dials the route with its own header.
 func (s wsSource) dialPTY(ctx context.Context, id string) (*websocket.Conn, error) {
-	return nil, fmt.Errorf("%w: a browser can not open the terminal stream of %q", ErrNotSupported, id)
+	return nil, fmt.Errorf("%w: a browser can not open a terminal; use the companion app on your phone or computer", ErrNotSupported)
 }
 
 // authenticate sends the first frame carrying the device token and waits for
