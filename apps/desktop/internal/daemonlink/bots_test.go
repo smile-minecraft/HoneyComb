@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -398,5 +399,31 @@ func TestNativeBotsMirrorTheDaemonState(t *testing.T) {
 	}
 	if bot.Options["model"] != "fast" || bot.Status != BotStatusAwaitingDecision || !bot.Enabled {
 		t.Errorf("bot = %+v, want the options, the status and the enabled flag", bot)
+	}
+}
+
+func TestBotUpdateMarshalJSONDistinguishesNilAndEmptyOptions(t *testing.T) {
+	untouched, err := json.Marshal(BotUpdate{ID: "bot-1"})
+	if err != nil {
+		t.Fatalf("marshal untouched: %v", err)
+	}
+	if strings.Contains(string(untouched), `"options"`) {
+		t.Fatalf("nil Options should omit field, got %s", untouched)
+	}
+
+	cleared, err := json.Marshal(BotUpdate{ID: "bot-1", Options: map[string]string{}})
+	if err != nil {
+		t.Fatalf("marshal cleared: %v", err)
+	}
+	if !strings.Contains(string(cleared), `"options":{}`) {
+		t.Fatalf("non-nil empty Options should encode as empty object, got %s", cleared)
+	}
+
+	updated, err := json.Marshal(BotUpdate{ID: "bot-1", Options: map[string]string{"model": "sonnet"}})
+	if err != nil {
+		t.Fatalf("marshal updated: %v", err)
+	}
+	if !strings.Contains(string(updated), `"options":{"model":"sonnet"}`) {
+		t.Fatalf("non-empty Options should encode map entries, got %s", updated)
 	}
 }
