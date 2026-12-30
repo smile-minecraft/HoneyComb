@@ -413,3 +413,29 @@ func TestCloseIsIdempotent(t *testing.T) {
 		t.Fatalf("server still accepts connections on %s after Close", addr)
 	}
 }
+
+// TestCloseImmediatelyAfterStartReleasesListener repeats Start followed at once
+// by Close, which lands Close inside the window where the Serve goroutine has
+// not registered the listener yet. Every iteration must leave the port closed,
+// so a dial after Close fails instead of reaching a leaked listener.
+func TestCloseImmediatelyAfterStartReleasesListener(t *testing.T) {
+	const iterations = 50
+	for i := 0; i < iterations; i++ {
+		server, err := Start("", http.NotFoundHandler())
+		if err != nil {
+			t.Fatalf("iteration %d: Start: %v", i, err)
+		}
+		addr := server.Addr()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = server.Close(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("iteration %d: Close: %v", i, err)
+		}
+		conn, dialErr := net.DialTimeout("tcp", addr, time.Second)
+		if dialErr == nil {
+			_ = conn.Close()
+			t.Fatalf("iteration %d: server still accepts connections on %s after Close", i, addr)
+		}
+	}
+}
