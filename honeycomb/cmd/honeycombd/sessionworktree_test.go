@@ -708,9 +708,9 @@ func TestASessionTerminalKnowsItsCopy(t *testing.T) {
 func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
 	d := startGardenDaemon(t, nil)
 	session := createCopy(t, d, "Roses", nil)
-	command, args := "cmd.exe", []string{"/c", "cd > where.txt"}
+	command, args := "cmd.exe", []string{"/c", "cd > where.txt & ping -n 30 127.0.0.1 > nul"}
 	if goruntime.GOOS != "windows" {
-		command, args = "/bin/sh", []string{"-c", "pwd > where.txt"}
+		command, args = "/bin/sh", []string{"-c", "pwd > where.txt; sleep 30"}
 	}
 	var term client.PTYSession
 	d.call(client.MethodPTYStart, client.PTYStart{SessionID: session.ID, Command: command, Args: args, Cols: 100, Rows: 30}, &term)
@@ -724,10 +724,15 @@ func TestTheTerminalOfASessionOpensInItsCopy(t *testing.T) {
 	if !sessionworktree.SamePath(where, session.Worktree.Path) {
 		t.Errorf("the terminal opened in %q, want %q", where, session.Worktree.Path)
 	}
-	// The daemon remembers which session the terminal belongs to, so deleting
-	// the session closes it before the copy it stands in goes away.
+	// The daemon remembers which session a running terminal belongs to, so
+	// deleting the session closes it before the copy it stands in goes away.
 	if owner := d.daemon.terminalOwner(term.ID); owner != session.ID {
 		t.Errorf("the terminal belongs to %q, want %q", owner, session.ID)
+	}
+	// Closing the terminal drops its ownership record.
+	d.call(client.MethodPTYClose, map[string]string{"id": term.ID}, nil)
+	if owner := d.daemon.terminalOwner(term.ID); owner != "" {
+		t.Errorf("after pty.close the terminal still belongs to %q, want empty", owner)
 	}
 }
 

@@ -377,7 +377,10 @@ func (d *Daemon) settleSessionWorktree(ctx context.Context, record sessionRecord
 
 // rememberTerminal records which session a terminal of pty.start belongs to, so
 // deleting that session closes the terminal before its working copy goes away.
+// Every terminal the daemon starts passes through here, which is where the exit
+// callback of the PTY manager is installed as well.
 func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
+	d.watchTerminalExits()
 	if ptyID == "" || sessionID == "" {
 		return
 	}
@@ -387,6 +390,29 @@ func (d *Daemon) rememberTerminal(ptyID, sessionID string) {
 		d.ptySessions = map[string]string{}
 	}
 	d.ptySessions[ptyID] = sessionID
+}
+
+// watchTerminalExits installs the exit callback of the PTY manager, so a shell
+// that ends on its own - the operator typed exit, the command finished, the
+// process died - leaves both registries of the daemon instead of staying in
+// them until something else closes a terminal that is already gone. That is the
+// difference between a session delete that finds its terminals and one that has
+// to close them again.
+//
+// The manager guards the callback with its own lock, so installing it again on
+// the next pty.start sets the same callback and races with nothing.
+func (d *Daemon) watchTerminalExits() {
+	if d.pty == nil {
+		return
+	}
+	d.pty.SetOnExit(func(ended *hpty.Session) {
+		if ended == nil {
+			return
+		}
+		id := ended.ID()
+		d.forgetTerminal(id)
+		d.forgetRemoteTerminal(id)
+	})
 }
 
 // terminalOwner names the session a terminal belongs to, empty when the

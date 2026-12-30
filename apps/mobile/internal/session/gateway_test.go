@@ -63,6 +63,19 @@ type gateway struct {
 	escalations []client.BotEscalation
 	// decisions is every bot.escalation.decide the gateway served.
 	decisions []recordedDecision
+	// usage are the usage snapshots the gateway holds by session id, which is
+	// what usage.get answers and what an agent reports with usage.report.
+	usage map[string]protocol.UsageAndContextSnapshot
+	// themeID is the theme the gateway reports, empty for the one honeycombd
+	// reports before anyone sets one.
+	themeID string
+	// protocolVersion is the protocol version the gateway reports in
+	// system.health, empty for the one this build speaks.
+	protocolVersion string
+	// readAcks is every notifications.mark_read the gateway served.
+	readAcks []client.ReadAck
+	// dispatched is every genui.dispatchAction the gateway served.
+	dispatched []protocol.UIActionEvent
 	// resumes is the last_seq of every websocket dial.
 	resumes []int64
 	// refuse makes every RPC answer 401, as a revoked device credential does.
@@ -104,6 +117,7 @@ func newGateway(t *testing.T) *gateway {
 		badge:    testBadge(0),
 		snapshot: protocol.GenUISnapshot{BootID: "boot-1"},
 		hexMaps:  make(map[string]protocol.PlanHexMapSnapshot),
+		usage:    make(map[string]protocol.UsageAndContextSnapshot),
 		subs:     make(map[chan client.Event]struct{}),
 		conns:    make(map[*websocket.Conn]struct{}),
 	}
@@ -297,6 +311,48 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 		return message, nil
 	case client.MethodNotificationBadgeState:
 		return g.badge, nil
+	case client.MethodNotificationsMarkRead:
+		var ack client.ReadAck
+		if len(params) > 0 && string(params) != "null" {
+			if err := json.Unmarshal(params, &ack); err != nil {
+				return nil, rpcError(client.CodeInvalidParams, err.Error())
+			}
+		}
+		g.readAcks = append(g.readAcks, ack)
+		// The daemon answers the badge that is left and publishes it.
+		g.badge = testBadge(0)
+		return map[string]any{"ok": true, "totalUnread": 0}, nil
+	case client.MethodUsageGet:
+		var in struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		snap, ok := g.usage[in.SessionID]
+		if !ok {
+			return nil, rpcError(client.CodeNotFound, "no usage is reported for session "+in.SessionID)
+		}
+		return snap, nil
+	case client.MethodThemeGet:
+		id := g.themeID
+		if id == "" {
+			id = protocol.MidnightPlumID
+		}
+		return map[string]any{"id": id, "available": protocol.ThemeCatalogIDs()}, nil
+	case client.MethodSystemHealth:
+		version := g.protocolVersion
+		if version == "" {
+			version = protocol.Version
+		}
+		return map[string]any{"status": "ok", "ok": true, "protocolVersion": version, "version": "test"}, nil
+	case client.MethodGenUIDispatchAction:
+		var event protocol.UIActionEvent
+		if err := json.Unmarshal(params, &event); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		g.dispatched = append(g.dispatched, event)
+		return protocol.UIActionAck{RequestID: event.RequestID, Status: protocol.UIActionAckDelivered}, nil
 	case client.MethodGenUISnapshot:
 		if g.snapshotErr {
 			return nil, rpcError(client.CodeInternalError, "the snapshot is not ready")

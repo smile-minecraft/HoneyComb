@@ -41,7 +41,7 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 					t.Fatal(err)
 				}
 				v.tt.Frame()
-				if v.model.Palette().Dark != (pal.Kind == protocol.ThemeKindDark) {
+				if v.model.Palette().Dark != (pal.Kind == protocol.ThemeKindDark || pal.Kind == protocol.ThemeKindHCDark) {
 					t.Fatal("theme did not update")
 				}
 				edge := float32(0)
