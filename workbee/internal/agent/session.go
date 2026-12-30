@@ -36,6 +36,8 @@ const (
 	EventRunRiskList = "workbee.run.risk_list"
 	// EventRunReview marks the start or the end of an independent review.
 	EventRunReview = "workbee.run.review"
+	// EventRunSteered marks steering instructions injected between two steps.
+	EventRunSteered = "workbee.run.steered"
 	// EventRunFinished marks the end of a run.
 	EventRunFinished = "workbee.run.finished"
 )
@@ -132,6 +134,12 @@ type Session struct {
 	firstEventError   error
 	sandboxSpillsSeen int64
 
+	// steerMu guards the bounded steering queue, which Steer fills from any
+	// goroutine while the loop drains it between two steps.
+	steerMu     sync.Mutex
+	steerQueue  []string
+	steerClosed bool
+
 	ownsSandbox       bool
 	closeSandboxOnce  sync.Once
 	closeSandboxError error
@@ -201,8 +209,14 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	}
 
 	session.prefixHash = PrefixHash(normalized.Model, session.systemPrompt, session.registry.Defs())
+	// A resumed session keeps the governed history it was handed and appends
+	// the instructions of this run after it, so a retry after a failure or a
+	// steering turn never loses the work that already happened.
+	if len(normalized.InitialMessages) > 0 {
+		session.messages = copyMessages(normalized.InitialMessages)
+	}
 	if instructions := strings.TrimSpace(normalized.Instructions); instructions != "" {
-		session.messages = []llm.Message{llm.TextMessage(llm.RoleUser, instructions)}
+		session.messages = append(session.messages, llm.TextMessage(llm.RoleUser, instructions))
 	}
 	return session, nil
 }
@@ -244,6 +258,8 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.closeSandboxOnce.Do(func() {
+		// A closed session accepts no steering: no step is left to inject it.
+		s.closeSteer()
 		if s.ownsSandbox && s.sandbox != nil {
 			s.closeSandboxError = s.sandbox.Close()
 		}

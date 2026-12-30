@@ -181,6 +181,32 @@ commands:
   dispatch quota set [--workbee-per-session n] [--workbee-overall n] [--peer-per-session n]
           [--peer-overall n] [--json]
         merge the named pools into the stored swarm concurrency quota
+  resource status [--socket path] [--json]
+        report live agent processes, embedded WorkBee sessions, pooled MCP, exec gate and memory telemetry
+  resource budget get [--socket path] [--json]
+        report the active resource budget policy and its validation bounds
+  resource budget set [--upstream-mcp-idle-seconds n] [--max-tool-result-bytes n]
+          [--lead-idle-seconds n] [--subagent-idle-seconds n] [--ephemeral-idle-seconds n]
+          [--global-heavy-exec-slots n] [--toolchain-jobs-per-agent n] [--min-free-memory-ratio r]
+          [--clean-worktree-ttl-seconds n] [--share-toolchain-cache=bool]
+          [--prefer-http-virtual-mcp=bool] [--in-process-workbee=bool] [--json]
+        merge the named fields into the stored resource budget policy
+  resource budget reset [--socket path] [--json]
+        restore the default resource budget policy
+  pr train status [--train id] [--base-branch name] [--socket path] [--json]
+        report the merge train queue of a base branch with the policy it runs with
+  pr train enqueue <pull-request>... [--train id] [--base-branch name] [--socket path] [--json]
+        add pull requests to the merge train, in the order they must land
+  pr train cancel <pull-request> [--train id] [--base-branch name] [--reason text] [--json]
+        withdraw one pull request from the merge train
+  pr train policy get [--socket path] [--json]
+        report the batching and merge policy of the merge train with its bounds
+  pr train policy set [--batch-size n] [--merge-method squash|merge|rebase]
+          [--delete-branch-after-merge=bool] [--rebase-timeout-seconds n] [--json]
+        merge the named fields into the stored merge train policy
+  session steer <session-id> <text>... [--mode queued|in_flight|interrupt_and_resume]
+          [--run id] [--socket path] [--json]
+        steer a running session with a message of the user without ending its turn
   version
         print the hc and protocol versions
 
@@ -227,6 +253,12 @@ func (c *cli) run(args []string) int {
 		return c.runPromptCommand(args[1:])
 	case "dispatch":
 		return c.cmdDispatch(args[1:])
+	case "resource":
+		return c.runResourceCommand(args[1:])
+	case "pr":
+		return c.cmdPR(args[1:])
+	case "session":
+		return c.cmdSession(args[1:])
 	case "version", "--version", "-v":
 		return c.cmdVersion(args[1:])
 	case "help", "--help", "-h":

@@ -19,6 +19,41 @@ import (
 // so a stream whose socket died cannot hang the caller that types into it.
 const ptyWriteTimeout = 10 * time.Second
 
+// RemotePairedDeviceMethods returns the complete method surface a paired device
+// may call over its device token: the allow-list of PairedDeviceMethods, the
+// steering group of session.steer and the read-only group of the merge train.
+//
+// The merge train writes - pr.train.enqueue, pr.train.cancel and
+// pr.train.policy.set - are deliberately absent. A paired device reads the train
+// of the computer it paired with and the policy that governs it; landing a pull
+// request on a shared branch or rewriting that policy stays on the trusted local
+// transport, where the person at this computer is. Steering a session is the one
+// write the group adds, and it is the same say a paired device already has when
+// it posts a message of its own user or stops the turn it runs.
+//
+// The list is deduplicated, so a method that the allow-list itself already names
+// appears once and the answer stays the closed list a gateway is configured
+// with.
+func RemotePairedDeviceMethods() []string {
+	groups := [][]string{
+		PairedDeviceMethods(),
+		SteerPairedDeviceMethods(),
+		MergeTrainReadOnlyMethods(),
+	}
+	methods := make([]string, 0, len(groups[0])+2)
+	seen := make(map[string]bool, len(groups[0])+2)
+	for _, group := range groups {
+		for _, method := range group {
+			if seen[method] {
+				continue
+			}
+			seen[method] = true
+			methods = append(methods, method)
+		}
+	}
+	return methods
+}
+
 // RemoteConfig configures a RemoteClient. A remote daemon is reached over TLS
 // with a device bearer token, which is how a phone reaches a honeycombd across
 // a Tailscale network.

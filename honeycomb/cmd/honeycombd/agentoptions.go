@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"sync"
@@ -214,18 +215,16 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 // The HoneyComb context block of the conversation rides on the launch as well,
 // so the agent reads it in front of its first message without it ever reaching
 // the transcript of the session.
+//
+// The conversation session of a native bot is its own case: its agent works in
+// the isolated workspace of that bot, reads the system prompt of the bot and
+// changes nothing. It is read-only and never hands work to another agent, so the
+// dispatch server is never mounted for it.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
-	dir := stored.ProjectRoot
-	if record, ok := d.sessions.Find(stored.ID); ok {
-		if owner, copied := record.workingCopy(); copied != nil {
-			folder, err := d.sessionCopy(owner, copied)
-			if err != nil {
-				return agentsession.Launch{}, err
-			}
-			dir = folder
-		}
+	launch, isolated, err := d.launchDirFor(stored)
+	if err != nil {
+		return agentsession.Launch{}, err
 	}
-	launch := agentsession.Launch{WorkingDir: dir}
 	if spec, ok := findCustomAgentSpec(d.acp.registry.ListCustom(), stored.Agent); ok {
 		launch.Env = maps.Clone(spec.Env)
 	}
@@ -240,12 +239,53 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 		return agentsession.Launch{}, err
 	}
 	d.applyPrelude(&launch, stored)
-	d.offerDispatch(&launch, stored)
+	if !isolated {
+		// A bot session of this computer is a bot, not a lead: it hands no work
+		// to another agent, so it never gets the dispatch server.
+		d.offerDispatch(&launch, stored)
+	}
 	// The capability bridge is added after the dispatch server, and its
 	// revocation is chained after the one that server ends with, so neither
 	// takes the other away.
 	d.offerCapabilities(&launch, stored)
 	return launch, nil
+}
+
+// launchDirFor says where the agent of a session works and whether that is the
+// isolated workspace of a native bot.
+//
+// The conversation session of a bot works in <DataDir>/bots/<id>/workspace and
+// nowhere else, reads the system prompt of the bot and may change nothing. A
+// workspace that can not be reached is an error: a bot never falls back to a
+// project folder or to the data directory it sits in.
+func (d *Daemon) launchDirFor(stored agentsession.Session) (agentsession.Launch, bool, error) {
+	record, known := d.sessions.Find(stored.ID)
+	if known && record.Session.IsBot() {
+		bot, err := d.botStore.Get(record.Session.BotID)
+		if err != nil {
+			return agentsession.Launch{}, true, fmt.Errorf("the bot %s of this session is not stored: %w", record.Session.BotID, err)
+		}
+		workspace, err := d.botWorkspace(bot.ID)
+		if err != nil {
+			return agentsession.Launch{}, true, err
+		}
+		return agentsession.Launch{
+			WorkingDir:   workspace,
+			SystemPrompt: bot.SystemPrompt,
+			ReadOnly:     true,
+		}, true, nil
+	}
+	dir := stored.ProjectRoot
+	if known {
+		if owner, copied := record.workingCopy(); copied != nil {
+			folder, err := d.sessionCopy(owner, copied)
+			if err != nil {
+				return agentsession.Launch{}, false, err
+			}
+			dir = folder
+		}
+	}
+	return agentsession.Launch{WorkingDir: dir}, false, nil
 }
 
 // applyPrelude renders the HoneyComb context block of one conversation into the
@@ -269,7 +309,12 @@ func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.S
 		return
 	}
 	role := protocol.RunRoleLead
-	if record.Session.ParentID != "" {
+	switch {
+	case record.Session.IsBot():
+		// A bot is the L1 of this computer: it observes and asks, so its block is
+		// the subagent boundary of the role it reaches the broker as.
+		role = protocol.RunRoleBot
+	case record.Session.ParentID != "":
 		role = protocol.RunRoleWorker
 	}
 	// Only the lead block carries the skill index, so only a lead scans the

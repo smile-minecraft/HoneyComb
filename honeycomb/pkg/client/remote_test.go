@@ -561,3 +561,161 @@ func TestRemoteClientReadsResourceTelemetryWithinThePairedAllowList(t *testing.T
 		t.Error("a paired device reached resource.budget.set, want it refused by the allow-list")
 	}
 }
+
+// newSteerAndTrainRemoteServer serves a gateway that holds a paired device to
+// RemotePairedDeviceMethods, with the steering method and the five merge train
+// methods registered, so a test proves what a phone reaches over its device
+// token and what it does not. The counter reports how often a merge train write
+// handler ran.
+func newSteerAndTrainRemoteServer(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	writes := &atomic.Int64{}
+	server, err := gateway.NewServer(gateway.ServerConfig{
+		Events:         gateway.NewMemoryEventSource(),
+		ReadModels:     gateway.NewReadModelStore(),
+		AllowedMethods: RemotePairedDeviceMethods(),
+	})
+	if err != nil {
+		t.Fatalf("gateway.NewServer() error = %v", err)
+	}
+	snapshot := mergeTrainTestSnapshot()
+	handlers := map[string]func(context.Context, json.RawMessage) (any, error){
+		MethodSessionSteer: func(_ context.Context, params json.RawMessage) (any, error) {
+			var request protocol.SteerRequest
+			if err := json.Unmarshal(params, &request); err != nil {
+				return nil, err
+			}
+			return protocol.SteerResult{
+				SessionID:  request.SessionID,
+				RunID:      request.RunID,
+				Mode:       request.Mode,
+				Accepted:   true,
+				AcceptedAt: testTime,
+			}, nil
+		},
+		MethodPRTrainStatus: func(context.Context, json.RawMessage) (any, error) {
+			return snapshot, nil
+		},
+		MethodPRTrainPolicyGet: func(context.Context, json.RawMessage) (any, error) {
+			return DefaultPRTrainPolicyView(), nil
+		},
+		MethodPRTrainEnqueue: func(context.Context, json.RawMessage) (any, error) {
+			writes.Add(1)
+			return snapshot, nil
+		},
+		MethodPRTrainCancel: func(context.Context, json.RawMessage) (any, error) {
+			writes.Add(1)
+			return snapshot, nil
+		},
+		MethodPRTrainPolicySet: func(context.Context, json.RawMessage) (any, error) {
+			writes.Add(1)
+			return DefaultPRTrainPolicyView(), nil
+		},
+	}
+	for method, handler := range handlers {
+		if err := server.RegisterMethod(method, handler); err != nil {
+			t.Fatalf("RegisterMethod(%s) error = %v", method, err)
+		}
+	}
+	ts := httptest.NewServer(server.Handler())
+	t.Cleanup(ts.Close)
+	return ts, writes
+}
+
+// TestRemotePairedDeviceMethodsOpenSteeringAndRefuseTheMergeTrainWrites pins the
+// boundary of the remote surface: a paired device steers a session, reads the
+// merge train and reads the policy that governs it, and never lands a pull
+// request or rewrites that policy.
+func TestRemotePairedDeviceMethodsOpenSteeringAndRefuseTheMergeTrainWrites(t *testing.T) {
+	methods := RemotePairedDeviceMethods()
+	allowed := map[string]bool{}
+	for _, method := range methods {
+		if allowed[method] {
+			t.Errorf("RemotePairedDeviceMethods() names %q twice", method)
+		}
+		allowed[method] = true
+	}
+	for _, method := range []string{MethodSessionSteer, MethodPRTrainStatus, MethodPRTrainPolicyGet} {
+		if !allowed[method] {
+			t.Errorf("RemotePairedDeviceMethods() = missing %q", method)
+		}
+	}
+	for _, method := range MergeTrainPrivilegedMethods() {
+		if allowed[method] {
+			t.Errorf("RemotePairedDeviceMethods() = %q, want no merge train write on the remote surface", method)
+		}
+	}
+	// The allow-list the daemon is configured with names no merge train write
+	// either, so a daemon that predates RemotePairedDeviceMethods still refuses
+	// every one of them to a paired device.
+	for _, method := range PairedDeviceMethods() {
+		for _, write := range MergeTrainPrivilegedMethods() {
+			if method == write {
+				t.Errorf("PairedDeviceMethods() = %q, want no merge train write", method)
+			}
+		}
+	}
+}
+
+// TestRemoteClientSteersAndReadsTheTrainWithinThePairedAllowList proves the
+// boundary a paired device reaches over its device token: it steers a session
+// whose agent is working, reads the merge train and reads the policy of the
+// train, and the three write methods are refused as if the daemon did not serve
+// them.
+func TestRemoteClientSteersAndReadsTheTrainWithinThePairedAllowList(t *testing.T) {
+	server, writes := newSteerAndTrainRemoteServer(t)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Timeout:               5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	answer, err := client.SteerSession(ctx, protocol.SteerRequest{
+		SessionID: "sess-1",
+		RunID:     "run-7",
+		Text:      "keep going, and skip the migration",
+		Mode:      protocol.SteerDeliveryInFlight,
+	})
+	if err != nil {
+		t.Fatalf("SteerSession() error = %v", err)
+	}
+	if !answer.Accepted || answer.Mode != protocol.SteerDeliveryInFlight || answer.RunID != "run-7" {
+		t.Errorf("SteerSession() = %+v, want an accepted in-flight delivery to run-7", answer)
+	}
+
+	snapshot, err := client.PRTrainStatus(ctx, PRTrainStatusParams{BaseBranch: "main"})
+	if err != nil {
+		t.Fatalf("PRTrainStatus() error = %v", err)
+	}
+	if snapshot.TrainID != "train-main" || len(snapshot.Items) != 2 {
+		t.Errorf("PRTrainStatus() = %+v, want the served train of main", snapshot)
+	}
+
+	view, err := client.PRTrainPolicyGet(ctx)
+	if err != nil {
+		t.Fatalf("PRTrainPolicyGet() error = %v", err)
+	}
+	if view.Policy.MaxBatchSize != protocol.DefaultMergeTrainMaxBatchSize {
+		t.Errorf("policy = %+v, want the default batch size %d",
+			view.Policy, protocol.DefaultMergeTrainMaxBatchSize)
+	}
+
+	_, err = client.PRTrainEnqueue(ctx, PRTrainEnqueueRequest{
+		PullRequests: []PRTrainEnqueueItem{{PullRequestNumber: 12}},
+	})
+	requireRPCError(t, err, CodeMethodNotFound)
+	_, err = client.PRTrainCancel(ctx, PRTrainCancelRequest{PullRequestNumber: 12})
+	requireRPCError(t, err, CodeMethodNotFound)
+	_, err = client.PRTrainPolicySet(ctx, protocol.DefaultMergeTrainPolicy())
+	requireRPCError(t, err, CodeMethodNotFound)
+	if got := writes.Load(); got != 0 {
+		t.Errorf("a paired device reached %d merge train writes, want none", got)
+	}
+}

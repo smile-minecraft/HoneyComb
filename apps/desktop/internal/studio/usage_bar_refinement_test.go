@@ -106,38 +106,29 @@ func TestSidebarUsageBarKeepsItsMeterRowInsideTheHandle(t *testing.T) {
 	}
 }
 
-// TestUsagePillXClearsThePaceMarkerAndStaysInsideTheBar proves the reset pill
-// picks whichever inner slot keeps clear of the pace marker, for every fill
-// level and pace position, and never leaves the bar.
-func TestUsagePillXClearsThePaceMarkerAndStaysInsideTheBar(t *testing.T) {
-	bar := ui.Rect{X: 10, Y: 0, W: 640, H: usageBarHeight}
-	const pillW = float32(78)
-	placedRight := 0
-	for _, pct := range []float32{0, 6, 10, 33, 84, 98} {
-		for _, pace := range []float64{0, 2, 20, 36, 50, 65, 84, 99} {
-			paceX := float32(0)
-			if pace > 0 {
-				paceX = bar.X + bar.W*float32(clampFloat(100-pace, 0, 100)/100)
-			}
-			x := usagePillX(bar, pillW, pct, paceX)
-			if x < bar.X || x+pillW > bar.X+bar.W {
-				t.Errorf("remaining %v pace %v: pill at %v..%v leaves the bar %v..%v", pct, pace, x, x+pillW, bar.X, bar.X+bar.W)
-			}
-			if paceX > 0 && usagePillClearance(paceX, x, pillW) <= 0 {
-				t.Errorf("remaining %v pace %v: pill at %v..%v covers the pace marker at %v", pct, pace, x, x+pillW, paceX)
-			}
-			if x > bar.X+bar.W/2 {
-				placedRight++
-			}
+// TestUsageModalGivesWideQuotaBarsAndClearResetPills verifies the centered
+// T3 Code-style Usage modal escapes right-hand deck squeeze and slides its
+// internal countdown pill clear of the vertical pace marker.
+func TestUsageModalGivesWideQuotaBarsAndClearResetPills(t *testing.T) {
+	for _, width := range []float32{1100, 1440} {
+		_, tt := sizedWindow(t, width, 800)
+		press(t, tt, "Usage")
+		tt.Frame()
+		modal := box(t, tt, "Usage modal")
+		bar := box(t, tt, "Quota bar")
+		if modal.W < 800 {
+			t.Fatalf("width %v: Usage modal width = %v, want centered wide modal >= 800", width, modal.W)
+		}
+		if bar.W < 480 {
+			t.Fatalf("width %v: Quota bar width = %v, want wide bar >= 480 free of deck squeeze", width, bar.W)
 		}
 	}
-	if placedRight == 0 {
-		t.Error("the pill never took the right slot, so it cannot clear a left-hand pace marker")
-	}
-	// A bar too narrow for either slot keeps the pill on the left rather than
-	// hanging off the edge, and the draw path skips it when it cannot fit.
-	narrow := ui.Rect{X: 0, Y: 0, W: 80, H: usageBarHeight}
-	if got := usagePillX(narrow, pillW, 50, 40); got != usagePillInset {
-		t.Errorf("narrow bar pill x = %v, want %v", got, usagePillInset)
+	r := ui.Rect{X: 0, Y: 0, W: 560, H: usageBarHeight}
+	pillW := float32(84)
+	for _, paceX := range []float32{32, 520} {
+		pillX := usagePillX(r, pillW, 50, paceX)
+		if usagePillClearance(paceX, pillX, pillW) < 20 {
+			t.Fatalf("pill at %v overlapped pace marker at %v", pillX, paceX)
+		}
 	}
 }

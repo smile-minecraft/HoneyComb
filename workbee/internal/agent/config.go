@@ -219,6 +219,20 @@ type Config struct {
 	SystemPrompt string
 	// Instructions opens the transcript as the first user message.
 	Instructions string
+	// InitialMessages seeds the transcript with an already governed
+	// conversation, for example the Messages of the newest
+	// TranscriptCheckpoint of an earlier run. When it is not empty the session
+	// resumes that history and appends Instructions after it, instead of
+	// starting from a single user message.
+	InitialMessages []llm.Message
+	// SteerQueueCapacity bounds how many steering instructions Steer may queue
+	// before it reports the queue as full. Zero uses
+	// DefaultSteerQueueCapacity.
+	SteerQueueCapacity int
+	// OnCheckpoint receives a deep copy of the transcript after every completed
+	// step, after every governed prune or compact, and once when the run ends,
+	// whatever the stop reason. Nil discards checkpoints.
+	OnCheckpoint func(ctx context.Context, cp TranscriptCheckpoint)
 
 	// Careful turns on careful mode for a worker. It is off by default.
 	Careful CarefulConfig
@@ -272,6 +286,9 @@ func (c Config) normalized() (Config, error) {
 	}
 	c.Context = c.Context.normalized()
 	c.Limits = c.Limits.normalized()
+	if c.SteerQueueCapacity <= 0 {
+		c.SteerQueueCapacity = DefaultSteerQueueCapacity
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}

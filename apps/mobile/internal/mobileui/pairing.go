@@ -22,7 +22,7 @@ const (
 	PairSheetTitle = "Pair with your computer"
 	// PairSheetHelp says where the three fields come from, keeps the address
 	// format hint and says that the code is not kept.
-	PairSheetHelp = "Use the https:// or wss:// address and code from your computer. The code is never stored."
+	PairSheetHelp = "On your computer, open Settings → Integrations. Use the https:// or wss:// address and pairing code. The code is never stored."
 	// PairEndpointLabel labels the address field.
 	PairEndpointLabel = "Address"
 	// PairCodeLabel labels the pairing code field.
@@ -310,7 +310,7 @@ func (m *Model) pairingFields() {
 					Capitalize(ui.CapitalizeNone).
 					Autocorrect(false).
 					Label(label+" field").
-					Style(s.Width(s.Fill), touchTarget())
+					Style(s.Width(s.Fill), touchTarget(), s.Radius(mobileCornerPill))
 				// The example is a caption under the input, never its value,
 				// so an empty field is not mistaken for a filled one. A
 				// problem with this field takes the caption's place, right

@@ -261,7 +261,7 @@ func (m *Model) disarmIntellectWakeup() {
 func (m *Model) intellectStageButtons() {
 	ui.Dynamic(func() {
 		shell := m.read()
-		if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewHexMap {
+		if shell.Stage().View() == stage.ViewHexMap {
 			return
 		}
 		c := shell.Intellect()

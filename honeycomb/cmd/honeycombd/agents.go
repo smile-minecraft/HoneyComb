@@ -142,8 +142,19 @@ func (s agentStore) Session(id string) (agentsession.Session, bool) {
 		return agentsession.Session{}, false
 	}
 	workDir := ""
-	if _, copied := record.workingCopy(); copied != nil {
-		workDir = copied.Path
+	switch {
+	case record.Session.IsBot():
+		// The conversation session of a native bot works in the isolated folder
+		// of that bot. A folder that can not be reached stays empty here, and
+		// launchFor refuses the launch instead of starting an agent in a folder
+		// nobody named.
+		if workspace, err := s.d.botWorkspace(record.Session.BotID); err == nil {
+			workDir = workspace
+		}
+	default:
+		if _, copied := record.workingCopy(); copied != nil {
+			workDir = copied.Path
+		}
 	}
 	return agentsession.Session{
 		ID: id, Title: record.Session.Title, ProjectRoot: s.d.projectRoot(record.Session.ProjectID),

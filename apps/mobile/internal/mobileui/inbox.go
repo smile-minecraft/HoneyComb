@@ -55,7 +55,9 @@ func (m *Model) phoneInbox() {
 	ui.DynamicOn(func() string {
 		m.rev.Get()
 		id := m.inboxSession.Get()
-		if id != m.ctl.Agent().SelectedSessionID() {
+		// A bot the person created on this computer runs a session of its own,
+		// which the Agent tab never lists, so the Bots tab keeps it.
+		if id == "" || (id != m.ctl.Agent().SelectedSessionID() && !m.botConversation(id)) {
 			return ""
 		}
 		return id
@@ -67,6 +69,22 @@ func (m *Model) phoneInbox() {
 					ui.Text("Messages").Style(s.FontSize(14), s.FontWeight(s.Medium))
 				})
 			})
+			// The conversation of a bot is the same on both form factors: the
+			// phone opens the stage the tablet shows, with its own transcript,
+			// questions, stop control and input line, instead of the project
+			// chat the Agent tab holds.
+			if m.botConversation(id) {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					for _, row := range m.ctl.Bots().Rows() {
+						if sessionID, ok := m.botSession(row.Bot); ok && sessionID == id {
+							m.botChatStage(row.Bot, row)
+							return
+						}
+					}
+				})
+				return
+			}
 			ui.ScrollView().FollowEnd().Label("Chat transcript").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					m.rev.Get()
@@ -87,7 +105,7 @@ func (m *Model) phoneInbox() {
 			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 4, 16)).Children(func() {
 				ui.Row().Style(
 					s.Grow(1), s.MinWidth(0), s.Height(44), s.Padding(0, 12), s.Gap(8),
-					s.Radius(mobileCornerCard), s.Align(s.Center),
+					s.Radius(mobileCornerPill), s.Align(s.Center),
 					s.Background(m.tok(app.TokenBgSurface)), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 				).Children(func() {
 					m.jellyIconView("search", 16)
@@ -171,10 +189,8 @@ func (m *Model) inboxRows() {
 					icon = "chevron-right"
 				}
 				ui.Box().Label("Section chevron").Style(
-					s.Width(28), s.Height(28), s.Radius(14), s.NoShrink(true),
+					s.Width(28), s.Height(28), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center),
-					s.Background(m.tok(app.TokenBgSurface)),
-					s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 				).Children(func() {
 					m.jellyIconView(icon, 14)
 				})
@@ -211,9 +227,7 @@ func (m *Model) inboxChat(session client.Session, state client.SessionState, kno
 	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
 		ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(
 			s.Width(s.Fill), s.MinHeight(64), s.Padding(10, 12), s.Gap(10), s.Align(s.Center),
-			s.Radius(mobileCornerCard),
-			s.Background(m.tok(app.TokenBgSurface)),
-			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.mobileSoftBorder()),
 			mobileJellyRowMotion(),
 		).OnClick(func() {
 			m.openInboxSession(session.ID)
@@ -249,7 +263,7 @@ func (m *Model) openInboxSession(id string) {
 			m.openingChat = false
 			if err != nil {
 				m.notice.Set(agentErrorNotice(err, AgentSelectFailedNotice))
-			} else if m.ctl.Agent().SelectedSessionID() == id && tabAt(m.tab.Peek()) == app.TabBots {
+			} else if tabAt(m.tab.Peek()) == app.TabBots && (m.ctl.Agent().SelectedSessionID() == id || m.botConversation(id)) {
 				m.inboxSession.Set(id)
 			}
 			m.bump()

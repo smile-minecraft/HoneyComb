@@ -11,7 +11,6 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/theme"
-	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
 
 // openPalette opens the command palette through the shell's Cmd+K binding.
@@ -199,7 +198,7 @@ func (m *Model) floatingPanel(closePanel func()) ui.Element {
 func (m *Model) notificationsView() {
 	ui.Show(func() bool { return m.read().Notifications().IsOpen() }, func() {
 		m.floatingPanel(m.shell.CloseNotifications).Label("Notification center").Style(
-			s.Position(s.Absolute), s.Right(10), s.Top(stage.HeaderHeight+6), s.Width(360), s.MaxHeight(460),
+			s.Position(s.Absolute), s.Left(68), s.Bottom(14), s.Width(360), s.MaxHeight(460),
 			s.Padding(10, 0, 6, 0), s.Gap(4), s.Radius(cornerPanel),
 			s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 			m.panelShadow(),

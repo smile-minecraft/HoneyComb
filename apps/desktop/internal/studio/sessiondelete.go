@@ -521,7 +521,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 		}
 	})
 	locked := st.loading || st.busy
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 		m.textButtonDyn(m.tDyn("Cancel"), browserNeverActive, m.closeWorktreeDelete).Disabled(st.busy)
 		if st.checkFailed {
 			// The copy could not be read: nobody knows what deleting it would
@@ -531,14 +531,14 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 			}).Disabled(locked)
 		} else {
 			discard := asButton(ui.Row()).Label("Delete copy too").Style(
-				s.Height(28), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center),
+				s.Height(36), s.Padding(0, 12), s.Radius(cornerControl), s.NoShrink(true), s.Align(s.Center),
 				s.Cursor(s.CursorPointer), s.BorderWidth(1),
 				s.BorderColor(m.tok("signalRed")), s.Background(s.Transparent),
 			).Disabled(locked).DimDisabled(false).OnClick(func() {
 				m.chooseWorktreeDelete(daemonlink.SessionWorktreeDiscard)
 			})
 			discard.Children(func() {
-				ui.Text(m.tDyn("Delete copy too")).Style(m.uiText(12), s.NoWrap(true), func() s.Attr {
+				ui.Text(m.tDyn("Delete copy too")).Style(m.uiText(14), s.NoWrap(true), func() s.Attr {
 					if locked {
 						return s.TextColor(m.tok("textMuted"))
 					}
@@ -546,6 +546,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 				}())
 			})
 		}
+		ui.Spacer()
 		keep := m.primaryButton("Keep copy and delete session", func() {
 			m.chooseWorktreeDelete(daemonlink.SessionWorktreeKeep)
 		})
@@ -561,7 +562,7 @@ func (m *Model) worktreeDeleteOutcomeView(st *worktreeDeleteUI) {
 		notice = "The session was deleted."
 	}
 	ui.Text(m.tDyn(notice)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End), s.Align(s.Center)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Wrap(true), s.Justify(s.End), s.Align(s.Center)).Children(func() {
 		m.primaryButton("Done", m.closeWorktreeDelete)
 	})
 }

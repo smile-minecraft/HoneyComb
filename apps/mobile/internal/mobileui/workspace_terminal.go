@@ -174,7 +174,7 @@ func (m *Model) workspaceTerminalStatus(terminal func() app.TerminalState, size 
 				return m.opts.StartTerminal == nil || !header.online || header.busy || m.workspace.project.Get() == ""
 			})
 			if state.PTYID != "" {
-				m.workspaceButton("Close", func() {
+				m.workspaceButton("End session", func() {
 					m.terminalAction(view.busy, m.opts.CloseTerminal, func() { view.command.Set("") })
 				}).Label("Close terminal").Disabled(m.opts.CloseTerminal == nil || header.busy)
 			}

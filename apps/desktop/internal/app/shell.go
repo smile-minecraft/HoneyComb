@@ -81,9 +81,14 @@ type Bounds struct {
 // notification center, the command palette, the keyboard matrix and the system
 // menu model.
 type Shell struct {
-	cfg     Config
-	cfgPath string
-	now     func() time.Time
+	// A manual expansion wins over automatic compact layout for this window.
+	keepConversationDeck bool
+	// inspectedWorkID keeps the task board inspector drawer open on ViewKanban
+	// while the code deck itself remains banned on non-coding board/plugin views.
+	inspectedWorkID string
+	cfg             Config
+	cfgPath         string
+	now             func() time.Time
 
 	rail    *rail.Controller
 	sidebar *sidebar.Controller
@@ -119,7 +124,17 @@ type Shell struct {
 	// conversationID is the conversation that was open last.
 	conversationID string
 	bots           []sidebar.BotDM
-	livePlugins    []protocol.PluginManifest
+	// botSeeds are the bot rows the workspace supplied beside the cached bots,
+	// kept so a bot event rebuilds the list without losing them.
+	botSeeds []sidebar.BotDM
+	// localBots are the bots of this computer the shell caches, and
+	// botEscalations the requests those bots raised for a person to answer.
+	localBots      []LocalBot
+	botEscalations []BotEscalation
+	// channels are the plugin channels the sidebar renders, kept so a bot
+	// event can reload the bot list without dropping them.
+	channels    []protocol.PluginChannelContribution
+	livePlugins []protocol.PluginManifest
 }
 
 // NewShell assembles the four column Studio shell.
@@ -180,6 +195,7 @@ func NewShell(opts Options) (*Shell, error) {
 		imported:      imported,
 		sessions:      append([]sidebar.Session(nil), opts.Sessions...),
 		bots:          append([]sidebar.BotDM(nil), opts.Bots...),
+		botSeeds:      append([]sidebar.BotDM(nil), opts.Bots...),
 	}
 	if err := shell.buildPanes(opts); err != nil {
 		return nil, err
@@ -232,8 +248,9 @@ func (s *Shell) buildPanes(opts Options) error {
 		usageActions = append(usageActions, manifest.Contributes.UsageActions...)
 		surfaces = append(surfaces, manifest.Contributes.Surfaces...)
 	}
+	s.channels = append([]protocol.PluginChannelContribution(nil), channels...)
 	sidebarController, err := sidebar.NewController(sidebar.Config{
-		Sessions:       opts.Sessions,
+		Sessions:       projectSessions(opts.Sessions),
 		Bots:           opts.Bots,
 		PluginChannels: channels,
 	})
@@ -426,9 +443,50 @@ func (s *Shell) Layout() Layout {
 	}
 }
 
-// openDeckWidth is the width the deck takes, which is none while it is closed.
-func (s *Shell) openDeckWidth() float64 {
+// DeckBanned reports whether the current stage view bans the right-hand code
+// workspace deck (Files / Editor / Browser), following T3 Code's full-stage
+// layout on overview boards.
+func (s *Shell) DeckBanned() bool {
+	return s.stage != nil && s.stage.View() == stage.ViewKanban
+}
+
+// BoardInspectorActive reports whether ViewKanban currently has an inspected
+// work card docked in the right-hand drawer slot.
+func (s *Shell) BoardInspectorActive() bool {
+	if s.stage == nil || s.stage.View() != stage.ViewKanban || s.inspectedWorkID == "" {
+		return false
+	}
+	_, ok := s.stage.Kanban().Card(s.inspectedWorkID)
+	return ok
+}
+
+// SetInspectedWorkID updates the work item docked in the Kanban inspector
+// drawer and refreshes stage bounds so the board expands full-width when closed.
+func (s *Shell) SetInspectedWorkID(workID string) {
+	if s.inspectedWorkID == workID {
+		return
+	}
+	s.inspectedWorkID = workID
+	if s.stage != nil {
+		s.stage.SetBounds(s.Bounds().Stage)
+	}
+}
+
+// DeckHidden includes view-scoped deck bans, the Kanban inspector drawer, and
+// the temporary collapse of Files on compact conversations.
+func (s *Shell) DeckHidden() bool {
+	if s.stage != nil && s.stage.View() == stage.ViewKanban {
+		return !s.BoardInspectorActive()
+	}
 	if s.deck.Collapsed() {
+		return true
+	}
+	width, _ := s.contentSize()
+	return s.stage != nil && s.stage.View() == stage.ViewConversation && s.deck.Active() == deck.TabFiles && !s.keepConversationDeck && !s.sidebar.Collapsed() && width < 1200
+}
+
+func (s *Shell) openDeckWidth() float64 {
+	if s.DeckHidden() {
 		return 0
 	}
 	width, _ := s.contentSize()
@@ -442,7 +500,7 @@ func (s *Shell) SidebarVisible() bool {
 	if s.sidebar.Collapsed() {
 		return false
 	}
-	if s.deck.Collapsed() {
+	if s.DeckHidden() {
 		return true
 	}
 	width, _ := s.contentSize()
@@ -498,9 +556,16 @@ func (s *Shell) ToggleUsage() (bool, error) {
 	return expanded, nil
 }
 
-// ToggleDeck collapses or expands the right-hand deck.
+// ToggleDeck collapses or expands the right-hand deck when the active view
+// permits the code workspace deck.
 func (s *Shell) ToggleDeck() (bool, error) {
-	collapsed := !s.deck.Collapsed()
+	if s.DeckBanned() {
+		return true, nil
+	}
+	collapsed := !s.DeckHidden()
+	if !collapsed && s.stage.View() == stage.ViewConversation {
+		s.keepConversationDeck = true
+	}
 	s.deck.SetCollapsed(collapsed)
 	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.persist(); err != nil {
@@ -806,6 +871,7 @@ func (s *Shell) SetStageView(view stage.View) error {
 	if err := s.stage.SetView(view); err != nil {
 		return err
 	}
+	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.followStage(); err != nil {
 		return err
 	}

@@ -765,7 +765,7 @@ func (m *Model) optionAutoApprove() {
 	// rather than pushing a menu to a line of its own.
 	ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Align(s.Center)).Children(func() {
 		row := asSwitch(asButton(ui.Row()), func() bool { return on }).Label(title).Tooltip(tooltip).Style(
-			s.MinHeight(28), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Padding(0, 10),
+			s.MinHeight(28), s.MinWidth(0), s.Gap(6), s.Align(s.Center), s.Padding(0, 8),
 			s.Radius(cornerPill), s.Cursor(s.CursorPointer), jellyButtonMotion(),
 			s.Background(func() s.Color {
 				if on {
@@ -857,7 +857,7 @@ func (m *Model) optionMenuButton(option daemonlink.AgentOption, picked string) {
 		label = title + ": " + name
 	}
 	button := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.MaxWidth(optionButtonWidth), s.Padding(0, 10), s.Margin(0, 0, 0, 4), s.Gap(5),
+		s.MinHeight(28), s.MaxWidth(optionButtonWidth), s.Padding(0, 7), s.Margin(0, 0, 0, 2), s.Gap(4),
 		s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer), jellyButtonMotion(),
 	).OnClick(func() {
 		m.openOptionMenu(option)

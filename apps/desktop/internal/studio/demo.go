@@ -685,7 +685,7 @@ func demoGenUIEphemeralSurface(at time.Time) protocol.UIArtifact {
 			{
 				ID:   "ephemeral-release-badge",
 				Type: protocol.UINodeBadge,
-				Text: "Release ready",
+				Text: "Release notes pending",
 			},
 			{
 				ID:    "ephemeral-release-summary",
@@ -700,7 +700,7 @@ func demoGenUIEphemeralSurface(at time.Time) protocol.UIArtifact {
 			{
 				ID:    "ephemeral-release-approval",
 				Type:  protocol.UINodeApproval,
-				Props: json.RawMessage(`{"approvalId":"ap_demo_release_gates","title":"Approve the release","summary":"Publishing the release tags the branch and notifies the team.","risk":"medium","status":"pending","approveActionId":"release.approve","rejectActionId":"release.reject"}`),
+				Props: json.RawMessage(`{"approvalId":"ap_demo_release_gates","title":"Approve the release","summary":"Release notes are pending. Publishing tags the branch and notifies the team.","risk":"medium","status":"pending","approveActionId":"release.approve","rejectActionId":"release.reject"}`),
 			},
 			{
 				ID:       "ephemeral-release-approve",

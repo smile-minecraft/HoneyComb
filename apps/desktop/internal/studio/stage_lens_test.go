@@ -2,7 +2,6 @@ package studio
 
 import (
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,61 +13,20 @@ func hexLensButtonName(lens stage.Lens) string {
 	return "Show the " + lens.Label() + " lens"
 }
 
-// TestStageLensSwitchShowsOneLensAtATime proves the stage header offers the
-// four lenses of the work map: picking one moves the map to it, and the switch
-// says which lens is on.
-func TestStageLensSwitchShowsOneLensAtATime(t *testing.T) {
-	tests := []struct {
-		name string
-		lens stage.Lens
-	}{
-		{name: "status", lens: stage.LensStatus},
-		{name: "risk", lens: stage.LensRisk},
-		{name: "token cost", lens: stage.LensTokenCost},
-		{name: "critical path", lens: stage.LensCriticalPath},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			model, tt := newTestWindow(t)
-			click(t, tt, hexLensButtonName(test.lens))
-			if got := model.Shell().Stage().HexMap().Lens(); got != test.lens {
-				t.Fatalf("map lens = %q, want %q", got, test.lens)
-			}
-			waitUntil(t, tt, 5*time.Second, func() bool {
-				info, ok := tt.AccessByRole(ui.RoleRadio, hexLensButtonName(test.lens))
-				return ok && info.Checked
-			}, "the lens switch to read "+test.name)
-			for _, lens := range stage.LensValues() {
-				name := hexLensButtonName(lens)
-				info, ok := tt.AccessByRole(ui.RoleRadio, name)
-				if !ok {
-					t.Fatalf("the lens switch exposes no choice named %q", name)
-				}
-				if want := lens == test.lens; info.Checked != want {
-					t.Errorf("choice %q checked = %v, want %v", name, info.Checked, want)
-				}
-			}
-		})
-	}
-}
-
-// TestStageLensSwitchLeavesOtherViews proves the lens switch belongs to the
-// work map alone and never covers the board or a conversation.
-func TestStageLensSwitchLeavesOtherViews(t *testing.T) {
+func TestStageHasOneStatusMap(t *testing.T) {
 	model, tt := newTestWindow(t)
-	if _, ok := tt.AccessByRole(ui.RoleRadio, hexLensButtonName(stage.LensRisk)); !ok {
-		t.Fatalf("the work map shows no lens switch")
-	}
-	click(t, tt, "Task Board")
-	if _, ok := tt.AccessByRole(ui.RoleRadio, hexLensButtonName(stage.LensRisk)); ok {
-		t.Fatalf("the lens switch stays on the board view")
-	}
-	click(t, tt, "Hex Map")
-	if _, ok := tt.AccessByRole(ui.RoleRadio, hexLensButtonName(stage.LensRisk)); !ok {
-		t.Fatalf("the lens switch did not come back with the work map")
-	}
-	if got := model.Shell().Stage().HexMap().Lens(); got != stage.LensStatus {
-		t.Fatalf("map lens = %q, want the status lens", got)
+	for _, view := range []string{"", "Task Board", "Hex Map"} {
+		if view != "" {
+			click(t, tt, view)
+		}
+		for _, lens := range stage.LensValues() {
+			if _, ok := tt.AccessByRole(ui.RoleRadio, hexLensButtonName(lens)); ok {
+				t.Fatalf("unexpected lens %s", lens)
+			}
+		}
+		if got := model.Shell().Stage().HexMap().Lens(); got != stage.LensStatus {
+			t.Fatal(got)
+		}
 	}
 }
 

@@ -3,10 +3,12 @@ package mobileui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/smile-minecraft/HoneyComb/apps/mobile/internal/app"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -170,7 +172,7 @@ func TestBotsTabletEmptyListDoesNotAskForSelection(t *testing.T) {
 			v.wantNoText(botsSelectTitle)
 			v.wantText(botsEmptyTitle)
 			v.wantText(botsEmptyStageTitle)
-			v.wantText(botsEmptyOffline)
+			v.wantText(botsEmptyNoAdapter)
 			v.tt.Frame()
 		})
 	}
@@ -252,8 +254,13 @@ func TestBotsEmptyCopyNamesTheNextStep(t *testing.T) {
 	h.model.SetLink(LinkState{Online: true, Label: "Connected"})
 	h.tt.Frame()
 	h.wantText(botsEmptyNoAdapter)
-	if !strings.Contains(botsEmptyNoAdapter, "Start a bot") {
+	if !strings.Contains(botsEmptyNoAdapter, "Create a bot") {
 		t.Fatalf("empty bot list names no next step: %q", botsEmptyNoAdapter)
+	}
+	// The bot is created on the computer: the companion never offers a create
+	// form of its own, so the empty state says where the next step is taken.
+	if !strings.Contains(botsEmptyNoAdapter, "HoneyComb Studio") {
+		t.Fatalf("empty bot list does not name the computer's Studio: %q", botsEmptyNoAdapter)
 	}
 	assertNoImplementationTerms(t, []string{botsEmptySidebar, botsEmptySidebarOff})
 }
@@ -362,4 +369,265 @@ func TestBotsRowKeepsLongNameBadgeAndSelectionApart(t *testing.T) {
 	if selected.X+selected.W > badge.X+.5 {
 		t.Fatalf("selected state %v overlaps the unread badge %v", selected, badge)
 	}
+}
+
+// botsChatFixture is one custom bot the person created on this computer, with
+// the session the computer opened for it.
+const (
+	botsChatBotID     = "bot-custom-roses"
+	botsChatBotName   = "Roses"
+	botsChatSessionID = "session-bot-roses"
+)
+
+// testCustomBot returns the bot of the chat tests: a custom bot the person
+// created on this computer, which answers while the computer reports it
+// enabled.
+func testCustomBot() []app.BotSummary {
+	return []app.BotSummary{{
+		ID:          botsChatBotID,
+		Kind:        app.BotKindCustom,
+		Name:        botsChatBotName,
+		Status:      app.BotStatusOnline,
+		SessionID:   botsChatSessionID,
+		Agent:       "opencode",
+		Description: "Reviews the migration plan.",
+		Enabled:     true,
+	}}
+}
+
+// botChatHarness builds a tablet sized view with the connected link and the one
+// custom bot the chat tests talk to.
+func botChatHarness(t *testing.T) *harness {
+	t.Helper()
+	h := chatHarness(t)
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
+	h.tt.Resize(1024, 768)
+	if err := h.ctl.Bots().ApplyBots(testCustomBot()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	return h
+}
+
+// typeIntoBotComposer writes one line into the composer of a bot chat stage.
+func typeIntoBotComposer(t *testing.T, tt *ui.Tester, bot, text string) {
+	t.Helper()
+	if err := tt.Focus("Message " + bot); err != nil {
+		t.Fatalf("focus the bot composer: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Type(text)
+	tt.Frame()
+}
+
+// TestBotsTabletChatSendsAndStreamsReplies guards the unlocked bot chat: a bot
+// the person created on this computer takes a message from the phone, the
+// reply streams into the stage without a refetch, and the question its agent
+// waits on is answered from the same stage.
+func TestBotsTabletChatSendsAndStreamsReplies(t *testing.T) {
+	h := botChatHarness(t)
+	h.click("Bot " + botsChatBotName)
+	h.wantText("Message " + botsChatBotName)
+	h.wantText("No messages yet")
+
+	// The operator writes a line and the host takes it.
+	typeIntoBotComposer(t, h.tt, botsChatBotName, "Check the migration")
+	h.click("Send message")
+	if len(h.sent) != 1 || h.sent[0].SessionID != botsChatSessionID || h.sent[0].Text != "Check the migration" {
+		t.Fatalf("host received %+v, want one message of the bot session", h.sent)
+	}
+
+	// The reply of the bot streams in without the phone asking again.
+	h.ctl.Bots().ApplyMessage(client.SessionMessage{
+		ID: "bot-reply-1", SessionID: botsChatSessionID, Role: client.SessionRoleBot,
+		Author: botsChatBotName, Text: "The migration is green.", CreatedAt: testTime,
+	})
+	h.model.Changed()
+	h.tt.Frame()
+	h.wantText("The migration is green.")
+
+	// The agent of the bot asks a question, which the operator answers here.
+	if err := h.ctl.Bots().SetState(client.SessionState{
+		SessionID: botsChatSessionID, Status: client.SessionStatusAwaitingPermission,
+		Permissions: []client.SessionPermission{{
+			ID: "ask-1", Title: "Run the test suite?",
+			Choices: []client.SessionPermissionChoice{{ID: "once", Name: "Allow once", Kind: "allow_once"}},
+		}},
+	}); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	h.wantText("Run the test suite?")
+	h.click("Answer Run the test suite? with Allow once")
+	if len(h.answered) != 1 {
+		t.Fatalf("host received %+v, want one answer", h.answered)
+	}
+	if got := h.answered[0]; got.SessionID != botsChatSessionID || got.PermissionID != "ask-1" || got.ChoiceID != "once" {
+		t.Fatalf("answer = %+v, want the question of the bot session", got)
+	}
+}
+
+// TestBotsTabletChatStopsTheRunningTurn guards the stop control of the bot
+// chat: it is offered while the bot is inside a turn, interrupts that turn, and
+// is away while the bot rests.
+func TestBotsTabletChatStopsTheRunningTurn(t *testing.T) {
+	h := botChatHarness(t)
+	h.click("Bot " + botsChatBotName)
+	if _, ok := h.tt.Find(botsStopAction + " " + botsChatBotName); ok {
+		t.Fatalf("a resting bot offers a stop; texts %q", h.tt.Texts())
+	}
+
+	if err := h.ctl.Bots().SetState(client.SessionState{SessionID: botsChatSessionID, Status: client.SessionStatusRunning}); err != nil {
+		t.Fatalf("SetState: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	h.click(botsStopAction + " " + botsChatBotName)
+	if len(h.stopped) != 1 || h.stopped[0].SessionID != botsChatSessionID {
+		t.Fatalf("host received %+v, want one stop of the bot session", h.stopped)
+	}
+}
+
+// TestBotsTabletChatAnswersEscalations guards the escalation card: a bot that
+// waits for a person names what it asks, and the two decisions a paired device
+// may take echo the escalation the card shows.
+func TestBotsTabletChatAnswersEscalations(t *testing.T) {
+	h := botChatHarness(t)
+	h.ctl.Bots().ApplyEscalations([]client.BotEscalation{{
+		ID: "esc-1", BotID: botsChatBotID, SessionID: botsChatSessionID,
+		Title: "Approve the rollout", Question: "Ship the migration plan?",
+		Context: "The plan touches two projects.", Status: client.BotEscalationPending,
+		CreatedAt: testTime,
+	}})
+	h.click("Bot " + botsChatBotName)
+	h.wantText("Approve the rollout")
+	h.wantText("Ship the migration plan?")
+	h.click(botsApproveLabel + " esc-1")
+	if len(h.answered) != 1 {
+		t.Fatalf("host received %+v, want one decision", h.answered)
+	}
+	if got := h.answered[0]; got.PermissionID != "esc-1" || got.ChoiceID != app.BotDecisionApprove {
+		t.Fatalf("decision = %+v, want the approval of the card", got)
+	}
+
+	// An escalation a person already answered leaves no card behind.
+	h.ctl.Bots().ApplyEscalation(client.BotEscalation{
+		ID: "esc-1", BotID: botsChatBotID, Status: client.BotEscalationApproved,
+		Decision: client.BotEscalationApprove, DecidedAt: func() *time.Time { at := testTime; return &at }(),
+	})
+	h.model.Changed()
+	h.tt.Frame()
+	if _, ok := h.tt.Find(botsApproveLabel + " esc-1"); ok {
+		t.Fatalf("an answered escalation still offers a decision; texts %q", h.tt.Texts())
+	}
+}
+
+// TestBotsChatKeepsSilentBotReadOnly guards the boundary of the composer: a bot
+// the computer reports disabled keeps the line read-only, so the phone never
+// sends a message nobody answers.
+func TestBotsChatKeepsSilentBotReadOnly(t *testing.T) {
+	h := botChatHarness(t)
+	disabled := testCustomBot()
+	disabled[0].Enabled = false
+	disabled[0].Status = app.BotStatusOffline
+	if err := h.ctl.Bots().ApplyBots(disabled); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	h.click("Bot " + botsChatBotName)
+
+	typeIntoBotComposer(t, h.tt, botsChatBotName, "Are you there?")
+	h.click("Send message")
+	if len(h.sent) != 0 {
+		t.Fatalf("host received %+v for a disabled bot, want nothing", h.sent)
+	}
+}
+
+// TestBotsChatOffersNoManagementWrites guards the remote boundary of the
+// companion: a paired device talks to the bots of the computer and never
+// creates, changes, resets or removes one, so no such control is offered.
+func TestBotsChatOffersNoManagementWrites(t *testing.T) {
+	h := botChatHarness(t)
+	h.click("Bot " + botsChatBotName)
+	forbidden := []string{"create", "delete", "remove", "reset", "rename", "edit"}
+	for _, text := range h.tt.Texts() {
+		lower := strings.ToLower(text)
+		for _, term := range forbidden {
+			if strings.Contains(lower, term) {
+				t.Fatalf("the bot chat offers the management control %q", text)
+			}
+		}
+	}
+	for _, label := range []string{"Create bot", "New bot", "Delete bot", "Reset conversation"} {
+		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); ok {
+			t.Fatalf("the bot chat offers the management control %q", label)
+		}
+	}
+}
+
+// TestBotsPhoneRowOpensTheSessionOfTheBot guards the phone row of a bot the
+// person created on this computer: the conversation it opens is the session the
+// computer gave the bot, never a session the phone invented from its name.
+func TestBotsPhoneRowOpensTheSessionOfTheBot(t *testing.T) {
+	h := newHarness(t)
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
+	if err := h.ctl.Bots().ApplyBots(testCustomBot()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+
+	h.click("Bot " + botsChatBotName)
+	if len(h.selected) != 1 || h.selected[0] != botsChatSessionID {
+		t.Fatalf("host was asked to open %+v, want the session of the bot", h.selected)
+	}
+	if selected, ok := h.ctl.Bots().Selected(); !ok || selected.ID != botsChatBotID {
+		t.Fatalf("selected bot = %+v (ok=%t), want the tapped bot", selected, ok)
+	}
+}
+
+// botPhoneChatHarness builds a phone sized view with the connected link and the
+// one custom bot the chat tests talk to.
+func botPhoneChatHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.model.SetLink(LinkState{Label: "Studio · Connected", Online: true})
+	if err := h.ctl.Bots().ApplyBots(testCustomBot()); err != nil {
+		t.Fatalf("ApplyBots: %v", err)
+	}
+	h.model.Changed()
+	h.tt.Frame()
+	return h
+}
+
+// TestBotsPhoneOpensTheBotChatAndSendsMessages guards the phone route into a
+// bot the person created on this computer: the tap opens the conversation the
+// tablet shows instead of the project chat, the phone writes a line the host
+// takes for the session of the bot, the reply streams into the transcript, and
+// the back control returns to the inbox list.
+func TestBotsPhoneOpensTheBotChatAndSendsMessages(t *testing.T) {
+	h := botPhoneChatHarness(t)
+	h.click("Bot " + botsChatBotName)
+	h.wantText("Message " + botsChatBotName)
+	h.wantText("No messages yet")
+
+	typeIntoBotComposer(t, h.tt, botsChatBotName, "Check the migration")
+	h.click("Send message")
+	if len(h.sent) != 1 || h.sent[0].SessionID != botsChatSessionID || h.sent[0].Text != "Check the migration" {
+		t.Fatalf("host received %+v, want one message of the bot session", h.sent)
+	}
+
+	h.ctl.Bots().ApplyMessage(client.SessionMessage{
+		ID: "bot-reply-1", SessionID: botsChatSessionID, Role: client.SessionRoleBot,
+		Author: botsChatBotName, Text: "The migration is green.", CreatedAt: testTime,
+	})
+	h.model.Changed()
+	h.tt.Frame()
+	h.wantText("The migration is green.")
+
+	h.click("Back to inbox")
+	h.wantText("Bot " + botsChatBotName)
+	h.wantNoText("The migration is green.")
 }

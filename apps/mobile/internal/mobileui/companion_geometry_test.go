@@ -75,7 +75,7 @@ func TestCompanionGeometryAcrossThemes(t *testing.T) {
 				if !ok || status.X+status.W > size.Width-15 {
 					t.Fatal("broker status outside header")
 				}
-				v.click(app.TabBots.Title())
+				v.click("Open sidebar")
 				v.click("Settings")
 				arm := target(ui.RoleButton, app.KillSwitchLabelIdle)
 				v.click(app.KillSwitchLabelIdle)
@@ -295,7 +295,7 @@ func TestPortraitAndAccentVariants(t *testing.T) {
 		}
 	}
 	v := newGenUIView(t, &fakeGenUISender{})
-	v.click(app.TabBots.Title())
+	v.click("Open sidebar")
 	v.click("Settings")
 	v.click("Accent Green")
 	if p := v.model.Palette(); p.Color(app.TokenAccentHoney) != p.Color(app.TokenStatusSuccess) {

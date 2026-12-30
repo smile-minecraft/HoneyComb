@@ -49,6 +49,14 @@ const (
 	MethodSystemShutdown      = "system.shutdown"
 )
 
+// Session kinds of Session.Kind, as the daemon reports them.
+const (
+	// SessionKindProject is a conversation of a project.
+	SessionKindProject = "project"
+	// SessionKindBot is the session a native bot runs.
+	SessionKindBot = "bot"
+)
+
 // JSON-RPC error codes the link reacts to.
 const (
 	CodeMethodNotFound = -32601
@@ -109,7 +117,13 @@ type Session struct {
 	Title     string `json:"title"`
 	Tier      string `json:"tier"`
 	Running   bool   `json:"running"`
-	Agent     string `json:"agent,omitempty"`
+	// Kind is SessionKindProject for a conversation of a project and
+	// SessionKindBot for the session a native bot runs. Empty is the kind of an
+	// earlier daemon, which only knew project sessions.
+	Kind string `json:"kind,omitempty"`
+	// BotID is the bot whose session this is, when Kind is SessionKindBot.
+	BotID string `json:"botId,omitempty"`
+	Agent string `json:"agent,omitempty"`
 	// Account is the added account the session runs in. Empty is the default
 	// account of its agent: the sign-in this computer already has.
 	Account string `json:"account,omitempty"`
@@ -166,15 +180,6 @@ type SessionMessage struct {
 	Text        string              `json:"text"`
 	Attachments []SessionAttachment `json:"attachments,omitempty"`
 	CreatedAt   time.Time           `json:"createdAt"`
-}
-
-// Bot is one domain bot of bot.list.
-type Bot struct {
-	ID       string   `json:"id"`
-	Domain   string   `json:"domain"`
-	Title    string   `json:"title"`
-	Adapters []string `json:"adapters"`
-	Online   bool     `json:"online"`
 }
 
 // Notification is one entry of notifications.list.
