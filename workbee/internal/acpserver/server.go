@@ -687,16 +687,16 @@ func (sink *runEventSink) EmitEvent(ctx context.Context, ev protocol.Event) erro
 
 // Request and result shapes of the supported methods.
 type newSessionParams struct {
-	Cwd            string                   `json:"cwd"`
-	ProjectID      string                   `json:"projectId,omitempty"`
-	WorkID         string                   `json:"workId,omitempty"`
-	WorktreePath   string                   `json:"worktreePath,omitempty"`
-	BranchName     string                   `json:"branchName,omitempty"`
-	Role           string                   `json:"role,omitempty"`
-	Model          string                   `json:"model,omitempty"`
-	ScopePaths     []string                 `json:"scopePaths,omitempty"`
-	AllowedPresets []string                 `json:"allowedPresets,omitempty"`
-	MCPServers     []protocol.MCPServerSpec `json:"mcpServers,omitempty"`
+	Cwd            string         `json:"cwd"`
+	ProjectID      string         `json:"projectId,omitempty"`
+	WorkID         string         `json:"workId,omitempty"`
+	WorktreePath   string         `json:"worktreePath,omitempty"`
+	BranchName     string         `json:"branchName,omitempty"`
+	Role           string         `json:"role,omitempty"`
+	Model          string         `json:"model,omitempty"`
+	ScopePaths     []string       `json:"scopePaths,omitempty"`
+	AllowedPresets []string       `json:"allowedPresets,omitempty"`
+	MCPServers     sessionServers `json:"mcpServers,omitempty"`
 }
 
 type sessionRefParams struct {
