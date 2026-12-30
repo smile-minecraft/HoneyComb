@@ -128,6 +128,16 @@ func (d *Daemon) prepareSessionInCopy(ctx context.Context, in client.SessionCrea
 		d.sessions.Release(session.ID)
 		return nil, refused(err)
 	}
+	// The dependency folders of the project folder are cloned into the new working
+	// copy on write, so the first command an agent runs there neither downloads nor
+	// compiles what the machine already has. A folder that can not be cloned
+	// is named in the report instead of failing the session: the copy is complete
+	// without it.
+	if report, err := sessionworktree.WarmDependencies(ctx, d.worktreeGit, root, made.Path, nil); err != nil {
+		d.logger.Warn("the dependencies of a new working copy were not warmed", "session", session.ID, "error", err)
+	} else if len(report.Cloned) > 0 {
+		d.logger.Info("a new working copy received the dependencies of the project", "session", session.ID, "folders", report.Cloned)
+	}
 	session.Worktree = &client.SessionWorktree{
 		Path: made.Path, Root: made.Root, Branch: made.Branch, BaseCommit: made.BaseCommit, Notice: made.Notice,
 	}
@@ -421,6 +431,20 @@ func (d *Daemon) terminalOwner(ptyID string) string {
 	d.ptyMu.Lock()
 	defer d.ptyMu.Unlock()
 	return d.ptySessions[ptyID]
+}
+
+// sessionHasTerminals reports whether a terminal of this computer was started in
+// the working copy of a session. A copy a shell sits in is never taken back while
+// it is open, and a folder a process stands in can not be removed on Windows.
+func (d *Daemon) sessionHasTerminals(sessionID string) bool {
+	d.ptyMu.Lock()
+	defer d.ptyMu.Unlock()
+	for _, owner := range d.ptySessions {
+		if owner == sessionID {
+			return true
+		}
+	}
+	return false
 }
 
 // forgetTerminal drops the record of a terminal that ended.

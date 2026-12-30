@@ -25,8 +25,11 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/bot"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/daemonlog"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/embeddedbee"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/execgate"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/genui"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/mcphttp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/plugins"
 	hpty "github.com/smile-minecraft/HoneyComb/honeycomb/internal/pty"
@@ -231,6 +234,26 @@ type Daemon struct {
 	// virtual MCP server as every other capability.
 	firewall   *capbroker.Firewall
 	virtualMCP *capbroker.VirtualMCP
+	// mcpHTTP is the loopback HTTP server the virtual MCP is served on while the
+	// resource budget prefers HTTP: one shared endpoint for every agent of this
+	// machine instead of one bridge process per session. Nil while it does not
+	// serve.
+	mcpHTTP *mcphttp.Server
+	// execGate is the one gate every heavy build or test command of this machine
+	// passes, so the verifications of a swarm queue instead of thrashing the same
+	// cores.
+	execGate *execgate.Gate
+	// embeddedWorkBee is the WorkBee bridge that runs inside this process, so a
+	// WorkBee worker costs no child process. Nil while WorkBee runs outside or no
+	// runtime opened.
+	embeddedWorkBee *embeddedbee.Bridge
+	// governor keeps this machine inside the resource budget of the data
+	// directory: it retunes the broker and the gate and walks over what the
+	// daemon holds every governorTick.
+	governor *resourceGovernor
+	// readOnlySessions remembers the sessions a swarm handed out for reading
+	// alone, so the agent of one starts in a working copy it may not change.
+	readOnlySessions sync.Map
 
 	// connectors installs what drives agents that do not speak ACP.
 	connectors *connectorInstalls
@@ -520,11 +543,20 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	// the firewall enforces the session policy of every call, and the compiler
 	// indexes the configured skill folders next to the builtin ones, so a
 	// presenting agent is told how to author a surface.
-	pool, err := capbroker.NewPool(capbroker.NewUpstreamLauncher(), nil)
+	//
+	// The resource budget of this data directory is wired into both as they are
+	// built: how long an upstream MCP connection may sit idle before it sleeps,
+	// and how much of a tool result the broker forwards before it shortens it and
+	// writes the rest of it into the spill folder inside the data directory. The
+	// first call of this boot is therefore already held to the budget.
+	budget := settings.resourceBudget()
+	pool, err := capbroker.NewPool(capbroker.NewUpstreamLauncher(), nil,
+		capbroker.WithIdleTTL(time.Duration(budget.UpstreamMCPIdleSeconds)*time.Second))
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build capability pool: %w", err)
 	}
-	firewall, err := capbroker.NewFirewall(pool)
+	firewall, err := capbroker.NewFirewall(pool, capbroker.WithMaxToolResultBytes(
+		budget.MaxToolResultBytes, filepath.Join(normalized.DataDir, tmpDirName, capSpillDirName)))
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build capability firewall: %w", err)
 	}
@@ -542,6 +574,12 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	}
 	d.firewall = firewall
 	d.virtualMCP = virtualMCP
+	// One gate for every heavy build or test command of this machine, and the
+	// governor that owns the budget from here on: the pool and the firewall were
+	// built with it, and it retunes them whenever the budget changes.
+	d.execGate = execgate.New(budget.GlobalHeavyExecSlots)
+	d.governor = newResourceGovernor(d)
+	d.governor.apply(budget)
 
 	local, err := gateway.NewServer(gateway.ServerConfig{
 		Events:     d.events,
@@ -726,6 +764,12 @@ func (d *Daemon) Start(ctx context.Context) error {
 	// a conversation then reaches real work items through the capability bridge
 	// instead of the stub descriptions the broker ships without an engine.
 	if err := d.wireHiveWorkEngine(rt); err != nil {
+		return fail(err)
+	}
+	// The verification tool, the loopback virtual MCP and the WorkBee bridge that
+	// runs inside this process need the runtime that just opened, so they are
+	// wired here, before any listener serves.
+	if err := d.wireResourceGovernor(rt); err != nil {
 		return fail(err)
 	}
 	if err := d.startEventBridge(rt); err != nil {
@@ -944,6 +988,11 @@ func (d *Daemon) Close(ctx context.Context) error {
 
 	d.connectors.close()
 	d.dispatch.close()
+	// The governor walks over the agents and the capability pool, so it stops
+	// before either of them goes away.
+	if governor := d.governor; governor != nil {
+		governor.stop()
+	}
 	// The rebuilds of the hex map read the agents and the work of the runtime,
 	// so they stop before either of them goes away.
 	d.hexMap.close()
@@ -952,6 +1001,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 	if d.agents != nil {
 		record(d.agents.Close(ctx))
 	}
+	// The WorkBee conversations that ran inside this process stop with the
+	// agents that drove them, before the broker they share goes away.
+	record(d.closeEmbeddedWorkBee(ctx))
 	if rt != nil {
 		if sup := rt.Supervisor(); sup != nil {
 			record(sup.Close(ctx))
@@ -972,6 +1024,9 @@ func (d *Daemon) Close(ctx context.Context) error {
 		record(d.intellect.Close(ctx))
 	}
 	record(d.closeGateway(ctx))
+	// The loopback HTTP virtual MCP is reachable by an agent of this machine, so
+	// it stops before the broker it forwards to.
+	record(d.stopVirtualMCPHTTP(ctx))
 	d.pty.CloseAll()
 	if d.plugins != nil {
 		record(d.plugins.Close(ctx))

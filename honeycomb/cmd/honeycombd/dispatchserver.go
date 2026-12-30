@@ -287,6 +287,7 @@ func dispatchTools(ask func(ctx context.Context, method string, p any) (string, 
 			Title      string   `json:"title"`
 			Model      string   `json:"model"`
 			OwnCopy    *bool    `json:"own_copy"`
+			ReadOnly   bool     `json:"read_only"`
 			ScopePaths []string `json:"scope_paths"`
 		}
 		batchArguments struct {
@@ -333,7 +334,7 @@ func dispatchTools(ask func(ctx context.Context, method string, p any) (string, 
 				return ask(ctx, methodDispatchStart, dispatchParams{Agent: a.Agent, Text: a.Task, Title: a.Title, Model: a.Model, OwnCopy: a.OwnCopy})
 			}),
 		dispatchTool("start_swarm_batch",
-			fmt.Sprintf("Hand a whole wave of tasks to other agents with one call. Every task starts in a conversation of its own the user can see, and the call answers with the tasks that started and the ones that did not. A batch is refused whole, before any task of it starts, when two tasks could write the same file or when the wave does not fit into the concurrency quota of its pool, so name the scope paths of every task. At most %d tasks fit into one batch.", maxBatchTasks),
+			fmt.Sprintf("Hand a whole wave of tasks to other agents with one call. Every task starts in a conversation of its own the user can see, and the call answers with the tasks that started and the ones that did not. A batch is refused whole, before any task of it starts, when two tasks could write the same file or when the wave does not fit into the concurrency quota of its pool, so name the scope paths of every task. A task that only reads passes read_only true: it needs no scope paths, gets no working copy of its own and collides with nobody. At most %d tasks fit into one batch.", maxBatchTasks),
 			`{"type":"object","properties":{`+
 				`"agent":{"type":"string","description":"The agent every task of the batch runs on. workbee when left out."},`+
 				`"own_copy":{"type":"boolean","description":"Give every task a git worktree and a branch of its own. A task of a batch gets one unless this says otherwise."},`+
@@ -343,15 +344,17 @@ func dispatchTools(ask func(ctx context.Context, method string, p any) (string, 
 				`"title":{"type":"string","description":"A short title for the conversation. The first line of the task when left out."},`+
 				`"model":{"type":"string","description":"The id of a model from list_agents. The usual one of the agent when left out."},`+
 				`"own_copy":{"type":"boolean","description":"Give this task a working copy of its own."},`+
-				`"scope_paths":{"type":"array","items":{"type":"string"},"description":"The paths of the project this task may touch, relative to the folder of the project. No two tasks of a wave, and no task that works right now, may name the same path."}`+
-				`},"required":["task","scope_paths"],"additionalProperties":false}}`+
+				`"read_only":{"type":"boolean","description":"Hand this task out for reading alone. Its agent works in the folder of the project instead of a working copy of its own, it can change nothing, and it collides with no other task, so it needs no scope paths."},`+
+				`"scope_paths":{"type":"array","items":{"type":"string"},"description":"The paths of the project this task may touch, relative to the folder of the project. No two tasks of a wave, and no task that works right now, may name the same path. A task that only reads names none."}`+
+				`},"required":["task"],"additionalProperties":false}}`+
 				`},"required":["tasks"],"additionalProperties":false}`,
 			false, func(ctx context.Context, a batchArguments) (string, error) {
 				tasks := make([]swarmTaskParams, 0, len(a.Tasks))
 				for _, task := range a.Tasks {
 					tasks = append(tasks, swarmTaskParams{
 						Agent: task.Agent, Text: task.Task, Title: task.Title,
-						Model: task.Model, OwnCopy: task.OwnCopy, ScopePaths: task.ScopePaths,
+						Model: task.Model, OwnCopy: task.OwnCopy, ReadOnly: task.ReadOnly,
+						ScopePaths: task.ScopePaths,
 					})
 				}
 				return ask(ctx, methodDispatchStartBatch, swarmBatchParams{
