@@ -194,13 +194,10 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 		}
 	}
 
-	// The run is over, whatever ended it. Steering that was accepted but never
-	// reached the model is written into the transcript first, so the checkpoint
-	// of a failed or cancelled run still carries the direction the caller asked
-	// for; then no later steering is accepted and the host receives the last
-	// checkpoint it can resume from.
-	s.flushSteer(reportCtx, s.Counters().Steps)
-	s.closeSteer()
+	// The run is over, whatever ended it. Atomically close the steering queue
+	// and flush every already-accepted instruction into the transcript first, so
+	// no concurrent Steer can succeed and be dropped before the final checkpoint.
+	s.flushAndCloseSteer(reportCtx, s.Counters().Steps)
 	s.checkpoint(reportCtx, stopReason)
 
 	// What the harness knows closes the run next to the last words of the

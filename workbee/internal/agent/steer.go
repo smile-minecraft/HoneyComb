@@ -104,6 +104,13 @@ func (s *Session) flushSteer(ctx context.Context, step int64) int {
 	return s.drainSteer(ctx, step, false)
 }
 
+// flushAndCloseSteer atomically closes the steering queue and drains any
+// already-accepted instructions into the transcript, eliminating any race
+// window where a concurrent Steer could return nil and then be discarded.
+func (s *Session) flushAndCloseSteer(ctx context.Context, step int64) int {
+	return s.drainPendingSteer(ctx, step, s.closeAndTakeSteer(), false)
+}
+
 // drainSteer moves every queued steering instruction into the transcript as a
 // user message, in the order Steer accepted them, and reports how many were
 // written.
@@ -111,7 +118,12 @@ func (s *Session) flushSteer(ctx context.Context, step int64) int {
 // takeSteer releases the queue lock before appendMessage acquires the
 // transcript lock, so steerMu and mu are never held at the same time.
 func (s *Session) drainSteer(ctx context.Context, step int64, resetStalled bool) int {
-	pending := s.takeSteer()
+	return s.drainPendingSteer(ctx, step, s.takeSteer(), resetStalled)
+}
+
+// drainPendingSteer writes already-taken steering instructions into the
+// transcript and emits EventRunSteered.
+func (s *Session) drainPendingSteer(ctx context.Context, step int64, pending []string, resetStalled bool) int {
 	if len(pending) == 0 {
 		return 0
 	}
@@ -130,6 +142,21 @@ func (s *Session) drainSteer(ctx context.Context, step int64, resetStalled bool)
 		"bytes":    totalBytes,
 	})
 	return len(pending)
+}
+
+// closeAndTakeSteer atomically marks the session closed for further steering
+// and returns any queued instructions that had already been accepted.
+func (s *Session) closeAndTakeSteer() []string {
+	s.steerMu.Lock()
+	defer s.steerMu.Unlock()
+	s.steerClosed = true
+	if len(s.steerQueue) == 0 {
+		s.steerQueue = nil
+		return nil
+	}
+	pending := s.steerQueue
+	s.steerQueue = nil
+	return pending
 }
 
 // takeSteer removes every queued steering instruction and returns them in the
