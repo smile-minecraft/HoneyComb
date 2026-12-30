@@ -1024,6 +1024,11 @@ func reviewActionTitle(action workspace.PRReviewAction) string {
 // merges only the head commit the panel showed.
 func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 	m.prSection("Merge")
+	for _, check := range detail.Checks {
+		if check.Result() == "Failed" {
+			ui.Text("Failed check · "+check.Name).Style(m.uiText(15, s.SingleLine(false)), s.TextColor(m.tok("signalRed")))
+		}
+	}
 	if state.methodsErr != nil {
 		m.prHint("The merge methods of this repository could not be read: " + prProblem(state.methodsErr))
 		return

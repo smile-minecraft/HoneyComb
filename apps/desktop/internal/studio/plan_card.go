@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
-	"math"
+
 	"sort"
 	"strings"
 	"time"
@@ -275,7 +275,7 @@ func (m *Model) conversationPlanCardsView() {
 }
 
 // conversationPlanCard renders one clean inline plan card: title, completion
-// ratio, segmented progress track, clickable subtask rows, and the one-click
+// ratio, clickable subtask rows, and the one-click
 // lead takeover & auto-dispatch button.
 func (m *Model) conversationPlanCard(plan conversationPlan) {
 	total := len(plan.Subtasks)
@@ -287,59 +287,22 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 	canDispatch := !allDone && !dispatching && (plan.OpenCount > 0 || plan.Status == protocol.WorkStatusOpen)
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
-		s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
-		m.jellyCardShadow(),
+		s.Width(s.Fill), s.Padding(12, 8), s.Gap(12),
 	).Children(func() {
 		// Header row: plan icon + title + concise done ratio.
 		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 			m.iconView("hex-map", 18, "accentHoney")
 			ui.Text(func() string {
-				return middleTruncatePath(plan.Title, max(8, (int(m.read().Layout().StageWidth)-270)/12))
+				return middleTruncatePath(plan.Title, max(10, (int(m.read().Layout().StageWidth)-160)/10))
 			}).Tooltip(plan.Title).Style(
-				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+				m.uiText(18, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 				s.TextColor(m.tok("textPrimary")),
 			)
 			if total > 0 {
-				ui.Box().Label("Completion ring "+planID).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(s.Width(24), s.Height(24), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-					pal := m.pal.Peek()
-					var ring ui.Path
-					ring.Circle(r.X+12, r.Y+12, 9)
-					p.StrokePath(&ring, 3, pal.TrackBg)
-					if plan.DoneCount > 0 {
-						var arc ui.Path
-						for i := 0; i <= 48; i++ {
-							angle := 2*math.Pi*float64(planProgressRatio(plan.DoneCount, total))*float64(i)/48 - math.Pi/2
-							x, y := r.X+12+9*float32(math.Cos(angle)), r.Y+12+9*float32(math.Sin(angle))
-							if i == 0 {
-								arc.MoveTo(x, y)
-							} else {
-								arc.LineTo(x, y)
-							}
-						}
-						p.StrokePath(&arc, 3, pal.Success)
-					}
-				})
-
-				ui.Text(m.tf("%d / %d done", plan.DoneCount, total)).Style(
-					m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
-				)
+				ui.Text(fmt.Sprintf("%d/%d", plan.DoneCount, total)).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(m.uiText(16, s.FontWeight(s.Semibold)), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
 			}
 		})
-
-		// Completion track plus the counts listed apart from the plan status.
-		// Only completed subtasks fill the track, so dispatching work never
-		// stretches the bar of a plan that is 4 of 12 done.
 		if total > 0 {
-			ui.Box().Label("Plan progress "+planID).Style(
-				s.Width(s.Fill), s.Height(6), s.Radius(3), s.NoShrink(true),
-			).Draw(func(p *ui.Painter, r ui.Rect) {
-				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 3)
-				if doneW := planProgressWidth(r.W, plan.DoneCount, total); doneW > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 3)
-				}
-			})
 			if expanded {
 				ui.Row().Label("Plan counts "+planID).Style(
 					s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true),
@@ -417,7 +380,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool)
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
+		s.Width(s.Fill), s.MinHeight(40), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
 		s.Align(s.Center), s.Cursor(s.CursorPointer), jellyRowMotion(),
 		s.Background(func() s.Color {
 			if isOpen {
@@ -452,7 +415,7 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool)
 			titleColor = "textSecondary"
 		}
 		ui.Text(st.Title).Style(
-			m.uiText(14, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+			m.uiText(16, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 			s.TextColor(m.tok(titleColor)),
 		).TooltipTruncated()
 		if st.Owner != "" || st.WorkerSessionID != "" {
@@ -587,13 +550,13 @@ func (m *Model) planCountLabels(plan conversationPlan) []string {
 // list.
 func (m *Model) planExpandToggle(label string, open bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
+		s.MinHeight(36), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
 		s.Background(m.tok("bgElevated")), jellyButtonMotion(),
 	).OnClick(onClick)
 	m.hoverFill(el, cornerPill)
 	el.Children(func() {
 		m.iconView(planChevron(open), 12, "textMuted")
-		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Text(label).Style(m.uiText(15), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 	})
 	return el
 }

@@ -134,7 +134,7 @@ func (m *Model) phoneSidebarDrawer() {
 					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14, 6, 14)).Children(func() {
 						ui.Row().Style(
 							s.Grow(1), s.MinWidth(0), s.Height(42), s.Padding(0, 12), s.Gap(8),
-							s.Radius(mobileCornerCard), s.Align(s.Center),
+							s.Radius(mobileCornerPill), s.Align(s.Center),
 							s.Background(m.tok(app.TokenBgSurface)),
 							s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 						).Children(func() {

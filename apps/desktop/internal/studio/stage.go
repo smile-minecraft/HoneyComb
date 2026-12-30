@@ -77,7 +77,8 @@ func (m *Model) stageView() {
 		return m.stageKey(k)
 	}).Children(func() {
 		m.stageHeaderView()
-		m.hexLensControlView()
+		ui.Dynamic(m.boardNavigation)
+
 		ui.Show(func() bool { return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewConversation }, func() {
 			m.conversationStreamView()
 		})
@@ -104,52 +105,6 @@ func (m *Model) stageView() {
 		// closed, so Escape reaches the stage key handler that closes them.
 		m.stageCanvasFocus = func() { canvas.Focus() }
 		canvas.Repaint()
-	})
-}
-
-// hexLensControlView draws the four-lens switch of the work map under the
-// stage header. Status is the default map, where a room wears the colour of
-// its task state; the three analytic lenses recolour every room by one measure
-// of the plan.
-func (m *Model) hexLensControlView() {
-	ui.Show(func() bool {
-		return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewHexMap
-	}, func() {
-		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Hex map lens").Style(
-			s.Position(s.Absolute), s.Left(16), s.Top(stage.HeaderHeight+8), s.Height(32), s.Padding(2), s.Gap(2),
-			s.Align(s.Center), s.Radius(cornerPill), s.NoShrink(true),
-			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
-		).Children(func() {
-			for _, lens := range stage.LensValues() {
-				m.hexLensButton(lens)
-			}
-		})
-	})
-}
-
-// hexLensButton draws one lens choice. The active lens reads as taken, so
-// assistive technology says which lens the map shows.
-func (m *Model) hexLensButton(lens stage.Lens) {
-	label := lens.Label()
-	// The window revision is read with the lens, so the button redraws when
-	// another lens is picked.
-	active := func() bool {
-		m.read()
-		return m.shell.Stage().HexMap().Lens() == lens
-	}
-	button := m.textButton(label, active, func() {
-		m.showLens(lens)
-	})
-	// The switch reads as a group of choices, so assistive technology says
-	// which of the four lenses the map shows.
-	button.Focusable().Role(ui.RoleRadio).Checked(active).Label("Show the " + label + " lens")
-}
-
-// showLens switches the work map to another lens and repaints it.
-func (m *Model) showLens(lens stage.Lens) {
-	m.act(func() error {
-		m.shell.Stage().HexMap().SetLens(lens)
-		return nil
 	})
 }
 

@@ -64,7 +64,7 @@ func TestUsageGroupsFiveHourAndWeeklyQuotasPerProvider(t *testing.T) {
 	h.apply(app.KindUsageUpdated, snap)
 	h.selectTab(app.TabUsage)
 
-	for _, want := range []string{"Claude Max", "Codex Pro", "Gemini Ultra", "5-hour", "Weekly", "42%", "61%", "88%", "54%", "28%", "35%"} {
+	for _, want := range []string{"Claude Max", "Codex Pro", "Gemini Ultra", "5-hour", "Weekly", "58% left", "39% left", "12% left", "46% left", "72% left", "65% left"} {
 		h.wantText(want)
 	}
 	h.wantNoText("Kill switch")

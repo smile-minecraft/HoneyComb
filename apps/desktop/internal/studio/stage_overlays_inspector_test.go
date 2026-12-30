@@ -169,8 +169,8 @@ func TestBoardInspectOpensTheSingleInspector(t *testing.T) {
 	if inspector.W <= 0 || inspector.H <= 0 {
 		t.Fatalf("the inspector has no size: %+v", inspector)
 	}
-	if !insideBox(inspector, stageBox) {
-		t.Errorf("the inspector %+v leaves the stage canvas %+v", inspector, stageBox)
+	if deck, ok := tt.Find("Workspace deck"); !ok || !insideBox(inspector, deck) || inspector.X < stageBox.X+stageBox.W-1 {
+		t.Errorf("expected docked inspector, got %+v beside stage %+v", inspector, stageBox)
 	}
 	if !tt.HasText(card.Item.Title) {
 		t.Errorf("the inspector does not name the card %q", card.Item.Title)
@@ -295,8 +295,8 @@ func TestInspectorYieldsToTheHexMapAfterTheViewSwitch(t *testing.T) {
 	if !ok {
 		t.Fatal("stage canvas not found")
 	}
-	if !insideBox(inspector, stageBox) {
-		t.Errorf("the inspector %+v leaves the stage canvas %+v", inspector, stageBox)
+	if deck, ok := tt.Find("Workspace deck"); !ok || !insideBox(inspector, deck) || inspector.X < stageBox.X+stageBox.W-1 {
+		t.Errorf("expected docked inspector, got %+v beside stage %+v", inspector, stageBox)
 	}
 }
 

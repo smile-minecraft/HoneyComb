@@ -170,7 +170,7 @@ func TestBotsTabletEmptyListDoesNotAskForSelection(t *testing.T) {
 			v.wantNoText(botsSelectTitle)
 			v.wantText(botsEmptyTitle)
 			v.wantText(botsEmptyStageTitle)
-			v.wantText(botsEmptyOffline)
+			v.wantText(botsEmptyNoAdapter)
 			v.tt.Frame()
 		})
 	}

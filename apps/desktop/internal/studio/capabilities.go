@@ -1001,6 +1001,7 @@ func (m *Model) previewCapabilityImport() {
 		return
 	}
 	state.preview.Set(preview)
+	state.strategy.Set(daemonlink.CapabilityImportSkip)
 	state.previewed = true
 	state.applied = false
 	state.problem = ""

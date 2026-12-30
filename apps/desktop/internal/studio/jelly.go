@@ -18,7 +18,7 @@ const (
 // jellyRoundedFontFamily gives the default Studio interface a warm, legible
 // rounded typeface on macOS/iOS (SF Pro Rounded + Hiragino Maru Gothic ProN)
 // with graceful cross-platform rounded fallbacks.
-const jellyRoundedFontFamily = "SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
+const jellyRoundedFontFamily = "jf open 粉圓, jf open huninn, SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
 
 // jellySpring is the native mygo spring transition used by buttons, discs and pills.
 // Duration is intentionally zero so mygo runs its velocity-preserving spring solver.

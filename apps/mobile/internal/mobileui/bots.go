@@ -91,7 +91,11 @@ func (m *Model) botTabletEmptyWrap(title, detail string) {
 				decisions := m.ctl.DecisionCards(genui.MaxDecisionCards)
 				m.decisionCards(decisions)
 				m.stageGap(len(decisions) > 0)
-				m.emptyState(title, detail)
+				if title == botsEmptyStageTitle && m.opts.Connect != nil && !m.link.Get().Online {
+					ui.Button("Pair computer").Style(s.MinHeight(48), s.FontSize(17)).OnClick(m.OpenPairing)
+				} else {
+					m.emptyState(title, detail)
+				}
 			})
 		})
 	})
@@ -307,9 +311,9 @@ func (m *Model) botRow(row app.BotRow) {
 				if row.Selected {
 					return m.selectionFill()
 				}
-				return m.pal.Get().Color(app.TokenBgSurface)
+				return s.Transparent
 			}),
-			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.mobileSoftBorder()),
 			s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 		).OnClick(func() {
 			if err := m.ctl.Bots().Select(id); err == nil {

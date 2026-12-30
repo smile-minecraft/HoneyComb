@@ -219,7 +219,7 @@ func (m *Model) deckView() {
 	})
 	surfaceMenu := m.surfaceMenuOpen
 	tb := ui.Current().TitleBar()
-	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().Deck().Collapsed() }).Style(
+	ui.Column().Label("Workspace deck").Hidden(func() bool { return m.read().DeckHidden() }).Style(
 		s.Width(func() s.Length { return s.Px(float32(m.read().Layout().DeckWidth)) }),
 		s.Height(s.Fill), s.NoShrink(true),
 		s.Background(m.tok("bgDeck")), s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.tok("borderHairline")),
@@ -248,8 +248,23 @@ func (m *Model) deckView() {
 			m.iconButton("plus", "Open a surface", surfaceMenu.Get, func() { surfaceMenu.Set(!surfaceMenu.Peek()) })
 		})
 		ui.Box().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.DynamicOn(m.deckContentKey, func(key deckKey) {
-				m.deckContent(key)
+			ui.DynamicOn(func() string {
+				shell := m.read()
+				if !shell.DeckHidden() && !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewKanban {
+					id := m.inspectorWorkID.Get()
+					if _, ok := shell.Stage().Kanban().Card(id); ok {
+						return id
+					}
+				}
+				return ""
+			}, func(id string) {
+				if id != "" {
+					m.stageInspectorView(m.shell.Stage(), true)
+					return
+				}
+				ui.DynamicOn(m.deckContentKey, func(key deckKey) {
+					m.deckContent(key)
+				})
 			})
 			ui.Show(surfaceMenu, func() {
 				m.surfaceMenu(surfaceMenu)
@@ -296,13 +311,14 @@ func (m *Model) deckTab(tab deck.Tab, active bool) {
 		s.Shrink(1), s.MinWidth(0),
 		jellyRowMotion(),
 	).OnClick(func() {
+		m.clearInspector()
 		m.act(func() error { return m.shell.Deck().Activate(id) })
 		m.noteIntellectFocus(id)
 	})
 	insetRing(el)
 	if active {
 		el.Style(
-			s.Background(m.tok("bgSurface")),
+			s.Shrink(0), s.MaxWidth(s.Percent(48)), s.Background(m.tok("bgSurface")),
 			s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
 			m.jellyChipShadow(),
 		)

@@ -143,7 +143,10 @@ func TestAgentTabListsSessionsAndSelects(t *testing.T) {
 	h.wantText("I will start with the tab bar.")
 	h.wantText("Run the mobile tests please.")
 	h.wantText("The mobile suite is green.")
-	h.wantText("Operator")
+	h.wantNoText("Operator")
+	if _, ok := h.tt.Find("Sent message msg-user"); !ok {
+		t.Fatal("outgoing bubble missing")
+	}
 }
 
 func TestAgentQuestionAnswerSendsChoiceIDs(t *testing.T) {
@@ -153,8 +156,8 @@ func TestAgentQuestionAnswerSendsChoiceIDs(t *testing.T) {
 	h.selectTab(app.TabAgent)
 	h.wantText("Run the test suite?")
 	h.wantText("The agent wants to run go test in the workspace.")
-	h.wantText("once")
-	h.wantText("always")
+	h.wantText("Once")
+	h.wantText("This session")
 	h.wantText("Allow this time")
 	h.wantText("Allow for this session")
 	h.wantText("No thanks")
@@ -255,6 +258,8 @@ func TestAgentShowsErrorsAndFriendlyNotices(t *testing.T) {
 
 func TestKillSwitchConfirmAndCancel(t *testing.T) {
 	h := newHarness(t)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
 	kill := h.ctl.Usage().KillSwitch()
 
 	h.openSettings()
@@ -298,6 +303,8 @@ func TestKillSwitchConfirmAndCancel(t *testing.T) {
 
 func TestKillSwitchDisarmsAfterConfirmWindow(t *testing.T) {
 	h := newHarness(t)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
 	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	h.wantText(KillSwitchArmedPrompt)
@@ -323,10 +330,10 @@ func TestUsageShowsMeters(t *testing.T) {
 		"Claude Max",
 		"anthropic",
 		"5-hour",
-		"42%",
+		"58% left",
 		"Codex Pro",
 		"Daily",
-		"88%",
+		"12% left",
 		"88 of 100, ahead of pace",
 		"resets Apr 5 09:07 UTC",
 	} {
@@ -340,7 +347,7 @@ func TestUsageShowsMeters(t *testing.T) {
 	next.Quotas[0].Used = 65
 	next.Quotas[0].Percent = 65
 	h.apply(app.KindUsageUpdated, next)
-	h.wantText("65%")
+	h.wantText("35% left")
 }
 
 // hiveRoomPoint is the canvas point at the centre of one room of the map, as
@@ -1019,7 +1026,10 @@ func TestNewSessionSheetRefusesASessionWithNoProject(t *testing.T) {
 	if len(h.created) != 0 {
 		t.Fatalf("host was asked to open %+v, want nothing", h.created)
 	}
-	h.wantText(AgentMissingProjectNotice)
+	h.wantText(AgentNoProjectsHint)
+	if got := h.model.newSession.title.Peek(); got != "Tidy the docs" {
+		t.Fatalf("lost draft: %q", got)
+	}
 }
 
 // TestNewSessionSheetKeepsTheTitleWhenTheBrokerRefuses proves a session the

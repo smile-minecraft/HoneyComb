@@ -43,27 +43,29 @@ func canonicalUsageProvider(raw, displayOverride string) (id, name, logo, accent
 	key := strings.ToLower(strings.TrimSpace(raw))
 	switch key {
 	case "claude", "anthropic", "claude-code", "claude-agent":
-		id, name, logo, accent = "claude", "Claude", "claude", "accentHoney"
+		id, name, logo = "claude", "Claude", "claude"
 	case "opencode", "opencodego", "opencode-go":
-		id, name, logo, accent = "opencode", "OpenCode", "opencode", "statusReview"
+		id, name, logo = "opencode", "OpenCode", "opencode"
 	case "openai", "codex", "chatgpt":
-		id, name, logo, accent = "openai", "OpenAI", "codex", "statusSuccess"
-	case "gemini", "google", "antigravity":
-		id, name, logo, accent = "gemini", "Gemini", "gemini", "accentBot"
+		id, name, logo = "openai", "OpenAI", "codex"
+	case "antigravity":
+		id, name, logo = "antigravity", "Antigravity", "antigravity"
+	case "gemini", "google":
+		id, name, logo = "gemini", "Gemini", "gemini"
 	case "workbee", "magpie":
-		id, name, logo, accent = "workbee", "WorkBee", "workbee", "accentHoney"
+		id, name, logo = "workbee", "WorkBee", "workbee"
 	case "commandcode", "command-code":
-		id, name, logo, accent = "commandcode", "Command Code", "opencode", "statusReview"
+		id, name, logo = "commandcode", "Command Code", "opencode"
 	case "openkodo":
-		id, name, logo, accent = "openkodo", "OpenKodo", "opencode", "accentBot"
+		id, name, logo = "openkodo", "OpenKodo", "opencode"
 	case "deepseek":
-		id, name, logo, accent = "deepseek", "DeepSeek", "opencode", "statusReview"
+		id, name, logo = "deepseek", "DeepSeek", ""
 	case "qwen":
-		id, name, logo, accent = "qwen", "Qwen", "qwen", "accentBot"
+		id, name, logo = "qwen", "Qwen", "qwen"
 	case "kimi", "moonshot":
-		id, name, logo, accent = "kimi", "Kimi", "kimi", "accentBot"
+		id, name, logo = "kimi", "Kimi", "kimi"
 	case "copilot":
-		id, name, logo, accent = "copilot", "GitHub Copilot", "codex", "statusReview"
+		id, name, logo = "copilot", "GitHub Copilot", ""
 	default:
 		if key == "" {
 			key = "provider"
@@ -71,8 +73,9 @@ func canonicalUsageProvider(raw, displayOverride string) (id, name, logo, accent
 		id = key
 		name = strings.ToUpper(key[:1]) + key[1:]
 		logo = inferAgentLogoID(key)
-		accent = "accentHoney"
+
 	}
+	accent = protocol.ProviderColorToken(raw)
 	if ov := strings.TrimSpace(displayOverride); ov != "" {
 		name = ov
 	}
@@ -304,7 +307,7 @@ func (m *Model) usageProviderSection(group usageProviderGroup) {
 				m.iconView("usage", 18, group.AccentToken)
 			}
 			ui.Text(group.DisplayName).Style(
-				m.uiText(15, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")),
+				m.uiText(18, s.FontWeight(s.Semibold), s.SingleLine(true)), s.TextColor(m.tok(group.AccentToken)),
 			)
 			if group.InfoTooltip != "" {
 				ui.Row().Label(group.DisplayName+" quota details").Tooltip(group.InfoTooltip).Style(
@@ -333,16 +336,14 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 	usedPct = clampFloat(usedPct, 0, 100)
 	remainingPct := clampFloat(100-usedPct, 0, 100)
 	windowTitle := m.usageWindowTitle(bucket)
-	resetText, isNow := m.usageResetBadge(bucket.ResetAt)
+	resetText, _ := m.usageResetBadge(bucket.ResetAt)
 	paceState := usagePaceState(usedPct, bucket.PaceMarkerPercent)
 
 	ui.Row().Label("Quota "+group.DisplayName+" "+windowTitle).Style(
-		s.Width(s.Fill), s.Padding(18), s.Gap(16), s.Wrap(true), s.Radius(cornerPanel), s.Align(s.Center),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
-		m.jellyCardShadow(),
+		s.Width(s.Fill), s.Padding(8, 0), s.Gap(12), s.Wrap(true), s.Align(s.Center),
 	).Children(func() {
 		// Left fixed-width metric block for exact column alignment across cards.
-		ui.Column().Style(s.Width(196), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Width(124), s.MaxWidth(s.Percent(100)), s.Gap(4)).Children(func() {
 			ui.Text(windowTitle).Style(
 				m.uiText(13, s.FontWeight(s.Medium), s.SingleLine(false)),
 				s.TextColor(m.tok("textSecondary")),
@@ -363,7 +364,8 @@ func (m *Model) usageQuotaCard(group usageProviderGroup, bucket protocol.QuotaBu
 		})
 
 		// Right horizontal progress bar with diagonal hatching, pace line, and reset badge.
-		m.usageQuotaBar(group.AccentToken, remainingPct, bucket.PaceMarkerPercent, resetText, isNow)
+		m.usageQuotaBar(group.AccentToken, remainingPct, bucket.PaceMarkerPercent)
+		ui.Text(resetText).Label("Quota reset").Style(m.uiText(14), s.Width(102), s.TextColor(m.tok("textSecondary")), s.FontFeatures("tnum"))
 	})
 }
 
@@ -489,9 +491,6 @@ const (
 	usageBarRadius = float32(8)
 )
 
-// usagePillInset is the breathing room between a bar edge and its pill.
-const usagePillInset = float32(8)
-
 // paintHatchedTrack fills the unfilled track and lays 45-degree diagonal
 // hatching over it, clipped to the rounded corners.
 func paintHatchedTrack(p *ui.Painter, r ui.Rect, radius float32, pal *Palette) {
@@ -519,51 +518,8 @@ func paintUsageMarker(p *ui.Painter, r ui.Rect, x float32, color s.Color, pal *P
 	p.Fill(ui.Rect{X: x - 1, Y: r.Y + 3, W: 2, H: r.H - 6}, color, 1)
 }
 
-// usagePillSlots returns the inner left and right slot positions for a pill.
-func usagePillSlots(r ui.Rect, pillW float32) (left, right float32) {
-	return r.X + usagePillInset, r.X + r.W - pillW - usagePillInset
-}
-
-// usagePillClearance reports how far a marker at x stands from a pill that
-// starts at pillX, zero when the marker stands inside the pill.
-func usagePillClearance(x, pillX, pillW float32) float32 {
-	if x <= pillX {
-		return pillX - x
-	}
-	if x >= pillX+pillW {
-		return x - (pillX + pillW)
-	}
-	return 0
-}
-
-// usagePillX returns the left edge of a pill inside a quota bar. The pill rests
-// on the left unless the remaining fill would cut through it or the pace marker
-// stands beside it, and the right slot is the roomier one.
-func usagePillX(r ui.Rect, pillW, remainingPct, paceX float32) float32 {
-	left, right := usagePillSlots(r, pillW)
-	if right <= left {
-		return left
-	}
-	remW := r.W * float32(clampFloat(float64(remainingPct), 0, 100)/100)
-	cutLeft := remW > usagePillInset && remW < pillW+24
-	paceNearLeft := paceX > 0 && paceX < left+pillW+20
-	paceNearRight := paceX > 0 && paceX > right-20
-	switch {
-	case !cutLeft && !paceNearLeft:
-		return left
-	case !paceNearRight:
-		return right
-	case usagePillClearance(paceX, left, pillW) >= usagePillClearance(paceX, right, pillW):
-		return left
-	default:
-		return right
-	}
-}
-
-// usageQuotaBar draws one wide rounded progress bar with a hatched track,
-// remaining quota fill, a vertical pace marker, and a reset pill that slides
-// clear of the fill edge and of the marker.
-func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct float64, resetText string, resetsNow bool) {
+// usageQuotaBar compares the actual balance with the expected balance.
+func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct float64) {
 	ui.Box().Label("Quota bar").Style(s.Grow(1), s.Basis(180), s.MinWidth(0), s.Height(usageBarHeight), s.Radius(usageBarRadius)).Draw(func(p *ui.Painter, r ui.Rect) {
 		pal := m.pal.Peek()
 
@@ -596,42 +552,6 @@ func (m *Model) usageQuotaBar(accentToken string, remainingPct, paceMarkerPct fl
 			paintUsageMarker(p, r, paceX, pal.Text.Alpha(0.92), pal)
 		}
 
-		// 4. Reset countdown pill, on whichever side clears the fill and the marker.
-		if resetText == "" {
-			return
-		}
-		layout := p.ShapeText(resetText, m.uiConstText(11, s.FontWeight(s.Medium), s.SingleLine(true)), r.W)
-		iconSpace := float32(0)
-		var reloadSVG *ui.SVG
-		if !resetsNow {
-			reloadSVG = iconSVG("reload")
-			if reloadSVG != nil {
-				iconSpace = 15
-			}
-		}
-		pillW := layout.Width + iconSpace + 16
-		if r.W <= pillW+16 {
-			return
-		}
-		pillH := float32(24)
-		pillRect := ui.Rect{
-			X: usagePillX(r, pillW, float32(clampFloat(remainingPct, 0, 100)), paceX),
-			Y: r.Y + (r.H-pillH)/2,
-			W: pillW,
-			H: pillH,
-		}
-		pillBg := pal.Canvas.Alpha(0.76)
-		if !pal.Dark {
-			pillBg = pal.Elevated.Alpha(0.92)
-		}
-		p.Fill(pillRect, pillBg, pillH/2)
-		textX := pillRect.X + 8
-		if reloadSVG != nil {
-			iconRect := ui.Rect{X: textX, Y: pillRect.Y + (pillH-12)/2, W: 12, H: 12}
-			p.Image(reloadSVG, iconRect, ui.Contain)
-			textX += iconSpace
-		}
-		p.Text(layout, textX, pillRect.Y+(pillH-layout.Height)/2, pal.Text)
 	})
 }
 

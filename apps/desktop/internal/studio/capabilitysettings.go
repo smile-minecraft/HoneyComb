@@ -488,17 +488,7 @@ func (m *Model) capabilityImportSection() {
 	}
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 		m.textButtonDyn(m.tDyn("Preview"), never, func() { m.previewCapabilityImport() }).Label("Preview the import")
-		m.textButtonDyn(m.tDyn("Apply"), never, func() { m.applyCapabilityImport() }).Label("Apply the import")
-	})
-	ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Import conflict strategy").Style(s.Gap(6), s.Wrap(true)).Children(func() {
-		for _, strategy := range daemonlink.CapabilityImportStrategies() {
-			option := strategy
-			m.textButtonDyn(func() string { return m.t(strategyLabel(option)) }, func() bool {
-				return state.strategy.Get() == option
-			}, func() {
-				m.setImportStrategy(option)
-			}).Label("Resolve a conflict by " + option)
-		}
+
 	})
 	ui.Text(state.problem).Hidden(func() bool { return state.problem == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
@@ -523,6 +513,19 @@ func (m *Model) capabilityImportSection() {
 	if state.applied {
 		m.importResultView()
 	}
+	if len(preview.MCP.Conflicts)+len(preview.Skills.Conflicts) > 0 {
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Import conflict strategy").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+			for _, strategy := range daemonlink.CapabilityImportStrategies() {
+				option := strategy
+				m.textButtonDyn(func() string { return m.t(strategyLabel(option)) }, func() bool {
+					return state.strategy.Get() == option
+				}, func() {
+					m.setImportStrategy(option)
+				}).Label("Resolve a conflict by " + option)
+			}
+		})
+	}
+	m.textButtonDyn(m.tDyn("Apply"), never, func() { m.applyCapabilityImport() }).Label("Apply the import")
 }
 
 // importMCPCandidateRow draws one scanned MCP server with the tick that selects

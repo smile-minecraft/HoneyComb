@@ -328,7 +328,11 @@ func (m *Model) compactPermissionCard(sessionID string, question client.SessionP
 				).OnClick(func() {
 					m.answerQuestion(sessionID, question.ID, choiceID)
 				}).Children(func() {
-					m.jellyIconView("close", 14)
+					denyCaption := "Deny"
+					if len(denies) > 1 || choice.Kind == "deny_always" || choice.Kind == "reject_always" {
+						denyCaption = name
+					}
+					ui.Text(denyCaption).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(m.dangerInk))
 				})
 				return
 			}
@@ -338,20 +342,20 @@ func (m *Model) compactPermissionCard(sessionID string, question client.SessionP
 			ink := m.tok(app.TokenTextPrimary)
 			switch choice.Kind {
 			case "allow_session", "allow_always":
-				if name == "Allow for this session" {
-					caption = "always"
+				if choice.Kind == "allow_session" && name == "Allow for this session" {
+					caption = "This session"
 				}
 				border = app.TokenAccentHoney
 				bg = m.tint(app.TokenAccentHoney, 0.12)
 			case "allow_once":
 				if name == "Allow this time" {
-					caption = "once"
+					caption = "Once"
 				}
 				border = app.TokenStatusReview
 				bg = m.tint(app.TokenStatusReview, 0.14)
 			}
 			ui.Button("").Label("Answer "+title+" with "+name).Style(
-				s.MinWidth(44), s.MinHeight(44), s.Padding(0, 14), s.Radius(mobileCornerControl), s.NoShrink(true),
+				s.MinWidth(44), s.MinHeight(44), s.Padding(0, 9), s.Radius(mobileCornerControl), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer), mobileJellyTap(),
 				s.Background(bg),
 				s.BorderWidth(1), s.BorderColor(m.tok(border)),
@@ -359,7 +363,7 @@ func (m *Model) compactPermissionCard(sessionID string, question client.SessionP
 			).OnClick(func() {
 				m.answerQuestion(sessionID, question.ID, choiceID)
 			}).Children(func() {
-				ui.Text(caption).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
+				ui.Text(caption).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.SingleLine(true))
 			})
 		}
 
@@ -578,7 +582,7 @@ func (m *Model) sessionDetail(session client.Session, agent *app.AgentState) {
 func (m *Model) stateCard(session client.Session, state client.SessionState, hasState bool) {
 	title := sessionTitle(session)
 	ui.Column().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
-		ui.Column().Label("Agent state "+title).Style(s.Width(s.Fill), s.Padding(12), s.Gap(8), m.mobileJellySurface()).Children(func() {
+		ui.Column().Label("Agent state "+title).Style(s.Width(s.Fill), s.Padding(8, 12), s.Gap(8)).Children(func() {
 			status := sessionStatus(session, state, hasState)
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4), s.Align(s.Start)).Children(func() {
@@ -593,7 +597,9 @@ func (m *Model) stateCard(session client.Session, state client.SessionState, has
 					if hasState {
 						busy = state.Busy()
 					}
-					m.stopButton(session.ID, busy)
+					if busy {
+						m.stopButton(session.ID, busy)
+					}
 				}
 			})
 			if hasState && state.Error != "" {
@@ -793,7 +799,7 @@ func (m *Model) questionCard(sessionID string, question client.SessionPermission
 				Style(style...).
 				OnClick(func() {
 					m.answerQuestion(sessionID, question.ID, choiceID)
-				}).Children(func() { ui.Text(caption).Style(s.FontSize(12), s.LineHeight(1.3), s.TextAlign(s.Center)) })
+				}).Children(func() { ui.Text(caption).Style(s.FontSize(15), s.LineHeight(1.3), s.TextAlign(s.Center)) })
 		}
 		if compact || len(question.Choices) <= 3 {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
@@ -844,7 +850,9 @@ func (m *Model) messageRowWith(message client.SessionMessage, portraitKind func(
 		col.Children(func() {
 			meta := func() {
 				ui.Row().Style(s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(author).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
+					if !outgoing {
+						ui.Text(author).Style(s.MinWidth(0), s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenTextSecondary)))
+					}
 					if !message.CreatedAt.IsZero() {
 						ui.Text(message.CreatedAt.Local().Format("15:04")).Style(s.FontSize(11), s.NoShrink(true), s.TextColor(m.tok(app.TokenTextMuted)))
 					}
@@ -867,7 +875,7 @@ func (m *Model) messageRowWith(message client.SessionMessage, portraitKind func(
 						if segment.Literal {
 							ui.Text(segment.Text).Style(s.Font("monospace"), s.FontSize(12), s.LineHeight(1.45), s.Padding(12), s.Radius(mobileCornerControl), s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(1), s.BorderColor(m.tok(app.TokenBorderHairline)))
 						} else if segment.Text != "" {
-							ui.Text(segment.Text).Style(s.FontSize(15), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextPrimary)))
+							ui.Text(segment.Text).Style(s.FontSize(16), s.LineHeight(1.45), s.TextColor(m.tok(app.TokenTextPrimary)))
 						}
 					}
 				})
@@ -1000,8 +1008,9 @@ func (m *Model) newSessionFields() {
 		m.sectionLabel(AgentTitleLabel)
 		ui.TextInput(m.newSession.title).
 			Placeholder(AgentTitlePlaceholder).
-			Style(s.Width(s.Fill), s.MinHeight(44)).
+			Style(s.Width(s.Fill), s.MinHeight(44), s.Radius(mobileCornerPill)).
 			Label(AgentTitleFieldLabel)
+		ui.Show(func() bool { return m.newSession.err.Get() == AgentMissingTitleNotice }, func() { ui.Text(AgentMissingTitleNotice).Style(s.FontSize(14), s.TextColor(m.dangerInk)) })
 	})
 }
 
@@ -1058,7 +1067,7 @@ func (m *Model) newSessionChoice(label, text, value string, target *ui.Signal[st
 
 // newSessionActions are the last error and the buttons of the sheet.
 func (m *Model) newSessionActions() {
-	ui.Show(func() bool { return m.newSession.err.Get() != "" }, func() {
+	ui.Show(func() bool { return m.newSession.err.Get() != "" && m.newSession.err.Get() != AgentMissingTitleNotice }, func() {
 		ui.Text(m.newSession.err).Style(
 			s.FontSize(13), s.MaxLines(3), s.TextColor(m.tok(app.TokenSignalRed)),
 		)
@@ -1081,7 +1090,10 @@ func (m *Model) newSessionActions() {
 				}
 				return AgentCreateActionLabel
 			}).
-			Disabled(func() bool { return m.newSession.busy.Get() }).
+			Disabled(func() bool {
+				m.rev.Get()
+				return m.newSession.busy.Get() || !projectListed(m.ctl.Agent().Projects(), m.newSession.project.Get())
+			}).
 			Style(s.MinHeight(44), s.Background(m.tok(app.TokenAccentHoney)), s.TextColor(m.tok(app.TokenBgRail))).
 			OnClick(m.createSession)
 	})

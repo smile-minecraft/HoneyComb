@@ -69,6 +69,11 @@ func paletteWithAccent(theme app.Theme, token app.Token) *Palette {
 
 // Color resolves one semantic token.
 func (p *Palette) Color(token app.Token) s.Color {
+	if hex, ok := protocol.ProviderColor(string(token), p.Dark); ok {
+		if c, valid := parseColor(hex); valid {
+			return c
+		}
+	}
 	if c, ok := p.colors[token]; ok {
 		return c
 	}

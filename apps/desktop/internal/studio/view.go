@@ -148,7 +148,7 @@ func (m *Model) closeWindowScope() {
 	if m.closeEphemeralDeckTab() {
 		return
 	}
-	if !m.shell.Deck().Collapsed() {
+	if !m.shell.DeckHidden() {
 		m.act(func() error {
 			_, err := m.shell.ToggleDeck()
 			return err
@@ -536,7 +536,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 	).OnClick(onClick)
 	m.hoverFill(el, 17)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(15), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			return readableOn(m.pal.Get().Honey)
 		}))
 	})
@@ -563,7 +563,7 @@ func (m *Model) textButtonDyn(label func() string, active func() bool, onClick f
 	).OnClick(onClick)
 	m.hoverFill(el, 15)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
+		ui.Text(label).Style(m.uiText(14), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
 			if active() {
 				return s.Semibold
 			}

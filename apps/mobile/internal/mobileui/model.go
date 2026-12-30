@@ -432,7 +432,9 @@ func (m *Model) View() {
 			m.header()
 		})
 		// The second tap is always outside the first target, above scrolling content.
-		ui.DynamicOn(m.killState, func(state app.KillSwitchState) {
+		ui.Dynamic(func() {
+			m.link.Get()
+			state := m.killState()
 			if state != app.KillSwitchIdle {
 				m.killSwitch(state)
 			}
@@ -494,7 +496,7 @@ func (m *Model) tabletWorkspace() {
 			s.Background(m.tok(app.TokenBgCanvas)),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
-			m.studioSidebar()
+			ui.Show(func() bool { return m.workspace.pane.Get() == workspaceClosed || !m.workspace.hideSidebar.Get() }, m.studioSidebar)
 			ui.Column().Label("Studio stage").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
 			).Children(func() {
@@ -679,7 +681,7 @@ func (m *Model) sidebarSearchRow() {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline))).Children(func() {
 		m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
 		ui.TextInput(m.sidebarQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search sessions and bots").Placeholder("Search sessions and bots").
-			Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.FontSize(12), s.Radius(mobileCornerControl), s.Padding(0, 10))
+			Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.FontSize(14), s.Radius(mobileCornerPill), s.Padding(0, 10))
 	})
 }
 
@@ -1002,9 +1004,10 @@ func (m *Model) header() {
 				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
 		}))
 		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
-			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0),
 		)
 		m.linkView()
+		m.headerRoundButton("Open sidebar", "panel-right", m.tok(app.TokenBgRail), func() { m.drawerOpen.Set(true) })
 		for _, pane := range workspacePanes {
 			m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
 		}
@@ -1057,12 +1060,12 @@ func (m *Model) noticeView() {
 }
 
 // phoneTabOrder defines the four equal quarters of the phone bottom bar:
-// Sidebar drawer (carrying the Bots unread badge), Agent, Hive and Usage.
+// Bots inbox (carrying the unread badge), Agent, Hive and Usage.
 var phoneTabOrder = []app.Tab{app.TabBots, app.TabAgent, app.TabHive, app.TabUsage}
 
 // tabBar gives every destination an equal quarter of the bar, so the four
-// targets stay the same width whatever a badge holds. The leftmost slot opens
-// the slide-out sidebar drawer (carrying the Bots unread badge), followed by
+// targets stay the same width whatever a badge holds. The first slot opens
+// the inbox, followed by
 // Agent, Hive and Usage.
 func (m *Model) tabBar() {
 	safe := ui.Current().SafeArea()
@@ -1075,13 +1078,7 @@ func (m *Model) tabBar() {
 		for _, tab := range phoneTabOrder {
 			t := tab
 			idx := tabIndex(t)
-			isSidebarSlot := t == app.TabBots
-			selected := func() bool {
-				if isSidebarSlot {
-					return m.drawerOpen.Get() || m.tab.Get() == idx
-				}
-				return !m.drawerOpen.Get() && m.tab.Get() == idx
-			}
+			selected := func() bool { return !m.drawerOpen.Get() && m.tab.Get() == idx }
 			ink := func() s.Color {
 				pal := m.pal.Get()
 				if selected() {
@@ -1090,17 +1087,13 @@ func (m *Model) tabBar() {
 				return pal.Color(app.TokenTextSecondary)
 			}
 			caption := t.Title()
-			if isSidebarSlot {
-				caption = "Sidebar"
-			}
 			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
 				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 			).OnClick(func() {
-				if isSidebarSlot {
-					m.drawerOpen.Set(!m.drawerOpen.Peek())
-					return
+				if t == app.TabBots {
+					m.inboxSession.Set("")
 				}
 				m.drawerOpen.Set(false)
 				m.tab.Set(idx)
@@ -1115,7 +1108,7 @@ func (m *Model) tabBar() {
 					)
 				})
 				m.tabIcon(t, idx, ink, app.TokenBgSurface, tabIconSize, nil)
-				ui.Text(caption).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
+				ui.Text(caption).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
 	})

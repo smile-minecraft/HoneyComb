@@ -73,7 +73,11 @@ func (m *Model) wizardPage() {
 		m.wizardHeading("Your coding agents", "HoneyComb runs the agents you already use, with their own accounts and settings. One that is ready is enough to start.")
 		m.wizardAgentsStep()
 	case app.OnboardingStepProject:
-		m.wizardHeading("Open a project", "Choose the folder your agents should work in. You can add more projects later.")
+		if m.ServiceState() != serviceConnected {
+			m.wizardHeading("Open a project", "Connect the background service before choosing a folder.")
+		} else {
+			m.wizardHeading("Open a project", "Choose the folder your agents should work in. You can add more projects later.")
+		}
 		m.wizardProjectStep()
 	}
 }

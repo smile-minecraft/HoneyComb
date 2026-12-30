@@ -20,7 +20,7 @@ const (
 
 // mobileRoundedFontFamily gives the companion interface a warm, friendly
 // rounded typeface matching desktop Studio across Apple and cross-platform hosts.
-const mobileRoundedFontFamily = "SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
+const mobileRoundedFontFamily = "jf open 粉圓, jf open huninn, SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
 
 // mobileJellyTap adds a soft squishy press compression.
 func mobileJellyTap() s.Attr {

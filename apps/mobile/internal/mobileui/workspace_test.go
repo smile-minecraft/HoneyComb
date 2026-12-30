@@ -330,6 +330,11 @@ func TestWorkspaceTabletSidebarAndProjectSwitch(t *testing.T) {
 		t.Fatalf("stage %v and right sidebar %v should sit side by side", stage, panel)
 	}
 	f.wantNoElement("Workspace project")
+	f.click("Toggle project list")
+	if wider := f.wantElement("Studio stage"); wider.W <= stage.W {
+		t.Fatalf("stage did not expand: %v", wider)
+	}
+	f.click("Toggle project list")
 	f.wantElement("Stage header")
 	f.wantElement("File tree")
 	f.expandInventory()

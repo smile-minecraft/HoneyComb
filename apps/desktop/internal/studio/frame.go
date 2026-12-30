@@ -81,15 +81,15 @@ func (m *Model) searchButton() {
 		shortcut = "Cmd K"
 	}
 	button := asButton(ui.Row()).Label("Command palette  "+shortcut).Tooltip(m.tDyn("Search or jump to")).Style(
-		s.Grow(1), s.MinWidth(0), s.Height(32), s.Margin(0, 8), s.Padding(0, 10), s.Radius(cornerControl),
+		s.Grow(1), s.MinWidth(0), s.Height(36), s.Margin(0, 8), s.Padding(0, 13), s.Radius(cornerPill),
 		s.Background(m.tok("bgSurface")), s.Gap(9), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		jellyRowMotion(),
 	).OnClick(m.openPalette)
-	m.hoverFill(button, cornerControl)
+	m.hoverFill(button, cornerPill)
 	button.Children(func() {
-		m.iconView("search", 16, "textMuted")
-		ui.Text(m.tDyn("Search")).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
-		ui.Text(shortcut).Style(m.codeText(10, s.SingleLine(true)), s.NoShrink(true), s.Padding(2, 6), s.Radius(5), s.Background(m.tok("bgActive")), s.TextColor(m.tok("textMuted")))
+		m.iconView("search", 20, "textMuted")
+		ui.Text(m.tDyn("Search")).Style(m.uiText(15, s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(shortcut).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 	})
 }
 
@@ -108,7 +108,7 @@ func (m *Model) stageHeaderView() {
 				left += inset.Left - app.RailWidth
 			}
 			right := float32(10)
-			if shell.Deck().Collapsed() && inset.Right > 0 {
+			if shell.DeckHidden() && inset.Right > 0 {
 				right += inset.Right
 			}
 			return s.Padding(0, right, 0, left)
@@ -129,7 +129,7 @@ func (m *Model) stageHeaderView() {
 			if !m.usagePageOpen.Get() && shell.Stage().View() == stage.ViewConversation {
 				if agentID := m.activeSessionAgent(); agentID != "" && m.agentLogo(agentID).valid() {
 					ui.Row().Label("Stage agent logo "+agentID).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
-						m.agentLogoView(agentID, 18, "textPrimary")
+						m.agentLogoView(agentID, 20, protocol.ProviderColorToken(agentID))
 					})
 				} else {
 					m.iconView(icon, 18, "textMuted")
@@ -168,12 +168,46 @@ func (m *Model) stageHeaderView() {
 		m.newTaskButton()
 		m.stageInspectPill()
 		m.intellectStageButtons()
-		m.iconButton("panel-right", "Deck", func() bool { return !m.read().Deck().Collapsed() }, func() {
+		m.iconButton("panel-right", "Deck", func() bool { return !m.read().DeckHidden() }, func() {
 			m.act(func() error {
 				_, err := m.shell.ToggleDeck()
 				return err
 			})
 		}).Style(s.Background(s.Transparent))
+	})
+}
+
+// boardNavigation keeps off-screen statuses reachable without a horizontal swipe.
+func (m *Model) boardNavigation() {
+	shell := m.read()
+	if m.usagePageOpen.Get() || shell.Stage().View() != stage.ViewKanban {
+		return
+	}
+	board := shell.Stage().Kanban()
+	height := float32(board.NavigationHeight())
+	if height == 0 {
+		return
+	}
+	ui.Row().Label("Board columns").Style(s.Position(s.Absolute), s.Top(stage.HeaderHeight), s.Left(6), s.Right(6), s.Height(height), s.Align(s.Center)).Children(func() {
+		for _, column := range board.Columns() {
+			status := column.Status
+			name := m.t(column.Title)
+			caption := name + " " + strconv.Itoa(column.Count)
+			asButton(ui.Row()).Label("Jump to "+column.Title).Tooltip(caption).Style(s.Grow(1), s.MinWidth(0), s.Justify(s.Center), s.Align(s.Center), s.Height(height), s.Cursor(s.CursorPointer)).OnClick(func() {
+				if board.ColumnCollapsed(status) {
+					board.ToggleColumn(status)
+				}
+				for _, col := range board.Columns() {
+					if col.Status == status {
+						board.ScrollHorizontal(col.Rect.X - shell.Stage().Bounds().X - 12)
+						break
+					}
+				}
+				m.refresh()
+			}).Children(func() {
+				ui.Text(caption).Style(m.uiText(13), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+			})
+		}
 	})
 }
 
@@ -429,7 +463,7 @@ func (m *Model) deckDividerView() {
 	}
 	m.paneResizeDivider(paneResizeSpec{
 		label:  "Resize workspace deck",
-		hidden: func() bool { return m.read().Deck().Collapsed() },
+		hidden: func() bool { return m.read().DeckHidden() },
 		edgeAttr: func() s.Attr {
 			return s.Right(float32(m.read().Layout().DeckWidth) - dividerHitWidth/2)
 		},

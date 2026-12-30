@@ -34,10 +34,7 @@ func activePlan(t *testing.T, model *Model) conversationPlan {
 	return plans[0]
 }
 
-// TestPlanCardProgressTrackKeepsItsLengthWhenSubtasksAreDispatched proves the
-// completion bar of a plan that is 4 of 12 done keeps its length when the open
-// subtasks are dispatched: progress is counted in completed subtasks only.
-func TestPlanCardProgressTrackKeepsItsLengthWhenSubtasksAreDispatched(t *testing.T) {
+func TestDispatchKeepsNumericCompletionWithoutTrack(t *testing.T) {
 	model, tt := planRefinementWindow(t)
 	plan := activePlan(t, model)
 	if plan.DoneCount != 4 || len(plan.Subtasks) != 12 {
@@ -47,12 +44,18 @@ func TestPlanCardProgressTrackKeepsItsLengthWhenSubtasksAreDispatched(t *testing
 	if plan.OpenCount == 0 {
 		t.Fatalf("demo plan has nothing to dispatch: %+v", plan.OpenCount)
 	}
-	track := box(t, tt, "Plan progress "+plan.ID)
-	before := planProgressWidth(track.W, plan.DoneCount, len(plan.Subtasks))
-	if want := track.W * 4 / 12; math.Abs(float64(before-want)) > 0.01 {
-		t.Fatalf("filled width = %v, want %v of a %v track", before, want, track.W)
+	check := func() {
+		if _, ok := tt.Find("Plan progress " + plan.ID); ok {
+			t.Fatal("duplicate track")
+		}
+		if _, ok := tt.Find("Completion ring " + plan.ID); ok {
+			t.Fatal("duplicate ring")
+		}
+		if _, ok := tt.Find("4/12"); !ok {
+			t.Fatal("missing numeric completion")
+		}
 	}
-
+	check()
 	press(t, tt, "Toggle subtasks "+plan.ID)
 	press(t, tt, "Run plan "+plan.ID)
 
@@ -61,14 +64,7 @@ func TestPlanCardProgressTrackKeepsItsLengthWhenSubtasksAreDispatched(t *testing
 		t.Fatalf("after dispatch = %d done and %d dispatchable, want 4 done and none left",
 			dispatched.DoneCount, dispatched.OpenCount)
 	}
-	trackAfter := box(t, tt, "Plan progress "+dispatched.ID)
-	after := planProgressWidth(trackAfter.W, dispatched.DoneCount, len(dispatched.Subtasks))
-	if trackAfter.W != track.W {
-		t.Errorf("track width = %v after dispatch, want %v", trackAfter.W, track.W)
-	}
-	if after != before {
-		t.Errorf("filled width = %v after dispatch, want %v", after, before)
-	}
+	check()
 	ratioAfter := planProgressRatio(dispatched.DoneCount, len(dispatched.Subtasks))
 	if ratioAfter != ratioBefore {
 		t.Errorf("completion share = %v after dispatch, want %v", ratioAfter, ratioBefore)

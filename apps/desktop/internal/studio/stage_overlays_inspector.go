@@ -118,7 +118,7 @@ func (m *Model) clearInspector() {
 // checklist the card's work type asks for and the GenUI block the work item
 // owns, and it reads the card the board laid out on the same frame instead of a
 // copy of the board state.
-func (m *Model) stageInspectorView(controller *stage.Controller) {
+func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 	workID := m.inspectorWorkID.Get()
 	if workID == "" {
 		return
@@ -132,9 +132,11 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 		return
 	}
 	item := card.Item
-	ui.Column().Label("Work inspector").Style(
-		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
-		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
+	placement := s.Of(s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)), s.Width(float32(rect.Width)), s.Height(float32(rect.Height)))
+	if docked {
+		placement = s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0))
+	}
+	ui.Column().Label("Work inspector").Style(placement,
 		s.Padding(inspectorPadding), s.Gap(inspectorGap), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		m.panelShadow(),

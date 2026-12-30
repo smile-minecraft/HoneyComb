@@ -139,7 +139,7 @@ func TestAgentPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
-	if !tt.HasText("The agents show here once the background service runs.") {
+	if _, ok := tt.Find("Background service"); !ok {
 		t.Fatalf("the agents page does not say why it lists none: %q", tt.Texts())
 	}
 	reveal(t, tt, "Settings body", "Search the agent registry")
@@ -293,6 +293,10 @@ func TestAPIKeyPanelReportsAMissingDaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Models & Keys settings page")
+	press(t, tt, "Use API key credentials")
+	if _, ok := tt.Find("Subscription token"); ok {
+		t.Fatal("two credential forms are visible")
+	}
 	reveal(t, tt, "Settings body", "Save the API key")
 	press(t, tt, "Save the API key")
 	if got := model.registry.notice.Peek(); !strings.Contains(got, "Background service is not connected") {
@@ -423,16 +427,14 @@ func TestSettingsAgentsPageShowsPromptSettingsAndSwarmQuota(t *testing.T) {
 	click(t, tt, "Settings")
 	press(t, tt, "Open the "+settingsPageLabel(t, settingsTabAgents)+" settings page")
 
+	texts := strings.Join(tt.Texts(), " ")
 	for _, section := range []string{"Agent instructions", "Swarm concurrency"} {
-		reveal(t, tt, "Settings body", section)
-		if !tt.HasText(section) {
-			t.Errorf("the Agents page is missing the %q section: %q", section, tt.Texts())
+		if !strings.Contains(texts, section) {
+			t.Fatalf("missing section %s", section)
 		}
 	}
-	reveal(t, tt, "Settings body", "Swarm concurrency")
-	texts := strings.Join(tt.Texts(), " ")
-	if got := strings.Count(texts, "This setting shows here once the background service runs."); got < 3 {
-		t.Errorf("the sections without a daemon say so %d times, want one for the handoff setting, the agent instructions and the swarm limits: %q", got, texts)
+	if _, ok := tt.Find("Background service"); !ok || strings.Contains(texts, "This setting shows here once the background service runs.") {
+		t.Fatalf("want one shared offline explanation: %q", texts)
 	}
 	if strings.Contains(texts, "Inject agent instructions") {
 		t.Error("the agent instructions show without a background service to store them")

@@ -12,6 +12,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/sidebar"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/usage"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // sidebarInset is the left edge every line of the sidebar shares (8px row margin + 10px row padding).
@@ -38,7 +39,7 @@ func (m *Model) sidebarView() {
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
 			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
-				ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill))
+				ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill), s.Radius(cornerPill))
 			})
 		})
 		ui.Watch(m.botQuery.Get, func(query, _ string) {
@@ -122,7 +123,7 @@ func (m *Model) sidebarUsageRow() {
 		s.Background(func() s.Color {
 			if selected() {
 				pal := m.pal.Get()
-				return pal.Honey.Alpha(0.14).Over(pal.Active)
+				return pal.Honey.Alpha(0.06).Over(pal.Active)
 			}
 			return s.Transparent
 		}),
@@ -186,7 +187,7 @@ func (m *Model) rowFill(row sidebar.Row) func() s.Color {
 	return func() s.Color {
 		if row.Selected && !m.usagePageOpen.Get() {
 			pal := m.pal.Get()
-			return pal.Honey.Alpha(0.14).Over(pal.Token(row.Background))
+			return pal.Honey.Alpha(0.06).Over(pal.Token(row.Background))
 		}
 		return s.Transparent
 	}
@@ -237,6 +238,7 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		}
 		if strings.Contains(strings.ToLower(row.ID+" "+row.Title), "scorecard") {
 			icon = "scorecard"
+			el.Tooltip(m.t("Scorecard") + " · " + m.t("Review notes"))
 		}
 		accent := row.Foreground
 		if row.Accent != "" && row.Selected {
@@ -245,23 +247,25 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 		if row.Kind == sidebar.RowKindSession {
 			ui.Box().Style(s.Width(18), s.Height(18), s.NoShrink(true)).Children(func() {
 				if strings.TrimSpace(row.Agent) != "" {
-					m.agentLogoView(row.Agent, 18, accent)
+					m.agentLogoView(row.Agent, 18, protocol.ProviderColorToken(row.Agent))
 				} else {
-					m.iconView(icon, 18, accent)
+					m.iconView(icon, 20, accent)
 				}
 				if row.Running || row.Online {
 					m.statusDot(firstToken(row.DotToken, "statusSuccess")).Label(sessionStateLabel(row)).Style(s.Position(s.Absolute), s.Right(-2), s.Bottom(-1))
 				}
 			})
 		} else {
-			m.iconView(icon, 18, accent)
+			m.iconView(icon, 20, accent)
 		}
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+			ink := row.Foreground
 			weight := s.Medium
 			if row.Selected && !m.usagePageOpen.Get() {
 				weight = s.Semibold
+				ink = "accentHoney"
 			}
-			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.bodyText(), s.FontWeight(weight), s.TextColor(m.tok(row.Foreground))).TooltipTruncated()
+			ui.Text(m.tDyn(row.Title)).Label("Title of "+row.Title).Style(m.uiText(15, s.SingleLine(true)), s.FontWeight(weight), s.TextColor(m.tok(ink))).TooltipTruncated()
 			if row.Detail != "" && row.Kind == sidebar.RowKindBot {
 				ui.Text(row.Detail).Style(m.metaText(), s.TextColor(m.tok(firstToken(row.DetailToken, "textMuted"))))
 			}
@@ -276,6 +280,9 @@ func (m *Model) sidebarRowButton(row sidebar.Row) ui.Element {
 			ui.Row().Label(label).Tooltip(label).Style(s.NoShrink(true), s.Align(s.Center)).Children(func() {
 				m.iconView("branch", 13, "textMuted")
 			})
+		}
+		if icon == "scorecard" {
+			m.iconView("panel-right", 15, "textMuted")
 		}
 		if row.Kind != sidebar.RowKindSession && (row.Running || row.Online) {
 			m.statusDot(firstToken(row.DotToken, "statusSuccess"))

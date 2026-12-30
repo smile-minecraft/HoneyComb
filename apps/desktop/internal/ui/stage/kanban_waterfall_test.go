@@ -64,7 +64,12 @@ func TestKanbanUnassignedCardsCollapseInWaterfall(t *testing.T) {
 		t.Fatalf("waterfall card gap = %.1f, want %.1f", gap, kanbanCardGap)
 	}
 
-	cmds := board.Render(0)
+	if got := kanbanCardCommands(unassigned2); len(commandsWithTag(got, "kanban.card.priority")) != 0 || len(commandsWithTag(got, "kanban.card.risk")) != 0 {
+		t.Fatal("ordinary card has redundant labels")
+	}
+	assigned.Expanded = true
+	assigned.Rect.Height = kanbanCardHeight(assigned)
+	cmds := kanbanCardCommands(assigned)
 	var sawRiskChip, sawPriorityChip, sawTypeChip, sawProgressIcon bool
 	for _, cmd := range cmds {
 		switch cmd.Tag {

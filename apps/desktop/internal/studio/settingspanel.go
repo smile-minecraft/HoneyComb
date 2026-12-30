@@ -601,6 +601,15 @@ func clampFontSize(size, low, high int) int {
 // a field for any other installed family.
 func (m *Model) fontRoleCard(title, role string, field *ui.Signal[string], size func() int, current func() string) {
 	m.settingsCard(title+" font", func() {
+		ui.Text("蜂巢任務 01  ·  I l 1  O 0  ·  go test ./...").Label(title + " sample").Style(s.Dynamic(func() s.Attr {
+			family := current()
+			if role == app.FontRoleUI {
+				family = m.uiFontFamily()
+			} else {
+				family = withMonospace(family)
+			}
+			return s.Of(s.Font(family), s.FontSize(float32(size())), s.TextColor(m.tok("textPrimary")))
+		}))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(m.tDyn(title)).Style(m.uiText(12, s.FontWeight(s.Medium)), s.TextColor(m.tok("textPrimary")))
@@ -669,87 +678,98 @@ func (m *Model) settingsModelsPage() {
 			m.modelsSection()
 		})
 	})
-	m.settingsHeading("Subscriptions")
-	m.settingsCard("Subscription form", func() {
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, vendor := range subscriptionVendors {
-				id, title := vendor.ID, vendor.Title
-				m.textButton(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
-					m.registry.subVendor.Set(id)
-				}).Label("Use the " + title + " vendor")
-			}
-		})
-		ui.Dynamic(func() {
-			if subscriptionVendorByID(m.registry.subVendor.Get()).Kind != "openkodo" {
-				return
-			}
-			ui.Row().Tooltip(m.tDyn("Pick the wire protocol your OpenKodo deployment serves (openai-responses recommended).")).Style(s.Gap(6), s.Wrap(true)).Children(func() {
-				for _, option := range openKodoProtocols {
-					protocol := option
-					m.textButton(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
-						m.registry.subProtocol.Set(protocol)
-					}).Label("Use the " + protocol + " protocol for OpenKodo")
+	api := m.registry.useAPIKey
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		m.textButton("Subscriptions", func() bool { return !api.Get() }, func() { api.Set(false) }).Label("Use subscription credentials")
+		m.textButton("API Keys", api.Get, func() { api.Set(true) }).Label("Use API key credentials")
+	})
+	ui.Show(func() bool { return !api.Get() }, func() {
+		m.settingsCard("Subscription form", func() {
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, vendor := range subscriptionVendors {
+					id, title := vendor.ID, vendor.Title
+					m.textButton(title, func() bool { return m.registry.subVendor.Get() == id }, func() {
+						m.registry.subVendor.Set(id)
+					}).Label("Use the " + title + " vendor")
 				}
 			})
-		})
-		ui.TextInput(m.registry.subBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
-			Label("Subscription base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.subToken).Placeholder(m.tDyn("Token")).
-			Password(true).Label("Subscription token").Style(s.MinWidth(0))
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButtonDyn(m.tDyn("Save subscription"), never, func() {
-				m.act(func() error {
-					m.importSubscription()
-					return nil
+			ui.Dynamic(func() {
+				if subscriptionVendorByID(m.registry.subVendor.Get()).Kind != "openkodo" {
+					return
+				}
+				ui.Row().Tooltip(m.tDyn("Pick the wire protocol your OpenKodo deployment serves (openai-responses recommended).")).Style(s.Gap(6), s.Wrap(true)).Children(func() {
+					for _, option := range openKodoProtocols {
+						protocol := option
+						m.textButton(protocol, func() bool { return openKodoProtocol(m.registry.subProtocol.Get()) == protocol }, func() {
+							m.registry.subProtocol.Set(protocol)
+						}).Label("Use the " + protocol + " protocol for OpenKodo")
+					}
 				})
-			}).Label("Save the subscription")
-		})
-		ui.Dynamic(func() {
-			m.plansSection(m.subscriptionPlans(), "Subscription")
-		})
-	})
-	m.settingsHeading("Subscription document")
-	m.settingsCard("Subscription document", func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			ui.TextInput(m.registry.document).Placeholder(m.tDyn("Paste a subscription JSON")).
-				OnSubmit(func() {
+			})
+			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.subBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
+				Label("Subscription base URL").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Text(m.tDyn("Token")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.subToken).Placeholder(m.tDyn("Token")).
+				Password(true).Label("Subscription token").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				m.textButtonDyn(m.tDyn("Save subscription"), never, func() {
 					m.act(func() error {
 						m.importSubscription()
 						return nil
 					})
-				}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0))
-			m.textButtonDyn(m.tDyn("Import document"), never, func() {
-				m.act(func() error {
-					m.importSubscription()
-					return nil
-				})
-			}).Label("Import the subscription document")
+				}).Label("Save the subscription")
+			})
+			ui.Dynamic(func() {
+				m.plansSection(m.subscriptionPlans(), "Subscription")
+			})
+		})
+		m.settingsHeading("Subscription document")
+		m.settingsCard("Subscription document", func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.TextInput(m.registry.document).Placeholder(m.tDyn("Paste a subscription JSON")).
+					OnSubmit(func() {
+						m.act(func() error {
+							m.importSubscription()
+							return nil
+						})
+					}).Label("Subscription document").Style(s.Grow(1), s.MinWidth(0))
+				m.textButtonDyn(m.tDyn("Import document"), never, func() {
+					m.act(func() error {
+						m.importSubscription()
+						return nil
+					})
+				}).Label("Import the subscription document")
+			})
 		})
 	})
-	m.settingsHeading("API Keys")
-	m.settingsCard("API key form", func() {
-		ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, vendor := range apiKeyVendors {
-				id, title := vendor.ID, vendor.Title
-				m.textButton(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
-					m.registry.keyVendor.Set(id)
-				}).Label("Use the " + title + " vendor")
-			}
-		})
-		ui.TextInput(m.registry.keyBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
-			Label("API key base URL").Style(s.MinWidth(0))
-		ui.TextInput(m.registry.apiKey).Placeholder(m.tDyn("API key")).
-			Password(true).Label("API key").Style(s.MinWidth(0))
-		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButtonDyn(m.tDyn("Save API key"), never, func() {
-				m.act(func() error {
-					m.saveAPIKey()
-					return nil
-				})
-			}).Label("Save the API key")
-		})
-		ui.Dynamic(func() {
-			m.plansSection(m.apiKeyPlans(), "API key")
+	ui.Show(api.Get, func() {
+		m.settingsCard("API key form", func() {
+			ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+				for _, vendor := range apiKeyVendors {
+					id, title := vendor.ID, vendor.Title
+					m.textButton(title, func() bool { return m.registry.keyVendor.Get() == id }, func() {
+						m.registry.keyVendor.Set(id)
+					}).Label("Use the " + title + " vendor")
+				}
+			})
+			ui.Text(m.tDyn("Base URL (optional)")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.keyBaseURL).Placeholder(m.tDyn("Base URL (optional)")).
+				Label("API key base URL").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Text(m.tDyn("API key")).Style(m.uiText(14), s.TextColor(m.tok("textSecondary")))
+			ui.TextInput(m.registry.apiKey).Placeholder(m.tDyn("API key")).
+				Password(true).Label("API key").Style(s.MinWidth(0), s.Radius(cornerPill))
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				m.textButtonDyn(m.tDyn("Save API key"), never, func() {
+					m.act(func() error {
+						m.saveAPIKey()
+						return nil
+					})
+				}).Label("Save the API key")
+			})
+			ui.Dynamic(func() {
+				m.plansSection(m.apiKeyPlans(), "API key")
+			})
 		})
 	})
 }
@@ -897,27 +917,34 @@ func (m *Model) settingsAgentsPage() {
 			m.settingsHint(unsupportedNotice)
 		}
 	})
-	m.settingsHeading("Agents")
-	m.settingsCard("Agent inventory", func() {
-		ui.Dynamic(func() { m.agentRows() })
+	ui.DynamicOn(func() bool { m.rev.Get(); return m.registryLink() != nil }, func(connected bool) {
+		if !connected {
+			m.serviceRow("Background service: ")
+			m.settingsHint("Handing work between agents · Agent instructions · Swarm concurrency · Accounts")
+			return
+		}
+		m.settingsHeading("Agents")
+		m.settingsCard("Agent inventory", func() {
+			ui.Dynamic(func() { m.agentRows() })
+		})
+		m.settingsHeading("Handing work between agents")
+		m.readDispatchSwitch()
+		m.settingsCard("Handing work between agents", func() {
+			ui.Dynamic(func() { m.dispatchSetting() })
+		})
+		m.settingsHeading("Agent instructions")
+		m.showPromptSettings()
+		m.settingsCard("Agent instructions", func() {
+			ui.Dynamic(func() { m.promptInstructionSection() })
+		})
+		m.settingsHeading("Swarm concurrency")
+		m.showSwarmQuota()
+		m.settingsCard("Swarm concurrency", func() {
+			ui.Dynamic(func() { m.swarmQuotaSection() })
+		})
+		m.settingsHeading("Accounts")
+		ui.Dynamic(func() { m.accountsSection() })
 	})
-	m.settingsHeading("Handing work between agents")
-	m.readDispatchSwitch()
-	m.settingsCard("Handing work between agents", func() {
-		ui.Dynamic(func() { m.dispatchSetting() })
-	})
-	m.settingsHeading("Agent instructions")
-	m.showPromptSettings()
-	m.settingsCard("Agent instructions", func() {
-		ui.Dynamic(func() { m.promptInstructionSection() })
-	})
-	m.settingsHeading("Swarm concurrency")
-	m.showSwarmQuota()
-	m.settingsCard("Swarm concurrency", func() {
-		ui.Dynamic(func() { m.swarmQuotaSection() })
-	})
-	m.settingsHeading("Accounts")
-	ui.Dynamic(func() { m.accountsSection() })
 	m.settingsHeading("Agent registry")
 	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 		ui.TextInput(m.registry.query).Placeholder("Search the agent registry").
@@ -926,7 +953,7 @@ func (m *Model) settingsAgentsPage() {
 					m.searchAgents()
 					return nil
 				})
-			}).Label("Agent registry search").Style(s.Grow(1), s.MinWidth(0))
+			}).Label("Agent registry search").Style(s.Grow(1), s.MinWidth(0), s.Radius(cornerPill))
 		m.textButton("Search", never, func() {
 			m.act(func() error {
 				m.searchAgents()
@@ -1012,6 +1039,10 @@ func (m *Model) registryResults() {
 
 // settingsIntegrationsPage holds plugins, Magpie Gateway and CC Switch.
 func (m *Model) settingsIntegrationsPage() {
+	m.settingsHeading("Mobile Companion")
+	m.settingsCard("Mobile companion", func() {
+		ui.Dynamic(func() { m.mobileCompanionSection() })
+	})
 	m.settingsHeading("Plugins")
 	ui.Dynamic(func() {
 		m.read()
@@ -1043,8 +1074,5 @@ func (m *Model) settingsIntegrationsPage() {
 	m.settingsCard("CC Switch", func() {
 		ui.Dynamic(func() { m.ccswitchSection() })
 	})
-	m.settingsHeading("Mobile Companion")
-	m.settingsCard("Mobile companion", func() {
-		ui.Dynamic(func() { m.mobileCompanionSection() })
-	})
+
 }

@@ -87,7 +87,7 @@ func (m *Model) phoneInbox() {
 			ui.Row().Style(s.Width(s.Fill), s.Padding(12, 16, 4, 16)).Children(func() {
 				ui.Row().Style(
 					s.Grow(1), s.MinWidth(0), s.Height(44), s.Padding(0, 12), s.Gap(8),
-					s.Radius(mobileCornerCard), s.Align(s.Center),
+					s.Radius(mobileCornerPill), s.Align(s.Center),
 					s.Background(m.tok(app.TokenBgSurface)), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 				).Children(func() {
 					m.jellyIconView("search", 16)
@@ -211,9 +211,7 @@ func (m *Model) inboxChat(session client.Session, state client.SessionState, kno
 	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 6, 16)).Children(func() {
 		ui.Row().Role(ui.RoleButton).Label("Open chat "+title).Disabled(m.opts.SelectSession == nil).Style(
 			s.Width(s.Fill), s.MinHeight(64), s.Padding(10, 12), s.Gap(10), s.Align(s.Center),
-			s.Radius(mobileCornerCard),
-			s.Background(m.tok(app.TokenBgSurface)),
-			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.mobileSoftBorder()),
 			mobileJellyRowMotion(),
 		).OnClick(func() {
 			m.openInboxSession(session.ID)

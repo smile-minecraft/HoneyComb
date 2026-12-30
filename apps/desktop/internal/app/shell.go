@@ -81,9 +81,11 @@ type Bounds struct {
 // notification center, the command palette, the keyboard matrix and the system
 // menu model.
 type Shell struct {
-	cfg     Config
-	cfgPath string
-	now     func() time.Time
+	// A manual expansion wins over automatic compact layout for this window.
+	keepConversationDeck bool
+	cfg                  Config
+	cfgPath              string
+	now                  func() time.Time
 
 	rail    *rail.Controller
 	sidebar *sidebar.Controller
@@ -426,9 +428,17 @@ func (s *Shell) Layout() Layout {
 	}
 }
 
-// openDeckWidth is the width the deck takes, which is none while it is closed.
-func (s *Shell) openDeckWidth() float64 {
+// DeckHidden includes the temporary collapse of Files on compact conversations.
+func (s *Shell) DeckHidden() bool {
 	if s.deck.Collapsed() {
+		return true
+	}
+	width, _ := s.contentSize()
+	return s.stage != nil && s.stage.View() == stage.ViewConversation && s.deck.Active() == deck.TabFiles && !s.keepConversationDeck && !s.sidebar.Collapsed() && width < 1200
+}
+
+func (s *Shell) openDeckWidth() float64 {
+	if s.DeckHidden() {
 		return 0
 	}
 	width, _ := s.contentSize()
@@ -442,7 +452,7 @@ func (s *Shell) SidebarVisible() bool {
 	if s.sidebar.Collapsed() {
 		return false
 	}
-	if s.deck.Collapsed() {
+	if s.DeckHidden() {
 		return true
 	}
 	width, _ := s.contentSize()
@@ -500,7 +510,10 @@ func (s *Shell) ToggleUsage() (bool, error) {
 
 // ToggleDeck collapses or expands the right-hand deck.
 func (s *Shell) ToggleDeck() (bool, error) {
-	collapsed := !s.deck.Collapsed()
+	collapsed := !s.DeckHidden()
+	if !collapsed && s.stage.View() == stage.ViewConversation {
+		s.keepConversationDeck = true
+	}
 	s.deck.SetCollapsed(collapsed)
 	s.stage.SetBounds(s.Bounds().Stage)
 	if err := s.persist(); err != nil {

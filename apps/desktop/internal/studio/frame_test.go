@@ -76,6 +76,12 @@ func TestStageHeaderFitsAtEveryWidth(t *testing.T) {
 					return err
 				})
 				tt.Frame()
+				header = box(t, tt, "Stage header")
+				if !collapsed && width < 1200 {
+					if !model.shell.DeckHidden() || header.X+header.W < width-1 {
+						t.Fatalf("conversation did not reclaim deck space: %+v", header)
+					}
+				}
 				title := box(t, tt, "Stage title")
 				inOrder(title.X+title.W, buttons...)
 			})
@@ -275,5 +281,22 @@ func TestCmdNumberShortcutsSwitchViewsFromComposer(t *testing.T) {
 		if got := model.Shell().Stage().View(); got != step.view {
 			t.Fatalf("Cmd+%v switched view to %q, want %q", step.key, got, step.view)
 		}
+	}
+}
+
+func TestCompactBoardJumpsAndConversationDeckOverride(t *testing.T) {
+	model, tt := sizedWindow(t, 1100, 760)
+	click(t, tt, "Task Board")
+	click(t, tt, "Jump to Done")
+	if model.shell.Stage().Kanban().ScrollX() == 0 {
+		t.Fatal("jump did not scroll")
+	}
+	click(t, tt, "studio-native-app")
+	if !model.shell.DeckHidden() {
+		t.Fatal("files should make room for the conversation")
+	}
+	click(t, tt, "Deck")
+	if model.shell.DeckHidden() {
+		t.Fatal("explicit deck expansion was ignored")
 	}
 }

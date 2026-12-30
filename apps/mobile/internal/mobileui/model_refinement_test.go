@@ -129,6 +129,8 @@ func TestHeaderStatusGivesWayToTheActions(t *testing.T) {
 // fleet.
 func TestHaltConfirmationClearsTheArmTarget(t *testing.T) {
 	h := newHarness(t)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
 	h.openSettings()
 	arm := wantTarget(t, h.tt, ui.RoleButton, app.KillSwitchLabelIdle, phoneWidth, phoneHeight)
 	h.click(app.KillSwitchLabelIdle)

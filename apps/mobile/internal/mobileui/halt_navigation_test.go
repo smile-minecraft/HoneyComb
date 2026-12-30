@@ -19,6 +19,8 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 	)
 
 	h := newHarness(t)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
 	kill := h.ctl.Usage().KillSwitch()
 
 	// Arm the switch from the Settings sheet.
@@ -79,4 +81,36 @@ func TestHaltArmSurvivesTabNavigation(t *testing.T) {
 	if arms != 1 {
 		t.Fatalf("arm controls in Settings idle = %d, want 1; texts %q", arms, h.tt.Texts())
 	}
+}
+
+func TestOfflineHaltCannotDispatchOrResume(t *testing.T) {
+	h := newHarness(t)
+	h.openSettings()
+	h.wantText("Offline. Run status unknown.")
+	h.wantNoText(app.KillSwitchLabelIdle)
+	h.model.armKillSwitch()
+	if h.ctl.Usage().KillSwitch().State() != app.KillSwitchIdle {
+		t.Fatal("armed offline")
+	}
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
+	h.click(app.KillSwitchLabelIdle)
+	h.model.SetLink(LinkState{})
+	h.tt.Frame()
+	h.model.confirmKillSwitch()
+	h.wantNoText(app.KillSwitchLabelArmed)
+	h.wantNoText(KillSwitchResumeLabel)
+	if h.halts != 0 || h.resumes != 0 {
+		t.Fatal("dispatched offline")
+	}
+}
+
+func TestNoRemoteHaltWithoutTransport(t *testing.T) {
+	h := newHarness(t)
+	h.model.opts.Hooks = Hooks{}
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
+	h.openSettings()
+	h.wantText("Remote halt unavailable. Stop runs on your computer.")
+	h.wantNoText(app.KillSwitchLabelIdle)
 }

@@ -35,28 +35,30 @@ func (p workspacePane) icon() string {
 }
 
 type workspaceView struct {
-	pane       *ui.Signal[workspacePane]
-	project    *ui.Signal[string]
-	query      *ui.Signal[string]
-	fold       *ui.Signal[uint64]
-	expanded   map[string]bool
-	cancelTree context.CancelFunc
-	cancelFile context.CancelFunc
-	treeError  *ui.Signal[string]
-	fileError  *ui.Signal[string]
-	terminal   *workspaceTerminalView
+	hideSidebar *ui.Signal[bool]
+	pane        *ui.Signal[workspacePane]
+	project     *ui.Signal[string]
+	query       *ui.Signal[string]
+	fold        *ui.Signal[uint64]
+	expanded    map[string]bool
+	cancelTree  context.CancelFunc
+	cancelFile  context.CancelFunc
+	treeError   *ui.Signal[string]
+	fileError   *ui.Signal[string]
+	terminal    *workspaceTerminalView
 }
 
 func newWorkspaceView() *workspaceView {
 	return &workspaceView{
-		pane:      ui.NewSignal(workspaceClosed),
-		project:   ui.NewSignal(""),
-		query:     ui.NewSignal(""),
-		fold:      ui.NewSignal[uint64](0),
-		expanded:  make(map[string]bool),
-		treeError: ui.NewSignal(""),
-		fileError: ui.NewSignal(""),
-		terminal:  newWorkspaceTerminalView(),
+		hideSidebar: ui.NewSignal(false),
+		pane:        ui.NewSignal(workspaceClosed),
+		project:     ui.NewSignal(""),
+		query:       ui.NewSignal(""),
+		fold:        ui.NewSignal[uint64](0),
+		expanded:    make(map[string]bool),
+		treeError:   ui.NewSignal(""),
+		fileError:   ui.NewSignal(""),
+		terminal:    newWorkspaceTerminalView(),
 	}
 }
 
@@ -279,6 +281,12 @@ func (m *Model) workspacePanel(tablet bool) {
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 16, 8, 16), s.Gap(6), s.Align(s.Center),
 			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		).Children(func() {
+			if tablet {
+				m.workspaceIconButton("Toggle project list", func(p *ui.Painter, r ui.Rect, ink s.Color) {
+					polyline(p, r, ink, true, [2]float32{3, 4}, [2]float32{21, 4}, [2]float32{21, 20}, [2]float32{3, 20})
+					polyline(p, r, ink, false, [2]float32{10, 4}, [2]float32{10, 20})
+				}, func() { m.workspace.hideSidebar.Set(!m.workspace.hideSidebar.Peek()) })
+			}
 			ui.Row().Role(ui.RoleGroup).Label("Workspace views").Style(
 				s.Grow(1), s.MinWidth(0), s.Padding(2), s.Gap(2), s.Radius(mobileCornerCard),
 				s.Background(m.mobilePillTrack()),
@@ -336,6 +344,5 @@ func (m *Model) workspaceIconButton(label string, draw func(*ui.Painter, ui.Rect
 }
 
 func workspaceCloseGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
-	polyline(p, r, ink, false, [2]float32{6, 6}, [2]float32{18, 18})
-	polyline(p, r, ink, false, [2]float32{18, 6}, [2]float32{6, 18})
+	polyline(p, r, ink, false, [2]float32{5, 9}, [2]float32{12, 16}, [2]float32{19, 9})
 }
