@@ -172,6 +172,12 @@ func (d *Daemon) registerMethods() error {
 	if err := d.registerIntegrationMethods(); err != nil {
 		return err
 	}
+	if err := d.registerSteerMethods(); err != nil {
+		return err
+	}
+	if err := d.registerMergeTrainMethods(); err != nil {
+		return err
+	}
 	return d.registerCapabilityMethods()
 }
 
