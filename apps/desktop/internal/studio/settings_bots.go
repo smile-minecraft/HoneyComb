@@ -212,7 +212,7 @@ func (m *Model) setBotEnabled(bot daemonlink.NativeBot, enabled bool) {
 		m.botFailure(err)
 		return
 	}
-	m.botNotice(m.tf("%s is now %s.", botDisplayName(bot), m.t(botEnabledWord(enabled))))
+	m.botNotice(m.tf("%s is now %s.", settingsBotDisplayName(bot), m.t(botEnabledWord(enabled))))
 	m.refreshBots()
 }
 
@@ -417,7 +417,7 @@ func (m *Model) botsEmptyState() {
 // botRow draws one bot: its name and state, the agent and model it runs, and
 // the controls that turn it on or off, edit it and delete it.
 func (m *Model) botRow(bot daemonlink.NativeBot) {
-	name := botDisplayName(bot)
+	name := settingsBotDisplayName(bot)
 	m.catalogRow("Bot "+name, func() {
 		m.catalogIcon("bot")
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Basis(0), s.Gap(4)).Children(func() {
@@ -500,7 +500,7 @@ func (m *Model) botsDeleteConfirmView() {
 		state := m.botsPanel()
 		name := state.confirmID
 		if bot, ok := m.botByID(state.confirmID); ok {
-			name = botDisplayName(bot)
+			name = settingsBotDisplayName(bot)
 		}
 		ui.Box().Style(
 			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
@@ -541,9 +541,9 @@ func (m *Model) botsDeleteConfirmView() {
 // Words of the page
 // ---------------------------------------------------------------------------
 
-// botDisplayName is the name of a bot on screen, falling back to the id the
+// settingsBotDisplayName is the name of a bot on screen, falling back to the id the
 // daemon gave it when it stored no name.
-func botDisplayName(bot daemonlink.NativeBot) string {
+func settingsBotDisplayName(bot daemonlink.NativeBot) string {
 	if name := bot.DisplayName(); name != "" {
 		return name
 	}
