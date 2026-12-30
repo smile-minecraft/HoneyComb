@@ -60,6 +60,12 @@ func (m *Model) sidebarView() {
 				ui.Dynamic(func() {
 					m.sidebarStops = nil
 					sections := m.read().Sidebar().Sections()
+					if botMode() {
+						// Bot mode lists the bots the person created and
+						// nothing else: no built-in bot, no domain group.
+						m.botSidebarList(sections)
+						return
+					}
 					for i, section := range sections {
 						nextIsPlugin := i+1 < len(sections) && len(sections[i+1].Rows) > 0 && sections[i+1].Rows[0].Kind == sidebar.RowKindPlugin
 						m.sidebarSection(section, i == 0, nextIsPlugin)
@@ -70,6 +76,7 @@ func (m *Model) sidebarView() {
 		// The status card lies over the end of the column. The list makes room
 		// for all of it, open or closed.
 		ui.Box().Style(s.NoShrink(true), s.Height(func() s.Length { return s.Px(float32(m.read().Layout().UsageHeight)) }))
+		m.botEditorDialogs()
 	})
 }
 
@@ -173,6 +180,11 @@ func (m *Model) newSessionButton() {
 func (m *Model) sidebarRow(row sidebar.Row) {
 	if row.Dispatched.Count > 0 {
 		m.dispatcherRow(row)
+		return
+	}
+	if row.Kind == sidebar.RowKindBot && m.botMode() {
+		// A bot of the list carries the press that edits it.
+		m.botSidebarRow(row)
 		return
 	}
 	el := m.sidebarRowButton(row)
