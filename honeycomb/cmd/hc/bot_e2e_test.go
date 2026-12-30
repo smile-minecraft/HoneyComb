@@ -805,7 +805,11 @@ func startBotDaemon(t *testing.T, projects []botSeedProject) *botDaemon {
 			return
 		default:
 		}
-		_ = cmd.Process.Signal(os.Interrupt)
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			_ = cmd.Process.Kill()
+			<-done
+			return
+		}
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
