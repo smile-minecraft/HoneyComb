@@ -166,20 +166,29 @@ type Message struct {
 	ID   string
 	Role string
 	Text string
-	// Images is how many images the message carries. The images themselves are
-	// not carried into a briefed conversation; the brief only says they were
-	// there.
+	// Images is how many attachments the message carries. The files themselves
+	// are not carried into a briefed conversation; the brief only says they were
+	// there. Unnamed images keep this count and leave Files empty.
 	Images int
+	// Files names the attachments when the transcript recorded a name, or when
+	// a message carried a file that is not an image.
+	Files []string
 }
 
-// Attachment is one stored image of a session message, as the agent reads it.
+// Attachment is one stored file of a session message, as the agent reads it.
 type Attachment struct {
-	// ID names the stored image.
+	// ID names the stored file.
 	ID string
+	// Name is the file name stored with the attachment, when it has one.
+	Name string
 	// MIMEType is the type the daemon detected in the bytes.
 	MIMEType string
-	// Data are the bytes of the image.
+	// Kind is image, text or binary. Empty leaves the type to decide.
+	Kind string
+	// Data are the bytes of the file.
 	Data []byte
+	// Path is the daemon-owned file. It is never a path a caller sent.
+	Path string
 }
 
 // Store is the durable side of the sessions.

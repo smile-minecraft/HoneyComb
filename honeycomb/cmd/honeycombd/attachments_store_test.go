@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -393,10 +394,10 @@ func TestImagesOverTheLimitsAreRefused(t *testing.T) {
 		drafts []client.SessionAttachmentDraft
 		want   string
 	}{
-		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "one image may be at most " + humanBytes(maxAttachmentBytes)},
-		{name: "too many", drafts: tooMany, want: "at most 4 images"},
+		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "one attachment may be at most " + humanBytes(maxAttachmentBytes)},
+		{name: "too many", drafts: tooMany, want: fmt.Sprintf("at most %d attachments", maxAttachmentsPerMessage)},
 		{name: "too much together", drafts: overTotal, want: "take at most " + humanBytes(maxAttachmentTotalBytes)},
-		{name: "not an image", drafts: []client.SessionAttachmentDraft{draft([]byte("a text file that claims to be a png"))}, want: "only PNG, JPEG, GIF and WebP images are accepted"},
+		{name: "not a known file", drafts: []client.SessionAttachmentDraft{draft([]byte{0x00, 0x01, 0x02, 0xff, 0xfe})}, want: "this file type is not accepted"},
 		{name: "not base64", drafts: []client.SessionAttachmentDraft{{Data: "not base64!"}}, want: "not valid base64"},
 		{name: "empty", drafts: []client.SessionAttachmentDraft{{Data: ""}}, want: "empty"},
 		{name: "enormous", drafts: []client.SessionAttachmentDraft{draft(pngHeaderOnly(t, 20000, 20000))}, want: "pixels"},
@@ -429,20 +430,33 @@ func TestImagesOverTheLimitsAreRefused(t *testing.T) {
 }
 
 // TestAFormatIsReadFromTheBytesNotFromTheName pins that only the bytes decide
-// the format: a PNG with the name of a text file is a PNG, and a text file with
-// the name of a PNG is refused.
+// the format: a PNG named as text stays a PNG, and text named as a PNG stays
+// text. A path in the name is refused, and a truncated GIF header is refused.
 func TestAFormatIsReadFromTheBytesNotFromTheName(t *testing.T) {
 	f := newAttachmentFixture(t)
 	sessionID := f.session(t)
-	_, stored, err := decodeAttachment(draft(tinyPNG(t)))
+	_, stored, err := decodeAttachment(client.SessionAttachmentDraft{
+		Data: base64.StdEncoding.EncodeToString(tinyPNG(t)), Name: "notes.txt",
+	})
 	if err != nil {
 		t.Fatalf("decodeAttachment() error = %v", err)
 	}
-	if stored.MIMEType != "image/png" {
-		t.Fatalf("the type of the bytes = %q, want image/png", stored.MIMEType)
+	if stored.MIMEType != "image/png" || stored.Name != "notes.txt" {
+		t.Fatalf("the type of the bytes = %s %q, want image/png notes.txt", stored.MIMEType, stored.Name)
 	}
-	if _, _, err := decodeAttachment(client.SessionAttachmentDraft{Data: base64.StdEncoding.EncodeToString([]byte("hello world"))}); err == nil {
-		t.Fatal("decodeAttachment() accepted text, want a refusal")
+	_, text, err := decodeAttachment(client.SessionAttachmentDraft{
+		Data: base64.StdEncoding.EncodeToString([]byte("hello world")), Name: "photo.png",
+	})
+	if err != nil {
+		t.Fatalf("decodeAttachment() error = %v, want text accepted", err)
+	}
+	if text.MIMEType != "text/plain" || text.Name != "photo.png" {
+		t.Fatalf("text named as a PNG = %s %q, want text/plain photo.png", text.MIMEType, text.Name)
+	}
+	if _, _, err := decodeAttachment(client.SessionAttachmentDraft{
+		Data: base64.StdEncoding.EncodeToString([]byte("hello")), Name: "../secret.txt",
+	}); err == nil || !strings.Contains(err.Error(), "path") {
+		t.Fatalf("decodeAttachment() error = %v, want a path refusal", err)
 	}
 	if _, err := f.daemon.storeMessage(client.SessionSend{
 		SessionID: sessionID, Role: client.SessionRoleUser, Text: "look",

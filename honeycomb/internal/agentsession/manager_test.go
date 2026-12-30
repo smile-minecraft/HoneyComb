@@ -72,17 +72,20 @@ func (s *memoryStore) add(id, role, text string) string {
 	return messageID
 }
 
-// storeAttachment keeps one image a message of a session carries.
-func (s *memoryStore) storeAttachment(id, attachmentID, mimeType string, data []byte) {
+// storeAttachment keeps one file a message of a session carries.
+func (s *memoryStore) storeAttachment(id string, attachment Attachment) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if attachment.ID == "" {
+		return
+	}
 	if s.attachments == nil {
 		s.attachments = map[string]map[string]Attachment{}
 	}
 	if s.attachments[id] == nil {
 		s.attachments[id] = map[string]Attachment{}
 	}
-	s.attachments[id][attachmentID] = Attachment{ID: attachmentID, MIMEType: mimeType, Data: data}
+	s.attachments[id][attachment.ID] = attachment
 }
 
 func (s *memoryStore) Attachment(id, attachmentID string) (Attachment, error) {

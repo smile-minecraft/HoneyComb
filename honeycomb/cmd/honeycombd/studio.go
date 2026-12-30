@@ -807,9 +807,11 @@ func (d *Daemon) sendMessage(ctx context.Context, p client.SessionSend) (client.
 		return fail(err)
 	}
 	// An agent that already said in its handshake that it takes no images gets
-	// no message with images at all: the message is refused here, before it is
+	// no message that carries one: the message is refused here, before it is
 	// stored, so nothing has to be undone and no image is dropped on the way.
-	if len(p.Attachments) > 0 && d.agents != nil {
+	// A file that is not an image is still stored, and reaches the agent as
+	// text or as a document instead.
+	if len(p.Attachments) > 0 && d.agents != nil && draftsIncludeImage(p.Attachments) {
 		if supported, known := d.agents.ImagesSupported(strings.TrimSpace(p.SessionID)); known && !supported {
 			return fail(invalidParams("%s does not accept images in a prompt", d.agentNameOf(strings.TrimSpace(p.SessionID))))
 		}

@@ -527,32 +527,48 @@ func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.Se
 	return nil
 }
 
-// sendPrompt answers the prompt of one turn with the images the message
-// carries. A message without images stays a text prompt.
+// sendPrompt answers the prompt of one turn with the files the message
+// carries. A message without files stays a text prompt.
 func (s *session) sendPrompt(ctx context.Context, prompt string, attachments []orchestrator.SessionAttachment) (acp.PromptResult, error) {
 	if len(attachments) == 0 {
 		return s.link.client.Prompt(ctx, s.link.sessionID, prompt)
 	}
-	images, err := s.promptImages(attachments)
+	files, err := s.promptFiles(attachments)
 	if err != nil {
 		return acp.PromptResult{}, err
 	}
-	return s.link.client.PromptWithImages(ctx, s.link.sessionID, prompt, images)
+	return s.link.client.PromptWithAttachments(ctx, s.link.sessionID, prompt, files)
 }
 
-// promptImages reads the stored bytes of the images of one message. The
-// message carries only their names, so the images of a message that waited in
-// the queue or outlived its agent process are read when the turn starts.
-func (s *session) promptImages(attachments []orchestrator.SessionAttachment) ([]acp.PromptImage, error) {
-	images := make([]acp.PromptImage, 0, len(attachments))
+// promptFiles reads the stored bytes of the files of one message. The message
+// carries only their ids, so the files of a message that waited in the queue
+// or outlived its agent process are read when the turn starts. The name on the
+// message wins over the name stored with the bytes, because two messages may
+// share one content id and still have been sent under different names.
+func (s *session) promptFiles(attachments []orchestrator.SessionAttachment) ([]acp.PromptAttachment, error) {
+	files := make([]acp.PromptAttachment, 0, len(attachments))
 	for _, attachment := range attachments {
 		stored, err := s.m.cfg.Store.Attachment(s.id, attachment.ID)
 		if err != nil {
 			return nil, fmt.Errorf("read an image of this message: %w", err)
 		}
-		images = append(images, acp.PromptImage{MIMEType: stored.MIMEType, Data: stored.Data})
+		name := stored.Name
+		if attachment.Name != "" {
+			name = attachment.Name
+		}
+		mime := stored.MIMEType
+		if mime == "" {
+			mime = attachment.MIMEType
+		}
+		kind := stored.Kind
+		if kind == "" {
+			kind = acp.KindOfMIME(mime)
+		}
+		files = append(files, acp.PromptAttachment{
+			Name: name, MIMEType: mime, Kind: kind, Data: stored.Data, Path: stored.Path,
+		})
 	}
-	return images, nil
+	return files, nil
 }
 
 // prepare brings the agent up and returns the prompt to send.
@@ -782,7 +798,10 @@ func (s *session) handoffWith(stored Session, promptID, carried string) string {
 	messages = messages[max(0, len(messages)-handoffMessages):]
 	earlier := make([]acp.HandoffMessage, 0, len(messages)+1)
 	for _, message := range messages {
-		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text, Images: message.Images})
+		earlier = append(earlier, acp.HandoffMessage{
+			Role: message.Role, Text: message.Text, Images: message.Images,
+			Files: append([]string(nil), message.Files...),
+		})
 	}
 	if carried != "" {
 		want := strings.TrimSpace(carried)

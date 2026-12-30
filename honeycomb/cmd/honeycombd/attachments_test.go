@@ -205,23 +205,21 @@ func TestAnImageOverTheLimitsIsRefused(t *testing.T) {
 	session := newSession(t, started.client, "")
 	big := make([]byte, maxAttachmentBytes+(256<<10))
 	copy(big, tinyPNG(t))
+	tooMany := make([]client.SessionAttachmentDraft, 0, maxAttachmentsPerMessage+1)
+	for range maxAttachmentsPerMessage + 1 {
+		tooMany = append(tooMany, draft(tinyPNG(t)))
+	}
 	cases := []struct {
 		name   string
 		drafts []client.SessionAttachmentDraft
 		want   string
 	}{
-		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "one image may be at most " + humanBytes(maxAttachmentBytes)},
+		{name: "too large", drafts: []client.SessionAttachmentDraft{draft(big)}, want: "one attachment may be at most " + humanBytes(maxAttachmentBytes)},
+		{name: "too many", drafts: tooMany, want: fmt.Sprintf("at most %d attachments", maxAttachmentsPerMessage)},
 		{
-			name: "too many",
-			drafts: []client.SessionAttachmentDraft{
-				draft(tinyPNG(t)), draft(tinyPNG(t)), draft(tinyPNG(t)), draft(tinyPNG(t)), draft(tinyPNG(t)),
-			},
-			want: "at most 4 images",
-		},
-		{
-			name:   "not an image",
-			drafts: []client.SessionAttachmentDraft{draft([]byte("this is a text file that says it is a png"))},
-			want:   "only PNG, JPEG, GIF and WebP images are accepted",
+			name:   "not a known file",
+			drafts: []client.SessionAttachmentDraft{draft([]byte{0x00, 0x01, 0x02, 0xff, 0xfe})},
+			want:   "this file type is not accepted",
 		},
 		{
 			name:   "not base64",
@@ -259,13 +257,13 @@ func TestAnImageOverTheLimitsIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheImagesOfOneMessageAreBoundedTogether pins the total limit: four images
-// that are each under the per image limit are refused once they add up to more
+// TestTheImagesOfOneMessageAreBoundedTogether pins the total limit: files
+// that are each under the per file limit are refused once they add up to more
 // than a message may carry.
 func TestTheImagesOfOneMessageAreBoundedTogether(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	session := newSession(t, started.client, "")
-	// Four different images that are each under the per image limit and over the
+	// Different images that are each under the per file limit and over the
 	// total one together.
 	perImage := maxAttachmentTotalBytes/maxAttachmentsPerMessage + (256 << 10)
 	drafts := make([]client.SessionAttachmentDraft, 0, maxAttachmentsPerMessage)
@@ -293,9 +291,9 @@ func TestTheImagesOfOneMessageAreBoundedTogether(t *testing.T) {
 const largePayloadTimeout = 2 * time.Minute
 
 // TestAMessageWithImagesAtTheLimitReachesTheDaemon pins the raised body of the
-// local socket: four images of a megabyte each travel inside one session.send,
-// which is a body far over the megabyte a paired device may post, and the
-// message is stored with every image readable again.
+// local socket: a message at the attachment count, of a megabyte each, travels
+// inside one session.send, which is a body far over the megabyte a paired
+// device may post, and the message is stored with every image readable again.
 func TestAMessageWithImagesAtTheLimitReachesTheDaemon(t *testing.T) {
 	started := startTestDaemon(t, nil)
 	session := newSession(t, started.client, "")

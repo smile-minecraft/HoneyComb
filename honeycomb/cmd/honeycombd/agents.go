@@ -222,7 +222,10 @@ func (s agentStore) Transcript(id string, limit int) []agentsession.Message {
 	}
 	out := make([]agentsession.Message, 0, len(messages))
 	for _, message := range messages {
-		out = append(out, agentsession.Message{ID: message.ID, Role: message.Role, Text: message.Text, Images: len(message.Attachments)})
+		out = append(out, agentsession.Message{
+			ID: message.ID, Role: message.Role, Text: message.Text,
+			Images: len(message.Attachments), Files: transcriptFiles(message.Attachments),
+		})
 	}
 	return out
 }
