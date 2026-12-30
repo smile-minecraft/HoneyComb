@@ -45,6 +45,8 @@ const (
 	maxEscalations = 500
 	// maxEscalationTextBytes bounds one stored text of an escalation.
 	maxEscalationTextBytes = 64 << 10
+	// maxEscalationListItems bounds options and plan steps on one escalation.
+	maxEscalationListItems = 64
 )
 
 var (
@@ -52,6 +54,8 @@ var (
 	errEscalationNotFound = errors.New("honeycombd: escalation not found")
 	// errEscalationDecided reports an escalation a person already answered.
 	errEscalationDecided = errors.New("honeycombd: escalation already answered")
+	// errEscalationInvalid reports malformed or oversized escalation text.
+	errEscalationInvalid = errors.New("honeycombd: invalid escalation input")
 )
 
 // botEscalation is one request a bot raised, as this daemon stores it. The
@@ -210,11 +214,20 @@ func (s *botEscalationStore) Raise(in botEscalation) (botEscalation, error) {
 	for field, value := range map[string]string{
 		"title": in.Title, "question": in.Question, "context": in.Context,
 	} {
-		if !utf8.ValidString(value) {
-			return botEscalation{}, fmt.Errorf("honeycombd: the %s of an escalation is not valid UTF-8", field)
+		if err := validateEscalationText(field, value); err != nil {
+			return botEscalation{}, err
 		}
-		if len(value) > maxEscalationTextBytes {
-			return botEscalation{}, fmt.Errorf("honeycombd: the %s of an escalation is longer than %d bytes", field, maxEscalationTextBytes)
+	}
+	for field, list := range map[string][]string{
+		"options": in.Options, "steps": in.Steps,
+	} {
+		if len(list) > maxEscalationListItems {
+			return botEscalation{}, fmt.Errorf("%w: %s has more than %d items", errEscalationInvalid, field, maxEscalationListItems)
+		}
+		for _, item := range list {
+			if err := validateEscalationText(field, item); err != nil {
+				return botEscalation{}, err
+			}
 		}
 	}
 	s.mu.Lock()
@@ -245,6 +258,9 @@ func (s *botEscalationStore) Raise(in botEscalation) (botEscalation, error) {
 // decide answers one escalation and returns it as it was stored together with
 // the record it replaced, so a decision whose follow-up fails can be taken back.
 func (s *botEscalationStore) decide(id, decision, note string) (botEscalation, botEscalation, error) {
+	if err := validateEscalationText("note", note); err != nil {
+		return botEscalation{}, botEscalation{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	index := s.indexLocked(id)
@@ -756,6 +772,48 @@ func escalationHandoffText(bot client.BotInfo, escalation botEscalation, work en
 	return strings.TrimRight(out.String(), "\n")
 }
 
+// rejectPendingForBot closes every pending escalation belonging to botID when
+// the bot is deleted so orphaned pending requests never remain un-closable.
+func (s *botEscalationStore) rejectPendingForBot(botID, note string) ([]botEscalation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stamp := s.now().UTC()
+	previous := append([]botEscalation(nil), s.state.Escalations...)
+	var closed []botEscalation
+	for i := range s.state.Escalations {
+		if s.state.Escalations[i].BotID != botID || !s.state.Escalations[i].Pending() {
+			continue
+		}
+		next := s.state.Escalations[i].copy()
+		next.Status = client.BotEscalationRejected
+		next.Decision = client.BotEscalationReject
+		next.Note = note
+		next.DecidedAt = &stamp
+		s.state.Escalations[i] = next
+		closed = append(closed, next.copy())
+	}
+	if len(closed) == 0 {
+		return nil, nil
+	}
+	s.trimLocked()
+	if err := s.persistLocked(); err != nil {
+		s.state.Escalations = previous
+		return nil, err
+	}
+	return closed, nil
+}
+
+// validateEscalationText checks that a text field is valid UTF-8 within limit.
+func validateEscalationText(field, value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: the %s of an escalation is not valid UTF-8", errEscalationInvalid, field)
+	}
+	if len(value) > maxEscalationTextBytes {
+		return fmt.Errorf("%w: the %s of an escalation is longer than %d bytes", errEscalationInvalid, field, maxEscalationTextBytes)
+	}
+	return nil
+}
+
 // escalationStoreError turns a refusal of the escalation store into the answer of
 // the control plane.
 func escalationStoreError(err error) error {
@@ -764,6 +822,8 @@ func escalationStoreError(err error) error {
 		return notFound("%v", err)
 	case errors.Is(err, errEscalationDecided):
 		return refused(err)
+	case errors.Is(err, errEscalationInvalid):
+		return invalidParams("%v", err)
 	}
 	return internalError(err)
 }

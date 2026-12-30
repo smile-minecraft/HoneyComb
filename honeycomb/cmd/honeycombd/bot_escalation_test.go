@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -386,5 +387,32 @@ func TestBotEscalationsAreDurableAcrossARestart(t *testing.T) {
 	waiting := botInvoke(t, second.handleBotGet, map[string]string{"id": created.ID}).(client.BotInfo)
 	if waiting.Status != client.BotStatusAwaitingDecision {
 		t.Errorf("Status after a restart = %q, want %q", waiting.Status, client.BotStatusAwaitingDecision)
+	}
+}
+
+// TestBotDeleteClosesPendingEscalationsAndDecideRejectsBadNotes verifies that
+// deleting a bot rejects its pending escalations so no orphaned pending item
+// lingers, and that invalid UTF-8 / oversized decision notes are refused.
+func TestBotDeleteClosesPendingEscalationsAndDecideRejectsBadNotes(t *testing.T) {
+	daemon, _ := botTestDaemon(t)
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener"})
+	raised := botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Plant the tomatoes", Question: "May I plant?",
+	}).(botEscalationAnswer)
+
+	if _, _, err := daemon.botEscalations.decide(raised.ID, client.BotEscalationReject, string([]byte{0xff, 0xfe})); !errors.Is(err, errEscalationInvalid) {
+		t.Errorf("bad UTF-8 note store error = %v, want errEscalationInvalid", err)
+	}
+	oversized := botInvokeErr(t, daemon.handleBotEscalationDecide, client.BotEscalationDecideParams{
+		EscalationID: raised.ID, Decision: client.BotEscalationReject, Note: strings.Repeat("a", maxEscalationTextBytes+1),
+	})
+	if botRPCCode(t, oversized) != codeInvalidParams {
+		t.Errorf("oversized note error = %v, want invalid-params", oversized)
+	}
+
+	botInvoke(t, daemon.handleBotDelete, map[string]string{"id": created.ID})
+	list := botInvoke(t, daemon.handleBotEscalationList, client.BotEscalationListParams{BotID: created.ID}).([]botEscalationAnswer)
+	if len(list) != 1 || list[0].Status != client.BotEscalationRejected {
+		t.Fatalf("escalations after bot.delete = %+v, want 1 rejected escalation", list)
 	}
 }

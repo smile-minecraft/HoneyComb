@@ -192,6 +192,11 @@ func (d *Daemon) handleBotDelete(ctx context.Context, params json.RawMessage) (a
 	if _, err := d.botStore.Delete(bot.ID); err != nil {
 		return nil, botStoreError(err)
 	}
+	if closed, err := d.botEscalations.rejectPendingForBot(bot.ID, "bot deleted"); err == nil {
+		for _, escalation := range closed {
+			d.publish(client.EventBotEscalationDecided, escalation.answer())
+		}
+	}
 	d.publish(client.EventBotDeleted, map[string]string{"id": bot.ID})
 	return map[string]any{"ok": true, "id": bot.ID}, nil
 }
