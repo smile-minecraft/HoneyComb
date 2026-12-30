@@ -695,6 +695,7 @@ var studioScopedFiles = []string{
 	"attachments.go",
 	"browser.go",
 	"companion.go",
+	"conversation_view.go",
 	"deck.go",
 	"integrations.go",
 	"options_picker.go",
@@ -704,6 +705,7 @@ var studioScopedFiles = []string{
 	"sessiondelete.go",
 	"sidebar.go",
 	"steer_mergetrain.go",
+	"user_avatar.go",
 }
 
 // studioBrandLiterals are product names that stay identical in every language.
@@ -754,6 +756,57 @@ func TestStudioViewsRouteTextThroughTranslations(t *testing.T) {
 			for _, locale := range locales {
 				if _, ok := packages[locale][key]; !ok {
 					t.Errorf("%s translates %q, but the %s language pack has no such key",
+						name, key, locale)
+				}
+			}
+		}
+	}
+}
+
+// settingsSectionCalls name the settings sections of Studio: settingsHeading
+// translates its title through m.tDyn, and settingsCard labels its column for
+// readers of the window.
+var settingsSectionCalls = []string{"settingsHeading(", "settingsCard("}
+
+// settingsSectionLiterals returns every section heading and card label a
+// settings source names.
+func settingsSectionLiterals(source string) []string {
+	var keys []string
+	for _, call := range settingsSectionCalls {
+		for _, at := range indexesOf(source, call) {
+			if literal, ok := readDoubleQuotedLiteral(strings.TrimLeft(source[at+len(call):], " \t")); ok {
+				keys = append(keys, literal)
+			}
+		}
+	}
+	return keys
+}
+
+// TestSettingsSectionKeysAreTranslated keeps the section headings and card
+// labels of the settings panel, including the profile avatar section, readable
+// in every language: a section name that no pack carries would stay English.
+func TestSettingsSectionKeysAreTranslated(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	packages := map[Locale]map[string]string{}
+	for _, entry := range state.entries {
+		packages[entry.plugin.Code] = entry.messages
+	}
+	locales := []Locale{LocaleEN, LocaleZhTW, LocaleZhCN, LocaleJA}
+	for _, name := range []string{"settingspanel.go", "user_avatar.go"} {
+		path := filepath.Join("..", "studio", name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		keys := settingsSectionLiterals(string(data))
+		if len(keys) == 0 {
+			t.Fatalf("%s names no settings section", name)
+		}
+		for _, key := range keys {
+			for _, locale := range locales {
+				if _, ok := packages[locale][key]; !ok {
+					t.Errorf("%s names the settings section %q, but the %s language pack has no such key",
 						name, key, locale)
 				}
 			}
