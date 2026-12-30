@@ -32,8 +32,8 @@ func (b *bench) sendImages(id, text string, images ...Attachment) orchestrator.A
 	b.t.Helper()
 	refs := make([]orchestrator.SessionAttachment, 0, len(images))
 	for _, image := range images {
-		b.store.storeAttachment(id, image.ID, image.MIMEType, image.Data)
-		refs = append(refs, orchestrator.SessionAttachment{ID: image.ID, MIMEType: image.MIMEType})
+		b.store.storeAttachment(id, image)
+		refs = append(refs, orchestrator.SessionAttachment{ID: image.ID, MIMEType: image.MIMEType, Name: image.Name})
 	}
 	promptID := b.store.add(id, "user", text)
 	delivery, err := b.m.Deliver(WithPromptID(b.t.Context(), promptID), orchestrator.SessionMessage{
@@ -175,5 +175,65 @@ func TestTheHandoffBriefKeepsTheImagesOfEarlierMessages(t *testing.T) {
 	}
 	if !strings.Contains(last, "(2 images attached)") {
 		t.Fatalf("the brief lost the message of images alone:\n%s", last)
+	}
+}
+
+// TestATextAttachmentReachesThePromptWithItsName pins that a UTF-8 file is
+// delivered with its name and its body when the agent has no embedded context.
+func TestATextAttachmentReachesThePromptWithItsName(t *testing.T) {
+	b := newBench(t, nil)
+	body := []byte("# notes\n")
+	if delivery := b.sendImages("s1", "read this", Attachment{
+		ID: "note-1", Name: "notes.md", MIMEType: "text/markdown", Kind: "text", Data: body,
+	}); delivery.State != orchestrator.DeliveryQueued {
+		t.Fatalf("delivery = %+v", delivery)
+	}
+	if state := b.rest("s1"); state.Status != StatusIdle {
+		t.Fatalf("state = %+v, want the turn to finish", state)
+	}
+	prompts := b.prompts()
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "notes.md") || !strings.Contains(prompts[0], "# notes") {
+		t.Fatalf("prompts = %q, want the file name and its body", prompts)
+	}
+}
+
+// TestABinaryAttachmentReachesThePromptAsAPath pins that a document the agent
+// cannot embed is described by its name, type and daemon-owned path.
+func TestABinaryAttachmentReachesThePromptAsAPath(t *testing.T) {
+	b := newBench(t, nil)
+	const path = "/data/attachments/s1/report"
+	if delivery := b.sendImages("s1", "open this", Attachment{
+		ID: "pdf-1", Name: "report.pdf", MIMEType: "application/pdf", Kind: "binary",
+		Data: []byte("%PDF-1.4\n"), Path: path,
+	}); delivery.State != orchestrator.DeliveryQueued {
+		t.Fatalf("delivery = %+v", delivery)
+	}
+	if state := b.rest("s1"); state.Status != StatusIdle {
+		t.Fatalf("state = %+v, want the turn to finish", state)
+	}
+	prompts := b.prompts()
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "report.pdf") || !strings.Contains(prompts[0], path) {
+		t.Fatalf("prompts = %q, want the file name and its path", prompts)
+	}
+}
+
+// TestTheHandoffBriefNamesEarlierFiles pins that a rebuilt conversation lists
+// the file names of earlier messages.
+func TestTheHandoffBriefNamesEarlierFiles(t *testing.T) {
+	b := newBench(t, nil)
+	b.store.mu.Lock()
+	b.store.messages["s1"] = []Message{
+		{ID: "msg-1", Role: "user", Text: "read these", Files: []string{"notes.md", "report.pdf"}},
+	}
+	b.store.mu.Unlock()
+	if delivery := b.sendImages("s1", "go on", Attachment{ID: "img-1", MIMEType: "image/png", Data: testPNG(t)}); delivery.State != orchestrator.DeliveryQueued {
+		t.Fatalf("delivery = %+v", delivery)
+	}
+	if state := b.rest("s1"); state.Status != StatusIdle {
+		t.Fatalf("state = %+v", state)
+	}
+	prompts := b.prompts()
+	if len(prompts) == 0 || !strings.Contains(prompts[len(prompts)-1], "2 attachments: notes.md, report.pdf") {
+		t.Fatalf("the brief does not name the earlier files:\n%s", prompts)
 	}
 }

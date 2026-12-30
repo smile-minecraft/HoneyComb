@@ -34,6 +34,8 @@ type scriptedAgent struct {
 	answers chan rpcMessage
 	// images makes initialize declare that the agent takes images in a prompt.
 	images bool
+	// embedded makes initialize declare that the agent takes embedded context.
+	embedded bool
 	// prompts keeps the params of every session/prompt, so a test sees exactly
 	// what the host sent.
 	prompts []json.RawMessage
@@ -88,10 +90,15 @@ func (a *scriptedAgent) handle(message *rpcMessage) error {
 			"protocolVersion": acpProtocolVersion,
 			"agentInfo":       map[string]any{"name": "scripted-agent"},
 		}
+		caps := map[string]any{}
 		if a.images {
-			result["agentCapabilities"] = map[string]any{
-				"promptCapabilities": map[string]any{"image": true},
-			}
+			caps["image"] = true
+		}
+		if a.embedded {
+			caps["embeddedContext"] = true
+		}
+		if len(caps) > 0 {
+			result["agentCapabilities"] = map[string]any{"promptCapabilities": caps}
 		}
 		return a.respond(message.ID, result)
 	case "session/new":
