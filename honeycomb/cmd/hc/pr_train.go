@@ -370,17 +370,17 @@ func (c *cli) cmdPRTrainPolicySet(args []string) int {
 		return exitError
 	}
 	next := current.Policy.Normalize()
-	if seen["batch-size"] {
+	if seen["batch-size"] && *batchSize != 0 {
 		next.MaxBatchSize = *batchSize
 	}
-	if seen["merge-method"] {
+	if seen["merge-method"] && strings.TrimSpace(*mergeMethod) != "" {
 		next.MergeMethod = protocol.MergeMethod(strings.TrimSpace(*mergeMethod))
 	}
 	if seen["delete-branch-after-merge"] {
 		enabled := *deleteBranch
 		next.DeleteBranchAfterMerge = &enabled
 	}
-	if seen["rebase-timeout-seconds"] {
+	if seen["rebase-timeout-seconds"] && *rebaseTimeout != 0 {
 		next.RebaseTimeoutSeconds = *rebaseTimeout
 	}
 	next = next.Normalize()

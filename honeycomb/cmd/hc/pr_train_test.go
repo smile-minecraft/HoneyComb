@@ -713,6 +713,49 @@ func TestPRTrainStatusPrintsAnEmptyTrain(t *testing.T) {
 	}
 }
 
+// TestPRTrainPolicySetZeroAndEmptyKeepStoredValues verifies that passing 0 or an
+// empty string for merge-train policy flags keeps the previously stored values
+// instead of silently overwriting them with system defaults.
+func TestPRTrainPolicySetZeroAndEmptyKeepStoredValues(t *testing.T) {
+	address, state := startPRTrainGateway(t)
+	deleteAfter := false
+	state.mu.Lock()
+	state.view.Policy = protocol.MergeTrainPolicy{
+		MaxBatchSize:           3,
+		MergeMethod:            protocol.MergeMethodRebase,
+		DeleteBranchAfterMerge: &deleteAfter,
+		RebaseTimeoutSeconds:   180,
+	}
+	state.mu.Unlock()
+
+	code, stdout, stderr := runPRTrainModule(t, address,
+		"pr", "train", "policy", "set",
+		"--batch-size", "0",
+		"--merge-method", "",
+		"--rebase-timeout-seconds", "0",
+		"--json",
+	)
+	if code != exitOK {
+		t.Fatalf("pr train policy set with keep-stored values = %d, want 0: %s", code, stderr)
+	}
+	var view client.PRTrainPolicyView
+	if err := json.Unmarshal([]byte(stdout), &view); err != nil {
+		t.Fatalf("unmarshal policy view: %v\nstdout: %s", err, stdout)
+	}
+	if view.Policy.MaxBatchSize != 3 {
+		t.Errorf("MaxBatchSize = %d, want stored 3", view.Policy.MaxBatchSize)
+	}
+	if view.Policy.MergeMethod != protocol.MergeMethodRebase {
+		t.Errorf("MergeMethod = %q, want stored %q", view.Policy.MergeMethod, protocol.MergeMethodRebase)
+	}
+	if view.Policy.RebaseTimeoutSeconds != 180 {
+		t.Errorf("RebaseTimeoutSeconds = %d, want stored 180", view.Policy.RebaseTimeoutSeconds)
+	}
+	if view.Policy.DeleteBranchAfterMergeEnabled() {
+		t.Errorf("DeleteBranchAfterMerge = true, want stored false")
+	}
+}
+
 // errTestDaemon is the failure a stand-in daemon reports when a test drives the
 // error path of the CLI.
 type errTestDaemon string
