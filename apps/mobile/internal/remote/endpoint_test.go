@@ -209,3 +209,34 @@ func TestSocketURLCarriesLastSeq(t *testing.T) {
 		t.Errorf("loopback SocketURL().Scheme = %q, want ws", got.Scheme)
 	}
 }
+
+func TestCanonicalOriginPreservesIPv6BracketsAndRejectsSpoofedOrigins(t *testing.T) {
+	if got := canonicalOrigin("http", "[::1]:80"); got != "http://[::1]" {
+		t.Errorf("canonicalOrigin(http, [::1]:80) = %q, want http://[::1]", got)
+	}
+	if got := canonicalOrigin("https", "[::1]:443"); got != "https://[::1]" {
+		t.Errorf("canonicalOrigin(https, [::1]:443) = %q, want https://[::1]", got)
+	}
+	parsed, err := url.Parse("http://[::1]:80")
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if !sameOrigin(parsed, "http://[::1]") {
+		t.Error("sameOrigin(http://[::1]:80, http://[::1]) = false, want true")
+	}
+	for _, spoof := range []string{
+		"http://localhost:7788.evil.com",
+		"http://localhost.evil.com:7788",
+		"http://localhost:7788@evil.com",
+	} {
+		if u, err := url.Parse(spoof); err == nil && sameOrigin(u, "http://localhost:7788") {
+			t.Errorf("sameOrigin(%q, http://localhost:7788) = true, want false", spoof)
+		}
+		if _, err := ValidateEndpoint(spoof, Policy{}); err == nil {
+			t.Errorf("ValidateEndpoint(%q) succeeded, want rejection", spoof)
+		}
+	}
+	if u, _ := url.Parse("http://localhost:7788"); sameOrigin(u, "null") {
+		t.Error("sameOrigin with opaque null origin = true, want false")
+	}
+}

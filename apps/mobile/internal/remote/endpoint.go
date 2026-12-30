@@ -145,7 +145,11 @@ func canonicalOrigin(scheme, host string) string {
 	host = strings.ToLower(host)
 	if name, port, err := net.SplitHostPort(host); err == nil {
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-			host = name
+			if strings.Contains(name, ":") {
+				host = "[" + name + "]"
+			} else {
+				host = name
+			}
 		}
 	}
 	return scheme + "://" + host
