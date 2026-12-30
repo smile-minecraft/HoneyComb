@@ -24,7 +24,7 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 
 ### Windows 與 Linux
 
-1. 從 Releases 下載對應 `windows/amd64` 或 `linux/amd64` 的 CLI 壓縮檔（`honeycombd`、`hc`、`hivework`、`workbee`、`honeycomb-desktop`、`honeycomb-mobile`）與未打包的 `honeycomb-studio` 執行檔，或自行從原始碼建置。
+1. 從 Releases 下載對應 `windows/amd64` 或 `linux/amd64` 的發行壓縮檔（`honeycombd`、`hc`、`hivework`、`workbee`、`honeycomb-desktop`、`honeycomb-studio`、`honeycomb-mobile` 與 `honeycomb-companion`），或自行從原始碼建置。
 2. 將 `honeycombd` 放在 `honeycomb-studio` 旁邊、加入 `PATH`，或以環境變數 `HONEYCOMBD_BIN` 指定路徑。
 3. 目前尚未提供 Windows 與 Linux 的安裝檔；使用 macOS 以外的圖形介面之前，請先閱讀[已知限制](#已知限制)。
 
@@ -112,6 +112,8 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
 - 系統通知與 Dock 數字：當代理完成回合、失敗或停下來等待你的回覆時，Studio 會發出系統通知並更新 Dock 未讀數字（你正在看該對話時不會重複通知）。點擊通知會直接開啟對應對話並標記為已讀。
 - 鍵盤與螢幕閱讀器操作：視窗外框、側邊欄、檔案樹、設定、通知中心與設定精靈的所有控制項皆具備標籤、角色與鍵盤焦點。蜂巢圖與看板畫布內部的個別項目目前除外，詳見[已知限制](#已知限制)。
 - 主題切換與匯入：內建四款主題（`midnight-plum-dark`、`daylight-honeycomb`、`honeycomb-contrast`、`paper-hive-light`），也支援匯入 VS Code 的 `*-color-theme.json`／`.jsonc` 檔案並即時熱切換。
+- 語言套件：英文、繁體中文（`zh-TW`）、簡體中文（`zh-CN`）與日文（`ja`）以 declarative JSON 語言外掛（`apps/desktop/internal/i18n/plugins/<locale>/`）形式內建，設定頁會列出所有生效的語言套件，切換語言不需重新啟動。語言套件未翻譯的鍵會回退到英文。外部語言套件只需要 `manifest.json` 與 `messages.json`，不需改任何 Go 程式碼：放進 `<data-dir>/locales`（或由外掛以 `contributes.locales` 提供），再按設定頁的「Reload language packs」即可重新載入。
+- 用量頁與計量：置中的用量頁在每個供應商標誌下列出它的配額視窗（session、weekly、monthly）；左下角的 dock 則保留上下文計量（含 prune 與 compact 標記）、每個供應商配額的計量條、工具捷徑與 Git 控制項（`Cmd/Ctrl+J` 展開抽屜）。
 - 背景服務生命週期：結束 Studio 時會一併停止它啟動的 `honeycombd`（若仍有代理正在執行會先詢問確認）；如果是你手動啟動的 `honeycombd`，Studio 不會將它關閉。若 Studio 啟動的背景服務意外中斷，也會自動重新啟動。
 - 簽章更新：透過 macOS 打包發行的 Studio 會從 GitHub Releases 檢查更新，並在驗證簽章後才安裝；自動檢查與自動安裝皆可在設定中關閉。
 
@@ -124,6 +126,10 @@ HoneyComb 預設將所有本機資料寫入 `~/.honeycomb`，包含 SQLite 資�
 你輸入的 API 金鑰、存取權杖與 Bot 權杖會加密存放在 `credentials.enc`。開啟它的金鑰放在系統鑰匙圈；系統沒有鑰匙圈時，改放在只有你的帳號能讀取的檔案。舊版 `settings.json` 裡的金鑰會在第一次啟動時自動搬過去。除了 WorkBee，其他代理都拿不到這些金鑰。如果讀不到已存的金鑰，設定頁會說明原因，並讓你重新輸入。
 
 WorkBee 的 `--local-ipc` 旗標預設關閉，且僅支援 macOS Seatbelt 沙箱（Linux 會拒絕並回傳不支援，Windows 仍禁止執行沙箱指令）。由於 macOS Seatbelt 的 `localhost` 規則涵蓋所有本機介面的位址，且連入規則無法限縮到 loopback，開啟 `--local-ipc` 後沙箱內的程序可連到本機任何 loopback 服務（若服務監聽 `0.0.0.0` 也無法排除同網段連線）。請僅在本機測試需要時才開啟。
+
+遠端存取預設關閉。手機要連線的閘道只會在你在 Studio 設定（「Mobile Companion」）開啟，或以 `-addr <host:port>` 啟動背景服務時才監聽；它只綁定迴路位址，且每一個呼叫都必須驗證。`hc pair` 產生的一次性配對碼存活五分鐘；錯誤的配對碼會依來源網路位址（每個視窗 8 次）以及所有來源合計（256 次）節流；配對成功後換得高隨機性的裝置權杖，背景服務只把它以 SHA-256 雜湊形式存在 `<data-dir>/devices.json`。帶有外來 `Origin` 的請求一律拒絕，`hc revoke <device-id>` 會立刻終止配對並關閉該裝置已開啟的事件流與終端機流；已配對裝置只能呼叫封閉白名單內的方法：讀取專案、工作項目、對話、對話紀錄、通知、用量、蜂巢圖、Bot、提示詞政策預覽、派工配額與資源遙測；讀取登記在這台電腦上的專案檔案；由背景服務在某個已登記專案中為它啟動終端機，且只能操作那個終端機；開啟對話、以自己的名義送出純文字訊息、回答代理的詢問、停止它啟動的回合；以自身名義（`device:<id>`）回答 Bot 升級請求與 GenUI 決策卡；以及標記它顯示過的通知為已讀。其餘操作——重新命名或刪除對話、挑選代理選項、要求工作副本、寫入或刪除檔案、執行指令、建立或修改 Bot、修改提示詞設定／配額／資源預算／外掛／訂閱／配對／主題／帳號，或切換遠端監聽開關——都只留在本機 Unix socket。把這個迴路埠送上網路的那條隧道屬於你自己：HoneyComb 不會為此發出任何連線。
+
+當 `honeycombd` 提供手機伴侶網頁包（`-web-dir <dir>`，或當 `<data-dir>/web` 內有 `index.html` 時使用該資料夾），這個網頁包是掛在同一個需驗證來源上的靜態站台，回應帶有 Content-Security-Policy（不允許行內或動態求值的腳本，`script-src 'self' 'wasm-unsafe-eval'`）、`Cache-Control: no-store` 與 `X-Content-Type-Options: nosniff`。
 
 HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在以下情況發起對外網路連線：
 
@@ -142,15 +148,24 @@ HoneyComb 不會收集或傳送任何遙測與使用統計資料。程式只在�
 
 ## 手機伴侶端（原始碼預覽）
 
-`apps/mobile`（`honeycomb-companion`）目前僅提供原始碼預覽，沒有上架商店、沒有預先建置的手機安裝檔，已在 iOS Simulator（iPhone 17、iOS 27.2）上搭配真的 `honeycombd` 實際跑過配對、看對話、回答詢問、停止回合與自動重連，但尚未在實體手機或 Android Emulator 上測試過。
+`apps/mobile`（`honeycomb-companion`）目前僅提供原始碼預覽，沒有上架商店、沒有預先建置的手機安裝檔；已在 iOS Simulator（iPhone 17、iOS 27.2）上搭配真的 `honeycombd` 實際跑過配對、看對話、回答詢問、停止回合、瀏覽專案檔案與自動重連，但尚未在實體手機或 Android Emulator 上測試過。
 
-手機端以一次性配對碼連線，可以即時查看對話、回答代理的詢問，以及停止進行中的回合；重新開啟時會自動連回同一台電腦。電腦端需自行執行以下步驟：
+手機端以一次性配對碼連線，可以即時查看對話、回答代理的詢問、停止進行中的回合，重新開啟時會自動連回同一台電腦。除了對話之外，它還包含：
+
+- 四個分頁：`Bots` 列出這台電腦上的 Bot 與它們提出的升級請求，`Hive` 跟隨即時計畫蜂巢圖，`Agent` 操作各對話，`Usage` 顯示背景服務回報的供應商配額視窗。
+- 專案工作區：以唯讀預覽檢視登記在這台電腦上的專案檔案，並在該專案開啟終端機。
+- 決策卡：GenUI 決策卡會在手機上呈現，並以手機自身名義回答，背景服務因此把裝置身分記為行為者。
+- 通知：手機對它顯示過的通知送出已讀確認，這也是清除手機未讀數字的方式。
+- 版面與主題：手機使用滑出式抽屜，平板會在對話旁保留工作區，主題則取自背景服務的主題目錄。
+- 瀏覽器版本：`bash scripts/build-companion-web.sh` 會把同一支伴侶端編譯成靜態 WebAssembly 網頁包，由 `honeycombd` 掛在需驗證的閘道來源上提供（`-web-dir <dir>`，或當 `<data-dir>/web` 內有 `index.html` 時使用該資料夾），因此手機直接連到背景服務位址就能配對並與代理對話，不需要第二台主機。
+
+電腦端需自行執行以下步驟：
 
 1. 使用本機迴路 TCP 監聽啟動背景服務：`honeycombd -addr 127.0.0.1:7727`
 2. 透過你自己的 HTTPS 轉送工具（例如 `tailscale serve`）將該埠轉發出去。
 3. 在電腦上執行 `hc pair` 產生一次性配對碼，於手機 app 輸入完成配對。
 
-手機端的建置與執行方式請參閱 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
+iOS 打包可執行 `bash scripts/package-companion-ios.sh --version <version>`，它會建置 Simulator 用的 `.app` 或已簽章的裝置 `.ipa`，驗證產物、圖示、內嵌描述檔與簽章，加上 `--upload` 後會把驗證過的 `.ipa` 送往 App Store Connect（TestFlight）。手機端的建置與執行方式請參閱 [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md)。
 
 ## 從原始碼建置、命令列工具與架構
 
@@ -169,19 +184,20 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 go run ./apps/desktop/cmd/honeycomb-studio -demo
 ```
 
-專案包含以下七支執行檔：
+專案包含以下八支執行檔：
 
 - `honeycomb-studio`：原生桌面工作台。
 - `honeycomb-desktop`：無頭狀態與設定檢查工具（`--check`、`--headless`）。
 - `honeycombd`：本機背景服務，負責 Unix socket JSON-RPC、ACP 代理對話、HiveWork、WorkBee、PTY 終端機、插件與 Bot 閘道。
-- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`version`）。
+- `hc`：控制面命令列工具（`start`、`status`、`work`、`notify`、`events`、`pair`、`revoke`、`plugin`、`theme`、`bot`、`mcp`、`skill`、`capability`、`prompt`、`dispatch`、`resource`、`pr`、`session`、`version`）。
 - `hivework`：可獨立建置的任務治理、驗證閘門、三層知識庫與評分卡 CLI 及 stdio MCP 伺服器。
 - `workbee`：可獨立建置的沙箱工蜂與審查蜂 CLI（`run`、`acp`、`mcp`、`doctor`）。
 - `honeycomb-mobile`：行動端連線政策與無頭狀態檢查 CLI。
+- `honeycomb-companion`：手機端伴侶 app，也支援桌機開發視窗與瀏覽器網頁包。
 
 延伸閱讀與開發者文件：
 
-- [命令列與原始碼建置參考（docs/cli.md）](./docs/cli.md)：完整列出七支執行檔旗標、macOS `.dmg` 打包步驟、驗證腳本與發版自動化流程。
+- [命令列與原始碼建置參考（docs/cli.md）](./docs/cli.md)：完整列出八支執行檔旗標、macOS `.dmg` 打包步驟、手機伴侶網頁包與 iOS 打包、驗證腳本與發版自動化流程。
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)：純 Go 單向依賴規則、測試與 UI 標準及提交流程。
 - [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：各版本的發布說明。
 - [授權條款（MIT）](./LICENSE)
