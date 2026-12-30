@@ -15,3 +15,12 @@ func TestBoardPreservesWorkerSession(t *testing.T) {
 		t.Fatalf("worker identity lost: %+v", items)
 	}
 }
+
+func TestProjectAccentsAreAcceptedByRail(t *testing.T) {
+	projects := []Project{{ID: "one"}, {ID: "two"}, {ID: "three"}, {ID: "four"}, {ID: "five"}}
+	for _, slot := range ProjectSlots(projects) {
+		if err := slot.Validate(); err != nil {
+			t.Error(err)
+		}
+	}
+}

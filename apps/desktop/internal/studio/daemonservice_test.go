@@ -190,3 +190,13 @@ func TestLateDaemonJoinsTheOpenWindow(t *testing.T) {
 		return false
 	}, "the conversation created later shows up")
 }
+
+func TestOfflineTaskPreservesTitleWithoutCreatingDemoCard(t *testing.T) {
+	m := standaloneWindow(t)
+	m.toggleTaskComposer()
+	m.taskDraft.Set("unsaved task")
+	m.createTask()
+	if len(m.shell.Stage().Kanban().Items()) != 0 || m.taskDraft.Peek() != "unsaved task" || m.status.Peek() == "" {
+		t.Fatal("offline task was not kept as an unsaved draft")
+	}
+}

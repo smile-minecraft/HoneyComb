@@ -547,6 +547,14 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 	verifyAttempts := record.integerOr(0, "verify_attempts", "verifyAttempts")
 	streak := record.integerOr(0, "same_error_streak", "sameErrorStreak")
 
+	lease := record.text("lease_expires_at", "leaseExpiresAt")
+	if lease != "" {
+		parsed, ok := parseSourceTime(lease)
+		if !ok {
+			return fmt.Errorf("migrate: invalid lease timestamp for work %q", workID)
+		}
+		lease = s.stamp(parsed)
+	}
 	if _, err := s.exec(ctx, `
 		INSERT INTO work_items (`+workItemColumns+`)
 		VALUES (`+workItemPlaceholders+`)`,
@@ -568,7 +576,7 @@ func (s *session) insertWorkItem(ctx context.Context, report *TableReport, item 
 		nullable(record.text("base_commit", "baseCommit")),
 		nullable(record.text("completed_commit", "completedCommit")),
 		nullable(record.text("worker_session_id", "workerSessionId", "session_id")),
-		nullable(record.text("lease_expires_at", "leaseExpiresAt")),
+		nullable(lease),
 		maxAttemptsArg,
 		verifyAttempts,
 		nullable(record.text("last_error_sig", "lastErrorSig")),

@@ -324,7 +324,7 @@ func (m *Model) agentLogoElement(logo agentLogo, width, height float32, colorTok
 var chatPortraits = sync.OnceValue(func() map[assets.MascotKind]agentLogo {
 	out := make(map[assets.MascotKind]agentLogo)
 	for _, kind := range assets.ListMascotKinds() {
-		out[kind] = parseAgentLogo(assets.AvatarSVG(kind))
+		out[kind] = parseAgentLogo(assets.CompanionSVG(kind))
 	}
 	return out
 })

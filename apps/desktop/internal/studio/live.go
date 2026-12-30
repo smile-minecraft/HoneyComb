@@ -521,6 +521,12 @@ func (m *Model) sendMessageAttachments(text string, attachments []attachmentPayl
 	if text == "" && len(attachments) == 0 {
 		return
 	}
+	if m.mode == ModeStandalone {
+		m.restoreDraft(text)
+		m.restoreAttachments(attachments)
+		m.status.Set(errNoDaemon.Error())
+		return
+	}
 	if m.mode != ModeLive {
 		m.echoLocalMessageAttachments(text, attachments)
 		return
@@ -648,6 +654,10 @@ func (m *Model) postAttachments(sessionID, text string, attachments []attachment
 	// would show in the next message has nothing left to say.
 	m.clearOptionNote(sessionID)
 	link := m.live.link
+	key := sessionID
+	if m.botMode() && m.botSessionID() == sessionID {
+		key = m.draftKey()
+	}
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
 		defer cancel()
@@ -662,10 +672,17 @@ func (m *Model) postAttachments(sessionID, text string, attachments []attachment
 		message, err := link.SendWithAttachments(ctx, sessionID, text, drafts)
 		return func() {
 			if err != nil {
-				m.restoreDraft(text)
+				if key == m.draftKey() {
+					m.restoreFirstDraft(text)
+				} else if text != "" {
+					if draft := m.sessionDrafts[key]; draft != "" {
+						text += "\n\n" + draft
+					}
+					m.keepDraft(key, text)
+				}
 				// The attachments go back to the conversation the message was
 				// written for, even when another one is on screen by now.
-				m.restoreAttachmentsTo(sessionID, attachments)
+				m.restoreAttachmentsTo(key, attachments)
 				m.status.Set("Message not sent: " + reason(err))
 				m.refresh()
 				return

@@ -109,6 +109,10 @@ func (m *Model) createTask() {
 		m.status.Set(m.t("Enter a task title."))
 		return
 	}
+	if m.mode == ModeStandalone {
+		m.status.Set(errNoDaemon.Error())
+		return
+	}
 	if m.mode != ModeLive {
 		m.createDemoTask(title)
 		return

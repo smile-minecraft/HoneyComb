@@ -403,9 +403,19 @@ func (m *Model) sendBotMessage(bot app.BotSummary) {
 		m.onUI(func() {
 			if err != nil {
 				m.notice.Set(agentErrorNotice(err, AgentSendFailedNotice))
-				if strings.TrimSpace(m.botDraft.Peek()) == "" {
-					m.botDraft.Set(req.Text)
-					_ = m.ctl.Bots().SetDraft(bot.ID, req.Text)
+				current, ok := m.ctl.Bots().Selected()
+				active := ok && current.ID == bot.ID
+				draft := m.ctl.Bots().Draft(bot.ID)
+				if active {
+					draft = m.botDraft.Peek()
+				}
+				restored := req.Text
+				if draft != "" {
+					restored += "\n\n" + draft
+				}
+				_ = m.ctl.Bots().SetDraft(bot.ID, restored)
+				if active {
+					m.botDraft.Set(restored)
 				}
 			}
 			m.bump()

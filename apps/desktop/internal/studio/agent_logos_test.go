@@ -347,7 +347,7 @@ func TestAgentAvatarCoversEveryMessageAuthor(t *testing.T) {
 		if portrait.monochrome {
 			t.Errorf("avatar %s is painted as a monochrome icon, want a colour drawing", kind)
 		}
-		art := string(assets.AvatarSVG(kind))
+		art := string(assets.CompanionSVG(kind))
 		if previous, duplicate := seen[art]; duplicate {
 			t.Errorf("avatar %s paints the same art as %s", kind, previous)
 		}

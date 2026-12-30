@@ -128,3 +128,39 @@ func TestDraftPersistenceDropsASentConversation(t *testing.T) {
 		t.Fatalf("draft of the second conversation = %q, want %q", got, want)
 	}
 }
+
+func TestFailedSendRestoresTextToOriginalSession(t *testing.T) {
+	for _, other := range []string{"", "next draft"} {
+		host := newPlanCardFakeHost(t)
+		host.failSend("offline")
+		m := planCardLiveModel(t, host)
+		t.Cleanup(m.Close)
+		list := m.Shell().Sessions()
+		choose := func(i int) {
+			_, err := m.Shell().SelectChannel(list[i].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.refresh()
+		}
+		choose(0)
+		pending := make(chan func(), 2)
+		m.post = func(f func()) { pending <- f }
+		m.sendMessageAttachments("message for A", nil)
+		apply := <-pending
+		m.post = nil
+		choose(1)
+		m.setComposerDraft(other)
+		m.refresh()
+		apply()
+		t.Logf("sends=%d B before %q, B after %q, status %q", host.sendCount(), other, m.composerDraft.Peek(), m.status.Peek())
+		if m.composerDraft.Peek() != other {
+			t.Error("message to A appeared in B")
+		}
+		choose(0)
+		t.Logf("A after returning %q", m.composerDraft.Peek())
+		if m.composerDraft.Peek() != "message for A" {
+			t.Error("A draft lost")
+		}
+	}
+}

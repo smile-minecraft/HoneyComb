@@ -19,6 +19,11 @@ import (
 // answers session.state with state.
 func loadSessions(t *testing.T, sessions []map[string]any, state func(id string) (any, map[string]any)) Snapshot {
 	t.Helper()
+	return loadSnapshotPages(t, sessions, state, func(int, int) []Work { return []Work{} })
+}
+
+func loadSnapshotPages(t *testing.T, sessions []map[string]any, state func(string) (any, map[string]any), work func(int, int) []Work) Snapshot {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			ID     json.RawMessage `json:"id"`
@@ -31,7 +36,9 @@ func loadSessions(t *testing.T, sessions []map[string]any, state func(id string)
 		case "system.health":
 			answer["result"] = map[string]any{"status": "ok", "ok": true}
 		case MethodWorkList:
-			answer["result"] = []any{}
+			offset, _ := request.Params["offset"].(float64)
+			limit, _ := request.Params["limit"].(float64)
+			answer["result"] = work(int(offset), int(limit))
 		case MethodSessionList:
 			answer["result"] = sessions
 		case MethodSessionState:
@@ -111,5 +118,29 @@ func TestLoadAsksAnOlderDaemonOnce(t *testing.T) {
 	})
 	if len(snap.Sessions) != 2 || snap.Sessions[0].Waiting || asked.Load() != 1 {
 		t.Errorf("sessions = %+v after %d questions, want both and one question", snap.Sessions, asked.Load())
+	}
+}
+
+func TestLoadIncludesNewTasksBeyondFirstPage(t *testing.T) {
+	snap := loadSnapshotPages(t, []map[string]any{}, nil, func(offset, limit int) []Work {
+		if limit <= 0 {
+			t.Error("missing page limit")
+			return nil
+		}
+		if offset == 0 {
+			page := make([]Work, limit)
+			for i := range page {
+				page[i].WorkID = strconv.Itoa(i)
+			}
+			return page
+		}
+		if offset != limit {
+			t.Errorf("offset %d, want %d", offset, limit)
+		}
+		return []Work{{WorkID: "new", ProjectID: "new-project", Kind: "task"}}
+	})
+	items := WorkItems(snap.Work, "new-project")
+	if len(items) != 1 || items[0].ID != "new" {
+		t.Fatalf("new project items = %v", items)
 	}
 }

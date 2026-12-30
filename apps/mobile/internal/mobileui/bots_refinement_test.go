@@ -1,6 +1,8 @@
 package mobileui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -630,4 +632,50 @@ func TestBotsPhoneOpensTheBotChatAndSendsMessages(t *testing.T) {
 	h.click("Back to inbox")
 	h.wantText("Bot " + botsChatBotName)
 	h.wantNoText("The migration is green.")
+}
+
+func TestFailedBotSendRestoresOnlyOriginalDraft(t *testing.T) {
+	for _, other := range []string{"", "next draft"} {
+		h := botChatHarness(t)
+		bots := testCustomBot()
+		b := bots[0]
+		b.ID = "second"
+		b.Name = "Tulips"
+		b.SessionID = "second-session"
+		if err := h.ctl.Bots().ApplyBots(append(bots, b)); err != nil {
+			t.Fatal(err)
+		}
+		h.model.Changed()
+		h.tt.Frame()
+		h.click("Bot Roses")
+		var after func()
+		h.model.opts.Async = func(fn func()) { after = fn }
+		h.model.opts.SendMessage = func(_ context.Context, r app.SendRequest) error {
+			if r.SessionID != botsChatSessionID {
+				t.Fatal(r.SessionID)
+			}
+			return errors.New("offline")
+		}
+		typeIntoBotComposer(t, h.tt, "Roses", "message for A")
+		h.click("Send message")
+		if after == nil {
+			t.Fatal("no send")
+		}
+		h.click("Bot Tulips")
+		h.wantText("Message Tulips")
+		if other != "" {
+			typeIntoBotComposer(t, h.tt, "Tulips", other)
+		}
+		after()
+		h.tt.Frame()
+		h.tt.Frame()
+		t.Logf("B before %q, B after %q, A saved %q", other, h.model.botDraft.Peek(), h.ctl.Bots().Draft(botsChatBotID))
+		if h.model.botDraft.Peek() != other {
+			t.Error("message to A appeared in B")
+		}
+		h.click("Bot Roses")
+		if h.model.botDraft.Peek() != "message for A" {
+			t.Error("A draft lost")
+		}
+	}
 }

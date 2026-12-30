@@ -300,6 +300,10 @@ func TestListWorkFilters(t *testing.T) {
 		t.Fatalf("ListWork(parent) = %v, want only the child", children)
 	}
 
+	page, err := f.svc.ListWork(f.ctx, ListInput{Limit: 1, Offset: 1})
+	if err != nil || len(page) != 1 || page[0].WorkID != all[1].WorkID {
+		t.Fatalf("second page: %v %v", page, err)
+	}
 	limited, err := f.svc.ListWork(f.ctx, ListInput{Limit: 1})
 	if err != nil {
 		t.Fatalf("ListWork(limit) error = %v", err)
@@ -450,5 +454,12 @@ func TestRefreshBaseCommitWithoutWorktreeIsANoop(t *testing.T) {
 	}
 	if calls := f.git.diffCalls; len(calls) != 0 {
 		t.Errorf("git diff calls = %v, want none", calls)
+	}
+}
+
+func TestImportedLeasePrecision(t *testing.T) {
+	got, err := parseStamp("2026-12-18T17:53:21.097Z")
+	if err != nil || formatStamp(got) != "2026-12-18T17:53:21.097000Z" {
+		t.Fatalf("legacy lease: %v %v", got, err)
 	}
 }

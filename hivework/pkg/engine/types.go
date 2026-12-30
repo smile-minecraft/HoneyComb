@@ -187,6 +187,7 @@ type CreateWorkInput struct {
 
 // ListWorkInput filters ListWork.
 type ListWorkInput struct {
+	Offset    int      `json:"offset,omitempty"`
 	ProjectID string   `json:"projectId,omitempty"`
 	ParentID  string   `json:"parentId,omitempty"`
 	Owner     string   `json:"owner,omitempty"`

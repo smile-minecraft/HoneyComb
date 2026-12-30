@@ -155,7 +155,12 @@ func formatStamp(t time.Time) string {
 
 // parseStamp parses a stored timestamp.
 func parseStamp(raw string) (time.Time, error) {
-	parsed, err := time.Parse(storageTimeLayout, raw)
+	// Older imports preserved millisecond leases from the source database.
+	layout := storageTimeLayout
+	if len(raw) == len("2006-01-02T15:04:05.000Z") {
+		layout = "2006-01-02T15:04:05.000Z"
+	}
+	parsed, err := time.Parse(layout, raw)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("work: invalid timestamp %q: %w", raw, err)
 	}
@@ -715,6 +720,7 @@ func (s *Service) GetWork(ctx context.Context, workID string) (WorkDetail, error
 
 // ListInput filters ListWork.
 type ListInput struct {
+	Offset    int
 	ProjectID string
 	ParentID  string
 	Owner     string
@@ -760,8 +766,11 @@ func (s *Service) ListWork(ctx context.Context, in ListInput) ([]Work, error) {
 	if len(clauses) > 0 {
 		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
-	query += " ORDER BY created_at, work_id LIMIT ?"
-	args = append(args, limit)
+	if in.Offset < 0 {
+		return nil, newError(CodeInvalidArgument, "offset must be non-negative", nil)
+	}
+	query += " ORDER BY created_at, work_id LIMIT ? OFFSET ?"
+	args = append(args, limit, in.Offset)
 
 	rows, err := s.store.ReadDB().QueryContext(ctx, query, args...)
 	if err != nil {
