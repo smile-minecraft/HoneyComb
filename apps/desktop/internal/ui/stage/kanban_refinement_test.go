@@ -30,7 +30,14 @@ func TestKanbanCardsKeepPriorityAndRiskApart(t *testing.T) {
 	view := NewKanbanView()
 	view.SetBounds(Rect{Width: 1400, Height: 900})
 	view.Apply([]protocol.WorkItem{item})
-	commands := kanbanCardCommands(cardOf(t, view, "task-priority"))
+	card := cardOf(t, view, "task-priority")
+	compact := kanbanCardCommands(card)
+	if len(commandsWithTag(compact, "kanban.card.type")) != 0 || len(commandsWithTag(compact, "kanban.card.priority")) != 1 || len(commandsWithTag(compact, "kanban.card.risk")) != 1 {
+		t.Fatal("summary must retain high priority and high risk only")
+	}
+	card.Expanded = true
+	card.Rect.Height = kanbanCardHeight(card)
+	commands := kanbanCardCommands(card)
 	assertCommandsUseTokens(t, commands)
 	for _, want := range []struct {
 		tag  string
@@ -54,10 +61,13 @@ func TestKanbanCardsKeepPriorityAndRiskApart(t *testing.T) {
 	}
 	assertRectsDisjoint(t, "card chips", []Rect{risk[0].Rect, priority[0].Rect, kind[0].Rect})
 
-	// The middle priority is visible as two stars.
+	// Ordinary metadata is visible on expansion.
 	plain := testWorkItem("task-plain", protocol.WorkStatusInProgress)
 	plain.Risk = protocol.RiskLow
 	view.Apply([]protocol.WorkItem{plain})
+	if !view.ToggleCard("task-plain") {
+		t.Fatal("cannot expand ordinary card")
+	}
 	plainCommands := kanbanCardCommands(cardOf(t, view, "task-plain"))
 	if chips := commandsWithTag(plainCommands, "kanban.card.priority.label"); len(chips) != 1 || chips[0].Text != "Normal priority" {
 		t.Fatalf("expected normal priority, got %v", chips)

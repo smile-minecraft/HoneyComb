@@ -20,7 +20,7 @@ const (
 
 // mobileRoundedFontFamily gives the companion interface a warm, friendly
 // rounded typeface matching desktop Studio across Apple and cross-platform hosts.
-const mobileRoundedFontFamily = "SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
+const mobileRoundedFontFamily = "jf open 粉圓, jf open huninn, SF Pro Rounded, Hiragino Maru Gothic ProN, Plus Jakarta Sans, Nunito, Quicksand, M PLUS Rounded 1c, PingFang TC, system-ui"
 
 // mobileJellyTap adds a soft squishy press compression.
 func mobileJellyTap() s.Attr {
@@ -100,7 +100,7 @@ func (m *Model) mobilePillTrack() func() s.Color {
 // jellyIconView renders one full-color embedded Jelly SVG at size x size.
 func (m *Model) jellyIconView(name string, size float32) {
 	switch name {
-	case "files", "folder", "terminal":
+	case "files", "folder", "terminal", "send":
 		ui.DynamicOn(m.pal.Get, func(p *Palette) {
 			if svg := p.workspaceIcon(name); svg != nil {
 				ui.Image(svg).Style(s.Width(size), s.Height(size), s.NoShrink(true))

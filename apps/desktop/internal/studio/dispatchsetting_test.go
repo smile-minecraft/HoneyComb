@@ -127,7 +127,7 @@ func TestTheSwitchWaitsForTheService(t *testing.T) {
 	_, tt := newTestWindow(t)
 	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
-	if !tt.HasText("This setting shows here once the background service runs.") {
+	if _, ok := tt.Find("Background service"); !ok || tt.HasText("This setting shows here once the background service runs.") {
 		t.Errorf("without a service the page says %q", tt.Texts())
 	}
 }

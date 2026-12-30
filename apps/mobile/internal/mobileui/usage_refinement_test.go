@@ -173,17 +173,17 @@ func TestUsageBarsDrawInEveryTheme(t *testing.T) {
 }
 
 // TestUsageUsesProviderBrandColorsAndShowsResetBadge checks that each provider
-// renders in its brand token (Claude honey, OpenAI/Codex green, Gemini blue),
+// renders in its brand token independently of status tokens,
 // red past 100%, and that the reset badge sits cleanly beside the percentage.
 func TestUsageUsesProviderBrandColorsAndShowsResetBadge(t *testing.T) {
-	if got := quotaFill(app.QuotaMeter{Provider: "anthropic", Percent: 42}); got != app.TokenAccentHoney {
-		t.Fatalf("anthropic quota fill = %s, want %s", got, app.TokenAccentHoney)
+	if got := quotaFill(app.QuotaMeter{Provider: "anthropic", Percent: 42}); got != "provider.claude" {
+		t.Fatalf("anthropic quota fill = %s, want %s", got, "provider.claude")
 	}
-	if got := quotaFill(app.QuotaMeter{Provider: "openai", OverPace: true, Percent: 88}); got != app.TokenStatusSuccess {
-		t.Fatalf("openai quota fill = %s, want %s", got, app.TokenStatusSuccess)
+	if got := quotaFill(app.QuotaMeter{Provider: "openai", OverPace: true, Percent: 88}); got != "provider.codex" {
+		t.Fatalf("openai quota fill = %s, want %s", got, "provider.codex")
 	}
-	if got := quotaFill(app.QuotaMeter{Provider: "google", Percent: 35}); got != app.TokenStatusReview {
-		t.Fatalf("google quota fill = %s, want %s", got, app.TokenStatusReview)
+	if got := quotaFill(app.QuotaMeter{Provider: "google", Percent: 35}); got != "provider.gemini" {
+		t.Fatalf("google quota fill = %s, want %s", got, "provider.gemini")
 	}
 	if got := quotaInk(app.QuotaMeter{Provider: "openai", OverPace: true, Percent: 100, Text: app.TokenTextPrimary}); got != app.TokenSignalRed {
 		t.Fatalf("over-limit quota ink = %s, want %s", got, app.TokenSignalRed)
@@ -194,8 +194,8 @@ func TestUsageUsesProviderBrandColorsAndShowsResetBadge(t *testing.T) {
 	h.apply(app.KindUsageUpdated, testUsageSnapshot())
 	h.selectTab(app.TabUsage)
 	h.wantText("3h")
-	h.wantText("42%")
-	h.wantText("88%")
+	h.wantText("58% left")
+	h.wantText("12% left")
 	// On tablet, the broker endpoint appears once in the bottom-left footer.
 	count := 0
 	for _, txt := range h.tt.Texts() {
@@ -271,5 +271,12 @@ func TestTabletSidebarUsageBarKeepsTheCompactTrack(t *testing.T) {
 			}
 			h.wantText("60% context")
 		})
+	}
+}
+
+func TestPaceUsesRemainingScale(t *testing.T) {
+	marks := quotaMarks(app.QuotaMeter{Percent: 88, PaceMarkerPercent: 60})
+	if len(marks) != 1 || marks[0].percent != 40 {
+		t.Fatalf("expected 40%% remaining, got %#v", marks)
 	}
 }

@@ -316,7 +316,7 @@ func TestDeckTabCarriesTheTierZeroHintDot(t *testing.T) {
 // strip, the tab dot and the ambient hints at once, and releases them again.
 func TestIntellectMuteSilencesEverySurface(t *testing.T) {
 	model, tt, clock := newIntellectTestWindow(t)
-	click(t, tt, "Task Board")
+	click(t, tt, "Hex Map")
 	publishIntellectDirective(t, model, tt, 1, intellectTestDirective(
 		protocol.IntellectTierSuggestion, protocol.IntellectAreaUsage,
 		"usage.open_breakdown", "usage-spike-1", protocol.PriorityHigh, clock.Now()))
@@ -333,6 +333,7 @@ func TestIntellectMuteSilencesEverySurface(t *testing.T) {
 		t.Fatal("the deck tab carries no hint dot before the mute")
 	}
 
+	click(t, tt, "Task Board")
 	click(t, tt, "Mute Intellect")
 	tt.Frame()
 	if !model.Shell().Intellect().Muted() {
@@ -359,6 +360,7 @@ func TestIntellectMuteSilencesEverySurface(t *testing.T) {
 	if _, shown := model.Shell().Intellect().Suggestion(); !shown {
 		t.Fatal("the suggestion did not come back after the unmute")
 	}
+	click(t, tt, "Hex Map")
 	if _, painted := tt.Find("Deck hint"); !painted {
 		t.Fatal("the deck hint dot did not come back after the unmute")
 	}

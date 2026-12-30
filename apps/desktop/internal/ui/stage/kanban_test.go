@@ -204,7 +204,7 @@ func TestKanbanToggleCardShowsAcceptanceAndReview(t *testing.T) {
 	if !expanded.Expanded {
 		t.Fatalf("expanded card must report Expanded")
 	}
-	wantExtra := kanbanCardRowGap + 2*kanbanRowHeight + kanbanReviewLines*kanbanRowHeight + kanbanCardRowGap + kanbanCardActionHeight
+	wantExtra := kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanChipRowGap + kanbanCardRowGap + 2*kanbanRowHeight + kanbanReviewLines*kanbanRowHeight + kanbanCardRowGap + kanbanCardActionHeight
 	if !almostEqual(expanded.Rect.Height-collapsedHeight, wantExtra, 1e-9) {
 		t.Fatalf("expanded height delta = %v, want %v", expanded.Rect.Height-collapsedHeight, wantExtra)
 	}
@@ -1175,7 +1175,7 @@ func TestKanbanMarginsAreEven(t *testing.T) {
 				}
 			}
 			near("left margin", columns[0].Rect.X-bounds.X, kanbanPadding)
-			near("top margin", columns[0].Rect.Y-bounds.Y, kanbanPadding)
+			near("top margin", columns[0].Rect.Y-bounds.Y-view.NavigationHeight(), kanbanPadding)
 			near("bottom margin", bounds.Bottom()-columns[0].Rect.Bottom(), kanbanPadding)
 			lastInView := columns[0]
 			for i, column := range columns {

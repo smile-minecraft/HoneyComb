@@ -203,7 +203,12 @@ func (m *Model) flushChanged() {
 func (m *Model) SetLink(state LinkState) {
 	m.linkPending.Store(&state)
 	if post := m.post.Load(); post != nil {
-		(*post)(func() { m.link.Set(state) })
+		(*post)(func() {
+			m.link.Set(state)
+			if !state.Online && m.ctl.Usage().KillSwitch().Armed() {
+				m.cancelKillSwitch()
+			}
+		})
 	}
 }
 
@@ -432,7 +437,9 @@ func (m *Model) View() {
 			m.header()
 		})
 		// The second tap is always outside the first target, above scrolling content.
-		ui.DynamicOn(m.killState, func(state app.KillSwitchState) {
+		ui.Dynamic(func() {
+			m.link.Get()
+			state := m.killState()
 			if state != app.KillSwitchIdle {
 				m.killSwitch(state)
 			}
@@ -494,7 +501,9 @@ func (m *Model) tabletWorkspace() {
 			s.Background(m.tok(app.TokenBgCanvas)),
 			s.BorderWidth(0, 0, 0, 1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
-			m.studioSidebar()
+			ui.Show(func() bool {
+				return tabAt(m.tab.Get()) != app.TabAgent || m.workspace.pane.Get() == workspaceClosed || !m.workspace.hideSidebar.Get()
+			}, m.studioSidebar)
 			ui.Column().Label("Studio stage").Style(
 				s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.Clip), s.Align(s.Stretch),
 			).Children(func() {
@@ -679,7 +688,7 @@ func (m *Model) sidebarSearchRow() {
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline))).Children(func() {
 		m.iconInk(searchIcon, 16, func() s.Color { return m.pal.Get().Color(app.TokenTextMuted) })
 		ui.TextInput(m.sidebarQuery).Capitalize(ui.CapitalizeNone).Autocorrect(false).Label("Search sessions and bots").Placeholder("Search sessions and bots").
-			Style(s.Grow(1), s.MinWidth(0), s.Height(32), s.FontSize(12), s.Radius(mobileCornerControl), s.Padding(0, 10))
+			Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.FontSize(14), s.Radius(mobileCornerPill), s.Padding(0, 10))
 	})
 }
 
@@ -693,11 +702,12 @@ func (m *Model) sidebarChannels() {
 	m.sidebarSection("Workspace")
 	for _, pane := range workspacePanes {
 		m.sidebarDestination(pane.label(), pane.label(), 0,
-			func() bool { return m.workspace.pane.Get() == pane },
+			func() bool { return tabAt(m.tab.Get()) == app.TabAgent && m.workspace.pane.Get() == pane },
 			func() {
-				if m.workspace.pane.Peek() == pane {
+				if tabAt(m.tab.Peek()) == app.TabAgent && m.workspace.pane.Peek() == pane {
 					m.workspace.pane.Set(workspaceClosed)
 				} else {
+					m.tab.Set(tabIndex(app.TabAgent))
 					m.openWorkspace(pane)
 				}
 			},
@@ -993,7 +1003,7 @@ func (m *Model) header() {
 	safe := ui.Current().SafeArea()
 	ui.Row().Style(
 		s.Width(s.Fill), s.Height(headerHeight), s.NoShrink(true), s.Align(s.Center),
-		s.Padding(0, 16), s.Gap(6), s.Background(m.tok(app.TokenBgRail)),
+		s.Padding(0, 4), s.Gap(0), s.Background(m.tok(app.TokenBgRail)),
 	).Children(func() {
 		// The bar goes on under the status bar and the camera cutout: the
 		// root of the window keeps the header itself below them.
@@ -1001,35 +1011,46 @@ func (m *Model) header() {
 			return s.Of(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(s.Percent(100)),
 				s.Height(safe.Get().Top), s.Background(m.tok(app.TokenBgRail)))
 		}))
+		m.headerRoundButton("Open sidebar", "panel-left", m.tok(app.TokenBgSurface), func() { m.drawerOpen.Set(true) })
 		ui.Text(func() string { return tabTitle(m.tab.Get()) }).Style(
-			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.NoShrink(true),
+			s.FontSize(17), s.FontWeight(s.Semibold), s.SingleLine(true), s.MinWidth(0), s.Margin(0, 0, 0, 2),
 		)
 		m.linkView()
-		for _, pane := range workspacePanes {
-			m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
-		}
+		ui.Show(func() bool { return tabAt(m.tab.Get()) == app.TabAgent }, func() {
+			for _, pane := range workspacePanes {
+				m.headerRoundButton(pane.label(), pane.icon(), m.tok(app.TokenBgSurface), func() { m.openWorkspace(pane) })
+			}
+		})
 		m.pairButton()
 	})
 }
 
-// headerRoundButton is one 44 DIP circular jelly action in the phone header.
+// headerRoundButton is one 44 DIP borderless icon action in the phone header.
 // The accessible label keeps the full action wording while the face carries
-// only a full-colour Jelly icon, so the bar never turns into a row of pills.
-func (m *Model) headerRoundButton(label, icon string, fill func() s.Color, onClick func()) ui.Element {
+// only a full-colour Jelly icon without a heavy circular container.
+func (m *Model) headerRoundButton(label, icon string, _ func() s.Color, onClick func()) ui.Element {
 	return ui.Row().Role(ui.RoleButton).Label(label).Style(
-		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(22),
+		s.MinWidth(44), s.MinHeight(44), s.NoShrink(true), s.Radius(mobileCornerControl),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Cursor(s.CursorPointer), mobileJellyPress(),
-		s.Background(fill), s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 	).OnClick(onClick).Children(func() {
-		m.jellyIconView(icon, 18)
+		m.jellyIconView(icon, 20)
 	})
 }
 
 // linkView shows the broker connection status in the header as one quiet
 // dot and a short state, leaving the round safety controls their full room.
 func (m *Model) linkView() {
-	ui.Row().Label("Broker status").Style(s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(6), s.Align(s.Center)).Children(func() {
+	ui.Row().Label("Broker status").Style(
+		s.Grow(1), s.MinWidth(0), s.Justify(s.End), s.Gap(6), s.Align(s.Center),
+		s.Dynamic(func() s.Attr {
+			hasRight := tabAt(m.tab.Get()) == app.TabAgent || (m.opts.Connect != nil && !m.link.Get().Online)
+			if hasRight {
+				return s.Margin(0, 2, 0, 0)
+			}
+			return s.Margin(0, 12, 0, 0)
+		}),
+	).Children(func() {
 		ui.Box().Style(s.Width(7), s.Height(7), s.NoShrink(true), s.Radius(4), s.Background(func() s.Color {
 			if m.link.Get().Online {
 				return m.pal.Get().Color(app.TokenStatusSuccess)
@@ -1057,12 +1078,12 @@ func (m *Model) noticeView() {
 }
 
 // phoneTabOrder defines the four equal quarters of the phone bottom bar:
-// Sidebar drawer (carrying the Bots unread badge), Agent, Hive and Usage.
+// Bots inbox (carrying the unread badge), Agent, Hive and Usage.
 var phoneTabOrder = []app.Tab{app.TabBots, app.TabAgent, app.TabHive, app.TabUsage}
 
 // tabBar gives every destination an equal quarter of the bar, so the four
-// targets stay the same width whatever a badge holds. The leftmost slot opens
-// the slide-out sidebar drawer (carrying the Bots unread badge), followed by
+// targets stay the same width whatever a badge holds. The first slot opens
+// the inbox, followed by
 // Agent, Hive and Usage.
 func (m *Model) tabBar() {
 	safe := ui.Current().SafeArea()
@@ -1075,13 +1096,7 @@ func (m *Model) tabBar() {
 		for _, tab := range phoneTabOrder {
 			t := tab
 			idx := tabIndex(t)
-			isSidebarSlot := t == app.TabBots
-			selected := func() bool {
-				if isSidebarSlot {
-					return m.drawerOpen.Get() || m.tab.Get() == idx
-				}
-				return !m.drawerOpen.Get() && m.tab.Get() == idx
-			}
+			selected := func() bool { return !m.drawerOpen.Get() && m.tab.Get() == idx }
 			ink := func() s.Color {
 				pal := m.pal.Get()
 				if selected() {
@@ -1090,17 +1105,13 @@ func (m *Model) tabBar() {
 				return pal.Color(app.TokenTextSecondary)
 			}
 			caption := t.Title()
-			if isSidebarSlot {
-				caption = "Sidebar"
-			}
 			ui.Column().Role(ui.RoleTab).Checked(selected).Label(t.Title()).Style(
 				s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(tabBarHeight), s.Gap(4),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer), mobileJellyRowMotion(),
 			).OnClick(func() {
-				if isSidebarSlot {
-					m.drawerOpen.Set(!m.drawerOpen.Peek())
-					return
+				if t == app.TabBots {
+					m.inboxSession.Set("")
 				}
 				m.drawerOpen.Set(false)
 				m.tab.Set(idx)
@@ -1115,7 +1126,7 @@ func (m *Model) tabBar() {
 					)
 				})
 				m.tabIcon(t, idx, ink, app.TokenBgSurface, tabIconSize, nil)
-				ui.Text(caption).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
+				ui.Text(caption).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(ink), s.SingleLine(true))
 			})
 		}
 	})

@@ -36,10 +36,10 @@ const (
 // micro-radius across phone and tablet, and the 10px compact handle at the foot
 // of the tablet sidebar.
 const (
-	usageBarHeightPhone  = 14
+	usageBarHeightPhone  = 24
 	usageBarRadiusPhone  = 5
-	usageBarHeightTablet = 14
-	usageBarRadiusTablet = 5
+	usageBarHeightTablet = 30
+	usageBarRadiusTablet = 6
 	compactBarHeight     = 10
 	compactBarRadius     = 4
 )
@@ -182,10 +182,12 @@ func (m *Model) quotaProviderCard(group quotaGroup) {
 	if title == "" {
 		title = group.provider
 	}
-	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 10, 16)).Children(func() {
 		ui.Column().Label("Quota "+group.provider).Style(
 			s.Width(s.Fill), s.Padding(14, 16), s.Gap(12),
-			m.mobileJellySurface(),
+			s.Radius(mobileCornerCard),
+			s.Background(m.tok(app.TokenBgSurface)),
+			s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 		).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
 				ui.Box().Style(
@@ -193,7 +195,7 @@ func (m *Model) quotaProviderCard(group quotaGroup) {
 					s.Background(m.tok(providerBrandToken(group.provider))),
 				)
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(title).Style(s.SingleLine(true), s.FontSize(15), s.FontWeight(s.Semibold))
+					ui.Text(title).Style(s.SingleLine(true), s.TextColor(m.tok(app.TokenTextPrimary)), s.FontSize(16), s.FontWeight(s.Semibold))
 					if !strings.EqualFold(group.provider, title) {
 						ui.Text(group.provider).Style(s.SingleLine(true), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 					}
@@ -225,12 +227,12 @@ func (m *Model) quotaWindowRow(meter app.QuotaMeter) {
 					if badge != "" {
 						m.quotaResetChip(badge, !resetsNow)
 					}
-					pctSize := float32(14)
+					pctSize := float32(16)
 					if m.isTablet() {
-						pctSize = 15
+						pctSize = 17
 					}
-					ui.Text(percentLabel(meter.Percent)).Style(
-						s.Font("monospace"), s.FontFeatures("tnum"), s.NoShrink(true),
+					ui.Text(percentLabel(max(0, 100-meter.Percent))+" left").Style(
+						s.FontFeatures("tnum"), s.NoShrink(true),
 						s.FontSize(pctSize), s.FontWeight(s.Semibold), s.TextColor(m.tok(quotaInk(meter))),
 					)
 				})
@@ -240,8 +242,12 @@ func (m *Model) quotaWindowRow(meter app.QuotaMeter) {
 			ui.Text(UsageNoQuotaCapacity).Style(s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
 			return
 		}
-		m.usageBar(label, meter.Percent, quotaFill(meter), meter.Track, quotaMarks(meter)...)
-		ui.Text(quotaDetail(meter)).Style(s.FontFeatures("tnum"), s.LineHeight(1.4), s.FontSize(12), s.TextColor(m.tok(app.TokenTextMuted)))
+		m.usageBar(label, max(0, 100-meter.Percent), quotaFill(meter), meter.Track, quotaMarks(meter)...)
+		detailInk := m.tok(app.TokenTextMuted)
+		if meter.OverPace {
+			detailInk = m.dangerInk
+		}
+		ui.Text(quotaDetail(meter)).Style(s.FontFeatures("tnum"), s.LineHeight(1.4), s.FontSize(12.5), s.TextColor(detailInk))
 		if meter.Percent >= 100 {
 			ui.Text(UsageOverLimitLabel).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(m.tok(app.TokenSignalRed)))
 		}
@@ -269,20 +275,8 @@ func quotaWindowLabel(window protocol.QuotaWindow) string {
 	}
 }
 
-// providerBrandToken maps a provider onto the palette token that carries its
-// brand colour, so quota bars and percentages read in the provider's colour
-// without hard-coded hex values.
 func providerBrandToken(provider string) app.Token {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "anthropic", "claude", "claude-code", "claude-agent":
-		return app.TokenAccentHoney
-	case "openai", "codex", "chatgpt":
-		return app.TokenStatusSuccess
-	case "google", "gemini", "antigravity", "opencode", "deepseek", "copilot":
-		return app.TokenStatusReview
-	default:
-		return app.TokenAccentBot
-	}
+	return app.Token(protocol.ProviderColorToken(provider))
 }
 
 // quotaResetChip renders the compact reset countdown beside the percentage in
@@ -330,7 +324,7 @@ func quotaMarks(meter app.QuotaMeter) []usageMark {
 	if meter.PaceMarkerPercent <= 0 || meter.PaceMarkerPercent >= 100 {
 		return nil
 	}
-	return []usageMark{{percent: meter.PaceMarkerPercent, token: app.TokenTextPrimary, opacity: 0.92}}
+	return []usageMark{{percent: 100 - meter.PaceMarkerPercent, token: app.TokenTextPrimary, opacity: 0.92}}
 }
 
 // quotaDetail is the quiet line under a quota bar: the raw amounts, the pace
@@ -523,6 +517,32 @@ func (m *Model) killState() app.KillSwitchState {
 // Only an active emergency needs a persistent warning surface above the
 // workspace.
 func (m *Model) killSwitch(state app.KillSwitchState) {
+	if !m.link.Get().Online {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+			ui.Column().Label("Kill switch card").Style(
+				s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.NoShrink(true), m.mobileJellySurface(),
+			).Children(func() {
+				ui.Text("Offline. Run status unknown.").Style(s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(m.dangerInk))
+				if state == app.KillSwitchArmed {
+					ui.Button("Cancel").Label("Cancel halt").Style(touchTarget()).OnClick(m.cancelKillSwitch)
+				}
+				if m.opts.Connect != nil && !m.settingsOpen.Get() {
+					ui.Button("Reconnect").Style(touchTarget()).OnClick(func() { m.settingsOpen.Set(false); m.OpenPairing() })
+				}
+			})
+		})
+		return
+	}
+	if m.opts.Hooks.OnHalt == nil {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
+			ui.Column().Label("Kill switch card").Style(
+				s.Width(s.Fill), s.Padding(14, 16), s.Gap(6), s.NoShrink(true), m.mobileJellySurface(),
+			).Children(func() {
+				ui.Text("Remote halt unavailable. Stop runs on your computer.").Style(s.FontSize(13.5), s.LineHeight(1.4), s.TextColor(m.tok(app.TokenTextSecondary)))
+			})
+		})
+		return
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Padding(0, 16, 8, 16)).Children(func() {
 		area := ui.Column().Label("Kill switch card").Style(s.Width(s.Fill), s.Padding(14, 16), s.Gap(10), s.NoShrink(true), m.mobileJellySurface())
 		if state != app.KillSwitchIdle {
@@ -549,17 +569,7 @@ func (m *Model) killSwitch(state app.KillSwitchState) {
 			default:
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
 					m.jellyIconView("stop", 19)
-					ui.Text(func() string {
-						if !m.link.Get().Online {
-							return "Reconnect to stop all runs."
-						}
-						return "Stops all active runs on your computer."
-					}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
-				})
-			}
-			if state != app.KillSwitchIdle {
-				ui.Show(func() bool { return !m.link.Get().Online }, func() {
-					ui.Text("Reconnect to stop all runs.").Style(s.FontSize(12), s.TextColor(m.dangerInk))
+					ui.Text("Stop all active runs on your computer.").Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)))
 				})
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(8)).Children(func() {
@@ -573,7 +583,7 @@ func (m *Model) killSwitch(state app.KillSwitchState) {
 					ui.Button(KillSwitchCancelLabel).Label("Cancel halt").Style(m.killButtonStyle()...).OnClick(m.cancelKillSwitch)
 					m.killButton(app.KillSwitchLabelArmed, m.confirmKillSwitch)
 				case app.KillSwitchEngaged:
-					ui.Button(KillSwitchResumeLabel).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
+					ui.Button(KillSwitchResumeLabel).Disabled(m.opts.Hooks.OnResume == nil).Style(m.killButtonStyle()...).OnClick(m.releaseKillSwitch)
 				}
 			})
 		})
@@ -606,6 +616,9 @@ func (m *Model) killButton(label string, onClick func()) {
 // top-level confirmation banner is immediately visible at a separate tap
 // target, and repaints once its window has passed.
 func (m *Model) armKillSwitch() {
+	if !m.link.Peek().Online || m.opts.Hooks.OnHalt == nil {
+		return
+	}
 	if _, err := m.ctl.Usage().KillSwitch().Request(); err != nil {
 		m.notice.Set(err.Error())
 		m.bump()
@@ -618,6 +631,9 @@ func (m *Model) armKillSwitch() {
 
 // confirmKillSwitch engages an armed switch.
 func (m *Model) confirmKillSwitch() {
+	if !m.link.Peek().Online || m.opts.Hooks.OnHalt == nil {
+		return
+	}
 	m.stopKillExpiry()
 	if _, err := m.ctl.Usage().KillSwitch().Confirm(); err != nil {
 		if errors.Is(err, app.ErrKillSwitchExpired) {
@@ -645,15 +661,16 @@ func (m *Model) cancelKillSwitch() {
 
 // releaseKillSwitch clears an engaged switch after the fleet was restarted.
 func (m *Model) releaseKillSwitch() {
+	if !m.link.Peek().Online || m.opts.Hooks.OnResume == nil {
+		return
+	}
 	if err := m.ctl.Usage().KillSwitch().Release(); err != nil {
 		m.notice.Set(err.Error())
 		m.bump()
 		return
 	}
 	m.bump()
-	if m.opts.Hooks.OnResume != nil {
-		m.opts.Hooks.OnResume()
-	}
+	m.opts.Hooks.OnResume()
 }
 
 // scheduleKillExpiry updates the countdown without extending the confirmation window.

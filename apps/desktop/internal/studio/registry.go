@@ -75,6 +75,7 @@ func vendorByID(vendors []subscriptionVendor, id string, fallback subscriptionVe
 // independent inputs so switching pages never mixes their state. The list
 // signals use NewSignalFunc because == does not compare slices.
 type registryState struct {
+	useAPIKey   *ui.Signal[bool]
 	subVendor   *ui.Signal[string]
 	subProtocol *ui.Signal[string]
 	subBaseURL  *ui.Signal[string]
@@ -116,6 +117,7 @@ type registryState struct {
 // fields empty until the vendor fills them.
 func newRegistryState() registryState {
 	return registryState{
+		useAPIKey:        ui.NewSignal(false),
 		subVendor:        ui.NewSignal(subscriptionVendors[0].ID),
 		subProtocol:      ui.NewSignal(openKodoProtocolRecommended),
 		subBaseURL:       ui.NewSignal(""),

@@ -258,16 +258,23 @@ func TestBrowserPanelHidesThePageUnderAnOverlay(t *testing.T) {
 	}
 	click(t, tt, "Notifications")
 	tt.Frame()
-	panel, ok := tt.Find("Notification center")
+	notes, ok := tt.Find("Notification center")
+	if !ok || notes.X+notes.W > page.X || tt.WebViewAt(notes.Center()) != nil {
+		t.Fatalf("notification panel should sit beside the bell: %+v", notes)
+	}
+	click(t, tt, "Notifications")
+	click(t, tt, "Settings")
+	tt.Frame()
+	panel, ok := tt.Find("Settings body")
 	if !ok {
-		t.Fatalf("notification center not found (texts %q)", tt.Texts())
+		t.Fatalf("settings body not found (texts %q)", tt.Texts())
 	}
 	overlap, ok := overlapCenter(page, panel)
 	if !ok {
-		t.Fatalf("the notification center %+v does not overlap the browser page %+v", panel, page)
+		t.Fatalf("the settings panel %+v does not overlap the browser page %+v", panel, page)
 	}
 	if got := tt.WebViewAt(overlap); got != nil {
-		t.Errorf("web view under the notification center = %v, want it covered", got)
+		t.Errorf("web view under settings = %v, want it covered", got)
 	}
 }
 

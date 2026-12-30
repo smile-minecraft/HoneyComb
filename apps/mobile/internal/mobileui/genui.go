@@ -112,7 +112,7 @@ func (m *Model) decisionCard(card genui.DecisionCard) {
 				// can tap, so no decision is taken on an unknown source.
 				if source := decisionSourceLabel(artifact); source != "" {
 					ui.Text(source).Style(
-						s.FontSize(11), s.MaxLines(2), s.TextColor(m.tok(app.TokenTextSecondary)),
+						s.FontSize(14), s.MaxLines(4), s.TextColor(m.tok(app.TokenTextSecondary)),
 					)
 				}
 			})
@@ -937,6 +937,9 @@ func (m *Model) genuiApproval(artifactID, cardTitle string, node protocol.Declar
 			})
 			return
 		}
+		ui.Show(func() bool { return !m.link.Get().Online }, func() {
+			ui.Text("Reconnect and review this request before deciding.").Style(s.FontSize(15), s.TextColor(m.dangerInk))
+		})
 		nodeID, approvalID := node.ID, props.ApprovalID
 		// The tablet stage pairs the two decisions as compact natural width
 		// buttons at the right of the card, as the desktop Studio does, so a
@@ -955,11 +958,11 @@ func (m *Model) genuiApproval(artifactID, cardTitle string, node protocol.Declar
 		}
 		ui.Row().Style(rowStyle...).Children(func() {
 			reject := ui.Button("Reject").Label("GenUI reject " + approvalID + " " + artifactID).Style(rejectStyle...)
-			reject.OnClick(func() {
+			reject.Disabled(func() bool { return !m.link.Get().Online }).OnClick(func() {
 				m.decideGenUI(artifactID, nodeID, approvalID, protocol.ApprovalStatusRejected)
 			})
 			approve := ui.PrimaryButton("Approve").Label("GenUI approve " + approvalID + " " + artifactID).Style(approveStyle...)
-			approve.OnClick(func() {
+			approve.Disabled(func() bool { return !m.link.Get().Online }).OnClick(func() {
 				m.decideGenUI(artifactID, nodeID, approvalID, protocol.ApprovalStatusApproved)
 			})
 		})
@@ -1134,6 +1137,9 @@ func (m *Model) clickGenUI(artifactID, nodeID string) {
 // is taken before the request leaves the phone, so a second tap can not send a
 // second decision under a second request id.
 func (m *Model) decideGenUI(artifactID, nodeID, approvalID string, status protocol.ApprovalStatus) {
+	if !m.link.Peek().Online {
+		return
+	}
 	m.raiseGenUI(genui.ActionRequest{
 		Kind:       genui.ActionDecide,
 		ArtifactID: artifactID,

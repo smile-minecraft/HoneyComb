@@ -81,7 +81,9 @@ func TestPhonePairAndHaltFlow(t *testing.T) {
 			}
 
 			// The emergency halt arms from Settings (via the sidebar drawer) and cancels from the top banner.
-			click(app.TabBots.Title())
+			model.SetLink(LinkState{Online: true})
+			tt.Frame()
+			click("Open sidebar")
 			click("Settings")
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {
@@ -97,8 +99,12 @@ func TestPhonePairAndHaltFlow(t *testing.T) {
 			if got := model.ctl.ActiveTab(); got != app.TabHive {
 				t.Fatalf("active tab after tapping %s = %s", app.TabHive.Title(), got)
 			}
+			model.SetLink(LinkState{})
+			tt.Frame()
 			pairAndCancel("hive tab")
-			click(app.TabBots.Title())
+			model.SetLink(LinkState{Online: true})
+			tt.Frame()
+			click("Open sidebar")
 			click("Settings")
 			click(armHaltLabel)
 			if state := kill.State(); state != app.KillSwitchArmed {

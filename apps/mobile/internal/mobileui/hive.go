@@ -267,14 +267,25 @@ func (m *Model) hivePlanTitle(hive *app.HiveState, layout app.HiveLayout) {
 				s.MaxLines(1), s.FontSize(15), s.FontWeight(s.Semibold),
 				s.Grow(1), s.MinWidth(0), s.SingleLine(true),
 			)
-			ui.Text(hiveTaskSummary(layout)).Style(
-				s.FontSize(11), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true),
-				s.TextColor(m.tok(app.TokenTextMuted)),
-			)
+			summary := hiveTaskSummary(layout)
+			if hiveBlockedCount(layout) > 0 {
+				ui.Button(summary).Label("Show blocked task").Style(s.MinHeight(44), s.FontSize(14), s.TextColor(m.dangerInk)).OnClick(func() {
+					for _, tile := range m.ctl.Hive().Layout().Tiles {
+						if tile.State == protocol.HexTileBlocked {
+							m.ctl.Hive().ClearSelection()
+							if tile.Bee != nil {
+								m.ctl.Hive().Tap(tile.Center)
+							}
+							m.hiveSelectedWork.Set(tile.WorkID)
+							m.bump()
+							return
+						}
+					}
+				})
+			} else {
+				ui.Text(summary).Style(s.FontSize(14), s.TextColor(m.tok(app.TokenTextMuted)))
+			}
 		})
-		ui.Text("Green is done. Red is blocked. Grey is open.").Style(
-			s.FontSize(12), s.TextColor(m.tok(app.TokenTextSecondary)), s.AlignSelf(s.Center),
-		)
 		if _, _, _, open := m.hiveSelection(layout); !open {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.Center)).Children(func() {
 				ui.Text(hiveHintText).Style(
