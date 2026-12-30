@@ -887,18 +887,18 @@ func TestResourceSavingE2EHeavyExecutionsQueueOnOneGate(t *testing.T) {
 		}
 		// The work item is verified in the folder of the garden project, which
 		// is a working copy of its own.
-		updated := bridge.toolText(bridge.call("tools/call", map[string]any{
+		_ = bridge.toolText(bridge.call("tools/call", map[string]any{
 			"name": capbroker.HiveWorkToolWorkUpdate,
 			"arguments": map[string]any{
 				"workId": work.WorkID, "worktreePath": r.root,
 			},
 		}))
-		if !strings.Contains(updated, r.root) {
-			t.Fatalf("the work item %s was not given the working copy %s: %s", work.WorkID, r.root, updated)
-		}
 		detail, err := eng.GetWork(testContext(t), work.WorkID)
 		if err != nil {
 			t.Fatalf("read the work item %s: %v", work.WorkID, err)
+		}
+		if detail.Work.WorktreePath != r.root {
+			t.Fatalf("the work item %s was given working copy %q, want %q", work.WorkID, detail.Work.WorktreePath, r.root)
 		}
 		works = append(works, verification{workID: work.WorkID, version: detail.Work.Version})
 	}
