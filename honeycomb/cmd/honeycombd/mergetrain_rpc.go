@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -93,6 +94,11 @@ type mergeTrainService struct {
 	cleaned map[string]bool
 	// stopLoop ends the loop of the train when the daemon stops.
 	stopLoop context.CancelFunc
+	// wg tracks the active Run/watch goroutines so restart and close wait for
+	// any in-flight StepOnce persistence before opening a new Train or exiting.
+	wg sync.WaitGroup
+	// policyMu serializes policy writes and restarts.
+	policyMu sync.Mutex
 	// started says the loop of the train runs, and base is the context it is a
 	// child of, so a policy that changed opens the train again under the same
 	// daemon.
@@ -174,12 +180,17 @@ func (s *mergeTrainService) start(ctx context.Context) {
 
 // loop runs the train and the watcher of its queue until ctx is done.
 func (s *mergeTrainService) loop(ctx context.Context, train *mergetrain.Train) {
+	s.wg.Add(2)
 	go func() {
+		defer s.wg.Done()
 		if err := train.Run(ctx); err != nil {
 			s.d.logger.Error("merge train stopped", daemonlog.ErrorKey, err)
 		}
 	}()
-	go s.watch(ctx, train)
+	go func() {
+		defer s.wg.Done()
+		s.watch(ctx, train)
+	}()
 }
 
 // restart opens the train again with the policy that is stored now. The queue
@@ -194,6 +205,7 @@ func (s *mergeTrainService) restart() error {
 	if previous != nil {
 		previous()
 	}
+	s.wg.Wait()
 	if !started || base == nil {
 		return nil
 	}
@@ -210,7 +222,7 @@ func (s *mergeTrainService) restart() error {
 	return nil
 }
 
-// close stops the loop of the train.
+// close stops the loop of the train and waits for in-flight steps to finish.
 func (s *mergeTrainService) close() {
 	s.mu.Lock()
 	cancel := s.stopLoop
@@ -219,6 +231,7 @@ func (s *mergeTrainService) close() {
 	if cancel != nil {
 		cancel()
 	}
+	s.wg.Wait()
 }
 
 // running returns the train of this boot, opening it the first time it is asked
@@ -676,6 +689,8 @@ func (s *mergeTrainService) setPolicy(policy protocol.MergeTrainPolicy) error {
 	if err := policy.Validate(); err != nil {
 		return invalidParams("policy: %v", err)
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	s.mu.Lock()
 	train := s.train
 	previous := s.policy
@@ -743,6 +758,10 @@ func (d *Daemon) handlePRTrainEnqueue(ctx context.Context, params json.RawMessag
 	if req.Policy != nil {
 		if err := d.mergeTrain.setPolicy(*req.Policy); err != nil {
 			return nil, err
+		}
+		train, err = d.mergeTrain.running(ctx)
+		if err != nil {
+			return nil, refused(err)
 		}
 	}
 	for _, item := range req.PullRequests {
@@ -855,8 +874,16 @@ func (b mergeTrainBackend) TrainStatus(ctx context.Context, projectID string) (c
 		return capbroker.MergeTrainStatus{}, err
 	}
 	status := train.Status()
-	entries := make([]capbroker.MergeTrainEntry, 0, len(status.Queued))
-	for _, entry := range status.Queued {
+	all := make([]mergetrain.Entry, 0, len(status.Queued)+len(status.Merged)+len(status.Rejected)+len(status.Cancelled))
+	all = append(all, status.Queued...)
+	all = append(all, status.Merged...)
+	all = append(all, status.Rejected...)
+	all = append(all, status.Cancelled...)
+	sort.SliceStable(all, func(i, j int) bool {
+		return all[i].EnqueuedAt.Before(all[j].EnqueuedAt)
+	})
+	entries := make([]capbroker.MergeTrainEntry, 0, len(all))
+	for _, entry := range all {
 		entries = append(entries, mergeTrainBrokerEntry(entry, projectID))
 	}
 	return capbroker.MergeTrainStatus{ProjectID: projectID, Entries: entries, Total: len(entries)}, nil
@@ -945,6 +972,14 @@ func (d *Daemon) releaseMergedWorktrees(ctx context.Context, entries []mergetrai
 			if err != nil || verdict.Gone || !verdict.Removable || verdict.Ignored {
 				continue
 			}
+			// Release any idle live agent process still holding the worktree as its
+			// working directory before removing the folder (especially important on
+			// Windows and to prevent future tool calls from running in a deleted cwd).
+			if d.agents != nil {
+				closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = d.agents.CloseSession(closeCtx, record.Session.ID)
+				cancel()
+			}
 			removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), sessionworktree.BranchRemoval{
 				Name: stored.Branch,
 				At:   verdict.BranchCommit,
@@ -953,6 +988,14 @@ func (d *Daemon) releaseMergedWorktrees(ctx context.Context, entries []mergetrai
 				d.logger.Error("the working copy of a merged task was not taken back",
 					"session", record.Session.ID, daemonlog.ErrorKey, err)
 				continue
+			}
+			if err := d.sessions.update(record.Session.ID, func(rec *sessionRecord) {
+				rec.Session.Worktree = nil
+				rec.Shared = nil
+				rec.Session.UpdatedAt = time.Now().UTC()
+			}); err != nil {
+				d.logger.Error("failed to clear released worktree on session record",
+					"session", record.Session.ID, daemonlog.ErrorKey, err)
 			}
 			d.logger.Info("the working copy of a merged task was taken back",
 				"session", record.Session.ID, "branch", removed.Branch, "pullRequest", entry.Number)
@@ -1001,13 +1044,35 @@ func writeMergeTrainPolicy(dataDir string, policy protocol.MergeTrainPolicy) err
 		return err
 	}
 	path := filepath.Join(dataDir, mergeTrainPolicyFileName)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dataDir, mergeTrainPolicyFileName+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(append(raw, '\n')); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
+	cleanup = false
 	return nil
 }

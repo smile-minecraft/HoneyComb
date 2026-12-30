@@ -329,6 +329,13 @@ func TestAMergedPullRequestGivesBackTheCleanCopyOfItsTask(t *testing.T) {
 	if !slices.Contains(types, eventSessionWorktreeReleased) {
 		t.Errorf("events after the merge = %v, want %s in them", types, eventSessionWorktreeReleased)
 	}
+	record, ok := d.daemon.sessions.Find(own.TaskID)
+	if !ok {
+		t.Fatalf("session %s missing after worktree release", own.TaskID)
+	}
+	if record.Session.Worktree != nil {
+		t.Errorf("session %s still advertises worktree %+v after release, want nil", own.TaskID, record.Session.Worktree)
+	}
 }
 
 // TestAMergedPullRequestLeavesAWorkingCopyWithWorkOfItsOwn proves the cleanup
@@ -367,4 +374,50 @@ func handedOutCopy(t *testing.T, d *agentDaemon) dispatchTask {
 		t.Fatalf("the task of the test has no working copy of its own: %+v", own)
 	}
 	return own
+}
+
+// TestMergeTrainBrokerStatusIncludesCancelledAndEnqueueWithPolicyReturnsFreshSnapshot
+// pins two invariants: broker status retains terminal entries after cancel, and
+// pr.train.enqueue with an inline policy returns the post-enqueue snapshot.
+func TestMergeTrainBrokerStatusIncludesCancelledAndEnqueueWithPolicyReturnsFreshSnapshot(t *testing.T) {
+	d := startAgentDaemon(t)
+	mergeTrainOver(t, d.daemon, d.project.ID)
+
+	policy := protocol.DefaultMergeTrainPolicy()
+	policy.MaxBatchSize = 2
+	var snap protocol.MergeTrainSnapshot
+	d.call(client.MethodPRTrainEnqueue, client.PRTrainEnqueueRequest{
+		BaseBranch: "main",
+		Policy:     &policy,
+		PullRequests: []client.PRTrainEnqueueItem{{
+			PullRequestNumber: 77,
+			HeadSHA:           "0123456789abcdef0123456789abcdef01234567",
+			BranchName:        "feat/policy-enqueue",
+			Title:             "feat: enqueue with inline policy",
+		}},
+	}, &snap)
+	if snap.Policy.MaxBatchSize != 2 {
+		t.Fatalf("snapshot policy MaxBatchSize = %d, want 2", snap.Policy.MaxBatchSize)
+	}
+	if len(snap.Items) != 1 || snap.Items[0].PullRequestNumber != 77 {
+		t.Fatalf("snapshot items = %+v, want PR #77 present after inline policy update", snap.Items)
+	}
+
+	var cancelled protocol.MergeTrainSnapshot
+	d.call(client.MethodPRTrainCancel, client.PRTrainCancelRequest{
+		BaseBranch:        "main",
+		PullRequestNumber: 77,
+	}, &cancelled)
+
+	backend := mergeTrainBackend{d: d.daemon}
+	status, err := backend.TrainStatus(testContext(t), d.project.ID)
+	if err != nil {
+		t.Fatalf("TrainStatus() error = %v", err)
+	}
+	if status.Total != 1 || len(status.Entries) != 1 {
+		t.Fatalf("broker TrainStatus = %+v, want cancelled entry retained in status", status)
+	}
+	if status.Entries[0].PRNumber != 77 || status.Entries[0].Status != capbroker.MergeTrainEntryCancelled {
+		t.Fatalf("broker entry = %+v, want PR #77 cancelled", status.Entries[0])
+	}
 }

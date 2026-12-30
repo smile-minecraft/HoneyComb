@@ -67,6 +67,9 @@ func (d *Daemon) handleSessionSteer(ctx context.Context, params json.RawMessage)
 	if _, ok := d.sessions.Find(req.SessionID); !ok {
 		return nil, notFound("session %q does not exist", req.SessionID)
 	}
+	if err := d.checkAccountOfSession(req.SessionID); err != nil {
+		return nil, err
+	}
 	if err := d.steerRunIsLive(req); err != nil {
 		return nil, err
 	}
@@ -155,26 +158,30 @@ func (d *Daemon) handleDispatchSteer(ctx context.Context, params json.RawMessage
 		return nil, err
 	}
 	d.dispatch.mu.Lock()
-	defer d.dispatch.mu.Unlock()
 	if d.stopping(parent.Session.ID) {
+		d.dispatch.mu.Unlock()
 		return nil, refused(errParentStopped)
 	}
 	state, err := d.agents.State(session.ID)
 	if err != nil {
+		d.dispatch.mu.Unlock()
 		return nil, d.taskError(session.ID, err)
 	}
 	if state.UsersTurn {
 		// The user has the word in this conversation: a parent agent does not
 		// overwrite what the user asked for while they work in it.
+		d.dispatch.mu.Unlock()
 		return nil, refused(errors.New("the user works with this agent now; wait until it rests"))
 	}
 	if !state.Status.Busy() {
 		// A task that rests takes the message the way dispatch.send hands it
 		// over, so a task that works already keeps its place in the wave.
 		if err := d.swarmRoom(parent.Session.ID, session.Agent); err != nil {
+			d.dispatch.mu.Unlock()
 			return nil, err
 		}
 	}
+	d.dispatch.mu.Unlock()
 	result, err := d.steerTask(ctx, parent, session.ID, p.Text)
 	if err != nil {
 		return nil, err
