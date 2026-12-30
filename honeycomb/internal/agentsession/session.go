@@ -41,6 +41,11 @@ type session struct {
 
 	// wake tells the worker that a message waits.
 	wake chan struct{}
+	// resets holds the callers that want the conversation to start over; the
+	// worker answers each of them once the old one is gone. A waiter is
+	// registered under the mutex and before the turn that is going away is
+	// stopped, so the worker finds it waiting rather than the next message.
+	resets []chan error
 	// working is guarded by the mutex of the manager.
 	working bool
 	// ctx lives as long as the session and is canceled when the session is
@@ -80,6 +85,10 @@ type session struct {
 	prelude        string
 	systemPrompt   string
 	preludePending bool
+	// readOnly is what the launch of the live process says about changing
+	// anything: a conversation that may not is never asked a question the user
+	// could only answer with no.
+	readOnly bool
 
 	// link is the live agent. Only the worker touches it.
 	link *link
@@ -306,8 +315,9 @@ func (s *session) setStatus(status Status, problem string) {
 	s.publish(TopicUpdated)
 }
 
-// work runs the turns of the session one after another and closes an agent
-// that has had nothing to do for a while.
+// work runs the turns of the session one after another, starts the
+// conversation over when a caller asks for that, and closes an agent that has
+// had nothing to do for a while.
 func (s *session) work() {
 	idle := time.NewTimer(s.m.cfg.IdleTimeout)
 	defer idle.Stop()
@@ -320,7 +330,7 @@ func (s *session) work() {
 		case <-idle.C:
 			s.hangUp()
 		case <-s.wake:
-			for s.ctx.Err() == nil && s.next() {
+			for s.ctx.Err() == nil && s.serve() {
 			}
 			idle.Reset(s.m.cfg.IdleTimeout)
 		}
@@ -332,8 +342,13 @@ func (s *session) close() {
 	s.mu.Lock()
 	s.closed = true
 	dropped := s.takeQueue()
+	waiters := s.resets
+	s.resets = nil
 	s.mu.Unlock()
 	settle(dropped, ErrClosed)
+	for _, done := range waiters {
+		done <- ErrClosed
+	}
 }
 
 // takeQueue empties the queue. The caller holds the mutex, and settles what it
@@ -527,6 +542,9 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	if err := checkFolder(launch.WorkingDir); err != nil {
 		return "", err
 	}
+	// What the launch says about changing anything holds for the process this
+	// opens, whether it opens a conversation or picks one up.
+	s.rememberReadOnly(launch.ReadOnly)
 	// The process outlives this turn, so it hangs on a context of its own.
 	life, end := context.WithCancel(s.ctx)
 	options := append([]acp.Option{
@@ -871,17 +889,24 @@ func (s *session) stop(onlyDispatched bool) error {
 	if !first {
 		return nil
 	}
+	s.askToStop(current, client, acpSession)
+	return nil
+}
+
+// askToStop tells a running turn to end: the agent is asked first, and a
+// process that does not listen is closed once its grace is over. A turn that
+// is still starting has no agent to tell yet, so its context ends here.
+func (s *session) askToStop(current *turn, client *acp.Client, acpSession string) {
 	if client == nil {
 		// Still starting: there is no turn to end politely.
 		current.cancel()
-		return nil
+		return
 	}
 	if err := client.Cancel(s.ctx, acpSession); err != nil {
 		current.cancel()
-		return nil
+		return
 	}
 	time.AfterFunc(s.m.cfg.StopGrace, current.cancel)
-	return nil
 }
 
 // ask puts one question of the agent to the user and waits for the answer.
@@ -899,6 +924,11 @@ func (s *session) ask(ctx context.Context, request acp.PermissionRequest) acp.Pe
 	if len(asked.view.Choices) == 0 {
 		// Nothing can be answered, so nothing is allowed.
 		return acp.PermissionDecision{}
+	}
+	if s.readOnlyLaunch() {
+		// A conversation that may not change anything turns its agent down
+		// without asking the user a question they could only answer with no.
+		return refuseReadOnly(request.Choices)
 	}
 	s.mu.Lock()
 	if !s.active || s.turn.stopped {

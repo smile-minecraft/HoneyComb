@@ -644,15 +644,16 @@ func (m *Model) dispatchPlanLive(plan conversationPlan) {
 			if err != nil {
 				return func() {
 					m.planDispatch.dispatching[plan.ID] = false
-					m.planDispatch.notice = sentence(err)
+					m.finishPlanDispatch(plan.ID, err)
 					m.refresh()
 				}
 			}
 			targetSession = created.ID
 		}
 		// Mark the plan in_progress if it is currently open.
+		var claimErr error
 		if plan.Status == protocol.WorkStatusOpen && plan.Version > 0 {
-			_ = link.Call(ctx, daemonlink.MethodWorkUpdate, map[string]any{
+			claimErr = link.Call(ctx, daemonlink.MethodWorkUpdate, map[string]any{
 				"workId":          plan.ID,
 				"expectedVersion": plan.Version,
 				"status":          string(protocol.WorkStatusInProgress),
@@ -666,17 +667,44 @@ func (m *Model) dispatchPlanLive(plan conversationPlan) {
 		snap, snapErr := link.Load(ctx)
 		return func() {
 			m.planDispatch.dispatching[plan.ID] = false
-			if sendErr != nil {
-				m.planDispatch.notice = sentence(sendErr)
-			} else {
-				m.planDispatch.orchestrated[plan.ID] = true
-				if snapErr == nil {
-					_ = m.applySnapshot(snap)
-				}
+			// The snapshot is applied even when the claim or the message
+			// failed, so the window still shows the plan as the daemon has it.
+			var applyErr error
+			if snapErr == nil {
+				applyErr = m.applySnapshot(snap)
 			}
+			m.finishPlanDispatch(plan.ID, firstFailure(claimErr, sendErr, snapErr, applyErr))
 			m.refresh()
 		}
 	})
+}
+
+// finishPlanDispatch settles one plan dispatch. A dispatch that claimed the
+// plan, told the lead and refreshed the map is orchestrated; any failure on
+// the way is said out loud in the plan card and in the status line instead of
+// being dropped.
+func (m *Model) finishPlanDispatch(planID string, failure error) {
+	if failure == nil {
+		m.planDispatch.orchestrated[planID] = true
+		// A dispatch that went through takes the words of an earlier failure
+		// off the status line with it.
+		m.status.Set("")
+		return
+	}
+	m.planDispatch.notice = sentence(failure)
+	m.status.Set(sentence(failure))
+}
+
+// firstFailure returns the first error of a plan dispatch, in the order the
+// user meets them: the claim of the plan, the message to the lead, the read
+// back of the daemon, and the refresh of the window.
+func firstFailure(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // buildLeadDispatchPrompt formats a crisp orchestration brief telling the lead

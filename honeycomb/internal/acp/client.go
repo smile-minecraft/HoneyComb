@@ -259,6 +259,12 @@ type clientConfig struct {
 	processEnv        func(AgentProfile) ProcessEnv
 	// secrets are taken out of everything the agent writes.
 	secrets []secret
+	// inProcess holds the stream starters of the providers that run in the
+	// host process, by provider id.
+	inProcess map[string]InProcessStarter
+	// mcpFallbacks are the stdio servers that stand in for an HTTP server an
+	// agent can not reach, by server name.
+	mcpFallbacks map[string]protocol.MCPServerSpec
 }
 
 // ProcessEnv describes the environment adjustments a host applies to one
@@ -435,6 +441,11 @@ func Start(ctx context.Context, caps ProviderCapabilities, profile AgentProfile,
 	// environment can point at it.
 	if err := client.prepareIsolation(); err != nil {
 		return nil, err
+	}
+	// A provider with a starter runs in this process: no executable is
+	// launched and the stream the starter opened carries the session.
+	if starter, ok := client.inProcessStarter(); ok {
+		return client.startInProcess(ctx, starter)
 	}
 	cmd := exec.CommandContext(ctx, caps.Command, providerArgs(caps, profile)...)
 	cmd.Dir = profile.WorkingDir
@@ -638,6 +649,11 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResult, error) {
 	c.handshake = result
 	c.initialized = true
 	c.stateMu.Unlock()
+	// The handshake tells which MCP transports the agent takes, so an isolated
+	// configuration is brought in line with it before any session opens.
+	if err := c.refreshIsolation(); err != nil {
+		return InitializeResult{}, err
+	}
 	return result, nil
 }
 
@@ -687,7 +703,7 @@ func (c *Client) NewSession(ctx context.Context) (string, error) {
 	if err := c.requireInitialized(); err != nil {
 		return "", err
 	}
-	if err := c.checkMCPTransports(); err != nil {
+	if err := c.checkEffectiveMCPTransports(); err != nil {
 		return "", err
 	}
 	params := c.sessionParams("")
@@ -717,7 +733,7 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string) (string, err
 	if !c.caps.SupportsSessionLoad {
 		return "", fmt.Errorf("%w: provider %q does not support session/load", ErrUnsupported, c.caps.ID)
 	}
-	if err := c.checkMCPTransports(); err != nil {
+	if err := c.checkEffectiveMCPTransports(); err != nil {
 		return "", err
 	}
 	params := c.sessionParams(trimmed)
@@ -933,7 +949,8 @@ func (c *Client) sessionParams(sessionID string) sessionParams {
 		MCPServers: []any{},
 	}
 	if c.caps.SupportsDynamicMCP {
-		params.MCPServers = mcpServersOnTheWire(c.profile.MCPServers)
+		servers, _ := c.effectiveMCPServers()
+		params.MCPServers = mcpServersOnTheWire(servers)
 	}
 	if c.caps.SupportsModelSelection {
 		params.Model = c.profile.Model
@@ -965,27 +982,36 @@ func (c *Client) prepareIsolation() error {
 	if err != nil {
 		return fmt.Errorf("%w: creating temp dir: %w", ErrMCPIsolation, err)
 	}
-	payload := struct {
-		ProviderID string                   `json:"providerId"`
-		MCPServers []protocol.MCPServerSpec `json:"mcpServers"`
-	}{
-		ProviderID: c.profile.ProviderID,
-		MCPServers: c.profile.MCPServers,
-	}
-	data, err := json.MarshalIndent(payload, "", "  ")
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return fmt.Errorf("%w: encoding mcp config: %w", ErrMCPIsolation, err)
-	}
+	servers, _ := c.effectiveMCPServers()
 	path := filepath.Join(dir, "mcp-servers.json")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := c.writeIsolationFile(path, servers); err != nil {
 		_ = os.RemoveAll(dir)
-		return fmt.Errorf("%w: writing mcp config: %w", ErrMCPIsolation, err)
+		return err
 	}
 	c.mcpMu.Lock()
 	c.mcpDir = dir
 	c.mcpConfigPath = path
 	c.mcpMu.Unlock()
+	return nil
+}
+
+// writeIsolationFile writes the temporary MCP configuration the provider is
+// pointed at. It never touches the real home directory.
+func (c *Client) writeIsolationFile(path string, servers []protocol.MCPServerSpec) error {
+	payload := struct {
+		ProviderID string                   `json:"providerId"`
+		MCPServers []protocol.MCPServerSpec `json:"mcpServers"`
+	}{
+		ProviderID: c.profile.ProviderID,
+		MCPServers: servers,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("%w: encoding mcp config: %w", ErrMCPIsolation, err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("%w: writing mcp config: %w", ErrMCPIsolation, err)
+	}
 	return nil
 }
 

@@ -194,3 +194,25 @@ func (p ThemePalette) Validate() error {
 	p.ANSI.collect(&v, "ansi")
 	return v.err()
 }
+
+// Clone returns a deep copy of the palette, so a shared catalogue entry can be
+// handed to a caller without aliasing its token colour rules.
+func (p ThemePalette) Clone() ThemePalette {
+	out := p
+	if p.TokenColors != nil {
+		out.TokenColors = make([]TokenColorRule, len(p.TokenColors))
+		for i, rule := range p.TokenColors {
+			out.TokenColors[i] = rule.Clone()
+		}
+	}
+	return out
+}
+
+// Clone returns a deep copy of the rule, copying its scope list.
+func (r TokenColorRule) Clone() TokenColorRule {
+	out := r
+	if r.Scope != nil {
+		out.Scope = append([]string(nil), r.Scope...)
+	}
+	return out
+}

@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -64,6 +65,11 @@ type Status struct {
 	Ready        bool    `json:"ready"`
 	NeedsReentry bool    `json:"needsReentry"`
 	Message      string  `json:"message,omitempty"`
+	// PendingKeyringOps counts the keyring calls that outlived their timeout
+	// and have not come back yet. Each one still holds a goroutine waiting on
+	// the platform keyring, so a count that only grows says the keyring is
+	// wedged. A store that waits for the keyring again adds another one.
+	PendingKeyringOps int `json:"pendingKeyringOps,omitempty"`
 }
 
 var (
@@ -155,6 +161,10 @@ type Store struct {
 	key    []byte
 	status Status
 	dead   error
+
+	// pending counts keyring calls still running after their timeout, so a
+	// keyring that never answers can not grow goroutines unseen.
+	pending atomic.Int64
 }
 
 // Open loads the master key and validates the encrypted file for dataDir.
@@ -429,7 +439,9 @@ func (s *Store) failLocked(backend Backend, fallback bool, state State, message 
 func (s *Store) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status
+	status := s.status
+	status.PendingKeyringOps = int(s.pending.Load())
+	return status
 }
 
 // Get decrypts and returns one secret. The entry id is authenticated as
@@ -807,7 +819,9 @@ func (s *Store) getFromKeyring() (string, error) {
 		err   error
 	}
 	ch := make(chan result, 1)
+	s.pending.Add(1)
 	go func() {
+		defer s.pending.Add(-1)
 		value, err := s.keyring.Get(s.service, s.account)
 		ch <- result{value: value, err: err}
 	}()
@@ -828,7 +842,9 @@ func (s *Store) setInKeyring(value string) error {
 func (s *Store) setInKeyringFor(account, value string) error {
 	type result struct{ err error }
 	ch := make(chan result, 1)
+	s.pending.Add(1)
 	go func() {
+		defer s.pending.Add(-1)
 		ch <- result{err: s.keyring.Set(s.service, account, value)}
 	}()
 	timer := time.NewTimer(s.timeout)

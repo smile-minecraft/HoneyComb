@@ -22,6 +22,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession/agenttest"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // tinyPNG is a 2x1 PNG: small enough for every test, and with a size that is
@@ -168,6 +169,10 @@ func TestAnImageReachesTheTestAgent(t *testing.T) {
 // images alone: no text goes with it and the image still reaches the agent.
 func TestAMessageOfImagesAloneReachesTheTestAgent(t *testing.T) {
 	d := startAgentDaemon(t)
+	// The Prelude is not what this test is about: with the injection off the
+	// agent reads the image alone, with no text of ours in front of it.
+	off := false
+	d.call(client.MethodPromptSettingsSet, protocol.PromptInjectionPolicy{Enabled: &off}, nil)
 	var session client.Session
 	d.call(client.MethodSessionCreate, map[string]any{"projectId": d.project.ID, "title": "Roses", "agent": "tester"}, &session)
 

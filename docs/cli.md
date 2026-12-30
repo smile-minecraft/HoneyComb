@@ -95,7 +95,7 @@ Flags:
 
 The daemon appends its own directory to `PATH` last, so a packaged app finds the tools it ships without taking precedence over the ones the user installed. `workbee` is the exception: when a `workbee` executable sits beside the daemon (`workbee.exe` on Windows), the daemon prefers that copy for agent detection (`acp.list`), agent options, and the session it launches, and launches it by its own path. A `workbee` installed elsewhere can be older and lack the `acp` subcommand. When the daemon carries no `workbee`, the one on `PATH` is used. Every other command, including the commands an agent runs itself, keeps resolving through `PATH`.
 
-`honeycombd mcp-dispatch` is the stdio MCP server through which a coding agent hands work to another agent. It takes no flags. The daemon offers it, under the name `honeycomb-dispatch`, to every agent it starts that accepts MCP servers, and the agent then runs it; there is normally no reason to run it by hand. It serves `list_agents`, `start_task`, `get_task`, `send_message`, and `stop_task`, and passes each call on to the daemon that started the agent.
+`honeycombd mcp-dispatch` is the stdio MCP server through which a coding agent hands work to another agent. It takes no flags. The daemon offers it, under the name `honeycomb-dispatch`, to every agent it starts that accepts MCP servers, and the agent then runs it; there is normally no reason to run it by hand. It serves `list_agents`, `start_task`, `start_swarm_batch`, `get_task`, `wait_tasks`, `send_message`, and `stop_task`, and passes each call on to the daemon that started the agent.
 
 The daemon sets its environment through the agent, and without both variables the command prints a message and exits with code `2`:
 
@@ -117,7 +117,42 @@ hc pair [--name <device>] [--json]
 hc revoke <device-id>
 hc plugin list|enable <id>|disable <id> [--json]
 hc theme get|set <theme-id> [--json]
+hc prompt show [--json]
+hc prompt set [--enabled <bool>] [--inject-subagents <bool>] [--lang <code>] [--custom <text>] [--json]
+hc prompt preview [--role <lead|worker>] [--project <id>] [--system-prompt <text>] [--json]
+hc dispatch quota show [--json]
+hc dispatch quota set [--workbee-per-session <n>] [--workbee-overall <n>] [--peer-per-session <n>] [--peer-overall <n>] [--json]
 hc version [--json]
+```
+
+### Prompt Injection and Swarm Quota (`hc prompt` and `hc dispatch quota`)
+
+`hc prompt` manages the first-turn Prelude injection policy stored in `<data-dir>/settings.json` and previews the rendered Prelude without starting an agent:
+
+- `hc prompt show [--socket <path>] [--json]`: prints the normalized injection policy (`enabled`, `language`, `inject subagents`, `custom`), built-in language presets (`auto`, `en`, `zh-TW`, `zh-CN`, `ja`), and limits (`64` characters for language, `8192` bytes for custom instructions).
+- `hc prompt set [--socket <path>] [--enabled <bool>] [--inject-subagents <bool>] [--lang <code>] [--custom <text>] [--json]`: reads the stored policy first and updates only the flags you pass (requiring at least one flag). Passing `--lang ""` resets the response language to `auto`; passing `--custom ""` clears custom instructions.
+- `hc prompt preview [--socket <path>] [--role <lead|worker>] [--project <id>] [--system-prompt <text>] [--json]`: asks `honeycombd` to render the Prelude for `lead` or `worker` (default `worker`) together with its resolved response language and estimated token count. `--project` sets the session `projectId` used to score relevance in the `lead` skill index (currently `honeycombd` compiles the global skill `paths` configured in `capabilities.json` together with built-in skills).
+
+`hc dispatch quota` inspects and updates the two-pool swarm concurrency limits enforced by `honeycombd` (WorkBee workers default to `16` per session / `24` overall with a ceiling of `32`; peer agents default to `4` per session / `8` overall with a ceiling of `16`):
+
+- `hc dispatch quota show [--socket <path>] [--json]`: prints the active limits for both pools and their hard ceilings.
+- `hc dispatch quota set [--socket <path>] [--workbee-per-session <n>] [--workbee-overall <n>] [--peer-per-session <n>] [--peer-overall <n>] [--json]`: reads the stored quota first and updates only the pools you pass (requiring at least one flag). Passing `0` restores that field's default; `per-session` cannot exceed `overall` within the same pool. Changes take effect immediately for subsequent dispatches without restarting `honeycombd`.
+
+Examples:
+
+```sh
+# Inspect the active prompt injection policy and preview the Lead Prelude
+hc prompt show
+hc prompt preview --role lead --project my-project
+
+# Pin responses to Traditional Chinese while keeping subagent injection enabled
+hc prompt set --lang zh-TW --custom "Keep summaries under 5 bullet points."
+hc prompt set --enabled=false
+
+# Raise WorkBee swarm fan-out to 20 per session / 32 overall while keeping peer agents at 4/8
+hc dispatch quota show
+hc dispatch quota set --workbee-per-session 20 --workbee-overall 32
+hc dispatch quota set --workbee-per-session 0 --json
 ```
 
 ## HiveWork (`hivework`)

@@ -198,6 +198,20 @@ func (m *Manager) CancelDispatched(id string) error {
 	return live.stop(true)
 }
 
+// Reset starts the conversation of a session over, so a bot whose system
+// prompt, agent, account or picks were changed answers in a new context at
+// once. The turn that runs ends, the agent process goes, and the conversation
+// the provider held is forgotten: the next message opens a new one, led by the
+// launch of that moment, and nothing of the old one carries over. The stored
+// transcript is left for the caller to keep or delete.
+func (m *Manager) Reset(ctx context.Context, id string) error {
+	live, err := m.session(id, true)
+	if err != nil {
+		return err
+	}
+	return live.startOver(ctx)
+}
+
 // Busy names the sessions whose agent is inside a turn or about to start one.
 func (m *Manager) Busy() map[string]bool {
 	m.mu.Lock()

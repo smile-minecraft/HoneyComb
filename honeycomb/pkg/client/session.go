@@ -145,9 +145,11 @@ type PairingResult struct {
 // Everything else - renaming or deleting a session, picking the options of an
 // agent, asking for a working copy of a project, writing or deleting a file,
 // running a command, creating, changing, deleting, resetting or escalating a
-// bot, plugins, subscriptions, pairings, the theme, the notifications, the
-// accounts, the GenUI actions and the remote listener switch - stays on the
-// trusted local transport, where the person at this computer is.
+// bot, changing the prompt settings, the swarm quota or the resource budget,
+// plugins,
+// subscriptions, pairings, the theme, the notifications, the accounts, the
+// GenUI actions and the remote listener switch - stays on the trusted local
+// transport, where the person at this computer is.
 //
 // The list is deliberately closed: a method added to the daemon is refused to
 // a paired device until it is named here.
@@ -202,6 +204,20 @@ func PairedDeviceMethods() []string {
 		MethodSubscriptionsModels,
 		MethodSubscriptionsCatalog,
 		MethodWorkBeeModelGet,
+		// The prompt injection policy, the Prelude preview and the swarm
+		// concurrency quota of this computer are a read model for a paired
+		// device: it reads the policy that is applied, previews the Prelude a
+		// session would receive and reads the quota it fans out under. Writing
+		// the policy or the quota stays on the trusted local transport.
+		MethodPromptSettingsGet,
+		MethodPromptPreview,
+		MethodDispatchQuotaGet,
+		// The resource budget and the live resource telemetry of this computer
+		// are a read model for a paired device too: it reads the budget that is
+		// applied and what the daemon observes of the machine it runs on.
+		// Raising or lowering that budget stays on the trusted local transport.
+		MethodResourceBudgetGet,
+		MethodResourceStatus,
 
 		// GenUI surfaces are readable; dispatching actions on them is not.
 		MethodGenUISnapshot,
