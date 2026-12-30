@@ -417,3 +417,44 @@ func TestCleanupBranchHonoursTheDeletePolicy(t *testing.T) {
 		t.Errorf("report.Errors = %v, want no complaints", report.Errors)
 	}
 }
+
+func TestConfigRejectsNegativeBatchAttemptsAndPollInterval(t *testing.T) {
+	base := func() Config {
+		return Config{
+			DataDir: t.TempDir(),
+			RepoDir: t.TempDir(),
+			Repo:    "honeycomb/test",
+		}
+	}
+	cases := []struct {
+		name  string
+		patch func(*Config)
+	}{
+		{"negative MaxBatchSize", func(c *Config) { c.MaxBatchSize = -1 }},
+		{"negative MaxAttempts", func(c *Config) { c.MaxAttempts = -1 }},
+		{"negative PollInterval", func(c *Config) { c.PollInterval = -time.Second }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base()
+			tc.patch(&cfg)
+			if _, err := New(cfg, &stubForge{}, &stubGit{}); !errors.Is(err, ErrInvalidRequest) {
+				t.Fatalf("New(%s) error = %v, want ErrInvalidRequest", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestMatchesRefDoesNotCollideCustomEntryIDWithLegacyKey(t *testing.T) {
+	pr42 := Entry{EntryID: "mt-42-1", Repo: "owner/repo", Number: 42}
+	if matchesRef("owner/repo#42", pr42) {
+		t.Fatal("entry with non-empty EntryID matched a custom ref equal to its Key")
+	}
+	if !matchesRef("mt-42-1", pr42) {
+		t.Fatal("entry did not match its own EntryID")
+	}
+	legacy := Entry{Repo: "owner/repo", Number: 42}
+	if !matchesRef("owner/repo#42", legacy) {
+		t.Fatal("legacy entry without EntryID did not fall back to Key")
+	}
+}

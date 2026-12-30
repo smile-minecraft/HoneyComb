@@ -352,13 +352,13 @@ func (c Config) withDefaults() Config {
 	if out.MergeMethod == "" {
 		out.MergeMethod = "squash"
 	}
-	if out.MaxBatchSize <= 0 {
+	if out.MaxBatchSize == 0 {
 		out.MaxBatchSize = 6
 	}
-	if out.MaxAttempts <= 0 {
+	if out.MaxAttempts == 0 {
 		out.MaxAttempts = 5
 	}
-	if out.PollInterval <= 0 {
+	if out.PollInterval == 0 {
 		out.PollInterval = 5 * time.Second
 	}
 	if out.Now == nil {

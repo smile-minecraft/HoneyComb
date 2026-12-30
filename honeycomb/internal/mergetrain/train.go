@@ -128,6 +128,7 @@ func (t *Train) Enqueue(req EnqueueRequest) (Entry, bool, error) {
 		}
 		updated.Attempts = 0
 		updated.LastError = ""
+		updated.ChangedFiles = nil
 		updated.ScopeViolations = nil
 		updated.UpdatedAt = now
 		t.doc.Entries[i] = updated
@@ -914,11 +915,16 @@ func (t *Train) recordStep(report StepReport) {
 }
 
 // persistLocked writes the document. The caller holds mu.
+// UpdatedAt is only committed to memory after Save succeeds so a write failure
+// leaves in-memory state identical to disk.
 func (t *Train) persistLocked() error {
-	t.doc.UpdatedAt = t.cfg.Now()
-	if err := t.store.Save(t.doc); err != nil {
+	now := t.cfg.Now()
+	doc := t.doc
+	doc.UpdatedAt = now
+	if err := t.store.Save(doc); err != nil {
 		return err
 	}
+	t.doc.UpdatedAt = now
 	return nil
 }
 
@@ -970,10 +976,13 @@ func entryRef(entry Entry) string {
 	return entry.Key()
 }
 
-// matchesRef reports whether an entry is the one a ref names.
+// matchesRef reports whether an entry is the one a ref names. When an entry
+// carries its own EntryID, only that EntryID matches (preventing a custom
+// EntryID from colliding with another PR's legacy Key); legacy entries without
+// an EntryID fall back to matching Key.
 func matchesRef(ref string, entry Entry) bool {
-	if entry.EntryID != "" && entry.EntryID == ref {
-		return true
+	if entry.EntryID != "" {
+		return entry.EntryID == ref
 	}
 	return entry.Key() == ref
 }
