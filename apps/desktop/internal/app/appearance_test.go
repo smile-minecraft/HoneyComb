@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -519,5 +520,102 @@ func TestZoomIsHeldToTheRoomOfTheWindow(t *testing.T) {
 	}
 	if got, want := shell.Layout().WindowWidth, LayoutMinWidth/MinUIScale; math.Abs(got-want) > 0.01 {
 		t.Fatalf("the panes share %v px, want %v", got, want)
+	}
+}
+
+// TestSettingsUserAvatarMovesTheRevisionForEveryChange proves the appearance
+// snapshot carries the stored avatar reference and counts every change of it,
+// so a transcript repaints the picture it already drew, and that a reference
+// reaching outside the settings folder is refused.
+func TestSettingsUserAvatarMovesTheRevisionForEveryChange(t *testing.T) {
+	shell := newTestShell(t)
+	settings := shell.Settings()
+	var notified []AppearanceUpdate
+	settings.SubscribeAppearance(func(update AppearanceUpdate) {
+		notified = append(notified, update)
+	})
+
+	if got := settings.UserAvatar(); got != "" {
+		t.Fatalf("a fresh install shows the default letter avatar, got %q", got)
+	}
+	update, err := settings.SetUserAvatar("avatars/user-avatar.png")
+	if err != nil {
+		t.Fatalf("SetUserAvatar failed: %v", err)
+	}
+	if update.UserAvatar != "avatars/user-avatar.png" {
+		t.Fatalf("UserAvatar = %q, want the stored reference", update.UserAvatar)
+	}
+	if update.UserAvatarRevision != 1 {
+		t.Fatalf("UserAvatarRevision = %d, want 1", update.UserAvatarRevision)
+	}
+	if len(notified) == 0 || notified[len(notified)-1].UserAvatarRevision != 1 {
+		t.Fatalf("listeners were not told about the new avatar: %+v", notified)
+	}
+	if got := settings.Appearance().UserAvatar; got != "avatars/user-avatar.png" {
+		t.Fatalf("Appearance().UserAvatar = %q, want the stored reference", got)
+	}
+
+	// Another picture lands on the same file, so the revision has to move even
+	// though the reference is the one it was.
+	again, err := settings.SetUserAvatar("avatars/user-avatar.png")
+	if err != nil {
+		t.Fatalf("second SetUserAvatar failed: %v", err)
+	}
+	if again.UserAvatarRevision != 2 {
+		t.Fatalf("UserAvatarRevision = %d, want 2", again.UserAvatarRevision)
+	}
+
+	// A reference outside the settings folder is no avatar at all.
+	outside, err := settings.SetUserAvatar("../../etc/passwd")
+	if err != nil {
+		t.Fatalf("SetUserAvatar of a path outside the settings folder failed: %v", err)
+	}
+	if outside.UserAvatar != "" || settings.UserAvatar() != "" {
+		t.Fatalf("UserAvatar = %q, want none for a path outside the settings folder", outside.UserAvatar)
+	}
+	if outside.UserAvatarRevision != 3 {
+		t.Fatalf("UserAvatarRevision = %d, want 3", outside.UserAvatarRevision)
+	}
+}
+
+// TestShellPersistsUserAvatarAcrossRestart proves a chosen avatar survives a
+// restart of the window and that resetting it clears the field again.
+func TestShellPersistsUserAvatarAcrossRestart(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "studio.json")
+	shell, err := NewShell(testShellOptionsFrom(t, configPath))
+	if err != nil {
+		t.Fatalf("NewShell failed: %v", err)
+	}
+	if _, err := shell.SetUserAvatar("avatars/user-avatar.png"); err != nil {
+		t.Fatalf("SetUserAvatar failed: %v", err)
+	}
+	if got := shell.UserAvatar(); got != "avatars/user-avatar.png" {
+		t.Fatalf("UserAvatar = %q, want the stored reference", got)
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read the saved settings: %v", err)
+	}
+	if !strings.Contains(string(raw), `"userAvatar": "avatars/user-avatar.png"`) {
+		t.Fatalf("the saved settings do not carry the avatar: %s", raw)
+	}
+
+	reopened, err := NewShell(testShellOptionsFrom(t, configPath))
+	if err != nil {
+		t.Fatalf("NewShell on the saved settings failed: %v", err)
+	}
+	if got := reopened.UserAvatar(); got != "avatars/user-avatar.png" {
+		t.Fatalf("the avatar did not survive a restart: %q", got)
+	}
+
+	if _, err := reopened.SetUserAvatar(""); err != nil {
+		t.Fatalf("resetting the avatar failed: %v", err)
+	}
+	reset, err := NewShell(testShellOptionsFrom(t, configPath))
+	if err != nil {
+		t.Fatalf("NewShell after the reset failed: %v", err)
+	}
+	if got := reset.UserAvatar(); got != "" {
+		t.Fatalf("the avatar came back after a reset: %q", got)
 	}
 }
