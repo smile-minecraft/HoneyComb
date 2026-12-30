@@ -165,6 +165,7 @@ func (m *Model) stageHeaderView() {
 			}
 		})
 		m.intellectStageHintView()
+		m.botHeaderView()
 		m.newTaskButton()
 		m.stageInspectPill()
 		m.intellectStageButtons()
@@ -223,6 +224,11 @@ func (m *Model) stageTitle() (icon, title string) {
 		return sidebar.IconKanban, m.t("Task Board")
 	}
 	if m.noBotOpen() {
+		if m.noBots() {
+			// A window that holds no bot at all has no list to pick from: the
+			// title says what the empty conversation is waiting for.
+			return sidebar.IconBot, m.t("No bots yet")
+		}
 		return sidebar.IconBot, m.t("Direct Messages")
 	}
 	selected := shell.Sidebar().SelectedID()
