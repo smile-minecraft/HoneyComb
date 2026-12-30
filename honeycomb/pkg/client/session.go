@@ -145,7 +145,8 @@ type PairingResult struct {
 // Everything else - renaming or deleting a session, picking the options of an
 // agent, asking for a working copy of a project, writing or deleting a file,
 // running a command, creating, changing, deleting, resetting or escalating a
-// bot, changing the prompt settings or the swarm quota, plugins,
+// bot, changing the prompt settings, the swarm quota or the resource budget,
+// plugins,
 // subscriptions, pairings, the theme, the notifications, the accounts, the
 // GenUI actions and the remote listener switch - stays on the trusted local
 // transport, where the person at this computer is.
@@ -211,6 +212,12 @@ func PairedDeviceMethods() []string {
 		MethodPromptSettingsGet,
 		MethodPromptPreview,
 		MethodDispatchQuotaGet,
+		// The resource budget and the live resource telemetry of this computer
+		// are a read model for a paired device too: it reads the budget that is
+		// applied and what the daemon observes of the machine it runs on.
+		// Raising or lowering that budget stays on the trusted local transport.
+		MethodResourceBudgetGet,
+		MethodResourceStatus,
 
 		// GenUI surfaces are readable; dispatching actions on them is not.
 		MethodGenUISnapshot,

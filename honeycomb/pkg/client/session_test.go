@@ -219,3 +219,27 @@ func TestPairedDeviceMethodsPromptAndQuotaMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestPairedDeviceMethodsResourceMatrix pins what a paired device may do with
+// the resource budget of this computer: it reads the budget that is applied and
+// what the daemon observes of the machine, and never raises or lowers the
+// budget itself.
+func TestPairedDeviceMethodsResourceMatrix(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, method := range PairedDeviceMethods() {
+		if allowed[method] {
+			t.Errorf("PairedDeviceMethods() names %q twice", method)
+		}
+		allowed[method] = true
+	}
+	for _, method := range []string{
+		MethodResourceBudgetGet, MethodResourceStatus,
+	} {
+		if !allowed[method] {
+			t.Errorf("PairedDeviceMethods() = missing %q", method)
+		}
+	}
+	if allowed[MethodResourceBudgetSet] {
+		t.Errorf("PairedDeviceMethods() = %q, want no resource method that writes", MethodResourceBudgetSet)
+	}
+}
