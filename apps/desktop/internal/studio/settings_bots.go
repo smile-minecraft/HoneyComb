@@ -426,20 +426,33 @@ func (m *Model) botRow(bot daemonlink.NativeBot) {
 					m.uiText(13, s.FontWeight(s.Semibold), s.SingleLine(true)), s.MinWidth(0), s.TextColor(m.tok("textPrimary")),
 				).TooltipTruncated()
 				token := botStatusToken(bot)
+				statusLabel := botStatusLabel(bot)
 				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.NoShrink(true), s.Background(m.tok(token)))
-				ui.Text(m.t(botStatusLabel(bot))).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok(token)))
+				ui.Text(m.tDyn(statusLabel)).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok(token)))
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(7), s.Align(s.Center)).Children(func() {
-				m.catalogMeta("Agent " + botAgentLabel(bot))
-				m.catalogMeta("Model " + botModelLabel(bot))
+				agentName := strings.TrimSpace(bot.Agent)
+				modelName := strings.TrimSpace(bot.Options["model"])
+				m.botMetaDyn(func() string {
+					if agentName == "" {
+						return m.tf("Agent %s", m.t("default agent"))
+					}
+					return m.tf("Agent %s", agentName)
+				})
+				m.botMetaDyn(func() string {
+					if modelName == "" {
+						return m.tf("Model %s", m.t("default model"))
+					}
+					return m.tf("Model %s", modelName)
+				})
 				if account := strings.TrimSpace(bot.Account); account != "" {
-					m.catalogMeta("Account " + account)
+					m.botMetaDyn(func() string { return m.tf("Account %s", account) })
 				}
 				if domain := strings.TrimSpace(bot.Domain); domain != "" {
 					m.catalogMeta(domain)
 				}
 				if bot.IsAdapter() {
-					m.catalogMeta(m.t("Adapter"))
+					m.botMetaDyn(m.tDyn("Adapter"))
 				}
 			})
 			if description := strings.TrimSpace(bot.Description); description != "" {
@@ -477,7 +490,9 @@ func (m *Model) botsEditorView() {
 			Label("Bot description").Style(s.MinWidth(0))
 		ui.TextInput(form.agent).Placeholder(m.tDyn("Agent id, for example opencode")).
 			Label("Bot agent").Style(s.MinWidth(0))
-		ui.Checkbox(form.enabled, m.t("Enabled"))
+		ui.Dynamic(func() {
+			ui.Checkbox(form.enabled, m.t("Enabled"))
+		})
 		ui.Text(form.problem).Hidden(func() bool { return form.problem == "" }).Style(
 			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
 		)
@@ -541,6 +556,12 @@ func (m *Model) botsDeleteConfirmView() {
 // Words of the page
 // ---------------------------------------------------------------------------
 
+// botMetaDyn draws a reactive translated metadata token inside a bot row
+// without subscribing the enclosing botsSection to m.rev.
+func (m *Model) botMetaDyn(text func() string) {
+	ui.Text(text).Style(m.metaText(), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textMuted"))).TooltipTruncated()
+}
+
 // settingsBotDisplayName is the name of a bot on screen, falling back to the id the
 // daemon gave it when it stored no name.
 func settingsBotDisplayName(bot daemonlink.NativeBot) string {
@@ -556,22 +577,6 @@ func botEnabledWord(enabled bool) string {
 		return "enabled"
 	}
 	return "disabled"
-}
-
-// botAgentLabel names the agent a bot runs, or the default of this computer.
-func botAgentLabel(bot daemonlink.NativeBot) string {
-	if agent := strings.TrimSpace(bot.Agent); agent != "" {
-		return agent
-	}
-	return "default agent"
-}
-
-// botModelLabel names the model a bot was given, or the default of its agent.
-func botModelLabel(bot daemonlink.NativeBot) string {
-	if model := strings.TrimSpace(bot.Options["model"]); model != "" {
-		return model
-	}
-	return "default model"
 }
 
 // botStatusToken is the palette token of the state a bot is in.
