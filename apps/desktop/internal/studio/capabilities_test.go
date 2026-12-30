@@ -2,9 +2,11 @@ package studio
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -416,7 +418,9 @@ func TestSkillSourcesAndSyncView(t *testing.T) {
 }
 
 // capabilityImportPreviewAnswer is one masked preview that names an MCP server
-// and a skill, with the conflict the two sources of the server cause.
+// and a skill, with the conflict the two sources of the server cause and the one
+// the two skill folders cause. Each wizard is meant to show the section of its
+// own kind alone.
 const capabilityImportPreviewAnswer = `{
   "mcp": {
     "servers": [{"preview": {"name": "github", "command": "npx", "args": ["-y", "server-github"], "secretEnvKeys": ["GITHUB_TOKEN"], "source": {"format": "claude-json", "path": "/srv/other/.claude.json", "pointer": "mcpServers.github"}, "status": "ready"}}],
@@ -425,6 +429,7 @@ const capabilityImportPreviewAnswer = `{
   },
   "skills": {
     "skills": [{"name": "release-notes", "path": "/srv/other/skills/release-notes/SKILL.md", "root": "/srv/other/skills", "source": {"format": "skill-dir", "path": "/srv/other/skills"}, "status": "ready"}],
+    "conflicts": [{"kind": "name-collision", "subject": "release-notes", "detail": "two skill folders declare release-notes", "sources": []}],
     "rootsScanned": 1,
     "entriesVisited": 3
   }
@@ -498,6 +503,9 @@ func TestMCPImportWizardPreviewsAndApplies(t *testing.T) {
 	if strings.Contains(texts, "release-notes") {
 		t.Errorf("the MCP wizard shows a skill candidate: %q", texts)
 	}
+	if strings.Contains(texts, "two skill folders declare release-notes") {
+		t.Errorf("the MCP wizard shows a skill conflict: %q", texts)
+	}
 	if strings.Contains(texts, "Bearer ") {
 		t.Errorf("a credential reached the preview: %q", texts)
 	}
@@ -564,6 +572,9 @@ func TestSkillImportWizardPreviewsAndApplies(t *testing.T) {
 	if strings.Contains(texts, "1 masked secret(s)") {
 		t.Errorf("the skill wizard shows an MCP candidate: %q", texts)
 	}
+	if strings.Contains(texts, "two sources declare github") {
+		t.Errorf("the skill wizard shows an MCP conflict: %q", texts)
+	}
 	pressInSettings(t, tt, "Apply the import")
 	var sent daemonlink.CapabilityImportApplyParams
 	stub.sent(t, daemonlink.MethodCapabilityImportApply, &sent)
@@ -572,6 +583,229 @@ func TestSkillImportWizardPreviewsAndApplies(t *testing.T) {
 	}
 	if len(sent.Sources) != 1 || sent.Sources[0].Path != "/srv/other/skills" {
 		t.Errorf("sources = %+v, want the added folder", sent.Sources)
+	}
+}
+
+// importShortcutLabel names the shortcut button of one preset the way the
+// wizard of its kind offers it, so a test presses what a person presses.
+func importShortcutLabel(preset capabilityImportPreset) string {
+	return "Scan " + preset.Label + " for " + importKindNoun(preset.Kind)
+}
+
+// TestMCPImportShortcutButtonsScanTheInjectedHome proves the MCP wizard offers
+// the config file of every other tool as a shortcut: one press resolves the
+// path under the injected home folder, lists the source with its parser and
+// previews it, so a person never types a path another tool already knows and no
+// test reads the home of whoever runs it.
+func TestMCPImportShortcutButtonsScanTheInjectedHome(t *testing.T) {
+	model, tt, stub := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot:      capabilitySnapshotAnswer,
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+	})
+	model.capabilities.homeDir = func() (string, error) { return fakeHome, nil }
+	openMCPPage(t, tt)
+	pressInSettings(t, tt, "Import MCP servers from other tools")
+
+	for _, preset := range mcpImportPresets() {
+		if _, ok := tt.Find(importShortcutLabel(preset)); !ok {
+			t.Errorf("the MCP wizard offers no shortcut for %s", preset.Label)
+		}
+	}
+	if _, ok := tt.Find("Scan Claude Code for skills"); ok {
+		t.Error("the MCP wizard offers a skill shortcut")
+	}
+
+	pressInSettings(t, tt, "Scan Cursor for MCP servers")
+	want := filepath.Join(fakeHome, filepath.FromSlash(".cursor/mcp.json"))
+	sources := model.capabilities.mcpImport.sources.Peek()
+	if len(sources) != 1 {
+		t.Fatalf("sources = %+v, want the cursor config file alone", sources)
+	}
+	if sources[0].Path != want || sources[0].Format != "cursor-json" || sources[0].Label != "Cursor" {
+		t.Errorf("source = %+v, want %q parsed as cursor-json and labelled Cursor", sources[0], want)
+	}
+	if !model.capabilities.mcpImport.previewed {
+		t.Fatal("the shortcut never previewed the source it listed")
+	}
+	var sent daemonlink.CapabilityImportPreviewParams
+	stub.sent(t, daemonlink.MethodCapabilityImportPreview, &sent)
+	if len(sent.Sources) != 1 || sent.Sources[0].Path != want {
+		t.Errorf("preview sources = %+v, want %q", sent.Sources, want)
+	}
+	texts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, "github") || !strings.Contains(texts, "Selected") {
+		t.Errorf("the shortcut preview is missing the MCP candidate: %q", texts)
+	}
+	if strings.Contains(texts, "release-notes") {
+		t.Errorf("the MCP shortcut preview shows a skill: %q", texts)
+	}
+	if len(model.capabilities.skillImport.sources.Peek()) != 0 || model.capabilities.skillImport.previewed {
+		t.Error("the MCP shortcut reached the skill import wizard")
+	}
+
+	// A second press of the same shortcut keeps one source, so a person who
+	// presses twice never lists the same config file twice.
+	pressInSettings(t, tt, "Scan Cursor for MCP servers")
+	if again := model.capabilities.mcpImport.sources.Peek(); len(again) != 1 {
+		t.Errorf("sources after a second press = %+v, want the config file once", again)
+	}
+}
+
+// TestSkillImportShortcutButtonsScanTheInjectedHome proves the Skills wizard
+// offers the skill folder of every other tool as a shortcut: one press resolves
+// the folder under the injected home folder, lists it and previews the skill
+// alone.
+func TestSkillImportShortcutButtonsScanTheInjectedHome(t *testing.T) {
+	model, tt, stub := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot:      capabilitySnapshotAnswer,
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+	})
+	model.capabilities.homeDir = func() (string, error) { return fakeHome, nil }
+	openSkillsPage(t, tt)
+	pressInSettings(t, tt, "Import skills from other tools")
+
+	for _, preset := range skillImportPresets() {
+		if _, ok := tt.Find(importShortcutLabel(preset)); !ok {
+			t.Errorf("the Skills wizard offers no shortcut for %s", preset.Label)
+		}
+	}
+	if _, ok := tt.Find("Scan OpenCode for MCP servers"); ok {
+		t.Error("the Skills wizard offers an MCP shortcut")
+	}
+
+	pressInSettings(t, tt, "Scan Claude Code for skills")
+	want := filepath.Join(fakeHome, filepath.FromSlash(".claude/skills"))
+	sources := model.capabilities.skillImport.sources.Peek()
+	if len(sources) != 1 {
+		t.Fatalf("sources = %+v, want the claude skill folder alone", sources)
+	}
+	if sources[0].Path != want || sources[0].Format != "skill-dir" || sources[0].Label != "Claude Code" {
+		t.Errorf("source = %+v, want %q scanned as skill-dir and labelled Claude Code", sources[0], want)
+	}
+	if !model.capabilities.skillImport.previewed {
+		t.Fatal("the shortcut never previewed the folder it listed")
+	}
+	var sent daemonlink.CapabilityImportPreviewParams
+	stub.sent(t, daemonlink.MethodCapabilityImportPreview, &sent)
+	if len(sent.Sources) != 1 || sent.Sources[0].Path != want {
+		t.Errorf("preview sources = %+v, want %q", sent.Sources, want)
+	}
+	texts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, "release-notes") || !strings.Contains(texts, "Selected") {
+		t.Errorf("the shortcut preview is missing the skill candidate: %q", texts)
+	}
+	if strings.Contains(texts, "1 masked secret(s)") {
+		t.Errorf("the skill shortcut preview shows an MCP server: %q", texts)
+	}
+	if len(model.capabilities.mcpImport.sources.Peek()) != 0 || model.capabilities.mcpImport.previewed {
+		t.Error("the skill shortcut reached the MCP import wizard")
+	}
+}
+
+// TestImportShortcutRefusesTheOtherKind proves a shortcut never crosses the two
+// wizards: the MCP wizard refuses a skill folder and the Skills wizard refuses
+// a config file, so a source list holds the sources of its own kind alone.
+func TestImportShortcutRefusesTheOtherKind(t *testing.T) {
+	model, _, _ := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+	})
+	model.capabilities.homeDir = func() (string, error) { return fakeHome, nil }
+
+	mcp := model.capabilities.mcpImport
+	model.importFromPreset(mcp, skillImportPresets()[0])
+	if len(mcp.sources.Peek()) != 0 || mcp.previewed {
+		t.Errorf("the MCP wizard listed a skill folder: %+v", mcp.sources.Peek())
+	}
+	if !strings.Contains(mcp.problem, "Claude Code") || !strings.Contains(mcp.problem, "skills") {
+		t.Errorf("problem = %q, want it to name the refused shortcut and its kind", mcp.problem)
+	}
+
+	skill := model.capabilities.skillImport
+	model.importFromPreset(skill, mcpImportPresets()[0])
+	if len(skill.sources.Peek()) != 0 || skill.previewed {
+		t.Errorf("the Skills wizard listed a config file: %+v", skill.sources.Peek())
+	}
+	if !strings.Contains(skill.problem, "MCP servers") {
+		t.Errorf("problem = %q, want it to name the kind the shortcut imports", skill.problem)
+	}
+}
+
+// TestImportShortcutReportsABadHomeDirectory proves a shortcut that cannot
+// resolve the home folder says why and lists nothing, rather than guessing a
+// path under a home it never learned.
+func TestImportShortcutReportsABadHomeDirectory(t *testing.T) {
+	model, _, _ := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+	})
+	model.capabilities.homeDir = func() (string, error) { return "", errors.New("no home directory") }
+	mcp := model.capabilities.mcpImport
+	model.importFromPreset(mcp, mcpImportPresets()[0])
+	if len(mcp.sources.Peek()) != 0 || mcp.previewed {
+		t.Errorf("the shortcut listed a source without a home folder: %+v", mcp.sources.Peek())
+	}
+	if !strings.Contains(mcp.problem, "no home directory") {
+		t.Errorf("problem = %q, want the failure of the home folder lookup", mcp.problem)
+	}
+}
+
+// TestImportPreviewKeepsOneKindOfCandidateAndConflict proves the preview one
+// wizard keeps carries its own kind alone: the MCP wizard lists the server and
+// its conflict without the skill and its conflict, the Skills wizard the other
+// way round, and the ticked set it seeds holds the ready candidates of that kind
+// alone.
+func TestImportPreviewKeepsOneKindOfCandidateAndConflict(t *testing.T) {
+	model, _, _ := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot:      capabilitySnapshotAnswer,
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+	})
+	mcp := model.capabilities.mcpImport
+	mcp.sources.Set([]daemonlink.CapabilityImportSource{{Path: "/srv/other/.claude.json", Format: "claude-json"}})
+	model.previewCapabilityImport(mcp)
+	mcpPreview := mcp.preview.Peek()
+	if len(mcpPreview.MCP.Servers) != 1 || len(mcpPreview.MCP.Conflicts) != 1 {
+		t.Errorf("the MCP wizard kept %+v, want the server and its conflict", mcpPreview.MCP)
+	}
+	if len(mcpPreview.Skills.Skills) != 0 || len(mcpPreview.Skills.Conflicts) != 0 {
+		t.Errorf("the MCP wizard kept skills: %+v", mcpPreview.Skills)
+	}
+	if len(mcp.selections) != 1 {
+		t.Errorf("ticked keys = %v, want the ready MCP server alone", mcp.selections)
+	}
+
+	skill := model.capabilities.skillImport
+	skill.sources.Set([]daemonlink.CapabilityImportSource{{Path: "/srv/other/skills", Format: "skill-dir"}})
+	model.previewCapabilityImport(skill)
+	skillPreview := skill.preview.Peek()
+	if len(skillPreview.Skills.Skills) != 1 || len(skillPreview.Skills.Conflicts) != 1 {
+		t.Errorf("the Skills wizard kept %+v, want the skill and its conflict", skillPreview.Skills)
+	}
+	if len(skillPreview.MCP.Servers) != 0 || len(skillPreview.MCP.Conflicts) != 0 {
+		t.Errorf("the Skills wizard kept MCP servers: %+v", skillPreview.MCP)
+	}
+	if len(skill.selections) != 1 {
+		t.Errorf("ticked keys = %v, want the ready skill alone", skill.selections)
+	}
+}
+
+// TestImportSelectionsKeepTheKindOfTheWizard proves an apply of one wizard
+// carries the ticked candidates of its own kind alone, whatever else the ticked
+// set of a mixed preview holds.
+func TestImportSelectionsKeepTheKindOfTheWizard(t *testing.T) {
+	model, _, _ := capabilityModel(t, nil)
+	preview := mixedImportPreview()
+	for _, kind := range []string{daemonlink.CapabilityImportKindMCP, daemonlink.CapabilityImportKindSkill} {
+		state := newCapabilityImportState(kind)
+		state.preview.Set(preview)
+		for _, key := range capabilityImportReadyKeys(preview) {
+			state.selections[key] = true
+		}
+		got := model.importSelections(state)
+		if len(got) != 1 {
+			t.Fatalf("importSelections(%q) = %+v, want the one ready candidate of that kind", kind, got)
+		}
+		if got[0].Kind != kind {
+			t.Errorf("importSelections(%q) = %+v, want the %s candidate alone", kind, got, kind)
+		}
 	}
 }
 

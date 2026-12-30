@@ -620,6 +620,25 @@ func importCopy(kind string) capabilityImportCopy {
 	}
 }
 
+// importPresetRow draws the shortcut buttons of one import wizard: the config
+// files and skill folders another AI tool already keeps under the home folder.
+// One press resolves the path, lists it and previews it, so a person never has
+// to type a path the other tool already knows.
+func (m *Model) importPresetRow(state *capabilityImportState) {
+	presets := importPresetsForKind(state.kind)
+	if len(presets) == 0 {
+		return
+	}
+	ui.Row().Label("Import shortcuts").Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		for _, preset := range presets {
+			shortcut := preset
+			m.textButtonDyn(m.tDyn(shortcut.Label), never, func() {
+				m.importFromPreset(state, shortcut)
+			}).Label("Scan " + shortcut.Label + " for " + importKindNoun(shortcut.Kind))
+		}
+	})
+}
+
 // capabilityImportView is the masked import wizard of one page: the source
 // locations, the preview with every secret masked, the conflict strategy and the
 // answer of the apply. It draws the candidates of its own kind alone.
@@ -631,6 +650,7 @@ func (m *Model) capabilityImportView(state *capabilityImportState) {
 	words := importCopy(state.kind)
 	ui.Column().Label("Import from other tools").Style(s.Gap(8), s.Padding(12), s.Radius(cornerCard), s.Background(m.tok("bgSurface")), m.jellyCardShadow()).Children(func() {
 		m.settingsHint(words.intro)
+		m.importPresetRow(state)
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.TextInput(state.path).Placeholder(m.tDyn(words.placeholder)).Label(words.pathLabel).Style(s.Grow(1), s.MinWidth(0))
 			m.textButtonDyn(m.tDyn("Add source"), never, func() { m.addImportSource(state) }).Label("Add the import source")
