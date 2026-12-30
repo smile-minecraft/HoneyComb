@@ -629,7 +629,7 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 		// a terminal it started itself.
 		AllowedMethods: client.RemotePairedDeviceMethods(),
 		// MaxBodyBytes stays unset: a paired device posts at most the default
-		// megabyte, and sends no images at all.
+		// megabyte, and sends no attachments at all.
 		Log: logger,
 	})
 	if err != nil {
