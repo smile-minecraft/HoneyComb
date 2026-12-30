@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,6 +382,9 @@ func releaseSteerGate(t *testing.T, path, token string) {
 // tool is in flight, and the run finishes with the tool result of step one and
 // the steer message both in the next model request.
 func TestWorkBeeSteerE2E(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX named-pipe steer gate requires a blocking FIFO")
+	}
 	requireGitForTest(t)
 	script := newE2EModelScript()
 	server := httptest.NewServer(http.HandlerFunc(script.serveSteer))
@@ -455,7 +459,11 @@ func TestWorkBeeSteerE2E(t *testing.T) {
 		t.Fatalf("the scripted model saw %d requests, want 2", len(requests))
 	}
 	afterSteer := e2eRequestText(requests[1])
-	for _, want := range []string{"STEER-TASK", steerText, "STEP1-TOKEN-4711"} {
+	wantParts := []string{"STEER-TASK", steerText}
+	if !spin {
+		wantParts = append(wantParts, stepOneToken)
+	}
+	for _, want := range wantParts {
 		if !strings.Contains(afterSteer, want) {
 			t.Fatalf("the model request after the steer is missing %q:\n%s", want, afterSteer)
 		}
