@@ -4,13 +4,20 @@ All notable changes to HoneyComb are documented in this file.
 
 ## [Unreleased]
 
-User-visible changes on `main` after `0.2.0`.
+User-visible changes on `main` after `0.3.0`.
+
+## [0.3.0] - 2026-12-30
 
 ### Added
 
 - Language packs: English, Traditional Chinese (`zh-TW`), Simplified Chinese (`zh-CN`), and Japanese (`ja`) display languages ship as declarative JSON language plugins under `apps/desktop/internal/i18n/plugins/<locale>/`, Settings lists every active pack, and a key missing from a pack falls back to English. An external pack needs only a `manifest.json` and a `messages.json` in `<data-dir>/locales` (or a plugin that declares `contributes.locales`), and Settings has a `Reload language packs` action.
 - Usage page and meters: a centered Usage dialog lists each provider's quota windows (session, weekly, monthly) under the provider's logo, and the bottom-left dock keeps the context meter with its prune and compact markers, one meter per provider quota bucket, tool shortcuts, and Git controls (`Cmd/Ctrl+J` expands the drawer).
 - Native local bots: create a bot from Studio Settings (`Bots`) or with `hc bot create`, give it its own isolated workspace and agent session, chat with it in Studio and on the phone, and answer with `hc bot decide` the escalations it raises. A bot reaches the ledger only through the read-only L1 observation tools; anything beyond that waits on an escalation a person answers.
+- Studio native local bot experience: the sidebar lists this computer's custom bots and opens a bot editor dialog for creating or editing a bot's name, description, system prompt, domain label, bound agent, account, model, and enabled state, with a second confirmation before permanently deleting a bot and its workspace; Command Palette entries open the bots, bot creation, and the Bots settings page, and all bot UI phrases ship in the English, Traditional Chinese, Simplified Chinese, and Japanese language packs.
+- Custom user avatar: Appearance settings in Studio let you pick an avatar image, automatically orient, crop, and scale it, show it in conversations, and reset it to the default.
+- Multi-type file attachments in Studio and the daemon: besides images, the composer and transcript accept UTF-8 text files and PDF, Office, and archive documents up to 8 files per message, 10 MiB per file, and 20 MiB in total, with drag-and-drop and composer previews; attachment handling stays local to the daemon.
+- In-flight steer and PR merge train controls: Studio and the Mobile Companion let you steer a running agent session without ending its turn, and Studio adds a right-hand panel for the pull request merge train.
+- Studio resource settings: Settings exposes the machine resource budget and live resource telemetry alongside the `hc resource` commands.
 - Merge train: `hc pr train status|enqueue|cancel` and `hc pr train policy get|set` queue pull requests from several agents onto one base branch, land them in order with a stored batch and merge policy, and expose the queue to a lead session through built-in merge train tools.
 - Session steering: `session/steer` (and `hc session steer <session-id> <text>`) sends a message into a running session without ending its turn, in `queued`, `in_flight`, or `interrupt_and_resume` mode, and checkpoints each step so a failed run can resume from its last good transcript.
 - Resource governance: `hc resource status` reports live agent processes, embedded WorkBee sessions, pooled MCP servers, the heavy exec gate, and memory telemetry; `hc resource budget get|set|reset` reads and changes the resource budget (upstream MCP idle sleep, tool result byte cap, idle timeouts per session kind, heavy exec slots, toolchain jobs per agent, free memory floor, clean worktree TTL, shared toolchain cache, HTTP virtual MCP, in-process WorkBee).
@@ -30,7 +37,8 @@ User-visible changes on `main` after `0.2.0`.
 - Sidebar and deck panes are draggable and remember their width; per-conversation `Auto-approve` answers permission prompts automatically; unsent drafts are kept per conversation; messages can be edited and retried; transcripts can be selected and code blocks copied; a jump-to-bottom button, a deck file tree context menu, and a unified image lightbox were added.
 - The Hex Map projects live sessions and work items onto the graph, and the non-default lenses were removed.
 - WorkBee shares its sandbox toolchain cache across linked Git worktrees.
-- Release assets and CI: `.goreleaser.yaml` builds eight binaries (adding `honeycomb-companion`) into 24 `.tar.gz` archives across `darwin/arm64`, `linux/amd64`, and `windows/amd64`; CI adds `script-tests` (companion packaging script and the pure-Go suite) and `wasm` (js/wasm build of the companion and the client SDK) jobs, and `host-smoke` exercises all eight release binaries.
+- Studio's work group activity log groups long turns under a T3 Code style summary header with indented, bounded step rows, maps step kinds to stable icons and status tones, and cleans worktree paths and MCP tool names; the working banner is replaced by a compact Discord-style typing bar with a subtle stop control under the composer.
+- Release assets and CI: `.goreleaser.yaml` builds eight binaries (adding `honeycomb-companion`) into 24 `.tar.gz` archives across `darwin/arm64`, `linux/amd64`, and `windows/amd64`; CI adds `script-tests` (companion packaging script and the pure-Go suite) and `wasm` (js/wasm build of the companion and the client SDK) jobs, and `host-smoke` exercises all eight release binaries; the release workflow builds, signs, and uploads the Companion `.ipa` to TestFlight on every `v*` tag and on a manual dispatch run.
 
 ### Fixed
 

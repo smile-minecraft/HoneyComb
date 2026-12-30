@@ -4,6 +4,16 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Companion version to send to TestFlight, for example 0.3.0"
+        required: true
+        type: string
+      build_number:
+        description: "CFBundleVersion for this upload (defaults to the workflow run number)"
+        required: false
+        type: string
 
 # Every job starts read-only; only the release job is allowed to write, so it can
 # create the draft GitHub Release with its artifacts.
@@ -19,6 +29,7 @@ concurrency:
 jobs:
   release:
     name: GoReleaser draft release
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,6 +79,7 @@ jobs:
   studio-dmg:
     name: Studio DMG and update (macOS arm64, signed and notarized)
     needs: release
+    if: github.event_name == 'push'
     runs-on: macos-latest
     permissions:
       contents: write
@@ -169,3 +181,120 @@ jobs:
             mv "$assets/$checksum_name.new" "$assets/$checksum_name"
           done
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" "$assets/$checksum_name" --clobber
+
+  # HoneyComb Companion ships to TestFlight on every v* tag, and a maintainer
+  # can re-upload a build on its own with a workflow_dispatch run. A tag push
+  # waits for the release job (verification, CHANGELOG check and snapshot)
+  # before the signed .ipa is built and uploaded.
+  companion-ios:
+    name: Companion iOS TestFlight upload (signed)
+    needs: release
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.release.result == 'success')
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.work
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      - name: Check TestFlight signing secrets
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MYGO_ASC_KEY_ID: ${{ secrets.MYGO_ASC_KEY_ID }}
+          MYGO_ASC_ISSUER_ID: ${{ secrets.MYGO_ASC_ISSUER_ID }}
+          MYGO_ASC_KEY: ${{ secrets.MYGO_ASC_KEY }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "$IOS_CERTIFICATE" ] || missing="$missing IOS_CERTIFICATE"
+          [ -n "$IOS_CERTIFICATE_PASSWORD" ] || missing="$missing IOS_CERTIFICATE_PASSWORD"
+          [ -n "$IOS_PROVISIONING_PROFILE" ] || missing="$missing IOS_PROVISIONING_PROFILE"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          [ -n "$MYGO_ASC_KEY_ID" ] || missing="$missing MYGO_ASC_KEY_ID"
+          [ -n "$MYGO_ASC_ISSUER_ID" ] || missing="$missing MYGO_ASC_ISSUER_ID"
+          [ -n "$MYGO_ASC_KEY" ] || missing="$missing MYGO_ASC_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing TestFlight signing secrets:$missing. Refusing to build or upload an unsigned Companion .ipa."
+            exit 1
+          fi
+      - name: Import signing certificate, profile and App Store Connect key
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          MYGO_ASC_KEY: ${{ secrets.MYGO_ASC_KEY }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/honeycomb-ios-signing"
+          mkdir -p "$work"
+          chmod 700 "$work"
+          keychain="$work/signing.keychain-db"
+          kc_pass="$(openssl rand -hex 24)"
+          cert="$work/certificate.p12"
+          printf '%s' "$IOS_CERTIFICATE" | base64 --decode > "$cert"
+          chmod 600 "$cert"
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$cert" -k "$keychain" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$cert"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain
+          printf '%s' "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$work/companion.mobileprovision"
+          chmod 600 "$work/companion.mobileprovision"
+          asc_key="$work/AuthKey.p8"
+          case "$MYGO_ASC_KEY" in
+            *"BEGIN PRIVATE KEY"*) printf '%s\n' "$MYGO_ASC_KEY" > "$asc_key" ;;
+            *) printf '%s' "$MYGO_ASC_KEY" | base64 --decode > "$asc_key" ;;
+          esac
+          chmod 600 "$asc_key"
+      - name: Package, sign and upload Companion to TestFlight
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MYGO_ASC_KEY_ID: ${{ secrets.MYGO_ASC_KEY_ID }}
+          MYGO_ASC_ISSUER_ID: ${{ secrets.MYGO_ASC_ISSUER_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+          DISPATCH_BUILD: ${{ inputs.build_number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="${DISPATCH_VERSION#v}"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -z "$version" ]; then
+            echo "::error::A workflow_dispatch run needs a version input such as 0.3.0."
+            exit 1
+          fi
+          build="${DISPATCH_BUILD:-$RUN_NUMBER}"
+          work="$RUNNER_TEMP/honeycomb-ios-signing"
+          MYGO_ASC_KEY="$work/AuthKey.p8"
+          export MYGO_ASC_KEY
+          bash scripts/package-companion-ios.sh \
+            --version "$version" \
+            --build "$build" \
+            --team "$APPLE_TEAM_ID" \
+            --profile "$work/companion.mobileprovision" \
+            --distribution app-store \
+            --out "$RUNNER_TEMP/companion-ios" \
+            --upload
+      - name: Remove temporary signing material
+        if: always()
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/honeycomb-ios-signing"
+          keychain="$work/signing.keychain-db"
+          if [ -f "$keychain" ]; then
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+          fi
+          if [ -d "$work" ]; then
+            rm -rf "$work"
+          fi
