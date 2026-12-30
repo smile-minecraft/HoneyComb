@@ -378,7 +378,9 @@ func TestGovernorTakesBackACleanExpiredSubagentWorktree(t *testing.T) {
 		t.Fatalf("the working copy of a fresh task is gone: %v", err)
 	}
 
-	// Once nobody needs it any more, the governor gives the copy back.
+	// Once nobody needs it any more (idle agent process already released and TTL
+	// elapsed), the governor gives the copy back.
+	d.daemon.agents.EvictIdleLRU(0)
 	ageSession(t, d, child.ID, time.Duration(governor.policy().CleanWorktreeTTLSeconds+600)*time.Second)
 	if reaped := governor.reapWorktrees(ctx); reaped != 1 {
 		t.Fatalf("reapWorktrees() = %d, want the one clean copy", reaped)
@@ -420,6 +422,11 @@ func TestGovernorKeepsAWorkingCopyWithWork(t *testing.T) {
 			writeIn(t, folder, ".gitignore", ".env\n")
 			commitIn(t, folder, "follow no secrets")
 			writeIn(t, folder, ".env", "token=not-a-real-one\n")
+		}},
+		{name: "an unpushed commit", spread: func(t *testing.T, folder string) {
+			t.Helper()
+			writeIn(t, folder, "tulips.txt", "yellow\n")
+			commitIn(t, folder, "plant tulips locally")
 		}},
 	}
 	for _, tc := range cases {
@@ -553,6 +560,14 @@ func TestGovernorHandsOutATieredIdleTimeout(t *testing.T) {
 	child, _ := dispatchedWorkingCopy(t, d)
 	if got, want := idleTimeoutOf(t, d, child.ID), protocol.DefaultEphemeralIdleSeconds*time.Second; got != want {
 		t.Fatalf("the idle timeout of a task that was asked one thing = %v, want %v", got, want)
+	}
+	// Once a follow-up message arrives, the child becomes a multi-turn subagent
+	// and earns the SubagentIdleSeconds tier.
+	var sent client.SessionMessage
+	d.call(client.MethodSessionSend, client.SessionSend{SessionID: child.ID, Text: "also check the lilies"}, &sent)
+	d.rest(child.ID)
+	if got, want := idleTimeoutOf(t, d, child.ID), protocol.DefaultSubagentIdleSeconds*time.Second; got != want {
+		t.Fatalf("the idle timeout of a multi-turn subagent = %v, want %v", got, want)
 	}
 }
 

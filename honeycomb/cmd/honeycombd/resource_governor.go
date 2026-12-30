@@ -314,7 +314,8 @@ func (g *resourceGovernor) reapWorktrees(ctx context.Context) int {
 		}
 		// Ignored files count with the dirty ones: a .env no commit holds is work
 		// that deleting the copy would lose, whatever git was told to forget.
-		if verdict.Dirty || verdict.Untracked || verdict.Unpushed || verdict.Ignored {
+		// Removable also guards against copies still shared with another conversation.
+		if !verdict.Removable || verdict.Ignored {
 			continue
 		}
 		removed, err := sessionworktree.Remove(ctx, d.worktreeGit, copyOf(stored), sessionworktree.BranchRemoval{
@@ -545,6 +546,13 @@ func (d *Daemon) startVirtualMCPHTTP() error {
 		return fmt.Errorf("honeycombd: serve the virtual MCP over HTTP: %w", err)
 	}
 	d.mu.Lock()
+	if d.mcpHTTP != nil {
+		d.mu.Unlock()
+		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = server.Close(closeCtx)
+		cancel()
+		return nil
+	}
 	d.mcpHTTP = server
 	d.mu.Unlock()
 	d.logger.Info("the virtual MCP is served on loopback HTTP", "addr", server.Addr())
@@ -863,7 +871,10 @@ func (d *Daemon) idleTimeoutFor(stored agentsession.Session) time.Duration {
 	record, known := d.sessions.Find(stored.ID)
 	if known && record.Session.ParentID != "" {
 		seconds = policy.SubagentIdleSeconds
-		if len(record.Messages) <= 1 {
+		// A single-turn dispatched task has at most one prompt and one reply (<= 2
+		// messages); once a follow-up prompt arrives (>= 3 messages) it earns the
+		// longer SubagentIdleSeconds tier.
+		if record.Session.MessageCount <= 2 {
 			seconds = policy.EphemeralIdleSeconds
 		}
 	}
@@ -881,7 +892,10 @@ func (g *resourceGovernor) syncVirtualMCPHTTP() {
 			g.logger().Error("the loopback virtual MCP did not start", daemonlog.ErrorKey, err)
 		}
 	case !want && running != "":
-		if err := g.d.stopVirtualMCPHTTP(context.Background()); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := g.d.stopVirtualMCPHTTP(stopCtx)
+		cancel()
+		if err != nil {
 			g.logger().Error("the loopback virtual MCP did not stop", daemonlog.ErrorKey, err)
 		}
 	}
