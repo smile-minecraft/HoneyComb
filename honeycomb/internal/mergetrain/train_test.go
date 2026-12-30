@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -502,8 +503,10 @@ func TestQueueSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat queue file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("queue file mode = %o, want 600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("queue file mode = %o, want 600", perm)
+		}
 	}
 
 	// And the restarted train drains the queue it recovered.
