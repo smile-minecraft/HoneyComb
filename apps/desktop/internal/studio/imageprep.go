@@ -27,10 +27,15 @@ const (
 	// is about 5 MB, which is the size a model API takes for one image, and it
 	// is the size the daemon keeps.
 	maxComposerImageBytes = 3840 << 10
-	// maxComposerImages bounds how many images one message carries.
-	maxComposerImages = 4
-	// maxComposerTotalBytes bounds the images of one message together.
-	maxComposerTotalBytes = 10 << 20
+	// maxComposerAttachments bounds how many files one message carries. The
+	// daemon holds to the same number.
+	maxComposerAttachments = 8
+	// maxComposerAttachmentBytes bounds one file the composer sends that is
+	// not an image it shrinks. The daemon holds to the same number.
+	maxComposerAttachmentBytes = 10 << 20
+	// maxComposerTotalBytes bounds the attachments of one message together.
+	// The daemon holds to the same number.
+	maxComposerTotalBytes = 20 << 20
 	// maxComposerImageSide is the longest side an image is sent with as it is.
 	// A screenshot of a retina display is wider than this, and a model gains
 	// nothing from the extra pixels, so a larger one is shrunk instead of
