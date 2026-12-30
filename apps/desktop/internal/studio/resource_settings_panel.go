@@ -209,9 +209,11 @@ func (m *Model) setResourceBudget(policy protocol.ResourceBudgetPolicy, notice s
 		if err != nil {
 			return resourceAnswer{}, err
 		}
-		telemetry, err := link.ResourceTelemetry(ctx)
-		if err != nil {
-			return resourceAnswer{}, err
+		telemetry, telErr := link.ResourceTelemetry(ctx)
+		if telErr != nil {
+			// The limits have already been saved on honeycombd; keep the save
+			// result even if the follow-up telemetry refresh hits a transient error.
+			telemetry = daemonlink.ResourceTelemetryReport{}
 		}
 		return resourceAnswer{
 			budget:    daemonlink.ResourceBudgetReport{View: view, Supported: true},
@@ -243,9 +245,11 @@ func (m *Model) askResourceSettings(failed string, store bool, notice string, as
 				state.unsupported = !answer.budget.Supported
 				state.known, state.err = answer.budget.Supported, ""
 				state.budget = answer.budget.View
-				state.telemetryKnown = answer.telemetry.Supported
 				if answer.telemetry.Supported {
+					state.telemetryKnown = true
 					state.status = answer.telemetry.Status
+				} else if !store {
+					state.telemetryKnown = false
 				}
 				if store || !state.dirty {
 					state.dirty = false
@@ -371,12 +375,10 @@ func (m *Model) saveResourceSettings() {
 	m.setResourceBudget(policy, m.t(resourceSaved))
 }
 
-// resetResourceSettings fills the six controls with the budget a daemon that
-// stores none applies and stores it.
+// resetResourceSettings stores the budget a daemon that stores none applies and
+// updates the controls once the daemon accepts the reset.
 func (m *Model) resetResourceSettings() {
-	state := m.resourcePanel()
 	policy := protocol.DefaultResourceBudgetPolicy()
-	state.seed(policy)
 	m.setResourceBudget(policy, m.t(resourceReset))
 }
 
@@ -384,6 +386,7 @@ func (m *Model) resetResourceSettings() {
 // observes of this computer right now and the limits it throttles agents and MCP
 // servers under.
 func (m *Model) resourceEfficiencySection() {
+	m.rev.Get()
 	m.resourcePanel().rev.Get()
 	m.showResourceSettings()
 	state := *m.resourcePanel()
