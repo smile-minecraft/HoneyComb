@@ -74,6 +74,8 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
     - 派工並發分為兩個獨立資源池：`workbee` 工蜂預設為單一對話 16 個、全體合計 24 個（硬上限 32），其餘同儕代理則預設為單一對話 4 個、全體合計 8 個（硬上限 16），可在「設定 → Agents & ACP」或以 `hc dispatch quota`（`show`、`set`）即時調整。
     - `start_swarm_batch` 可一次扇出最多 20 個任務（預設採用 `workbee` 與獨立工作副本），在啟動任何任務前先靜態檢查批次內及同專案執行中任務的 `scope_paths` 是否重疊，有衝突就整批退回；`wait_tasks`（`any` 或 `all` 模式）以事件喚醒取代輪詢等待。被派出的子代理不能再往下派工，且代理只能查看或停止自己派出的工作。
     - 可於「設定 → Agents & ACP」切換「Let agents hand work to other agents」開關；不支援動態 MCP 的代理會照常執行而不掛載派工工具。
+    - 執行期轉向（Steer）與錯誤斷點續接：主代理可用 `steer_task`（或使用者用 `hc session steer`）對執行中的任務下達轉向訊息；若代理接受 `session/steer` 則走 `in_flight` 在下一步驟邊界注入，否則由 daemon 自動降級為受控 `interrupt_and_resume`，同時保留已完成步驟的檢查點與工作副本。若 WorkBee 執行因模型錯誤（`-32011`）失敗，對同一個任務送出續跑訊息（`send_message` / `dispatch.send`）即可載入最後一個檢查點，在同一個工作副本接續而不必重做已完成步驟。
+    - 跨代理合併列車：`hc pr train enqueue <pr>...`（或 `honeycomb_pr_train_enqueue` 工具）會把任一主代理的 Pull Request 放進每條基準分支共用的同一條佇列。列車會把互不衝突、且落後於基準分支的 PR 組成批次一次落地，衝突或超出範圍的 PR 單獨拒絕，並在合併後釋放已合併 PR 對應的乾淨任務工作副本。
 - 蜂巢圖（Hex Map）：以六角網格呈現 HiveWork 任務計畫狀態，並顯示執行中的 WorkBee 工蜂。
 - 任務看板（Task Board）：依狀態欄位瀏覽與管理工作項目。
 
