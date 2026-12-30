@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -829,8 +830,10 @@ func TestResourceSavingE2EToolResultIsTruncatedAndSpilled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat the spill file %s: %v", path, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("the spill file %s is %o, want 0600", path, perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("the spill file %s is %o, want 0600", path, perm)
+		}
 	}
 	kept, err := os.ReadFile(path)
 	if err != nil {
@@ -914,12 +917,14 @@ func TestResourceSavingE2EHeavyExecutionsQueueOnOneGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire the one slot of the gate: %v", err)
 	}
+	verifyCtx, cancelVerify := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelVerify()
 	answers := make([]map[string]any, len(works))
 	failures := make([]error, len(works))
 	done := make(chan int, len(works))
 	for i, work := range works {
 		go func() {
-			answers[i], failures[i] = mcpHTTPRequest(testContext(t), endpoint, "tools/call", map[string]any{
+			answers[i], failures[i] = mcpHTTPRequest(verifyCtx, endpoint, "tools/call", map[string]any{
 				"name": capbroker.HiveWorkToolVerifyRun,
 				"arguments": map[string]any{
 					"workId": work.workID, "expectedVersion": work.version, "summary": "the roses are red",
