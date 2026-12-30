@@ -106,6 +106,10 @@ type liveState struct {
 	// is shown, because an older one says less or is about another session.
 	usageAsked int
 	reloads    int
+	// botCreate opens the form that creates a bot. A host that has the form
+	// hands it in through SetBotCreate; nil leaves the press to say where the
+	// action lands.
+	botCreate func()
 }
 
 // themeAliases maps the daemon's theme catalog onto Studio themes.
@@ -344,8 +348,9 @@ func (m *Model) syncSelection() {
 	if m.mode == ModeLive && m.shell.Rail().ActiveProjectID() != m.live.project {
 		m.applyProjectData()
 	}
-	selected := m.shell.Sidebar().SelectedID()
-	if selected != m.live.session {
+	// A bot direct message reads the session the bot runs, so the bot row the
+	// sidebar selected is not itself the conversation key.
+	if selected := m.conversationID(); selected != m.live.session {
 		m.loadActiveSession()
 	}
 	m.syncSessionWorkspace()
@@ -366,7 +371,9 @@ func (m *Model) selectedSession() (sidebar.Session, bool) {
 // daemon's messages in live mode, the demo messages of that session in demo
 // mode. Another session's messages never leak into it.
 func (m *Model) loadActiveSession() {
-	id := m.shell.Sidebar().SelectedID()
+	// A bot direct message reads the session the bot runs: the bot row names
+	// the bot itself, not the session the daemon stores its conversation in.
+	id := m.conversationID()
 	m.live.session = id
 	// The conversation that comes on screen gets back the text that was left
 	// unsent in it, and keeps the text of the one that leaves.
@@ -420,17 +427,21 @@ func (m *Model) loadActiveSession() {
 // transcriptLoading reports whether the messages of the open session are still
 // on their way, so that a session with messages never looks empty first.
 func (m *Model) transcriptLoading() bool {
-	_, ok := m.selectedSession()
-	return ok && m.mode == ModeLive && m.live.transcript != m.shell.Sidebar().SelectedID()
+	if m.mode != ModeLive {
+		return false
+	}
+	id := m.conversationID()
+	return id != "" && m.isSession(id) && m.live.transcript != id
 }
 
 // loadTranscript reads the messages, the run and the usage of the open session
 // and puts them in place of what is on screen.
 func (m *Model) loadTranscript() {
-	if _, ok := m.selectedSession(); !ok {
+	id := m.live.session
+	if id == "" || !m.isSession(id) {
 		return
 	}
-	id, link := m.live.session, m.live.link
+	link := m.live.link
 	m.loadUsage(id)
 	m.async(func() func() {
 		ctx, cancel := context.WithTimeout(context.Background(), daemonlink.DefaultTimeout)
@@ -461,14 +472,19 @@ func (m *Model) loadTranscript() {
 	})
 }
 
-// isSession reports whether id names a sidebar session.
+// isSession reports whether id names a sidebar session, or the session the bot
+// the window shows runs. A bot session stays out of the sidebar session list,
+// while the run and the transcript of that session are read all the same.
 func (m *Model) isSession(id string) bool {
+	if strings.TrimSpace(id) == "" {
+		return false
+	}
 	for _, session := range m.shell.Sessions() {
 		if session.ID == id {
 			return true
 		}
 	}
-	return false
+	return m.botSessionID() == id
 }
 
 // sendMessage delivers what the composer sent. A live window posts it to the
@@ -487,6 +503,11 @@ func (m *Model) sendMessageImages(text string, images [][]byte) {
 	}
 	if m.mode != ModeLive {
 		m.echoLocalMessage(text, images)
+		return
+	}
+	// A bot direct message writes into the session the bot runs; the project
+	// pipeline below would open a session of the project instead.
+	if m.sendBotMessage(text, images) {
 		return
 	}
 	session, ok := m.selectedSession()
