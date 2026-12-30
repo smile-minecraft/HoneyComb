@@ -33,6 +33,18 @@ const (
 	eventNotificationCreated = "notification.created"
 	eventNotificationsRead   = "notifications.read"
 	eventWorkChanged         = "work.changed"
+	// eventUsageReported is the event honeycombd publishes when an agent
+	// reported the usage of a session. The payload names the session and the
+	// daemon holds the snapshot, so the phone reads usage.get for it.
+	eventUsageReported = "usage.reported"
+	// eventProjectRegistered names a project that joined the computer, and
+	// eventACPChanged a coding agent that joined or left it: the phone reads the
+	// catalogs of the new session sheet again.
+	eventProjectRegistered = "project.registered"
+	eventACPChanged        = "acp.changed"
+	// eventThemeChanged reports the theme the operator picked on the computer,
+	// which is what the phone paints with from then on.
+	eventThemeChanged = "theme.changed"
 	// eventRefresh names the refetch of every read model in a report: a failure
 	// there belongs to no single daemon event.
 	eventRefresh = "session.refresh"
@@ -97,6 +109,10 @@ type Hooks struct {
 	OnReconnected func()
 	// OnDisconnected runs when a connected Run ends, including on error.
 	OnDisconnected func(err error)
+	// OnProtocolMismatch reports a broker that speaks another protocol version
+	// than this build of the companion. The version the broker answered is
+	// passed as it reported it, so the screen can name both.
+	OnProtocolMismatch func(daemon string)
 }
 
 // Session is one paired phone's view of one honeycombd broker.
@@ -291,6 +307,10 @@ func (s *Session) stream(ctx context.Context, connected *bool) (bool, error) {
 	if !*connected {
 		*connected = true
 		s.markEverConnected()
+		// The first connection of a Run checks the protocol version the broker
+		// speaks, so a companion that can not talk to it says so on screen
+		// instead of failing one read at a time.
+		s.checkProtocol(ctx)
 		if s.hooks.OnConnected != nil {
 			s.hooks.OnConnected()
 		}
@@ -514,6 +534,33 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 		return s.refreshBots(ctx)
 	case client.EventBotEscalationCreated, client.EventBotEscalationDecided:
 		return s.applyEscalationEvent(ctx, event)
+	case eventUsageReported:
+		// The payload of honeycombd names the session whose agent reported and
+		// leaves the snapshot with the daemon, so the phone reads usage.get. A
+		// broker that publishes the snapshot on the event itself is applied as
+		// it is.
+		if s.applyUsageSnapshot(event.Payload) {
+			return nil
+		}
+		var notice struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(event.Payload, &notice); err != nil {
+			return fmt.Errorf("session: decode %s payload: %w", event.Type, err)
+		}
+		return s.refreshUsageFor(ctx, notice.SessionID)
+	case eventProjectRegistered:
+		// A project that joined the computer is offered by the new session
+		// sheet, so the list of projects is read again.
+		return s.refreshProjects(ctx)
+	case eventACPChanged:
+		// A coding agent that joined or left the computer changes what the new
+		// session sheet can drive.
+		return s.refreshAgents(ctx)
+	case eventThemeChanged:
+		// The operator picked another theme on the computer; the phone paints
+		// with the one the daemon reports from now on.
+		return s.refreshTheme(ctx)
 	case eventNotificationCreated:
 		return s.refreshBadge(ctx)
 	case eventNotificationsRead:
@@ -565,6 +612,11 @@ func (s *Session) Select(ctx context.Context, sessionID string) error {
 				return err
 			}
 		}
+		// A bot conversation names no project: the badge the Bots tab shows is
+		// what the operator just opened and read.
+		if err := s.acknowledgeOpened(ctx, ""); err != nil {
+			return err
+		}
 		s.notifyApplied()
 		return nil
 	}
@@ -578,7 +630,34 @@ func (s *Session) Select(ctx context.Context, sessionID string) error {
 	if err := s.syncHexMapForSelection(ctx); err != nil {
 		return err
 	}
+	// Opening a conversation is the operator reading it: the notifications of
+	// its project are acknowledged, so the unread badge of the broker clears.
+	projectID := ""
+	if selected, ok := s.ctl.Agent().SelectedSession(); ok {
+		projectID = selected.ProjectID
+	}
+	if err := s.acknowledgeOpened(ctx, projectID); err != nil {
+		return err
+	}
 	s.notifyApplied()
+	return nil
+}
+
+// acknowledgeOpened tells the broker that the notifications the operator has
+// just read are read. A badge that shows nothing unread needs no call. A refusal
+// is reported as a refetch rather than as a failure of the conversation that is
+// already open, and only a refused credential reaches the caller.
+func (s *Session) acknowledgeOpened(ctx context.Context, projectID string) error {
+	if s.ctl.Bots().TotalUnread() <= 0 {
+		return nil
+	}
+	err := s.MarkNotificationsRead(ctx, client.ReadAck{ProjectID: strings.TrimSpace(projectID)})
+	if err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
 	return nil
 }
 
@@ -609,6 +688,12 @@ func (s *Session) Refresh(ctx context.Context) error {
 		s.reportApplyError(refreshEvent, err)
 	}
 	if err := s.refreshHexMapSoft(ctx); err != nil {
+		return err
+	}
+	// The theme the operator picked on the computer is a read model of the
+	// phone too: a broker that refuses it leaves the companion on the theme it
+	// already paints with.
+	if err := s.refreshThemeSoft(ctx); err != nil {
 		return err
 	}
 	selected := s.ctl.Agent().SelectedSessionID()
@@ -1184,6 +1269,11 @@ func (s *Session) loadSelected(ctx context.Context, sessionID string) error {
 		}
 		s.reportApplyError(refreshEvent, err)
 	}
+	// The Usage tab of the conversation the operator opened is read with it:
+	// honeycombd holds the last snapshot the agent of the session reported.
+	if err := s.refreshUsageSoft(ctx, sessionID); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1218,6 +1308,184 @@ func (s *Session) refreshBadge(ctx context.Context) error {
 	}
 	if err := s.ctl.Bots().ApplyBadge(badge); err != nil {
 		return fmt.Errorf("session: apply the notification badge: %w", err)
+	}
+	return nil
+}
+
+// refreshUsage reads the usage snapshot honeycombd holds for one session. A
+// daemon that has none yet - a session whose agent reported nothing - answers
+// not found, which leaves the Usage tab as it is instead of reporting a failure
+// the operator cannot act on.
+func (s *Session) refreshUsage(ctx context.Context, sessionID string) error {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil
+	}
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	raw, err := s.rc.Call(rctx, client.MethodUsageGet, map[string]string{"sessionId": id})
+	if err != nil {
+		err = s.fail(fmt.Errorf("session: read the usage of session %s: %w", id, err))
+		if errors.Is(err, ErrNeedsPairing) || !isUsageUnavailable(err) {
+			return err
+		}
+		return nil
+	}
+	var snapshot protocol.UsageAndContextSnapshot
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return fmt.Errorf("session: decode the usage snapshot of session %s: %w", id, err)
+	}
+	if err := s.ctl.Usage().ApplySnapshot(snapshot); err != nil {
+		return fmt.Errorf("session: apply the usage snapshot: %w", err)
+	}
+	return nil
+}
+
+// refreshUsageSoft treats a usage read failure as a refetch error rather than a
+// broken connection, except for a refused credential which needs pairing.
+func (s *Session) refreshUsageSoft(ctx context.Context, sessionID string) error {
+	if err := s.refreshUsage(ctx, sessionID); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
+	return nil
+}
+
+// refreshUsageFor reads the usage of the session an event names, when that is
+// the conversation the operator is looking at, or when no conversation is open
+// and the Usage tab shows whatever the daemon reported last.
+func (s *Session) refreshUsageFor(ctx context.Context, sessionID string) error {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return nil
+	}
+	if selected := s.ctl.Agent().SelectedSessionID(); selected != "" && selected != id {
+		return nil
+	}
+	return s.refreshUsageSoft(ctx, id)
+}
+
+// applyUsageSnapshot applies a usage snapshot carried directly on an event
+// payload. It reports whether the payload held a valid snapshot.
+func (s *Session) applyUsageSnapshot(payload json.RawMessage) bool {
+	if len(payload) == 0 || string(payload) == "null" {
+		return false
+	}
+	var snapshot protocol.UsageAndContextSnapshot
+	if err := json.Unmarshal(payload, &snapshot); err != nil || snapshot.Validate() != nil {
+		return false
+	}
+	return s.ctl.Usage().ApplySnapshot(snapshot) == nil
+}
+
+// isUsageUnavailable reports whether a daemon holds no usage snapshot for a
+// session yet, which one whose agent reported nothing answers, or serves no
+// usage method at all.
+func isUsageUnavailable(err error) bool {
+	if errors.Is(err, client.ErrNotSupported) {
+		return true
+	}
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) &&
+		(rpcErr.Code == client.CodeNotFound || rpcErr.Code == client.CodeMethodNotFound)
+}
+
+// refreshTheme reads the theme the computer is set to and paints the companion
+// with it. The daemon reports the id of its active theme; the palette itself
+// belongs to pkg/protocol, so the phone and the computer show the same colours.
+func (s *Session) refreshTheme(ctx context.Context) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	raw, err := s.rc.Call(rctx, client.MethodThemeGet, nil)
+	if err != nil {
+		return s.fail(fmt.Errorf("session: read the theme: %w", err))
+	}
+	var answer struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return fmt.Errorf("session: decode the theme: %w", err)
+	}
+	theme, err := app.ThemeForID(answer.ID)
+	if err != nil {
+		return fmt.Errorf("session: resolve the theme of the broker: %w", err)
+	}
+	if err := s.ctl.SetTheme(theme); err != nil {
+		return fmt.Errorf("session: apply the theme: %w", err)
+	}
+	return nil
+}
+
+// refreshThemeSoft reports a theme the companion can not read or resolve as a
+// refetch error, so the phone keeps painting with the theme it has.
+func (s *Session) refreshThemeSoft(ctx context.Context) error {
+	if err := s.refreshTheme(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
+	return nil
+}
+
+// checkProtocol compares the protocol version the broker reports with the one
+// this build speaks. A broker that serves no health at all is left alone; one
+// that speaks another version is reported to the screen, which names both.
+func (s *Session) checkProtocol(ctx context.Context) {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	health, err := s.rc.Health(rctx)
+	if err != nil {
+		err = s.fail(fmt.Errorf("session: read the health of the broker: %w", err))
+		if errors.Is(err, ErrNeedsPairing) || isHealthUnavailable(err) {
+			return
+		}
+		s.reportApplyError(refreshEvent, err)
+		return
+	}
+	version := strings.TrimSpace(health.ProtocolVersion)
+	if version == "" || version == protocol.Version {
+		return
+	}
+	if s.hooks.OnProtocolMismatch != nil {
+		s.hooks.OnProtocolMismatch(version)
+	}
+}
+
+// isHealthUnavailable reports whether a broker serves no system.health at all,
+// which an older daemon answers with a method-not-found refusal.
+func isHealthUnavailable(err error) bool {
+	if errors.Is(err, client.ErrNotSupported) {
+		return true
+	}
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == client.CodeMethodNotFound
+}
+
+// DispatchGenUIAction sends one action the operator raised from a decision card
+// to honeycombd. The broker records the identity of this phone (device:<id>) as
+// the actor of the action, so a phone answers a card in its own name and never
+// in the name of the person at the computer.
+func (s *Session) DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	ack, err := s.rc.DispatchGenUIAction(rctx, event)
+	if err != nil {
+		return protocol.UIActionAck{}, s.fail(fmt.Errorf("session: dispatch the GenUI action: %w", err))
+	}
+	return ack, nil
+}
+
+// MarkNotificationsRead acknowledges the notifications the operator has read, so
+// the unread badge of the broker clears. The daemon answers with the badge that
+// is left and publishes it, which is what the phone paints.
+func (s *Session) MarkNotificationsRead(ctx context.Context, ack client.ReadAck) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	if err := s.rc.MarkRead(rctx, ack); err != nil {
+		return s.fail(fmt.Errorf("session: acknowledge the notifications: %w", err))
 	}
 	return nil
 }

@@ -73,9 +73,10 @@ type pluginListResult struct {
 
 // registerMethods installs the control plane on the trusted local gateway and
 // the read-only subset on the authenticated remote one. A remote device may
-// read the daemon state, but it may never mint or revoke pairing codes, toggle
-// plugins, switch the theme, acknowledge notifications or move the listener it
-// arrived on; the remote gateway additionally refuses every method outside
+// read the daemon state and acknowledge the notifications it has shown, so the
+// badge of the phone clears, but it may never mint or revoke pairing codes,
+// toggle plugins, switch the theme or move the listener it arrived on; the
+// remote gateway additionally refuses every method outside
 // client.PairedDeviceMethods.
 func (d *Daemon) registerMethods() error {
 	local := map[string]gateway.RPCHandlerFunc{
@@ -116,9 +117,12 @@ func (d *Daemon) registerMethods() error {
 	// A paired device reads the policy and the quota this computer applies, and
 	// renders a preview of the prompt a session would receive. It never changes
 	// either of them: the write group stays on the trusted local socket alone.
+	// Acknowledging a notification is the one write a device may make, because
+	// the unread badge of the phone is its own and nothing else reads it.
 	remote := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
 		client.MethodNotificationBadgeState: d.handleBadgeState,
+		client.MethodNotificationsMarkRead:  d.handleMarkRead,
 		client.MethodWorkList:               d.handleWorkList,
 		client.MethodPluginList:             d.handlePluginList,
 		client.MethodThemeGet:               d.handleThemeGet,
@@ -362,7 +366,7 @@ func (d *Daemon) handlePluginDisable(ctx context.Context, params json.RawMessage
 
 // handleThemeGet answers theme.get.
 func (d *Daemon) handleThemeGet(_ context.Context, _ json.RawMessage) (any, error) {
-	return themeResult{ID: d.settings.Theme(), Available: append([]string(nil), themeCatalog...)}, nil
+	return themeResult{ID: d.settings.Theme(), Available: themeCatalog()}, nil
 }
 
 // handleThemeSet answers theme.set.
@@ -381,7 +385,7 @@ func (d *Daemon) handleThemeSet(_ context.Context, params json.RawMessage) (any,
 		return nil, &gateway.RPCError{Code: codeInvalidParams, Message: err.Error()}
 	}
 	d.publish(eventThemeChanged, map[string]string{"id": id})
-	return themeResult{ID: id, Available: append([]string(nil), themeCatalog...)}, nil
+	return themeResult{ID: id, Available: themeCatalog()}, nil
 }
 
 // pluginStatuses lists the plugins of the host.

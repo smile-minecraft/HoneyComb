@@ -37,8 +37,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
-// Version is the companion build version.
-const Version = "0.1.0"
+// Version is the companion build version. It is a variable so a release build
+// can set it through -ldflags "-X main.Version=..."; a build that names no
+// version reports itself as a development one.
+var Version = "dev"
 
 // SecretEnv names the environment variable that carries the pairing code for
 // a pairing made from the command line. The code never travels as a flag,
@@ -393,7 +395,12 @@ func (c *companion) connect(req mobileui.PairRequest) error {
 // stays in the log of the companion.
 func (c *companion) sessionHooks() session.Hooks {
 	return session.Hooks{
-		OnApplied: func() { c.model.Changed() },
+		OnApplied: func() {
+			// The theme of the computer is one of the read models of the
+			// session, so the view repaints with the palette it reported.
+			c.model.SyncTheme()
+			c.model.Changed()
+		},
 		OnApplyError: func(event client.Event, err error) {
 			c.logf("skipped %s event: %v", event.Type, err)
 			c.model.SetNotice(streamUpdateSkippedNotice)
@@ -428,7 +435,17 @@ func (c *companion) sessionHooks() session.Hooks {
 			}
 			c.model.SetLink(mobileui.LinkState{Label: "Offline"})
 		},
+		OnProtocolMismatch: func(daemon string) {
+			c.logf("the broker speaks protocol %s, this companion speaks %s", daemon, protocol.Version)
+			c.model.SetNotice(protocolMismatchNotice(daemon))
+		},
 	}
+}
+
+// protocolMismatchNotice names both protocol versions, so the operator knows
+// which of the two sides to update.
+func protocolMismatchNotice(daemon string) string {
+	return fmt.Sprintf("This computer speaks protocol %s, this companion speaks %s. Update the companion or honeycombd.", daemon, protocol.Version)
 }
 
 // storedSettings is the broker address and device name saved beside the
@@ -628,12 +645,17 @@ func (c *companion) closeTerminal(ctx context.Context) error {
 	return errNotPaired
 }
 
-// DispatchGenUIAction answers a GenUI action raised from a decision card. A
-// paired phone reads GenUI surfaces but the broker refuses actions from a
-// device, so the phone returns that refusal, which the view explains and
-// rolls back.
-func (c *companion) DispatchGenUIAction(_ context.Context, _ protocol.UIActionEvent) (protocol.UIActionAck, error) {
-	return protocol.UIActionAck{}, fmt.Errorf("%w: a paired phone may not dispatch actions", genui.ErrNotAuthorised)
+// DispatchGenUIAction answers a GenUI action raised from a decision card. The
+// action travels to honeycombd over the paired device's own credential, and the
+// broker records the identity it authenticated (device:<id>) as the actor, so
+// the phone decides a card in its own name. A phone that is not paired has
+// nothing to send the action through, which the view explains and rolls back.
+func (c *companion) DispatchGenUIAction(ctx context.Context, event protocol.UIActionEvent) (protocol.UIActionAck, error) {
+	s := c.currentSession()
+	if s == nil {
+		return protocol.UIActionAck{}, fmt.Errorf("%w: %s", genui.ErrNotAuthorised, errNotPaired)
+	}
+	return s.DispatchGenUIAction(ctx, event)
 }
 
 // renderPNG renders one frame of the app headlessly.
