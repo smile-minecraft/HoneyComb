@@ -1026,7 +1026,8 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 	m.prSection("Merge")
 	for _, check := range detail.Checks {
 		if check.Result() == "Failed" {
-			ui.Text("Failed check · "+check.Name).Style(m.uiText(15, s.SingleLine(false)), s.TextColor(m.tok("signalRed")))
+			checkName := check.Name
+			ui.Text(func() string { return m.tf("Failed check · %s", checkName) }).Style(m.uiText(15, s.SingleLine(false)), s.TextColor(m.tok("signalRed")))
 		}
 	}
 	if state.methodsErr != nil {
