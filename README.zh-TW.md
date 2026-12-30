@@ -107,6 +107,19 @@ Studio 使用 MyGo 原生介面繪製，不需要 cgo。各代理沿用你原本
   - 呼叫 `publishPr` 前會由獨立的唯讀審查者審查（預設最多 3 輪退回或失敗、每輪上限 15 分鐘與 60 步）；遭退回或未完成審查時不執行 stage、commit 與 push。
   - 限制：每次驗證指令必須精準選到單一套件中的單一測試，且不可使用快取或略過結果；二進位、非 UTF-8、Git LFS 或 submodule 改動會被擋下；超過 `min(256 KiB, 40% context 上限)`（預設 200K token 視窗為 256 KiB）的改動不送審而直接拒絕發布；由 `make`、`just` 或 `go run` 間接啟動的 `git` 在指令列檢查階段看不到。
 
+### 資源節流與共享快取
+
+`honeycombd` 讓同一台電腦上的多個並行代理共用同一份資源，而不是每個代理各佔一份，把蜂群壓在單機的記憶體、CPU 與磁碟容量之內。這些行為全部由同一份機器層級預算約束：預算存在 `<data-dir>/settings.json`，可用 `hc resource budget` 讀取或調整，調整後不需重新啟動。
+
+- 單一共享能力池、兩條接入路徑：整台電腦的每個上游 MCP 伺服器只由一個 `capbroker.Pool` 連線，閒置超過五分鐘（預設）就進入休眠；每個對話則透過自己那把權杖過濾過的虛擬 MCP 端點接入。這個端點預設以只綁迴路位址、連接埠由系統核配的 HTTP 監聽提供（`prefer-http-virtual-mcp` 預設開啟），代理因此不必啟動任何橋接程序；當預算關閉 HTTP，或代理在握手時表明不接受 HTTP 形式的 MCP 伺服器，就退回透過守護程序 socket 溝通的 stdio 橋接（`honeycombd mcp-cap`）。若某個隔離帳號自己的設定檔仍列著能力池已在執行的伺服器，該重複項目會被移除，代理不會再啟動一份相同的伺服器。
+- 共享工具鏈快取與寫時複製依賴：在工作樹中執行的代理，會把 `GOCACHE`、`CARGO_TARGET_DIR` 以及 npm、pnpm、yarn、bun、pip、uv、ruff、mypy、Gradle 的快取全部指向 `<data-dir>/toolcache` 底下依儲存庫區分的一份快取，並以 `toolchain-jobs-per-agent` 的平行作業數編譯，而不是每個代理都吃滿所有核心。整個過程不會寫入你的家目錄或專案資料夾，`GOMODCACHE` 與 `CARGO_HOME` 也維持在你原本設定的位置。新的工作複本會以寫時複製（copy-on-write）取得 `node_modules` 與 `.venv`，不會真的複製任何一個位元組的依賴。
+- WorkBee 跑在守護程序內、閒置代理自動釋放：WorkBee 對話共用守護程序內同一個 broker，每個工蜂不再各開一個子行程；閒置逾時分三級（你開啟的對話十分鐘、子代理三十秒、單回合派工十秒）。當可用記憶體低於 `min-free-memory-ratio`（預設 15%）時，守護程序會釋放閒置最久的代理行程，每輪最多兩個，下一個訊息再從已保存的對話紀錄接續。
+- 全域重型指令閘門：`hivework_verify_run` 及其背後的編譯與測試，都必須先取得守護程序層級的閘門槽位（`global-heavy-exec-slots`，預設 4 個），整群代理同時驗證時會排隊，而不是一起把核心吃滿；記憶體吃緊時只保留一個基本槽位。
+- 唯讀任務不佔工作複本：派工時規劃為純讀取的蜂群任務，會直接在專案資料夾以唯讀方式執行，不建立 Git 工作樹與分支；子代理的乾淨工作複本在超過 `clean-worktree-ttl-seconds`（預設兩分鐘）後，只要沒有任何未提交、未追蹤、被忽略或未推送的內容，就會自動回收。
+- 工具輸出上限與落盤檔：超過 `max-tool-result-bytes`（預設 32 KiB）的工具結果，只轉送開頭與結尾並附上截斷說明，完整內容寫入 `<data-dir>/tmp/cap-spill` 底下權限 `0600` 的檔案，代理仍可自行讀回。
+
+`hc resource status` 會列出守護程序當下觀測到的狀態：代理行程數、內嵌 WorkBee 的對話數、能力池中的 MCP 伺服器、閘門佔用情況、可用記憶體與已回收的工作複本，並附上目前生效的預算。完整架構說明見 [docs/resource-architecture.md](./docs/resource-architecture.md)。
+
 ### 通知、主題、無障礙、更新與服務管理
 
 - 系統通知與 Dock 數字：當代理完成回合、失敗或停下來等待你的回覆時，Studio 會發出系統通知並更新 Dock 未讀數字（你正在看該對話時不會重複通知）。點擊通知會直接開啟對應對話並標記為已讀。
@@ -198,6 +211,7 @@ go run ./apps/desktop/cmd/honeycomb-studio -demo
 延伸閱讀與開發者文件：
 
 - [命令列與原始碼建置參考（docs/cli.md）](./docs/cli.md)：完整列出八支執行檔旗標、macOS `.dmg` 打包步驟、手機伴侶網頁包與 iOS 打包、驗證腳本與發版自動化流程。
+- [資源節流與共享快取架構（docs/resource-architecture.md）](./docs/resource-architecture.md)：`honeycombd` 如何讓每份共享資源在單機只存在一份、六大節流與共享快取機制，以及約束它們的預算。
 - [貢獻規範與架構標準（CONTRIBUTING.md）](./CONTRIBUTING.md)：純 Go 單向依賴規則、測試與 UI 標準及提交流程。
 - [發版更新日誌（CHANGELOG.md）](./CHANGELOG.md)：各版本的發布說明。
 - [授權條款（MIT）](./LICENSE)

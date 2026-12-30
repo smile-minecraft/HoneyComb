@@ -107,6 +107,19 @@ Open and collapse workspace panels on the right side of the window:
   - Calling `publishPr` runs an independent read-only review (up to 3 rejection or failure rounds, 15 minutes and 60 steps per review); if the reviewer rejects or fails to reach a verdict, nothing is staged, committed, or pushed.
   - Limits: each test command must select one test in one package without cached or skipped results; binary, non-UTF-8, Git LFS, or submodule changes are refused; diffs larger than `min(256 KiB, 40% of context budget)` (256 KiB at the default 200K token window) are rejected without review; and `git` invoked indirectly by `make`, `just`, or `go run` is not seen by command-line inspection.
 
+### Resource Governance and Shared Caches
+
+`honeycombd` keeps a swarm of concurrent agents inside one machine's memory, cores, and disk by holding each shared resource once per computer instead of once per agent. One machine-wide budget, stored in `<data-dir>/settings.json` and read or changed with `hc resource budget`, bounds all of it and applies without a restart:
+
+- One shared capability pool, reachable two ways: a single `capbroker.Pool` owns one connection per upstream MCP server and sleeps a connection that nobody used for five minutes by default, while every session reaches it through its own token-filtered virtual MCP endpoint. The daemon serves that endpoint on a loopback-only HTTP listener with a port the kernel picks (`prefer-http-virtual-mcp`, on by default), so an agent starts no bridge process, and falls back to the stdio bridge (`honeycombd mcp-cap` over the daemon socket) when the budget turns HTTP off or the agent's handshake says it takes no MCP server over HTTP. An isolated account whose own settings folder still names a server the pool already runs has that duplicate entry removed, so the agent does not start a second copy of the same server.
+- One shared toolchain cache and copy-on-write dependencies: an agent working in a session worktree points `GOCACHE`, `CARGO_TARGET_DIR`, and the npm, pnpm, yarn, bun, pip, uv, ruff, mypy, and Gradle caches at one per-repository folder under `<data-dir>/toolcache`, and compiles with `toolchain-jobs-per-agent` parallel jobs instead of as many as the machine has cores. Nothing is written into your home directory or project folder, and `GOMODCACHE` and `CARGO_HOME` stay where you configured them. A new working copy receives `node_modules` and `.venv` by copy-on-write clone, so no byte of a dependency is copied.
+- WorkBee inside the daemon, and resting agents let go: WorkBee conversations run in the daemon process over one shared broker with no child process per worker, and idle timeouts are tiered (ten minutes for a conversation you opened, thirty seconds for a subagent, ten seconds for a single-turn task). When free memory falls below `min-free-memory-ratio` (15% by default), the daemon lets the longest-quiet resting agent processes go, two per pass, and picks each conversation up again from its stored transcript on the next message.
+- One global gate for heavy commands: `hivework_verify_run` and the heavy builds and test suites behind it take a slot of a daemon-wide gate (`global-heavy-exec-slots`, four by default), so a swarm of verifications queues instead of thrashing the same cores; while memory is low, only one baseline slot stays open.
+- Read-only tasks cost no working copy: a swarm task planned for reading alone runs read-only in the project folder with no Git worktree or branch, and a clean subagent working copy is reclaimed after `clean-worktree-ttl-seconds` (two minutes by default) once it holds nothing uncommitted, untracked, ignored, or unpushed.
+- Bounded tool output with spill files: a tool result larger than `max-tool-result-bytes` (32 KiB by default) is forwarded as a head and a tail with a truncation notice, and the complete text is written to a `0600` file under `<data-dir>/tmp/cap-spill` that the agent can read back.
+
+`hc resource status` shows what the daemon observes right now — agent processes, embedded WorkBee sessions, pooled MCP servers, gate occupancy, free memory, and reclaimed worktrees — next to the budget in force. See [docs/resource-architecture.md](./docs/resource-architecture.md) for the full architecture.
+
 ### Notifications, Themes, Accessibility, and Updates
 
 - Notifications and Dock badge: Studio sends system notifications and updates the Dock unread count when an agent finishes, fails, or stops to ask a question (unless you are already looking at that conversation). Clicking a notification jumps to the conversation and marks it read.
@@ -198,6 +211,7 @@ Included binaries:
 More documentation:
 
 - [CLI and Source Build Reference](./docs/cli.md): Full flags for all eight binaries, macOS `.dmg` packaging, companion web and iOS packaging, verification scripts, and release automation.
+- [Resource Architecture](./docs/resource-architecture.md): How `honeycombd` holds each shared resource once per machine, the six throttling and shared-cache mechanisms, and the budget that bounds them.
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
 - [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)

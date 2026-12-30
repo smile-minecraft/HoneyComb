@@ -174,6 +174,105 @@ hc dispatch quota set --workbee-per-session 20 --workbee-overall 32
 hc dispatch quota set --workbee-per-session 0 --json
 ```
 
+### Resource Budget and Telemetry (`hc resource`)
+
+`honeycombd` throttles every agent of this computer so a swarm cannot exhaust its memory, CPU, or disk, and `hc resource` reads and changes the budget it enforces. The six mechanisms behind that budget are described in [docs/resource-architecture.md](./resource-architecture.md).
+
+```sh
+hc resource status [--socket <path>] [--json]
+hc resource budget get [--socket <path>] [--json]
+hc resource budget set [--upstream-mcp-idle-seconds <n>] [--max-tool-result-bytes <n>]
+      [--lead-idle-seconds <n>] [--subagent-idle-seconds <n>] [--ephemeral-idle-seconds <n>]
+      [--global-heavy-exec-slots <n>] [--toolchain-jobs-per-agent <n>] [--min-free-memory-ratio <r>]
+      [--clean-worktree-ttl-seconds <n>] [--share-toolchain-cache=<bool>]
+      [--prefer-http-virtual-mcp=<bool>] [--in-process-workbee=<bool>] [--json]
+hc resource budget reset [--socket <path>] [--json]
+```
+
+`hc resource status` reports what the daemon observes right now: live agent processes, embedded WorkBee sessions and whether WorkBee runs in the process, the loopback HTTP address of the virtual MCP, pooled and healthy MCP servers, heavy-exec gate occupancy and queue depth, free memory, whether the memory low-water mark is crossed, and how many worktrees have been reaped, followed by the budget the daemon throttles under. It takes no positional argument and only `--socket <path>` and `--json`:
+
+```text
+live agent processes       3
+embedded workbee           yes, 2 sessions
+virtual mcp http           127.0.0.1:8899
+pooled mcp servers         4 pooled, 3 healthy
+exec gate slots            1 in use, 4 capacity, 2 queued
+free memory                3.00 GiB
+memory low watermark       no
+reaped worktrees           12
+
+resource budget
+upstream mcp idle seconds  300
+max tool result bytes      32768
+lead idle seconds          600
+subagent idle seconds      30
+ephemeral idle seconds     10
+global heavy exec slots    4
+toolchain jobs per agent   2
+min free memory ratio      0.15
+clean worktree ttl seconds 120
+share toolchain cache      yes
+prefer http virtual mcp    yes
+in process workbee         yes
+```
+
+`hc resource budget get` prints the stored policy in its normalized form, so an unset field reads as the default the daemon applies, followed by the bounds every field is validated against. `hc resource budget reset` stores the defaults of `pkg/protocol`: every numeric budget back at its default and all three shared-resource switches back on. Both take no positional argument and only `--socket <path>` and `--json`:
+
+```text
+upstream mcp idle seconds  300
+max tool result bytes      32768
+lead idle seconds          600
+subagent idle seconds      30
+ephemeral idle seconds     10
+global heavy exec slots    4
+toolchain jobs per agent   2
+min free memory ratio      0.15
+clean worktree ttl seconds 120
+share toolchain cache      yes
+prefer http virtual mcp    yes
+in process workbee         yes
+limits                     seconds 1-86400, tool result bytes 1-1048576, heavy exec slots 1-32, toolchain jobs 1-16, free memory ratio 0.05-0.5
+```
+
+`hc resource budget set` reads the stored budget first and overwrites only the fields you name, so one flag never resets the others; the command line has to carry at least one budget flag, and the merged policy is validated before it reaches the daemon. Every numeric flag treats `0` as "use the default", and the three switches take `=true` or `=false`:
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--upstream-mcp-idle-seconds <n>` | `300` | Seconds an idle upstream MCP connection may live before it sleeps; `0` restores the default |
+| `--max-tool-result-bytes <n>` | `32768` | Largest tool result the broker forwards before truncating it; `0` restores the default |
+| `--lead-idle-seconds <n>` | `600` | Idle timeout of a lead agent in seconds; `0` restores the default |
+| `--subagent-idle-seconds <n>` | `30` | Idle timeout of a subagent in seconds; `0` restores the default |
+| `--ephemeral-idle-seconds <n>` | `10` | Idle timeout of an ephemeral agent in seconds; `0` restores the default |
+| `--global-heavy-exec-slots <n>` | `4` | Heavy build or test commands that may run at once across the machine; `0` restores the default |
+| `--toolchain-jobs-per-agent <n>` | `2` | Parallel compiler jobs one agent may start; `0` restores the default |
+| `--min-free-memory-ratio <r>` | `0.15` | Free memory ratio below which heavy work is deferred, between `0.05` and `0.50`; `0` restores the default |
+| `--clean-worktree-ttl-seconds <n>` | `120` | Seconds a clean subagent worktree is kept before it is reclaimed; `0` restores the default |
+| `--share-toolchain-cache=<bool>` | `true` | Share one build and package cache between agents |
+| `--prefer-http-virtual-mcp=<bool>` | `true` | Keep upstream MCP servers behind one shared HTTP virtual server |
+| `--in-process-workbee=<bool>` | `true` | Run WorkBee inside the host process instead of a child process per worker |
+
+The five second-based flags accept `1` to `86400`; tool result bytes accept `1` to `1048576`, heavy exec slots `1` to `32`, toolchain jobs `1` to `16`, and the free memory ratio `0.05` to `0.50`. A change applies without restarting `honeycombd`: the daemon stores the accepted budget in `settings.json`, hands it to the connection pool, the capability firewall, the heavy-execution gate, and the loopback virtual MCP listener, and publishes `resource.budget.changed` to the shells that are open.
+
+Examples:
+
+```sh
+# See what the daemon observes and the budget it throttles under
+hc resource status
+
+# Keep two heavy commands on this machine, and one compiler job per agent
+hc resource budget set --global-heavy-exec-slots 2 --toolchain-jobs-per-agent 1
+
+# Defer heavy work earlier and fall back to the stdio bridge
+hc resource budget set --min-free-memory-ratio 0.25 --prefer-http-virtual-mcp=false
+
+# Turn the shared toolchain cache off, and read the stored policy back as JSON
+hc resource budget set --share-toolchain-cache=false --json
+hc resource budget get --json
+
+# Restore every default
+hc resource budget reset
+```
+
 ### Bots, Resources, Merge Train, and Steering
 
 `hc bot` manages the bots stored on this computer. The daemon ships none, so every bot is one you created:
@@ -182,10 +281,7 @@ hc dispatch quota set --workbee-per-session 0 --json
 - `hc bot send <bot-id> <text>...` posts one message to the session the bot runs, and `hc bot escalate` raises a request a person has to answer (its note, title, question, and context are validated before they are stored).
 - `hc bot escalations [--status pending|approved|rejected]` lists the escalations newest first and `hc bot decide <escalation-id> <decision> [--note <text>]` answers one.
 
-`hc resource` reads and changes the resource budget of the daemon:
-
-- `hc resource status` reports live agent processes, embedded WorkBee sessions, pooled MCP servers, the heavy exec gate, and memory telemetry.
-- `hc resource budget get` reports the active policy with its validation bounds, `hc resource budget set` merges the named fields (`--upstream-mcp-idle-seconds`, `--max-tool-result-bytes`, `--lead-idle-seconds`, `--subagent-idle-seconds`, `--ephemeral-idle-seconds`, `--global-heavy-exec-slots`, `--toolchain-jobs-per-agent`, `--min-free-memory-ratio`, `--clean-worktree-ttl-seconds`, `--share-toolchain-cache`, `--prefer-http-virtual-mcp`, `--in-process-workbee`), and `hc resource budget reset` restores the defaults.
+`hc resource` reads and changes the resource budget of the daemon; every subcommand, flag, and output sample is documented under [Resource Budget and Telemetry](#resource-budget-and-telemetry-hc-resource).
 
 `hc pr train` drives the cross-agent merge train of a base branch, the queue that rebases, tests, and lands pull requests one batch at a time: `pr train status` reports the queue with the policy it runs under, `pr train enqueue <pull-request>...` adds pull requests in the order they must land, `pr train cancel <pull-request> [--reason <text>]` withdraws one, and `pr train policy get|set` reports and changes the batch size, merge method, delete-branch-after-merge, and rebase timeout within the bounds `policy get` lists. Enqueuing, cancelling, and rewriting the policy stay on the local socket; a paired device may read the train and its policy only.
 
