@@ -18,6 +18,49 @@ const (
 	verdictFailed
 )
 
+// What one check run says, ranked so that several runs of the same name can be
+// folded into one answer.
+const (
+	severityGreen = iota
+	severityPending
+	severityFailed
+)
+
+// checkSeverityOf ranks one check run. A conclusion the train does not know is
+// pending, not green: the train lands on evidence, not on silence.
+func checkSeverityOf(check Check) int {
+	switch strings.ToLower(strings.TrimSpace(check.Conclusion)) {
+	case CheckSuccess, CheckNeutral, CheckSkipped:
+		return severityGreen
+	case "failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error":
+		return severityFailed
+	}
+	return severityPending
+}
+
+// aggregateChecks folds the check runs the forge reports into one answer per
+// name.
+//
+// A commit can carry several runs of one name: a re-run of a failed job, a
+// workflow that reports twice, or a required check that a matrix publishes once
+// per leg. Reading the last of them as the verdict would let a re-run that is
+// still going, or an older run that already passed, hide a red one, so the most
+// severe run of a name decides: failed beats pending, and pending beats green.
+func aggregateChecks(checks []Check) map[string]Check {
+	out := make(map[string]Check, len(checks))
+	for _, check := range checks {
+		name := strings.ToLower(strings.TrimSpace(check.Name))
+		if name == "" {
+			continue
+		}
+		existing, ok := out[name]
+		if !ok || checkSeverityOf(check) > checkSeverityOf(existing) {
+			out[name] = check
+		}
+	}
+	return out
+}
+
 // checkVerdict decides whether a commit may land.
 //
 // When required names the checks that must pass, only those are looked at and a
@@ -25,10 +68,7 @@ const (
 // is empty every check the forge reported is looked at, and a commit with no
 // checks at all is never green: the train lands on evidence, not on silence.
 func checkVerdict(checks []Check, required []string) verdict {
-	reported := make(map[string]Check, len(checks))
-	for _, check := range checks {
-		reported[strings.ToLower(strings.TrimSpace(check.Name))] = check
-	}
+	reported := aggregateChecks(checks)
 	names := required
 	if len(names) == 0 {
 		if len(reported) == 0 {
@@ -50,11 +90,10 @@ func checkVerdict(checks []Check, required []string) verdict {
 			outcome = verdictPending
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(check.Conclusion)) {
-		case CheckSuccess, CheckNeutral, CheckSkipped:
-		case "failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale", "error":
+		switch checkSeverityOf(check) {
+		case severityFailed:
 			return verdictFailed
-		default:
+		case severityPending:
 			if outcome == verdictGreen {
 				outcome = verdictPending
 			}
@@ -65,10 +104,7 @@ func checkVerdict(checks []Check, required []string) verdict {
 
 // describeFailedChecks names the checks that kept a pull request out.
 func describeFailedChecks(checks []Check, required []string) string {
-	reported := make(map[string]Check, len(checks))
-	for _, check := range checks {
-		reported[strings.ToLower(strings.TrimSpace(check.Name))] = check
-	}
+	reported := aggregateChecks(checks)
 	names := required
 	if len(names) == 0 {
 		names = make([]string, 0, len(reported))
@@ -84,15 +120,14 @@ func describeFailedChecks(checks []Check, required []string) string {
 		if !ok {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(check.Conclusion)) {
-		case CheckSuccess, CheckNeutral, CheckSkipped:
-		default:
-			conclusion := check.Conclusion
-			if conclusion == "" {
-				conclusion = check.Status
-			}
-			failed = append(failed, check.Name+"="+conclusion)
+		if checkSeverityOf(check) == severityGreen {
+			continue
 		}
+		conclusion := check.Conclusion
+		if conclusion == "" {
+			conclusion = check.Status
+		}
+		failed = append(failed, check.Name+"="+conclusion)
 	}
 	if len(failed) == 0 {
 		return "a required check did not pass"

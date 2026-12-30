@@ -67,6 +67,10 @@ const (
 	ReasonBaseBranchMismatch = "base_branch_mismatch"
 	// ReasonCancelled marks a pull request a caller took back out of the queue.
 	ReasonCancelled = "cancelled"
+	// ReasonAttemptsExhausted marks a pull request whose every round failed on a
+	// transient error. The train stops retrying it so a broken head cannot spin
+	// the queue forever.
+	ReasonAttemptsExhausted = "attempts_exhausted"
 )
 
 // How a landed entry reached the base branch.
@@ -96,6 +100,14 @@ var (
 type Entry struct {
 	Number int    `json:"number"`
 	Repo   string `json:"repo"`
+	// EntryID identifies this queue entry, not the pull request: a pull request
+	// that is enqueued again after it left the queue gets a new one. A caller
+	// that wants to cancel exactly the entry it enqueued uses this.
+	EntryID string `json:"entryId,omitempty"`
+	// WorkID is the caller's own identifier for the work the pull request
+	// belongs to. The train carries it so a caller can find its entry again; it
+	// never interprets it.
+	WorkID string `json:"workId,omitempty"`
 	// ExpectedHeadSHA is the head commit the caller asked the train to land. The
 	// train refuses to merge anything else.
 	ExpectedHeadSHA string   `json:"expectedHeadSha"`
@@ -103,6 +115,10 @@ type Entry struct {
 	Branch          string   `json:"branch,omitempty"`
 	BaseBranch      string   `json:"baseBranch"`
 	ScopePaths      []string `json:"scopePaths,omitempty"`
+	// ScopeViolations lists the files that were outside the declared scope when
+	// the train refused the entry. It is empty for an entry that never broke
+	// its scope.
+	ScopeViolations []string `json:"scopeViolations,omitempty"`
 	RequestedBy     string   `json:"requestedBy,omitempty"`
 	Title           string   `json:"title,omitempty"`
 	// Seq is the enqueue order. The train always looks at the lowest seq first.
@@ -138,6 +154,13 @@ type EnqueueRequest struct {
 	ScopePaths      []string
 	RequestedBy     string
 	Title           string
+	// WorkID is the caller's identifier for the work this pull request belongs
+	// to. The train stores it with the entry and hands it back; it is optional.
+	WorkID string
+	// EntryID lets a caller name the entry itself. It is optional too: the train
+	// mints one when it is left out, and an id that is already in the queue is
+	// refused rather than reused.
+	EntryID string
 }
 
 // normalize trims the request and fills in the fields the train can infer.
@@ -156,6 +179,8 @@ func (r EnqueueRequest) normalize(cfg Config) EnqueueRequest {
 	}
 	out.RequestedBy = strings.TrimSpace(out.RequestedBy)
 	out.Title = strings.TrimSpace(out.Title)
+	out.WorkID = strings.TrimSpace(out.WorkID)
+	out.EntryID = strings.TrimSpace(out.EntryID)
 	if len(r.ScopePaths) > 0 {
 		scopes := make([]string, 0, len(r.ScopePaths))
 		for _, scope := range r.ScopePaths {
@@ -176,8 +201,17 @@ func (r EnqueueRequest) validate(cfg Config) error {
 	if r.Repo == "" {
 		return fmt.Errorf("%w: pull request #%d has no repository", ErrInvalidRequest, r.Number)
 	}
+	if _, err := validateRepo(r.Repo); err != nil {
+		return err
+	}
 	if r.Repo != cfg.Repo {
 		return fmt.Errorf("%w: pull request #%d is in %s, but this train lands %s", ErrInvalidRequest, r.Number, r.Repo, cfg.Repo)
+	}
+	if hasControl(r.EntryID) || strings.HasPrefix(r.EntryID, "-") {
+		return fmt.Errorf("%w: pull request #%d has entry id %q, which is not a usable identifier", ErrInvalidRequest, r.Number, r.EntryID)
+	}
+	if hasControl(r.WorkID) {
+		return fmt.Errorf("%w: pull request #%d has work id %q, which contains a control character", ErrInvalidRequest, r.Number, r.WorkID)
 	}
 	if r.ExpectedHeadSHA == "" {
 		return fmt.Errorf("%w: pull request #%d has no expectedHeadSha; the train never merges a head it cannot verify", ErrInvalidRequest, r.Number)
@@ -237,7 +271,10 @@ type StepReport struct {
 	Rejected   []RejectedPR `json:"rejected,omitempty"`
 	Pending    int          `json:"pending"`
 	PushError  string       `json:"pushError,omitempty"`
-	Errors     []string     `json:"errors,omitempty"`
+	// BaseError is why the round could not read the base branch, when that is
+	// what stopped it. A round that could not read the base did nothing else.
+	BaseError string   `json:"baseError,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
 }
 
 // Counts summarises the queue file by state.
@@ -286,8 +323,15 @@ type Config struct {
 	// commit with no checks at all is never green.
 	RequiredChecks []string
 	// MaxBatchSize caps how many disjoint pull requests one batch may carry.
-	// Defaults to 8.
+	// Defaults to 6.
 	MaxBatchSize int
+	// MaxAttempts caps how many rounds may record a transient failure on one
+	// entry before the train stops retrying it. Defaults to 5, and 0 means the
+	// default; a negative value is refused.
+	MaxAttempts int
+	// DeleteBranchAfterMerge decides whether the head branch of a pull request
+	// is deleted on the forge once it landed. Defaults to true.
+	DeleteBranchAfterMerge *bool
 	// PollInterval is how long Run waits between steps. Defaults to 5s.
 	PollInterval time.Duration
 	// Now is the clock. Tests replace it; production leaves it nil.
@@ -309,7 +353,10 @@ func (c Config) withDefaults() Config {
 		out.MergeMethod = "squash"
 	}
 	if out.MaxBatchSize <= 0 {
-		out.MaxBatchSize = 8
+		out.MaxBatchSize = 6
+	}
+	if out.MaxAttempts <= 0 {
+		out.MaxAttempts = 5
 	}
 	if out.PollInterval <= 0 {
 		out.PollInterval = 5 * time.Second
@@ -334,10 +381,33 @@ func (c Config) validate() error {
 		return fmt.Errorf("%w: Config.Repo is required", ErrInvalidRequest)
 	case c.MaxBatchSize < 1:
 		return fmt.Errorf("%w: Config.MaxBatchSize is %d, want at least 1", ErrInvalidRequest, c.MaxBatchSize)
+	case c.MaxAttempts < 1:
+		return fmt.Errorf("%w: Config.MaxAttempts is %d, want at least 1", ErrInvalidRequest, c.MaxAttempts)
 	case c.PollInterval <= 0:
 		return fmt.Errorf("%w: Config.PollInterval is %s, want a positive duration", ErrInvalidRequest, c.PollInterval)
 	}
+	if _, err := validateMergeMethod(c.MergeMethod); err != nil {
+		return err
+	}
+	if _, err := validateRemote(c.Remote); err != nil {
+		return err
+	}
+	if err := validateName("base branch", c.BaseBranch); err != nil {
+		return err
+	}
+	if _, err := validateRepo(c.Repo); err != nil {
+		return err
+	}
 	return nil
+}
+
+// deleteBranchAfterMerge reports whether a landed pull request loses its head
+// branch. A caller that never set the switch gets the default, which is yes.
+func (c Config) deleteBranchAfterMerge() bool {
+	if c.DeleteBranchAfterMerge == nil {
+		return true
+	}
+	return *c.DeleteBranchAfterMerge
 }
 
 // ForgePR is what the forge knows about one pull request.

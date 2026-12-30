@@ -30,6 +30,10 @@ type Train struct {
 	// stepMu serialises StepOnce.
 	stepMu sync.Mutex
 
+	// batchSeq is the counter that keeps two batches apart when the clock
+	// cannot. It is guarded by mu.
+	batchSeq int
+
 	// runMu guards the background loop.
 	runMu   sync.Mutex
 	running bool
@@ -99,35 +103,61 @@ func (t *Train) Enqueue(req EnqueueRequest) (Entry, bool, error) {
 			// through and enqueue it again.
 			continue
 		}
-		existing.ExpectedHeadSHA = req.ExpectedHeadSHA
+		updated := existing
+		updated.ExpectedHeadSHA = req.ExpectedHeadSHA
 		if req.HeadRef != "" {
-			existing.HeadRef = req.HeadRef
+			updated.HeadRef = req.HeadRef
 		}
 		if req.Branch != "" {
-			existing.Branch = req.Branch
+			updated.Branch = req.Branch
 		}
 		if len(req.ScopePaths) > 0 {
-			existing.ScopePaths = req.ScopePaths
+			updated.ScopePaths = req.ScopePaths
 		}
 		if req.RequestedBy != "" {
-			existing.RequestedBy = req.RequestedBy
+			updated.RequestedBy = req.RequestedBy
 		}
 		if req.Title != "" {
-			existing.Title = req.Title
+			updated.Title = req.Title
 		}
-		existing.Attempts = 0
-		existing.LastError = ""
-		existing.UpdatedAt = now
-		t.doc.Entries[i] = existing
+		if req.WorkID != "" {
+			updated.WorkID = req.WorkID
+		}
+		if updated.EntryID == "" {
+			updated.EntryID = mintEntryID(req.Number, existing.Seq)
+		}
+		updated.Attempts = 0
+		updated.LastError = ""
+		updated.ScopeViolations = nil
+		updated.UpdatedAt = now
+		t.doc.Entries[i] = updated
 		if err := t.persistLocked(); err != nil {
+			// Nothing reached the file, so the queue in memory has to keep the
+			// entry it had before the call.
+			t.doc.Entries[i] = existing
 			return existing, false, err
 		}
-		return existing, false, nil
+		return updated, false, nil
 	}
 
+	if req.EntryID != "" {
+		for _, existing := range t.doc.Entries {
+			if existing.EntryID == req.EntryID {
+				return Entry{}, false, fmt.Errorf("%w: entry id %q is already in the queue", ErrInvalidRequest, req.EntryID)
+			}
+		}
+	}
+
+	seq := t.doc.NextSeq
+	entryID := req.EntryID
+	if entryID == "" {
+		entryID = mintEntryID(req.Number, seq)
+	}
 	entry := Entry{
 		Number:          req.Number,
 		Repo:            req.Repo,
+		EntryID:         entryID,
+		WorkID:          req.WorkID,
 		ExpectedHeadSHA: req.ExpectedHeadSHA,
 		HeadRef:         req.HeadRef,
 		Branch:          req.Branch,
@@ -135,49 +165,96 @@ func (t *Train) Enqueue(req EnqueueRequest) (Entry, bool, error) {
 		ScopePaths:      req.ScopePaths,
 		RequestedBy:     req.RequestedBy,
 		Title:           req.Title,
-		Seq:             t.doc.NextSeq,
+		Seq:             seq,
 		State:           StateQueued,
 		EnqueuedAt:      now,
 		UpdatedAt:       now,
 	}
-	t.doc.NextSeq++
+	previousSeq := t.doc.NextSeq
+	t.doc.NextSeq = seq + 1
 	t.doc.Entries = append(t.doc.Entries, entry)
 	if err := t.persistLocked(); err != nil {
-		return entry, false, err
+		// The queue file is unchanged, so the entry is not in the queue either.
+		t.doc.Entries = t.doc.Entries[:len(t.doc.Entries)-1]
+		t.doc.NextSeq = previousSeq
+		return Entry{}, false, err
 	}
 	return entry, true, nil
 }
 
-// Cancel takes a queued pull request back out of the train.
+// mintEntryID names one queue entry. The pull request number and the enqueue
+// sequence are both unique for an entry, so the id is too, and it survives a
+// restart without a counter of its own.
+func mintEntryID(number int, seq int) string {
+	return fmt.Sprintf("entry-%d-%d", number, seq)
+}
+
+// Cancel takes the waiting entry of one pull request back out of the train.
 //
 // The second return value reports whether this call is the one that cancelled
 // it; cancelling something that already left the queue changes nothing and
 // reports false.
+//
+// The queue file can hold several entries for one pull request: the history of
+// a head the train refused or a caller cancelled, and the entry that was
+// enqueued again afterwards. Only the entry that is still waiting is the pull
+// request the caller means, so the history is never touched.
 func (t *Train) Cancel(number int) (Entry, bool, error) {
+	repo := t.cfg.Repo
+	return t.cancelEntry(
+		func(entry Entry) bool { return entry.Repo == repo && entry.Number == number },
+		fmt.Errorf("%w: pull request #%d", ErrNotFound, number),
+	)
+}
+
+// CancelEntry takes exactly one queue entry back out of the train, named by the
+// entry id Enqueue handed out. It is the way to cancel an entry of a pull
+// request that has been enqueued more than once.
+func (t *Train) CancelEntry(entryID string) (Entry, bool, error) {
+	id := strings.TrimSpace(entryID)
+	if id == "" || hasControl(id) {
+		return Entry{}, false, fmt.Errorf("%w: %q is not a usable entry id", ErrInvalidRequest, entryID)
+	}
+	return t.cancelEntry(
+		func(entry Entry) bool { return entry.EntryID == id },
+		fmt.Errorf("%w: entry %q", ErrNotFound, id),
+	)
+}
+
+// cancelEntry cancels the first entry the match function accepts.
+func (t *Train) cancelEntry(match func(Entry) bool, missing error) (Entry, bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	for i := range t.doc.Entries {
 		entry := t.doc.Entries[i]
-		if entry.Repo != t.cfg.Repo || entry.Number != number {
+		if !match(entry) || entry.Terminal() {
 			continue
 		}
-		if entry.Terminal() {
-			return entry, false, nil
-		}
 		now := t.cfg.Now()
-		entry.State = StateCancelled
-		entry.Reason = ReasonCancelled
-		entry.Detail = "cancelled by a caller before it landed"
-		entry.CompletedAt = &now
-		entry.UpdatedAt = now
-		t.doc.Entries[i] = entry
+		cancelled := entry
+		cancelled.State = StateCancelled
+		cancelled.Reason = ReasonCancelled
+		cancelled.Detail = "cancelled by a caller before it landed"
+		cancelled.CompletedAt = &now
+		cancelled.UpdatedAt = now
+		t.doc.Entries[i] = cancelled
 		if err := t.persistLocked(); err != nil {
-			return entry, true, err
+			// The file still holds the entry as queued, so the queue in memory
+			// has to say the same.
+			t.doc.Entries[i] = entry
+			return entry, false, err
 		}
-		return entry, true, nil
+		return cancelled, true, nil
 	}
-	return Entry{}, false, fmt.Errorf("%w: pull request #%d", ErrNotFound, number)
+	// Nothing was cancelled. An entry that already left the queue is reported as
+	// it stands rather than as missing.
+	for _, entry := range t.doc.Entries {
+		if match(entry) {
+			return cloneEntry(entry), false, nil
+		}
+	}
+	return Entry{}, false, missing
 }
 
 // Status returns a copy of the queue as the train sees it.
@@ -239,6 +316,10 @@ func (t *Train) StepOnce(ctx context.Context) (report StepReport, err error) {
 
 	base, err := t.git.FetchBase(ctx, t.cfg.RepoDir, t.cfg.Remote, t.cfg.BaseBranch)
 	if err != nil {
+		// A base the train could not read is the reason the round did nothing,
+		// so it belongs in the report the caller and Status see.
+		report.BaseError = err.Error()
+		t.note(&report, fmt.Sprintf("fetch base %s: %v", t.cfg.BaseBranch, err))
 		return report, fmt.Errorf("mergetrain: fetch base: %w", err)
 	}
 	report.BaseSHA = base
@@ -298,6 +379,12 @@ type completion struct {
 	commit  string
 	batchID string
 	via     string
+	// expectSHA is the head this verdict belongs to. A verdict is never written
+	// onto an entry whose head moved while the round was running.
+	expectSHA string
+	// scopeViolations lists the files that broke the declared scope, when the
+	// verdict is ReasonScopeViolation.
+	scopeViolations []string
 }
 
 // step is the body of one round.
@@ -338,11 +425,11 @@ func (t *Train) step(ctx context.Context, report *StepReport, base string) error
 		}
 		files, err := t.forge.ChangedFiles(ctx, c.entry.Repo, c.entry.Number)
 		if err != nil {
-			t.noteEntry(report, c.entry.Key(), fmt.Sprintf("read changed files: %v", err))
+			t.noteEntry(report, c.entry, fmt.Sprintf("read changed files: %v", err))
 			continue
 		}
 		c.files = normalizeFiles(files)
-		t.recordFiles(c.entry.Key(), c.files)
+		t.recordFiles(c.entry, c.files)
 		planInput = append(planInput, batchCandidate{
 			Number:     c.entry.Number,
 			Files:      c.files,
@@ -357,10 +444,12 @@ func (t *Train) step(ctx context.Context, report *StepReport, base string) error
 		if !ok {
 			continue
 		}
-		t.settle(report, c.entry.Key(), completion{
-			state:  StateRejected,
-			reason: ReasonScopeViolation,
-			detail: "touched files outside the declared scope: " + strings.Join(violation.Files, ", "),
+		t.settle(report, entryRef(c.entry), completion{
+			state:           StateRejected,
+			reason:          ReasonScopeViolation,
+			detail:          "touched files outside the declared scope: " + strings.Join(violation.Files, ", "),
+			expectSHA:       c.entry.ExpectedHeadSHA,
+			scopeViolations: violation.Files,
 		})
 	}
 	if len(plan.Chosen) == 0 {
@@ -379,40 +468,44 @@ func (t *Train) reconcile(ctx context.Context, report *StepReport, queue []Entry
 	for _, entry := range queue {
 		info, err := t.forge.PullRequest(ctx, entry.Repo, entry.Number)
 		if err != nil {
-			t.noteEntry(report, entry.Key(), fmt.Sprintf("read pull request: %v", err))
+			t.noteEntry(report, entry, fmt.Sprintf("read pull request: %v", err))
 			continue
 		}
 		switch {
 		case info.State == PRStateMerged:
-			t.settle(report, entry.Key(), completion{
-				state:  StateMerged,
-				detail: "already merged on the forge",
-				commit: info.MergeCommit,
-				via:    ViaReconcile,
+			t.settle(report, entryRef(entry), completion{
+				state:     StateMerged,
+				detail:    "already merged on the forge",
+				commit:    info.MergeCommit,
+				via:       ViaReconcile,
+				expectSHA: entry.ExpectedHeadSHA,
 			})
 			t.cleanupBranch(ctx, entry, report)
 			continue
 		case info.State == PRStateClosed:
-			t.settle(report, entry.Key(), completion{
-				state:  StateRejected,
-				reason: ReasonPullRequestClosed,
-				detail: "the pull request was closed without merging",
+			t.settle(report, entryRef(entry), completion{
+				state:     StateRejected,
+				reason:    ReasonPullRequestClosed,
+				detail:    "the pull request was closed without merging",
+				expectSHA: entry.ExpectedHeadSHA,
 			})
 			continue
 		}
 		if !sameCommit(info.HeadSHA, entry.ExpectedHeadSHA) {
-			t.settle(report, entry.Key(), completion{
-				state:  StateRejected,
-				reason: ReasonHeadMoved,
-				detail: fmt.Sprintf("head is %s, expected %s; enqueue the new head to land it", shortSHA(info.HeadSHA), shortSHA(entry.ExpectedHeadSHA)),
+			t.settle(report, entryRef(entry), completion{
+				state:     StateRejected,
+				reason:    ReasonHeadMoved,
+				detail:    fmt.Sprintf("head is %s, expected %s; enqueue the new head to land it", shortSHA(info.HeadSHA), shortSHA(entry.ExpectedHeadSHA)),
+				expectSHA: entry.ExpectedHeadSHA,
 			})
 			continue
 		}
 		if info.BaseBranch != "" && info.BaseBranch != t.cfg.BaseBranch {
-			t.settle(report, entry.Key(), completion{
-				state:  StateRejected,
-				reason: ReasonBaseBranchMismatch,
-				detail: fmt.Sprintf("the pull request targets %s, not %s", info.BaseBranch, t.cfg.BaseBranch),
+			t.settle(report, entryRef(entry), completion{
+				state:     StateRejected,
+				reason:    ReasonBaseBranchMismatch,
+				detail:    fmt.Sprintf("the pull request targets %s, not %s", info.BaseBranch, t.cfg.BaseBranch),
+				expectSHA: entry.ExpectedHeadSHA,
 			})
 			continue
 		}
@@ -420,16 +513,17 @@ func (t *Train) reconcile(ctx context.Context, report *StepReport, queue []Entry
 
 		checks, err := t.forge.Checks(ctx, entry.Repo, entry.ExpectedHeadSHA)
 		if err != nil {
-			t.noteEntry(report, entry.Key(), fmt.Sprintf("read checks: %v", err))
+			t.noteEntry(report, entry, fmt.Sprintf("read checks: %v", err))
 			continue
 		}
 		c := &candidate{entry: entry, info: info, checks: checks}
 		switch checkVerdict(checks, t.cfg.RequiredChecks) {
 		case verdictFailed:
-			t.settle(report, entry.Key(), completion{
-				state:  StateRejected,
-				reason: ReasonChecksFailed,
-				detail: describeFailedChecks(checks, t.cfg.RequiredChecks),
+			t.settle(report, entryRef(entry), completion{
+				state:     StateRejected,
+				reason:    ReasonChecksFailed,
+				detail:    describeFailedChecks(checks, t.cfg.RequiredChecks),
+				expectSHA: entry.ExpectedHeadSHA,
 			})
 			continue
 		case verdictGreen:
@@ -447,27 +541,59 @@ func (t *Train) fastPath(ctx context.Context, report *StepReport, head *candidat
 	if head == nil || !head.green || !head.info.Mergeable {
 		return false
 	}
+	// The fast path skips the batch, not the scope gate: a head that touches a
+	// file it never declared is evicted on its own here, exactly as it would be
+	// in a batch, and never merged.
+	files, err := t.forge.ChangedFiles(ctx, head.entry.Repo, head.entry.Number)
+	if err != nil {
+		t.noteEntry(report, head.entry, fmt.Sprintf("read changed files: %v", err))
+		return false
+	}
+	head.files = normalizeFiles(files)
+	t.recordFiles(head.entry, head.files)
+	if violations := scopeViolations(head.entry.ScopePaths, head.files); len(violations) > 0 {
+		t.settle(report, entryRef(head.entry), completion{
+			state:           StateRejected,
+			reason:          ReasonScopeViolation,
+			detail:          "touched files outside the declared scope: " + strings.Join(violations, ", "),
+			expectSHA:       head.entry.ExpectedHeadSHA,
+			scopeViolations: violations,
+		})
+		return true
+	}
+
+	// The forge is about to merge a head on the train's word. Nothing may have
+	// taken the entry out of the queue, or moved it to another head, since the
+	// round read it.
+	if _, queued, sameHead := t.recheckQueued(head.entry, head.entry.ExpectedHeadSHA); !queued || !sameHead {
+		// The entry left the queue, or the caller enqueued another head, while
+		// the round was running: this candidate is stale and must not land.
+		return true
+	}
+
 	result, err := t.forge.Merge(ctx, head.entry.Repo, head.entry.Number, head.entry.ExpectedHeadSHA, t.cfg.MergeMethod)
 	if err != nil {
-		t.noteEntry(report, head.entry.Key(), fmt.Sprintf("fast path merge: %v", err))
+		t.noteEntry(report, head.entry, fmt.Sprintf("fast path merge: %v", err))
 		return false
 	}
 	switch {
 	case result.Merged:
 		report.FastPath = true
-		t.settle(report, head.entry.Key(), completion{
-			state:  StateMerged,
-			detail: "fast path: checks green and a clean merge",
-			commit: result.MergeCommit,
-			via:    ViaFastPath,
+		t.settle(report, entryRef(head.entry), completion{
+			state:     StateMerged,
+			detail:    "fast path: checks green and a clean merge",
+			commit:    result.MergeCommit,
+			via:       ViaFastPath,
+			expectSHA: head.entry.ExpectedHeadSHA,
 		})
 		t.cleanupBranch(ctx, head.entry, report)
 		return true
 	case result.HeadMoved:
-		t.settle(report, head.entry.Key(), completion{
-			state:  StateRejected,
-			reason: ReasonHeadMoved,
-			detail: result.Message,
+		t.settle(report, entryRef(head.entry), completion{
+			state:     StateRejected,
+			reason:    ReasonHeadMoved,
+			detail:    result.Message,
+			expectSHA: head.entry.ExpectedHeadSHA,
 		})
 		return true
 	}
@@ -513,29 +639,31 @@ func (t *Train) integrate(ctx context.Context, report *StepReport, base string, 
 		if err != nil {
 			// The head could not be fetched, so it could not be verified. The
 			// pull request keeps its place and the batch lands without it.
-			t.noteEntry(report, c.entry.Key(), fmt.Sprintf("fetch %s: %v", c.entry.HeadRef, err))
+			t.noteEntry(report, c.entry, fmt.Sprintf("fetch %s: %v", c.entry.HeadRef, err))
 			continue
 		}
 		if !sameCommit(sha, c.entry.ExpectedHeadSHA) {
-			t.settle(report, c.entry.Key(), completion{
-				state:   StateRejected,
-				reason:  ReasonHeadMoved,
-				detail:  fmt.Sprintf("fetched head %s, expected %s", shortSHA(sha), shortSHA(c.entry.ExpectedHeadSHA)),
-				batchID: batchID,
+			t.settle(report, entryRef(c.entry), completion{
+				state:     StateRejected,
+				reason:    ReasonHeadMoved,
+				detail:    fmt.Sprintf("fetched head %s, expected %s", shortSHA(sha), shortSHA(c.entry.ExpectedHeadSHA)),
+				batchID:   batchID,
+				expectSHA: c.entry.ExpectedHeadSHA,
 			})
 			continue
 		}
 		result, err := t.git.MergeIntoWorktree(ctx, worktree, sha)
 		if err != nil {
-			t.noteEntry(report, c.entry.Key(), fmt.Sprintf("merge %s: %v", shortSHA(sha), err))
+			t.noteEntry(report, c.entry, fmt.Sprintf("merge %s: %v", shortSHA(sha), err))
 			continue
 		}
 		if !result.Merged {
-			t.settle(report, c.entry.Key(), completion{
-				state:   StateRejected,
-				reason:  ReasonMergeConflict,
-				detail:  "conflicts: " + strings.Join(result.Conflicts, ", "),
-				batchID: batchID,
+			t.settle(report, entryRef(c.entry), completion{
+				state:     StateRejected,
+				reason:    ReasonMergeConflict,
+				detail:    "conflicts: " + strings.Join(result.Conflicts, ", "),
+				batchID:   batchID,
+				expectSHA: c.entry.ExpectedHeadSHA,
 			})
 			continue
 		}
@@ -545,23 +673,34 @@ func (t *Train) integrate(ctx context.Context, report *StepReport, base string, 
 		return nil
 	}
 
+	// One push lands the whole batch, so every member has to be the entry the
+	// round read: a pull request a caller cancelled, or moved to another head,
+	// while the batch was being prepared must not reach the base branch with it.
+	for _, l := range landedPRs {
+		if _, queued, sameHead := t.recheckQueued(l.candidate.entry, l.candidate.entry.ExpectedHeadSHA); !queued || !sameHead {
+			t.note(report, fmt.Sprintf("batch %s not pushed: %s is no longer queued at %s", batchID, l.candidate.entry.Key(), shortSHA(l.candidate.entry.ExpectedHeadSHA)))
+			return nil
+		}
+	}
+
 	refspec := fmt.Sprintf("HEAD:refs/heads/%s", t.cfg.BaseBranch)
 	if err := t.git.PushBranch(ctx, worktree, t.cfg.Remote, refspec); err != nil {
 		// The base branch moved under the batch. Nothing is lost: the members
 		// stay queued and the next round pre-integrates them again.
 		report.PushError = err.Error()
 		for _, l := range landedPRs {
-			t.noteEntry(report, l.candidate.entry.Key(), fmt.Sprintf("push rejected: %v", err))
+			t.noteEntry(report, l.candidate.entry, fmt.Sprintf("push rejected: %v", err))
 		}
 		return nil
 	}
 	for _, l := range landedPRs {
-		t.settle(report, l.candidate.entry.Key(), completion{
-			state:   StateMerged,
-			detail:  "merged in batch " + batchID,
-			commit:  l.commit,
-			batchID: batchID,
-			via:     ViaBatch,
+		t.settle(report, entryRef(l.candidate.entry), completion{
+			state:     StateMerged,
+			detail:    "merged in batch " + batchID,
+			commit:    l.commit,
+			batchID:   batchID,
+			via:       ViaBatch,
+			expectSHA: l.candidate.entry.ExpectedHeadSHA,
 		})
 		t.cleanupBranch(ctx, l.candidate.entry, report)
 	}
@@ -572,8 +711,18 @@ func (t *Train) integrate(ctx context.Context, report *StepReport, base string, 
 // It is best effort: a branch that is already gone, or one the token may not
 // delete, does not change the merge that already happened.
 func (t *Train) cleanupBranch(ctx context.Context, entry Entry, report *StepReport) {
-	branch := entry.Branch
+	if !t.cfg.deleteBranchAfterMerge() {
+		return
+	}
+	branch := strings.TrimSpace(entry.Branch)
 	if branch == "" {
+		return
+	}
+	// A head branch that names the base branch is a mistake in the enqueue
+	// request, not an instruction: deleting it would take the branch every
+	// merge lands on with it.
+	if branch == t.cfg.BaseBranch || branch == entry.BaseBranch || branch == "refs/heads/"+t.cfg.BaseBranch {
+		t.note(report, fmt.Sprintf("refusing to delete branch %s: it is the base branch", branch))
 		return
 	}
 	if err := t.git.DeleteRemoteBranch(ctx, t.cfg.RepoDir, t.cfg.Remote, branch); err != nil {
@@ -583,13 +732,20 @@ func (t *Train) cleanupBranch(ctx context.Context, entry Entry, report *StepRepo
 
 // settle records the verdict on one entry, persists it and appends it to the
 // step report.
-func (t *Train) settle(report *StepReport, key string, done completion) (Entry, bool) {
+//
+// A verdict names the head it was reached for. An entry whose head moved while
+// the round was running keeps its place: the caller asked for a different head,
+// and the verdict on the old one would be a lie about the new one.
+func (t *Train) settle(report *StepReport, ref string, done completion) (Entry, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	for i := range t.doc.Entries {
 		entry := t.doc.Entries[i]
-		if entry.Key() != key || entry.Terminal() {
+		if !matchesRef(ref, entry) || entry.Terminal() {
+			continue
+		}
+		if done.expectSHA != "" && !sameCommit(entry.ExpectedHeadSHA, done.expectSHA) {
 			continue
 		}
 		now := t.cfg.Now()
@@ -605,12 +761,15 @@ func (t *Train) settle(report *StepReport, key string, done completion) (Entry, 
 		if done.via != "" {
 			entry.Via = done.via
 		}
+		if len(done.scopeViolations) > 0 {
+			entry.ScopeViolations = append([]string(nil), done.scopeViolations...)
+		}
 		entry.LastError = ""
 		entry.CompletedAt = &now
 		entry.UpdatedAt = now
 		t.doc.Entries[i] = entry
 		if err := t.persistLocked(); err != nil {
-			t.cfg.Logf("mergetrain: persist entry %s: %v", key, err)
+			t.cfg.Logf("mergetrain: persist entry %s: %v", ref, err)
 		}
 		switch done.state {
 		case StateMerged:
@@ -633,22 +792,40 @@ func (t *Train) settle(report *StepReport, key string, done completion) (Entry, 
 }
 
 // noteEntry records a transient failure on one entry without taking it out of
-// the queue.
-func (t *Train) noteEntry(report *StepReport, key string, message string) {
-	t.note(report, key+": "+message)
+// the queue, up to the attempts the configuration allows. An entry that has
+// failed that many rounds is refused, so one broken head cannot keep the train
+// spinning forever.
+func (t *Train) noteEntry(report *StepReport, entry Entry, message string) {
+	ref := entryRef(entry)
+	t.note(report, entry.Key()+": "+message)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i := range t.doc.Entries {
-		entry := t.doc.Entries[i]
-		if entry.Key() != key || entry.Terminal() {
+		current := t.doc.Entries[i]
+		if !matchesRef(ref, current) || current.Terminal() {
 			continue
 		}
-		entry.Attempts++
-		entry.LastError = message
-		entry.UpdatedAt = t.cfg.Now()
-		t.doc.Entries[i] = entry
+		now := t.cfg.Now()
+		current.Attempts++
+		current.LastError = message
+		current.UpdatedAt = now
+		exhausted := current.Attempts >= t.cfg.MaxAttempts
+		if exhausted {
+			current.State = StateRejected
+			current.Reason = ReasonAttemptsExhausted
+			current.Detail = fmt.Sprintf("gave up after %d rounds; last error: %s", current.Attempts, message)
+			current.CompletedAt = &now
+		}
+		t.doc.Entries[i] = current
 		if err := t.persistLocked(); err != nil {
-			t.cfg.Logf("mergetrain: persist entry %s: %v", key, err)
+			t.cfg.Logf("mergetrain: persist entry %s: %v", ref, err)
+		}
+		if exhausted {
+			report.Rejected = append(report.Rejected, RejectedPR{
+				Number: current.Number,
+				Reason: ReasonAttemptsExhausted,
+				Detail: current.Detail,
+			})
 		}
 		return
 	}
@@ -682,17 +859,18 @@ func (t *Train) refreshRef(entry Entry, info ForgePR) Entry {
 	entry.HeadRef = headRef
 	entry.Branch = branch
 
+	ref := entryRef(entry)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i := range t.doc.Entries {
-		if t.doc.Entries[i].Key() != entry.Key() || t.doc.Entries[i].Terminal() {
+		if !matchesRef(ref, t.doc.Entries[i]) || t.doc.Entries[i].Terminal() {
 			continue
 		}
 		t.doc.Entries[i].HeadRef = headRef
 		t.doc.Entries[i].Branch = branch
 		t.doc.Entries[i].UpdatedAt = t.cfg.Now()
 		if err := t.persistLocked(); err != nil {
-			t.cfg.Logf("mergetrain: persist entry %s: %v", entry.Key(), err)
+			t.cfg.Logf("mergetrain: persist entry %s: %v", ref, err)
 		}
 		break
 	}
@@ -701,17 +879,24 @@ func (t *Train) refreshRef(entry Entry, info ForgePR) Entry {
 
 // recordFiles remembers the files a pull request touches, so an operator can
 // see why the train batched what it batched.
-func (t *Train) recordFiles(key string, files []string) {
+//
+// Only an entry that is still waiting is written: a settled entry is history,
+// and the files a pull request touches now are not what it touched when it was
+// refused or cancelled.
+func (t *Train) recordFiles(entry Entry, files []string) {
+	ref := entryRef(entry)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for i := range t.doc.Entries {
-		if t.doc.Entries[i].Key() != key {
+		current := t.doc.Entries[i]
+		if !matchesRef(ref, current) || current.Terminal() {
 			continue
 		}
-		t.doc.Entries[i].ChangedFiles = files
-		t.doc.Entries[i].UpdatedAt = t.cfg.Now()
+		current.ChangedFiles = append([]string(nil), files...)
+		current.UpdatedAt = t.cfg.Now()
+		t.doc.Entries[i] = current
 		if err := t.persistLocked(); err != nil {
-			t.cfg.Logf("mergetrain: persist entry %s: %v", key, err)
+			t.cfg.Logf("mergetrain: persist entry %s: %v", ref, err)
 		}
 		return
 	}
@@ -764,9 +949,54 @@ func (t *Train) queuedCount() int {
 	return count
 }
 
-// nextBatchID returns an identifier that is unique across restarts.
+// nextBatchID returns an identifier that is unique across restarts: the clock
+// names the round and a counter keeps two rounds apart even when the clock
+// cannot tell them apart.
 func (t *Train) nextBatchID() string {
-	return fmt.Sprintf("%d", t.cfg.Now().UTC().UnixNano())
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.batchSeq++
+	return fmt.Sprintf("%d-%d", t.cfg.Now().UTC().UnixNano(), t.batchSeq)
+}
+
+// entryRef names one entry for the helpers that settle, note or record it. The
+// entry id is preferred, because the queue file can hold several entries of the
+// same pull request at once; the pull request key is the fallback for a queue
+// file written before entry ids existed.
+func entryRef(entry Entry) string {
+	if entry.EntryID != "" {
+		return entry.EntryID
+	}
+	return entry.Key()
+}
+
+// matchesRef reports whether an entry is the one a ref names.
+func matchesRef(ref string, entry Entry) bool {
+	if entry.EntryID != "" && entry.EntryID == ref {
+		return true
+	}
+	return entry.Key() == ref
+}
+
+// recheckQueued reads one entry as the queue holds it now and reports whether
+// it is still waiting and still pinned to expectedSHA. A step calls it right
+// before it asks the forge to merge, or pushes a batch, so a caller that
+// cancelled the entry, or enqueued a new head, in the middle of a round cannot
+// have the old head landed.
+func (t *Train) recheckQueued(entry Entry, expectedSHA string) (Entry, bool, bool) {
+	ref := entryRef(entry)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, current := range t.doc.Entries {
+		if !matchesRef(ref, current) || current.Terminal() {
+			continue
+		}
+		if expectedSHA != "" && !sameCommit(current.ExpectedHeadSHA, expectedSHA) {
+			return cloneEntry(current), true, false
+		}
+		return cloneEntry(current), true, true
+	}
+	return Entry{}, false, false
 }
 
 // sortEntries orders entries by enqueue order.
@@ -778,6 +1008,7 @@ func sortEntries(entries []Entry) {
 func cloneEntry(entry Entry) Entry {
 	out := entry
 	out.ScopePaths = append([]string(nil), entry.ScopePaths...)
+	out.ScopeViolations = append([]string(nil), entry.ScopeViolations...)
 	out.ChangedFiles = append([]string(nil), entry.ChangedFiles...)
 	if entry.CompletedAt != nil {
 		at := *entry.CompletedAt
