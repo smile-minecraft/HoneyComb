@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/gateway"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // remoteFixture serves the gateway handler behind a device token.
@@ -454,5 +457,107 @@ func TestRemoteClientSubscribeEndsAfterMaxAttempts(t *testing.T) {
 		case <-deadline:
 			t.Fatal("the stream kept retrying past MaxAttempts")
 		}
+	}
+}
+
+// newResourceRemoteServer serves a gateway that holds a paired device to
+// PairedDeviceMethods, with the three resource methods registered, so a test
+// proves what a phone reaches over its device token and what it does not. The
+// returned flag reports whether the write method ran.
+func newResourceRemoteServer(t *testing.T) (*httptest.Server, *atomic.Bool) {
+	t.Helper()
+	wrote := &atomic.Bool{}
+	server, err := gateway.NewServer(gateway.ServerConfig{
+		Events:         gateway.NewMemoryEventSource(),
+		ReadModels:     gateway.NewReadModelStore(),
+		AllowedMethods: PairedDeviceMethods(),
+	})
+	if err != nil {
+		t.Fatalf("gateway.NewServer() error = %v", err)
+	}
+	handlers := map[string]func(context.Context, json.RawMessage) (any, error){
+		MethodResourceBudgetGet: func(context.Context, json.RawMessage) (any, error) {
+			view := DefaultResourceBudgetView()
+			view.Policy.GlobalHeavyExecSlots = 3
+			return view, nil
+		},
+		MethodResourceBudgetSet: func(context.Context, json.RawMessage) (any, error) {
+			wrote.Store(true)
+			return DefaultResourceBudgetView(), nil
+		},
+		MethodResourceStatus: func(context.Context, json.RawMessage) (any, error) {
+			return ResourceStatus{
+				Policy:                  protocol.DefaultResourceBudgetPolicy(),
+				LiveAgentProcesses:      2,
+				EmbeddedWorkBeeSessions: 1,
+				EmbeddedWorkBeeEnabled:  true,
+				VirtualMCPHTTPAddr:      "127.0.0.1:7728",
+				PooledMCPServers:        4,
+				HealthyMCPServers:       3,
+				ExecGateCapacity:        4,
+				ExecGateInUse:           1,
+				ExecGateQueued:          0,
+				FreeMemoryBytes:         4 << 30,
+				MemoryLowWatermark:      false,
+				ReapedWorktrees:         5,
+			}, nil
+		},
+	}
+	for method, handler := range handlers {
+		if err := server.RegisterMethod(method, handler); err != nil {
+			t.Fatalf("RegisterMethod(%s) error = %v", method, err)
+		}
+	}
+	ts := httptest.NewServer(server.Handler())
+	t.Cleanup(ts.Close)
+	return ts, wrote
+}
+
+// TestRemoteClientReadsResourceTelemetryWithinThePairedAllowList proves the
+// boundary a paired device reaches over its device token: it reads the resource
+// budget and the live resource telemetry of the computer it paired with, and
+// the write method is refused as if the daemon did not serve it.
+func TestRemoteClientReadsResourceTelemetryWithinThePairedAllowList(t *testing.T) {
+	server, wrote := newResourceRemoteServer(t)
+	client, err := NewRemoteClient(RemoteConfig{
+		BaseURL:               server.URL,
+		Token:                 "device-token",
+		AllowInsecureLoopback: true,
+		Timeout:               5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	budget, err := client.ResourceBudgetGet(ctx)
+	if err != nil {
+		t.Fatalf("ResourceBudgetGet() error = %v", err)
+	}
+	if budget.Policy.GlobalHeavyExecSlots != 3 {
+		t.Errorf("global heavy exec slots = %d, want the served 3", budget.Policy.GlobalHeavyExecSlots)
+	}
+	if budget.Policy.UpstreamMCPIdleSeconds != protocol.DefaultUpstreamMCPIdleSeconds {
+		t.Errorf("upstream mcp idle seconds = %d, want the default %d", budget.Policy.UpstreamMCPIdleSeconds,
+			protocol.DefaultUpstreamMCPIdleSeconds)
+	}
+
+	status, err := client.ResourceStatus(ctx)
+	if err != nil {
+		t.Fatalf("ResourceStatus() error = %v", err)
+	}
+	if status.LiveAgentProcesses != 2 || status.PooledMCPServers != 4 || status.HealthyMCPServers != 3 {
+		t.Errorf("status = %+v, want the served agent and mcp counts", status)
+	}
+	if status.ExecGateCapacity != 4 || status.ExecGateInUse != 1 || status.ReapedWorktrees != 5 {
+		t.Errorf("status = %+v, want the served gate and worktree counts", status)
+	}
+
+	_, err = client.ResourceBudgetSet(ctx, protocol.DefaultResourceBudgetPolicy())
+	requireRPCError(t, err, CodeMethodNotFound)
+	if wrote.Load() {
+		t.Error("a paired device reached resource.budget.set, want it refused by the allow-list")
 	}
 }

@@ -809,3 +809,425 @@ func TestHexMapRenderTokensAndBeeMotion(t *testing.T) {
 		t.Fatalf("card title command = %+v, want WorkBee Amber", titles)
 	}
 }
+
+// lensTestSnapshot returns the shared fixture with a WorkBee that has spent
+// part of its budget, so the token cost lens has a measure to show.
+func lensTestSnapshot() protocol.PlanHexMapSnapshot {
+	snapshot := testHexSnapshot()
+	bee := *snapshot.Tiles[1].Bee
+	bee.Steps = 9
+	bee.MaxSteps = 30
+	bee.ContextPercent = 52
+	snapshot.Tiles[1].Bee = &bee
+	return snapshot
+}
+
+// lensTestData gives every task of the fixture a risk level.
+func lensTestData() LensData {
+	return LensData{Risk: map[string]protocol.RiskLevel{
+		"task-a": protocol.RiskLow,
+		"task-b": protocol.RiskHigh,
+		"task-c": protocol.RiskMedium,
+		"task-d": protocol.RiskHigh,
+		"task-e": protocol.RiskLow,
+	}}
+}
+
+// lensRingsByWork indexes the lens rings of one render by work id.
+func lensRingsByWork(commands []DrawCommand) map[string]Token {
+	out := map[string]Token{}
+	for _, command := range commandsWithTag(commands, "hex.lens.ring") {
+		out[command.WorkID] = command.Stroke
+	}
+	return out
+}
+
+// lensLabelsByWork indexes the lens badges of one render by work id.
+func lensLabelsByWork(commands []DrawCommand) map[string]string {
+	out := map[string]string{}
+	for _, command := range commandsWithTag(commands, "hex.lens.label") {
+		out[command.WorkID] = command.Text
+	}
+	return out
+}
+
+// coordOfWork returns the axial coordinate of one task of the map.
+func coordOfWork(view *HexMapView, workID string) (protocol.AxialCoord, bool) {
+	for _, geo := range view.tiles {
+		if geo.Tile.WorkID == workID {
+			return geo.Tile.Coord, true
+		}
+	}
+	return protocol.AxialCoord{}, false
+}
+
+// TestHexMapLensesDecorateEveryRoom proves the four lenses of the work map:
+// the status lens leaves every room to its tile state, and each analytic lens
+// draws one ring per room it has a measure for, plus the badge that says the
+// measure out loud.
+func TestHexMapLensesDecorateEveryRoom(t *testing.T) {
+	tests := []struct {
+		name   string
+		lens   Lens
+		rings  map[string]Token
+		labels map[string]string
+	}{
+		{
+			name:   "status leaves the rooms to their state",
+			lens:   LensStatus,
+			rings:  map[string]Token{},
+			labels: map[string]string{},
+		},
+		{
+			name: "risk colours every room by its work item",
+			lens: LensRisk,
+			rings: map[string]Token{
+				"task-a": TokenSuccess,
+				"task-b": TokenDanger,
+				"task-c": TokenHoney,
+				"task-d": TokenDanger,
+				"task-e": TokenSuccess,
+			},
+			labels: map[string]string{
+				"task-a": "low",
+				"task-b": "high",
+				"task-c": "medium",
+				"task-d": "high",
+				"task-e": "low",
+			},
+		},
+		{
+			name:   "token cost measures the room a WorkBee is spending on",
+			lens:   LensTokenCost,
+			rings:  map[string]Token{"task-b": TokenHoney},
+			labels: map[string]string{"task-b": "52%"},
+		},
+		{
+			name: "critical path marks every room that still gates the plan",
+			lens: LensCriticalPath,
+			rings: map[string]Token{
+				"task-b": TokenHoney,
+				"task-c": TokenHoney,
+				"task-d": TokenDanger,
+				"task-e": TokenTextSecondary,
+			},
+			labels: map[string]string{
+				"task-b": "9/30",
+				"task-d": "blocked",
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			view := NewHexMapView()
+			view.SetBounds(Rect{X: 0, Y: 0, Width: 1200, Height: 800})
+			view.Apply(lensTestSnapshot())
+			view.SetLensData(lensTestData())
+			view.SetLens(test.lens)
+			if view.Lens() != test.lens {
+				t.Fatalf("lens = %q, want %q", view.Lens(), test.lens)
+			}
+			commands := view.Render(0)
+			assertCommandsUseTokens(t, commands)
+			assertCommandGeometry(t, commands, Rect{X: 0, Y: 0, Width: 1200, Height: 800})
+
+			rings := lensRingsByWork(commands)
+			if len(rings) != len(test.rings) {
+				t.Fatalf("lens rings = %v, want %v", rings, test.rings)
+			}
+			for workID, want := range test.rings {
+				if rings[workID] != want {
+					t.Errorf("ring of %q = %q, want %q", workID, rings[workID], want)
+				}
+			}
+			labels := lensLabelsByWork(commands)
+			if len(labels) != len(test.labels) {
+				t.Fatalf("lens labels = %v, want %v", labels, test.labels)
+			}
+			for workID, want := range test.labels {
+				if labels[workID] != want {
+					t.Errorf("label of %q = %q, want %q", workID, labels[workID], want)
+				}
+			}
+			// Every badge sits on the room it measures and stays readable.
+			for _, command := range commandsWithTag(commands, "hex.lens.label") {
+				coord, ok := coordOfWork(view, command.WorkID)
+				if !ok {
+					t.Fatalf("badge %q names a room the map does not hold", command.WorkID)
+				}
+				center := view.Layout().Center(coord)
+				if !almostEqual(command.Rect.Center().X, center.X, 1e-9) || !almostEqual(command.Rect.Center().Y, center.Y, 1e-9) {
+					t.Errorf("badge of %q sits at %v, want the room center %v", command.WorkID, command.Rect.Center(), center)
+				}
+				if command.FontSize < lensBadgeFontMin || command.FontSize > lensBadgeFontMax {
+					t.Errorf("badge font size = %v, want it inside [%v, %v]", command.FontSize, lensBadgeFontMin, lensBadgeFontMax)
+				}
+			}
+		})
+	}
+}
+
+// TestHexMapLensMarksUnknownMeasures proves a lens never invents a measure: a
+// task with no risk on record and a room without a WorkBee stay unmarked.
+func TestHexMapLensMarksUnknownMeasures(t *testing.T) {
+	view := NewHexMapView()
+	view.SetBounds(Rect{X: 0, Y: 0, Width: 1200, Height: 800})
+	view.Apply(testHexSnapshot())
+	view.SetLens(LensRisk)
+	if rings := lensRingsByWork(view.Render(0)); len(rings) != 0 {
+		t.Fatalf("risk lens without samples marked %v, want no ring", rings)
+	}
+	view.SetLens(LensTokenCost)
+	if rings := lensRingsByWork(view.Render(0)); len(rings) != 0 {
+		t.Fatalf("token cost lens marked %v, want no ring for a WorkBee that spent nothing", rings)
+	}
+	view.SetLens(Lens("nonsense"))
+	if view.Lens() != LensStatus {
+		t.Fatalf("an unknown lens must fall back to the status lens, got %q", view.Lens())
+	}
+	if rings := lensRingsByWork(view.Render(0)); len(rings) != 0 {
+		t.Fatalf("the status lens marked %v, want no ring", rings)
+	}
+}
+
+// TestHexMapLensDataAreCopied proves the map keeps its own copy of the
+// samples, so a caller may reuse the map it handed over.
+func TestHexMapLensDataAreCopied(t *testing.T) {
+	data := lensTestData()
+	view := NewHexMapView()
+	view.SetLensData(data)
+	delete(data.Risk, "task-b")
+	data.Risk["task-z"] = protocol.RiskHigh
+	got := view.LensData()
+	if got.Risk["task-b"] != protocol.RiskHigh {
+		t.Fatalf("risk of task-b = %q, want it kept", got.Risk["task-b"])
+	}
+	if _, ok := got.Risk["task-z"]; ok {
+		t.Fatalf("a risk added after the call leaked into the map")
+	}
+	got.Risk["task-b"] = protocol.RiskLow
+	if view.LensData().Risk["task-b"] != protocol.RiskHigh {
+		t.Fatalf("editing the returned data changed the map")
+	}
+	view.SetLensData(LensData{})
+	if len(view.LensData().Risk) != 0 {
+		t.Fatalf("clearing the data must leave none behind")
+	}
+}
+
+// TestHexMapLensValuesArePlainASCII keeps the badge words and the header words
+// of the four lenses free of decorative glyphs.
+func TestHexMapLensValuesArePlainASCII(t *testing.T) {
+	for _, lens := range LensValues() {
+		assertASCII(t, "lens "+string(lens), string(lens))
+		assertASCII(t, "lens label "+string(lens), lens.Label())
+	}
+	if got := len(LensValues()); got != 4 {
+		t.Fatalf("lens count = %d, want the four lenses", got)
+	}
+	LensValues()[0] = Lens("mutated")
+	if LensValues()[0] != LensStatus {
+		t.Fatalf("LensValues must return a copy")
+	}
+}
+
+// TestHexMapKeyArrowKeysWalkTheFocus proves the arrow keys move the keyboard
+// focus room by room: the first key focuses the first room in paint order, each
+// further key steps along its axis, and an axis with no room keeps the focus.
+func TestHexMapKeyArrowKeysWalkTheFocus(t *testing.T) {
+	tests := []struct {
+		name       string
+		keys       []string
+		wantCoord  protocol.AxialCoord
+		wantWorkID string
+		wantMoved  bool
+	}{
+		{
+			name:       "the first arrow key focuses the first room",
+			keys:       []string{HexKeyLeft},
+			wantCoord:  protocol.AxialCoord{Q: 1, R: -1},
+			wantWorkID: "task-d",
+			wantMoved:  true,
+		},
+		{
+			name:       "down steps to the room below on the same column",
+			keys:       []string{HexKeyLeft, HexKeyDown},
+			wantCoord:  protocol.AxialCoord{Q: 1, R: 0},
+			wantWorkID: "task-b",
+			wantMoved:  true,
+		},
+		{
+			name:       "left walks the row of the focused room",
+			keys:       []string{HexKeyLeft, HexKeyDown, HexKeyLeft},
+			wantCoord:  protocol.AxialCoord{Q: 0, R: 0},
+			wantWorkID: "task-a",
+			wantMoved:  true,
+		},
+		{
+			name:       "down walks on from the origin to the room beneath it",
+			keys:       []string{HexKeyLeft, HexKeyDown, HexKeyLeft, HexKeyDown},
+			wantCoord:  protocol.AxialCoord{Q: 0, R: 1},
+			wantWorkID: "task-c",
+			wantMoved:  true,
+		},
+		{
+			name:       "up walks back to the room above",
+			keys:       []string{HexKeyLeft, HexKeyDown, HexKeyUp},
+			wantCoord:  protocol.AxialCoord{Q: 1, R: -1},
+			wantWorkID: "task-d",
+			wantMoved:  true,
+		},
+		{
+			name:       "an axis with no room keeps the focus",
+			keys:       []string{HexKeyLeft, HexKeyDown, HexKeyLeft, HexKeyLeft},
+			wantCoord:  protocol.AxialCoord{Q: 0, R: 0},
+			wantWorkID: "task-a",
+			wantMoved:  false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			view := newTestHexMap(t)
+			var out Outcome
+			for _, key := range test.keys {
+				out = view.Key(key)
+				if !out.Handled {
+					t.Fatalf("key %q was not handled", key)
+				}
+			}
+			if out.Changed != test.wantMoved {
+				t.Fatalf("last key changed = %v, want %v", out.Changed, test.wantMoved)
+			}
+			coord, focused := view.Focus()
+			if !focused {
+				t.Fatalf("the arrow keys left no focus")
+			}
+			if coord != test.wantCoord {
+				t.Fatalf("focus = %+v, want %+v", coord, test.wantCoord)
+			}
+			if out.WorkID != test.wantWorkID {
+				t.Fatalf("outcome work id = %q, want %q", out.WorkID, test.wantWorkID)
+			}
+			commands := view.Render(0)
+			assertCommandsUseTokens(t, commands)
+			assertCommandGeometry(t, commands, Rect{X: 0, Y: 0, Width: 1200, Height: 800})
+			if rings := commandsWithTag(commands, "hex.focus"); len(rings) != 1 || rings[0].Stroke != TokenHoney {
+				t.Fatalf("focus ring = %+v, want one honey outline", rings)
+			}
+		})
+	}
+}
+
+// TestHexMapKeyFocusStepsOverEmptyRooms proves a key walks past the empty cells
+// of a sparse plan instead of stopping at the first gap.
+func TestHexMapKeyFocusStepsOverEmptyRooms(t *testing.T) {
+	snapshot := protocol.PlanHexMapSnapshot{
+		ProjectID: "proj-1",
+		PlanID:    "plan-1",
+		PlanTitle: "Sparse plan",
+		UpdatedAt: testNow,
+		Tiles: []protocol.HexTile{
+			{Coord: protocol.AxialCoord{Q: 0, R: 0}, WorkID: "task-a", ShortTitle: "Hex map", State: protocol.HexTileDone},
+			{Coord: protocol.AxialCoord{Q: 2, R: 0}, WorkID: "task-b", ShortTitle: "Kanban board", State: protocol.HexTileOpen},
+		},
+	}
+	view := NewHexMapView()
+	view.SetBounds(Rect{X: 0, Y: 0, Width: 1200, Height: 800})
+	view.Apply(snapshot)
+	view.Key(HexKeyRight)
+	if coord, _ := view.Focus(); coord != (protocol.AxialCoord{Q: 0, R: 0}) {
+		t.Fatalf("the first room focused = %+v, want the origin", coord)
+	}
+	out := view.Key(HexKeyRight)
+	if !out.Changed || out.WorkID != "task-b" {
+		t.Fatalf("right key outcome = %+v, want the room two cells away", out)
+	}
+	if coord, _ := view.Focus(); coord != (protocol.AxialCoord{Q: 2, R: 0}) {
+		t.Fatalf("focus = %+v, want the room at q=2", coord)
+	}
+}
+
+// TestHexMapKeyEnterOpensTheFocusedCard proves Enter opens the info card of the
+// room the arrow keys moved to, and that the first Enter of an unfocused map
+// opens the card of the first room in paint order.
+func TestHexMapKeyEnterOpensTheFocusedCard(t *testing.T) {
+	view := newTestHexMap(t)
+	out := view.Key(KeyEnter)
+	if !out.Handled || !out.Changed || out.Action != ActionSelectWork || out.WorkID != "task-d" {
+		t.Fatalf("first Enter outcome = %+v, want the first room selected", out)
+	}
+	card, open := view.Card()
+	if !open || card.Title != "Blocked path" || card.State != protocol.HexTileBlocked {
+		t.Fatalf("card = %+v (open=%v), want the blocked room", card, open)
+	}
+
+	view.ClearSelection()
+	view.Key(HexKeyLeft)
+	view.Key(HexKeyDown)
+	out = view.Key(KeyEnter)
+	if !out.Handled || !out.Changed || out.Action != ActionSelectWork {
+		t.Fatalf("Enter outcome = %+v, want the focused room selected", out)
+	}
+	if out.WorkID != "task-b" || out.RunID != "run-worker" {
+		t.Fatalf("Enter selected %q/%q, want task-b/run-worker", out.WorkID, out.RunID)
+	}
+	card, open = view.Card()
+	if !open || card.Title != "WorkBee Amber" || card.Role != protocol.RunRoleWorker {
+		t.Fatalf("card = %+v (open=%v), want the WorkBee of the focused room", card, open)
+	}
+	if selection := view.Selection(); selection.Kind != SelectionTile || selection.Coord != (protocol.AxialCoord{Q: 1, R: 0}) {
+		t.Fatalf("selection = %+v, want the focused tile", selection)
+	}
+}
+
+// TestHexMapKeyEscapeDropsTheFocus proves Escape takes the focus ring away with
+// the info card, so a keyboard user can leave the map again.
+func TestHexMapKeyEscapeDropsTheFocus(t *testing.T) {
+	view := newTestHexMap(t)
+	view.Key(HexKeyLeft)
+	if _, focused := view.Focus(); !focused {
+		t.Fatalf("the arrow key must focus a room")
+	}
+	out := view.Key(KeyEscape)
+	if !out.Handled || !out.Changed || out.Action != ActionClearSelection {
+		t.Fatalf("Escape outcome = %+v, want the focus cleared", out)
+	}
+	if _, focused := view.Focus(); focused {
+		t.Fatalf("Escape must drop the focus ring")
+	}
+	if rings := commandsWithTag(view.Render(0), "hex.focus"); len(rings) != 0 {
+		t.Fatalf("focus ring = %+v, want none", rings)
+	}
+	if again := view.Key(KeyEscape); !again.Handled || again.Changed {
+		t.Fatalf("a second Escape outcome = %+v, want handled with no change", again)
+	}
+}
+
+// TestHexMapFocusDropsWithItsRoom proves a focus whose room leaves the plan is
+// dropped instead of pointing at an empty cell.
+func TestHexMapFocusDropsWithItsRoom(t *testing.T) {
+	view := newTestHexMap(t)
+	view.Key(HexKeyLeft)
+	if coord, _ := view.Focus(); coord != (protocol.AxialCoord{Q: 1, R: -1}) {
+		t.Fatalf("focus = %+v, want the first room", coord)
+	}
+	snapshot := testHexSnapshot()
+	snapshot.Tiles = snapshot.Tiles[:1]
+	view.Apply(snapshot)
+	if _, focused := view.Focus(); focused {
+		t.Fatalf("a focus whose room left the plan must be dropped")
+	}
+	if rings := commandsWithTag(view.Render(0), "hex.focus"); len(rings) != 0 {
+		t.Fatalf("focus ring = %+v, want none", rings)
+	}
+}
+
+// TestHexMapKeyIgnoresTypedText proves the map answers only the keys it owns.
+func TestHexMapKeyIgnoresTypedText(t *testing.T) {
+	view := newTestHexMap(t)
+	for _, key := range []string{"a", "1", KeyBackspace, ""} {
+		if out := view.Key(key); out.Handled {
+			t.Fatalf("key %q outcome = %+v, want it left to the host", key, out)
+		}
+	}
+}

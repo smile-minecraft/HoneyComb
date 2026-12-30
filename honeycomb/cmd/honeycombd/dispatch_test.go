@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/mcpstdio"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // taskCaller speaks to the daemon the way the dispatch server of one session does.
@@ -274,7 +278,7 @@ func TestOnlySoManyTasksAtATime(t *testing.T) {
 		}
 		first = started[0]
 	}
-	parents[2].refused(methodDispatchStart, dispatchParams{Agent: "tester", Text: "hang"}, codeRefused, "8 tasks work already in all conversations")
+	parents[2].refused(methodDispatchStart, dispatchParams{Agent: "tester", Text: "hang"}, codeRefused, "8 tasks work already in the peer pool in all conversations")
 	// A message to a task that works needs no new place.
 	parents[1].task(methodDispatchSend, dispatchParams{TaskID: first, Text: "say later"})
 	if got := parents[1].task(methodDispatchStop, dispatchParams{TaskID: first}); got.Status != taskStopped {
@@ -413,8 +417,246 @@ func TestTheUserTurnsDispatchOff(t *testing.T) {
 	without := d.open("No dispatch")
 	d.send(without.ID, "mcp servers")
 	d.rest(without.ID)
-	if got := d.daemon.lastReply(without.ID); got != "servers:" {
-		t.Errorf("an agent with dispatch off has %q", got)
+	// The capability bridge is offered to every conversation, whether or not a
+	// server is handed out, so a conversation with dispatch off keeps it and
+	// loses the dispatch server alone.
+	if got := d.daemon.lastReply(without.ID); got != "servers: "+capServerName {
+		t.Errorf("an agent with dispatch off has %q, want the capability bridge alone", got)
+	}
+}
+
+// dispatchToolsOf hands a test the tools of the dispatch server of one
+// conversation, wired the way runDispatchServer wires them: the token of the
+// conversation goes into every payload and the answer is worded for the model.
+func dispatchToolsOf(d *agentDaemon, caller *taskCaller) map[string]mcpstdio.Tool {
+	tools := dispatchTools(func(ctx context.Context, method string, payload any) (string, error) {
+		answer, err := d.client.Call(ctx, method, withDispatchToken(payload, caller.token))
+		if err != nil {
+			return "", dispatchFailure(err)
+		}
+		return dispatchAnswer(method, answer)
+	})
+	named := make(map[string]mcpstdio.Tool, len(tools))
+	for _, tool := range tools {
+		named[tool.Name] = tool
+	}
+	return named
+}
+
+// toolFacts calls one tool of the dispatch server and reports the JSON the
+// daemon answered, without the words another agent wrote beside it.
+func toolFacts(t *testing.T, tool mcpstdio.Tool, arguments map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(arguments)
+	if err != nil {
+		t.Fatalf("marshal the arguments of %s: %v", tool.Name, err)
+	}
+	text, err := tool.Call(testContext(t), raw)
+	if err != nil {
+		t.Fatalf("%s: %v", tool.Name, err)
+	}
+	facts, _, _ := strings.Cut(text, "\n\nAnother agent wrote")
+	return facts
+}
+
+// TestTheDispatchServerHandsOutAWaveWithTwoTools drives the two tools of the
+// swarm the way a lead does: one start_swarm_batch call opens a whole wave of
+// tasks and one wait_tasks call converges it.
+func TestTheDispatchServerHandsOutAWaveWithTwoTools(t *testing.T) {
+	d := startAgentDaemon(t)
+	caller := d.callerOf(d.open("Plan the garden"))
+	tools := dispatchToolsOf(d, caller)
+	for _, name := range []string{"start_swarm_batch", "wait_tasks"} {
+		if _, ok := tools[name]; !ok {
+			t.Fatalf("the dispatch server offers no %q", name)
+		}
+	}
+	started := toolFacts(t, tools["start_swarm_batch"], map[string]any{
+		"agent":    "tester",
+		"own_copy": false,
+		"tasks": []map[string]any{
+			{"task": "say the roses are wet", "scope_paths": []string{"garden/roses.md"}},
+			{"task": "say the lilies are dry", "scope_paths": []string{"garden/lilies.md"}},
+		},
+	})
+	var batch swarmBatchResult
+	if err := json.Unmarshal([]byte(started), &batch); err != nil {
+		t.Fatalf("the answer of start_swarm_batch = %q, %v", started, err)
+	}
+	if len(batch.Tasks) != 2 || len(batch.Failed) != 0 {
+		t.Fatalf("start_swarm_batch = %s, want two tasks and no failure", started)
+	}
+	if batch.Pool.WorkBee.LimitPerSession != protocol.DefaultWorkBeePerSession {
+		t.Errorf("the WorkBee pool allows %d tasks of one conversation, want %d", batch.Pool.WorkBee.LimitPerSession, protocol.DefaultWorkBeePerSession)
+	}
+	ids := []string{batch.Tasks[0].TaskID, batch.Tasks[1].TaskID}
+	waited := toolFacts(t, tools["wait_tasks"], map[string]any{"task_ids": ids, "mode": "all", "wait_seconds": 20})
+	var wait swarmWaitResult
+	if err := json.Unmarshal([]byte(waited), &wait); err != nil {
+		t.Fatalf("the answer of wait_tasks = %q, %v", waited, err)
+	}
+	if wait.Mode != "all" || !wait.Settled || len(wait.Running) != 0 || len(wait.Tasks) != 2 {
+		t.Fatalf("wait_tasks = %s, want a settled wave of two tasks", waited)
+	}
+	for _, task := range wait.Tasks {
+		if task.Status != taskDone {
+			t.Errorf("the task %s ended %+v, want it done", task.TaskID, task)
+		}
+	}
+}
+
+// TestABatchOfTasksThatShareAFileIsRefusedWhole pins that the wave the tool
+// hands out is checked before any of it starts: a batch whose tasks could write
+// the same file starts nothing, and the answer names the file they share.
+func TestABatchOfTasksThatShareAFileIsRefusedWhole(t *testing.T) {
+	d := startAgentDaemon(t)
+	caller := d.callerOf(d.open("Plan the garden"))
+	tools := dispatchToolsOf(d, caller)
+	raw, err := json.Marshal(map[string]any{
+		"agent":    "tester",
+		"own_copy": false,
+		"tasks": []map[string]any{
+			{"task": "say the roses are wet", "scope_paths": []string{"garden/roses.md"}},
+			{"task": "say the roses are dry", "scope_paths": []string{"garden/roses.md"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal the arguments: %v", err)
+	}
+	if _, err := tools["start_swarm_batch"].Call(testContext(t), raw); err == nil {
+		t.Fatal("a batch of two tasks that share a file started")
+	} else if !strings.Contains(err.Error(), "roses.md") {
+		t.Errorf("the refusal = %v, want it to name the shared file", err)
+	}
+	if got := len(d.daemon.sessions.Children(caller.session.ID)); got != 0 {
+		t.Errorf("the batch left %d conversations behind, want none", got)
+	}
+}
+
+// TestTheDispatchQuotaIsStoredAndAppliedAtOnce pins the switch of the two pools:
+// a quota the person sets is kept in the settings of the daemon, is the one this
+// boot enforces from that moment on, and is the one the next boot starts with.
+func TestTheDispatchQuotaIsStoredAndAppliedAtOnce(t *testing.T) {
+	d := startAgentDaemon(t)
+	want := protocol.SwarmConcurrencyPolicy{WorkBeePerSession: 5, WorkBeeOverall: 9, PeerPerSession: 2, PeerOverall: 3}
+	raw, err := d.client.Call(testContext(t), client.MethodDispatchQuotaSet, want)
+	if err != nil {
+		t.Fatalf("dispatch.quota.set error = %v", err)
+	}
+	var view client.DispatchQuotaView
+	if err := callUnmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Policy != want.Normalize() {
+		t.Fatalf("dispatch.quota.set = %+v, want %+v", view.Policy, want.Normalize())
+	}
+	if got := d.daemon.dispatch.swarm().policy(); got != want.Normalize() {
+		t.Fatalf("the pools of this boot allow %+v, want %+v", got, want.Normalize())
+	}
+	// A task started after the call is held to the new quota of its pool and not
+	// to the one this boot started with.
+	caller := d.callerOf(d.open("Plan the garden"))
+	first := caller.start("hang")
+	second := caller.start("hang")
+	caller.refused(methodDispatchStart, dispatchParams{Agent: "tester", Text: "hang"}, codeRefused, "2 tasks of this conversation work already")
+	caller.task(methodDispatchStop, dispatchParams{TaskID: first.TaskID})
+	caller.task(methodDispatchStop, dispatchParams{TaskID: second.TaskID})
+	// The next boot starts with the quota that was stored.
+	d = reopen(t, d)
+	if got := d.daemon.dispatch.swarm().policy(); got != want.Normalize() {
+		t.Fatalf("the next boot allows %+v, want %+v", got, want.Normalize())
+	}
+}
+
+// pairedDeviceOf switches the remote listener on, pairs one device over it and
+// reports the client that device speaks with.
+func pairedDeviceOf(t *testing.T, h *gatewayHarness) *client.RemoteClient {
+	t.Helper()
+	ctx := testContext(t)
+	addr := freeLoopbackAddr(t)
+	if _, err := h.local.RemoteGatewaySet(ctx, client.RemoteGatewayUpdate{Enabled: true, Address: addr}); err != nil {
+		t.Fatalf("remoteGateway.set error = %v", err)
+	}
+	raw, err := h.local.Call(ctx, client.MethodPairingCreate, map[string]string{"name": "phone"})
+	if err != nil {
+		t.Fatalf("pairing.create error = %v", err)
+	}
+	var code pairingCodeResult
+	if err := callUnmarshal(raw, &code); err != nil {
+		t.Fatal(err)
+	}
+	anon, err := client.NewLocalClient(client.LocalConfig{Address: addr})
+	if err != nil {
+		t.Fatalf("anonymous loopback client error = %v", err)
+	}
+	paired, err := anon.PairingExchange(ctx, code.Code, "phone")
+	_ = anon.Close()
+	if err != nil {
+		t.Fatalf("pairing.exchange error = %v", err)
+	}
+	remote, err := client.NewRemoteClient(client.RemoteConfig{
+		BaseURL:               "http://" + addr,
+		Token:                 paired.Token,
+		AllowInsecureLoopback: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteClient() error = %v", err)
+	}
+	t.Cleanup(func() { _ = remote.Close() })
+	return remote
+}
+
+// TestAPairedDeviceNeverSetsTheQuotaOrThePolicy pins the far side of the switch:
+// the gateway of paired devices answers a write with the same method-not-found
+// it answers for a method it never heard of, so a device that arrived over the
+// network never changes how this computer prompts or how wide it fans out. The
+// read side of the switch stays open: the same device reads the policy, the
+// preview of the Prelude and the quota.
+func TestAPairedDeviceNeverSetsTheQuotaOrThePolicy(t *testing.T) {
+	h := newGatewayHarness(t, t.TempDir())
+	defer h.close()
+	remote := pairedDeviceOf(t, h)
+	ctx := testContext(t)
+	before := h.daemon.settings.swarmQuota()
+	policy, err := remote.PromptSettings(ctx)
+	if err != nil {
+		t.Fatalf("a paired device reading the prompt settings = %v", err)
+	}
+	want := h.daemon.promptSettingsView().Policy
+	if got := policy.Policy; got.IsEnabled() != want.IsEnabled() ||
+		got.InjectsSubagents() != want.InjectsSubagents() ||
+		got.ResponseLanguage != want.ResponseLanguage ||
+		got.CustomInstructions != want.CustomInstructions {
+		t.Errorf("a paired device read the policy %+v, want %+v", got, want)
+	}
+	preview, err := remote.PreviewPrompt(ctx, client.PromptPreviewRequest{Role: "worker"})
+	if err != nil {
+		t.Fatalf("a paired device previewing the Prelude = %v", err)
+	}
+	if strings.TrimSpace(preview.Rendered) == "" {
+		t.Error("a paired device previewed an empty Prelude")
+	}
+	quota, err := remote.DispatchQuota(ctx)
+	if err != nil {
+		t.Fatalf("a paired device reading the swarm quota = %v", err)
+	}
+	if quota.Policy != before {
+		t.Errorf("a paired device read the quota %+v, want %+v", quota.Policy, before)
+	}
+	for _, call := range []struct {
+		method string
+		params any
+	}{
+		{client.MethodDispatchQuotaSet, protocol.SwarmConcurrencyPolicy{WorkBeePerSession: 1, WorkBeeOverall: 1, PeerPerSession: 1, PeerOverall: 1}},
+		{client.MethodPromptSettingsSet, protocol.DefaultPromptInjectionPolicy()},
+	} {
+		_, err := remote.Call(ctx, call.method, call.params)
+		if err == nil || !strings.Contains(err.Error(), "method not found") {
+			t.Errorf("a paired device calling %s = %v, want the method not found answer", call.method, err)
+		}
+	}
+	if got := h.daemon.settings.swarmQuota(); got != before {
+		t.Errorf("the quota of this computer = %+v, want it untouched at %+v", got, before)
 	}
 }
 

@@ -18,13 +18,16 @@ import (
 // projectAccents alternate the rail accent of consecutive projects.
 var projectAccents = []string{"accentHoney", "accentBot", "statusReview", "statusSuccess"}
 
-// Workspace converts the structural read models into the shell workspace.
+// Workspace converts the structural read models into the shell workspace. The
+// bots of this computer travel as the domain state the shell caches, so a bot
+// event the daemon emits later updates the same cache the first load filled.
 func (s Snapshot) Workspace() app.Workspace {
 	return app.Workspace{
-		Projects: ProjectSlots(s.Projects),
-		Sessions: SidebarSessions(s.Sessions, s.Badge),
-		Bots:     SidebarBots(s.Bots, s.Badge),
-		Plugins:  PluginManifests(s.Plugins),
+		Projects:  ProjectSlots(s.Projects),
+		Sessions:  SidebarSessions(s.Sessions, s.Badge),
+		Bots:      SidebarBots(s.Bots, s.Badge),
+		LocalBots: NativeBots(s.Bots),
+		Plugins:   PluginManifests(s.Plugins),
 	}
 }
 
@@ -43,11 +46,16 @@ func ProjectSlots(projects []Project) []rail.ProjectSlot {
 	return out
 }
 
-// SidebarSessions converts daemon sessions into sidebar rows. A session's
-// unread count is its channel bucket of the badge projection.
+// SidebarSessions converts daemon sessions into sidebar rows. A session a bot
+// runs is dropped: a bot conversation belongs to the bot list and never joins
+// the project session list of the sidebar. A session's unread count is its
+// channel bucket of the badge projection.
 func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) []sidebar.Session {
 	out := make([]sidebar.Session, 0, len(sessions))
 	for _, session := range sessions {
+		if session.Kind == SessionKindBot {
+			continue
+		}
 		tier := protocol.AgentTier(session.Tier)
 		if tier.Validate() != nil {
 			tier = protocol.TierLead
@@ -63,7 +71,7 @@ func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) 
 		}
 		out = append(out, sidebar.Session{
 			ID: session.ID, Title: title, Agent: strings.TrimSpace(session.Agent),
-			Tier: tier, Running: session.Running,
+			Kind: session.Kind, Tier: tier, Running: session.Running,
 			Unread: badge.ByChannel[session.ID], Icon: sidebar.IconSession,
 			WorktreePath: worktreePath, WorktreeBranch: worktreeBranch,
 			WorktreeShared: session.Worktree == nil && worktreePath != "",
@@ -73,16 +81,72 @@ func SidebarSessions(sessions []Session, badge protocol.NotificationBadgeState) 
 	return out
 }
 
-// SidebarBots converts the domain bots into bot direct message rows.
-func SidebarBots(bots []Bot, badge protocol.NotificationBadgeState) []sidebar.BotDM {
+// SidebarBots converts the bots of bot.list into bot direct message rows. Every
+// bot is one the user created, so the row carries the name the user gave it and
+// the optional domain label they filed it under; the list ships no built-in bot
+// and groups none of them by domain.
+func SidebarBots(bots []NativeBot, badge protocol.NotificationBadgeState) []sidebar.BotDM {
 	out := make([]sidebar.BotDM, 0, len(bots))
 	for _, bot := range bots {
-		detail := "No adapter configured"
-		if len(bot.Adapters) > 0 {
-			detail = "via " + strings.Join(bot.Adapters, ", ")
-		}
 		out = append(out, sidebar.BotDM{
-			ID: bot.ID, Title: bot.Title, Detail: detail, Online: bot.Online, Unread: badge.ByDomain[bot.Domain],
+			ID:     bot.ID,
+			Title:  botRowTitle(bot),
+			Detail: botRowDetail(bot),
+			Kind:   bot.EffectiveKind(),
+			Domain: strings.TrimSpace(bot.Domain),
+			Status: bot.Status,
+			Online: bot.Online,
+			Unread: badge.ByDomain[bot.Domain],
+		})
+	}
+	return out
+}
+
+// botRowTitle is the accessible title of a bot row: the name the user gave the
+// bot, and its identifier when the daemon answered neither a name nor a title.
+func botRowTitle(bot NativeBot) string {
+	if name := bot.DisplayName(); name != "" {
+		return name
+	}
+	return bot.ID
+}
+
+// botRowDetail is the one line under the bot name: what the bot is for, or the
+// adapters that serve an adapter bot of an earlier release.
+func botRowDetail(bot NativeBot) string {
+	if description := strings.TrimSpace(bot.Description); description != "" {
+		return description
+	}
+	if len(bot.Adapters) > 0 {
+		return "via " + strings.Join(bot.Adapters, ", ")
+	}
+	if bot.IsAdapter() {
+		return "No adapter configured"
+	}
+	return ""
+}
+
+// NativeBots converts the bots of bot.list into the domain state the shell
+// caches and updates from the bot events of the gateway stream.
+func NativeBots(bots []NativeBot) []app.LocalBot {
+	out := make([]app.LocalBot, 0, len(bots))
+	for _, bot := range bots {
+		out = append(out, app.LocalBot{
+			ID:           bot.ID,
+			Kind:         bot.EffectiveKind(),
+			Name:         botRowTitle(bot),
+			Description:  bot.Description,
+			Avatar:       bot.Avatar,
+			Domain:       strings.TrimSpace(bot.Domain),
+			SystemPrompt: bot.SystemPrompt,
+			Agent:        bot.Agent,
+			Account:      bot.Account,
+			Options:      bot.Options,
+			SessionID:    bot.SessionID,
+			Enabled:      bot.Enabled,
+			Status:       bot.Status,
+			Online:       bot.Online,
+			Adapters:     bot.Adapters,
 		})
 	}
 	return out

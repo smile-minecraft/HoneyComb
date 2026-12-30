@@ -235,10 +235,10 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	if got := d.says(hermit, "mcp servers"); got != "servers:" {
 		t.Errorf("an agent without MCP has %q", got)
 	}
-	if got := d.says(parent, "mcp servers"); got != "servers: "+dispatchServerName {
+	if got := d.says(parent, "mcp servers"); got != "servers: "+dispatchServerName+", "+capServerName {
 		t.Errorf("the parent has %q", got)
 	}
-	if got := d.says(parent, "mcp tools"); got != "tools: list_agents, start_task, get_task, send_message, stop_task" {
+	if got := d.says(parent, "mcp tools"); got != "tools: list_agents, start_task, start_swarm_batch, get_task, wait_tasks, send_message, stop_task" {
 		t.Errorf("the server has %q", got)
 	}
 	var agents struct {
@@ -259,11 +259,12 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 		t.Errorf("the child = %+v, %v", child, ok)
 	}
 
-	// A task has no dispatch server, even with an agent that could take one.
+	// A task has no dispatch server, even with an agent that could take one,
+	// and the capability bridge of this computer it has out of the box.
 	var inner dispatchTask
 	d.tool(parent, "start_task", `{"agent":"gardener","task":"mcp servers","own_copy":true}`, &inner)
 	inner = d.result(parent, inner.TaskID)
-	if inner.Result != "servers:" || inner.Folder == "" {
+	if inner.Result != "servers: "+capServerName || inner.Folder == "" {
 		t.Errorf("the task of a task = %+v", inner)
 	}
 	if got := d.says(other, `mcp call get_task {"task_id":`+quoted(task.TaskID)+`}`); !strings.HasPrefix(got, "refused: you handed out no task") {

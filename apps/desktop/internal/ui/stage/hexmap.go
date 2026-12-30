@@ -290,6 +290,252 @@ func TileStyleFor(state protocol.HexTileState) TileStyle {
 	}
 }
 
+// Lens names one view of the work map. The status lens is the default map,
+// where a room wears the colour of its task state; the three analytic lenses
+// recolour every room by one measure of the plan.
+type Lens string
+
+const (
+	// LensStatus colours every room by the state of its task.
+	LensStatus Lens = "status"
+	// LensRisk colours every room by the risk level its work item carries.
+	LensRisk Lens = "risk"
+	// LensTokenCost colours every room by the share of its run budget its
+	// WorkBee has already spent.
+	LensTokenCost Lens = "token_cost"
+	// LensCriticalPath marks every room whose task still gates the plan.
+	LensCriticalPath Lens = "critical_path"
+)
+
+// hexLenses lists the four lenses in the order the stage header shows them.
+var hexLenses = []Lens{LensStatus, LensRisk, LensTokenCost, LensCriticalPath}
+
+// Lenses returns every lens in switcher order.
+func LensValues() []Lens { return append([]Lens(nil), hexLenses...) }
+
+// IsValid reports whether lens is one of the four lenses.
+func (lens Lens) IsValid() bool {
+	for _, known := range hexLenses {
+		if lens == known {
+			return true
+		}
+	}
+	return false
+}
+
+// Label returns the header word of one lens.
+func (lens Lens) Label() string {
+	switch lens {
+	case LensRisk:
+		return "Risk"
+	case LensTokenCost:
+		return "Token Cost"
+	case LensCriticalPath:
+		return "Critical Path"
+	default:
+		return "Status"
+	}
+}
+
+// Lens geometry and thresholds. A run that has spent half of its budget is
+// worth a second look and one that has spent four fifths of it is in trouble;
+// the ring of a lens is thicker than a tile hairline so it reads at any size.
+const (
+	lensRingWidth              = 2.5
+	lensTokenCostWarnPercent   = 50.0
+	lensTokenCostDangerPercent = 80.0
+	lensBadgeWidthFactor       = 0.78
+	lensBadgeHeightFactor      = 0.20
+	lensBadgeMinHeight         = 14.0
+	lensBadgeFontFactor        = 0.26
+	lensBadgeFontMin           = 9.0
+	lensBadgeFontMax           = 12.0
+	hexFocusRingFactor         = 0.86
+)
+
+// LensData is the per-work data the desktop already holds, keyed by work id.
+// A hex tile carries no risk field, so the risk lens reads what the window
+// knows from the work list instead of asking the protocol to carry it. A map
+// without data still answers the status, token cost and critical path lenses.
+type LensData struct {
+	// Risk is the risk level of each work item.
+	Risk map[string]protocol.RiskLevel
+}
+
+// hexLensMark is the resolved lens decoration of one room: the colour of its
+// ring and the word its badge carries.
+type hexLensMark struct {
+	Stroke Token
+	Label  string
+}
+
+// lensMark resolves the decoration the active lens puts on one room. The
+// status lens puts none, because the tile already wears the colour of its
+// state.
+func (v *HexMapView) lensMark(geo hexTileState) (hexLensMark, bool) {
+	switch v.Lens() {
+	case LensRisk:
+		return riskLensMark(v.data.Risk[geo.Tile.WorkID])
+	case LensTokenCost:
+		return tokenCostLensMark(geo.Bee)
+	case LensCriticalPath:
+		return criticalPathLensMark(geo)
+	default:
+		return hexLensMark{}, false
+	}
+}
+
+// riskLensMark colours a room by the risk its work item carries: red for a
+// high risk task, honey for a medium one and green for a low one. A task with
+// no risk on record stays unmarked, so the lens never invents one.
+func riskLensMark(risk protocol.RiskLevel) (hexLensMark, bool) {
+	switch risk {
+	case protocol.RiskHigh:
+		return hexLensMark{Stroke: TokenDanger, Label: "high"}, true
+	case protocol.RiskMedium:
+		return hexLensMark{Stroke: TokenHoney, Label: "medium"}, true
+	case protocol.RiskLow:
+		return hexLensMark{Stroke: TokenSuccess, Label: "low"}, true
+	default:
+		return hexLensMark{}, false
+	}
+}
+
+// tokenCostLensMark colours a room by the share of its run budget the WorkBee
+// has already spent: the context window it filled and the steps of its budget
+// it used, whichever is further along. A room without a WorkBee has spent
+// nothing yet and stays unmarked.
+func tokenCostLensMark(bee *protocol.WorkBeeInstance) (hexLensMark, bool) {
+	percent, ok := beeBudgetPercent(bee)
+	if !ok {
+		return hexLensMark{}, false
+	}
+	mark := hexLensMark{Stroke: TokenSuccess, Label: fmt.Sprintf("%.0f%%", percent)}
+	switch {
+	case percent >= lensTokenCostDangerPercent:
+		mark.Stroke = TokenDanger
+	case percent >= lensTokenCostWarnPercent:
+		mark.Stroke = TokenHoney
+	}
+	return mark, true
+}
+
+// beeBudgetPercent is how much of its budget a WorkBee has spent, in percent.
+// A bee with no budget of its own has spent nothing the map can measure.
+func beeBudgetPercent(bee *protocol.WorkBeeInstance) (float64, bool) {
+	if bee == nil {
+		return 0, false
+	}
+	percent := bee.ContextPercent
+	if bee.MaxSteps > 0 {
+		percent = math.Max(percent, float64(bee.Steps)/float64(bee.MaxSteps)*100)
+	}
+	if percent <= 0 {
+		return 0, false
+	}
+	return percent, true
+}
+
+// criticalPathLensMark marks the rooms whose task still gates the plan: a
+// room is on the critical path while its task is not done. A blocked task is
+// red, a task in flight or awaiting review is honey and a task that has not
+// started is grey; the badge of a worked room is the step progress of its
+// WorkBee. A done task is off the path and stays unmarked.
+func criticalPathLensMark(geo hexTileState) (hexLensMark, bool) {
+	if geo.Tile.State == protocol.HexTileDone {
+		return hexLensMark{}, false
+	}
+	mark := hexLensMark{Stroke: TokenTextSecondary}
+	switch geo.Tile.State {
+	case protocol.HexTileBlocked:
+		mark.Stroke = TokenDanger
+		mark.Label = "blocked"
+	case protocol.HexTileInProgress, protocol.HexTileReview:
+		mark.Stroke = TokenHoney
+	}
+	if geo.Bee != nil && geo.Bee.MaxSteps > 0 {
+		mark.Label = fmt.Sprintf("%d/%d", geo.Bee.Steps, geo.Bee.MaxSteps)
+	}
+	return mark, true
+}
+
+// lensCommands draws the ring and the badge the active lens puts on every room
+// it has a measure for.
+func (v *HexMapView) lensCommands() []DrawCommand {
+	commands := make([]DrawCommand, 0, len(v.tiles)*3)
+	for _, geo := range v.tiles {
+		mark, ok := v.lensMark(geo)
+		if !ok {
+			continue
+		}
+		ring := polygonCmd(
+			"hex.lens.ring",
+			geo.Vertices,
+			TokenNone,
+			0,
+			mark.Stroke,
+			lensRingWidth,
+			LayerOverlay,
+		)
+		ring.WorkID = geo.Tile.WorkID
+		commands = append(commands, ring)
+		if mark.Label == "" {
+			continue
+		}
+		badge := lensBadgeRect(geo.Center, v.layout.Radius)
+		pill := roundRectCmd("hex.lens.pill", badge, 6, TokenSurface, 0.86, TokenHairline, 1, LayerOverlay)
+		pill.WorkID = geo.Tile.WorkID
+		label := textCmd("hex.lens.label", mark.Label, badge, TokenTextPrimary, lensBadgeFontSize(v.layout.Radius), AlignCenter, LayerOverlay)
+		label.WorkID = geo.Tile.WorkID
+		commands = append(commands, pill, label)
+	}
+	return commands
+}
+
+// lensBadgeRect is the badge slot of one room, centered on the room so it
+// never reaches past its hexagon.
+func lensBadgeRect(center Point, radius float64) Rect {
+	width := radius * 2 * lensBadgeWidthFactor
+	height := math.Max(radius*2*lensBadgeHeightFactor, lensBadgeMinHeight)
+	return Rect{
+		X:      center.X - width/2,
+		Y:      center.Y - height/2,
+		Width:  width,
+		Height: height,
+	}
+}
+
+// lensBadgeFontSize scales the badge word with the room it sits on.
+func lensBadgeFontSize(radius float64) float64 {
+	size := radius * lensBadgeFontFactor
+	return math.Min(math.Max(size, lensBadgeFontMin), lensBadgeFontMax)
+}
+
+// Arrow keys as the stage key matrix forwards them to the hex map.
+const (
+	HexKeyLeft  = "left"
+	HexKeyRight = "right"
+	HexKeyUp    = "up"
+	HexKeyDown  = "down"
+)
+
+// Axial steps of the four arrow keys. The map is pointy-top, so the left and
+// right keys walk the row of a room and the up and down keys walk the diagonal
+// that keeps to one column of the axial grid.
+func axialStep(key string) (protocol.AxialCoord, bool) {
+	switch key {
+	case HexKeyRight:
+		return protocol.AxialCoord{Q: 1}, true
+	case HexKeyLeft:
+		return protocol.AxialCoord{Q: -1}, true
+	case HexKeyDown:
+		return protocol.AxialCoord{R: 1}, true
+	case HexKeyUp:
+		return protocol.AxialCoord{R: -1}, true
+	}
+	return protocol.AxialCoord{}, false
+}
+
 // BeeAnimation describes the runtime motion parameters of a WorkBee marker.
 type BeeAnimation struct {
 	Variant           protocol.BeeVisualVariant
@@ -518,6 +764,61 @@ type HexMapView struct {
 	selection HexSelection
 	card      *InfoCard
 	popup     *PopupAnchor
+	lens      Lens
+	data      LensData
+	focus     protocol.AxialCoord
+	hasFocus  bool
+}
+
+// SetLens picks the lens the map shows. An unknown lens falls back to the
+// status lens.
+func (v *HexMapView) SetLens(lens Lens) {
+	if !lens.IsValid() {
+		lens = LensStatus
+	}
+	v.lens = lens
+}
+
+// Lens returns the lens the map shows.
+func (v *HexMapView) Lens() Lens {
+	if !v.lens.IsValid() {
+		return LensStatus
+	}
+	return v.lens
+}
+
+// SetLensData replaces the per-work data of the lenses. The map keeps its own
+// copy, so a caller may reuse the maps it handed over.
+func (v *HexMapView) SetLensData(data LensData) {
+	if len(data.Risk) == 0 {
+		v.data = LensData{}
+		return
+	}
+	risks := make(map[string]protocol.RiskLevel, len(data.Risk))
+	for workID, risk := range data.Risk {
+		risks[workID] = risk
+	}
+	v.data = LensData{Risk: risks}
+}
+
+// LensData returns the per-work data the map holds.
+func (v *HexMapView) LensData() LensData {
+	if len(v.data.Risk) == 0 {
+		return LensData{}
+	}
+	risks := make(map[string]protocol.RiskLevel, len(v.data.Risk))
+	for workID, risk := range v.data.Risk {
+		risks[workID] = risk
+	}
+	return LensData{Risk: risks}
+}
+
+// Focus returns the room the arrow keys moved to, if the map holds one.
+func (v *HexMapView) Focus() (protocol.AxialCoord, bool) {
+	if !v.hasFocus {
+		return protocol.AxialCoord{}, false
+	}
+	return v.focus, true
 }
 
 // NewHexMapView returns an empty hex map view.
@@ -625,6 +926,13 @@ func (v *HexMapView) rebuild() {
 		return lessCoord(states[i].Tile.Coord, states[j].Tile.Coord)
 	})
 	v.tiles = states
+	// A focus whose room left the plan is dropped, so the focus ring never
+	// points at a room that is no longer there.
+	if v.hasFocus {
+		if _, ok := v.tileState(v.focus); !ok {
+			v.hasFocus = false
+		}
+	}
 	if v.selection.Kind != SelectionNone {
 		if geo, ok := v.tileState(v.selection.Coord); ok {
 			v.placeCard(geo)
@@ -650,12 +958,14 @@ func (v *HexMapView) clearCard() {
 	v.popup = nil
 }
 
-// ClearSelection closes the info card and reports whether anything changed.
+// ClearSelection closes the info card, drops the keyboard focus and reports
+// whether anything changed.
 func (v *HexMapView) ClearSelection() bool {
-	if v.selection.Kind == SelectionNone && v.card == nil {
+	if v.selection.Kind == SelectionNone && v.card == nil && !v.hasFocus {
 		return false
 	}
 	v.selection = HexSelection{}
+	v.hasFocus = false
 	v.clearCard()
 	return true
 }
@@ -756,15 +1066,75 @@ func (v *HexMapView) selectTile(geo hexTileState, kind SelectionKind) Outcome {
 	return Outcome{Handled: true, Changed: true, Action: ActionSelectWork, WorkID: geo.Tile.WorkID, RunID: runID}
 }
 
-// Key handles a key press while the hex map is active.
+// Key handles a key press while the hex map is active. Escape closes the info
+// card, the arrow keys walk the keyboard focus along the axial neighbours of
+// the focused room, and Enter opens the info card of the focused room.
 func (v *HexMapView) Key(key string) Outcome {
-	if key != KeyEscape {
+	switch key {
+	case KeyEscape:
+		if v.ClearSelection() {
+			return Outcome{Handled: true, Changed: true, Action: ActionClearSelection}
+		}
+		return Outcome{Handled: true}
+	case KeyEnter:
+		return v.openFocusedCard()
+	case HexKeyLeft, HexKeyRight, HexKeyUp, HexKeyDown:
+		return v.moveFocus(key)
+	}
+	return Outcome{}
+}
+
+// moveFocus walks the keyboard focus one room along an arrow key. The first
+// arrow key of a map without focus lands on the first room in paint order, so
+// a keyboard user always has somewhere to start. The map is sparse, so a key
+// steps over the empty cells of its axis and stops at the first room it finds;
+// a direction with no room along it keeps the focus where it is.
+func (v *HexMapView) moveFocus(key string) Outcome {
+	step, ok := axialStep(key)
+	if !ok || len(v.tiles) == 0 {
 		return Outcome{}
 	}
-	if v.ClearSelection() {
-		return Outcome{Handled: true, Changed: true, Action: ActionClearSelection}
+	if !v.hasFocus {
+		v.focus = v.tiles[0].Tile.Coord
+		v.hasFocus = true
+		return v.focusOutcome(true)
 	}
-	return Outcome{Handled: true}
+	coord := v.focus
+	for range v.tiles {
+		coord = protocol.AxialCoord{Q: coord.Q + step.Q, R: coord.R + step.R}
+		if _, found := v.tileState(coord); !found {
+			continue
+		}
+		v.focus = coord
+		return v.focusOutcome(true)
+	}
+	return v.focusOutcome(false)
+}
+
+// focusOutcome reports one focus move, naming the room the focus landed on.
+func (v *HexMapView) focusOutcome(changed bool) Outcome {
+	out := Outcome{Handled: true, Changed: changed}
+	if geo, ok := v.tileState(v.focus); ok {
+		out.WorkID = geo.Tile.WorkID
+	}
+	return out
+}
+
+// openFocusedCard opens the info card of the focused room, focusing the first
+// room in paint order when the map has no focus yet.
+func (v *HexMapView) openFocusedCard() Outcome {
+	if len(v.tiles) == 0 {
+		return Outcome{}
+	}
+	if !v.hasFocus {
+		v.focus = v.tiles[0].Tile.Coord
+		v.hasFocus = true
+	}
+	geo, ok := v.tileState(v.focus)
+	if !ok {
+		return Outcome{}
+	}
+	return v.selectTile(geo, SelectionTile)
 }
 
 // placeCard builds the info card for geo and anchors it inside the canvas.
@@ -894,10 +1264,32 @@ func (v *HexMapView) Render(timeMs int64) []DrawCommand {
 			))
 		}
 	}
+	if v.Lens() != LensStatus {
+		commands = append(commands, v.lensCommands()...)
+	}
+	if v.hasFocus {
+		if geo, ok := v.tileState(v.focus); ok {
+			commands = append(commands, polygonCmd(
+				"hex.focus",
+				focusRingVertices(geo.Center, v.layout.Radius),
+				TokenNone,
+				0,
+				TokenHoney,
+				2,
+				LayerOverlay,
+			))
+		}
+	}
 	if v.card != nil {
 		commands = append(commands, cardCommands(*v.card)...)
 	}
 	return commands
+}
+
+// focusRingVertices returns the hexagon of the keyboard focus ring, inset from
+// the tile edge so a focused room reads apart from a selected one.
+func focusRingVertices(center Point, radius float64) []Point {
+	return HexLayout{Radius: radius * hexFocusRingFactor}.Vertices(center)
 }
 
 // emptyCommands builds the centered empty-state card shown while the active

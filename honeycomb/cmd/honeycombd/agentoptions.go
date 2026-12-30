@@ -11,7 +11,10 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/agentsession"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/capbroker"
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/promptprelude"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
+	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
 // agentOptionsTTL is how long an answer of an agent about its options is good
@@ -207,6 +210,10 @@ func (d *Daemon) handleSessionConfigure(_ context.Context, params json.RawMessag
 // The account of the session adds the variable that points the agent at its own
 // settings folder; it stays with this launch, so two accounts run at the same
 // time without seeing each other.
+//
+// The HoneyComb context block of the conversation rides on the launch as well,
+// so the agent reads it in front of its first message without it ever reaching
+// the transcript of the session.
 func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agentsession.Launch, error) {
 	dir := stored.ProjectRoot
 	if record, ok := d.sessions.Find(stored.ID); ok {
@@ -232,10 +239,50 @@ func (d *Daemon) launchFor(_ context.Context, stored agentsession.Session) (agen
 	if err := d.applyAccountCapabilities(&launch, stored); err != nil {
 		return agentsession.Launch{}, err
 	}
+	d.applyPrelude(&launch, stored)
 	d.offerDispatch(&launch, stored)
 	// The capability bridge is added after the dispatch server, and its
 	// revocation is chained after the one that server ends with, so neither
 	// takes the other away.
 	d.offerCapabilities(&launch, stored)
 	return launch, nil
+}
+
+// applyPrelude renders the HoneyComb context block of one conversation into the
+// launch it starts with.
+//
+// The block is what the agent reads in front of the first message: what it is
+// for, how a lead collaborates with its workers, the skill index of a lead, the
+// swarm quota the pools allow and the language the user asked to be answered
+// in. It travels in Launch.Prelude, which the session manager hands to the agent
+// beside the first message and keeps out of the transcript, so the conversation
+// the user reads is the conversation the user wrote.
+//
+// The role follows the place of the conversation in the dispatch tree: the
+// conversation the user opened leads the work, and the one a lead handed out is
+// a worker inside the scope it was given. A conversation the store does not
+// know is a question about the options of an agent, which sends no message at
+// all, so it gets no block.
+func (d *Daemon) applyPrelude(launch *agentsession.Launch, stored agentsession.Session) {
+	record, ok := d.sessions.Find(stored.ID)
+	if !ok {
+		return
+	}
+	role := protocol.RunRoleLead
+	if record.Session.ParentID != "" {
+		role = protocol.RunRoleWorker
+	}
+	// Only the lead block carries the skill index, so only a lead scans the
+	// catalog.
+	var skills capbroker.CompiledIndex
+	if role == protocol.RunRoleLead {
+		skills = d.previewSkills(role, record.Session.ProjectID)
+	}
+	result := promptprelude.Build(promptprelude.Input{
+		Role:        role,
+		Policy:      d.settings.promptInjection(),
+		Concurrency: d.settings.swarmQuota(),
+		Skills:      skills,
+	})
+	launch.Prelude = result.Text
 }
