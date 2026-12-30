@@ -33,12 +33,15 @@ type steerTrainStub struct {
 	status protocol.MergeTrainSnapshot
 	// missing makes every new method answer method-not-found, the way a daemon
 	// that predates them does.
-	missing bool
-	steers  []protocol.SteerRequest
-	sends   []string
-	enqueue []daemonlink.PRTrainEnqueueRequest
-	cancels []daemonlink.PRTrainCancelRequest
-	reads   int
+	missing          bool
+	holdStatusAt     int
+	holdStatus       chan struct{}
+	heldStatusCalled chan struct{}
+	steers           []protocol.SteerRequest
+	sends            []string
+	enqueue          []daemonlink.PRTrainEnqueueRequest
+	cancels          []daemonlink.PRTrainCancelRequest
+	reads            int
 }
 
 func (s *steerTrainStub) recordedSteers() []protocol.SteerRequest {
@@ -126,7 +129,19 @@ func (s *steerTrainStub) answer(method string, params json.RawMessage) (result a
 		return map[string]bool{"ok": true}, nil, true
 	case daemonlink.MethodPRTrainStatus:
 		s.reads++
-		return s.status, nil, true
+		stale := s.status
+		hold := s.holdStatus
+		started := s.heldStatusCalled
+		if s.holdStatusAt > 0 && s.reads == s.holdStatusAt && hold != nil {
+			s.mu.Unlock()
+			if started != nil {
+				close(started)
+			}
+			<-hold
+			s.mu.Lock()
+			return stale, nil, true
+		}
+		return stale, nil, true
 	case daemonlink.MethodPRTrainEnqueue:
 		var req daemonlink.PRTrainEnqueueRequest
 		if err := json.Unmarshal(params, &req); err != nil {
@@ -457,5 +472,61 @@ func TestMergeTrainDegradesOnOlderDaemon(t *testing.T) {
 	}
 	if _, ok := tt.Find("Enqueue pull request #12 in the merge train"); ok {
 		t.Error("older daemon still offers the enqueue action")
+	}
+}
+
+func TestMergeTrainStaleStatusDoesNotOverwriteNewerEnqueue(t *testing.T) {
+	hold := make(chan struct{})
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(hold)
+		}
+	}
+	defer release()
+
+	stub := &steerTrainStub{
+		status:           trainSnapshot(),
+		holdStatusAt:     2,
+		holdStatus:       hold,
+		heldStatusCalled: make(chan struct{}),
+	}
+	model, tt := openTrainPanel(t, stub)
+
+	// Trigger a second pr.train.status read (as on a daemon reload) and hold
+	// its older response in flight while the user enqueues PR #12.
+	model.live.mu.Lock()
+	model.live.reloads++
+	model.live.mu.Unlock()
+	model.refresh()
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		select {
+		case <-stub.heldStatusCalled:
+			return true
+		default:
+			return false
+		}
+	}, "second pr.train.status call to start")
+
+	click(t, tt, "Enqueue pull request #15 in the merge train")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return tt.HasText("Pull request #15 joined the merge train.")
+	}, "the enqueue notice to appear")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		_, ok := tt.Find("Remove pull request #15 from the merge train")
+		return ok
+	}, "the joined pull request to show in the train")
+
+	// Release the older pr.train.status response that does not contain PR #15.
+	release()
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		state := model.prState()
+		return state != nil && !state.train.loading
+	}, "the stale status response to finish")
+	model.refresh()
+
+	if _, ok := tt.Find("Remove pull request #15 from the merge train"); !ok {
+		t.Errorf("stale status response overwrote newer enqueue result (texts: %q)", tt.Texts())
 	}
 }

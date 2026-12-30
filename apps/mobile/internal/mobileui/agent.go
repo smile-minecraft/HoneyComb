@@ -1374,6 +1374,7 @@ func (m *Model) steerMessage() {
 		m.onUI(func() {
 			switch {
 			case err == nil:
+				m.ctl.Agent().AbortSend(req.SessionID, pendingID)
 				m.notice.Set(AgentSteerSentNotice)
 			case isMethodNotFound(err):
 				m.ctl.Agent().AbortSend(req.SessionID, pendingID)

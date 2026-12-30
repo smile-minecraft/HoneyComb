@@ -135,11 +135,16 @@ type mergeTrainState struct {
 	loading   bool
 	// readAt is the LiveReloads counter the last read was started at, so a
 	// pr.train.updated event asks for one fresh read and no more.
-	readAt   int
-	snapshot protocol.MergeTrainSnapshot
-	err      error
-	notice   string
-	busy     map[int]bool
+	readAt int
+	// generation increases on every read or write so an older pr.train.status
+	// response never overwrites a newer enqueue/cancel snapshot or read.
+	generation uint64
+	readGen    uint64
+	appliedGen uint64
+	snapshot   protocol.MergeTrainSnapshot
+	err        error
+	notice     string
+	busy       map[int]bool
 }
 
 // mergeTrainItem returns the newest item of one pull request in the train: a
@@ -284,6 +289,9 @@ func (m *Model) readMergeTrain(state *prFlowState) {
 	}
 	link := m.live.link
 	state.train.loading = true
+	state.train.generation++
+	gen := state.train.generation
+	state.train.readGen = gen
 	ws := state.owner
 	params := daemonlink.PRTrainStatusParams{
 		TrainID:    strings.TrimSpace(state.train.snapshot.TrainID),
@@ -297,7 +305,16 @@ func (m *Model) readMergeTrain(state *prFlowState) {
 			if !m.workspaceAlive(ws) {
 				return
 			}
-			state.train.loading = false
+			if gen == state.train.readGen {
+				state.train.loading = false
+			}
+			// Ignore a status response that predates a newer read or mutation
+			// so an in-flight or completed enqueue/cancel is never clobbered.
+			if gen < state.train.generation || gen < state.train.appliedGen {
+				m.refresh()
+				return
+			}
+			state.train.appliedGen = gen
 			state.train.loaded = true
 			switch {
 			case err != nil:
@@ -324,6 +341,8 @@ func (m *Model) enqueueMergeTrain(state *prFlowState, pr workspace.PullRequest) 
 		state.train.busy = map[int]bool{}
 	}
 	state.train.busy[pr.Number] = true
+	state.train.generation++
+	gen := state.train.generation
 	state.train.notice = ""
 	m.refresh()
 	req := daemonlink.PRTrainEnqueueRequest{
@@ -348,17 +367,23 @@ func (m *Model) enqueueMergeTrain(state *prFlowState, pr workspace.PullRequest) 
 				return
 			}
 			delete(state.train.busy, number)
-			state.train.readAt = m.LiveReloads()
 			switch {
 			case daemonlink.IsMethodNotFound(err):
-				state.train.loaded = true
-				state.train.supported = false
+				if gen >= state.train.appliedGen {
+					state.train.appliedGen = gen
+					state.train.loaded = true
+					state.train.supported = false
+				}
 			case err != nil:
 				state.train.notice = m.tf("Pull request #%d could not join the merge train: %s", number, sentence(err))
 			default:
-				state.train.err = nil
-				state.train.supported = true
-				state.train.snapshot = snapshot
+				if gen >= state.train.appliedGen {
+					state.train.appliedGen = gen
+					state.train.loaded = true
+					state.train.err = nil
+					state.train.supported = true
+					state.train.snapshot = snapshot
+				}
 				state.train.notice = m.tf("Pull request #%d joined the merge train.", number)
 			}
 			m.refresh()
@@ -375,6 +400,8 @@ func (m *Model) cancelMergeTrain(state *prFlowState, number int) {
 		state.train.busy = map[int]bool{}
 	}
 	state.train.busy[number] = true
+	state.train.generation++
+	gen := state.train.generation
 	state.train.notice = ""
 	m.refresh()
 	req := daemonlink.PRTrainCancelRequest{
@@ -393,17 +420,23 @@ func (m *Model) cancelMergeTrain(state *prFlowState, number int) {
 				return
 			}
 			delete(state.train.busy, number)
-			state.train.readAt = m.LiveReloads()
 			switch {
 			case daemonlink.IsMethodNotFound(err):
-				state.train.loaded = true
-				state.train.supported = false
+				if gen >= state.train.appliedGen {
+					state.train.appliedGen = gen
+					state.train.loaded = true
+					state.train.supported = false
+				}
 			case err != nil:
 				state.train.notice = m.tf("Pull request #%d could not leave the merge train: %s", number, sentence(err))
 			default:
-				state.train.err = nil
-				state.train.supported = true
-				state.train.snapshot = snapshot
+				if gen >= state.train.appliedGen {
+					state.train.appliedGen = gen
+					state.train.loaded = true
+					state.train.err = nil
+					state.train.supported = true
+					state.train.snapshot = snapshot
+				}
 				state.train.notice = m.tf("Pull request #%d left the merge train.", number)
 			}
 			m.refresh()
