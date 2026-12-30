@@ -134,7 +134,7 @@ func (m *Model) phoneSidebarDrawer() {
 					ui.Row().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(12, 14, 6, 14)).Children(func() {
 						ui.Row().Style(
 							s.Grow(1), s.MinWidth(0), s.Height(42), s.Padding(0, 12), s.Gap(8),
-							s.Radius(mobileCornerCard), s.Align(s.Center),
+							s.Radius(mobileCornerPill), s.Align(s.Center),
 							s.Background(m.tok(app.TokenBgSurface)),
 							s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 						).Children(func() {
@@ -301,10 +301,8 @@ func (m *Model) drawerRows() {
 				icon = "chevron-right"
 			}
 			ui.Box().Label("Section chevron").Style(
-				s.Width(26), s.Height(26), s.Radius(13), s.NoShrink(true),
+				s.Width(26), s.Height(26), s.NoShrink(true),
 				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(m.tok(app.TokenBgSurface)),
-				s.BorderWidth(1), s.BorderColor(m.mobileSoftBorder()),
 			).Children(func() {
 				m.jellyIconView(icon, 13)
 			})

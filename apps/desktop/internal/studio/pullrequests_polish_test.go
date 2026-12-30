@@ -123,6 +123,7 @@ func TestReviewAndMergeDoNotBorrowEachOthersProgressText(t *testing.T) {
 	waitUntil(t, tt, 3*time.Second, func() bool {
 		return !tt.HasText("Talking to GitHub...")
 	}, "the review to finish")
+	prWaitTexts(t, tt, "Squash and merge")
 	click(t, tt, "Squash and merge")
 	prWaitTexts(t, tt, "Confirm merge")
 	click(t, tt, "Confirm merge")

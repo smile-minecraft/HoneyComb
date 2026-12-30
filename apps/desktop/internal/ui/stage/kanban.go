@@ -203,6 +203,14 @@ func (v *KanbanView) SetBounds(bounds Rect) {
 	v.relayout()
 }
 
+// NavigationHeight reserves a fixed jump row above horizontally scrolling columns.
+func (v *KanbanView) NavigationHeight() float64 {
+	if v.maxScrollX > 0 && v.bounds.Width < 720 && v.bounds.Height >= 250 {
+		return 38
+	}
+	return 0
+}
+
 // ScrollX returns the horizontal scroll offset of the board in pixels.
 func (v *KanbanView) ScrollX() float64 { return v.scrollX }
 
@@ -516,9 +524,9 @@ func (v *KanbanView) relayout() {
 	if contentWidth < v.bounds.Width {
 		offset = (v.bounds.Width - contentWidth) / 2
 	}
-	height := math.Max(0, v.bounds.Height-2*kanbanPadding)
+	height := math.Max(0, v.bounds.Height-2*kanbanPadding-v.NavigationHeight())
 	x := v.bounds.X + kanbanPadding + offset - v.scrollX
-	y := v.bounds.Y + kanbanPadding
+	y := v.bounds.Y + kanbanPadding + v.NavigationHeight()
 	for _, status := range statuses {
 		collapsed := v.columnCollapsed[status]
 		width := expandedWidth
@@ -697,8 +705,12 @@ func kanbanHasFooter(card KanbanCard) bool {
 // details begin: under the title, the kind of work, and (when present) the
 // owner/progress footer row.
 func kanbanCardDetailTop(card KanbanCard) float64 {
-	top := kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight +
-		kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanChipRowGap
+	top := kanbanCardPadding + float64(max(1, len(kanbanCardTitle(card))))*kanbanCardTitleHeight
+	if card.Expanded {
+		top += kanbanCardRowGap + kanbanCardChipHeight*2 + kanbanChipRowGap
+	} else if card.Item.Risk == protocol.RiskHigh || card.Item.Priority == protocol.PriorityHigh || card.Item.Priority == protocol.PriorityUrgent {
+		top += kanbanCardRowGap + kanbanCardChipHeight
+	}
 	if kanbanHasFooter(card) {
 		top += kanbanCardRowGap + kanbanCardAvatar
 	}
@@ -1261,6 +1273,20 @@ func kanbanCardCommands(card KanbanCard) []DrawCommand {
 		{"kanban.card.priority", cardPriorityLabel(card.Item.Priority), priorityToken(card.Item.Priority), TokenTextPrimary},
 		{"kanban.card.type", cardTypeLabel(card.Item), TokenTextMuted, TokenTextSecondary},
 	} {
+		if !card.Expanded {
+			switch chip.tag {
+			case "kanban.card.type":
+				continue
+			case "kanban.card.risk":
+				if card.Item.Risk != protocol.RiskHigh {
+					continue
+				}
+			case "kanban.card.priority":
+				if card.Item.Priority != protocol.PriorityHigh && card.Item.Priority != protocol.PriorityUrgent {
+					continue
+				}
+			}
+		}
 		if chip.tag == "kanban.card.type" {
 			chips.X = contentX
 			chips.Y += kanbanCardChipHeight + kanbanChipRowGap

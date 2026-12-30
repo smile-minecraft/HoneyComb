@@ -82,6 +82,7 @@ func (m *Model) View() {
 		})
 		m.statusCardView()
 		m.notificationsView()
+		m.usageModalView()
 		m.settingsView()
 		m.onboardingView()
 		m.sessionDialogsView()
@@ -148,7 +149,7 @@ func (m *Model) closeWindowScope() {
 	if m.closeEphemeralDeckTab() {
 		return
 	}
-	if !m.shell.Deck().Collapsed() {
+	if !m.shell.DeckHidden() {
 		m.act(func() error {
 			_, err := m.shell.ToggleDeck()
 			return err
@@ -177,6 +178,8 @@ func (m *Model) closeTopmostOverlay() bool {
 			m.shell.CloseSettings()
 			return nil
 		})
+	case m.usagePageOpen.Peek():
+		m.closeUsagePage()
 	case m.shell.Notifications().IsOpen():
 		m.act(func() error {
 			m.shell.Notifications().Close()
@@ -536,7 +539,7 @@ func (m *Model) primaryButton(label string, onClick func()) ui.Element {
 	).OnClick(onClick)
 	m.hoverFill(el, 17)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(13), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
+		ui.Text(label).Style(m.uiText(14), s.FontWeight(s.Semibold), s.NoWrap(true), s.TextColor(func() s.Color {
 			return readableOn(m.pal.Get().Honey)
 		}))
 	})
@@ -551,7 +554,7 @@ func (m *Model) textButton(label string, active func() bool, onClick func()) ui.
 // textButtonDyn draws a soft Jelly pill button whose label updates reactively.
 func (m *Model) textButtonDyn(label func() string, active func() bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label()).Style(
-		s.MinHeight(30), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.MinHeight(30), s.Padding(4, 12), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.MaxWidth(s.Percent(100)), s.Align(s.Center), s.Cursor(s.CursorPointer),
 		s.Background(func() s.Color {
 			pal := m.pal.Get()
 			if active() {
@@ -563,7 +566,7 @@ func (m *Model) textButtonDyn(label func() string, active func() bool, onClick f
 	).OnClick(onClick)
 	m.hoverFill(el, 15)
 	el.Children(func() {
-		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
+		ui.Text(label).Style(m.uiText(13), s.SingleLine(true), s.MinWidth(0), s.FontWeight(func() s.Weight {
 			if active() {
 				return s.Semibold
 			}

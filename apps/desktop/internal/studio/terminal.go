@@ -590,7 +590,7 @@ func (t *terminalSession) paint(p *ui.Painter, r ui.Rect) {
 	}
 	cx, cy, visible := t.screen.Cursor()
 	composing := t.Composing()
-	if t.scroll == 0 && (visible || composing != "") {
+	if status, _ := t.Status(); status == termRunning && t.scroll == 0 && (visible || composing != "") {
 		x := ox + float32(cx)*t.cellW
 		top := oy + float32(cy)*t.cellH
 		if composing != "" {
@@ -801,6 +801,13 @@ func (m *Model) terminalPane() {
 	}
 	term := m.Terminal()
 	term.start()
+	if status, detail := term.Status(); status == termUnavailable {
+		ui.Column().Style(s.Width(s.Fill), s.Padding(18), s.Gap(12)).Children(func() {
+			ui.Text(detail).Style(m.uiText(15, s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
+			m.serviceRow("")
+		})
+		return
+	}
 	m.terminalStatusRow(term, func() {
 		m.textButton("Restart", func() bool { return false }, func() {
 			term.close()

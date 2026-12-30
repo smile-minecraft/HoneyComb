@@ -72,12 +72,13 @@ func (p *Palette) workspaceIcon(name string) *ui.SVG {
 		return nil
 	}
 	accent := app.TokenAccentBot
-	if name == "folder" {
+	if name == "folder" || name == "send" {
 		accent = app.TokenAccentHoney
 	}
 	replacer := strings.NewReplacer(
 		"workspace-accent", accentHex(p.Color(accent)),
 		"workspace-highlight", accentHex(p.Color(app.TokenBgCanvas)),
+		"#339CFF", accentHex(p.Color(accent)),
 	)
 	svg, err := ui.ParseSVG([]byte(replacer.Replace(string(data))))
 	if err == nil {

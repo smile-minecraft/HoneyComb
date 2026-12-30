@@ -860,7 +860,7 @@ func (m *Model) conversationComposerView() {
 		m.composerDrop.Set(over)
 	}).Children(func() {
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(14, 14, 10, 18), s.Gap(6), s.Radius(cornerPanel),
+			s.Width(s.Fill), s.Padding(12, 16, 10, 18), s.Gap(6), s.Radius(24),
 			s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(func() s.Color {
 				if m.composerDrop.Get() || m.composerFocus.Get() {
 					return m.pal.Get().Honey.Alpha(0.65)
@@ -897,7 +897,7 @@ func (m *Model) conversationComposerView() {
 			// text, exactly as it was before images could be attached.
 			area.OnPaste(m.attachPastedImage)
 			area.Label(m.t("Message composer")).FocusBind(m.composerFocus, true).Style(
-				m.uiText(14), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(4, 0), s.TextColor(m.tok("textPrimary")),
+				m.uiText(15), s.Width(s.Fill), s.MinWidth(0), s.MinHeight(0), s.Padding(3, 0), s.TextColor(m.tok("textPrimary")),
 			)
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.End)).Children(func() {
 				// The menus take a second line when one is too narrow, so that they

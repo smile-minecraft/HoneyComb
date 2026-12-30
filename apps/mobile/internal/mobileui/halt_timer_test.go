@@ -8,6 +8,8 @@ import (
 
 func TestHaltRemainingTimeAndCancellation(t *testing.T) {
 	h := newHarness(t)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
 	h.openSettings()
 	h.click(app.KillSwitchLabelIdle)
 	h.wantText("5s")

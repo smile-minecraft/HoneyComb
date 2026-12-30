@@ -54,6 +54,8 @@ func TestDesktopUIPolishAnnotations(t *testing.T) {
 	}
 
 	// 5. Inline file preview toggle uses vector chevron icons rather than Unicode glyphs.
+	// Return to Hex Map where the right-hand code deck is permitted.
+	click(t, tt, "Hex Map")
 	for _, txt := range tt.Texts() {
 		if strings.ContainsAny(txt, "⌄⌃") {
 			t.Fatalf("raw Unicode chevron glyph found in desktop texts: %q", txt)

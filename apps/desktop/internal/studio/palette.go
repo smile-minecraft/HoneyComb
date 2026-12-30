@@ -151,6 +151,11 @@ func (p *Palette) Token(name string) s.Color {
 	if c, ok := p.tokens[name]; ok {
 		return c
 	}
+	if hex, ok := protocol.ProviderColor(name, p.Dark); ok {
+		if c, valid := parseColor(hex); valid {
+			return c
+		}
+	}
 	if alias, ok := tokenAliases[name]; ok {
 		if c, ok := p.tokens[alias]; ok {
 			return c
