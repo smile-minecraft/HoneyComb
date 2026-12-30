@@ -108,6 +108,10 @@ type session struct {
 	// without touching link itself.
 	processUp bool
 
+	// carried is the partial reply of the turn a steer cut short, waiting for
+	// the message that goes on with the conversation.
+	carried string
+
 	// link is the live agent. Only the worker touches it.
 	link *link
 }
@@ -120,6 +124,13 @@ type queued struct {
 	// dispatched is set for a message of the conversation that handed this one
 	// out. Every other message is the user's.
 	dispatched bool
+	// steered is set for the message a steer put in front of everything that
+	// waited behind the turn it cut short.
+	steered bool
+	// carried is the partial reply of the turn that was cut short for this
+	// message. The transcript holds that reply after the message it answers, so
+	// an agent that can not resume the conversation is briefed with it directly.
+	carried string
 }
 
 type promptIDKey struct{}
@@ -184,6 +195,12 @@ type turn struct {
 
 	cancel  context.CancelFunc
 	stopped bool
+	// steered is set once the turn was cut short to hand the conversation a
+	// steering message instead.
+	steered bool
+	// kept is set once the partial reply of this turn was written into the
+	// transcript before the process went, so it is not written twice.
+	kept bool
 	// dispatched is that of the message the turn answers.
 	dispatched bool
 	// rejected is set once the user turned a question of the agent down.
@@ -382,6 +399,8 @@ func (s *session) close() {
 func (s *session) takeQueue() []queued {
 	dropped := s.queue
 	s.queue = nil
+	// What a steer carried goes with the message it belonged to.
+	s.carried = ""
 	return dropped
 }
 
@@ -403,6 +422,36 @@ func (s *session) hangUp() {
 	s.setProcessUp(false)
 }
 
+// keepProgress keeps what a turn that ended badly already said. The partial
+// reply goes into the transcript before the process is torn down, and the id of
+// the conversation it was said in stays bound to the session, so the message
+// that comes next picks the conversation up through session/load where the
+// agent can resume it, and is briefed with the transcript where it can not.
+func (s *session) keepProgress(current *turn) error {
+	s.mu.Lock()
+	draft, kept := strings.TrimSpace(current.text()), current.kept
+	s.mu.Unlock()
+	if draft == "" || kept {
+		return nil
+	}
+	if err := s.m.cfg.Store.Reply(s.id, s.agentName(), draft); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	current.kept = true
+	s.mu.Unlock()
+	// The conversation the process held is the one the next message resumes,
+	// so its id stays bound even when the store lost it.
+	if s.link == nil || s.link.sessionID == "" {
+		return nil
+	}
+	stored, ok := s.m.cfg.Store.Session(s.id)
+	if !ok || stored.ResumeID == s.link.sessionID {
+		return nil
+	}
+	return s.m.cfg.Store.Bind(s.id, stored.Agent, s.link.sessionID)
+}
+
 // next answers the oldest waiting message and reports whether there was one.
 func (s *session) next() bool {
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -414,6 +463,16 @@ func (s *session) next() bool {
 	}
 	item := s.queue[0]
 	s.queue = s.queue[1:]
+	if s.carried != "" {
+		// Only the message a steer put in front goes on with the partial reply
+		// of the turn that was cut short; anything else drops it, so a reply of
+		// a turn that is gone never reaches a message of its own.
+		if item.steered {
+			item.carried, s.carried = s.carried, ""
+		} else {
+			s.carried = ""
+		}
+	}
 	current := &turn{
 		id: fmt.Sprintf("%s:%d", s.id, s.m.cfg.Now().UnixNano()), cancel: cancel, moved: make(chan struct{}, 1),
 		dispatched: item.dispatched,
@@ -428,13 +487,13 @@ func (s *session) next() bool {
 	}
 	s.publish(TopicUpdated)
 	s.announce(MomentStarted)
-	s.finish(current, item.msg, s.answer(ctx, current, item.msg, item.promptID))
+	s.finish(current, item.msg, s.answer(ctx, current, item.msg, item.promptID, item.carried))
 	return true
 }
 
 // answer runs one turn up to the last word of the agent.
-func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.SessionMessage, promptID string) error {
-	prompt, err := s.prepare(ctx, msg.Text, promptID)
+func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.SessionMessage, promptID, carried string) error {
+	prompt, err := s.prepare(ctx, msg.Text, promptID, carried)
 	if err != nil {
 		return err
 	}
@@ -445,6 +504,10 @@ func (s *session) answer(ctx context.Context, current *turn, msg orchestrator.Se
 	result, err := s.sendPrompt(ctx, prompt, msg.Attachments)
 	s.drain(current)
 	if err != nil {
+		// What the turn already said is kept before the process goes, so the
+		// message that comes next picks the conversation up with it instead of
+		// starting from nothing.
+		s.keepProgress(current)
 		// The next message starts a fresh process and resumes the
 		// conversation, whatever state this one is in.
 		s.hangUp()
@@ -492,7 +555,7 @@ func (s *session) promptImages(attachments []orchestrator.SessionAttachment) ([]
 }
 
 // prepare brings the agent up and returns the prompt to send.
-func (s *session) prepare(ctx context.Context, text, promptID string) (string, error) {
+func (s *session) prepare(ctx context.Context, text, promptID, carried string) (string, error) {
 	stored, ok := s.m.cfg.Store.Session(s.id)
 	if !ok {
 		return "", ErrUnknownSession
@@ -500,7 +563,7 @@ func (s *session) prepare(ctx context.Context, text, promptID string) (string, e
 	ctx, cancel := context.WithTimeoutCause(ctx, s.m.cfg.StartTimeout,
 		fmt.Errorf("the agent was not ready within %s", s.m.cfg.StartTimeout))
 	defer cancel()
-	prompt, err := s.bringUp(ctx, stored, text, promptID)
+	prompt, err := s.bringUp(ctx, stored, text, promptID, carried)
 	return prompt, notReady(ctx, err)
 }
 
@@ -512,7 +575,7 @@ func notReady(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *session) bringUp(ctx context.Context, stored Session, text, promptID string) (string, error) {
+func (s *session) bringUp(ctx context.Context, stored Session, text, promptID, carried string) (string, error) {
 	caps, err := s.m.cfg.AgentFor(stored.Agent)
 	if err != nil {
 		return "", err
@@ -530,7 +593,7 @@ func (s *session) bringUp(ctx context.Context, stored Session, text, promptID st
 	}
 	handoff := ""
 	if s.link == nil {
-		handoff, err = s.connect(ctx, caps, stored, promptID)
+		handoff, err = s.connect(ctx, caps, stored, promptID, carried)
 		if err != nil {
 			return "", err
 		}
@@ -558,7 +621,7 @@ func checkFolder(root string) error {
 
 // connect starts the agent and opens its conversation: the earlier one when
 // the agent can resume it, or a new one that is briefed from the transcript.
-func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, promptID string) (handoff string, err error) {
+func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, stored Session, promptID, carried string) (handoff string, err error) {
 	launch, err := s.m.cfg.LaunchFor(ctx, stored.runBy(caps))
 	if err != nil {
 		return "", err
@@ -625,7 +688,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 		if live.sessionID, err = client.NewSession(ctx); err != nil {
 			return "", fmt.Errorf("open a conversation with %s: %w", displayName(caps), err)
 		}
-		handoff = s.handoff(stored, promptID)
+		handoff = s.handoffWith(stored, promptID, carried)
 		opened = true
 	}
 	if err := s.m.cfg.Store.Bind(s.id, caps.ID, live.sessionID); err != nil {
@@ -692,9 +755,17 @@ func (l *link) configure(ctx context.Context, caps acp.ProviderCapabilities, wan
 }
 
 // handoff renders the conversation before the message with the given id for
-// an agent that does not know it. The id names the message being answered;
-// messages that wait behind it are in the transcript already.
+// an agent that does not know it.
 func (s *session) handoff(stored Session, promptID string) string {
+	return s.handoffWith(stored, promptID, "")
+}
+
+// handoffWith renders the conversation before the message with the given id for
+// an agent that does not know it. The id names the message being answered;
+// messages that wait behind it are in the transcript already. carried is the
+// partial reply of a turn a steer cut short, which the transcript holds after
+// that message, so it is said here instead of being lost with the cut.
+func (s *session) handoffWith(stored Session, promptID, carried string) string {
 	messages := s.m.cfg.Store.Transcript(s.id, handoffMessages+1+queueCapacity)
 	if promptID != "" {
 		for i := len(messages) - 1; i >= 0; i-- {
@@ -704,13 +775,16 @@ func (s *session) handoff(stored Session, promptID string) string {
 			}
 		}
 	}
-	if len(messages) == 0 {
+	if len(messages) == 0 && carried == "" {
 		return ""
 	}
 	messages = messages[max(0, len(messages)-handoffMessages):]
-	earlier := make([]acp.HandoffMessage, 0, len(messages))
+	earlier := make([]acp.HandoffMessage, 0, len(messages)+1)
 	for _, message := range messages {
 		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text, Images: message.Images})
+	}
+	if carried != "" {
+		earlier = append(earlier, acp.HandoffMessage{Role: "assistant", Text: carried})
 	}
 	return acp.BuildHandoffPrompt(acp.SessionSnapshot{Goal: stored.Title, LastMessages: earlier}) + "\n"
 }
@@ -802,6 +876,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	name := s.agentName()
 	s.mu.Lock()
 	stopped, rejected := current.stopped, current.rejected
+	steered, kept := current.steered, current.kept
 	reply := strings.TrimSpace(current.text())
 	s.mu.Unlock()
 	if stopped && err != nil {
@@ -812,15 +887,20 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	}
 
 	var stored error
-	if reply != "" {
+	switch {
+	case reply != "" && !kept:
+		// A partial reply a failed turn kept is in the transcript already.
 		stored = s.m.cfg.Store.Reply(s.id, name, reply)
-	} else if err == nil {
+	case reply == "" && err == nil:
 		stored = s.m.cfg.Store.Notice(s.id, name+" finished without writing a reply.")
 	}
 	if errors.Is(err, ErrStopped) {
 		// An agent may also give up by itself, which some do on a rejection.
 		notice := "You stopped " + name + "."
-		if !stopped {
+		switch {
+		case steered:
+			notice = "You steered " + name + "."
+		case !stopped:
 			notice = name + " ended its turn."
 			if rejected {
 				notice = name + " ended its turn after you said no."
@@ -857,6 +937,11 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 	if stored == nil {
 		// The transcript holds the reply now.
 		current.draft.Reset()
+	}
+	if steered && reply != "" {
+		// The turn a steer cut short already said this much, and the message it
+		// made room for goes on with it.
+		s.carried = reply
 	}
 	if status == StatusIdle && len(s.queue) > 0 {
 		status = StatusStarting
