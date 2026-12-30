@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 )
 
 // tokenSpan is one token of a line: the text it covers and the kind the theme
@@ -324,5 +326,56 @@ func TestBloodLanguageInViews(t *testing.T) {
 		if got := languageForFence(name); got != want {
 			t.Errorf("languageForFence(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// TestLanguagePacksTranslateAvatarAndAttachmentText proves the profile avatar
+// settings and the attachment notices read in every built-in language: each
+// phrase the avatar section and the composer's attachment notice show has a
+// translation of its own, and the avatar section paints in the language the
+// window is set to.
+func TestLanguagePacksTranslateAvatarAndAttachmentText(t *testing.T) {
+	keys := []string{
+		"Profile",
+		"Your avatar",
+		"Shown beside every message you send.",
+		"Choose avatar",
+		"Reset to default",
+		"The picture could not be picked: %s",
+		"This window keeps its settings in memory, so it has nowhere to keep an avatar.",
+		"The avatar could not be removed: %s",
+		"The attachments are still being prepared.",
+	}
+	for _, locale := range []i18n.Locale{i18n.LocaleEN, i18n.LocaleZhTW, i18n.LocaleZhCN, i18n.LocaleJA} {
+		for _, key := range keys {
+			if got := i18n.T(locale, key); strings.TrimSpace(got) == "" {
+				t.Errorf("T(%q, %q) is empty", locale, key)
+			}
+		}
+	}
+	for _, locale := range []i18n.Locale{i18n.LocaleZhTW, i18n.LocaleZhCN, i18n.LocaleJA} {
+		for _, key := range keys {
+			if got := i18n.T(locale, key); got == key {
+				t.Errorf("T(%q, %q) = %q, want a translation", locale, key, got)
+			}
+		}
+	}
+
+	model, tt := sizedWindow(t, 1280, 800)
+	model.setLocale(i18n.LocaleZhTW)
+	model.openSettingsPage(settingsTabAppearance)
+	tt.Frame()
+	for _, want := range []string{"個人檔案", "選擇頭像", "會顯示在你送出的每則訊息旁。"} {
+		if !tt.HasText(want) {
+			t.Errorf("the avatar section does not show the zh-TW text %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Choose avatar") {
+		t.Error("the avatar section still shows the English button in zh-TW")
+	}
+	model.setLocale(i18n.LocaleJA)
+	tt.Frame()
+	if !tt.HasText("アバターを選択") {
+		t.Errorf("the avatar section does not show the Japanese button: %q", tt.Texts())
 	}
 }
