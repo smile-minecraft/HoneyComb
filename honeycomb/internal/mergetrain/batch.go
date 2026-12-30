@@ -103,15 +103,25 @@ func normalizeFiles(files []string) []string {
 }
 
 // cleanRepoPath turns a path as git reports it into the form scope patterns are
-// matched against: forward slashes, no "./" prefix, no trailing slash.
+// matched against: forward slashes, no "./" prefix, no trailing slash, no ".."
+// segment.
+//
+// The path is cleaned rather than trimmed so that "a/./b", "a//b" and "a/b"
+// are one file to the scope gate.
 func cleanRepoPath(file string) string {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(file, "\\", "/"))
-	trimmed = strings.TrimPrefix(trimmed, "./")
-	trimmed = strings.Trim(trimmed, "/")
-	if trimmed == "." {
+	if trimmed == "" {
 		return ""
 	}
-	return trimmed
+	cleaned := path.Clean(trimmed)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	// A path that walks out of the repository keeps its ".." segments: it is not
+	// quietly folded into a file inside the tree, because a scope gate that
+	// never saw the file would be no gate at all.
+	return cleaned
 }
 
 // scopeViolations returns the files that none of the declared scope patterns

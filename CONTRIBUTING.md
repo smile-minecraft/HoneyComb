@@ -73,7 +73,8 @@ cd workbee  && GOWORK=off go build ./... && GOWORK=off go test ./...
 
 These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 
-- **Zero system emoji**: no system emoji characters anywhere in text/source files under `apps/desktop/**` and `apps/mobile/**` (Go, SVG, HTML, CSS, JS/TS, Swift, Kotlin, JSON, Markdown, etc.). `scripts/check.sh` blocks all Unicode emoji presentation code points, regional indicator flags (`U+1F000`–`U+1FAFF`), BMP symbol/dingbat/control/shape/star emoji code points (`U+2600`–`U+27BF`, `U+231A`–`U+23FA`, `U+25B6`/`U+25C0`, `U+2B50`/`U+2B55`, and related blocks), emoji variation selector-16 (`U+FE0F`), and keycap sequences (`U+20E3`). Use monochrome line-art SVG icons and the original WorkBee SVG icon set instead.
+- **Zero system emoji**: no system emoji characters anywhere in text/source files under `apps/desktop/**` and `apps/mobile/**` (Go, SVG, HTML, CSS, JS/TS, Swift, Kotlin, JSON, Markdown, etc.). `scripts/check.sh` blocks all Unicode emoji presentation code points, regional indicator flags (`U+1F000`–`U+1FAFF`), BMP symbol/dingbat/control/shape/star emoji code points (`U+2600`–`U+27BF`, `U+231A`–`U+23FA`, `U+25B6`/`U+25C0`, `U+2B50`/`U+2B55`, and related blocks), emoji variation selector-16 (`U+FE0F`), and keycap sequences (`U+20E3`). Use the embedded Jelly vector SVG icon set described below instead.
+- **Icon set**: every glyph is an embedded Jelly vector SVG — `apps/desktop/internal/assets/svg/icons/` for Studio, `apps/mobile/internal/mobileui/assets/icons/` for the companion, both compiled in with `go:embed` — and UI packages name a semantic icon key that `apps/desktop/internal/app/icons.go` (`iconAliases`) resolves onto an asset name. No `icons.yaml` manifest is tracked in this repository: the tracked icon sources are the SVG files themselves, so adding an icon means adding the SVG, mapping its key, and letting `go test ./apps/desktop/internal/app/... ./apps/mobile/internal/mobileui/...` prove every emitted key resolves. The icon set is the full-colour Jelly vector set (geometry adapted from the MIT-licensed Made of Jelly set, with its licence text kept beside the SVGs), agent logos under `apps/desktop/internal/assets/svg/agents/` are the SVGs the official ACP Registry publishes, and neither a raster icon nor an emoji glyph stands in for one.
 - **No hard-coded colors**: never write raw hex, rgb(), or named color literals in UI code. Use semantic tokens that map onto VS Code theme colors so light, dark, and high-contrast themes stay legible.
 - **Extension and plugin safety**: the MCP/Skill plugin system runs with least privilege by default. Every capability (filesystem, network, process launch, agent spawn) is requested explicitly, granted per session, and revocable.
 - **Workspace trust**: plugins and workspace-scoped configuration may only execute after the user has granted trust for that workspace. Untrusted workspaces must degrade gracefully rather than auto-run extensions.
@@ -95,12 +96,20 @@ These apply to `apps/desktop` and `apps/mobile` and to anything they render.
 Run the same gates locally that CI runs:
 
 ```sh
-bash scripts/check.sh             # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
-bash scripts/test.sh              # CGO_ENABLED=0 unit tests across all six modules
-bash scripts/verify.sh            # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
-bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot build + checksum + host smoke check
-bash scripts/release-smoke.sh     # CGO_ENABLED=0 build and version/status smoke check for all 7 release CLIs
-bash scripts/vulncheck.sh         # govulncheck across all six modules and three shipped platforms
+bash scripts/check.sh                       # gofmt, go vet, module dependency direction, hygiene, UI zero-emoji guard
+bash scripts/test.sh                        # CGO_ENABLED=0 unit tests across all six modules
+bash scripts/verify.sh                      # check.sh + go test -race + GOWORK=off isolation + three-platform cross-build
+bash scripts/release-snapshot.sh            # goreleaser check + 3-platform snapshot build + checksum + host smoke check
+bash scripts/release-smoke.sh               # CGO_ENABLED=0 build and version/status smoke check for all eight release CLIs
+bash scripts/vulncheck.sh                   # govulncheck across all six modules and three shipped platforms
+bash scripts/package-companion-ios_test.sh  # companion iOS packaging script checks (no Xcode needed)
+```
+
+Two scripts sit outside the gates above because they need a macOS host with Xcode (or the Android SDK and NDK) and never run in CI:
+
+```sh
+bash scripts/package-companion-ios.sh --version <version> [--build <n>] [--simulator] [--upload]  # Simulator .app, signed .ipa, TestFlight upload
+bash scripts/build-companion-web.sh [--out <dir>]                                                # companion WebAssembly bundle for honeycombd -web-dir
 ```
 
 `scripts/verify.sh` is the full release gate. Pass stage names when iterating on a single area:
@@ -112,9 +121,9 @@ bash scripts/vulncheck.sh         # govulncheck across all six modules and three
 | `isolation` | `pkg/protocol`, `hivework`, and `workbee` build and test with `GOWORK=off` |
 | `cross-build` | `CGO_ENABLED=0` builds for `darwin/arm64`, `linux/amd64`, `windows/amd64` |
 
-`scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 21 binaries/archives and SHA-256 checksums, and runs host smoke checks on the 7 host binaries when the host matches a release platform, without creating tags or publishing a release.
+`scripts/release-snapshot.sh` validates `.goreleaser.yaml`, builds a non-tagged snapshot into an isolated temporary directory (`goreleaser release --snapshot --clean --skip=publish`), verifies all 24 archives (eight binaries across three platforms) and SHA-256 checksums, and runs host smoke checks on the eight host binaries when the host matches a release platform, without creating tags or publishing a release.
 
-`scripts/release-smoke.sh` builds all 7 release CLIs (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`) with `CGO_ENABLED=0` in an isolated temporary directory and executes their version/status commands on the current host.
+`scripts/release-smoke.sh` builds all eight release CLIs (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`, `honeycomb-companion`) with `CGO_ENABLED=0` in an isolated temporary directory and executes their version/status commands on the current host.
 
 Optional environment-gated real provider CLI ACP smoke probes (`honeycomb/internal/acp`):
 
@@ -135,14 +144,14 @@ go vet ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/de
 go test ./pkg/protocol/... ./hivework/... ./workbee/... ./honeycomb/... ./apps/desktop/... ./apps/mobile/...
 ```
 
-CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `test-windows`, `standalone-isolation`, `cross-build`, `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`) jobs on every push to `main` and every pull request targeting `main`. Merge only when every job is green. Branch protection enforces `check`, `test`, `standalone-isolation`, and `cross-build`.
+CI (`.github/workflows/ci.yml`) runs eleven jobs on every push to `main` and every pull request targeting `main`: `check`, `test` (`-race`, all modules), `test-windows` (`windows-latest`, `CGO_ENABLED=0`), `script-tests` (`scripts/package-companion-ios_test.sh` and `scripts/test.sh`), `standalone-isolation`, `cross-build` (matrix across `darwin/arm64`, `linux/amd64`, and `windows/amd64`), `wasm` (`js/wasm` build of the companion and the client SDK), `vulnerabilities`, `release-snapshot`, `studio-package-smoke` (`macos-latest`, ad-hoc signed Studio package), and `host-smoke` (matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `bash scripts/release-smoke.sh`). `vulnerabilities` is the one job the weekly `schedule` run executes, because a known vulnerability can land in the database while the tree stands still. Merge only when every job is green. Branch protection on `main` requires a pull request review from someone other than the author plus every job of `.github/workflows/ci.yml` on the latest commit; that workflow file is the source of truth for the job list, so a job added there is expected to be green before merge.
 
 ## 6. Release Process
 
 - **Tag-triggered draft workflow (`.github/workflows/release.yml`)**: triggers **only** when a root `v*` tag is pushed. Independent Go submodule tags (`hivework/v*`, `workbee/v*`, `honeycomb/v*`) do not trigger this workflow.
 - **Least-privilege permissions**: the workflow defaults to `contents: read`, granting `contents: write` only to the release and Studio DMG jobs.
 - **Mandatory release gates**: `.github/workflows/release.yml` runs `bash scripts/verify.sh` and `bash scripts/release-snapshot.sh` before executing `goreleaser release --clean`.
-- **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 21 `.tar.gz` archives (7 binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. On macOS `arm64`, the `studio-dmg` job runs `scripts/package-studio.sh --notarize --require-update` to attach the signed and notarized `.dmg`, signed update archive, and `update-darwin-arm64.json`, updating `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
+- **Draft-only creation & manual approval**: GoReleaser creates a **draft** GitHub Release containing the 24 `.tar.gz` archives (eight binaries across `darwin/arm64`, `linux/amd64`, and `windows/amd64`) and `honeycomb_<version>_checksums.txt`. On macOS `arm64`, the `studio-dmg` job runs `scripts/package-studio.sh --notarize --require-update` to attach the signed and notarized `.dmg`, signed update archive, and `update-darwin-arm64.json`, updating `honeycomb_<version>_checksums.txt`. Pushing release tags and publishing a draft release are external actions that require explicit authorization and manual review of the draft artifacts before publishing.
 
 ### Pre-Release Checklist
 
@@ -150,7 +159,7 @@ CI (`.github/workflows/ci.yml`) runs the `check`, `test`, `test-windows`, `stand
 2. `bash scripts/verify.sh` passes locally (`check`, `race`, `isolation`, `cross-build`).
 3. `bash scripts/release-snapshot.sh` and `bash scripts/vulncheck.sh` pass locally.
 4. `CHANGELOG.md`, `README.md`, `README.zh-TW.md`, and `docs/cli.md` are up to date and aligned with current verification scope and known limitations.
-5. After pushing the approved root `v*` tag, inspect the generated **draft** GitHub Release to verify all 21 `.tar.gz` archives, the signed macOS Studio `.dmg` and update manifest, `honeycomb_<version>_checksums.txt`, and rendered release notes before publishing.
+5. After pushing the approved root `v*` tag, inspect the generated **draft** GitHub Release to verify all 24 `.tar.gz` archives, the signed macOS Studio `.dmg` and update manifest, `honeycomb_<version>_checksums.txt`, and rendered release notes before publishing.
 
 ## 7. Changing This Document
 
