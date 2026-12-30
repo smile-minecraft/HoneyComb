@@ -194,8 +194,12 @@ func (s *Session) Run(ctx context.Context) (*Outcome, error) {
 		}
 	}
 
-	// The run is over, whatever ended it. No later steering is accepted and
-	// the host receives the last checkpoint it can resume from.
+	// The run is over, whatever ended it. Steering that was accepted but never
+	// reached the model is written into the transcript first, so the checkpoint
+	// of a failed or cancelled run still carries the direction the caller asked
+	// for; then no later steering is accepted and the host receives the last
+	// checkpoint it can resume from.
+	s.flushSteer(reportCtx, s.Counters().Steps)
 	s.closeSteer()
 	s.checkpoint(reportCtx, stopReason)
 
@@ -360,6 +364,12 @@ func (s *Session) runStep(ctx context.Context) (stepResult, error) {
 		}
 	}
 
+	// Steering accepted before this step — including an instruction queued
+	// before Run was called — is injected here, so the request of this step
+	// already carries it instead of waiting for a step boundary that may never
+	// come.
+	s.applySteer(ctx, stepNumber)
+
 	tools := s.registry.Defs()
 	system := s.SystemPrompt()
 
@@ -423,6 +433,14 @@ func (s *Session) runStep(ctx context.Context) (stepResult, error) {
 	s.appendMessage(llm.Message{Role: llm.RoleAssistant, Blocks: blocks})
 
 	if len(outcome.calls) == 0 {
+		// The model ended its turn, but a steering instruction that arrived
+		// while it was answering is progress, not a reason to stop: it becomes
+		// a user message and the loop runs one more step so the model reacts to
+		// it. A reviewer that already committed its verdict is never reopened.
+		verdictCommitted := s.cfg.Role == protocol.RoleReviewer && s.Review() != nil
+		if !verdictCommitted && s.applySteer(ctx, stepNumber) > 0 {
+			return stepResult{finalMessage: outcome.text}, nil
+		}
 		return stepResult{finalMessage: outcome.text, completed: true}, nil
 	}
 
