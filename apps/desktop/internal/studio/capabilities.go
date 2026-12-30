@@ -1026,7 +1026,77 @@ func (m *Model) importSources(state *capabilityImportState) []daemonlink.Capabil
 	return slices.Clone(state.sources.Peek())
 }
 
-// previewCapabilityImport reads the listed sources and keeps the masked preview.
+// importPresetsForKind lists the shortcut sources one wizard offers: the
+// configuration files the MCP page imports and the skill folders the Skills
+// page scans. Any other kind offers none.
+func importPresetsForKind(kind string) []capabilityImportPreset {
+	switch kind {
+	case daemonlink.CapabilityImportKindMCP:
+		return mcpImportPresets()
+	case daemonlink.CapabilityImportKindSkill:
+		return skillImportPresets()
+	default:
+		return nil
+	}
+}
+
+// importKindNoun names what one wizard imports, so a shortcut button and a
+// refusal both say which page they belong to.
+func importKindNoun(kind string) string {
+	if kind == daemonlink.CapabilityImportKindSkill {
+		return "skills"
+	}
+	return "MCP servers"
+}
+
+// importPresetSource resolves one shortcut against the home folder of the
+// window, which a test swaps for a fake one, so no test reads the home of
+// whoever runs it.
+func (m *Model) importPresetSource(preset capabilityImportPreset) (daemonlink.CapabilityImportSource, error) {
+	source, err := resolveImportPresetSource(preset, m.capabilities.homeDir)
+	if err != nil {
+		return daemonlink.CapabilityImportSource{}, err
+	}
+	source.Label = preset.Label
+	return source, nil
+}
+
+// importFromPreset adds the source of one shortcut and previews it, so a single
+// press reaches the candidates another tool already keeps on this machine. A
+// shortcut of the other kind is refused, so the MCP wizard never lists a skill
+// folder and the Skills wizard never lists a config file.
+func (m *Model) importFromPreset(state *capabilityImportState, preset capabilityImportPreset) {
+	if preset.Kind != "" && preset.Kind != state.kind {
+		state.problem = m.tf("The %s shortcut imports %s only.", capabilityImportPresetName(preset), importKindNoun(preset.Kind))
+		m.bumpCapabilities()
+		return
+	}
+	source, err := m.importPresetSource(preset)
+	if err != nil {
+		state.problem = err.Error()
+		m.bumpCapabilities()
+		return
+	}
+	sources := slices.Clone(state.sources.Peek())
+	listed := false
+	for _, existing := range sources {
+		if existing.Path == source.Path {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		sources = append(sources, source)
+		state.sources.Set(sources)
+	}
+	state.path.Set("")
+	state.problem = ""
+	m.previewCapabilityImport(state)
+}
+
+// previewCapabilityImport reads the listed sources and keeps the masked preview
+// of the kind this wizard imports alone, so a candidate or a conflict of the
+// other kind never reaches its list, its ticked set or an apply.
 func (m *Model) previewCapabilityImport(state *capabilityImportState) {
 	sources := m.importSources(state)
 	if len(sources) == 0 {
@@ -1047,7 +1117,7 @@ func (m *Model) previewCapabilityImport(state *capabilityImportState) {
 		m.bumpCapabilities()
 		return
 	}
-	state.preview.Set(preview)
+	state.preview.Set(filterImportPreviewByKind(preview, state.kind))
 	state.previewed = true
 	state.applied = false
 	state.problem = ""
@@ -1123,28 +1193,7 @@ func (m *Model) applyCapabilityImport(state *capabilityImportState) {
 // importSelections turns the ticked candidates of the preview into the
 // selection list an apply takes, keeping the kind the wizard imports alone.
 func (m *Model) importSelections(state *capabilityImportState) []daemonlink.CapabilityImportSelection {
-	preview := state.preview.Peek()
-	var out []daemonlink.CapabilityImportSelection
-	if state.kind == daemonlink.CapabilityImportKindSkill {
-		for _, candidate := range preview.Skills.Skills {
-			key := capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path)
-			if state.selections[key] {
-				out = append(out, daemonlink.CapabilityImportSelection{
-					Kind: daemonlink.CapabilityImportKindSkill, Name: candidate.Name, Source: candidate.Path,
-				})
-			}
-		}
-		return out
-	}
-	for _, candidate := range preview.MCP.Servers {
-		key := capabilityImportKey(daemonlink.CapabilityImportKindMCP, candidate.Preview.Name, candidate.Preview.Source.Path)
-		if state.selections[key] {
-			out = append(out, daemonlink.CapabilityImportSelection{
-				Kind: daemonlink.CapabilityImportKindMCP, Name: candidate.Preview.Name, Source: candidate.Preview.Source.Path,
-			})
-		}
-	}
-	return out
+	return importSelectionsForKind(state.preview.Peek(), state.selections, state.kind)
 }
 
 // ---------------------------------------------------------------------------
