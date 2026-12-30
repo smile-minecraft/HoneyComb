@@ -146,17 +146,19 @@ type Session struct {
 	Waiting bool `json:"-"`
 }
 
-// SessionAttachment is one image stored for a session message. The transcript
-// holds only this reference: the bytes come from session.attachment.
+// SessionAttachment is one file stored for a session message. The transcript
+// holds only this reference: the bytes come from session.attachment. An older
+// daemon may omit Name, and an older client sends an image with none.
 type SessionAttachment struct {
 	ID       string `json:"id"`
+	Name     string `json:"name,omitempty"`
 	MIMEType string `json:"mimeType"`
 	Bytes    int    `json:"bytes"`
 	Width    int    `json:"width"`
 	Height   int    `json:"height"`
 }
 
-// SessionAttachmentData is the answer of session.attachment: one stored image
+// SessionAttachmentData is the answer of session.attachment: one stored file
 // with the base64 of its bytes.
 type SessionAttachmentData struct {
 	SessionID  string            `json:"sessionId"`
@@ -164,14 +166,21 @@ type SessionAttachmentData struct {
 	Data       string            `json:"data"`
 }
 
-// SessionAttachmentDraft is one image a caller sends with session.send.
+// SessionAttachmentDraft is one file a caller sends with session.send. The
+// daemon reads the bytes before anything else, so Name and MIMEType are only
+// labels; an image sent without them, as older clients do, still arrives as
+// the picture its bytes hold.
 type SessionAttachmentDraft struct {
-	// Data is the base64 of the image.
+	// Data is the base64 of the file.
 	Data string `json:"data"`
+	// Name is the file name the person attached, without a path.
+	Name string `json:"name,omitempty"`
+	// MIMEType is the type the window read from the file, when it knows one.
+	MIMEType string `json:"mimeType,omitempty"`
 }
 
 // SessionMessage is one transcript entry of session.messages. A message may
-// carry images, and a message of images alone has no text.
+// carry images and files, and a message of attachments alone has no text.
 type SessionMessage struct {
 	ID          string              `json:"id"`
 	SessionID   string              `json:"sessionId"`
