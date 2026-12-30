@@ -1,6 +1,6 @@
 # HoneyComb CLI and Source Build Reference
 
-This document covers building HoneyComb from source, running its seven binaries, and running the repository verification and release scripts.
+This document covers building HoneyComb from source, running its eight binaries, and running the repository verification and release scripts.
 
 ## Building from Source
 
@@ -30,6 +30,7 @@ CGO_ENABLED=0 go build ./honeycomb/cmd/hc
 CGO_ENABLED=0 go build ./hivework/cmd/hivework
 CGO_ENABLED=0 go build ./workbee/cmd/workbee
 CGO_ENABLED=0 go build ./apps/mobile/cmd/honeycomb-mobile
+CGO_ENABLED=0 go build ./apps/mobile/cmd/honeycomb-companion
 ```
 
 On macOS, package a signed `HoneyComb Studio.app` and `.dmg` containing `honeycombd`, `hc`, `hivework`, and `workbee` inside `Contents/Resources/bin`:
@@ -79,7 +80,7 @@ honeycomb-desktop [--check] [--headless] [--socket <path>] [--daemon-bin <path>]
 `honeycombd` runs the local Unix domain socket JSON-RPC server (plus an optional authenticated loopback TCP listener via `-addr`), ACP agent sessions, MCP/Skill broker, plugin host, PTY manager, and optional Discord/Telegram bot gateway.
 
 ```sh
-honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-agent <auto|none|id>] [-credential-key <keychain|file>] [-managed] [-version]
+honeycombd [-data-dir <dir>] [-socket <path>] [-db <file>] [-addr <host:port>] [-web-dir <dir>] [-agent <auto|none|id>] [-credential-key <keychain|file>] [-managed] [-version]
 ```
 
 Flags:
@@ -88,6 +89,7 @@ Flags:
 - `-socket <path>`: Unix socket path (default `$HONEYCOMB_SOCKET` or `<data-dir>/honeycombd.sock`)
 - `-db <file>`: HiveWork database file (default `<data-dir>/honeycomb.db`)
 - `-addr <host:port>`: optional authenticated loopback TCP listener (for example `127.0.0.1:7727`)
+- `-web-dir <dir>`: companion web bundle served on the authenticated listener (default `<data-dir>/web` when that folder holds an `index.html`)
 - `-agent <id>`: default coding agent for sessions (`auto`, `none`, or an agent ID; default `auto`)
 - `-credential-key <keychain|file>`: where the key of the stored credentials lives (default `keychain`; `file` suits a host without one)
 - `-managed`: marks the daemon as managed by Studio so closing Studio shuts it down
@@ -117,11 +119,28 @@ hc pair [--name <device>] [--json]
 hc revoke <device-id>
 hc plugin list|enable <id>|disable <id> [--json]
 hc theme get|set <theme-id> [--json]
+hc bot list [--kind native|adapter] [--domain <name>] [--enabled|--disabled] [--json]
+hc bot get <bot-id> [--json]
+hc bot create <name> [--description <text>] [--avatar <text>] [--system-prompt <text>] [--agent <name>] [--account <id>] [--domain <name>] [--option K=V] [--disabled] [--json]
+hc bot update <bot-id> [--name <text>] [--description <text>] [--avatar <text>] [--system-prompt <text>] [--agent <name>] [--account <id>] [--domain <name>] [--option K=V] [--enabled|--disabled] [--json]
+hc bot delete <bot-id> --yes [--json]
+hc bot reset <bot-id> [--json]
+hc bot send <bot-id> <text>... [--json]
+hc bot escalate <bot-id> [--title <text>] [--question <text>] [--context <text>] [--option <text>] [--session <id>] [--json]
+hc bot escalations [--bot <id>] [--status pending|approved|rejected] [--limit <n>] [--json]
+hc bot decide <escalation-id> <decision> [--note <text>] [--json]
+hc mcp list|add <id>|update <id>|remove <id>|test <id> [flags] [--json]
+hc skill list|add|remove|sync [flags] [--json]
+hc capability bindings|bind|import [flags] [--json]
 hc prompt show [--json]
 hc prompt set [--enabled <bool>] [--inject-subagents <bool>] [--lang <code>] [--custom <text>] [--json]
 hc prompt preview [--role <lead|worker>] [--project <id>] [--system-prompt <text>] [--json]
 hc dispatch quota show [--json]
 hc dispatch quota set [--workbee-per-session <n>] [--workbee-overall <n>] [--peer-per-session <n>] [--peer-overall <n>] [--json]
+hc resource status [--json]
+hc resource budget get|set|reset [flags] [--json]
+hc pr train status|enqueue <pull-request>...|cancel <pull-request>|policy get|policy set [flags] [--json]
+hc session steer <session-id> <text>... [--mode queued|in_flight|interrupt_and_resume] [--run <id>] [--json]
 hc version [--json]
 ```
 
@@ -154,6 +173,23 @@ hc dispatch quota show
 hc dispatch quota set --workbee-per-session 20 --workbee-overall 32
 hc dispatch quota set --workbee-per-session 0 --json
 ```
+
+### Bots, Resources, Merge Train, and Steering
+
+`hc bot` manages the bots stored on this computer. The daemon ships none, so every bot is one you created:
+
+- `hc bot create <name>` stores one bot with its own agent session, isolated workspace, and optional system prompt, agent, account, and domain; `hc bot update` merges the named fields and leaves the rest untouched; `hc bot delete <bot-id> --yes` removes the bot, its workspace, and any pending escalation it raised; `hc bot reset` reopens the conversation session while keeping its workspace files.
+- `hc bot send <bot-id> <text>...` posts one message to the session the bot runs, and `hc bot escalate` raises a request a person has to answer (its note, title, question, and context are validated before they are stored).
+- `hc bot escalations [--status pending|approved|rejected]` lists the escalations newest first and `hc bot decide <escalation-id> <decision> [--note <text>]` answers one.
+
+`hc resource` reads and changes the resource budget of the daemon:
+
+- `hc resource status` reports live agent processes, embedded WorkBee sessions, pooled MCP servers, the heavy exec gate, and memory telemetry.
+- `hc resource budget get` reports the active policy with its validation bounds, `hc resource budget set` merges the named fields (`--upstream-mcp-idle-seconds`, `--max-tool-result-bytes`, `--lead-idle-seconds`, `--subagent-idle-seconds`, `--ephemeral-idle-seconds`, `--global-heavy-exec-slots`, `--toolchain-jobs-per-agent`, `--min-free-memory-ratio`, `--clean-worktree-ttl-seconds`, `--share-toolchain-cache`, `--prefer-http-virtual-mcp`, `--in-process-workbee`), and `hc resource budget reset` restores the defaults.
+
+`hc pr train` drives the cross-agent merge train of a base branch, the queue that rebases, tests, and lands pull requests one batch at a time: `pr train status` reports the queue with the policy it runs under, `pr train enqueue <pull-request>...` adds pull requests in the order they must land, `pr train cancel <pull-request> [--reason <text>]` withdraws one, and `pr train policy get|set` reports and changes the batch size, merge method, delete-branch-after-merge, and rebase timeout within the bounds `policy get` lists. Enqueuing, cancelling, and rewriting the policy stay on the local socket; a paired device may read the train and its policy only.
+
+`hc session steer <session-id> <text>... [--mode queued|in_flight|interrupt_and_resume]` sends a message of the user into a running session without ending its turn.
 
 ## HiveWork (`hivework`)
 
@@ -217,6 +253,28 @@ The pairing code comes only from `HONEYCOMB_PAIRING_SECRET`, never from a flag. 
 honeycomb-mobile -status [-endpoint <url>] [-allow-insecure-loopback]
 ```
 
+The companion speaks to `honeycombd` over the authenticated gateway, so the daemon has to listen on a loopback address (`-addr 127.0.0.1:7727`) and the phone needs a one-time code from `hc pair [--name <device>]`. A paired device is held to the closed allow-list of `PairedDeviceMethods()` in `honeycomb/pkg/client`: it reads the read models, project files, and its own terminal, posts plain-text messages, answers permission questions and GenUI decision cards as `device:<id>`, and acknowledges notifications. Everything else stays on the local Unix socket, and `hc revoke <device-id>` ends the pairing immediately.
+
+Package the companion for iOS or build it for the browser:
+
+```sh
+# Simulator .app: no team, no signature
+bash scripts/package-companion-ios.sh --version 0.0.0-smoke --simulator
+
+# Signed device .ipa, and an App Store Connect (TestFlight) upload
+APPLE_TEAM_ID=ABCDE12345 bash scripts/package-companion-ios.sh --version 0.2.0 --build 7 --upload
+
+# Verify the packaging script's arguments without Xcode
+bash scripts/package-companion-ios_test.sh
+
+# Static WebAssembly bundle served by honeycombd on its authenticated origin
+bash scripts/build-companion-web.sh --out dist/companion-web
+```
+
+`scripts/package-companion-ios.sh` copies the package into a scratch directory and injects the version, build number, Apple team, distribution, and provisioning profile there, so the tracked `mygo.json` never carries a team ID or a profile name. `--upload` needs `MYGO_ASC_KEY_ID`, `MYGO_ASC_ISSUER_ID`, and `MYGO_ASC_KEY` (the path of the App Store Connect API key) and sends the verified `.ipa` to TestFlight.
+
+`scripts/build-companion-web.sh` writes `index.html`, Go's `wasm_exec.js`, and the `.wasm` module to `--out` (default `dist/companion-web`). Drop the files into `<data-dir>/web` or point the daemon at them with `-web-dir <dir>`, and `honeycombd` serves them on the same origin as its authenticated API, so a phone pairs and talks to an agent at the daemon address without CORS or a second host.
+
 See [apps/mobile/cmd/honeycomb-companion/README.md](../apps/mobile/cmd/honeycomb-companion/README.md) for iOS and Android build steps.
 
 ## Verification and Release Scripts
@@ -224,12 +282,15 @@ See [apps/mobile/cmd/honeycomb-companion/README.md](../apps/mobile/cmd/honeycomb
 All standard repository checks run locally and in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml):
 
 ```sh
-bash scripts/check.sh             # gofmt, go vet, 3-layer module dependency audit, hygiene, UI zero-emoji guard
-bash scripts/test.sh              # pure-Go (CGO_ENABLED=0) unit tests across all six modules
-bash scripts/verify.sh            # check + race (CGO_ENABLED=1 go test -race) + isolation (GOWORK=off) + cross-build
-bash scripts/release-smoke.sh     # CGO_ENABLED=0 build and version/status smoke checks for all 7 release CLIs
-bash scripts/release-snapshot.sh  # goreleaser check + 3-platform snapshot archives + checksums + host smoke
-bash scripts/vulncheck.sh         # govulncheck across all six modules and three target platforms
+bash scripts/check.sh                   # gofmt, go vet, 3-layer module dependency audit, hygiene, UI zero-emoji guard
+bash scripts/test.sh                    # pure-Go (CGO_ENABLED=0) unit tests across all six modules
+bash scripts/verify.sh                  # check + race (CGO_ENABLED=1 go test -race) + isolation (GOWORK=off) + cross-build
+bash scripts/release-smoke.sh           # CGO_ENABLED=0 build and version/status smoke checks for all eight release CLIs
+bash scripts/release-snapshot.sh        # goreleaser check + 3-platform snapshot archives + checksums + host smoke
+bash scripts/vulncheck.sh               # govulncheck across all six modules and three target platforms
+bash scripts/package-companion-ios_test.sh  # companion iOS packaging script checks, no Xcode needed
+bash scripts/package-studio.sh --help   # macOS Studio .app/.dmg packaging
+bash scripts/build-companion-web.sh     # companion WebAssembly bundle for honeycombd -web-dir
 ```
 
 Optional environment-gated real provider CLI ACP smoke tests (`honeycomb/internal/acp`):
@@ -246,6 +307,6 @@ HONEYCOMB_ACP_SMOKE=1 HONEYCOMB_ACP_SMOKE_STRICT=1 go test -v ./honeycomb/intern
 
 ## Release Packaging and Tags
 
-[`.goreleaser.yaml`](../.goreleaser.yaml) builds 7 `CGO_ENABLED=0` binaries (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`) across `darwin/arm64`, `linux/amd64`, and `windows/amd64` (21 `.tar.gz` archives and `honeycomb_<version>_checksums.txt`).
+[`.goreleaser.yaml`](../.goreleaser.yaml) builds 8 `CGO_ENABLED=0` binaries (`hivework`, `workbee`, `honeycombd`, `hc`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`, `honeycomb-companion`) across `darwin/arm64`, `linux/amd64`, and `windows/amd64` (24 `.tar.gz` archives and `honeycomb_<version>_checksums.txt`). `scripts/release-snapshot.sh` fails when the build ids in the configuration and the list it expects drift apart.
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) fires only on root `v*` tags (submodule tags `hivework/v*`, `workbee/v*`, and `honeycomb/v*` do not trigger it). It runs `scripts/verify.sh` and `scripts/release-snapshot.sh`, creates a draft GitHub Release via GoReleaser, and builds, signs, notarizes, and attaches the macOS `arm64` Studio `.dmg` and signed auto-update artifacts via `scripts/package-studio.sh`.

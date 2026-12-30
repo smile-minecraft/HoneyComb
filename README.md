@@ -24,7 +24,7 @@ The disk image is signed and notarized by Apple. If you use `0.1.0`, download `0
 
 ### Windows and Linux
 
-1. Download the CLI archives (`honeycombd`, `hc`, `hivework`, `workbee`, `honeycomb-desktop`, `honeycomb-mobile`) and the standalone `honeycomb-studio` archive for `windows/amd64` or `linux/amd64` from Releases, or build from source.
+1. Download the release archives (`honeycombd`, `hc`, `hivework`, `workbee`, `honeycomb-desktop`, `honeycomb-studio`, `honeycomb-mobile`, and `honeycomb-companion`) for `windows/amd64` or `linux/amd64` from Releases, or build from source.
 2. Place `honeycombd` next to `honeycomb-studio` or on your `PATH` (or set `HONEYCOMBD_BIN`).
 3. There are no Windows or Linux installer packages yet; see [Known Limitations](#known-limitations) before relying on the GUI outside macOS.
 
@@ -112,6 +112,8 @@ Open and collapse workspace panels on the right side of the window:
 - Notifications and Dock badge: Studio sends system notifications and updates the Dock unread count when an agent finishes, fails, or stops to ask a question (unless you are already looking at that conversation). Clicking a notification jumps to the conversation and marks it read.
 - Keyboard and screen reader support: Controls across the window frame, sidebar, file tree, settings, notifications, and setup wizard carry accessibility labels, roles, and keyboard focus. Items inside the Hex Map and Task Board canvases are excluded; see [Known Limitations](#known-limitations).
 - Themes: Includes four built-in themes (`midnight-plum-dark`, `daylight-honeycomb`, `honeycomb-contrast`, `paper-hive-light`) and imports VS Code `*-color-theme.json` or `.jsonc` theme files with immediate hot-switching.
+- Language packs: English, Traditional Chinese (`zh-TW`), Simplified Chinese (`zh-CN`), and Japanese (`ja`) ship as declarative JSON language plugins (`apps/desktop/internal/i18n/plugins/<locale>/`), and Settings lists every active pack so you can switch language without restarting. A key a pack does not translate falls back to English. An external pack needs only a `manifest.json` and a `messages.json`, never Go code: drop it in `<data-dir>/locales` (or let a plugin contribute it through `contributes.locales`) and press `Reload language packs` in Settings.
+- Usage page and meters: The centered Usage page lists each provider's quota windows (session, weekly, monthly) under the provider's logo, while the bottom-left dock keeps the context meter with its prune and compact markers, one meter per provider quota bucket, tool shortcuts, and Git controls (`Cmd/Ctrl+J` expands the drawer).
 - Service lifecycle: Closing Studio stops the `honeycombd` process that Studio started (prompting first if an agent is mid-turn); if you started `honeycombd` yourself, Studio leaves it running. Studio also restarts its managed background service automatically if it stops unexpectedly.
 - Signed updates: Packaged macOS Studio builds check GitHub Releases for signed updates and verify the signature before installing. Automatic checks and installs can be turned off in Settings.
 
@@ -124,6 +126,10 @@ For added agent accounts, HoneyComb only creates and isolates the settings folde
 API keys, access tokens, and bot tokens you enter are encrypted in `credentials.enc`. The key that opens the file is kept in the system keychain, or in a file only your account can read when there is no keychain. Keys from an older `settings.json` move there on the first start. Agents other than WorkBee never receive them. When the saved keys can not be read, Settings says why and lets you enter them again.
 
 WorkBee's `--local-ipc` flag is off by default and supported only in the macOS Seatbelt sandbox (Linux rejects it; Windows continues to refuse sandbox command execution). Because macOS Seatbelt's `localhost` rule matches every local interface address and inbound rules cannot be narrowed to loopback, enabling `--local-ipc` allows processes inside the sandbox to connect to any local loopback service on your computer (and cannot exclude peers reaching a `0.0.0.0` listener). Enable it only for local tests.
+
+Remote access is off by default. The gateway a phone talks to listens only when you switch it on in Studio Settings (`Mobile Companion`) or start the daemon with `-addr <host:port>`; it binds a loopback address and authenticates every call. `hc pair` mints a one-time code that lives five minutes; a wrong code is counted per network source (eight per window) and across every source (256 per window); and the exchange returns a high-entropy device token that the daemon stores only as a SHA-256 hash in `<data-dir>/devices.json`. Requests that name a foreign `Origin` are refused, `hc revoke <device-id>` ends a pairing at once and closes the event and terminal streams the device held, and a paired device is held to a closed allow-list: it reads projects, work, sessions, transcripts, notifications, usage, the hex map, bots, the prompt policy preview, the dispatch quota, and resource telemetry; it reads the files of a project registered on this computer; the daemon starts a terminal for it in such a project and lets it drive only that terminal; it opens a session, posts a plain-text message of its own, answers a question the agent asked, and stops the turn it started; it answers a bot escalation and a GenUI decision card as itself (`device:<id>`); and it acknowledges the notifications it showed. Everything else — renaming or deleting a session, picking the options of an agent, asking for a working copy, writing or deleting a file, running a command, creating or changing a bot, changing prompt settings, quotas, the resource budget, plugins, subscriptions, pairings, the theme, the accounts, or the remote listener switch — stays on the local Unix socket. The tunnel that puts that loopback port on the network is yours: HoneyComb opens no connection of its own for it.
+
+When `honeycombd` serves the companion web bundle (`-web-dir <dir>`, or `<data-dir>/web` when that folder holds an `index.html`), the bundle is a static site on the same authenticated origin, served with a Content-Security-Policy that allows no inline or evaluated script (`script-src 'self' 'wasm-unsafe-eval'`), `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`.
 
 HoneyComb sends no telemetry or usage analytics. Outbound network connections happen only in these cases:
 
@@ -142,15 +148,24 @@ HoneyComb sends no telemetry or usage analytics. Outbound network connections ha
 
 ## Mobile Companion (Source Preview)
 
-`apps/mobile` (`honeycomb-companion`) is a source-only preview with no App Store release, Play Store release, or prebuilt mobile installer. It has been run on the iOS Simulator (iPhone 17, iOS 27.2) against a real `honeycombd`: pairing, reading a conversation, answering a question, stopping a turn, and reconnecting. It has not been tested on a physical phone or an Android Emulator.
+`apps/mobile` (`honeycomb-companion`) is a source preview: there is no App Store release, Play Store release, or prebuilt mobile installer. It has been run on the iOS Simulator (iPhone 17, iOS 27.2) against a real `honeycombd`: pairing, reading a conversation, answering a question, stopping a turn, browsing project files, and reconnecting. It has not been tested on a physical phone or an Android Emulator.
 
-The companion pairs with a one-time code to follow live conversations, answer the questions of an agent, and stop an active turn. It reconnects to the same computer when you open it again. To connect a mobile build to your computer:
+The companion pairs with a one-time code to follow live conversations, answer the questions of an agent, and stop an active turn, and it reconnects to the same computer when you open it again. Beyond chat it has:
+
+- Four tabs: `Bots` lists the bots of this computer with the escalations they raised, `Hive` follows the live plan hex map, `Agent` drives the conversations, and `Usage` shows the provider quota windows the daemon reports.
+- Project workspace: read the files of a project registered on this computer in a read-only preview, and open a terminal in that project.
+- Decision cards: a GenUI decision card is rendered on the phone and answered in the phone's own name, so the daemon records the device identity as the actor.
+- Notifications: the phone acknowledges the notifications it has shown, which is what clears its unread badge.
+- Layout and theme: a slide-out drawer on phones, a tablet layout that keeps the workspace beside the chat, and the themes the daemon's theme catalog reports.
+- Browser build: `bash scripts/build-companion-web.sh` compiles the same companion to a static WebAssembly bundle that `honeycombd` serves on its authenticated gateway origin (`-web-dir <dir>`, or `<data-dir>/web` when that folder holds an `index.html`), so a phone can pair and talk to an agent at the daemon address with no second host.
+
+To connect a mobile build to your computer:
 
 1. Start the daemon with an authenticated loopback listener: `honeycombd -addr 127.0.0.1:7727`
 2. Expose that port over HTTPS using a tunnel you control, such as `tailscale serve`.
 3. Mint a one-time pairing code on the computer with `hc pair` and enter it in the companion app.
 
-See [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md) for mobile build instructions and details.
+For iOS, `bash scripts/package-companion-ios.sh --version <version>` builds a Simulator `.app` or a signed device `.ipa`, verifies the bundle, icon, embedded provisioning profile, and signature, and with `--upload` sends the verified `.ipa` to App Store Connect for TestFlight. See [apps/mobile/cmd/honeycomb-companion/README.md](./apps/mobile/cmd/honeycomb-companion/README.md) for mobile build instructions and details.
 
 ## Build from Source, CLIs, and Architecture
 
@@ -174,14 +189,15 @@ Included binaries:
 - `honeycomb-studio`: Native desktop GUI application.
 - `honeycomb-desktop`: Headless shell diagnostics (`--check`, `--headless`).
 - `honeycombd`: Background daemon serving local Unix socket JSON-RPC, ACP sessions, HiveWork, WorkBee, PTYs, plugins, and bot adapters.
-- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `mcp`, `skill`, `capability`, `prompt`, `dispatch`, `version`).
+- `hc`: Control-plane CLI (`start`, `status`, `work`, `notify`, `events`, `pair`, `revoke`, `plugin`, `theme`, `bot`, `mcp`, `skill`, `capability`, `prompt`, `dispatch`, `resource`, `pr`, `session`, `version`).
 - `hivework`: Standalone task, verification gate, three-layer knowledge store, and scorecard CLI and stdio MCP server.
 - `workbee`: Standalone sandboxed worker and reviewer CLI (`run`, `acp`, `mcp`, `doctor`).
 - `honeycomb-mobile`: Headless mobile policy and status CLI.
+- `honeycomb-companion`: Mobile companion app for phones, desktop development, and the browser web bundle.
 
 More documentation:
 
-- [CLI and Source Build Reference](./docs/cli.md): Full flags for all seven binaries, macOS `.dmg` packaging, verification scripts, and release automation.
+- [CLI and Source Build Reference](./docs/cli.md): Full flags for all eight binaries, macOS `.dmg` packaging, companion web and iOS packaging, verification scripts, and release automation.
 - [Contributing and Architecture Standards](./CONTRIBUTING.md): Pure-Go multi-module dependency rules, UI standards, and contributor workflow.
 - [Changelog](./CHANGELOG.md): Release notes for every version.
 - [License (MIT)](./LICENSE)
