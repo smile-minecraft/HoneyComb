@@ -85,12 +85,19 @@ type ghPullRequest struct {
 
 // PullRequest reads one pull request from the forge.
 func (d *GhForgeDriver) PullRequest(ctx context.Context, repo string, number int) (ForgePR, error) {
-	fields := "number,headRefOid,headRefName,baseRefName,title,author,state,mergeable,mergeStateStatus,mergeCommit"
-	out, err := d.exec(ctx, "pr", "view", strconv.Itoa(number), "--repo", repo, "--json", fields)
+	cleanRepo, err := validateRepo(repo)
 	if err != nil {
 		return ForgePR{}, err
 	}
-	return parseGhPullRequest(repo, number, out)
+	if err := validateNumber(number); err != nil {
+		return ForgePR{}, err
+	}
+	fields := "number,headRefOid,headRefName,baseRefName,title,author,state,mergeable,mergeStateStatus,mergeCommit"
+	out, err := d.exec(ctx, "pr", "view", strconv.Itoa(number), "--repo", cleanRepo, "--json", fields)
+	if err != nil {
+		return ForgePR{}, err
+	}
+	return parseGhPullRequest(cleanRepo, number, out)
 }
 
 // parseGhPullRequest turns the gh JSON into the driver's view of a pull
@@ -134,7 +141,14 @@ func parseGhPullRequest(repo string, number int, out string) (ForgePR, error) {
 
 // ChangedFiles lists the files the pull request touches.
 func (d *GhForgeDriver) ChangedFiles(ctx context.Context, repo string, number int) ([]string, error) {
-	out, err := d.exec(ctx, "pr", "diff", strconv.Itoa(number), "--repo", repo, "--name-only")
+	cleanRepo, err := validateRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateNumber(number); err != nil {
+		return nil, err
+	}
+	out, err := d.exec(ctx, "pr", "diff", strconv.Itoa(number), "--repo", cleanRepo, "--name-only")
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +169,16 @@ func parseGhChangedFiles(out string) []string {
 
 // Checks reports the check runs the forge holds for one commit.
 func (d *GhForgeDriver) Checks(ctx context.Context, repo string, sha string) ([]Check, error) {
-	if strings.TrimSpace(sha) == "" {
-		return nil, fmt.Errorf("%w: no commit given to read checks for", ErrInvalidRequest)
+	cleanRepo, err := validateRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	cleanSHA, err := validateSHA(sha)
+	if err != nil {
+		return nil, fmt.Errorf("%w: no commit given to read checks for: %v", ErrInvalidRequest, err)
 	}
 	out, err := d.exec(ctx, "api",
-		fmt.Sprintf("repos/%s/commits/%s/check-runs", repo, sha),
+		fmt.Sprintf("repos/%s/commits/%s/check-runs", cleanRepo, cleanSHA),
 		"--paginate",
 		"--jq", ".check_runs[] | [.name, .status, (.conclusion // \"\")] | @tsv",
 	)
@@ -197,19 +216,38 @@ func parseGhChecks(out string) []Check {
 // headSHA. The forge checks that condition itself, so a pull request that moved
 // between the check read and the merge is never merged.
 func (d *GhForgeDriver) Merge(ctx context.Context, repo string, number int, headSHA string, method string) (ForgeMergeResult, error) {
+	cleanRepo, err := validateRepo(repo)
+	if err != nil {
+		return ForgeMergeResult{}, err
+	}
+	if err := validateNumber(number); err != nil {
+		return ForgeMergeResult{}, err
+	}
 	if strings.TrimSpace(headSHA) == "" {
 		return ForgeMergeResult{}, fmt.Errorf("%w: pull request #%d has no expected head to merge", ErrInvalidRequest, number)
 	}
-	if strings.TrimSpace(method) == "" {
-		method = "squash"
+	cleanSHA, err := validateSHA(headSHA)
+	if err != nil {
+		return ForgeMergeResult{}, fmt.Errorf("%w: pull request #%d has no usable expected head to merge: %v", ErrInvalidRequest, number, err)
+	}
+	cleanMethod, err := validateMergeMethod(method)
+	if err != nil {
+		return ForgeMergeResult{}, err
 	}
 	out, err := d.exec(ctx, "api", "--method", "PUT",
-		fmt.Sprintf("repos/%s/pulls/%d/merge", repo, number),
-		"-f", "sha="+headSHA,
-		"-f", "merge_method="+method,
+		fmt.Sprintf("repos/%s/pulls/%d/merge", cleanRepo, number),
+		"-f", "sha="+cleanSHA,
+		"-f", "merge_method="+cleanMethod,
 	)
 	if err != nil {
-		return classifyGhMergeError(err), nil
+		// Only the two answers the train knows how to act on are turned into a
+		// result. A cancelled context, a refused token or a forge that is down
+		// is an error: the train must not read it as "the head moved" or as a
+		// conflict and evict a pull request that did nothing wrong.
+		if result, ok := classifyGhMergeError(err); ok {
+			return result, nil
+		}
+		return ForgeMergeResult{}, err
 	}
 	return parseGhMergeResult(out), nil
 }
@@ -238,15 +276,19 @@ func parseGhMergeResult(out string) ForgeMergeResult {
 // reasons about. The forge reports a moved head and an unmergeable pull request
 // with different messages, and the train treats them differently: one is stale,
 // the other is a real conflict.
-func classifyGhMergeError(err error) ForgeMergeResult {
+//
+// The second return value reports whether the failure is one of those two. Any
+// other failure stays an error, because the train has no verdict to record for
+// it: the head may still be perfectly good.
+func classifyGhMergeError(err error) (ForgeMergeResult, bool) {
 	message := err.Error()
 	lowered := strings.ToLower(message)
 	switch {
 	case strings.Contains(lowered, "head branch was modified"), strings.Contains(lowered, "head sha"):
-		return ForgeMergeResult{Merged: false, HeadMoved: true, Message: message}
+		return ForgeMergeResult{Merged: false, HeadMoved: true, Message: message}, true
 	case strings.Contains(lowered, "not mergeable"), strings.Contains(lowered, "merge conflict"),
 		strings.Contains(lowered, "method not allowed"), strings.Contains(lowered, "cannot be merged"):
-		return ForgeMergeResult{Merged: false, Conflict: true, Message: message}
+		return ForgeMergeResult{Merged: false, Conflict: true, Message: message}, true
 	}
-	return ForgeMergeResult{Merged: false, Message: message}
+	return ForgeMergeResult{}, false
 }

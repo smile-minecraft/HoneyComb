@@ -9,10 +9,14 @@
     "minimumSystemVersion": "17.0",
     "orientations": ["portrait"],
     "launchScreen": { "background": "#1A1726" },
-    "distribution": "app-store"
+    "distribution": "app-store",
+    "infoPlist": {
+      "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true }
+    }
   },
   "android": {
     "minSdk": 26,
+    "cleartextLocalhost": true,
     "splash": "#1A1726",
     "splashDark": "#1A1726"
   }

@@ -87,6 +87,10 @@ type pairing struct {
 	deviceName *ui.Signal[string]
 	err        *ui.Signal[string]
 	busy       *ui.Signal[bool]
+	// policy is the transport policy the sheet validates an address with. It is
+	// the policy the host pairs with, so the form and the session never disagree
+	// about an address.
+	policy *ui.Signal[remote.Policy]
 }
 
 func newPairing() *pairing {
@@ -97,7 +101,17 @@ func newPairing() *pairing {
 		deviceName: ui.NewSignal(""),
 		err:        ui.NewSignal(""),
 		busy:       ui.NewSignal(false),
+		policy:     ui.NewSignal(remote.Policy{}),
 	}
+}
+
+// SetPairingPolicy tells the sheet which addresses the host may pair with. The
+// host hands over the policy it gives the session, so the sheet refuses an
+// address only when the session would refuse it too, and a plaintext loopback
+// endpoint the host allows reaches the session instead of the error line. It is
+// safe to call from any goroutine.
+func (m *Model) SetPairingPolicy(policy remote.Policy) {
+	m.onUI(func() { m.pair.policy.Set(policy) })
 }
 
 // PairingDefaults returns the broker address and device name currently in
@@ -158,7 +172,7 @@ func (m *Model) connect() {
 		DeviceName: strings.TrimSpace(m.pair.deviceName.Peek()),
 	}
 	m.pair.code.Set("")
-	if msg := validatePairRequest(req); msg != "" {
+	if msg := validatePairRequest(req, m.pair.policy.Peek()); msg != "" {
 		m.pair.err.Set(msg)
 		return
 	}
@@ -184,12 +198,14 @@ func (m *Model) connect() {
 
 // validatePairRequest checks the three fields before the host contacts the
 // broker. It returns the operator facing line of the first problem, or an
-// empty string when the request can be sent.
-func validatePairRequest(req PairRequest) string {
+// empty string when the request can be sent. The address is checked with the
+// policy the host pairs with, through the same remote.ValidateEndpoint the
+// session calls, so the sheet never refuses an address the session accepts.
+func validatePairRequest(req PairRequest, policy remote.Policy) string {
 	if req.Endpoint == "" {
 		return PairMissingEndpointNotice
 	}
-	if _, err := remote.ValidateEndpoint(req.Endpoint, remote.Policy{}); err != nil {
+	if _, err := remote.ValidateEndpoint(req.Endpoint, policy); err != nil {
 		if errors.Is(err, remote.ErrInsecureEndpoint) {
 			return PairInsecureAddressNotice
 		}
