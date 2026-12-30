@@ -1,10 +1,13 @@
 package work
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -491,4 +494,140 @@ func suggestedContractsOf(t *testing.T, err error) []VerifyContract {
 		t.Fatalf("details = %v, want suggested_contracts", structured.Details)
 	}
 	return suggestions
+}
+
+// requirePOSIXShell skips a process tree test on platforms without a POSIX
+// shell to build the tree with.
+func requirePOSIXShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("process tree test needs a POSIX shell")
+	}
+}
+
+// leakyCommand builds a shell command that leaves a background descendant
+// holding the contract's output pipe and writing a marker file shortly after
+// the timeout, so both a stuck pipe and an unreaped descendant are visible.
+func leakyCommand(marker string) string {
+	return fmt.Sprintf("(sleep 1; touch %q) & sleep 60", marker)
+}
+
+// assertNoDescendantLeak waits past the descendant's delay and reports whether
+// the marker file was written, which only a surviving descendant can do.
+func assertNoDescendantLeak(t *testing.T, marker string) {
+	t.Helper()
+	time.Sleep(1500 * time.Millisecond)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("background descendant survived the timeout: stat(%q) error = %v", marker, err)
+	}
+}
+
+func TestRunVerifyContractsTimesOutAndReclaimsProcessTree(t *testing.T) {
+	requirePOSIXShell(t)
+	svc := &Service{runner: execRunner{}}
+	worktree := t.TempDir()
+	marker := filepath.Join(worktree, "leaked")
+	contract := VerifyContract{
+		ID:      "slow",
+		Name:    "slow contract",
+		Paths:   []string{"hivework/**"},
+		Command: []string{"sh", "-c", leakyCommand(marker)},
+	}
+
+	started := time.Now()
+	execution, err := svc.runVerifyContracts(context.Background(), worktree, []VerifyContract{contract}, 300*time.Millisecond)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("runVerifyContracts() error = %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("runVerifyContracts() took %v, want the timeout to end the process tree promptly", elapsed)
+	}
+	if len(execution.Outcomes) != 1 {
+		t.Fatalf("outcomes = %v, want one", execution.Outcomes)
+	}
+	outcome := execution.Outcomes[0]
+	if !outcome.TimedOut {
+		t.Errorf("timed_out = false, want true: the contract exceeded its timeout")
+	}
+	if outcome.ExitCode != 124 {
+		t.Errorf("contract exit_code = %d, want 124", outcome.ExitCode)
+	}
+	if execution.ExitCode != 124 {
+		t.Errorf("execution exit_code = %d, want 124", execution.ExitCode)
+	}
+	if !strings.Contains(execution.Output, "timed out after") {
+		t.Errorf("output = %q, want a timeout annotation", execution.Output)
+	}
+	assertNoDescendantLeak(t, marker)
+}
+
+func TestExecRunnerReclaimsProcessTreeOnContextTimeout(t *testing.T) {
+	requirePOSIXShell(t)
+	worktree := t.TempDir()
+	marker := filepath.Join(worktree, "leaked")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	started := time.Now()
+	result, err := execRunner{}.Run(ctx, "sh", []string{"-c", leakyCommand(marker)}, worktree)
+	elapsed := time.Since(started)
+	if elapsed > 10*time.Second {
+		t.Fatalf("Run() took %v, want the timeout to end the process tree promptly", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Run() error = %v, want context.DeadlineExceeded", err)
+	}
+	if result.ExitCode == 0 {
+		t.Errorf("exit_code = %d, want a failure code for a timed out command", result.ExitCode)
+	}
+	assertNoDescendantLeak(t, marker)
+}
+
+func TestVerifyRunRecordsContractTimeout(t *testing.T) {
+	requirePOSIXShell(t)
+	f := newFixture(t)
+	created := f.create(CreateInput{Title: "timeout contract", ScopePaths: []string{"hivework/**"}, BaseCommit: testBase1})
+	worktree := f.worktree("timeout")
+	marker := filepath.Join(worktree, "leaked")
+	f.writeContracts(worktree, fmt.Sprintf(`{
+  "version": 1,
+  "contracts": [
+    {"id": "slow", "name": "slow suite", "paths": ["hivework/**"], "command": ["sh", "-c", %q]}
+  ]
+}`, leakyCommand(marker)))
+	claimed := f.claim(created, "timeout")
+	f.git.setDiff(cleanDiff())
+
+	svc, err := New(f.store, WithClock(f.clock), WithGitInspector(f.git), WithCommandRunner(execRunner{}))
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	started := time.Now()
+	result, err := svc.VerifyRun(f.ctx, VerifyInput{
+		WorkID:          claimed.WorkID,
+		ExpectedVersion: claimed.Version,
+		Actor:           testActor,
+		Timeout:         300 * time.Millisecond,
+	})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("VerifyRun() error = %v", err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("VerifyRun() took %v, want the timeout to end the process tree promptly", elapsed)
+	}
+	if result.Passed {
+		t.Error("passed = true, want false")
+	}
+	if result.ExitCode != 124 {
+		t.Errorf("exit_code = %d, want 124", result.ExitCode)
+	}
+	if len(result.Outcomes) != 1 || !result.Outcomes[0].TimedOut {
+		t.Errorf("outcomes = %v, want one timed out contract", result.Outcomes)
+	}
+	if !strings.Contains(result.Evidence.Output, "timed out after") {
+		t.Errorf("evidence output = %q, want a timeout annotation", result.Evidence.Output)
+	}
+	assertNoDescendantLeak(t, marker)
 }

@@ -327,6 +327,79 @@ func TestStoreKeyringTimeoutFallsBackWithoutBlocking(t *testing.T) {
 	}
 }
 
+func TestStoreCountsKeyringCallsThatOutlivedTheirTimeout(t *testing.T) {
+	dir := t.TempDir()
+	block := make(chan struct{})
+	started := make(chan struct{}, 1)
+	kr := newFakeKeyring()
+	kr.blockGet = block
+	kr.getStarted = started
+	store, err := Open(dir, Options{Keyring: kr, KeyringTimeout: 40 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	if got := store.Status().PendingKeyringOps; got != 0 {
+		t.Fatalf("a store that has not reached the keyring reports %d pending calls", got)
+	}
+	if err := store.Set("plan/a", "pending-secret"); err != nil {
+		t.Fatalf("Set() error = %v", err)
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("keyring Get was never attempted")
+	}
+	status := store.Status()
+	if status.PendingKeyringOps != 1 {
+		t.Fatalf("pending keyring calls = %d, want the one left behind by the timeout", status.PendingKeyringOps)
+	}
+	if !status.Ready || status.Backend != BackendKeyFile {
+		t.Fatalf("status after a get timeout = %+v, want a ready key_file fallback that reports the count", status)
+	}
+	close(block)
+	waitPendingKeyringOps(t, store, 0)
+
+	// A keyring Set that hangs is counted the same way.
+	blockSet := make(chan struct{})
+	setStarted := make(chan struct{}, 1)
+	kr2 := newFakeKeyring()
+	kr2.blockSet = blockSet
+	kr2.setStarted = setStarted
+	store2, err := Open(t.TempDir(), Options{Keyring: kr2, KeyringTimeout: 40 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open(second) error = %v", err)
+	}
+	if err := store2.Set("plan/b", "pending-secret"); err != nil {
+		t.Fatalf("Set(second) error = %v", err)
+	}
+	select {
+	case <-setStarted:
+	default:
+		t.Fatal("keyring Set was never attempted")
+	}
+	if got := store2.Status().PendingKeyringOps; got != 1 {
+		t.Fatalf("pending keyring calls = %d, want the one left behind by the set timeout", got)
+	}
+	close(blockSet)
+	waitPendingKeyringOps(t, store2, 0)
+}
+
+// waitPendingKeyringOps waits for the counted keyring goroutines to come back.
+func waitPendingKeyringOps(t *testing.T, store *Store, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got := store.Status().PendingKeyringOps
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending keyring calls = %d, want %d once the keyring answered", got, want)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func TestStoreMissingKeyPreservesFileAndRecoversOnExplicitReset(t *testing.T) {
 	dir := t.TempDir()
 	kr := newFakeKeyring()

@@ -131,6 +131,11 @@ type Launch struct {
 	// first message, after the prelude. It reaches the agent alone, never the
 	// transcript. Empty says nothing.
 	SystemPrompt string
+	// ReadOnly says this conversation may not change anything: the agent reads
+	// and answers, and every permission it asks for is turned down without
+	// troubling the user. False lets the user answer every question, as every
+	// session of the studio does.
+	ReadOnly bool
 	// Ended is called once when the process of this launch is gone, or never
 	// came up. Nil is allowed.
 	Ended func()

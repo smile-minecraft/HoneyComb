@@ -28,6 +28,30 @@ const (
 	// application/octet-stream, so the type is set here instead of trusting the
 	// mime table of the running system.
 	webWasmType = "application/wasm"
+	// webReferrerPolicy keeps the address of the daemon out of the Referer of
+	// every request the page sends on. The bundle is served by the daemon
+	// itself, so the address names a host and a port a phone reached over its
+	// private network, and nothing it loads needs to know them.
+	webReferrerPolicy = "no-referrer"
+	// webContentSecurityPolicy holds the bundle to the origin it was served
+	// from. The page is one HTML file, one loader script and one WebAssembly
+	// module, so it needs nothing from another host and no inline script:
+	// 'wasm-unsafe-eval' is what a browser asks before it may compile the
+	// module, and it stays narrower than the 'unsafe-eval' this policy refuses.
+	// Inline styles stay allowed because the interface of the companion writes
+	// them while it renders. No frame may hold this origin, no base and no
+	// plugin may take it over.
+	webContentSecurityPolicy = "default-src 'self'; " +
+		"script-src 'self' 'wasm-unsafe-eval'; " +
+		"style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; " +
+		"font-src 'self' data:; " +
+		"connect-src 'self'; " +
+		"worker-src 'self'; " +
+		"object-src 'none'; " +
+		"base-uri 'none'; " +
+		"form-action 'self'; " +
+		"frame-ancestors 'none'"
 )
 
 // webBundle serves one companion web bundle directory. It never lists a
@@ -67,16 +91,25 @@ func (b *webBundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	file, info, ok := b.open(name)
+	file, info, served, ok := b.open(name)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	defer func() { _ = file.Close() }()
-	if strings.EqualFold(path.Ext(name), ".wasm") {
+	if strings.EqualFold(path.Ext(served), ".wasm") {
 		w.Header().Set("Content-Type", webWasmType)
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", webReferrerPolicy)
+	w.Header().Set("Content-Security-Policy", webContentSecurityPolicy)
+	w.Header().Set("X-Frame-Options", "DENY")
+	if path.Base(served) == webIndex {
+		// The page names the module of this build by the hash in its file name,
+		// so a cached copy would keep loading the build before this one. It is
+		// read again on every load; the hashed assets beside it stay cacheable.
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	seeker, ok := file.(io.ReadSeeker)
 	if !ok {
 		raw, err := io.ReadAll(file)
@@ -105,18 +138,24 @@ func webPath(raw string) string {
 	return name
 }
 
-// open resolves one name to a file of the bundle. A directory answers with its
-// index, and one without an index answers nothing: the bundle is never listed.
-func (b *webBundle) open(name string) (fs.File, fs.FileInfo, bool) {
+// open resolves one name to a file of the bundle and reports the name it
+// resolved to. A directory answers with its index, and one without an index
+// answers nothing: the bundle is never listed.
+func (b *webBundle) open(name string) (fs.File, fs.FileInfo, string, bool) {
 	file, info, ok := b.openFile(name)
 	if !ok {
-		return nil, nil, false
+		return nil, nil, "", false
 	}
 	if info.IsDir() {
 		_ = file.Close()
-		return b.openFile(path.Join(name, webIndex))
+		index := path.Join(name, webIndex)
+		file, info, ok = b.openFile(index)
+		if !ok {
+			return nil, nil, "", false
+		}
+		return file, info, index, true
 	}
-	return file, info, true
+	return file, info, name, true
 }
 
 // openFile opens one name of the bundle, directory or file.

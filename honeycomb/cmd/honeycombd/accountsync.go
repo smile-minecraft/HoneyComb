@@ -59,6 +59,10 @@ const (
 	// capCommandEnv names the program the capability extension of an isolated Pi
 	// starts: the mcp-cap command of this daemon.
 	capCommandEnv = "HONEYCOMB_CAP_COMMAND"
+	// builtinAccountKeySuffix marks the placement receipt of the builtin skills
+	// of an account, so the builtin projection and the projection of the
+	// canonical store never read each other as their own.
+	builtinAccountKeySuffix = "-builtin"
 )
 
 // accountCapabilitySync projects the capability settings of one daemon onto the
@@ -243,17 +247,24 @@ func (s *accountCapabilitySync) syncAccount(accountID string, force bool) (clien
 	if err != nil {
 		return fail(err)
 	}
+	builtins, builtinSource, err := s.builtinProjection()
+	if err != nil {
+		return fail(err)
+	}
 	if s.d.capabilities == nil || !s.d.capabilities.configured() {
-		// A daemon that names no capability at all has no skill to project and
-		// nothing to sweep: the account is reported as it is, and no folder is
-		// created for a projection that would do nothing.
+		// A daemon that names no capability of its own has no managed skill to
+		// project, but the builtin skills of the broker reach the account all the
+		// same: they are what a conversation has out of the box.
+		if err := s.projectBuiltinSkills(account, folder, builtins, builtinSource); err != nil {
+			return fail(err)
+		}
 		return s.rememberLocked(account, client.SkillSyncAccountStatus{Status: client.SkillSyncStatusSynced}), nil
 	}
 	desired, err := s.desiredSkills(account)
 	if err != nil {
 		return fail(err)
 	}
-	fingerprint, err := s.fingerprint(account, folder, desired)
+	fingerprint, err := s.fingerprint(account, folder, desired, builtins)
 	if err != nil {
 		return fail(err)
 	}
@@ -288,10 +299,20 @@ func (s *accountCapabilitySync) syncAccount(accountID string, force bool) (clien
 		delete(s.fingerprints, account.ID)
 		return status, syncErr
 	}
+	// The builtin skills of the broker are projected after the managed ones and
+	// before the account is fingerprinted, so the folder the next launch compares
+	// against holds both.
+	if err := s.projectBuiltinSkills(account, folder, builtins, builtinSource); err != nil {
+		delete(s.fingerprints, account.ID)
+		return s.rememberLocked(account, client.SkillSyncAccountStatus{
+			Status: client.SkillSyncStatusFailed,
+			Error:  s.d.maskAccountPath(err.Error()),
+		}), err
+	}
 	// What is remembered is the account as the projection left it, not as it was
 	// found: the next launch compares its own fingerprint against the folder the
 	// agent is about to read, and a folder that is already right costs nothing.
-	settled, err := s.fingerprint(account, folder, desired)
+	settled, err := s.fingerprint(account, folder, desired, builtins)
 	if err != nil {
 		delete(s.fingerprints, account.ID)
 		return status, nil
@@ -378,21 +399,79 @@ func canonicalSkillNames(root string) (map[string]bool, error) {
 	return names, nil
 }
 
+// builtinProjection materialises the builtin skills of the broker below the data
+// directory and reports the ones an isolated account may be projected from,
+// together with the read-only source they are placed from.
+//
+// The materialised copy lives below the state folder of the data directory and
+// nowhere else: no folder of the home directory of a person is read or written,
+// and a skill of the same name the person already has on disk keeps its place, so
+// a builtin never answers beside it.
+func (s *accountCapabilitySync) builtinProjection() ([]string, *skillplacement.Store, error) {
+	held, err := canonicalSkillNames(s.d.canonicalStoreDir())
+	if err != nil {
+		return nil, nil, err
+	}
+	names, err := materializeBuiltinSkills(s.d.dataDirPath(), capbroker.DefaultBuiltinSkills(), held)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil, nil
+	}
+	source, err := builtinSkillSource(s.d.dataDirPath())
+	if err != nil {
+		return nil, nil, err
+	}
+	return names, source, nil
+}
+
+// projectBuiltinSkills places the builtin skills of the broker into the skills
+// folder of one account.
+//
+// The projection keeps a receipt of its own, so it counts neither the managed
+// skills of the canonical store as its orphans nor the other way round, and the
+// status of the account keeps naming the skills the policy of the person admits.
+// The source is read-only: the copy the daemon materialised is never touched by
+// the projection.
+func (s *accountCapabilitySync) projectBuiltinSkills(account client.Account, folder string, names []string, source *skillplacement.Store) error {
+	if len(names) == 0 || source == nil {
+		return nil
+	}
+	engine, err := skillplacement.NewEngine(source, filepath.Join(folder, accountSkillsDirName), s.d.skillStateDir(),
+		skillplacement.WithAccountKey(account.ID+builtinAccountKeySuffix))
+	if err != nil {
+		return err
+	}
+	result, syncErr := engine.Sync(names)
+	for _, warning := range result.Warnings {
+		s.warn("builtin skill projection of an account", account, errors.New(warning))
+	}
+	return syncErr
+}
+
 // fingerprint is everything one projection is computed from: the account, the
-// skills its policy admits, what the canonical store holds for them and what the
-// settings folder of the account holds right now. Two equal fingerprints mean the
-// account already has what a projection would give it.
+// skills its policy admits, what the canonical store holds for them, the builtin
+// skills the account is projected from and what the settings folder of the
+// account holds right now. Two equal fingerprints mean the account already has
+// what a projection would give it.
 //
 // It costs one stat per file of the skills that are wanted and one listing of the
 // account folder, and never a read of a file: that is what makes a launch that
 // changes nothing cheap.
-func (s *accountCapabilitySync) fingerprint(account client.Account, folder string, desired []string) (string, error) {
+func (s *accountCapabilitySync) fingerprint(account client.Account, folder string, desired, builtins []string) (string, error) {
 	hash := sha256.New()
 	fmt.Fprintf(hash, "honeycomb-account-skills/v1\x00%s\x00%s\x00%s\x00", account.ID, account.Agent, folder)
 	for _, name := range desired {
 		fmt.Fprintf(hash, "%s\x00", name)
 	}
+	for _, name := range builtins {
+		fmt.Fprintf(hash, "builtin:%s\x00", name)
+	}
 	if err := hashCanonicalSkills(hash, s.d.canonicalStoreDir(), desired); err != nil {
+		return "", err
+	}
+	if err := hashCanonicalSkills(hash, builtinSkillsDir(s.d.dataDirPath()), builtins); err != nil {
 		return "", err
 	}
 	if err := hashAccountSkills(hash, filepath.Join(folder, accountSkillsDirName)); err != nil {
