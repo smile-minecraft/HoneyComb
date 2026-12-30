@@ -431,25 +431,26 @@ func (s *session) keepProgress(current *turn) error {
 	s.mu.Lock()
 	draft, kept := strings.TrimSpace(current.text()), current.kept
 	s.mu.Unlock()
-	if draft == "" || kept {
-		return nil
+	var replyErr error
+	if draft != "" && !kept {
+		if err := s.m.cfg.Store.Reply(s.id, s.agentName(), draft); err != nil {
+			replyErr = err
+		} else {
+			s.mu.Lock()
+			current.kept = true
+			s.mu.Unlock()
+		}
 	}
-	if err := s.m.cfg.Store.Reply(s.id, s.agentName(), draft); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	current.kept = true
-	s.mu.Unlock()
 	// The conversation the process held is the one the next message resumes,
-	// so its id stays bound even when the store lost it.
-	if s.link == nil || s.link.sessionID == "" {
-		return nil
+	// so its id stays bound even when the store lost it or no text streamed yet.
+	if s.link != nil && s.link.sessionID != "" {
+		if stored, ok := s.m.cfg.Store.Session(s.id); ok && stored.ResumeID != s.link.sessionID {
+			if err := s.m.cfg.Store.Bind(s.id, stored.Agent, s.link.sessionID); err != nil && replyErr == nil {
+				return err
+			}
+		}
 	}
-	stored, ok := s.m.cfg.Store.Session(s.id)
-	if !ok || stored.ResumeID == s.link.sessionID {
-		return nil
-	}
-	return s.m.cfg.Store.Bind(s.id, stored.Agent, s.link.sessionID)
+	return replyErr
 }
 
 // next answers the oldest waiting message and reports whether there was one.
@@ -784,7 +785,12 @@ func (s *session) handoffWith(stored Session, promptID, carried string) string {
 		earlier = append(earlier, acp.HandoffMessage{Role: message.Role, Text: message.Text, Images: message.Images})
 	}
 	if carried != "" {
-		earlier = append(earlier, acp.HandoffMessage{Role: "assistant", Text: carried})
+		alreadyLast := len(earlier) > 0 &&
+			earlier[len(earlier)-1].Role == "assistant" &&
+			strings.TrimSpace(earlier[len(earlier)-1].Text) == strings.TrimSpace(carried)
+		if !alreadyLast {
+			earlier = append(earlier, acp.HandoffMessage{Role: "assistant", Text: carried})
+		}
 	}
 	return acp.BuildHandoffPrompt(acp.SessionSnapshot{Goal: stored.Title, LastMessages: earlier}) + "\n"
 }

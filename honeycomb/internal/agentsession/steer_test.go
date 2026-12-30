@@ -61,6 +61,8 @@ type steerAgent struct {
 	// dieOnCancel makes the process end when its turn is stopped, the way an
 	// external agent that drops its connection does.
 	dieOnCancel bool
+	// declareImages enables promptCapabilities.image during initialize.
+	declareImages bool
 
 	mu       sync.Mutex
 	methods  []string
@@ -146,7 +148,7 @@ func (a *steerAgent) serve(proc *steerProc, in io.Reader, out io.Writer) error {
 				"agentInfo":       map[string]any{"name": "steer-agent"},
 				"agentCapabilities": map[string]any{
 					"loadSession":        a.loadSession,
-					"promptCapabilities": map[string]any{"image": false},
+					"promptCapabilities": map[string]any{"image": a.declareImages},
 				},
 			})
 		case "session/new":
@@ -720,5 +722,89 @@ func TestASteeredConversationIsBriefedWithThePartialReply(t *testing.T) {
 	}
 	if !strings.Contains(texts[1], "## Handoff Summary") {
 		t.Errorf("briefing = %q, want a handoff summary", texts[1])
+	}
+}
+
+// TestSteerOfAStoppingTurnDoesNotInjectInFlight verifies that once a running
+// turn has been asked to stop (Cancel), a subsequent Steer never calls
+// session/steer into the dying turn and instead queues it via
+// interrupt_and_resume so the steering message is not lost.
+func TestSteerOfAStoppingTurnDoesNotInjectInFlight(t *testing.T) {
+	agent := &steerAgent{declaredSteer: true, acceptSteer: true, loadSession: true}
+	b := newSteerBench(t, agent)
+	b.send("s1", "work")
+	b.wait("s1", "the agent streams", talking)
+
+	live, err := b.m.session("s1", false)
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	live.mu.Lock()
+	current := live.turn
+	current.stopped = true
+	client, acpSession := current.client, current.acpSession
+	live.mu.Unlock()
+
+	result, err := b.m.Steer(b.t.Context(), "s1", orchestrator.SessionMessage{
+		SessionID: "s1", Text: "do not lose me",
+	})
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if result.Mode != protocol.SteerDeliveryInterruptAndResume || !result.Interrupted {
+		t.Fatalf("result = %+v, want interrupt_and_resume when turn is already stopping", result)
+	}
+	if got := agent.steeredTexts(); len(got) != 0 {
+		t.Fatalf("session/steer calls = %q, want none on a stopping turn", got)
+	}
+	// Complete the in-progress stop of the first turn so the queued steer executes next.
+	live.askToStop(current, client, acpSession)
+	if state := b.rest("s1"); state.Outcome != MomentDone {
+		t.Errorf("state = %+v, want the steered follow-up turn to finish", state)
+	}
+	if got := b.store.replies("s1"); !slices.Contains(got, "do not lose me") {
+		t.Errorf("replies = %q, want the steered message answered in the next turn", got)
+	}
+}
+
+// TestSteerWithAttachmentsFallsBackToInterruptAndResume verifies that a
+// steering message carrying attachments does not take the text-only in-flight
+// path and instead falls back to interrupt_and_resume so attachments are never
+// silently dropped.
+func TestSteerWithAttachmentsFallsBackToInterruptAndResume(t *testing.T) {
+	agent := &steerAgent{declaredSteer: true, acceptSteer: true, loadSession: true, declareImages: true}
+	b := newSteerBench(t, agent)
+	b.store.mu.Lock()
+	if b.store.attachments == nil {
+		b.store.attachments = map[string]map[string]Attachment{}
+	}
+	b.store.attachments["s1"] = map[string]Attachment{
+		"img-1": {ID: "img-1", MIMEType: "image/png", Data: []byte("png")},
+	}
+	b.store.mu.Unlock()
+	b.send("s1", "work")
+	b.wait("s1", "the agent streams", talking)
+
+	result, err := b.m.Steer(b.t.Context(), "s1", orchestrator.SessionMessage{
+		SessionID: "s1",
+		Text:      "inspect this screenshot",
+		Attachments: []orchestrator.SessionAttachment{
+			{ID: "img-1", MIMEType: "image/png"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	if result.Mode != protocol.SteerDeliveryInterruptAndResume || !result.Interrupted {
+		t.Fatalf("result = %+v, want interrupt_and_resume when attachments are present", result)
+	}
+	if got := agent.steeredTexts(); len(got) != 0 {
+		t.Fatalf("session/steer calls = %q, want none when attachments are present", got)
+	}
+	if state := b.rest("s1"); state.Outcome != MomentDone {
+		t.Errorf("state = %+v, want follow-up turn to complete", state)
+	}
+	if got := b.store.replies("s1"); !slices.Contains(got, "inspect this screenshot") {
+		t.Errorf("replies = %q, want steered message with attachments delivered", got)
 	}
 }

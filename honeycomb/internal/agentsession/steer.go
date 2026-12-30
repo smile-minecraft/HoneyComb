@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/orchestrator"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
@@ -62,17 +63,35 @@ func (s *session) steer(ctx context.Context, msg orchestrator.SessionMessage, di
 		return protocol.SteerResult{}, ErrClosed
 	}
 	current, active := s.turn, s.active
+	var (
+		stopped    bool
+		client     *acp.Client
+		acpSession string
+		runID      string
+	)
+	if active && current != nil {
+		stopped = current.stopped
+		client = current.client
+		acpSession = current.acpSession
+		runID = current.id
+	}
 	s.mu.Unlock()
 	if !active || current == nil {
 		// Nothing runs, so the message waits and opens the turn of its own.
 		return s.steerQueued(item)
 	}
-	if result, steered := s.steerInFlight(ctx, current, msg); steered {
-		return result, nil
-	} else if err := ctx.Err(); err != nil {
-		// The caller gave up before the message reached the agent, so nothing
-		// was steered and nothing waits behind it.
-		return protocol.SteerResult{}, err
+	// Do not inject in-flight into a turn that is already stopping, or when the
+	// message carries image attachments that session/steer cannot deliver: fall
+	// back to steerByInterrupt so neither the steering text nor attachments are
+	// dropped.
+	if !stopped && len(msg.Attachments) == 0 {
+		if result, steered := s.steerInFlight(ctx, client, acpSession, runID, msg); steered {
+			return result, nil
+		} else if err := ctx.Err(); err != nil {
+			// The caller gave up before the message reached the agent, so nothing
+			// was steered and nothing waits behind it.
+			return protocol.SteerResult{}, err
+		}
 	}
 	return s.steerByInterrupt(item)
 }
@@ -94,12 +113,9 @@ func (s *session) steerQueued(item queued) (protocol.SteerResult, error) {
 // message that was not taken is never dropped. The call is made without the
 // lock of the session, so the events of the running turn keep being folded in
 // while the agent answers.
-func (s *session) steerInFlight(ctx context.Context, current *turn, msg orchestrator.SessionMessage) (protocol.SteerResult, bool) {
-	s.mu.Lock()
-	client, acpSession, runID := current.client, current.acpSession, current.id
-	s.mu.Unlock()
+func (s *session) steerInFlight(ctx context.Context, client *acp.Client, acpSession, runID string, msg orchestrator.SessionMessage) (protocol.SteerResult, bool) {
 	text := strings.TrimSpace(msg.Text)
-	if client == nil || acpSession == "" || text == "" || !client.SupportsSteer() {
+	if client == nil || acpSession == "" || text == "" || len(msg.Attachments) > 0 || !client.SupportsSteer() {
 		return protocol.SteerResult{}, false
 	}
 	steered, err := client.Steer(ctx, acpSession, text)
