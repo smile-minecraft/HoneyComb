@@ -347,6 +347,10 @@ func NewModel(shell *app.Shell, demo Demo, now func() time.Time) (*Model, error)
 	m.ws.files = m.files
 	m.terms = map[string]*terminalSession{}
 	m.registerStudioCommands()
+	// The press that asks for the first bot opens the bot editor dialog of this
+	// window, so a window whose host wired no form of its own still lands on the
+	// form instead of a notice.
+	m.SetBotCreate(func() { m.openBotEditorDialog(nil) })
 	// The demo workspace carries its own inline GenUI cards, so a window with
 	// no daemon still shows every kind of card the stream can hold.
 	m.loadGenUIDemo()
@@ -497,21 +501,34 @@ func (m *Model) registerStudioCommands() {
 		_ = index.Register(command)
 	}
 	m.syncSessionCommands()
+	botIDs := map[string]bool{}
 	for _, bot := range m.shell.Bots() {
-		id := bot.ID
-		_ = index.Register(app.Command{
-			ID: "studio.bot." + id, Title: "Message Bot: " + bot.Title, Category: "Bots",
-			Run: func() error {
-				if m.shell.Rail().Mode() != rail.ModeBotDM {
-					if _, err := m.shell.ToggleBotDM(); err != nil {
-						return err
-					}
-				}
-				_, err := m.shell.SelectChannel(id)
-				return err
-			},
-		})
+		botIDs[bot.ID] = true
+		_ = index.Register(botMessageCommand(m, bot.ID, bot.Title))
 	}
+	// The bots this computer holds answer the same shortcut, so a bot the
+	// person created is reachable from the palette the sidebar shows it in.
+	for _, bot := range m.shell.LocalBots() {
+		if botIDs[bot.ID] {
+			continue
+		}
+		botIDs[bot.ID] = true
+		_ = index.Register(botMessageCommand(m, bot.ID, botName(bot)))
+	}
+	_ = index.Register(app.Command{
+		ID: "studio.bot.new", Title: "Create a bot", Category: "Bots",
+		Run: func() error {
+			m.startBotCreateForm()
+			return nil
+		},
+	})
+	_ = index.Register(app.Command{
+		ID: "studio.bot.settings", Title: "Open Bots Settings", Category: "Bots",
+		Run: func() error {
+			m.openSettingsPage(settingsTabBots)
+			return nil
+		},
+	})
 	for _, project := range m.shell.Rail().Projects() {
 		id := project.ID
 		_ = index.Register(app.Command{
@@ -567,6 +584,24 @@ func (m *Model) registerStudioCommands() {
 				},
 			})
 		}
+	}
+}
+
+// botMessageCommand is the palette command that opens the conversation of one
+// bot: it turns the window to bot mode when another mode is on screen and then
+// selects the row of the bot, which is the row the sidebar shows.
+func botMessageCommand(m *Model, id, title string) app.Command {
+	return app.Command{
+		ID: "studio.bot." + id, Title: "Message Bot: " + title, Category: "Bots",
+		Run: func() error {
+			if m.shell.Rail().Mode() != rail.ModeBotDM {
+				if _, err := m.shell.ToggleBotDM(); err != nil {
+					return err
+				}
+			}
+			_, err := m.shell.SelectChannel(id)
+			return err
+		},
 	}
 }
 
