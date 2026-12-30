@@ -103,15 +103,14 @@ func (m *Model) stageOverlaysView() {
 	ui.Dynamic(func() {
 		shell := m.read()
 		m.pal.Get()
-		if m.usagePageOpen.Get() {
-			return
-		}
 		controller := shell.Stage()
 		switch controller.View() {
 		case stage.ViewHexMap:
 			m.stageCardPopover(controller)
 		case stage.ViewKanban:
-			m.stageInspectorView(controller)
+			if shell.DeckHidden() {
+				m.stageInspectorView(controller, false)
+			}
 			m.taskComposerView()
 		}
 		m.stageSpotWidgetView()
@@ -136,7 +135,7 @@ func (m *Model) stageOverlayPress(x, y float32) bool {
 		return true
 	}
 	if rect, open := m.inspectorRect(); open {
-		if !overlayHolds(rect, x, y) {
+		if !m.shell.DeckHidden() || !overlayHolds(rect, x, y) {
 			m.clearInspector()
 		}
 		return true
@@ -213,6 +212,29 @@ func (m *Model) hexPopoverRect() (stage.Rect, bool) {
 	canvas.Height -= float64(stage.HeaderHeight)
 	carry := offsetStageRect(card.Rect, m.stageOffset)
 	rect := placeStageOverlay(canvas, carry, card.Rect.Height+hexPopoverChrome+hexPopoverGenuiHeight)
+	layout := m.shell.Stage().HexMap().Layout()
+	center := layout.Center(card.Selection.Coord)
+	x := center.X + float64(m.stageOffset.X)
+	y := center.Y + float64(m.stageOffset.Y)
+	gap := layout.Radius + overlayMargin
+	if math.Abs(x-(rect.X+rect.Width/2)) < rect.Width/2+gap && math.Abs(y-(rect.Y+rect.Height/2)) < rect.Height/2+gap {
+		switch {
+		case x+gap+rect.Width <= canvas.X+canvas.Width-overlayMargin:
+			rect.X = x + gap
+		case x-gap-rect.Width >= canvas.X+overlayMargin:
+			rect.X = x - gap - rect.Width
+		case y-gap-rect.Height >= canvas.Y+overlayMargin:
+			rect.Y = y - gap - rect.Height
+		case y+gap+rect.Height <= canvas.Y+canvas.Height-overlayMargin:
+			rect.Y = y + gap
+		default:
+			if x > canvas.X+canvas.Width/2 {
+				rect.X = canvas.X + overlayMargin
+			} else {
+				rect.X = canvas.X + canvas.Width - rect.Width - overlayMargin
+			}
+		}
+	}
 	return rect, rect.Width > 0 && rect.Height > 0
 }
 

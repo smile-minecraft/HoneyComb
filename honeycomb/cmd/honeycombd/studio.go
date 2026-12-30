@@ -57,6 +57,8 @@ func (d *Daemon) registerStudioMethods() error {
 		client.MethodSessionList:         d.handleSessionList,
 		client.MethodSessionMessages:     d.handleSessionMessages,
 		client.MethodBotList:             d.handleBotList,
+		client.MethodBotGet:              d.handleBotGet,
+		client.MethodBotEscalationList:   d.handleBotEscalationList,
 		client.MethodNotificationsList:   d.handleNotificationsList,
 		client.MethodUsageGet:            d.handleUsageGet,
 		client.MethodPluginContributions: d.handlePluginContributions,
@@ -71,6 +73,16 @@ func (d *Daemon) registerStudioMethods() error {
 	// sees them.
 	localOnly := map[string]gateway.RPCHandlerFunc{
 		client.MethodSessionWorktreeCheck: d.handleSessionWorktreeCheck,
+		// The lifecycle of a native bot stays on the trusted socket: it makes and
+		// removes folders of this computer, so a paired device never creates,
+		// changes, resets or removes a bot of somebody else's machine and never
+		// raises a request in that bot's name. A paired device reads the bots and
+		// their escalations, and answers one of them below.
+		client.MethodBotCreate:   d.handleBotCreate,
+		client.MethodBotUpdate:   d.handleBotUpdate,
+		client.MethodBotDelete:   d.handleBotDelete,
+		client.MethodBotReset:    d.handleBotReset,
+		client.MethodBotEscalate: d.handleBotEscalate,
 	}
 	// pairedWrites are the writes a paired device may make: it opens a session
 	// of a project of this computer, posts a plain text message of its own
@@ -79,10 +91,11 @@ func (d *Daemon) registerStudioMethods() error {
 	// remoteSessionCreate, remoteSessionSend, remotePTYStart and the close of a
 	// terminal the device owns.
 	pairedWrites := map[string]gateway.RPCHandlerFunc{
-		client.MethodSessionCreate: d.handleSessionCreate,
-		client.MethodSessionSend:   d.handleSessionSend,
-		client.MethodPTYStart:      d.handlePTYStart,
-		client.MethodPTYClose:      d.handlePTYClose,
+		client.MethodSessionCreate:       d.handleSessionCreate,
+		client.MethodSessionSend:         d.handleSessionSend,
+		client.MethodBotEscalationDecide: d.handleBotEscalationDecide,
+		client.MethodPTYStart:            d.handlePTYStart,
+		client.MethodPTYClose:            d.handlePTYClose,
 	}
 	writes := map[string]gateway.RPCHandlerFunc{
 		client.MethodProjectRegister:  d.handleProjectRegister,
@@ -876,11 +889,33 @@ func (d *Daemon) sessionProject(sessionID string) string {
 	return ""
 }
 
-// handleBotList answers bot.list: one bot per domain an adapter of the bot
-// gateway actually serves. A data directory without a configured adapter has no
-// bots at all, so a clean daemon answers an empty list instead of inventing
-// defaults nobody wired up.
-func (d *Daemon) handleBotList(_ context.Context, _ json.RawMessage) (any, error) {
+// handleBotList answers bot.list: the native bots the person created, in the
+// order they were stored, followed by one bot per domain an adapter of the bot
+// gateway actually serves. The adapter bots keep a shell of an earlier release
+// reading the bots its adapters answer for; the native ones carry the session
+// they run and what that session is doing. A data directory without a bot and
+// without a configured adapter has no bots at all, so a clean daemon answers an
+// empty list instead of inventing defaults nobody wired up.
+func (d *Daemon) handleBotList(_ context.Context, params json.RawMessage) (any, error) {
+	var filter client.BotListParams
+	if err := decodeParams(params, &filter); err != nil {
+		return nil, err
+	}
+	native := d.botStore.List(filter)
+	out := make([]client.BotInfo, 0, len(native))
+	for _, stored := range native {
+		out = append(out, d.botAnswer(stored))
+	}
+	if filter.Kind == "" || filter.Kind == client.BotKindAdapter {
+		out = append(out, d.adapterBots(filter)...)
+	}
+	return out, nil
+}
+
+// adapterBots is one bot per domain an adapter of the bot gateway serves,
+// narrowed by the filter of bot.list. An adapter bot answers for as long as this
+// daemon serves it, so it is reported as enabled and online.
+func (d *Daemon) adapterBots(filter client.BotListParams) []client.BotInfo {
 	served := map[bot.Domain][]string{}
 	if d.bots != nil {
 		for _, adapter := range d.bots.Adapters() {
@@ -895,15 +930,20 @@ func (d *Daemon) handleBotList(_ context.Context, _ json.RawMessage) (any, error
 		if len(adapters) == 0 {
 			continue
 		}
+		if filter.Domain != "" && filter.Domain != string(domain) {
+			continue
+		}
 		out = append(out, client.BotInfo{
 			ID:       "bot-" + string(domain),
+			Kind:     client.BotKindAdapter,
 			Domain:   string(domain),
 			Title:    displayName(string(domain)) + " Bot",
 			Adapters: adapters,
+			Enabled:  true,
 			Online:   true,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // handleNotificationsList answers notifications.list with the newest

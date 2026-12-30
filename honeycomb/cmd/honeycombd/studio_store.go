@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,6 +265,111 @@ func (s *sessionStore) Add(session client.Session, first *client.SessionSend) (c
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.addLocked(session, first)
+}
+
+// botSession is what the session store needs to open or retune the conversation
+// session of one native bot: the bot it belongs to and the settings that bot
+// gives it. The id of the session is derived from the bot id, so no bot ever
+// needs a second identifier stored beside it.
+type botSession struct {
+	// BotID is the native bot the session belongs to.
+	BotID string
+	// Title is the name the session is listed under.
+	Title string
+	// Agent and Account are the coding agent and the added account the session
+	// runs in, exactly as the bot names them.
+	Agent   string
+	Account string
+	// Options are the values the person picked for the options of the agent.
+	Options map[string]string
+}
+
+// AddBot adds the one conversation session of a native bot and returns it as the
+// list shows it. A bot that already holds a session is refused instead of given
+// a second one: a bot answers in one conversation.
+func (s *sessionStore) AddBot(in botSession) (client.Session, error) {
+	if strings.TrimSpace(in.BotID) == "" {
+		return client.Session{}, errors.New("a bot id is required")
+	}
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = in.BotID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := botSessionID(in.BotID)
+	if s.indexLocked(id) >= 0 {
+		return client.Session{}, fmt.Errorf("session %q already exists", id)
+	}
+	stamp := s.now().UTC()
+	session := client.Session{
+		ID: id, Kind: client.SessionKindBot, BotID: in.BotID, Title: title, Tier: defaultSessionTier,
+		Agent: strings.TrimSpace(in.Agent), Account: strings.TrimSpace(in.Account), Options: cloneSessionOptions(in.Options),
+		CreatedAt: stamp, UpdatedAt: stamp,
+	}
+	added, _, err := s.addLocked(session, nil)
+	return added, err
+}
+
+// retuneBotSession makes the session of one bot carry the settings that bot has
+// now, so the next launch of its agent runs with them. The transcript stays
+// where it is: clearing the conversation is what clearConversation does.
+func (s *sessionStore) retuneBotSession(id string, in botSession) (client.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return client.Session{}, fmt.Errorf("%w: %s", errSessionNotFound, id)
+	}
+	previous := s.state.Sessions[index]
+	record := &s.state.Sessions[index]
+	if title := strings.TrimSpace(in.Title); title != "" {
+		record.Session.Title = title
+	}
+	record.Session.Agent, record.Session.Account = strings.TrimSpace(in.Agent), strings.TrimSpace(in.Account)
+	record.Session.Options = cloneSessionOptions(in.Options)
+	record.Session.UpdatedAt = s.now().UTC()
+	if err := s.persistLocked(); err != nil {
+		s.state.Sessions[index] = previous
+		return client.Session{}, err
+	}
+	return record.shown(), nil
+}
+
+// clearConversation empties the transcript of one session and forgets the
+// conversation the provider held, so the next message starts a new one. The
+// session keeps its id, its kind and its title: a bot whose conversation was
+// cleared still answers as itself.
+func (s *sessionStore) clearConversation(id string) (client.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	index := s.indexLocked(id)
+	if index < 0 {
+		return client.Session{}, fmt.Errorf("%w: %s", errSessionNotFound, id)
+	}
+	previous := s.state.Sessions[index]
+	record := &s.state.Sessions[index]
+	record.Messages = []client.SessionMessage{}
+	record.ResumeID = ""
+	record.Session.MessageCount = 0
+	record.Session.Running = false
+	record.Session.UpdatedAt = s.now().UTC()
+	if err := s.persistLocked(); err != nil {
+		s.state.Sessions[index] = previous
+		return client.Session{}, err
+	}
+	return record.shown(), nil
+}
+
+// cloneSessionOptions copies the picked options of an agent, so a caller that
+// keeps the map it handed in cannot change what the store holds.
+func cloneSessionOptions(options map[string]string) map[string]string {
+	if options == nil {
+		return nil
+	}
+	out := make(map[string]string, len(options))
+	maps.Copy(out, options)
+	return out
 }
 
 // Release gives up what Reserve prepared. It changes nothing for a session that

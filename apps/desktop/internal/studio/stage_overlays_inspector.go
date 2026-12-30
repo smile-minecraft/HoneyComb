@@ -98,6 +98,7 @@ func (m *Model) openInspector(workID string) {
 		return
 	}
 	m.inspectorWorkID.Set(workID)
+	m.shell.SetInspectedWorkID(workID)
 	// The drawer takes the keyboard focus with it, so Escape closes it on the
 	// frame it was opened.
 	m.focusStageCanvas()
@@ -106,10 +107,11 @@ func (m *Model) openInspector(workID string) {
 
 // clearInspector closes the Inspector overlay.
 func (m *Model) clearInspector() {
-	if m.inspectorWorkID.Peek() == "" {
+	if m.inspectorWorkID.Peek() == "" && !m.shell.BoardInspectorActive() {
 		return
 	}
 	m.inspectorWorkID.Set("")
+	m.shell.SetInspectedWorkID("")
 	m.refresh()
 }
 
@@ -118,7 +120,7 @@ func (m *Model) clearInspector() {
 // checklist the card's work type asks for and the GenUI block the work item
 // owns, and it reads the card the board laid out on the same frame instead of a
 // copy of the board state.
-func (m *Model) stageInspectorView(controller *stage.Controller) {
+func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 	workID := m.inspectorWorkID.Get()
 	if workID == "" {
 		return
@@ -128,17 +130,33 @@ func (m *Model) stageInspectorView(controller *stage.Controller) {
 		return
 	}
 	rect, placed := m.inspectorRect()
-	if !placed {
+	if !placed && !docked {
 		return
 	}
 	item := card.Item
-	ui.Column().Label("Work inspector").Style(
+	chrome := s.Of(
 		s.Position(s.Absolute), s.Left(float32(rect.X)), s.Top(float32(rect.Y)),
 		s.Width(float32(rect.Width)), s.Height(float32(rect.Height)),
 		s.Padding(inspectorPadding), s.Gap(inspectorGap), s.Radius(cornerPanel), s.Overflow(s.Clip),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 		m.panelShadow(),
-	).Children(func() {
+	)
+	if docked {
+		tb := ui.Current().TitleBar()
+		chrome = s.Of(
+			s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+			s.Dynamic(func() s.Attr {
+				right := float32(inspectorPadding)
+				if inset := tb.Get(); inset.Right > 0 {
+					right += inset.Right
+				}
+				return s.Padding(inspectorPadding, right, inspectorPadding, inspectorPadding)
+			}),
+			s.Gap(inspectorGap), s.Radius(0), s.Overflow(s.Clip),
+			s.Background(m.tok("bgDeck")), s.BorderWidth(0),
+		)
+	}
+	ui.Column().Label("Work inspector").Style(chrome).Children(func() {
 		// The title leads the drawer at the panel title size and wraps onto a
 		// second line, so a long demand stays whole beside the close control
 		// instead of being cut off at the width of the drawer.

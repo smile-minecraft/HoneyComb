@@ -213,11 +213,11 @@ func (h *harness) selectTab(tab app.Tab) {
 	}
 }
 
-// openDrawer opens the phone slide-out sidebar drawer via the leftmost tab bar
+// openDrawer opens the phone slide-out sidebar drawer via the header
 // button and waits for the drawer animation to settle.
 func (h *harness) openDrawer() {
 	h.t.Helper()
-	h.click(app.TabBots.Title())
+	h.click("Open sidebar")
 	if _, ok := h.tt.Find("Sidebar drawer"); !ok {
 		h.t.Fatalf("sidebar drawer did not open; texts %q", h.tt.Texts())
 	}

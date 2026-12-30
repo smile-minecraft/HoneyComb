@@ -324,13 +324,28 @@ func (d *Daemon) offerCapabilities(launch *agentsession.Launch, stored agentsess
 	// The role follows the place of the conversation in the dispatch tree: the
 	// conversation the user opened leads the work, and the one a lead handed
 	// out works inside the scope it was given.
-	role := protocol.RunRoleWorker
+	role, actor, domain := protocol.RunRoleWorker, "session:"+stored.ID, ""
 	if record.Session.ParentID == "" {
 		role = protocol.RunRoleLead
 	}
+	if record.Session.IsBot() {
+		// The conversation session of a native bot is the bot itself, so it
+		// reaches the broker as protocol.RunRoleBot: the firewall refuses every
+		// write tool for that role, which keeps the read-only promise of the bot
+		// in the broker and not only in its launch. The domain of the bot is its
+		// one binding; a bot that names no domain passes an empty one, which the
+		// broker reads as the whole of this computer.
+		bot, err := d.botStore.Get(record.Session.BotID)
+		if err != nil {
+			d.logger.Warn("agent started without the capability bridge", "session", stored.ID, daemonlog.ErrorKey, err)
+			return
+		}
+		role, actor, domain = protocol.RunRoleBot, botActor(bot.ID), bot.Domain
+	}
 	issued, err := d.firewall.IssueSession(capbroker.SessionContext{
-		Actor:        "session:" + stored.ID,
+		Actor:        actor,
 		Role:         role,
+		DomainID:     domain,
 		ProjectID:    record.Session.ProjectID,
 		ToolExposure: bindings.ToolExposure,
 	})

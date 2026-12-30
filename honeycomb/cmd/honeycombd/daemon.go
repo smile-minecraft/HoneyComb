@@ -169,17 +169,24 @@ type Daemon struct {
 	// capabilities owns capabilities.json: the MCP servers the daemon runs for
 	// its agents, the skill folders it indexes and the policy that narrows both.
 	// Its credentials live in secrets, never in the file.
-	capabilities  *capabilitiesStore
-	sessions      *sessionStore
-	notifications *notificationFeed
-	events        *gateway.MemoryEventSource
-	readModels    *gateway.ReadModelStore
-	pairing       *gateway.PairingManager
-	pty           *hpty.Manager
-	plugins       *plugins.Host
-	rt            *runtime.Runtime
-	bots          *bot.Gateway
-	acp           *acpState
+	capabilities *capabilitiesStore
+	sessions     *sessionStore
+	// botStore owns bots.json and the isolated workspace of every native bot the
+	// person created. The daemon seeds none of them, so an empty list is the
+	// state of a data directory no person ever asked a bot to work in.
+	botStore *botStore
+	// botEscalations owns bot_escalations.json: the requests the bots of this
+	// computer raised for a person to answer. It seeds none either.
+	botEscalations *botEscalationStore
+	notifications  *notificationFeed
+	events         *gateway.MemoryEventSource
+	readModels     *gateway.ReadModelStore
+	pairing        *gateway.PairingManager
+	pty            *hpty.Manager
+	plugins        *plugins.Host
+	rt             *runtime.Runtime
+	bots           *bot.Gateway
+	acp            *acpState
 	// agents runs the coding agent of every session. Nil keeps sessions plain
 	// transcripts.
 	agents *agentsession.Manager
@@ -373,6 +380,17 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	if err != nil {
 		return nil, err
 	}
+	// The bots and the escalations of this computer are read and never seeded: a
+	// data directory without bots.json holds no bot, no bot workspace and no bot
+	// session, and the first bot of a person comes from bot.create.
+	bots, err := openBots(normalized.DataDir, normalized.Now)
+	if err != nil {
+		return nil, err
+	}
+	escalations, err := openBotEscalations(normalized.DataDir, normalized.Now)
+	if err != nil {
+		return nil, err
+	}
 	notifications, err := loadNotifications(filepath.Join(normalized.DataDir, notificationsFileName), normalized.Now)
 	if err != nil {
 		logger.Error("starting without the old notifications", daemonlog.ErrorKey, err)
@@ -397,29 +415,31 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	}
 
 	d := &Daemon{
-		cfg:           normalized,
-		now:           normalized.Now,
-		settings:      settings,
-		secrets:       secrets,
-		capabilities:  capabilities,
-		sessions:      sessions,
-		accounts:      accounts,
-		notifications: notifications,
-		events:        gateway.NewMemoryEventSource(),
-		readModels:    gateway.NewReadModelStore(),
-		pairing:       pairing,
-		pty:           hpty.NewManager(),
-		plugins:       host,
-		acp:           acpState,
-		lookPath:      agentLookPath,
-		log:           normalized.Log,
-		logger:        logger,
-		logFile:       logFile,
-		errs:          make(chan error, 8),
-		stopAsked:     make(chan struct{}),
-		connectors:    newConnectorInstalls(),
-		dispatch:      newDispatcher(),
-		lock:          lock,
+		cfg:            normalized,
+		now:            normalized.Now,
+		settings:       settings,
+		secrets:        secrets,
+		capabilities:   capabilities,
+		sessions:       sessions,
+		accounts:       accounts,
+		botStore:       bots,
+		botEscalations: escalations,
+		notifications:  notifications,
+		events:         gateway.NewMemoryEventSource(),
+		readModels:     gateway.NewReadModelStore(),
+		pairing:        pairing,
+		pty:            hpty.NewManager(),
+		plugins:        host,
+		acp:            acpState,
+		lookPath:       agentLookPath,
+		log:            normalized.Log,
+		logger:         logger,
+		logFile:        logFile,
+		errs:           make(chan error, 8),
+		stopAsked:      make(chan struct{}),
+		connectors:     newConnectorInstalls(),
+		dispatch:       newDispatcher(),
+		lock:           lock,
 		// git runs out of process, never through a shell, and every call points
 		// core.hooksPath at a folder that does not exist, so no hook of a project
 		// runs while the daemon works on a copy.
@@ -507,6 +527,13 @@ func buildDaemon(normalized Config, lock *dataDirLock) (daemon *Daemon, err erro
 	firewall, err := capbroker.NewFirewall(pool)
 	if err != nil {
 		return nil, fmt.Errorf("honeycombd: build capability firewall: %w", err)
+	}
+	// The broker-owned L1 bot tools read the projects of this computer and record
+	// the plan draft a bot escalates. They are installed with the firewall, so a
+	// bot session reaches them through the same bridge as every other capability
+	// and the broker decides what a bot may see.
+	if err := capbroker.RegisterBotTools(firewall, botToolBackend{d: d}); err != nil {
+		return nil, fmt.Errorf("honeycombd: register the bot tools: %w", err)
 	}
 	compiler := capbroker.NewSkillCompiler(d.capabilities.skillSources(), capbroker.WithBuiltinSkills(capbroker.DefaultBuiltinSkills()...))
 	virtualMCP, err := capbroker.NewVirtualMCP(firewall, compiler, capbroker.WithVirtualMCPGenUI(genuiRuntime))

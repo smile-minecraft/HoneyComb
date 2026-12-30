@@ -259,8 +259,12 @@ func (m *Model) noBotOpen() bool {
 // emptyConversationText tells an empty conversation what to do next.
 func (m *Model) emptyConversationText() string {
 	switch {
+	case m.noBotOpen() && m.noBots():
+		return "Create your first bot to start a conversation with it. The bot runs on this computer, keeps a workspace and a conversation session of its own, and answers here."
 	case m.noBotOpen():
 		return "Messages of the Discord and Telegram bots you connect to the background service show up here. Pick a bot on the left to read them."
+	case m.botMode():
+		return "Write to this bot below. Reset restarts its conversation session and keeps the files in the bot workspace."
 	case m.mode != ModeLive || m.shell.Rail().Mode() != rail.ModeProject:
 		return "No messages in this session"
 	case m.shell.Rail().ActiveProjectID() == "":

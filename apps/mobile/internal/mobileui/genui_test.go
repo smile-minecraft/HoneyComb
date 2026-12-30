@@ -78,10 +78,12 @@ func newGenUIView(t *testing.T, sender GenUISender) *genuiView {
 		Async: func(fn func()) { v.queue = append(v.queue, fn) },
 		Now:   h.clock.Now,
 		GenUI: sender,
+		Hooks: Hooks{OnHalt: func() {}, OnResume: func() {}},
 	})
 	if err != nil {
 		t.Fatalf("NewModel: %v", err)
 	}
+	h.model.SetLink(LinkState{Online: true, Label: "Connected"})
 	h.tt = ui.NewTester(h.model.View, phoneWidth, phoneHeight)
 	t.Cleanup(h.tt.Close)
 	v.harness = h

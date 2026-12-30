@@ -28,6 +28,10 @@ const companionServeTooltip = "Tailscale Serve publishes the loopback remote gat
 func (m *Model) mobileCompanionSection() {
 	status := m.companion.gateway.Get()
 	managed := status.ManagedByFlag
+	m.tailscaleServeRow()
+	m.pairingCodeRow()
+	m.pairedDeviceRows()
+	m.settingsHeading("Remote gateway")
 	ui.Row().Tooltip(m.tDyn(companionGatewayTooltip(managed))).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
 		ui.Text("Remote gateway").Style(
 			m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")),
@@ -58,9 +62,7 @@ func (m *Model) mobileCompanionSection() {
 			})
 		}).Label("Save the remote gateway loopback address").Disabled(managed).DimDisabled(false)
 	})
-	m.tailscaleServeRow()
-	m.pairingCodeRow()
-	m.pairedDeviceRows()
+
 }
 
 // tailscaleServeRow shows the https address tailscale serve publishes for the

@@ -72,6 +72,11 @@ func (p *Palette) Color(token app.Token) s.Color {
 	if c, ok := p.colors[token]; ok {
 		return c
 	}
+	if hex, ok := protocol.ProviderColor(string(token), p.Dark); ok {
+		if c, valid := parseColor(hex); valid {
+			return c
+		}
+	}
 	return p.fallback
 }
 
@@ -155,7 +160,7 @@ func parseColor(raw string) (s.Color, bool) {
 }
 
 func touchTarget() s.Attr {
-	return s.Of(s.MinWidth(44), s.MinHeight(44), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap())
+	return s.Of(s.MinWidth(45), s.MinHeight(45), s.Radius(mobileCornerControl), s.NoShrink(true), mobileJellyTap())
 }
 
 func (m *Model) tint(token app.Token, opacity float32) func() s.Color {

@@ -331,10 +331,6 @@ func newCompanionWithSecrets(opts options, logger *log.Logger, store secretStore
 		WriteTerminal:  c.writeTerminal,
 		ResizeTerminal: c.resizeTerminal,
 		CloseTerminal:  c.closeTerminal,
-		Hooks: mobileui.Hooks{
-			OnHalt:   func() { c.logf("kill switch engaged") },
-			OnResume: func() { c.logf("kill switch released") },
-		},
 	})
 	if err != nil {
 		return nil, err

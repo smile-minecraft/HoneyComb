@@ -35,28 +35,30 @@ func (p workspacePane) icon() string {
 }
 
 type workspaceView struct {
-	pane       *ui.Signal[workspacePane]
-	project    *ui.Signal[string]
-	query      *ui.Signal[string]
-	fold       *ui.Signal[uint64]
-	expanded   map[string]bool
-	cancelTree context.CancelFunc
-	cancelFile context.CancelFunc
-	treeError  *ui.Signal[string]
-	fileError  *ui.Signal[string]
-	terminal   *workspaceTerminalView
+	hideSidebar *ui.Signal[bool]
+	pane        *ui.Signal[workspacePane]
+	project     *ui.Signal[string]
+	query       *ui.Signal[string]
+	fold        *ui.Signal[uint64]
+	expanded    map[string]bool
+	cancelTree  context.CancelFunc
+	cancelFile  context.CancelFunc
+	treeError   *ui.Signal[string]
+	fileError   *ui.Signal[string]
+	terminal    *workspaceTerminalView
 }
 
 func newWorkspaceView() *workspaceView {
 	return &workspaceView{
-		pane:      ui.NewSignal(workspaceClosed),
-		project:   ui.NewSignal(""),
-		query:     ui.NewSignal(""),
-		fold:      ui.NewSignal[uint64](0),
-		expanded:  make(map[string]bool),
-		treeError: ui.NewSignal(""),
-		fileError: ui.NewSignal(""),
-		terminal:  newWorkspaceTerminalView(),
+		hideSidebar: ui.NewSignal(true),
+		pane:        ui.NewSignal(workspaceClosed),
+		project:     ui.NewSignal(""),
+		query:       ui.NewSignal(""),
+		fold:        ui.NewSignal[uint64](0),
+		expanded:    make(map[string]bool),
+		treeError:   ui.NewSignal(""),
+		fileError:   ui.NewSignal(""),
+		terminal:    newWorkspaceTerminalView(),
 	}
 }
 
@@ -254,7 +256,9 @@ func workspacePanelWidth(windowWidth float32) float32 {
 
 func (m *Model) tabletWorkspacePanel() {
 	window := ui.Current().Size()
-	ui.Show(func() bool { return m.workspace.pane.Get() != workspaceClosed }, func() {
+	ui.Show(func() bool {
+		return tabAt(m.tab.Get()) == app.TabAgent && m.workspace.pane.Get() != workspaceClosed
+	}, func() {
 		ui.Column().Label("Workspace right sidebar").Style(
 			s.Dynamic(func() s.Attr { return s.Width(workspacePanelWidth(window.Get().Width)) }),
 			s.Height(s.Fill), s.NoShrink(true), s.MinHeight(0), s.Overflow(s.Clip),
@@ -279,6 +283,14 @@ func (m *Model) workspacePanel(tablet bool) {
 			s.Width(s.Fill), s.NoShrink(true), s.Padding(6, 16, 8, 16), s.Gap(6), s.Align(s.Center),
 			s.Background(m.tok(app.TokenBgRail)), s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok(app.TokenBorderHairline)),
 		).Children(func() {
+			if tablet {
+				ui.Row().Role(ui.RoleButton).Label("Toggle project list").Style(
+					s.Width(34), s.Height(34), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+					s.Radius(mobileCornerControl), s.Cursor(s.CursorPointer), mobileJellyPress(),
+				).OnClick(func() { m.workspace.hideSidebar.Set(!m.workspace.hideSidebar.Peek()) }).Children(func() {
+					m.jellyIconView("panel-left", 18)
+				})
+			}
 			ui.Row().Role(ui.RoleGroup).Label("Workspace views").Style(
 				s.Grow(1), s.MinWidth(0), s.Padding(2), s.Gap(2), s.Radius(mobileCornerCard),
 				s.Background(m.mobilePillTrack()),
@@ -287,7 +299,11 @@ func (m *Model) workspacePanel(tablet bool) {
 					m.workspaceChoice(pane, true)
 				}
 			})
-			m.workspaceIconButton(closeLabel, workspaceCloseGlyph, func() { m.workspace.pane.Set(workspaceClosed) })
+			closeGlyph := workspaceSheetCloseGlyph
+			if tablet {
+				closeGlyph = workspaceSidebarCloseGlyph
+			}
+			m.workspaceIconButton(closeLabel, closeGlyph, func() { m.workspace.pane.Set(workspaceClosed) })
 		})
 		ui.DynamicOn(m.workspace.pane.Get, func(pane workspacePane) {
 			if pane == workspaceClosed {
@@ -335,7 +351,11 @@ func (m *Model) workspaceIconButton(label string, draw func(*ui.Painter, ui.Rect
 	})
 }
 
-func workspaceCloseGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
+func workspaceSheetCloseGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
+	polyline(p, r, ink, false, [2]float32{5, 9}, [2]float32{12, 16}, [2]float32{19, 9})
+}
+
+func workspaceSidebarCloseGlyph(p *ui.Painter, r ui.Rect, ink s.Color) {
 	polyline(p, r, ink, false, [2]float32{6, 6}, [2]float32{18, 18})
 	polyline(p, r, ink, false, [2]float32{18, 6}, [2]float32{6, 18})
 }

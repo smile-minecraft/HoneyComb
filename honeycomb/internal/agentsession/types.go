@@ -3,6 +3,7 @@ package agentsession
 import (
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/smile-minecraft/HoneyComb/honeycomb/internal/acp"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
@@ -136,6 +137,12 @@ type Launch struct {
 	// troubling the user. False lets the user answer every question, as every
 	// session of the studio does.
 	ReadOnly bool
+	// IdleTimeout, when positive, is how long the process of this launch
+	// survives without work, instead of what the manager is set to. It is what
+	// lets a conversation that is worked in often keep its agent, and one that
+	// was used once let go of its process as soon as it rests. Zero or less
+	// keeps the timeout of the manager.
+	IdleTimeout time.Duration
 	// Ended is called once when the process of this launch is gone, or never
 	// came up. Nil is allowed.
 	Ended func()

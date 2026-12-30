@@ -27,7 +27,7 @@ const (
 // work items of the daemon and is not a read-only view of them.
 func (m *Model) newTaskButton() {
 	ui.Show(func() bool {
-		return !m.usagePageOpen.Get() && m.read().Stage().View() == stage.ViewKanban
+		return m.read().Stage().View() == stage.ViewKanban
 	}, func() {
 		m.textButtonDyn(m.tDyn("New task"), func() bool { return m.taskComposerOpen.Get() }, m.toggleTaskComposer).
 			Label("New task")
@@ -62,7 +62,7 @@ func (m *Model) closeTaskComposer() {
 // font metric. Like the Inspector, the form belongs to the work board: another
 // stage view has none and keeps its presses and its Escape key.
 func (m *Model) taskComposerRect() (stage.Rect, bool) {
-	if !m.taskComposerOpen.Peek() || m.usagePageOpen.Peek() || m.shell.Stage().View() != stage.ViewKanban {
+	if !m.taskComposerOpen.Peek() || m.shell.Stage().View() != stage.ViewKanban {
 		return stage.Rect{}, false
 	}
 	canvas := m.stageCanvasBounds()

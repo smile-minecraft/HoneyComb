@@ -275,7 +275,7 @@ func (m *Model) conversationPlanCardsView() {
 }
 
 // conversationPlanCard renders one clean inline plan card: title, completion
-// ratio, segmented progress track, clickable subtask rows, and the one-click
+// ratio, clickable subtask rows, and the one-click
 // lead takeover & auto-dispatch button.
 func (m *Model) conversationPlanCard(plan conversationPlan) {
 	total := len(plan.Subtasks)
@@ -287,59 +287,47 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 	canDispatch := !allDone && !dispatching && (plan.OpenCount > 0 || plan.Status == protocol.WorkStatusOpen)
 
 	ui.Column().Label("Plan card "+plan.ID).Style(
-		s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Radius(cornerPanel),
-		s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.jellySoftBorder()),
-		m.jellyCardShadow(),
+		s.Width(s.Fill), s.Padding(16, 18, 14, 18), s.Gap(10), s.Radius(cornerPanel),
+		s.Background(func() s.Color {
+			pal := m.pal.Get()
+			return pal.Surface.Alpha(0.45).Over(pal.Canvas)
+		}),
+		s.BorderWidth(1), s.BorderColor(m.tok("borderHairline")),
 	).Children(func() {
 		// Header row: plan icon + title + concise done ratio.
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.iconView("hex-map", 18, "accentHoney")
+		ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
+			m.iconView("hex-map", 22, "accentHoney")
 			ui.Text(func() string {
-				return middleTruncatePath(plan.Title, max(8, (int(m.read().Layout().StageWidth)-270)/12))
+				return middleTruncatePath(plan.Title, max(10, (int(m.read().Layout().StageWidth)-180)/10))
 			}).Tooltip(plan.Title).Style(
-				m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
+				m.uiText(16, s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0)),
 				s.TextColor(m.tok("textPrimary")),
 			)
 			if total > 0 {
-				ui.Box().Label("Completion ring "+planID).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(s.Width(24), s.Height(24), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+				ui.Box().Label("Completion ring "+planID).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(s.Width(22), s.Height(22), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 					pal := m.pal.Peek()
+					cx, cy, rad := r.X+r.W/2, r.Y+r.H/2, float32(8)
 					var ring ui.Path
-					ring.Circle(r.X+12, r.Y+12, 9)
-					p.StrokePath(&ring, 3, pal.TrackBg)
+					ring.Circle(cx, cy, rad)
+					p.StrokePath(&ring, 2.5, pal.TrackBg)
 					if plan.DoneCount > 0 {
 						var arc ui.Path
 						for i := 0; i <= 48; i++ {
 							angle := 2*math.Pi*float64(planProgressRatio(plan.DoneCount, total))*float64(i)/48 - math.Pi/2
-							x, y := r.X+12+9*float32(math.Cos(angle)), r.Y+12+9*float32(math.Sin(angle))
+							x, y := cx+rad*float32(math.Cos(angle)), cy+rad*float32(math.Sin(angle))
 							if i == 0 {
 								arc.MoveTo(x, y)
 							} else {
 								arc.LineTo(x, y)
 							}
 						}
-						p.StrokePath(&arc, 3, pal.Success)
+						p.StrokePath(&arc, 2.5, pal.Success)
 					}
 				})
-
-				ui.Text(m.tf("%d / %d done", plan.DoneCount, total)).Style(
-					m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textSecondary")),
-				)
+				ui.Text(fmt.Sprintf("%d/%d", plan.DoneCount, total)).Tooltip(strings.Join(m.planCountLabels(plan), " · ")).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.FontFeatures("tnum"), s.NoShrink(true), s.TextColor(m.tok("textSecondary")))
 			}
 		})
-
-		// Completion track plus the counts listed apart from the plan status.
-		// Only completed subtasks fill the track, so dispatching work never
-		// stretches the bar of a plan that is 4 of 12 done.
 		if total > 0 {
-			ui.Box().Label("Plan progress "+planID).Style(
-				s.Width(s.Fill), s.Height(6), s.Radius(3), s.NoShrink(true),
-			).Draw(func(p *ui.Painter, r ui.Rect) {
-				pal := m.pal.Peek()
-				p.Fill(r, pal.TrackBg, 3)
-				if doneW := planProgressWidth(r.W, plan.DoneCount, total); doneW > 0 {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: doneW, H: r.H}, pal.Success, 3)
-				}
-			})
 			if expanded {
 				ui.Row().Label("Plan counts "+planID).Style(
 					s.Width(s.Fill), s.Gap(12), s.Align(s.Center), s.Wrap(true),
@@ -361,9 +349,9 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 			if !expanded && len(visible) > planPreviewLimit {
 				visible = visible[:planPreviewLimit]
 			}
-			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Column().Label("Plan subtasks").Style(s.Width(s.Fill), s.Gap(0)).Children(func() {
 				for i, st := range visible {
-					m.planSubtaskRow(planID, st, i == len(visible)-1)
+					m.planSubtaskRow(planID, st, i == 0, i == len(visible)-1)
 				}
 			})
 			if len(plan.Subtasks) > planPreviewLimit {
@@ -413,11 +401,11 @@ func (m *Model) conversationPlanCard(plan conversationPlan) {
 }
 
 // planSubtaskRow renders one full-width clickable subtask row inside a plan card.
-func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool) {
+func (m *Model) planSubtaskRow(planID string, st conversationSubtask, first, last bool) {
 	taskID := st.ID
 	isOpen := m.planDispatch.openTask[planID] == taskID
 	row := asButton(ui.Row()).Label("Subtask "+st.Title).Style(
-		s.Width(s.Fill), s.MinHeight(34), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
+		s.Width(s.Fill), s.Height(40), s.Padding(0, 10), s.Gap(8), s.Radius(cornerControl),
 		s.Align(s.Center), s.Cursor(s.CursorPointer), jellyRowMotion(),
 		s.Background(func() s.Color {
 			if isOpen {
@@ -435,16 +423,33 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool)
 	})
 	m.hoverFill(row, cornerControl)
 	row.Children(func() {
-		ui.Box().Style(s.Width(14), s.Height(34), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
-			var path ui.Path
-			path.MoveTo(r.X+1, r.Y-4)
-			path.LineTo(r.X+1, r.Y+17)
-			path.LineTo(r.X+13, r.Y+17)
-			if !last {
-				path.MoveTo(r.X+1, r.Y+17)
-				path.LineTo(r.X+1, r.Y+34)
+		ui.Box().Style(s.Width(16), s.Height(40), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+			pal := m.pal.Peek()
+			// Pre-blend against the card fill so joined segments never double-alpha darken.
+			cardBg := pal.Surface.Alpha(0.45).Over(pal.Canvas)
+			lineColor := pal.Muted.Alpha(0.42).Over(cardBg)
+			stemX := r.X + 1
+			midY := r.Y + r.H/2
+			bend := float32(8)
+			topY := r.Y
+			if first {
+				topY = r.Y - 5
 			}
-			p.StrokePath(&path, 1.5, m.pal.Peek().TrackBg)
+			var stem ui.Path
+			stem.MoveTo(stemX, topY)
+			if last {
+				stem.LineTo(stemX, midY-bend)
+			} else {
+				stem.LineTo(stemX, r.Y+r.H)
+			}
+			p.StrokePath(&stem, 1.5, lineColor)
+
+			var branch ui.Path
+			branch.Cap(ui.RoundCap).Join(ui.RoundJoin)
+			branch.MoveTo(stemX, midY-bend)
+			branch.QuadTo(stemX, midY, stemX+bend, midY)
+			branch.LineTo(r.X+r.W, midY)
+			p.StrokePath(&branch, 1.5, lineColor)
 		})
 		ui.Row().Label(m.t(planStatusLabel(st.Status))).Tooltip(m.t(planStatusLabel(st.Status))).Children(func() { m.planStatusMark(st.Status) })
 		titleColor := "textPrimary"
@@ -491,24 +496,61 @@ func (m *Model) planSubtaskRow(planID string, st conversationSubtask, last bool)
 	}
 }
 
-// planStatusMark paints a minimal semantic status glyph for one subtask.
+// planStatusMark paints a unified 16x16 circular semantic glyph for one subtask.
 func (m *Model) planStatusMark(status protocol.WorkStatus) {
-	switch status {
-	case protocol.WorkStatusDone:
-		m.iconView("check", 14, "statusSuccess")
-	case protocol.WorkStatusInProgress:
-		ui.Row().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(m.tok("accentHoney")))
-		})
-	case protocol.WorkStatusReview:
-		m.iconView("inspect", 14, "statusReview")
-	case protocol.WorkStatusBlocked:
-		m.iconView("warning", 14, "signalRed")
-	default:
-		ui.Row().Style(s.Width(14), s.Height(14), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.BorderWidth(1.5), s.BorderColor(m.tok("textMuted")))
-		})
-	}
+	ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+		pal := m.pal.Peek()
+		cx, cy, rad := r.X+r.W/2, r.Y+r.H/2, float32(6.25)
+		var ring ui.Path
+		ring.Circle(cx, cy, rad)
+		switch status {
+		case protocol.WorkStatusDone:
+			p.FillPath(&ring, pal.Success)
+			var check ui.Path
+			check.Cap(ui.RoundCap).Join(ui.RoundJoin)
+			check.MoveTo(cx-2.7, cy+0.1)
+			check.LineTo(cx-0.8, cy+2.1)
+			check.LineTo(cx+2.9, cy-1.9)
+			p.StrokePath(&check, 1.6, readableOn(pal.Success))
+		case protocol.WorkStatusInProgress:
+			p.FillPath(&ring, pal.Honey.Alpha(0.14))
+			p.StrokePath(&ring, 1.4, pal.Honey.Alpha(0.55))
+			var arc ui.Path
+			arc.Cap(ui.RoundCap)
+			for i := 0; i <= 24; i++ {
+				angle := -math.Pi/2 + 2*math.Pi*0.58*float64(i)/24
+				x, y := cx+rad*float32(math.Cos(angle)), cy+rad*float32(math.Sin(angle))
+				if i == 0 {
+					arc.MoveTo(x, y)
+				} else {
+					arc.LineTo(x, y)
+				}
+			}
+			p.StrokePath(&arc, 1.8, pal.Honey)
+			var dot ui.Path
+			dot.Circle(cx, cy, 2.2)
+			p.FillPath(&dot, pal.Honey)
+		case protocol.WorkStatusReview:
+			p.FillPath(&ring, pal.Review.Alpha(0.16))
+			p.StrokePath(&ring, 1.5, pal.Review)
+			var inner ui.Path
+			inner.Circle(cx, cy, 2.6)
+			p.FillPath(&inner, pal.Review)
+		case protocol.WorkStatusBlocked:
+			p.FillPath(&ring, pal.Danger.Alpha(0.16))
+			p.StrokePath(&ring, 1.5, pal.Danger)
+			var bar ui.Path
+			bar.Cap(ui.RoundCap)
+			bar.MoveTo(cx, cy-2.9)
+			bar.LineTo(cx, cy+0.5)
+			p.StrokePath(&bar, 1.5, pal.Danger)
+			var dot ui.Path
+			dot.Circle(cx, cy+2.8, 0.95)
+			p.FillPath(&dot, pal.Danger)
+		default:
+			p.StrokePath(&ring, 1.4, pal.Muted.Alpha(0.85))
+		}
+	})
 }
 
 func planStatusLabel(status protocol.WorkStatus) string {
@@ -587,13 +629,13 @@ func (m *Model) planCountLabels(plan conversationPlan) []string {
 // list.
 func (m *Model) planExpandToggle(label string, open bool, onClick func()) ui.Element {
 	el := asButton(ui.Row()).Label(label).Style(
-		s.MinHeight(28), s.Padding(4, 14), s.Radius(cornerPill), s.Gap(6), s.NoShrink(true), s.Cursor(s.CursorPointer),
-		s.Background(m.tok("bgElevated")), jellyButtonMotion(),
+		s.MinHeight(30), s.Padding(2, 8), s.Radius(cornerControl), s.Gap(6), s.NoShrink(true), s.Align(s.Center), s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent), jellyButtonMotion(),
 	).OnClick(onClick)
-	m.hoverFill(el, cornerPill)
+	m.hoverFill(el, cornerControl)
 	el.Children(func() {
 		m.iconView(planChevron(open), 12, "textMuted")
-		ui.Text(label).Style(m.uiText(12), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
+		ui.Text(label).Style(m.uiText(13), s.SingleLine(true), s.MinWidth(0), s.TextColor(m.tok("textSecondary")))
 	})
 	return el
 }

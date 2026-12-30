@@ -41,6 +41,9 @@ type ProviderCapabilities struct {
 	// SupportsSessionLoad reports whether the provider accepts session/load to
 	// resume an existing session in place.
 	SupportsSessionLoad bool `json:"supportsSessionLoad"`
+	// SupportsSessionSteer reports whether the provider accepts session/steer to
+	// take a runtime steering message while a prompt turn is still streaming.
+	SupportsSessionSteer bool `json:"supportsSessionSteer"`
 	// SupportsDynamicMCP reports whether mcpServers can be sent in session/new.
 	SupportsDynamicMCP bool `json:"supportsDynamicMCP"`
 	// SupportsModelSelection reports whether a model can be selected per session.
@@ -497,6 +500,7 @@ func standardProviders() []ProviderCapabilities {
 			Command:                "workbee",
 			Args:                   []string{"acp"},
 			SupportsSessionLoad:    true,
+			SupportsSessionSteer:   true,
 			SupportsDynamicMCP:     true,
 			SupportsModelSelection: true,
 			SupportsThoughtLevel:   true,
