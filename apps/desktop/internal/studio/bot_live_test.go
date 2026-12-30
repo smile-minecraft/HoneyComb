@@ -57,7 +57,11 @@ func (d *botDaemon) answer(method string, params map[string]any) (any, map[strin
 	case daemonlink.MethodBotList:
 		return d.bots, nil
 	case daemonlink.MethodSessionMessages:
-		return d.messages[text(params["sessionId"])], nil
+		msgs := d.messages[text(params["sessionId"])]
+		if msgs == nil {
+			return []daemonlink.SessionMessage{}, nil
+		}
+		return msgs, nil
 	case daemonlink.MethodSessionSend:
 		message := daemonlink.SessionMessage{
 			ID: "msg-sent", SessionID: text(params["sessionId"]), Role: "user",
@@ -73,11 +77,10 @@ func (d *botDaemon) answer(method string, params map[string]any) (any, map[strin
 			if d.bots[i].ID != id {
 				continue
 			}
-			// The daemon ends the session the bot ran and leaves the files of
-			// the bot workspace where they are, so the bot comes back with no
-			// session of its own.
-			d.bots[i].SessionID = ""
-			d.messages = map[string][]daemonlink.SessionMessage{}
+			// Match honeycombd's bot.reset contract: keep the bot's durable
+			// session ID and workspace files, and clear its conversation
+			// transcript so the session restarts clean.
+			delete(d.messages, d.bots[i].SessionID)
 			return d.bots[i], nil
 		}
 		return nil, map[string]any{"code": daemonlink.CodeNotFound, "message": "bot not found"}
@@ -342,12 +345,12 @@ func TestBotLiveResetRestartsTheSessionAndKeepsTheWorkspace(t *testing.T) {
 		t.Fatalf("bot.reset was called with %q, want the bot of the conversation", got)
 	}
 	waitUntil(t, tt, 5*time.Second, func() bool {
-		return model.live.session == "" && !tt.HasText("The garden is awake")
-	}, "the conversation starts again with no transcript")
+		return model.live.session == "sess-bot-dorothy" && !tt.HasText("The garden is awake")
+	}, "the conversation clears its old transcript while keeping the bot session")
 	waitUntil(t, tt, 5*time.Second, func() bool {
 		bot, ok := model.selectedBot()
-		return ok && bot.SessionID == ""
-	}, "the bot row is read again after the reset")
+		return ok && bot.SessionID == "sess-bot-dorothy"
+	}, "the bot keeps its durable session after the reset")
 	if got := model.status.Peek(); !strings.Contains(got, "The files in the bot workspace are kept.") {
 		t.Fatalf("status = %q, want the note that the files of the bot workspace stay", got)
 	}
@@ -356,6 +359,14 @@ func TestBotLiveResetRestartsTheSessionAndKeepsTheWorkspace(t *testing.T) {
 	}
 	if daemon.called(daemonlink.MethodBotDelete) {
 		t.Fatal("a reset deleted the bot instead of restarting its session")
+	}
+	typeDraft(t, model, tt, "Start fresh")
+	click(t, tt, "Send message")
+	waitUntil(t, tt, 5*time.Second, func() bool {
+		return len(daemon.sentMessages()) == 1
+	}, "a message sent after reset reaches the same bot session")
+	if got := daemon.sentMessages()[0]; got.SessionID != "sess-bot-dorothy" || got.Text != "Start fresh" {
+		t.Fatalf("post-reset send = %+v, want sess-bot-dorothy / Start fresh", got)
 	}
 }
 

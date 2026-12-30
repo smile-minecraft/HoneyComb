@@ -129,10 +129,10 @@ func (m *Model) reportBotSend(message string) {
 	})
 }
 
-// resetBot calls bot.reset for the bot the window shows. The daemon ends the
-// session the bot runs and forgets it, while the files the bot wrote in its
-// workspace stay where they are; the window reads the bot list and the open
-// conversation again, so the restarted bot shows as it is now.
+// resetBot calls bot.reset for the bot the window shows. The daemon stops the
+// bot's running turn and clears its conversation transcript while keeping the
+// bot's durable session and the files in its workspace; the window reads the
+// bot list again and reloads the open conversation so stale messages disappear.
 func (m *Model) resetBot() {
 	if m.mode != ModeLive || m.live.link == nil {
 		m.status.Set(errNoDaemon.Error())
@@ -163,7 +163,22 @@ func (m *Model) resetBot() {
 			var applied error
 			m.act(func() error {
 				applied = m.applySnapshotAt(snap, gen)
-				return applied
+				if applied != nil {
+					return applied
+				}
+				// bot.reset keeps the bot's durable session ID and clears its
+				// transcript on the daemon, so syncSelection sees the same ID.
+				// Reload the active conversation when it still shows this bot
+				// session so stale messages disappear immediately.
+				resetSession := strings.TrimSpace(after.SessionID)
+				if resetSession == "" {
+					resetSession = strings.TrimSpace(bot.SessionID)
+				}
+				if resetSession != "" && m.live.session == resetSession {
+					m.live.transcript = ""
+					m.loadActiveSession()
+				}
+				return nil
 			})
 			if applied == nil {
 				m.status.Set("The conversation session of \"" + botDisplayName(after, botName(bot)) + "\" restarted. The files in the bot workspace are kept.")
