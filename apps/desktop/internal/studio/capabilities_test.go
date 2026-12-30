@@ -185,11 +185,26 @@ func capabilityModel(t *testing.T, answers map[string]string) (*Model, *ui.Teste
 	return model, tt, stub
 }
 
-// openCapabilitiesPage walks the settings navigation to the Capabilities page.
-func openCapabilitiesPage(t *testing.T, tt *ui.Tester) {
+// openMCPPage walks the settings navigation to the MCP page.
+func openMCPPage(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	press(t, tt, "Settings")
-	press(t, tt, "Open the Capabilities settings page")
+	press(t, tt, "Open the MCP settings page")
+}
+
+// openSkillsPage walks the settings navigation to the Skills page, which opens
+// on the catalog view.
+func openSkillsPage(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	press(t, tt, "Settings")
+	press(t, tt, "Open the Skills settings page")
+}
+
+// showSkillSourcesSync switches the Skills page to the view that holds the
+// folders the catalog scans and the sync onto the isolated accounts.
+func showSkillSourcesSync(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	pressInSettings(t, tt, "Show skill sources and sync")
 }
 
 // pressInSettings scrolls one control of the settings page into view and clicks
@@ -208,7 +223,7 @@ func TestCapabilitiesPageListsServersHealthToolsAndModes(t *testing.T) {
 	model, tt, stub := capabilityModel(t, map[string]string{
 		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
 	})
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	if !stub.answered(daemonlink.MethodCapabilitySnapshot) {
 		t.Fatalf("the page never asked the daemon for the capability picture")
 	}
@@ -230,7 +245,7 @@ func TestCapabilitiesPageListsServersHealthToolsAndModes(t *testing.T) {
 // when the window has no background service to ask, instead of failing.
 func TestCapabilitiesPageStaysUsableWithoutADaemon(t *testing.T) {
 	model, tt := newTestWindow(t)
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	texts := strings.Join(tt.Texts(), " | ")
 	if !strings.Contains(texts, "The MCP servers show here once the background service runs.") {
 		t.Errorf("the page does not explain the missing background service: %q", texts)
@@ -249,7 +264,7 @@ func TestMCPServerFormKeepsSecretsWriteOnly(t *testing.T) {
 		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
 		daemonlink.MethodMCPUpsert:          `{"id":"github","enabled":true,"command":"npx","secretEnvKeys":["GITHUB_TOKEN","NEW_TOKEN"],"health":"healthy"}`,
 	})
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	pressInSettings(t, tt, "Edit the github MCP server")
 	if !model.capabilities.mcp.open {
 		t.Fatalf("the edit form of the github server never opened")
@@ -289,7 +304,7 @@ func TestMCPRowControlsWriteTheServerBack(t *testing.T) {
 		daemonlink.MethodMCPTest:            `{"id":"github","healthy":true,"latencyMs":38,"toolCount":2,"tools":["create_issue","list_issues"]}`,
 		daemonlink.MethodMCPRemove:          `{"ok":true}`,
 	})
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	pressInSettings(t, tt, "Turn the github MCP server on or off")
 	var sent daemonlink.MCPServerUpsert
 	stub.sent(t, daemonlink.MethodMCPUpsert, &sent)
@@ -314,21 +329,67 @@ func TestMCPRowControlsWriteTheServerBack(t *testing.T) {
 	}
 }
 
-// TestSkillCatalogAndSyncStateProveTheCatalogAndItsProjection proves the Skills
-// and Skill sync cards: the canonical skill with its size, the external folder
-// the catalog scans, the per-account sync state with its mechanism and the
-// projection the Sync button asks for.
-func TestSkillCatalogAndSyncState(t *testing.T) {
+// TestSkillsCatalogWritesAndRemovesASkill proves the catalog view of the Skills
+// page: the canonical skill with its size, the form that writes one and the mark
+// that removes it.
+func TestSkillsCatalogWritesAndRemovesASkill(t *testing.T) {
+	model, tt, stub := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
+		daemonlink.MethodSkillGet:           `{"name":"release-notes","description":"Writes the release notes of a version.","layer":"canonical","content":"# Release notes","triggers":["release"],"stackTags":["go"],"roles":["writer"],"disabled":false}`,
+		daemonlink.MethodSkillUpsert:        `{"name":"deploy-notes","layer":"canonical"}`,
+		daemonlink.MethodSkillRemove:        `{"ok":true}`,
+	})
+	openSkillsPage(t, tt)
+	if got := model.capabilities.skillsSubTab.Peek(); got != skillsSubTabCatalog {
+		t.Fatalf("the Skills page opened on %q, want the catalog", got)
+	}
+	texts := strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"release-notes", "420 tokens", "Lazy load", "canonical"} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("the Skills catalog is missing %q: %q", want, texts)
+		}
+	}
+	pressInSettings(t, tt, "Edit the release-notes skill")
+	if !model.capabilities.skill.open || !model.capabilities.skill.editing {
+		t.Fatalf("the edit form of the release-notes skill never opened")
+	}
+	if got := model.capabilities.skill.name.Peek(); got != "release-notes" {
+		t.Errorf("the edit form holds %q, want the skill the daemon sent", got)
+	}
+	pressInSettings(t, tt, "Cancel editing the skill")
+	pressInSettings(t, tt, "Add a canonical skill")
+	model.capabilities.skill.name.Set("deploy-notes")
+	pressInSettings(t, tt, "Save the skill")
+	var sent daemonlink.SkillUpsert
+	stub.sent(t, daemonlink.MethodSkillUpsert, &sent)
+	if sent.Name != "deploy-notes" || sent.Layer != "canonical" {
+		t.Errorf("the skill upsert carried %+v, want the canonical deploy-notes skill", sent)
+	}
+	pressInSettings(t, tt, "Remove the release-notes skill")
+	if !stub.answered(daemonlink.MethodSkillRemove) {
+		t.Errorf("the remove button never asked the daemon to remove the skill")
+	}
+}
+
+// TestSkillSourcesAndSyncViewProveTheFoldersAndTheProjection proves the Sources
+// & Sync view of the Skills page: the external folder the catalog scans, the
+// per-account sync state with its mechanism and the projection the Sync button
+// asks for.
+func TestSkillSourcesAndSyncView(t *testing.T) {
 	model, tt, stub := capabilityModel(t, map[string]string{
 		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
 		daemonlink.MethodSkillSync:          `[{"accountId":"acc-1","agent":"claude","accountName":"Work","status":"synced","mechanism":"copy","items":[{"skill":"release-notes","status":"synced","mechanism":"copy"}]}]`,
 		daemonlink.MethodSkillSourcesSet:    `[{"path":"/srv/skills","enabled":true,"label":"team"},{"path":"/opt/more-skills","enabled":true}]`,
 	})
-	openCapabilitiesPage(t, tt)
+	openSkillsPage(t, tt)
+	showSkillSourcesSync(t, tt)
+	if got := model.capabilities.skillsSubTab.Peek(); got != skillsSubTabSourcesSync {
+		t.Fatalf("the Skills page stayed on %q, want the sources and sync view", got)
+	}
 	texts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"release-notes", "420 tokens", "Lazy load", "canonical", "Conflict", "Symlink", "/srv/skills", "team"} {
+	for _, want := range []string{"/srv/skills", "team", "Conflict", "Symlink", "Work"} {
 		if !strings.Contains(texts, want) {
-			t.Errorf("the Skills cards are missing %q: %q", want, texts)
+			t.Errorf("the sources and sync view is missing %q: %q", want, texts)
 		}
 	}
 	if !strings.Contains(texts, "the folder holds a file the daemon did not write") {
@@ -341,6 +402,10 @@ func TestSkillCatalogAndSyncState(t *testing.T) {
 	if got := model.capabilities.snapshot.Peek().AccountSync; len(got) != 1 || got[0].Status != daemonlink.SkillSyncStatusSynced {
 		t.Errorf("sync state = %+v, want the synced account the daemon reported", got)
 	}
+	pressInSettings(t, tt, "Project every skill again, even where the digest matches")
+	if !stub.answered(daemonlink.MethodSkillSync) {
+		t.Errorf("the Force sync button never asked the daemon to project the catalog again")
+	}
 	model.capabilities.sourcePath.Set("/opt/more-skills")
 	pressInSettings(t, tt, "Add the skill source folder")
 	var sent daemonlink.SkillSourcesSet
@@ -350,39 +415,88 @@ func TestSkillCatalogAndSyncState(t *testing.T) {
 	}
 }
 
-// TestCapabilityImportPreviewAndApply proves the masked import wizard: the
-// preview names the candidates and their masked secrets, the ticked candidate
-// and the conflict strategy travel to the apply, and the answer of the daemon
-// is shown.
-func TestCapabilityImportPreviewAndApply(t *testing.T) {
-	model, tt, stub := capabilityModel(t, map[string]string{
+// capabilityImportPreviewAnswer is one masked preview that names an MCP server
+// and a skill, with the conflict the two sources of the server cause.
+const capabilityImportPreviewAnswer = `{
+  "mcp": {
+    "servers": [{"preview": {"name": "github", "command": "npx", "args": ["-y", "server-github"], "secretEnvKeys": ["GITHUB_TOKEN"], "source": {"format": "claude-json", "path": "/srv/other/.claude.json", "pointer": "mcpServers.github"}, "status": "ready"}}],
+    "conflicts": [{"kind": "duplicate-source", "subject": "github", "detail": "two sources declare github", "sources": []}],
+    "sourcesScanned": 1
+  },
+  "skills": {
+    "skills": [{"name": "release-notes", "path": "/srv/other/skills/release-notes/SKILL.md", "root": "/srv/other/skills", "source": {"format": "skill-dir", "path": "/srv/other/skills"}, "status": "ready"}],
+    "rootsScanned": 1,
+    "entriesVisited": 3
+  }
+}`
+
+// capabilityImportApplyAnswer is the answer of an apply that stored the server,
+// skipped the skill and refused one broken selection.
+const capabilityImportApplyAnswer = `{"imported":[{"kind":"mcp","name":"github"}],"skipped":[{"kind":"skill","name":"release-notes"}],"failed":[{"selection":{"kind":"mcp","name":"broken"},"error":"the command is missing"}],"snapshot":` + capabilitySnapshotAnswer + `}`
+
+// TestMCPImportWizardStaysCollapsedUntilOpened proves the import of the MCP page
+// starts collapsed, so the server list keeps the page, and that the heading
+// button opens the wizard of its own page alone.
+func TestMCPImportWizardStaysCollapsedUntilOpened(t *testing.T) {
+	model, tt, _ := capabilityModel(t, map[string]string{
 		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
-		daemonlink.MethodCapabilityImportPreview: `{
-		  "mcp": {
-		    "servers": [{"preview": {"name": "github", "command": "npx", "args": ["-y", "server-github"], "secretEnvKeys": ["GITHUB_TOKEN"], "source": {"format": "claude-json", "path": "/srv/other/.claude.json", "pointer": "mcpServers.github"}, "status": "ready"}}],
-		    "conflicts": [{"kind": "duplicate-source", "subject": "github", "detail": "two sources declare github", "sources": []}],
-		    "sourcesScanned": 1
-		  },
-		  "skills": {
-		    "skills": [{"name": "release-notes", "path": "/srv/other/skills/release-notes/SKILL.md", "root": "/srv/other/skills", "source": {"format": "skill-dir", "path": "/srv/other/skills"}, "status": "ready"}],
-		    "rootsScanned": 1,
-		    "entriesVisited": 3
-		  }
-		}`,
-		daemonlink.MethodCapabilityImportApply: `{"imported":[{"kind":"mcp","name":"github"}],"skipped":[{"kind":"skill","name":"release-notes"}],"failed":[{"selection":{"kind":"mcp","name":"broken"},"error":"the command is missing"}],"snapshot":` + capabilitySnapshotAnswer + `}`,
 	})
-	openCapabilitiesPage(t, tt)
-	model.capabilities.imports.path.Set("/srv/other/.claude.json")
+	openMCPPage(t, tt)
+	if model.capabilities.mcpImport.open || model.capabilities.skillImport.open {
+		t.Fatalf("an import wizard started open")
+	}
+	if texts := strings.Join(tt.Texts(), " | "); strings.Contains(texts, "Copy existing MCP servers") {
+		t.Errorf("the MCP import wizard is open before the button was pressed: %q", texts)
+	}
+	if _, ok := tt.Find("Custom config file path"); ok {
+		t.Error("the MCP import wizard shows its path field before it was opened")
+	}
+	pressInSettings(t, tt, "Import MCP servers from other tools")
+	if !model.capabilities.mcpImport.open {
+		t.Fatal("the heading button never opened the MCP import wizard")
+	}
+	if model.capabilities.skillImport.open {
+		t.Error("opening the MCP import wizard opened the skill import wizard too")
+	}
+	texts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, "Copy existing MCP servers from another AI tool into HoneyComb.") {
+		t.Errorf("the opened wizard does not say what it copies: %q", texts)
+	}
+	if !strings.Contains(texts, "Close import") {
+		t.Errorf("the heading button does not offer to close the wizard: %q", texts)
+	}
+	pressInSettings(t, tt, "Import MCP servers from other tools")
+	if model.capabilities.mcpImport.open {
+		t.Error("the heading button never closed the MCP import wizard")
+	}
+}
+
+// TestMCPImportWizardPreviewsAndApplies proves the masked import of the MCP
+// page: the preview names the server and its masked secrets, the ticked
+// candidate and the conflict strategy travel to the apply, and the answer of
+// the daemon is shown.
+func TestMCPImportWizardPreviewsAndApplies(t *testing.T) {
+	model, tt, stub := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot:      capabilitySnapshotAnswer,
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+		daemonlink.MethodCapabilityImportApply:   capabilityImportApplyAnswer,
+	})
+	openMCPPage(t, tt)
+	pressInSettings(t, tt, "Import MCP servers from other tools")
+	model.capabilities.mcpImport.path.Set("/srv/other/.claude.json")
 	pressInSettings(t, tt, "Add the import source")
 	pressInSettings(t, tt, "Preview the import")
-	if !model.capabilities.imports.previewed {
+	if !model.capabilities.mcpImport.previewed {
 		t.Fatalf("the preview never arrived")
 	}
 	texts := strings.Join(tt.Texts(), " | ")
-	for _, want := range []string{"github", "1 masked secret(s)", "release-notes", "two sources declare github", "Selected"} {
+	for _, want := range []string{"github", "1 masked secret(s)", "two sources declare github", "Selected"} {
 		if !strings.Contains(texts, want) {
 			t.Errorf("the preview is missing %q: %q", want, texts)
 		}
+	}
+	if strings.Contains(texts, "release-notes") {
+		t.Errorf("the MCP wizard shows a skill candidate: %q", texts)
 	}
 	if strings.Contains(texts, "Bearer ") {
 		t.Errorf("a credential reached the preview: %q", texts)
@@ -394,8 +508,8 @@ func TestCapabilityImportPreviewAndApply(t *testing.T) {
 	if sent.OnConflict != daemonlink.CapabilityImportOverwrite {
 		t.Errorf("conflict strategy = %q, want overwrite", sent.OnConflict)
 	}
-	if len(sent.Selections) != 2 {
-		t.Errorf("selections = %+v, want the ticked server and skill", sent.Selections)
+	if len(sent.Selections) != 1 || sent.Selections[0].Kind != daemonlink.CapabilityImportKindMCP || sent.Selections[0].Name != "github" {
+		t.Errorf("selections = %+v, want the ticked github server alone", sent.Selections)
 	}
 	if len(sent.Sources) != 1 || sent.Sources[0].Path != "/srv/other/.claude.json" {
 		t.Errorf("sources = %+v, want the added source", sent.Sources)
@@ -405,6 +519,59 @@ func TestCapabilityImportPreviewAndApply(t *testing.T) {
 		if !strings.Contains(texts, want) {
 			t.Errorf("the apply result is missing %q: %q", want, texts)
 		}
+	}
+}
+
+// TestSkillImportWizardPreviewsAndApplies proves the masked import of the Skills
+// page: it stays collapsed until the heading button opens it, it previews the
+// skill folder alone and it applies the ticked skill.
+func TestSkillImportWizardPreviewsAndApplies(t *testing.T) {
+	model, tt, stub := capabilityModel(t, map[string]string{
+		daemonlink.MethodCapabilitySnapshot:      capabilitySnapshotAnswer,
+		daemonlink.MethodCapabilityImportPreview: capabilityImportPreviewAnswer,
+		daemonlink.MethodCapabilityImportApply:   capabilityImportApplyAnswer,
+	})
+	openSkillsPage(t, tt)
+	if model.capabilities.skillImport.open {
+		t.Fatalf("the skill import wizard started open")
+	}
+	if texts := strings.Join(tt.Texts(), " | "); strings.Contains(texts, "Copy existing SKILL.md folders") {
+		t.Errorf("the skill import wizard is open before the button was pressed: %q", texts)
+	}
+	pressInSettings(t, tt, "Import skills from other tools")
+	if !model.capabilities.skillImport.open {
+		t.Fatal("the heading button never opened the skill import wizard")
+	}
+	if model.capabilities.mcpImport.open {
+		t.Error("opening the skill import wizard opened the MCP import wizard too")
+	}
+	texts := strings.Join(tt.Texts(), " | ")
+	if !strings.Contains(texts, "Copy existing SKILL.md folders from another AI tool into HoneyComb. Original folders are never modified.") {
+		t.Errorf("the opened wizard does not say what it copies: %q", texts)
+	}
+	model.capabilities.skillImport.path.Set("/srv/other/skills")
+	pressInSettings(t, tt, "Add the import source")
+	pressInSettings(t, tt, "Preview the import")
+	if !model.capabilities.skillImport.previewed {
+		t.Fatalf("the preview never arrived")
+	}
+	texts = strings.Join(tt.Texts(), " | ")
+	for _, want := range []string{"release-notes", "Selected"} {
+		if !strings.Contains(texts, want) {
+			t.Errorf("the skill preview is missing %q: %q", want, texts)
+		}
+	}
+	if strings.Contains(texts, "1 masked secret(s)") {
+		t.Errorf("the skill wizard shows an MCP candidate: %q", texts)
+	}
+	pressInSettings(t, tt, "Apply the import")
+	var sent daemonlink.CapabilityImportApplyParams
+	stub.sent(t, daemonlink.MethodCapabilityImportApply, &sent)
+	if len(sent.Selections) != 1 || sent.Selections[0].Kind != daemonlink.CapabilityImportKindSkill || sent.Selections[0].Name != "release-notes" {
+		t.Errorf("selections = %+v, want the ticked release-notes skill alone", sent.Selections)
+	}
+	if len(sent.Sources) != 1 || sent.Sources[0].Path != "/srv/other/skills" {
+		t.Errorf("sources = %+v, want the added folder", sent.Sources)
 	}
 }
 
@@ -427,7 +594,7 @@ func TestAccountCapabilityOverridesWriteTheAccountLayer(t *testing.T) {
 			Accounts: []daemonlink.Account{{ID: "acc-1", Agent: "claude", Name: "Work"}},
 		}},
 	}}, model.beginAccountsRead())
-	openCapabilitiesPage(t, tt)
+	press(t, tt, "Settings")
 	press(t, tt, "Open the Agents settings page")
 	reveal(t, tt, "Settings body", "Capabilities of Work")
 	press(t, tt, "Capabilities of Work")
@@ -485,7 +652,7 @@ func TestCapabilityEventsReloadTheSnapshot(t *testing.T) {
 	model, tt, stub := capabilityModel(t, map[string]string{
 		daemonlink.MethodCapabilitySnapshot: capabilitySnapshotAnswer,
 	})
-	openCapabilitiesPage(t, tt)
+	openMCPPage(t, tt)
 	before := len(tt.Texts())
 	if before == 0 {
 		t.Fatalf("the page rendered nothing")

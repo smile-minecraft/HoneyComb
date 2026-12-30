@@ -181,6 +181,18 @@ commands:
   dispatch quota set [--workbee-per-session n] [--workbee-overall n] [--peer-per-session n]
           [--peer-overall n] [--json]
         merge the named pools into the stored swarm concurrency quota
+  resource status [--socket path] [--json]
+        report live agent processes, embedded WorkBee sessions, pooled MCP, exec gate and memory telemetry
+  resource budget get [--socket path] [--json]
+        report the active resource budget policy and its validation bounds
+  resource budget set [--upstream-mcp-idle-seconds n] [--max-tool-result-bytes n]
+          [--lead-idle-seconds n] [--subagent-idle-seconds n] [--ephemeral-idle-seconds n]
+          [--global-heavy-exec-slots n] [--toolchain-jobs-per-agent n] [--min-free-memory-ratio r]
+          [--clean-worktree-ttl-seconds n] [--share-toolchain-cache=bool]
+          [--prefer-http-virtual-mcp=bool] [--in-process-workbee=bool] [--json]
+        merge the named fields into the stored resource budget policy
+  resource budget reset [--socket path] [--json]
+        restore the default resource budget policy
   version
         print the hc and protocol versions
 
@@ -227,6 +239,8 @@ func (c *cli) run(args []string) int {
 		return c.runPromptCommand(args[1:])
 	case "dispatch":
 		return c.cmdDispatch(args[1:])
+	case "resource":
+		return c.runResourceCommand(args[1:])
 	case "version", "--version", "-v":
 		return c.cmdVersion(args[1:])
 	case "help", "--help", "-h":

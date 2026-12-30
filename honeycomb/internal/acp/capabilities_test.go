@@ -18,21 +18,22 @@ func TestDefaultMatrixProviders(t *testing.T) {
 		displayName    string
 		command        string
 		sessionLoad    bool
+		sessionSteer   bool
 		dynamicMCP     bool
 		modelSelection bool
 		thoughtLevel   bool
 		rawType        string
 		expectedKind   protocol.AgentStreamEventKind
 	}{
-		{"claude", "Claude Code", "claude-agent-acp", true, true, true, true, "tool_use", protocol.StreamEventToolCall},
-		{"amp", "Amp", "amp-acp", true, true, true, true, "tool_execution", protocol.StreamEventToolCall},
-		{"antigravity", "Antigravity", "agy", true, false, true, false, "delegate", protocol.StreamEventSubagentReport},
-		{"opencode", "OpenCode", "opencode", true, true, true, false, "file.patch", protocol.StreamEventFileChange},
-		{"omp", "omp", "omp", true, true, true, true, "workspace.patch", protocol.StreamEventFileChange},
-		{"openclaw", "OpenClaw", "openclaw", true, false, true, false, "child_agent_report", protocol.StreamEventSubagentReport},
-		{"pi", "Pi", "pi-acp", false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
-		{"codex", "Codex", "codex-acp", false, false, true, true, "apply_patch", protocol.StreamEventFileChange},
-		{"workbee", "WorkBee", "workbee", true, true, true, true, "subagent.report", protocol.StreamEventSubagentReport},
+		{"claude", "Claude Code", "claude-agent-acp", true, false, true, true, true, "tool_use", protocol.StreamEventToolCall},
+		{"amp", "Amp", "amp-acp", true, false, true, true, true, "tool_execution", protocol.StreamEventToolCall},
+		{"antigravity", "Antigravity", "agy", true, false, false, true, false, "delegate", protocol.StreamEventSubagentReport},
+		{"opencode", "OpenCode", "opencode", true, false, true, true, false, "file.patch", protocol.StreamEventFileChange},
+		{"omp", "omp", "omp", true, false, true, true, true, "workspace.patch", protocol.StreamEventFileChange},
+		{"openclaw", "OpenClaw", "openclaw", true, false, false, true, false, "child_agent_report", protocol.StreamEventSubagentReport},
+		{"pi", "Pi", "pi-acp", false, false, false, false, true, "thinking_delta", protocol.StreamEventThinking},
+		{"codex", "Codex", "codex-acp", false, false, false, true, true, "apply_patch", protocol.StreamEventFileChange},
+		{"workbee", "WorkBee", "workbee", true, true, true, true, true, "subagent.report", protocol.StreamEventSubagentReport},
 	}
 
 	if matrix.Len() != len(cases) {
@@ -53,6 +54,9 @@ func TestDefaultMatrixProviders(t *testing.T) {
 			if caps.SupportsSessionLoad != tc.sessionLoad {
 				t.Errorf("SupportsSessionLoad = %v, want %v", caps.SupportsSessionLoad, tc.sessionLoad)
 			}
+			if caps.SupportsSessionSteer != tc.sessionSteer {
+				t.Errorf("SupportsSessionSteer = %v, want %v", caps.SupportsSessionSteer, tc.sessionSteer)
+			}
 			if caps.SupportsDynamicMCP != tc.dynamicMCP {
 				t.Errorf("SupportsDynamicMCP = %v, want %v", caps.SupportsDynamicMCP, tc.dynamicMCP)
 			}
@@ -67,6 +71,27 @@ func TestDefaultMatrixProviders(t *testing.T) {
 				t.Errorf("EventKind(%q) = (%q, %v), want (%q, true)", tc.rawType, kind, ok, tc.expectedKind)
 			}
 		})
+	}
+}
+
+// TestDefaultMatrixOnlyWorkBeeSteers pins the steer declaration: the built-in
+// providers other than workbee do not accept session/steer, so a control plane
+// never writes the method to them.
+func TestDefaultMatrixOnlyWorkBeeSteers(t *testing.T) {
+	matrix := DefaultMatrix()
+	steering := make([]string, 0, 1)
+	for _, id := range matrix.IDs() {
+		caps, err := matrix.Lookup(id)
+		if err != nil {
+			t.Fatalf("Lookup(%q) error: %v", id, err)
+		}
+		if caps.SupportsSessionSteer {
+			steering = append(steering, id)
+		}
+	}
+	want := []string{"workbee"}
+	if !slices.Equal(steering, want) {
+		t.Fatalf("providers declaring session/steer = %v, want %v", steering, want)
 	}
 }
 

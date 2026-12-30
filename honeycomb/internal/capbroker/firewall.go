@@ -489,6 +489,11 @@ type Firewall struct {
 	// default untouched.
 	hiveWork *HiveWorkAdapter
 
+	// limit bounds the byte size of the results this firewall returns and
+	// spills oversized output to disk. It is nil unless WithMaxToolResultBytes
+	// configured it, which keeps the default call path byte-for-byte unchanged.
+	limit *toolResultLimit
+
 	denies atomic.Int64
 	seq    atomic.Int64
 	ids    atomic.Uint64
@@ -764,9 +769,17 @@ func (f *Firewall) CallTool(ctx context.Context, sess SessionContext, name strin
 		if target.handler == nil {
 			return ToolResult{}, fmt.Errorf("%w: %s has no handler in this broker", ErrUnknownTool, name)
 		}
-		return target.handler(ctx, sess, callArgs)
+		result, err := target.handler(ctx, sess, callArgs)
+		if err != nil {
+			return ToolResult{}, err
+		}
+		return f.limitToolResult(name, target.tool, result), nil
 	}
-	return f.pool.CallTool(ctx, target.server, target.tool, callArgs)
+	result, err := f.pool.CallTool(ctx, target.server, target.tool, callArgs)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	return f.limitToolResult(name, target.tool, result), nil
 }
 
 // splitExposedName resolves an exposed tool name back to its server and
