@@ -139,18 +139,28 @@ func (l *Link) Send(ctx context.Context, sessionID, text string) (SessionMessage
 	return l.SendWithImages(ctx, sessionID, text, nil)
 }
 
-// SendWithImages posts a message with the images the person attached. The
-// images travel inside the send itself, in the same call: the local RPC body is
-// the only limit on their total size, and the daemon answers a refusal with a
-// sentence about the limit that was reached.
+// SendWithImages posts a message with the images the person attached, named
+// only by their bytes. The images travel inside the send itself, in the same
+// call: the local RPC body is the only limit on their total size, and the
+// daemon answers a refusal with a sentence about the limit that was reached.
 func (l *Link) SendWithImages(ctx context.Context, sessionID, text string, images [][]byte) (SessionMessage, error) {
+	if len(images) == 0 {
+		return l.SendWithAttachments(ctx, sessionID, text, nil)
+	}
+	drafts := make([]SessionAttachmentDraft, 0, len(images))
+	for _, image := range images {
+		drafts = append(drafts, SessionAttachmentDraft{Data: base64.StdEncoding.EncodeToString(image)})
+	}
+	return l.SendWithAttachments(ctx, sessionID, text, drafts)
+}
+
+// SendWithAttachments posts a message with the files the person attached,
+// each with its bytes and, when the window knows them, its name and type. A
+// message may carry attachments alone: the text is then empty.
+func (l *Link) SendWithAttachments(ctx context.Context, sessionID, text string, attachments []SessionAttachmentDraft) (SessionMessage, error) {
 	params := map[string]any{"sessionId": sessionID, "text": text}
-	if len(images) > 0 {
-		drafts := make([]SessionAttachmentDraft, 0, len(images))
-		for _, image := range images {
-			drafts = append(drafts, SessionAttachmentDraft{Data: base64.StdEncoding.EncodeToString(image)})
-		}
-		params["attachments"] = drafts
+	if len(attachments) > 0 {
+		params["attachments"] = attachments
 	}
 	var out SessionMessage
 	err := l.Call(ctx, MethodSessionSend, params, &out)

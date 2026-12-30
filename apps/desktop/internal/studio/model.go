@@ -84,10 +84,15 @@ type Model struct {
 	updates   *UpdateHost
 	// pickFolder opens the native folder dialog; nil in a headless window.
 	pickFolder func() (string, error)
-	// pickImages opens the native file dialog for images. A window that was not
-	// given one uses the dialog of the system it is drawn in, which a headless
-	// render has none of: that render says so instead of opening nothing.
+	// pickImages opens the native file dialog for the avatar picture. A window
+	// that was not given one uses the dialog of the system it is drawn in,
+	// which a headless render has none of: that render says so instead of
+	// opening nothing.
 	pickImages func() ([]string, error)
+	// pickAttachmentFiles opens the native file dialog for the files a message
+	// carries, and answers none when the user cancels. A window that was not
+	// given one uses the dialog of the system it is drawn in.
+	pickAttachmentFiles func() ([]string, error)
 	// pickingFolder reports whether that dialog is open.
 	pickingFolder bool
 	// avatar is the round picture of the person using the window: the stored
@@ -179,19 +184,19 @@ type Model struct {
 	// composerFocus is whether the composer has the keyboard focus, or gets it
 	// as soon as it shows.
 	composerFocus *ui.Signal[bool]
-	// composerImages are the images the composer holds until the message they
-	// belong to goes out, by the conversation they belong to. A picture chosen
-	// in one conversation is never shown, nor sent, in another one, and the
-	// text draft stays what it always was: the window's. composerImagesRev
+	// composerImages are the attachments the composer holds until the message
+	// they belong to goes out, by the conversation they belong to. A file
+	// chosen in one conversation is never shown, nor sent, in another one, and
+	// the text draft stays what it always was: the window's. composerImagesRev
 	// changes whenever a list does, so the rows showing them build again while
 	// the field keeps its text and its input method.
 	composerImages map[string][]composerImage
-	// composerNextImageID names the entry the next image takes in the
+	// composerNextImageID names the entry the next attachment takes in the
 	// composer, so the answer of the work preparing it finds its own entry.
 	composerNextImageID int
 	composerImagesRev   *ui.Signal[uint64]
-	// composerNotice says why an image was not attached, and stays until the
-	// composer closes or takes an image.
+	// composerNotice says why a file was not attached, and stays until the
+	// composer closes or takes another attachment.
 	composerNotice *ui.Signal[string]
 	// composerDrop marks files dragged over the composer, so it can show where
 	// they will land.
