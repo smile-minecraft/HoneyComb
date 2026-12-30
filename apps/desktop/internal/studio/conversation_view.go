@@ -85,6 +85,9 @@ type conversationStreamState struct {
 	// so a card that painted a decision the host then refused rebuilds even
 	// though its revision never moved.
 	decisions uint64
+	// steer holds the steering request of the running turn while it is on its
+	// way, so a second click never sends the same text twice.
+	steer steerState
 }
 
 // genuiCard is the rendered view of one inline GenUI artifact at one revision
@@ -947,6 +950,17 @@ func (m *Model) conversationComposerView() {
 					})
 				})
 				m.iconButton("attach", m.t("Attach images"), never, m.pickAttachments)
+				ui.Show(func() bool {
+					m.rev.Get()
+					return m.steerAvailable()
+				}, func() {
+					steer := m.textButtonDyn(m.tDyn("Steer"), func() bool {
+						return m.stream != nil && !m.stream.steer.busy
+					}, m.steerComposer)
+					steer.Label(m.t("Steer running turn")).Disabled(func() bool {
+						return m.stream != nil && m.stream.steer.busy
+					}).Style(s.Height(34))
+				})
 				send := m.iconButton("send", m.t("Send message"), func() bool {
 					m.composerImagesRev.Get()
 					return strings.TrimSpace(draft.Get()) != "" || m.composerHasImages()

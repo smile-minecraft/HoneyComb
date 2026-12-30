@@ -129,6 +129,10 @@ type prFlowState struct {
 	// outcomes is what came of the actions whose page the user left before the
 	// answer arrived, each with what it belongs to. The list shows them.
 	outcomes []string
+	// train is the merge train surface of this panel: the snapshot the daemon
+	// answered, the last refusal and the pull requests whose action is on its
+	// way.
+	train mergeTrainState
 	// owner is the folder whose pull request panel this state is. Every git and
 	// gh command of the panel works in that folder.
 	owner *workspaceState
@@ -182,6 +186,7 @@ func newPRFlowState() *prFlowState {
 		reviewing: map[int]bool{},
 		merging:   map[int]bool{},
 		reviews:   map[int]string{},
+		train:     mergeTrainState{busy: map[int]bool{}},
 	}
 }
 
@@ -300,6 +305,7 @@ func (m *Model) pullRequestPane() {
 			return
 		}
 		state := m.prState()
+		m.showMergeTrain(state)
 		switch state.view {
 		case prViewCreate:
 			m.pullRequestCreatePane(state)
@@ -425,6 +431,10 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 	m.prBar("Pull Requests", nil, "", func() {
 		m.textButtonDyn(m.tDyn("Refresh"), func() bool { return false }, func() {
 			state.outcomes = nil
+			state.train.readAt = 0
+			state.train.loaded = false
+			state.train.err = nil
+			m.showMergeTrain(state)
 			m.loadPullRequests()
 			m.refresh()
 		}).Label("Refresh pull requests")
@@ -437,6 +447,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 					m.primaryButton(m.t("Create pull request"), func() { m.openPRCreate(state) }).Label("Create pull request")
 				})
 				m.prOutcomeBlocks(state)
+				m.mergeTrainSection(state)
 				if m.ws.prBusy && !m.ws.prQuiet {
 					ui.Text(m.tDyn("Loading pull requests via gh...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
@@ -454,37 +465,42 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 					for _, item := range m.ws.prs {
 						pr := item
 						selected := pr.Number == selectedNum
-						card := asButton(ui.Column()).Current(current(selected)).Label(fmt.Sprintf("PR #%d %s", pr.Number, pr.Title)).Style(
-							s.Padding(10, 0), s.Gap(4), s.Cursor(s.CursorPointer),
-							s.Background(func() s.Color {
-								if selected {
-									return m.pal.Get().Active
-								}
-								return s.Transparent
-							}),
+						ui.Column().Style(
+							s.Width(s.Fill), s.Gap(2),
 							s.BorderWidth(0, 0, 1, 0), s.BorderColor(m.tok("borderHairline")),
-						).OnClick(func() {
-							m.act(func() error {
-								return m.shell.Deck().PullRequests().Load(pr.Number, pr.Title)
+						).Children(func() {
+							card := asButton(ui.Column()).Current(current(selected)).Label(fmt.Sprintf("PR #%d %s", pr.Number, pr.Title)).Style(
+								s.Padding(10, 0), s.Gap(4), s.Cursor(s.CursorPointer),
+								s.Background(func() s.Color {
+									if selected {
+										return m.pal.Get().Active
+									}
+									return s.Transparent
+								}),
+							).OnClick(func() {
+								m.act(func() error {
+									return m.shell.Deck().PullRequests().Load(pr.Number, pr.Title)
+								})
+								m.openPRDetail(state, pr.Number)
 							})
-							m.openPRDetail(state, pr.Number)
-						})
-						card.Children(func() {
-							ui.Row().Style(s.Gap(8), s.Padding(0, 12)).Children(func() {
-								ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(m.codeText(11, s.SingleLine(true)), s.FontWeight(s.Bold), s.TextColor(m.tok("textSecondary")))
-								ui.Text(pr.Title).Style(m.uiText(12), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
-								ui.Text(workspace.PRStatusLabel(pr)).Style(
-									m.metaText(), s.Padding(2, 6), s.Radius(4), s.NoShrink(true),
-									s.Background(m.tok("bgSurface")), s.TextColor(m.tok("statusReview")),
-								)
+							card.Children(func() {
+								ui.Row().Style(s.Gap(8), s.Padding(0, 12)).Children(func() {
+									ui.Text(fmt.Sprintf("#%d", pr.Number)).Style(m.codeText(11, s.SingleLine(true)), s.FontWeight(s.Bold), s.TextColor(m.tok("textSecondary")))
+									ui.Text(pr.Title).Style(m.uiText(12), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textPrimary")))
+									ui.Text(workspace.PRStatusLabel(pr)).Style(
+										m.metaText(), s.Padding(2, 6), s.Radius(4), s.NoShrink(true),
+										s.Background(m.tok("bgSurface")), s.TextColor(m.tok("statusReview")),
+									)
+								})
+								ui.Row().Style(s.Gap(10), s.Padding(0, 12), s.Align(s.Center)).Children(func() {
+									ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+									if pr.Author.Login != "" {
+										ui.Text("@"+pr.Author.Login).Style(m.metaText(), s.Shrink(1), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+									}
+									ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+								})
 							})
-							ui.Row().Style(s.Gap(10), s.Padding(0, 12), s.Align(s.Center)).Children(func() {
-								ui.Text(pr.HeadRefName+" -> "+pr.BaseRefName).Style(m.codeText(11, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
-								if pr.Author.Login != "" {
-									ui.Text("@"+pr.Author.Login).Style(m.metaText(), s.Shrink(1), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
-								}
-								ui.Text(fmt.Sprintf("+%d -%d", pr.Additions, pr.Deletions)).Style(m.codeText(11, s.SingleLine(true)), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
-							})
+							m.mergeTrainPRCardAction(state, pr)
 						})
 					}
 				})
@@ -717,6 +733,7 @@ func (m *Model) pullRequestDetailPane(state *prFlowState) {
 				return
 			}
 			m.prDetailMeta(detail)
+			m.mergeTrainDetailSection(state, detail)
 			m.prDetailDescription(detail)
 			m.prDetailChecks(detail)
 			m.prDetailConversation(detail)

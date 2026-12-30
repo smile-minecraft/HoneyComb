@@ -56,6 +56,9 @@ type Options struct {
 	// SendMessage posts one plain text message of the operator to a session.
 	// Nil hides the composer of the Agent tab.
 	SendMessage func(ctx context.Context, req app.SendRequest) error
+	// Steer hands one steering message to the turn a session is running now
+	// without ending it. Nil hides the steer action of the composer.
+	Steer func(ctx context.Context, req app.SteerRequest) error
 	// GenUI carries the GenUI actions of the decision cards to the broker. Nil
 	// releases the optimistic lock and says that no broker is paired.
 	GenUI GenUISender

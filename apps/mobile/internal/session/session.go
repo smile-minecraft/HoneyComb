@@ -857,6 +857,34 @@ func (s *Session) SendMessage(ctx context.Context, request app.SendRequest) erro
 	return nil
 }
 
+// Steer hands one steering message to the turn a session is running now
+// without ending it. A daemon that predates session.steer answers
+// method-not-found, which the host detects to degrade to a normal message.
+func (s *Session) Steer(ctx context.Context, request app.SteerRequest) error {
+	valid, err := s.ctl.Agent().Steer(request.SessionID, request.Text)
+	if err != nil {
+		return err
+	}
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	result, err := s.rc.SteerSession(rctx, valid.Protocol())
+	if err != nil {
+		return s.fail(fmt.Errorf("session: steer the running turn: %w", err))
+	}
+	if !result.Accepted {
+		reason := strings.TrimSpace(result.Reason)
+		if reason == "" {
+			reason = "the daemon did not accept the steer message"
+		}
+		return fmt.Errorf("session: steer the running turn: %s", reason)
+	}
+	if err := s.refreshState(ctx, valid.SessionID); err != nil {
+		return s.afterAcceptedWrite(err)
+	}
+	s.notifyApplied()
+	return nil
+}
+
 // sendBotMessage posts one plain text message of the operator to the session a
 // bot runs. The Bots tab holds the line the operator wrote while the broker
 // takes it, and the message the broker answers replaces it, so the
