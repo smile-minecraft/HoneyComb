@@ -18,8 +18,14 @@ import (
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/agent"
 	"github.com/smile-minecraft/HoneyComb/workbee/pkg/swarm"
 )
+
+// MethodSessionSteer injects a steering instruction into the run a session is
+// waiting for. The instruction is applied at the next step boundary, so the run
+// keeps its transcript and its tool results and only changes direction.
+const MethodSessionSteer = "session/steer"
 
 // Server defaults.
 const (
@@ -304,6 +310,8 @@ func (s *Server) handle(msg rpcMessage) (any, *rpcError) {
 		return s.handleSessionPrompt(msg.Params)
 	case MethodSessionCancel:
 		return s.handleSessionCancel(msg.Params)
+	case MethodSessionSteer:
+		return s.handleSessionSteer(msg.Params)
 	default:
 		return nil, newError(codeMethodNotFound, fmt.Sprintf("unknown method %q", msg.Method), map[string]any{"method": msg.Method})
 	}
@@ -320,8 +328,10 @@ func (s *Server) handleInitialize(params json.RawMessage) (any, *rpcError) {
 	return initializeResult{
 		ProtocolVersion: s.cfg.ProtocolVersion,
 		AgentCapabilities: agentCapabilities{
-			LoadSession:        true,
-			PromptCapabilities: promptCapabilities{},
+			LoadSession: true,
+			// A prompt may be steered while it runs, so the client learns from
+			// the handshake that session/steer is available.
+			PromptCapabilities: promptCapabilities{Steer: true},
 		},
 		AgentInfo: agentInfo{
 			Name:    s.cfg.AgentName,
@@ -435,7 +445,7 @@ func (s *Server) handleSessionPrompt(params json.RawMessage) (any, *rpcError) {
 	}
 
 	snapshot := session.Snapshot()
-	spec := s.buildRunSpec(snapshot, cleaned, runID, sessionID)
+	spec := s.buildRunSpec(snapshot, cleaned, runID, sessionID, s.checkpointSink(session))
 	handle, spawnErr := s.broker.Spawn(s.ctx, spec)
 	if spawnErr != nil {
 		return nil, newError(codeInternalError, "session/prompt: "+spawnErr.Error(), map[string]any{"runId": runID})
@@ -530,9 +540,72 @@ func (s *Server) handleSessionCancel(params json.RawMessage) (any, *rpcError) {
 	return cancelResult{SessionID: sessionID, Canceled: true, RunID: runID}, nil
 }
 
+// checkpointSink builds the OnCheckpoint hook of one prompt. Every checkpoint
+// the bee reports lands in the session snapshot and is written to disk at once,
+// so a run that fails, is cancelled or is restarted still leaves the newest
+// transcript behind. The hook runs inside the bee, so a checkpoint that cannot
+// be written is not fatal: the turn end save reports the failure.
+func (s *Server) checkpointSink(session *sessionState) func(ctx context.Context, cp agent.TranscriptCheckpoint) {
+	return func(_ context.Context, cp agent.TranscriptCheckpoint) {
+		session.applyCheckpoint(cp.Messages, cp.Steps, s.now())
+		_ = s.store.save(session)
+	}
+}
+
+// handleSessionSteer injects a steering instruction into the run a session is
+// waiting for. The instruction reaches the model after the tool results of the
+// step that is running, so the run keeps every result it already has and only
+// changes direction. A session without an active run has nothing to steer and
+// reports a state error.
+func (s *Server) handleSessionSteer(params json.RawMessage) (any, *rpcError) {
+	var request steerParams
+	if err := decodeParams(params, &request); err != nil {
+		return nil, err
+	}
+	sessionID := strings.TrimSpace(request.SessionID)
+	if sessionID == "" {
+		return nil, newError(codeInvalidParams, "session/steer: sessionId is required", nil)
+	}
+	session, ok := s.store.lookup(sessionID)
+	if !ok {
+		return nil, sessionMissingError(sessionID)
+	}
+	instruction := strings.TrimSpace(joinPromptBlocks(promptParams{
+		Prompt: request.Prompt,
+		Text:   request.Text,
+	}))
+	if instruction == "" {
+		return nil, newError(codeInvalidParams, "session/steer: the instruction carries no text", nil)
+	}
+	runID := session.ActiveRun()
+	if runID == "" {
+		return nil, newError(codeInvalidRequest, "session/steer: the session has no active prompt to steer", map[string]any{
+			"sessionId": sessionID,
+		})
+	}
+	if err := s.broker.Steer(s.ctx, runID, instruction); err != nil {
+		data := map[string]any{"sessionId": sessionID, "runId": runID}
+		if errors.Is(err, swarm.ErrRunNotSteerable) || errors.Is(err, agent.ErrSessionClosed) {
+			return nil, newError(codeInvalidRequest, "session/steer: "+err.Error(), data)
+		}
+		return nil, newError(codeInternalError, "session/steer: "+err.Error(), data)
+	}
+	s.notifyUpdate(sessionID, Update{
+		SessionUpdate: UpdateProgress,
+		RunID:         runID,
+		Kind:          agent.EventRunSteered,
+		Text:          instruction,
+		Status:        "running",
+	})
+	return steerResult{SessionID: sessionID, RunID: runID, Steered: true}, nil
+}
+
 // buildRunSpec builds the bee run of one prompt. The tracking attribution of the
 // prompt wins over the session attribution, which wins over the server defaults.
-func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID string, sessionID string) swarm.RunSpec {
+// The newest checkpoint of the session seeds the transcript, so a follow-up
+// turn, a session/load restart and a retry after a failed run continue the same
+// conversation instead of starting from an empty one.
+func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID string, sessionID string, onCheckpoint func(context.Context, agent.TranscriptCheckpoint)) swarm.RunSpec {
 	sink := &runEventSink{
 		server:    s,
 		sessionID: sessionID,
@@ -544,22 +617,24 @@ func (s *Server) buildRunSpec(snapshot SessionSnapshot, prompt string, runID str
 		role = protocol.RoleWorker
 	}
 	return swarm.RunSpec{
-		RunID:          runID,
-		ProjectID:      snapshot.ProjectID,
-		WorkID:         snapshot.WorkID,
-		Role:           role,
-		Model:          snapshot.Model,
-		Prompt:         prompt,
-		WorktreePath:   snapshot.WorktreePath,
-		BranchName:     snapshot.BranchName,
-		ScopePaths:     scopePathsOrDefault(snapshot.ScopePaths),
-		AllowedPresets: append([]string(nil), snapshot.AllowedPresets...),
-		LocalIPC:       s.cfg.Defaults.LocalIPC,
-		Careful:        snapshot.Careful,
-		Budget:         s.cfg.Defaults.Budget,
-		MCPServers:     append([]protocol.MCPServerSpec(nil), snapshot.MCPServers...),
-		EventSink:      sink,
-		TelemetrySink:  s.cfg.Defaults.TelemetrySink,
+		RunID:           runID,
+		ProjectID:       snapshot.ProjectID,
+		WorkID:          snapshot.WorkID,
+		Role:            role,
+		Model:           snapshot.Model,
+		Prompt:          prompt,
+		WorktreePath:    snapshot.WorktreePath,
+		BranchName:      snapshot.BranchName,
+		ScopePaths:      scopePathsOrDefault(snapshot.ScopePaths),
+		AllowedPresets:  append([]string(nil), snapshot.AllowedPresets...),
+		LocalIPC:        s.cfg.Defaults.LocalIPC,
+		Careful:         snapshot.Careful,
+		Budget:          s.cfg.Defaults.Budget,
+		MCPServers:      append([]protocol.MCPServerSpec(nil), snapshot.MCPServers...),
+		EventSink:       sink,
+		TelemetrySink:   s.cfg.Defaults.TelemetrySink,
+		InitialMessages: copyMessages(snapshot.CheckpointMessages),
+		OnCheckpoint:    onCheckpoint,
 	}
 }
 
@@ -697,6 +772,24 @@ type promptCapabilities struct {
 	Image           bool `json:"image"`
 	Audio           bool `json:"audio"`
 	EmbeddedContext bool `json:"embeddedContext"`
+	// Steer reports that session/steer may redirect a prompt that is still
+	// running.
+	Steer bool `json:"steer"`
+}
+
+// steerParams is the request of session/steer. The instruction is either one
+// text block list, the way a prompt carries it, or the plain text field.
+type steerParams struct {
+	SessionID string        `json:"sessionId"`
+	Prompt    []promptBlock `json:"prompt,omitempty"`
+	Text      string        `json:"text,omitempty"`
+}
+
+// steerResult reports the steering instruction the active run accepted.
+type steerResult struct {
+	SessionID string `json:"sessionId"`
+	RunID     string `json:"runId,omitempty"`
+	Steered   bool   `json:"steered"`
 }
 
 type agentInfo struct {

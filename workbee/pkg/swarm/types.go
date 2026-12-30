@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
+
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/agent"
+	"github.com/smile-minecraft/HoneyComb/workbee/internal/llm"
 )
 
 // Harness identity reported by every bee run.
@@ -51,6 +54,10 @@ var (
 	ErrInvalidSpec = errors.New("swarm: invalid run spec")
 	// ErrExecQueue reports a heavy command whose exec permit was not acquired.
 	ErrExecQueue = errors.New("swarm: heavy exec permit was not acquired")
+	// ErrRunNotSteerable reports a Steer call on a run that is not executing a
+	// session right now, either because it is still queued or because it
+	// already ended.
+	ErrRunNotSteerable = errors.New("swarm: run is not accepting steering")
 )
 
 // RunState is the lifecycle state of one bee run.
@@ -149,6 +156,15 @@ type RunSpec struct {
 	// TelemetrySink receives the final run record. Nil falls back to the broker
 	// default sink.
 	TelemetrySink protocol.TelemetrySink
+	// InitialMessages seeds the bee transcript with an already governed
+	// conversation, for example the checkpoint messages of an earlier run of
+	// the same session. When it is not empty the bee resumes that history and
+	// appends Prompt after it instead of starting from an empty transcript.
+	InitialMessages []llm.Message
+	// OnCheckpoint receives a deep copy of the transcript after every completed
+	// step, after every governed prune or compact and once when the run ends,
+	// whatever the stop reason. Nil discards checkpoints.
+	OnCheckpoint func(ctx context.Context, cp agent.TranscriptCheckpoint)
 }
 
 // normalized validates the spec, applies defaults and copies every slice so a
@@ -179,6 +195,7 @@ func (s RunSpec) normalized() (RunSpec, error) {
 	out.ScopePaths = append([]string(nil), s.ScopePaths...)
 	out.AllowedPresets = append([]string(nil), s.AllowedPresets...)
 	out.MCPServers = append([]protocol.MCPServerSpec(nil), s.MCPServers...)
+	out.InitialMessages = append([]llm.Message(nil), s.InitialMessages...)
 	out.Budget = s.Budget.normalized()
 	return out, nil
 }
