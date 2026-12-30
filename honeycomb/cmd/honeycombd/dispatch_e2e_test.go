@@ -238,7 +238,7 @@ func TestDispatchThroughTheBuiltDaemon(t *testing.T) {
 	if got := d.says(parent, "mcp servers"); got != "servers: "+dispatchServerName+", "+capServerName {
 		t.Errorf("the parent has %q", got)
 	}
-	if got := d.says(parent, "mcp tools"); got != "tools: list_agents, start_task, start_swarm_batch, get_task, wait_tasks, send_message, stop_task" {
+	if got := d.says(parent, "mcp tools"); got != "tools: list_agents, start_task, start_swarm_batch, get_task, wait_tasks, send_message, steer_task, stop_task" {
 		t.Errorf("the server has %q", got)
 	}
 	var agents struct {

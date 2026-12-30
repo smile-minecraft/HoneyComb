@@ -301,6 +301,7 @@ func (d *Daemon) registerDispatchMethods() error {
 		methodDispatchWaitMany:        d.handleDispatchWaitMany,
 		methodDispatchTask:            d.handleDispatchTask,
 		methodDispatchSend:            d.handleDispatchSend,
+		methodDispatchSteer:           d.handleDispatchSteer,
 		methodDispatchStop:            d.handleDispatchStop,
 		client.MethodAgentDispatchGet: d.handleAgentDispatchGet,
 		client.MethodAgentDispatchSet: d.handleAgentDispatchSet,
@@ -396,6 +397,10 @@ type dispatchTask struct {
 	Folder string `json:"folder,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Note   string `json:"note,omitempty"`
+	// SteerMode says how a steering message reached the agent of the task:
+	// in_flight, interrupt_and_resume or queued. It is empty for every call
+	// that is not dispatch.steer.
+	SteerMode string `json:"steer_mode,omitempty"`
 }
 
 // dispatchOver answers a token that belongs to no agent that runs.
