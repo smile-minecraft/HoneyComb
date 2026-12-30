@@ -380,7 +380,9 @@ func TestGovernorTakesBackACleanExpiredSubagentWorktree(t *testing.T) {
 
 	// Once nobody needs it any more (idle agent process already released and TTL
 	// elapsed), the governor gives the copy back.
-	d.daemon.agents.EvictIdleLRU(0)
+	if evicted := d.daemon.agents.EvictIdleLRU(1); evicted != 1 {
+		t.Fatalf("EvictIdleLRU(1) = %d, want the idle subagent process released", evicted)
+	}
 	ageSession(t, d, child.ID, time.Duration(governor.policy().CleanWorktreeTTLSeconds+600)*time.Second)
 	if reaped := governor.reapWorktrees(ctx); reaped != 1 {
 		t.Fatalf("reapWorktrees() = %d, want the one clean copy", reaped)
