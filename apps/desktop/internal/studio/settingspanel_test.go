@@ -70,7 +70,8 @@ func TestSettingsPanelShowsEveryPage(t *testing.T) {
 		settingsTabAgents:       "AGENTS",
 		settingsTabModels:       "WORKBEE MODEL",
 		settingsTabIntegrations: "PLUGINS",
-		settingsTabCapabilities: "MCP SERVERS",
+		settingsTabMCP:          "MCP SERVERS",
+		settingsTabSkills:       "SKILLS",
 	}
 	for _, page := range settingsPages {
 		tab := page.ID
@@ -86,6 +87,23 @@ func TestSettingsPanelShowsEveryPage(t *testing.T) {
 	press(t, tt, "Close settings")
 	if model.Shell().SettingsOpen() {
 		t.Error("Close settings left the panel open")
+	}
+}
+
+// TestLegacyCapabilitiesTabLandsOnTheMCPPage proves the old Capabilities page
+// ID still opens a page, and that it is the MCP page the split left behind.
+func TestLegacyCapabilitiesTabLandsOnTheMCPPage(t *testing.T) {
+	if got := normalizeSettingsTab(settingsTabCapabilities); got != settingsTabMCP {
+		t.Fatalf("normalizeSettingsTab(%q) = %q, want %q", settingsTabCapabilities, got, settingsTabMCP)
+	}
+	model, tt := newTestWindow(t)
+	model.openSettingsPage(settingsTabCapabilities)
+	tt.Frame()
+	if got := model.settingsTab.Peek(); got != settingsTabMCP {
+		t.Errorf("openSettingsPage(%q) landed on %q, want %q", settingsTabCapabilities, got, settingsTabMCP)
+	}
+	if !hasUpperText(tt.Texts(), "MCP SERVERS") {
+		t.Errorf("the page the legacy ID opened is not the MCP page: %q", tt.Texts())
 	}
 }
 
