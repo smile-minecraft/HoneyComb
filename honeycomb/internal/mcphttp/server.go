@@ -40,6 +40,10 @@ type Server struct {
 
 	once     sync.Once
 	closeErr error
+
+	// done is closed when the Serve goroutine has returned, so Close can wait
+	// for it instead of returning while a connection may still be accepted.
+	done chan struct{}
 }
 
 // Start validates addr, binds a loopback TCP listener and serves handler on it.
@@ -73,11 +77,14 @@ func Start(addr string, handler http.Handler) (*Server, error) {
 		},
 		listener: ln,
 		addr:     bound,
+		done:     make(chan struct{}),
 	}
 	go func() {
 		// Serve returns ErrServerClosed after Close and a listener error
 		// otherwise; neither changes what the caller already received, so the
-		// goroutine ends without reporting.
+		// goroutine ends without reporting. Closing done last reports that
+		// Serve can no longer accept a connection.
+		defer close(s.done)
 		_ = s.httpServer.Serve(ln)
 	}()
 	return s, nil
@@ -112,12 +119,25 @@ func (s *Server) Close(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	s.once.Do(func() {
-		if err := s.httpServer.Shutdown(ctx); err != nil {
-			// A shutdown the deadline cut short leaves the port bound, so the
-			// listener is closed outright and the shutdown error is kept.
+		err := s.httpServer.Shutdown(ctx)
+		// Shutdown closes only the listeners it already tracks. When Close runs
+		// before the Serve goroutine has registered the listener, Shutdown
+		// finds nothing to close and Serve then returns ErrServerClosed without
+		// closing the listener, which would leave the port accepting
+		// connections. The listener is therefore closed here in every case;
+		// net.ErrClosed only reports a listener that was already closed.
+		if closeErr := s.listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			// A shutdown the deadline cut short leaves connections open, so the
+			// server is closed outright and the error is kept.
 			_ = s.httpServer.Close()
 			s.closeErr = err
 		}
+		// Serve returns once the listener is closed, so waiting for it here
+		// guarantees that no connection is accepted after Close returns.
+		<-s.done
 	})
 	return s.closeErr
 }
