@@ -9,10 +9,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 )
 
-// settingsCapabilitiesPage holds the MCP servers, the skill catalog, the
-// projection of the skills onto the isolated accounts and the masked import of
-// the configuration another tool wrote.
-func (m *Model) settingsCapabilitiesPage() {
+// capabilityPageNotices draws what both capability pages say before their own
+// controls: the notice of an older background service that cannot serve the
+// control plane, and the answer of the last action.
+func (m *Model) capabilityPageNotices() {
 	ui.Dynamic(func() {
 		m.capabilities.rev.Get()
 		if m.capabilities.unsupported {
@@ -22,23 +22,128 @@ func (m *Model) settingsCapabilitiesPage() {
 	ui.Text(m.capabilities.notice).Hidden(func() bool { return m.capabilities.notice.Get() == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),
 	)
-	ui.TextInput(m.capabilities.filter).Label("Search servers and skills").Placeholder(m.tDyn("Search servers and skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(cornerControl))
-	m.catalogHeading("MCP servers", "Add MCP server", "Add an MCP server", m.startMCPServerForm)
+}
+
+// settingsMCPPage holds the MCP servers the background service manages, the
+// search that narrows them, the form that writes one and the masked import of
+// the configuration another AI tool wrote. The import stays collapsed until the
+// heading button opens it, so the server list keeps the page.
+func (m *Model) settingsMCPPage() {
+	m.capabilityPageNotices()
+	ui.TextInput(m.capabilities.mcpFilter).Label("Search MCP servers").Placeholder(m.tDyn("Search MCP servers")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(cornerControl))
+	m.catalogHeading("MCP servers",
+		catalogHeadingAction{
+			icon:    "folder",
+			text:    m.importToggleText(m.capabilities.mcpImport),
+			label:   "Import MCP servers from other tools",
+			onClick: m.toggleMCPImport,
+		},
+		catalogHeadingAction{icon: "plus", text: m.tDyn("Add MCP server"), label: "Add an MCP server", onClick: m.startMCPServerForm},
+	)
+	ui.Dynamic(func() {
+		m.capabilities.rev.Get()
+		if !m.capabilities.mcpImport.open {
+			return
+		}
+		m.capabilityImportView(m.capabilities.mcpImport)
+	})
 	m.settingsCard("MCP servers", func() {
 		ui.Dynamic(func() { m.mcpServersSection() })
 	})
-	m.catalogHeading("Skills", "Add skill", "Add a canonical skill", m.startSkillForm)
+}
+
+// settingsSkillsPage holds the canonical skill catalog and the folders the
+// catalog scans, with the sync that projects the skills onto the isolated
+// accounts. The pill switch at the top keeps the catalog on a view of its own.
+func (m *Model) settingsSkillsPage() {
+	m.capabilityPageNotices()
+	m.skillsSubTabRow()
+	ui.Dynamic(func() {
+		m.capabilities.rev.Get()
+		if m.capabilities.skillsSubTab.Get() == skillsSubTabSourcesSync {
+			m.skillSourcesSyncView()
+			return
+		}
+		m.skillsCatalogView()
+	})
+}
+
+// skillsSubTabRow draws the pill switch between the skill catalog and the
+// sources and sync view.
+func (m *Model) skillsSubTabRow() {
+	ui.Dynamic(func() {
+		showing := m.capabilities.skillsSubTab.Get()
+		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Skills view").Style(
+			s.Align(s.Start), s.Padding(3), s.Gap(2), s.Radius(cornerPill), m.jellyPillTrack(),
+		).Children(func() {
+			for _, tab := range []struct{ ID, Text, Label string }{
+				{ID: skillsSubTabCatalog, Text: "Catalog", Label: "Show the Skills catalog"},
+				{ID: skillsSubTabSourcesSync, Text: "Sources & Sync", Label: "Show skill sources and sync"},
+			} {
+				id, text, label := tab.ID, tab.Text, tab.Label
+				btn := asChoice(ui.Row(), showing == id).Label(label).Style(
+					s.Height(26), s.Padding(0, 12), s.Align(s.Center), s.Radius(cornerPill), s.Cursor(s.CursorPointer), jellyButtonMotion(),
+				).OnClick(func() { m.setSkillsSubTab(id) })
+				ink := "textMuted"
+				if showing == id {
+					btn.Style(s.Background(m.tok("bgElevated")), m.jellyChipShadow())
+					ink = "textPrimary"
+				} else {
+					m.hoverFill(btn, 12)
+				}
+				btn.Children(func() {
+					ui.Text(m.tDyn(text)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok(ink)))
+				})
+			}
+		})
+	})
+}
+
+// skillsCatalogView holds the search that narrows the catalog, the heading that
+// opens the skill import and the canonical skills themselves.
+func (m *Model) skillsCatalogView() {
+	ui.TextInput(m.capabilities.skillFilter).Label("Search skills").Placeholder(m.tDyn("Search skills")).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(36), s.Radius(cornerControl))
+	m.catalogHeading("Skills",
+		catalogHeadingAction{
+			icon:    "folder",
+			text:    m.importToggleText(m.capabilities.skillImport),
+			label:   "Import skills from other tools",
+			onClick: m.toggleSkillImport,
+		},
+		catalogHeadingAction{icon: "plus", text: m.tDyn("Add skill"), label: "Add a canonical skill", onClick: m.startSkillForm},
+	)
+	if m.capabilities.skillImport.open {
+		m.capabilityImportView(m.capabilities.skillImport)
+	}
 	m.settingsCard("Skills", func() {
 		ui.Dynamic(func() { m.skillsSection() })
+	})
+}
+
+// skillSourcesSyncView holds the two blocks the Sources & Sync view is made of:
+// the external folders the catalog scans, and the projection of the skills onto
+// the isolated accounts.
+func (m *Model) skillSourcesSyncView() {
+	m.settingsHeading("Skill sources")
+	m.settingsCard("Skill sources", func() {
+		ui.Dynamic(func() { m.skillSourcesSection() })
 	})
 	m.settingsHeading("Skill sync")
 	m.settingsCard("Skill sync", func() {
 		ui.Dynamic(func() { m.skillSyncSection() })
 	})
-	m.settingsHeading("Import")
-	m.settingsCard("Import", func() {
-		ui.Dynamic(func() { m.capabilityImportSection() })
-	})
+}
+
+// importToggleText words the heading button of an import wizard, so it says what
+// the next press does.
+func (m *Model) importToggleText(state *capabilityImportState) func() string {
+	return func() string {
+		m.capabilities.rev.Get()
+		if state.open {
+			return m.t("Close import")
+		}
+		return m.t("Import from other tools")
+	}
 }
 
 // mcpServersSection lists the managed MCP servers with their connection pool
@@ -57,7 +162,7 @@ func (m *Model) mcpServersSection() {
 	}
 	m.mcpServerFormView()
 	if len(snapshot.Servers) > 0 {
-		m.catalogList(func(query string) int {
+		m.catalogList(m.capabilities.mcpFilter, func(query string) int {
 			count := 0
 			for _, server := range snapshot.Servers {
 				if !strings.Contains(strings.ToLower(server.ID+" "+server.DisplayName+" "+server.Transport()), query) {
@@ -71,26 +176,42 @@ func (m *Model) mcpServersSection() {
 	}
 }
 
-func (m *Model) catalogHeading(title, add, label string, onClick func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-		ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		btn := asButton(ui.Row()).Label(label).Tooltip(m.tDyn(add)).Style(
-			s.MinHeight(30), s.Padding(4, 12), s.Gap(6), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
-			s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.06) }),
-			jellyButtonMotion(),
-		).OnClick(onClick)
-		m.hoverFill(btn, 15)
-		btn.Children(func() {
-			m.iconView("plus", 14, "accentHoney")
-			ui.Text(m.tDyn(add)).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+// catalogHeadingAction is one button of a catalog heading row: the icon it
+// shows, the words it draws, the name assistive technology reads and what a
+// press does.
+type catalogHeadingAction struct {
+	icon    string
+	text    func() string
+	label   string
+	onClick func()
+}
+
+// catalogHeading draws the title of a catalog section with the buttons that act
+// on it along the right edge.
+func (m *Model) catalogHeading(title string, actions ...catalogHeadingAction) {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		ui.Text(m.tDyn(title)).Style(m.uiText(14, s.FontWeight(s.Semibold)), s.NoShrink(true), s.TextColor(m.tok("textPrimary")))
+		ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+			for _, action := range actions {
+				btn := asButton(ui.Row()).Label(action.label).Tooltip(m.tDyn(action.label)).Style(
+					s.MinHeight(30), s.Padding(4, 12), s.Gap(6), s.Radius(cornerPill), s.Align(s.Center), s.Cursor(s.CursorPointer),
+					s.Background(func() s.Color { return m.pal.Get().Text.Alpha(0.06) }),
+					jellyButtonMotion(),
+				).OnClick(action.onClick)
+				m.hoverFill(btn, 15)
+				btn.Children(func() {
+					m.iconView(action.icon, 14, "accentHoney")
+					ui.Text(action.text).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
+				})
+			}
 		})
 	})
 }
 
 // Only the rows depend on the filter. Editors retain focus and unsaved values.
-func (m *Model) catalogList(build func(string) int) {
+func (m *Model) catalogList(filter *ui.Signal[string], build func(string) int) {
 	ui.Dynamic(func() {
-		query := strings.ToLower(strings.TrimSpace(m.capabilities.filter.Get()))
+		query := strings.ToLower(strings.TrimSpace(filter.Get()))
 		ui.Column().Style(s.Width(s.Fill), s.Radius(cornerCard), s.Overflow(s.Clip), s.Background(m.tok("bgSurface")), m.jellyCardShadow()).Children(func() {
 			if build(query) == 0 {
 				ui.Text(m.t("No matches")).Style(m.metaText(), s.Padding(14), s.TextColor(m.tok("textMuted")))
@@ -291,8 +412,8 @@ func (m *Model) mcpStoredSecretsView(title string, keys []string, marks map[stri
 	})
 }
 
-// skillsSection lists the canonical skills with the external folders the catalog
-// scans, and the controls that write, edit and remove one.
+// skillsSection lists the canonical skills of the catalog with the controls that
+// write, edit and remove one.
 func (m *Model) skillsSection() {
 	m.capabilities.rev.Get()
 	if m.capabilities.unsupported {
@@ -307,7 +428,7 @@ func (m *Model) skillsSection() {
 	}
 	m.skillFormView()
 	if len(snapshot.Skills) > 0 {
-		m.catalogList(func(query string) int {
+		m.catalogList(m.capabilities.skillFilter, func(query string) int {
 			count := 0
 			for _, skill := range snapshot.Skills {
 				if !strings.Contains(strings.ToLower(skill.Name+" "+skill.Description+" "+skill.Layer), query) {
@@ -319,7 +440,17 @@ func (m *Model) skillsSection() {
 			return count
 		})
 	}
-	ui.Text(m.t("Skill sources")).Style(m.uiText(12, s.FontWeight(s.Medium)), s.Padding(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+}
+
+// skillSourcesSection lists the external folders the catalog scans, each with the
+// switch that turns it on or off and the mark that removes it, and the field
+// that adds another folder.
+func (m *Model) skillSourcesSection() {
+	m.capabilities.rev.Get()
+	if m.capabilities.unsupported {
+		return
+	}
+	snapshot := m.capabilities.snapshot.Get()
 	m.settingsHint("The catalog scans these folders in order. A folder outside the canonical one is read only.")
 	for _, source := range snapshot.SkillSources {
 		path := source.Path
@@ -465,30 +596,76 @@ func (m *Model) skillSyncAccountRow(account daemonlink.SkillSyncAccountStatus) {
 	})
 }
 
-// capabilityImportSection is the masked import wizard: the source paths, the
-// preview with every secret masked, the conflict strategy and the answer of the
-// apply.
-func (m *Model) capabilityImportSection() {
-	state := m.capabilities.imports
+// capabilityImportCopy is the plain wording of one import wizard: what it
+// copies, and what it never touches.
+type capabilityImportCopy struct {
+	intro       string
+	pathLabel   string
+	placeholder string
+}
+
+// importCopy words the import wizard of one kind.
+func importCopy(kind string) capabilityImportCopy {
+	if kind == daemonlink.CapabilityImportKindSkill {
+		return capabilityImportCopy{
+			intro:       "Copy existing SKILL.md folders from another AI tool into HoneyComb. Original folders are never modified.",
+			pathLabel:   "Custom skill folder path",
+			placeholder: "Folder that holds SKILL.md files",
+		}
+	}
+	return capabilityImportCopy{
+		intro:       "Copy existing MCP servers from another AI tool into HoneyComb. Secrets are masked before saving to the secret store, and original files are never modified.",
+		pathLabel:   "Custom config file path",
+		placeholder: "Configuration file of another AI tool",
+	}
+}
+
+// capabilityImportView is the masked import wizard of one page: the source
+// locations, the preview with every secret masked, the conflict strategy and the
+// answer of the apply. It draws the candidates of its own kind alone.
+func (m *Model) capabilityImportView(state *capabilityImportState) {
 	m.capabilities.rev.Get()
 	if m.capabilities.unsupported {
 		return
 	}
-	m.settingsHint("Point at the configuration file or skill folder of another tool. Every secret in the preview is masked.")
-	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-		ui.TextInput(state.path).Placeholder(m.tDyn("Path of a config file or skill folder")).Label("Import source path").Style(s.Grow(1), s.MinWidth(0))
-		m.textButtonDyn(m.tDyn("Add source"), never, func() { m.addImportSource() }).Label("Add the import source")
-	})
-	for _, path := range state.sources.Get() {
-		source := path
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
-			ui.Text(source).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
-			m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeImportSource(source) }).Label("Remove the import source " + source)
+	words := importCopy(state.kind)
+	ui.Column().Label("Import from other tools").Style(s.Gap(8), s.Padding(12), s.Radius(cornerCard), s.Background(m.tok("bgSurface")), m.jellyCardShadow()).Children(func() {
+		m.settingsHint(words.intro)
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.TextInput(state.path).Placeholder(m.tDyn(words.placeholder)).Label(words.pathLabel).Style(s.Grow(1), s.MinWidth(0))
+			m.textButtonDyn(m.tDyn("Add source"), never, func() { m.addImportSource(state) }).Label("Add the import source")
 		})
-	}
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
-		m.textButtonDyn(m.tDyn("Preview"), never, func() { m.previewCapabilityImport() }).Label("Preview the import")
+		for _, listed := range state.sources.Get() {
+			source := listed
+			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+				ui.Text(source.Path).Style(m.monoText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textSecondary")))
+				if source.Label != "" {
+					ui.Text(source.Label).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
+				}
+				m.textButtonDyn(m.tDyn("Remove"), never, func() { m.removeImportSource(state, source.Path) }).Label("Remove the import source " + source.Path)
+			})
+		}
+		m.capabilityImportControls(state)
+	})
+}
 
+// capabilityImportControls draws the buttons, the conflict strategy and the
+// answer of one import wizard, so a page reads the same way whether it imports
+// MCP servers or skills.
+func (m *Model) capabilityImportControls(state *capabilityImportState) {
+	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+		m.textButtonDyn(m.tDyn("Preview"), never, func() { m.previewCapabilityImport(state) }).Label("Preview the import")
+		m.textButtonDyn(m.tDyn("Apply"), never, func() { m.applyCapabilityImport(state) }).Label("Apply the import")
+	})
+	ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Import conflict strategy").Style(s.Gap(6), s.Wrap(true)).Children(func() {
+		for _, strategy := range daemonlink.CapabilityImportStrategies() {
+			option := strategy
+			m.textButtonDyn(func() string { return m.t(strategyLabel(option)) }, func() bool {
+				return state.strategy.Get() == option
+			}, func() {
+				m.setImportStrategy(state, option)
+			}).Label("Resolve a conflict by " + option)
+		}
 	})
 	ui.Text(state.problem).Hidden(func() bool { return state.problem == "" }).Style(
 		m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")),
@@ -497,44 +674,34 @@ func (m *Model) capabilityImportSection() {
 		return
 	}
 	preview := state.preview.Get()
-	m.settingsHint(capabilityPreviewSummary(m, preview))
-	for _, candidate := range preview.MCP.Servers {
-		m.importMCPCandidateRow(candidate)
-	}
-	for _, candidate := range preview.Skills.Skills {
-		m.importSkillCandidateRow(candidate)
-	}
-	for _, conflict := range preview.MCP.Conflicts {
-		m.importConflictRow(conflict)
-	}
-	for _, conflict := range preview.Skills.Conflicts {
-		m.importConflictRow(conflict)
+	m.settingsHint(importPreviewSummaryForKind(m, preview, state.kind))
+	if state.kind == daemonlink.CapabilityImportKindSkill {
+		for _, candidate := range preview.Skills.Skills {
+			m.importSkillCandidateRow(state, candidate)
+		}
+		for _, conflict := range preview.Skills.Conflicts {
+			m.importConflictRow(conflict)
+		}
+	} else {
+		for _, candidate := range preview.MCP.Servers {
+			m.importMCPCandidateRow(state, candidate)
+		}
+		for _, conflict := range preview.MCP.Conflicts {
+			m.importConflictRow(conflict)
+		}
 	}
 	if state.applied {
-		m.importResultView()
+		m.importResultView(state)
 	}
-	if len(preview.MCP.Conflicts)+len(preview.Skills.Conflicts) > 0 {
-		ui.Row().Role(ui.RoleRadioGroup).FocusGroup(ui.Horizontal).Label("Import conflict strategy").Style(s.Gap(6), s.Wrap(true)).Children(func() {
-			for _, strategy := range daemonlink.CapabilityImportStrategies() {
-				option := strategy
-				m.textButtonDyn(func() string { return m.t(strategyLabel(option)) }, func() bool {
-					return state.strategy.Get() == option
-				}, func() {
-					m.setImportStrategy(option)
-				}).Label("Resolve a conflict by " + option)
-			}
-		})
-	}
-	m.textButtonDyn(m.tDyn("Apply"), never, func() { m.applyCapabilityImport() }).Label("Apply the import")
 }
 
 // importMCPCandidateRow draws one scanned MCP server with the tick that selects
 // it. The preview it shows is masked: no credential value is ever in it.
-func (m *Model) importMCPCandidateRow(candidate daemonlink.CapabilityImportMCPServerCandidate) {
+func (m *Model) importMCPCandidateRow(state *capabilityImportState, candidate daemonlink.CapabilityImportMCPServerCandidate) {
 	server := candidate.Preview
 	key := capabilityImportKey(daemonlink.CapabilityImportKindMCP, server.Name, server.Source.Path)
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0), s.Wrap(true)).Children(func() {
-		m.importTickButton(key, server.Name)
+		m.importTickButton(state, key, server.Name)
 		ui.Text(server.Name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 		ui.Text(m.t(importStatusLabel(server.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		if server.URL != "" {
@@ -556,10 +723,10 @@ func (m *Model) importMCPCandidateRow(candidate daemonlink.CapabilityImportMCPSe
 
 // importSkillCandidateRow draws one scanned SKILL.md with the tick that selects
 // it.
-func (m *Model) importSkillCandidateRow(candidate daemonlink.CapabilityImportSkillCandidate) {
+func (m *Model) importSkillCandidateRow(state *capabilityImportState, candidate daemonlink.CapabilityImportSkillCandidate) {
 	key := capabilityImportKey(daemonlink.CapabilityImportKindSkill, candidate.Name, candidate.Path)
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(2, 0), s.Wrap(true)).Children(func() {
-		m.importTickButton(key, candidate.Name)
+		m.importTickButton(state, key, candidate.Name)
 		ui.Text(candidate.Name).Style(m.uiText(12, s.FontWeight(s.Medium), s.SingleLine(true)), s.TextColor(m.tok("textPrimary")))
 		ui.Text(m.t(importStatusLabel(candidate.Status))).Style(m.metaText(), s.NoShrink(true), s.TextColor(m.tok("textMuted")))
 		ui.Text(candidate.Path).Style(m.metaText(), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
@@ -570,14 +737,14 @@ func (m *Model) importSkillCandidateRow(candidate daemonlink.CapabilityImportSki
 }
 
 // importTickButton is the tick of one import candidate.
-func (m *Model) importTickButton(key, name string) {
-	ticked := func() bool { return m.capabilities.imports.selections[key] }
+func (m *Model) importTickButton(state *capabilityImportState, key, name string) {
+	ticked := func() bool { return state.selections[key] }
 	m.textButtonDyn(func() string {
 		if ticked() {
 			return m.t("Selected")
 		}
 		return m.t("Select")
-	}, ticked, func() { m.toggleImportCandidate(key) }).Label("Import " + name)
+	}, ticked, func() { m.toggleImportCandidate(state, key) }).Label("Import " + name)
 }
 
 // importConflictRow words one conflict the preview found, so the person knows
@@ -589,8 +756,8 @@ func (m *Model) importConflictRow(conflict daemonlink.CapabilityImportConflict) 
 
 // importResultView words what the last apply stored, skipped, overwrote and
 // refused.
-func (m *Model) importResultView() {
-	result := m.capabilities.imports.result.Get()
+func (m *Model) importResultView(state *capabilityImportState) {
+	result := state.result.Get()
 	ui.Column().Label("Import result").Style(s.Gap(2)).Children(func() {
 		ui.Text(m.tf("Imported %d, overwritten %d, skipped %d, failed %d.", len(result.Imported), len(result.Overwritten), len(result.Skipped), len(result.Failed))).Style(
 			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")),

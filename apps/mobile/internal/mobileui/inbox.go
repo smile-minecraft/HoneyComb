@@ -55,7 +55,9 @@ func (m *Model) phoneInbox() {
 	ui.DynamicOn(func() string {
 		m.rev.Get()
 		id := m.inboxSession.Get()
-		if id != m.ctl.Agent().SelectedSessionID() {
+		// A bot the person created on this computer runs a session of its own,
+		// which the Agent tab never lists, so the Bots tab keeps it.
+		if id == "" || (id != m.ctl.Agent().SelectedSessionID() && !m.botConversation(id)) {
 			return ""
 		}
 		return id
@@ -67,6 +69,22 @@ func (m *Model) phoneInbox() {
 					ui.Text("Messages").Style(s.FontSize(14), s.FontWeight(s.Medium))
 				})
 			})
+			// The conversation of a bot is the same on both form factors: the
+			// phone opens the stage the tablet shows, with its own transcript,
+			// questions, stop control and input line, instead of the project
+			// chat the Agent tab holds.
+			if m.botConversation(id) {
+				ui.Dynamic(func() {
+					m.rev.Get()
+					for _, row := range m.ctl.Bots().Rows() {
+						if sessionID, ok := m.botSession(row.Bot); ok && sessionID == id {
+							m.botChatStage(row.Bot, row)
+							return
+						}
+					}
+				})
+				return
+			}
 			ui.ScrollView().FollowEnd().Label("Chat transcript").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 				ui.Dynamic(func() {
 					m.rev.Get()
@@ -245,7 +263,7 @@ func (m *Model) openInboxSession(id string) {
 			m.openingChat = false
 			if err != nil {
 				m.notice.Set(agentErrorNotice(err, AgentSelectFailedNotice))
-			} else if m.ctl.Agent().SelectedSessionID() == id && tabAt(m.tab.Peek()) == app.TabBots {
+			} else if tabAt(m.tab.Peek()) == app.TabBots && (m.ctl.Agent().SelectedSessionID() == id || m.botConversation(id)) {
 				m.inboxSession.Set(id)
 			}
 			m.bump()

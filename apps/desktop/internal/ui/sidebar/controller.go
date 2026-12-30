@@ -41,7 +41,10 @@ type Controller struct {
 	plugins   []pluginSection
 	sessions  []Row
 	// tops has the index of the row every session belongs under.
-	tops      []int
+	tops []int
+	// botModels are the bot entries the rows are built from, so a live status
+	// or unread update rebuilds the row from its model instead of a lossy row.
+	botModels []BotDM
 	bots      []Row
 	selection map[rail.Mode]string
 	// folded has the sessions whose dispatched sessions are hidden. It also
@@ -109,6 +112,7 @@ func NewController(cfg Config) (*Controller, error) {
 		if err := claim(bot.ID, "bot"); err != nil {
 			return nil, err
 		}
+		c.botModels = append(c.botModels, bot)
 		c.bots = append(c.bots, botRow(bot))
 	}
 	return c, nil
@@ -216,9 +220,11 @@ func sessionRow(session Session) Row {
 	return row
 }
 
-// botRow builds a bot direct message row.
+// botRow builds a bot direct message row. The dot of the row is the live
+// status light of the bot: green while it runs, amber while it waits for a
+// person to decide, red after a failed turn, and muted while its session rests.
 func botRow(bot BotDM) Row {
-	row := Row{
+	return Row{
 		ID:          bot.ID,
 		Kind:        RowKindBot,
 		Section:     SectionBots,
@@ -226,17 +232,53 @@ func botRow(bot BotDM) Row {
 		Detail:      bot.Detail,
 		Icon:        IconBot,
 		Marker:      "bot",
+		Status:      bot.Status,
+		Domain:      bot.Domain,
 		Online:      bot.Online,
 		Unread:      bot.Unread,
 		Background:  TokenBgSidebar,
 		Foreground:  TokenTextSecondary,
 		Accent:      TokenAccentBot,
 		DetailToken: TokenTextMuted,
+		DotToken:    botStatusToken(bot),
+	}
+}
+
+// botStatusToken maps a bot onto the theme token of its live status light. A
+// bot that holds no session falls back to the online dot of an adapter bot, and
+// a bot that neither runs nor answers has no dot at all.
+func botStatusToken(bot BotDM) string {
+	switch bot.Status {
+	case BotStatusRunning:
+		return TokenStatusSuccess
+	case BotStatusAwaitingDecision:
+		return TokenAccentHoney
+	case BotStatusFailed:
+		return TokenSignalRed
+	case BotStatusIdle:
+		return TokenTextMuted
 	}
 	if bot.Online {
-		row.DotToken = TokenStatusSuccess
+		return TokenStatusSuccess
 	}
-	return row
+	return ""
+}
+
+// AddBotRow is the reserved add bot slot a renderer places after the bot list.
+// It is never part of Sections, so the bot list itself holds only the bots the
+// user created; selecting the row asks the shell to open the editor of a new
+// bot.
+func (c *Controller) AddBotRow() Row {
+	return Row{
+		ID:          BotAddRowID,
+		Kind:        RowKindBotAdd,
+		Section:     SectionBots,
+		Title:       BotAddTitle,
+		Icon:        IconPlus,
+		Background:  TokenBgSidebar,
+		Foreground:  TokenTextMuted,
+		DetailToken: TokenTextMuted,
+	}
 }
 
 // Mode returns the active sidebar mode.
@@ -332,6 +374,12 @@ func (c *Controller) collapseEvent() NavigationEvent {
 // navigation event the shell must apply. Re-selecting the active row emits
 // nothing.
 func (c *Controller) Select(id string) ([]NavigationEvent, error) {
+	if id == BotAddRowID {
+		if c.mode != rail.ModeBotDM {
+			return nil, fmt.Errorf("sidebar: row %q belongs to mode %q, not %q", id, rail.ModeBotDM, c.mode)
+		}
+		return []NavigationEvent{c.navigationEvent(c.AddBotRow())}, nil
+	}
 	row, ok := c.rowByID(id)
 	if !ok {
 		if other := otherMode(c.mode); other != "" {
@@ -371,13 +419,50 @@ func (c *Controller) UpdateBotUnread(id string, unread int64) error {
 	if unread < 0 {
 		return fmt.Errorf("sidebar: unread must not be negative (got %d)", unread)
 	}
-	for i := range c.bots {
-		if c.bots[i].ID == id {
-			c.bots[i].Unread = unread
+	bot := c.botModel(id)
+	if bot == nil {
+		return fmt.Errorf("sidebar: unknown bot %q", id)
+	}
+	bot.Unread = unread
+	return c.applyBot(*bot)
+}
+
+// UpdateBotStatus replaces the live status of one bot direct message entry, so
+// the status light of its row follows the bot without reloading the list.
+func (c *Controller) UpdateBotStatus(id, status string) error {
+	bot := c.botModel(id)
+	if bot == nil {
+		return fmt.Errorf("sidebar: unknown bot %q", id)
+	}
+	bot.Status = status
+	return c.applyBot(*bot)
+}
+
+// botModel returns the bot entry of one row identifier, or nil when the list
+// holds no such bot.
+func (c *Controller) botModel(id string) *BotDM {
+	for i := range c.botModels {
+		if c.botModels[i].ID == id {
+			return &c.botModels[i]
+		}
+	}
+	return nil
+}
+
+// applyBot stores a changed bot entry and rebuilds its row, refusing a bot that
+// cannot be rendered so a live update never breaks the list.
+func (c *Controller) applyBot(bot BotDM) error {
+	if err := bot.Validate(); err != nil {
+		return err
+	}
+	for i := range c.botModels {
+		if c.botModels[i].ID == bot.ID {
+			c.botModels[i] = bot
+			c.bots[i] = botRow(bot)
 			return nil
 		}
 	}
-	return fmt.Errorf("sidebar: unknown bot %q", id)
+	return fmt.Errorf("sidebar: unknown bot %q", bot.ID)
 }
 
 // otherMode returns the mode a controller is not currently in.
@@ -400,6 +485,8 @@ func (c *Controller) navigationEvent(row Row) NavigationEvent {
 		kind = NavigationSelectSession
 	case RowKindBot:
 		kind = NavigationSelectBotDM
+	case RowKindBotAdd:
+		kind = NavigationAddBot
 	}
 	return NavigationEvent{
 		Kind:      kind,
@@ -471,7 +558,8 @@ func (c *Controller) filterBots() []Row {
 	for _, row := range c.bots {
 		if strings.Contains(strings.ToLower(row.ID), needle) ||
 			strings.Contains(strings.ToLower(row.Title), needle) ||
-			strings.Contains(strings.ToLower(row.Detail), needle) {
+			strings.Contains(strings.ToLower(row.Detail), needle) ||
+			strings.Contains(strings.ToLower(row.Domain), needle) {
 			filtered = append(filtered, row)
 		}
 	}
@@ -548,6 +636,7 @@ func (c *Controller) Reload(cfg Config) error {
 	c.plugins = next.plugins
 	c.sessions = next.sessions
 	c.tops = next.tops
+	c.botModels = next.botModels
 	c.bots = next.bots
 	for mode, id := range c.selection {
 		if _, ok := c.rowByIDInMode(id, mode); !ok {

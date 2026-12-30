@@ -46,6 +46,11 @@ type session struct {
 	// registered under the mutex and before the turn that is going away is
 	// stopped, so the worker finds it waiting rather than the next message.
 	resets []chan error
+	// evicts holds the callers that want the agent process of this session let
+	// go while it rests; the worker answers each of them once it let it go or
+	// found there was nothing to let go. A waiter is registered under the
+	// mutex, like a reset, so the worker sees it waiting.
+	evicts []chan bool
 	// working is guarded by the mutex of the manager.
 	working bool
 	// ctx lives as long as the session and is canceled when the session is
@@ -78,6 +83,10 @@ type session struct {
 	questions map[string]*question
 	nextAsk   int
 	dirty     bool
+	// lastActiveAt is when this session last had work: a message was accepted,
+	// a turn started or ended, a question was answered. The session that has
+	// been quiet longest is the first whose process goes.
+	lastActiveAt time.Time
 
 	// prelude and systemPrompt are what the launch of the live process asks to
 	// be said before the first message of its conversation, and preludePending
@@ -89,6 +98,15 @@ type session struct {
 	// anything: a conversation that may not is never asked a question the user
 	// could only answer with no.
 	readOnly bool
+
+	// idleTimeout is how long the process of this session survives without
+	// work, as the launch of the live process asked for it; zero keeps the
+	// timeout of the manager.
+	idleTimeout time.Duration
+	// processUp tells that link holds a live process. Only the worker writes
+	// it, under the mutex, so another goroutine knows a process is there
+	// without touching link itself.
+	processUp bool
 
 	// link is the live agent. Only the worker touches it.
 	link *link
@@ -184,8 +202,9 @@ func newSession(m *Manager, id string) *session {
 	return &session{
 		id: id, m: m, status: StatusIdle,
 		ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		wake:      make(chan struct{}, 1),
-		questions: map[string]*question{},
+		wake:         make(chan struct{}, 1),
+		questions:    map[string]*question{},
+		lastActiveAt: m.cfg.Now(),
 	}
 }
 
@@ -204,6 +223,7 @@ func (s *session) enqueue(item queued) error {
 		return errQueueFull
 	}
 	s.queue = append(s.queue, item)
+	s.lastActiveAt = s.m.cfg.Now()
 	if !s.status.Busy() {
 		// Accepting is what the user waits for, so the session is busy from
 		// here on and not only once the worker picked the message up.
@@ -316,10 +336,12 @@ func (s *session) setStatus(status Status, problem string) {
 }
 
 // work runs the turns of the session one after another, starts the
-// conversation over when a caller asks for that, and closes an agent that has
-// had nothing to do for a while.
+// conversation over when a caller asks for that, lets the agent process go
+// when a caller asks for that, and closes an agent that has had nothing to do
+// for a while. The worker is the only goroutine that starts or closes a
+// process, so every such request travels the channel it listens on.
 func (s *session) work() {
-	idle := time.NewTimer(s.m.cfg.IdleTimeout)
+	idle := time.NewTimer(s.idleFor())
 	defer idle.Stop()
 	defer s.hangUp()
 	for {
@@ -330,9 +352,13 @@ func (s *session) work() {
 		case <-idle.C:
 			s.hangUp()
 		case <-s.wake:
+			// A caller that wants the resting process let go is answered
+			// before the worker picks up work, so the answer says what the
+			// session held when it was asked.
+			s.takeEvict()
 			for s.ctx.Err() == nil && s.serve() {
 			}
-			idle.Reset(s.m.cfg.IdleTimeout)
+			idle.Reset(s.idleFor())
 		}
 	}
 }
@@ -365,13 +391,16 @@ func settle(messages []queued, reason error) {
 	}
 }
 
-// hangUp closes the agent process. The conversation resumes from its id.
+// hangUp closes the agent process. Nothing of what was said is lost with it:
+// the conversation resumes from its id, or is briefed from the transcript by
+// an agent that can not.
 func (s *session) hangUp() {
 	if s.link == nil {
 		return
 	}
 	s.link.close()
 	s.link = nil
+	s.setProcessUp(false)
 }
 
 // next answers the oldest waiting message and reports whether there was one.
@@ -391,6 +420,7 @@ func (s *session) next() bool {
 	}
 	s.turn, s.active = current, true
 	s.status, s.err = StatusStarting, ""
+	s.lastActiveAt = s.m.cfg.Now()
 	s.mu.Unlock()
 	if err := s.m.cfg.Store.SetRunning(s.id, true); err != nil {
 		s.finish(current, item.msg, err)
@@ -545,6 +575,9 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	// What the launch says about changing anything holds for the process this
 	// opens, whether it opens a conversation or picks one up.
 	s.rememberReadOnly(launch.ReadOnly)
+	// How long the process may rest is what this launch asks for, so a
+	// conversation worked in often keeps it and one used once lets it go.
+	s.rememberIdleTimeout(launch.IdleTimeout)
 	// The process outlives this turn, so it hangs on a context of its own.
 	life, end := context.WithCancel(s.ctx)
 	options := append([]acp.Option{
@@ -602,6 +635,7 @@ func (s *session) connect(ctx context.Context, caps acp.ProviderCapabilities, st
 	// message that opens it; a resumed one heard it when it was opened.
 	s.rememberPrelude(launch, opened)
 	s.link = live
+	s.setProcessUp(true)
 	return handoff, nil
 }
 
@@ -828,6 +862,7 @@ func (s *session) finish(current *turn, msg orchestrator.SessionMessage, err err
 		status = StatusStarting
 	}
 	s.status, s.err, s.active = status, problem, false
+	s.lastActiveAt = s.m.cfg.Now()
 	s.mu.Unlock()
 	msg.Settle(err)
 	s.publish(TopicUpdated)
@@ -983,6 +1018,7 @@ func (s *session) respond(permissionID, choiceID string) error {
 		if offered.ID == choiceID {
 			select {
 			case asked.answer <- choiceID:
+				s.lastActiveAt = s.m.cfg.Now()
 				if rejects(offered.Kind) && s.turn != nil {
 					s.turn.rejected = true
 				}

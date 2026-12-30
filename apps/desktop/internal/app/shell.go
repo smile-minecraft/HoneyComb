@@ -124,7 +124,17 @@ type Shell struct {
 	// conversationID is the conversation that was open last.
 	conversationID string
 	bots           []sidebar.BotDM
-	livePlugins    []protocol.PluginManifest
+	// botSeeds are the bot rows the workspace supplied beside the cached bots,
+	// kept so a bot event rebuilds the list without losing them.
+	botSeeds []sidebar.BotDM
+	// localBots are the bots of this computer the shell caches, and
+	// botEscalations the requests those bots raised for a person to answer.
+	localBots      []LocalBot
+	botEscalations []BotEscalation
+	// channels are the plugin channels the sidebar renders, kept so a bot
+	// event can reload the bot list without dropping them.
+	channels    []protocol.PluginChannelContribution
+	livePlugins []protocol.PluginManifest
 }
 
 // NewShell assembles the four column Studio shell.
@@ -185,6 +195,7 @@ func NewShell(opts Options) (*Shell, error) {
 		imported:      imported,
 		sessions:      append([]sidebar.Session(nil), opts.Sessions...),
 		bots:          append([]sidebar.BotDM(nil), opts.Bots...),
+		botSeeds:      append([]sidebar.BotDM(nil), opts.Bots...),
 	}
 	if err := shell.buildPanes(opts); err != nil {
 		return nil, err
@@ -237,8 +248,9 @@ func (s *Shell) buildPanes(opts Options) error {
 		usageActions = append(usageActions, manifest.Contributes.UsageActions...)
 		surfaces = append(surfaces, manifest.Contributes.Surfaces...)
 	}
+	s.channels = append([]protocol.PluginChannelContribution(nil), channels...)
 	sidebarController, err := sidebar.NewController(sidebar.Config{
-		Sessions:       opts.Sessions,
+		Sessions:       projectSessions(opts.Sessions),
 		Bots:           opts.Bots,
 		PluginChannels: channels,
 	})

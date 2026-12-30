@@ -59,6 +59,10 @@ type gateway struct {
 	creates []client.SessionCreate
 	// sends is every session.send the gateway served.
 	sends []client.SessionMessage
+	// escalations is the escalation list the gateway serves.
+	escalations []client.BotEscalation
+	// decisions is every bot.escalation.decide the gateway served.
+	decisions []recordedDecision
 	// resumes is the last_seq of every websocket dial.
 	resumes []int64
 	// refuse makes every RPC answer 401, as a revoked device credential does.
@@ -79,6 +83,12 @@ type recordedAnswer struct {
 	SessionID    string
 	PermissionID string
 	ChoiceID     string
+}
+
+// recordedDecision is one bot.escalation.decide the gateway served.
+type recordedDecision struct {
+	EscalationID string
+	Decision     string
 }
 
 // newGateway starts one fake honeycombd that accepts code and issues token.
@@ -194,6 +204,31 @@ func (g *gateway) answer(method string, params json.RawMessage, auth string) (an
 			return []client.BotInfo{}, nil
 		}
 		return g.bots, nil
+	case client.MethodBotEscalationList:
+		if g.escalations == nil {
+			return []client.BotEscalation{}, nil
+		}
+		return g.escalations, nil
+	case client.MethodBotEscalationDecide:
+		var in client.BotEscalationDecideParams
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, rpcError(client.CodeInvalidParams, err.Error())
+		}
+		status := client.BotEscalationApproved
+		if in.Decision == client.BotEscalationReject {
+			status = client.BotEscalationRejected
+		}
+		g.decisions = append(g.decisions, recordedDecision{EscalationID: in.EscalationID, Decision: in.Decision})
+		decided := client.BotEscalation{ID: in.EscalationID, Status: status, Decision: in.Decision}
+		for i := range g.escalations {
+			if g.escalations[i].ID == in.EscalationID {
+				g.escalations[i].Status = status
+				g.escalations[i].Decision = in.Decision
+				decided = g.escalations[i]
+				break
+			}
+		}
+		return decided, nil
 	case client.MethodSessionMessages:
 		var in struct {
 			SessionID string `json:"sessionId"`
@@ -541,6 +576,22 @@ func (g *gateway) setBots(bots ...client.BotInfo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.bots = bots
+}
+
+// setEscalations replaces the escalation list the gateway serves.
+func (g *gateway) setEscalations(escalations ...client.BotEscalation) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.escalations = escalations
+}
+
+// recordedDecisions returns every escalation decision the gateway accepted.
+func (g *gateway) recordedDecisions() []recordedDecision {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]recordedDecision, len(g.decisions))
+	copy(out, g.decisions)
+	return out
 }
 
 // setProjects replaces the project list the gateway serves.

@@ -13,17 +13,19 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 )
 
-// The five pages of the settings view, in the order the left navigation shows
-// them. Legacy page IDs remain as constants and map through normalizeSettingsTab.
+// The pages of the settings view, in the order the left navigation shows them.
+// Legacy page IDs remain as constants and map through normalizeSettingsTab.
 const (
 	settingsTabGeneral      = "general"
 	settingsTabAppearance   = "appearance"
 	settingsTabAgents       = "agents"
 	settingsTabModels       = "models"
 	settingsTabIntegrations = "integrations"
-	settingsTabCapabilities = "capabilities"
+	settingsTabMCP          = "mcp"
+	settingsTabSkills       = "skills"
 
 	// Legacy tab IDs kept for backward-compatible internal callers.
+	settingsTabCapabilities  = "capabilities"
 	settingsTabFonts         = "fonts"
 	settingsTabSubscriptions = "subscriptions"
 	settingsTabAPIKeys       = "api-keys"
@@ -45,11 +47,12 @@ var settingsPages = []struct {
 	{ID: settingsTabAgents, Label: "Agents", Icon: "bot"},
 	{ID: settingsTabModels, Label: "Models & Keys", Icon: "key"},
 	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
-	{ID: settingsTabCapabilities, Label: "Capabilities", Icon: "capabilities"},
+	{ID: settingsTabMCP, Label: "MCP", Icon: "capabilities"},
+	{ID: settingsTabSkills, Label: "Skills", Icon: "sparkles"},
 }
 
-// normalizeSettingsTab maps legacy settings page IDs onto the five current
-// categories so callers using older constants still land on the right page.
+// normalizeSettingsTab maps legacy settings page IDs onto the current pages so
+// callers using older constants still land on the right page.
 func normalizeSettingsTab(id string) string {
 	switch id {
 	case settingsTabGeneral, settingsTabBackground:
@@ -62,8 +65,10 @@ func normalizeSettingsTab(id string) string {
 		return settingsTabModels
 	case settingsTabIntegrations:
 		return settingsTabIntegrations
-	case settingsTabCapabilities:
-		return settingsTabCapabilities
+	case settingsTabMCP, settingsTabCapabilities:
+		return settingsTabMCP
+	case settingsTabSkills:
+		return settingsTabSkills
 	default:
 		return settingsTabGeneral
 	}
@@ -172,7 +177,7 @@ func (m *Model) settingsNavColumn() {
 				).OnClick(func() {
 					m.settingsTab.Set(id)
 					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations ||
-						id == settingsTabGeneral || id == settingsTabCapabilities {
+						id == settingsTabGeneral || id == settingsTabMCP || id == settingsTabSkills {
 						m.refreshRegistry()
 					}
 				})
@@ -218,7 +223,8 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 				m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
 				m.settingsPage(settingsTabModels, m.settingsModelsPage)
 				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
-				m.settingsPage(settingsTabCapabilities, m.settingsCapabilitiesPage)
+				m.settingsPage(settingsTabMCP, m.settingsMCPPage)
+				m.settingsPage(settingsTabSkills, m.settingsSkillsPage)
 			})
 		})
 		ui.Text(m.status).Hidden(func() bool { return m.status.Get() == "" }).Style(

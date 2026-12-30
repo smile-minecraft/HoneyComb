@@ -105,6 +105,36 @@ func RequiredTokens() []string {
 	}
 }
 
+// Session kinds a Session carries. A session a bot runs never joins the project
+// session list of the sidebar.
+const (
+	// SessionKindProject is a conversation of a project.
+	SessionKindProject = "project"
+	// SessionKindBot is the session a native bot runs.
+	SessionKindBot = "bot"
+)
+
+// Bot kinds a BotDM carries.
+const (
+	// BotKindNative is a bot the user created on this computer.
+	BotKindNative = "native"
+	// BotKindAdapter is a bot an external adapter of an earlier release serves.
+	BotKindAdapter = "adapter"
+)
+
+// Bot statuses a BotDM carries: the live status of the session the bot runs.
+const (
+	// BotStatusIdle is a bot whose session runs nothing.
+	BotStatusIdle = "idle"
+	// BotStatusRunning is a bot whose session is inside a turn.
+	BotStatusRunning = "running"
+	// BotStatusAwaitingDecision is a bot that waits for a person to answer an
+	// escalation it raised.
+	BotStatusAwaitingDecision = "awaiting_decision"
+	// BotStatusFailed is a bot whose last turn failed.
+	BotStatusFailed = "failed"
+)
+
 // Monochrome SVG icon keys used by the built-in sidebar rows.
 const (
 	// IconHexMap is the hex map overview channel icon.
@@ -119,11 +149,14 @@ const (
 	IconPlugin = "plugin"
 	// IconSearch is the search field icon.
 	IconSearch = "search"
+	// IconPlus is the icon of the add bot row reserved at the end of the bot
+	// list.
+	IconPlus = "plus"
 )
 
 // IconKeys returns every SVG icon key the sidebar renders itself.
 func IconKeys() []string {
-	return []string{IconHexMap, IconKanban, IconSession, IconBot, IconPlugin, IconSearch}
+	return []string{IconHexMap, IconKanban, IconSession, IconBot, IconPlugin, IconSearch, IconPlus}
 }
 
 // IsIconKey reports whether key is one of the built-in sidebar icon keys.
@@ -181,6 +214,8 @@ const (
 	RowKindSession RowKind = "session"
 	// RowKindBot is a bot direct message entry.
 	RowKindBot RowKind = "bot"
+	// RowKindBotAdd is the reserved add bot slot after the bot list.
+	RowKindBotAdd RowKind = "bot_add"
 )
 
 // Badge is the unread pill rendered on a sidebar row.
@@ -241,9 +276,13 @@ func AgentMarkerFor(tier protocol.AgentTier) (AgentMarker, error) {
 
 // Session is one main agent session channel.
 type Session struct {
-	ID      string
-	Title   string
-	Agent   string
+	ID    string
+	Title string
+	Agent string
+	// Kind is SessionKindProject for a conversation of a project and
+	// SessionKindBot for the session a native bot runs. Empty is a session of an
+	// earlier daemon, which only knew project sessions.
+	Kind    string
 	Tier    protocol.AgentTier
 	Running bool
 	Unread  int64
@@ -277,14 +316,31 @@ func (s Session) Validate() error {
 	if s.Icon != "" && !IsIconKey(s.Icon) {
 		return fmt.Errorf("sidebar: session %q uses unknown icon key %q", s.ID, s.Icon)
 	}
+	switch s.Kind {
+	case "", SessionKindProject, SessionKindBot:
+	default:
+		return fmt.Errorf("sidebar: session %q has unknown kind %q", s.ID, s.Kind)
+	}
 	return nil
 }
 
-// BotDM is one bot direct message entry.
+// BotDM is one bot direct message entry. Every bot is one the user created:
+// the list ships no built-in bot, keeps no reserved domain and files none of
+// them under a domain the user did not name.
 type BotDM struct {
 	ID     string
 	Title  string
 	Detail string
+	// Kind is BotKindNative for a bot created on this computer and
+	// BotKindAdapter for one an external adapter serves. Empty is read as a
+	// native bot.
+	Kind string
+	// Domain is the optional label the user filed the bot under. Empty is an
+	// ordinary bot.
+	Domain string
+	// Status is the live status of the session the bot runs. Empty is a bot
+	// that holds no session.
+	Status string
 	Online bool
 	Unread int64
 }
@@ -300,8 +356,26 @@ func (b BotDM) Validate() error {
 	if b.Unread < 0 {
 		return fmt.Errorf("sidebar: bot %q unread must not be negative (got %d)", b.ID, b.Unread)
 	}
+	switch b.Kind {
+	case "", BotKindNative, BotKindAdapter:
+	default:
+		return fmt.Errorf("sidebar: bot %q has unknown kind %q", b.ID, b.Kind)
+	}
+	switch b.Status {
+	case "", BotStatusIdle, BotStatusRunning, BotStatusAwaitingDecision, BotStatusFailed:
+	default:
+		return fmt.Errorf("sidebar: bot %q has unknown status %q", b.ID, b.Status)
+	}
 	return nil
 }
+
+// BotAddRowID is the reserved identifier of the add bot row a renderer places
+// after the bot list. The shell owns the action behind it; the sidebar only
+// reserves the slot, so the list never offers a built-in bot to add.
+const BotAddRowID = "sidebar:add-bot"
+
+// BotAddTitle is the accessible title of the add bot row.
+const BotAddTitle = "New bot"
 
 // Row is one renderable sidebar row.
 type Row struct {
@@ -329,6 +403,12 @@ type Row struct {
 	Badge          Badge
 	// Waiting marks a session whose agent waits for an answer of the user.
 	Waiting bool
+	// Status is the live status of a bot row: idle, running, awaiting_decision
+	// or failed, empty for a bot that holds no session.
+	Status string
+	// Domain is the optional label the user filed a bot row under. Empty is an
+	// ordinary bot, which is no less a bot than one with a label.
+	Domain string
 	// ParentID is the session a session was dispatched from, when it was.
 	ParentID string
 	// Nested marks a session shown below the one it was dispatched from, and
@@ -412,6 +492,10 @@ const (
 	NavigationModeChange NavigationEventKind = "mode_change"
 	// NavigationToggleCollapse asks the shell to collapse or expand the sidebar.
 	NavigationToggleCollapse NavigationEventKind = "toggle_collapse"
+	// NavigationAddBot asks the shell to open the editor of a new bot. Every bot
+	// is one the user designs, so the add slot is the only way one comes to
+	// exist.
+	NavigationAddBot NavigationEventKind = "add_bot"
 )
 
 // NavigationEvent is emitted when an interaction changes what the shell shows.

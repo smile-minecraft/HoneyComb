@@ -36,6 +36,9 @@ const (
 	// eventRefresh names the refetch of every read model in a report: a failure
 	// there belongs to no single daemon event.
 	eventRefresh = "session.refresh"
+	// botEscalationLimit caps how many escalations the phone reads. The phone
+	// shows the requests a bot waits on; older ones stay on the computer.
+	botEscalationLimit = 50
 )
 
 // refreshEvent is the event a whole-refetch failure is reported under.
@@ -488,6 +491,13 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 		if err := json.Unmarshal(event.Payload, &message); err != nil {
 			return fmt.Errorf("session: decode %s payload: %w", event.Type, err)
 		}
+		// A bot session is not one of the sessions of a project, so the Bots
+		// tab holds its conversation and every bot it lists is kept current:
+		// the reply of a bot reaches the phone while the operator reads it.
+		if s.ctl.Bots().OwnsSession(message.SessionID) {
+			s.ctl.Bots().ApplyMessage(message)
+			return nil
+		}
 		if message.SessionID != s.ctl.Agent().SelectedSessionID() {
 			// The transcript of a session the operator is not looking at is
 			// fetched when they select it; applying it here would mix two
@@ -498,6 +508,12 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 			return fmt.Errorf("session: apply %s: %w", event.Type, err)
 		}
 		return nil
+	case client.EventBotUpdated, client.EventBotDeleted:
+		// The payload of a bot that changed or left does not say what the rest
+		// of the list looks like, so the list is read again.
+		return s.refreshBots(ctx)
+	case client.EventBotEscalationCreated, client.EventBotEscalationDecided:
+		return s.applyEscalationEvent(ctx, event)
 	case eventNotificationCreated:
 		return s.refreshBadge(ctx)
 	case eventNotificationsRead:
@@ -519,11 +535,38 @@ func (s *Session) applyEvent(ctx context.Context, event client.Event) error {
 	return nil
 }
 
+// applyEscalationEvent files one escalation the daemon announced: the payload
+// names the escalation itself, which is what the card of the operator shows. A
+// payload that names none is answered by reading the list again.
+func (s *Session) applyEscalationEvent(ctx context.Context, event client.Event) error {
+	var escalation client.BotEscalation
+	if err := json.Unmarshal(event.Payload, &escalation); err != nil || strings.TrimSpace(escalation.ID) == "" {
+		return s.refreshEscalations(ctx)
+	}
+	s.ctl.Bots().ApplyEscalation(escalation)
+	return nil
+}
+
 // Select chooses the session whose transcript and state the phone shows and
-// loads both from the broker.
+// loads both from the broker. The session a bot runs is opened by the Bots tab
+// instead, which keeps the conversation of every bot the computer lists: the
+// phone selects the bot and reads what its agent said.
 func (s *Session) Select(ctx context.Context, sessionID string) error {
 	if err := s.ctl.Agent().SelectSession(sessionID); err != nil {
-		return err
+		if !errors.Is(err, app.ErrUnknownSession) {
+			return err
+		}
+		bot, botErr := s.ctl.Bots().SelectSession(sessionID)
+		if botErr != nil {
+			return err
+		}
+		if bot.HasSession() {
+			if err := s.refreshBotTranscript(ctx, bot.SessionID); err != nil {
+				return err
+			}
+		}
+		s.notifyApplied()
+		return nil
 	}
 	if sessionID == "" {
 		s.notifyApplied()
@@ -600,9 +643,26 @@ func (s *Session) Snapshot(ctx context.Context) error {
 // next session.state event or a reconnect refills, so it is reported as a failed
 // refetch rather than as a failed answer.
 func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
+	// An escalation a bot raised is answered through the same hook as a
+	// question of an agent: the ids the operator tapped name the request, and
+	// the decision they took is one of the two the phone offers. An escalation
+	// the phone does not hold falls through to the questions of a session.
+	if _, held := s.ctl.Bots().Escalation(request.PermissionID); held {
+		decision, err := s.ctl.Bots().Decide(request.PermissionID, request.ChoiceID)
+		if err != nil {
+			return err
+		}
+		return s.decideEscalation(ctx, decision)
+	}
 	valid, err := s.ctl.Agent().Answer(request.SessionID, request.PermissionID, request.ChoiceID)
 	if err != nil {
-		return err
+		// The question of a bot session is held by the Bots tab, which is
+		// where the phone keeps what the agent of a bot asked.
+		botValid, botErr := s.ctl.Bots().Answer(request.SessionID, request.PermissionID, request.ChoiceID)
+		if botErr != nil {
+			return err
+		}
+		valid = botValid
 	}
 	rctx, cancel := rpcContext(ctx)
 	defer cancel()
@@ -623,7 +683,19 @@ func (s *Session) Answer(ctx context.Context, request app.AnswerRequest) error {
 func (s *Session) Stop(ctx context.Context, request app.StopRequest) error {
 	valid, err := s.ctl.Agent().Stop(request.SessionID)
 	if err != nil {
-		return err
+		// A turn of the session a bot runs is stopped as well: the Bots tab
+		// holds what the agent of the bot is doing, and the phone never asks
+		// the broker to stop a turn it does not see running.
+		botValid, botErr := s.ctl.Bots().Stop(request.SessionID)
+		if botErr != nil {
+			// A session no bot runs keeps the refusal of the Agent tab; a bot
+			// session that rests says why it has nothing to stop.
+			if errors.Is(botErr, app.ErrUnknownSession) {
+				return err
+			}
+			return botErr
+		}
+		valid = botValid
 	}
 	rctx, cancel := rpcContext(ctx)
 	defer cancel()
@@ -678,6 +750,9 @@ func (s *Session) CreateSession(ctx context.Context, request app.CreateRequest) 
 // A send the broker refused leaves no line behind and reaches the caller, which
 // is what the screen explains to the operator.
 func (s *Session) SendMessage(ctx context.Context, request app.SendRequest) error {
+	if s.ctl.Bots().OwnsSession(request.SessionID) {
+		return s.sendBotMessage(ctx, request)
+	}
 	valid, err := s.ctl.Agent().Send(request.SessionID, request.Text)
 	if err != nil {
 		return err
@@ -693,6 +768,57 @@ func (s *Session) SendMessage(ctx context.Context, request app.SendRequest) erro
 		return s.fail(fmt.Errorf("session: send the message: %w", err))
 	}
 	s.ctl.Agent().ConfirmSend(valid.SessionID, pendingID, message)
+	s.notifyApplied()
+	return nil
+}
+
+// sendBotMessage posts one plain text message of the operator to the session a
+// bot runs. The Bots tab holds the line the operator wrote while the broker
+// takes it, and the message the broker answers replaces it, so the
+// conversation shows the message once whether the event or the answer reaches
+// the phone first. A send the broker refused leaves no line behind.
+func (s *Session) sendBotMessage(ctx context.Context, request app.SendRequest) error {
+	valid, err := s.ctl.Bots().Send(request.SessionID, request.Text)
+	if err != nil {
+		return err
+	}
+	pendingID := s.ctl.Bots().BeginSend(valid)
+	s.notifyApplied()
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	message, err := s.rc.SendSessionMessage(rctx, valid.SessionID, valid.Text)
+	if err != nil {
+		s.ctl.Bots().AbortSend(valid.SessionID, pendingID)
+		s.notifyApplied()
+		return s.fail(fmt.Errorf("session: send the message: %w", err))
+	}
+	s.ctl.Bots().ConfirmSend(valid.SessionID, pendingID, message)
+	s.notifyApplied()
+	return nil
+}
+
+// decideEscalation answers one escalation a bot raised and files the escalation
+// as the daemon stored it. A decision the daemon accepted stands: a list that
+// cannot be read again leaves a card the next event or reconnect corrects, so
+// it is reported as a refetch rather than as a failed answer.
+func (s *Session) decideEscalation(ctx context.Context, decision app.BotDecision) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	answered, err := s.rc.BotEscalationDecide(rctx, client.BotEscalationDecideParams{
+		EscalationID: decision.EscalationID,
+		Decision:     decision.Decision,
+		Note:         decision.Note,
+	})
+	if err != nil {
+		return s.fail(fmt.Errorf("session: answer the escalation: %w", err))
+	}
+	if strings.TrimSpace(answered.ID) == "" {
+		if err := s.refreshEscalations(ctx); err != nil {
+			return s.afterAcceptedWrite(err)
+		}
+	} else {
+		s.ctl.Bots().ApplyEscalation(answered)
+	}
 	s.notifyApplied()
 	return nil
 }
@@ -854,44 +980,188 @@ func isHexMapUnavailable(err error) bool {
 		(rpcErr.Code == client.CodeNotFound || rpcErr.Code == client.CodeMethodNotFound)
 }
 
-// refreshBots reads the bots honeycombd serves and fills the Bots tab. A
-// domain bot is listed with the adapters that serve it and whether one of
-// them is online.
+// refreshBots reads the bots honeycombd serves and fills the Bots tab: the
+// bots the person created on this computer, which run a session of their own,
+// and the bots an external adapter of an earlier release serves.
+//
+// The conversation of every bot that runs a session is read as well, with what
+// its agent is doing right now, because a paired device lists the sessions of
+// projects alone: the Bots tab is the one place the phone keeps what a bot's
+// agent said. The escalations the bots raised are read with them, so a bot that
+// waits for a person is unblocked from the phone.
+//
+// One bot the daemon refuses to tell about never hides the others: its refusal
+// is reported as a refetch that could not be applied, while a refused device
+// credential still ends the read.
 func (s *Session) refreshBots(ctx context.Context) error {
 	rctx, cancel := rpcContext(ctx)
-	defer cancel()
 	bots, err := s.rc.Bots(rctx)
+	cancel()
 	if err != nil {
 		return s.fail(fmt.Errorf("session: read the bot list: %w", err))
 	}
 	summaries := make([]app.BotSummary, 0, len(bots))
 	for _, info := range bots {
-		id := strings.TrimSpace(info.ID)
-		domain := strings.TrimSpace(info.Domain)
-		if id == "" || domain == "" {
+		summary, ok := botSummary(info)
+		if !ok {
 			continue
 		}
-		name := strings.TrimSpace(info.Title)
-		if name == "" {
-			name = domain
-		}
-		status := app.BotStatusOffline
-		if info.Online {
-			status = app.BotStatusOnline
-		}
-		summaries = append(summaries, app.BotSummary{
-			ID:       id,
-			Kind:     app.BotKindDomain,
-			Name:     name,
-			DomainID: domain,
-			Role:     strings.Join(info.Adapters, ", "),
-			Status:   status,
-		})
+		summaries = append(summaries, summary)
 	}
 	if err := s.ctl.Bots().ApplyBots(summaries); err != nil {
 		return fmt.Errorf("session: apply the bot list: %w", err)
 	}
+	for _, bot := range summaries {
+		if bot.Kind != app.BotKindCustom || !bot.HasSession() {
+			continue
+		}
+		if err := s.refreshState(ctx, bot.SessionID); err != nil {
+			if errors.Is(err, ErrNeedsPairing) {
+				return err
+			}
+			// A bot the person created a moment ago carries the session id the
+			// computer gave it before the session holds a state or a line, so
+			// the tab stays quiet instead of reporting a failure to read it.
+			if !isSessionUnavailable(err) {
+				s.reportApplyError(refreshEvent, err)
+			}
+			continue
+		}
+		if err := s.refreshBotTranscript(ctx, bot.SessionID); err != nil {
+			if errors.Is(err, ErrNeedsPairing) {
+				return err
+			}
+			if !isSessionUnavailable(err) {
+				s.reportApplyError(refreshEvent, err)
+			}
+		}
+	}
+	if err := s.refreshEscalations(ctx); err != nil {
+		if errors.Is(err, ErrNeedsPairing) {
+			return err
+		}
+		s.reportApplyError(refreshEvent, err)
+	}
 	return nil
+}
+
+// botSummary maps one bot honeycombd lists to the row the Bots tab shows. A bot
+// the person created on this computer runs a session of its own and carries its
+// own name, description, agent and availability; a bot an external adapter of
+// an earlier release serves is listed under the domain it answers for, with the
+// adapters behind it. A bot that names neither is dropped: the phone never
+// invents a conversation target the computer did not report.
+func botSummary(info client.BotInfo) (app.BotSummary, bool) {
+	id := strings.TrimSpace(info.ID)
+	if id == "" {
+		return app.BotSummary{}, false
+	}
+	if info.IsNative() {
+		name := strings.TrimSpace(info.Name)
+		if name == "" {
+			name = strings.TrimSpace(info.Title)
+		}
+		if name == "" {
+			name = id
+		}
+		return app.BotSummary{
+			ID:          id,
+			Kind:        app.BotKindCustom,
+			Name:        name,
+			Status:      botStatus(info),
+			SessionID:   strings.TrimSpace(info.SessionID),
+			Agent:       strings.TrimSpace(info.Agent),
+			Description: strings.TrimSpace(info.Description),
+			Enabled:     info.Enabled,
+		}, true
+	}
+	domain := strings.TrimSpace(info.Domain)
+	if domain == "" {
+		return app.BotSummary{}, false
+	}
+	name := strings.TrimSpace(info.Title)
+	if name == "" {
+		name = domain
+	}
+	status := app.BotStatusOffline
+	if info.Online {
+		status = app.BotStatusOnline
+	}
+	return app.BotSummary{
+		ID:       id,
+		Kind:     app.BotKindDomain,
+		Name:     name,
+		DomainID: domain,
+		Role:     strings.Join(info.Adapters, ", "),
+		Status:   status,
+	}, true
+}
+
+// botStatus maps what honeycombd reports about a bot to the availability the
+// Bots tab shows. A bot the computer reports disabled, or one that holds no
+// session yet, answers nothing and reads offline; one inside a turn, or one
+// that waits for a person to answer an escalation it raised, reads busy.
+func botStatus(info client.BotInfo) app.BotStatus {
+	if !info.Enabled || strings.TrimSpace(info.SessionID) == "" {
+		return app.BotStatusOffline
+	}
+	switch strings.TrimSpace(info.Status) {
+	case client.BotStatusRunning, client.BotStatusAwaitingDecision:
+		return app.BotStatusBusy
+	default:
+		return app.BotStatusOnline
+	}
+}
+
+// refreshBotTranscript reads the conversation of the session a bot runs, which
+// is what the Bots tab shows when the operator opens the bot.
+func (s *Session) refreshBotTranscript(ctx context.Context, sessionID string) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	messages, err := s.rc.SessionMessages(rctx, sessionID)
+	if err != nil {
+		return s.fail(fmt.Errorf("session: read the conversation of a bot: %w", err))
+	}
+	s.ctl.Bots().SetMessages(sessionID, messages)
+	return nil
+}
+
+// refreshEscalations reads the requests bots raised for a person to answer.
+// Answering one is the only say a paired device has over a bot, so the phone
+// reads them with the bots themselves. A computer that does not serve the
+// method holds no escalation the phone could show, which leaves the cards away
+// instead of reporting a failure the operator cannot act on.
+func (s *Session) refreshEscalations(ctx context.Context) error {
+	rctx, cancel := rpcContext(ctx)
+	defer cancel()
+	escalations, err := s.rc.BotEscalationList(rctx, client.BotEscalationListParams{Limit: botEscalationLimit})
+	if err != nil {
+		if isBotEscalationUnavailable(err) {
+			s.ctl.Bots().ApplyEscalations(nil)
+			return nil
+		}
+		return s.fail(fmt.Errorf("session: read the escalations of the bots: %w", err))
+	}
+	s.ctl.Bots().ApplyEscalations(escalations)
+	return nil
+}
+
+// isSessionUnavailable reports whether a computer holds nothing for a session
+// yet, which a bot that was just created answers with until its first turn.
+func isSessionUnavailable(err error) bool {
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == client.CodeNotFound
+}
+
+// isBotEscalationUnavailable reports whether a computer serves no escalations
+// at all: one running without bots says so with a method-not-found refusal, and
+// an earlier daemon knows no escalation method.
+func isBotEscalationUnavailable(err error) bool {
+	if errors.Is(err, client.ErrNotSupported) {
+		return true
+	}
+	var rpcErr *client.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == client.CodeMethodNotFound
 }
 
 // loadSelected reads the transcript of one session and its live state. The
@@ -923,6 +1193,15 @@ func (s *Session) refreshState(ctx context.Context, sessionID string) error {
 	state, err := s.rc.SessionState(rctx, sessionID)
 	if err != nil {
 		return s.fail(fmt.Errorf("session: read the session state: %w", err))
+	}
+	// What the agent of a bot is doing belongs to the Bots tab, which holds the
+	// conversation that agent answers in; the sessions of projects belong to
+	// the Agent tab.
+	if s.ctl.Bots().OwnsSession(state.SessionID) {
+		if err := s.ctl.Bots().SetState(state); err != nil {
+			return fmt.Errorf("session: apply the session state: %w", err)
+		}
+		return nil
 	}
 	if err := s.ctl.Agent().SetState(state); err != nil {
 		return fmt.Errorf("session: apply the session state: %w", err)

@@ -18,7 +18,7 @@ type Snapshot struct {
 	Projects      []Project
 	Work          []Work
 	Sessions      []Session
-	Bots          []Bot
+	Bots          []NativeBot
 	Notifications []Notification
 	Badge         protocol.NotificationBadgeState
 	Plugins       []Plugin
