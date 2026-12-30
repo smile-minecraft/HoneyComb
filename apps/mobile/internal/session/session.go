@@ -1400,7 +1400,11 @@ func (s *Session) refreshTheme(ctx context.Context) error {
 	defer cancel()
 	raw, err := s.rc.Call(rctx, client.MethodThemeGet, nil)
 	if err != nil {
-		return s.fail(fmt.Errorf("session: read the theme: %w", err))
+		err = s.fail(fmt.Errorf("session: read the theme: %w", err))
+		if errors.Is(err, ErrNeedsPairing) || !isHealthUnavailable(err) {
+			return err
+		}
+		return nil
 	}
 	var answer struct {
 		ID string `json:"id"`

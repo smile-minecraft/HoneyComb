@@ -79,6 +79,9 @@ type pluginListResult struct {
 // remote gateway additionally refuses every method outside
 // client.PairedDeviceMethods.
 func (d *Daemon) registerMethods() error {
+	// Install the PTY exit hook eagerly before any RPC listener can start a
+	// terminal, so even the very first fast-exiting PTY cleans up its records.
+	d.watchTerminalExits()
 	local := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
 		client.MethodSystemShutdown:         d.handleShutdown,
@@ -117,8 +120,8 @@ func (d *Daemon) registerMethods() error {
 	// A paired device reads the policy and the quota this computer applies, and
 	// renders a preview of the prompt a session would receive. It never changes
 	// either of them: the write group stays on the trusted local socket alone.
-	// Acknowledging a notification is the one write a device may make, because
-	// the unread badge of the phone is its own and nothing else reads it.
+	// Acknowledging a notification clears the unread badge across the daemon
+	// (and broadcasts notifications.read so desktop and phone stay in sync).
 	remote := map[string]gateway.RPCHandlerFunc{
 		client.MethodSystemHealth:           d.handleHealth,
 		client.MethodNotificationBadgeState: d.handleBadgeState,
