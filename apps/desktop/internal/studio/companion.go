@@ -139,7 +139,7 @@ func (m *Model) refreshTailscaleServe() {
 func (m *Model) setRemoteGateway(enabled bool) {
 	status := m.companion.gateway.Peek()
 	if status.ManagedByFlag {
-		m.registry.notice.Set("This background service serves the remote gateway on the address its -addr flag gives, so it can not be switched while it runs.")
+		m.registry.notice.Set(m.t("This background service serves the remote gateway on the address its -addr flag gives, so it can not be switched while it runs."))
 		return
 	}
 	m.applyRemoteGateway(enabled, m.companionLoopbackAddr())
@@ -150,11 +150,11 @@ func (m *Model) setRemoteGateway(enabled bool) {
 func (m *Model) saveRemoteGatewayAddress() {
 	addr := strings.TrimSpace(m.companion.address.Peek())
 	if addr == "" {
-		m.registry.notice.Set("Enter the loopback address the remote gateway should serve on.")
+		m.registry.notice.Set(m.t("Enter the loopback address the remote gateway should serve on."))
 		return
 	}
 	if !loopbackAddress(addr) {
-		m.registry.notice.Set("The remote gateway serves a loopback address, such as " + daemonlink.DefaultRemoteGatewayAddress + ".")
+		m.registry.notice.Set(m.tf("The remote gateway serves a loopback address, such as %s.", daemonlink.DefaultRemoteGatewayAddress))
 		return
 	}
 	m.applyRemoteGateway(m.companion.gateway.Peek().Enabled, addr)
@@ -211,7 +211,7 @@ func (m *Model) createPairingCode() {
 		return
 	}
 	m.companion.code.Set(code)
-	m.registry.notice.Set("Pairing code minted. It works once and " + pairingCodeExpiry(code, m.companionClock()) + ".")
+	m.registry.notice.Set(m.tf("Pairing code minted. It works once and %s.", pairingCodeExpiry(code, m.companionClock())))
 }
 
 // revokePairedDevice revokes one paired device and reloads the list, which
@@ -229,7 +229,7 @@ func (m *Model) revokePairedDevice(device daemonlink.PairedDevice) {
 		}
 		return
 	}
-	m.registry.notice.Set("Revoked " + device.Title() + ". It can not reach this computer again.")
+	m.registry.notice.Set(m.tf("Revoked %s. It can not reach this computer again.", device.Title()))
 	if devices, err := link.PairingList(ctx); err == nil {
 		m.companion.devices.Set(devices)
 	}

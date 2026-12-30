@@ -125,7 +125,7 @@ func (m *Model) browserPane() {
 			m.iconButton("reload", "Reload", browserNeverActive, m.browserReload)
 		})
 		field := ui.TextInput(m.web.draft).
-			Placeholder("example.com or README.md").
+			Placeholder(m.t("example.com or README.md")).
 			OnSubmit(func() { m.browserSubmit(m.web.draft.Peek()) })
 		field.Label("Address").Style(m.uiText(12), s.MinHeight(32), s.Grow(1), s.MinWidth(0))
 		field.OnFocus(func(in bool) {
@@ -222,7 +222,7 @@ func (m *Model) browserSubRow() {
 // can preview. A list keeps every name whole however narrow the panel is.
 func (m *Model) browserDocsMenu() {
 	open := m.web.docsOpen
-	button := m.textButton("Docs", open.Get, func() { open.Set(!open.Peek()) }).Label("Project documents").Expanded(open)
+	button := m.textButton(m.t("Docs"), open.Get, func() { open.Set(!open.Peek()) }).Label("Project documents").Expanded(open)
 	button.Hidden(func() bool {
 		m.read()
 		return len(m.previewDocFiles()) == 0
@@ -744,7 +744,7 @@ func (m *Model) browserWebBody() {
 				m.read()
 				if m.web.state.Loading() && m.web.view != nil {
 					ui.Row().Style(s.Height(24), s.NoShrink(true), s.Padding(0, 10), s.Background(m.tok("bgElevated"))).Children(func() {
-						ui.Text("Loading "+browserPageHost(m.web.state.Address())+"...").Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tf("Loading %s...", browserPageHost(m.web.state.Address()))).Style(m.metaText(), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 					})
 				}
 			})
@@ -757,7 +757,7 @@ func (m *Model) browserWebBody() {
 					})
 				case m.web.state.Refusal() != "":
 					m.browserCard("Address blocked", m.web.state.Refusal(), func() {
-						ui.Text("Enter an http or https address to open a page here.").Style(m.metaText(), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tDyn("Enter an http or https address to open a page here.")).Style(m.metaText(), s.MinWidth(0), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				case m.web.state.Failure() != "":
 					m.browserCard("Page did not load", m.web.state.Failure(), func() {
@@ -839,7 +839,7 @@ func (m *Model) browserPreviewBody() {
 					m.read()
 					m.pal.Get()
 					if m.ws.loading {
-						ui.Text("Loading preview...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+						ui.Text(m.tDyn("Loading preview...")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 						return
 					}
 					if m.ws.prevErr != "" {
@@ -847,7 +847,7 @@ func (m *Model) browserPreviewBody() {
 							s.Padding(12), s.Radius(cornerControl), s.Gap(4),
 							s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 						).Children(func() {
-							ui.Text("Preview unavailable").Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+							ui.Text(m.tDyn("Preview unavailable")).Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 							ui.Text(m.ws.prevErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 						})
 						return
@@ -868,9 +868,9 @@ func (m *Model) browserPreviewBody() {
 						return
 					}
 					ui.Column().Style(s.Gap(10)).Children(func() {
-						ui.Text("HoneyComb").Style(m.uiText(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
-						ui.Text("Web pages and the Markdown and HTML files of the project.").Style(m.uiText(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
-						ui.Text("Enter a web address (such as localhost:3000) or a project file path (such as README.md).").
+						ui.Text(m.tDyn("HoneyComb")).Style(m.uiText(20), s.FontWeight(s.Bold), s.TextColor(m.tok("accentHoney")))
+						ui.Text(m.tDyn("Web pages and the Markdown and HTML files of the project.")).Style(m.uiText(13), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+						ui.Text(m.tDyn("Enter a web address (such as localhost:3000) or a project file path (such as README.md).")).
 							Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					})
 				})

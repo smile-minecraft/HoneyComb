@@ -396,7 +396,7 @@ func (m *Model) prErrorBlock(headline string, err error, step workspace.PRStep) 
 			ui.Text(func() string { return m.t(prProblem(err)) }).Style(m.uiText(12, s.SingleLine(false), s.MinWidth(0)), s.TextColor(m.tok("textSecondary")))
 		}
 		if step != "" {
-			ui.Text("Stopped at: "+workspace.PRStepTitle(step)).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tf("Stopped at: %s", workspace.PRStepTitle(step))).Style(m.metaText(), s.SingleLine(false), s.MinWidth(0), s.TextColor(m.tok("textMuted")))
 		}
 	})
 }
@@ -438,7 +438,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 				})
 				m.prOutcomeBlocks(state)
 				if m.ws.prBusy && !m.ws.prQuiet {
-					ui.Text("Loading pull requests via gh...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.tDyn("Loading pull requests via gh...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				if m.ws.prErr != nil {
@@ -446,7 +446,7 @@ func (m *Model) pullRequestListPane(state *prFlowState) {
 					return
 				}
 				if len(m.ws.prs) == 0 {
-					ui.Text("No open pull requests in this repository.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+					ui.Text(m.tDyn("No open pull requests in this repository.")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 					return
 				}
 				selectedNum := shell.Deck().PullRequests().Number()
@@ -704,7 +704,7 @@ func (m *Model) pullRequestDetailPane(state *prFlowState) {
 				m.prNoticeBlock(state.notice)
 			}
 			if state.detailBusy {
-				ui.Text("Loading the pull request via gh...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("Loading the pull request via gh...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			if state.detailErr != nil {
@@ -713,7 +713,7 @@ func (m *Model) pullRequestDetailPane(state *prFlowState) {
 			}
 			detail := state.detail
 			if detail.Number == 0 {
-				ui.Text("No pull request is open.").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("No pull request is open.")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			m.prDetailMeta(detail)
@@ -750,7 +750,7 @@ func (m *Model) prDetailMeta(detail workspace.PRDetail) {
 			}
 		})
 		if detail.HeadRefOID != "" {
-			ui.Text("Head commit "+shortSHA(detail.HeadRefOID)).Style(
+			ui.Text(m.tf("Head commit %s", shortSHA(detail.HeadRefOID))).Style(
 				m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")),
 			)
 		}
@@ -922,7 +922,7 @@ func (m *Model) prDetailReview(state *prFlowState, detail workspace.PRDetail) {
 		m.prErrorBlock("The review did not go through", state.reviewErr, "")
 	}
 	if state.reviewing[detail.Number] {
-		ui.Text("Talking to GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn("Talking to GitHub...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
@@ -1055,7 +1055,7 @@ func (m *Model) prDetailMerge(state *prFlowState, detail workspace.PRDetail) {
 			m.prErrorBlock("The merge did not go through", state.mergeErr, "")
 		}
 		if state.merging[detail.Number] {
-			ui.Text("Merging on GitHub...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tDyn("Merging on GitHub...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			return
 		}
 		if state.confirm {
@@ -1246,7 +1246,7 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 			if state.repoErr != nil {
 				m.prErrorBlock("This folder can not open a pull request yet", state.repoErr, "")
 			} else if state.repoBusy {
-				ui.Text("Reading the repository...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("Reading the repository...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 			}
 			m.prCreateFiles(state)
 			m.prSection("Commit message")
@@ -1260,11 +1260,11 @@ func (m *Model) pullRequestCreatePane(state *prFlowState) {
 				m.prHint("An empty base branch goes to the branch the repository is checked out on by default.")
 			}
 			m.prSection("Title")
-			ui.TextInput(state.title).Label("Pull request title").Placeholder("A short title").Style(m.prFieldStyle())
+			ui.TextInput(state.title).Label("Pull request title").Placeholder(m.tDyn("A short title")).Style(m.prFieldStyle())
 			m.prSection("Description")
 			m.prTextArea(state.body, 3, 8, "Pull request description", "What changes and why")
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text("Open as a draft").Style(m.uiText(12, s.Grow(1), s.MinWidth(0), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
+				ui.Text(m.tDyn("Open as a draft")).Style(m.uiText(12, s.Grow(1), s.MinWidth(0), s.SingleLine(true)), s.TextColor(m.tok("textSecondary")))
 				ui.Dynamic(func() {
 					on := state.draft.Get()
 					label := "Off"
@@ -1359,7 +1359,7 @@ func (m *Model) prCreateBranch(state *prFlowState) {
 		if name == "" {
 			name = workspace.BranchFromTitle(state.title.Get())
 		}
-		ui.Text("New branch: "+name).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tf("New branch: %s", name)).Style(m.codeText(11, s.SingleLine(true)), s.MinWidth(0), s.SingleLine(true), s.TextColor(m.tok("textMuted")))
 	})
 	if state.repoRead && state.repoErr == nil && !state.repo.DefaultKnown {
 		m.prHint("The default branch of this repository could not be read, so the flow never commits to the branch it finds: it makes a new branch.")

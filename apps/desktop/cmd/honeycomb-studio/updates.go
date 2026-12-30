@@ -6,8 +6,19 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/studio"
 )
+
+// menuTranslator translates the native menu labels into the language the Studio
+// window shows. A window without a model keeps the English labels.
+func menuTranslator(desk *studioWindow) func(string) string {
+	locale := i18n.LocaleEN
+	if desk != nil && desk.model != nil {
+		locale = i18n.Normalize(desk.model.Shell().Settings().Locale())
+	}
+	return func(text string) string { return i18n.T(locale, text) }
+}
 
 // installUpdates adds the update window. It must run before the app does.
 // Builds that were not packaged with updates never look for one.
@@ -29,18 +40,19 @@ func installUpdates(model *studio.Model) {
 // text input owns keyboard focus (unlike mygo's built-in RoleViewMenu zoom
 // roles, which route through SurfaceCommand and are swallowed by text editors).
 func buildViewMenuItems(desk *studioWindow) []*mygo.MenuItem {
+	tr := menuTranslator(desk)
 	return []*mygo.MenuItem{
-		{Label: "Zoom In", Accelerator: "CmdOrCtrl+=", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: tr("Zoom In"), Accelerator: "CmdOrCtrl+=", Click: func(*mygo.MenuItem, *mygo.Window) {
 			if desk != nil && desk.model != nil {
 				desk.model.ZoomIn()
 			}
 		}},
-		{Label: "Zoom Out", Accelerator: "CmdOrCtrl+-", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: tr("Zoom Out"), Accelerator: "CmdOrCtrl+-", Click: func(*mygo.MenuItem, *mygo.Window) {
 			if desk != nil && desk.model != nil {
 				desk.model.ZoomOut()
 			}
 		}},
-		{Label: "Actual Size", Accelerator: "CmdOrCtrl+0", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: tr("Actual Size"), Accelerator: "CmdOrCtrl+0", Click: func(*mygo.MenuItem, *mygo.Window) {
 			if desk != nil && desk.model != nil {
 				desk.model.ZoomReset()
 			}
@@ -56,12 +68,13 @@ func installMenu(desk *studioWindow) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	tr := menuTranslator(desk)
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "HoneyComb Studio", Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
 			updater.MenuItem(),
 			mygo.Separator(),
-			{Label: "Settings...", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+			{Label: tr("Settings..."), Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 				desk.show()
 				desk.model.OpenSettings()
 			}},
@@ -76,7 +89,7 @@ func installMenu(desk *studioWindow) {
 		}},
 		{Role: mygo.RoleFileMenu},
 		{Role: mygo.RoleEditMenu},
-		{Label: "View", Submenu: buildViewMenuItems(desk)},
+		{Label: tr("View"), Submenu: buildViewMenuItems(desk)},
 		{Role: mygo.RoleWindowMenu},
 	}))
 }

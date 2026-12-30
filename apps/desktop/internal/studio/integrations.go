@@ -148,7 +148,7 @@ func (m *Model) inspectCCSwitch() {
 	}
 	dir := strings.TrimSpace(m.registry.ccswitchDir.Peek())
 	if dir == "" {
-		m.registry.notice.Set("Enter the CC Switch data folder first.")
+		m.registry.notice.Set(m.t("Enter the CC Switch data folder first."))
 		return
 	}
 	ctx, cancel := linkContext()
@@ -174,7 +174,7 @@ func (m *Model) importCCSwitch() {
 	}
 	dir := strings.TrimSpace(m.registry.ccswitchDir.Peek())
 	if dir == "" {
-		m.registry.notice.Set("Enter the CC Switch data folder first.")
+		m.registry.notice.Set(m.t("Enter the CC Switch data folder first."))
 		return
 	}
 	includeSecrets := m.registry.ccswitchSecrets.Peek()

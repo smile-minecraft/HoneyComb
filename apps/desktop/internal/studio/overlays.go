@@ -296,7 +296,7 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			ui.Text(pluginStateLabel(plugin.State)).Style(m.metaText(), s.TextColor(m.tok(stateColor)))
 		})
 		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
-			ui.Text(plugin.Runtime+" runtime").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tf("%s runtime", plugin.Runtime)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			ui.Text(fmt.Sprintf("%d channels", len(plugin.Contributes.Channels))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			ui.Text(fmt.Sprintf("%d surfaces", len(plugin.Contributes.Surfaces))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 			ui.Text(fmt.Sprintf("%d commands", len(plugin.Contributes.Commands))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))

@@ -1,13 +1,20 @@
 package i18n
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // writeFile writes content under dir/rel, creating parents.
@@ -608,4 +615,257 @@ func firstForbiddenEmoji(text string) (rune, bool) {
 		}
 	}
 	return 0, false
+}
+
+// studioTextGuardFiles lists the Studio view sources whose visible text is
+// guarded against the English base table. Each name is relative to the Studio
+// package directory.
+var studioTextGuardFiles = []string{
+	"deck.go", "browser.go", "options_picker.go", "pullrequests.go",
+	"accounts.go", "sessiondelete.go", "attachments.go", "sidebar.go",
+	"overlays.go", "companion.go", "integrations.go", "agents.go",
+}
+
+// textGuardSource is one Go file scanned by the untranslated text guard. The
+// directory is relative to the i18n package directory.
+type textGuardSource struct {
+	dir  string
+	file string
+}
+
+// studioChromeGuardSources are the shell and native menu sources whose
+// translated keys are verified against the English base table too.
+var studioChromeGuardSources = []textGuardSource{
+	{dir: filepath.Join("..", "app"), file: "shell_commands.go"},
+	{dir: filepath.Join("..", "..", "cmd", "honeycomb-studio"), file: "updates.go"},
+}
+
+// textGuardLiteral is one visible literal that must resolve through the
+// language pack.
+type textGuardLiteral struct {
+	file string
+	line int
+	kind string
+	text string
+}
+
+// textGuardReport collects the literals and translation key references of the
+// scanned sources.
+type textGuardReport struct {
+	literals []textGuardLiteral
+	keys     []textGuardLiteral
+}
+
+// TestStudioVisibleTextIsInLanguagePack guards Studio against hardcoded
+// English. Every visible literal handed to ui.Text, to a placeholder or a
+// tooltip, and every literal given to a status or notice setter must be a key
+// of the English base table, otherwise the four built-in languages cannot
+// translate it. Keys referenced through m.t, m.tDyn, m.tf, i18n.T and i18n.Tf
+// are verified the same way so a typo cannot silently fall back to English.
+func TestStudioVisibleTextIsInLanguagePack(t *testing.T) {
+	reg := NewRegistry()
+	base := reg.snapshot().base
+	report := textGuardReport{}
+	for _, name := range studioTextGuardFiles {
+		report.merge(t, textGuardSource{dir: filepath.Join("..", "studio"), file: name})
+	}
+	for _, source := range studioChromeGuardSources {
+		report.merge(t, source)
+	}
+	if len(report.literals) == 0 || len(report.keys) == 0 {
+		t.Fatalf("the guard scanned %d literals and %d keys, want both non-empty", len(report.literals), len(report.keys))
+	}
+	seen := map[string]bool{}
+	for _, literal := range report.literals {
+		if textGuardAllowedLiteral(literal.text) {
+			continue
+		}
+		if _, ok := base[literal.text]; ok {
+			continue
+		}
+		if seen[literal.text] {
+			continue
+		}
+		seen[literal.text] = true
+		t.Errorf("%s:%d %s uses %q, which is not a key of the English base table",
+			literal.file, literal.line, literal.kind, literal.text)
+	}
+	seenKey := map[string]bool{}
+	for _, key := range report.keys {
+		if _, ok := base[key.text]; ok {
+			continue
+		}
+		if seenKey[key.text] {
+			continue
+		}
+		seenKey[key.text] = true
+		t.Errorf("%s:%d %s references %q, which is not a key of the English base table",
+			key.file, key.line, key.kind, key.text)
+	}
+}
+
+// TestBuiltinLocaleKeySetsMatchEnglishBase verifies the four built-in
+// languages carry exactly the English base keys, so no translation can be lost
+// or invented on one side only.
+func TestBuiltinLocaleKeySetsMatchEnglishBase(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	base := map[string]bool{}
+	for _, key := range state.baseKeys {
+		base[key] = true
+	}
+	for _, entry := range state.entries {
+		for key := range entry.messages {
+			if !base[key] {
+				t.Errorf("%s carries %q, which is not in the English base table", entry.plugin.Code, key)
+			}
+		}
+		if len(entry.messages) != len(base) {
+			t.Errorf("%s carries %d keys, want %d like the English base table",
+				entry.plugin.Code, len(entry.messages), len(base))
+		}
+	}
+}
+
+// merge appends the guarded literals and key references of one source file.
+func (r *textGuardReport) merge(t *testing.T, source textGuardSource) {
+	t.Helper()
+	path := filepath.Join(source.dir, source.file)
+	found, err := scanTextGuard(path)
+	if err != nil {
+		t.Fatalf("guard %s: %v", path, err)
+	}
+	r.literals = append(r.literals, found.literals...)
+	r.keys = append(r.keys, found.keys...)
+}
+
+// scanTextGuard parses one Go source file and collects visible literals plus
+// translation key references.
+func scanTextGuard(path string) (textGuardReport, error) {
+	source, err := os.ReadFile(path)
+	if err != nil {
+		return textGuardReport{}, err
+	}
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, source, 0)
+	if err != nil {
+		return textGuardReport{}, err
+	}
+	report := textGuardReport{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if ident, ok := call.Fun.(*ast.Ident); ok {
+			// The shell and the native menu wrap i18n.T in a tr/tf helper.
+			if (ident.Name == "tr" || ident.Name == "tf") && len(call.Args) > 0 {
+				line := fset.Position(call.Pos()).Line
+				for _, key := range textGuardLiterals(call.Args[0]) {
+					report.keys = append(report.keys, textGuardLiteral{
+						file: path, line: line, kind: ident.Name, text: key,
+					})
+				}
+			}
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		receiver := textGuardExpr(fset, selector.X)
+		name := selector.Sel.Name
+		line := fset.Position(call.Pos()).Line
+		switch name {
+		case "Text", "Placeholder", "Tooltip":
+			if name == "Text" && receiver != "ui" {
+				return true
+			}
+			if len(call.Args) == 0 {
+				return true
+			}
+			for _, text := range textGuardLiterals(call.Args[0]) {
+				report.literals = append(report.literals, textGuardLiteral{
+					file: path, line: line, kind: "ui." + name, text: text,
+				})
+			}
+		case "Set":
+			if !textGuardNoticeReceiver(receiver) || len(call.Args) == 0 {
+				return true
+			}
+			for _, text := range textGuardLiterals(call.Args[0]) {
+				report.literals = append(report.literals, textGuardLiteral{
+					file: path, line: line, kind: receiver + ".Set", text: text,
+				})
+			}
+		case "t", "tDyn", "tf":
+			if receiver != "m" || len(call.Args) == 0 {
+				return true
+			}
+			for _, key := range textGuardLiterals(call.Args[0]) {
+				report.keys = append(report.keys, textGuardLiteral{
+					file: path, line: line, kind: "m." + name, text: key,
+				})
+			}
+		case "T", "Tf":
+			if receiver != "i18n" || len(call.Args) < 2 {
+				return true
+			}
+			for _, key := range textGuardLiterals(call.Args[1]) {
+				report.keys = append(report.keys, textGuardLiteral{
+					file: path, line: line, kind: "i18n." + name, text: key,
+				})
+			}
+		}
+		return true
+	})
+	return report, nil
+}
+
+// textGuardExpr renders an expression back to Go source.
+func textGuardExpr(fset *token.FileSet, node ast.Node) string {
+	buf := &bytes.Buffer{}
+	if err := printer.Fprint(buf, fset, node); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(buf.String())
+}
+
+// textGuardNoticeReceiver reports whether a receiver names a status or notice
+// slot, the two places Studio reports what just happened.
+func textGuardNoticeReceiver(receiver string) bool {
+	lower := strings.ToLower(receiver)
+	return strings.HasSuffix(lower, "status") || strings.Contains(lower, "notice")
+}
+
+// textGuardLiterals returns every string literal inside expr, which catches
+// concatenated sentences that have to move to a format key.
+func textGuardLiterals(expr ast.Expr) []string {
+	switch node := expr.(type) {
+	case *ast.BasicLit:
+		if node.Kind != token.STRING {
+			return nil
+		}
+		value, err := strconv.Unquote(node.Value)
+		if err != nil {
+			return nil
+		}
+		return []string{value}
+	case *ast.BinaryExpr:
+		return append(textGuardLiterals(node.X), textGuardLiterals(node.Y)...)
+	case *ast.ParenExpr:
+		return textGuardLiterals(node.X)
+	}
+	return nil
+}
+
+// textGuardAllowedLiteral reports whether a literal carries no words: an empty
+// reset, a glyph such as a close mark, or a pure format such as "%d of %d".
+func textGuardAllowedLiteral(text string) bool {
+	for _, r := range text {
+		if unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
 }

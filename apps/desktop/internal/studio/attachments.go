@@ -330,7 +330,7 @@ func (m *Model) pickAttachments() {
 		return func() {
 			switch {
 			case err != nil:
-				m.composerNotice.Set("The images could not be picked: " + reason(err))
+				m.composerNotice.Set(m.tf("The images could not be picked: %s", reason(err)))
 				m.refresh()
 			case len(paths) > 0:
 				m.attachFiles(paths)
@@ -790,21 +790,21 @@ func (m *Model) composerImagesRow() {
 					s.Align(s.Center), s.Justify(s.Center),
 				)
 				if !image.Preparing && len(image.Data) > 0 {
-					thumb = asButton(thumb).Tooltip("Preview " + image.Name).Style(s.Cursor(s.CursorPointer)).
+					thumb = asButton(thumb).Tooltip(m.tf("Preview %s", image.Name)).Style(s.Cursor(s.CursorPointer)).
 						OnClick(func() { m.openComposerImage(image) })
 				}
 				thumb.Children(func() {
 					if image.Preparing {
-						ui.Text("Preparing").Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
+						ui.Text(m.tDyn("Preparing")).Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
 						return
 					}
 					if image.Bitmap == nil {
-						ui.Text("Image").Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
+						ui.Text(m.tDyn("Image")).Style(m.uiText(10, s.TextColor(m.tok("textMuted"))))
 						return
 					}
 					ui.Image(image.Bitmap).Style(s.Width(composerThumbSide), s.Height(composerThumbSide))
 				})
-				asButton(ui.Row()).Label("Remove "+name).Tooltip("Remove "+name).Style(
+				asButton(ui.Row()).Label("Remove "+name).Tooltip(m.tf("Remove %s", name)).Style(
 					s.Width(composerRemoveSize), s.Height(composerThumbSide), s.NoShrink(true),
 					s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 				).OnClick(func() { m.removeComposerImage(index) }).Children(func() {
@@ -837,7 +837,7 @@ func (m *Model) composerDropHintView() {
 		s.Background(func() s.Color { return m.pal.Get().Token("bgElevated").Alpha(0.92) }),
 		s.BorderWidth(1), s.BorderColor(func() s.Color { return m.pal.Get().Honey }),
 	).Children(func() {
-		ui.Text("Drop images to attach them").Style(
+		ui.Text(m.tDyn("Drop images to attach them")).Style(
 			m.uiText(13, s.FontWeight(s.Semibold), s.TextColor(m.tok("textPrimary"))))
 	})
 }
@@ -873,11 +873,11 @@ func (m *Model) messageImagesView(message stage.BotMessage) {
 					s.Padding(8), s.Radius(cornerControl), s.Overflow(s.Clip),
 					s.Background(m.tok("bgSurface")), s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),
 				).Children(func() {
-					ui.Text("Loading the image").Style(m.uiText(11, s.TextColor(m.tok("textMuted"))))
+					ui.Text(m.tDyn("Loading the image")).Style(m.uiText(11, s.TextColor(m.tok("textMuted"))))
 				})
 			default:
 				width, height := messageThumbSize(image.Width, image.Height)
-				asButton(ui.Row()).Label(label).Tooltip("Open "+strings.ToLower(kind)).Style(
+				asButton(ui.Row()).Label(label).Tooltip(m.tf("Open %s", strings.ToLower(kind))).Style(
 					s.Width(s.Length(width)), s.Height(s.Length(height)), s.NoShrink(true),
 					s.Radius(cornerControl), s.Overflow(s.Clip), s.Cursor(s.CursorPointer),
 					s.BorderWidth(1), s.BorderColor(m.tok("borderDefault")),

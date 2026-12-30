@@ -34,8 +34,10 @@ import (
 	"github.com/smile-minecraft/HoneyComb/honeycomb/pkg/client"
 )
 
-// Version is the Studio build version. Release builds set it with -ldflags.
-var Version = "0.1.0"
+// Version is the Studio build version. Release builds set it with -ldflags,
+// so a source build reports the development placeholder instead of a number
+// that looks like a release.
+var Version = "dev"
 
 // Daemon socket discovery timeouts.
 const (

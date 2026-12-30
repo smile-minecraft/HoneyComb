@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/deck"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/ui/stage"
 )
@@ -36,6 +37,9 @@ type KeyResult struct {
 // surface shortcuts, the theme switches and every command a plugin contributed.
 func (s *Shell) registerCommands() {
 	index := NewPalette()
+	locale := i18n.Normalize(s.settings.Locale())
+	tr := func(text string) string { return i18n.T(locale, text) }
+	tf := func(text string, args ...any) string { return i18n.Tf(locale, text, args...) }
 	register := func(command Command) {
 		// Ids come from the built-in table and from plugin contributions, so a
 		// duplicate can only come from a malformed manifest that settings
@@ -48,21 +52,21 @@ func (s *Shell) registerCommands() {
 			Run: func() error { return s.SetStageView(target) },
 		})
 	}
-	view("stage.hexMap", "Show Hex Map", "1", stage.ViewHexMap)
-	view("stage.kanban", "Show Kanban Board", "2", stage.ViewKanban)
-	view("stage.conversation", "Show Conversation", "3", stage.ViewConversation)
+	view("stage.hexMap", tr("Show Hex Map"), "1", stage.ViewHexMap)
+	view("stage.kanban", tr("Show Kanban Board"), "2", stage.ViewKanban)
+	view("stage.conversation", tr("Show Conversation"), "3", stage.ViewConversation)
 
 	surfaces := []struct {
 		id, title, key, surface string
 	}{
-		{"surface.browser", "Open Browser Surface", "B", deck.SurfaceIDBrowser},
-		{"surface.terminal", "Open Terminal Surface", "T", deck.SurfaceIDTerminal},
-		{"surface.files", "Open Files Surface", "F", deck.SurfaceIDFiles},
-		{"surface.diff", "Open Diff Surface", "D", deck.SurfaceIDDiff},
-		{"surface.pullRequest", "Open Pull Request Surface", "P", deck.SurfaceIDPullRequest},
-		{"surface.linkedItems", "Open Linked Items Surface", "L", deck.SurfaceIDLinkedItems},
-		{"surface.device", "Open Device Surface", "M", deck.SurfaceIDDevice},
-		{"surface.sideChat", "Open Side Chat Surface", "S", deck.SurfaceIDSideChat},
+		{"surface.browser", tr("Open Browser Surface"), "B", deck.SurfaceIDBrowser},
+		{"surface.terminal", tr("Open Terminal Surface"), "T", deck.SurfaceIDTerminal},
+		{"surface.files", tr("Open Files Surface"), "F", deck.SurfaceIDFiles},
+		{"surface.diff", tr("Open Diff Surface"), "D", deck.SurfaceIDDiff},
+		{"surface.pullRequest", tr("Open Pull Request Surface"), "P", deck.SurfaceIDPullRequest},
+		{"surface.linkedItems", tr("Open Linked Items Surface"), "L", deck.SurfaceIDLinkedItems},
+		{"surface.device", tr("Open Device Surface"), "M", deck.SurfaceIDDevice},
+		{"surface.sideChat", tr("Open Side Chat Surface"), "S", deck.SurfaceIDSideChat},
 	}
 	for _, surface := range surfaces {
 		target := surface.surface
@@ -75,70 +79,70 @@ func (s *Shell) registerCommands() {
 		})
 	}
 	register(Command{
-		ID: "layout.toggleSidebar", Title: "Toggle Sidebar", Category: "Layout", Keybinding: "Cmd/Ctrl+B",
+		ID: "layout.toggleSidebar", Title: tr("Toggle Sidebar"), Category: "Layout", Keybinding: "Cmd/Ctrl+B",
 		Run: func() error {
 			_, err := s.ToggleSidebar()
 			return err
 		},
 	})
 	register(Command{
-		ID: "layout.toggleUsage", Title: "Toggle Usage Drawer", Category: "Layout", Keybinding: "Cmd/Ctrl+J",
+		ID: "layout.toggleUsage", Title: tr("Toggle Usage Drawer"), Category: "Layout", Keybinding: "Cmd/Ctrl+J",
 		Run: func() error {
 			_, err := s.ToggleUsage()
 			return err
 		},
 	})
 	register(Command{
-		ID: "layout.toggleDeck", Title: "Toggle Deck", Category: "Layout",
+		ID: "layout.toggleDeck", Title: tr("Toggle Deck"), Category: "Layout",
 		Run: func() error {
 			_, err := s.ToggleDeck()
 			return err
 		},
 	})
 	register(Command{
-		ID: "notifications.open", Title: "Open Notification Center", Category: "Navigate", Keybinding: "Cmd/Ctrl+Shift+N",
+		ID: "notifications.open", Title: tr("Open Notification Center"), Category: "Navigate", Keybinding: "Cmd/Ctrl+Shift+N",
 		Run: func() error {
 			s.ToggleNotifications()
 			return nil
 		},
 	})
 	register(Command{
-		ID: "settings.open", Title: "Open Settings", Category: "Navigate", Keybinding: "Cmd/Ctrl+,",
+		ID: "settings.open", Title: tr("Open Settings"), Category: "Navigate", Keybinding: "Cmd/Ctrl+,",
 		Run: func() error {
 			s.OpenSettings()
 			return nil
 		},
 	})
 	register(Command{
-		ID: "view.zoomIn", Title: "Zoom In", Category: "View", Keybinding: "Cmd/Ctrl+=",
+		ID: "view.zoomIn", Title: tr("Zoom In"), Category: "View", Keybinding: "Cmd/Ctrl+=",
 		Run: func() error {
 			_, err := s.ZoomIn()
 			return err
 		},
 	})
 	register(Command{
-		ID: "view.zoomOut", Title: "Zoom Out", Category: "View", Keybinding: "Cmd/Ctrl+-",
+		ID: "view.zoomOut", Title: tr("Zoom Out"), Category: "View", Keybinding: "Cmd/Ctrl+-",
 		Run: func() error {
 			_, err := s.ZoomOut()
 			return err
 		},
 	})
 	register(Command{
-		ID: "view.zoomReset", Title: "Reset Zoom", Category: "View", Keybinding: "Cmd/Ctrl+0",
+		ID: "view.zoomReset", Title: tr("Reset Zoom"), Category: "View", Keybinding: "Cmd/Ctrl+0",
 		Run: func() error {
 			_, err := s.ZoomReset()
 			return err
 		},
 	})
 	register(Command{
-		ID: "app.onboarding", Title: "Open Welcome Wizard", Category: "Appearance", Keybinding: "Cmd/Ctrl+Shift+O",
+		ID: "app.onboarding", Title: tr("Open Welcome Wizard"), Category: "Appearance", Keybinding: "Cmd/Ctrl+Shift+O",
 		Run: func() error {
 			s.OpenOnboarding()
 			return nil
 		},
 	})
 	register(Command{
-		ID: "theme.preserveHoney", Title: "Toggle Amber Accent Lock", Category: "Appearance",
+		ID: "theme.preserveHoney", Title: tr("Toggle Amber Accent Lock"), Category: "Appearance",
 		Run: func() error {
 			_, err := s.SetPreserveHoneyAccent(!s.settings.PreserveHoneyAccent())
 			return err
@@ -147,7 +151,7 @@ func (s *Shell) registerCommands() {
 	for _, option := range s.settings.Themes() {
 		themeID := option.ID
 		register(Command{
-			ID: "theme.select." + themeID, Title: "Theme: " + option.Name, Category: "Appearance",
+			ID: "theme.select." + themeID, Title: tf("Theme: %s", option.Name), Category: "Appearance",
 			Run: func() error {
 				_, err := s.SelectTheme(themeID)
 				return err

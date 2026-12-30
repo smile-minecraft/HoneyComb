@@ -91,7 +91,7 @@ func (m *Model) deleteSession(id string) {
 					m.markSessionAlreadyGone(id, loaded, snap, gen)
 					return
 				}
-				m.status.Set("Could not delete the session: " + reason(err))
+				m.status.Set(m.tf("Could not delete the session: %s", reason(err)))
 				m.refresh()
 				return
 			case result.Confirmation == daemonlink.SessionWorktreeConfirmNeeded:
@@ -265,9 +265,9 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 						m.reloadAfterExternalDelete(id)
 						return
 					}
-					m.status.Set("Could not delete the session: " + reason(err))
+					m.status.Set(m.tf("Could not delete the session: %s", reason(err)))
 				case result.Confirmation != "":
-					m.status.Set("A choice about the working copy is still required.")
+					m.status.Set(m.t("A choice about the working copy is still required."))
 				default:
 					m.dropSessionWorkspace(id)
 					if result.Worktree != nil || result.Notice != "" {
@@ -289,7 +289,7 @@ func (m *Model) chooseWorktreeDelete(choice string) {
 					m.reloadAfterExternalDelete(id)
 					return
 				}
-				st.errText = "Could not delete the session: " + reason(err)
+				st.errText = m.tf("Could not delete the session: %s", reason(err))
 				m.refresh()
 				return
 			case result.Confirmation != "":
@@ -467,25 +467,25 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 	if title == "" {
 		title = st.sessionID
 	}
-	ui.Text("Delete "+quoteTitle(title)+"?").Style(
+	ui.Text(m.tf("Delete %s?", quoteTitle(title))).Style(
 		m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
 	if st.path != "" {
 		line := st.path
 		if st.branch != "" {
 			line = st.path + " on branch " + st.branch
 		}
-		ui.Text("Working copy: "+line).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+		ui.Text(m.tf("Working copy: %s", line)).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 	}
 	if kept := m.dispatchedStay(st.sessionID); kept != "" {
 		ui.Text(kept).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 	}
 	if st.loading {
-		ui.Text("Checking what the working copy holds...").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn("Checking what the working copy holds...")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 	}
 	holds := worktreeDeleteHolds(st)
 	if len(holds) > 0 {
 		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Text("The working copy still holds:").Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
+			ui.Text(m.tDyn("The working copy still holds:")).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 			for _, hold := range holds {
 				ui.Text(hold).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
 			}
@@ -506,7 +506,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 		if branch == "" {
 			branch = "its branch"
 		}
-		ui.Text("Keep copy and delete session: the folder "+folder+" and "+branch+" stay on disk.").Style(
+		ui.Text(m.tf("Keep copy and delete session: the folder %s and %s stay on disk.", folder, branch)).Style(
 			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 		if !st.checkFailed {
 			lost := "Delete copy too: removes " + folder + " and " + branch + " from disk for good."
@@ -536,7 +536,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 				m.chooseWorktreeDelete(daemonlink.SessionWorktreeDiscard)
 			})
 			discard.Children(func() {
-				ui.Text("Delete copy too").Style(m.uiText(12), s.NoWrap(true), func() s.Attr {
+				ui.Text(m.tDyn("Delete copy too")).Style(m.uiText(12), s.NoWrap(true), func() s.Attr {
 					if locked {
 						return s.TextColor(m.tok("textMuted"))
 					}
@@ -552,7 +552,7 @@ func (m *Model) worktreeDeleteConfirmView(st *worktreeDeleteUI) {
 }
 
 func (m *Model) worktreeDeleteOutcomeView(st *worktreeDeleteUI) {
-	ui.Text("Session deleted").Style(
+	ui.Text(m.tDyn("Session deleted")).Style(
 		m.uiText(14, s.FontWeight(s.Semibold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
 	notice := st.notice
 	if notice == "" {
