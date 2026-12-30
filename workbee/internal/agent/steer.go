@@ -92,18 +92,6 @@ func (s *Session) applySteer(ctx context.Context, step int64) int {
 	return s.drainSteer(ctx, step, true)
 }
 
-// flushSteer drains every steering instruction that is still queued into the
-// transcript and reports how many were written.
-//
-// The loop calls it when the run stops, including when a step fails or the
-// caller cancels it: Steer already accepted those instructions, so they have to
-// reach the checkpoint the host resumes from instead of vanishing with the
-// queue. No model request follows a flush, so the stalled detector is left
-// alone.
-func (s *Session) flushSteer(ctx context.Context, step int64) int {
-	return s.drainSteer(ctx, step, false)
-}
-
 // flushAndCloseSteer atomically closes the steering queue and drains any
 // already-accepted instructions into the transcript, eliminating any race
 // window where a concurrent Steer could return nil and then be discarded.
