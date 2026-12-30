@@ -140,16 +140,18 @@ type PairingResult struct {
 // posts a plain text message of its own user, answers a question the agent
 // asked and stops the turn it runs. It reads the bots of this computer and
 // answers the escalation one of them raised, which is the only say it has over
-// them.
+// them. It answers a decision card as itself - the daemon records the identity
+// it authenticated, device:<id>, as the actor of the action - and acknowledges
+// the notifications it has shown, so the unread badge of the phone clears.
 //
 // Everything else - renaming or deleting a session, picking the options of an
 // agent, asking for a working copy of a project, writing or deleting a file,
 // running a command, creating, changing, deleting, resetting or escalating a
 // bot, changing the prompt settings, the swarm quota or the resource budget,
 // plugins,
-// subscriptions, pairings, the theme, the notifications, the accounts, the
-// GenUI actions and the remote listener switch - stays on the trusted local
-// transport, where the person at this computer is.
+// subscriptions, pairings, the theme, the accounts and the remote listener
+// switch - stays on the trusted local transport, where the person at this
+// computer is.
 //
 // The list is deliberately closed: a method added to the daemon is refused to
 // a paired device until it is named here.
@@ -219,8 +221,17 @@ func PairedDeviceMethods() []string {
 		MethodResourceBudgetGet,
 		MethodResourceStatus,
 
-		// GenUI surfaces are readable; dispatching actions on them is not.
+		// GenUI surfaces are readable, and the action a card offers is the one
+		// write a paired device has over them: it answers a decision card in its
+		// own name, and the daemon holds it to the identity it authenticated.
 		MethodGenUISnapshot,
+		MethodGenUIDispatchAction,
+
+		// The notifications of this computer are a read model for a paired
+		// device, and acknowledging the ones it has shown is the one write it
+		// may make over them: the unread badge it clears is the one of the
+		// phone. Reading the notification settings stays local.
+		MethodNotificationsMarkRead,
 
 		// What a paired device may make an agent do: open a session of a project
 		// of this computer, post a plain text message of its own user, answer a

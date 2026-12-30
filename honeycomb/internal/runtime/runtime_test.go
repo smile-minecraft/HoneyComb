@@ -154,7 +154,8 @@ func (b *stubBroker) Status(ctx context.Context, runID string) (swarm.RunStatus,
 }
 
 // Cancel stops one run.
-func (b *stubBroker) Cancel(ctx context.Context, runID string) error { return nil }
+func (b *stubBroker) Cancel(ctx context.Context, runID string) error      { return nil }
+func (b *stubBroker) Steer(ctx context.Context, runID, text string) error { return nil }
 
 // ListActive reports the runs that are still active.
 func (b *stubBroker) ListActive(ctx context.Context) ([]swarm.RunStatus, error) { return nil, nil }

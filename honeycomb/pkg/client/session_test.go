@@ -243,3 +243,18 @@ func TestPairedDeviceMethodsResourceMatrix(t *testing.T) {
 		t.Errorf("PairedDeviceMethods() = %q, want no resource method that writes", MethodResourceBudgetSet)
 	}
 }
+
+func TestPairedDeviceMethodsIncludesGenUIDispatchAndNotificationsMarkRead(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, method := range PairedDeviceMethods() {
+		allowed[method] = true
+	}
+	for _, method := range []string{
+		MethodGenUIDispatchAction,
+		MethodNotificationsMarkRead,
+	} {
+		if !allowed[method] {
+			t.Errorf("PairedDeviceMethods() missing %q", method)
+		}
+	}
+}

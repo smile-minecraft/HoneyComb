@@ -2,7 +2,6 @@ package studio
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
@@ -148,7 +147,7 @@ func (m *Model) inspectCCSwitch() {
 	}
 	dir := strings.TrimSpace(m.registry.ccswitchDir.Peek())
 	if dir == "" {
-		m.registry.notice.Set("Enter the CC Switch data folder first.")
+		m.registry.notice.Set(m.t("Enter the CC Switch data folder first."))
 		return
 	}
 	ctx, cancel := linkContext()
@@ -161,7 +160,7 @@ func (m *Model) inspectCCSwitch() {
 		return
 	}
 	m.registry.ccswitchSnapshot.Set(snapshot)
-	m.registry.notice.Set(fmt.Sprintf("CC Switch: %d provider(s), %d importable, %d ACP Only.", snapshot.TotalProviders, snapshot.ImportableCount, snapshot.ACPOnlyCount))
+	m.registry.notice.Set(m.tf("CC Switch: %d provider(s), %d importable, %d ACP Only.", snapshot.TotalProviders, snapshot.ImportableCount, snapshot.ACPOnlyCount))
 }
 
 // importCCSwitch imports the direct key providers of the injected CC Switch
@@ -174,7 +173,7 @@ func (m *Model) importCCSwitch() {
 	}
 	dir := strings.TrimSpace(m.registry.ccswitchDir.Peek())
 	if dir == "" {
-		m.registry.notice.Set("Enter the CC Switch data folder first.")
+		m.registry.notice.Set(m.t("Enter the CC Switch data folder first."))
 		return
 	}
 	includeSecrets := m.registry.ccswitchSecrets.Peek()
@@ -188,9 +187,9 @@ func (m *Model) importCCSwitch() {
 		return
 	}
 	if includeSecrets {
-		m.registry.notice.Set(fmt.Sprintf("Imported %d direct key provider(s); %d refused, %d need secrets.", result.Counts.Imported, result.Counts.Skipped, result.Counts.NeedsSecret))
+		m.registry.notice.Set(m.tf("Imported %d direct key provider(s); %d refused, %d need secrets.", result.Counts.Imported, result.Counts.Skipped, result.Counts.NeedsSecret))
 	} else {
-		m.registry.notice.Set(fmt.Sprintf("Previewed %d direct key provider(s); nothing was stored because secrets are off.", result.Counts.Importable))
+		m.registry.notice.Set(m.tf("Previewed %d direct key provider(s); nothing was stored because secrets are off.", result.Counts.Importable))
 	}
 	m.refreshRegistry()
 }

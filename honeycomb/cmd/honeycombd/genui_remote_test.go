@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,8 +191,10 @@ func TestRemoteDeviceReadsGenUIAndIsRefusedActionsOverTCPLoopback(t *testing.T) 
 		t.Fatalf("snapshot artifacts = %+v, want the rendered %s", snapshot.Artifacts, remoteGenUIArtifactID)
 	}
 
-	settledSeq := daemon.events.LastSeq()
-	_, err = remote.DispatchGenUIAction(ctx, protocol.UIActionEvent{
+	// A paired device may dispatch GenUI actions over the authenticated listener,
+	// and the daemon always records the authenticated device:<id> identity rather
+	// than trusting any spoofed Actor field from the client payload.
+	remoteAck, err := remote.DispatchGenUIAction(ctx, protocol.UIActionEvent{
 		RequestID:       "req_remote_click",
 		ArtifactID:      remoteGenUIArtifactID,
 		ArtifactVersion: rendered.Revision,
@@ -201,16 +204,19 @@ func TestRemoteDeviceReadsGenUIAndIsRefusedActionsOverTCPLoopback(t *testing.T) 
 		Actor:           "human:operator",
 		Timestamp:       testTime,
 	})
-	var rpcErr *client.RPCError
-	if !errors.As(err, &rpcErr) || rpcErr.Code != -32601 {
-		t.Fatalf("DispatchGenUIAction() over the authenticated listener error = %v, want method not found -32601", err)
+	if err != nil {
+		t.Fatalf("DispatchGenUIAction() over the authenticated listener error = %v", err)
 	}
-	// The refusal never reached the runtime: no audit record and no event.
-	if after := daemon.events.LastSeq(); after != settledSeq {
-		t.Fatalf("event log last seq = %d, want the %d the refusal left behind", after, settledSeq)
+	if remoteAck.Status != protocol.UIActionAckDelivered {
+		t.Fatalf("remote ack = %+v, want delivered navigation", remoteAck)
 	}
-	if audit := genuiAuditRecords(t, daemon.events); len(audit) != 0 {
-		t.Fatalf("audit records = %+v, want none for a refused device action", audit)
+	audit := genuiAuditRecords(t, daemon.events)
+	if len(audit) == 0 {
+		t.Fatal("want an audit record for the paired device action")
+	}
+	lastAudit := audit[len(audit)-1]
+	if !strings.HasPrefix(lastAudit.Actor, "device:") {
+		t.Fatalf("paired device audit actor = %q, want device:<id> (must not trust spoofed human:operator)", lastAudit.Actor)
 	}
 
 	// The trusted local operator still dispatches the same action.

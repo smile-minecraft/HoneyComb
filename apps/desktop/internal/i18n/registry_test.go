@@ -576,6 +576,333 @@ func TestScanHelpers(t *testing.T) {
 	}
 }
 
+// studioScopedFiles are the Studio view sources whose visible text is guarded here.
+var studioScopedFiles = []string{
+	"accounts.go",
+	"agents.go",
+	"attachments.go",
+	"browser.go",
+	"companion.go",
+	"deck.go",
+	"integrations.go",
+	"options_picker.go",
+	"overlays.go",
+	"pullrequests.go",
+	"sessiondelete.go",
+	"sidebar.go",
+}
+
+// studioBrandLiterals are product names that stay identical in every language.
+var studioBrandLiterals = map[string]bool{
+	"HoneyComb": true,
+}
+
+// studioTextCalls hand their whole argument straight to the screen, so a raw
+// English literal behind them is a string the translator never sees. The
+// placeholder, tooltip and notice calls of the same views are on the list for
+// the same reason: what they are given is read by a person, not a machine.
+var studioTextCalls = []string{"ui.Text(", "m.textButton(", ".Placeholder(", ".Tooltip(", "notice.Set("}
+
+// studioTranslationCalls look their key up in the language packs, so every
+// literal they receive has to exist in all four of them.
+var studioTranslationCalls = []string{"m.t(", "m.tDyn(", "m.tf(", "m.deckActionButton("}
+
+// TestStudioViewsRouteTextThroughTranslations fails when a Studio view shows a
+// literal that no language pack can translate, or looks up a key that a pack
+// does not ship.
+func TestStudioViewsRouteTextThroughTranslations(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	packages := map[Locale]map[string]string{}
+	for _, entry := range state.entries {
+		packages[entry.plugin.Code] = entry.messages
+	}
+	locales := []Locale{LocaleEN, LocaleZhTW, LocaleZhCN, LocaleJA}
+	for _, name := range studioScopedFiles {
+		path := filepath.Join("..", "studio", name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		source := string(data)
+		for _, literal := range rawTextLiterals(source) {
+			// A literal that is only format verbs and punctuation, such as
+			// "%s (%s)", carries no English word to translate. Everything else
+			// has to go through m.tDyn or m.tf: a raw literal never changes
+			// language, even when the language packs happen to know its text.
+			if !hasASCIILetter(formatVerbPattern.ReplaceAllString(literal, "")) || studioBrandLiterals[literal] {
+				continue
+			}
+			t.Errorf("%s hands %q straight to the screen: wrap it in m.tDyn or m.tf and add the key to the en, zh-TW, zh-CN and ja packs",
+				name, literal)
+		}
+		for _, key := range translationKeyLiterals(source) {
+			for _, locale := range locales {
+				if _, ok := packages[locale][key]; !ok {
+					t.Errorf("%s translates %q, but the %s language pack has no such key",
+						name, key, locale)
+				}
+			}
+		}
+	}
+}
+
+// TestBuiltinLocaleFilesStayCompleteAndSorted keeps the four language packs on
+// exactly the same keys, in the same order, so a missing translation cannot
+// hide behind an extra key.
+func TestBuiltinLocaleFilesStayCompleteAndSorted(t *testing.T) {
+	reg := NewRegistry()
+	state := reg.snapshot()
+	baseKeys := append([]string(nil), state.baseKeys...)
+	sort.Strings(baseKeys)
+	for _, entry := range state.entries {
+		code := string(entry.plugin.Code)
+		if len(entry.messages) != len(baseKeys) {
+			t.Errorf("%s ships %d keys, English has %d", code, len(entry.messages), len(baseKeys))
+		}
+		for _, key := range baseKeys {
+			if strings.TrimSpace(entry.messages[key]) == "" {
+				t.Errorf("%s has no value for %q", code, key)
+			}
+		}
+		data, err := os.ReadFile(filepath.Join("plugins", code, "messages.json"))
+		if err != nil {
+			t.Fatalf("read %s pack: %v", code, err)
+		}
+		keys := messageFileKeys(string(data))
+		if !sort.StringsAreSorted(keys) {
+			t.Errorf("%s keys are not sorted", code)
+		}
+		if !reflect.DeepEqual(keys, baseKeys) {
+			t.Errorf("%s key set differs from the English key set", code)
+		}
+	}
+}
+
+// simplifiedOnlyCharacters never appear in correctly written Traditional
+// Chinese, so finding one in the zh-TW pack means a Simplified string was
+// copied into it.
+const simplifiedOnlyCharacters = "简体设视图网错这个们时间开关显无数语认说读输连项动页试账键线运转择备删隐检测览预环权细总断闭复贴请选处区问题户记让过还进远应务单双变仅从众优会传声够头层属带帮广张弹当录态恶惊惯愿报拟据扩扫执挂与为见长门队现实学对给结经统续组级红约纳纸纯练绍绑绕绘络绝继绩绪维综缓缩罗罚义讲许论访证评识诉词译话该详误课谁调谈谢谨贝负贡财责败货质费资赏赖赚赢车轮软轻载辑边达迁逻遗邻释针银链镇闪阅阳阴阵阶际陆陈险随难顺领频颜额风飞饭饮饰馆马驱验骑鱼鸟鸡黄齐齿龙华协卖买举乐习乡书乱争"
+
+// traditionalOnlyCharacters are the forms Simplified Chinese replaced, so
+// finding one in the zh-CN pack means a Traditional or Japanese string was
+// copied into it.
+const traditionalOnlyCharacters = "體個時間設視圖網錯這個們顯無數語認說讀輸連項動頁試鍵線運轉擇備刪隱檢測覽預環權細總斷閉復貼請選處區問題戶記讓過還進遠應務單雙變僅從眾優會傳聲夠頭層屬帶幫廣張彈當錄態惡驚慣願報擬據擴掃執掛與為見長門隊現實學對給結經統續組級紅約納紙純練紹綁繞繪絡絕繼績緒維綜緩縮羅罰義講許論訪證評識訴詞譯話該詳誤課誰調談謝謹貝負貢財責敗貨質費資賞賴賺贏車輪軟輕載輯邊達遷邏遺鄰釋針銀鏈鎮閃閱陽陰陣階際陸陳險隨難順領頻顏額風飛飯飲飾館馬驅驗騎魚鳥雞黃齊齒龍華協賣買舉樂習鄉書亂爭麼於後裏"
+
+func TestTraditionalChineseLocaleCarriesNoSimplifiedCharacters(t *testing.T) {
+	for key, value := range builtinMessages(t, LocaleZhTW) {
+		if bad, ok := firstCharacterIn(value, simplifiedOnlyCharacters); ok {
+			t.Errorf("zh-TW %q = %q contains the simplified character %q", key, value, bad)
+		}
+	}
+}
+
+func TestSimplifiedChineseLocaleIsNotTraditionalOrJapanese(t *testing.T) {
+	messages := builtinMessages(t, LocaleZhCN)
+	japanese := builtinMessages(t, LocaleJA)
+	for key, value := range messages {
+		if bad, ok := firstCharacterIn(value, traditionalOnlyCharacters); ok {
+			t.Errorf("zh-CN %q = %q contains the traditional character %q", key, value, bad)
+		}
+		if bad, ok := firstKana(value); ok {
+			t.Errorf("zh-CN %q = %q contains the Japanese kana %q", key, value, bad)
+		}
+		if value == japanese[key] && strings.Contains(key, " ") && hasCJK(value) {
+			t.Errorf("zh-CN and ja both read %q for %q; the Japanese pack was copied into Simplified Chinese", value, key)
+		}
+	}
+}
+
+// builtinMessages returns the shipped messages of one builtin locale.
+func builtinMessages(t *testing.T, code Locale) map[string]string {
+	t.Helper()
+	for _, entry := range NewRegistry().snapshot().entries {
+		if entry.plugin.Code == code {
+			return entry.messages
+		}
+	}
+	t.Fatalf("locale %s is not shipped", code)
+	return nil
+}
+
+// rawTextLiterals returns the literals handed straight to the screen by the
+// Studio text calls, including the ones wrapped in fmt.Sprintf.
+func rawTextLiterals(source string) []string {
+	var literals []string
+	for _, call := range studioTextCalls {
+		for _, at := range indexesOf(source, call) {
+			rest := source[at+len(call):]
+			trimmed := strings.TrimLeft(rest, " \t")
+			if strings.HasPrefix(trimmed, "fmt.Sprintf(") {
+				trimmed = strings.TrimLeft(strings.TrimPrefix(trimmed, "fmt.Sprintf("), " \t")
+			}
+			if literal, ok := readDoubleQuotedLiteral(trimmed); ok {
+				literals = append(literals, literal)
+			}
+		}
+	}
+	return literals
+}
+
+// translationKeyLiterals returns every key the source passes to a translation call.
+func translationKeyLiterals(source string) []string {
+	var keys []string
+	for _, call := range studioTranslationCalls {
+		for _, at := range indexesOf(source, call) {
+			if literal, ok := readDoubleQuotedLiteral(strings.TrimLeft(source[at+len(call):], " \t")); ok {
+				keys = append(keys, literal)
+			}
+		}
+	}
+	return keys
+}
+
+// messageFileKeys returns the top level keys of a messages.json file in file order.
+func messageFileKeys(text string) []string {
+	var keys []string
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, "  \"") {
+			continue
+		}
+		if key, ok := readDoubleQuotedLiteral(line[2:]); ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// readDoubleQuotedLiteral reads a Go or JSON string literal at the start of text.
+func readDoubleQuotedLiteral(text string) (string, bool) {
+	if !strings.HasPrefix(text, "\"") {
+		return "", false
+	}
+	var out strings.Builder
+	for i := 1; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			if i+1 >= len(text) {
+				return "", false
+			}
+			i++
+			switch text[i] {
+			case 'n':
+				out.WriteByte('\n')
+			case 't':
+				out.WriteByte('\t')
+			default:
+				out.WriteByte(text[i])
+			}
+		case '"':
+			return out.String(), true
+		default:
+			out.WriteByte(text[i])
+		}
+	}
+	return "", false
+}
+
+// indexesOf returns every index of needle in source.
+func indexesOf(source, needle string) []int {
+	var found []int
+	for at := 0; at < len(source); {
+		next := strings.Index(source[at:], needle)
+		if next < 0 {
+			return found
+		}
+		found = append(found, at+next)
+		at += next + len(needle)
+	}
+	return found
+}
+
+func hasASCIILetter(text string) bool {
+	for _, r := range text {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCJK(text string) bool {
+	for _, r := range text {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+func firstCharacterIn(text, set string) (rune, bool) {
+	for _, r := range text {
+		if strings.ContainsRune(set, r) {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+func firstKana(text string) (rune, bool) {
+	for _, r := range text {
+		if (r >= 0x3040 && r <= 0x30FF) || (r >= 0xFF66 && r <= 0xFF9D) {
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+// paletteCommandKeys returns the English keys that apps/desktop/internal/app
+// stores in the command palette. The overlay translates them when it draws, so
+// every one of them has to exist in the language packs.
+func paletteCommandKeys(source string) []string {
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`Title:\s*("(?:[^"\\]|\\.)*")`),
+		regexp.MustCompile(`Category:\s*("(?:[^"\\]|\\.)*")`),
+		regexp.MustCompile(`view\("[^"]*",\s*("(?:[^"\\]|\\.)*")`),
+		regexp.MustCompile(`\{"surface\.[^"]*",\s*("(?:[^"\\]|\\.)*")`),
+	}
+	var keys []string
+	seen := map[string]bool{}
+	for _, pattern := range patterns {
+		for _, match := range pattern.FindAllStringSubmatch(source, -1) {
+			key, ok := readDoubleQuotedLiteral(match[1])
+			if !ok || seen[key] {
+				continue
+			}
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// TestPaletteCommandTitlesAreTranslatable keeps the command palette titles on
+// English keys that the overlay can translate while it draws, so switching
+// language after start still changes what Cmd+K shows.
+func TestPaletteCommandTitlesAreTranslatable(t *testing.T) {
+	path := filepath.Join("..", "app", "shell_commands.go")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	keys := paletteCommandKeys(string(data))
+	if len(keys) < 20 {
+		t.Fatalf("found %d palette keys in %s, want the whole command table", len(keys), path)
+	}
+	state := NewRegistry().snapshot()
+	packages := map[Locale]map[string]string{}
+	for _, entry := range state.entries {
+		packages[entry.plugin.Code] = entry.messages
+	}
+	for _, key := range keys {
+		for _, locale := range []Locale{LocaleEN, LocaleZhTW, LocaleZhCN, LocaleJA} {
+			if _, ok := packages[locale][key]; !ok {
+				t.Errorf("the command palette shows %q, but the %s language pack has no such key", key, locale)
+			}
+		}
+	}
+}
+
 // formatVerbs extracts fmt format verb multiset from text.
 func formatVerbs(text string) []string {
 	matches := formatVerbPattern.FindAllString(text, -1)

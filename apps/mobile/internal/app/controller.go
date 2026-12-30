@@ -18,14 +18,22 @@ var ErrEmptyPayload = errors.New("app: empty event payload")
 // ErrInvalidTheme reports a theme that was not built from a validated palette.
 var ErrInvalidTheme = errors.New("app: theme was not built by NewTheme")
 
+// ErrUnknownTheme reports a theme id the shared catalog of pkg/protocol does
+// not know, neither as a canonical id nor as a retired spelling of one.
+var ErrUnknownTheme = errors.New("app: unknown theme id")
+
 // Event types the companion broker pushes on its event stream.
 const (
 	// KindBadgeUpdated carries a protocol.NotificationBadgeState payload.
 	KindBadgeUpdated = "notification.badge.updated"
 	// KindPlanHexMapUpdated carries a protocol.PlanHexMapSnapshot payload.
 	KindPlanHexMapUpdated = "plan.hexmap.updated"
-	// KindUsageUpdated carries a protocol.UsageAndContextSnapshot payload.
-	KindUsageUpdated = "usage.updated"
+	// KindUsageUpdated is the event honeycombd publishes when an agent reported
+	// the usage and context of a session. The daemon names the session in the
+	// payload and holds the snapshot itself, so a client reads usage.get for the
+	// session it names; a broker that publishes the snapshot on the event
+	// carries it in the payload instead.
+	KindUsageUpdated = "usage.reported"
 	// KindSessionCreated carries a client.Session payload.
 	KindSessionCreated = "session.created"
 	// KindSessionMessage carries a client.SessionMessage payload.
@@ -92,6 +100,24 @@ func (c *Controller) SetTheme(theme Theme) error {
 	defer c.mu.Unlock()
 	c.theme = theme
 	return nil
+}
+
+// ThemeForID resolves one theme id the broker reports into the token resolver
+// the companion paints with. Both the canonical ids of pkg/protocol.ThemeCatalog
+// and the retired spellings that still resolve to one of them are accepted, so a
+// daemon that persisted an older id keeps theming the phone.
+func ThemeForID(id string) (Theme, error) {
+	canonical := protocol.NormalizeThemeID(id)
+	if canonical == "" {
+		return Theme{}, fmt.Errorf("%w: %q", ErrUnknownTheme, id)
+	}
+	for _, palette := range protocol.ThemeCatalog() {
+		if palette.ID != canonical {
+			continue
+		}
+		return NewTheme(palette)
+	}
+	return Theme{}, fmt.Errorf("%w: %q", ErrUnknownTheme, id)
 }
 
 // ActiveTab returns the destination currently shown.

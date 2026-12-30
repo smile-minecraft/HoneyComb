@@ -48,8 +48,8 @@ func (s MergeTrainItemState) IsValid() bool { return mergeTrainItemStates.IsVali
 // Validate returns a *ValidationError when s is not a defined item state.
 func (s MergeTrainItemState) Validate() error { return mergeTrainItemStates.Validate(s) }
 
-// IsTerminal reports whether s ends the life of an item, so the train no longer
-// counts it against the batch size.
+// IsTerminal reports whether s ends the life of an item, so the item stays in
+// the snapshot as history instead of occupying a place in the train.
 func (s MergeTrainItemState) IsTerminal() bool {
 	switch s {
 	case MergeTrainStateMerged, MergeTrainStateConflict, MergeTrainStateChecksFailed,
@@ -65,6 +65,18 @@ func (s MergeTrainItemState) IsTerminal() bool {
 func (s MergeTrainItemState) IsFailure() bool {
 	switch s {
 	case MergeTrainStateConflict, MergeTrainStateChecksFailed, MergeTrainStateScopeViolation:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsInFlight reports whether s is a state the train is working on right now:
+// rebasing, testing or merging. A queued item waits for its batch to start, so
+// it does not occupy the batch, and a terminal item is history.
+func (s MergeTrainItemState) IsInFlight() bool {
+	switch s {
+	case MergeTrainStateRebasing, MergeTrainStateTesting, MergeTrainStateMerging:
 		return true
 	default:
 		return false
@@ -306,8 +318,14 @@ func (s MergeTrainSnapshot) Normalize() MergeTrainSnapshot {
 
 // Validate returns a *ValidationError describing every invalid merge train field.
 // The snapshot is validated in its normalized form, so an unset policy option is
-// accepted as its default. A pull request may ride the train only once, and the
-// number of items still in flight must not exceed the batch size of the policy.
+// accepted as its default.
+//
+// A pull request holds at most one active item at a time, while the items it
+// already finished stay in the snapshot as terminal history, so a pull request
+// that re-enters the train keeps its past. Only the items the train is working
+// on right now (rebasing, testing or merging) count against the batch size: a
+// queued item waits for its batch to start, so the queue may hold more pull
+// requests than one batch merges.
 func (s MergeTrainSnapshot) Validate() error {
 	var v ValidationError
 	n := s.Normalize()
@@ -317,25 +335,25 @@ func (s MergeTrainSnapshot) Validate() error {
 	requireTime(&v, "updatedAt", n.UpdatedAt)
 	v.absorb("policy", n.Policy.Validate())
 
-	seen := make(map[int]int, len(n.Items))
-	active := 0
+	active := make(map[int]int, len(n.Items))
+	inFlight := 0
 	for i, item := range n.Items {
 		field := fmt.Sprintf("items[%d]", i)
 		v.absorb(field, item.Validate())
-		if item.PullRequestNumber > 0 {
-			if first, ok := seen[item.PullRequestNumber]; ok {
+		if item.PullRequestNumber > 0 && !item.State.IsTerminal() {
+			if first, ok := active[item.PullRequestNumber]; ok {
 				v.add(field+".pullRequestNumber",
-					fmt.Sprintf("duplicates the pull request of items[%d]", first))
+					fmt.Sprintf("duplicates the active pull request of items[%d]", first))
 			} else {
-				seen[item.PullRequestNumber] = i
+				active[item.PullRequestNumber] = i
 			}
 		}
-		if !item.State.IsTerminal() {
-			active++
+		if item.State.IsInFlight() {
+			inFlight++
 		}
 	}
-	if limit := n.Policy.MaxBatchSize; limit >= MinMergeTrainMaxBatchSize && active > limit {
-		v.add("items", fmt.Sprintf("must not hold more than %d items in flight (got %d)", limit, active))
+	if limit := n.Policy.MaxBatchSize; limit >= MinMergeTrainMaxBatchSize && inFlight > limit {
+		v.add("items", fmt.Sprintf("must not hold more than %d items in flight (got %d)", limit, inFlight))
 	}
 	return v.err()
 }

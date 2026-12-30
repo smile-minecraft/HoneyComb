@@ -19,6 +19,7 @@ const (
 	settingsTabGeneral      = "general"
 	settingsTabAppearance   = "appearance"
 	settingsTabAgents       = "agents"
+	settingsTabBots         = "bots"
 	settingsTabModels       = "models"
 	settingsTabIntegrations = "integrations"
 	settingsTabMCP          = "mcp"
@@ -45,6 +46,7 @@ var settingsPages = []struct {
 	{ID: settingsTabGeneral, Label: "General", Icon: "settings"},
 	{ID: settingsTabAppearance, Label: "Appearance", Icon: "appearance"},
 	{ID: settingsTabAgents, Label: "Agents", Icon: "bot"},
+	{ID: settingsTabBots, Label: "Bots", Icon: "bot"},
 	{ID: settingsTabModels, Label: "Models & Keys", Icon: "key"},
 	{ID: settingsTabIntegrations, Label: "Integrations", Icon: "plug"},
 	{ID: settingsTabMCP, Label: "MCP", Icon: "capabilities"},
@@ -61,6 +63,8 @@ func normalizeSettingsTab(id string) string {
 		return settingsTabAppearance
 	case settingsTabAgents:
 		return settingsTabAgents
+	case settingsTabBots:
+		return settingsTabBots
 	case settingsTabModels, settingsTabSubscriptions, settingsTabAPIKeys:
 		return settingsTabModels
 	case settingsTabIntegrations:
@@ -114,6 +118,7 @@ func (m *Model) settingsView() {
 	ui.Show(func() bool { return m.read().SettingsOpen() }, func() {
 		closeSettings := func() {
 			m.act(func() error {
+				m.cancelBotDelete()
 				m.shell.CloseSettings()
 				return nil
 			})
@@ -144,6 +149,7 @@ func (m *Model) settingsView() {
 					m.settingsContentColumn(closeSettings)
 				})
 			})
+			m.botsDeleteConfirmView()
 		})
 	})
 }
@@ -176,6 +182,9 @@ func (m *Model) settingsNavColumn() {
 					jellyRowMotion(),
 				).OnClick(func() {
 					m.settingsTab.Set(id)
+					if id == settingsTabBots {
+						m.refreshBots()
+					}
 					if id == settingsTabModels || id == settingsTabAgents || id == settingsTabIntegrations ||
 						id == settingsTabGeneral || id == settingsTabMCP || id == settingsTabSkills {
 						m.refreshRegistry()
@@ -221,6 +230,7 @@ func (m *Model) settingsContentColumn(closeSettings func()) {
 				m.settingsPage(settingsTabGeneral, m.settingsGeneralPage)
 				m.settingsPage(settingsTabAppearance, m.settingsAppearancePage)
 				m.settingsPage(settingsTabAgents, m.settingsAgentsPage)
+				m.settingsPage(settingsTabBots, m.settingsBotsPage)
 				m.settingsPage(settingsTabModels, m.settingsModelsPage)
 				m.settingsPage(settingsTabIntegrations, m.settingsIntegrationsPage)
 				m.settingsPage(settingsTabMCP, m.settingsMCPPage)

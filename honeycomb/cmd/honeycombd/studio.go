@@ -1221,6 +1221,14 @@ func (d *Daemon) handlePTYStart(ctx context.Context, params json.RawMessage) (an
 		// it: remotePTYProvider and handlePTYClose answer for this record alone.
 		d.rememberRemoteTerminal(session.ID(), identity.DeviceID())
 	}
+	// If a short-lived PTY already exited between d.pty.Start and remember*,
+	// OnExit ran before the map entries existed; drop any stale records now.
+	if d.pty != nil {
+		if _, alive := d.pty.Session(session.ID()); !alive {
+			d.forgetTerminal(session.ID())
+			d.forgetRemoteTerminal(session.ID())
+		}
+	}
 	cols, rows := p.Cols, p.Rows
 	if cols == 0 {
 		cols = 80

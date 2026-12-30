@@ -49,16 +49,38 @@ type remoteGatewaySettings struct {
 
 // themeCatalog lists every theme id theme.set accepts. The palette of each id
 // belongs to the user interface; the daemon only records which one is active.
-var themeCatalog = []string{"honeycomb-dark", "honeycomb-light", "honeycomb-contrast"}
+//
+// The catalogue is the one of pkg/protocol, which every shell of the product
+// renders from, so a theme the user picked here is a theme the phone and the
+// desktop know too. The retired spellings that still resolve to one of its
+// palettes stay accepted, and the default id leads the list, so a data
+// directory that persisted an older id keeps its theme.
+func themeCatalog() []string {
+	palettes := protocol.ThemeCatalog()
+	ids := make([]string, 0, len(palettes)+2)
+	ids = append(ids, DefaultThemeID)
+	for _, palette := range palettes {
+		if !slices.Contains(ids, palette.ID) {
+			ids = append(ids, palette.ID)
+		}
+	}
+	aliases := protocol.ThemeAliases()
+	retired := make([]string, 0, len(aliases))
+	for id := range aliases {
+		retired = append(retired, id)
+	}
+	slices.Sort(retired)
+	for _, id := range retired {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
 
 // validTheme reports whether id is a theme the daemon knows.
 func validTheme(id string) bool {
-	for _, known := range themeCatalog {
-		if id == known {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(themeCatalog(), id)
 }
 
 // botSettings is the optional bot configuration of the daemon. Every adapter

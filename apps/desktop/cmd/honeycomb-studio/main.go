@@ -35,7 +35,7 @@ import (
 )
 
 // Version is the Studio build version. Release builds set it with -ldflags.
-var Version = "0.1.0"
+var Version = "dev"
 
 // Daemon socket discovery timeouts.
 const (

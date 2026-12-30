@@ -268,6 +268,20 @@ func (d *Daemon) handleGenUIDispatchAction(ctx context.Context, params json.RawM
 			Message: "genui.dispatchAction needs an authenticated connection identity",
 		}
 	}
+	// A paired device answers a card as itself. The runtime records the actor it
+	// is handed in the audit trail of the artifact and in the approval chain of
+	// the card, so a device action has to name the device the gateway
+	// authenticated (device:<id>): an action that arrived without one would be
+	// recorded under a name nobody proved.
+	if identity, ok := gateway.IdentityFromContext(ctx); ok && identity.Kind() == gateway.IdentityKindDevice {
+		if identity.DeviceID() == "" || actor != identity.Actor() ||
+			!strings.HasPrefix(actor, gateway.IdentityKindDevice+":") {
+			return nil, &gateway.RPCError{
+				Code:    codeUnauthorized,
+				Message: "genui.dispatchAction from a paired device needs the identity of that device",
+			}
+		}
+	}
 	ack, err := d.genui.HandleAction(ctx, actor, event)
 	if err != nil {
 		return nil, genuiError(err)

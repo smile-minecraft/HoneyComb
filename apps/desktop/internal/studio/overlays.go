@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -147,7 +146,7 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 		if active {
 			color = "textPrimary"
 		}
-		ui.Text(m.tDyn(command.Title)).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color))).TooltipTruncated()
+		ui.Text(m.paletteCommandTitle(command.Title)).Style(m.bodyText(), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok(color))).TooltipTruncated()
 		if command.Category != "" {
 			ui.Text(m.tDyn(command.Category)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		}
@@ -158,6 +157,24 @@ func (m *Model) paletteRow(index int, command app.Command, active bool) {
 			)
 		}
 	})
+}
+
+// paletteTitlePrefixes are the English prefixes the command index puts in
+// front of a name it does not own, such as a theme or a session.
+var paletteTitlePrefixes = []string{"Theme: ", "Language: ", "Message Bot: ", "Open Session: ", "Switch Project: "}
+
+// paletteCommandTitle translates one palette title as its row draws it. The
+// command index keeps the English title it was registered with, so switching
+// language after start still changes what Cmd+K shows. A prefixed title is
+// translated on its prefix alone and keeps the name it was built with.
+func (m *Model) paletteCommandTitle(title string) func() string {
+	for _, prefix := range paletteTitlePrefixes {
+		if name, ok := strings.CutPrefix(title, prefix); ok {
+			translated := m.tDyn(prefix)
+			return func() string { return translated() + name }
+		}
+	}
+	return m.tDyn(title)
 }
 
 // floatingPanel is a panel that lies over the window without stopping the rest
@@ -292,13 +309,13 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			if plugin.Enabled() {
 				stateColor = "statusSuccess"
 			}
-			ui.Text(pluginStateLabel(plugin.State)).Style(m.metaText(), s.TextColor(m.tok(stateColor)))
+			ui.Text(m.tDyn(pluginStateLabel(plugin.State))).Style(m.metaText(), s.TextColor(m.tok(stateColor)))
 		})
 		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
-			ui.Text(plugin.Runtime+" runtime").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d channels", len(plugin.Contributes.Channels))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d surfaces", len(plugin.Contributes.Surfaces))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d commands", len(plugin.Contributes.Commands))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%s runtime", plugin.Runtime) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d channels", len(plugin.Contributes.Channels)) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d surfaces", len(plugin.Contributes.Surfaces)) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d commands", len(plugin.Contributes.Commands)) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		if plugin.Reason != "" {
 			ui.Text(plugin.Reason).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
@@ -307,7 +324,7 @@ func (m *Model) livePluginRow(plugin daemonlink.Plugin) {
 			ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 				for _, sf := range plugin.Contributes.Surfaces {
 					surfaceID := sf.ID
-					m.textButton("Open "+sf.Title, never, func() {
+					m.textButtonDyn(func() string { return m.tf("Open %s", sf.Title) }, never, func() {
 						m.act(func() error {
 							if _, err := m.shell.Deck().OpenSurface(surfaceID); err != nil {
 								return err
@@ -340,9 +357,9 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 		}
 		ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
 			ui.Text(plugin.Runtime).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d channels", plugin.Channels)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d surfaces", plugin.Surfaces)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
-			ui.Text(fmt.Sprintf("%d commands", plugin.Commands)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d channels", plugin.Channels) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d surfaces", plugin.Surfaces) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+			ui.Text(func() string { return m.tf("%d commands", plugin.Commands) }).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		})
 		ui.Row().Style(s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
 			label := "Enable"
@@ -355,7 +372,7 @@ func (m *Model) localPluginRow(plugin app.PluginView) {
 				})
 			})
 			if plugin.Permissions.RequiresTrust && !plugin.Trusted {
-				m.textButton("Trust", never, func() {
+				m.textButtonDyn(m.tDyn("Trust"), never, func() {
 					m.act(func() error {
 						return m.shell.Settings().TrustPlugin(id)
 					})
@@ -409,9 +426,9 @@ func (m *Model) themeRow(option app.ThemeOption) {
 	m.hoverFill(row, 0)
 	row.Children(func() {
 		ui.Text(option.Name).Style(m.bodyText(), s.Grow(1), s.TextColor(m.tok("textPrimary")))
-		ui.Text(themeKindLabel(option.Kind)).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+		ui.Text(m.tDyn(themeKindLabel(option.Kind))).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		if option.Active {
-			ui.Text("Active").Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
+			ui.Text(m.tDyn("Active")).Style(m.metaText(), s.FontWeight(s.Semibold), s.TextColor(m.tok("accentHoney")))
 		}
 	})
 }
