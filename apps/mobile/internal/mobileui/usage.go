@@ -648,15 +648,16 @@ func (m *Model) cancelKillSwitch() {
 
 // releaseKillSwitch clears an engaged switch after the fleet was restarted.
 func (m *Model) releaseKillSwitch() {
+	if !m.link.Peek().Online || m.opts.Hooks.OnResume == nil {
+		return
+	}
 	if err := m.ctl.Usage().KillSwitch().Release(); err != nil {
 		m.notice.Set(err.Error())
 		m.bump()
 		return
 	}
 	m.bump()
-	if m.opts.Hooks.OnResume != nil {
-		m.opts.Hooks.OnResume()
-	}
+	m.opts.Hooks.OnResume()
 }
 
 // scheduleKillExpiry updates the countdown without extending the confirmation window.

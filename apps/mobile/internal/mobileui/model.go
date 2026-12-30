@@ -203,7 +203,12 @@ func (m *Model) flushChanged() {
 func (m *Model) SetLink(state LinkState) {
 	m.linkPending.Store(&state)
 	if post := m.post.Load(); post != nil {
-		(*post)(func() { m.link.Set(state) })
+		(*post)(func() {
+			m.link.Set(state)
+			if !state.Online && m.ctl.Usage().KillSwitch().Armed() {
+				m.cancelKillSwitch()
+			}
+		})
 	}
 }
 

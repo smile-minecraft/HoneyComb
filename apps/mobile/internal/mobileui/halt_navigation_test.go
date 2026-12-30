@@ -100,6 +100,11 @@ func TestOfflineHaltCannotDispatchOrResume(t *testing.T) {
 	h.model.confirmKillSwitch()
 	h.wantNoText(app.KillSwitchLabelArmed)
 	h.wantNoText(KillSwitchResumeLabel)
+	h.model.SetLink(LinkState{Online: true})
+	h.tt.Frame()
+	if h.ctl.Usage().KillSwitch().Armed() {
+		t.Fatal("reconnected with a stale confirmation")
+	}
 	if h.halts != 0 || h.resumes != 0 {
 		t.Fatal("dispatched offline")
 	}

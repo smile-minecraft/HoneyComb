@@ -508,6 +508,8 @@ func (m *Model) hasUrgentRooms(pal *Palette, controller *stage.Controller) bool 
 // paintCommand paints one declarative stage command offset by dx, dy.
 func (m *Model) paintCommand(p *ui.Painter, pal *Palette, cmd stage.DrawCommand, dx, dy float32) {
 	switch cmd.Tag {
+	case "kanban.column.title":
+		cmd.Text = m.t(cmd.Text)
 	case "kanban.card.avatar":
 		return
 	case "kanban.card.avatar.label", "kanban.card.owner":
