@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -251,8 +252,10 @@ func TestToolResultLimitSpillsFullOutputToPrivateFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat spill directory: %v", err)
 	}
-	if perm := dirInfo.Mode().Perm(); perm != spillDirMode {
-		t.Fatalf("spill directory mode = %o, want %o", perm, spillDirMode)
+	if runtime.GOOS != "windows" {
+		if perm := dirInfo.Mode().Perm(); perm != spillDirMode {
+			t.Fatalf("spill directory mode = %o, want %o", perm, spillDirMode)
+		}
 	}
 
 	path := spilledPath(t, notice)
@@ -266,8 +269,10 @@ func TestToolResultLimitSpillsFullOutputToPrivateFile(t *testing.T) {
 	if !fileInfo.Mode().IsRegular() {
 		t.Fatalf("spill file mode = %v, want a regular file", fileInfo.Mode())
 	}
-	if perm := fileInfo.Mode().Perm(); perm != spillFileMode {
-		t.Fatalf("spill file mode = %o, want %o", perm, spillFileMode)
+	if runtime.GOOS != "windows" {
+		if perm := fileInfo.Mode().Perm(); perm != spillFileMode {
+			t.Fatalf("spill file mode = %o, want %o", perm, spillFileMode)
+		}
 	}
 	stored, err := os.ReadFile(path)
 	if err != nil {
@@ -554,8 +559,10 @@ func TestToolResultLimitSpillsConcurrentCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat spill file %s: %v", path, err)
 		}
-		if perm := info.Mode().Perm(); perm != spillFileMode {
-			t.Fatalf("spill file %s mode = %o, want %o", path, perm, spillFileMode)
+		if runtime.GOOS != "windows" {
+			if perm := info.Mode().Perm(); perm != spillFileMode {
+				t.Fatalf("spill file %s mode = %o, want %o", path, perm, spillFileMode)
+			}
 		}
 		stored, err := os.ReadFile(path)
 		if err != nil {
