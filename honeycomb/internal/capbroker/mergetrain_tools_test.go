@@ -722,6 +722,7 @@ func TestMergeTrainPRNumberArgument(t *testing.T) {
 		{name: "int64", args: map[string]any{"prNumber": int64(42)}, want: 42, whole: true},
 		{name: "json number", args: map[string]any{"prNumber": json.Number("42")}, want: 42, whole: true},
 		{name: "fractional json number", args: map[string]any{"prNumber": json.Number("42.9")}, want: 0, whole: false},
+		{name: "overflow float64", args: map[string]any{"prNumber": 1e30}, want: 0, whole: false},
 		{name: "missing", args: map[string]any{}, want: 0, whole: true},
 		{name: "nil", args: map[string]any{"prNumber": nil}, want: 0, whole: true},
 	}

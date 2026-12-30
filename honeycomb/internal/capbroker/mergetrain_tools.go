@@ -411,7 +411,8 @@ func mergeTrainPRNumber(args map[string]any) (prNumber int, whole bool) {
 		case int64:
 			return int(value), true
 		case float64:
-			if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) ||
+				value < -float64(1<<53) || value > float64(1<<53) {
 				return 0, false
 			}
 			return int(value), true
