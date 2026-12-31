@@ -39,7 +39,7 @@ func (m *Model) sidebarView() {
 		).Children(func() {
 			ui.Show(func() bool { return !botMode() }, m.searchButton)
 			ui.Box().Hidden(func() bool { return !botMode() }).Style(s.Width(s.Fill), s.Padding(0, 8)).Children(func() {
-				ui.SearchField(m.botQuery).Placeholder(sidebar.SearchPlaceholder).Label("Search bots").Style(s.Width(s.Fill), s.Radius(cornerPill))
+				ui.SearchField(m.botQuery).Placeholder(m.tDyn("Search bots")).Label("Search bots").Style(s.Width(s.Fill), s.Radius(cornerPill))
 			})
 		})
 		ui.Watch(m.botQuery.Get, func(query, _ string) {

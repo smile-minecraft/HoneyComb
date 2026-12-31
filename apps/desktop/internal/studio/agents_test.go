@@ -12,6 +12,7 @@ import (
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/app"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink"
 	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/daemonlink/daemontest"
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 )
 
 // openEmptyWindow opens a live window over a daemon without any project, as a
@@ -26,7 +27,7 @@ func openEmptyWindow(t *testing.T, stub *agentStub, folder string) (*Model, *ui.
 	daemon := daemontest.StartIn(t, daemontest.Binary(t), t.TempDir(), filepath.Join(socketDir, "hc.sock"))
 	return openLiveWindow(t, Options{
 		Link:       stub.front(t, daemon.Socket),
-		PickFolder: func() (string, error) { return folder, nil },
+		PickFolder: func(i18n.Locale) (string, error) { return folder, nil },
 	})
 }
 

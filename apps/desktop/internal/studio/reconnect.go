@@ -74,7 +74,7 @@ func (m *Model) noteConnection(ctx context.Context, up bool) {
 // had started it. One that the user runs is theirs to start.
 func (m *Model) declareLost(ctx context.Context) {
 	lost := &m.daemon.lost
-	m.live.reason = "It stopped. Nothing new shows until it runs again."
+	m.live.reason = m.t("It stopped. Nothing new shows until it runs again.")
 	m.terminalsDaemonLost()
 	if m.signIn != nil {
 		// The sign-in ran in the daemon too: it ended with it, and the panel
@@ -95,7 +95,7 @@ func (m *Model) declareLost(ctx context.Context) {
 			lost.restarts = append(recent, now)
 			m.reviveDaemon(ctx, lost.pauses[len(recent)])
 		} else {
-			m.live.reason = "It keeps stopping, so it was not started again. Its log is honeycombd.log in " + m.daemon.DataDir + "."
+			m.live.reason = m.tf("It keeps stopping, so it was not started again. Its log is honeycombd.log in %s.", m.daemon.DataDir)
 		}
 	}
 	lost.shown.Set(true)
@@ -124,14 +124,14 @@ func (m *Model) reviveDaemon(ctx context.Context, pause time.Duration) {
 		defer cancel()
 		link, err := start(startCtx)
 		if err != nil {
-			return func() { failed("It did not start again: " + err.Error()) }
+			return func() { failed(m.tf("It did not start again: %s", err.Error())) }
 		}
 		_ = link.Close()
 		return func() {
 			outage := m.daemon.lost.outages
 			m.after(ctx, lostDaemonReturn, func() {
 				if m.daemon.lost.outages == outage {
-					failed("It runs again, but the window does not reach it.")
+					failed(m.t("It runs again, but the window does not reach it."))
 				}
 			})
 		}

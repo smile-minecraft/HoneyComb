@@ -166,7 +166,7 @@ func (m *Model) stageInspectorView(controller *stage.Controller, docked bool) {
 				s.Grow(1), s.MinWidth(0), s.SingleLine(false), s.MaxLines(2),
 				s.TextColor(m.tok("textPrimary")),
 			).TooltipTruncated()
-			m.textButton(m.t("Close"), func() bool { return false }, m.clearInspector).Label("Close inspector")
+			m.textButton("Close", func() bool { return false }, m.clearInspector).Label("Close inspector")
 		})
 		m.inspectorStatusRow(item)
 		m.inspectorStatusButtons(item)

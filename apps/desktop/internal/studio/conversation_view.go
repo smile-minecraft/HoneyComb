@@ -966,7 +966,7 @@ func (m *Model) genuiCard(artifact protocol.UIArtifact) (*pluginui.View, string)
 	renderer := pluginui.NewRenderer(pluginui.NewPaletteResolver(m.shell.ActivePalette()))
 	view, err := pluginui.NewView(renderer, artifact.Tree)
 	if err != nil {
-		card.problem = "This card could not be rendered: " + err.Error()
+		card.problem = m.tf("This card could not be rendered: %s", err.Error())
 	} else {
 		card.view = view
 		// A new revision replaces nodes, so the component state of the nodes it
@@ -1060,7 +1060,7 @@ func (m *Model) genuiCardDispatch(artifactID string) func(genuiAction) {
 			ack, ackErr := link.DispatchGenUIAction(ctx, raised)
 			return func() {
 				if ackErr != nil {
-					settle("The GenUI action failed: " + ackErr.Error())
+					settle(m.tf("The GenUI action failed: %s", ackErr.Error()))
 					return
 				}
 				m.genui.Resolve(protocol.UIActionResolved{
@@ -1175,10 +1175,10 @@ func (m *Model) genuiAckProblem(ack protocol.UIActionAck, artifactID, approvalID
 				return ""
 			}
 		}
-		return genuiAckReplayReason
+		return m.t(genuiAckReplayReason)
 	}
 	if genuiAckRefused(ack) {
-		return genuiAckReason(ack)
+		return m.genuiAckReason(ack)
 	}
 	return ""
 }
@@ -1193,11 +1193,11 @@ func genuiAckRefused(ack protocol.UIActionAck) bool {
 }
 
 // genuiAckReason turns a refused ack into the line the stage footer shows.
-func genuiAckReason(ack protocol.UIActionAck) string {
+func (m *Model) genuiAckReason(ack protocol.UIActionAck) string {
 	if message := strings.TrimSpace(ack.Message); message != "" {
 		return message
 	}
-	return "The host refused the action (" + string(ack.Status) + ")"
+	return m.tf("The host refused the action (%s)", string(ack.Status))
 }
 
 // resolveGenUIActionDemo answers one action without a daemon, the way the demo

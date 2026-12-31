@@ -201,7 +201,7 @@ func (g *genuiRender) degradedNode(node *pluginui.Node, problem error) {
 		s.Width(s.Fill), s.Padding(g.metrics.padding), s.Gap(4), s.Radius(g.metrics.radius),
 		s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 	).Children(func() {
-		ui.Text(genuiNodeLabel(node) + " is unavailable").Style(
+		ui.Text(m.tf("%s is unavailable", genuiNodeLabel(node))).Style(
 			m.uiText(g.metrics.metaSize, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok("signalRed"))),
 		)
 		ui.Text(string(genuiProblemKindOf(problem))).Style(
@@ -765,7 +765,7 @@ func (g *genuiRender) approvalNode(node *pluginui.Node) {
 			})
 		})
 		if decided {
-			ui.Text("Decision recorded: " + statusLabel).Style(
+			ui.Text(m.tf("Decision recorded: %s", statusLabel)).Style(
 				m.uiText(g.metrics.metaSize, s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(m.tok(statusToken))),
 			)
 		}

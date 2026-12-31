@@ -96,7 +96,7 @@ func (m *Model) promptResponseLanguageRow(state promptSettingsState) {
 				asChoice(m.textButton(label, func() bool { return taken }, func() { m.setResponseLanguage(code) }), taken).
 					Label(m.t("Response language") + " " + label).Disabled(state.saving)
 			}
-			asChoice(m.textButton(m.t("Custom"), func() bool { return custom }, m.openCustomLanguage), custom).
+			asChoice(m.textButton("Custom", func() bool { return custom }, m.openCustomLanguage), custom).
 				Label(m.t("Response language") + " " + m.t("Custom")).Disabled(state.saving)
 		})
 		if !state.customOpen {
@@ -106,7 +106,7 @@ func (m *Model) promptResponseLanguageRow(state promptSettingsState) {
 			ui.TextInput(state.customLanguage).Placeholder(m.t("Language name, for example Korean")).
 				Tooltip(m.t("Enter the language the agent should reply in.")).
 				Label("Custom response language").Style(s.Grow(1), s.MinWidth(0))
-			m.textButton(m.t("Save"), never, m.saveCustomLanguage).
+			m.textButton("Save", never, m.saveCustomLanguage).
 				Label("Save the response language").Disabled(state.saving)
 		})
 	})
@@ -123,8 +123,8 @@ func (m *Model) promptRulesRow(state promptSettingsState) {
 			Style(m.uiText(12), s.Width(s.Fill), s.MinWidth(0), s.Radius(cornerControl))
 		ui.Text(m.t("Additional rules are limited to 8 KiB.")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton(m.t("Save"), never, m.setAdditionalRules).Label("Save the additional rules").Disabled(state.saving)
-			m.textButton(m.t("Reset"), never, m.resetAdditionalRules).Label("Reset the additional rules").Disabled(state.saving)
+			m.textButton("Save", never, m.setAdditionalRules).Label("Save the additional rules").Disabled(state.saving)
+			m.textButton("Reset", never, m.resetAdditionalRules).Label("Reset the additional rules").Disabled(state.saving)
 		})
 	})
 }
@@ -156,7 +156,7 @@ func (m *Model) promptPreviewRow(state promptSettingsState) {
 					Label(m.t("Role") + " " + name)
 			}
 		})
-		m.textButton(m.t("Refresh"), never, m.refreshPromptPreview).Label("Refresh the preview")
+		m.textButton("Refresh", never, m.refreshPromptPreview).Label("Refresh the preview")
 		switch {
 		case state.previewErr != "":
 			ui.Text(state.previewErr).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("signalRed")))
@@ -222,8 +222,8 @@ func (m *Model) swarmQuotaSection() {
 			m.swarmQuotaField("Peer agent overall", state.fields.peerOverall, state.view.Limits.MaxPeerConcurrency)
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-			m.textButton(m.t("Save"), never, m.saveSwarmQuota).Label("Save the swarm limits").Disabled(state.saving)
-			m.textButton(m.t("Reset"), never, m.resetSwarmQuota).Label("Reset the swarm limits").Disabled(state.saving)
+			m.textButton("Save", never, m.saveSwarmQuota).Label("Save the swarm limits").Disabled(state.saving)
+			m.textButton("Reset", never, m.resetSwarmQuota).Label("Reset the swarm limits").Disabled(state.saving)
 		})
 		ui.Text(state.notice).Hidden(func() bool { return state.notice == "" }).Style(
 			m.metaText(), s.SingleLine(false), s.TextColor(m.tok("statusSuccess")),

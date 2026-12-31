@@ -296,20 +296,20 @@ func (m *Model) agentStageText(agent daemonlink.ACPAgent, stage agentStage) stri
 	switch stage {
 	case agentReady:
 		if agent.ID == workBeeID {
-			return "Runs on " + m.registry.workbee.Get()
+			return m.tf("Runs on %s", m.registry.workbee.Get())
 		}
-		return "Uses its own account and settings"
+		return m.t("Uses its own account and settings")
 	case agentNeedsModel:
-		return "Comes with HoneyComb and runs on a model of your choice"
+		return m.t("Comes with HoneyComb and runs on a model of your choice")
 	case agentInstalling:
-		return "Downloading the connector. This can take a few minutes."
+		return m.t("Downloading the connector. This can take a few minutes.")
 	case agentNeedsConnector:
-		return "Installed. HoneyComb needs a connector to talk to it, a download of a few hundred megabytes."
+		return m.t("Installed. HoneyComb needs a connector to talk to it, a download of a few hundred megabytes.")
 	default:
 		if installCommand(agent) == "" && agent.InstallHint != "" {
-			return "Not installed. " + agent.InstallHint
+			return m.tf("Not installed. %s", agent.InstallHint)
 		}
-		return "Not installed"
+		return m.t("Not installed")
 	}
 }
 

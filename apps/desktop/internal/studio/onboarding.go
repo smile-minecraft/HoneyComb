@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"fmt"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -85,8 +84,8 @@ func (m *Model) wizardPage() {
 // wizardHeading draws one wizard page heading with its summary.
 func (m *Model) wizardHeading(title, summary string) {
 	ui.Column().Style(s.Gap(6)).Children(func() {
-		ui.Text(title).Style(m.uiText(20, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
-		ui.Text(summary).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(m.tDyn(title)).Style(m.uiText(20, s.FontWeight(s.Bold), s.SingleLine(false)), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn(summary)).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 	})
 }
 
@@ -171,7 +170,7 @@ func (m *Model) serviceRow(prefix string) {
 			ui.Text(func() string { return m.t(m.ServiceDetail()) }).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		if m.CanStartDaemon() && state != serviceStarting {
-			m.primaryButton(m.t("Start again"), m.retryDaemon).Label("Start the background service again")
+			m.primaryButton("Start again", m.retryDaemon).Label("Start the background service again")
 		}
 	})
 	if m.DaemonBinary() == "" && m.Mode() != ModeLive {
@@ -196,7 +195,7 @@ func (m *Model) wizardFooter() {
 	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Align(s.Center), s.Padding(16, wizardInset), s.Wrap(true)).Children(func() {
 		ui.Dynamic(func() {
 			snapshot := m.wizardSnapshot()
-			ui.Text(fmt.Sprintf("Step %d of %d", snapshot.Index+1, snapshot.Total)).Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("textMuted")))
+			ui.Text(m.tf("Step %d of %d", snapshot.Index+1, snapshot.Total)).Style(m.metaText(), s.Grow(1), s.TextColor(m.tok("textMuted")))
 			last := snapshot.Index >= snapshot.Total-1
 			label := "Skip setup"
 			if last {
@@ -236,8 +235,8 @@ func (m *Model) emptyWorkspaceView() {
 		s.Padding(32), s.Gap(8), s.Align(s.Center), s.Justify(s.Center), s.Background(m.tok("bgCanvas")),
 	).Children(func() {
 		m.iconView("folder", 32, "accentHoney")
-		ui.Text("Open a project").Style(m.uiText(20, s.FontWeight(s.Bold)), s.Margin(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
-		ui.Text("Choose the folder your agents should work in.").Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
+		ui.Text(m.tDyn("Open a project")).Style(m.uiText(20, s.FontWeight(s.Bold)), s.Margin(6, 0, 0, 0), s.TextColor(m.tok("textPrimary")))
+		ui.Text(m.tDyn("Choose the folder your agents should work in.")).Style(m.uiText(13, s.SingleLine(false)), s.TextColor(m.tok("textSecondary")))
 		ui.Row().Style(s.Margin(10, 0, 0, 0)).Children(func() {
 			m.primaryButton("Choose folder...", func() { m.act(func() error { m.addProject(); return nil }) }).Label("Choose a project folder")
 		})

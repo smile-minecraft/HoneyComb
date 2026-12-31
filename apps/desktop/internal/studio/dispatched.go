@@ -216,7 +216,7 @@ func (m *Model) dispatchedFromView() {
 	if !ok {
 		return
 	}
-	button := asButton(ui.Row()).Label("Dispatched from "+from.Title).Tooltip("Dispatched from "+from.Title).Style(
+	button := asButton(ui.Row()).Label("Dispatched from "+from.Title).Tooltip(m.tf("Dispatched from %s", from.Title)).Style(
 		s.Height(26), s.Padding(0, 6), s.Margin(0, -4, 0, -6), s.MinWidth(56), s.MaxWidth(220), s.Shrink(1),
 		s.Radius(cornerControl), s.Align(s.Center), s.Cursor(s.CursorPointer),
 	).OnClick(func() {

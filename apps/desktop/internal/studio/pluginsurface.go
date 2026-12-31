@@ -303,7 +303,7 @@ func (m *Model) runPluginCommand(commandID string) error {
 		err := link.RunCommand(ctx, commandID, nil)
 		return func() {
 			if err != nil {
-				m.status.Set("Plugin command failed: " + err.Error())
+				m.status.Set(m.tf("Plugin command failed: %s", err.Error()))
 			} else {
 				m.invalidatePluginSurfaces()
 			}
@@ -363,7 +363,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 	).Children(func() {
 		ui.Text(tab.Title).Style(m.uiText(13), s.FontWeight(s.Semibold), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
 		if m.mode == ModeDemo {
-			ui.Text("DEMO").Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
+			ui.Text(m.tDyn("DEMO")).Style(m.metaText(), s.TextColor(m.tok("accentHoney")))
 		}
 		m.textButton("Reload", func() bool { return false }, func() {
 			m.loadPluginSurface(tab.SurfaceID, nil)
@@ -377,7 +377,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 			m.pal.Get()
 			m.ensurePluginSurfaceTheme(sf)
 			if sf.loading && sf.view == nil {
-				ui.Text("Loading plugin surface...").Style(m.metaText(), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tDyn("Loading plugin surface...")).Style(m.metaText(), s.TextColor(m.tok("textMuted")))
 				return
 			}
 			if sf.err != "" {
@@ -385,7 +385,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 					s.Padding(10), s.Radius(cornerControl), s.Gap(4),
 					s.Background(m.tok("bgElevated")), s.BorderWidth(1), s.BorderColor(m.tok("signalRed")),
 				).Children(func() {
-					ui.Text("Plugin UI error").Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
+					ui.Text(m.tDyn("Plugin UI error")).Style(m.uiText(12), s.FontWeight(s.Semibold), s.TextColor(m.tok("signalRed")))
 					ui.Text(sf.err).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textSecondary")))
 				})
 			}
@@ -394,7 +394,7 @@ func (m *Model) pluginSurfacePane(tab deck.Tab) {
 				render.node(sf.view.Root())
 			}
 			if sf.lastEvent != "" && pluginSurfaceDebug() {
-				ui.Text("Last event: "+sf.lastEvent).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
+				ui.Text(m.tf("Last event: %s", sf.lastEvent)).Style(m.metaText(), s.Padding(8, 0, 0, 0), s.TextColor(m.tok("textMuted")))
 			}
 		})
 	})

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smile-minecraft/HoneyComb/apps/desktop/internal/i18n"
 	"github.com/smile-minecraft/HoneyComb/pkg/protocol"
 )
 
@@ -173,11 +174,19 @@ type KanbanView struct {
 	// is the card the Inspect control names rather than the first card column
 	// order happens to lay out.
 	lastExpanded string
+	// locale selects the language of the empty-state guidance this board draws.
+	locale i18n.Locale
+}
+
+// SetLocale selects the display language of the board's guidance text.
+func (v *KanbanView) SetLocale(locale i18n.Locale) {
+	v.locale = i18n.Normalize(string(locale))
 }
 
 // NewKanbanView returns a board whose done column starts collapsed in rail mode.
 func NewKanbanView() *KanbanView {
 	return &KanbanView{
+		locale:          i18n.LocaleEN,
 		expanded:        make(map[string]bool),
 		columnCollapsed: map[protocol.WorkStatus]bool{protocol.WorkStatusDone: true},
 		statusFilter:    make(map[protocol.WorkStatus]bool),
@@ -1021,19 +1030,20 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 	commands := []DrawCommand{
 		roundRectCmd("kanban.empty", rect, kanbanCardCorner, TokenSurface, 1, TokenHairline, 1, LayerSurface),
 	}
-	emptyTitle := "No work items yet"
-	emptyBody := "The tasks your agents track show up here, from Open to Done."
-	emptyHint := "Start a session and ask for a plan."
+	emptyTitle := i18n.T(v.locale, "No work items yet")
+	emptyBody := i18n.T(v.locale, "The tasks your agents track show up here, from Open to Done.")
+	emptyHint := i18n.T(v.locale, "Start a session and ask for a plan.")
 	if len(v.items) > 0 && len(v.columns) == 0 {
-		emptyTitle = "No matching columns"
-		emptyBody = "Clear the active status filter to show board columns."
-		emptyHint = "Press Esc to reset filters."
+		emptyTitle = i18n.T(v.locale, "No matching columns")
+		emptyBody = i18n.T(v.locale, "Clear the active status filter to show board columns.")
+		emptyHint = i18n.T(v.locale, "Press Esc to reset filters.")
 	}
+	innerWidth := rect.Width - 2*kanbanPadding
 	rows := []kanbanEmptyRow{
 		{"kanban.empty.title", emptyTitle, TokenTextPrimary, FontSizeTitle, 22},
-		{"kanban.empty.body", emptyBody, TokenTextSecondary, FontSizeBody, 18},
-		{"kanban.empty.hint", emptyHint, TokenTextMuted, FontSizeMeta, 16},
 	}
+	rows = append(rows, wrapEmptyRow(kanbanEmptyRow{"kanban.empty.body", emptyBody, TokenTextSecondary, FontSizeBody, 18}, innerWidth, 3)...)
+	rows = append(rows, kanbanEmptyRow{"kanban.empty.hint", emptyHint, TokenTextMuted, FontSizeMeta, 16})
 	badge := kanbanEmptyBadgeHeight
 	included := rows
 	for len(included) > 0 {
@@ -1067,7 +1077,7 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 	for _, row := range included {
 		commands = append(commands, textCmd(
 			row.tag,
-			truncateTextWidth(row.text, rect.Width-2*kanbanPadding, row.size),
+			row.text,
 			Rect{X: rect.X + kanbanPadding, Y: y, Width: rect.Width - 2*kanbanPadding, Height: row.height},
 			row.token,
 			row.size,
@@ -1077,6 +1087,29 @@ func (v *KanbanView) emptyBoardCommands() []DrawCommand {
 		y += row.height
 	}
 	return commands
+}
+
+// wrapEmptyRow breaks one caption row into lines that fit maxWidth, so a long
+// empty-state sentence wraps instead of ending mid-word. The first line keeps
+// the row tag existing tests and hosts look for; continuation lines get a
+// numbered suffix.
+func wrapEmptyRow(row kanbanEmptyRow, maxWidth float64, maxLines int) []kanbanEmptyRow {
+	lines := wrapTextWidth(row.text, maxWidth, row.size, maxLines)
+	if len(lines) <= 1 {
+		return []kanbanEmptyRow{row}
+	}
+	wrapped := make([]kanbanEmptyRow, 0, len(lines))
+	lineHeight := row.size * 1.35
+	for i, line := range lines {
+		part := row
+		part.text = line
+		part.height = lineHeight
+		if i > 0 {
+			part.tag = fmt.Sprintf("%s.line%d", row.tag, i+1)
+		}
+		wrapped = append(wrapped, part)
+	}
+	return wrapped
 }
 
 // kanbanEmptyRow is one caption row of the board empty state.

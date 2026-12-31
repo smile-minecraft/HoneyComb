@@ -103,14 +103,14 @@ func (m *Model) sendBotMessage(text string, images [][]byte) bool {
 	if !ok {
 		m.restoreDraft(text)
 		m.restoreImages(images)
-		m.reportBotSend("Pick a bot on the left to write to it.")
+		m.reportBotSend(m.t("Pick a bot on the left to write to it."))
 		return true
 	}
 	session := strings.TrimSpace(bot.SessionID)
 	if session == "" {
 		m.restoreDraft(text)
 		m.restoreImages(images)
-		m.reportBotSend("The bot \"" + botName(bot) + "\" holds no conversation session yet. The background service opens one when the bot first answers.")
+		m.reportBotSend(m.tf("The bot \"%s\" holds no conversation session yet. The background service opens one when the bot first answers.", botName(bot)))
 		return true
 	}
 	m.postMessage(session, text, images)
@@ -135,7 +135,7 @@ func (m *Model) reportBotSend(message string) {
 // bot list again and reloads the open conversation so stale messages disappear.
 func (m *Model) resetBot() {
 	if m.mode != ModeLive || m.live.link == nil {
-		m.status.Set(errNoDaemon.Error())
+		m.status.Set(m.t(errNoDaemon.Error()))
 		m.refresh()
 		return
 	}
@@ -156,7 +156,7 @@ func (m *Model) resetBot() {
 		}
 		return func() {
 			if err != nil {
-				m.status.Set("Could not reset the bot: " + reason(err))
+				m.status.Set(m.tf("Could not reset the bot: %s", reason(err)))
 				m.refresh()
 				return
 			}
@@ -181,7 +181,7 @@ func (m *Model) resetBot() {
 				return nil
 			})
 			if applied == nil {
-				m.status.Set("The conversation session of \"" + botDisplayName(after, botName(bot)) + "\" restarted. The files in the bot workspace are kept.")
+				m.status.Set(m.tf("The conversation session of \"%s\" restarted. The files in the bot workspace are kept.", botDisplayName(after, botName(bot))))
 			}
 			m.refresh()
 		}
@@ -196,7 +196,7 @@ func (m *Model) startBotCreate() {
 		open()
 		return
 	}
-	m.status.Set("Creating a bot opens in the bot editor.")
+	m.status.Set(m.t("Creating a bot opens in the bot editor."))
 	m.refresh()
 }
 
@@ -225,7 +225,7 @@ func (m *Model) botHeaderView() {
 		m.botAgentChip()
 		m.botSafetyBadge()
 		m.botResetHint()
-		m.textButton(m.t("Reset"), never, m.resetBot).
+		m.textButton("Reset", never, m.resetBot).
 			Label("Reset the bot conversation").
 			Tooltip(m.t("Restarts the conversation session only; the files in the bot workspace are kept."))
 	})
@@ -233,7 +233,7 @@ func (m *Model) botHeaderView() {
 
 // botCreateButton is the one press of an empty bot list.
 func (m *Model) botCreateButton() {
-	button := m.primaryButton(m.t("+ Create your first bot"), m.startBotCreate)
+	button := m.primaryButton("+ Create your first bot", m.startBotCreate)
 	button.Label("Create your first bot")
 }
 

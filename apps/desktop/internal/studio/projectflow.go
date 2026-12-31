@@ -30,12 +30,12 @@ func (m *Model) runRailActions(actions []rail.Action) {
 // dialog blocks until it is dismissed, so it runs off the main thread.
 func (m *Model) addProject() {
 	if m.mode != ModeLive || m.live.link == nil {
-		m.status.Set(errNoDaemon.Error())
+		m.status.Set(m.t(errNoDaemon.Error()))
 		return
 	}
 	pick := m.pickFolder
 	if pick == nil {
-		m.status.Set("This window cannot open a folder dialog.")
+		m.status.Set(m.t("This window cannot open a folder dialog."))
 		return
 	}
 	if m.pickingFolder {
@@ -43,13 +43,14 @@ func (m *Model) addProject() {
 	}
 	m.pickingFolder = true
 	link := m.live.link
+	locale := m.locale()
 	m.async(func() func() {
-		root, err := pick()
+		root, err := pick(locale)
 		if err != nil || strings.TrimSpace(root) == "" {
 			return func() {
 				m.pickingFolder = false
 				if err != nil {
-					m.status.Set("Could not open the folder dialog: " + err.Error())
+					m.status.Set(m.tf("Could not open the folder dialog: %s", err.Error()))
 				}
 			}
 		}
@@ -65,7 +66,7 @@ func (m *Model) addProject() {
 		return func() {
 			m.pickingFolder = false
 			if err != nil {
-				m.status.Set("Could not add the project: " + reason(err))
+				m.status.Set(m.tf("Could not add the project: %s", reason(err)))
 				m.refresh()
 				return
 			}
@@ -98,7 +99,7 @@ func (m *Model) startNewSession() error {
 		}
 	}
 	if m.shell.Rail().ActiveProjectID() == "" {
-		return errors.New("Add a project first, then start a session in it.")
+		return errors.New(m.t("Add a project first, then start a session in it."))
 	}
 	onNew := m.shell.Sidebar().SelectedID() == ""
 	if err := m.shell.StartConversation(); err != nil {
@@ -121,7 +122,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 	if project == "" {
 		m.restoreDraft(text)
 		m.restoreImages(images)
-		m.status.Set("Add a project first, then start a session in it.")
+		m.status.Set(m.t("Add a project first, then start a session in it."))
 		return
 	}
 	link, agent := m.live.link, m.nextAgent().ID
@@ -140,7 +141,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 			m.worktree.creating = map[newConversation]bool{}
 		}
 		m.worktree.creating[here] = true
-		m.status.Set("Making the working copy of this conversation. A large project takes a while.")
+		m.status.Set(m.t("Making the working copy of this conversation. A large project takes a while."))
 		m.refresh()
 	}
 	m.async(func() func() {
@@ -160,13 +161,13 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 			// meanwhile stays there, and is told what became of it.
 			waiting := m.composerSession() == from
 			if err != nil {
-				why := "Could not start the session: " + reason(err)
+				why := m.tf("Could not start the session: %s", reason(err))
 				if waiting {
 					m.restoreFirstDraft(text)
 					m.restoreImagesTo(from, images)
 				} else {
 					m.parkMessage(here, text, images)
-					why += " Its message waits under New session."
+					why += " " + m.t("Its message waits under New session.")
 				}
 				m.status.Set(why)
 				m.refresh()
@@ -188,7 +189,7 @@ func (m *Model) createSessionWith(text string, images [][]byte) {
 				return err
 			})
 			if !waiting {
-				m.status.Set("The conversation \"" + session.Title + "\" is ready and got your message.")
+				m.status.Set(m.tf("The conversation \"%s\" is ready and got your message.", session.Title))
 			}
 			m.postMessage(session.ID, text, images)
 		}
@@ -260,16 +261,16 @@ func (m *Model) noBotOpen() bool {
 func (m *Model) emptyConversationText() string {
 	switch {
 	case m.noBotOpen() && m.noBots():
-		return "Create your first bot to start a conversation with it. The bot runs on this computer, keeps a workspace and a conversation session of its own, and answers here."
+		return m.t("Create your first bot to start a conversation with it. The bot runs on this computer, keeps a workspace and a conversation session of its own, and answers here.")
 	case m.noBotOpen():
-		return "Messages of the Discord and Telegram bots you connect to the background service show up here. Pick a bot on the left to read them."
+		return m.t("Messages of the Discord and Telegram bots you connect to the background service show up here. Pick a bot on the left to read them.")
 	case m.botMode():
-		return "Write to this bot below. Reset restarts its conversation session and keeps the files in the bot workspace."
+		return m.t("Write to this bot below. Reset restarts its conversation session and keeps the files in the bot workspace.")
 	case m.mode != ModeLive || m.shell.Rail().Mode() != rail.ModeProject:
-		return "No messages in this session"
+		return m.t("No messages in this session")
 	case m.shell.Rail().ActiveProjectID() == "":
-		return "Add a project with the plus button on the left to start."
+		return m.t("Add a project with the plus button on the left to start.")
 	default:
-		return "Describe what you want changed. The agent works in this project, and asks you first when its own settings say so."
+		return m.t("Describe what you want changed. The agent works in this project, and asks you first when its own settings say so.")
 	}
 }

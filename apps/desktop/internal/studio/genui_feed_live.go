@@ -186,8 +186,8 @@ func (s *genuiSync) run(ctx context.Context, events <-chan daemonlink.Event, res
 				// answer is the one the window wants, so this one is dropped.
 				break
 			}
-			if failure := s.install(res); failure != "" {
-				s.m.statusOnUI(failure)
+			if failure := s.install(res); failure.key != "" {
+				s.m.statusOnUI(failure.key, failure.args...)
 				armRetry()
 			} else {
 				s.retries = 0
@@ -229,21 +229,26 @@ func (s *genuiSync) drain(ctx context.Context) {
 // install applies one answered snapshot and mirrors the open session's cards
 // into the transcript. It returns the line to show the user when the snapshot
 // could not be used, and "" when it was applied.
-func (s *genuiSync) install(res genuiSnapshotResult) string {
+type statusLine struct {
+	key  string
+	args []any
+}
+
+func (s *genuiSync) install(res genuiSnapshotResult) statusLine {
 	if res.err != nil {
-		return "GenUI snapshot failed: " + res.err.Error()
+		return statusLine{"GenUI snapshot failed: %s", []any{res.err.Error()}}
 	}
 	if err := res.snapshot.Validate(); err != nil {
-		return "GenUI snapshot rejected: " + err.Error()
+		return statusLine{"GenUI snapshot rejected: %s", []any{err.Error()}}
 	}
 	applied, stale, dropped := s.m.genui.ApplySnapshot(res.snapshot)
 	if !applied {
 		if stale {
 			// The stream is ahead of this snapshot: the window asks for a
 			// fresher one rather than rewinding the cards it already painted.
-			return "GenUI snapshot was behind the stream"
+			return statusLine{key: "GenUI snapshot was behind the stream"}
 		}
-		return "GenUI snapshot was not applied"
+		return statusLine{key: "GenUI snapshot was not applied"}
 	}
 	s.m.postToUI(func() {
 		for _, artifactID := range dropped {
@@ -257,7 +262,7 @@ func (s *genuiSync) install(res genuiSnapshotResult) string {
 		s.m.syncFeedDeckArtifacts()
 		s.m.refresh()
 	})
-	return ""
+	return statusLine{}
 }
 
 // replay applies the events that waited for the pull that just landed. An event
@@ -290,8 +295,9 @@ func (s *genuiSync) nextRetryDelay() (time.Duration, bool) {
 // sync goroutine never writes a signal the view is bound to. The feed fails and
 // tries again by itself, so its line replaces no other one: that may say what
 // became of something the user just did.
-func (m *Model) statusOnUI(message string) {
+func (m *Model) statusOnUI(key string, args ...any) {
 	m.postToUI(func() {
+		message := m.tf(key, args...)
 		if shown := m.status.Peek(); shown == "" || shown == m.live.genuiStatus {
 			m.live.genuiStatus = message
 			m.status.Set(message)
@@ -312,7 +318,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventArtifactUpserted:
 		var artifact protocol.UIArtifact
 		if err := decodeJSON(ev.Payload, &artifact); err != nil {
-			m.statusOnUI("GenUI artifact event rejected: " + err.Error())
+			m.statusOnUI("GenUI artifact event rejected: %s", err.Error())
 			return false
 		}
 		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
@@ -330,7 +336,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventArtifactPatched:
 		var patched protocol.UIArtifactPatched
 		if err := decodeJSON(ev.Payload, &patched); err != nil {
-			m.statusOnUI("GenUI patch event rejected: " + err.Error())
+			m.statusOnUI("GenUI patch event rejected: %s", err.Error())
 			return false
 		}
 		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
@@ -350,7 +356,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventArtifactClosed:
 		var closed protocol.UIArtifactClosed
 		if err := decodeJSON(ev.Payload, &closed); err != nil {
-			m.statusOnUI("GenUI close event rejected: " + err.Error())
+			m.statusOnUI("GenUI close event rejected: %s", err.Error())
 			return false
 		}
 		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
@@ -369,7 +375,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 	case protocol.GenUIEventActionResolved:
 		var resolved protocol.UIActionResolved
 		if err := decodeJSON(ev.Payload, &resolved); err != nil {
-			m.statusOnUI("GenUI action event rejected: " + err.Error())
+			m.statusOnUI("GenUI action event rejected: %s", err.Error())
 			return false
 		}
 		m.genui.AdvanceCursor(ev.BootID, ev.Seq)
@@ -396,7 +402,7 @@ func (m *Model) applyGenUIEvent(ev daemonlink.Event) bool {
 		// nothing about it is decided here.
 		var directive protocol.IntellectDirective
 		if err := decodeJSON(ev.Payload, &directive); err != nil {
-			m.statusOnUI("Intellect directive rejected: " + err.Error())
+			m.statusOnUI("Intellect directive rejected: %s", err.Error())
 			return false
 		}
 		m.genui.AdvanceCursor(ev.BootID, ev.Seq)

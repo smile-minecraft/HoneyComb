@@ -3,7 +3,6 @@ package studio
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/url"
 	"os/exec"
@@ -211,7 +210,7 @@ func (m *Model) createPairingCode() {
 		return
 	}
 	m.companion.code.Set(code)
-	m.registry.notice.Set(m.tf("Pairing code minted. It works once and %s.", pairingCodeExpiry(code, m.companionClock())))
+	m.registry.notice.Set(m.tf("Pairing code minted. It works once and %s.", m.pairingCodeExpiry(code, m.companionClock())))
 }
 
 // revokePairedDevice revokes one paired device and reloads the list, which
@@ -251,23 +250,23 @@ func (m *Model) copyCompanionText(text, notice string) {
 
 // pairingCodeExpiry names how long a pairing code stays usable, measured by the
 // window clock: the minutes and seconds left, or that it is expired.
-func pairingCodeExpiry(code daemonlink.PairingCode, now time.Time) string {
+func (m *Model) pairingCodeExpiry(code daemonlink.PairingCode, now time.Time) string {
 	if code.Code == "" {
 		return ""
 	}
 	left := code.ExpiresAt.Sub(now)
 	if left <= 0 {
-		return "expired"
+		return m.t("expired")
 	}
 	seconds := int(left.Round(time.Second).Seconds())
 	minutes, rest := seconds/60, seconds%60
 	switch {
 	case minutes > 0 && rest > 0:
-		return fmt.Sprintf("expires in %d min %d s", minutes, rest)
+		return m.tf("expires in %d min %d s", minutes, rest)
 	case minutes > 0:
-		return fmt.Sprintf("expires in %d min", minutes)
+		return m.tf("expires in %d min", minutes)
 	default:
-		return fmt.Sprintf("expires in %d s", rest)
+		return m.tf("expires in %d s", rest)
 	}
 }
 

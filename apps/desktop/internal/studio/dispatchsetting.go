@@ -56,7 +56,7 @@ func (m *Model) setDispatchSwitch(enabled bool) {
 	}
 	link := m.registryLink()
 	if link == nil {
-		m.dispatch.err = errNoDaemon.Error()
+		m.dispatch.err = m.t(errNoDaemon.Error())
 		m.refresh()
 		return
 	}
@@ -84,7 +84,7 @@ func (m *Model) askDispatchSwitch(failed string, ask func() (daemonlink.AgentDis
 				next.unsupported = true
 			case err != nil:
 				next.known, next.enabled = m.dispatch.known, m.dispatch.enabled
-				next.err = failed + reason(err)
+				next.err = m.t(failed) + reason(err)
 			default:
 				next.known, next.enabled = true, state.Enabled
 			}
@@ -108,8 +108,8 @@ func (m *Model) dispatchSetting() {
 		return
 	}
 	const dispatchTooltip = "An agent can open a new session and hand part of its work to another agent, which counts toward that agent's usage limits. Turning this off takes effect at once; turning it on applies to new sessions."
-	ui.Row().Tooltip(dispatchTooltip).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
-		ui.Text("Let agents hand work to other agents").Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
+	ui.Row().Tooltip(m.tDyn(dispatchTooltip)).Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+		ui.Text(m.tDyn("Let agents hand work to other agents")).Style(m.uiText(12, s.FontWeight(s.Medium), s.Grow(1), s.MinWidth(0)), s.TextColor(m.tok("textPrimary")))
 		if !state.known {
 			return
 		}
@@ -119,7 +119,7 @@ func (m *Model) dispatchSetting() {
 		}
 		on := func() bool { return state.enabled }
 		asSwitch(m.textButton(label, on, func() { m.setDispatchSwitch(!state.enabled) }), on).
-			Label("Let agents hand work to other agents").Tooltip(dispatchTooltip).Disabled(state.saving)
+			Label("Let agents hand work to other agents").Tooltip(m.tDyn(dispatchTooltip)).Disabled(state.saving)
 	})
 	switch {
 	case state.err != "":
@@ -238,7 +238,7 @@ func (m *Model) setPromptSettings(policy protocol.PromptInjectionPolicy) {
 	}
 	link := m.registryLink()
 	if link == nil {
-		m.prompt.err = errNoDaemon.Error()
+		m.prompt.err = m.t(errNoDaemon.Error())
 		m.bumpPrompt()
 		m.refresh()
 		return
@@ -271,7 +271,7 @@ func (m *Model) askPromptSettings(failed string, store bool, ask func() (daemonl
 			case daemonlink.IsMethodNotFound(err):
 				next.unsupported, next.err = true, ""
 			case err != nil:
-				next.err = failed + reason(err)
+				next.err = m.t(failed) + reason(err)
 			default:
 				next.known, next.err = true, ""
 				next.view = view
@@ -429,7 +429,7 @@ func (m *Model) refreshPromptPreview() {
 			next.previewErr = ""
 			switch {
 			case err != nil:
-				next.previewErr = promptPreviewFailed + reason(err)
+				next.previewErr = m.t(promptPreviewFailed) + reason(err)
 			default:
 				next.preview, next.previewKnown = result, true
 			}
@@ -536,7 +536,7 @@ func (m *Model) setSwarmQuota(policy protocol.SwarmConcurrencyPolicy, notice str
 	}
 	link := m.registryLink()
 	if link == nil {
-		m.swarm.err = errNoDaemon.Error()
+		m.swarm.err = m.t(errNoDaemon.Error())
 		m.bumpSwarm()
 		m.refresh()
 		return
@@ -569,7 +569,7 @@ func (m *Model) askSwarmQuota(failed string, store bool, notice string, ask func
 			case daemonlink.IsMethodNotFound(err):
 				next.unsupported, next.err, next.notice = true, "", ""
 			case err != nil:
-				next.err, next.notice = failed+" "+reason(err), ""
+				next.err, next.notice = m.t(failed)+" "+reason(err), ""
 			default:
 				next.known, next.err = true, ""
 				next.view = view

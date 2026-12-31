@@ -405,21 +405,21 @@ func (m *Model) revealRefusal(draft *accountDraft, refused ui.Element) {
 func (m *Model) accountNameProblem(agent, exceptID, name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "Enter a name for the account."
+		return m.t("Enter a name for the account.")
 	}
 	if len(name) > maxAccountNameBytes {
-		return fmt.Sprintf("An account name can be at most %d bytes long.", maxAccountNameBytes)
+		return m.tf("An account name can be at most %d bytes long.", maxAccountNameBytes)
 	}
 	entry, ok := m.accountAgent(agent)
 	if !ok {
 		return ""
 	}
 	if def := accountDefaultName(entry); strings.EqualFold(def, name) {
-		return fmt.Sprintf("The default account of this agent is called %q. Pick another name.", def)
+		return m.tf("The default account of this agent is called %q. Pick another name.", def)
 	}
 	for _, account := range entry.Accounts {
 		if account.ID != exceptID && strings.EqualFold(strings.TrimSpace(account.Name), name) {
-			return fmt.Sprintf("This agent already has an account called %q.", name)
+			return m.tf("This agent already has an account called %q.", name)
 		}
 	}
 	return ""
@@ -435,7 +435,7 @@ func (m *Model) addAccount(agent string) {
 	}
 	entry, ok := m.accountAgent(agent)
 	if !ok || !entry.Supported {
-		draft.err = "This agent does not keep accounts."
+		draft.err = m.t("This agent does not keep accounts.")
 		m.refresh()
 		return
 	}
@@ -447,7 +447,7 @@ func (m *Model) addAccount(agent string) {
 	}
 	link := m.live.link
 	if link == nil {
-		draft.err = "The background service is not running, so no account was added."
+		draft.err = m.t("The background service is not running, so no account was added.")
 		m.refresh()
 		return
 	}
@@ -465,7 +465,7 @@ func (m *Model) addAccount(agent string) {
 			}
 			draft.busy = false
 			if err != nil {
-				draft.err = "Could not add the account: " + reason(err)
+				draft.err = m.tf("Could not add the account: %s", reason(err))
 				m.refresh()
 				return
 			}
@@ -473,7 +473,7 @@ func (m *Model) addAccount(agent string) {
 				draft.name.Set("")
 			}
 			m.addAccountToList(agent, account)
-			m.accounts.notice = fmt.Sprintf("Added the account %q.", account.Name)
+			m.accounts.notice = m.tf("Added the account %q.", account.Name)
 			m.refresh()
 			m.reloadAccounts()
 		}
@@ -536,7 +536,7 @@ func (m *Model) saveRename(id string) {
 	}
 	link := m.live.link
 	if link == nil {
-		draft.err = "The background service is not running, so the account keeps its name."
+		draft.err = m.t("The background service is not running, so the account keeps its name.")
 		m.refresh()
 		return
 	}
@@ -555,7 +555,7 @@ func (m *Model) saveRename(id string) {
 			}
 			draft.busy = false
 			if err != nil {
-				draft.err = "Could not rename the account: " + reason(err)
+				draft.err = m.tf("Could not rename the account: %s", reason(err))
 				m.refresh()
 				return
 			}
@@ -564,7 +564,7 @@ func (m *Model) saveRename(id string) {
 				delete(m.accounts.editing, id)
 				delete(m.accounts.rename, id)
 			}
-			m.accounts.notice = fmt.Sprintf("Renamed the account to %q.", updated.Name)
+			m.accounts.notice = m.tf("Renamed the account to %q.", updated.Name)
 			m.refresh()
 			m.reloadAccounts()
 		}
@@ -586,7 +586,7 @@ func (m *Model) askRemoveAccount(id string) {
 	}
 	link := m.live.link
 	if link == nil {
-		draft.err = "The background service is not running, so nothing was checked."
+		draft.err = m.t("The background service is not running, so nothing was checked.")
 		m.refresh()
 		return
 	}
@@ -604,7 +604,7 @@ func (m *Model) askRemoveAccount(id string) {
 			}
 			draft.busy = false
 			if err != nil {
-				draft.err = "Could not check the account: " + reason(err)
+				draft.err = m.tf("Could not check the account: %s", reason(err))
 				m.refresh()
 				return
 			}
@@ -657,7 +657,7 @@ func (m *Model) confirmRemoveAccount(id string) {
 	}
 	link := m.live.link
 	if link == nil {
-		draft.err = "The background service is not running, so the account was not removed."
+		draft.err = m.t("The background service is not running, so the account was not removed.")
 		m.refresh()
 		return
 	}
@@ -682,18 +682,18 @@ func (m *Model) confirmRemoveAccount(id string) {
 					// say the account is gone nor that it is there: it reads
 					// the list and says that the outcome is unknown.
 					delete(m.accounts.remove, id)
-					m.accounts.notice = fmt.Sprintf("The removal of the account %q took longer than the window waits for its answer, so whether it is gone is unknown. The accounts below are what the daemon reports now.", account.Name)
+					m.accounts.notice = m.tf("The removal of the account %q took longer than the window waits for its answer, so whether it is gone is unknown. The accounts below are what the daemon reports now.", account.Name)
 					m.accounts.noticeReveal = true
 					m.refresh()
 					m.reloadAccounts()
 					return
 				}
-				draft.err = "Could not remove the account: " + reason(err)
+				draft.err = m.tf("Could not remove the account: %s", reason(err))
 				m.refresh()
 				return
 			}
 			m.removeAccountFromList(id)
-			m.accounts.notice = removalNotice(account.Name, result)
+			m.accounts.notice = m.removalNotice(account.Name, result)
 			m.accounts.noticeReveal = true
 			m.refresh()
 			m.reloadAccounts()
@@ -704,24 +704,24 @@ func (m *Model) confirmRemoveAccount(id string) {
 // removalNotice words what became of the settings folder of a removed
 // account: whether it went with the account, where it stays, or why it could
 // not go.
-func removalNotice(name string, result daemonlink.AccountRemoveResult) string {
+func (m *Model) removalNotice(name string, result daemonlink.AccountRemoveResult) string {
 	switch {
 	case result.FolderError != "":
 		reason := strings.TrimSpace(result.FolderError)
 		if reason != "" && !strings.HasSuffix(reason, ".") && !strings.HasSuffix(reason, "!") && !strings.HasSuffix(reason, "?") {
 			reason += "."
 		}
-		notice := fmt.Sprintf("Removed the account %q. Its settings folder could not be deleted: %s", name, reason)
+		notice := m.tf("Removed the account %q. Its settings folder could not be deleted: %s", name, reason)
 		if folder := strings.TrimSpace(result.Folder); folder != "" {
-			notice += " The folder is still at " + folder + "."
+			notice += " " + m.tf("The folder is still at %s.", folder)
 		}
 		return notice
 	case result.FolderRemoved:
-		return fmt.Sprintf("Removed the account %q and deleted its settings folder.", name)
+		return m.tf("Removed the account %q and deleted its settings folder.", name)
 	case result.Folder != "":
-		return fmt.Sprintf("Removed the account %q. Its settings folder stays at %s.", name, result.Folder)
+		return m.tf("Removed the account %q. Its settings folder stays at %s.", name, result.Folder)
 	default:
-		return fmt.Sprintf("Removed the account %q. Its settings folder stays where it was.", name)
+		return m.tf("Removed the account %q. Its settings folder stays where it was.", name)
 	}
 }
 
@@ -743,7 +743,7 @@ func (m *Model) signInAccount(id string) {
 	}
 	link := m.live.link
 	if link == nil {
-		draft.err = "The background service is not running, so the sign-in did not open."
+		draft.err = m.t("The background service is not running, so the sign-in did not open.")
 		m.refresh()
 		return
 	}
@@ -761,7 +761,7 @@ func (m *Model) signInAccount(id string) {
 			}
 			draft.busy = false
 			if err != nil {
-				draft.err = "Could not start the sign-in: " + reason(err)
+				draft.err = m.tf("Could not start the sign-in: %s", reason(err))
 				m.refresh()
 				return
 			}
@@ -1069,21 +1069,20 @@ var accountRefusalNotes = map[string]string{
 
 // singleAccountText says once for all the agents that keep one sign-in which
 // ones they are, and why.
-func singleAccountText(agents []daemonlink.AccountAgent) string {
+func (m *Model) singleAccountText(agents []daemonlink.AccountAgent) string {
 	names := make([]string, 0, len(agents))
 	var notes []string
 	for _, entry := range agents {
 		names = append(names, accountAgentName(entry))
 		if note, ok := accountRefusalNotes[entry.ID]; ok {
-			notes = append(notes, note)
+			notes = append(notes, m.t(note))
 		} else if reason := strings.TrimSpace(entry.Reason); reason != "" && !strings.Contains(reason, commonAccountRefusal) {
 			notes = append(notes, reason)
 		}
 	}
-	text := names[0] + " keeps the one sign-in this computer already has, because it has no documented way to keep two apart."
+	text := m.tf("%s keeps the one sign-in this computer already has, because it has no documented way to keep two apart.", names[0])
 	if last := len(names) - 1; last > 0 {
-		text = strings.Join(names[:last], ", ") + " and " + names[last] +
-			" keep the one sign-in this computer already has, because they have no documented way to keep two apart."
+		text = m.tf("%s and %s keep the one sign-in this computer already has, because they have no documented way to keep two apart.", strings.Join(names[:last], ", "), names[last])
 	}
 	return strings.Join(append([]string{text}, notes...), " ")
 }
@@ -1096,7 +1095,7 @@ func (m *Model) singleAccountAgents(agents []daemonlink.AccountAgent) {
 	}
 	captioned("Agents with one account", func() {
 		ui.Text(m.tDyn("Agents with one account")).Role(ui.RoleHeading).Level(3).Style(m.uiText(13, s.FontWeight(s.Semibold)), s.TextColor(m.tok("textPrimary")))
-		m.settingsHint(singleAccountText(agents))
+		m.settingsHint(m.singleAccountText(agents))
 	}).Style(s.Gap(6))
 }
 
@@ -1199,7 +1198,7 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 				for _, session := range draft.sessions {
 					title := strings.TrimSpace(session.Title)
 					if title == "" {
-						title = "Untitled conversation"
+						title = m.t("Untitled conversation")
 					}
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 						ui.Text(title).Style(m.uiText(12, s.SingleLine(true)), s.Grow(1), s.MinWidth(0), s.TextColor(m.tok("textPrimary")))
@@ -1221,9 +1220,9 @@ func (m *Model) accountRemoveView(account daemonlink.Account) {
 			}), deletes).Label("Delete the settings folder of " + account.Name + " too")
 			ui.Text(func() string {
 				if draft.deleteFolder {
-					return "The settings folder is deleted with the account."
+					return m.t("The settings folder is deleted with the account.")
 				}
-				return "The settings folder stays where it is."
+				return m.t("The settings folder stays where it is.")
 			}).Style(m.metaText(), s.SingleLine(false), s.TextColor(m.tok("textMuted")))
 		})
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {

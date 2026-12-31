@@ -256,37 +256,6 @@ func (m *Model) disarmIntellectWakeup() {
 	m.intellectWakeAt = time.Time{}
 }
 
-// intellectStageButtons draws the two switches of the Intellect: whether the
-// window follows what the agents do, and whether it shows hints at all.
-func (m *Model) intellectStageButtons() {
-	ui.Dynamic(func() {
-		shell := m.read()
-		if shell.Stage().View() == stage.ViewHexMap {
-			return
-		}
-		c := shell.Intellect()
-		wide := m.shell.Layout().StageWidth >= 600
-		action := func(icon, label, text string, on bool, click func()) {
-			b := asButton(ui.Row()).Label(label).Tooltip(text).Checked(on).Style(s.Height(32), s.MinWidth(30), s.Align(s.Center), s.Justify(s.Center), s.Gap(4), s.Cursor(s.CursorPointer), s.NoShrink(true)).OnClick(click)
-			m.hoverFill(b, cornerControl)
-			b.Children(func() {
-				if wide {
-					m.statusDot(map[bool]string{true: "statusSuccess", false: "textMuted"}[on])
-					ui.Text(text).Style(m.metaText(), s.TextColor(m.tok("textSecondary")))
-				} else {
-					m.iconView(icon, 17, "textSecondary")
-				}
-			})
-		}
-		action("follow", "Auto-follow toggle", "Auto-follow", c.AutoFollow(), m.toggleIntellectAutoFollow)
-		if c.Muted() {
-			action("hints-off", "Unmute Intellect", "Hints off", false, m.toggleIntellectMute)
-		} else {
-			action("hints", "Mute Intellect", "Hints", true, m.toggleIntellectMute)
-		}
-	})
-}
-
 // intellectSuggestionStripView draws the single suggestion strip of the
 // window: one line that explains what the rule saw and the two gestures the
 // user has over it, following the finding and ignoring it. The controller
