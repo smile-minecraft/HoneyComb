@@ -7,8 +7,10 @@
 package daemonlog
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -188,24 +190,39 @@ func (f *rotatingFile) fallbackWriter() io.Writer {
 
 // rotate moves every file one number up and starts an empty one. A file that
 // can not be moved is emptied instead: a log that is short beats one that fills
-// the disk. A new file that can not be started leaves the log on the fallback
-// writer and is remembered as the problem.
+// the disk. A move that fails for any other reason than the file not being
+// there is remembered as the problem of the log, because the history it should
+// have kept is gone; the log itself keeps taking records. A new file that can
+// not be started leaves the log on the fallback writer and is remembered as the
+// problem.
 func (f *rotatingFile) rotate() error {
 	_ = f.file.Close()
 	f.file = nil
 	numbered := func(n int) string { return f.path + "." + strconv.Itoa(n) }
-	_ = os.Remove(numbered(f.opts.Files - 1))
+	var failed error
+	note := func(err error) {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if failed == nil {
+			failed = err
+		}
+	}
+	note(os.Remove(numbered(f.opts.Files - 1)))
 	for n := f.opts.Files - 2; n >= 1; n-- {
-		_ = os.Rename(numbered(n), numbered(n+1))
+		note(os.Rename(numbered(n), numbered(n+1)))
 	}
 	if f.opts.Files > 1 {
-		_ = os.Rename(f.path, numbered(1))
+		note(os.Rename(f.path, numbered(1)))
 	}
 	if err := f.open(os.O_TRUNC); err != nil {
 		f.problem = err
 		return err
 	}
-	f.problem = nil
+	// A rotation that could not move an old file still left a working log
+	// behind, so the failure is reported through the log health instead of
+	// taking the log away.
+	f.problem = failed
 	return nil
 }
 

@@ -239,14 +239,19 @@ func (c *cli) cmdCapabilityBindings(args []string) int {
 	return exitOK
 }
 
-// cmdCapabilityImport implements hc capability import. Without --dry-run it
-// shows the masked preview first and then stores the candidates it found.
+// cmdCapabilityImport implements hc capability import. It shows the masked
+// preview of what the sources hold and stores candidates only after --yes
+// confirms the list: what an import stores are capabilities with credentials,
+// and the list it stores is the list the preview offered.
 func (c *cli) cmdCapabilityImport(args []string) int {
 	fs := flag.NewFlagSet("hc capability import", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	var rawSources repeatFlag
 	fs.Var(&rawSources, "source", "file or folder to read, optionally suffixed with :format; repeat for several")
 	dryRun := fs.Bool("dry-run", false, "only report what an import would store")
+	yes := fs.Bool("yes", false, "confirm that the previewed candidates may be stored")
+	var rawSelect repeatFlag
+	fs.Var(&rawSelect, "select", "name or kind:name of one candidate to store; repeat for several")
 	onConflict := fs.String("on-conflict", client.CapabilityImportSkip, "what to do with a stored capability of the same name: skip, rename or overwrite")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
 	if code, ok := c.parseFlags(fs, args); !ok {
@@ -295,9 +300,30 @@ func (c *cli) cmdCapabilityImport(args []string) int {
 		fmt.Fprintln(c.stdout, "dry run: nothing was stored")
 		return exitOK
 	}
+	// The selections are taken from the preview the user saw, so the apply stores
+	// the list that was shown and a source that changed in between fails a
+	// candidate instead of storing something nobody read.
+	selections, err := importSelections(preview, rawSelect)
+	if err != nil {
+		c.errorf("capability import: %v", err)
+		return exitUsage
+	}
+	if len(selections) == 0 {
+		c.errorf("capability import: the sources hold no candidate that an import can store")
+		return exitError
+	}
+	if !*yes {
+		if err := c.writeImportPreview(preview); err != nil {
+			c.errorf("%v", err)
+			return exitError
+		}
+		c.errorf("capability import stores %d candidate(s) and holds their credentials: run it again with --yes to confirm", len(selections))
+		return exitError
+	}
 	applied, err := daemon.CapabilityImportApply(ctx, client.CapabilityImportApplyParams{
 		Sources:    sources,
 		OnConflict: strategy,
+		Selections: selections,
 	})
 	if err != nil {
 		c.errorf("import the candidates: %v", err)
@@ -315,6 +341,97 @@ func (c *cli) cmdCapabilityImport(args []string) int {
 		return exitError
 	}
 	return c.writeImportResult(applied, strategy)
+}
+
+// importSelections narrows a preview to the candidates that may be stored.
+// Without a --select every candidate the preview offers is chosen; with one,
+// only the named ones, so the list that is stored is the list the user named and
+// not whatever a scan finds at the moment of the apply.
+func importSelections(preview client.CapabilityImportPreviewResult, wanted []string) ([]client.CapabilityImportSelection, error) {
+	blocked := importBlockedNames(preview)
+	offered := make([]client.CapabilityImportSelection, 0, len(preview.MCP.Servers)+len(preview.Skills.Skills))
+	seen := map[string]bool{}
+	for _, server := range preview.MCP.Servers {
+		name := server.Preview.Name
+		status := server.Preview.Status
+		if status != client.CapabilityImportStatusReady && status != client.CapabilityImportStatusDisabled {
+			continue
+		}
+		key := client.CapabilityImportKindMCP + "\x00" + name
+		if blocked[name] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		offered = append(offered, client.CapabilityImportSelection{
+			Kind:   client.CapabilityImportKindMCP,
+			Name:   name,
+			Source: server.Preview.Source.Path,
+		})
+	}
+	for _, skill := range preview.Skills.Skills {
+		key := client.CapabilityImportKindSkill + "\x00" + skill.Name
+		if skill.Status != client.CapabilityImportStatusReady || blocked[skill.Name] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		offered = append(offered, client.CapabilityImportSelection{
+			Kind:   client.CapabilityImportKindSkill,
+			Name:   skill.Name,
+			Source: skill.Path,
+		})
+	}
+	names := make([]string, 0, len(wanted))
+	for _, raw := range wanted {
+		if value := strings.TrimSpace(raw); value != "" {
+			names = append(names, value)
+		}
+	}
+	if len(names) == 0 {
+		return offered, nil
+	}
+	selected := make([]client.CapabilityImportSelection, 0, len(names))
+	matched := map[string]bool{}
+	for _, name := range names {
+		kind, bare, hasKind := strings.Cut(name, ":")
+		found := false
+		for _, selection := range offered {
+			if hasKind && (!strings.EqualFold(selection.Kind, kind) || selection.Name != bare) {
+				continue
+			}
+			if !hasKind && selection.Name != name {
+				continue
+			}
+			found = true
+			key := selection.Kind + "\x00" + selection.Name
+			if matched[key] {
+				continue
+			}
+			matched[key] = true
+			selected = append(selected, selection)
+		}
+		if !found {
+			return nil, fmt.Errorf("--select %q names no candidate this import can store", name)
+		}
+	}
+	return selected, nil
+}
+
+// importBlockedNames are the names of the candidates an import may not settle on
+// its own: two sources that declare one server differently, or two skill files
+// that claim one name.
+func importBlockedNames(preview client.CapabilityImportPreviewResult) map[string]bool {
+	blocked := map[string]bool{}
+	for _, conflict := range preview.MCP.Conflicts {
+		if conflict.Kind == client.CapabilityImportConflictDivergent {
+			blocked[conflict.Subject] = true
+		}
+	}
+	for _, conflict := range preview.Skills.Conflicts {
+		if conflict.Kind == client.CapabilityImportConflictNameCollision {
+			blocked[conflict.Subject] = true
+		}
+	}
+	return blocked
 }
 
 // parseScope splits the --scope value into the layer it names and the id

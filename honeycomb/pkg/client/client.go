@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -70,7 +71,19 @@ const (
 	CodeInternalError  = -32603
 	CodeUnauthorized   = -32001
 	CodeNotFound       = -32004
+	// CodeRefused reports a request the daemon understood and refused, such as a
+	// change it can not make in the state it holds.
+	CodeRefused = -32010
 )
+
+// IsRefused reports whether err is the daemon refusing a request it understood.
+func IsRefused(err error) bool {
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	return rpcErr.Code == CodeRefused
+}
 
 // Event is one entry of the daemon event log. Seq is assigned by the daemon
 // starting at one and never reused, which makes last_seq resume safe.

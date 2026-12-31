@@ -746,14 +746,14 @@ func TestCapabilityCommands(t *testing.T) {
 		},
 		{
 			name:       "capability import previews and then applies",
-			args:       []string{"capability", "import", "--source", "/tmp/claude.json", "--on-conflict", "rename"},
+			args:       []string{"capability", "import", "--source", "/tmp/claude.json", "--on-conflict", "rename", "--yes"},
 			wantCode:   exitOK,
 			wantStdout: []string{"mcp servers 1", "imported    1", "mcp github", "renamed     files -> files-2", "capabilities 1 mcp server(s), 1 skill(s)"},
 			wantCalls:  []string{client.MethodCapabilityImportPreview, client.MethodCapabilityImportApply},
 		},
 		{
 			name:       "capability import reports a refused candidate",
-			args:       []string{"capability", "import", "--source", "/tmp/claude.json"},
+			args:       []string{"capability", "import", "--source", "/tmp/claude.json", "--yes"},
 			wantCode:   exitError,
 			wantStdout: []string{"failed      1", "the body is empty"},
 			wantStderr: []string{"could not be imported"},
@@ -768,7 +768,7 @@ func TestCapabilityCommands(t *testing.T) {
 		},
 		{
 			name:       "capability import reports a skipped candidate",
-			args:       []string{"capability", "import", "--source", "/tmp/claude.json"},
+			args:       []string{"capability", "import", "--source", "/tmp/claude.json", "--yes"},
 			wantCode:   exitOK,
 			wantStdout: []string{"skipped     1 (on-conflict skip)", "mcp files"},
 			seed: func(t *testing.T, fake *fakeDaemon) {
@@ -964,7 +964,7 @@ func TestCapabilityImportSendsTheConflictStrategy(t *testing.T) {
 	fake := newFakeDaemon(t)
 	seedCapabilityDaemon(t, fake)
 	c, _, stderr := newTestCLI(fake)
-	if code := c.run([]string{"capability", "import", "--source", "/tmp/claude.json", "--on-conflict", "overwrite"}); code != exitOK {
+	if code := c.run([]string{"capability", "import", "--source", "/tmp/claude.json", "--on-conflict", "overwrite", "--yes"}); code != exitOK {
 		t.Fatalf("run(capability import) = %d, want 0: %s", code, stderr.String())
 	}
 	var sent client.CapabilityImportApplyParams
@@ -977,8 +977,69 @@ func TestCapabilityImportSendsTheConflictStrategy(t *testing.T) {
 	if len(sent.Sources) != 1 || sent.Sources[0].Path != "/tmp/claude.json" {
 		t.Fatalf("sources = %+v, want the scanned location", sent.Sources)
 	}
-	if len(sent.Selections) != 0 {
-		t.Fatalf("selections = %+v, want every ready candidate to be imported", sent.Selections)
+	// The apply is given the candidates the preview offered, so it stores the list
+	// the user saw and not whatever a scan finds at the moment of the apply.
+	if len(sent.Selections) != 2 {
+		t.Fatalf("selections = %+v, want the two ready candidates of the preview", sent.Selections)
+	}
+	if sent.Selections[0].Kind != client.CapabilityImportKindMCP || sent.Selections[0].Name != "github" {
+		t.Errorf("selections[0] = %+v, want the ready server", sent.Selections[0])
+	}
+	if sent.Selections[1].Kind != client.CapabilityImportKindSkill || sent.Selections[1].Name != "demo" {
+		t.Errorf("selections[1] = %+v, want the ready skill", sent.Selections[1])
+	}
+}
+
+// TestCapabilityImportRefusesToStoreWithoutConfirmation proves an import stores
+// nothing until --yes confirms the list: the candidates hold credentials, so the
+// command shows the masked preview and stops.
+func TestCapabilityImportRefusesToStoreWithoutConfirmation(t *testing.T) {
+	fake := newFakeDaemon(t)
+	seedCapabilityDaemon(t, fake)
+	c, stdout, stderr := newTestCLI(fake)
+	if code := c.run([]string{"capability", "import", "--source", "/tmp/claude.json"}); code != exitError {
+		t.Fatalf("run(capability import) = %d, want %d: %s", code, exitError, stderr.String())
+	}
+	if _, sent := fake.params[client.MethodCapabilityImportApply]; sent {
+		t.Fatal("the apply was called without --yes")
+	}
+	if !strings.Contains(stdout.String(), "github") {
+		t.Errorf("stdout = %q, want the masked preview of what would be stored", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "--yes") {
+		t.Errorf("stderr = %q, want the command to ask for --yes", stderr.String())
+	}
+}
+
+// TestCapabilityImportStoresOnlyTheSelectedCandidates proves --select narrows the
+// stored list to the candidates the user named.
+func TestCapabilityImportStoresOnlyTheSelectedCandidates(t *testing.T) {
+	fake := newFakeDaemon(t)
+	seedCapabilityDaemon(t, fake)
+	c, _, stderr := newTestCLI(fake)
+	if code := c.run([]string{"capability", "import", "--source", "/tmp/claude.json", "--select", "skill:demo", "--yes"}); code != exitOK {
+		t.Fatalf("run(capability import --select skill:demo) = %d, want 0: %s", code, stderr.String())
+	}
+	var sent client.CapabilityImportApplyParams
+	if err := json.Unmarshal(fake.params[client.MethodCapabilityImportApply], &sent); err != nil {
+		t.Fatalf("decode the capability.import.apply params: %v", err)
+	}
+	if len(sent.Selections) != 1 || sent.Selections[0].Kind != client.CapabilityImportKindSkill {
+		t.Fatalf("selections = %+v, want the one named skill", sent.Selections)
+	}
+}
+
+// TestCapabilityImportRefusesAnUnknownSelection proves a --select that names no
+// candidate of the preview stops the import instead of storing something else.
+func TestCapabilityImportRefusesAnUnknownSelection(t *testing.T) {
+	fake := newFakeDaemon(t)
+	seedCapabilityDaemon(t, fake)
+	c, _, stderr := newTestCLI(fake)
+	if code := c.run([]string{"capability", "import", "--source", "/tmp/claude.json", "--select", "no-such-thing", "--yes"}); code != exitUsage {
+		t.Fatalf("run(capability import --select no-such-thing) = %d, want %d: %s", code, exitUsage, stderr.String())
+	}
+	if _, sent := fake.params[client.MethodCapabilityImportApply]; sent {
+		t.Fatal("the apply was called for a selection that names no candidate")
 	}
 }
 

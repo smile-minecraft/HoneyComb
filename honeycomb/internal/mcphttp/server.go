@@ -24,8 +24,21 @@ import (
 // address: loopback only, with the kernel choosing a free port.
 const defaultAddr = "127.0.0.1:0"
 
-// readHeaderTimeout bounds how long a client may take to send request headers.
-const readHeaderTimeout = 10 * time.Second
+// What bounds one connection to the loopback listener.
+const (
+	// readHeaderTimeout bounds how long a client may take to send request headers.
+	readHeaderTimeout = 10 * time.Second
+	// readTimeout bounds how long one request may take to arrive whole, so a
+	// connection that never finishes its body is closed instead of held.
+	readTimeout = 30 * time.Second
+	// writeTimeout bounds how long one answer may take to be written.
+	writeTimeout = 60 * time.Second
+	// idleTimeout closes a kept-alive connection nobody uses, so a local page
+	// cannot hold sockets open for ever.
+	idleTimeout = 60 * time.Second
+	// maxHeaderBytes bounds the size of the request headers of one request.
+	maxHeaderBytes = 64 << 10
+)
 
 // ErrNonLoopbackAddr is returned by Start for any listen address whose host is
 // not a loopback IP address. The server never binds a wildcard, LAN or public
@@ -71,13 +84,17 @@ func Start(addr string, handler http.Handler) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		httpServer: &http.Server{
-			Handler:           guard(handler),
-			ReadHeaderTimeout: readHeaderTimeout,
-		},
 		listener: ln,
 		addr:     bound,
 		done:     make(chan struct{}),
+	}
+	s.httpServer = &http.Server{
+		Handler:           s.guard(handler),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	go func() {
 		// Serve returns ErrServerClosed after Close and a listener error
@@ -143,17 +160,46 @@ func (s *Server) Close(ctx context.Context) error {
 }
 
 // guard wraps handler with the cross-site boundary: a request that carries a
-// browser Origin header is refused, and every response, refused or not, is
-// marked as uncacheable.
-func guard(next http.Handler) http.Handler {
+// browser Origin header, or that names a host this listener is not bound to, is
+// refused, and every response, refused or not, is marked as uncacheable.
+func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if len(r.Header.Values("Origin")) > 0 {
 			http.Error(w, "mcphttp: browser Origin requests are not allowed", http.StatusForbidden)
 			return
 		}
+		if !HostAllowed(s.addr, r.Host) {
+			http.Error(w, "mcphttp: the request names a host this listener is not bound to", http.StatusForbidden)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// HostAllowed reports whether the Host of a request names the listener at addr:
+// the same IP and the same port. A page that reached the loopback port through a
+// name of its own, which is how a DNS rebinding attack reaches a local server,
+// sends a Host this listener never bound and is refused.
+func HostAllowed(addr, host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if trimmed == "" {
+		return false
+	}
+	boundHost, boundPort, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(trimmed, addr) {
+		return true
+	}
+	requestHost, requestPort, splitErr := net.SplitHostPort(trimmed)
+	if splitErr != nil || requestPort != boundPort {
+		return false
+	}
+	boundIP := net.ParseIP(boundHost)
+	requestIP := net.ParseIP(requestHost)
+	return boundIP != nil && requestIP != nil && boundIP.Equal(requestIP)
 }
 
 // loopbackListenAddr validates addr and returns the address to bind. An empty

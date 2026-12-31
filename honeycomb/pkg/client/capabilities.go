@@ -383,7 +383,8 @@ type CapabilityImportPreviewParams struct {
 
 // CapabilityImportMCPServer is the masked view of one imported MCP server. A
 // credential value is never in it: the key is listed in SecretEnvKeys or
-// SecretHeaderKeys and its value is a placeholder.
+// SecretHeaderKeys, the position in SecretArgIndexes or the URL in SecretURL,
+// and every value is a placeholder.
 type CapabilityImportMCPServer struct {
 	Name              string                    `json:"name"`
 	Command           string                    `json:"command,omitempty"`
@@ -395,6 +396,8 @@ type CapabilityImportMCPServer struct {
 	ReadOnly          bool                      `json:"readOnly"`
 	SecretEnvKeys     []string                  `json:"secretEnvKeys,omitempty"`
 	SecretHeaderKeys  []string                  `json:"secretHeaderKeys,omitempty"`
+	SecretArgIndexes  []int                     `json:"secretArgIndexes,omitempty"`
+	SecretURL         bool                      `json:"secretUrl,omitempty"`
 	BearerTokenEnvVar string                    `json:"bearerTokenEnvVar,omitempty"`
 	Source            CapabilityImportSourceRef `json:"source"`
 	Status            string                    `json:"status"`
@@ -508,6 +511,14 @@ const (
 const (
 	CapabilityImportKindMCP   = "mcp"
 	CapabilityImportKindSkill = "skill"
+)
+
+// The conflict kinds of an import preview that block a candidate: two sources
+// that declare one server differently, and two skill files that claim one name.
+// No apply settles either on its own.
+const (
+	CapabilityImportConflictDivergent     = "divergent"
+	CapabilityImportConflictNameCollision = "name-collision"
 )
 
 // CapabilitySnapshot returns the whole capability picture of the daemon in one

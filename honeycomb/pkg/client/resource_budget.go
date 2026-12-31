@@ -59,6 +59,10 @@ type ResourceBudgetView struct {
 	Policy protocol.ResourceBudgetPolicy `json:"policy"`
 	// Limits are the bounds honeycombd enforces on the budget.
 	Limits ResourceBudgetLimits `json:"limits"`
+	// Version counts the accepted writes of the budget in this data directory.
+	// A caller sends it back with its change, so a field another writer changed
+	// in between is refused instead of silently overwritten.
+	Version int64 `json:"version,omitempty"`
 }
 
 // ResourceBudgetLimits are the bounds honeycombd enforces on the resource
@@ -224,14 +228,38 @@ func (b *rpcBase) ResourceBudgetGet(ctx context.Context) (ResourceBudgetView, er
 // the daemon stores it. The budget is validated against the protocol rules
 // first, so a value the daemon would refuse never reaches it.
 func (b *rpcBase) ResourceBudgetSet(ctx context.Context, policy protocol.ResourceBudgetPolicy) (ResourceBudgetView, error) {
+	return b.resourceBudgetSet(ctx, policy, nil)
+}
+
+// ResourceBudgetSetAt replaces the machine-wide resource budget, but only while
+// the daemon still holds the version the caller read. A change somebody else
+// made since then is refused, so two writers that each changed one field of one
+// budget do not lose each other's change; the caller reads the budget again,
+// repeats its change and sends the new version.
+func (b *rpcBase) ResourceBudgetSetAt(ctx context.Context, policy protocol.ResourceBudgetPolicy, expectedVersion int64) (ResourceBudgetView, error) {
+	return b.resourceBudgetSet(ctx, policy, &expectedVersion)
+}
+
+// resourceBudgetSet sends the budget and, when the caller read a version, the
+// version it expects the daemon to hold.
+func (b *rpcBase) resourceBudgetSet(ctx context.Context, policy protocol.ResourceBudgetPolicy, expectedVersion *int64) (ResourceBudgetView, error) {
 	if err := policy.Validate(); err != nil {
 		return ResourceBudgetView{}, fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
+	params := resourceBudgetSetParams{ResourceBudgetPolicy: policy.Normalize(), ExpectedVersion: expectedVersion}
 	var out ResourceBudgetView
-	if err := b.callInto(ctx, MethodResourceBudgetSet, policy.Normalize(), &out); err != nil {
+	if err := b.callInto(ctx, MethodResourceBudgetSet, params, &out); err != nil {
 		return ResourceBudgetView{}, err
 	}
 	return out.Normalized(), nil
+}
+
+// resourceBudgetSetParams is the parameter of resource.budget.set: the budget
+// itself, plus the version a caller read when it wants its write to fail instead
+// of overwriting a change it never saw.
+type resourceBudgetSetParams struct {
+	protocol.ResourceBudgetPolicy
+	ExpectedVersion *int64 `json:"expectedVersion,omitempty"`
 }
 
 // ResourceStatus returns what the daemon observes of this machine right now,

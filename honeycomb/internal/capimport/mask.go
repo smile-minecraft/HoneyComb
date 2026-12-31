@@ -1,8 +1,10 @@
 package capimport
 
 import (
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -16,8 +18,10 @@ const MaskedValue = "***"
 var (
 	// secretKeyPattern matches env or header names that carry a credential.
 	secretKeyPattern = regexp.MustCompile(`(?i)(api[_-]?key|auth|bearer|cookie|credential|password|private[_-]?key|secret|session|token)`)
-	// secretValuePattern matches the literal shapes of common access tokens.
-	secretValuePattern = regexp.MustCompile(`(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,})`)
+	// secretValuePattern matches the literal shapes of common access tokens: an
+	// sk- style API key, a GitHub token, a Slack token, a JSON Web Token and an
+	// AWS access key id.
+	secretValuePattern = regexp.MustCompile(`(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})`)
 )
 
 // MaskedMap is the result of masking one env or header map.
@@ -80,4 +84,175 @@ func maskMap(in map[string]string) MaskedMap {
 		out.SecretKeys = append(out.SecretKeys, key)
 	}
 	return out
+}
+
+// sensitiveArgFlags name the command line flags whose value is a credential. A
+// flag that carries the credential in the same argument (--token=abc) is caught
+// by the key rule of maskArg; this list covers the two argument form.
+var sensitiveArgFlags = map[string]bool{
+	"api-key":       true,
+	"api_key":       true,
+	"apikey":        true,
+	"token":         true,
+	"auth-token":    true,
+	"access-token":  true,
+	"secret":        true,
+	"client-secret": true,
+	"password":      true,
+	"passwd":        true,
+	"authorization": true,
+	"bearer":        true,
+}
+
+// MaskedArgs is the result of masking one argument list.
+type MaskedArgs struct {
+	// Preview holds every argument: a credential value is replaced by
+	// MaskedValue and every other argument is passed through unchanged.
+	Preview []string
+	// Secrets holds the raw argument of every masked position, keyed by the
+	// decimal index of that position.
+	Secrets map[string]string
+	// SecretIndexes names the masked positions in ascending order.
+	SecretIndexes []int
+}
+
+// MaskArgs masks the credential values of an MCP server argument list. A
+// command line is as public as an env map: an argument that has the shape of a
+// token, a KEY=VALUE argument whose key names a credential slot and the value
+// of a credential flag are all replaced, and the raw argument is kept in
+// Secrets so an apply can store it.
+func MaskArgs(args []string) MaskedArgs {
+	if len(args) == 0 {
+		return MaskedArgs{}
+	}
+	out := MaskedArgs{Preview: make([]string, len(args))}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if masked, ok := maskArg(arg); ok {
+			out.Preview[i] = masked
+			out.record(i, arg)
+			continue
+		}
+		// A credential flag carries its value in the next argument.
+		if i+1 < len(args) && isCredentialFlag(arg) && !isFlagLike(args[i+1]) {
+			out.Preview[i] = arg
+			out.Preview[i+1] = MaskedValue
+			out.record(i+1, args[i+1])
+			i++
+			continue
+		}
+		out.Preview[i] = arg
+	}
+	return out
+}
+
+// record keeps the raw value of one masked position.
+func (m *MaskedArgs) record(index int, value string) {
+	if m.Secrets == nil {
+		m.Secrets = make(map[string]string)
+	}
+	m.Secrets[strconv.Itoa(index)] = value
+	m.SecretIndexes = append(m.SecretIndexes, index)
+}
+
+// maskArg masks one argument and reports whether it carried a credential. An
+// argument is a credential when it has the shape of a token, or when it is a
+// KEY=VALUE pair whose key names a credential slot.
+func maskArg(arg string) (string, bool) {
+	if strings.TrimSpace(arg) == "" {
+		return arg, false
+	}
+	if IsSecretValue(arg) {
+		return MaskedValue, true
+	}
+	key, value, found := strings.Cut(arg, "=")
+	if !found || strings.TrimSpace(value) == "" {
+		return arg, false
+	}
+	if IsSecretKey(key) || IsSecretValue(value) {
+		return key + "=" + MaskedValue, true
+	}
+	return arg, false
+}
+
+// isCredentialFlag reports whether an argument is a flag that names a
+// credential slot, such as --api-key.
+func isCredentialFlag(arg string) bool {
+	if !isFlagLike(arg) {
+		return false
+	}
+	name := strings.ToLower(strings.TrimLeft(strings.TrimSpace(arg), "-"))
+	name = strings.ReplaceAll(name, "_", "-")
+	return sensitiveArgFlags[name]
+}
+
+// isFlagLike reports whether an argument looks like a command line flag rather
+// than a value.
+func isFlagLike(arg string) bool {
+	trimmed := strings.TrimSpace(arg)
+	return len(trimmed) > 1 && strings.HasPrefix(trimmed, "-")
+}
+
+// MaskedURL is the result of masking one endpoint URL.
+type MaskedURL struct {
+	// Preview is the URL a person may see: the userinfo password and the value
+	// of every credential query parameter are replaced by MaskedValue.
+	Preview string
+	// Secret is the raw URL when anything in it was masked, and empty when the
+	// URL carries no credential.
+	Secret string
+	// Masked reports whether a credential was found.
+	Masked bool
+}
+
+// MaskURL masks the parts of an endpoint URL that carry a credential: the
+// password of the userinfo and the value of every query parameter whose name
+// names a credential slot or whose value has the shape of a token. Scheme, host
+// and path stay visible so a preview still says which endpoint a server talks
+// to.
+func MaskURL(raw string) MaskedURL {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return MaskedURL{}
+	}
+	if IsSecretValue(trimmed) {
+		return MaskedURL{Preview: MaskedValue, Secret: trimmed, Masked: true}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return MaskedURL{Preview: trimmed}
+	}
+	masked := false
+	if parsed.User != nil {
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			parsed.User = url.UserPassword(parsed.User.Username(), MaskedValue)
+			masked = true
+		}
+	}
+	if parsed.RawQuery != "" {
+		query := parsed.Query()
+		for key, values := range query {
+			sensitive := IsSecretKey(key)
+			changed := false
+			for i, value := range values {
+				if strings.TrimSpace(value) == "" {
+					continue
+				}
+				if sensitive || IsSecretValue(value) {
+					values[i] = MaskedValue
+					changed = true
+				}
+			}
+			if !changed {
+				continue
+			}
+			query[key] = values
+			masked = true
+		}
+		parsed.RawQuery = query.Encode()
+	}
+	if !masked {
+		return MaskedURL{Preview: trimmed}
+	}
+	return MaskedURL{Preview: parsed.String(), Secret: trimmed, Masked: true}
 }

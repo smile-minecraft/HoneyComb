@@ -24,7 +24,12 @@ type Recovery struct {
 // the staging directories they name, so the next sync starts from a clean
 // state. Receipts are left alone: they are only ever replaced atomically, so
 // the receipt on disk is always a state the account really reached.
-func Recover(stateDir string) (Recovery, error) {
+//
+// A journal is a state file in the data directory, so the folder it names is
+// only swept when the caller lists it in allowedTargetDirs: the account skills
+// directories it manages. A journal that names any other folder, such as one a
+// forged state file pointed at, is reported and the folder is left alone.
+func Recover(stateDir string, allowedTargetDirs ...string) (Recovery, error) {
 	recovery := Recovery{}
 	trimmed := strings.TrimSpace(stateDir)
 	if trimmed == "" {
@@ -33,6 +38,14 @@ func Recover(stateDir string) (Recovery, error) {
 	state, err := filepath.Abs(trimmed)
 	if err != nil {
 		return recovery, fmt.Errorf("skillplacement: resolve state directory: %w", err)
+	}
+	allowed := make([]string, 0, len(allowedTargetDirs))
+	for _, dir := range allowedTargetDirs {
+		resolved, resolveErr := absDir(dir, "managed skills directory")
+		if resolveErr != nil {
+			return recovery, resolveErr
+		}
+		allowed = append(allowed, resolved)
 	}
 	journalDir := filepath.Join(state, journalsDirName)
 	entries, err := os.ReadDir(journalDir)
@@ -60,10 +73,13 @@ func Recover(stateDir string) (Recovery, error) {
 			continue
 		}
 		if journal.TargetDir != "" {
-			removed, sweepErr := sweepStaging(journal.TargetDir)
-			recovery.Staging = append(recovery.Staging, removed...)
-			if sweepErr != nil {
+			if !allowedTargetDir(allowed, journal.TargetDir) {
+				recovery.Errors = append(recovery.Errors, fmt.Sprintf("%s: the journal names a folder no caller manages, so it was not swept: %s", path, journal.TargetDir))
+			} else if removed, sweepErr := sweepStaging(journal.TargetDir); sweepErr != nil {
+				recovery.Staging = append(recovery.Staging, removed...)
 				recovery.Errors = append(recovery.Errors, sweepErr.Error())
+			} else {
+				recovery.Staging = append(recovery.Staging, removed...)
 			}
 		}
 		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
@@ -82,6 +98,21 @@ func Recover(stateDir string) (Recovery, error) {
 		}
 	}
 	return recovery, nil
+}
+
+// allowedTargetDir reports whether a journal names one of the account skills
+// directories the caller manages.
+func allowedTargetDir(allowed []string, dir string) bool {
+	resolved, err := filepath.Abs(strings.TrimSpace(dir))
+	if err != nil {
+		return false
+	}
+	for _, candidate := range allowed {
+		if samePath(candidate, resolved) {
+			return true
+		}
+	}
+	return false
 }
 
 // sweepStateTemps removes temporary state files left by an interrupted atomic

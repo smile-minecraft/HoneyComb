@@ -124,6 +124,10 @@ func mcpSignature(candidate ImportedMCPServer) string {
 	writeSortedMap(&b, candidate.Secrets.Env)
 	b.WriteString("\x00")
 	writeSortedMap(&b, candidate.Secrets.Headers)
+	b.WriteString("\x00")
+	writeSortedMap(&b, candidate.Secrets.Args)
+	b.WriteString("\x00")
+	b.WriteString(candidate.Secrets.URL)
 	return b.String()
 }
 
@@ -152,7 +156,9 @@ func describeMCPGroup(group []ImportedMCPServer) string {
 	return strings.Join(parts, "; ")
 }
 
-// describeMCPEndpoint renders the endpoint of one preview.
+// describeMCPEndpoint renders the endpoint of one preview. It prints the masked
+// preview, never a raw credential: a server whose args or URL hold a token is
+// described with the placeholder in its place.
 func describeMCPEndpoint(preview MCPServerPreview) string {
 	switch {
 	case preview.Command != "" && preview.URL != "":

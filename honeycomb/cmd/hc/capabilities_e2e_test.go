@@ -430,7 +430,7 @@ func TestCapabilityCommandsOverARealGatewaySocket(t *testing.T) {
 			t.Fatalf("capability import --dry-run stdout = %q, want it to hold %q", preview, want)
 		}
 	}
-	applied := run("capability", "import", "--source", config+":claude-json")
+	applied := run("capability", "import", "--source", config+":claude-json", "--yes")
 	for _, want := range []string{"imported    1", "mcp github", "capabilities 1 mcp server(s)"} {
 		if !strings.Contains(applied, want) {
 			t.Fatalf("capability import stdout = %q, want it to hold %q", applied, want)
@@ -648,7 +648,7 @@ func TestCapabilityCommandsAgainstRealHoneycombd(t *testing.T) {
 			t.Fatalf("mcp list = %q, want a dry run to store nothing", stdout)
 		}
 
-		stdout, stderr, code = runHC(t, hcBin, socketPath, "capability", "import", "--source", source+":claude-json")
+		stdout, stderr, code = runHC(t, hcBin, socketPath, "capability", "import", "--source", source+":claude-json", "--yes")
 		mustNotLeak(t, "hc capability import", stdout, stderr)
 		if code != exitOK {
 			t.Fatalf("hc capability import exit = %d, want 0\nstdout: %s\nstderr: %s", code, stdout, stderr)

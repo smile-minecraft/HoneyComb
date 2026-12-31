@@ -329,8 +329,78 @@ func TestStartHardensServer(t *testing.T) {
 	if got := server.httpServer.ReadHeaderTimeout; got != 10*time.Second {
 		t.Fatalf("ReadHeaderTimeout = %v, want 10s", got)
 	}
+	// A connection that never finishes its request, a kept-alive connection
+	// nobody uses and an oversized header are all bounded, so a local page can
+	// not hold the listener or fill it with headers.
+	for name, got := range map[string]time.Duration{
+		"ReadTimeout":  server.httpServer.ReadTimeout,
+		"WriteTimeout": server.httpServer.WriteTimeout,
+		"IdleTimeout":  server.httpServer.IdleTimeout,
+	} {
+		if got <= 0 {
+			t.Errorf("%s = %v, want a positive bound", name, got)
+		}
+	}
+	if got := server.httpServer.MaxHeaderBytes; got <= 0 || got > 1<<20 {
+		t.Errorf("MaxHeaderBytes = %d, want a sane positive bound", got)
+	}
 	if got := server.listener.Addr().String(); got != server.Addr() {
 		t.Fatalf("listener address = %q, Addr() = %q", got, server.Addr())
+	}
+}
+
+// TestForeignKeyHostHeaderIsForbidden proves the listener only answers to the
+// address it bound: a request that arrives under a name of its own, which is how
+// a DNS rebinding page reaches a loopback port, is refused.
+func TestForeignHostHeaderIsForbidden(t *testing.T) {
+	var calls atomic.Int64
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	server, err := Start("", handler)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := server.Close(context.Background()); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+
+	_, port, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatalf("split %q: %v", server.Addr(), err)
+	}
+	for _, host := range []string{"evil.example:" + port, "honeycomb.local:" + port, "127.0.0.1:1"} {
+		req, reqErr := http.NewRequest(http.MethodPost, "http://"+server.Addr()+"/mcp/token", strings.NewReader("{}"))
+		if reqErr != nil {
+			t.Fatalf("build request: %v", reqErr)
+		}
+		req.Host = host
+		resp, postErr := http.DefaultClient.Do(req)
+		if postErr != nil {
+			t.Fatalf("post with Host %q: %v", host, postErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("Host %q: status = %d, want 403 (body = %s)", host, resp.StatusCode, raw)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Host %q: Cache-Control = %q, want no-store", host, got)
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("handler ran %d times for foreign Host requests, want 0", got)
+	}
+
+	resp, raw := postJSON(t, "http://"+server.Addr()+"/mcp/token", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"}, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status for the bound host = %d, want 200 (body = %s)", resp.StatusCode, raw)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("handler ran %d times, want 1", got)
 	}
 }
 

@@ -32,6 +32,12 @@ type MCPServerPreview struct {
 	// SecretEnvKeys and SecretHeaderKeys name the masked keys in sorted order.
 	SecretEnvKeys    []string `json:"secretEnvKeys,omitempty"`
 	SecretHeaderKeys []string `json:"secretHeaderKeys,omitempty"`
+	// SecretArgIndexes names the positions of Args that hold a credential. The
+	// argument at such a position is MaskedValue, never the raw text.
+	SecretArgIndexes []int `json:"secretArgIndexes,omitempty"`
+	// SecretURL reports that URL carries a credential in its userinfo or its
+	// query and is therefore the masked form.
+	SecretURL bool `json:"secretUrl,omitempty"`
 	// BearerTokenEnvVar is a Codex bearer_token_env_var: the name of the
 	// environment variable that holds the token at runtime. It is a variable
 	// name, not a secret value.
@@ -72,6 +78,11 @@ type CandidateSecrets struct {
 	Env map[string]string `json:"-"`
 	// Headers holds the raw values of SecretHeaderKeys.
 	Headers map[string]string `json:"-"`
+	// Args holds the raw argument of every position named by SecretArgIndexes,
+	// keyed by the decimal index of that position.
+	Args map[string]string `json:"-"`
+	// URL holds the raw URL when the preview carries the masked one.
+	URL string `json:"-"`
 }
 
 // MarshalJSON always emits an empty object so a secret value can never leak
@@ -79,7 +90,9 @@ type CandidateSecrets struct {
 func (CandidateSecrets) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
 
 // Empty reports whether no raw secret was captured.
-func (s CandidateSecrets) Empty() bool { return len(s.Env) == 0 && len(s.Headers) == 0 }
+func (s CandidateSecrets) Empty() bool {
+	return len(s.Env) == 0 && len(s.Headers) == 0 && len(s.Args) == 0 && s.URL == ""
+}
 
 // ImportedMCPServer is one normalized MCP server candidate discovered in a
 // foreign or HoneyComb configuration file.
@@ -303,20 +316,31 @@ func decodeJSONServer(root SourceRoot, name string, raw json.RawMessage, pointer
 	return finishMCP(preview, env, headers, disabled)
 }
 
-// finishMCP masks the env and header maps, validates the normalized spec and
-// assigns the status. Validation runs on the masked spec: masking never changes
-// whether a spec is well formed.
+// finishMCP masks the env and header maps, the argument list and the endpoint
+// URL, validates the normalized spec and assigns the status. Validation runs on
+// the masked spec: masking never changes whether a spec is well formed.
 func finishMCP(preview MCPServerPreview, env, headers map[string]string, disabled bool) ImportedMCPServer {
 	maskedEnv := MaskEnv(env)
 	maskedHeaders := MaskHeaders(headers)
+	maskedArgs := MaskArgs(preview.Args)
+	maskedURL := MaskURL(preview.URL)
 	preview.Env = maskedEnv.Preview
 	preview.Headers = maskedHeaders.Preview
+	preview.Args = maskedArgs.Preview
+	preview.URL = maskedURL.Preview
 	preview.SecretEnvKeys = maskedEnv.SecretKeys
 	preview.SecretHeaderKeys = maskedHeaders.SecretKeys
+	preview.SecretArgIndexes = maskedArgs.SecretIndexes
+	preview.SecretURL = maskedURL.Masked
 
 	candidate := ImportedMCPServer{
 		Preview: preview,
-		Secrets: CandidateSecrets{Env: maskedEnv.Secrets, Headers: maskedHeaders.Secrets},
+		Secrets: CandidateSecrets{
+			Env:     maskedEnv.Secrets,
+			Headers: maskedHeaders.Secrets,
+			Args:    maskedArgs.Secrets,
+			URL:     maskedURL.Secret,
+		},
 	}
 	if err := preview.Spec().Validate(); err != nil {
 		candidate.Preview.Status = StatusInvalid
