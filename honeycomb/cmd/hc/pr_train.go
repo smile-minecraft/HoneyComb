@@ -125,7 +125,7 @@ func (c *cli) cmdPRTrainStatus(args []string) int {
 	trainID := fs.String("train", "", "merge train id; empty reads the train of the base branch")
 	baseBranch := fs.String("base-branch", "", "branch the train lands on; empty reads the default branch")
 	asJSON := fs.Bool("json", false, "print the train as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -293,7 +293,7 @@ func (c *cli) cmdPRTrainPolicyGet(args []string) int {
 	fs := flag.NewFlagSet("hc pr train policy get", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the policy as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -344,7 +344,7 @@ func (c *cli) cmdPRTrainPolicySet(args []string) int {
 	rebaseTimeout := fs.Int("rebase-timeout-seconds", 0,
 		"seconds one rebase may run before the item fails; 0 keeps the stored value")
 	asJSON := fs.Bool("json", false, "print the stored policy as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

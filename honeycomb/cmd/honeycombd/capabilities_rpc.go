@@ -200,9 +200,10 @@ func (d *Daemon) mcpServerViews(ctx context.Context) ([]client.ManagedMCPServerV
 // never show a value the file does not hold either.
 func maskedServerView(server ManagedMCPServer, meta capabilityServerMeta) client.ManagedMCPServerView {
 	public := make(map[string]string, len(server.Env))
+	declared := keySet(server.SecretEnvKeys)
 	var secretEnvKeys []string
 	for key, value := range server.Env {
-		if sensitiveEnvName(key) {
+		if sensitiveEnvName(key) || declared[key] {
 			secretEnvKeys = append(secretEnvKeys, key)
 			continue
 		}
@@ -400,35 +401,55 @@ func mergeMCPServer(existing ManagedMCPServer, found bool, p client.MCPServerUps
 	server.Scopes = slices.Clone(p.Scopes)
 	server.ReadOnly = p.ReadOnly
 	server.Exposure = exposure
-	server.Env = mergeMCPServerEnv(existing, found, p)
+	server.Env, server.SecretEnvKeys = mergeMCPServerEnv(existing, found, p)
 	server.Headers = mergeMCPServerHeaders(existing, found, p)
 	return server
 }
 
 // mergeMCPServerEnv builds the environment of a server from what the caller sent
 // and what the store already holds: a cleared key is dropped, a key the caller
-// sends wins, and every other stored credential is kept.
-func mergeMCPServerEnv(existing ManagedMCPServer, found bool, p client.MCPServerUpsert) map[string]string {
+// sends wins, and every other stored credential is kept. The second result names
+// the keys the caller sent as secrets, so a key the store was told to keep in
+// the secret store stays there even when its name reads like a plain variable.
+func mergeMCPServerEnv(existing ManagedMCPServer, found bool, p client.MCPServerUpsert) (map[string]string, []string) {
 	env := map[string]string{}
 	cleared := keySet(p.ClearSecretEnvKeys)
+	declared := keySet(existing.SecretEnvKeys)
+	secret := map[string]bool{}
 	if found {
 		for key, value := range existing.Env {
-			if !sensitiveEnvName(key) || cleared[key] {
+			if cleared[key] {
+				continue
+			}
+			if !sensitiveEnvName(key) && !declared[key] {
 				continue
 			}
 			env[key] = value
+			secret[key] = true
 		}
 	}
+	// A key the caller sends as a plain variable is a plain variable from now
+	// on, and a key it sends as a secret is a secret, whatever it is named.
 	for key, value := range p.Env {
 		env[key] = value
+		delete(secret, key)
 	}
 	for key, value := range p.SecretEnv {
 		env[key] = value
+		secret[key] = true
 	}
 	if len(env) == 0 {
-		return nil
+		return nil, nil
 	}
-	return env
+	keys := make([]string, 0, len(secret))
+	for key := range secret {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	if len(keys) == 0 {
+		keys = nil
+	}
+	return env, keys
 }
 
 // mergeMCPServerHeaders builds the headers of a server the same way. Every header
@@ -463,6 +484,15 @@ func validateManagedServers(servers []ManagedMCPServer) error {
 	for _, server := range servers {
 		if !validManagedServerID(server.ID) {
 			return fmt.Errorf("mcp server %q: use letters, digits, dashes, dots and underscores", server.ID)
+		}
+		// The scopes of a server are checked here, before the document is
+		// written, because the pool refuses them later: a scope the broker does
+		// not know would leave the file holding a server the firewall can never
+		// load, and the server would stay listed while it works nowhere.
+		for _, scope := range server.Scopes {
+			if err := capbroker.ValidateScope(scope); err != nil {
+				return fmt.Errorf("mcp server %q: scope %q: %w", server.ID, scope, err)
+			}
 		}
 		if !server.Enabled {
 			continue

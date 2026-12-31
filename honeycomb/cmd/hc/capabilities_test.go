@@ -213,6 +213,20 @@ func TestMCPCommands(t *testing.T) {
 			wantCalls:  []string{client.MethodMCPRemove},
 		},
 		{
+			name:       "mcp remove takes --json after the id",
+			args:       []string{"mcp", "remove", "github", "--json"},
+			wantCode:   exitOK,
+			wantStdout: []string{"\"removed\": true"},
+			wantCalls:  []string{client.MethodMCPRemove},
+		},
+		{
+			name:       "mcp test takes --json after the id",
+			args:       []string{"mcp", "test", "github", "--json"},
+			wantCode:   exitOK,
+			wantStdout: []string{"\"healthy\": true"},
+			wantCalls:  []string{client.MethodMCPTest},
+		},
+		{
 			name:       "mcp remove needs an id",
 			args:       []string{"mcp", "remove"},
 			wantCode:   exitUsage,

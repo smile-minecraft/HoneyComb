@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -361,6 +362,129 @@ func TestLocalBotDeleteCleansUpItsIsolatedFolder(t *testing.T) {
 	if err := botInvokeErr(t, daemon.handleBotGet, map[string]string{"id": created.ID}); botRPCCode(t, err) != codeNotFound {
 		t.Errorf("bot.get of a deleted bot error = %v, want a not-found", err)
 	}
+}
+
+// TestLocalBotCreateRefusesMoreOptionsThanTheStoreKeeps pins the bound of the
+// options one bot picks: a map that would grow bots.json without limit and an
+// option whose text is too long for the store are both invalid-params answers.
+func TestLocalBotCreateRefusesMoreOptionsThanTheStoreKeeps(t *testing.T) {
+	daemon, _ := botTestDaemon(t)
+	tooMany := make(map[string]string, maxBotOptionCount+1)
+	for i := 0; i <= maxBotOptionCount; i++ {
+		tooMany[fmt.Sprintf("option-%d", i)] = "value"
+	}
+	for name, options := range map[string]map[string]string{
+		"more options than the store keeps": tooMany,
+		"an option value too long":          {"model": strings.Repeat("m", maxBotTextBytes+1)},
+		"an option key too long":            {strings.Repeat("k", maxBotTextBytes+1): "value"},
+	} {
+		err := botInvokeErr(t, daemon.handleBotCreate, client.BotCreateParams{Name: "Gardener", Options: options})
+		if botRPCCode(t, err) != codeInvalidParams {
+			t.Errorf("%s: error = %v, want an invalid-params answer", name, err)
+		}
+	}
+	if bots := botInvoke(t, daemon.handleBotList, client.BotListParams{}).([]client.BotInfo); len(bots) != 0 {
+		t.Fatalf("bot.list = %+v, want no bot stored", bots)
+	}
+	// The biggest map the store keeps still goes in, and an update is bounded
+	// the same way as a create.
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener"})
+	if err := botInvokeErr(t, daemon.handleBotUpdate, client.BotUpdateParams{ID: created.ID, Options: tooMany}); botRPCCode(t, err) != codeInvalidParams {
+		t.Fatalf("bot.update with too many options error = %v, want an invalid-params answer", err)
+	}
+	kept := botInvoke(t, daemon.handleBotGet, map[string]string{"id": created.ID}).(client.BotInfo)
+	if len(kept.Options) != 0 {
+		t.Fatalf("options after a refused update = %v, want them untouched", kept.Options)
+	}
+}
+
+// TestLocalBotUpdateRollsBackWhenItsSessionCannotBeRetuned pins the other half of
+// a bot update: when the session of the bot can not carry the new settings, the
+// stored settings go back to what they were, so a shell never reads a bot whose
+// settings say one thing while its session runs another.
+func TestLocalBotUpdateRollsBackWhenItsSessionCannotBeRetuned(t *testing.T) {
+	daemon, dir := botTestDaemon(t)
+	created := botCreate(t, daemon, client.BotCreateParams{
+		Name: "Gardener", SystemPrompt: "You tend the garden.", Options: map[string]string{"model": "first"},
+	})
+	// The session store can not be written any more: its file sits behind a
+	// regular file where the directory should be.
+	blocked := filepath.Join(dir, "blocked-sessions")
+	if err := os.WriteFile(blocked, []byte("in the way"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	original := daemon.sessions.path
+	daemon.sessions.path = filepath.Join(blocked, "sessions.json")
+	t.Cleanup(func() { daemon.sessions.path = original })
+
+	name, model := "Head Gardener", "second"
+	err := botInvokeErr(t, daemon.handleBotUpdate, client.BotUpdateParams{
+		ID: created.ID, Name: &name, Options: map[string]string{"model": model},
+	})
+	if botRPCCode(t, err) != codeInternalError {
+		t.Fatalf("bot.update error = %v, want an internal error", err)
+	}
+	kept := botInvoke(t, daemon.handleBotGet, map[string]string{"id": created.ID}).(client.BotInfo)
+	if kept.Name != created.Name {
+		t.Errorf("Name after the refused update = %q, want %q", kept.Name, created.Name)
+	}
+	if kept.Options["model"] != "first" {
+		t.Errorf("options after the refused update = %v, want the picks of the bot", kept.Options)
+	}
+	stored, err := daemon.botStore.Get(created.ID)
+	if err != nil {
+		t.Fatalf("botStore.Get() error = %v", err)
+	}
+	if stored.Name != created.Name || stored.Options["model"] != "first" {
+		t.Fatalf("the store keeps %q with options %v, want %q with the first picks", stored.Name, stored.Options, created.Name)
+	}
+}
+
+// TestLocalBotDeleteAnnouncesABotWhoseFolderWasLeftBehind pins the failure of a
+// delete that took the bot out of the list but could not clean its folder: the
+// bot is gone for every read, so the removal is announced and the escalations
+// waiting for it are closed instead of keeping a bot that is not there.
+func TestLocalBotDeleteAnnouncesABotWhoseFolderWasLeftBehind(t *testing.T) {
+	daemon, dir := botTestDaemon(t)
+	created := botCreate(t, daemon, client.BotCreateParams{Name: "Gardener", SystemPrompt: "You tend the garden."})
+	raised, ok := botInvoke(t, daemon.handleBotEscalate, client.BotEscalateParams{
+		BotID: created.ID, Title: "Water the beds", Question: "May I water the beds?",
+	}).(botEscalationAnswer)
+	if !ok {
+		t.Fatalf("bot.escalate answered %T, want an escalation", raised)
+	}
+	// A link in the place of the folder of the bot is one this daemon did not
+	// make, so the delete can not remove it.
+	botFolder := filepath.Join(dir, botsDirName, created.ID)
+	elsewhere := t.TempDir()
+	if err := os.RemoveAll(botFolder); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+	if err := os.Symlink(elsewhere, botFolder); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+	before := int64(len(botEventTypes(t, daemon, 0)))
+
+	err := botInvokeErr(t, daemon.handleBotDelete, map[string]string{"id": created.ID})
+	if botRPCCode(t, err) != codeInternalError {
+		t.Fatalf("bot.delete error = %v, want an internal error about the folder", err)
+	}
+	if bots := botInvoke(t, daemon.handleBotList, client.BotListParams{}).([]client.BotInfo); len(bots) != 0 {
+		t.Fatalf("bot.list after a delete that left its folder = %+v, want none", bots)
+	}
+	if _, ok := daemon.sessions.Find(created.SessionID); ok {
+		t.Error("the session of the deleted bot is still stored, want it removed")
+	}
+	if daemon.botEscalations.hasPending(created.ID) {
+		t.Error("an escalation of the deleted bot still waits for a person, want it closed")
+	}
+	decision := botInvoke(t, daemon.handleBotEscalationList, client.BotEscalationListParams{BotID: created.ID}).([]botEscalationAnswer)
+	if len(decision) != 1 || decision[0].Status == client.BotEscalationPending {
+		t.Fatalf("bot.escalation.list = %+v, want the escalation closed", decision)
+	}
+	events := botEventTypes(t, daemon, 0)
+	botWantEvent(t, events[before:], client.EventBotDeleted)
+	botWantEvent(t, events[before:], client.EventBotEscalationDecided)
 }
 
 // TestLocalBotCreateRefusesANamelessBotAndAnUnknownAgent pins the two refusals a

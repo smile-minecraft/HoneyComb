@@ -19,6 +19,37 @@ var standardACPProviders = []string{
 	"amp", "antigravity", "claude", "codex", "omp", "openclaw", "opencode", "pi", "workbee",
 }
 
+// TestACPEveryCatalogAgentIsOneTheDaemonCanStart pins the agreement of the agent
+// catalog and the capability matrix: an agent the list offers is an agent a
+// session and a bot may name, it runs the command the catalog states, and the
+// daemon promises no capability for it that the catalog does not state.
+func TestACPEveryCatalogAgentIsOneTheDaemonCanStart(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	state := started.daemon.acp
+	for _, entry := range state.registry.Entries() {
+		caps, err := state.matrix.Lookup(entry.ID)
+		if err != nil {
+			t.Fatalf("catalog agent %q is not a provider of this daemon: %v", entry.ID, err)
+		}
+		if caps.Command != entry.Command || !slices.Equal(caps.Args, entry.Args) {
+			t.Errorf("provider %q runs %q %v, want the command of its catalog entry %q %v",
+				entry.ID, caps.Command, caps.Args, entry.Command, entry.Args)
+		}
+		if _, standard := state.standard[entry.ID]; standard {
+			continue
+		}
+		if caps.SupportsSessionLoad || caps.SupportsDynamicMCP || caps.SupportsModelSelection || caps.SupportsThoughtLevel {
+			t.Errorf("the community provider %q promises a capability no declaration states", entry.ID)
+		}
+	}
+	if err := started.daemon.checkBotAgent("gemini"); err != nil {
+		t.Fatalf("checkBotAgent(gemini) error = %v, want the catalog agent accepted", err)
+	}
+	if err := started.daemon.checkBotAgent("gardener"); err == nil {
+		t.Fatal("checkBotAgent(gardener) = nil, want an agent no catalog lists refused")
+	}
+}
+
 // acpLookPath builds a PATH probe that finds exactly the named executables, so
 // no ACP test depends on the toolchain of the machine it runs on.
 func acpLookPath(found ...string) func(string) (string, error) {

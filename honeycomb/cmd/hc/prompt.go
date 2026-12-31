@@ -89,7 +89,7 @@ func (c *cli) cmdPromptShow(args []string) int {
 	fs := flag.NewFlagSet("hc prompt show", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the settings as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -135,7 +135,7 @@ func (c *cli) cmdPromptSet(args []string) int {
 	lang := fs.String("lang", "", "response language of the agent, for example auto, en, zh-TW or ja; empty resets it to auto")
 	custom := fs.String("custom", "", "extra instruction text appended to the injected prompt; empty clears it")
 	asJSON := fs.Bool("json", false, "print the stored settings as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -211,7 +211,7 @@ func (c *cli) cmdPromptPreview(args []string) int {
 	project := fs.String("project", "", "project id whose project prompt and scope rules ride along")
 	systemPrompt := fs.String("system-prompt", "", "system prompt of the session the preview stands in for")
 	asJSON := fs.Bool("json", false, "print the preview as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -289,7 +289,7 @@ func (c *cli) cmdDispatchQuotaShow(args []string) int {
 	fs := flag.NewFlagSet("hc dispatch quota show", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the quota as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -336,7 +336,7 @@ func (c *cli) cmdDispatchQuotaSet(args []string) int {
 	peerPerSession := fs.Int("peer-per-session", 0, "concurrent peer agents inside one session; 0 restores the default")
 	peerOverall := fs.Int("peer-overall", 0, "concurrent peer agents across all sessions; 0 restores the default")
 	asJSON := fs.Bool("json", false, "print the stored quota as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

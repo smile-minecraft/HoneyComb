@@ -106,7 +106,7 @@ func (c *cli) cmdCapabilityBind(args []string) int {
 	fs.Var(&disableSkills, "disable-skill", "skill name the scope may not use; repeat or comma separate")
 	exposure := fs.String("exposure", "", "tool exposure override: auto, eager, deferred or empty to clear")
 	asJSON := fs.Bool("json", false, "print the bindings as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -182,7 +182,7 @@ func (c *cli) cmdCapabilityBindings(args []string) int {
 	fs := flag.NewFlagSet("hc capability bindings", flag.ContinueOnError)
 	socket := fs.String("socket", "", "daemon unix socket path")
 	asJSON := fs.Bool("json", false, "print the bindings as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {
@@ -249,7 +249,7 @@ func (c *cli) cmdCapabilityImport(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "only report what an import would store")
 	onConflict := fs.String("on-conflict", client.CapabilityImportSkip, "what to do with a stored capability of the same name: skip, rename or overwrite")
 	asJSON := fs.Bool("json", false, "print the answer as JSON")
-	if code, ok := c.parseFlags(fs, args); !ok {
+	if code, ok := c.parseFlags(fs, reorderArgs(fs, args)); !ok {
 		return code
 	}
 	if fs.NArg() != 0 {

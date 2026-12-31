@@ -275,6 +275,10 @@ type BotEscalateParams struct {
 	// Context is what the person needs to answer, such as the command the bot
 	// stopped before running.
 	Context string `json:"context,omitempty"`
+	// ProjectID names the project the plan of an approval goes to. A bot that
+	// names none leaves the project to the domain of the bot or to a daemon
+	// that holds a single project.
+	ProjectID string `json:"projectId,omitempty"`
 	// Options are the answers the bot offers. An empty list leaves the
 	// decision to approve or reject.
 	Options []string `json:"options,omitempty"`

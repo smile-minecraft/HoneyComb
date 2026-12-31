@@ -260,6 +260,85 @@ func TestCapabilityMCPUpsertRefusesABadServer(t *testing.T) {
 	}
 }
 
+// TestCapabilityMCPUpsertRefusesAnUnknownScope pins the scope check of the write
+// side: a scope the broker would refuse never reaches the document, so a server
+// the firewall can not load is never listed as one the daemon holds.
+func TestCapabilityMCPUpsertRefusesAnUnknownScope(t *testing.T) {
+	started := startTestDaemon(t, nil)
+	ctx := testContext(t)
+	for name, payload := range map[string]client.MCPServerUpsert{
+		"a scope without a key": {ID: "issues", Enabled: true, Command: "mcp-issues", Scopes: []string{"bogus"}},
+		"a disabled server with an unknown scope": {
+			ID: "issues", Enabled: false, Command: "mcp-issues", Scopes: []string{"domain:general", "bogus"},
+		},
+	} {
+		if _, err := started.client.Call(ctx, client.MethodMCPUpsert, payload); !errors.Is(err, client.ErrRPC) {
+			t.Fatalf("%s: mcp.upsert error = %v, want a refusal", name, err)
+		}
+	}
+	if servers := started.daemon.capabilities.Servers(); len(servers) != 0 {
+		t.Fatalf("the store holds %+v, want no server", servers)
+	}
+	if _, err := os.Stat(filepath.Join(started.dir, "capabilities.json")); err == nil {
+		t.Fatal("capabilities.json was written for a refused server")
+	}
+	var views []client.ManagedMCPServerView
+	capabilityInto(t, started.client, client.MethodMCPList, nil, &views)
+	if len(views) != 0 {
+		t.Fatalf("mcp.list = %+v, want nothing stored", views)
+	}
+	// The scope check never refuses a server the broker accepts.
+	capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID: "issues", Enabled: true, Command: "mcp-issues", Scopes: []string{"domain:general"},
+	}, nil)
+}
+
+// TestCapabilityMCPUpsertHidesASecretWithAPlainName pins the promise of a key the
+// caller sent as a secret: its value stays out of the answer, the document and
+// every later read, even when the name of the key reads like a plain variable.
+func TestCapabilityMCPUpsertHidesASecretWithAPlainName(t *testing.T) {
+	const secret = "swordfish-of-the-mcp-server"
+	started := startTestDaemon(t, nil)
+	raw := capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID:        "issues",
+		Enabled:   true,
+		Command:   "mcp-issues",
+		SecretEnv: map[string]string{"S": secret},
+	}, nil)
+	if strings.Contains(string(raw), secret) {
+		t.Fatalf("the mcp.upsert answer carries the plaintext of the secret: %s", raw)
+	}
+	var view client.ManagedMCPServerView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatalf("decode the mcp.upsert answer: %v", err)
+	}
+	if !slices.Contains(view.SecretEnvKeys, "S") {
+		t.Fatalf("secret env keys = %v, want S named as a secret", view.SecretEnvKeys)
+	}
+	if _, ok := view.Env["S"]; ok {
+		t.Fatalf("the view names the value of the secret: %+v", view.Env)
+	}
+	document := capabilitiesDocument(t, started.dir)
+	if strings.Contains(document, secret) {
+		t.Fatalf("capabilities.json holds the secret: %s", document)
+	}
+	stored := started.daemon.capabilities.Servers()
+	if len(stored) != 1 || stored[0].Env["S"] != secret {
+		t.Fatalf("the stored servers = %+v, want the secret in the secret store", stored)
+	}
+	// A later write of the same server keeps the declared secret a secret.
+	capabilityInto(t, started.client, client.MethodMCPUpsert, client.MCPServerUpsert{
+		ID: "issues", Enabled: true, Command: "mcp-issues",
+	}, nil)
+	if document = capabilitiesDocument(t, started.dir); strings.Contains(document, secret) {
+		t.Fatalf("the second write put the secret in capabilities.json: %s", document)
+	}
+	stored = started.daemon.capabilities.Servers()
+	if len(stored) != 1 || stored[0].Env["S"] != secret {
+		t.Fatalf("the second write dropped the declared secret: %+v", stored)
+	}
+}
+
 // TestCapabilitySkillSurfaceRoundTrip drives the skill half of the surface: a
 // canonical skill is written, listed, read, turned off, sourced and removed.
 func TestCapabilitySkillSurfaceRoundTrip(t *testing.T) {

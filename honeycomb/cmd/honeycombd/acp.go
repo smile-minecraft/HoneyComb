@@ -52,6 +52,19 @@ func newACPState(custom []acp.CustomAgentSpec) (*acpState, error) {
 		standard[id] = struct{}{}
 	}
 	registry := acp.DefaultRegistry()
+	// Every agent the catalog offers is an agent the daemon can start. An entry
+	// the capability matrix does not declare is declared from the command the
+	// catalog states and with no capability promised beyond it, so a person who
+	// installed an agent from the list can name it in a session and in a bot
+	// instead of reading that the daemon does not know it.
+	for _, entry := range registry.Entries() {
+		if _, err := matrix.Lookup(entry.ID); err == nil {
+			continue
+		}
+		if err := matrix.Register(catalogCapabilities(entry)); err != nil {
+			return nil, fmt.Errorf("honeycombd: declare the catalog agent %q: %w", entry.ID, err)
+		}
+	}
 	for _, spec := range custom {
 		if err := spec.Validate(); err != nil {
 			return nil, fmt.Errorf("honeycombd: restore the custom ACP agent %q: %w", spec.ID, err)
@@ -64,6 +77,24 @@ func newACPState(custom []acp.CustomAgentSpec) (*acpState, error) {
 		}
 	}
 	return &acpState{matrix: matrix, registry: registry, standard: standard}, nil
+}
+
+// catalogCapabilities declares a catalog agent the capability matrix does not
+// know. The declaration carries only what the catalog states — the id, the name
+// and the command — and promises nothing else: an agent reports what it supports
+// over the protocol, and a declaration that guessed would be a promise the daemon
+// could not keep.
+func catalogCapabilities(entry acp.RegistryEntry) acp.ProviderCapabilities {
+	name := strings.TrimSpace(entry.DisplayName)
+	if name == "" {
+		name = entry.ID
+	}
+	return acp.ProviderCapabilities{
+		ID:          entry.ID,
+		DisplayName: name,
+		Command:     entry.Command,
+		Args:        append([]string(nil), entry.Args...),
+	}
 }
 
 // acpClientOptions reports the options every ACP client this daemon starts

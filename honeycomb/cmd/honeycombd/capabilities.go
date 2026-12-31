@@ -441,8 +441,9 @@ func (s *capabilitiesStore) migratePlaintextSecrets() error {
 // hasPlaintextSecrets reports whether the document holds a credential of its own.
 func (c CapabilitiesConfig) hasPlaintextSecrets() bool {
 	for _, server := range c.Servers {
+		declared := keySet(server.SecretEnvKeys)
 		for name, value := range server.Env {
-			if value != "" && sensitiveEnvName(name) {
+			if value != "" && (sensitiveEnvName(name) || declared[name]) {
 				return true
 			}
 		}
@@ -475,8 +476,12 @@ func (c CapabilitiesConfig) splitSecrets() (CapabilitiesConfig, map[string]strin
 		secret := mcpSecretPayload{}
 		public := make(map[string]string, len(server.Env))
 		envKeys := make([]string, 0, len(server.Env))
+		// A key the store already knows as a secret stays one, whatever it is
+		// named: the name of a variable says what its value is likely to be and
+		// never what the caller promised about it.
+		declared := keySet(server.SecretEnvKeys)
 		for name, value := range server.Env {
-			if !sensitiveEnvName(name) {
+			if !sensitiveEnvName(name) && !declared[name] {
 				public[name] = value
 				continue
 			}

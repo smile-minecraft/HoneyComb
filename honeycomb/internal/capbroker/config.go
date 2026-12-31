@@ -335,6 +335,12 @@ func (p *capabilityParser) build() (*Capabilities, error) {
 	return caps, nil
 }
 
+// ValidateScope checks that a scope entry is a known key with a usable value.
+// It is the check the pool runs when it reconciles a server, exported so the
+// control plane can refuse a scope before a single byte of the document is
+// written instead of failing the pool after the file already holds it.
+func ValidateScope(scope string) error { return validateScope(scope) }
+
 // validateScope checks that a scope entry is a known key with a usable value.
 func validateScope(scope string) error {
 	key, value, ok := strings.Cut(scope, ":")
