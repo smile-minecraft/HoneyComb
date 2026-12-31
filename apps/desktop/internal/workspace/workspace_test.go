@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -439,12 +440,19 @@ func TestPreviewKindForRecognizesImages(t *testing.T) {
 // with a control character in it is no reason for the whole tree to go missing.
 func TestScanLeavesOutTheGitPointerAndUnreadableNames(t *testing.T) {
 	root := t.TempDir()
-	for name, text := range map[string]string{
+	// A name with a control character in it is a name a script wrote, and only
+	// a platform that allows the name can hold one: Windows rejects it outright,
+	// so there the guard against listing it is proved on plainPathName alone.
+	const controlName = "bad\x01.txt"
+	files := map[string]string{
 		"README.md":   "# Studio\n",
 		"src/main.go": "package main\n",
 		".git":        "gitdir: /tmp/gitdir\n",
-		"bad\x01.txt": "control character in the name\n",
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		files[controlName] = "control character in the name\n"
+	}
+	for name, text := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -452,6 +460,9 @@ func TestScanLeavesOutTheGitPointerAndUnreadableNames(t *testing.T) {
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if plainPathName(controlName) {
+		t.Errorf("plainPathName(%q) = true: a control character is no name a file tree can carry", controlName)
 	}
 	tree, err := Scan(context.Background(), root, ScanOptions{})
 	if err != nil {
